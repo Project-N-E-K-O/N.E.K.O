@@ -111,7 +111,7 @@ from memory.recent import (
 from .runtime import app
 from utils.recent_file import KEYED_CACHE_KEY_RE as _KEYED_CACHE_KEY_RE  # noqa: E402
 from utils.recent_file import RECENT_SUMMARY_BOUNDARY_META_KEY, RECENT_SYNC_ARRIVAL_META_KEY
-from contextlib import contextmanager, nullcontext
+from contextlib import AsyncExitStack, contextmanager
 
 
 class HistoryRequest(BaseModel):
@@ -1078,6 +1078,22 @@ async def _queue_cache_repair(name: str, op_type: str, payload: dict) -> None:
         _start_cache_repair(key, work)
 
 
+async def _index_accepted_turn(name, uid, messages, turn_at, *, strict: bool) -> bool:
+    """Store the turn or register its gap before releasing the settle lock."""
+    try:
+        if strict:
+            await runtime.time_manager.astore_conversation_strict(uid, messages, name)
+            return True
+        if await runtime.time_manager.astore_conversation(uid, messages, name) is not False:
+            return True
+    except Exception as exc:
+        logger.warning("[MemoryServer] %s 时间索引待补写: %s", name, type(exc).__name__)
+    await _queue_cache_repair(name, OP_REPAIR_CACHE_INDEX, {
+        "messages": messages_to_dict(messages), "turn_at": turn_at, "uid": uid,
+    })
+    return False
+
+
 @app.post("/cache/{lanlan_name}")
 async def cache_conversation(request: HistoryRequest, lanlan_name: str):
     """The "lightweight persistence" endpoint at every turn end: writes recent.json +
@@ -1241,18 +1257,8 @@ async def cache_conversation(request: HistoryRequest, lanlan_name: str):
                     # store_conversation must run under lock, serialized with update_history, symmetric
                     # with /process / /renew paths, preserving per-character DB write order.
                     turn_at = time.time()
-                    try:
-                        indexed = await runtime.time_manager.astore_conversation(uid, input_history, lanlan_name)
-                    except Exception as exc:
-                        logger.warning("[MemoryServer] %s 缓存时间索引待补写: %s", lanlan_name, type(exc).__name__)
-                        indexed = False
-                    if indexed is False:
+                    if not await _index_accepted_turn(lanlan_name, uid, input_history, turn_at, strict=False):
                         pending_steps.append("time_index")
-                        # Register the gap before leaving the settle lock. A
-                        # periodic reader must not advance past this turn.
-                        await _queue_cache_repair(lanlan_name, OP_REPAIR_CACHE_INDEX, {
-                            "messages": messages_to_dict(input_history), "turn_at": turn_at, "uid": uid,
-                        })
             if retracted_request:
                 logger.info(f"[MemoryServer] cache: {lanlan_name} dropped a retracted theater archive write")
                 return {"status": "retracted", "count": 0}
@@ -1488,11 +1494,12 @@ async def _record_settlement(
 ):
     cached = endpoint == "settle"
     index_turn = bool(messages) or not cached
-    # /renew and /settle serialize the recent write and time index with /cache.
-    lock = nullcontext() if endpoint == "process" else runtime._get_settle_lock(lanlan_name)
     pending = False
-    index_error = None
-    async with lock:
+    async with AsyncExitStack() as stack:
+        # Keep /process summary preemptible outside the lock. All three
+        # endpoints serialize the index insert and any repair registration.
+        if endpoint != "process":
+            await stack.enter_async_context(runtime._get_settle_lock(lanlan_name))
         try:
             await _write_settlement_history(
                 request, lanlan_name, [] if cached else messages, detailed=endpoint != "process",
@@ -1505,13 +1512,11 @@ async def _record_settlement(
             # but only indexes and enqueues the new turn, so do both here.
             pending = True
         if messages:
-            # A later recent-file flush won't replay this turn into SQLite.
-            try:
-                await runtime.time_manager.astore_conversation_strict(uid, messages, lanlan_name)
-            except Exception as exc:
-                # The accepted turn still needs its independent outbox entry,
-                # the only fact extraction path when powerful memory is off.
-                index_error = exc
+            if endpoint == "process":
+                await stack.enter_async_context(runtime._get_settle_lock(lanlan_name))
+            turn_at = time.time()
+            if not await _index_accepted_turn(lanlan_name, uid, messages, turn_at, strict=True):
+                pending = True
         elif index_turn:
             await runtime.time_manager.astore_conversation(uid, messages, lanlan_name)
 
@@ -1522,8 +1527,6 @@ async def _record_settlement(
             render_language=request.render_language,
             locale_admission_order=locale_admission_order,
         )
-    if index_error is not None:
-        raise index_error
     if pending:
         # Accepted in memory, not durable yet. Don't review stale disk data
         # or ask Main to send the same turn again.
@@ -1570,8 +1573,8 @@ async def process_conversation(request: HistoryRequest, lanlan_name: str):
             if _has_human_messages(input_history):
                 await gates._aclear_review_clean(lanlan_name)
             logger.info(f"[MemoryServer] 收到 {lanlan_name} 的对话历史处理请求，消息数: {len(input_history)}")
-            # Not under the settle lock, but a starting session waits for this request to come
-            # back (its memory writes are flushed first), so its summary is preemptible too.
+            # A starting session waits for this request during its memory flush.
+            # Only the time-index step takes the settle lock here.
             return await _record_settlement(
                 request, lanlan_name, uid, input_history, endpoint="process",
                 locale_admission_order=locale_admission_order,

@@ -905,9 +905,11 @@ async def test_signal_window_and_turn_counter_survive_a_cache_index_gap(runtime,
 
 
 @pytest.mark.asyncio
-async def test_pending_settlement_reports_a_failed_time_index_initialization(tmp_path, runtime, monkeypatch):
+async def test_pending_settlement_queues_index_and_signals_if_engine_unavailable(
+    tmp_path, runtime, monkeypatch, cache_outbox,
+):
     from app import memory_server
-    from memory.outbox import OP_POST_TURN_SIGNALS, Outbox
+    from memory.outbox import OP_POST_TURN_SIGNALS, OP_REPAIR_CACHE_INDEX
     from memory.timeindex import TimeIndexedMemory
     from utils import recent_file
 
@@ -918,11 +920,8 @@ async def test_pending_settlement_reports_a_failed_time_index_initialization(tmp
     monkeypatch.setattr(index, "_resolve_expected_db_path", lambda *a, **kw: str(tmp_path / "index.db"))
     connect = MagicMock(side_effect=OSError("cannot initialize database"))
     monkeypatch.setattr("memory.timeindex.create_engine", connect)
-    # Leave the real outbox entry pending, as if the process stopped before delivery.
+    # Leave both real entries pending, as if the process stopped before delivery.
     enqueue = memory_server.post_turn._spawn_outbox_post_turn_signals
-    outbox = Outbox()
-    monkeypatch.setattr(outbox, "_outbox_path", lambda _: str(tmp_path / "outbox.ndjson"))
-    monkeypatch.setattr(runtime, "outbox", outbox)
     monkeypatch.setattr("memory.directive_extraction.snapshot_directive_context", lambda *_: [])
     monkeypatch.setattr(memory_server.outbox_infra, "_spawn_outbox_op", lambda _, _id, op: op.close())
     request = memory_server.HistoryRequest(
@@ -938,25 +937,41 @@ async def test_pending_settlement_reports_a_failed_time_index_initialization(tmp
             fault.setattr(recent_file, "write_recent_payload_unlocked", MagicMock(side_effect=OSError("busy")))
             reply = await memory_server.process_conversation(request, name)
         connect.assert_called_once()
-        assert reply["status"] == "error"
-        assert "time index" in reply["message"]
+        assert reply == {"status": "pending"}
         await manager.update_history([HumanMessage("later")], name, compress=False)
         assert [m.content for m in _read_recent(manager)[5:]] == ["accepted once", "later"]
-        [op] = await outbox.apending_ops(name)
-        assert op["type"] == OP_POST_TURN_SIGNALS
-        assert [m.content for m in messages_from_dict(op["payload"]["messages"])] == ["accepted once"]
+        ops = await cache_outbox.apending_ops(name)
+        assert [op["type"] for op in ops] == [OP_REPAIR_CACHE_INDEX, OP_POST_TURN_SIGNALS]
+        for op in ops:
+            assert [m.content for m in messages_from_dict(op["payload"]["messages"])] == ["accepted once"]
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("endpoint", ["process_conversation", "process_conversation_for_renew", "settle_conversation"])
 @pytest.mark.parametrize("disk_fails", [False, True])
-async def test_index_failure_does_not_discard_settlement(tmp_path, runtime, monkeypatch, endpoint, disk_fails):
+async def test_index_failure_does_not_discard_settlement(
+    tmp_path, runtime, monkeypatch, endpoint, disk_fails, cache_outbox,
+):
+    from datetime import datetime
+
+    from sqlalchemy.exc import OperationalError
+
     from app import memory_server
+    from app.memory_server import outbox_infra, post_turn
+    from memory.outbox import OP_REPAIR_CACHE_INDEX
     from utils import recent_file
 
     name = "测试角色"
     manager = _make_manager(tmp_path, name)
     manager.compress_threshold = 20
+    repair_locks = []
+    append = cache_outbox.aappend_pending
+
+    async def track_append(*args):
+        repair_locks.append(runtime._get_settle_lock(name).locked())
+        return await append(*args)
+
+    monkeypatch.setattr(cache_outbox, "aappend_pending", track_append)
     if endpoint == "settle_conversation":
         await manager.update_history([HumanMessage("tail")], name, compress=False)
     request = memory_server.HistoryRequest(
@@ -968,7 +983,8 @@ async def test_index_failure_does_not_discard_settlement(tmp_path, runtime, monk
         for p in _route_patches(memory_server, manager.update_history):
             stack.enter_context(p)
         stored = runtime.time_manager.astore_conversation_strict
-        stored.side_effect = OSError("index unavailable")
+        stored.side_effect = OperationalError("INSERT", {}, OSError("database is locked"))
+        runtime.time_manager.ahas_conversation = AsyncMock(side_effect=OSError("index unavailable"))
         spawn = memory_server.post_turn._spawn_outbox_post_turn_signals
         at_enqueue = []
 
@@ -980,7 +996,8 @@ async def test_index_failure_does_not_discard_settlement(tmp_path, runtime, monk
             if disk_fails:
                 fault.setattr(recent_file, "write_recent_payload_unlocked", MagicMock(side_effect=OSError("disk")))
             reply = await getattr(memory_server, endpoint)(request, name)
-        assert reply == {"status": "error", "message": "index unavailable"}
+        assert reply == {"status": "pending"}
+        assert repair_locks == [True]
         assert at_enqueue == [(1, False)]
         spawn.assert_awaited_once_with(
             name, stored.await_args.args[1], language="zh-TW", render_language="ja", locale_admission_order=314,
@@ -988,7 +1005,21 @@ async def test_index_failure_does_not_discard_settlement(tmp_path, runtime, monk
         memory_server.review.maybe_spawn_review.assert_not_awaited()
         if not disk_fails:
             assert _read_recent(manager, name)[-1].metadata[recent_file.RECENT_SUMMARY_BOUNDARY_META_KEY] == "index-failed"
+        await asyncio.gather(*tuple(post_turn._character_post_turn_tasks.get(name, ())))
+        [op] = await cache_outbox.apending_ops(name)
+        assert op["type"] == OP_REPAIR_CACHE_INDEX
+        uid, messages, character = stored.await_args.args
+        assert op["payload"]["uid"] == uid
+        assert op["payload"]["messages"] == messages_to_dict(messages)
+        assert not await outbox_infra._cache_index_ready(name)
+        await asyncio.gather(*tuple(post_turn._character_post_turn_tasks.get(name, ())))
+        assert stored.await_count == 1
+        runtime.time_manager.ahas_conversation = AsyncMock(return_value=False)
         stored.side_effect = None
+        await asyncio.gather(*await outbox_infra._replay_pending_outbox_for(name))
+        stored.assert_awaited_with(uid, messages, character, timestamp=datetime.fromtimestamp(op["payload"]["turn_at"]))
+        assert await outbox_infra._cache_index_ready(name)
+        assert not await cache_outbox.apending_ops(name)
         later = memory_server.HistoryRequest(input_history=json.dumps([{"role": "user", "content": "later"}]))
         assert await memory_server.cache_conversation(later, name) == {"status": "cached", "count": 1}
         assert [call.args[1][0].content for call in spawn.await_args_list] == ["tail", "later"]
