@@ -327,16 +327,19 @@
 }
 
 /* 图例一行放不下时横着滚，不折成两行（折了会和画布角上的按钮、下面露出的那一行挤在一起）。
-   两头各淡出一截（就是它左右留白那么宽）：放不下的那一颗不在分界线上硬生生切断。 */
+   两头各淡出一截：放不下的那一颗不在分界线、窗口边上硬生生切断。
+   左边淡出的就是它的留白那么宽（第一颗从留白后面起，没滚的时候不淡到它）；
+   右边那一截宽一倍，后面还有图例的时候看得出是淡出去的，不像只切掉了半个字。右边的留白也留这么宽，滚到头时最后一颗是完整的。 */
 .imprint-spread-map .starmap-legend {
     --legend-pad: var(--imprint-inline);
+    --legend-fade-end: calc(var(--legend-pad) * 2);
     flex: none;
     flex-wrap: nowrap;
-    padding-inline: var(--legend-pad);
+    padding-inline: var(--legend-pad) var(--legend-fade-end);
     overflow-x: auto;
     scrollbar-width: none;
-    -webkit-mask-image: linear-gradient(to right, transparent, #000 var(--legend-pad), #000 calc(100% - var(--legend-pad)), transparent);
-    mask-image: linear-gradient(to right, transparent, #000 var(--legend-pad), #000 calc(100% - var(--legend-pad)), transparent);
+    -webkit-mask-image: linear-gradient(to right, transparent, #000 var(--legend-pad), #000 calc(100% - var(--legend-fade-end)), transparent);
+    mask-image: linear-gradient(to right, transparent, #000 var(--legend-pad), #000 calc(100% - var(--legend-fade-end)), transparent);
 }
 
 /* 记忆还不到门槛：左页只有那只猫形星座，跟着左页的大小走，猫占短边的四成上下
@@ -1127,6 +1130,12 @@
     .imprint-spread-map .starmap-stage {
         flex: none;
         height: 300px;
+    }
+
+    /* 上下排的时候这一页自己上下滚：手指在画布上竖着滑是滚这一页，横着滑、点一下照旧归星图。
+       宽的时候这一屏不滚，画布上的手势全归星图（.starmap-canvas 的 touch-action: none）。 */
+    .imprint-spread-map .starmap-canvas {
+        touch-action: pan-y;
     }
 
     /* 上下排的时候提示条照旧在面板右上角（那里是画布） */

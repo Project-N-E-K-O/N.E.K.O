@@ -21,6 +21,10 @@
     let letterReadingAt = 0;
     // 信那一页现在这一份：把滚动放回读到的地方、标出当前节（那一页每次重画都换成新的）。
     let settleLetterPage = function () {};
+    // 右页清单现在这一份：把滚动放回读到的地方，把跟着滚动走的淡出和连线摆对（清单每次重画都换成新的）。
+    let settleClusterList = function () {};
+    // 面板里跟着尺寸走的观察器（卡面多高、小切换多宽）：面板每次整块重画都换成新的，重画以前把上一份的断开。
+    let imprintSizeObservers = [];
     // 她的卡面：这位角色问到过的图的地址（没有图是空串）。
     const herImage = { name: null, url: '' };
     let searchResults = null;
@@ -354,6 +358,8 @@
                 panels[key].hidden = key !== tabName;
             }
         });
+        // 「我们的印记」露出来了：它藏着的时候如果整块重画过（换语言、后台刷新），里面会滚的框停在顶上，这时放回去
+        if (tabName === 'imprint') settleImprintPages();
         const titleEl = document.getElementById('memory-editor-active-title');
         if (titleEl) {
             if (activeCharacter) {
@@ -1315,15 +1321,16 @@
 
     // 把一样东西挪进它所在的滚动框看得见的地方：只动这个框自己，不带着外面的页一起滚。
     // fade：框的两沿（竖着滚是上下，横着滚是左右）各有多宽的一截是淡出去的，不算看得见
-    // （滚到头的那一沿没有淡出，浏览器自己会停在头上）。
-    function revealWithin(scroller, node, horizontal, fade) {
+    // （滚到头的那一沿没有淡出，浏览器自己会停在头上）。fadeEnd：后面那一沿和前面的不一样宽时另给。
+    function revealWithin(scroller, node, horizontal, fade, fadeEnd) {
         const box = scroller.getBoundingClientRect();
         const rect = node.getBoundingClientRect();
+        const far = fadeEnd === undefined ? fade : fadeEnd;
         const top = box.top + fade;
-        const bottom = box.bottom - fade;
+        const bottom = box.bottom - far;
         if (horizontal) {
             const left = box.left + fade;
-            const right = box.right - fade;
+            const right = box.right - far;
             if (rect.left < left) scroller.scrollLeft -= left - rect.left;
             else if (rect.right > right) scroller.scrollLeft += Math.min(rect.left - left, rect.right - right);
         } else if (rect.top < top) {
@@ -1395,23 +1402,35 @@
         // 刚打开时选中的就是第一行（星图默认选这个星团里最近记下的一条），清单停在最顶上。
         const current = list.querySelector('.cluster-page-item.is-current');
         const samePage = clusterPageView.key === page.key;
-        list.scrollTop = samePage ? clusterPageView.scrollTop : 0;
-        if (changed || !samePage) {
-            if (current) revealWithin(list, current, false, CLUSTER_LIST_FADE);
-            const legend = document.querySelector('#memory-starmap-host .starmap-legend');
-            const pill = legend && page.clusterId >= 0 ? legend.children[index] : null;
-            // 图例两头淡出去的那一截就是它左右的留白
-            if (pill) revealWithin(legend, pill, true, parseFloat(window.getComputedStyle(legend).paddingInlineStart) || 0);
+        if (!samePage) {
+            clusterPageView.key = page.key;
+            clusterPageView.scrollTop = 0;
         }
-        clusterPageView.key = page.key;
-        clusterPageView.scrollTop = list.scrollTop;
-        fadeClusterListTop(list);
+        // 还欠着的一次「挪到看得见」：清单露着的那一次落定才做
+        let reveal = changed || !samePage;
+        settleClusterList = function () {
+            // 清单藏着的时候（页签没露着、翻在手账那一页）量不到东西、也滚不动：什么都不做，读到的地方原样存着
+            if (!list.clientHeight) return;
+            list.scrollTop = clusterPageView.scrollTop;
+            if (reveal) {
+                reveal = false;
+                if (current) revealWithin(list, current, false, CLUSTER_LIST_FADE);
+                const legend = document.querySelector('#memory-starmap-host .starmap-legend');
+                const pill = legend && page.clusterId >= 0 ? legend.children[index] : null;
+                // 图例两头淡出去的那一截就是它左右的留白（右边的比左边宽）
+                const edges = legend ? window.getComputedStyle(legend) : null;
+                if (pill) revealWithin(legend, pill, true, parseFloat(edges.paddingInlineStart) || 0, parseFloat(edges.paddingInlineEnd) || 0);
+            }
+            clusterPageView.scrollTop = list.scrollTop;
+            fadeClusterListTop(list);
+            redrawStarLink();
+        };
+        settleClusterList();
         list.addEventListener('scroll', function () {
             clusterPageView.scrollTop = list.scrollTop;
             fadeClusterListTop(list);
             redrawStarLink();
         }, { passive: true });
-        redrawStarLink();
         // 是点右页换的选中：点的那颗按钮已经重画掉了，焦点放到新选中的那一行上。
         if (clusterPageView.refocus && current) current.querySelector('.cluster-page-row').focus({ preventScroll: true });
         clusterPageView.refocus = false;
@@ -1641,10 +1660,15 @@
             const need = Number(starMapData.min_required || 15);
             const pct = Math.max(4, Math.min(100, Math.round((cur / Math.max(1, need)) * 100)));
             growing = el('div', { className: 'imprint-letter-growing' }, [
-                el('span', { textContent: tr('memory.starMapGrowing', '星图还在长：{{cur}} / {{need}}', { cur: cur, need: need }) }),
+                el('span', {
+                    id: 'imprint-letter-growing-label',
+                    textContent: tr('memory.starMapGrowing', '星图还在长：{{cur}} / {{need}}', { cur: cur, need: need }),
+                }),
                 el('div', {
                     className: 'nk-meter',
                     role: 'progressbar',
+                    // 这条进度是什么的进度：就是旁边那句话
+                    'aria-labelledby': 'imprint-letter-growing-label',
                     'aria-valuemin': 0,
                     'aria-valuemax': need,
                     'aria-valuenow': Math.min(cur, need),
@@ -1778,12 +1802,20 @@
 
         // 页内导航：跟着滚动标出当前节，点了滚过去（减少动效时直接到）。
         const nav = el('nav', { className: 'imprint-her-nav', 'aria-label': tr('memory.imprintPageNav', '这一页的内容') });
-        const links = sections.map(function (section) {
+        // 在导航上点中的那一节（index，没点是 -1）、它要滚到的地方（top）、离那里还差多少（gap）。
+        // 点了哪个就标哪个：下面的内容不够长时滚到底也到不了那一节的顶上，按滚动位置判会标成最后一节。
+        const picked = { index: -1, top: 0, gap: 0 };
+        const links = sections.map(function (section, index) {
             const link = el('button', {
                 type: 'button',
                 textContent: section.getAttribute('data-imprint-sec-label'),
                 onClick: function () {
                     const smooth = !window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+                    picked.index = index;
+                    picked.top = Math.max(0, Math.min(section.offsetTop, scroller.scrollHeight - scroller.clientHeight));
+                    picked.gap = Math.abs(scroller.scrollTop - picked.top);
+                    // 已经停在那里（比如早就滚到底了）就不会再滚：标记这就换
+                    mark();
                     scroller.scrollTo({ top: section.offsetTop, behavior: smooth ? 'smooth' : 'auto' });
                 },
             });
@@ -1798,10 +1830,19 @@
                 if (section.offsetTop - scroller.scrollTop <= scroller.clientHeight * 0.35) current = i;
             });
             if (scroller.scrollTop > 0 && scroller.scrollHeight - scroller.clientHeight - scroller.scrollTop <= 2) current = sections.length - 1;
+            if (picked.index >= 0) current = picked.index;
             links.forEach(function (link, i) { link.setAttribute('aria-current', i === current ? 'true' : 'false'); });
             letterReadingAt = scroller.scrollTop;
         };
-        scroller.addEventListener('scroll', mark, { passive: true });
+        scroller.addEventListener('scroll', function () {
+            if (picked.index >= 0) {
+                // 往点中的那一节去的一路上、到了以后，标的都是它；离它越来越远就是人自己在滚了，交回按滚动位置判
+                const gap = Math.abs(scroller.scrollTop - picked.top);
+                if (gap > picked.gap + 1) picked.index = -1;
+                else picked.gap = gap;
+            }
+            mark();
+        }, { passive: true });
 
         const card = renderHerCard(activeCharacter);
         const node = el('div', { className: 'imprint-page imprint-page-letter', 'data-imprint-page-name': 'letter' }, [
@@ -1817,11 +1858,9 @@
             scroller,
         ]);
         // 卡面现在多高告诉样式表（窗口矮的时候它会缩）：信比卡面矮的时候照这个数和它上下居中。
-        if (typeof ResizeObserver === 'function') {
-            new ResizeObserver(function () {
-                node.style.setProperty('--imprint-her-card-height', card.offsetHeight + 'px');
-            }).observe(card);
-        }
+        watchImprintSize(card, function () {
+            node.style.setProperty('--imprint-her-card-height', card.offsetHeight + 'px');
+        });
         // 挂进页面以后、这一页翻出来以后：放回读到的地方，标出当前节。
         settleLetterPage = function () {
             scroller.scrollTop = letterReadingAt;
@@ -1831,6 +1870,32 @@
     }
 
     // ── 两页之间 ───────────────────────────────────────────────────
+
+    // 两页里各有一个自己会滚的框（星团清单、手账）：整块重画以后是新的，要放回读到的地方。
+    // 框还藏着的时候（页签没露着，或者露着的是另一页）量不到东西、也滚不动，落定什么都不做，读到的地方原样存着；
+    // 所以每一个「露出来」的时机都落定一次：整块重画完、翻到另一页、切回「我们的印记」。
+    function settleImprintPages() {
+        settleClusterList();
+        settleLetterPage();
+    }
+
+    // 面板里跟着某一块的大小走的事（卡面多高、小切换多宽）：观察器记在模块里，面板重画以前统一断开。
+    function watchImprintSize(node, onResize) {
+        if (typeof ResizeObserver !== 'function') return;
+        const observer = new ResizeObserver(onResize);
+        observer.observe(node);
+        imprintSizeObservers.push(observer);
+    }
+
+    // 面板要清空重画了：指着旧那一份的东西先放手（观察器断开，落定、连线换回空的），不连着摘下来的那棵树。
+    // 星图自己的观察器由它的卸载函数断开。
+    function releaseImprintPanel() {
+        imprintSizeObservers.forEach(function (observer) { observer.disconnect(); });
+        imprintSizeObservers = [];
+        settleClusterList = function () {};
+        settleLetterPage = function () {};
+        redrawStarLink = function () {};
+    }
 
     // 一打开落在哪一页：面板上的 data-imprint-entry（auto、map、letter）。auto：星图就绪落在星图那一页；
     // 记忆还不到能排星图的数落在信那一页；星图没取回来落在星图那一页（那里有出错的话和「重试」）。
@@ -1907,7 +1972,7 @@
         const show = function (fadeIn) {
             panel.classList.remove('is-turning');
             panel.setAttribute('data-imprint-page', page);
-            if (page === 'letter') settleLetterPage();
+            settleImprintPages();
             if (fadeIn) {
                 // 后一页从看不见开始进：先不带过渡地放到 0，量一下让它落定，再放开。
                 panel.classList.add('is-arriving');
@@ -1942,6 +2007,7 @@
         const focusedPage = focused ? focused.getAttribute('data-imprint-go') : '';
         window.clearTimeout(setImprintPage.timer);
         panel.classList.remove('is-turning');
+        releaseImprintPanel();
         panel.textContent = '';
         panel.appendChild(el('div', { id: 'memory-imprint-toast-slot' }));
         renderActiveToastIntoHost();
@@ -1983,11 +2049,9 @@
         markImprintSwitch(panel, page);
         if (focusedPage) imprintSwitchItem(panel, focusedPage).focus({ preventScroll: true });
         // 小切换现在多宽告诉样式表：窗口窄的时候第二页的页内导航和它排在同一行，照这个数给它让出位置。
-        if (typeof ResizeObserver === 'function') {
-            new ResizeObserver(function () {
-                panel.style.setProperty('--imprint-switch-width', pages.offsetWidth + 'px');
-            }).observe(pages);
-        }
+        watchImprintSize(pages, function () {
+            panel.style.setProperty('--imprint-switch-width', pages.offsetWidth + 'px');
+        });
         // 窗口窄的时候星图那一页自己上下滚，小切换留在面板左上角不动：滚上去的内容到它那一截先淡掉
         // （滚了多少淡多少，到小切换的下沿为止），不和那两个词叠在一起。
         mapPage.addEventListener('scroll', function () {

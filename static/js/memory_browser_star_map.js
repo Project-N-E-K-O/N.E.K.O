@@ -518,7 +518,8 @@
         let cameraFrame = null;
         // 每个星团现在有多亮（1 是照常，SPOTLIGHT_DIM 是退后）。换星团时一帧一帧挪过去。
         const clusterLight = {};
-        let lightFrame = null;
+        // 排着的一次重画：刚挂上的第一帧，或者星团的亮暗还没走到位时的下一帧。卸载时取消。
+        let redrawFrame = null;
         let hoveredUid = null;
         let selectedUid = previousView?.selectedUid ?? openingStar?.uid ?? null;
         // 刚打开时默认选中的那一颗不算用户挑的：镜头留在全景，不拉近，也不压暗别的星。
@@ -532,6 +533,7 @@
         let dragStartY = 0;
         let dragOrigOffsetX = 0;
         let dragOrigOffsetY = 0;
+        let dragOrigTracking = false;
 
         function worldToStage(point, w, h) {
             return [
@@ -581,8 +583,9 @@
             const focusUid = hoveredUid || selectedUid;
             const focusPoint = focusUid ? pointByUid[focusUid] : null;
             const selectedCluster = pointByUid[selectedUid]?.cluster_id;
-            // 视角没动过时不摆「重置视角」。
-            resetBtn.hidden = scale === 1 && offsetX === 0 && offsetY === 0;
+            // 镜头在全景、也没对着哪个星团时不摆「重置视角」。对到了星团（别的星团退后了）就一直摆着：
+            // 那个星团正好占满画布、镜头的数和全景一模一样的时候，也得有地方退出去。
+            resetBtn.hidden = !picked && scale === 1 && offsetX === 0 && offsetY === 0;
 
             let lightsMoving = false;
             const lightOf = {};
@@ -679,12 +682,15 @@
             }
 
             // 星团的亮暗还没走到位：接着画下一帧（镜头在走的时候它自己每帧都画）。
-            if (lightsMoving && cameraFrame === null && lightFrame === null) {
-                lightFrame = window.requestAnimationFrame(function () {
-                    lightFrame = null;
-                    draw();
-                });
-            }
+            if (lightsMoving && cameraFrame === null) scheduleRedraw();
+        }
+
+        function scheduleRedraw() {
+            if (redrawFrame !== null) return;
+            redrawFrame = window.requestAnimationFrame(function () {
+                redrawFrame = null;
+                draw();
+            });
         }
 
         // 外面说要留空的那一块（options.keepClear），换成画布里的坐标、四周各让出一点；没有、不压在画布上时是 null。
@@ -904,6 +910,7 @@
                     if (Math.hypot(dx, dy) <= 4) return;
                     // 真拖起来了才接管镜头，只是点一下不打断正在走的动画。
                     dragMoved = true;
+                    dragOrigTracking = tracking;
                     tracking = false;
                     stopCameraAnimation();
                     dragOrigOffsetX = offsetX;
@@ -941,6 +948,19 @@
                 const hit = hitTest(ev.clientX, ev.clientY);
                 if (hit) selectPoint(hit);
             }
+        });
+
+        // 手势被浏览器收走了（窗口窄、星图和清单上下排的时候，手指在画布上竖着滑是滚那一页）：
+        // 这一下不算拖动，收走以前跟着手指挪过的那一点放回去。
+        canvas.addEventListener('pointercancel', function () {
+            if (dragMoved) {
+                offsetX = dragOrigOffsetX;
+                offsetY = dragOrigOffsetY;
+                tracking = dragOrigTracking;
+            }
+            isDragging = false;
+            dragMoved = false;
+            draw();
         });
 
         canvas.addEventListener('pointerleave', function () {
@@ -984,7 +1004,7 @@
         });
 
         if (tracking) reframe();
-        window.requestAnimationFrame(draw);
+        scheduleRedraw();
         announceSelection(true);
 
         let ro = null;
@@ -1000,7 +1020,11 @@
 
         function unmount() {
             stopCameraAnimation();
-            if (lightFrame !== null) window.cancelAnimationFrame(lightFrame);
+            // 还排着没画的那一帧（挂上以后马上又卸掉时是第一帧）一起取消：卸掉以后不再画，也不再往外说选中的星在哪
+            if (redrawFrame !== null) {
+                window.cancelAnimationFrame(redrawFrame);
+                redrawFrame = null;
+            }
             themeObserver.disconnect();
             if (ro) {
                 ro.disconnect();

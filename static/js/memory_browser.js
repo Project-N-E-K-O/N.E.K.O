@@ -88,6 +88,8 @@
     const MEMORY_HER_CARD_FACES_URL = '/api/characters/card-faces';
     // 页面打开以后这么久还没有选中任何角色，小圆像就按「没有图」画
     const MEMORY_HER_FACE_EMPTY_AFTER_MS = 600;
+    // 小圆像换图：新图淡入完的事件一直没来时，过这么久也把下面的旧图拿掉
+    const MEMORY_HER_FACE_SETTLE_AFTER_MS = 800;
     let memoryHerCardFaces = null;
     let memoryHerFaceToken = 0;
     let memoryRoleListRequestId = 0;
@@ -1395,137 +1397,28 @@
         return translate('memory.tutorialReset', 'Tutorial');
     }
 
-    let activeTutorialResetNotice = null;
+    // 正开着的那一张重置结果提示，没有时是 null
+    let openTutorialResetNotice = null;
 
+    // 新手引导重置的结果提示：用全站共用的弹窗（common_dialogs.js 的 showAlert，日夜的样子都归样式库）。
+    // 同一时刻只留一张：后来的把前一张关掉，前一张的 Promise 照样有结果，焦点最后回到最早点的那颗按钮上。
     function showTutorialResetNotice(message, options) {
-        const config = options && typeof options === 'object' ? options : {};
-        const title = config.title || getTutorialResetNoticeTitle();
-        const okText = config.okText || translate('common.ok', 'OK');
-        const variant = config.variant === 'error' ? 'error' : 'success';
-        const focusOrigin = activeTutorialResetNotice
-            ? activeTutorialResetNotice.focusOrigin
-            : document.activeElement;
-        if (activeTutorialResetNotice) {
-            activeTutorialResetNotice.dispose(false);
+        const title = (options && options.title) || getTutorialResetNoticeTitle();
+        const previous = openTutorialResetNotice;
+        const focusOrigin = previous ? previous.focusOrigin : document.activeElement;
+        if (previous) {
+            // 点遮罩就是「不按按钮地关掉」
+            previous.overlay.click();
+            // 共用弹窗关掉时把焦点还给它打开那一刻焦点所在的地方：先放回最早那颗按钮，不然会还给前一张里已经没了的「确定」
+            if (focusOrigin && focusOrigin.isConnected) focusOrigin.focus({ preventScroll: true });
         }
-
-        return new Promise(function (resolve) {
-            const backdrop = document.createElement('div');
-            backdrop.className = 'tutorial-reset-notice-backdrop';
-
-            const card = document.createElement('div');
-            card.className = 'tutorial-reset-notice-card';
-            card.setAttribute('role', 'dialog');
-            card.setAttribute('aria-modal', 'true');
-            card.setAttribute('aria-labelledby', 'tutorial-reset-notice-title');
-            card.setAttribute('aria-describedby', 'tutorial-reset-notice-message');
-            card.dataset.variant = variant;
-
-            const header = document.createElement('div');
-            header.className = 'tutorial-reset-notice-header';
-
-            const mark = document.createElement('span');
-            mark.className = 'tutorial-reset-notice-mark';
-            mark.setAttribute('aria-hidden', 'true');
-
-            const titleEl = document.createElement('h3');
-            titleEl.className = 'tutorial-reset-notice-title';
-            titleEl.id = 'tutorial-reset-notice-title';
-            titleEl.textContent = title;
-
-            header.appendChild(mark);
-            header.appendChild(titleEl);
-
-            const body = document.createElement('div');
-            body.className = 'tutorial-reset-notice-body';
-
-            const messageEl = document.createElement('p');
-            messageEl.className = 'tutorial-reset-notice-message';
-            messageEl.id = 'tutorial-reset-notice-message';
-            messageEl.textContent = String(message || '');
-            body.appendChild(messageEl);
-
-            const actions = document.createElement('div');
-            actions.className = 'tutorial-reset-notice-actions';
-
-            const okButton = document.createElement('button');
-            okButton.type = 'button';
-            okButton.className = 'tutorial-reset-notice-ok';
-            okButton.textContent = okText;
-            actions.appendChild(okButton);
-
-            card.appendChild(header);
-            card.appendChild(body);
-            card.appendChild(actions);
-            backdrop.appendChild(card);
-
-            let closed = false;
-            let cleaned = false;
-            let settled = false;
-
-            function cleanup(restoreFocus) {
-                if (cleaned) return;
-                cleaned = true;
-                document.removeEventListener('keydown', onKeydown);
-                if (backdrop.parentNode) {
-                    backdrop.parentNode.removeChild(backdrop);
-                }
-                if (activeTutorialResetNotice && activeTutorialResetNotice.backdrop === backdrop) {
-                    activeTutorialResetNotice = null;
-                }
-                if (restoreFocus && focusOrigin && focusOrigin.isConnected
-                    && typeof focusOrigin.focus === 'function') {
-                    focusOrigin.focus();
-                }
-            }
-
-            function settle(result) {
-                if (settled) return;
-                settled = true;
-                resolve(result);
-            }
-
-            function close() {
-                if (closed) return;
-                closed = true;
-                backdrop.classList.add('is-closing');
-                window.setTimeout(function () {
-                    cleanup(true);
-                    settle(true);
-                }, 160);
-            }
-
-            function dispose(result) {
-                if (cleaned) return;
-                closed = true;
-                cleanup(false);
-                settle(result);
-            }
-
-            function onKeydown(event) {
-                if (event.key === 'Tab') {
-                    event.preventDefault();
-                    okButton.focus();
-                    return;
-                }
-                if (event.key === 'Escape' || event.key === 'Enter') {
-                    event.preventDefault();
-                    close();
-                }
-            }
-
-            okButton.addEventListener('click', close);
-            backdrop.addEventListener('click', function (event) {
-                if (event.target === backdrop) {
-                    close();
-                }
-            });
-            document.addEventListener('keydown', onKeydown);
-            document.body.appendChild(backdrop);
-            activeTutorialResetNotice = { backdrop, dispose, focusOrigin };
-            window.setTimeout(function () {
-                okButton.focus();
-            }, 0);
+        const closed = window.showAlert(String(message || ''), title);
+        // 上一句返回时弹窗已经挂进页面，是最后一个
+        const notice = { overlay: document.body.lastElementChild, focusOrigin: focusOrigin };
+        openTutorialResetNotice = notice;
+        return closed.then(function (result) {
+            if (openTutorialResetNotice === notice) openTutorialResetNotice = null;
+            return result;
         });
     }
 
@@ -1559,12 +1452,14 @@
                     return response.json();
                 })
                 .then(function (data) {
-                    return new Set(data && data.success && Array.isArray(data.names) ? data.names : []);
+                    if (!data || !data.success || !Array.isArray(data.names)) throw new Error('card faces: no list');
+                    return new Set(data.names);
                 })
-                .catch(function () {
-                    // 名单取不到：这一回按都没有图算，下一次再问
+                .catch(function (error) {
+                    // 名单没取到：不记住这一回，下一次再问。错照样往外抛：没取到不等于「这位没有卡面」，
+                    // 问的人这一回先摆占位，但不要把它当成结果记下来
                     if (memoryHerCardFaces === request) memoryHerCardFaces = null;
-                    return new Set();
+                    throw error;
                 });
             memoryHerCardFaces = request;
         }
@@ -1572,6 +1467,7 @@
     }
 
     // 她的图从哪来，能换的一处：给名字，交回一个 Promise，结果是图的地址，没有图是 null。
+    // 名单没取到时这个 Promise 是失败的（不是 null）：只有名单取到了、里面确实没有这一位，才算没有图。
     // 默认是这位角色的卡面。页头下面那一条里的小圆像问它，印记面板里的大卡面也问它；
     // 换掉 window.nekoMemoryHer.image 就换了图的来源。
     function resolveMemoryHerImage(name) {
@@ -1589,7 +1485,13 @@
     function renderMemoryHerFace(name) {
         const face = document.getElementById('memory-her-face');
         if (!face) return;
+        // 每换一次图领一个号。后面的每一步（地址问到了、图加载好了、淡入完了）都先看自己还是不是最新的号：
+        // 不是了就什么都不碰。圆里的图只归最新的那一次管，早先那几次留下的回调动不了它。
         const token = ++memoryHerFaceToken;
+        const isLatest = function () {
+            return token === memoryHerFaceToken;
+        };
+        // 圆里只留这一张（null：一张都不留）
         const keepOnly = function (keep) {
             Array.from(face.querySelectorAll('img')).forEach(function (img) {
                 if (img !== keep) img.remove();
@@ -1607,13 +1509,17 @@
                 return null;
             })
             .then(function (url) {
-                if (token !== memoryHerFaceToken) return;
+                if (!isLatest()) return;
                 if (!url) {
                     showEmpty();
                     return;
                 }
-                const shown = face.querySelector('img');
-                if (shown && shown.dataset.herImage === url) {
+                // 要的这一张已经在圆里了（上面可能还盖着一张正在淡入的别人的图）：留它，别的都拿掉，不重新加载
+                const shown = Array.from(face.querySelectorAll('img')).find(function (img) {
+                    return img.dataset.herImage === url;
+                });
+                if (shown) {
+                    keepOnly(shown);
                     face.dataset.state = 'image';
                     return;
                 }
@@ -1623,25 +1529,30 @@
                 next.draggable = false;
                 next.dataset.herImage = url;
                 next.addEventListener('load', function () {
-                    if (token !== memoryHerFaceToken) return;
+                    if (!isLatest()) return;
                     const hadImage = Boolean(face.querySelector('img'));
                     face.appendChild(next);
                     face.dataset.state = 'image';
-                    const settle = function () {
-                        keepOnly(next);
-                    };
                     const reducedMotion = Boolean(
                         window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches
                     );
                     if (!hadImage || reducedMotion) {
-                        settle();
+                        keepOnly(next);
                         return;
                     }
-                    next.addEventListener('animationend', settle, { once: true });
-                    window.setTimeout(settle, 800);
+                    // 新图淡入完了，把下面的旧图拿掉。淡入完的事件没来时由定时器兜底：
+                    // 先到的那一个收尾，并把另一个撤掉
+                    let fallback = 0;
+                    const settle = function () {
+                        window.clearTimeout(fallback);
+                        next.removeEventListener('animationend', settle);
+                        if (isLatest()) keepOnly(next);
+                    };
+                    next.addEventListener('animationend', settle);
+                    fallback = window.setTimeout(settle, MEMORY_HER_FACE_SETTLE_AFTER_MS);
                 });
                 next.addEventListener('error', function () {
-                    if (token === memoryHerFaceToken) showEmpty();
+                    if (isLatest()) showEmpty();
                 });
                 next.src = String(url);
             });
@@ -1700,11 +1611,15 @@
 
         syncMemoryRolePanelPosition();
         const shouldOpen = Boolean(open && isCompactRolePanelMode());
+        // 收起以前键盘的焦点还在列表里（用键盘选了一位，选完列表收起）：列表一藏焦点就没处落了，交回名字那颗按钮。
+        // 焦点不在列表里的收起不动焦点：页面刚打开时的自动选中、导入以后的后台选中、点了别处。
+        const active = document.activeElement;
+        const keyboardFocusInside = !shouldOpen && !!active && panel.contains(active) && active.matches(':focus-visible');
         panel.hidden = !shouldOpen;
         panel.classList.toggle('is-open', shouldOpen);
         trigger.setAttribute('aria-expanded', shouldOpen ? 'true' : 'false');
         document.body.classList.toggle('memory-role-panel-open', shouldOpen);
-        if (!shouldOpen && restoreFocus) {
+        if (!shouldOpen && (restoreFocus || keyboardFocusInside)) {
             trigger.focus();
         }
     }
@@ -1776,15 +1691,31 @@
         const isOpen = function () {
             return !menu.hidden;
         };
+        // 菜单最高到窗口下沿，底下留的空和它离按钮的那一点空一样多：还剩多高告诉样式表，
+        // 窗口矮得放不下时菜单在自己里面滚，最后一行也够得着
+        const fitToWindow = function () {
+            if (!isOpen()) return;
+            const gap = menu.offsetTop - trigger.offsetHeight;
+            const top = menu.offsetParent.getBoundingClientRect().top + menu.offsetTop;
+            const room = Math.max(0, Math.floor(window.innerHeight - top - gap));
+            menu.style.setProperty('--memory-manage-menu-room', room + 'px');
+        };
         const setOpen = function (open, restoreFocus) {
             menu.hidden = !open;
             trigger.setAttribute('aria-expanded', open ? 'true' : 'false');
+            fitToWindow();
             if (!open && restoreFocus) trigger.focus({ preventScroll: true });
+        };
+        // 焦点没落在一个看得见的控件上：掉到了页面上（原来聚焦的那一行被重画掉了），或者还留在收起来的菜单里
+        const focusIsAdrift = function () {
+            const active = document.activeElement;
+            return !active || active === document.body || menu.contains(active);
         };
 
         trigger.addEventListener('click', function () {
             setOpen(!isOpen(), false);
         });
+        window.addEventListener('resize', fitToWindow);
         // 行自己的点击处理先跑完（它们直接挂在按钮上），这里再把菜单收起来
         menu.addEventListener('click', function (event) {
             const item = event.target.closest('button');
@@ -1793,8 +1724,8 @@
             if (sidePanel && item.getAttribute('aria-controls') === sidePanel.id && !sidePanel.hidden) {
                 // 边窗（记忆保险箱、角色初始设定）打开以后把焦点放进去，Escape 能照旧收起它
                 sidePanel.focus({ preventScroll: true });
-            } else if (menu.contains(document.activeElement)) {
-                // 焦点还留在收起来的菜单里：交回「记忆管理」
+            } else if (focusIsAdrift()) {
+                // 这一行自己没把焦点带到别处（打开浮动面板的那几行会带进面板里）：交回「记忆管理」
                 trigger.focus({ preventScroll: true });
             }
         });
@@ -1823,8 +1754,7 @@
                 }
                 if (!sideWasOpen) return;
                 sideWasOpen = false;
-                const active = document.activeElement;
-                if (!active || active === document.body || sidePanel.contains(active) || menu.contains(active)) {
+                if (focusIsAdrift() || sidePanel.contains(document.activeElement)) {
                     trigger.focus({ preventScroll: true });
                 }
             }).observe(sidePanel, { attributes: true, attributeFilter: ['hidden'] });
@@ -5472,6 +5402,9 @@
         }, true);
         window.addEventListener('resize', scheduleMemoryUnsavedSwitchPosition);
         document.addEventListener('scroll', scheduleMemoryUnsavedSwitchPosition, true);
+        // 角色列表展开时自己会往下落一小段：弹窗在它落到一半时就打开的，等它落定再对齐一次
+        const rolePanel = document.getElementById('memory-role-panel');
+        if (rolePanel) rolePanel.addEventListener('animationend', scheduleMemoryUnsavedSwitchPosition);
         window.addEventListener('localechange', updateMemoryUnsavedSwitchCopy);
         window.addEventListener('pagehide', function () {
             closeMemoryUnsavedSwitchDialog(false);
