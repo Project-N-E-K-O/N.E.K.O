@@ -1933,6 +1933,13 @@ body.neko-electron-runtime .app-shell:not(.chat-surface-mode-compact)[data-focus
 
 .system-chip .message-block-text {
   white-space: normal;
+  -webkit-user-select: text;
+  user-select: text;
+}
+
+.system-chip .message-block-markdown {
+  -webkit-user-select: text;
+  user-select: text;
 }
 
 /* 深话题预告气泡：她"有想聊的话题"的前端专属提示，斜体 + 特殊强调色，
@@ -4874,6 +4881,7 @@ body.electron-chat-window.subtitle-web-host .compact-chat-surface-shell {
 
 .compact-chat-speech[data-speech-expanded="true"] .compact-chat-speech-line {
   opacity: 0;
+  pointer-events: none;
 }
 
 /* 换成三个点时旧话那层直接藏掉、不淡出：这时整行正从「让开」淡回条里，旧话再慢慢淡出就会在条里叠出一下。
@@ -4894,6 +4902,7 @@ body.electron-chat-window.subtitle-web-host .compact-chat-surface-shell {
   gap: 7px;
   padding-left: 2px;
   opacity: 0;
+  pointer-events: none;
   transition: opacity var(--nk-t-base) var(--compact-ease);
 }
 

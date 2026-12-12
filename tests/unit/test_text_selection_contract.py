@@ -332,12 +332,16 @@ def test_shared_foundation_stylesheets_declare_default_none_and_core_allowlist(
     [
         ("static/css/neko-ui.css", ".nk-selectable", "text"),
         ("frontend/react-neko-chat/src/styles.css", ".message-bubble", "text"),
+        ("frontend/react-neko-chat/src/styles.css", ".system-chip .message-block-text", "text"),
+        ("frontend/react-neko-chat/src/styles.css", ".system-chip .message-block-markdown", "text"),
         ("frontend/react-neko-chat/src/styles.css", ".compact-export-history-bubble", "text"),
         ("frontend/react-neko-chat/src/styles.css", '.compact-chat-speech[data-speech-expanded="true"] .compact-chat-speech-wrap', "text"),
         ("static/css/index.css", "#status-toast-text", "text"),
         ("static/css/toast_window.css", "#status-toast-text", "text"),
         ("static/css/toast_window.css", ".prominent-notice-body", "text"),
         ("static/css/minimized-chat-message.css", ".neko-minimized-message-frame .neko-minimized-message-copy", "text"),
+        ("static/css/memory_browser.css", ".chat-bubble", "text"),
+        ("static/css/memory_browser.css", ".memory-visit-facts", "text"),
         ("static/css/memory_browser.css", ".memory-visit-details-summary dd", "text"),
         ("static/css/memory_browser.css", ".memory-visit-line-text", "text"),
         ("static/css/memory_browser_history.css", ".chat-archive-row-id", "text"),
@@ -358,6 +362,8 @@ def test_shared_foundation_stylesheets_declare_default_none_and_core_allowlist(
         ("frontend/plugin-manager/src/views/CommissionDetail.vue", ".file-chip", "text"),
         ("frontend/plugin-manager/src/views/CommissionDetail.vue", ".trace-summary", "text"),
         ("frontend/plugin-manager/src/views/CommissionDetail.vue", ".diff-lines", "text"),
+        ("frontend/plugin-manager/src/views/CommissionDetail.vue", ".artifact-name", "text"),
+        ("frontend/plugin-manager/src/views/CommissionDetail.vue", ".artifact-caption", "text"),
         ("frontend/plugin-manager/src/components/runs/RunOutputReader.vue", ".json-line__tokens", "text"),
         ("frontend/plugin-manager/src/components/runs/RunOutputReader.vue", ".output-text", "text"),
         ("frontend/plugin-manager/src/components/runs/RunOutputReader.vue", ".output-link", "text"),
@@ -394,3 +400,15 @@ def test_business_copyable_regions_retain_explicit_user_select_text(
     assert any(val.startswith(expected_value) for val in values), (
         f"{rel_path}: selector `{selector}` must declare `user-select: {expected_value}`, found {values!r}"
     )
+
+
+def test_expanded_compact_speech_line_disables_pointer_events() -> None:
+    css = (ROOT / "frontend/react-neko-chat/src/styles.css").read_text(encoding="utf-8")
+    target = '.compact-chat-speech[data-speech-expanded="true"] .compact-chat-speech-line'
+    found = False
+    for selector_list, decls in _extract_css_rules(css, include_conditional=False):
+        if target in _split_top_level_selectors(selector_list):
+            if decls.get("pointer-events", "").startswith("none"):
+                found = True
+                break
+    assert found, f"{target} must set `pointer-events: none` so the first line of expanded speech can be drag-selected"

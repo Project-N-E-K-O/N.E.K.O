@@ -174,14 +174,35 @@ def test_chat_bubbles_and_markdown_headings_remain_selectable_under_default_none
                 <button id="bubble-btn" type="button"><span>Copy</span></button>
                 <div id="bubble-reactions" class="message-reactions"><span>❤️</span></div>
               </div>
+              <div class="system-chip" id="system-chip">
+                <span class="system-chip-time" id="system-chip-time">12:00</span>
+                <span class="system-chip-source" id="system-chip-source">Visit</span>
+                <div class="system-chip-content">
+                  <div class="message-block message-block-text message-block-text-plain" id="system-chip-plain">Visit diary quote line</div>
+                  <div class="message-block message-block-markdown" id="system-chip-md"><p id="system-chip-md-p">System markdown detail</p></div>
+                </div>
+              </div>
               <div class="compact-export-history-bubble" id="compact-bubble" role="button" tabindex="0">
                 Compact history bubble copy
               </div>
-              <div class="compact-chat-speech" id="compact-speech-collapsed" data-speech-expanded="false">
-                <span class="compact-chat-speech-wrap" id="compact-speech-collapsed-wrap">Collapsed marquee reply</span>
+              <div class="compact-chat-speech" id="compact-speech-collapsed" data-speech-expanded="false" style="position: relative; width: 320px; --compact-line: 24px;">
+                <span class="compact-chat-speech-label" aria-hidden="true"></span>
+                <span class="compact-chat-speech-view">
+                  <span class="compact-chat-speech-line"><span class="compact-chat-capsule-text">Collapsed marquee reply</span></span>
+                  <span class="compact-chat-speech-scroll">
+                    <span class="compact-chat-speech-wrap" id="compact-speech-collapsed-wrap">Collapsed marquee reply</span>
+                  </span>
+                </span>
               </div>
-              <div class="compact-chat-speech" id="compact-speech-expanded" data-speech-expanded="true">
-                <span class="compact-chat-speech-wrap" id="compact-speech-expanded-wrap">Expanded compact reply copy</span>
+              <div class="compact-chat-speech" id="compact-speech-expanded" data-speech-expanded="true" style="position: relative; width: 320px; --compact-line: 24px;">
+                <span class="compact-chat-speech-label" aria-hidden="true"></span>
+                <span class="compact-chat-speech-view">
+                  <span class="compact-chat-speech-line" id="compact-speech-expanded-line"><span class="compact-chat-capsule-text">Expanded compact reply copy</span></span>
+                  <span class="compact-chat-speech-scroll">
+                    <span class="compact-chat-speech-wrap" id="compact-speech-expanded-wrap">Expanded compact reply copy</span>
+                  </span>
+                </span>
+                <span class="compact-chat-speech-dots" aria-hidden="true"><i></i><i></i><i></i></span>
               </div>
             </div>
           </body>
@@ -201,6 +222,10 @@ def test_chat_bubbles_and_markdown_headings_remain_selectable_under_default_none
             "bubble_btn": "#bubble-btn",
             "bubble_btn_span": "#bubble-btn span",
             "bubble_reactions": "#bubble-reactions",
+            "system_chip_time": "#system-chip-time",
+            "system_chip_source": "#system-chip-source",
+            "system_chip_plain": "#system-chip-plain",
+            "system_chip_md_p": "#system-chip-md-p",
             "compact_bubble": "#compact-bubble",
             "compact_speech_collapsed": "#compact-speech-collapsed-wrap",
             "compact_speech_expanded": "#compact-speech-expanded-wrap",
@@ -211,6 +236,8 @@ def test_chat_bubbles_and_markdown_headings_remain_selectable_under_default_none
     assert styles["bubble_btn"] == "none"
     assert styles["bubble_btn_span"] == "none"
     assert styles["bubble_reactions"] == "none"
+    assert styles["system_chip_time"] == "none"
+    assert styles["system_chip_source"] == "none"
     assert styles["compact_speech_collapsed"] == "none"
 
     for key in (
@@ -218,25 +245,59 @@ def test_chat_bubbles_and_markdown_headings_remain_selectable_under_default_none
         "bubble_text",
         "md_heading",
         "md_paragraph",
+        "system_chip_plain",
+        "system_chip_md_p",
         "compact_bubble",
         "compact_speech_expanded",
     ):
         assert styles[key] == "text", f"{key} should remain selectable, got {styles[key]!r}"
 
+    hit_id = page.evaluate(
+        """() => {
+            const el = document.querySelector('#compact-speech-expanded-wrap');
+            const rect = el.getBoundingClientRect();
+            const hit = document.elementFromPoint(rect.left + 8, rect.top + rect.height / 2);
+            return hit ? hit.id : null;
+        }"""
+    )
+    assert hit_id == "compact-speech-expanded-wrap", f"Expanded first line should hit wrap, got {hit_id!r}"
+
     assert _drag_select_text(page, "#chat-panel-title") == ""
     assert "Hello from Neko" in _drag_select_text(page, "#bubble-text")
     assert "Markdown Heading" in _drag_select_text(page, "#md-heading")
+    assert "Visit diary quote" in _drag_select_text(page, "#system-chip-plain")
+    assert "System markdown" in _drag_select_text(page, "#system-chip-md-p")
     assert "Expanded compact reply" in _drag_select_text(page, "#compact-speech-expanded-wrap")
 
 
 @pytest.mark.frontend
-def test_legacy_memory_storage_toast_and_license_selection_contract(page: Page) -> None:
+def test_legacy_memory_storage_and_license_selection_contract(page: Page) -> None:
     page.set_content(
         """<!doctype html>
         <html>
           <body class="memory-browser-page">
             <h1 id="mem-title">Memory Browser</h1>
+            <div id="memory-chat-edit">
+              <div class="chat-item" data-role="ai">
+                <div class="chat-item-content">
+                  <div id="chat-speaker" class="chat-speaker">Neko</div>
+                  <div id="mem-ai-bubble" class="chat-bubble">Current AI conversation reply</div>
+                </div>
+              </div>
+              <div class="chat-item" data-role="human">
+                <div class="chat-item-content">
+                  <div id="mem-human-bubble" class="chat-bubble">Current user message</div>
+                </div>
+              </div>
+              <div class="chat-item" data-role="theater">
+                <div class="chat-item-content">
+                  <span id="theater-memo-label" class="memo-label">Theater</span>
+                  <div id="mem-theater-bubble" class="chat-bubble">Read-only theater transcript line</div>
+                </div>
+              </div>
+            </div>
             <h5 id="visit-sub" class="memory-visit-details-subtitle">Transcript</h5>
+            <p id="visit-facts" class="memory-visit-facts">Shared visit fact</p>
             <dl class="memory-visit-details-summary"><dt id="visit-dt">Peer</dt><dd id="visit-dd">NekoPeer</dd></dl>
             <div id="visit-line" class="memory-visit-line-text">Visit transcript text</div>
             <div id="archive-id" class="chat-archive-row-id">msg_12345</div>
@@ -248,9 +309,6 @@ def test_legacy_memory_storage_toast_and_license_selection_contract(page: Page) 
             <div id="lineage-snippet" class="lineage-snippet">Lineage snippet text</div>
             <div id="storage-path" class="storage-location-path">D:\\NekoData\\storage</div>
             <p id="storage-err" class="storage-location-error-text">Storage error detail</p>
-            <div id="toast-text" style="display:block"><span id="status-toast-text">Toast message</span></div>
-            <h3 id="notice-title" class="prominent-notice-title">Notice Heading</h3>
-            <div id="notice-body" class="prominent-notice-body">Important notice content</div>
             <article id="license-article" class="builtin-license-text">
               <h3 id="license-h3">YUI License Title</h3>
               <p id="license-p">Full license clause text</p>
@@ -263,16 +321,20 @@ def test_legacy_memory_storage_toast_and_license_selection_contract(page: Page) 
     page.add_style_tag(path=str(MEMORY_HISTORY_CSS))
     page.add_style_tag(path=str(MEMORY_IMPRINT_CSS))
     page.add_style_tag(path=str(STORAGE_CSS))
-    page.add_style_tag(path=str(TOAST_CSS))
     page.add_style_tag(path=str(EMOTE_CSS))
 
     styles = _computed_user_select(
         page,
         {
             "mem_title": "#mem-title",
+            "chat_speaker": "#chat-speaker",
+            "theater_memo_label": "#theater-memo-label",
             "visit_sub": "#visit-sub",
             "visit_dt": "#visit-dt",
-            "notice_title": "#notice-title",
+            "mem_ai_bubble": "#mem-ai-bubble",
+            "mem_human_bubble": "#mem-human-bubble",
+            "mem_theater_bubble": "#mem-theater-bubble",
+            "visit_facts": "#visit-facts",
             "visit_dd": "#visit-dd",
             "visit_line": "#visit-line",
             "archive_id": "#archive-id",
@@ -284,17 +346,19 @@ def test_legacy_memory_storage_toast_and_license_selection_contract(page: Page) 
             "lineage_snippet": "#lineage-snippet",
             "storage_path": "#storage-path",
             "storage_err": "#storage-err",
-            "status_toast": "#status-toast-text",
-            "notice_body": "#notice-body",
             "license_h3": "#license-h3",
             "license_p": "#license-p",
         },
     )
 
-    for key in ("mem_title", "visit_sub", "visit_dt", "notice_title"):
+    for key in ("mem_title", "chat_speaker", "theater_memo_label", "visit_sub", "visit_dt"):
         assert styles[key] == "none", f"{key} should be non-selectable, got {styles[key]!r}"
 
     for key in (
+        "mem_ai_bubble",
+        "mem_human_bubble",
+        "mem_theater_bubble",
+        "visit_facts",
         "visit_dd",
         "visit_line",
         "archive_id",
@@ -306,12 +370,58 @@ def test_legacy_memory_storage_toast_and_license_selection_contract(page: Page) 
         "lineage_snippet",
         "storage_path",
         "storage_err",
-        "status_toast",
-        "notice_body",
         "license_h3",
         "license_p",
     ):
         assert styles[key] == "text", f"{key} should remain selectable, got {styles[key]!r}"
+
+    assert _drag_select_text(page, "#mem-title") == ""
+    assert "Current AI conversation" in _drag_select_text(page, "#mem-ai-bubble")
+    assert "Current user message" in _drag_select_text(page, "#mem-human-bubble")
+    assert "Read-only theater" in _drag_select_text(page, "#mem-theater-bubble")
+
+
+@pytest.mark.frontend
+def test_toast_window_allows_toast_and_notice_body_selection(page: Page) -> None:
+    page.set_content(
+        """<!doctype html>
+        <html>
+          <body>
+            <div id="status-toast" class="show">
+              <span id="status-toast-text">Copyable status toast message</span>
+            </div>
+            <div id="prominent-notice-overlay" style="display: none;">
+              <div class="prominent-notice-dialog">
+                <div class="prominent-notice-header">
+                  <h3 id="notice-title" class="prominent-notice-title">Notice Heading</h3>
+                </div>
+                <div id="notice-body" class="prominent-notice-body">Important notice content</div>
+              </div>
+            </div>
+          </body>
+        </html>"""
+    )
+    page.add_style_tag(path=str(NEKO_UI_CSS))
+    page.add_style_tag(path=str(TOAST_CSS))
+
+    styles = _computed_user_select(
+        page,
+        {
+            "status_toast": "#status-toast-text",
+            "notice_title": "#notice-title",
+            "notice_body": "#notice-body",
+        },
+    )
+
+    assert styles["notice_title"] == "none"
+    assert styles["status_toast"] == "text"
+    assert styles["notice_body"] == "text"
+
+    assert "Copyable status toast" in _drag_select_text(page, "#status-toast-text")
+
+    page.evaluate("() => { document.getElementById('prominent-notice-overlay').style.display = 'flex'; }")
+    assert _drag_select_text(page, "#notice-title") == ""
+    assert "Important notice content" in _drag_select_text(page, "#notice-body")
 
 
 @pytest.mark.frontend

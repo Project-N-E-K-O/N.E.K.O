@@ -1329,6 +1329,6 @@ h2 { margin: 0 0 8px; font: var(--nk-type-row); letter-spacing: var(--nk-type-ro
 .artifact-preview img { max-width: 100%; max-height: 260px; object-fit: contain; display: block; }
 .artifact-missing { padding: 16px; text-align: center; }
 .artifact-meta { padding: 10px 12px; display: grid; gap: 4px; }
-.artifact-name { font-size: var(--nk-fs-sm); overflow-wrap: anywhere; }
-.artifact-caption { margin: 2px 0 0; font-size: var(--nk-fs-xs); color: var(--nk-ink-2); }
+.artifact-name { font-size: var(--nk-fs-sm); overflow-wrap: anywhere; -webkit-user-select: text; user-select: text; }
+.artifact-caption { margin: 2px 0 0; font-size: var(--nk-fs-xs); color: var(--nk-ink-2); -webkit-user-select: text; user-select: text; }
 </style>
