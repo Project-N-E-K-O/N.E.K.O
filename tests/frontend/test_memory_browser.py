@@ -1080,7 +1080,7 @@ def test_memory_browser_page_load(mock_page: Page, running_server: str, seed_mem
     recent_hints = mock_page.locator("#memory-panel-recent .memory-recent-hints p")
     expect(recent_hints).to_have_count(1)
     expect(recent_hints).to_have_text(
-        "刚刚结束的对话内容要稍等片刻才会载入，可以重新点击猫娘名称刷新。"
+        "刚结束的对话要稍等片刻才会载入，在角色列表里再选一次 TA 就能刷新"
     )
     expect(mock_page.locator('[data-i18n="memory.tip2"]')).to_have_count(0)
     expect(mock_page.get_by_text("可浏览与 TA 共同留下的印记")).to_have_count(0)
@@ -4610,8 +4610,9 @@ def test_memory_browser_tutorial_cascader_dark_mode_uses_readable_text(
                         '--memory-accent-foreground',
                         '--nk-surface-solid', '--nk-line', '--nk-line-strong', '--nk-ink', '--nk-ink-2', '--nk-primary-ink',
                     ].map(name => [name, token(name)])),
-                    triggerContrast: contrast(getComputedStyle(trigger).color, getComputedStyle(popup).backgroundColor),
-                    textContrast: contrast(token('--memory-text'), getComputedStyle(popup).backgroundColor),
+                    triggerContrast: contrast(getComputedStyle(trigger).color, getComputedStyle(trigger).backgroundColor),
+                    optionContrast: contrast(getComputedStyle(option).color, getComputedStyle(popup).backgroundColor),
+                    triggerBackground: getComputedStyle(trigger).backgroundColor,
                     theme: document.documentElement.getAttribute('data-theme'),
                     triggerColor: getComputedStyle(trigger).color,
                     popupBackground: getComputedStyle(popup).backgroundColor,
@@ -4659,9 +4660,10 @@ def test_memory_browser_tutorial_cascader_dark_mode_uses_readable_text(
     assert colors["columnBorder"] == tokens["--nk-line"]
     assert colors["triggerColor"] == tokens["--nk-ink"]
     assert colors["optionColor"] == tokens["--nk-ink-2"]
-    # "Readable" is measured, not assumed: text against the popup's own ground.
+    # "Readable" is measured, not assumed: each text against the opaque ground it stands on.
+    assert colors["triggerBackground"].startswith("rgb("), colors["triggerBackground"]
     assert colors["triggerContrast"] >= 4.5, colors["triggerContrast"]
-    assert colors["textContrast"] >= 4.5, colors["textContrast"]
+    assert colors["optionContrast"] >= 4.5, colors["optionContrast"]
 
 
 @pytest.mark.frontend
@@ -8974,6 +8976,24 @@ def test_memory_browser_imprint_page_nav_marks_the_section_that_was_picked(
     scrolled_to(reach)
     assert marked() == [False, True, False]
 
+    # with a letter longer than the window, a taller window leaves less to scroll and the browser pulls the page up:
+    # nobody scrolled, the mark stays
+    letter = panel.locator('[data-imprint-sec="letter"]')
+    letter.evaluate("section => { section.style.minHeight = '700px'; }")
+    nav.nth(1).click()
+    room = "node => node.scrollHeight - node.clientHeight"
+    long_reach = scroller.evaluate(room)
+    scrolled_to(long_reach)
+    mock_page.set_viewport_size({"width": 1440, "height": 1000})
+    scrolled_to(long_reach - 100)
+    assert scroller.evaluate(room) == long_reach - 100
+    mock_page.wait_for_timeout(200)
+    assert marked() == [False, True, False]
+    letter.evaluate("section => { section.style.minHeight = ''; }")
+    mock_page.set_viewport_size({"width": 1440, "height": 900})
+    nav.nth(1).click()
+    scrolled_to(reach)
+
     # the reader scrolling the page takes the mark back to where the page is: up at the letter, down at the trail
     box = scroller.bounding_box()
     mock_page.mouse.move(box["x"] + box["width"] / 2, box["y"] + box["height"] / 2)
@@ -9052,6 +9072,159 @@ def test_memory_browser_imprint_repaint_out_of_sight_keeps_the_reading_places(
     assert letter.evaluate("page => page.scrollTop") == 420
     hide_repaint_show("letter")
     assert letter.evaluate("page => page.scrollTop") == 420
+
+
+@pytest.mark.frontend
+def test_memory_browser_picking_the_same_role_again_refreshes_without_losing_the_place(
+    mock_page: Page, running_server: str, seed_memory_file,
+):
+    """The role list doubles as a refresh: the data is fetched again, the reader stays on the page and at the line they were on."""
+    _install_ready_memory_browser_routes(mock_page, seed_memory_file)
+    mock_page.route("**/api/memory/star_map/**", lambda route: route.fulfill(json=_star_map_payload()))
+    mock_page.emulate_media(reduced_motion="reduce")
+    mock_page.set_viewport_size({"width": 1240, "height": 700})
+    mock_page.goto(f"{running_server}/memory_browser", wait_until="networkidle")
+    panel = mock_page.locator("#memory-panel-imprint")
+    expect(panel.locator(".starmap-canvas")).to_be_visible(timeout=10_000)
+    _turn_imprint_page(mock_page, "letter")
+    scroller = panel.locator(".imprint-letter-scroll")
+    scroller.evaluate("node => { node.scrollTop = 150; }")
+    mock_page.evaluate("() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done)))")
+    panel.locator(".imprint-page-letter").evaluate("page => { page.dataset.stale = '1'; }")
+
+    _open_role_list(mock_page)
+    with mock_page.expect_response("**/api/memory/overview/**"):
+        mock_page.locator("#memory-file-list .cat-btn", has_text="测试猫娘").click()
+    expect(panel.locator(".imprint-page-letter:not([data-stale])")).to_be_visible(timeout=10_000)
+    mock_page.wait_for_load_state("networkidle")
+    expect(panel).to_have_attribute("data-imprint-page", "letter")
+    assert scroller.evaluate("node => node.scrollTop") == 150
+
+
+@pytest.mark.frontend
+def test_memory_browser_imprint_page_on_its_way_out_is_closed_to_the_keyboard(
+    mock_page: Page, running_server: str, seed_memory_file,
+):
+    """While the old page fades, Tab must not walk into it: it is hidden a moment later and would take the focus with it."""
+    _install_ready_memory_browser_routes(mock_page, seed_memory_file)
+    mock_page.emulate_media(reduced_motion="no-preference")
+    mock_page.goto(f"{running_server}/memory_browser", wait_until="networkidle")
+    _turn_imprint_page(mock_page, "letter")
+    panel = mock_page.locator("#memory-panel-imprint")
+
+    # asked in the page, in the same breath as the turn: the fade has only begun
+    closed = """() => Object.fromEntries(Array.from(document.querySelectorAll('#memory-panel-imprint > .imprint-page'))
+        .map(page => [page.dataset.imprintPageName, page.inert]))"""
+    turning = panel.evaluate(
+        f"""panel => {{
+            panel.querySelector('[data-imprint-go="map"]').click();
+            return [panel.classList.contains('is-turning'), ({closed})()];
+        }}"""
+    )
+    assert turning == [True, {"map": False, "letter": True}]
+    # turned back before the first turn was over: the letter takes the keyboard again
+    panel.locator('[data-imprint-go="letter"]').evaluate("word => word.click()")
+    assert mock_page.evaluate(closed) == {"map": True, "letter": False}
+    expect(panel).to_have_attribute("data-imprint-page", "letter")
+    expect(panel.locator("#memory-keepsake-export-btn, .imprint-letter-scroll button").first).to_be_visible()
+
+
+@pytest.mark.frontend
+def test_memory_browser_imprint_repaint_gives_the_focus_back(
+    mock_page: Page, running_server: str, seed_memory_file,
+):
+    """A background refresh builds the panel anew: whatever had the focus in it gets it back, or its nearest stand-in does."""
+    _install_ready_memory_browser_routes(mock_page, seed_memory_file)
+    mock_page.route("**/api/memory/star_map/**", lambda route: route.fulfill(json=_star_map_payload()))
+    mock_page.emulate_media(reduced_motion="reduce")
+    mock_page.goto(f"{running_server}/memory_browser", wait_until="networkidle")
+    panel = mock_page.locator("#memory-panel-imprint")
+    expect(panel.locator(".starmap-canvas")).to_be_visible(timeout=10_000)
+
+    def repaint() -> None:
+        panel.evaluate("panel => { panel.querySelector('.imprint-page').dataset.stale = '1'; }")
+        mock_page.evaluate("() => window.dispatchEvent(new Event('localechange'))")
+        expect(panel.locator("[data-stale]")).to_have_count(0)
+
+    # a button of the open row in the list: the row itself, still open, takes it
+    action = panel.locator(".cluster-page-item.is-current button:not(.cluster-page-row)").first
+    action.focus()
+    expect(action).to_be_focused()
+    repaint()
+    expect(panel.locator(".cluster-page-item.is-current .cluster-page-row")).to_be_focused()
+    # something with no name of its own (a legend entry): the word of this page in the switch
+    panel.locator(".starmap-legend-pill").nth(1).focus()
+    repaint()
+    expect(panel.locator('[data-imprint-go="map"]')).to_be_focused()
+    # a button with an id: the same button
+    _turn_imprint_page(mock_page, "letter")
+    note = panel.locator("#memory-generate-note-btn")
+    note.focus()
+    repaint()
+    expect(note).to_be_focused()
+    # the focus is somewhere else on the page: a repaint leaves it there
+    mock_page.locator("#memory-tab-history").focus()
+    repaint()
+    expect(mock_page.locator("#memory-tab-history")).to_be_focused()
+
+
+@pytest.mark.frontend
+def test_memory_browser_narrow_bar_keeps_two_rows_and_reads_in_the_order_it_shows(
+    mock_page: Page, running_server: str, seed_memory_file,
+):
+    """However long her name is, it is cut in its own cell; Tab follows what is on screen in both layouts of the bar."""
+    long_name = "这是一个长到一行怎么也放不下只好截断的角色名字" * 2
+    _install_ready_memory_browser_routes(
+        mock_page, seed_memory_file, recent_files=[f"recent_{long_name}.json"], current_catgirl=long_name,
+    )
+    mock_page.set_viewport_size({"width": 720, "height": 560})
+    mock_page.goto(f"{running_server}/memory_browser", wait_until="networkidle")
+    who = mock_page.locator("#memory-role-panel-trigger")
+    manage = mock_page.locator("#memory-manage-trigger")
+    tabs = mock_page.locator("#memory-view-tabs")
+    expect(mock_page.locator("#memory-compact-current-role-name")).to_have_text(long_name, timeout=10_000)
+
+    def middle(locator) -> float:
+        box = locator.bounding_box()
+        return box["y"] + box["height"] / 2
+
+    def walk(steps: int) -> list:
+        who.focus()
+        seen = []
+        for _ in range(steps):
+            mock_page.keyboard.press("Tab")
+            seen.append(mock_page.evaluate("() => document.activeElement.id"))
+        return seen
+
+    assert abs(middle(who) - middle(manage)) <= 1
+    assert tabs.bounding_box()["y"] >= who.bounding_box()["y"] + who.bounding_box()["height"]
+    assert who.bounding_box()["x"] + who.bounding_box()["width"] <= manage.bounding_box()["x"]
+    assert walk(2) == ["memory-manage-trigger", "memory-tab-imprint"]
+
+    mock_page.set_viewport_size({"width": 1240, "height": 700})
+    assert abs(middle(who) - middle(tabs)) <= 4 and abs(middle(who) - middle(manage)) <= 4
+    seen = walk(6)
+    assert seen[0] == "memory-tab-imprint"
+    assert all(step.startswith("memory-tab-") for step in seen[:seen.index("memory-manage-trigger")])
+
+
+@pytest.mark.frontend
+def test_memory_browser_export_icon_stands_still_with_reduced_motion(
+    mock_page: Page, running_server: str, seed_memory_file,
+):
+    """The waiting icon turns for ever: with reduced motion it has to stop, not to turn a thousand times a second."""
+    _install_ready_memory_browser_routes(mock_page, seed_memory_file)
+    mock_page.goto(f"{running_server}/memory_browser")
+    trigger = mock_page.locator("#memory-export-logs-trigger")
+    for motion, turning in (("no-preference", True), ("reduce", False)):
+        mock_page.emulate_media(reduced_motion=motion)
+        name = trigger.evaluate(
+            """button => {
+                button.dataset.exportState = 'pending';
+                return getComputedStyle(button, '::before').animationName;
+            }"""
+        )
+        assert (name != "none") is turning, (motion, name)
 
 
 @pytest.mark.frontend
@@ -10278,6 +10451,51 @@ def test_memory_browser_star_map_leaves_an_upright_swipe_to_a_page_that_has_to_s
 
 
 @pytest.mark.frontend
+def test_memory_browser_star_map_drag_belongs_to_the_first_finger(
+    mock_page: Page, running_server: str, seed_memory_file,
+):
+    """A second finger on the canvas neither ends the first one's drag nor picks a star when it is lifted."""
+    _install_ready_memory_browser_routes(mock_page, seed_memory_file)
+    payload = _star_map_payload()
+    mock_page.route("**/api/memory/star_map/**", lambda route: route.fulfill(json=payload))
+    mock_page.set_viewport_size({"width": 1280, "height": 900})
+    mock_page.emulate_media(reduced_motion="reduce")
+    mock_page.add_init_script(STAR_FRAMES_PROBE)
+    mock_page.goto(f"{running_server}/memory_browser", wait_until="networkidle")
+    canvas = mock_page.locator(".starmap-canvas")
+    mock_page.wait_for_function("n => window.starFrames.at(-1)?.length === n", arg=len(payload["points"]))
+    _settle_star_map(mock_page)
+    picked = mock_page.locator(SELECTED_MEMORY).inner_text()
+    other = next(i for i, point in enumerate(payload["points"]) if point["text"] != picked and i > 3)
+
+    def finger(kind: str, primary: bool, x: float, y: float) -> None:
+        canvas.evaluate(
+            """(canvas, [kind, primary, x, y]) => {
+                const box = canvas.getBoundingClientRect();
+                canvas.dispatchEvent(new PointerEvent(kind, {
+                    pointerId: primary ? 7 : 8, isPrimary: primary, pointerType: 'touch', bubbles: true, cancelable: true,
+                    clientX: box.left + x, clientY: box.top + y,
+                }));
+            }""",
+            [kind, primary, x, y],
+        )
+
+    start = mock_page.evaluate("window.starFrames.at(-1)[0]")
+    finger("pointerdown", True, 300, 300)
+    finger("pointermove", True, 340, 300)
+    star_x, star_y = mock_page.evaluate("window.starFrames.at(-1)")[other]
+    finger("pointerdown", False, star_x, star_y)
+    finger("pointermove", False, star_x + 90, star_y + 90)
+    finger("pointerup", False, star_x, star_y)
+    finger("pointercancel", False, star_x, star_y)
+    finger("pointermove", True, 380, 300)
+    finger("pointerup", True, 380, 300)
+    end = mock_page.evaluate("window.starFrames.at(-1)[0]")
+    assert end[0] - start[0] == pytest.approx(80, abs=1) and end[1] - start[1] == pytest.approx(0, abs=1)
+    expect(mock_page.locator(SELECTED_MEMORY)).to_have_text(picked)
+
+
+@pytest.mark.frontend
 def test_memory_browser_star_map_camera_finishes_when_a_swipe_that_stopped_it_is_taken_over(
     mock_page: Page, running_server: str, seed_memory_file,
 ):
@@ -10300,7 +10518,7 @@ def test_memory_browser_star_map_camera_finishes_when_a_swipe_that_stopped_it_is
             """(canvas, [kind, across]) => {
                 const box = canvas.getBoundingClientRect();
                 canvas.dispatchEvent(new PointerEvent(kind, {
-                    pointerId: 7, pointerType: 'touch', bubbles: true, cancelable: true,
+                    pointerId: 7, pointerType: 'touch', isPrimary: true, bubbles: true, cancelable: true,
                     clientX: box.left + box.width / 2 + across, clientY: box.top + box.height * 0.6,
                 }));
             }""",
@@ -10322,7 +10540,7 @@ def test_memory_browser_star_map_camera_finishes_when_a_swipe_that_stopped_it_is
             const canvas = document.querySelector('.starmap-canvas');
             const box = canvas.getBoundingClientRect();
             const finger = (kind, across) => canvas.dispatchEvent(new PointerEvent(kind, {
-                pointerId: 7, pointerType: 'touch', bubbles: true, cancelable: true,
+                pointerId: 7, pointerType: 'touch', isPrimary: true, bubbles: true, cancelable: true,
                 clientX: box.left + box.width / 2 + across, clientY: box.top + box.height * 0.6,
             }));
             const start = window.starFrames.at(-1)[0][0];

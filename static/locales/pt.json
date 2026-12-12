@@ -2672,7 +2672,7 @@
         "chatHistory": "Histórico de bate-papo",
         "save": "Salvar",
         "clear": "Claro",
-        "tip1": "As conversas encerradas recentemente levarão um momento para carregar. Você pode clicar no nome do neko novamente para atualizar.",
+        "tip1": "As conversas recém-encerradas demoram um momento para carregar; para atualizar, escolha o personagem novamente na lista de personagens",
         "noFiles": "Nenhum arquivo",
         "loadFailed": "Falha no carregamento",
         "noChatContent": "Nenhum conteúdo de bate-papo",

@@ -2758,9 +2758,11 @@ body.is-memory-switch-confirming .editor::after {
         transition-duration: 0ms;
     }
 
+    /* 转圈是无限循环的，样式库在减少动效时只压短每一圈，会变成闪：这里直接停住，状态看图标和字 */
     #memory-export-logs-trigger[data-export-state="pending"]::before {
-        animation-duration: 1.4s;
-    }}
+        animation: none;
+    }
+}
 
 #memory-visit-discard-unreadable {
     align-self: flex-start;
@@ -2886,7 +2888,6 @@ body.memory-browser-page .memory-bar {
     position: relative;
     display: flex;
     flex: none;
-    flex-wrap: wrap;
     align-items: center;
     column-gap: var(--nk-s-6);
     min-height: 56px;
@@ -3315,12 +3316,22 @@ body.memory-browser-page .memory-side-body {
         --memory-page-inline: var(--nk-s-6);
     }
 
+    /* 用网格分两行，不靠折行：名字再长也只在自己那一格里截断，挤不走「记忆管理」。
+       键盘按看到的顺序走（她、「记忆管理」、四个页签），模板里的顺序是给一行排的时候用的 */
     body.memory-browser-page .memory-bar {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr) auto;
+        reading-flow: grid-rows;
         padding-top: var(--nk-s-1);
     }
 
+    body.memory-browser-page .memory-her-id {
+        justify-self: start;
+        max-width: 100%;
+    }
+
     body.memory-browser-page .memory-view-tabs {
-        flex: 1 0 100%;
+        grid-column: 1 / -1;
         order: 3;
     }
 

@@ -1878,7 +1878,9 @@
         };
         scroller.addEventListener('scroll', function () {
             if (letterReading.section) {
-                // 往点中的那一节去的一路上、到了以后，标的都是它；离它越来越远就是人自己在滚了，交回按滚动位置判
+                // 往点中的那一节去的一路上、到了以后，标的都是它；离它越来越远就是人自己在滚了，交回按滚动位置判。
+                // 窗口变高时能滚的变少，停在底部的会被浏览器往上收一截，那不是人滚的：要去的地方也跟着收到新的底部
+                picked.top = Math.min(picked.top, Math.max(0, scroller.scrollHeight - scroller.clientHeight));
                 const gap = Math.abs(scroller.scrollTop - picked.top);
                 if (gap > picked.gap + 1) letterReading.section = '';
                 else picked.gap = gap;
@@ -2006,6 +2008,13 @@
         });
     }
 
+    // 键盘只走得进要去的那一页：前一页开始淡出就已经走不进去了（它一藏，走进去的焦点就没处落）。
+    function keepKeyboardOnPage(panel, page) {
+        panel.querySelectorAll(':scope > .imprint-page').forEach(function (node) {
+            node.inert = node.getAttribute('data-imprint-page-name') !== page;
+        });
+    }
+
     // 换页。整页换整页只动不透明度：前一页先退，退完后一页再进，中间不重叠；减少动效时直接换。
     // 小切换上的标记马上跟过去；moveFocus：焦点留在小切换上这一页的那个词上（就是被点的那一个）。
     function setImprintPage(page, moveFocus) {
@@ -2015,6 +2024,7 @@
         markImprintSwitch(panel, page);
         const word = moveFocus ? imprintSwitchItem(panel, page) : null;
         if (word) word.focus({ preventScroll: true });
+        keepKeyboardOnPage(panel, page);
         const show = function (fadeIn) {
             panel.classList.remove('is-turning');
             panel.setAttribute('data-imprint-page', page);
@@ -2046,11 +2056,13 @@
             starMapView = unmountStarMap();
             unmountStarMap = null;
         }
-        // 重画以前焦点在小切换的哪个词上：重画以后放回去
-        const focused = document.activeElement && document.activeElement.closest
-            ? document.activeElement.closest('#memory-panel-imprint > .imprint-switch > [data-imprint-go]')
-            : null;
-        const focusedPage = focused ? focused.getAttribute('data-imprint-go') : '';
+        // 重画以前焦点在面板里的什么上（不在面板里就不管）：重画以后放回去。
+        // 小切换的词、有 id 的按钮认原来那一个；清单里的认现在选中的那一行；别的、或者原来那个没有了点不了了，给小切换上这一页的词。
+        const active = document.activeElement;
+        const hadFocus = Boolean(active && active !== panel && panel.contains(active));
+        const focusedWord = hadFocus ? active.getAttribute('data-imprint-go') : null;
+        const focusedId = hadFocus ? active.id : '';
+        clusterPageView.refocus = hadFocus && Boolean(active.closest('.cluster-page-body'));
         window.clearTimeout(setImprintPage.timer);
         panel.classList.remove('is-turning');
         releaseImprintPanel();
@@ -2094,7 +2106,7 @@
         panel.appendChild(mapPage);
         panel.appendChild(letter.node);
         markImprintSwitch(panel, page);
-        if (focusedPage) imprintSwitchItem(panel, focusedPage).focus({ preventScroll: true });
+        keepKeyboardOnPage(panel, page);
         // 小切换现在多宽告诉样式表：窗口窄的时候第二页的页内导航和它排在同一行，照这个数给它让出位置。
         watchImprintSize(pages, function () {
             panel.style.setProperty('--imprint-switch-width', pages.offsetWidth + 'px');
@@ -2114,6 +2126,14 @@
         };
         spread.mountInto();
         settleImprintPages();
+        clusterPageView.refocus = false;
+        if (hadFocus && focusedId && !panel.contains(document.activeElement)) {
+            const same = document.getElementById(focusedId);
+            if (same) same.focus({ preventScroll: true });
+        }
+        if (hadFocus && !panel.contains(document.activeElement)) {
+            imprintSwitchItem(panel, focusedWord || page).focus({ preventScroll: true });
+        }
     }
 
     function renderImprintPanel() {
@@ -3613,15 +3633,18 @@
 
         window.addEventListener('neko:memory-character-selected', function (evt) {
             const catName = (evt && evt.detail && evt.detail.catName) ? String(evt.detail.catName) : '';
+            // 在列表里再选一次同一位是刷新：数据重新取，人还停在原来那一页、原来读到的地方
+            if (catName !== activeCharacter) {
+                clusterPageView.key = '';
+                imprintPage = '';
+                letterReading.at = 0;
+                letterReading.section = '';
+                mapReadingAt = 0;
+            }
             activeCharacter = catName;
             overviewData = null;
             starMapData = null;
             starMapFailed = false;
-            clusterPageView.key = '';
-            imprintPage = '';
-            letterReading.at = 0;
-            letterReading.section = '';
-            mapReadingAt = 0;
             snapshotsList = [];
             relatedCheckContext = null;
             searchRequestId += 1;

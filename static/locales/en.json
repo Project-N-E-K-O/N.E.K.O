@@ -2672,7 +2672,7 @@
         "chatHistory": "Chat History",
         "save": "Save",
         "clear": "Clear",
-        "tip1": "Recently ended conversations will take a moment to load. You can click the neko name again to refresh.",
+        "tip1": "Recently ended conversations take a moment to load; pick the character again in the character list to refresh",
         "noFiles": "No files",
         "loadFailed": "Load failed",
         "noChatContent": "No chat content",

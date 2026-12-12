@@ -892,7 +892,9 @@
         }
 
         // Mouse interactions
+        // 星图只认一根手指（鼠标、笔本来就只有一个）：另外落下来的手指不拖、不选，也结束不了正在拖的那一根
         canvas.addEventListener('pointerdown', function (ev) {
+            if (!ev.isPrimary) return;
             isDragging = true;
             dragMoved = false;
             dragStartX = ev.clientX;
@@ -903,6 +905,7 @@
         });
 
         canvas.addEventListener('pointermove', function (ev) {
+            if (!ev.isPrimary) return;
             if (isDragging) {
                 const dx = ev.clientX - dragStartX;
                 const dy = ev.clientY - dragStartY;
@@ -941,6 +944,7 @@
         });
 
         canvas.addEventListener('pointerup', function (ev) {
+            if (!ev.isPrimary) return;
             const wasDrag = dragMoved;
             isDragging = false;
             dragMoved = false;
@@ -953,7 +957,8 @@
         // 手势被浏览器收走了（窗口窄、星图和清单上下排的时候，手指在画布上竖着滑是滚那一页）：
         // 这一下不算拖动。镜头原来跟着选中的那颗星的，直接放到它该在的地方（拖动可能打断了正在走的镜头，不停在半路）；
         // 原来是人自己摆的视角，把跟着手指挪过的那一点放回去。
-        canvas.addEventListener('pointercancel', function () {
+        canvas.addEventListener('pointercancel', function (ev) {
+            if (!ev.isPrimary) return;
             if (dragMoved) {
                 tracking = dragOrigTracking;
                 if (tracking) {
@@ -968,7 +973,8 @@
             draw();
         });
 
-        canvas.addEventListener('pointerleave', function () {
+        canvas.addEventListener('pointerleave', function (ev) {
+            if (!ev.isPrimary) return;
             isDragging = false;
             hoveredUid = null;
             tooltip.hidden = true;
