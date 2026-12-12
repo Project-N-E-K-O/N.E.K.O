@@ -1019,13 +1019,17 @@ async def test_a_path_on_a_drive_but_from_nowhere_in_particular_is_not_taken(dsh
 @pytest.mark.parametrize("windows", [True, False])
 @pytest.mark.parametrize("argument", [
     "good", "good@1.2", "@scope/good@^1", "good@latest", "--save-exact", "mine@file:C:/x", "file:\\\\server\\share\\x",
-    "//server/share/x", "github:someone/thing",
+    "//server/share/x", "github:someone/thing", "mine@file://server/share/x", "\\\\?\\C:\\x", "link:\\\\server\\share",
 ])
 def test_what_says_where_it_is_or_is_no_path_is_taken(argument: str, windows: bool) -> None:
     assert not plugins_module._unplaced(argument, windows=windows)
 
 
-@pytest.mark.parametrize("argument", ["/mine", "\\mine", "file:/mine", "link:\\mine", "mine@file:/x", "@a/mine@/x"])
+@pytest.mark.parametrize("argument", [
+    "/mine", "\\mine", "file:/mine", "link:\\mine", "mine@file:/x", "@a/mine@/x",
+    # Two slashes, but no share behind a server: no more a place than one.
+    "//server", "///mine", "\\\\server", "\\\\server\\", "file://server", "mine@link:\\\\server\\", "//server//share",
+])
 def test_a_path_from_the_root_of_no_drive_in_particular_is_taken_only_where_there_are_no_drives(argument: str) -> None:
     assert plugins_module._unplaced(argument, windows=True)
     assert not plugins_module._unplaced(argument, windows=False)

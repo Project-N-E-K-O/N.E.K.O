@@ -85,8 +85,9 @@ _ADDING_COMMANDS = ("add", "install", "i")
 _UNPLACED = re.compile(
     r"(?:[^\s:]+@)?(?:(?:file|link):)?(?:[A-Za-z]:(?![/\\])|~)|[^\s:]+@(?:(?:file|link):(?![/\\]|[A-Za-z]:[/\\])|\.)"
 )
-# On Windows also one from the root of whatever drive is current: a slash in front, not two (as of a share).
-_ROOTED = re.compile(r"(?:[^\s:]+@)?(?:(?:file|link):)?[/\\](?![/\\])")
+# On Windows also one from the root of whatever drive is current: a slash in front, unless it is the first of two
+# that a server and its share follow (``\\server\share``).
+_ROOTED = re.compile(r"(?:[^\s:]+@)?(?:(?:file|link):)?[/\\](?![/\\][^/\\]+[/\\][^/\\])")
 # A name given to what follows it (``mine@file:/x``, ``mine@npm:other``): what the package is installed as.
 _ALIAS = re.compile(r"((?:@[^\s/@]+/)?[^\s/@:]+)@(?![0-9A-Za-z^~*][0-9A-Za-z.^~*+_-]*$)")
 _RELATIVE = re.compile(r"(file:|link:)(?![/\\]|[A-Za-z]:)(.+)|()(\.{1,2}(?:[/\\].*)?)")
