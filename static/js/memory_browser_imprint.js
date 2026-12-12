@@ -866,9 +866,10 @@
     }
 
     // 抽屉里的「忘掉这条源头记忆」：点了原地换成一句话加「取消」「确认遗忘」，确认了才真的忘。
+    // 抽屉里可能不止一条源头记忆，各有各的「忘掉」：一次只让一个在路上，不然先回来的那次刷新会把后一条照旧列着
+    let lineageForgetting = false;
     function renderLineageForget(fact, target) {
         const host = el('div', { className: 'memory-card-actions lineage-forget' });
-        let busy = false;
         const showButton = function (refocus) {
             host.textContent = '';
             const button = nkButton('danger', tr('memory.lineageForgetRootFact', '忘掉这条源头记忆'), {
@@ -883,15 +884,15 @@
             host.appendChild(renderForgetConfirm('lineage', function () {
                 showButton(true);
             }, async function () {
-                if (busy) return;
-                busy = true;
+                if (lineageForgetting) return;
+                lineageForgetting = true;
                 const targetChar = activeCharacter;
                 const opened = lineageRequestId;
                 const ok = await postMutation('/api/memory/fact/archive', {
                     character_name: targetChar,
                     fact_id: fact.id,
                 }, tr('memory.lineageRootForgottenToast', '已忘掉源头事件'));
-                busy = false;
+                lineageForgetting = false;
                 const drawer = document.getElementById('memory-lineage-drawer');
                 if (ok) {
                     // 等结果的时候人可能关了抽屉、看了别的一条、换了角色：忘掉已经成了，但不把抽屉再打开、不抢焦点
@@ -3129,7 +3130,8 @@
                         ? { character_name: targetChar, reflection_id: relItem.id, decision: 'forget' }
                         : { character_name: targetChar, fact_id: relItem.id });
                 const ok = await postMutation(ep, payload, tr('memory.forgottenToast', '已遗忘该条记忆'));
-                if (targetChar !== activeCharacter || !relatedCheckContext) return ok;
+                // 等结果的时候可能已经换成另一条带出来的那一份了：那一份的确认不归这里管
+                if (targetChar !== activeCharacter || relatedCheckContext !== context) return ok;
                 relatedCheckContext.forgetting = '';
                 if (ok) {
                     relatedCheckContext.items = relatedCheckContext.items.filter(function (x) {
@@ -3282,7 +3284,10 @@
                     nkButton('ghost', tr('memory.cancelSwitch', '取消'), {
                         size: 'sm',
                         'data-profile-focus': 'act:' + key + ':edit-cancel',
-                        onClick: function () { setEntryMode('', 'act:' + key + ':edit'); },
+                        onClick: function () {
+                            // 正在保存的时候退不出去：退出去再改一次，前一次保存回来会把新写的关掉
+                            if (!listState.busy) setEntryMode('', 'act:' + key + ':edit');
+                        },
                     }),
                 ]),
             ]));
@@ -4768,21 +4773,29 @@
 
         window.addEventListener('neko:memory-character-selected', function (evt) {
             const catName = (evt && evt.detail && evt.detail.catName) ? String(evt.detail.catName) : '';
-            // 在列表里再选一次同一位是刷新：数据重新取，人还停在原来那一页、原来读到的地方
-            if (catName !== activeCharacter) {
-                clusterPageView.key = '';
-                imprintPage = '';
-                letterReading.at = 0;
-                letterReading.section = '';
-                mapReadingAt = 0;
-                relatedCheckContext = null;
-                relatedRequestId += 1;
-                searchRequestId += 1;
-                searchQuery = '';
-                searchResults = null;
-                searchPending = false;
-                searchError = '';
+            if (catName && catName === activeCharacter) {
+                // 在列表里再选一次同一位是刷新：新的一份取到了再换上，在那以前照旧摆着。
+                // 停在哪一页、读到哪、选中哪颗星、改到一半的字，都不动。停在出错那一页时和按「重试」一样
+                const failed = Boolean(overviewError);
+                fetchOverview(catName);
+                if (failed) {
+                    renderImprintPanel();
+                    renderProfilePanel();
+                }
+                return;
             }
+            clusterPageView.key = '';
+            imprintPage = '';
+            letterReading.at = 0;
+            letterReading.section = '';
+            mapReadingAt = 0;
+            relatedCheckContext = null;
+            relatedRequestId += 1;
+            searchRequestId += 1;
+            searchQuery = '';
+            searchResults = null;
+            searchPending = false;
+            searchError = '';
             activeCharacter = catName;
             overviewData = null;
             starMapData = null;

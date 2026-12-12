@@ -9096,6 +9096,8 @@ def test_memory_browser_picking_the_same_role_again_refreshes_without_losing_the
     mock_page.goto(f"{running_server}/memory_browser", wait_until="networkidle")
     panel = mock_page.locator("#memory-panel-imprint")
     expect(panel.locator(".starmap-canvas")).to_be_visible(timeout=10_000)
+    panel.locator(".starmap-legend-pill").nth(2).click()
+    picked = mock_page.locator(SELECTED_MEMORY).inner_text()
     _turn_imprint_page(mock_page, "letter")
     scroller = panel.locator(".imprint-letter-scroll")
     scroller.evaluate("node => { node.scrollTop = 150; }")
@@ -9109,6 +9111,8 @@ def test_memory_browser_picking_the_same_role_again_refreshes_without_losing_the
     mock_page.wait_for_load_state("networkidle")
     expect(panel).to_have_attribute("data-imprint-page", "letter")
     assert scroller.evaluate("node => node.scrollTop") == 150
+    _turn_imprint_page(mock_page, "map")
+    expect(mock_page.locator(SELECTED_MEMORY)).to_have_text(picked)
 
 
 @pytest.mark.frontend
@@ -10295,6 +10299,9 @@ def test_memory_browser_profile_answer_is_counted_once_when_it_has_left_the_queu
     with mock_page.expect_response("**/api/memory/overview/**"):
         reload["parked"].pop(0).fulfill(json=overview)
     mock_page.evaluate("() => new Promise(done => setTimeout(done, 100))")
+    # painted once more (the window gets wide again) while the newer one is still out
+    mock_page.set_viewport_size({"width": 1240, "height": 800})
+    expect(mock_page.locator(f"{PROFILE} .profile-health-chip")).to_be_hidden()
     expect(_ask_progress(mock_page)).to_have_text("第 2 件，共 2 件")
     expect(edit).to_be_disabled()
     reload["mode"] = "serve"
@@ -10337,6 +10344,18 @@ def test_memory_browser_profile_refresh_is_not_a_new_start(
         mock_page.locator("#memory-file-list .cat-btn", has_text="测试猫娘").click()
     expect(_ask_progress(mock_page)).to_have_text("第 2 件，共 3 件")
     expect(title).to_contain_text("猜想 2")
+
+    # An edit that has not been saved outlives the refresh as well.
+    _open_profile_list(mock_page, "about_you")
+    row = _expand_profile_row(mock_page, "最近改喝燕麦拿铁")
+    row.get_by_role("button", name="修改", exact=True).click()
+    row.locator("textarea").fill("写到一半")
+    _open_role_list(mock_page)
+    with mock_page.expect_response("**/api/memory/overview/**"):
+        mock_page.locator("#memory-file-list .cat-btn", has_text="测试猫娘").click()
+    mock_page.wait_for_load_state("networkidle")
+    expect(row.locator("textarea")).to_have_value("写到一半")
+    row.get_by_role("button", name="取消", exact=True).click()
 
     # A found memory is unpinned: the search runs again, its row stays open.
     _open_profile_list(mock_page, "about_you")
@@ -10408,10 +10427,14 @@ def test_memory_browser_profile_older_requests_give_way(
     mock_page.evaluate("() => new Promise(done => setTimeout(done, 50))")
     expect(banner).to_contain_text("后改的那一条带出来的")
 
-    # Saved, then away to another role and back, and the same row opened for another edit: the old save leaves it alone.
+    # While a save is on its way the edit cannot be left, so nothing newer can be written over it.
     hold["on"] = True
-    edit("about_you", "最近改喝热可可", "第一次的写法")
+    saving = edit("about_you", "最近改喝热可可", "第一次的写法")
     _wait_until_parked(mock_page, hold)
+    saving.get_by_role("button", name="取消", exact=True).click()
+    expect(saving.locator("textarea")).to_have_value("第一次的写法")
+
+    # Away to another role and back, and the same row opened for another edit: the old save leaves it alone.
     for role in ("备用猫娘", "测试猫娘"):
         _open_role_list(mock_page)
         mock_page.locator("#memory-file-list .cat-btn", has_text=role).click()
