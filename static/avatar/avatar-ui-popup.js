@@ -738,7 +738,7 @@ function syncSettingsPopupLayout(manager, prefix, popup) {
 }
 
 function createSettingsPopupContent(manager, prefix, popup) {
-    // 首页用新的快捷面板（static/avatar/avatar-ui-menu.js）：三行常用设置加一组磁贴，其余设置在「设置」窗口里。
+    // 首页用新的快捷面板（static/avatar/avatar-ui-menu.js）：喵能力、三行常用设置加一组磁贴，其余设置在「设置」窗口里。
     // 没加载那个模块的页面、以及新手教程进行中，仍走下面原来的多级菜单（见 settingsPopupLayout）。
     const layout = settingsPopupLayout();
     popup.dataset.nekoSettingsLayout = layout;

@@ -4718,6 +4718,7 @@
             "forgeDropEffects": "掉券動畫與音效",
             "modelClickShake": "點擊顫動回饋",
             "hideCommunityEntry": "隱藏喵宇宙入口",
+            "hidePowerEntry": "隱藏喵能力入口",
             "textGuardMaxLength": "回覆長度上限",
             "unlimited": "無限制",
             "characters": "字",
@@ -8708,6 +8709,32 @@
             "theme": "切換日間 / 夜間",
             "screenWatch": "看螢幕",
             "screenWatchHint": "開著時，她知道你正在用哪個視窗；「主動搭話」和其中的「螢幕分享」話題也開著的話，她搭話和語音通話時會看你的螢幕。關掉以後她看不到螢幕，也不知道你在做什麼，你還是可以自己傳截圖或分享螢幕。",
+            "power": {
+                "switch": "喵能力總開關",
+                "open": "打開喵能力控制台",
+                "status": {
+                    "idle": "空閒",
+                    "busy": "{{count}} 隻在忙",
+                    "busyTight": "在忙",
+                    "waiting": "{{count}} 件等你回話",
+                    "waitingFull": "{{count}} 件等你回話",
+                    "notReady": "沒準備好"
+                },
+                "hint": {
+                    "on": "開著：她可以用外掛、派使魔替你辦事。",
+                    "off": "喵能力關著，點星星叫醒大家：外掛和使魔都停著，聊天照常",
+                    "notReady": "還沒準備好：使魔用的模型沒設定好，去「AI 服務」裡設定一下",
+                    "unread": "喵能力服務沒連上，現在看不到開沒開"
+                },
+                "ask": {
+                    "title": "要讓大家睡覺嗎？",
+                    "sleep": "讓大家睡覺",
+                    "then": "睡下以後，在辦的事會停下，外掛也會停；聊天照常。",
+                    "waitingOne": "{{name}}在等你一句話",
+                    "waitingMany": "{{name}}和另外 {{count}} 隻在等你回話"
+                },
+                "failed": "沒有換成，等一會兒再試"
+            },
             "tiles": {
                 "character": "角色",
                 "memory": "記憶",
@@ -8860,6 +8887,8 @@
                 "visionIntervalHint": "「看螢幕」開著時，她隔多久看一眼",
                 "hoverFadeHint": "鎖定後滑鼠移上去，她變成半透明",
                 "clickShakeHint": "點她一下，她會抖一抖",
+                "hidePowerEntryHint": "只收起面板裡那一行，開著的照常跑",
+                "hidePowerEntryTip": "只把她身邊那塊面板裡的「喵能力」那一行收起來，總開關不變：開著的話，使魔和外掛照常幹活。想再顯示出來，回到這裡取消勾選。",
                 "focusCognitionHint": "聊到沉重或複雜的話題時，她會想得更深",
                 "autoMemoryRecallHint": "回覆前先想起和這句話有關的往事",
                 "slopFilterHint": "少一些重複和套路化的說法",

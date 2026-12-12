@@ -199,6 +199,7 @@
                 subtitleDanmakuMode: false,
                 menuOpacity: 100,
                 chatOpacity: 100,
+                powerEntryHidden: false,
                 communityEntryHidden: false,
                 forgeDropEffectsEnabled: true,
                 visitEnabled: false,
