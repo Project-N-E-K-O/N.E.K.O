@@ -21,7 +21,7 @@ import pytest
 
 from services.knowledge.models import parse_pack
 from services.knowledge.retrieval import named_in_text
-from services.knowledge.store import StoredEntry
+from services.knowledge.store import KnowledgeStore, StoredEntry
 from tests.knowledge_fixtures import _import, _pack, _started, fast_indexer  # noqa: F401
 from utils.semantic_calibration import (
     Background,
@@ -221,6 +221,52 @@ async def test_carried_cards_survive_an_unpublished_pack_replacement(tmp_path, m
         assert result["revoked_card_ids"] == ["lore/removed"]
     finally:
         await service.stop()
+
+
+async def test_carried_card_survives_rollback_between_title_and_version_reads(tmp_path, monkeypatch):
+    service = await _ready(tmp_path, packs=[_knowledge_pack(), _pack("pending")])
+    try:
+        store = service._store
+        previous = service._registry.packs["pending"]
+        replacement = parse_pack(_pack("pending", entries=[_entry("New", "New content")]))
+        lookup = store.entries_by_title
+        observed = []
+
+        def lookup_during_failed_import(titles, **kwargs):
+            if "pending" not in titles:
+                return lookup(titles, **kwargs)
+            # Use separate writer connections for both commits. Restore the
+            # published revision after the last title row, before pack_versions.
+            store.replace_pack(replacement, pack_sha256="f" * 64)
+            try:
+                rows = list(lookup(titles, **kwargs))
+                observed.append([(pack, key) for pack, key, _ in rows])
+                return rows
+            finally:
+                service._restore_index_blocking("pending", previous)
+
+        monkeypatch.setattr(store, "entries_by_title", lookup_during_failed_import)
+        result = await service.turn_context(
+            text="芙宁娜", exclude_card_ids=["pending/绝绝子", "lore/猫", "lore/removed"],
+        )
+        assert observed == [[("lore", "猫")]]
+        assert (await asyncio.to_thread(store.pack_versions))["pending"] == previous.pack_sha256
+        assert result["result"] == "matched"
+        assert result["revoked_card_ids"] == ["lore/removed"]
+    finally:
+        await service.stop()
+
+
+def test_nested_read_snapshot_leaves_the_outer_transaction_intact(tmp_path):
+    store = KnowledgeStore(tmp_path / "knowledge.db")
+    store.initialize()
+    with store.reading():
+        with store.read_snapshot():
+            assert store.pack_versions() == {}
+            with store.read_snapshot():
+                store.replace_pack(parse_pack(_knowledge_pack()), pack_sha256="a" * 64)
+            assert store.pack_versions() == {}
+        assert store.pack_versions() == {"lore": "a" * 64}
 
 
 # ── naming ──────────────────────────────────────────────────────────

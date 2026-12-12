@@ -305,8 +305,8 @@ class KnowledgeStore:
     def reading(self) -> Iterator[None]:
         """Let this thread's reads inside the block share one connection.
 
-        Each read still sees the database as it is at its own statement;
-        the block only saves opening a connection per read.
+        Each statement can see a different revision unless the caller
+        also holds a read_snapshot().
         """
         if getattr(self._shared, "conn", None) is not None:
             yield
@@ -318,6 +318,20 @@ class KnowledgeStore:
         finally:
             self._shared.conn = None
             conn.close()
+
+    @contextmanager
+    def read_snapshot(self) -> Iterator[None]:
+        """Pin related reads to one SQLite revision, joining an existing transaction."""
+        with self.reading():
+            conn = self._shared.conn
+            if conn.in_transaction:
+                yield
+                return
+            conn.execute("BEGIN")
+            try:
+                yield
+            finally:
+                conn.rollback()
 
     @contextmanager
     def _write(self, *, names: bool = False) -> Iterator[sqlite3.Connection]:

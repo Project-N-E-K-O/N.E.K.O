@@ -487,7 +487,9 @@ class QueryEngine:
             )
         return picked, ("hybrid" if query_vector is not None else "bm25")
 
-    def _carried_entries(self, card_ids: set[str], pack_ids: list[str]) -> tuple[set[int], set[str]]:
+    def _carried_entries(
+        self, card_ids: set[str], pack_ids: list[str], registry: Registry,
+    ) -> tuple[set[int], set[str]]:
         """Return enabled entry IDs and missing card IDs only for the titles checked."""
         if not card_ids:
             return set(), set()
@@ -500,9 +502,16 @@ class QueryEngine:
                 titles.setdefault(pack_id, []).append(key)
                 missing.add(card_id)
         enabled: set[int] = set()
-        for pack_id, key, entry_id in self._runtime._store.entries_by_title(titles, enabled_only=True):
-            enabled.add(entry_id)
-            missing.discard(f"{pack_id}/{key}")
+        store = self._runtime._store
+        # An unpublished replacement can roll back between these reads.
+        # Only the revision that supplied the titles can prove a removal.
+        with store.read_snapshot():
+            for pack_id, key, entry_id in store.entries_by_title(titles, enabled_only=True):
+                enabled.add(entry_id)
+                missing.discard(f"{pack_id}/{key}")
+            if missing:
+                current = self._runtime._current_packs(pack_ids, registry)
+                missing = {card for card in missing if card.partition("/")[0] in current}
         return enabled, missing
 
     def _passive_lexical_search(
@@ -524,12 +533,7 @@ class QueryEngine:
         """
         store = self._runtime._store
         with store.reading():
-            excluded_ids, missing_cards = self._carried_entries(excluded_cards, pack_ids)
-            if missing_cards:
-                # A replacement can commit between the initial pack check
-                # and the title lookup. Its rows cannot prove a removal yet.
-                current = self._runtime._current_packs(pack_ids, registry)
-                missing_cards = {card for card in missing_cards if card.partition("/")[0] in current}
+            excluded_ids, missing_cards = self._carried_entries(excluded_cards, pack_ids, registry)
             snapshot_disabled = self._snapshot_only_disabled(pack_ids, registry)
             disabled_ids = store.disabled_entry_ids(pack_ids) | snapshot_disabled
             # Disabled index rows are filtered in SQL already.
