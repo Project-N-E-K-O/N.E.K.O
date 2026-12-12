@@ -19,6 +19,8 @@ the test. The tests check what people see:
 
 - the close button sits beside the first line instead of taking a row of its own, also when a
   theme package makes the text larger;
+- with task rows above her words, the rows run the bubble's full width (only the top one leaves
+  room for the close button, which stays clickable);
 - the bubble is as wide as its widest line, and wrapped lines are balanced;
 - the tail points at the ball, also when the ball is at a screen edge, and the bubble stays inside;
 - the desktop bubble keeps its own height in a window taller than it, and reports a long message's
@@ -49,6 +51,13 @@ BALL = 51
 SHORT = "在呢。"
 TWO_LINES = "终于舍得出现了，我还以为你要在那堆代码里扎根了呢。"
 LONG = "\n".join(["你走以后我把今天的事情理了一遍，上午你说想把书架上的旧书整理出来送人，我记下了。"] * 8)
+# What the ball hands the bubble while her helpers are at work (at most three rows are shown).
+TASKS = [
+    {"id": "t1", "status": "running", "familiar_title": "信使猫", "title": "整理今天收到的三封邮件", "line": "正在读第二封，顺手把附件也看了"},
+    {"id": "t2", "status": "waiting_user", "familiar_title": "猫爪", "title": "把书架上的旧书列成清单", "line": "想问你杂志算不算"},
+    {"id": "t3", "status": "completed", "familiar_title": "读屏猫", "title": "看了一眼你的屏幕", "line": "已完成"},
+]
+TASK_LABELS = {"tasksLabel": "使魔动态", "replyLabel": "回复", "detailLabel": "详文"}
 
 # The home page's chat host, reduced to what minimized-message-preview.js asks of it.
 WEB_HTML = """<!doctype html>
@@ -178,7 +187,8 @@ def _settle(page: Page):
     page.wait_for_timeout(80)
 
 
-def _open_web(page: Page, text, *, theme="light", size=(1280, 800), ball_at=None, theme_package=""):
+def _open_web(page: Page, text, *, theme="light", size=(1280, 800), ball_at=None, theme_package="", tasks=None,
+              tasks_heading=True):
     page.set_viewport_size({"width": size[0], "height": size[1]})
     html = WEB_HTML.replace("%THEME%", ' data-theme="dark"' if theme == "dark" else "")
     missing = _route_repo(page, html.replace("%THEME_PACKAGE%", theme_package))
@@ -186,13 +196,15 @@ def _open_web(page: Page, text, *, theme="light", size=(1280, 800), ball_at=None
     _assert_styles_loaded(missing)
     left, top = ball_at or ((size[0] - BALL) // 2, size[1] - 140)
     page.evaluate(
-        """([left, top, text]) => {
+        """([left, top, text, tasks, heading]) => {
             const ball = document.getElementById('ball');
             ball.style.left = left + 'px';
             ball.style.top = top + 'px';
+            window.__parts.getBallTasksPreview = () => tasks;
+            if (!heading) window.__parts.getI18nText = (key, fallback) => (key === 'chat.minimizedTasksHeading' ? '' : fallback);
             window.__parts.handleMinimizedChatMessageChange({ key: 'reply-1', text });
         }""",
-        [left, top, text],
+        [left, top, text, tasks or [], tasks_heading],
     )
     page.mouse.move(2, 2)
     page.mouse.move(left + BALL / 2, top + BALL / 2, steps=3)
@@ -200,7 +212,7 @@ def _open_web(page: Page, text, *, theme="light", size=(1280, 800), ball_at=None
     return left + BALL / 2
 
 
-def _open_desktop(page: Page, text, *, theme="light", ball_center=600, work_width=1200):
+def _open_desktop(page: Page, text, *, theme="light", ball_center=600, work_width=1200, tasks=None, tasks_heading=True):
     """Show the desktop page the way the shell does: fixed width, height from the reported layout."""
     page.add_init_script(DESKTOP_BRIDGE)
     missing = _route_repo(page)
@@ -211,7 +223,10 @@ def _open_desktop(page: Page, text, *, theme="light", ball_center=600, work_widt
     _assert_styles_loaded(missing)
     message = {"key": "reply-1", "text": text, "previewSide": "above", "tailOffset": tail_offset,
                "shadowInset": SHADOW_INSET, "dark": theme == "dark", "previewOpen": True, "openId": 1,
-               "chatLabel": "Chat", "closeLabel": "Close", "tasks_preview": []}
+               "chatLabel": "Chat", "closeLabel": "Close", "tasks_preview": tasks or [],
+               **(TASK_LABELS if tasks else {})}
+    if not tasks_heading:
+        message["tasksLabel"] = ""
     page.evaluate("(message) => window.__sendPreview(message)", message)
     _settle(page)
     for _ in range(3):
@@ -255,6 +270,53 @@ def test_close_button_follows_a_theme_package_that_enlarges_the_text(page: Page)
     first = m["lines"][0]
     assert m["lineHeight"] == 48, m
     assert abs((m["close"]["top"] + m["close"]["bottom"]) / 2 - first["center"]) <= 2, m
+
+
+MEASURE_TASKS = """() => {
+  const frame = document.querySelector('.neko-minimized-message-frame');
+  const box = (el) => { const r = el.getBoundingClientRect(); return { left: r.left, top: r.top, right: r.right, bottom: r.bottom }; };
+  const close = frame.querySelector('.neko-minimized-message-close');
+  const closeBox = box(close);
+  // The button's whole disc, not only the icon in its middle: the task block shares this column and comes
+  // later in the document, so without a z-index it lies over everything of the button but the icon.
+  const cx = (closeBox.left + closeBox.right) / 2, cy = (closeBox.top + closeBox.bottom) / 2;
+  const closeIsOnTop = [[cx, cy], [closeBox.left + 4, cy], [closeBox.right - 4, cy], [cx, closeBox.top + 4], [cx, closeBox.bottom - 4]]
+    .every(([x, y]) => { const hit = document.elementFromPoint(x, y); return hit === close || close.contains(hit); });
+  const style = getComputedStyle(frame);
+  const frameBox = box(frame);
+  return {
+    // The inner edges of the border: what the padding is measured from.
+    inner: { left: frameBox.left + parseFloat(style.borderLeftWidth), right: frameBox.right - parseFloat(style.borderRightWidth) },
+    close: closeBox,
+    closeIsOnTop,
+    top: box(frame.querySelector('.neko-minimized-tasks > :first-child')),
+    rows: [...frame.querySelectorAll('.neko-minimized-task-item')].map(box),
+    headlines: [...frame.querySelectorAll('.neko-minimized-task-headline')].map((el) => ({ shown: el.clientWidth, full: el.scrollWidth })),
+    copy: box(frame.querySelector('.neko-minimized-message-copy')),
+  };
+}"""
+
+
+@pytest.mark.parametrize("heading", [True, False])
+def test_task_rows_run_the_full_width_and_leave_the_close_button_alone(page: Page, host, heading):
+    # The close button is one line high, at the top right. Only the top row of the tasks (their
+    # heading, or the first task when the host sends no heading) has to stop short of it; the rows
+    # below used to stop there too, and lost a third of their titles to an empty column.
+    _show(page, host, TWO_LINES, tasks=TASKS, tasks_heading=heading)
+    m = page.evaluate(MEASURE_TASKS)
+    assert len(m["rows"]) == 3, m
+    left_inset = m["rows"][0]["left"] - m["inner"]["left"]
+    below = m["rows"] if heading else m["rows"][1:]
+    for row in below:
+        # As far from the right edge as from the left one, not held back by the button's column.
+        assert abs((m["inner"]["right"] - row["right"]) - left_inset) <= 1, (row, m)
+        assert row["right"] > m["close"]["left"], (row, m)
+        assert row["top"] >= m["close"]["bottom"] - 0.5, (row, m)
+    # The top row stops before the button, and the button is the thing under the pointer there.
+    assert m["top"]["right"] <= m["close"]["left"] - 4 + 0.5, m
+    assert m["closeIsOnTop"], m
+    # Her words below keep their own column beside the button's.
+    assert m["copy"]["right"] <= m["close"]["left"] + 0.5, m
 
 
 def test_wrapped_lines_are_balanced_and_the_bubble_hugs_them(page: Page, host):
