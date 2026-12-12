@@ -45,7 +45,6 @@
 :root :is(.el-input__inner, .el-textarea__inner) { font-family: var(--nk-font); letter-spacing: var(--nk-type-hint-track); }
 :root :is(.el-input__inner, .el-textarea__inner)::placeholder { color: var(--nk-ink-3); opacity: 1; }
 :root .el-overlay { background-color: var(--nk-scrim); }
-:root .el-overlay.dialog-fade-leave-active, :root .el-overlay-dialog.is-closing { pointer-events: none; }
 :root :is(.el-dialog, .el-message-box) {
   background-color: var(--nk-surface-solid); background-image: var(--nk-glass-ice);
   border: var(--nk-stroke) solid var(--nk-line-strong); box-shadow: var(--nk-shadow-2); color: var(--nk-ink);

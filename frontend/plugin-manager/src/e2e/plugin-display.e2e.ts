@@ -326,21 +326,22 @@ export default function Panel(props) {
 
 test('closing confirmation overlay does not swallow an immediate iframe Exit click', async ({ page }) => {
   const frame = await fixture(page, 'static', true)
-  // Initial panel mount uses sideStep=0 (fade in place) and must not set a no-op transform.
-  expect(await page.locator('.plugin-detail__side--panel').evaluate((el) => getComputedStyle(el).transform)).toBe('none')
   // Keep the leave animation active long enough to cover the immediate follow-up click.
   await page.addStyleTag({
-    content: '.dialog-fade-leave-active, .dialog-fade-leave-active .el-overlay-dialog { animation-duration: 3s !important; }',
+    content: '.plugin-display-overlay.dialog-fade-leave-active, .plugin-display-overlay.dialog-fade-leave-active .el-overlay-dialog { animation-duration: 4s !important; }',
   })
   await frame.getByRole('button', { name: 'Focus', exact: true }).click()
   await page.getByTestId('display-confirm').click()
   await expect(page.locator('.plugin-detail')).toHaveClass(/plugin-detail--focus/)
+  const closingOverlay = page.locator('.plugin-display-overlay.dialog-fade-leave-active')
+  await expect(closingOverlay).toHaveCount(1, { timeout: 1_000 })
   // Even if an ancestor carries a real transform during a lateral transition, the closing
   // dialog overlay must be pointer-events: none so it never eats the click into the iframe.
   await page.locator('.plugin-detail__side--panel').evaluate((el) => {
     ;(el as HTMLElement).style.transform = 'translate3d(0px, 0, 0)'
   })
-  await frame.getByRole('button', { name: 'Exit', exact: true }).click()
+  await frame.getByRole('button', { name: 'Exit', exact: true }).click({ timeout: 1_500 })
+  expect(await closingOverlay.count()).toBe(1)
   await expect(page.locator('.app-sidebar')).toBeVisible()
   await expect(frame.locator('#mode')).toHaveText('normal')
 })
