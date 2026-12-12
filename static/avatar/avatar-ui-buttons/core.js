@@ -479,6 +479,7 @@ const _NEKO_CAT_MIND_ACTION_IDS = Object.freeze({
     CAT2_IDLE_RANDOM: 'cat2_idle_random',
     CAT3_IDLE_RANDOM: 'cat3_idle_random',
     CAT1_INACTIVE_SAD: 'cat1_inactive_sad',
+    CAT1_HARASS_HISS: 'cat1_harass_hiss',
     CAT2_NAP_FEEDBACK: 'cat2_nap_feedback',
     CAT3_SLEEP_FEEDBACK: 'cat3_sleep_feedback'
 });
@@ -488,6 +489,7 @@ const _NEKO_CAT_MIND_ACTION_RESULTS = Object.freeze({
 const _NEKO_CAT_IDLE_OBSERVATION_TYPES = Object.freeze({
     RAPID_DRAG: 'rapid_drag',
     CAT_HOVER_REACTION: 'cat_hover_reaction',
+    CAT1_BODY_POKE: 'cat1_body_poke',
     CAT1_WALK_DONE_NEAR_CHAT: 'cat1_walk_done_near_chat',
     CAT1_STRETCH_DONE_NEAR_CHAT: 'cat1_stretch_done_near_chat',
     CAT1_LOCAL_PLAY_DONE: 'cat1_local_play_done',

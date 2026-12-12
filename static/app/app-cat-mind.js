@@ -49,6 +49,7 @@
         CAT2_IDLE_RANDOM: 'cat2_idle_random',
         CAT3_IDLE_RANDOM: 'cat3_idle_random',
         CAT1_INACTIVE_SAD: 'cat1_inactive_sad',
+        CAT1_HARASS_HISS: 'cat1_harass_hiss',
         CAT2_NAP_FEEDBACK: 'cat2_nap_feedback',
         CAT3_SLEEP_FEEDBACK: 'cat3_sleep_feedback',
         QUIET: 'quiet',
@@ -82,6 +83,7 @@
         RAPID_DRAG: 'rapid_drag',
         CAT_HOVER_REACTION: 'cat_hover_reaction',
         CAT_LOCAL_TEXT_RECEIVED: 'cat_local_text_received',
+        CAT1_BODY_POKE: 'cat1_body_poke',
         GLOBAL_USER_ACTIVITY: 'global_user_activity',
         THOUGHT_BUBBLE_POP: 'thought_bubble_pop',
         RETURN_CLICK: 'return_click',
@@ -117,6 +119,8 @@
         CAT3_IDLE_RANDOM_CANCELLED: 'cat3_idle_random_cancelled',
         CAT1_INACTIVE_SAD_DONE: 'cat1_inactive_sad_done',
         CAT1_INACTIVE_SAD_CANCELLED: 'cat1_inactive_sad_cancelled',
+        CAT1_HARASS_HISS_DONE: 'cat1_harass_hiss_done',
+        CAT1_HARASS_HISS_CANCELLED: 'cat1_harass_hiss_cancelled',
         SLEEP_FEEDBACK_DONE: 'sleep_feedback_done',
         SLEEP_FEEDBACK_FAILED: 'sleep_feedback_failed',
         ACTION_INTERRUPTED_BY_DRAG: 'action_interrupted_by_drag',
@@ -180,6 +184,27 @@
     });
     var CAT1_INACTIVE_SAD_POLICY = Object.freeze({
         inactivityMs: 13 * 60 * 1000,
+    });
+    // Short-lived CAT1 harassment counter. It is neither a sixth need nor an
+    // action intent: it never enters the five-field score, and only the
+    // deterministic hiss entry reads it. Each weight is charged at most once
+    // per real gesture through the existing gesture/activity dedupe.
+    var CAT1_HARASS_HISS_POLICY = Object.freeze({
+        threshold: 5,
+        maxLevel: 10,
+        halfLifeMs: 20 * 1000,
+        cooldownMs: 90 * 1000,
+        // While the hiss is due but a runtime hard gate (the post-drag click
+        // suppression, a short presentation) blocks the slot, retry the hiss
+        // alone at this interval until it starts or the level decays. A
+        // provider rejection of the hiss itself is not retried.
+        retryMs: 400,
+        weights: Object.freeze({
+            dragEnd: 1,
+            dragCancelled: 0.5,
+            rapidDrag: 1.5,
+            bodyPoke: 1,
+        }),
     });
     // 防止连续 hover 在极短时间内反复唤起决策、造成动作连播。
     var HOVER_DEDUPE_WINDOW_MS = 1500;
@@ -269,6 +294,9 @@
     ]);
     var autonomousClockGeneration = 0;
     var actionRequestLeaseTimer = 0;
+    var harassHissRetryTimer = 0;
+    var HARASS_HISS_RETRY_TRIGGER = 'cat1_harass_hiss_retry';
+
     var actionRequestLeaseGeneration = 0;
     var debugTimeline = [];
     var debugTimelineSequence = 0;
@@ -425,6 +453,10 @@
                 lastProtocolFailure: null,
                 cat1InactiveSadStartedForIdleEpisode: false,
             },
+            cat1Harassment: {
+                level: 0,
+                updatedAt: 0,
+            },
             clock: {
                 timer: 0,
                 generation: 0,
@@ -572,6 +604,10 @@
     function resetRuntime(reason) {
         clearAutonomousClock();
         clearActionRequestLeaseTimer();
+        if (harassHissRetryTimer && typeof window.clearTimeout === 'function') {
+            window.clearTimeout(harassHissRetryTimer);
+        }
+        harassHissRetryTimer = 0;
         runtimeState = createInitialRuntimeState();
         runtimeState.lastResetReason = typeof reason === 'string' ? reason : '';
         emitStateChange('reset');
@@ -1058,6 +1094,12 @@
             if (pending.actionId === ACTION_IDS.CAT1_INACTIVE_SAD) {
                 runtimeState.scheduler.cat1InactiveSadStartedForIdleEpisode = true;
             }
+            if (pending.actionId === ACTION_IDS.CAT1_HARASS_HISS) {
+                // The hiss answers the accumulated harassment. Later input
+                // starts a new bout, and the hard cooldown keeps it from
+                // answering again right away.
+                resetCat1Harassment(timestamp);
+            }
             // Intent is consumed only after the existing runner proves it
             // really started. accepted/rejected/provider dry-run never spend it.
             clearActionIntentEvidence(pending.actionId);
@@ -1176,6 +1218,7 @@
         if (actionId === ACTION_IDS.CAT1_IDLE_RANDOM) return IDLE_RANDOM_POLICY_BY_TIER.cat1.cooldownMs;
         if (actionId === ACTION_IDS.CAT2_IDLE_RANDOM) return IDLE_RANDOM_POLICY_BY_TIER.cat2.cooldownMs;
         if (actionId === ACTION_IDS.CAT3_IDLE_RANDOM) return IDLE_RANDOM_POLICY_BY_TIER.cat3.cooldownMs;
+        if (actionId === ACTION_IDS.CAT1_HARASS_HISS) return CAT1_HARASS_HISS_POLICY.cooldownMs;
         return 0;
     }
 
@@ -1384,7 +1427,8 @@
                 actionId === ACTION_IDS.CAT1_SMALL_MOVE ||
                 actionId === ACTION_IDS.CAT1_PLAY_YARN ||
                 actionId === ACTION_IDS.CAT1_IDLE_RANDOM ||
-                actionId === ACTION_IDS.CAT1_INACTIVE_SAD;
+                actionId === ACTION_IDS.CAT1_INACTIVE_SAD ||
+                actionId === ACTION_IDS.CAT1_HARASS_HISS;
         }
         if (tier === TIERS.CAT2) return actionId === ACTION_IDS.CAT2_NAP_FEEDBACK || actionId === ACTION_IDS.CAT2_IDLE_RANDOM;
         if (tier === TIERS.CAT3) return actionId === ACTION_IDS.CAT3_SLEEP_FEEDBACK || actionId === ACTION_IDS.CAT3_IDLE_RANDOM;
@@ -1641,6 +1685,112 @@
         return candidate;
     }
 
+    function getCat1HarassmentLevel(timestamp) {
+        var record = runtimeState.cat1Harassment;
+        var level = record ? Number(record.level) || 0 : 0;
+        if (level <= 0) return 0;
+        var elapsedMs = Math.max(0, (Number(timestamp) || nowMs()) - (Number(record.updatedAt) || 0));
+        return level * Math.pow(0.5, elapsedMs / CAT1_HARASS_HISS_POLICY.halfLifeMs);
+    }
+
+    function resetCat1Harassment(timestamp) {
+        runtimeState.cat1Harassment = {
+            level: 0,
+            updatedAt: Number(timestamp) || nowMs(),
+        };
+    }
+
+    function addCat1Harassment(kind, observation) {
+        var weight = CAT1_HARASS_HISS_POLICY.weights[kind];
+        if (!(weight > 0)) return;
+        var timestamp = Number(observation && observation.timestamp) || nowMs();
+        var current = getCat1HarassmentLevel(timestamp);
+        runtimeState.cat1Harassment = {
+            level: Math.min(CAT1_HARASS_HISS_POLICY.maxLevel, current + weight),
+            updatedAt: Math.max(timestamp, Number(runtimeState.cat1Harassment && runtimeState.cat1Harassment.updatedAt) || 0),
+        };
+    }
+
+    function isCat1HarassmentOverThreshold(timestamp) {
+        return runtimeState.tier === TIERS.CAT1 &&
+            getCat1HarassmentLevel(timestamp) >= CAT1_HARASS_HISS_POLICY.threshold &&
+            !getActionCooldown(ACTION_IDS.CAT1_HARASS_HISS, timestamp, { prune: false }).active;
+    }
+
+    function evaluateCat1HarassHissCandidate(providers, timestamp) {
+        var level = getCat1HarassmentLevel(timestamp);
+        var candidate = {
+            actionId: ACTION_IDS.CAT1_HARASS_HISS,
+            score: null,
+            baseScore: null,
+            threshold: CAT1_HARASS_HISS_POLICY.threshold,
+            needSurplus: null,
+            needContribution: null,
+            cadenceAdjustment: null,
+            cadenceCurveProgress: null,
+            cadenceCurveFactor: null,
+            intentLevel: null,
+            intentContribution: null,
+            intentCurveFactor: null,
+            intentReason: '',
+            eligibilityScore: Math.round((level - CAT1_HARASS_HISS_POLICY.threshold) * 100) / 100,
+            cooldownApplied: false,
+            cooldownSortRank: 0,
+            cooldownRemainingMs: 0,
+            cooldownRecoveryFactor: 0,
+            cooldownCurveFactor: 0,
+            allowed: false,
+            reason: '',
+            providerDetail: { harassmentLevel: Math.round(level * 100) / 100 },
+        };
+        if (runtimeState.tier !== TIERS.CAT1) {
+            candidate.reason = 'tier_not_allowed';
+            return candidate;
+        }
+        if (level < CAT1_HARASS_HISS_POLICY.threshold) {
+            candidate.reason = 'harassment_threshold_not_reached';
+            return candidate;
+        }
+        var cooldown = getActionCooldown(ACTION_IDS.CAT1_HARASS_HISS, timestamp);
+        if (cooldown.active) {
+            candidate.cooldownApplied = true;
+            candidate.cooldownRemainingMs = Math.round(cooldown.remainingMs);
+            candidate.reason = 'hard_cooldown';
+            return candidate;
+        }
+        if (!providers || typeof providers.dryRun !== 'function') {
+            candidate.reason = 'provider_unavailable';
+            return candidate;
+        }
+        var providerDecision = providers.dryRun(ACTION_IDS.CAT1_HARASS_HISS, {
+            source: 'cat-mind-selector-read-only',
+        }) || {};
+        candidate.providerDetail = Object.assign(
+            { harassmentLevel: Math.round(level * 100) / 100 },
+            sanitizeDetail(providerDecision.detail)
+        );
+        if (providerDecision.allowed !== true) {
+            candidate.reason = typeof providerDecision.reason === 'string'
+                ? providerDecision.reason
+                : 'provider_rejected';
+            return candidate;
+        }
+        candidate.allowed = true;
+        candidate.reason = 'allowed';
+        return candidate;
+    }
+
+    function armHarassHissRetry() {
+        if (harassHissRetryTimer || typeof window.setTimeout !== 'function') return;
+        var enteredAt = runtimeState.enteredAt;
+        harassHissRetryTimer = window.setTimeout(function () {
+            harassHissRetryTimer = 0;
+            if (!runtimeState.active || runtimeState.enteredAt !== enteredAt) return;
+            if (!isCat1HarassmentOverThreshold(nowMs())) return;
+            scheduleDecision({ type: HARASS_HISS_RETRY_TRIGGER });
+        }, CAT1_HARASS_HISS_POLICY.retryMs);
+    }
+
     function getActionScoreSnapshot(timestamp, cooldownOptions) {
         var snapshotAt = Number.isFinite(Number(timestamp)) ? Number(timestamp) : nowMs();
         return [
@@ -1694,7 +1844,10 @@
     function deferUserDecisionTriggers(triggerTypes) {
         var scheduler = runtimeState.scheduler;
         (Array.isArray(triggerTypes) ? triggerTypes : []).forEach(function (type) {
-            if (isUserInteractionObservationType(type)) {
+            // A poke only schedules a decision when it made the hiss due, so
+            // keep it like a user trigger: a busy slot retries it afterwards.
+            if (isUserInteractionObservationType(type) ||
+                type === OBSERVATION_TYPES.CAT1_BODY_POKE) {
                 appendUniqueTrigger(scheduler.deferredTriggers, type);
             }
         });
@@ -1756,6 +1909,11 @@
     function evaluateQueuedDecision() {
         var scheduler = runtimeState.scheduler;
         var triggerTypes = scheduler.pendingTriggers.slice();
+        // A retry tick exists only to give the due hiss another chance; it is
+        // never an ordinary action opportunity of its own.
+        var harassHissRetryOnly = triggerTypes.length > 0 && triggerTypes.every(function (type) {
+            return type === HARASS_HISS_RETRY_TRIGGER;
+        });
         scheduler.pendingTriggers = [];
         scheduler.queued = false;
         scheduler.lastEvaluatedAt = nowMs();
@@ -1836,9 +1994,35 @@
         };
         if (hardGateReason) {
             deferUserDecisionTriggers(triggerTypes);
+            if (isCat1HarassmentOverThreshold(scheduler.lastEvaluatedAt)) armHarassHissRetry();
             if (hasFreshActionIntent(scheduler.lastEvaluatedAt)) {
                 scheduler.providerRecheckNeeded = true;
             }
+            recordDecision(base);
+            return;
+        }
+
+        // The hiss is a direct answer to harassment, so it is checked before
+        // the autonomous burst guard and before every other candidate. Below
+        // the threshold it stays out of the decision record and makes no
+        // provider call, so ordinary decisions keep their existing shape.
+        var selectedCandidate = null;
+        var harassHissCandidate = evaluateCat1HarassHissCandidate(providers, scheduler.lastEvaluatedAt);
+        if (harassHissCandidate.reason !== 'tier_not_allowed' &&
+            harassHissCandidate.reason !== 'harassment_threshold_not_reached') {
+            base.candidates.push(harassHissCandidate);
+        }
+        if (harassHissCandidate.allowed) {
+            selectedCandidate = harassHissCandidate;
+            base.outcome = harassHissCandidate.actionId;
+            base.reason = 'harass_hiss_candidate';
+        }
+        if (!selectedCandidate && harassHissRetryOnly) {
+            // Hand merged user triggers back so the retry does not open an
+            // earlier ordinary action opportunity than they would have had.
+            deferUserDecisionTriggers(triggerTypes);
+            base.reason = 'harass_hiss_retry_without_hiss';
+            base.triggerTypes = triggerTypes;
             recordDecision(base);
             return;
         }
@@ -1847,7 +2031,8 @@
         // 也不会把此前被延后的用户触发再多压一个窗口。
         var lastConfirmedActionStartedAt = Number(runtimeState.clock.lastConfirmedActionStartedAt) || 0;
         var sinceLastActionStarted = scheduler.lastEvaluatedAt - lastConfirmedActionStartedAt;
-        if (lastConfirmedActionStartedAt &&
+        if (!selectedCandidate &&
+            lastConfirmedActionStartedAt &&
             sinceLastActionStarted >= 0 &&
             sinceLastActionStarted < ACTION_START_BURST_GUARD_MS &&
             !triggerTypes.some(isUserInteractionObservationType) &&
@@ -1857,12 +2042,11 @@
             return;
         }
 
-        var selectedCandidate = null;
-        var inactiveSadCandidate = evaluateCat1InactiveSadCandidate(
+        var inactiveSadCandidate = selectedCandidate ? null : evaluateCat1InactiveSadCandidate(
             providers, triggerTypes, scheduler.lastEvaluatedAt
         );
-        base.candidates.push(inactiveSadCandidate);
-        if (inactiveSadCandidate.allowed) {
+        if (inactiveSadCandidate) base.candidates.push(inactiveSadCandidate);
+        if (inactiveSadCandidate && inactiveSadCandidate.allowed) {
             selectedCandidate = inactiveSadCandidate;
             base.outcome = inactiveSadCandidate.actionId;
             base.reason = 'inactive_sad_candidate';
@@ -1964,7 +2148,8 @@
                 candidate.actionId !== ACTION_IDS.CAT1_IDLE_RANDOM &&
                 candidate.actionId !== ACTION_IDS.CAT2_IDLE_RANDOM &&
                 candidate.actionId !== ACTION_IDS.CAT3_IDLE_RANDOM &&
-                candidate.actionId !== ACTION_IDS.CAT1_INACTIVE_SAD;
+                candidate.actionId !== ACTION_IDS.CAT1_INACTIVE_SAD &&
+                candidate.actionId !== ACTION_IDS.CAT1_HARASS_HISS;
         });
         if (!selectedCandidate && allowed.length) {
             allowed.sort(function (left, right) {
@@ -2041,6 +2226,12 @@
         if (type === OBSERVATION_TYPES.CAT1_LOCAL_PLAY_DONE ||
             type === OBSERVATION_TYPES.CAT1_LOCAL_PLAY_CANCELLED) {
             return false;
+        }
+        // A poke wakes the selector only when it is what pushes the cat past
+        // its harassment threshold; otherwise right-button spam would become
+        // a new ordinary action opportunity.
+        if (type === OBSERVATION_TYPES.CAT1_BODY_POKE) {
+            return isCat1HarassmentOverThreshold(observation && observation.timestamp);
         }
         // 短时间内连续 hover 只唤起一次决策；观测本身照常计入 need、intent、
         // 互动时间和回归摘要。乱序的旧时间戳不会把窗口往回拨。
@@ -2183,6 +2374,7 @@
             type === OBSERVATION_TYPES.RAPID_DRAG ||
             type === OBSERVATION_TYPES.CAT_HOVER_REACTION ||
             type === OBSERVATION_TYPES.CAT_LOCAL_TEXT_RECEIVED ||
+            type === OBSERVATION_TYPES.CAT1_BODY_POKE ||
             type === OBSERVATION_TYPES.GLOBAL_USER_ACTIVITY ||
             type === OBSERVATION_TYPES.CHAT_YARN_DRAG_COMPLETED ||
             type === OBSERVATION_TYPES.THOUGHT_BUBBLE_POP ||
@@ -2213,6 +2405,8 @@
             type === OBSERVATION_TYPES.CAT3_IDLE_RANDOM_CANCELLED ||
             type === OBSERVATION_TYPES.CAT1_INACTIVE_SAD_DONE ||
             type === OBSERVATION_TYPES.CAT1_INACTIVE_SAD_CANCELLED ||
+            type === OBSERVATION_TYPES.CAT1_HARASS_HISS_DONE ||
+            type === OBSERVATION_TYPES.CAT1_HARASS_HISS_CANCELLED ||
             type === OBSERVATION_TYPES.SLEEP_FEEDBACK_DONE ||
             type === OBSERVATION_TYPES.SLEEP_FEEDBACK_FAILED ||
             type === OBSERVATION_TYPES.ACTION_INTERRUPTED_BY_DRAG ||
@@ -2409,6 +2603,7 @@
         runtimeState.interactionGesture = {
             startedAt: observationAt,
             rapidApplied: false,
+            tier: runtimeState.tier,
         };
         mergeInteractionNeed(INTERACTION_FEEDBACK_POLICY.dragStart);
         return runtimeState.interactionGesture;
@@ -2419,6 +2614,7 @@
         if (!gesture || gesture.rapidApplied) return;
         gesture.rapidApplied = true;
         mergeInteractionNeed(INTERACTION_FEEDBACK_POLICY.rapidImmediate);
+        if (gesture.tier === TIERS.CAT1) addCat1Harassment('rapidDrag', observation);
     }
 
     function getInteractionActivityId(detail) {
@@ -2457,14 +2653,17 @@
         // An unidentified orphan terminal is not safe to count as interaction.
         if (!gesture && !activityId) return false;
         rememberAccountedInteractionActivity(activityId);
+        // The truthy result names the tier the gesture started in, so the
+        // caller can keep CAT2/CAT3 drags out of the CAT1 harassment counter.
+        var settledTier = (gesture && gesture.tier) || runtimeState.tier || 'none';
         if (cancelled) {
             mergeInteractionNeed(INTERACTION_FEEDBACK_POLICY.dragCancelled);
-            return true;
+            return settledTier;
         }
         mergeInteractionNeed(gesture && gesture.rapidApplied
             ? INTERACTION_FEEDBACK_POLICY.rapidTerminal
             : INTERACTION_FEEDBACK_POLICY.dragEnd);
-        return true;
+        return settledTier;
     }
 
     function getPhysicalActivityFact(detail) {
@@ -2593,6 +2792,7 @@
         if (type === OBSERVATION_TYPES.TIER_CHANGED) {
             runtimeState.tier = normalizeTier(observation.tier || observation.detail.tier);
             applyTierToMind(runtimeState.tier);
+            resetCat1Harassment(observation.timestamp);
             return;
         }
         if (type === OBSERVATION_TYPES.DRAG_START) {
@@ -2601,9 +2801,21 @@
             var cancelled = type === OBSERVATION_TYPES.DRAG_CANCELLED;
             var settled = settleInteractionGesture(cancelled, observation);
             var moved = applyPhysicalActivity(observation.detail);
-            if (settled && (!cancelled || moved)) recordCatInteraction(observation.timestamp);
+            if (settled && (!cancelled || moved)) {
+                recordCatInteraction(observation.timestamp);
+                // Only a CAT1 gesture with real movement is harassment;
+                // CAT2/CAT3 handling stays on its existing paths.
+                if (settled === TIERS.CAT1) {
+                    addCat1Harassment(cancelled ? 'dragCancelled' : 'dragEnd', observation);
+                }
+            }
         } else if (type === OBSERVATION_TYPES.RAPID_DRAG) {
             applyRapidGestureFeedback(observation);
+        } else if (type === OBSERVATION_TYPES.CAT1_BODY_POKE) {
+            // A right-button poke on the CAT1 body only feeds the short-lived
+            // harassment counter. It is not need evidence, not a recent cat
+            // interaction, and not an action opportunity of its own.
+            if (runtimeState.tier === TIERS.CAT1) addCat1Harassment('bodyPoke', observation);
         } else if (type === OBSERVATION_TYPES.CAT_HOVER_REACTION) {
             // Hover is easy to trigger and therefore low-confidence evidence.
             // It only nudges the five fields; the shared score still decides the
@@ -3220,6 +3432,11 @@
                 ? OBSERVATION_TYPES.CAT1_INACTIVE_SAD_DONE
                 : OBSERVATION_TYPES.CAT1_INACTIVE_SAD_CANCELLED;
         }
+        if (actionId === ACTION_IDS.CAT1_HARASS_HISS) {
+            return result === 'done'
+                ? OBSERVATION_TYPES.CAT1_HARASS_HISS_DONE
+                : OBSERVATION_TYPES.CAT1_HARASS_HISS_CANCELLED;
+        }
         if (actionId === ACTION_IDS.CAT2_NAP_FEEDBACK ||
             actionId === ACTION_IDS.CAT3_SLEEP_FEEDBACK) {
             return result === 'done'
@@ -3360,6 +3577,7 @@
             actionCooldowns: getActiveActionCooldownSnapshot(timestamp),
             cat1InactiveSadStartedForIdleEpisode:
                 runtimeState.scheduler.cat1InactiveSadStartedForIdleEpisode,
+            cat1HarassmentLevel: Math.round(getCat1HarassmentLevel(timestamp) * 1000) / 1000,
             clock: {
                 lastTickAt: runtimeState.clock.lastTickAt,
                 lastUserInteractionAt: runtimeState.clock.lastUserInteractionAt,
@@ -3397,6 +3615,7 @@
         CAT1_IDLE_RANDOM_POLICY: CAT1_IDLE_RANDOM_POLICY,
         IDLE_RANDOM_POLICY_BY_TIER: IDLE_RANDOM_POLICY_BY_TIER,
         CAT1_INACTIVE_SAD_POLICY: CAT1_INACTIVE_SAD_POLICY,
+        CAT1_HARASS_HISS_POLICY: CAT1_HARASS_HISS_POLICY,
         isDebugEnabled: isDebugEnabled,
     });
 
@@ -3411,6 +3630,13 @@
         clearDebugTimeline: clearDebugTimeline,
         recordDecision: recordDecision,
         acknowledgeActionRequest: acknowledgeActionRequest,
+        // Read-only: true while CAT1 harassment is over the hiss threshold and
+        // the hiss is out of cooldown. Input adapters use it to leave the
+        // action slot free instead of starting a competing presentation.
+        isCat1HarassHissDue: function (timestamp) {
+            var at = Number.isFinite(Number(timestamp)) ? Number(timestamp) : nowMs();
+            return runtimeState.active && isCat1HarassmentOverThreshold(at);
+        },
         observe: observe,
         reset: resetRuntime,
     });

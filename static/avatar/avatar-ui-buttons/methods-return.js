@@ -161,6 +161,31 @@ function _handleNekoIdleSleepTierScaredContextMenu(button, event) {
     return true;
 }
 
+// A CAT1 right-button press on the cat body is a poke for Cat Mind's
+// short-lived harassment counter. Returns true when that poke left the hiss
+// due, so the caller can skip the petting/acceptance presentation and let the
+// queued Cat Mind decision take the action slot.
+function _reportNekoIdleCat1BodyPoke(button, event) {
+    if (!button || !event || event.button !== 2) return false;
+    if (_isNekoIdleThoughtBubbleEventHit(button, event)) return false;
+    if (_isNekoGoodbyeIdleBallButton(button)) return false;
+    const tier = _normalizeNekoIdleReturnTier(button.getAttribute('data-neko-idle-tier'));
+    if (tier !== _NEKO_IDLE_TIER_CAT1) return false;
+    const timestamp = Date.now();
+    _dispatchNekoCatIdleObservationSource(_NEKO_CAT_IDLE_OBSERVATION_TYPES.CAT1_BODY_POKE, {
+        source: 'return-ball-contextmenu',
+        tier,
+        timestamp,
+        reason: 'cat1-body-poke'
+    });
+    try {
+        const mind = window.nekoCatMind;
+        return !!(mind && typeof mind.isCat1HarassHissDue === 'function' && mind.isCat1HarassHissDue(timestamp));
+    } catch (_) {
+        return false;
+    }
+}
+
 function _handleNekoIdleCat1VisualActionRandomContextMenu(button, event) {
     if (!button || !event || event.button !== 2) return false;
     if (_isNekoIdleThoughtBubbleEventHit(button, event)) return false;
@@ -320,6 +345,17 @@ Object.assign(AvatarButtonMixin.methods, {
 
             returnBtn.addEventListener('contextmenu', (event) => {
                 if (_handleNekoIdleSleepTierScaredContextMenu(returnBtn, event)) return;
+                if (_reportNekoIdleCat1BodyPoke(returnBtn, event)) {
+                    // The hiss is due: stop the short visual presentation the
+                    // earlier pokes started (as a drag would) so the queued
+                    // Cat Mind decision can give the slot to the hiss.
+                    if (!_isNekoIdleCat1VisualActionActive(returnBtn, 'hiss')) {
+                        _cancelNekoIdleCat1VisualAction(returnBtn, { reason: 'cat1-harass-hiss-preempt' });
+                    }
+                    event.preventDefault();
+                    event.stopPropagation();
+                    return;
+                }
                 _handleNekoIdleCat1VisualActionRandomContextMenu(returnBtn, event);
             });
 

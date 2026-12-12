@@ -71,6 +71,9 @@ function createRuntime(randomValues = [], semanticActionId = '', options = {}) {
     };
   }
   let sadAllowed = options.sadAllowed === true;
+  let hissAllowed = options.hissAllowed !== false;
+  let hissRejectReason = 'test_disabled';
+  const gateOverrides = {};
   let semanticAllowed = options.deferSemanticProvider !== true;
   win.NekoCatMindActionProviders = {
     getRuntimeGateSnapshot() {
@@ -87,6 +90,7 @@ function createRuntime(randomValues = [], semanticActionId = '', options = {}) {
         yarnSettling: false,
         edgePeekActive: false,
         cat1PositionPresentationBusy: false,
+        ...gateOverrides,
       };
     },
     dryRun(actionId) {
@@ -95,8 +99,12 @@ function createRuntime(randomValues = [], semanticActionId = '', options = {}) {
         actionId === 'cat2_idle_random' ||
         actionId === 'cat3_idle_random' ||
         (actionId === semanticActionId && semanticAllowed) ||
-        (actionId === 'cat1_inactive_sad' && sadAllowed);
-      return { allowed, reason: allowed ? 'allowed' : 'test_disabled' };
+        (actionId === 'cat1_inactive_sad' && sadAllowed) ||
+        (actionId === 'cat1_harass_hiss' && hissAllowed);
+      return {
+        allowed,
+        reason: allowed ? 'allowed' : (actionId === 'cat1_harass_hiss' ? hissRejectReason : 'test_disabled'),
+      };
     },
   };
   win.addEventListener('neko:cat-mind:action-request', (event) => requests.push(event.detail));
@@ -154,6 +162,9 @@ function createRuntime(randomValues = [], semanticActionId = '', options = {}) {
     now: () => now,
     advance(ms) { now += ms; flush(); },
     setSadAllowed(value) { sadAllowed = value === true; },
+    setHissAllowed(value, reason = 'test_disabled') { hissAllowed = value === true; hissRejectReason = reason; },
+    setGate(name, value) { gateOverrides[name] = value; },
+    pendingTimerDelays() { return [...timers.values()].map((timer) => timer.dueAt - now); },
     setSemanticAllowed(value) { semanticAllowed = value === true; },
     setTier(tier) {
       now += 1;
@@ -429,4 +440,251 @@ test('inactive sad retries after provider rejection and only becomes one-shot af
   runtime.tick();
   assert.equal(runtime.requests.length, 1);
   assert.equal(runtime.requests[0].actionId, 'cat1_inactive_sad');
+});
+
+// ---- CAT1 harassment hiss -------------------------------------------------
+
+let harassGestureSeq = 0;
+function harassDrag(runtime, { rapid = false } = {}) {
+  harassGestureSeq += 1;
+  const activityId = `harass-drag-${harassGestureSeq}`;
+  runtime.observe('drag_start', { activityId });
+  if (rapid) runtime.observe('rapid_drag', { activityId });
+  runtime.observe('drag_end', { activityId, pathDistancePx: 220, durationMs: 600 });
+}
+
+function harassPoke(runtime) {
+  runtime.observe('cat1_body_poke', { reason: 'cat1-body-poke' }, 'return-ball-contextmenu');
+}
+
+function hissRequests(runtime) {
+  return runtime.requests.filter((request) => request.actionId === 'cat1_harass_hiss');
+}
+
+function harassLevel(runtime) {
+  return runtime.win.nekoCatMind.getState().cat1HarassmentLevel;
+}
+
+function finishHiss(runtime, request, runId, result = 'done', reason = 'cat1-hiss-action-finished') {
+  runtime.win.dispatchEvent(new CustomEventLike('neko:cat-mind:action-result', {
+    detail: {
+      actionId: request.actionId,
+      result,
+      reason,
+      source: 'cat_mind',
+      tier: 'cat1',
+      timestamp: runtime.now(),
+      detail: { requestId: request.requestId, runId, actionKey: 'hiss' },
+    },
+  }));
+  runtime.flush();
+}
+
+test('harassment hiss contract exposes its exact policy', () => {
+  const runtime = createRuntime();
+  const contract = runtime.win.NekoCatMindContract;
+  assert.equal(contract.ACTION_IDS.CAT1_HARASS_HISS, 'cat1_harass_hiss');
+  assert.equal(contract.OBSERVATION_TYPES.CAT1_BODY_POKE, 'cat1_body_poke');
+  const policy = contract.CAT1_HARASS_HISS_POLICY;
+  assert.equal(policy.threshold, 5);
+  assert.equal(policy.maxLevel, 10);
+  assert.equal(policy.halfLifeMs, 20 * 1000);
+  assert.equal(policy.cooldownMs, 90 * 1000);
+  assert.deepEqual({ ...policy.weights }, { dragEnd: 1, dragCancelled: 0.5, rapidDrag: 1.5, bodyPoke: 1 });
+});
+
+test('a single poke, drag or rapid fling never makes the cat hiss', () => {
+  for (const act of [
+    (runtime) => harassPoke(runtime),
+    (runtime) => harassDrag(runtime),
+    (runtime) => harassDrag(runtime, { rapid: true }),
+  ]) {
+    const runtime = createRuntime();
+    act(runtime);
+    runtime.advance(1000);
+    assert.equal(hissRequests(runtime).length, 0);
+    assert.equal(runtime.providerCalls.includes('cat1_harass_hiss'), false,
+      'below the threshold the hiss makes no provider dry-run');
+    assert.ok(harassLevel(runtime) > 0 && harassLevel(runtime) < 5);
+  }
+});
+
+test('hover is not harassment, however often it happens', () => {
+  const runtime = createRuntime();
+  for (let index = 0; index < 40; index += 1) {
+    runtime.observe('cat_hover_reaction', {});
+    runtime.advance(200);
+  }
+  assert.equal(harassLevel(runtime), 0);
+  assert.equal(hissRequests(runtime).length, 0);
+});
+
+test('sustained dragging crosses the threshold and requests exactly one hiss', () => {
+  const runtime = createRuntime();
+  for (let index = 0; index < 5; index += 1) {
+    harassDrag(runtime);
+    runtime.advance(1000);
+  }
+  assert.equal(hissRequests(runtime).length, 0, 'five quick drags still decay just under the threshold');
+  harassDrag(runtime);
+  assert.equal(hissRequests(runtime).length, 1);
+  assert.equal(runtime.requests.length, 1, 'the hiss owns the action slot instead of a scored action');
+  assert.equal(hissRequests(runtime)[0].tier, 'cat1');
+  harassDrag(runtime);
+  assert.equal(hissRequests(runtime).length, 1, 'a pending hiss is not requested twice');
+});
+
+test('three rapid flings or six fast pokes also cross the threshold', () => {
+  const flings = createRuntime();
+  harassDrag(flings, { rapid: true });
+  flings.advance(1500);
+  harassDrag(flings, { rapid: true });
+  flings.advance(1500);
+  assert.equal(hissRequests(flings).length, 0);
+  harassDrag(flings, { rapid: true });
+  assert.equal(hissRequests(flings).length, 1);
+
+  const pokes = createRuntime();
+  for (let index = 0; index < 5; index += 1) {
+    harassPoke(pokes);
+    pokes.advance(400);
+  }
+  assert.equal(hissRequests(pokes).length, 0);
+  assert.equal(pokes.win.nekoCatMind.isCat1HarassHissDue(), false);
+  assert.equal(pokes.providerCalls.length, 0, 'pokes below the threshold do not wake the selector');
+  harassPoke(pokes);
+  assert.equal(hissRequests(pokes).length, 1);
+});
+
+test('harassment decays: a pause lets earlier drags fade below the threshold', () => {
+  const runtime = createRuntime();
+  for (let index = 0; index < 4; index += 1) {
+    harassDrag(runtime);
+    runtime.advance(1000);
+  }
+  const before = harassLevel(runtime);
+  runtime.advance(60 * 1000);
+  const after = harassLevel(runtime);
+  assert.ok(Math.abs(after - before / 8) < 0.01, 'three 20 s half-lives leave one eighth');
+  harassDrag(runtime);
+  harassDrag(runtime);
+  assert.equal(hissRequests(runtime).length, 0);
+});
+
+test('hiss start consumes the harassment and the 90 s hard cooldown blocks a repeat', () => {
+  const runtime = createRuntime();
+  for (let index = 0; index < 6; index += 1) harassDrag(runtime);
+  const first = hissRequests(runtime)[0];
+  assert.ok(first);
+  const fieldsBefore = runtime.win.nekoCatMind.getState().fields;
+  startRequest(runtime, first, 'hiss-run-1');
+  assert.equal(harassLevel(runtime), 0, 'started consumes the accumulated harassment');
+  assert.ok(runtime.win.nekoCatMind.getState().actionCooldowns.cat1_harass_hiss);
+  finishHiss(runtime, first, 'hiss-run-1');
+  assert.deepEqual(runtime.win.nekoCatMind.getState().fields, fieldsBefore,
+    'the hiss result writes no five-field feedback');
+  assert.equal(runtime.win.nekoCatMind.getState().activeAction, null);
+
+  runtime.advance(5 * 1000);
+  for (let index = 0; index < 8; index += 1) harassDrag(runtime);
+  assert.ok(harassLevel(runtime) >= 5);
+  assert.equal(runtime.win.nekoCatMind.isCat1HarassHissDue(), false);
+  assert.equal(hissRequests(runtime).length, 1, 'no second hiss inside the cooldown');
+
+  runtime.advance(90 * 1000);
+  for (let index = 0; index < 6; index += 1) harassDrag(runtime);
+  assert.equal(hissRequests(runtime).length, 2, 'renewed harassment after the cooldown hisses again');
+});
+
+test('dragging during the hiss ends it through the existing interruption protocol', () => {
+  const runtime = createRuntime();
+  for (let index = 0; index < 6; index += 1) harassDrag(runtime);
+  const request = hissRequests(runtime)[0];
+  startRequest(runtime, request, 'hiss-run-drag');
+  const fieldsBefore = runtime.win.nekoCatMind.getState().fields;
+  finishHiss(runtime, request, 'hiss-run-drag', 'interrupted', 'return-ball-drag-active');
+  const state = runtime.win.nekoCatMind.getState();
+  assert.equal(state.activeAction, null);
+  assert.equal(state.pendingActionRequest, null);
+  assert.equal(state.clock.dragInterruptionRecoveryActive, true);
+  assert.deepEqual(state.fields, fieldsBefore, 'interruption metadata writes no five-field change');
+  const types = runtime.win.nekoCatMind.getRecentEvents().map((event) => event.type);
+  assert.ok(types.includes('cat1_harass_hiss_cancelled'));
+  assert.ok(types.includes('action_interrupted_by_drag'));
+  harassDrag(runtime);
+  assert.equal(hissRequests(runtime).length, 1, 'the interrupting drag cannot restart the hiss in cooldown');
+});
+
+test('provider rejection keeps the harassment and a later trigger retries', () => {
+  const runtime = createRuntime([], '', { hissAllowed: false });
+  for (let index = 0; index < 6; index += 1) harassDrag(runtime);
+  assert.equal(hissRequests(runtime).length, 0);
+  assert.ok(runtime.providerCalls.includes('cat1_harass_hiss'));
+  assert.ok(harassLevel(runtime) >= 5, 'a rejected dry-run does not consume the harassment');
+  runtime.setHissAllowed(true);
+  harassDrag(runtime);
+  assert.equal(hissRequests(runtime).length, 1);
+});
+
+test('CAT2 and CAT3 drags and pokes never feed the CAT1 hiss', () => {
+  for (const tier of ['cat2', 'cat3']) {
+    const runtime = createRuntime();
+    runtime.setTier(tier);
+    for (let index = 0; index < 8; index += 1) {
+      harassDrag(runtime, { rapid: true });
+      harassPoke(runtime);
+    }
+    assert.equal(harassLevel(runtime), 0, tier);
+    assert.equal(hissRequests(runtime).length, 0, tier);
+  }
+});
+
+test('a transient gate after the threshold drag retries the hiss alone until it can start', () => {
+  const runtime = createRuntime();
+  for (let index = 0; index < 5; index += 1) harassDrag(runtime);
+  // The real drag release keeps the click suppression up briefly, which is a
+  // hard gate for the decision queued by the very drag that crossed the line.
+  runtime.setGate('returnPending', true);
+  harassDrag(runtime);
+  assert.equal(runtime.requests.length, 0);
+  assert.ok(runtime.pendingTimerDelays().includes(400), 'a 400 ms hiss retry is armed');
+  runtime.advance(400);
+  assert.equal(runtime.requests.length, 0, 'still gated: no request, the retry re-arms');
+  assert.ok(runtime.pendingTimerDelays().includes(400));
+  runtime.setGate('returnPending', false);
+  runtime.advance(400);
+  assert.equal(hissRequests(runtime).length, 1);
+  assert.equal(runtime.requests.length, 1);
+});
+
+test('a hiss retry never opens an ordinary action opportunity and stops when the hiss is rejected', () => {
+  const runtime = createRuntime([], 'cat1_social_ping', { deferSemanticProvider: true });
+  for (let index = 0; index < 5; index += 1) harassDrag(runtime);
+  runtime.setGate('returnPending', true);
+  harassDrag(runtime);
+  assert.equal(runtime.requests.length, 0);
+  runtime.setGate('returnPending', false);
+  runtime.setSemanticAllowed(true);
+  runtime.setHissAllowed(false, 'appearance_unavailable');
+  runtime.providerCalls.length = 0;
+  runtime.advance(400);
+  assert.equal(runtime.requests.length, 0, 'the scored social ping is not started by the retry');
+  assert.deepEqual(runtime.providerCalls, ['cat1_harass_hiss']);
+  assert.equal(runtime.win.nekoCatMind.getDebugSnapshot().lastDecision.reason, 'harass_hiss_retry_without_hiss');
+  assert.equal(runtime.pendingTimerDelays().includes(400), false, 'a provider rejection is not retried');
+});
+
+test('the hiss retry stops once the harassment has decayed', () => {
+  const runtime = createRuntime();
+  for (let index = 0; index < 5; index += 1) harassDrag(runtime);
+  runtime.setGate('returnPending', true);
+  harassDrag(runtime);
+  let retries = 0;
+  while (runtime.pendingTimerDelays().includes(400) && retries < 200) {
+    runtime.advance(400);
+    retries += 1;
+  }
+  assert.ok(retries > 0 && retries < 200, `retry stopped after ${retries} rounds`);
+  assert.ok(harassLevel(runtime) < 5);
+  assert.equal(hissRequests(runtime).length, 0);
 });

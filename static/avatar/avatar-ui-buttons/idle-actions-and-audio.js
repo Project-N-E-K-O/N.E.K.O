@@ -507,6 +507,14 @@ const _NEKO_IDLE_CAT1_VISUAL_ACTION_PROFILES = Object.freeze({
         startedReason: 'cat1-sad-action', cancelledReason: 'cat1-sad-action-cancelled',
         finishedReason: 'cat1-sad-action-finished'
     }),
+    hiss: Object.freeze({
+        key: 'hiss', slot: 'action.cat1.hiss', capability: 'cat1_hiss',
+        requestName: 'requestCat1Hiss', layout: 'normal', appearanceState: 'angry',
+        // Same level as the local-chat hiss easter egg (core.js chat hiss volume).
+        sound: Object.freeze({ slot: 'cat1.hiss', volume: 0.12, startDelayMs: 0 }),
+        startedReason: 'cat1-hiss-action', cancelledReason: 'cat1-hiss-action-cancelled',
+        finishedReason: 'cat1-hiss-action-finished'
+    }),
     sad2: Object.freeze({
         key: 'sad2', slot: 'action.cat1.sad_2', capability: 'cat1_sad_2',
         requestName: 'requestCat1Sad2', layout: 'normal', waitForArt: true,
@@ -784,6 +792,13 @@ function _cancelNekoIdleCat1VisualAction(button, options = {}) {
     _setNekoIdleCat1VisualActionClass(button, null);
     const requestedReason = options.reason || profile.cancelledReason;
     const isFinished = requestedReason === profile.finishedReason;
+    if (profile.appearanceState) {
+        // Finishing or being dragged mid-action keeps the emotional look for
+        // a short tail; return, tier change and other cancels end it at once.
+        _endNekoIdleCatAppearanceState(profile.appearanceState, {
+            hold: isFinished || /drag/.test(String(requestedReason))
+        });
+    }
     const tierTransitionRequired = isFinished &&
         _getNekoIdleVisualActionTerminalTier(profile) !== _getNekoIdleVisualActionTier(profile);
     const tierTransitionFinished = !tierTransitionRequired ||
@@ -901,6 +916,7 @@ function _playNekoIdleCat1VisualAction(button, actionKey, options = {}) {
         ? options.onTerminal
         : null;
     const token = state.token;
+    if (profile.appearanceState) _beginNekoIdleCatAppearanceState(profile.appearanceState);
 
     _setNekoIdleCat1VisualActionClass(button, profile);
     const ownsPlayback = () => {

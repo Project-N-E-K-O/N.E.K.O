@@ -200,6 +200,7 @@ test('Cat Mind dry-run applies the resource preflight to every registered action
         'cat2_idle_random',
         'cat3_idle_random',
         'cat1_inactive_sad',
+        'cat1_harass_hiss',
         'cat2_nap_feedback',
         'cat3_sleep_feedback',
         'cat1_happy',
@@ -519,4 +520,81 @@ test('inactive sad request runs the fixed sad profile with one Cat Mind lifecycl
     assert.equal(results.length, 1);
     assert.equal(results[0].actionId, 'cat1_inactive_sad');
     assert.equal(results[0].detail.actionKey, 'sad');
+});
+
+test('harassment hiss request runs the registry hiss profile with one Cat Mind lifecycle', () => {
+    for (const available of [true, false]) {
+        const { window, context, listeners } = loadMixin();
+        const acknowledgements = [];
+        const results = [];
+        let selectedKey = '';
+        let terminal = null;
+        const button = { querySelector: () => ({}) };
+        Object.assign(context, {
+            CustomEvent: class {
+                constructor(type, init = {}) { this.type = type; this.detail = init.detail || {}; }
+            },
+            _findNekoCatMindVisibleButtonForTier: () => button,
+            _getActiveNekoIdleReturnTier: () => 'cat1',
+            _isNekoCatMindButtonContainerVisible: () => true,
+            _isNekoCatMindCat1PositionBusy: () => false,
+            _isAnyNekoCatMindReturnPending: () => false,
+            _isNekoCatMindTransitionActive: () => false,
+            _isNekoIdleCompactSurfaceDragging: () => false,
+            _isAnyNekoIdleCat1IndependentActionActive: () => false,
+            _isNekoIdleCat1IndependentActionActive: () => false,
+            _isNekoCatMindAudioActionActive: () => false,
+            _isNekoIdleCat1EdgePeekActive: () => false,
+            _isNekoIdleReturnDragActionBlocking: () => false,
+            _isAnyNekoIdleReturnDragActionBlocking: () => false,
+            _playNekoIdleCat1VisualAction: (_button, actionKey, options) => {
+                selectedKey = actionKey;
+                terminal = options.onTerminal;
+                return true;
+            },
+        });
+        window.NekoCatResourceRegistry = {
+            getActionCapabilities(actionId) {
+                return available && actionId === 'cat1_harass_hiss'
+                    ? { available: true, reason: '' }
+                    : { available: false, reason: 'appearance_unavailable' };
+            },
+        };
+        window.nekoCatMind = {
+            acknowledgeActionRequest(payload) {
+                acknowledgements.push(payload);
+                return true;
+            },
+        };
+        window.addEventListener('neko:cat-mind:action-result', (event) => results.push(event.detail));
+
+        const decision = window.NekoCatMindActionProviders.dryRun('cat1_harass_hiss');
+        assert.equal(decision.allowed, available);
+        listeners.get('neko:cat-mind:action-request')({ detail: {
+            source: 'cat_mind',
+            requestId: 'harass-hiss-request',
+            actionId: 'cat1_harass_hiss',
+            tier: 'cat1',
+        }});
+
+        if (!available) {
+            // Missing art or voice degrades to "no hiss": the request is
+            // rejected before any runner touches the cat.
+            assert.equal(selectedKey, '');
+            assert.deepEqual(acknowledgements.map(({ status, reason }) => ({ status, reason })), [
+                { status: 'rejected', reason: 'appearance_unavailable' },
+            ]);
+            assert.equal(results.length, 0);
+            continue;
+        }
+        assert.equal(selectedKey, 'hiss');
+        assert.deepEqual(acknowledgements.map(({ actionId, status }) => ({ actionId, status })), [
+            { actionId: 'cat1_harass_hiss', status: 'accepted' },
+            { actionId: 'cat1_harass_hiss', status: 'started' },
+        ]);
+        terminal('done', { reason: 'cat1-hiss-action-finished' });
+        assert.equal(results.length, 1);
+        assert.equal(results[0].actionId, 'cat1_harass_hiss');
+        assert.equal(results[0].detail.actionKey, 'hiss');
+    }
 });
