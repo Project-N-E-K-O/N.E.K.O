@@ -1571,7 +1571,10 @@ async def run_sync_connector(
         )
         # Only pre-admission refusals of this unkeyed, local endpoint are
         # replayable. Malformed replies and late errors are ambiguous too.
-        return result.get("error_code") == "recent_pending_full" or result.get("http_status") in (409, 503)
+        return (
+            result.get("error_code") in ("recent_pending_full", "recent_write_fenced")
+            or result.get("http_status") in (409, 503)
+        )
 
     async def _settle_hot_reset(messages, language, render_language, boundary_id):
         # Hot-reset failures are logged without interrupting the live session.

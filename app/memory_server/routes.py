@@ -1286,6 +1286,10 @@ async def cache_conversation(request: HistoryRequest, lanlan_name: str):
                         await runtime.recent_history_manager.update_history(
                             input_history, lanlan_name, compress=False, defer_summary=True,
                         )
+                    except MaintenanceModeError as exc:
+                        # With compression disabled the fence runs before admission.
+                        # The same error from indexing or signals is too late to replay.
+                        return {"status": "error", "error_code": "recent_write_fenced", "message": str(exc)}
                     except RecentHistoryPendingError:
                         # Already admitted. Keep indexing and registering signals
                         # for this UID while recent.json awaits its next write.

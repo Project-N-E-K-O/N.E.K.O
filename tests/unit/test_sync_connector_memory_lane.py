@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+from contextlib import AsyncExitStack
 from unittest.mock import AsyncMock
 
 import httpx
@@ -163,6 +164,72 @@ async def test_undelivered_cache_is_carried_into_the_hot_reset(connector):
     queue.put_nowait({"type": "system", "data": "renew session"})
     await _until(lambda: memory.endpoints() == ["cache", "renew"])
     assert _texts(memory.posts[1][1]) == ["u1", "a1"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failure", ["fence", "after_append", "read_timeout"])
+async def test_cache_maintenance_retries_only_before_admission(tmp_path, monkeypatch, connector, failure):
+    from app import memory_server
+    from app.memory_server import routes, runtime
+    from main_logic import cross_server
+    from tests.unit.test_settle_summary_preemption import _make_manager, _read_recent, _route_patches
+    from utils.cloudsave_runtime import fence
+
+    manager = _make_manager(tmp_path, "Lan")
+    original = len(_read_recent(manager, "Lan"))
+    mode = fence.ROOT_MODE_MAINTENANCE_READONLY if failure == "fence" else fence.ROOT_MODE_NORMAL
+    monkeypatch.setattr(fence, "get_root_mode", lambda _: mode)
+    monkeypatch.setattr(fence, "is_cloudsave_disabled_due_to_local_state_unavailable", lambda: False)
+    monkeypatch.setattr(runtime, "_settle_locks", {})
+    monkeypatch.setattr(runtime, "_memory_runtime_init_completed", True)
+    monkeypatch.setattr(runtime, "_memory_storage_blocked_after_init", False)
+    if failure == "after_append":
+        monkeypatch.setattr(routes, "_queue_accepted_post_turn_signals", AsyncMock(
+            side_effect=fence.MaintenanceModeError(fence.ROOT_MODE_MAINTENANCE_READONLY, operation="save"),
+        ))
+    replies = []
+
+    async def capture(response):
+        await response.aread()
+        replies.append((response.status_code, response.json(), response.request.content))
+        if failure == "read_timeout" and len(replies) == 1:
+            raise httpx.ReadTimeout("lost after append")
+
+    async with AsyncExitStack() as stack:
+        for guard in _route_patches(memory_server, manager.update_history):
+            stack.enter_context(guard)
+        client = await stack.enter_async_context(httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=runtime.app), event_hooks={"response": [capture]},
+        ))
+        monkeypatch.setattr(cross_server, "get_internal_http_client", lambda: client)
+        queue, _ = connector(cross_server._post_memory_server, user_language_provider=lambda: "ja")
+        for item in _turn("question", "answer"):
+            queue.put_nowait(item)
+        await _until(lambda: bool(replies), timeout=3)
+        if failure == "fence":
+            assert len(_read_recent(manager, "Lan")) == original
+            runtime.time_manager.astore_conversation.assert_not_awaited()
+            memory_server.post_turn._spawn_outbox_post_turn_signals.assert_not_awaited()
+        mode = fence.ROOT_MODE_NORMAL
+        done = asyncio.get_running_loop().create_future()
+        queue.put_nowait({"type": "system", "data": "memory flush", "_memory_flush_done": done})
+        await asyncio.wait_for(done, 3)
+
+        assert replies[0][0] == 200
+        if failure == "fence":
+            assert len(replies) == 2
+            assert replies[0][1]["error_code"] == "recent_write_fenced"
+            assert replies[1][1]["status"] == "cached"
+            assert replies[1][2] == replies[0][2]
+        else:
+            assert len(replies) == 1
+            assert replies[0][1]["status"] == ("error" if failure == "after_append" else "cached")
+            assert "error_code" not in replies[0][1]
+        runtime.time_manager.astore_conversation.assert_awaited_once()
+        rows = _read_recent(manager, "Lan")[original:]
+        assert len(rows) == 2
+        indexed = runtime.time_manager.astore_conversation.await_args.args[1]
+        assert [m.content for m in rows] == [m.content for m in indexed]
 
 
 @pytest.mark.asyncio
