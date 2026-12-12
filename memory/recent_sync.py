@@ -10,8 +10,9 @@ from memory.message_sources import is_theater_memory_message
 from utils.recent_memory_protocol import MEMO_ID, canonical, entries, identity
 from utils.character_memory import list_character_recent_paths
 from utils.cloudsave_runtime import assert_cloudsave_writable
-from utils.llm_client import message_metadata, messages_to_dict
+from utils.llm_client import message_metadata, messages_from_dict, messages_to_dict
 from utils.recent_file import (
+    RECENT_SUMMARY_BOUNDARY_META_KEY,
     RecentFileDeletedError, get_recent_pending_unlocked, read_recent_text_unlocked, recent_file_access,
     read_recent_write_receipt_unlocked, set_recent_pending_unlocked, write_recent_payload_unlocked,
 )
@@ -28,7 +29,21 @@ def _payload(path):
         rows = []
     if not isinstance(rows, list):
         raise ValueError("invalid_recent_memory")
-    return rows + messages_to_dict(get_recent_pending_unlocked(path))
+    pending = get_recent_pending_unlocked(path)
+    if pending.replaces_boundary:
+        # Assigning sync IDs can flush the pending tail before the next
+        # ordinary cache write. Preserve the disk rows' original format.
+        from memory.recent import is_summary_boundary_dialogue
+
+        boundary = pending.disk_boundary_id
+        for row in reversed(rows):
+            if not isinstance(row, dict) or not isinstance(_data(row), dict):
+                continue
+            message_metadata(row).pop(RECENT_SUMMARY_BOUNDARY_META_KEY, None)
+            if boundary and is_summary_boundary_dialogue(messages_from_dict([row])[0]):
+                _writable_metadata(row)[RECENT_SUMMARY_BOUNDARY_META_KEY] = boundary
+                boundary = None
+    return rows + messages_to_dict(pending)
 
 
 def _fingerprint(rows):

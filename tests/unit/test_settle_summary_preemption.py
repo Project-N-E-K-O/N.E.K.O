@@ -453,6 +453,58 @@ async def test_deferred_history_write_failure_leaves_the_time_entry(tmp_path, ru
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("failure", ["read_recent_text_unlocked", "write_recent_payload_unlocked"])
+@pytest.mark.parametrize("delta", [True, False])
+async def test_failed_settlement_replays_boundary_before_later_cache_writes(tmp_path, monkeypatch, delta, failure):
+    from app.memory_server.routes import _recent_history_until
+    from tests.unit.test_recent_file_lock import _make_manager as reopen
+    from utils import recent_file
+
+    name = "Neko"
+    key = recent_file.RECENT_SUMMARY_BOUNDARY_META_KEY
+    manager = _make_manager(tmp_path, name)
+    await manager.update_history([], name, compress=False, boundary_id="old")
+    tail = [HumanMessage("last settled")] if delta else []
+    expected = [*_read_recent(manager, name), *tail]
+    with monkeypatch.context() as fault:
+        fault.setattr(recent_file, failure, MagicMock(side_effect=OSError("disk busy")))
+        with pytest.raises(OSError, match="Recent history could not be persisted"):
+            await manager.update_history(tail, name, defer_summary=True, boundary_id="new")
+        await manager.update_history([HumanMessage("cached once")], name, compress=False)
+    fresh, _, _ = reopen(tmp_path, name)
+    visible = await fresh.aget_recent_history(name)
+    await fresh.update_history([AIMessage("cached twice")], name, compress=False)
+    saved = _read_recent(fresh, name)
+    assert [m.content for m in saved] == [m.content for m in expected] + ["cached once", "cached twice"]
+    for history in (saved, visible):
+        assert [m.metadata[key] for m in history if key in m.metadata] == ["new"]
+        assert [m.content for m in _recent_history_until(history, "new", name)] == [m.content for m in expected]
+    if tail:
+        assert key not in tail[0].metadata
+
+
+@pytest.mark.asyncio
+async def test_pending_disk_boundary_survives_sync_assigning_message_ids(tmp_path, monkeypatch):
+    from memory.recent_sync import RecentMemoryAdapter
+    from utils import recent_file
+
+    manager = _make_manager(tmp_path)
+    with monkeypatch.context() as fault:
+        fault.setattr(recent_file, "write_recent_payload_unlocked", MagicMock(side_effect=OSError("disk busy")))
+        with pytest.raises(OSError):
+            await manager.update_history([], "Neko", defer_summary=True, boundary_id="sync")
+        await manager.update_history([HumanMessage("cached once")], "Neko", compress=False)
+    adapter = RecentMemoryAdapter(manager._config_manager)
+    monkeypatch.setattr(adapter, "path", lambda _: tmp_path / "recent.json")
+    monkeypatch.setattr("memory.recent_sync.assert_cloudsave_writable", lambda *a, **kw: None)
+    adapter.read("Neko")
+    await manager.update_history([HumanMessage("cached twice")], "Neko", compress=False)
+    saved = _read_recent(manager)
+    assert [m.content for m in saved[5:]] == ["cached once", "cached twice"]
+    assert saved[4].metadata.get(recent_file.RECENT_SUMMARY_BOUNDARY_META_KEY) == "sync"
+
+
+@pytest.mark.asyncio
 async def test_deferred_summary_requires_a_persisted_snapshot(tmp_path, monkeypatch):
     from utils import recent_file
 

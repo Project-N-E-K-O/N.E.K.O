@@ -1026,7 +1026,7 @@ def is_summary_boundary_dialogue(message) -> bool:
     )
 
 
-def _stamp_summary_boundary(history: list, boundary_id: str) -> None:
+def _stamp_summary_boundary(history: list, boundary_id: str | None) -> bool:
     boundary_key = recent_file.RECENT_SUMMARY_BOUNDARY_META_KEY
     last_dialogue = None
     for index, message in enumerate(history):
@@ -1037,11 +1037,23 @@ def _stamp_summary_boundary(history: list, boundary_id: str) -> None:
             )
         if is_summary_boundary_dialogue(message):
             last_dialogue = index
-    if last_dialogue is not None:
+    if last_dialogue is not None and boundary_id:
         message = history[last_dialogue]
         history[last_dialogue] = _copy_message_metadata(
             message, {**message_metadata(message), boundary_key: boundary_id},
         )
+        return True
+    return False
+
+
+def _history_with_pending(history, pending):
+    """Apply a queued settlement to its original prefix, never to a later cache append."""
+    result = list(history)
+    if isinstance(pending, recent_file.RecentPending) and pending.replaces_boundary:
+        # A marker in the pending tail supersedes an older one on disk.
+        _stamp_summary_boundary(result, pending.disk_boundary_id)
+    result.extend(pending)
+    return result
 
 
 def _copy_message_metadata(message, metadata, *, additional_kwargs=None):
@@ -1565,7 +1577,7 @@ class CompressedRecentHistoryManager:
                 f"[RecentHistory] {lanlan_name} 未落盘消息已达上界 {cap} 条，"
                 f"丢弃最旧 {len(messages) - cap} 条"
             )
-            messages = messages[-cap:]
+            del messages[:-cap]
         recent_file.set_recent_pending_unlocked(
             file_path or self._ensure_path_for_character(lanlan_name), messages,
         )
@@ -1650,7 +1662,7 @@ class CompressedRecentHistoryManager:
         self, file_path, lanlan_name, disk_history, pending=(),
     ) -> list:
         """Cache and return a visible disk-plus-pending history view."""
-        visible = list(disk_history) + list(pending)
+        visible = _history_with_pending(disk_history, pending)
         self.user_histories[lanlan_name] = visible
         pending_counts = getattr(self, "_cached_pending_counts", None)
         if pending_counts is None:
@@ -1723,7 +1735,7 @@ class CompressedRecentHistoryManager:
             if status == RECENT_READ_UNREADABLE:
                 return 'failed'
             pending = recent_file.get_recent_pending_unlocked(file_path)
-            current_visible = list(current) + list(pending)
+            current_visible = _history_with_pending(current, pending)
             if messages_to_dict(current_visible) != messages_to_dict(expected_history):
                 return 'stale'
             try:
@@ -1844,12 +1856,15 @@ class CompressedRecentHistoryManager:
         ) as file_path:
             status, history = self._load_history_unlocked(file_path, lanlan_name)
             pending = recent_file.get_recent_pending_unlocked(file_path)
+            pending.extend(new_messages)
+            if boundary_id:
+                stamped = _stamp_summary_boundary(pending, boundary_id)
+                pending.disk_boundary_id = None if stamped else boundary_id
             if status == RECENT_READ_UNREADABLE:
                 # Unreadable disk content is not empty. Writing here would replace
                 # all unreadable history with this new batch (exactly how pre-refactor `except Exception: return []`
                 # lost it), so skip disk writing entirely this pass.
-                updated_pending = list(pending) + list(new_messages)
-                self._set_pending_batches(lanlan_name, updated_pending, file_path)
+                self._set_pending_batches(lanlan_name, pending, file_path)
                 logger.warning(
                     f"[RecentHistory] {lanlan_name} 历史文件读取失败，本轮不落盘，"
                     f"{len(new_messages)} 条新消息暂存内存等下次补写"
@@ -1859,14 +1874,12 @@ class CompressedRecentHistoryManager:
                         file_path,
                         lanlan_name,
                         self._current_cached_disk_history(file_path, lanlan_name),
-                        updated_pending,
+                        pending,
                     ),
                     False,
                 )
 
-            merged = list(history) + list(pending) + list(new_messages)
-            if boundary_id:
-                _stamp_summary_boundary(merged, boundary_id)
+            merged = _history_with_pending(history, pending)
             try:
                 recent_file.write_recent_payload_unlocked(
                     file_path, messages_to_dict(merged),
@@ -1875,15 +1888,8 @@ class CompressedRecentHistoryManager:
                 # Persistence failure means target not replaced (_replace_with_busy_retry is atomic_write_text's
                 # final statement), so reattaching the full batch to
                 # pending cannot duplicate persistence and needs no deduplication heuristics.
-                self._set_pending_batches(
-                    lanlan_name, list(pending) + list(new_messages), file_path,
-                )
-                self._cache_history_view(
-                    file_path,
-                    lanlan_name,
-                    history,
-                    list(pending) + list(new_messages),
-                )
+                self._set_pending_batches(lanlan_name, pending, file_path)
+                self._cache_history_view(file_path, lanlan_name, history, pending)
                 logger.error(f"[RecentHistory] 保存历史记录失败: {e}", exc_info=True)
                 return (merged, False)
 
@@ -1929,7 +1935,7 @@ class CompressedRecentHistoryManager:
                 raise RuntimeError("theater_episode_persist_failed")
 
             runs = _load_theater_runs_unlocked(file_path)
-            current = list(history) + list(pending)
+            current = _history_with_pending(history, pending)
             for message in current:
                 metadata = message_metadata(message)
                 story, session = theater_memory_episode_key(message)
@@ -2038,7 +2044,7 @@ class CompressedRecentHistoryManager:
             if status == RECENT_READ_UNREADABLE:
                 raise RuntimeError("theater_recent_history_unreadable")
             pending = recent_file.get_recent_pending_unlocked(file_path)
-            if messages_to_dict(list(history) + list(pending)) != messages_to_dict(expected):
+            if messages_to_dict(_history_with_pending(history, pending)) != messages_to_dict(expected):
                 raise RuntimeError("theater_recent_history_changed")
             recent_file.write_recent_payload_unlocked(file_path, messages_to_dict(previous))
             recent_file.set_recent_pending_unlocked(file_path, [])
@@ -2108,7 +2114,7 @@ class CompressedRecentHistoryManager:
             if status == RECENT_READ_UNREADABLE:
                 raise RuntimeError("theater_recent_history_unreadable")
             pending = recent_file.get_recent_pending_unlocked(file_path)
-            current = list(history) + list(pending)
+            current = _history_with_pending(history, pending)
             retained = (
                 restored_theater_history(current, *restore_episode)
                 if restore_episode else [message for message in current if not should_drop(message)]
@@ -2373,7 +2379,7 @@ class CompressedRecentHistoryManager:
             presence, history, pending = self._keyed_presence_unlocked(file_path, lanlan_name, key)
             if presence != 'absent':
                 return presence
-            merged = list(history) + list(pending) + list(new_messages)
+            merged = _history_with_pending(history, pending) + list(new_messages)
             recent_file.write_recent_payload_unlocked(file_path, messages_to_dict(merged))
             # Previously pending batches persisted together with this write.
             self._set_pending_batches(lanlan_name, [], file_path)
