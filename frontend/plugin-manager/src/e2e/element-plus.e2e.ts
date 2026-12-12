@@ -315,3 +315,37 @@ for (const initialAutoStart of [undefined, false]) {
     })
   })
 }
+
+// Opening a list that ran out of the window used to scroll the whole page up: the focus moved into the
+// list, and the browser brought it into view by moving the (overflow: hidden) page, title bar and all.
+test('a card’s menu stays inside a low window and leaves the page where it is', async ({ page }) => {
+  const plugins = Array.from({ length: 9 }, (_, index) => ({
+    id: `demo-${index}`, name: `Demo ${index}`, description: '', version: '1.0.0', type: 'plugin',
+    status: 'running', runtime_enabled: true, entries: [], list_actions: [],
+  }))
+  await page.route('**/plugins?*', (route) => route.fulfill({ json: { plugins, message: '' } }))
+  await page.route('**/plugin/status', (route) =>
+    route.fulfill({ json: { plugins: Object.fromEntries(plugins.map(({ id }) => [id, { status: 'running', plugin_id: id }])) } })
+  )
+  await page.goto(`${PREVIEW_ORIGIN}/ui/plugins`)
+  const more = page.getByTestId('plugin-tile-more').nth(4)
+  await expect(more).toBeVisible()
+  for (const size of [{ width: 1024, height: 576 }, { width: 729, height: 360 }]) {
+    await page.setViewportSize(size)
+    await more.evaluate((element) => element.scrollIntoView({ block: 'center' }))
+    await more.click()
+    const menu = page.locator('.action-menu__popper:visible')
+    await expect(menu).toBeVisible()
+    const last = menu.locator('.el-dropdown-menu__item').last()
+    // The keys work once the opened list has taken the focus.
+    await expect.poll(() => menu.evaluate((element) => element.contains(document.activeElement))).toBe(true)
+    await page.keyboard.press('End')
+    await expect(last).toBeInViewport({ ratio: 1 })
+    const box = (await menu.boundingBox())!
+    expect(box.y, `top at ${size.height}`).toBeGreaterThanOrEqual(0)
+    expect(box.y + box.height, `bottom at ${size.height}`).toBeLessThanOrEqual(size.height)
+    expect(await page.evaluate(() => [document.documentElement.scrollTop, document.body.scrollTop])).toEqual([0, 0])
+    await page.keyboard.press('Escape')
+    await expect(menu).toHaveCount(0)
+  }
+})

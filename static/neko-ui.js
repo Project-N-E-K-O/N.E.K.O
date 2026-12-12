@@ -769,7 +769,7 @@
             else return;
             event.preventDefault();
             event.stopPropagation();
-            if (list[next]) list[next].focus();
+            if (list[next]) focusOption(list[next]);
         };
 
         function close(returnFocus) {
@@ -803,12 +803,45 @@
             if (changed && typeof opts.onChange === 'function') opts.onChange(value);
         };
 
+        // 列表能露出来的上沿和下沿。平时就是窗口；调用方把列表改成跟着内容走（position: absolute，声音克隆页）时，
+        // 外面会滚、会裁切的那一层把它露得出来的地方收窄了，照那一层算，不然列表上半截伸到标题栏后面去
+        const visibleBand = () => {
+            let top = 0;
+            let bottom = window.innerHeight;
+            let position = getComputedStyle(menu).position;
+            for (let node = menu.parentElement; node && node !== document.body && position !== 'fixed'; node = node.parentElement) {
+                const style = getComputedStyle(node);
+                // 绝对定位的东西只被「定了位的祖先」和它外面的那些裁切
+                if (position === 'absolute' && style.position === 'static') continue;
+                if (style.overflowY !== 'visible') {
+                    const inner = node.getBoundingClientRect().top + node.clientTop;
+                    top = Math.max(top, inner);
+                    bottom = Math.min(bottom, inner + node.clientHeight);
+                }
+                position = style.position;
+            }
+            return { top, bottom };
+        };
+
+        // 把一个选项滚进列表里。只滚列表自己：用 scrollIntoView 会连外面的页面一起滚，外面一滚列表就收起（见 onScroll）
+        const revealOption = (option) => {
+            const top = option.offsetTop;
+            const end = top + option.offsetHeight;
+            if (top < menu.scrollTop) menu.scrollTop = top;
+            else if (end > menu.scrollTop + menu.clientHeight) menu.scrollTop = end - menu.clientHeight;
+        };
+        const focusOption = (option) => {
+            try { option.focus({ preventScroll: true }); } catch (_) {}
+            revealOption(option);
+        };
+
         // 列表默认开在框的下面、和框右边对齐；下面放不下而上面更宽裕就开在上面
         const place = () => {
             const rect = trigger.getBoundingClientRect();
             menu.style.minWidth = rect.width + 'px';
-            const below = window.innerHeight - rect.bottom - 12;
-            const above = rect.top - 12;
+            const band = visibleBand();
+            const below = band.bottom - rect.bottom - 12;
+            const above = rect.top - band.top - 12;
             const wanted = Math.min(menu.scrollHeight + 2, 280);
             const up = below < Math.min(wanted, 150) && above > below;
             menu.style.maxHeight = Math.max(96, Math.min(280, up ? above : below)) + 'px';
@@ -852,7 +885,7 @@
             place();
             trigger.setAttribute('aria-expanded', 'true');
             const selected = menu.querySelector('[aria-selected="true"]') || menu.firstElementChild;
-            if (selected) { try { selected.focus({ preventScroll: true }); } catch (_) {} selected.scrollIntoView({ block: 'nearest' }); }
+            if (selected) focusOption(selected);
             document.addEventListener('pointerdown', onOutside, true);
             document.addEventListener('keydown', onKey, true);
             window.addEventListener('scroll', onScroll, true);
