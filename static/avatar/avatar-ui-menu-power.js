@@ -370,11 +370,7 @@
         const top = el('div', 'nk-powerask__top');
         const cat = el('span', 'nk-powerask__cat');
         cat.setAttribute('aria-hidden', 'true');
-        const picture = el('img');
-        picture.src = '/static/assets/ui/familiar-boss.webp';
-        picture.alt = '';
-        picture.draggable = false;
-        cat.appendChild(picture);
+        cat.appendChild(el('i'));   // 猫老大的图在样式里
         top.appendChild(cat);
         const said = el('div', 'nk-powerask__said');
         const title = el('h2', 'nk-powerask__title', tr(`${K}ask.title`, '要让大家睡觉吗？'));
