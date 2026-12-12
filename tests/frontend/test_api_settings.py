@@ -250,6 +250,10 @@ def test_api_help_tooltips_follow_neko_theme_and_fit_viewport(
     # so at that height the Spanish explanation may fit on one side and never need to scroll.
     # A shorter window keeps the "neither side fits, scroll inside" path exercised.
     mock_page.set_viewport_size({"width": 390, "height": 420})
+    # The resize can put the first bubble right under the pointer, where it stays open and covers
+    # the second icon. Move away and let it close, as a person would, before going to the second one.
+    mock_page.mouse.move(0, 0)
+    expect(tooltip).to_be_hidden()
     assist_icon = mock_page.locator(".tooltip-icon").nth(1)
     assist_tooltip = mock_page.locator(".tooltip-content").nth(1)
     assist_icon.scroll_into_view_if_needed()

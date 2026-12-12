@@ -339,7 +339,8 @@ select.api-provider-select:not(.is-enhanced), #chatgpt-account, .subscription-mo
 .api-provider-dropdown-empty { color: var(--nk-ink-3); }
 .model-id-picker-option-name { margin-inline-start: 8px; color: var(--nk-ink-3); font-size: var(--nk-fs-sm); }
 
-/* 问号气泡：三个元素的包含关系是脚本认的（.tooltip-container > .tooltip-icon + .tooltip-content），位置由脚本算 */
+/* 问号气泡：三个元素的包含关系是脚本认的（.tooltip-container > .tooltip-icon + .tooltip-content），位置由脚本算。
+   气泡是 popover：打开时在浏览器的顶层（滚动区的遮罩裁不到它），收着时不参与排版 */
 .tooltip-container { position: relative; display: inline-block; }
 .tooltip-icon {
   display: inline-grid; place-items: center; box-sizing: border-box; width: 20px; height: 20px; border-radius: 50%; cursor: help;
@@ -350,17 +351,14 @@ select.api-provider-select:not(.is-enhanced), #chatgpt-account, .subscription-mo
 .tooltip-icon:is(:hover, :focus-visible) { background: var(--nk-primary); color: var(--nk-surface-solid); }
 .tooltip-icon:focus-visible { outline: 2px solid var(--nk-primary-ink); outline-offset: 2px; }
 .tooltip-content {
-  position: fixed; z-index: var(--nk-z-toast); box-sizing: border-box; width: min(560px, calc(100vw - 40px)); max-width: calc(100vw - 40px); padding: 0;
+  position: fixed; inset: auto; z-index: var(--nk-z-toast); margin: 0; overflow: visible; box-sizing: border-box; width: min(560px, calc(100vw - 40px)); max-width: calc(100vw - 40px); padding: 0;
   opacity: 0; visibility: hidden; pointer-events: auto; white-space: normal;
   border-radius: var(--nk-r-ctl); border: 1px solid var(--nk-line-strong); background: var(--nk-surface-solid); box-shadow: var(--nk-shadow-2);
   color: var(--nk-ink-2); font: var(--nk-fw-text) var(--nk-fs-sm)/1.75 var(--nk-font); letter-spacing: calc(var(--nk-ls, 1) * .04em);
-  transition: opacity var(--nk-t-base) ease, visibility var(--nk-t-base) ease;
+  transition: opacity var(--nk-t-base) ease, visibility var(--nk-t-base) ease, overlay var(--nk-t-base) allow-discrete, display var(--nk-t-base) allow-discrete;
 }
 .tooltip-scroll-content { box-sizing: border-box; max-height: var(--tooltip-max-height, calc(100vh - 42px)); padding: 14px 18px; overflow-y: auto; overscroll-behavior: contain; }
 .tooltip-content strong { color: var(--nk-ink); font-weight: 500; }
-/* 换屏的那几百毫秒主区带着位移，成了里面这些 fixed 气泡的定位参照：藏着的气泡会跟着排进主区、把滚动范围撑出一截
-   （外文的气泡长，撑得更多）。这段时间里气泡不参与排版；换屏时本来也点不到它 */
-.ai-main:is(.nk-swap-enter, .nk-swap-leaving) .tooltip-content { display: none; }
 
 /* 开关：样式库的开关（<input class="nk-switch">）加一行名字 */
 .disable-tts-toggle {

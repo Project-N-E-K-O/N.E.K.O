@@ -5311,27 +5311,31 @@ function initTooltips() {
             }
         }
 
+        // 气泡是 popover，打开时进浏览器的顶层：滚动区上下沿的淡出、屏头、换屏的位移都影响不到它，收着时不参与排版
+        function setRaised(raised) {
+            if (typeof tooltip.showPopover !== 'function' || tooltip.matches(':popover-open') === raised) return;
+            if (raised) tooltip.showPopover();
+            else tooltip.hidePopover();
+        }
+
         function scheduleHide() {
             cancelHide();
             hideTimeout = setTimeout(() => {
                 hideTimeout = null;
                 tooltip.style.opacity = '0';
                 tooltip.style.visibility = 'hidden';
+                setRaised(false);
             }, 180);
         }
 
         function showTooltip() {
             cancelHide();
+            setRaised(true);
             tooltip.style.visibility = 'visible';
             tooltip.style.opacity = '0';
 
-            requestAnimationFrame(function place() {
-                if (tooltip.style.visibility !== 'visible' || !icon.getClientRects().length) return;
-                // 换屏动效没播完时样式表让气泡不参与排版，量不到尺寸：等它有了再定位
-                if (!tooltip.getClientRects().length) {
-                    requestAnimationFrame(place);
-                    return;
-                }
+            requestAnimationFrame(() => {
+                if (tooltip.style.visibility !== 'visible') return;
                 positionTooltip(icon, tooltip);
                 tooltip.style.opacity = '1';
             });
@@ -5346,10 +5350,12 @@ function initTooltips() {
         });
         container.addEventListener('focusin', cancelHide);
         container.addEventListener('focusout', () => {
-            if (!container.matches(':hover')) scheduleHide();
+            // 气泡在顶层里，鼠标停在它上面时外面的容器不算 :hover，两个都要看
+            if (!icon.matches(':hover') && !tooltip.matches(':hover')) scheduleHide();
         });
         tooltip.addEventListener('mouseenter', function () {
             cancelHide();
+            setRaised(true);
             tooltip.style.visibility = 'visible';
             tooltip.style.opacity = '1';
         });

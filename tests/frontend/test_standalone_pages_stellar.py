@@ -4498,6 +4498,14 @@ def test_voice_identity_flow_narrative_hairlines_and_maintenance_tucking(page: P
         "noNestedResourcesBox": True,
     }
 
+    # The setup opens by itself with an animation: measure the collapse from its full height, not from halfway up.
+    page.wait_for_function(
+        """() => {
+            const setup = document.getElementById('voice-identity-input-setup');
+            return !setup.hidden && setup.getAnimations().length === 0;
+        }""",
+        timeout=5000,
+    )
     # Clicking the in-place header collapse button smoothly collapses mic setup (no flex min-block-size snap jump)
     # and swaps in-place to Microphone settings.
     collapse_trace = page.evaluate(
@@ -5743,13 +5751,36 @@ def test_api_key_help_bubbles_open_from_the_keyboard(page: Page) -> None:
             index,
         )
 
-    # The helper above leaves the screen still coming in: the bubble must wait for its size before it is placed.
+    # The helper above leaves the screen still coming in: the bubble must not be placed against a moving parent.
     page.keyboard.press("Tab")
     page.wait_for_timeout(700)
     assert bubble(0) == {"clear": True, "shown": True, "focused": True, "named": True}, bubble(0)
     page.keyboard.press("Tab")
     page.wait_for_timeout(500)
     assert bubble(0)["shown"] is False and bubble(0)["focused"] is False, bubble(0)
+
+    # In a small window the second bubble opens over the screen head. The scroll area fades its own
+    # edges with a mask, so a bubble painted inside it would lose whatever sticks out.
+    page.set_viewport_size({"width": 720, "height": 560})
+    page.evaluate("() => document.getElementById('ai-assist-title').scrollIntoView({ block: 'center' })")
+    page.wait_for_timeout(300)
+    page.hover(".tooltip-icon >> nth=1")
+    page.wait_for_timeout(500)
+    over = page.evaluate(
+        """() => {
+            const tip = document.querySelectorAll('.tooltip-content')[1];
+            const box = tip.getBoundingClientRect();
+            const head = document.getElementById('ai-screenhead').getBoundingClientRect();
+            const hit = (y) => tip.contains(document.elementFromPoint(box.left + box.width / 2, y));
+            return { overlapsHead: box.top < head.bottom, onTop: [box.top + 6, box.top + box.height / 2, box.bottom - 6].map(hit), topLayer: tip.matches(':popover-open') };
+        }"""
+    )
+    assert over == {"overlapsHead": True, "onTop": [True, True, True], "topLayer": True}, over
+    page.mouse.move(700, 540)
+    page.wait_for_timeout(500)
+    assert page.evaluate("() => document.querySelectorAll('.tooltip-content:popover-open').length") == 0
+    page.set_viewport_size({"width": 1240, "height": 940})
+    page.wait_for_timeout(300)
 
     # With the pointer in the bubble (selecting text, say), losing the focus does not close it.
     page.click(".tooltip-icon >> nth=0")
