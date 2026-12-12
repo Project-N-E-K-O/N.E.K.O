@@ -4771,7 +4771,7 @@
         hint.className = 'memory-empty-state-hint';
         hint.textContent = translate(
             'memory.tip1',
-            '刚刚结束的对话内容要稍等片刻才会载入，可以重新点击猫娘名称刷新。'
+            '刚结束的对话要稍等片刻才会载入，在角色列表里再选一次 TA 就能刷新'
         );
         wrapper.appendChild(hint);
 

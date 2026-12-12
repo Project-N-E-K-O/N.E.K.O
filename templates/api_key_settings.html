@@ -8,62 +8,34 @@
     <title data-i18n="api.settingsTitle">API Key 设置 - Project N.E.K.O.</title>
     <!-- i18next 加载器（统一处理 CDN 加载和初始化） -->
     <script src="/static/i18n-i18next.js?v={{ static_asset_version }}"></script>
-    <link rel="stylesheet" href="/static/css/api_key_settings.css?v={{ static_asset_version }}">
+    <link rel="stylesheet" href="/static/css/neko-ui.css?v={{ static_asset_version }}">
     <link rel="stylesheet" href="/static/css/window_controls.css?v={{ static_asset_version }}">
-    <link rel="stylesheet" href="/static/css/dark-mode.css?v={{ static_asset_version }}">
+    <link rel="stylesheet" href="/static/css/neko-page.css?v={{ static_asset_version }}">
+    <link rel="stylesheet" href="/static/css/api_key_settings.css?v={{ static_asset_version }}">
     <link rel="stylesheet" href="/static/css/yui-guide.css?v={{ static_asset_version }}">
     <link rel="stylesheet" href="/static/libs/driver.min.css?v={{ static_asset_version }}">
     <link rel="stylesheet" href="/static/css/tutorial-styles.css?v={{ static_asset_version }}">
     <script src="/static/theme-manager.js?v={{ static_asset_version }}"></script>
+    <script src="/static/avatar/avatar-ui-icons.js?v={{ static_asset_version }}" defer></script>
+    <script src="/static/neko-ui.js?v={{ static_asset_version }}" defer></script>
     <script src="/static/js/window_controls.js?v={{ static_asset_version }}" defer></script>
     {% if theme_packages_available is defined and request is defined and theme_packages_available(request) %}{% include "templates/partials/theme_package_assets.html" %}{% endif %}
 </head>
 
-<body class="api-key-settings-page">
-    <div id="loading-overlay"
-        style="position: fixed; top: 0; left: 0; width: 100%; height: 100%; background: rgba(255, 255, 255, 0.9); display: flex; justify-content: center; align-items: center; z-index: 9999;">
-        <div id="voice-preparing-toast" style="
-        position: fixed;
-        top: 50%;
-        left: 50%;
-        transform: translate(-50%, -50%);
-        background-image: url('/static/icons/reminder_blue.png');
-        background-size: 100% 100%;
-        background-position: center;
-        background-repeat: no-repeat;
-        background-color: transparent;
-        color: white;
-        padding: 20px 32px;
-        border-radius: 16px;
-        font-size: 16px;
-        font-weight: 600;
-        z-index: 10000;
-        display: flex;
-        align-items: center;
-        gap: 12px;
-        animation: voiceToastFadeIn 0.3s ease;
-        pointer-events: none;
-        width: 320px;
-        box-sizing: border-box;
-        justify-content: center;
-    ">
-            <div style="
-            width: 20px;
-            height: 20px;
-            border: 3px solid rgba(255, 255, 255, 0.3);
-            border-top-color: white;
-            border-radius: 50%;
-            animation: spin 1s linear infinite;
-        "></div>
+<!-- data-ai-bg：整页的底。window 是整扇窗一个底（晴空 / 夜空）；header 是页头晴空、整页冰晶（总纲 2.1 第 5 条的写法）。换一个词就换回去。 -->
+<body class="nk nk-standalone-page api-key-settings-page" data-ai-bg="window">
+    <div id="loading-overlay" class="ai-loading">
+        <div id="voice-preparing-toast" class="ai-loading__box" role="status">
+            <span class="ai-loading__spin" aria-hidden="true"></span>
             <span data-i18n="api.loadingConfig">正在加载配置...</span>
         </div>
     </div>
 
-    <!-- 主内容容器 - 直接显示原有UI，通过遮罩层半透明覆盖 -->
+    <!-- 主内容容器：保存时整块不可操作（api_key_settings.js 的 setApiSaveInProgress） -->
     <div id="main-content">
         <div class="container">
-            <div class="container-header page-title-bar">
-                <h2 data-i18n="api.settings" data-text="API Key Settings">API Key 设置</h2>
+            <div class="container-header page-title-bar nk-page-header">
+                <h2 class="nk-page-header__title" data-i18n="api.settings">AI 服务</h2>
                 <div class="neko-window-controls">
                     <button type="button" class="neko-window-control-btn" data-neko-window-control="pin" hidden data-i18n-title="common.pinWindow" data-i18n-aria="common.pinWindow" title="置顶窗口" aria-label="置顶窗口" aria-pressed="false">
                         <span class="neko-window-pin-icon" aria-hidden="true"></span>
@@ -75,66 +47,69 @@
                         <span class="neko-window-maximize-icon"></span>
                     </button>
                     <button class="close-btn" onclick="closeSettingsPage()" data-i18n-title="common.close" data-i18n-aria="common.close" aria-label="关闭"><img
-                            src="/static/icons/close_button.png" data-i18n-alt="common.close" draggable="false"
-                            style="width: 32px; height: 32px;"></button>
+                            src="/static/icons/close_button.png" data-i18n-alt="common.close" draggable="false"></button>
                 </div>
             </div>
-            <div class="container-content">
-                <div class="api-settings-actions">
-                    <!-- data-in-app-window：本地插件面板入口，由 api_key_settings.js 以应用内窗口
-                         （neko_plugin_dashboard）打开，不走外链拦截器的系统浏览器路径 -->
-                    <a class="plugin-model-settings-link" href="/api/agent/user_plugin/dashboard?page=model-api" target="_blank" rel="noopener"
-                        id="plugin-api-settings-link" data-in-app-window="true"
-                        data-i18n="api.pluginApiSettings">Plugin API 设置 ↗</a>
-                </div>
-                <div class="section">
+            <!-- 每一屏的标题行（返回、标题）：在滚动区外面，内容怎么滚它都在。首屏没有（api_key_home.js 往里放，样式表按现在是哪一屏藏） -->
+            <div id="ai-screenhead" class="ai-screenhead"></div>
+            <!-- container-content 是滚动容器（api_key_settings.js 按这个类名找它） -->
+            <div class="container-content ai-stage">
+                <!-- 一步一屏：data-view 是现在这一屏，下面每一块用 data-ai-view 写自己属于哪一屏（api_key_home.js 切换）。
+                     首屏的状态胶囊、方案卡、「进阶」入口由 api_key_home.js 用样式库的零件建。 -->
+                <div id="ai-main" class="ai-main" data-view="home">
+                    <div class="ai-home" data-ai-view="home">
+                        <div class="ai-home__center">
+                            <div id="ai-home-state"></div>
+                            <div id="ai-home-plans" class="nk-plancards"></div>
+                        </div>
+                        <div id="ai-home-more" class="ai-home__more"></div>
+                    </div>
+
                     <!-- ============ Area 1: Core API Section ============ -->
-                    <div class="api-key-info">
+                    <div class="api-key-info nk-card ai-block" data-ai-view="key" role="group" aria-labelledby="ai-core-title">
                         <div class="api-key-info-heading">
                             <h3>
-                                <img src="/static/icons/exclamation.png" alt="" width="48" height="48">
-                                <span data-i18n="api.coreApiKey">语音模型 API Key</span>
-                            </h3>
-                            <button type="button" id="api-quick-start-button" class="api-guide-trigger"
-                                aria-haspopup="dialog" aria-controls="api-quick-start-dialog"
-                                data-i18n="api.quickStart">快速开始</button>
-                        </div>
-                        <div class="tips"
-                            style="color: var(--text-blue-sub); font-weight: 500; margin-bottom: 16px;">
-                            <span data-i18n="api.tip">请确保API Key格式正确。配置后请注意点击屏幕下方的"保存设置"。</span>
-                        </div>
-
-                        <form id="api-key-form">
-                            <div class="field-row">
-                                <label for="coreApiSelect">
-                                    <span data-i18n="api.coreApiProvider">语音模型供应商（负责语音对话，只能选实时语音模型；DeepSeek 只有文字模型，不能选）</span>
-                                    <div class="tooltip-container">
-                                        <span class="tooltip-icon">?</span>
-                                        <div class="tooltip-content">
-                                            <div class="tooltip-scroll-content">
-                                                <strong data-i18n="api.coreApiTitle">语音模型供应商负责语音对话：</strong><br>
-                                                • <span data-i18n="api.freeVersionCore">免费版：免费，无需 API Key，有使用限额</span><br>
-                                                • <span data-i18n="api.aliCore">阿里：功能全面，速度快</span><br>
-                                                • <span data-i18n="api.glmCore">智谱：按分钟计费，语音默认带水印滴滴声（可在智谱控制台关闭）</span><br>
-                                                • <span data-i18n="api.stepCore">阶跃星辰：按量付费，速率限制严格，不建议使用</span><br>
-                                                • <span data-i18n="api.openaiCore">OpenAI：智能水平最高，但国内无法使用且价格昂贵</span><br>
-                                                • <span data-i18n="api.geminiCore">Gemini：智能和性价比极高，但国内版不支持</span>
-                                            </div>
+                                <span class="ai-block__icon" data-ai-icon="wave" aria-hidden="true"></span>
+                                <span id="ai-core-title" data-i18n="api.ai.card.voice">语音模型</span>
+                                <div class="tooltip-container">
+                                    <span class="tooltip-icon" tabindex="0" role="img" aria-labelledby="ai-core-title" aria-describedby="ai-core-tip">?</span>
+                                    <div class="tooltip-content" popover="manual">
+                                        <div id="ai-core-tip" class="tooltip-scroll-content">
+                                            <strong data-i18n="api.coreApiTitle">语音模型供应商负责语音对话：</strong><br>
+                                            • <span data-i18n="api.freeVersionCore">免费版：免费，无需 API Key，有使用限额</span><br>
+                                            • <span data-i18n="api.aliCore">阿里：功能全面，速度快</span><br>
+                                            • <span data-i18n="api.glmCore">智谱：按分钟计费，语音默认带水印滴滴声（可在智谱控制台关闭）</span><br>
+                                            • <span data-i18n="api.stepCore">阶跃星辰：按量付费，速率限制严格，不建议使用</span><br>
+                                            • <span data-i18n="api.openaiCore">OpenAI：智能水平最高，但国内无法使用且价格昂贵</span><br>
+                                            • <span data-i18n="api.geminiCore">Gemini：智能和性价比极高，但国内版不支持</span>
                                         </div>
                                     </div>
-                                </label>
-                                <select id="coreApiSelect" class="api-provider-select"
-                                    style="width: 100%; max-width: 600px;">
+                                </div>
+                            </h3>
+                        </div>
+                        <p class="ai-block__desc" data-i18n="api.ai.card.voiceDesc">负责语音对话，只能选实时语音模型；DeepSeek 只有文字模型，不能选</p>
+
+                        <!-- 服务商和它的 Key 并排成一行（窄窗口上下排）。两格各自还是一个 .field-row，脚本按这个类名找 -->
+                        <form id="api-key-form" class="ai-pair">
+                            <div class="field-row">
+                                <label for="coreApiSelect"><span data-i18n="api.providerLabel">服务商</span></label>
+                                <select id="coreApiSelect" class="api-provider-select">
                                     <!-- 选项将通过 JavaScript 动态加载 -->
                                 </select>
                             </div>
                             <div class="field-row">
-                                <label style="display: none;"><span data-i18n="api.coreApiKey">语音模型 API Key</span><span
-                                        id="freeVersionHint" style="color: #28a745; font-weight: normal; display: none;"
-                                        data-i18n="api.freeVersionHint">（免费版无需填写）</span></label>
+                                <div class="ai-fieldhead">
+                                    <label for="apiKeyInput"><span data-i18n="api.apiKey">API Key</span><span
+                                            id="freeVersionHint" style="display: none;"
+                                            data-i18n="api.freeVersionHint">（免费版无需填写）</span></label>
+                                    <!-- 新手引导的入口：就在它讲的那一格的标签旁边。点开是「快速开始」那个弹窗 -->
+                                    <button type="button" id="api-quick-start-button" class="api-guide-trigger ai-how"
+                                        aria-haspopup="dialog" aria-controls="api-quick-start-dialog"
+                                        data-i18n="api.ai.how.key">怎么拿到 Key</button>
+                                </div>
                                 <input type="text" id="apiKeyInput" data-i18n-placeholder="api.coreApiKeyPlaceholder"
-                                    placeholder="Enter your API Key" required style="max-width: 600px; width: 100%;">
-                                <em data-i18n="api.coreApiAutoFillHint" style="font-weight: normal; color: #888; font-size: 0.85em;">Key从API管理簿自动填充，也可在此直接输入</em>
+                                    placeholder="Enter your API Key" required>
+                                <em data-i18n="api.coreApiAutoFillHint" class="ai-hint">Key从API管理簿自动填充，也可在此直接输入</em>
                             </div>
                         </form>
                     </div>
@@ -143,15 +118,14 @@
                     <div id="current-api-key" style="display: none !important;"></div>
 
                     <!-- ============ Area 2: Assist API Section (top-level) ============ -->
-                    <div class="api-key-info">
+                    <div class="api-key-info nk-card ai-block" data-ai-view="key" role="group" aria-labelledby="ai-assist-title">
                         <h3>
-                            <img src="/static/icons/summary_model_icon.png" alt=""
-                                style="width: 48px; height: 48px; vertical-align: middle; margin-right: 8px;">
-                            <span data-i18n="api.assistApiProvider">通用模型供应商（聊天、记忆、使魔等）</span>
+                            <span class="ai-block__icon" data-ai-icon="chat" aria-hidden="true"></span>
+                            <span id="ai-assist-title" data-i18n="api.ai.card.general">通用模型</span>
                             <div class="tooltip-container">
-                                <span class="tooltip-icon">?</span>
-                                <div class="tooltip-content">
-                                    <div class="tooltip-scroll-content">
+                                <span class="tooltip-icon" tabindex="0" role="img" aria-labelledby="ai-assist-title" aria-describedby="ai-assist-tip">?</span>
+                                <div class="tooltip-content" popover="manual">
+                                    <div id="ai-assist-tip" class="tooltip-scroll-content">
                                         <strong data-i18n="api.assistApiTitle">通用模型供应商负责聊天、记忆整理和使魔：</strong><br>
                                         • <span data-i18n="api.freeVersionAssist">免费版：免费，无需 API Key；使魔每天有免费次数</span><br>
                                         • <span data-i18n="api.aliAssist">阿里：推荐选择，功能最全面，支持使魔</span><br>
@@ -167,107 +141,94 @@
                                 </div>
                             </div>
                         </h3>
-                        <div class="field-row">
-                            <label for="assistApiSelect">
-                                <span data-i18n="api.assistApiSelectLabel">通用模型供应商</span>
-                            </label>
-                            <div class="mimo-assist-select-row">
-                                <select id="assistApiSelect" class="api-provider-select"
-                                    style="width: 100%; max-width: 600px;">
-                                    <!-- 选项将通过 JavaScript 动态加载 -->
-                                </select>
-                                <label id="mimoTokenPlanToggleRow" class="disable-tts-toggle mimo-token-plan-toggle" style="display: none;">
-                                    <input type="checkbox" id="useMimoTokenPlan">
-                                    <span class="disable-tts-slider"></span>
-                                    <span data-i18n="api.useMimoTokenPlan">MiMo Token Plan</span>
-                                </label>
+                        <p class="ai-block__desc" data-i18n="api.ai.card.generalDesc">负责聊天、记忆、使魔等</p>
+                        <div class="ai-pair">
+                            <div class="field-row">
+                                <label for="assistApiSelect"><span data-i18n="api.providerLabel">服务商</span></label>
+                                <div class="mimo-assist-select-row">
+                                    <select id="assistApiSelect" class="api-provider-select">
+                                        <!-- 选项将通过 JavaScript 动态加载 -->
+                                    </select>
+                                    <label id="mimoTokenPlanToggleRow" class="disable-tts-toggle mimo-token-plan-toggle" style="display: none;">
+                                        <input type="checkbox" id="useMimoTokenPlan" class="nk-switch">
+                                        <span data-i18n="api.useMimoTokenPlan">MiMo Token Plan</span>
+                                    </label>
+                                </div>
+                            </div>
+                            <div class="field-row">
+                                <label for="assistApiKeyInput"><span data-i18n="api.apiKey">API Key</span></label>
+                                <input type="text" id="assistApiKeyInput"
+                                    data-i18n-placeholder="api.assistApiKeyPlaceholder"
+                                    placeholder="可以留空" value="">
+                                <em data-i18n="api.assistApiAutoFillHint" class="ai-hint">留空时自动使用管理簿中的Key，手动输入则独立保存</em>
                             </div>
                         </div>
                         <p id="subscription-summary" class="subscription-summary" role="status" hidden></p>
-                        <div class="field-row">
-                            <label for="assistApiKeyInput">
-                                <span data-i18n="api.assistApiKeyLabel">通用模型 API Key</span>
-                            </label>
-                            <input type="text" id="assistApiKeyInput"
-                                data-i18n-placeholder="api.assistApiKeyPlaceholder"
-                                placeholder="留空使用管理簿对应 Key" value=""
-                                style="max-width: 600px; width: 100%;">
-                            <em data-i18n="api.assistApiAutoFillHint" style="font-weight: normal; color: #888; font-size: 0.85em;">留空时自动使用管理簿中的Key，手动输入则独立保存</em>
-                        </div>
                         <div id="mimoTokenPlanKeyRow" class="field-row" style="display: none;">
                             <label for="mimoTokenPlanKeyInput">
                                 <span data-i18n="api.mimoTokenPlanKeyLabel">MiMo Token Plan Key</span>
                             </label>
                             <input type="text" id="mimoTokenPlanKeyInput"
                                 data-i18n-placeholder="api.mimoTokenPlanKeyPlaceholder"
-                                placeholder="tp-xxxxx" value=""
-                                style="max-width: 600px; width: 100%;">
-                            <em data-i18n="api.mimoTokenPlanKeyHint" style="font-weight: normal; color: #888; font-size: 0.85em;">启用 Token Plan 时只使用此 Key，不使用普通 MiMo API Key</em>
+                                placeholder="tp-xxxxx" value="">
+                            <em data-i18n="api.mimoTokenPlanKeyHint" class="ai-hint">启用 Token Plan 时只使用此 Key，不使用普通 MiMo API Key</em>
                         </div>
                         <!-- 百炼 API Host（业务空间专属域名）：决策模型用 qwen / qwen_intl 时显示（见 updateBailianWorkspaceControls） -->
                         <div id="bailianWorkspaceRow" class="field-row" style="display: none;">
-                            <label for="bailianWorkspaceIdInput">
-                                <span data-i18n="api.bailianWorkspaceIdLabel">百炼 API Host（决策模型）</span>
-                            </label>
+                            <div class="ai-fieldhead">
+                                <label for="bailianWorkspaceIdInput"><span data-i18n="api.bailianWorkspaceIdLabel">百炼 API Host</span></label>
+                                <!-- 点一下，下面展开两步怎么找（api_key_home.js 管开合；脚本没起来时步骤一直开着） -->
+                                <button type="button" id="ai-host-how" class="ai-how" aria-controls="ai-host-steps"
+                                    data-i18n="api.ai.how.host">怎么找到 Host</button>
+                            </div>
                             <input type="text" id="bailianWorkspaceIdInput"
                                 data-i18n-placeholder="api.bailianWorkspaceIdPlaceholder"
                                 placeholder="例如 ws-xxxxxxxxxxxxxxxx.cn-beijing.maas.aliyuncs.com" value="" maxlength="512"
                                 autocomplete="off" spellcheck="false"
-                                aria-describedby="bailianWorkspaceIdHint bailianWorkspaceIdError bailianWorkspaceRegionNote"
-                                style="max-width: 600px; width: 100%;">
+                                aria-describedby="bailianWorkspaceIdHint bailianWorkspaceIdError bailianWorkspaceRegionNote">
                             <em id="bailianWorkspaceIdError" role="alert" data-i18n="api.bailianWorkspaceIdInvalid"
-                                style="display: none; font-weight: normal; color: #c0392b; font-size: 0.85em;">百炼 API Host 格式不对：请粘贴控制台里的 API Host（如 ws-xxxx.cn-beijing.maas.aliyuncs.com），或只填业务空间 ID</em>
+                                class="ai-hint ai-hint--error" style="display: none;">百炼 API Host 格式不对：请粘贴控制台里的 API Host（如 ws-xxxx.cn-beijing.maas.aliyuncs.com），或只填业务空间 ID</em>
                             <em id="bailianWorkspaceRegionNote" role="status"
-                                style="display: none; font-weight: normal; color: #b9770e; font-size: 0.85em;"></em>
+                                class="ai-hint ai-hint--warn" style="display: none;"></em>
                             <div class="bailian-host-help">
                                 <p id="bailianWorkspaceIdHint" data-i18n="api.bailianWorkspaceIdHint">用于配置阿里百炼或阿里国际版的专用决策接口。沿用阿里的默认决策地址时，留空会改用普通聊天模型。</p>
-                                <details>
-                                    <summary data-i18n="api.bailianWorkspaceGuideTitle">如何填写</summary>
-                                    <div class="bailian-host-guide">
-                                        <ol>
-                                            <li>
-                                                <a id="bailianWorkspaceConsoleLink" href="https://bailian.console.aliyun.com/cn-beijing/settings/workspace"
-                                                    target="_blank" rel="noopener noreferrer"
-                                                    data-i18n="api.bailianWorkspaceConsoleLink">打开业务空间管理页</a>
-                                                <div data-i18n="api.bailianWorkspaceGuideFind">找到创建决策模型 API Key 时选的业务空间，通常是「默认业务空间」。</div>
-                                            </li>
-                                            <li data-i18n="api.bailianWorkspaceGuideSave">复制该空间「API Host」列的完整域名，粘贴到上方输入框，再点击「保存设置」。</li>
-                                        </ol>
-                                        <p data-i18n="api.bailianWorkspaceGuideAlternatives">创建 API Key 成功的弹窗里也能复制 API Host。这里也支持只填业务空间 ID。</p>
-                                        <a id="bailianWorkspaceIdDocLink" href="https://help.aliyun.com/zh/model-studio/regions#h2_migrate_domain"
-                                            target="_blank" rel="noopener noreferrer"
-                                            data-i18n="api.bailianWorkspaceIdDocLink">查看官方说明</a>
-                                    </div>
-                                </details>
+                                <div id="ai-host-steps" class="bailian-host-guide">
+                                    <ol>
+                                        <li>
+                                            <a id="bailianWorkspaceConsoleLink" href="https://bailian.console.aliyun.com/cn-beijing/settings/workspace"
+                                                target="_blank" rel="noopener noreferrer"
+                                                data-i18n="api.bailianWorkspaceConsoleLink">打开业务空间管理页</a>
+                                            <div data-i18n="api.bailianWorkspaceGuideFind">找到创建决策模型 API Key 时选的业务空间，通常是「默认业务空间」。</div>
+                                        </li>
+                                        <li data-i18n="api.bailianWorkspaceGuideSave">复制该空间「API Host」列的完整域名，粘贴到上方输入框，再点击「保存设置」。</li>
+                                    </ol>
+                                    <p data-i18n="api.bailianWorkspaceGuideAlternatives">创建 API Key 成功的弹窗里也能复制 API Host。这里也支持只填业务空间 ID。</p>
+                                    <a id="bailianWorkspaceIdDocLink" href="https://help.aliyun.com/zh/model-studio/regions#h2_migrate_domain"
+                                        target="_blank" rel="noopener noreferrer"
+                                        data-i18n="api.bailianWorkspaceIdDocLink">查看官方说明</a>
+                                </div>
                             </div>
-                        </div>
-                        <div class="field-row" style="margin-top: 10px;">
-                            <label class="disable-tts-toggle">
-                                <input type="checkbox" id="disableTts" aria-describedby="disableTtsHintText">
-                                <span class="disable-tts-slider"></span>
-                                <span data-i18n="api.disableTts">禁用TTS</span>
-                            </label>
-                            <em id="disableTtsHintText" data-i18n="api.disableTtsHint" style="font-weight: normal; color: #888; font-size: 0.85em;">开启后不会调用任何语音合成服务</em>
                         </div>
                     </div>
 
                     <!-- ============ Area 3: API Key Book (Collapsible) ============ -->
-                    <div id="key-book-section" class="section" style="margin-top: 0;">
+                    <div id="key-book-section" class="section nk-card ai-block ai-fold" data-ai-view="advanced">
                         <button id="key-book-toggle-btn" onclick="toggleKeyBook()">
                             <img src="/static/icons/dropdown_arrow.png" data-i18n-alt="common.expand" class="dropdown-icon">
                             <span data-i18n="api.keyBookTitle">API 管理簿</span>
                         </button>
+                        <!-- 收着还是开着，api_key_settings.js 看的是这里内联的 display，不要换成 hidden 或类名 -->
                         <div id="key-book-options" style="display: none;">
-                            <div style="background: #e7f3ff; border: 1px solid #b3d9ff; border-radius: 6px; padding: 16px; margin-bottom: 16px; font-size: 0.9em; color: var(--text-blue-sub); font-weight: 500; line-height: 1.6;">
+                            <p class="ai-note">
                                 <span data-i18n="api.keyBookDescription">统一管理所有 API Key。语音模型供应商和通用模型供应商切换服务商时，会自动从这里读取 Key；在这两处输入的 Key 也会自动写回这里。</span>
-                            </div>
+                            </p>
                             <div id="key-book-inputs">
                                 <!-- 由 JS renderKeyBook() 填充 -->
                             </div>
                         </div>
                     </div>
 
-                    <section id="subscriptions-settings" class="section" aria-labelledby="subscriptions-toggle-btn">
+                    <section id="subscriptions-settings" class="section nk-card ai-block ai-fold" aria-labelledby="subscriptions-toggle-btn" data-ai-view="plans">
                         <button type="button" id="subscriptions-toggle-btn" aria-expanded="false" aria-controls="subscriptions-options">
                             <img src="/static/icons/dropdown_arrow.png" alt="" class="dropdown-icon">
                             <span data-i18n="api.subscriptions.title">订阅与套餐</span>
@@ -299,28 +260,26 @@
                     </section>
 
                     <!-- ============ Area 4: Custom API Section ============ -->
-                    <div id="custom-api-section">
+                    <div id="custom-api-section" class="nk-card ai-block ai-fold" data-ai-view="advanced">
                         <button id="custom-api-toggle-btn" onclick="toggleCustomApiSection()">
                             <img src="/static/icons/dropdown_arrow.png" data-i18n-alt="common.expand"
                                 class="dropdown-icon">
                             <span data-i18n="api.customApiConfig">按功能单独指定模型（进阶）</span>
                         </button>
-                        <div id="custom-api-options"
-                            style="display: none; padding: 12px 0 0 0; border-top: 1px solid #eee;">
-                            <div
-                                style="background: #f0f8ff; border: 1px solid #b3d9ff; border-radius: 6px; padding: 16px; margin-bottom: 16px; font-size: 0.9em; color: var(--text-blue-sub); font-weight: 500; line-height: 1.5;">
-                                <strong data-i18n="api.customApiDescription">说明：</strong><br>
+                        <!-- 同上：收着还是开着看的是内联的 display -->
+                        <div id="custom-api-options" style="display: none;">
+                            <p class="ai-note">
+                                <strong data-i18n="api.customApiDescription">说明：</strong>
                                 <span
-                                    data-i18n="api.customApiDescriptionText">可以给聊天、记忆、识别、决策、实时语音、语音合成、使魔等功能分别指定服务商、URL、模型 ID 和 API Key。没有单独指定的功能，照常使用上面两个供应商的设置。</span><br>
+                                    data-i18n="api.customApiDescriptionText">可以给聊天、记忆、识别、决策、实时语音、语音合成、使魔等功能分别指定服务商、URL、模型 ID 和 API Key。没有单独指定的功能，照常使用上面两个供应商的设置。</span>
                                 <strong data-i18n="api.customApiWarning">
                                     注意：开启后，单独指定了的功能不再使用语音模型供应商和通用模型供应商的设置。</strong>
-                            </div>
+                            </p>
 
                             <!-- 启用自定义API开关 -->
                             <div class="custom-api-toggle-wrapper">
-                                <input type="checkbox" id="enableCustomApi">
+                                <input type="checkbox" id="enableCustomApi" class="nk-switch">
                                 <label for="enableCustomApi" class="custom-api-toggle-btn">
-                                    <span class="custom-api-toggle-icon"></span>
                                     <span class="custom-api-toggle-text"
                                         data-i18n="api.enableCustomApi">开启按功能单独指定模型</span>
                                 </label>
@@ -341,7 +300,8 @@
 
                                 <!-- 聊天模型 -->
                                 <div class="model-config-container">
-                                    <div class="model-header" onclick="toggleModelConfig('conversation')">
+                                    <button type="button" class="model-header" onclick="toggleModelConfig('conversation')"
+                                        aria-controls="conversation-model-content" aria-expanded="false">
                                         <span class="model-title">
                                             <img src="/static/icons/correction_model_icon.png"
                                                 data-i18n-alt="api.conversationModelConfig"
@@ -349,181 +309,173 @@
                                             <span data-i18n="api.conversationModelConfig">聊天模型</span>
                                         </span>
                                         <span class="toggle-icon">▼</span>
-                                    </div>
+                                    </button>
                                     <div id="conversation-model-content" class="model-content">
                                         <div class="field-row">
-                                            <em data-i18n="api.conversationModelVisionHint" style="font-weight: normal; color: #888; font-size: 0.85em;">需要能看图：截图、一起看、小游戏画面和你发的图片都交给它</em>
+                                            <em data-i18n="api.conversationModelVisionHint" class="ai-hint">需要能看图：截图、一起看、小游戏画面和你发的图片都交给它</em>
                                         </div>
                                         <!-- 以前单独配置的看图模型（已弃用）：图片仍发往那里时显示去向，并可停用 -->
                                         <div class="field-row" id="legacyVisionNotice" hidden style="display: none;">
-                                            <em id="legacyVisionNoticeText" style="font-weight: normal; color: #c0392b; font-size: 0.85em;"></em>
+                                            <em id="legacyVisionNoticeText" class="ai-hint ai-hint--error"></em>
                                             <button type="button" class="btn secondary" id="legacyVisionStopBtn"
                                                 data-i18n="api.legacyVisionStop" onclick="stopLegacyVision()">改用聊天模型看图</button>
                                         </div>
                                         <div class="field-row">
                                             <label for="conversationModelProvider" data-i18n="api.providerLabel">服务商</label>
-                                            <select id="conversationModelProvider" class="api-provider-select" style="max-width: 600px;">
+                                            <select id="conversationModelProvider" class="api-provider-select">
                                             </select>
                                         </div>
                                         <div class="field-row">
                                             <label for="conversationModelUrl" data-i18n="api.apiUrl">API URL</label>
                                             <input type="text" id="conversationModelUrl"
                                                 data-i18n-placeholder="api.baseUrlExamplePlaceholder"
-                                                placeholder="e.g., https://api.openai.com/v1" value=""
-                                                style="max-width: 600px;">
+                                                placeholder="e.g., https://api.openai.com/v1" value="">
                                         </div>
                                         <div class="field-row">
                                             <label for="conversationModelId" data-i18n="api.modelId">模型ID</label>
                                             <input type="text" id="conversationModelId"
                                                 data-i18n-placeholder="api.modelExamplePlaceholder"
-                                                placeholder="e.g., gpt-6-luna, qwen3.8-flash, glm-5.3-flash" value=""
-                                                style="max-width: 600px;">
+                                                placeholder="e.g., gpt-6-luna, qwen3.8-flash, glm-5.3-flash" value="">
                                         </div>
                                         <div class="field-row">
                                             <label for="conversationModelApiKey" data-i18n="api.apiKey">API
                                                 Key</label>
                                             <input type="text" id="conversationModelApiKey"
                                                 data-i18n-placeholder="api.conversationApiKeyPlaceholder"
-                                                placeholder="Enter Conversation API Key" value=""
-                                                style="max-width: 600px;">
+                                                placeholder="Enter Conversation API Key" value="">
                                         </div>
                                     </div>
                                 </div>
 
                                 <!-- 记忆整理模型（原摘要、纠错两档合并） -->
                                 <div class="model-config-container">
-                                    <div class="model-header" onclick="toggleModelConfig('memory')">
+                                    <button type="button" class="model-header" onclick="toggleModelConfig('memory')"
+                                        aria-controls="memory-model-content" aria-expanded="false">
                                         <span class="model-title">
                                             <img src="/static/icons/summary_model_icon.png"
                                                 data-i18n-alt="api.summaryModelConfig" class="model-title-icon">
                                             <span data-i18n="api.summaryModelConfig">记忆整理（大模型）</span>
                                         </span>
                                         <span class="toggle-icon">▼</span>
-                                    </div>
+                                    </button>
                                     <div id="memory-model-content" class="model-content">
                                         <div class="field-row">
                                             <label for="memoryModelProvider" data-i18n="api.providerLabel">服务商</label>
-                                            <select id="memoryModelProvider" class="api-provider-select" style="max-width: 600px;">
+                                            <select id="memoryModelProvider" class="api-provider-select">
                                             </select>
                                         </div>
                                         <div class="field-row">
                                             <label for="memoryModelUrl" data-i18n="api.apiUrl">API URL</label>
                                             <input type="text" id="memoryModelUrl"
                                                 data-i18n-placeholder="api.baseUrlExamplePlaceholder"
-                                                placeholder="e.g., https://api.openai.com/v1" value=""
-                                                style="max-width: 600px;">
+                                                placeholder="e.g., https://api.openai.com/v1" value="">
                                         </div>
                                         <div class="field-row">
                                             <label for="memoryModelId" data-i18n="api.modelId">模型ID</label>
                                             <input type="text" id="memoryModelId"
                                                 data-i18n-placeholder="api.modelExamplePlaceholder"
-                                                placeholder="e.g., gpt-6-luna, qwen3.8-flash, glm-5.3-flash" value=""
-                                                style="max-width: 600px;">
+                                                placeholder="e.g., gpt-6-luna, qwen3.8-flash, glm-5.3-flash" value="">
                                         </div>
                                         <div class="field-row">
                                             <label for="memoryModelApiKey" data-i18n="api.apiKey">API Key</label>
                                             <input type="text" id="memoryModelApiKey"
                                                 data-i18n-placeholder="api.summaryModelApiKeyPlaceholder"
-                                                placeholder="Enter Summary API Key" value=""
-                                                style="max-width: 600px;">
+                                                placeholder="Enter Summary API Key" value="">
                                         </div>
                                     </div>
                                 </div>
 
                                 <!-- 情感模型 -->
                                 <div class="model-config-container">
-                                    <div class="model-header" onclick="toggleModelConfig('recognition')">
+                                    <button type="button" class="model-header" onclick="toggleModelConfig('recognition')"
+                                        aria-controls="recognition-model-content" aria-expanded="false">
                                         <span class="model-title">
                                             <img src="/static/icons/emotion_model_icon.png"
                                                 data-i18n-alt="api.emotionModelConfig" class="model-title-icon">
                                             <span data-i18n="api.emotionModelConfig">识别模型（小模型）</span>
                                         </span>
                                         <span class="toggle-icon">▼</span>
-                                    </div>
+                                    </button>
                                     <div id="recognition-model-content" class="model-content">
                                         <div class="field-row">
                                             <label for="recognitionModelProvider" data-i18n="api.providerLabel">服务商</label>
-                                            <select id="recognitionModelProvider" class="api-provider-select" style="max-width: 600px;">
+                                            <select id="recognitionModelProvider" class="api-provider-select">
                                             </select>
                                         </div>
                                         <div class="field-row">
                                             <label for="recognitionModelUrl" data-i18n="api.apiUrl">API URL</label>
                                             <input type="text" id="recognitionModelUrl"
                                                 data-i18n-placeholder="api.baseUrlExamplePlaceholder"
-                                                placeholder="e.g., https://api.openai.com/v1" value=""
-                                                style="max-width: 600px;">
+                                                placeholder="e.g., https://api.openai.com/v1" value="">
                                         </div>
                                         <div class="field-row">
                                             <label for="recognitionModelId" data-i18n="api.modelId">模型ID</label>
                                             <input type="text" id="recognitionModelId"
                                                 data-i18n-placeholder="api.modelExamplePlaceholder"
-                                                placeholder="e.g., gpt-6-luna, qwen3.8-flash, glm-5.3-flash" value=""
-                                                style="max-width: 600px;">
+                                                placeholder="e.g., gpt-6-luna, qwen3.8-flash, glm-5.3-flash" value="">
                                         </div>
                                         <div class="field-row">
                                             <label for="recognitionModelApiKey" data-i18n="api.apiKey">API Key</label>
                                             <input type="text" id="recognitionModelApiKey"
                                                 data-i18n-placeholder="api.emotionModelApiKeyPlaceholder"
-                                                placeholder="Enter Emotion API Key" value=""
-                                                style="max-width: 600px;">
+                                                placeholder="Enter Emotion API Key" value="">
                                         </div>
                                     </div>
                                 </div>
 
                                 <!-- 决策模型 -->
                                 <div class="model-config-container">
-                                    <div class="model-header" onclick="toggleModelConfig('decision')">
+                                    <button type="button" class="model-header" onclick="toggleModelConfig('decision')"
+                                        aria-controls="decision-model-content" aria-expanded="false">
                                         <span class="model-title">
                                             <img src="/static/icons/model_type_icon.png"
                                                 data-i18n-alt="api.decisionModelConfig" class="model-title-icon">
                                             <span data-i18n="api.decisionModelConfig">决策模型（专用接口）</span>
                                         </span>
                                         <span class="toggle-icon">▼</span>
-                                    </div>
+                                    </button>
                                     <div id="decision-model-content" class="model-content">
                                         <div class="field-row">
                                             <label for="decisionModelProvider" data-i18n="api.providerLabel">服务商</label>
-                                            <select id="decisionModelProvider" class="api-provider-select" style="max-width: 600px;">
+                                            <select id="decisionModelProvider" class="api-provider-select">
                                             </select>
                                         </div>
                                         <div class="field-row">
                                             <label for="decisionModelUrl" data-i18n="api.apiUrl">API URL</label>
                                             <input type="text" id="decisionModelUrl"
                                                 data-i18n-placeholder="api.baseUrlExamplePlaceholder"
-                                                placeholder="e.g., https://api.openai.com/v1" value=""
-                                                style="max-width: 600px;">
+                                                placeholder="e.g., https://api.openai.com/v1" value="">
                                         </div>
                                         <div class="field-row">
                                             <label for="decisionModelId" data-i18n="api.modelId">模型ID</label>
                                             <input type="text" id="decisionModelId"
                                                 data-i18n-placeholder="api.modelExamplePlaceholder"
-                                                placeholder="e.g., decision-model, gemini-decision-1, gpt-6-luna" value=""
-                                                style="max-width: 600px;">
+                                                placeholder="e.g., decision-model, gemini-decision-1, gpt-6-luna" value="">
                                         </div>
                                         <div class="field-row">
                                             <label for="decisionModelApiKey" data-i18n="api.apiKey">API Key</label>
                                             <input type="text" id="decisionModelApiKey"
                                                 data-i18n-placeholder="api.decisionModelApiKeyPlaceholder"
-                                                placeholder="Enter Decision API Key" value=""
-                                                style="max-width: 600px;">
+                                                placeholder="Enter Decision API Key" value="">
                                         </div>
                                     </div>
                                 </div>
 
                                 <!-- 实时全模态模型 -->
                                 <div class="model-config-container">
-                                    <div class="model-header" onclick="toggleModelConfig('omni')">
+                                    <button type="button" class="model-header" onclick="toggleModelConfig('omni')"
+                                        aria-controls="omni-model-content" aria-expanded="false">
                                         <span class="model-title">
                                             <img src="/static/icons/omni_model_icon.png"
                                                 data-i18n-alt="api.realtimeModelConfig" class="model-title-icon">
                                             <span data-i18n="api.realtimeModelConfig">实时语音（本地）</span>
                                         </span>
                                         <span class="toggle-icon">▼</span>
-                                    </div>
+                                    </button>
                                     <div id="omni-model-content" class="model-content">
                                         <div class="field-row">
                                             <label for="omniModelProvider" data-i18n="api.providerLabel">服务商</label>
-                                            <select id="omniModelProvider" class="api-provider-select" style="max-width: 600px;">
+                                            <select id="omniModelProvider" class="api-provider-select">
                                             </select>
                                         </div>
                                         <div class="field-row">
@@ -532,43 +484,42 @@
                                             <input type="text" id="omniModelUrl"
                                                 data-i18n-placeholder="api.realtimeWsUrlExamplePlaceholder"
                                                 placeholder="e.g., wss://dashscope.aliyuncs.com/api-ws/v1/realtime"
-                                                value="" style="max-width: 600px;">
+                                                value="">
                                         </div>
                                         <div class="field-row">
                                             <label for="omniModelId" data-i18n="api.modelId">模型ID</label>
                                             <input type="text" id="omniModelId"
                                                 data-i18n-placeholder="api.realtimeModelExamplePlaceholder"
-                                                placeholder="e.g., qwen-realtime-plus" value=""
-                                                style="max-width: 600px;">
+                                                placeholder="e.g., qwen-realtime-plus" value="">
                                         </div>
                                         <div class="field-row">
                                             <label for="omniModelApiKey" data-i18n="api.apiKey">API Key</label>
                                             <input type="text" id="omniModelApiKey"
                                                 data-i18n-placeholder="api.omniModelApiKeyPlaceholder"
-                                                placeholder="Enter Realtime API Key" value=""
-                                                style="max-width: 600px;">
+                                                placeholder="Enter Realtime API Key" value="">
                                         </div>
                                     </div>
                                 </div>
 
                                 <!-- TTS模型 -->
                                 <div class="model-config-container">
-                                    <div class="model-header" onclick="toggleModelConfig('tts')">
+                                    <button type="button" class="model-header" onclick="toggleModelConfig('tts')"
+                                        aria-controls="tts-model-content" aria-expanded="false">
                                         <span class="model-title">
                                             <img src="/static/icons/tts_model_icon.png"
                                                 data-i18n-alt="api.ttsModelConfig" class="model-title-icon">
                                             <span data-i18n="api.ttsModelConfig">语音合成</span>
                                         </span>
                                         <span class="toggle-icon">▼</span>
-                                    </div>
+                                    </button>
                                     <div id="tts-model-content" class="model-content">
                                         <div class="field-row">
                                             <label for="ttsModelProvider" data-i18n="api.providerLabel">服务商</label>
-                                            <select id="ttsModelProvider" class="api-provider-select" style="max-width: 600px;">
+                                            <select id="ttsModelProvider" class="api-provider-select">
                                             </select>
                                         </div>
                                         <div id="tts-protocol-hint" class="tips"
-                                            style="display: none; max-width: 600px; margin: 0 0 12px 0; color: var(--text-blue-sub); font-size: 0.88em; line-height: 1.5;"></div>
+                                            style="display: none;"></div>
                                         <!-- 标准 TTS 端点字段：仅在所选 provider 用标准 url/model/key/voice
                                              时显示；GPT-SoVITS 走下方自己的字段（由 onCustomModelProviderChange 切换） -->
                                         <div id="tts-standard-fields">
@@ -577,20 +528,19 @@
                                             <input type="text" id="ttsModelUrl"
                                                 data-i18n-placeholder="api.ttsBaseUrlExamplePlaceholder"
                                                 placeholder="e.g., https://dashscope.aliyuncs.com/api/v1/services/aigc/tts/chat"
-                                                value="" style="max-width: 600px;">
+                                                value="">
                                         </div>
                                         <div class="field-row">
                                             <label for="ttsModelId" data-i18n="api.modelId">模型ID</label>
                                             <input type="text" id="ttsModelId"
                                                 data-i18n-placeholder="api.ttsModelExamplePlaceholder"
-                                                placeholder="e.g., tts-1, speech-01-turbo" value=""
-                                                style="max-width: 600px;">
+                                                placeholder="e.g., tts-1, speech-01-turbo" value="">
                                         </div>
                                         <div class="field-row">
                                             <label for="ttsModelApiKey" data-i18n="api.apiKey">API Key</label>
                                             <input type="text" id="ttsModelApiKey"
                                                 data-i18n-placeholder="api.ttsModelApiKeyPlaceholder"
-                                                placeholder="Enter TTS API Key" value="" style="max-width: 600px;">
+                                                placeholder="Enter TTS API Key" value="">
                                         </div>
                                         <div class="field-row">
                                             <label for="ttsVoiceId">
@@ -599,19 +549,17 @@
                                             </label>
                                             <input type="text" id="ttsVoiceId"
                                                 data-i18n-placeholder="api.ttsVoiceExamplePlaceholder"
-                                                placeholder="e.g., Chinese Female, alloy" value=""
-                                                style="max-width: 600px;">
+                                                placeholder="e.g., Chinese Female, alloy" value="">
                                         </div>
                                         <div id="tts-voice-fallback-hint" class="tips"
-                                            style="display: none; max-width: 600px; margin: 0 0 12px 0; color: var(--text-blue-sub); font-size: 0.88em; line-height: 1.5;"></div>
+                                            style="display: none;"></div>
                                         </div>
                                         <!-- GPT-SoVITS 专属字段：选 ttsModelProvider=='gptsovits' 时显示。
                                              GSV 不再用独立启用开关，「是否启用」= 下拉是否选中 gptsovits。 -->
                                         <div id="gptsovits-config-fields" style="display: none;">
-                                            <div
-                                                style="background: #fff8e6; border: 1px solid #ffe0b3; border-radius: 6px; padding: 12px; margin: 12px 0; font-size: 0.85em; color: #996600; line-height: 1.5;">
+                                            <div class="ai-note ai-note--warn">
                                                 <strong data-i18n="api.gptsovitsDescription">GPT-SoVITS
-                                                    说明：</strong><br>
+                                                    说明：</strong>
                                                 <span data-i18n="api.gptsovitsDescriptionText">本地部署的语音克隆模型，需要先启动
                                                     GPT-SoVITS v3 API 服务。声音配置（参考音频、模型权重等）在 v3 的 voices/*.toml
                                                     文件中管理，此处只需填写声音配置 ID。</span>
@@ -619,7 +567,7 @@
 
                                             <!-- 教程文档跳转：中文/其它语言走不同文档，href 由
                                                  updateGptSovitsTutorialLink() 按当前语言设置（默认中文） -->
-                                            <div style="margin: 0 0 12px;">
+                                            <div class="gsv-tutorial-row">
                                                 <a id="gptsovitsTutorialLink"
                                                     href="https://docs.qq.com/aio/DQ1dDcU9rdURQTWJE?p=RLq03bnCUOGEIa8YwBS58H&amp;client_hint=0"
                                                     target="_blank" rel="noopener noreferrer"
@@ -632,21 +580,21 @@
                                             <div class="field-row">
                                                 <label for="gptsovitsApiUrl">
                                                     <span data-i18n="api.apiUrl">API URL</span>
-                                                    <em style="font-weight: normal; color: #888;"
+                                                    <em class="ai-hint ai-hint--inline"
                                                         data-i18n="api.gptsovitsApiUrlOptional">（选填，默认
                                                         http://127.0.0.1:9881）</em>
                                                 </label>
                                                 <input type="text" id="gptsovitsApiUrl"
                                                     data-i18n-placeholder="api.gptsovitsApiUrlPlaceholder"
                                                     placeholder="http://127.0.0.1:9881"
-                                                    value="http://127.0.0.1:9881" style="max-width: 600px;">
+                                                    value="http://127.0.0.1:9881">
                                             </div>
 
                                             <div class="field-row">
-                                                <div style="display: flex; align-items: center; justify-content: space-between; margin-bottom: 8px;">
-                                                    <label for="gptsovitsVoiceId" style="margin-bottom: 0;">
+                                                <div class="gsv-voices-head">
+                                                    <label for="gptsovitsVoiceId">
                                                         <span data-i18n="api.gptsovitsVoiceId">默认声音配置</span>
-                                                        <em style="font-weight: normal; color: #888;"
+                                                        <em class="ai-hint ai-hint--inline"
                                                             data-i18n="api.gptsovitsVoiceIdHint">（角色管理中设置的 Voice ID 会覆盖此默认配置）</em>
                                                     </label>
                                                     <button type="button" onclick="fetchGptSovitsVoices()"
@@ -668,8 +616,7 @@
                                 <!-- 语音识别：覆盖语音模型供应商自带的识别（asr_slot_settings.js） -->
                                 <div class="model-config-container">
                                     <button type="button" class="model-header" onclick="toggleModelConfig('asr')"
-                                        aria-controls="asr-model-content" aria-expanded="false"
-                                        style="width: 100%; border: 0; text-align: left; font: inherit;">
+                                        aria-controls="asr-model-content" aria-expanded="false">
                                         <span class="model-title">
                                             <img src="/static/icons/mic_icon_on.png"
                                                 data-i18n-alt="api.asrModelConfig" class="model-title-icon">
@@ -680,41 +627,35 @@
                                     <div id="asr-model-content" class="model-content">
                                         <div class="field-row">
                                             <label for="asrModelProvider" data-i18n="api.providerLabel">服务商</label>
-                                            <select id="asrModelProvider" class="api-provider-select" style="max-width: 600px;">
+                                            <select id="asrModelProvider" class="api-provider-select">
                                             </select>
                                         </div>
-                                        <div id="asr-slot-hint" class="tips"
-                                            style="max-width: 600px; margin: 0; padding: 10px 16px 0; white-space: pre-line; color: var(--text-blue-sub); font-size: 0.88em; line-height: 1.5;"></div>
-                                        <div id="asr-slot-status" class="tips" role="status" hidden
-                                            style="max-width: 600px; margin: 0; padding: 8px 16px 0; color: #d35400; font-size: 0.88em; line-height: 1.5;"></div>
+                                        <div id="asr-slot-hint" class="tips ai-tips--pre"></div>
+                                        <div id="asr-slot-status" class="tips ai-tips--warn" role="status" hidden></div>
                                         <div id="asr-endpoint-fields">
                                             <div class="field-row">
                                                 <label for="asrModelUrl" data-i18n="api.apiUrl">API URL</label>
                                                 <input type="text" id="asrModelUrl"
                                                     data-i18n-placeholder="api.asrSlot.urlPlaceholder"
-                                                    placeholder="e.g., http://192.168.1.5:8081/v1" value=""
-                                                    style="max-width: 600px;">
+                                                    placeholder="e.g., http://192.168.1.5:8081/v1" value="">
                                             </div>
                                             <div class="field-row">
                                                 <label for="asrModelId" data-i18n="api.modelId">模型ID</label>
                                                 <input type="text" id="asrModelId"
                                                     data-i18n-placeholder="api.asrSlot.modelPlaceholder"
-                                                    placeholder="e.g., qwen3-asr-flash, whisper-large-v3" value=""
-                                                    style="max-width: 600px;">
+                                                    placeholder="e.g., qwen3-asr-flash, whisper-large-v3" value="">
                                             </div>
                                             <div class="field-row">
                                                 <label for="asrModelApiKey" data-i18n="api.apiKey">API Key</label>
                                                 <!-- 占位文字随服务商变化，由 asr_slot_settings.js 设置 -->
                                                 <input type="text" id="asrModelApiKey"
-                                                    placeholder="API Key" value=""
-                                                    style="max-width: 600px;">
+                                                    placeholder="API Key" value="">
                                             </div>
                                             <div class="field-row">
-                                                <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap; max-width: 600px;">
+                                                <div class="asr-slot-test-row">
                                                     <button type="button" id="asrSlotTestBtn" class="connectivity-mini-test-btn"
-                                                        style="margin-left: 0;" data-i18n="api.asrSlot.test">测试</button>
-                                                    <span id="asrSlotTestResult" role="status" aria-live="polite"
-                                                        style="font-size: 0.88em; line-height: 1.5;"></span>
+                                                        data-i18n="api.asrSlot.test">测试</button>
+                                                    <span id="asrSlotTestResult" role="status" aria-live="polite"></span>
                                                 </div>
                                             </div>
                                         </div>
@@ -724,8 +665,7 @@
                                 <!-- 使魔模型·高级 -->
                                 <div class="model-config-container">
                                     <button type="button" class="model-header" onclick="toggleModelConfig('agent-advanced')"
-                                        aria-controls="agent-advanced-model-content" aria-expanded="false"
-                                        style="width: 100%; border: 0; text-align: left; font: inherit;">
+                                        aria-controls="agent-advanced-model-content" aria-expanded="false">
                                         <span class="model-title">
                                             <img src="/static/icons/correction_model_icon.png"
                                                 data-i18n-alt="api.agentAdvancedApiConfigTitle" class="model-title-icon">
@@ -736,7 +676,7 @@
                                     <div id="agent-advanced-model-content" class="model-content">
                                         <div class="field-row">
                                             <label for="agentAdvancedModelProvider" data-i18n="api.providerLabel">服务商</label>
-                                            <select id="agentAdvancedModelProvider" class="api-provider-select" style="max-width: 600px;">
+                                            <select id="agentAdvancedModelProvider" class="api-provider-select">
                                             </select>
                                         </div>
                                         <div class="field-row">
@@ -744,39 +684,40 @@
                                             <input type="text" id="agentAdvancedModelUrl"
                                                 data-i18n-placeholder="api.agentAdvancedModelPlaceholder"
                                                 placeholder="Used only when both URL and model ID are set; otherwise the whole slot follows the general familiar model"
-                                                value="" style="max-width: 600px;">
+                                                value="">
                                         </div>
                                         <div class="field-row">
                                             <label for="agentAdvancedModelId" data-i18n="api.modelId">模型ID</label>
                                             <input type="text" id="agentAdvancedModelId"
                                                 data-i18n-placeholder="api.agentAdvancedModelPlaceholder"
                                                 placeholder="Used only when both URL and model ID are set; otherwise the whole slot follows the general familiar model"
-                                                value="" style="max-width: 600px;">
+                                                value="">
                                         </div>
                                         <div class="field-row">
                                             <label for="agentAdvancedModelApiKey" data-i18n="api.apiKey">API Key</label>
                                             <input type="text" id="agentAdvancedModelApiKey"
                                                 data-i18n-placeholder="api.agentSmallModelApiKeyPlaceholder"
                                                 placeholder="Used when this slot is set on its own; leave blank to send no key"
-                                                value="" style="max-width: 600px;">
+                                                value="">
                                         </div>
                                     </div>
                                 </div>
 
                                 <!-- Agent API -->
                                 <div class="model-config-container">
-                                    <div class="model-header" onclick="toggleModelConfig('agent')">
+                                    <button type="button" class="model-header" onclick="toggleModelConfig('agent')"
+                                        aria-controls="agent-model-content" aria-expanded="false">
                                         <span class="model-title">
                                             <img src="/static/icons/correction_model_icon.png"
                                                 data-i18n-alt="api.agentApiConfigTitle" class="model-title-icon">
                                             <span data-i18n="api.agentApiConfigTitle">使魔模型·通用</span>
                                         </span>
                                         <span class="toggle-icon">▼</span>
-                                    </div>
+                                    </button>
                                     <div id="agent-model-content" class="model-content">
                                         <div class="field-row">
                                             <label for="agentModelProvider" data-i18n="api.providerLabel">服务商</label>
-                                            <select id="agentModelProvider" class="api-provider-select" style="max-width: 600px;">
+                                            <select id="agentModelProvider" class="api-provider-select">
                                             </select>
                                         </div>
                                         <div class="field-row">
@@ -784,21 +725,21 @@
                                             <input type="text" id="agentModelUrl"
                                                 data-i18n-placeholder="api.agentModelUrlPlaceholder"
                                                 placeholder="Leave empty to use the General Model Provider's URL"
-                                                value="" style="max-width: 600px;">
+                                                value="">
                                         </div>
                                         <div class="field-row">
                                             <label for="agentModelId" data-i18n="api.modelId">模型ID</label>
                                             <input type="text" id="agentModelId"
                                                 data-i18n-placeholder="api.agentModelIdPlaceholder"
                                                 placeholder="Leave empty to use the General Model Provider's preset Familiar model"
-                                                value="" style="max-width: 600px;">
+                                                value="">
                                         </div>
                                         <div class="field-row">
                                             <label for="agentModelApiKey" data-i18n="api.apiKey">API Key</label>
                                             <input type="text" id="agentModelApiKey"
                                                 data-i18n-placeholder="api.agentModelApiKeyPlaceholder"
                                                 placeholder="Leave empty to use the General Model Provider's Key (the Free version's Key can't be used here)"
-                                                value="" style="max-width: 600px;">
+                                                value="">
                                         </div>
                                     </div>
                                 </div>
@@ -806,8 +747,7 @@
                                 <!-- 使魔模型·小型 -->
                                 <div class="model-config-container">
                                     <button type="button" class="model-header" onclick="toggleModelConfig('agent-small')"
-                                        aria-controls="agent-small-model-content" aria-expanded="false"
-                                        style="width: 100%; border: 0; text-align: left; font: inherit;">
+                                        aria-controls="agent-small-model-content" aria-expanded="false">
                                         <span class="model-title">
                                             <img src="/static/icons/correction_model_icon.png"
                                                 data-i18n-alt="api.agentSmallApiConfigTitle" class="model-title-icon">
@@ -818,7 +758,7 @@
                                     <div id="agent-small-model-content" class="model-content">
                                         <div class="field-row">
                                             <label for="agentSmallModelProvider" data-i18n="api.providerLabel">服务商</label>
-                                            <select id="agentSmallModelProvider" class="api-provider-select" style="max-width: 600px;">
+                                            <select id="agentSmallModelProvider" class="api-provider-select">
                                             </select>
                                         </div>
                                         <div class="field-row">
@@ -826,21 +766,21 @@
                                             <input type="text" id="agentSmallModelUrl"
                                                 data-i18n-placeholder="api.agentSmallModelUrlPlaceholder"
                                                 placeholder="Used only when both URL and model ID are set; otherwise the whole slot follows the recognition model"
-                                                value="" style="max-width: 600px;">
+                                                value="">
                                         </div>
                                         <div class="field-row">
                                             <label for="agentSmallModelId" data-i18n="api.modelId">模型ID</label>
                                             <input type="text" id="agentSmallModelId"
                                                 data-i18n-placeholder="api.agentSmallModelIdPlaceholder"
                                                 placeholder="Used only when both URL and model ID are set; otherwise the whole slot follows the recognition model"
-                                                value="" style="max-width: 600px;">
+                                                value="">
                                         </div>
                                         <div class="field-row">
                                             <label for="agentSmallModelApiKey" data-i18n="api.apiKey">API Key</label>
                                             <input type="text" id="agentSmallModelApiKey"
                                                 data-i18n-placeholder="api.agentSmallModelApiKeyPlaceholder"
                                                 placeholder="Used when this slot is set on its own; leave blank to send no key"
-                                                value="" style="max-width: 600px;">
+                                                value="">
                                         </div>
                                     </div>
                                 </div>
@@ -867,29 +807,26 @@
                                             <div id="game-main-model-content" class="model-content nested-model-content">
                                                 <div class="field-row">
                                                     <label for="gameMainModelProvider" data-i18n="api.providerLabel">服务商</label>
-                                                    <select id="gameMainModelProvider" class="api-provider-select" style="max-width: 600px;">
+                                                    <select id="gameMainModelProvider" class="api-provider-select">
                                                     </select>
                                                 </div>
                                                 <div class="field-row">
                                                     <label for="gameMainModelUrl" data-i18n="api.apiUrl">API URL</label>
                                                     <input type="text" id="gameMainModelUrl"
                                                         data-i18n-placeholder="api.baseUrlExamplePlaceholder"
-                                                        placeholder="e.g., https://api.openai.com/v1" value=""
-                                                        style="max-width: 600px;">
+                                                        placeholder="e.g., https://api.openai.com/v1" value="">
                                                 </div>
                                                 <div class="field-row">
                                                     <label for="gameMainModelId" data-i18n="api.modelId">模型ID</label>
                                                     <input type="text" id="gameMainModelId"
                                                         data-i18n-placeholder="api.modelExamplePlaceholder"
-                                                        placeholder="e.g., gpt-6-luna, qwen3.8-flash, glm-5.3-flash" value=""
-                                                        style="max-width: 600px;">
+                                                        placeholder="e.g., gpt-6-luna, qwen3.8-flash, glm-5.3-flash" value="">
                                                 </div>
                                                 <div class="field-row">
                                                     <label for="gameMainModelApiKey" data-i18n="api.apiKey">API Key</label>
                                                     <input type="text" id="gameMainModelApiKey"
                                                         data-i18n-placeholder="api.gameMainModelApiKeyPlaceholder"
-                                                        placeholder="Enter Mini-game Main Model API Key" value=""
-                                                        style="max-width: 600px;">
+                                                        placeholder="Enter Mini-game Main Model API Key" value="">
                                                 </div>
                                             </div>
                                         </div>
@@ -903,29 +840,26 @@
                                             <div id="game-summary-model-content" class="model-content nested-model-content">
                                                 <div class="field-row">
                                                     <label for="gameSummaryModelProvider" data-i18n="api.providerLabel">服务商</label>
-                                                    <select id="gameSummaryModelProvider" class="api-provider-select" style="max-width: 600px;">
+                                                    <select id="gameSummaryModelProvider" class="api-provider-select">
                                                     </select>
                                                 </div>
                                                 <div class="field-row">
                                                     <label for="gameSummaryModelUrl" data-i18n="api.apiUrl">API URL</label>
                                                     <input type="text" id="gameSummaryModelUrl"
                                                         data-i18n-placeholder="api.baseUrlExamplePlaceholder"
-                                                        placeholder="e.g., https://api.openai.com/v1" value=""
-                                                        style="max-width: 600px;">
+                                                        placeholder="e.g., https://api.openai.com/v1" value="">
                                                 </div>
                                                 <div class="field-row">
                                                     <label for="gameSummaryModelId" data-i18n="api.modelId">模型ID</label>
                                                     <input type="text" id="gameSummaryModelId"
                                                         data-i18n-placeholder="api.modelExamplePlaceholder"
-                                                        placeholder="e.g., gpt-6-luna, qwen3.8-flash, glm-5.3-flash" value=""
-                                                        style="max-width: 600px;">
+                                                        placeholder="e.g., gpt-6-luna, qwen3.8-flash, glm-5.3-flash" value="">
                                                 </div>
                                                 <div class="field-row">
                                                     <label for="gameSummaryModelApiKey" data-i18n="api.apiKey">API Key</label>
                                                     <input type="text" id="gameSummaryModelApiKey"
                                                         data-i18n-placeholder="api.gameSummaryModelApiKeyPlaceholder"
-                                                        placeholder="Enter Mini-game Summary Model API Key" value=""
-                                                        style="max-width: 600px;">
+                                                        placeholder="Enter Mini-game Summary Model API Key" value="">
                                                 </div>
                                             </div>
                                         </div>
@@ -939,7 +873,7 @@
                                             <div id="game-recognition-model-content" class="model-content nested-model-content">
                                                 <div class="field-row">
                                                     <label for="gameRecognitionModelProvider" data-i18n="api.providerLabel">服务商</label>
-                                                    <select id="gameRecognitionModelProvider" class="api-provider-select" style="max-width: 600px;">
+                                                    <select id="gameRecognitionModelProvider" class="api-provider-select">
                                                     </select>
                                                 </div>
                                                 <div class="field-row">
@@ -947,21 +881,21 @@
                                                     <input type="text" id="gameRecognitionModelUrl"
                                                         data-i18n-placeholder="api.agentSmallModelUrlPlaceholder"
                                                         placeholder="Used only when both URL and model ID are set; otherwise the whole slot follows the recognition model"
-                                                        value="" style="max-width: 600px;">
+                                                        value="">
                                                 </div>
                                                 <div class="field-row">
                                                     <label for="gameRecognitionModelId" data-i18n="api.modelId">模型ID</label>
                                                     <input type="text" id="gameRecognitionModelId"
                                                         data-i18n-placeholder="api.agentSmallModelIdPlaceholder"
                                                         placeholder="Used only when both URL and model ID are set; otherwise the whole slot follows the recognition model"
-                                                        value="" style="max-width: 600px;">
+                                                        value="">
                                                 </div>
                                                 <div class="field-row">
                                                     <label for="gameRecognitionModelApiKey" data-i18n="api.apiKey">API Key</label>
                                                     <input type="text" id="gameRecognitionModelApiKey"
                                                         data-i18n-placeholder="api.agentSmallModelApiKeyPlaceholder"
                                                         placeholder="Used when this slot is set on its own; leave blank to send no key"
-                                                        value="" style="max-width: 600px;">
+                                                        value="">
                                                 </div>
                                             </div>
                                         </div>
@@ -971,8 +905,7 @@
                                 <!-- 图片生成 -->
                                 <div class="model-config-container">
                                     <button type="button" class="model-header" onclick="toggleModelConfig('image')"
-                                        aria-controls="image-model-content" aria-expanded="false"
-                                        style="width: 100%; border: 0; text-align: left; font: inherit;">
+                                        aria-controls="image-model-content" aria-expanded="false">
                                         <span class="model-title">
                                             <img src="/static/icons/vision_model_icon.png"
                                                 data-i18n-alt="api.imageModelConfig" class="model-title-icon">
@@ -983,29 +916,26 @@
                                     <div id="image-model-content" class="model-content">
                                         <div class="field-row">
                                             <label for="imageModelProvider" data-i18n="api.providerLabel">服务商</label>
-                                            <select id="imageModelProvider" onchange="onImageProviderChange()" class="api-provider-select" style="max-width: 600px;">
+                                            <select id="imageModelProvider" onchange="onImageProviderChange()" class="api-provider-select">
                                             </select>
                                         </div>
                                         <div class="field-row">
                                             <label for="imageModelUrl" data-i18n="api.apiUrl">API URL</label>
                                             <input type="text" id="imageModelUrl"
                                                 data-i18n-placeholder="api.baseUrlExamplePlaceholder"
-                                                placeholder="e.g., https://api.openai.com/v1" value=""
-                                                style="max-width: 600px;">
+                                                placeholder="e.g., https://api.openai.com/v1" value="">
                                         </div>
                                         <div class="field-row">
                                             <label for="imageModelId" data-i18n="api.modelId">模型ID</label>
                                             <input type="text" id="imageModelId"
                                                 data-i18n-placeholder="api.imageModelExamplePlaceholder"
-                                                placeholder="e.g., gpt-image-2, wanx2.1-t2i-turbo" value=""
-                                                style="max-width: 600px;">
+                                                placeholder="e.g., gpt-image-2, wanx2.1-t2i-turbo" value="">
                                         </div>
                                         <div class="field-row">
                                             <label for="imageModelApiKey" data-i18n="api.apiKey">API Key</label>
                                             <input type="text" id="imageModelApiKey"
                                                 data-i18n-placeholder="api.imageModelApiKeyPlaceholder"
-                                                placeholder="API Key" value=""
-                                                style="max-width: 600px;">
+                                                placeholder="API Key" value="">
                                         </div>
                                     </div>
                                 </div>
@@ -1013,9 +943,28 @@
                             </div>
                         </div>
                     </div>
+
+                    <!-- 其余两样一般不用碰的：关掉语音合成、插件自己的模型设置 -->
+                    <div class="ai-misc nk-card ai-block" data-ai-view="advanced">
+                        <div class="field-row">
+                            <label class="disable-tts-toggle">
+                                <input type="checkbox" id="disableTts" class="nk-switch" aria-describedby="disableTtsHintText">
+                                <span data-i18n="api.disableTts">禁用TTS</span>
+                            </label>
+                            <em id="disableTtsHintText" class="ai-hint" data-i18n="api.disableTtsHint">开启后不会调用任何语音合成服务</em>
+                        </div>
+                        <div class="api-settings-actions">
+                    <!-- data-in-app-window：本地插件面板入口，由 api_key_settings.js 以应用内窗口
+                         （neko_plugin_dashboard）打开，不走外链拦截器的系统浏览器路径 -->
+                    <a class="plugin-model-settings-link" href="/api/agent/user_plugin/dashboard?page=model-api" target="_blank" rel="noopener"
+                        id="plugin-api-settings-link" data-in-app-window="true"
+                        data-i18n="api.pluginApiSettings">Plugin API 设置 ↗</a>
+                        </div>
+                    </div>
                 </div>
             </div>
         </div>
+
 
         <!-- 弹出式警告 -->
         <div id="warning-modal" class="modal-overlay" onclick="closeWarningModal()">
@@ -1081,11 +1030,11 @@
             <div class="modal-warning" onclick="event.stopPropagation()">
                 <h3 data-i18n="api.clearCustomApiConfirmTitle">⚠️ 确认清空</h3>
                 <p data-i18n="api.clearCustomApiConfirm">确定要清空所有按功能单独指定的模型吗？这会清除这里填写的所有 API Key、模型 ID、URL，并取消勾选 GPT-SoVITS。</p>
-                <p style="color: #ff6b35; font-weight: 500; margin-top: 8px;" data-i18n="api.clearCustomApiSaveHint">⚠ 此操作仅清空页面上的配置内容，保存清空结果仍需点击下方的「保存设置」按钮。</p>
+                <p class="modal-warning__caution" data-i18n="api.clearCustomApiSaveHint">⚠ 此操作仅清空页面上的配置内容，保存清空结果仍需点击下方的「保存设置」按钮。</p>
                 <div class="modal-buttons">
                     <button type="button" class="btn secondary" onclick="closeClearCustomApiModal()"
                         data-i18n="common.cancel">取消</button>
-                    <button type="button" class="btn" style="background: #ee5a24;" onclick="confirmClearCustomApi()"
+                    <button type="button" class="btn danger" onclick="confirmClearCustomApi()"
                         data-i18n="api.clearCustomApiConfirmBtn">确认清空</button>
                 </div>
             </div>
@@ -1093,13 +1042,14 @@
 
     </div> <!-- 关闭 main-content -->
 
+    <!-- 她和一句气泡：api_key_home.js 用样式库的 createGuide 建。放在 main-content 外面，保存中她也能说话 -->
+    <div id="ai-guide" class="ai-guide"></div>
 
-    <div class="save-button-box" >
+    <!-- 保存栏和状态条在 main-content 外面：保存中 main-content 整块不可操作，这两样要一直看得见 -->
+    <div class="save-button-box">
         <div id="status" class="status"></div>
-        <div style="margin-top: 20px;">
-            <button type="button" id="save-settings-btn" onclick="save_button_down(event)">
-                <img src="/static/icons/import_model_button_icon.png" data-i18n-alt="common.save"
-                    class="button-icon">
+        <div class="ai-savebar">
+            <button type="button" id="save-settings-btn" class="nk-btn nk-btn--primary nk-btn--lg" onclick="save_button_down(event)">
                 <span data-i18n="api.saveSettings">保存设置</span>
             </button>
         </div>
@@ -1164,7 +1114,6 @@
     <script src="/static/libs/driver.min.js?v={{ static_asset_version }}"></script>
     <script src="/static/tutorial/core/universal-manager.js?v={{ static_asset_version }}"></script>
     <script src="/static/tutorial/core/page-tutorial-manager.js?v={{ static_asset_version }}"></script>
-
     <!-- 初始化 -->
     <script>
         const apiQuickStartButton = document.getElementById('api-quick-start-button');
@@ -1179,13 +1128,14 @@
             if (typeof initUniversalTutorialManager === 'function') {
                 initUniversalTutorialManager();
             }
-            if (typeof initPageTutorialManager === 'function') {
-                initPageTutorialManager();
-            }
+            // 这一页不再播页面教程，所以这里不调用 initPageTutorialManager()：要说的话由右下角的她说。
+            // page-tutorial-manager.js 照旧加载，别的页面共用它，测试也按名字找它导出的函数。
         });
     </script>
     <script src="/static/js/chatgpt_settings.js?v={{ static_asset_version }}"></script>
     <script src="/static/js/subscription_settings.js?v={{ static_asset_version }}"></script>
+    <!-- 首屏、每一屏的标题行、她和气泡。只读页面上已有的控件，不改 api_key_settings.js 的任何状态 -->
+    <script src="/static/js/api_key_home.js?v={{ static_asset_version }}" defer></script>
 </body>
 
 </html>
