@@ -340,6 +340,7 @@ class UserActivityTracker:
         self._sm = ActivityStateMachine()
         self._collector = collector or get_system_signal_collector()
         self._collector_started = False
+        self._closed = False
 
         # Conversation buffers for emotion-tier LLM enrichment input.
         # Tuples of (timestamp, text). User-side captures whatever the
@@ -1116,6 +1117,22 @@ class UserActivityTracker:
         self._context_prompt_last_state = None
         self._context_prompt_pending = None
 
+    def shutdown(self) -> None:
+        """Permanently retire this character's tasks, leaving the shared collector alive."""
+        self._closed = True
+        self._on_context_prompt = None
+        self._narration_suppressed_check = None
+        for task in (
+            self._activity_guess_loop_task,
+            self._topic_candidate_task,
+            self._open_threads_task,
+        ):
+            if task is not None and not task.done():
+                task.cancel()
+        self._activity_guess_loop_task = None
+        self._topic_candidate_task = None
+        self._open_threads_task = None
+
     def set_context_prompt_callback(
         self, callback: Callable[[str], Awaitable[None]] | None
     ) -> None:
@@ -1214,6 +1231,8 @@ class UserActivityTracker:
           * If a previous task is still running → skip (don't queue).
           * If conversation buffers are empty → skip (nothing to score).
         """
+        if self._closed:
+            return
         # Two privacy gates, OR'd: user-toggled "privacy mode" disables
         # the entire tracker (PR #1024); static-DB ``private`` state means
         # a sensitive app (KeePass etc) is foreground right now even while
@@ -1301,7 +1320,7 @@ class UserActivityTracker:
         Failures are silent — the previous cache stays in place until
         the next tick succeeds.
         """
-        while True:
+        while not self._closed:
             try:
                 await asyncio.sleep(_ACTIVITY_GUESS_TICK_SECONDS)
             except asyncio.CancelledError:
@@ -1476,6 +1495,8 @@ class UserActivityTracker:
         returns immediately so a slow topic analyzer cannot stall the activity
         heartbeat.
         """
+        if self._closed:
+            return
         if self._topic_candidate_task is not None and not self._topic_candidate_task.done():
             return
         self._topic_candidate_task = asyncio.create_task(
@@ -1601,9 +1622,11 @@ class UserActivityTracker:
     # ── internals ──────────────────────────────────────────────
 
     async def _ensure_collector_started(self) -> None:
-        if self._collector_started:
+        if self._closed or self._collector_started:
             return
         await self._collector.start()
+        if self._closed:
+            return
         self._collector_started = True
         # Spin up the activity_guess background loop on first snapshot
         # request. The loop self-throttles (state-signature dedup +
@@ -1616,6 +1639,8 @@ class UserActivityTracker:
 
     def ensure_activity_guess_loop_started(self) -> None:
         """Start the 20s heartbeat without starting OS signal collection."""
+        if self._closed:
+            return
         if self._activity_guess_loop_task is None or self._activity_guess_loop_task.done():
             self._activity_guess_loop_task = asyncio.create_task(
                 self._activity_guess_loop(),

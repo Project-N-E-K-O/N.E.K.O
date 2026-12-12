@@ -897,9 +897,9 @@ class LifecycleMixin:
         self._memory_error_retry_after = 0
 
     def shutdown(self) -> None:
-        """Manager-level shutdown — cancels the idle reset background task. Caller:
-        main_server's ``_init_character_resources``, before replacing the old
-        manager with a new one.
+        """Retire manager-owned tasks on replacement or character removal.
+
+        An ordinary session end keeps the manager and its activity tracker reusable.
 
         Why needed: ``_idle_session_reset_task`` is a bound-method coroutine
         holding a strong reference to ``self`` — after a config hot-reload creates
@@ -917,6 +917,9 @@ class LifecycleMixin:
         if follow is not None and not follow.done():
             follow.cancel()
         self._tts_switch_follow_task = None
+        tracker = getattr(self, "_activity_tracker", None)
+        if tracker is not None:
+            tracker.shutdown()
 
     def _ensure_idle_session_reset_loop(self) -> None:
         """Lazily start the idle reset background task. Idempotent, safe to call repeatedly."""
