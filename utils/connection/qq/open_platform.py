@@ -2536,6 +2536,11 @@ class QQOpenPlatformConnection(QQOpenPlatformMediaMixin, ConnectionBase):
                 self._mutable("_group_muted", dict)[gid] = time.time() + 300
         raise QQOpenPlatformAPIError(
             method=method, path=path, http_status=status, err_code=err_code,
+            # A repeated token rejection did not accept the message, even on 2xx.
+            # Other business codes (e.g. moderation) and 5xx remain uncertain.
+            request_not_sent=(
+                not retry_on_token and 200 <= status < 300 and err_code == ERR_TOKEN_INVALID
+            ),
             message=str(body.get("message") or ""), trace_id=str(body.get("trace_id") or ""))
 
     async def _upload_media(
