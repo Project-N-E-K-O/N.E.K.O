@@ -424,7 +424,10 @@ def test_drawing_guess_static_route_contract():
     assert "var SIDE_SPLIT_DEFAULT_RATIO = 0.64;" in script
     assert "var SIDE_MODEL_MIN_HEIGHT = 220;" in script
     assert "var SIDE_CHAT_MIN_HEIGHT = 280;" in script
-    assert "minmax(' + SIDE_CHAT_MIN_HEIGHT + 'px, 1fr)'" in script
+    # A window too low for both panes uses the low pair, so the chat row is never pushed out of it.
+    assert "return { model: SIDE_MODEL_MIN_HEIGHT, chat: SIDE_CHAT_MIN_HEIGHT };" in script
+    assert "return { model: SIDE_MODEL_LOW_MIN_HEIGHT, chat: SIDE_CHAT_LOW_MIN_HEIGHT };" in script
+    assert "minmax(' + Math.min(mins.chat, available - modelHeight) + 'px, 1fr)'" in script
     assert "function beginSideResize" in script
     assert "function moveSideResize" in script
     assert "function endSideResize" in script
