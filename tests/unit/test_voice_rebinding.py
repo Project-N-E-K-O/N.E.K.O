@@ -11,7 +11,7 @@ from types import SimpleNamespace
 
 import pytest
 
-import main_logic.tts_client  # noqa: F401 - registers the TTS providers
+from main_logic import tts_client  # Importing it also registers the TTS providers.
 from main_routers.config_router import core_config as core_config_router
 from utils.api_config_loader import get_free_voices
 from utils.character_memory import character_config_mutation_lock
@@ -210,8 +210,6 @@ def test_keys_that_only_share_their_ending_are_different_accounts(manager):
 
 def test_a_cosyvoice_clone_belongs_to_the_key_it_is_spoken_with(manager, monkeypatch):
     """That is the Alibaba key whenever there is one, even if the speech slot has a key of its own."""
-    from main_logic import tts_client
-
     monkeypatch.setattr(tts_client, "get_config_manager", lambda: manager)
     _set_voices(manager, {"Cosy": "cosyvoice-mine"})
     before = {
