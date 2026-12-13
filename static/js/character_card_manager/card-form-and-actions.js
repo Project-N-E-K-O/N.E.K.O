@@ -260,41 +260,38 @@ async function _saveCharacterLanguagePreference(name, select, selectUi) {
         const durableSave = response.ok && (
             payload.success === true || payload.partial_success === true
         );
+        const cleanupFailed = durableSave && payload.recovery_backup_cleanup_failed === true;
+        const warnings = [];
         if (durableSave && payload.freshness_unverified === true) {
             // The write landed, but the server could not confirm it is still the
             // durable value. Publishing it to the cross-window cache could pin a
             // stale preference that a later session would re-persist, so re-read
             // instead of caching this response.
-            showMessage(
-                _characterLanguageT(
-                    'character.languagePreferenceUnverified',
-                    '语言偏好已保存，但暂时无法确认是否为最新'
-                ),
-                'warning'
-            );
+            warnings.push(_characterLanguageT(
+                'character.languagePreferenceUnverified',
+                '语言偏好已保存，但暂时无法确认是否为最新'
+            ));
             _distrustCachedLanguageBeforeRehydration(name);
             await _hydrateCharacterLanguagePreference(name, select, selectUi);
-            return;
-        }
-        if (durableSave && payload.language === language) {
+        } else if (durableSave && payload.language === language) {
             select.dataset.previousValue = language;
             select.dataset.durableLanguagePreference = language;
             _cacheCharacterLanguagePreference(name, language, 'character-card-manager');
         }
-        if (partialSave) {
-            if (payload.recovery_backup_cleanup_failed && typeof showAlert === 'function') {
-                await showAlert(payload.recent_history_cleared === true
-                    ? _characterLanguageT('memory.recoveryBackupCleanupFailed', '对话已清空，但恢复副本未能全部清理。')
-                    : _characterLanguageT('memory.recoveryBackupCleanupIncomplete', '恢复副本未能全部清理。'));
-                return;
-            }
-            showMessage(
-                _characterLanguageT(
-                    'character.languagePreferencePartiallySaved',
-                    '语言偏好已保存，但当前会话同步未完全完成'
-                ),
-                'warning'
-            );
+        if (cleanupFailed) {
+            warnings.push(payload.recent_history_cleared === true
+                ? _characterLanguageT('memory.recoveryBackupCleanupFailed', '对话已清空，但恢复副本未能全部清理。')
+                : _characterLanguageT('memory.recoveryBackupCleanupIncomplete', '恢复副本未能全部清理。'));
+        } else if (partialSave && !warnings.length) {
+            warnings.push(_characterLanguageT(
+                'character.languagePreferencePartiallySaved',
+                '语言偏好已保存，但当前会话同步未完全完成'
+            ));
+        }
+        if (warnings.length) {
+            const message = warnings.join('\n');
+            if (cleanupFailed && typeof showAlert === 'function') await showAlert(message);
+            else showMessage(message, 'warning');
             return;
         }
         if (!response.ok || payload.success !== true) {
