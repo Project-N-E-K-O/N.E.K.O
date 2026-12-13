@@ -1631,11 +1631,35 @@ async def test_hot_summary_loses_only_the_retired_boundary(tmp_path, runtime, mo
     if retirement == "new-settlement":
         current = routes._pending_hot_summaries[name]
         assert current.boundary_id == "fresh" and not current.lost
+        # If the first 410 was lost, the same read must not be allowed
+        # through to the replacement character even after publication.
+        again = await routes.new_dialog(name, wait_summary=True, until="old")
+        assert again.status_code == 410
+        assert json.loads(again.body) == {"error_code": "summary_boundary_lost", "boundary_id": "old"}
+        assert routes._pending_hot_summaries[name] is current
     else:
         assert routes._pending_hot_summaries[name].lost
     assert manager._config_manager.aget_character_data.await_count == int(retirement != "already-reused")
     routes._new_dialog.assert_not_awaited()
     assert _read_recent(manager) == saved
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("missing", [True, False])
+async def test_hot_dialog_cannot_treat_unavailable_roster_as_empty_context(runtime, monkeypatch, missing):
+    from app.memory_server import long_term_sync, routes
+
+    monkeypatch.setattr(long_term_sync, "consume_for_name", AsyncMock())
+    roster = AsyncMock(return_value={"猫娘": {}}) if missing else AsyncMock(side_effect=OSError("busy"))
+    monkeypatch.setattr(runtime, "_config_manager", SimpleNamespace(aload_characters=roster))
+    response = await routes.new_dialog("Retired", wait_summary=True, until="previous")
+    if missing:
+        assert response.status_code == 410
+        assert json.loads(response.body) == {"error_code": "summary_boundary_lost", "boundary_id": "previous"}
+    else:
+        assert response.status_code == 503
+    cold = await routes.new_dialog("Retired")
+    assert cold.status_code == 200 and cold.body == b""
 
 
 @pytest.mark.asyncio

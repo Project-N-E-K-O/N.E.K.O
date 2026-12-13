@@ -527,7 +527,16 @@ class _HeldLocale(NamedTuple):
 # During publication even appending an outbox row could recreate a retired
 # directory. Keep just the latest selection until this identity reopens.
 _held_new_dialog_locales: dict[str, _HeldLocale] = {}
-_published_locale_identities: dict[str, object] = {}
+
+
+class _PublishedIdentity:
+    """Unique publication token, retaining at most the last retired renewal ID."""
+
+    def __init__(self, retired_boundary: str | None):
+        self.retired_boundary = retired_boundary
+
+
+_published_locale_identities: dict[str, _PublishedIdentity] = {}
 
 
 class _PendingHotSummary(NamedTuple):
@@ -549,9 +558,11 @@ def _locale_identity(name: str) -> tuple[object | None, int | None]:
 def _replace_locale_identity(name: str) -> None:
     # Explicit publication can reuse a name even if the recent-file generation
     # in this process never changed (the rename happened in Main).
-    _published_locale_identities[name] = object()
+    previous = _published_locale_identities.get(name)
+    retired = previous.retired_boundary if previous is not None else None
+    pending = _pending_hot_summaries.pop(name, None)
+    _published_locale_identities[name] = _PublishedIdentity(pending.boundary_id if pending else retired)
     _held_new_dialog_locales.pop(name, None)
-    _pending_hot_summaries.pop(name, None)
     # A new identity cannot inherit the old character's unpersisted turns,
     # even if its name and recent-file generation are unchanged.
     repairs = outbox_infra._volatile_cache_repairs
@@ -2622,6 +2633,9 @@ async def _resume_hot_summary(name: str, boundary_id: str) -> Literal["ready", "
 
     pending = _pending_hot_summaries.get(name)
     if pending is None or pending.boundary_id != boundary_id:
+        publication = _published_locale_identities.get(name)
+        if publication is not None and publication.retired_boundary == boundary_id:
+            return "lost"
         return "ready"
 
     def retire_boundary() -> Literal["lost"]:
@@ -2970,7 +2984,7 @@ async def _new_dialog(
     elif locale_admission is None:
         locale_admission = _capture_dialog_locale_admission(lanlan_name)
     elif locale_admission.identity != _locale_identity(lanlan_name):
-        return PlainTextResponse("")
+        return _summary_boundary_lost(until) if until else PlainTextResponse("")
 
     from .long_term_sync import consume_for_name
     await consume_for_name(lanlan_name)
@@ -2982,10 +2996,10 @@ async def _new_dialog(
         catgirl_names = list(character_data.get('猫娘', {}).keys())
         if lanlan_name not in catgirl_names:
             logger.warning(f"角色 '{lanlan_name}' 不在配置中，返回空上下文")
-            return PlainTextResponse("")
+            return _summary_boundary_lost(until) if until else PlainTextResponse("")
     except Exception as e:
         logger.error(f"检查角色配置失败: {e}")
-        return PlainTextResponse("")
+        return _summary_pending() if until else PlainTextResponse("")
 
     if locale_admission is None:
         # A dialog may arrive before the scheduled rollback replay runs.
@@ -3023,7 +3037,7 @@ async def _new_dialog(
         # merely because it reached persistence later.
         generation = locale_admission_order
         if identity != _locale_identity(lanlan_name):
-            return PlainTextResponse("")
+            return _summary_boundary_lost(until) if until else PlainTextResponse("")
         try:
             persisted = await _write_new_dialog_locale(
                 lanlan_name,
@@ -3044,7 +3058,7 @@ async def _new_dialog(
                 exc,
             )
             if identity != _locale_identity(lanlan_name):
-                return PlainTextResponse("")
+                return _summary_boundary_lost(until) if until else PlainTextResponse("")
             persisted = await _defer_new_dialog_locale(lanlan_name, language, generation)
         else:
             if persisted is not False and identity == _locale_identity(lanlan_name):
