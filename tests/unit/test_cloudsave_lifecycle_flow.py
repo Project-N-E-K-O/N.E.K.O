@@ -1,5 +1,6 @@
 import contextlib
 import threading
+import time
 import json
 import shutil
 import asyncio
@@ -497,6 +498,46 @@ def test_second_manual_upload_keeps_the_first_one_staged(steam_at_first_upload):
                     upload_cloudsave_bundle_to_steam(device_a)
             assert set(reconciled) == {str(device_a.cloudsave_dir), str(device_b.cloudsave_dir)}
         assert _snapshot_character_names(device_b) == {"角色一", "角色二"}
+
+
+@pytest.mark.unit
+def test_concurrent_manual_uploads_check_and_stage_one_after_the_other():
+    from main_routers import cloudsave_router
+
+    events = []
+    second_started = threading.Event()
+
+    def _check(_config_manager, *, steamworks):
+        events.append("check")
+        return False
+
+    def _export(_config_manager, name, **_kwargs):
+        second_started.wait(5)
+        time.sleep(0.1)  # Time for an unguarded second check to slip in.
+        events.append("export")
+        return {"character_name": name}
+
+    def _upload(name):
+        if name == "角色二":
+            second_started.set()
+        cloudsave_router._export_character_onto_latest_snapshot(
+            SimpleNamespace(), name, overwrite=False, allow_bulk_delete=False
+        )
+
+    with patch.object(cloudsave_router, "ensure_steamworks", return_value=object()), patch.object(
+        cloudsave_router, "catch_up_remote_snapshot", _check
+    ), patch.object(cloudsave_router, "export_cloudsave_character_unit", _export), patch.object(
+        cloudsave_router, "note_local_export", lambda _config_manager: events.append("note")
+    ):
+        threads = [threading.Thread(target=_upload, args=(name,)) for name in ("角色一", "角色二")]
+        threads[0].start()
+        deadline = time.monotonic() + 5
+        while not events and time.monotonic() < deadline:
+            time.sleep(0.01)
+        threads[1].start()
+        for thread in threads:
+            thread.join(10)
+    assert events == ["check", "export", "note"] * 2
 
 
 @pytest.mark.unit

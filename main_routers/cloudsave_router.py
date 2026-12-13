@@ -27,6 +27,7 @@ enforced by ``scripts/check_api_trailing_slash.py``.
 
 import asyncio
 import logging
+import threading
 
 from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse
@@ -65,6 +66,8 @@ logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/api/cloudsave", tags=["cloudsave"])
 _character_download_apply_lock = asyncio.Lock()
+# Held by worker threads, always before the cloud apply fence taken inside.
+_character_upload_lock = threading.Lock()
 _claim_recovery_tasks: set[asyncio.Task] = set()
 
 
@@ -470,17 +473,21 @@ def _export_character_onto_latest_snapshot(
     config_manager, name: str, *, overwrite: bool, allow_bulk_delete: bool
 ) -> dict:
     """Stage one character for upload (blocking; may wait for Steam)."""
-    if catch_up_remote_snapshot(config_manager, steamworks=ensure_steamworks()):
-        # The user confirmed overwriting what the old snapshot showed. If the
-        # fresh one has this character too, let them look at it first.
-        overwrite = False
-    result = export_cloudsave_character_unit(
-        config_manager,
-        name,
-        overwrite=overwrite,
-        allow_bulk_delete=allow_bulk_delete,
-    )
-    note_local_export(config_manager)
+    steamworks = ensure_steamworks()
+    # One upload at a time: a second one must see that the first staged its
+    # character, or its own catch-up could replace the snapshot again.
+    with _character_upload_lock:
+        if catch_up_remote_snapshot(config_manager, steamworks=steamworks):
+            # The user confirmed overwriting what the old snapshot showed. If the
+            # fresh one has this character too, let them look at it first.
+            overwrite = False
+        result = export_cloudsave_character_unit(
+            config_manager,
+            name,
+            overwrite=overwrite,
+            allow_bulk_delete=allow_bulk_delete,
+        )
+        note_local_export(config_manager)
     return result
 
 
