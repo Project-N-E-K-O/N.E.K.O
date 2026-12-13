@@ -1671,8 +1671,11 @@
       // 看按钮本身，不看外面那一块：那一块还带着下面的状态文字，按钮滚没了它还露着
       var toggle = panel.querySelector('.neko-social-hub-presence-toggle');
       var view = panel.getBoundingClientRect(), anchor = toggle && toggle.getBoundingClientRect();
-      if (anchor && anchor.bottom > view.top && anchor.top < view.bottom) positionPresenceMenu();
-      else closePresenceMenu(false);
+      if (anchor && anchor.bottom > view.top && anchor.top < view.bottom) { positionPresenceMenu(); return; }
+      // 焦点在菜单里时交给面板，别掉出对话框；不还给按钮，免得把滚动拽回去
+      var focused = presenceMenu.contains(document.activeElement);
+      closePresenceMenu(false);
+      if (focused) panel.focus({ preventScroll: true });
     }, { passive: true });
     if (standalone) (document.getElementById('neko-social-hub-root') || document.body).appendChild(panel);
     else {

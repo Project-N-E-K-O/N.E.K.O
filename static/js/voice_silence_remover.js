@@ -51,6 +51,8 @@ async function onAudioFileSelected(file) {
         });
 
         const data = await resp.json();
+        // 等结果这段时间里换了文件：这份是上一个文件的，不弹
+        if (_silenceState.originalFile !== file) return;
 
         if (!resp.ok) {
             console.warn('静音分析接口返回错误:', data.error);
@@ -268,7 +270,8 @@ async function cancelTrimTask() {
         }
     }
 
-    resetModalToAnalysis();
+    // 等取消的这段时间里又开了新任务：别把它的界面重置掉
+    if (_silenceState.opToken === null) resetModalToAnalysis();
 }
 
 // ==================== 进度轮询 ====================
@@ -278,15 +281,16 @@ async function cancelTrimTask() {
  */
 function startProgressPolling(taskId, opToken) {
     stopProgressPolling();
-    _silenceState.progressPollTimer = setInterval(async () => {
-        // 如果 opToken 不再匹配，停止轮询
+    const timer = setInterval(async () => {
+        // 如果 opToken 不再匹配，停掉自己这一个（progressPollTimer 里可能已经是下一个任务的）
         if (_silenceState.opToken !== opToken) {
-            stopProgressPolling();
+            clearInterval(timer);
             return;
         }
         try {
             const resp = await fetch(`/api/characters/audio/trim_progress/${taskId}`);
             const data = await resp.json();
+            if (_silenceState.opToken !== opToken) return;
             if (data.progress !== undefined) {
                 const phaseText = data.phase === 'analyzing'
                     ? (window.t ? window.t('voice.silenceModal.analyzing') : '分析中...')
@@ -300,6 +304,7 @@ function startProgressPolling(taskId, opToken) {
             // 忽略轮询错误
         }
     }, 500);
+    _silenceState.progressPollTimer = timer;
 }
 
 /**
