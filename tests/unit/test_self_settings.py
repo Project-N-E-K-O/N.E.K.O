@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import asyncio
 import copy
+import hashlib
 import json
 from pathlib import Path
 import threading
@@ -130,7 +131,7 @@ class _FakeConfigManager:
             "provider_type": "openai",
         }
 
-    async def aload_characters(self) -> dict[str, Any]:
+    async def aload_characters(self, *, require_authoritative=False, allow_missing_default=True) -> dict[str, Any]:
         return copy.deepcopy(self.characters)
 
     async def asave_characters(self, data: dict[str, Any]) -> None:
@@ -1519,6 +1520,7 @@ async def test_persona_backup_failure_settles_clear_and_warns(isolated_env, monk
     assert len(attempts) == 1  # The idle fallback must not clear again.
     assert not await ledger.list_pending_reconciliation(exclude_owner_id="next-proc")
     assert result["partial_success"] and result["recovery_backup_cleanup_failed"]
+    assert result["recovery_backup_cleanup_pending"]  # Empty scan still owes a directory sync.
     assert not result.get("runtime_sync_failed")
     summary = mgr.callbacks[-1]["summary"]
     assert pss.CARD_REPORT_BACKUP_CLEANUP_WARNING["en"] in summary
@@ -1527,8 +1529,123 @@ async def test_persona_backup_failure_settles_clear_and_warns(isolated_env, monk
     rollback = await rollback_change(result["change"]["change_id"], session_manager=sm, ledger=ledger)
     assert rollback["success"] and rollback["partial_success"]
     assert rollback["recovery_backup_cleanup_failed"] and not rollback.get("runtime_sync_failed")
+    assert rollback["recovery_backup_cleanup_pending"]
     assert len(attempts) == 2
     assert not await ledger.list_pending_reconciliation(exclude_owner_id="next-proc")
+
+    app = FastAPI()
+    app.include_router(self_settings_router.router)
+    client = TestClient(app)
+    # The rollback supersedes the original change's retry, even with the same UID.
+    prefix = "/api/self-settings/changes"
+    assert client.post(f"{prefix}/{result['change']['change_id']}/retry-backup-cleanup", json={}).status_code == 409
+    isolated_env["cm"].load_root_state = lambda: {}
+    monkeypatch.setattr(recent_file, "_clear_recovery_backups_unlocked", lambda _, scope: attempts.append(scope))
+    assert client.post(f"{prefix}/{rollback['change']['change_id']}/retry-backup-cleanup", json={}).status_code == 200
+    assert attempts[2:] == [{}]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("case", ["retry", "uid", "generation", "redirect", "no_snapshot"])
+async def test_persona_cleanup_retries_only_original_backups(isolated_env, monkeypatch, case):
+    from utils import cloudsave_runtime
+    from utils import recent_file
+    from utils.persona_presets import list_persona_presets
+
+    cm = isolated_env["cm"]
+    cm.load_root_state = lambda: {}
+    mgr = isolated_env["mgr"]
+    mgr.is_active = True
+    mgr.session = object()
+    cm.characters["\u732b\u5a18"]["Lanlan"]["_reserved"]["character_uid"] = "original"
+    path = cm.memory_dir / "Lanlan" / "recent.json"
+    recent_file.write_recent_payload(path, [{"role": "user", "content": "old"}])
+
+    def backup(data):
+        target = path.with_name(f"recent.json.corrupt.{hashlib.sha256(data).hexdigest()[:16]}.bak")
+        target.write_bytes(data)
+        return target
+
+    old = backup(b"old")
+    reused = backup(b"same")
+
+    def busy(directory, scope):
+        raise PermissionError("backup in use")
+
+    def unavailable(*args, **kwargs):
+        raise recent_file.RecentBackupCleanupError("scan failed")
+
+    with monkeypatch.context() as patch:
+        if case == "no_snapshot":
+            patch.setattr(recent_file, "clear_recovery_backups_unlocked", unavailable)
+        else:
+            patch.setattr(recent_file, "_clear_recovery_backups_unlocked", busy)
+        result = await service._apply_setting_mutation(
+            SETTING_SPECS["character.persona_preset"], list_persona_presets()[0]["preset_id"],
+            lanlan_name="Lanlan", lang="en", via="tool", session_manager=isolated_env["sm"],
+        )
+    assert result["success"] and result["recovery_backup_cleanup_failed"]
+    assert json.loads(path.read_bytes()) == [] and old.exists()
+    assert not await isolated_env["ledger"].list_pending_reconciliation(exclude_owner_id="next-proc")
+    cid = result["change"]["change_id"]
+    prefix = "/api/self-settings/changes"
+    url = f"{prefix}/{cid}/retry-backup-cleanup"
+    app = FastAPI()
+    app.include_router(self_settings_router.router)
+    client = TestClient(app)
+
+    def pending():
+        change = next(c for c in client.get(prefix).json()["changes"] if c["change_id"] == cid)
+        return change.get("recovery_backup_cleanup_pending", False)
+
+    assert pending() is (case != "no_snapshot")
+    history = [{"role": "user", "content": "new"}]
+    recent_file.write_recent_payload(path, history)
+    new = backup(b"new")
+    replacement = path.with_name("replacement")
+    replacement.write_bytes(b"same")
+    replacement.replace(reused)
+    # A delayed settlement after the failed cleanup must not clear new history.
+    await mgr.ended_calls[0]["after_memory_settlement"]()
+    assert json.loads(path.read_bytes()) == history and old.exists()
+    if case == "uid":
+        cm.characters["\u732b\u5a18"]["Lanlan"]["_reserved"]["character_uid"] = "other"
+    elif case == "generation":
+        recent_file.activate_recent_paths([path])
+    elif case == "redirect":
+        recent_file.redirect_recent_paths([path], cm.memory_dir / "Other" / "recent.json")
+    try:
+        if case == "retry":
+            with recent_file.recent_file_access(path) as locked:
+                recent_file.set_recent_pending_unlocked(locked, history)
+            assert client.post(url, json={}, headers={"Origin": "https://external.example"}).status_code == 403
+            assert client.post(url, content="{}").status_code == 415
+            assert client.post(url, json={"scope": [new.name]}).status_code == 400
+            with monkeypatch.context() as patch:
+                def fenced(*args, **kwargs):
+                    raise cloudsave_runtime.MaintenanceModeError("maintenance_readonly")
+
+                patch.setattr(service, "assert_cloudsave_writable", fenced)
+                assert client.post(url, json={}).status_code == 503
+                assert pending() and old.exists()
+            with monkeypatch.context() as patch:
+                patch.setattr(recent_file, "_clear_recovery_backups_unlocked", busy)
+                assert client.post(url, json={}).status_code == 503
+            assert pending() and old.exists()
+            assert client.post(url, json={}).json()["success"]
+            assert not old.exists()
+            assert recent_file.get_recent_pending(path) == history
+        else:
+            assert old.exists()
+        assert client.post(url, json={}).status_code == 409
+        assert not pending()
+        assert old.exists() is (case != "retry")
+        assert new.read_bytes() == b"new" and reused.read_bytes() == b"same"
+        assert json.loads(path.read_bytes()) == history
+    finally:
+        recent_file.clear_recent_redirects([path])
+        with recent_file.recent_file_access(path) as locked:
+            recent_file.set_recent_pending_unlocked(locked, [])
 
 
 @pytest.mark.asyncio

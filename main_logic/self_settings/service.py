@@ -26,6 +26,7 @@ from __future__ import annotations
 import asyncio
 from contextlib import AsyncExitStack, nullcontext
 import copy
+from dataclasses import dataclass
 from datetime import datetime, timezone
 import hashlib
 import inspect
@@ -80,6 +81,7 @@ from main_logic.self_settings.registry import (
 )
 from main_logic.tool_calling import ToolDefinition
 from utils.character_memory import character_config_mutation_lock
+from utils.cloudsave_runtime import MaintenanceModeError, assert_cloudsave_writable
 from utils.config_manager import (
     delete_reserved,
     get_config_manager as _default_get_config_manager,
@@ -107,6 +109,7 @@ from utils.recent_file import (
     RecentBackupCleanupError,
     RecentFileDeletedError,
     capture_recent_generation,
+    clear_recovery_backups_unlocked,
     read_recent_text_unlocked,
     recent_file_access,
     write_recent_payload,
@@ -491,6 +494,7 @@ def reset_host_for_tests() -> None:
     global _PERSONA_PRESET_SETTING_LOCK
     global _fallback_ui_language_lock
     _HOST_HOOKS.clear()
+    _persona_backup_cleanups.clear()
     _CARD_SEND_LOCKS.clear()
     _settings_noop_turn_watermarks.clear()
     _GLOBAL_CONVERSATION_SETTINGS_LOCK = asyncio.Lock()
@@ -1226,11 +1230,80 @@ def _extract_ui_sync_rollback_meta(
     return char_name, char_from, char_to, char_uid
 
 
+@dataclass(frozen=True)
+class _PersonaBackupCleanup:
+    change_id: str
+    character_uid: str | None
+    generation: tuple[str, int]
+    scope: dict[str, os.stat_result]
+
+    def retry(self, cm: Any, name: str) -> None:
+        with recent_file_access(self.generation[0], expected_generation=self.generation) as path:
+            if path != self.generation[0]:
+                raise RecentFileDeletedError("Character renamed since persona change")
+            assert_cloudsave_writable(cm, operation="save", target=f"memory/{name}/recent.json")
+            clear_recovery_backups_unlocked(path, retry_scope=self.scope)
+
+
+# Recent generations and file identities are process-local. Keep only the last
+# committed clear per character, separately from the ledger's live-history debt.
+_persona_backup_cleanups: dict[str, _PersonaBackupCleanup] = {}
+
+
+def persona_backup_cleanup_pending(change: Mapping[str, Any]) -> bool:
+    """Expose the retry flag without publishing paths or file metadata."""
+    pending = _persona_backup_cleanups.get(change["lanlan_name"])
+    return pending is not None and pending.change_id == change["change_id"]
+
+
+async def retry_persona_backup_cleanup(change_id: str) -> dict[str, Any]:
+    """Retry only the original backup selection, leaving live and queued messages alone."""
+    change = await get_default_ledger().get_change(change_id)
+    expired = {"success": False, "status_code": 409, "code": "backup_cleanup_unavailable"}
+    if not change:
+        return expired
+    name = change["lanlan_name"]
+
+    async def _retry() -> dict[str, Any]:
+        async with character_config_mutation_lock:
+            if not persona_backup_cleanup_pending(change):
+                return expired
+            pending = _persona_backup_cleanups[name]
+            cm = _get_config_manager()
+            try:
+                characters = await cm.aload_characters(require_authoritative=True, allow_missing_default=False)
+                character = characters.get(_CHARACTER_CATGIRL_KEY, {}).get(name)
+                path = Path(cm.memory_dir) / name / "recent.json"
+                if (
+                    not isinstance(character, dict)
+                    or _read_character_uid(character) != pending.character_uid
+                    or capture_recent_generation(path) != pending.generation
+                ):
+                    raise RecentFileDeletedError("Character changed since persona change")
+                await asyncio.to_thread(pending.retry, cm, name)
+            except RecentFileDeletedError:
+                _persona_backup_cleanups.pop(name, None)
+                return expired
+            except (OSError, ValueError, MaintenanceModeError) as exc:
+                logger.warning("Self-settings backup cleanup retry incomplete: %s", type(exc).__name__)
+                return {
+                    "success": False, "status_code": 503, "code": "backup_cleanup_failed",
+                    "recovery_backup_cleanup_pending": True,
+                }
+            _persona_backup_cleanups.pop(name, None)
+            return {"success": True}
+
+    return await _run_cancellation_shielded(_retry())
+
+
 def mutation_warning_flags(result: Mapping[str, Any]) -> dict[str, bool]:
     """Keep the same post-commit warnings on confirmation and rollback responses."""
     return {
         key: True
-        for key in ("runtime_sync_failed", "partial_success", "recovery_backup_cleanup_failed")
+        for key in (
+            "runtime_sync_failed", "partial_success",
+            "recovery_backup_cleanup_failed", "recovery_backup_cleanup_pending",
+        )
         if result.get(key)
     }
 
@@ -2814,6 +2887,9 @@ async def _apply_setting_mutation(
                 async def _do_clear_recent_locked() -> None:
                     nonlocal recent_cleared, recent_clear_failed, backup_cleanup_failed
                     async with recent_clear_lock, character_config_mutation_lock:
+                        if backup_cleanup_failed:
+                            # A late settlement must not broaden the failed selection.
+                            return
                         if _PERSONA_PRESET_OWNERSHIP_SEQ.get(lanlan_name) != ownership_seq:
                             clear_outcome["reason"] = "superseded"
                             return
@@ -2880,9 +2956,18 @@ async def _apply_setting_mutation(
                             # The file and pending queue are already empty. Settle
                             # the ledger instead of running the idle clear again.
                             backup_cleanup_failed = True
+                            if exc.scope is None:
+                                # An incomplete scan never authorizes a future rescan.
+                                _persona_backup_cleanups.pop(lanlan_name, None)
+                            else:
+                                _persona_backup_cleanups[lanlan_name] = _PersonaBackupCleanup(
+                                    pending_cid, current_uid, admission_generation, exc.scope,
+                                )
                             logger.warning(
                                 "self_settings persona recovery backup cleanup incomplete: errno=%s", exc.errno,
                             )
+                        else:
+                            _persona_backup_cleanups.pop(lanlan_name, None)
                         recent_clear_failed = False
                         recent_cleared = True
                         clear_outcome["reason"] = "cleared"
@@ -3163,6 +3248,7 @@ async def _apply_setting_mutation(
                     persona_result.update(
                         partial_success=True,
                         recovery_backup_cleanup_failed=True,
+                        recovery_backup_cleanup_pending=persona_backup_cleanup_pending(change),
                         notes=loc_self_settings(CARD_REPORT_BACKUP_CLEANUP_WARNING, lang),
                     )
                 return persona_result

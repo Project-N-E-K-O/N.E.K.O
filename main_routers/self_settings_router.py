@@ -17,6 +17,7 @@
 
 Endpoints (no trailing slashes):
 - ``GET  /api/self-settings/changes``
+- ``POST /api/self-settings/changes/{change_id}/retry-backup-cleanup``
 - ``POST /api/self-settings/changes/{change_id}/rollback``
 - ``GET  /api/self-settings/questions``
 """
@@ -30,7 +31,13 @@ from fastapi.responses import JSONResponse
 
 from main_logic.self_settings import cards
 from main_logic.self_settings.ledger import get_default_ledger
-from main_logic.self_settings.service import configure_host, mutation_warning_flags, rollback_change
+from main_logic.self_settings.service import (
+    configure_host,
+    mutation_warning_flags,
+    persona_backup_cleanup_pending,
+    retry_persona_backup_cleanup,
+    rollback_change,
+)
 from main_routers.local_access import (
     is_local_or_instance_authorized_request,
     validate_local_browser_request,
@@ -229,7 +236,27 @@ async def list_self_settings_changes(
         lanlan_name=(lanlan_name or "").strip() or None,
         status=(status or "").strip() or None,
     )
+    for change in changes:
+        if persona_backup_cleanup_pending(change):
+            change["recovery_backup_cleanup_pending"] = True
     return {"success": True, "changes": changes}
+
+
+@router.post("/changes/{change_id}/retry-backup-cleanup")
+async def retry_self_settings_backup_cleanup(change_id: str, request: Request):
+    """Retry a pending persona cleanup by change ID. The server owns the entire selection."""
+    denied = _guard_request(request, require_json=True)
+    if denied is not None:
+        return denied
+    try:
+        payload = await request.json()
+    except ValueError:
+        payload = None
+    if payload != {}:
+        return JSONResponse({"success": False, "code": "expected_empty_object"}, status_code=400)
+    result = await retry_persona_backup_cleanup(change_id)
+    status_code = result.pop("status_code", 200)
+    return JSONResponse(result, status_code=status_code)
 
 
 @router.get("/questions")
