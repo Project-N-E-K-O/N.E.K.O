@@ -1215,9 +1215,16 @@ def _recent_write_fenced(exc: MaintenanceModeError) -> dict[str, str]:
     return {"status": "error", "error_code": "recent_write_fenced", "message": str(exc)}
 
 
-def _recent_lock_unavailable() -> dict[str, str]:
-    # Do not forward the lock path or the OS account in the exception.
-    return {"status": "error", "error_code": "recent_lock_unavailable", "message": "Recent history lock unavailable"}
+def _recent_lock_unavailable(exc: RecentLockDirectoryError, *, before_append: bool = False) -> dict[str, str]:
+    # Report the cause locally without forwarding a private lock path or OS account.
+    logger.warning(
+        "[MemoryServer] recent lock unavailable (before_append=%s, errno=%s, cause=%s)",
+        before_append, exc.errno, type(exc.__cause__ or exc).__name__,
+    )
+    result = {"status": "error", "message": "Recent history lock unavailable"}
+    if before_append:
+        result["error_code"] = "recent_lock_unavailable"
+    return result
 
 
 @app.post("/cache/{lanlan_name}")
@@ -1354,10 +1361,10 @@ async def cache_conversation(request: HistoryRequest, lanlan_name: str):
                         await runtime.recent_history_manager.update_history(
                             input_history, lanlan_name, compress=False, defer_summary=True,
                         )
-                    except RecentLockDirectoryError:
+                    except RecentLockDirectoryError as exc:
                         # The append lock precedes both the pending ledger and
                         # the disk write. Later index/signal errors cannot replay.
-                        return _recent_lock_unavailable()
+                        return _recent_lock_unavailable(exc, before_append=True)
                     except MaintenanceModeError as exc:
                         # With compression disabled the fence runs before admission.
                         # The same error from indexing or signals is too late to replay.
@@ -1419,6 +1426,9 @@ async def cache_conversation(request: HistoryRequest, lanlan_name: str):
             return {"status": "cached", "count": len(input_history)}
         except RecentHistoryCapacityError as exc:
             return {"status": "error", "error_code": "recent_pending_full", "message": str(exc)}
+        except RecentLockDirectoryError as exc:
+            # Includes the second theater read, after the episode was upserted.
+            return _recent_lock_unavailable(exc)
         except Exception as e:
             logger.error(f"[MemoryServer] cache 失败: {e}", exc_info=True)
             return {"status": "error", "message": str(e)}
@@ -1630,10 +1640,10 @@ async def _record_settlement(
             await _write_settlement_history(
                 request, lanlan_name, [] if cached else messages, detailed=endpoint != "process",
             )
-        except RecentLockDirectoryError:
+        except RecentLockDirectoryError as exc:
             # Once persisted, deferred summary errors are wrapped as
             # RecentSummaryPendingError and only the summary is retried.
-            return _recent_lock_unavailable()
+            return _recent_lock_unavailable(exc, before_append=True)
         except RecentHistoryWriteFencedError as exc:
             # Summary work may raise MaintenanceModeError after the append.
             # Only the initial write fence proves the caller still owns the batch.
@@ -1733,6 +1743,8 @@ async def process_conversation(request: HistoryRequest, lanlan_name: str):
                 request, lanlan_name, uid, input_history, endpoint="process",
                 locale_admission_order=locale_admission_order,
             )
+        except RecentLockDirectoryError as exc:
+            return _recent_lock_unavailable(exc)
         except Exception as e:
             logger.error(f"处理对话历史失败: {e}")
             return {"status": "error", "message": str(e)}
@@ -1776,6 +1788,8 @@ async def process_conversation_for_renew(request: HistoryRequest, lanlan_name: s
                 request, lanlan_name, uid, input_history, endpoint="renew",
                 locale_admission_order=locale_admission_order,
             )
+        except RecentLockDirectoryError as exc:
+            return _recent_lock_unavailable(exc)
         except Exception as e:
             return {"status": "error", "message": str(e)}
 
@@ -1812,6 +1826,8 @@ async def settle_conversation(request: HistoryRequest, lanlan_name: str):
                 request, lanlan_name, uid, input_history, endpoint="settle",
                 locale_admission_order=locale_admission_order,
             )
+        except RecentLockDirectoryError as exc:
+            return _recent_lock_unavailable(exc)
         except Exception as e:
             logger.error(f"[MemoryServer] settle 失败: {e}", exc_info=True)
             return {"status": "error", "message": str(e)}

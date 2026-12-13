@@ -344,6 +344,8 @@ async def test_cache_maintenance_retries_only_before_admission(tmp_path, monkeyp
             assert len(replies) == 1
             assert replies[0][1]["status"] == ("cached" if failure == "read_timeout" else "error")
             assert "error_code" not in replies[0][1]
+            if failure == "late_lock":
+                assert replies[0][1]["message"] == "Recent history lock unavailable"
         runtime.time_manager.astore_conversation.assert_awaited_once()
         rows = _read_recent(manager, "Lan")[original:]
         assert len(rows) == 2
