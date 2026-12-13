@@ -52,6 +52,7 @@ import {
   type CompactGrowDirection,
   type CompactSpeechPosition,
 } from './compactSurfaceLayout';
+import { getCompactStackRoom, useCompactStackPlacement } from './useCompactStackPlacement';
 import { useFocusGlow } from './useFocusGlow';
 import { useGuideChatButtonLock } from './useGuideChatButtonLock';
 import { claimOrdinaryDraftRestore } from './theaterDraftRestore';
@@ -2587,6 +2588,12 @@ function CompactChatApp({
     inputNode.setSelectionRange(selectionEnd, selectionEnd);
   }, [composerDisabled, effectiveCompactChatState, isCompactSurface]);
 
+  const refreshCompactStackPlacement = useCompactStackPlacement({
+    enabled: isCompactSurface,
+    shellRef: compactInputShellRef,
+    frameRef: compactFrameRef,
+  });
+
   useEffect(() => {
     if (!isCompactSurface) return;
     if (!compactChoiceLayerOpen) return;
@@ -2736,16 +2743,17 @@ function CompactChatApp({
           : availableBelow - gap;
         nextLayerNode.style.setProperty('--compact-choice-available-block-size', `${Math.max(0, Math.floor(available))}px`);
       };
-      // 选项在上方时，历史整体让到选项上面：桌面壳指定位置和自己判断的两条路都要写
-      const setAboveReserve = (placement: 'above' | 'below') => {
-        document.documentElement.style.setProperty(
-          '--compact-choice-above-reserve',
-          placement === 'above' ? `${Math.ceil(layerHeight) + 12}px` : '0px',
-        );
+      // 选项在上方时，历史整体让到选项上面；历史到了条下方、选项也在下方时，让到选项下面。
+      // 桌面壳指定位置和自己判断的两条路都要写
+      const setStackReserve = (placement: 'above' | 'below') => {
+        const reserve = `${Math.ceil(layerHeight) + 12}px`;
+        document.documentElement.style.setProperty('--compact-choice-above-reserve', placement === 'above' ? reserve : '0px');
+        document.documentElement.style.setProperty('--compact-choice-below-reserve', placement === 'below' ? reserve : '0px');
+        refreshCompactStackPlacement();
       };
       if (desktopForcedPlacement === 'above' || desktopForcedPlacement === 'below') {
         setAvailableBlockSize(desktopForcedPlacement);
-        setAboveReserve(desktopForcedPlacement);
+        setStackReserve(desktopForcedPlacement);
         setCompactChoiceLayerPlacement(current => (current === desktopForcedPlacement ? current : desktopForcedPlacement));
         return;
       }
@@ -2760,7 +2768,7 @@ function CompactChatApp({
           hysteresis: COMPACT_CHOICE_PLACEMENT_HYSTERESIS,
         });
         setAvailableBlockSize(placement);
-        setAboveReserve(placement);
+        setStackReserve(placement);
         return placement;
       });
     };
@@ -2828,8 +2836,10 @@ function CompactChatApp({
       visualViewport?.removeEventListener('scroll', schedulePlacementUpdate);
       observer?.disconnect();
       document.documentElement.style.removeProperty('--compact-choice-above-reserve');
+      document.documentElement.style.removeProperty('--compact-choice-below-reserve');
+      refreshCompactStackPlacement();
     };
-  }, [compactChoiceLayerOpen, galgameOptions.length, galgameOptionsLoading, isCompactSurface, choicePrompt, visitBarVisible]);
+  }, [compactChoiceLayerOpen, galgameOptions.length, galgameOptionsLoading, isCompactSurface, choicePrompt, refreshCompactStackPlacement, visitBarVisible]);
 
   const requestCompactChatState = useCallback((nextState: CompactChatState) => {
     if (!isCompactSurface) return;
@@ -3075,6 +3085,13 @@ function CompactChatApp({
     ))
   ), [getCompactHistorySlotMaxHeight]);
 
+  // 拖动时还要看条那一侧剩多高（样式表按它封顶）：不然拖到看不见的高度，往回拖会先空拖一段。
+  // 只管拖动，不写进 slot 变量：条挪开以后要能恢复成原来的高度
+  const getCompactHistoryDragMaxHeight = useCallback(() => Math.max(
+    COMPACT_HISTORY_SLOT_MIN_HEIGHT,
+    Math.min(getCompactHistorySlotMaxHeight(), getCompactStackRoom() - COMPACT_HISTORY_SLOT_CHROME_RESERVE),
+  ), [getCompactHistorySlotMaxHeight]);
+
   // 用户未拖动过时（slot 为 null），起拖高度取 styles.css 默认公式值（width*1.18 / 63%），
   // 保证拖动第一帧从当前可见高度连续起步、不跳变。
   const getCompactHistoryStartHeight = useCallback(() => {
@@ -3171,7 +3188,7 @@ function CompactChatApp({
     if (event.pointerType === 'mouse' && event.button !== 0) return;
     event.preventDefault();
     event.stopPropagation();
-    const startHeight = getCompactHistoryStartHeight();
+    const startHeight = Math.min(getCompactHistoryStartHeight(), getCompactHistoryDragMaxHeight());
     compactHistoryResizeStateRef.current = {
       pointerId: event.pointerId,
       startPointerY: getCompactHistoryResizePointerY(event),
@@ -3189,7 +3206,7 @@ function CompactChatApp({
     try {
       event.currentTarget.setPointerCapture?.(event.pointerId);
     } catch (_) {}
-  }, [compactHistorySlotHeight, dispatchCompactHistoryResizeRequest, getClampedCompactHistorySlotHeight, getCompactHistoryStartHeight, isCompactSurface]);
+  }, [compactHistorySlotHeight, dispatchCompactHistoryResizeRequest, getClampedCompactHistorySlotHeight, getCompactHistoryDragMaxHeight, getCompactHistoryStartHeight, isCompactSurface]);
 
   const handleCompactHistoryResizePointerMove = useCallback((event: ReactPointerEvent<HTMLDivElement>) => {
     const resizeState = compactHistoryResizeStateRef.current;
@@ -3200,8 +3217,8 @@ function CompactChatApp({
     const pointerY = getCompactHistoryResizePointerY(event);
     const deltaY = pointerY - resizeState.startPointerY;
     const rawHeight = resizeState.startHeight - deltaY;
-    const maxHeight = getCompactHistorySlotMaxHeight();
-    const nextHeight = getClampedCompactHistorySlotHeight(rawHeight);
+    const maxHeight = getCompactHistoryDragMaxHeight();
+    const nextHeight = Math.min(getClampedCompactHistorySlotHeight(rawHeight), maxHeight);
     const hitLimit = rawHeight < COMPACT_HISTORY_SLOT_MIN_HEIGHT || rawHeight > maxHeight;
     if (nextHeight === resizeState.lastHeight) {
       if (hitLimit) {
@@ -3221,7 +3238,7 @@ function CompactChatApp({
     }
     setCompactHistorySlotHeight(nextHeight);
     applyCompactHistorySlotHeightVar(nextHeight);
-  }, [applyCompactHistorySlotHeightVar, getClampedCompactHistorySlotHeight, getCompactHistorySlotMaxHeight]);
+  }, [applyCompactHistorySlotHeightVar, getClampedCompactHistorySlotHeight, getCompactHistoryDragMaxHeight]);
 
   const handleCompactHistoryResizePointerUp = useCallback((event: ReactPointerEvent<HTMLDivElement>) => {
     event.preventDefault();
