@@ -86,6 +86,9 @@ function _isCharacterLanguageHydrationCurrent(select, hydrationId) {
 
 function _setCharacterLanguageDurableEvidence(select, language) {
     const normalizedLanguage = String(language || '').trim();
+    if (select.dataset.cleanupRetryLanguage !== normalizedLanguage) {
+        delete select.dataset.cleanupRetryLanguage;
+    }
     if (
         normalizedLanguage
         && !CHARACTER_LANGUAGE_OPTIONS.some(option => option.code === normalizedLanguage)
@@ -100,8 +103,9 @@ function _setCharacterLanguageDurableEvidence(select, language) {
 }
 
 function _canPersistDisplayedCharacterLanguage(select, language) {
-    return select.dataset.durableLanguagePreference === ''
-        && select.value === language
+    const durable = select.dataset.durableLanguagePreference;
+    return select.value === language
+        && (durable === '' || (durable === language && select.dataset.cleanupRetryLanguage === language))
         && CHARACTER_LANGUAGE_OPTIONS.some(option => option.code === language);
 }
 
@@ -161,6 +165,11 @@ async function _hydrateCharacterLanguagePreference(name, select, selectUi) {
         }
         const language = payload.language || payload.effective_language;
         _setCharacterLanguageDurableEvidence(select, payload.language);
+        if (payload.recovery_backup_cleanup_pending === true && payload.language) {
+            select.dataset.cleanupRetryLanguage = payload.language;
+        } else {
+            delete select.dataset.cleanupRetryLanguage;
+        }
         if (!payload.language && typeof window.clearConversationLanguagePreference === 'function') {
             // A successful empty response is authoritative even if a malformed
             // effective fallback cannot be shown by the control.
@@ -215,6 +224,8 @@ function _distrustCachedLanguageBeforeRehydration(name) {
 async function _saveCharacterLanguagePreference(name, select, selectUi) {
     const previous = select.dataset.previousValue || select.value;
     const language = select.value;
+    const retryCleanup = select.dataset.cleanupRetryLanguage === language
+        && select.dataset.durableLanguagePreference === language;
     const saveId = String((Number(select.dataset.languageSaveId) || 0) + 1);
     let rolledBack = false;
     select.dataset.languageSaveId = saveId;
@@ -226,7 +237,7 @@ async function _saveCharacterLanguagePreference(name, select, selectUi) {
             {
                 method: 'PUT',
                 headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ language })
+                body: JSON.stringify(retryCleanup ? { language, retry_cleanup_only: true } : { language })
             }
         );
         const payload = await response.json().catch(() => ({}));
@@ -261,6 +272,8 @@ async function _saveCharacterLanguagePreference(name, select, selectUi) {
             payload.success === true || payload.partial_success === true
         );
         const cleanupFailed = durableSave && payload.recovery_backup_cleanup_failed === true;
+        if (cleanupFailed) select.dataset.cleanupRetryLanguage = language;
+        else if (durableSave) delete select.dataset.cleanupRetryLanguage;
         const warnings = [];
         if (durableSave && payload.freshness_unverified === true) {
             // The write landed, but the server could not confirm it is still the

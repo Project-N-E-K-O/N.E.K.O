@@ -1934,7 +1934,8 @@ async def test_character_language_preference_requires_verified_local_mutation(
         async def json(self):
             return {"language": "ja"}
 
-    async def apply_language(name, language):
+    async def apply_language(name, language, *, retry_cleanup_only=False):
+        assert not retry_cleanup_only
         apply_calls.append((name, language))
         return {"success": True, "language": language}
 
@@ -1968,7 +1969,8 @@ async def test_partial_language_preference_response_uses_http_200(monkeypatch):
     async def read_payload(_request):
         return {"language": "ja"}, None
 
-    async def apply_language(_name, _language):
+    async def apply_language(_name, _language, *, retry_cleanup_only=False):
+        assert not retry_cleanup_only
         return {
             "success": False,
             "partial_success": True,
@@ -2253,7 +2255,7 @@ def _install_ui_language_runtime(
 
 @pytest.mark.unit
 @pytest.mark.asyncio
-@pytest.mark.parametrize("scenario", ["unlink", "sync", "replacement", "uid", "generation", "maintenance", "scan"])
+@pytest.mark.parametrize("scenario", ["unlink", "sync", "replacement", "uid", "generation", "maintenance", "scan", "panel"])
 async def test_same_locale_retries_only_failed_backup_cleanup(monkeypatch, tmp_path, scenario):
     import hashlib
     import os
@@ -2349,7 +2351,35 @@ async def test_same_locale_retries_only_failed_backup_cleanup(monkeypatch, tmp_p
             fence.setattr(preference_router, "assert_cloudsave_writable", reject_write)
             assert (await save())["recovery_backup_cleanup_failed"]
             assert original.exists()
-    final = await save()
+    if scenario == "panel":
+        async def read_payload(_request):
+            return {"language": "ja", "retry_cleanup_only": True}, None
+
+        async def load_ui_language():
+            return "en"
+
+        monkeypatch.setattr(preference_router, "_read_json_object_or_400", read_payload)
+        monkeypatch.setattr(preference_router, "_validate_local_mutation_request", lambda *a, **k: None)
+        monkeypatch.setattr(preference_router, "aload_ui_language_override", load_ui_language)
+        live_updates = []
+        manager = SimpleNamespace(user_language="es", set_user_language=live_updates.append)
+        monkeypatch.setattr(preference_router, "get_session_manager", lambda: {name: manager})
+        order = durable["order"]
+        # A stale reselect must never be interpreted as an ordinary locale change.
+        durable["language"] = "es"
+        stale = await preference_router.set_character_language_preference(name, object())
+        assert stale.status_code == 409
+        assert durable["language"] == "es" and original.exists() and new_backup.exists()
+        durable["language"] = "ja"
+        assert (await preference_router.get_character_language_preference(name))["recovery_backup_cleanup_pending"]
+        retry = await preference_router.set_character_language_preference(name, object())
+        assert retry.status_code == 200 and durable["order"] == order
+        assert not live_updates
+        final = json.loads(retry.body)
+        loaded = await preference_router.get_character_language_preference(name)
+        assert not loaded.get("recovery_backup_cleanup_pending")
+    else:
+        final = await save()
     assert not final["changed"] and not final["recent_history_cleared"]
     if scenario == "scan":
         assert not final["success"] and final["recovery_backup_cleanup_failed"]

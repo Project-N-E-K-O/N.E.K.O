@@ -163,6 +163,7 @@ async def apply_character_language_preference(
     *,
     expected_language: object = _UNSET_EXPECTED_LANGUAGE,
     expected_character_uid: str | None = None,
+    retry_cleanup_only: bool = False,
 ) -> dict:
     """Persist one template locale and isolate the next turn from old context.
 
@@ -231,11 +232,19 @@ async def apply_character_language_preference(
                 }
         recent_path = Path(config_manager.memory_dir) / name / "recent.json"
         admission_generation = capture_recent_generation(recent_path)
-        memory_result = await _request_memory_prompt_locale(
-            "PUT",
-            name,
-            language=normalized,
-        )
+        if retry_cleanup_only:
+            # Reselecting a warning must not switch a language changed in another
+            # window or start a new history clear. Only retry the captured files.
+            current, order = await _read_durable_locale(name)
+            if current != normalized:
+                raise LanguagePreferenceConflictError("cleanup language superseded")
+            memory_result = {"changed": False, "previous_language": current, "order": order}
+        else:
+            memory_result = await _request_memory_prompt_locale(
+                "PUT",
+                name,
+                language=normalized,
+            )
         if memory_result.get("previous_language") is None and durable_before is not None:
             memory_result = dict(memory_result)
             memory_result["previous_language"] = durable_before
@@ -267,6 +276,7 @@ async def apply_character_language_preference(
         write_order=_write_order(memory_result),
         character_uid=current_uid,
         cleanup_retry_succeeded=cleanup_retry_succeeded,
+        retry_cleanup_only=retry_cleanup_only,
     )
 
 
@@ -280,6 +290,7 @@ async def _reconcile_after_language_change(
     write_order: int | None,
     character_uid: str | None = None,
     cleanup_retry_succeeded: bool | None = None,
+    retry_cleanup_only: bool = False,
 ) -> dict:
     result = {
         "success": True,
@@ -292,7 +303,9 @@ async def _reconcile_after_language_change(
     if character_uid is not None:
         result["character_uid"] = character_uid
 
-    session_manager = get_session_manager()
+    # A panel retry is scoped to old backups, even if the current session's
+    # live locale has drifted since the original request.
+    session_manager = None if retry_cleanup_only else get_session_manager()
     manager = session_manager.get(name) if session_manager else None
     live_language = getattr(manager, "user_language", None) if manager is not None else None
     normalized_live_language = (
@@ -640,8 +653,17 @@ async def get_character_language_preference(name: str):
         # longer holds the lock across its session settlement, and unsubscribe
         # releases it before the Steam RPC.
         async with character_config_mutation_lock:
-            await _load_existing_character(name)
+            config_manager, characters = await _load_existing_character(name)
             payload = await _request_memory_prompt_locale("GET", name)
+            if _pending_backup_cleanups:
+                generation = capture_recent_generation(Path(config_manager.memory_dir) / name / "recent.json")
+                pending = _pending_backup_cleanups.get(generation[0])
+                if (
+                    pending is not None and pending.generation == generation
+                    and pending.language == payload.get("language")
+                    and pending.character_uid == _extract_character_uid(characters["猫娘"][name])
+                ):
+                    payload["recovery_backup_cleanup_pending"] = True
         ui_language = await aload_ui_language_override()
         payload["effective_language"] = (
             payload.get("language")
@@ -680,9 +702,13 @@ async def set_character_language_preference(name: str, request: Request):
     if validation_error is not None:
         return validation_error
     try:
+        retry_only = payload.get("retry_cleanup_only", False)
+        if not isinstance(retry_only, bool):
+            raise ValueError("重试清理标记必须是布尔值")
         result = await apply_character_language_preference(
             name,
             payload.get("language"),
+            retry_cleanup_only=retry_only,
         )
         return JSONResponse(
             result,
