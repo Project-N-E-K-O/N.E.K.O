@@ -163,13 +163,13 @@ async function useTrimmedAudio() {
             body: formData,
         });
 
-        // 请求完成，停止轮询
-        stopProgressPolling();
+        const data = await resp.json();
 
-        // 检查操作令牌是否仍然有效（防止过期响应覆盖新状态）
+        // 检查操作令牌是否仍然有效（防止过期响应覆盖新状态）。要在停轮询之前查：这时在轮询的可能已经是下一个任务
         if (_silenceState.opToken !== opToken) return;
 
-        const data = await resp.json();
+        // 请求完成，停止轮询
+        stopProgressPolling();
 
         if (!resp.ok) {
             throw new Error(data.error || `API 返回 ${resp.status}`);
@@ -178,7 +178,7 @@ async function useTrimmedAudio() {
         if (data.cancelled) {
             updateProgress(0, window.t ? window.t('voice.silenceModal.cancelled') : '已取消');
             setTimeout(() => {
-                resetModalToAnalysis();
+                if (_silenceState.opToken === opToken) resetModalToAnalysis();
             }, 1000);
             return;
         }
@@ -217,11 +217,13 @@ async function useTrimmedAudio() {
             const msg = window.t ? window.t('voice.silenceModal.noSilence') : '未检测到可移除的静音段';
             updateProgress(100, msg);
             setTimeout(() => {
-                closeSilenceModal();
+                if (_silenceState.opToken === opToken) closeSilenceModal();
             }, 1500);
         }
 
     } catch (e) {
+        // 已经关掉或换了任务：旧请求失败不再动界面
+        if (_silenceState.opToken !== opToken) return;
         stopProgressPolling();
         console.error('裁剪失败:', e);
         const errMsg = window.t

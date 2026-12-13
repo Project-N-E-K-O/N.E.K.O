@@ -1668,8 +1668,9 @@
     // 窗口矮时整个面板在滚：状态菜单挂在面板外面，跟着那颗按钮挪；按钮滚出面板就收起
     panel.addEventListener('scroll', function () {
       if (!presenceMenu) return;
-      var picker = panel.querySelector('.neko-social-hub-presence-picker');
-      var view = panel.getBoundingClientRect(), anchor = picker && picker.getBoundingClientRect();
+      // 看按钮本身，不看外面那一块：那一块还带着下面的状态文字，按钮滚没了它还露着
+      var toggle = panel.querySelector('.neko-social-hub-presence-toggle');
+      var view = panel.getBoundingClientRect(), anchor = toggle && toggle.getBoundingClientRect();
       if (anchor && anchor.bottom > view.top && anchor.top < view.bottom) positionPresenceMenu();
       else closePresenceMenu(false);
     }, { passive: true });
