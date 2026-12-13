@@ -254,6 +254,26 @@ def test_an_old_clone_sharing_the_custom_services_voice_name_does_not_own_it(man
     assert characters_losing_voice(manager, before, {**before, "assistApiKeyMinimax": "another"}) == {}
 
 
+def test_a_local_speech_server_takes_the_voices_registered_on_it(manager):
+    """All local servers share one voice library, but a speaker exists only where it was registered."""
+    manager.save_voice_storage({**CLONES, "__LOCAL_TTS__": {"speaker-1": {"provider": "local"}}})
+    _set_voices(manager, {"Local": "speaker-1", **CLONE_VOICES})
+    before = {**CONFIG, "enableCustomApi": True, "ttsModelProvider": "custom", "ttsModelUrl": "ws://127.0.0.1:50000"}
+
+    assert characters_losing_voice(manager, before, {**before, "disableTts": True}) == {}
+    assert characters_losing_voice(
+        manager, before, {**before, "ttsModelUrl": "ws://192.0.2.1:50000"},
+    ) == {"Local": "speaker-1"}
+
+
+def test_gptsovits_without_an_address_is_the_default_one(manager):
+    """The settings page fills the default in on the next save; the server did not change."""
+    _set_voices(manager, {"Local": "gsv:anna"})
+    blank = {**CONFIG, **GSV, "ttsModelUrl": ""}
+
+    assert characters_losing_voice(manager, blank, {**blank, "ttsModelUrl": "http://127.0.0.1:9881"}) == {}
+
+
 def test_the_custom_service_answers_only_for_the_voice_set_on_the_page(manager):
     _set_voices(manager, {"Pinned": "alloy"})
     before = {
@@ -277,7 +297,10 @@ def test_an_account_voice_is_lost_even_when_its_provider_stays_selected(
     before = {**CONFIG, **picked, key_field: "account-00000001"}
 
     assert characters_losing_voice(manager, before, {**before, "disableTts": True}) == {}
-    assert characters_losing_voice(manager, before, {**before, key_field: "another-account"}) == {"Clone": voice}
+    for key in ("another-account", ""):
+        away = {**before, key_field: key}
+        assert characters_losing_voice(manager, before, away) == {"Clone": voice}
+        assert characters_losing_voice(manager, away, before) == {}, "the account came back"
 
 
 def test_asking_neither_probes_the_region_nor_touches_shared_state(manager, monkeypatch):
@@ -411,6 +434,31 @@ async def test_preview_names_the_characters_and_saves_nothing(manager, save):
     assert result == {"success": True, "voices_affected": ["Mini"]}
     assert manager.load_json_config("core_config.json") == before
     assert _voices(manager) == CLONE_VOICES
+
+
+@pytest.mark.asyncio
+async def test_a_line_flip_found_while_saving_changes_neither_the_warning_nor_the_voices(
+    manager, save, monkeypatch,
+):
+    """The preview cannot know which address the probe will pick, so neither list depends on it."""
+    from utils.voice_management.providers import get_adapter
+
+    intl = {"assistApiKeyQwenIntl": "intl-key-00000001"}
+    us = {"assist:qwen_intl": "https://dashscope-us.aliyuncs.com/compatible-mode/v1"}
+    manager.save_json_config("core_config.json", {**CONFIG, **intl})
+    scope = get_adapter("cosyvoice_intl").resolve_runtime(manager).scope_id
+    ref, _, _ = manager.import_remote_voice(scope, "cosyvoice_intl", "remote-id", {"prefix": "Voice"})
+    _set_voices(manager, {"Imported": ref})
+
+    async def probe(core_cfg, checked):
+        core_cfg["resolvedProviderUrls"] = dict(checked)
+
+    monkeypatch.setattr(core_config_router, "_auto_resolve_provider_urls_for_save", probe)
+
+    assert (await save(previewVoiceChanges=True))["voices_affected"] == []
+    assert (await save(connectivityCheckedProviderUrls=us))["success"] is True
+    assert manager.load_json_config("core_config.json")["resolvedProviderUrls"] == us
+    assert _voices(manager) == {"Imported": ref}
 
 
 @pytest.mark.asyncio

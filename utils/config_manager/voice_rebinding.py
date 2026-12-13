@@ -73,9 +73,14 @@ class _Speakers:
             return self._view.get_cosyvoice_clone_runtime(provider).get("api_key") or ""
         return self._view.get_tts_api_key(provider) or ""
 
+    def _server_address(self, default: str = "") -> str:
+        """The self-hosted speech server in the settings, as its worker would connect to it."""
+        return str(self._document.get("ttsModelUrl") or default).strip().rstrip("/")
+
     def speaker_of(self, voice_id: str) -> tuple | None:
         """Comparable identity of the speaker; None when the session sets this voice aside."""
         from config import GSV_VOICE_PREFIX
+        from utils.gptsovits_config import DEFAULT_GSV_API_URL
         from utils.tts import provider_registry
         from utils.tts.native_voice_registry import (
             is_free_preset_voice_id,
@@ -106,6 +111,9 @@ class _Speakers:
         ))
         clone_of = str(metadata.get("provider") or "") if isinstance(metadata, dict) else ""
         if provider is None:
+            if clone_of == "local":
+                # Registered on that one server, though every server's voices are filed together.
+                return ("core", clone_of, self._server_address())
             if clone_of:
                 return ("core", clone_of, self._account_key(clone_of))
             return ("core", "", self._core_api_type) if native or free_preset else _NOBODY
@@ -116,14 +124,20 @@ class _Speakers:
         if free_preset:
             return _NOBODY
         if provider.kind != "local":
+            if (
+                not provider_registry.is_preset_voice(provider.key, voice_id, self._core_config)
+                and self._view.voice_id_exists_in_any_storage(voice_id)
+            ):
+                return _NOBODY  # A clone whose account is not configured, the provider's own included.
             # Not compared by address: the settings page may refill it without the account changing.
             return (provider.key, "")
         if clone_of or voice_id.startswith(GSV_VOICE_PREFIX) != (provider.key == "gptsovits"):
             return _NOBODY
         # A voice of a self-hosted service lives on that one server.
-        url = str(self._document.get(provider.url_field) or provider.default_url or "").strip().rstrip("/")
-        model = self._document.get(provider.model_field) if provider.editable_endpoint else ""
-        return (provider.key, "", url, str(model or provider.default_model or "").strip())
+        if provider.key == "gptsovits":
+            return (provider.key, "", self._server_address(DEFAULT_GSV_API_URL))
+        model = str(self._document.get(provider.model_field) or provider.default_model or "").strip()
+        return (provider.key, "", self._server_address(provider.default_url), model)
 
 
 def characters_losing_voice(

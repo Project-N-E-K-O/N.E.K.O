@@ -1180,9 +1180,8 @@ async def update_core_config(request: Request):
         if lost_voices:
             try:
                 await _clear_lost_voices(config_manager, lost_voices)
-            except MaintenanceModeError:
-                raise
             except Exception as exc:
+                # The settings are already on disk: the sessions below must still restart on them.
                 logger.warning("配置已保存，但清空失效音色失败: %s", type(exc).__name__)
         _core_api_save_lock.release()
         save_lock_held = False
