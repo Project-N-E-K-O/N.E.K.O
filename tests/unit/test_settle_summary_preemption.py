@@ -1761,15 +1761,13 @@ async def test_hot_dialog_cannot_treat_unavailable_roster_as_empty_context(runti
         assert response.json() == {"error_code": "summary_boundary_lost", "boundary_id": "previous"}
 
 
-@pytest.mark.asyncio
-@pytest.mark.parametrize("blocked", ["lock", "elapsed"])
-async def test_hot_dialog_final_lock_shares_the_summary_deadline(tmp_path, runtime, monkeypatch, blocked):
-    from app.memory_server import long_term_sync, review, routes
+async def _hot_dialog_reader(tmp_path, runtime, monkeypatch):
+    from app.memory_server import routes
 
     name = "Neko"
     manager = _make_manager(tmp_path, name)
     await manager.update_history([AIMessage("accepted")], name, compress=False, boundary_id="saved")
-    await manager.update_history([HumanMessage("later")], name, compress=False)
+    await manager.update_history([AIMessage("later-turn")], name, compress=False)
     monkeypatch.setattr(runtime, "recent_history_manager", manager)
     monkeypatch.setattr(runtime._config_manager, "aload_characters", AsyncMock(return_value={"猫娘": {name: {}}}))
     monkeypatch.setattr(runtime._config_manager, "aget_character_data", manager._config_manager.aget_character_data)
@@ -1779,6 +1777,16 @@ async def test_hot_dialog_final_lock_shares_the_summary_deadline(tmp_path, runti
     monkeypatch.setattr(routes, "_arender_behavior_notes", AsyncMock(return_value=""))
     render = AsyncMock(return_value=SimpleNamespace(pinned_prefix="", persona="profile"))
     monkeypatch.setattr("memory.introspection.arender_injected_memory", render)
+    return manager, render
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("blocked", ["lock", "elapsed"])
+async def test_hot_dialog_final_lock_shares_the_summary_deadline(tmp_path, runtime, monkeypatch, blocked):
+    from app.memory_server import long_term_sync, review, routes
+
+    name = "Neko"
+    _, render = await _hot_dialog_reader(tmp_path, runtime, monkeypatch)
     monkeypatch.setattr(review, "_SUMMARY_READER_TIMEOUT_S", 0.05)
     lock = runtime._get_settle_lock(name)
 
@@ -1803,8 +1811,52 @@ async def test_hot_dialog_final_lock_shares_the_summary_deadline(tmp_path, runti
     monkeypatch.setattr(review, "_SUMMARY_READER_TIMEOUT_S", 2.0)
     result = await routes.new_dialog(name, wait_summary=True, until="saved")
     assert result.status_code == 200
-    assert b"accepted" in result.body and b"later" not in result.body
+    assert b"accepted" in result.body and b"later-turn" not in result.body
     assert not lock.locked()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("until, expired", [("saved", False), (None, False), ("saved", True)])
+async def test_hot_dialog_history_read_uses_remaining_budget(tmp_path, runtime, monkeypatch, until, expired):
+    from app.memory_server import long_term_sync, review, routes
+    from utils import recent_file
+
+    name = "Neko"
+    manager, render = await _hot_dialog_reader(tmp_path, runtime, monkeypatch)
+    read = AsyncMock(wraps=manager.aget_recent_history)
+    monkeypatch.setattr(manager, "aget_recent_history", read)
+    monkeypatch.setattr(long_term_sync, "consume_for_name", AsyncMock())
+    monkeypatch.setattr("utils.stall_report.report_stall", MagicMock())
+    monkeypatch.setattr(review, "_SUMMARY_READER_TIMEOUT_S", 0.25)
+
+    async def slow_render(*args, **kwargs):
+        await asyncio.sleep(0.3 if expired else 0.05)
+        return render.return_value
+
+    render.side_effect = slow_render
+    with recent_file.recent_file_lock(tmp_path / "recent.json"):
+        response = await asyncio.wait_for(routes.new_dialog(name, wait_summary=True, until=until), 1.5)
+        assert response.status_code == 503
+        assert json.loads(response.body) == {"status": "pending", "pending_steps": ["summary"]}
+        assert not runtime._get_settle_lock(name).locked()
+    if expired:
+        read.assert_not_awaited()
+    else:
+        read.assert_awaited_once()
+        assert 0 < read.await_args.kwargs["lock_timeout"] < 0.22
+
+    render.side_effect = None
+    read.reset_mock()
+    monkeypatch.setattr(review, "_SUMMARY_READER_TIMEOUT_S", 2.0)
+    response = await routes.new_dialog(name, wait_summary=True, until=until)
+    assert response.status_code == 200
+    assert b"accepted" in response.body and (b"later-turn" in response.body) == (until is None)
+    read.assert_awaited_once()
+
+    read.reset_mock()
+    response = await routes.new_dialog(name, preempt_summary=True)
+    assert response.status_code == 200
+    read.assert_awaited_once_with(name)
 
 
 @pytest.mark.asyncio

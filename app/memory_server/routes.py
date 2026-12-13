@@ -3193,14 +3193,21 @@ async def _new_dialog(
             time=get_timestamp(),
         )
 
-        if until:
-            # A worker may have trimmed the boundary while this caller waited.
-            # Validate the exact view we render, never a stale cache or a second read.
+        if until or settle_deadline is not None:
+            # A hot swap waits on the recent file even without a boundary.
+            # Account for time already spent waiting for the summary and rendering.
+            remaining = None
+            if settle_deadline is not None:
+                remaining = settle_deadline - asyncio.get_running_loop().time()
+                if remaining <= 0:
+                    return _summary_pending()
             try:
                 recent_history = await runtime.recent_history_manager.aget_recent_history(
-                    lanlan_name, require_readable=True,
+                    lanlan_name, require_readable=bool(until), lock_timeout=remaining,
                 )
-                recent_history = _recent_history_until(recent_history, until, lanlan_name)
+                if until:
+                    # A worker may have trimmed the boundary. Validate the exact view we render.
+                    recent_history = _recent_history_until(recent_history, until, lanlan_name)
             except RecentSummaryBoundaryLostError:
                 return _summary_boundary_lost(until)
             except (OSError, MaintenanceModeError):
