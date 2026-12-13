@@ -227,3 +227,55 @@ for (const action of ['timer', 'double click', 'external restart']) {
     assert.strictEqual(timers.size, 0);
   });
 }
+
+for (const reason of ['recovery_required', 'selection_required', 'external restart']) {
+  test(`restored storage refreshes the blocked view after ${reason}`, async () => {
+    const status = '/api/storage/location/status';
+    const bootstrap = '/api/storage/location/bootstrap';
+    const blocked = reason === 'external restart' ? 'recovery_required' : reason;
+    const responses = {
+      '/api/system/status': { ok: true, ready: false, status: 'migration_required' },
+      [bootstrap]: { migration_pending: true },
+      [status]: { ok: true, ready: false, error_code: 'storage_state_unreadable', blocking_reason: 'recovery_required' },
+    };
+    const env = loadStorageLocation(null, responses);
+    const tick = () => new Promise(setImmediate);
+    const timers = new Set();
+    env.window.setTimeout = (fn) => { timers.add(fn); return fn; };
+    env.window.clearTimeout = (fn) => timers.delete(fn);
+    let started = false;
+    env.window.appStorageLocation.init().then(() => { started = true; });
+    await tick();
+    responses[status] = { ok: true, ready: false, status: blocked, blocking_reason: blocked };
+    const retry = env.created.find((element) => element.textContent === messages.common.retry);
+    // A second read error while getting the paths must not unlock startup.
+    responses[bootstrap] = { error_code: 'storage_state_unreadable', blocking_reason: 'recovery_required' };
+    retry.listeners.click[0]();
+    await tick();
+    assert.strictEqual(env.requests.filter((url) => url === bootstrap).length, 2);
+    assert.strictEqual(timers.size, 1);
+    assert.strictEqual(started, false);
+    let release;
+    responses[bootstrap] = new Promise((resolve) => { release = resolve; });
+    retry.listeners.click[0]();
+    await tick();
+    assert.strictEqual(env.requests.filter((url) => url === bootstrap).length, 3);
+    assert.strictEqual(timers.size, 0);
+    if (reason === 'external restart') {
+      responses[status] = { ok: true, ready: false, blocking_reason: 'migration_pending' };
+      env.window.appStorageLocation.enterExternalMaintenanceMode({ target_root: '/new/N.E.K.O' });
+    }
+    release({ [blocked]: true, blocking_reason: blocked, current_root: '/restored/N.E.K.O' });
+    await tick();
+    const visible = env.created.filter((el) => el.className === 'storage-location-view' && !el.hidden);
+    assert.strictEqual(visible.length, 1);
+    const target = {
+      'external restart': 'storage-location-progress',
+      selection_required: 'storage-location-intro-card',
+      recovery_required: 'storage-location-selection-actions',
+    }[reason];
+    assert.ok(visible[0].firstChild.children.some((el) => el.className.includes(target)));
+    assert.strictEqual(timers.size, reason === 'external restart' ? 1 : 0);
+    assert.strictEqual(started, false);
+  });
+}

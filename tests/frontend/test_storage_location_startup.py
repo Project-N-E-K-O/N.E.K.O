@@ -916,6 +916,47 @@ def test_maintenance_read_retry_keeps_startup_blocked_across_network_errors(mock
 
 
 @pytest.mark.frontend
+def test_maintenance_read_recovery_replaces_restart_preview_with_current_selection(mock_page: Page):
+    page = mock_page
+    page.evaluate("""
+        () => {
+            window.selections = [];
+            window.storageReads = 0;
+            window.fetch = async (url, options) => {
+                const reply = data => ({ok: true, json: async () => ({ok: true, ...data})});
+                if (url === '/api/system/status') return reply({ready: false, status: 'migration_required'});
+                if (url === '/api/storage/location/bootstrap') {
+                    return reply({recovery_required: true, current_root: window.storageReads ? '/restored' : '/old'});
+                }
+                if (url === '/api/storage/location/select') {
+                    window.selections.push(JSON.parse(options.body).selected_root);
+                    return reply(window.selections.length === 1
+                        ? {result: 'restart_required', target_root: '/old'}
+                        : {result: 'continue_current_session'});
+                }
+                if (url === '/api/storage/location/restart') return reply({result: 'restart_initiated'});
+                if (url !== '/api/storage/location/status') throw new Error(url);
+                return reply({ready: false, blocking_reason: 'recovery_required', poll_interval_ms: 100,
+                    error_code: ++window.storageReads === 1 ? 'storage_state_unreadable' : ''});
+            };
+        }
+    """)
+    page.add_script_tag(path=str(Path(__file__).resolve().parents[2] / "static/app/app-storage-location.js"))
+    page.evaluate("() => { window.appStorageLocation.init().then(() => {window.started = true;}); }")
+    keep_current = page.get_by_role("button", name="保持当前路径")
+    keep_current.click(timeout=5_000)
+    page.get_by_role("button", name="确认并重启").click(timeout=5_000)
+    page.wait_for_function("() => window.storageReads >= 2", timeout=5_000)
+    expect(keep_current).to_be_visible()
+    expect(page.locator(".storage-location-preview-panel")).to_be_hidden()
+    assert not page.evaluate("window.started")
+    keep_current.click()
+    page.wait_for_function("() => window.started", timeout=5_000)
+    assert page.evaluate("window.selections") == ["/old", "/restored"]
+    assert page.evaluate("window.storageReads") == 2
+
+
+@pytest.mark.frontend
 def test_external_maintenance_does_not_revive_a_pending_completion_poll(mock_page: Page):
     page = mock_page
     page.evaluate("""

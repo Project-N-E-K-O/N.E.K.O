@@ -715,6 +715,19 @@
         return payload;
     }
 
+    async function fetchStorageLocationBootstrap() {
+        var response = await fetch('/api/storage/location/bootstrap', {
+            cache: 'no-store',
+            headers: {
+                'Accept': 'application/json'
+            }
+        });
+        if (!response.ok) {
+            throw new Error('bootstrap request failed: ' + response.status);
+        }
+        return response.json();
+    }
+
     async function waitForSystemStatus() {
         var lastError = null;
 
@@ -814,6 +827,13 @@
         var blockingReason = String(bootstrapPayload.blocking_reason || '').trim();
         return blockingReason === 'selection_required'
             || (!!bootstrapPayload.selection_required && !bootstrapPayload.recovery_required && !bootstrapPayload.migration_pending);
+    }
+
+    function showStorageSelection() {
+        resetPreviewState();
+        setSelectionStatus('', false);
+        updateSelectionSummary();
+        setPhase(shouldShowSelectionIntro(state.bootstrap) ? 'selection_intro' : 'selection_required');
     }
 
     function continueFromSelectionIntro() {
@@ -1751,12 +1771,26 @@
                     failureCount = 0;
                     pollIntervalMs = Number(statusPayload.poll_interval_ms || 0);
 
+                    // A repaired root can still require /select in the restarted process.
+                    // Keep the barrier and poll ownership until we have its current paths.
+                    var refreshSelection = readRetryMs !== null && !statusPayload.error_code
+                        && shouldShowSelectionView(statusPayload);
+                    if (refreshSelection) {
+                        statusPayload = await fetchStorageLocationBootstrap();
+                        if (state.maintenancePollPromise !== poll) return;
+                        state.bootstrap = statusPayload;
+                    }
                     if (showRootStateError(statusPayload)) {
                         if (statusPayload.error_code === 'storage_state_unreadable') {
                             readRetryMs = pollIntervalMs;
                             continue;
                         }
                         state.maintenancePollPromise = null;
+                        return;
+                    }
+                    if (refreshSelection && !shouldShowMaintenanceView(statusPayload) && shouldShowSelectionView(statusPayload)) {
+                        state.maintenancePollPromise = null;
+                        showStorageSelection();
                         return;
                     }
                     if (readRetryMs !== null) {
@@ -2582,26 +2616,15 @@
             );
         }, remainingDelay);
         try {
-            var response = await fetch('/api/storage/location/bootstrap', {
-                cache: 'no-store',
-                headers: {
-                    'Accept': 'application/json'
-                }
-            });
+            state.bootstrap = await fetchStorageLocationBootstrap();
             clearTimeout(showTimer);
-            if (!response.ok) {
-                throw new Error('bootstrap request failed: ' + response.status);
-            }
-
-            state.bootstrap = await response.json();
             if (showRootStateError(state.bootstrap)) return;
             if (shouldShowMaintenanceView(state.bootstrap)) {
                 enterMaintenanceMode(state.bootstrap);
                 return;
             }
-            updateSelectionSummary();
             if (shouldShowSelectionView(state.bootstrap)) {
-                setPhase(shouldShowSelectionIntro(state.bootstrap) ? 'selection_intro' : 'selection_required');
+                showStorageSelection();
                 return;
             }
 
