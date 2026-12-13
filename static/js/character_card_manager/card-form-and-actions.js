@@ -2937,7 +2937,7 @@ async function saveCatgirlFromPanel(form, originalName, isNew) {
             }
         }
 
-        if (!shouldSelectAfterSave || selectedAfterSave) {
+        if (!result.recovery_backup_cleanup_failed && (!shouldSelectAfterSave || selectedAfterSave)) {
             showMessage(isNew
                 ? (window.t ? window.t('character.newCatgirlSuccess') : '新猫娘创建成功')
                 : (window.t ? window.t('character.saveSuccess') : '保存成功'), 'success');
@@ -3000,6 +3000,12 @@ async function saveCatgirlFromPanel(form, originalName, isNew) {
         await loadCharacterCards();
         setLocalRawDataFieldOrder(savedRawDataForCache, fieldOrder);
         syncCharacterCardCache(savedCatgirlName, savedRawDataForCache);
+        if (result.recovery_backup_cleanup_failed) {
+            await showAlertDialog(
+                window.t ? window.t('memory.recoveryBackupCleanupFailed') : '对话已清空，但恢复副本未能全部清理。',
+                { type: 'warning' }
+            );
+        }
         return true;
     } catch (error) {
         console.error('保存猫娘失败:', error);

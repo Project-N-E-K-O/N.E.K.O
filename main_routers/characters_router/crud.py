@@ -114,7 +114,7 @@ from utils.external_route_registry import (
     end_character_mutation,
     is_character_lifecycle_locked,
 )
-from utils.recent_file import capture_recent_generation, write_recent_payload
+from utils.recent_file import RecentBackupCleanupError, capture_recent_generation, write_recent_payload
 from utils.language_utils import normalize_language_code
 from utils.new_character_greeting_state import (
     mark_pending as mark_new_character_greeting_pending,
@@ -421,6 +421,15 @@ async def _refresh_catgirl_context_after_profile_change(
     try:
         await _clear_character_recent_history(config_manager, name)
         result["recent_history_cleared"] = True
+    except RecentBackupCleanupError as exc:
+        # The active history and pending queue were already cleared. Keep the
+        # saved profile live even if removing its recovery copies needs a retry.
+        logger.warning("角色近期上下文已清空，但恢复副本清理未完成: errno=%s", exc.errno)
+        result.update({
+            "recent_history_cleared": True,
+            "partial_success": True,
+            "recovery_backup_cleanup_failed": True,
+        })
     except MaintenanceModeError:
         raise
     except Exception as exc:

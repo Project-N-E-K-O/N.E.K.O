@@ -798,7 +798,10 @@ async def test_update_catgirl_voice_id_ends_active_session_without_reload_page()
 
 @pytest.mark.unit
 @pytest.mark.asyncio
-async def test_update_catgirl_profile_fields_refreshes_active_context():
+@pytest.mark.parametrize("backup_busy", [False, True])
+async def test_update_catgirl_profile_fields_refreshes_active_context(backup_busy):
+    from utils import recent_file
+
     with TemporaryDirectory() as td:
         config_manager = _make_config_manager(Path(td))
         bootstrap_local_cloudsave_environment(config_manager)
@@ -809,6 +812,18 @@ async def test_update_catgirl_profile_fields_refreshes_active_context():
         current_name = config_manager.load_characters()["当前猫娘"]
         recent_path = Path(config_manager.memory_dir) / current_name / "recent.json"
         recent_path.parent.mkdir(parents=True, exist_ok=True)
+        damaged = b'{"incomplete"'
+        recent_path.write_bytes(damaged)
+        with recent_file.recent_file_access(recent_path) as locked:
+            assert recent_file.backup_corrupt_recent_unlocked(locked, damaged)
+        [backup] = recent_path.parent.glob("recent.json.corrupt.*.bak")
+        unlink = recent_file.os.unlink
+
+        def unlink_backup(path, *args, **kwargs):
+            if backup_busy and Path(path) == backup:
+                raise PermissionError("backup busy")
+            return unlink(path, *args, **kwargs)
+
         atomic_write_json(
             recent_path,
             [{"type": "ai", "data": {"content": "旧设定下的回复"}}],
@@ -842,18 +857,26 @@ async def test_update_catgirl_profile_fields_refreshes_active_context():
             )
 
             crud_module, cards_module, notify_module, router_module = _reload_persona_modules()
-            with patch.object(router_module, "send_reload_page_notice", AsyncMock(return_value=True)) as reload_notice, patch.object(crud_module, "send_reload_page_notice", reload_notice):
+            with (
+                patch.object(router_module, "send_reload_page_notice", AsyncMock(return_value=True)) as reload_notice,
+                patch.object(crud_module, "send_reload_page_notice", reload_notice),
+                patch.object(recent_file.os, "unlink", unlink_backup),
+            ):
                 result = await crud_module.update_catgirl(
                     current_name,
                     _DummyRequest({"档案名": current_name, "性格": "认真可靠"}),
                 )
 
+        assert config_manager.load_characters()["猫娘"][current_name]["性格"] == "认真可靠"
+        assert json.loads(recent_path.read_text(encoding="utf-8")) == []
+        assert backup.exists() is backup_busy
         assert result["success"] is True
         assert result["context_refreshed"] is True
         assert result["recent_history_cleared"] is True
+        assert result.get("recovery_backup_cleanup_failed", False) is backup_busy
+        assert result.get("partial_success", False) is backup_busy
         assert result["session_restarted"] is True
         assert result["reload_notified"] is True
-        assert json.loads(recent_path.read_text(encoding="utf-8")) == []
         reload_notice.assert_awaited_once_with(current_session, "角色设定已更新，页面即将刷新")
         current_session.end_session.assert_awaited_once_with(
             by_server=True,

@@ -592,8 +592,8 @@ def test_setup_warning_identifies_the_role_and_unknown_errors_explain_resaving(c
     """.replace('CODE', json.dumps(code)))
 
 
-@pytest.mark.parametrize('enabled', [True, False])
-def test_card_save_rebuilt_switch_shows_the_choice_saved_by_the_same_click(enabled):
+@pytest.mark.parametrize('enabled, backup_busy', [(True, False), (False, False), (True, True)])
+def test_card_save_rebuilt_switch_shows_the_choice_saved_by_the_same_click(enabled, backup_busy):
     """The real form must not read old consent before its Save persists the switch."""
     from playwright.sync_api import sync_playwright
 
@@ -608,9 +608,11 @@ def test_card_save_rebuilt_switch_shows_the_choice_saved_by_the_same_click(enabl
             page = browser.new_page()
             page.route('**/*', lambda route: route.abort())
             page.set_content('<div id="editor"></div>')
-            page.evaluate("""({enabled, code}) => {
+            page.evaluate("""({enabled, backupBusy, code}) => {
                 window.savedChoice = !enabled;
                 window.saveEvents = [];
+                window.warnings = [];
+                window.showAlertDialog = async (text, options) => warnings.push([text, options.type]);
                 window.t = key => key;
                 window.setInterval = () => 1;
                 window.showMessage = () => {};
@@ -628,7 +630,7 @@ def test_card_save_rebuilt_switch_shows_the_choice_saved_by_the_same_click(enabl
                     }
                     if (path === '/api/characters/catgirl/Synthetic') {
                         saveEvents.push(['saveCard']);
-                        return {ok: true, json: async () => ({success: true})};
+                        return {ok: true, json: async () => ({success: true, recovery_backup_cleanup_failed: backupBusy})};
                     }
                     throw new Error('Unexpected fixture API: ' + path);
                 };
@@ -647,7 +649,7 @@ def test_card_save_rebuilt_switch_shows_the_choice_saved_by_the_same_click(enabl
                     container.replaceChildren(form);
                     new Function('form', 'isNew', 'name', code)(form, isNew, name);
                 };
-            }""", {'enabled': enabled, 'code': switch_code})
+            }""", {'enabled': enabled, 'backupBusy': backup_busy, 'code': switch_code})
             page.add_script_tag(path=str(SCRIPT))
             page.add_script_tag(content=save_code)
             result = page.evaluate("""async enabled => {
@@ -665,6 +667,9 @@ def test_card_save_rebuilt_switch_shows_the_choice_saved_by_the_same_click(enabl
             assert result['saved'] and result['rebuilt']
             assert result['persisted'] == enabled
             assert result['checked'] == enabled, result['events']
+            assert page.evaluate("window.warnings") == (
+                [['memory.recoveryBackupCleanupFailed', 'warning']] if backup_busy else []
+            )
         finally:
             browser.close()
 

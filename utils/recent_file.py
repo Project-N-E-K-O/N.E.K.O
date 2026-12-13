@@ -57,6 +57,7 @@ __all__ = [
     "RECENT_SYNC_ARRIVAL_META_KEY",
     "RETIRED_KEYS_FILENAME",
     "VISIT_DIARY_KEY_RE",
+    "RecentBackupCleanupError",
     "RecentFileDeletedError",
     "RecentGenerationConflictError",
     "RecentFileLockTimeout",
@@ -64,6 +65,7 @@ __all__ = [
     "acquire_recent_file_locks",
     "activate_recent_paths",
     "capture_recent_generation",
+    "clear_recovery_backups_unlocked",
     "clear_recent_deletions",
     "clear_recent_redirects",
     "fence_recent_deletions_and_clear_redirects",
@@ -101,6 +103,10 @@ __all__ = [
     "write_recent_payload",
     "write_recent_payload_unlocked",
 ]
+
+
+class RecentBackupCleanupError(OSError):
+    """History and pending writes were cleared, but backup removal was not confirmed."""
 
 
 class RecentFileDeletedError(RuntimeError):
@@ -1085,6 +1091,14 @@ def write_recent_sidecar_unlocked(
     )
 
 
+def clear_recovery_backups_unlocked(path: str) -> None:
+    """Call only after publishing an explicit clear under the recent lock."""
+    try:
+        _clear_recovery_backups_unlocked(path)
+    except OSError as exc:
+        raise RecentBackupCleanupError(exc.errno, "Recovery backup cleanup incomplete") from exc
+
+
 def _clear_recovery_backups_unlocked(path: str) -> None:
     """Remove only this recent file's content-addressed backups under its lock."""
     from utils.file_utils import _fsync_directory
@@ -1124,7 +1138,7 @@ def write_recent_payload(
         # Only a committed clear may erase the backups. Internal resets and
         # ordinary saves use the unlocked writer and must keep them.
         if isinstance(payload, list) and not payload:
-            _clear_recovery_backups_unlocked(resolved_path)
+            clear_recovery_backups_unlocked(resolved_path)
 
 
 # ── keyed entries leaving recent.json ─────────────────────────────────────

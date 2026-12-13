@@ -1162,7 +1162,7 @@ def test_repeated_clear_requires_directory_sync_even_when_backup_is_already_gone
     with monkeypatch.context() as fault:
         fault.setattr(file_utils, "_fsync_directory", fail_sync)
         for _ in range(2):
-            with pytest.raises(OSError) as failed:
+            with pytest.raises(recent_file.RecentBackupCleanupError) as failed:
                 recent_file.write_recent_payload(path, [])
             assert failed.value.errno == errno.EIO
             assert not backup.exists()
@@ -1186,8 +1186,9 @@ def test_clear_reports_backup_unlink_failure_without_replaying_cleared_pending(t
 
     with monkeypatch.context() as fault:
         fault.setattr(os, "unlink", deny_backup)
-        with pytest.raises(PermissionError):
+        with pytest.raises(recent_file.RecentBackupCleanupError) as failed:
             recent_file.write_recent_payload(path, [])
+        assert isinstance(failed.value.__cause__, PermissionError)
     assert json.loads(path.read_bytes()) == []
     assert not recent_file.get_recent_pending(path)
     assert backup.exists()
