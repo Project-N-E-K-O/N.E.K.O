@@ -3856,6 +3856,9 @@
         const cancelBtn = document.getElementById('storage-location-cancel-btn');
         if (cancelBtn) cancelBtn.hidden = restartAccepted;
         restartBtn.disabled = storagePreflightBusy || storageRestartInFlight || restartAccepted;
+        // 请求还在路上时也不让选地方：选了用不上，还会把「还没有回应」那一句冲掉
+        const pickBtn = document.getElementById('storage-location-pick-btn');
+        if (pickBtn) pickBtn.disabled = storagePreflightBusy || storageRestartInFlight;
     }
 
     function sayStorageRestartSlow() {
@@ -4087,10 +4090,6 @@
 
     function setStoragePreflightBusy(busy) {
         storagePreflightBusy = !!busy;
-        const pickBtn = document.getElementById('storage-location-pick-btn');
-        if (pickBtn) {
-            pickBtn.disabled = !!busy;
-        }
         renderStorageRestartButton();
     }
 
@@ -6701,6 +6700,8 @@
             recentBaseline = new Map(chatData.map(function (msg) { return [msg, msg.text]; }));
             setRecentState(rows ? 'ready' : 'error');
         });
+        // 读成了：上一次「没读出来」「没保存成」的那一句不再作数
+        if (rows && document.getElementById('save-status').classList.contains('is-error')) dismissSaveStatus(true);
         syncRecentDirty();
     }
 

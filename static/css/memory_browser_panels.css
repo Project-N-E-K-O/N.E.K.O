@@ -758,8 +758,8 @@ body.memory-browser-page .memory-side-body {
     padding-block: var(--nk-s-8);
 }
 
-/* 提示条浮在边窗底边正中，不占高度，不把下面的行顶下去 */
-#memory-side-toast-slot {
+/* 提示条浮在边窗、抽屉底边正中，不占高度，不把下面的行顶下去。抽屉盖着页面，它开着的时候话得在它里面说 */
+:is(#memory-side-toast-slot, #memory-lineage-toast-slot) {
     position: absolute;
     z-index: 2;
     inset-inline: var(--nk-s-4);
@@ -769,8 +769,8 @@ body.memory-browser-page .memory-side-body {
     pointer-events: none;
 }
 
-/* 边窗里和「我们的印记」里的提示条，跟「TA 眼中的你」那一条是同一个样子 */
-:is(#memory-side-toast-slot, #memory-imprint-toast-slot) > .memory-profile-toast {
+/* 边窗、抽屉里和「我们的印记」里的提示条，跟「TA 眼中的你」那一条是同一个样子 */
+:is(#memory-side-toast-slot, #memory-lineage-toast-slot, #memory-imprint-toast-slot) > .memory-profile-toast {
     display: inline-flex;
     align-items: center;
     gap: var(--nk-s-2);
@@ -785,7 +785,7 @@ body.memory-browser-page .memory-side-body {
     letter-spacing: var(--nk-type-hint-track);
 }
 
-:is(#memory-side-toast-slot, #memory-imprint-toast-slot) > .memory-profile-toast::before {
+:is(#memory-side-toast-slot, #memory-lineage-toast-slot, #memory-imprint-toast-slot) > .memory-profile-toast::before {
     content: "";
     flex: none;
     width: 6px;
@@ -794,7 +794,7 @@ body.memory-browser-page .memory-side-body {
     background: var(--nk-ok);
 }
 
-:is(#memory-side-toast-slot, #memory-imprint-toast-slot) > .memory-profile-toast.is-error::before {
+:is(#memory-side-toast-slot, #memory-lineage-toast-slot, #memory-imprint-toast-slot) > .memory-profile-toast.is-error::before {
     background: var(--nk-danger);
 }
 

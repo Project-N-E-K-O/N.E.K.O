@@ -305,6 +305,7 @@
             'memory-profile-toast-slot',
             'memory-recent-toast-slot',
             'memory-side-toast-slot',
+            'memory-lineage-toast-slot',
         ].map(function (id) { return document.getElementById(id); }).filter(Boolean);
         const host = hosts.slice().reverse().find(function (node) { return !node.closest('[hidden]'); });
         // 同一条已经摆在该在的地方：别的页签重画也会走到这里，不拆了重来（焦点可能正停在它的按钮上）
@@ -904,6 +905,8 @@
         window.nekoMemorySurface.hide(document.getElementById('memory-lineage-backdrop'));
         if (!drawer || drawer.hidden) return;
         window.nekoMemorySurface.hide(drawer);
+        // 抽屉里正说着的那一句（没忘成、已遗忘）挪到后面的页面上接着说
+        renderActiveToastIntoHost();
         // 在抽屉里忘掉一条记忆会重绘后面的页面，原来那颗按钮就没了，退回当前页签。
         const target = opener && opener.isConnected && !opener.closest('[hidden]')
             ? opener

@@ -4037,6 +4037,8 @@ def test_memory_browser_storage_restart_without_an_answer_lets_the_dialog_go(
         modal.locator("#storage-target-root-input").fill("E:/third")
         expect(result).to_have_text(waiting)
         expect(confirm).to_be_disabled()
+        # nor another place picked for it
+        expect(modal.locator("#storage-location-pick-btn")).to_be_disabled()
 
     # Refused in the end: that is said, and it can be asked for again.
     ask_for_a_restart()
@@ -4044,6 +4046,7 @@ def test_memory_browser_storage_restart_without_an_answer_lets_the_dialog_go(
     expect(result).to_have_text("重启请求失败")
     expect(result).to_have_class(re.compile(r"\bis-error\b"))
     expect(confirm).to_be_enabled()
+    expect(modal.locator("#storage-location-pick-btn")).to_be_enabled()
     cancel.click()
     expect(modal).to_be_hidden()
     # with the dialog closed by then, the line about the storage location says so
@@ -7786,6 +7789,12 @@ def test_memory_browser_task4_static_visual_contract() -> None:
         assert [style for style in inline if style != 'style="display:none;"'] == [], path.name
         if path.name != "memory_browser_star_map.js":
             assert re.findall(r"['\"]#(?:[0-9a-fA-F]{6}|[0-9a-fA-F]{3})['\"]|\b(?:rgba?|hsla?)\(", text) == [], path.name
+            # a colour by its name counts as well: style.color = 'red', setProperty('background', 'white')
+            assert re.findall(
+                r"\.style\.(?:\w*[cC]olor|background|fill|stroke|border\w*|outline|boxShadow)\s*=\s*['\"`][^'\"`]"
+                r"|setProperty\(\s*['\"](?:[\w-]*color|background|fill|stroke|border[\w-]*|outline|box-shadow)['\"]\s*,\s*['\"`][^'\"`]",
+                text,
+            ) == [], path.name
 
     ids = re.findall(r'\bid="([^"]+)"', template)
     assert len(ids) == len(set(ids))
@@ -14086,9 +14095,7 @@ def test_memory_browser_lineage_drawer_and_cascade_related_memories(
     assert archived_facts == []
     forget_root.click()
     confirm.get_by_role("button", name="确认遗忘").click()
-    expect(mock_page.locator("#memory-profile-toast-slot .memory-profile-toast")).to_have_text(
-        "已忘掉源头事件，避免再次总结出相同误解"
-    )
+    expect(drawer.locator(".memory-profile-toast")).to_have_text("已忘掉源头事件，避免再次总结出相同误解")
     assert archived_facts == [{"character_name": "测试猫娘", "fact_id": "fact_root_1"}]
 
     mock_page.keyboard.press("Shift+Tab")
@@ -14296,6 +14303,23 @@ def test_memory_browser_lineage_forgets_one_source_at_a_time(
     expect(drawer.locator(".lineage-fact")).to_have_count(1)
     expect(second.get_by_role("button", name="忘掉这条源头记忆")).to_be_enabled()
     assert drawer.evaluate("node => node === document.activeElement || node.contains(document.activeElement)")
+
+    # Refused: the reason is said in the drawer, which lies over the page; once it is closed the page goes on saying it.
+    def refuse(route) -> None:
+        route.fulfill(status=500, json={"success": False, "error": "这条现在动不了"})
+
+    mock_page.route("**/api/memory/fact/archive", refuse)
+    forget(second)
+    said = mock_page.locator(".memory-profile-toast")
+    expect(said).to_have_count(1)
+    expect(drawer.locator(".memory-profile-toast.is-error")).to_have_text("这条现在动不了")
+    expect(said).to_be_in_viewport(ratio=1)
+    mock_page.locator("#memory-lineage-drawer-close").click()
+    expect(drawer.locator(".memory-profile-toast")).to_have_count(0)
+    expect(said).to_have_text("这条现在动不了")
+    mock_page.unroute("**/api/memory/fact/archive", refuse)
+    _expand_profile_row(mock_page, "最近改喝燕麦拿铁").get_by_role("button", name="为什么这么记？").click()
+    expect(drawer.locator(".lineage-fact")).to_have_count(1)
 
     # Closed while one is on its way: it still goes through, and the drawer does not open itself again.
     hold["on"] = True
@@ -15461,24 +15485,29 @@ def test_recent_read_failure_offers_a_retry_and_a_failed_refresh_keeps_the_page(
     expect(mock_page.locator(RECENT_LINES)).to_have_count(2)
     assert not _has_focus(mock_page, "body")
 
+    refresh, status = mock_page.locator("#memory-recent-refresh"), mock_page.locator("#save-status")
     broken["on"] = True
-    mock_page.locator("#memory-recent-refresh").click()
-    expect(mock_page.locator("#save-status")).to_have_text("近期对话没读出来")
+    refresh.click()
+    expect(status).to_have_text("近期对话没读出来")
     expect(mock_page.locator(RECENT_LINES)).to_have_count(2)
-    # an answer that holds no list does not say "nothing has been said yet" either
-    garbled = {"content": ""}
-    mock_page.route("**/api/memory/recent_file?**", lambda route: route.fulfill(
-        json={"content": garbled["content"], "fingerprint": "fp:other", "identity_token": "token:other"}
-    ) if garbled["content"] else route.fallback())
-    for garbled["content"] in ("{}", '[{"type": "ai"', "null"):
-        with mock_page.expect_response("**/api/memory/recent_file?**"):
-            mock_page.locator("#memory-recent-refresh").click()
-        mock_page.wait_for_timeout(100)
-        expect(mock_page.locator(RECENT_LINES)).to_have_count(2)
-        expect(mock_page.locator("#save-status")).to_have_text("近期对话没读出来")
-    garbled["content"] = ""
-    # what is still shown can still be edited and saved against the file it came from
     broken["on"] = False
+    # an answer that holds no list does not say "nothing has been said yet" either
+    garbled: dict = {"content": None}
+    mock_page.route("**/api/memory/recent_file?**", lambda route: route.fallback() if garbled["content"] is None else route.fulfill(
+        json={"content": garbled["content"], "fingerprint": "fp:other", "identity_token": "token:other"}
+    ))
+    for content in ("{}", '[{"type": "ai"', "null"):
+        # a reading that goes well takes the last complaint away, so that the next one is about this answer
+        garbled["content"] = None
+        refresh.click()
+        expect(status).to_be_hidden()
+        garbled["content"] = content
+        refresh.click()
+        expect(status).to_be_visible()
+        expect(status).to_have_text("近期对话没读出来")
+        expect(mock_page.locator(RECENT_LINES)).to_have_count(2)
+    garbled["content"] = None
+    # what is still shown can still be edited and saved against the file it came from
     _edit_memo(mock_page).fill("读不出来以后改的")
     with mock_page.expect_request("**/api/memory/recent_file/save") as saved:
         mock_page.locator("#save-memory-btn").click()
