@@ -100,23 +100,36 @@ async function load() {
 let flipping: Promise<string> | null = null
 /** Resolves to why it did not take, or ''. */
 function flip(enabled: boolean): Promise<string> {
-  flipping ??= send(enabled).finally(() => { flipping = null })
-  return flipping
+  if (flipping) return flipping
+  let settled = false
+  const task = send(enabled, () => {
+    settled = true
+    if (flipping === task) flipping = null
+  })
+  if (!settled) flipping = task
+  return task
 }
-async function send(enabled: boolean) {
+async function send(enabled: boolean, release: () => void) {
   switching.value = true
   flipError.value = ''
+  let failed = ''
   try {
-    await setPower(enabled)
-  } catch (failure) {
-    flipError.value = describeConsoleError(failure, t, te)
+    try {
+      await setPower(enabled)
+    } catch (failure) {
+      failed = describeConsoleError(failure, t, te)
+    }
+    // What is shown is where the service stands now, whether the switch took or not.
+    await load()
+  } finally {
+    // Free the one on its way before the failure is said: whoever sees it can press again at once, and is not turned away.
+    release()
+    switching.value = false
   }
-  // What is shown is where the service stands now, whether the switch took or not.
-  await load()
-  switching.value = false
+  flipError.value = failed
   lit.value = enabled && !!switches.value?.enabled
   if (switches.value) announcePowerFlipped(switches.value.enabled)
-  return flipError.value
+  return failed
 }
 
 // On at a press, off only from the card.
