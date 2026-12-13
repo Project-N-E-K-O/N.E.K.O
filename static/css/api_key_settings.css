@@ -598,6 +598,8 @@ select.api-provider-select:not(.is-enhanced), #chatgpt-account, .subscription-mo
 .modal-warning h3 { margin: 0 0 12px; color: var(--nk-ink); font: var(--nk-type-title); letter-spacing: calc(var(--nk-ls, 1) * .1em); }
 .modal-warning p, .modal-warning li { margin: 0 0 8px; color: var(--nk-ink-2); font: var(--nk-fw-text) var(--nk-fs-md)/1.7 var(--nk-font); }
 .modal-warning ul { margin: 12px 0; padding-inline-start: 1.4em; }
+/* 角色多的时候只滚名单，标题和按钮一直露着 */
+.modal-warning .modal-warning__names { max-height: min(220px, 34vh); overflow-y: auto; overflow-wrap: anywhere; }
 .modal-warning .modal-warning__caution { color: var(--nk-warn); }
 .modal-buttons { display: flex; justify-content: flex-end; gap: 10px; margin-top: var(--nk-s-6); }
 :root .btn {

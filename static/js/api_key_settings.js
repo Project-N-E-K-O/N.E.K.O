@@ -1251,31 +1251,6 @@ function initProviderSelectDropdowns() {
     syncProviderSelectDropdowns(null, { rebuild: true });
 }
 
-async function clearVoiceIds() {
-    try {
-        const response = await fetch('/api/characters/clear_voice_ids', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' }
-        });
-
-        if (!response.ok) {
-            const errorText = await response.text();
-            console.error(`自动清除Voice ID记录失败: HTTP ${response.status}`, errorText);
-            return;
-        }
-
-        const data = await response.json();
-
-        if (data.success) {
-            console.log(`API Key已更改，已自动清除 ${data.cleared_count} 个角色的Voice ID记录`);
-        } else {
-            console.error('自动清除Voice ID记录失败:', data.error);
-        }
-    } catch (error) {
-        console.error('自动清除Voice ID记录时出错:', error);
-    }
-}
-
 // ==================== Key Book 相关函数 ====================
 
 /**
@@ -4581,11 +4556,14 @@ async function save_button_down(e) {
         payload.disableTts = disableTtsEl.checked;
     }
 
-    // 检查是否已有API Key，如果有则显示警告
+    // 只有真的会让某些角色失去现在的音色时才先提醒，并列出是谁。
+    // 问不到时（null）退回老办法：已有 Key 就给一句笼统的提醒。
+    const affected = await fetchCharactersLosingVoice(payload);
     const currentApiKeyDiv = document.getElementById('current-api-key');
-    if (currentApiKeyDiv && currentApiKeyDiv.dataset.hasKey === 'true') {
+    const hasKey = Boolean(currentApiKeyDiv && currentApiKeyDiv.dataset.hasKey === 'true');
+    if (affected ? affected.length > 0 : hasKey) {
         pendingApiKey = payload;
-        showWarningModal();
+        showWarningModal(affected || []);
     } else {
         await saveApiKey(payload);
     }
@@ -4755,19 +4733,70 @@ function refreshAutoResolvedModelUrlsForSave(params) {
 }
 
 
-async function saveApiKey(params) {
-    if (_apiSaveInProgress) return;
-    const { apiKey, coreApi, assistApi, enableCustomApi } = params;
-
+// 保存请求的内容。空字符串也要带上，后端靠它清掉字段。
+function buildCoreApiRequestBody(params) {
+    const body = {};
     // 统一处理免费版 API Key 的保存值。只看 core 自己：
     // assist=free 的 free-access 由后端按辅助服务商 profile 解析，不落在 coreApiKey 上。
-    let finalApiKey = apiKey;
-    if (coreApi === 'free') {
-        finalApiKey = 'free-access';
+    body.coreApiKey = params.coreApi === 'free' ? 'free-access' : params.apiKey;
+    Object.keys(params).forEach(key => {
+        if (key === 'apiKey') return; // skip, we use coreApiKey
+        const val = params[key];
+        if (val !== undefined && val !== null) {
+            body[key] = val;
+        }
+    });
+    body.enableCustomApi = params.enableCustomApi ?? false;
+    return body;
+}
+
+// 发给保存接口；令牌过期（csrf_validation_failed）时换一个再试一次。
+async function postCoreApi(body) {
+    async function postOnce(forceRefresh) {
+        const csrfHeaders = await getSettingsMutationHeaders(forceRefresh);
+        return fetch('/api/config/core_api', {
+            method: 'POST',
+            headers: {
+                'Content-Type': 'application/json',
+                ...csrfHeaders,
+            },
+            body: JSON.stringify(body)
+        });
     }
+    const response = await postOnce(false);
+    if (response.status === 403 && typeof response.clone === 'function') {
+        let shouldRetryCsrf = false;
+        try {
+            const errPayload = await response.clone().json();
+            shouldRetryCsrf = Boolean(errPayload && errPayload.error_code === 'csrf_validation_failed');
+        } catch (_) { /* keep original 403 */ }
+        if (shouldRetryCsrf) {
+            return postOnce(true);
+        }
+    }
+    return response;
+}
+
+// 这次保存会让哪些角色失去现在的音色（只问，不保存）。问不到时返回 null。
+async function fetchCharactersLosingVoice(params) {
+    setApiSaveInProgress(true);
+    try {
+        const response = await postCoreApi({ ...buildCoreApiRequestBody(params), previewVoiceChanges: true });
+        const result = response.ok ? await response.json() : null;
+        return result && result.success && Array.isArray(result.voices_affected) ? result.voices_affected : null;
+    } catch (_) {
+        return null;
+    } finally {
+        setApiSaveInProgress(false);
+    }
+}
+
+async function saveApiKey(params) {
+    if (_apiSaveInProgress) return;
+    const { apiKey, coreApi, enableCustomApi } = params;
 
     // 确保apiKey是有效的字符串
-    if (!enableCustomApi && coreApi !== 'free' && (!finalApiKey || typeof finalApiKey !== 'string')) {
+    if (!enableCustomApi && coreApi !== 'free' && (!apiKey || typeof apiKey !== 'string')) {
         showStatus(window.t ? window.t('api.apiKeyInvalid') : 'API Key无效', 'error');
         return;
     }
@@ -4777,41 +4806,7 @@ async function saveApiKey(params) {
         await runConnectivityCheckBeforeSave(params);
         refreshAutoResolvedModelUrlsForSave(params);
 
-        // Build the request body from params
-        // Include empty strings so the backend can clear fields
-        const body = {};
-        body.coreApiKey = finalApiKey;
-        Object.keys(params).forEach(key => {
-            if (key === 'apiKey') return; // skip, we use coreApiKey
-            const val = params[key];
-            if (val !== undefined && val !== null) {
-                body[key] = val;
-            }
-        });
-        body.enableCustomApi = params.enableCustomApi ?? false;
-
-        async function postCoreApiOnce(forceRefresh) {
-            const csrfHeaders = await getSettingsMutationHeaders(forceRefresh);
-            return fetch('/api/config/core_api', {
-                method: 'POST',
-                headers: {
-                    'Content-Type': 'application/json',
-                    ...csrfHeaders,
-                },
-                body: JSON.stringify(body)
-            });
-        }
-        let response = await postCoreApiOnce(false);
-        if (response.status === 403 && typeof response.clone === 'function') {
-            let shouldRetryCsrf = false;
-            try {
-                const errPayload = await response.clone().json();
-                shouldRetryCsrf = Boolean(errPayload && errPayload.error_code === 'csrf_validation_failed');
-            } catch (_) { /* keep original 403 */ }
-            if (shouldRetryCsrf) {
-                response = await postCoreApiOnce(true);
-            }
-        }
+        const response = await postCoreApi(buildCoreApiRequestBody(params));
 
         if (response.ok) {
             const result = await response.json();
@@ -4835,8 +4830,7 @@ async function saveApiKey(params) {
                     window.dispatchEvent(new CustomEvent('neko:core-config-saved'));
                 }
 
-                // 清除本地Voice ID记录
-                await clearVoiceIds();
+                // 换掉的服务商或 Key 名下的音色由后端在保存时清掉，别的角色不受影响。
                 // 通知其他页面API Key已更改
                 const targetOrigin = getTargetOrigin();
                 if (window.parent !== window) {
@@ -4877,7 +4871,16 @@ async function saveApiKey(params) {
     }
 }
 
-function showWarningModal() {
+// names 有内容时列出会失去音色的角色；没有时显示那段笼统的提醒。
+function showWarningModal(names = []) {
+    const known = names.length > 0;
+    document.getElementById('warning-modal-affected').hidden = !known;
+    document.getElementById('warning-modal-general').hidden = known;
+    document.getElementById('warning-modal-names').replaceChildren(...names.map(name => {
+        const item = document.createElement('li');
+        item.textContent = name;
+        return item;
+    }));
     document.getElementById('warning-modal').style.display = 'flex';
 }
 

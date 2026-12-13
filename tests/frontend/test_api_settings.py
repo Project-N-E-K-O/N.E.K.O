@@ -92,8 +92,12 @@ def test_api_key_settings(mock_page: Page, running_server: str):
     save_btn = mock_page.locator("#save-settings-btn")
     
     # Expect a response from /api/config/core_api
-    # predicate: url ends with /api/config/core_api and method is POST and status is 200
-    with mock_page.expect_response(lambda r: r.url.endswith("/api/config/core_api") and r.request.method == "POST" and r.status == 200) as response_info:
+    # predicate: url ends with /api/config/core_api and method is POST and status is 200.
+    # The page first asks the same address whose voice the save would clear; skip that one.
+    with mock_page.expect_response(
+        lambda r: r.url.endswith("/api/config/core_api") and r.request.method == "POST" and r.status == 200
+        and "previewVoiceChanges" not in (r.request.post_data or "")
+    ):
         save_btn.click()
         
     # Check for success message in status div
@@ -115,6 +119,85 @@ def test_api_key_settings(mock_page: Page, running_server: str):
     # A full page reload keeps the server-provided partial mask, never plaintext.
     expect(mock_page.locator("#apiKeyInput")).to_have_value("sk-************890", timeout=5000)
     expect(mock_page.locator("#coreApiSelect")).to_have_value("qwen", timeout=5000)
+
+
+def _open_page_with_scripted_save(page: Page, running_server: str, preview: dict) -> list[dict]:
+    """Open the page with every settings write answered here; returns the bodies it posts."""
+    posts: list[dict] = []
+
+    def answer(route):
+        if route.request.method != "POST":
+            route.continue_()
+            return
+        body = route.request.post_data_json
+        posts.append(body)
+        route.fulfill(json=preview if body.get("previewVoiceChanges") else {"success": True, "sessions_ended": 0})
+
+    page.add_init_script("window.localStorage.setItem('neko_tutorial_settings', 'true')")
+    page.route("**/api/config/core_api", answer)
+    page.route("**/api/characters/clear_voice_ids", lambda route: (posts.append({"cleared_all": True}), route.abort()))
+    page.goto(f"{running_server}/api_key")
+    expect(page.locator("#loading-overlay")).to_be_hidden(timeout=10000)
+    _open_screen(page, "key")
+    page.wait_for_selector("#coreApiSelect option[value='free']", state="attached", timeout=10000)
+    page.evaluate("""() => {
+        document.getElementById('coreApiSelect').value = 'free';
+        document.getElementById('assistApiSelect').value = 'free';
+        document.getElementById('current-api-key').dataset.hasKey = 'true';
+        window.ConnectivityManager = undefined;
+    }""")
+    return posts
+
+
+def _saves(posts: list[dict]) -> list[dict]:
+    return [body for body in posts if not body.get("previewVoiceChanges")]
+
+
+@pytest.mark.frontend
+def test_save_lists_the_characters_about_to_lose_their_voice(mock_page: Page, running_server: str):
+    posts = _open_page_with_scripted_save(
+        mock_page, running_server, {"success": True, "voices_affected": ["Mimi", "<b>Nana</b>"]},
+    )
+    modal = mock_page.locator("#warning-modal")
+
+    mock_page.locator("#save-settings-btn").click()
+    expect(modal).to_be_visible()
+    assert mock_page.locator("#warning-modal-names li").all_text_contents() == ["Mimi", "<b>Nana</b>"]
+    expect(mock_page.locator("#warning-modal-general")).to_be_hidden()
+    assert _saves(posts) == []
+
+    modal.get_by_role("button").first.click()
+    expect(modal).to_be_hidden()
+    assert _saves(posts) == []
+
+    mock_page.locator("#save-settings-btn").click()
+    expect(modal).to_be_visible()
+    modal.get_by_role("button").last.click()
+    expect(modal).to_be_hidden()
+    mock_page.wait_for_function("() => !document.getElementById('main-content').inert")
+    assert len(_saves(posts)) == 1
+
+
+@pytest.mark.frontend
+def test_save_that_affects_no_voice_asks_nothing(mock_page: Page, running_server: str):
+    posts = _open_page_with_scripted_save(mock_page, running_server, {"success": True, "voices_affected": []})
+
+    mock_page.evaluate("() => save_button_down({ preventDefault() {} })")
+
+    expect(mock_page.locator("#warning-modal")).to_be_hidden()
+    assert len(_saves(posts)) == 1
+    assert "cleared_all" not in _saves(posts)[0]
+
+
+@pytest.mark.frontend
+def test_save_falls_back_to_the_general_warning_when_the_check_fails(mock_page: Page, running_server: str):
+    posts = _open_page_with_scripted_save(mock_page, running_server, {"success": False, "error": "voice_preview_failed"})
+
+    mock_page.locator("#save-settings-btn").click()
+
+    expect(mock_page.locator("#warning-modal-general")).to_be_visible()
+    expect(mock_page.locator("#warning-modal-affected")).to_be_hidden()
+    assert _saves(posts) == []
 
 
 @pytest.mark.frontend

@@ -1862,6 +1862,7 @@
         "ttsDeepSeekVoiceExamplePlaceholder": "예: stella / tide",
         "apiKeyChangeWarning": {
             "title": "중요 공지",
+            "affectedVoices": "저장하면 다음 캐릭터의 현재 음성을 더 이상 사용할 수 없습니다. 음성 설정이 지워지므로 다시 선택해 주세요.",
             "message": "API 키를 변경하는 것으로 감지되었습니다. 다음 사항에 유의하세요.",
             "voiceIdBinding": "음성 ID는 API 키에 바인딩됩니다. API Key를 변경하면 등록된 모든 Voice ID가 무효화됩니다.",
             "reRegisterVoice": "API 키를 변경한 후 필요한 음성을 다시 등록해야 할 수도 있습니다.",

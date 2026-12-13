@@ -1862,6 +1862,7 @@
         "ttsDeepSeekVoiceExamplePlaceholder": "p. ej., stella / tide",
         "apiKeyChangeWarning": {
             "title": "Aviso importante",
+            "affectedVoices": "Después de guardar, las voces actuales de estos personajes dejarán de funcionar. Se borrarán y habrá que elegirlas de nuevo:",
             "message": "Se detectó que está cambiando la clave API. Tenga en cuenta lo siguiente:",
             "voiceIdBinding": "La identificación de voz está vinculada a su clave API. Todos los ID de voz registrados dejarán de ser válidos después de cambiar la clave API",
             "reRegisterVoice": "Es posible que deba volver a registrar las voces requeridas después de cambiar la clave API",
