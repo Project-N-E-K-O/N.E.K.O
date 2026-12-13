@@ -2717,7 +2717,8 @@ async def new_dialog(
                         return _summary_boundary_lost(until)
                     if outcome == "pending":
                         return _summary_pending()
-                await review.wait_for_background_summary(lanlan_name)
+                if await review.wait_for_background_summary(lanlan_name) == "pending":
+                    return _summary_pending()
             return await _new_dialog(
                 lanlan_name,
                 language,

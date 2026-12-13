@@ -49,6 +49,7 @@ from .gates import (
     REVIEW_SKIP_HISTORY_LEN,
 )
 from memory.message_sources import is_theater_memory_message
+from utils import cloudsave_runtime
 from utils.language_utils import get_global_language_full, language_context
 from utils.recent_file import capture_recent_generation
 
@@ -743,16 +744,25 @@ compress_backup_task_generations: dict[str, tuple[str, int] | None] = {}
 # splice may cover only part of it. Key by task so a cancellation before
 # startup or a name reused after release cannot leak work.
 _queued_summaries: WeakKeyDictionary[asyncio.Task, tuple[list, bool, str]] = WeakKeyDictionary()
+_paused_summaries: WeakKeyDictionary[asyncio.Task, asyncio.Future] = WeakKeyDictionary()
 # Only the event loop touches this registry. The file worker atomically
 # claims the same gate after its disk comparison, including on a CAS retry.
 _pending_backup_trims: dict[str, tuple[list, Future, tuple[bool, str] | None]] = {}
 
 
-async def wait_for_background_summary(lanlan_name: str) -> None:
-    """Wait without cancelling the shared task if this request is cancelled."""
+def _summary_pause_signal(task):
+    if task not in _paused_summaries:
+        _paused_summaries[task] = task.get_loop().create_future()
+    return _paused_summaries[task]
+
+
+async def wait_for_background_summary(lanlan_name: str) -> str | None:
+    """Release readers during prolonged maintenance without cancelling queued work."""
     task = compress_backup_tasks.get(lanlan_name)
-    if task is not None:
-        await asyncio.wait({task})
+    if task is not None and not task.done():
+        await asyncio.wait({task, _summary_pause_signal(task)}, return_when=asyncio.FIRST_COMPLETED)
+        if not task.done():
+            return "pending"
 
 
 def _generation_marker(admission_generation):
@@ -942,6 +952,45 @@ def _next_queued_summary(task, snapshot, merged_prefix=None, *, failed_options=N
     return queued
 
 
+async def _next_summary_after_fence(lanlan_name, snapshot, options, admission_generation):
+    """Keep the queued settlement outside the lock and bound the wait for readers."""
+    from config import MEMORY_LIVENESS_MAX_ATTEMPTS
+    from memory.recent import history_has_prefix
+
+    task = asyncio.current_task()
+    delay = 0.25
+    probes = 0
+    while True:
+        queued = _next_queued_summary(task, snapshot, failed_options=options)
+        if queued is None or not _backup_is_current(lanlan_name, admission_generation):
+            return
+        if probes == MEMORY_LIVENESS_MAX_ATTEMPTS:
+            _summary_pause_signal(task).set_result(None)
+        probes += 1
+        await asyncio.sleep(delay)
+        delay = min(delay * 2, 30.0)
+        if not _backup_is_current(lanlan_name, admission_generation):
+            return
+        try:
+            if await asyncio.to_thread(cloudsave_runtime.is_write_fence_active, runtime._config_manager):
+                continue
+            # A cloud restore or foreground splice may have replaced the prefix.
+            # Only compare with disk, never recapture /cache turns for this retry.
+            history, generation = await runtime.recent_history_manager.aget_recent_history(
+                lanlan_name, include_admission=True, require_readable=True, lock_timeout=4.0,
+            )
+        except OSError:
+            continue
+        if admission_generation is not None and generation != admission_generation:
+            return
+        latest = _next_queued_summary(task, snapshot, failed_options=options)
+        if latest is None or history_has_prefix(history, latest[0]):
+            return latest
+        if latest is queued:
+            return  # This prefix is obsolete.
+        # A newer settlement could have overtaken the read. Recheck it.
+
+
 def _mutate_check_backup_dead_letter(cur_fp, max_attempts, admission_generation, state: dict) -> tuple[bool, bool]:
     """Read without resetting the counter if a newer input has replaced it."""
     return False, (
@@ -1032,7 +1081,12 @@ async def _run_backup_compress(
                 outcome = await _compress_backup_snapshot(
                     lanlan_name, snapshot, options, admission_generation,
                 )
-            if outcome == 'failed':
+            if outcome == 'fenced':
+                queued = await _next_summary_after_fence(lanlan_name, snapshot, options, admission_generation)
+                paused = _paused_summaries.get(task)
+                if paused is not None and paused.done():
+                    _paused_summaries.pop(task)
+            elif outcome == 'failed':
                 queued = _next_queued_summary(task, snapshot, failed_options=options)
             else:
                 queued = _next_queued_summary(task, snapshot, outcome)
@@ -1041,13 +1095,14 @@ async def _run_backup_compress(
             snapshot, detailed, language = queued
     finally:
         _queued_summaries.pop(task, None)
+        _paused_summaries.pop(task, None)
         if compress_backup_tasks.get(lanlan_name) is task:
             compress_backup_tasks.pop(lanlan_name, None)
             compress_backup_task_generations.pop(lanlan_name, None)
 
 
 async def _compress_backup_snapshot(lanlan_name, snapshot, options, admission_generation):
-    """Return the committed prefix, 'failed' for a counted failure, or None for skipped work."""
+    """Return the committed prefix, 'failed', 'fenced', or None for skipped work."""
     detailed, _ = options
     try:
         # The previous attempt may have exhausted the budget after this
@@ -1110,12 +1165,16 @@ async def _compress_backup_snapshot(lanlan_name, snapshot, options, admission_ge
             merge_kwargs = {"expected_generation": admission_generation}
             if preserved_theater:
                 merge_kwargs["preserved_messages"] = preserved_theater
-            status = await runtime.recent_history_manager.merge_backup_memo(
-                lanlan_name,
-                snapshot,
-                result[0],
-                **merge_kwargs,
-            )
+            try:
+                status = await runtime.recent_history_manager.merge_backup_memo(
+                    lanlan_name,
+                    snapshot,
+                    result[0],
+                    **merge_kwargs,
+                )
+            except cloudsave_runtime.MaintenanceModeError:
+                # No splice occurred. A read-only window is not a model failure.
+                return 'fenced'
         if status == 'failed':
             # Merge persistence fails → not truly saved; bump backoff rather than clearing, and retry later.
             attempts = await _record_compress_backup_failure(

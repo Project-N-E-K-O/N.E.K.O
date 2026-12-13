@@ -2639,6 +2639,106 @@ async def test_same_prefix_retries_changed_options_only_after_failure(
 
 @pytest.mark.unit
 @pytest.mark.asyncio
+@pytest.mark.parametrize("case", ["detail", "locale", "refresh", "unchanged", "blocked", "release", "replaced"])
+async def test_fenced_merge_preserves_untried_summary_options(deferred_history, monkeypatch, case):
+    from app.memory_server import gates, review, routes, runtime
+    from utils import cloudsave_runtime
+    from utils.language_utils import get_global_language_full, language_context
+
+    monkeypatch.delenv("NEKO_LANGUAGE", raising=False)
+    monkeypatch.setattr("config.MEMORY_LIVENESS_MAX_ATTEMPTS", 2)
+    monkeypatch.setattr(review, "_retired_derived_task_names", set())
+    name, manager, settle = deferred_history
+    started, release, waiting = asyncio.Event(), asyncio.Event(), asyncio.Event()
+    loop = asyncio.get_running_loop()
+    settle_lock = runtime._get_settle_lock(name)
+    probes = []
+    calls = []
+
+    async def compress(messages, _, detailed):
+        calls.append((messages, detailed, get_global_language_full(), len(probes)))
+        started.set()
+        await release.wait()
+        return SystemMessage("memo"), "memo"
+
+    def fenced(_):
+        probes.append(settle_lock.locked())
+        loop.call_soon_threadsafe(waiting.set)
+        return len(probes) == 1 or case == "release" or (case == "blocked" and len(probes) <= 2)
+
+    manager.compress_history = compress
+    manager.enforce_hard_cap = AsyncMock()
+    monkeypatch.setattr(cloudsave_runtime, "is_write_fence_active", fenced)
+    with language_context("en"):
+        await settle(_history(6))
+    worker = review.compress_backup_tasks[name]
+    detailed = case not in {"unchanged", "locale"}
+    locale = "zh-TW" if case == "locale" else "en"
+    try:
+        await asyncio.wait_for(started.wait(), 2)
+        with language_context(locale):
+            await settle([], detailed=detailed)
+        await manager.update_history([HumanMessage("live")], name, compress=False)
+        refusal = cloudsave_runtime.MaintenanceModeError(
+            cloudsave_runtime.ROOT_MODE_MAINTENANCE_READONLY, operation="save",
+        )
+        writable = MagicMock(side_effect=[refusal, None])
+        monkeypatch.setattr("memory.recent.assert_cloudsave_writable", writable)
+        if case == "refresh":
+            read = manager.aget_recent_history
+
+            async def refresh_options(*args, **kwargs):
+                result = await read(*args, **kwargs)
+                if kwargs.get("include_admission"):
+                    with language_context("ja"):
+                        await review._on_compress_done(name, _history(4), False, True, result[1], deferred=True)
+                return result
+
+            manager.aget_recent_history = refresh_options
+            locale = "ja"
+        release.set()
+        if case == "blocked":
+            # A long restore must release readers without retiring the queued options.
+            monkeypatch.setattr(routes, "_new_dialog", AsyncMock(return_value="early"))
+
+            async def read():
+                return await routes.new_dialog(name, wait_summary=True, until="old")
+
+            readers = await asyncio.wait_for(asyncio.gather(read(), read()), 2)
+            assert all(response.status_code == 503 for response in readers)
+            assert (await read()).status_code == 503
+            routes._new_dialog.assert_not_awaited()
+            assert not worker.done()
+            await asyncio.wait_for(asyncio.wait({worker}), 3)
+        if case in {"release", "replaced"}:
+            await asyncio.wait_for(waiting.wait(), 2)
+            if case == "release":
+                assert await review.cancel_character_derived_tasks(name) == 1
+            else:
+                assert await manager.merge_backup_memo(name, _history(4), SystemMessage("winner")) == "merged"
+        await asyncio.wait_for(review.wait_for_background_summary(name), 2)
+    finally:
+        release.set()
+        await _cleanup_task(worker)
+
+    assert calls[0] == (_history(4), False, "en", 0)
+    assert probes == [False] * ({"unchanged": 0, "release": 1, "blocked": 3}.get(case, 2))
+    history = [m.content for m in await manager.aget_recent_history(name)]
+    if case in {"detail", "locale", "refresh", "blocked"}:
+        assert calls[1:] == [(_history(4), detailed, locale, len(probes))]
+        assert history == ["memo", "u4", "a5", "live"]
+    else:
+        assert len(calls) == 1
+        assert history[0] == ("winner" if case == "replaced" else "u0")
+    assert not gates._maint_view(name).get("compress_backup_fail_attempts")
+    manager.enforce_hard_cap.assert_not_awaited()
+    assert name not in review.compress_backup_tasks
+    assert worker not in review._queued_summaries
+    assert worker not in review._paused_summaries
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
 async def test_run_backup_compress_merges_and_clears_backoff(tmp_path):
     from app import memory_server
     from utils import recent_file
