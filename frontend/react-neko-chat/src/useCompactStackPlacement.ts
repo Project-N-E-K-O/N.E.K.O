@@ -19,10 +19,15 @@ function clearStackPlacement(root: HTMLElement) {
   VARS.forEach(name => root.style.removeProperty(name));
 }
 
-/** 放这些东西的那一侧还剩多高（离窗口边的留白已经扣掉）；没量过（桌面壳里、条没显示）时不限 */
-export function getCompactStackRoom(): number {
-  const room = Number.parseFloat(document.documentElement.style.getPropertyValue('--compact-stack-room'));
-  return Number.isFinite(room) ? room : Number.POSITIVE_INFINITY;
+/**
+ * 聊天记录整块此刻最多能有多高：直接读样式表算好的上限，音乐条、小字、选项占掉的都已经扣过，不在这里再算一遍。
+ * 没量过（桌面壳里、条没显示）时不限。
+ */
+export function getCompactHistoryVisibleCap(): number {
+  if (!document.documentElement.hasAttribute(SIDE_ATTR)) return Number.POSITIVE_INFINITY;
+  const anchor = document.querySelector('.compact-export-history-anchor');
+  const cap = anchor ? Number.parseFloat(window.getComputedStyle(anchor).maxHeight) : Number.NaN;
+  return Number.isFinite(cap) ? cap : Number.POSITIVE_INFINITY;
 }
 
 /**
@@ -32,7 +37,7 @@ export function getCompactStackRoom(): number {
  *   --compact-stack-room           那一侧还剩多高
  *   --compact-stack-glass-extra    玻璃往下多伸了多少（附件、抽屉），放在下方时要让开
  * 只管网页版。桌面壳里聊天条是单独一个窗口，位置和大小由壳按屏幕算，这里什么都不写，样式走原来的。
- * 返回「重新量一次」：Gal 选项换了边、变了高以后由它那边来叫。
+ * 返回「重新量一次」：夹在中间的东西（Gal 选项、她那行小字、串门条）变了高以后由写它们的那边来叫。
  */
 export function useCompactStackPlacement(options: {
   enabled: boolean;
@@ -45,6 +50,7 @@ export function useCompactStackPlacement(options: {
     const root = document.documentElement;
     if (!enabled || document.body.classList.contains('electron-chat-window')) return undefined;
     let frameId: number | null = null;
+    let last = '';
 
     const update = () => {
       frameId = null;
@@ -53,10 +59,12 @@ export function useCompactStackPlacement(options: {
       const glassBottom = Math.max(shellRect.bottom, frameRef.current?.getBoundingClientRect().bottom ?? 0);
       const availableAbove = Math.max(0, Math.floor(shellRect.top) - EDGE_MARGIN);
       const availableBelow = Math.max(0, Math.floor(window.innerHeight - glassBottom) - EDGE_MARGIN - BELOW_GAP);
+      const aboveReserve = sumRootPx(root, ABOVE_RESERVES);
+      const belowReserve = sumRootPx(root, BELOW_RESERVES);
       const side = chooseCompactStackSide({
         current: root.getAttribute(SIDE_ATTR) === 'below' ? 'below' : 'above',
-        availableAbove: Math.max(0, availableAbove - sumRootPx(root, ABOVE_RESERVES)),
-        availableBelow: Math.max(0, availableBelow - sumRootPx(root, BELOW_RESERVES)),
+        availableAbove: Math.max(0, availableAbove - aboveReserve),
+        availableBelow: Math.max(0, availableBelow - belowReserve),
       });
       const next = [side === 'above' ? availableAbove : availableBelow, Math.max(0, Math.ceil(glassBottom - shellRect.bottom))];
       if (root.getAttribute(SIDE_ATTR) !== side) root.setAttribute(SIDE_ATTR, side);
@@ -64,6 +72,11 @@ export function useCompactStackPlacement(options: {
         const value = `${next[index]}px`;
         if (root.style.getPropertyValue(name) !== value) root.style.setProperty(name, value);
       });
+      // 能用的高度变了：聊天记录要重新钉到最新一条（不然变矮时最新那条的下半截被裁掉），宿主要重算点得到的区域
+      const signature = [side, ...next, side === 'above' ? aboveReserve : belowReserve].join(' ');
+      if (signature === last) return;
+      last = signature;
+      window.dispatchEvent(new CustomEvent('neko:compact-interaction-geometry-refresh'));
     };
     const schedule = () => {
       if (frameId === null) frameId = window.requestAnimationFrame(update);

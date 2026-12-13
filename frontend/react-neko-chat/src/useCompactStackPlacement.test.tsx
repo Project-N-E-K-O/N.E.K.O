@@ -1,7 +1,7 @@
 import { act, render } from '@testing-library/react';
 import { useRef } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { getCompactStackRoom, useCompactStackPlacement } from './useCompactStackPlacement';
+import { getCompactHistoryVisibleCap, useCompactStackPlacement } from './useCompactStackPlacement';
 
 let shell = { top: 0, height: 54 };
 let glassHeight = 54;
@@ -60,7 +60,7 @@ describe('useCompactStackPlacement', () => {
     moveBar(60);
     expect(side()).toBe('below');
     expect(px('--compact-stack-glass-extra')).toBe('70px');
-    expect(getCompactStackRoom()).toBe(470 - 60 - 124 - 24);
+    expect(px('--compact-stack-room')).toBe(`${470 - 60 - 124 - 24}px`);
   });
 
   it('counts the choices that stand between the bar and it', () => {
@@ -79,7 +79,31 @@ describe('useCompactStackPlacement', () => {
     render(<Bar />);
     nextFrame();
     expect(side()).toBeNull();
-    expect(getCompactStackRoom()).toBe(Number.POSITIVE_INFINITY);
+    expect(px('--compact-stack-room')).toBe('');
+    expect(getCompactHistoryVisibleCap()).toBe(Number.POSITIVE_INFINITY);
+  });
+
+  it('says so once when the height it leaves changes, so the history can follow its newest line', () => {
+    const told = vi.fn();
+    window.addEventListener('neko:compact-interaction-geometry-refresh', told);
+    render(<Bar />);
+    nextFrame();
+    told.mockClear();
+    moveBar(300);
+    expect(told).not.toHaveBeenCalled();
+    moveBar(280);
+    expect(told).toHaveBeenCalledTimes(1);
+    root.style.setProperty('--compact-speech-ticker-lift', '33.8px');
+    refresh();
+    nextFrame();
+    expect(told).toHaveBeenCalledTimes(2);
+    window.removeEventListener('neko:compact-interaction-geometry-refresh', told);
+  });
+
+  it('reads the height the history may take off its own style, with everything in between taken out', () => {
+    render(<><Bar /><section className="compact-export-history-anchor" style={{ maxHeight: '274px' }} /></>);
+    nextFrame();
+    expect(getCompactHistoryVisibleCap()).toBe(274);
   });
 
   it('takes everything back when the compact bar is gone', () => {

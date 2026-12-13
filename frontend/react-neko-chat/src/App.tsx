@@ -52,7 +52,7 @@ import {
   type CompactGrowDirection,
   type CompactSpeechPosition,
 } from './compactSurfaceLayout';
-import { getCompactStackRoom, useCompactStackPlacement } from './useCompactStackPlacement';
+import { getCompactHistoryVisibleCap, useCompactStackPlacement } from './useCompactStackPlacement';
 import { useFocusGlow } from './useFocusGlow';
 import { useGuideChatButtonLock } from './useGuideChatButtonLock';
 import { claimOrdinaryDraftRestore } from './theaterDraftRestore';
@@ -2866,6 +2866,7 @@ function CompactChatApp({
         '--compact-visit-layer-reserved-block-size',
         `${Math.ceil(visitLayerHeight) + 22}px`,
       );
+      refreshCompactStackPlacement();
     };
 
     syncVisitLayerReservedBlockSize();
@@ -2879,8 +2880,9 @@ function CompactChatApp({
     return () => {
       observer?.disconnect();
       document.documentElement.style.removeProperty('--compact-visit-layer-reserved-block-size');
+      refreshCompactStackPlacement();
     };
-  }, [isCompactSurface, visitBarVisible]);
+  }, [isCompactSurface, refreshCompactStackPlacement, visitBarVisible]);
 
   const applyCompactSurfaceResizeWidthVar = useCallback((width: number | null) => {
     const shell = compactInputShellRef.current;
@@ -3085,11 +3087,11 @@ function CompactChatApp({
     ))
   ), [getCompactHistorySlotMaxHeight]);
 
-  // 拖动时还要看条那一侧剩多高（样式表按它封顶）：不然拖到看不见的高度，往回拖会先空拖一段。
+  // 拖动时还要看样式表此刻按剩下的空间封到多高：不然拖到看不见的高度，往回拖会先空拖一段。
   // 只管拖动，不写进 slot 变量：条挪开以后要能恢复成原来的高度
   const getCompactHistoryDragMaxHeight = useCallback(() => Math.max(
     COMPACT_HISTORY_SLOT_MIN_HEIGHT,
-    Math.min(getCompactHistorySlotMaxHeight(), getCompactStackRoom() - COMPACT_HISTORY_SLOT_CHROME_RESERVE),
+    Math.min(getCompactHistorySlotMaxHeight(), getCompactHistoryVisibleCap() - COMPACT_HISTORY_SLOT_CHROME_RESERVE),
   ), [getCompactHistorySlotMaxHeight]);
 
   // 用户未拖动过时（slot 为 null），起拖高度取 styles.css 默认公式值（width*1.18 / 63%），
@@ -4756,10 +4758,12 @@ function CompactChatApp({
   useEffect(() => {
     if (!isCompactSurface) return undefined;
     document.documentElement.style.setProperty('--compact-speech-ticker-lift', `${compactTickerLift.toFixed(1)}px`);
+    refreshCompactStackPlacement();
     return () => {
       document.documentElement.style.removeProperty('--compact-speech-ticker-lift');
+      refreshCompactStackPlacement();
     };
-  }, [compactTickerLift, isCompactSurface]);
+  }, [compactTickerLift, isCompactSurface, refreshCompactStackPlacement]);
 
   // 她那一行的「区域」：条里那一行是整行高（文字区左缘到右边按钮之前），上沿小字是它那块小签
   compactSpeechZoneRef.current = (x: number, y: number) => {
