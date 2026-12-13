@@ -118,6 +118,30 @@ def _get_default_yui_free_voice_id() -> str:
     return next((str(voice_id).strip() for voice_id in free_voices.values() if str(voice_id or "").strip()), "")
 
 
+def is_default_free_voice_id(voice_id: str) -> bool:
+    """Whether this is a free voice the program puts on cards by itself.
+
+    ``ensure_default_yui_voice_for_free_api`` binds one to the default YUI card, and every
+    new character starts with another. They are defaults rather than somebody's choice, so a
+    voice picked in the settings outranks them. Picking the very same voice by hand leaves
+    the same value on the card and cannot be told apart.
+    """
+    if not voice_id:
+        return False
+    from utils.api_config_loader import get_free_voices, get_new_character_default_voice_id
+
+    # "yui" is the overseas binding; the mainland one depends on the language at the time.
+    defaults = {
+        "yui", _get_default_yui_free_voice_id(), get_new_character_default_voice_id(),
+        *_DEPRECATED_FREE_YUI_VOICE_IDS,
+    }
+    defaults.update(
+        str(voice).strip() for key, voice in (get_free_voices() or {}).items()
+        if str(key).startswith("yui_")
+    )
+    return voice_id in defaults
+
+
 async def ensure_default_yui_voice_for_free_api(config_manager, core_cfg: dict | None = None) -> bool:
     """Ensure the default YUI card has the free YUI voice when free API is active."""
     if not isinstance(core_cfg, dict):

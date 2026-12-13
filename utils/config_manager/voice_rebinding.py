@@ -14,6 +14,7 @@ this before the user has confirmed anything.
 from __future__ import annotations
 
 import copy
+from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
 
 from utils.voice_config import read_legacy_voice_id
@@ -70,7 +71,10 @@ def _possible_regions() -> tuple[bool, ...]:
 class _Speakers:
     """Who speaks each voice under one config document."""
 
-    def __init__(self, manager: "ConfigManager", document: dict, overseas: bool):
+    def __init__(
+        self, manager: "ConfigManager", document: dict, overseas: bool,
+        settings_voice_of: "Callable[[dict, ConfigManager], str] | None" = None,
+    ):
         self._document = document
         self._view = _manager_reading(manager, document, overseas)
         self._core_config = self._view.get_core_config()
@@ -78,6 +82,9 @@ class _Speakers:
         self._core_api_type = realtime.get("api_type") or self._core_config.get("CORE_API_TYPE") or ""
         self._realtime_url = realtime.get("base_url") or ""
         self._voices = self._view.get_voices_for_current_api()
+        self._settings_voice = (
+            settings_voice_of(self._core_config, self._view) if settings_voice_of else ""
+        )
 
     def _account_key(self, provider: str) -> str:
         """The key a cloned voice of ``provider`` is spoken with.
@@ -96,6 +103,7 @@ class _Speakers:
     def speaker_of(self, voice_id: str) -> tuple | None:
         """Comparable identity of the speaker; None when the session sets this voice aside."""
         from config import GSV_VOICE_PREFIX
+        from utils.config_manager import is_default_free_voice_id
         from utils.gptsovits_config import DEFAULT_GSV_API_URL
         from utils.tts import provider_registry
         from utils.tts.native_voice_registry import (
@@ -103,6 +111,8 @@ class _Speakers:
             resolve_native_voice_for_routing,
         )
 
+        if self._settings_voice and is_default_free_voice_id(voice_id):
+            return None  # The session speaks the settings' voice and leaves this one on the card.
         free_preset = is_free_preset_voice_id(voice_id)
         if free_preset and self._core_api_type != "free":
             return None  # Not an error: the session uses the default voice instead.
@@ -156,6 +166,7 @@ class _Speakers:
 
 def characters_losing_voice(
     manager: "ConfigManager", old_document: dict, new_document: dict,
+    settings_voice_of: "Callable[[dict, ConfigManager], str] | None" = None,
 ) -> dict[str, str]:
     """``{character name: voice_id}`` for every voice whose speaker the change takes away.
 
@@ -163,7 +174,9 @@ def characters_losing_voice(
     a voice that did not work before either (this change did not break it, and the regular
     ``cleanup_invalid_voice_ids`` pass judges it on its own), and a voice sessions merely
     set aside for another one under the new settings and pick up again later: a free preset
-    off the free service, or any voice while a service speaks the one entered in the settings.
+    off the free service, a default free voice outranked by the one picked in the settings
+    (``settings_voice_of`` names that one for a config snapshot, "" when there is none), or any
+    voice while a service speaks the one entered in the settings.
     While the region is still unknown, a voice that would be fine in either one is kept; the
     regular cleanup judges it once the region is known.
     """
@@ -200,8 +213,8 @@ def characters_losing_voice(
     taken_away: set[str] = set()
     # The region verdict may land or be withdrawn at any time; it is read once, for both sides.
     for overseas in _possible_regions():
-        old = _Speakers(manager, old_document, overseas)
-        new = _Speakers(manager, new_document, overseas)
+        old = _Speakers(manager, old_document, overseas, settings_voice_of)
+        new = _Speakers(manager, new_document, overseas, settings_voice_of)
         for name, voice_id in list(voices.items()):
             before, after = old.speaker_of(voice_id), new.speaker_of(voice_id)
             if before == _NOBODY == after:

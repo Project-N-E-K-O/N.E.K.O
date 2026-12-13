@@ -33,7 +33,7 @@ import websockets
 from utils.config_manager import _as_bool, get_config_manager
 from utils.core_config_secrets import normalize_usable_tts_api_key
 from utils.dashscope_region import dashscope_region_from_base
-from utils.gptsovits_config import is_gsv_disabled_voice_id
+from utils.gptsovits_config import is_gsv_disabled_voice_id, is_valid_http_url, resolve_worker_gsv_api_url
 from utils.tts.native_voice_registry import get_native_tts_worker
 from utils.tts.providers.deepseek import DEEPSEEK_PRESET_CATALOG, DEEPSEEK_TTS_URL
 from utils.tts.providers.mimo import MIMO_PRESET_CATALOG
@@ -218,6 +218,7 @@ __all__ = [
     "resolve_tts_api_key", "tts_worker_supports_completion",
     "tts_provider_endpoint_runtime_identity", "tts_provider_default_voice_identity",
     "has_configured_local_custom_tts", "resolve_fallback_custom_tts_voice_id",
+    "chosen_settings_tts_voice_id",
     "_minimax_clone_is_selected", "_minimax_clone_resolve",
     "_elevenlabs_clone_is_selected", "_elevenlabs_clone_resolve",
     "_cosyvoice_clone_is_selected", "_cosyvoice_clone_resolve",
@@ -696,6 +697,32 @@ def resolve_fallback_custom_tts_voice_id(core_config) -> str:
     ):
         return tts_voice_id
     return ""
+
+
+def chosen_settings_tts_voice_id(core_config, cm) -> str:
+    """Return the settings page's voice when the user picked a TTS service that can speak it.
+
+    "" when speech merely follows the core/assist API, when no voice is entered, or when the
+    service cannot speak yet (no API key, invalid address).
+    """
+    voice_id = resolve_fallback_custom_tts_voice_id(core_config).strip()
+    if not voice_id:
+        return ""
+    provider = _tts_providers.selected_provider(
+        _tts_providers.DispatchContext(core_config=core_config, cm=cm, voice_id=voice_id)
+    )
+    if provider is None:
+        return ""
+    if provider.key == "gptsovits":
+        # Only ever selected by enabling it; older configs do so without a dropdown value. It
+        # resolves to a worker whatever the address, and the worker rejects a bad one when started.
+        usable = is_valid_http_url(resolve_worker_gsv_api_url(cm))
+    else:
+        usable = (
+            _tts_provider_is_explicit_choice(provider.key, core_config)
+            and realtime_output_tts_provider_ready(core_config, cm, voice_id, provider.key)
+        )
+    return voice_id if usable else ""
 
 
 def tts_provider_falls_back_on_failure(provider_key):

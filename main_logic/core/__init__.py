@@ -74,6 +74,7 @@ from main_logic.tts_client import (
     tts_provider_default_voice_identity,
     has_configured_local_custom_tts,
     resolve_fallback_custom_tts_voice_id,
+    chosen_settings_tts_voice_id,
     TTS_PROVIDER_REGISTRY,
 )
 from main_logic.tool_calling import (
