@@ -1865,6 +1865,7 @@
         "ttsDeepSeekVoiceExamplePlaceholder": "如：stella / tide",
         "apiKeyChangeWarning": {
             "title": "重要提醒",
+            "affectedVoices": "儲存後，這些角色現在的音色就無法使用了，會被清空，需要重新選擇：",
             "message": "檢測到您正在更換 API Key，請注意以下事項：",
             "voiceIdBinding": "Voice ID 與您的 API Key 綁定，更換 API Key 後所有已注冊的 Voice ID 將失效",
             "reRegisterVoice": "您可能需要在更換 API Key 後重新注冊所需的音色",

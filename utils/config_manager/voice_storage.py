@@ -1074,6 +1074,9 @@ class VoiceStorageMixin(ImportedVoiceStorageMixin):
             return 0, []
 
         character_data = self.load_characters()
+        # vLLM-Omni speaks the voice entered in the settings whatever a character has saved,
+        # so a saved voice cannot fail there: it is only set aside until another service is picked.
+        voices_set_aside = self._is_vllm_omni_tts_selected(self.get_core_config())
         cleaned_count = 0
         migrated_count = 0
         legacy_cosyvoice_names: list[str] = []
@@ -1107,7 +1110,7 @@ class VoiceStorageMixin(ImportedVoiceStorageMixin):
                 legacy_cosyvoice_names.append(name)
                 continue
             # Clear other invalid voice_ids no longer present in storage.
-            if not self.validate_voice_id(voice_id):
+            if not voices_set_aside and not self.validate_voice_id(voice_id):
                 logger.warning(
                     "猫娘 '%s' 的 voice_id '%s' 在当前 API 的 voice_storage 中不存在，已清除",
                     name,

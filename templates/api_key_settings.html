@@ -970,12 +970,18 @@
         <div id="warning-modal" class="modal-overlay" onclick="closeWarningModal()">
             <div class="modal-warning" onclick="event.stopPropagation()">
                 <h3 data-i18n="api.apiKeyChangeWarning.title">⚠️ 重要提醒</h3>
-                <p data-i18n="api.apiKeyChangeWarning.message">检测到您正在更换 API Key，请注意以下事项：</p>
-                <ul>
-                    <li data-i18n="api.apiKeyChangeWarning.voiceIdBinding">Voice ID 与您的 API Key 绑定，更换 API Key
-                        后所有已注册的 Voice ID 将失效</li>
-                    <li data-i18n="api.apiKeyChangeWarning.reRegisterVoice">建议在更换 API Key 后重新注册所需的音色</li>
-                </ul>
+                <div id="warning-modal-affected" hidden>
+                    <p data-i18n="api.apiKeyChangeWarning.affectedVoices">保存后，这些角色现在的音色就用不了了，会被清空，需要重新选：</p>
+                    <ul id="warning-modal-names" class="modal-warning__names"></ul>
+                </div>
+                <div id="warning-modal-general">
+                    <p data-i18n="api.apiKeyChangeWarning.message">检测到您正在更换 API Key，请注意以下事项：</p>
+                    <ul>
+                        <li data-i18n="api.apiKeyChangeWarning.voiceIdBinding">Voice ID 与您的 API Key 绑定，更换 API Key
+                            后所有已注册的 Voice ID 将失效</li>
+                        <li data-i18n="api.apiKeyChangeWarning.reRegisterVoice">建议在更换 API Key 后重新注册所需的音色</li>
+                    </ul>
+                </div>
                 <div class="modal-buttons">
                     <button type="button" class="btn secondary" onclick="closeWarningModal()"
                         data-i18n="api.apiKeyChangeWarning.cancel">取消</button>

@@ -1865,6 +1865,7 @@
         "ttsDeepSeekVoiceExamplePlaceholder": "例: stella / tide",
         "apiKeyChangeWarning": {
             "title": "重要なお知らせ",
+            "affectedVoices": "保存すると、次のキャラクターの今のボイスは使えなくなります。設定が消えるので、選び直してください：",
             "message": "APIキーの変更が検出されました。以下の点にご注意ください：",
             "voiceIdBinding": "Voice IDはAPIキーに紐付いています。変更すると登録済みVoice IDは無効になります",
             "reRegisterVoice": "変更後、必要なボイスを再登録する必要があります",

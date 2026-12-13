@@ -1047,6 +1047,26 @@ class CoreConfigMixin:
     # such as future non-data /docs or /metrics endpoints.
     _LIVESTREAM_DERIVE_PATHS = frozenset({'/core', '/text/v1', '/tts'})
 
+    def _note_free_route_selection(self, needs_region: bool) -> None:
+        """Record whether the config just assembled depends on the region, waking a sleeping probe.
+
+        Separate from ``_config_needs_region`` so that reading a document which is not the
+        live config (``voice_rebinding``) can answer that question without recording it.
+        """
+        from utils.config_manager import ConfigManager
+
+        # Switching at runtime from custom/paid to free routing: probing may be asleep in a failed attempt's backoff (up to
+        # 600s), with no wake point here; only startup warmup invokes _kick_ip_probe. Starting a session immediately after switching
+        # freezes routing for its lifetime, pinning it to the mainland fallback for up to 600s.
+        # Kick only on the unselected -> selected edge: every configuration read waking probes defeats backoff and causes
+        # ip-api.com request storms when blocked. The process's first free-route read is also an edge, but the probe
+        # thread has not started (_ensure_ip_probe_started lives in _check_non_mainland, which runs after this);
+        # _kick_ip_probe sees thread is None and no-ops, preserving the first backoff.
+        if needs_region != ConfigManager._free_route_selected:
+            ConfigManager._free_route_selected = needs_region
+            if needs_region:
+                self._kick_ip_probe()
+
     def _adjust_free_api_url(self, url: str, is_free: bool, non_mainland=None) -> str:
         """Internal URL adjustment for free API users.
 
@@ -2117,18 +2137,7 @@ class CoreConfigMixin:
         # probing, and the free-route gate originally lived in _adjust_free_api_url's initial early return
         # (invariant #2). Unconditional selection exposes custom-API users' IPs to third parties too.
         needs_region = self._config_needs_region(config)
-        # Switching at runtime from custom/paid to free routing: probing may be asleep in a failed attempt's backoff (up to
-        # 600s), with no wake point here; only startup warmup invokes _kick_ip_probe. Starting a session immediately after switching
-        # freezes routing for its lifetime, pinning it to the mainland fallback for up to 600s.
-        # Kick only on the unselected -> selected edge: every configuration read waking probes defeats backoff and causes
-        # ip-api.com request storms when blocked. The process's first free-route read is also an edge, but the probe
-        # thread has not started (_ensure_ip_probe_started lives in _check_non_mainland below);
-        # _kick_ip_probe sees thread is None and no-ops, preserving the first backoff.
-        from utils.config_manager import ConfigManager
-        if needs_region != ConfigManager._free_route_selected:
-            ConfigManager._free_route_selected = needs_region
-            if needs_region:
-                self._kick_ip_probe()
+        self._note_free_route_selection(needs_region)
         snapshot_non_mainland = False
         if needs_region:
             try:
