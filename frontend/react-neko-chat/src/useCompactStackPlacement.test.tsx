@@ -96,6 +96,20 @@ describe('useCompactStackPlacement', () => {
     expect(side()).toBe('above');
   });
 
+  it('keeps the low music bar above until even that does not fit', () => {
+    const musicSide = () => root.getAttribute('data-compact-music-side');
+    render(<Bar />);
+    nextFrame();
+    moveBar(150);
+    expect([side(), musicSide()]).toEqual(['below', 'above']);
+    moveBar(100);
+    expect([side(), musicSide()]).toEqual(['below', 'below']);
+    moveBar(120);
+    expect(musicSide()).toBe('below');
+    moveBar(140);
+    expect(musicSide()).toBe('above');
+  });
+
   it('writes nothing in the desktop chat window, where the shell places the bar', () => {
     document.body.classList.add('electron-chat-window');
     render(<Bar />);

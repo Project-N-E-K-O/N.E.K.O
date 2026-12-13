@@ -20,70 +20,72 @@
 
     <el-empty v-if="loaded && !jobs.length" :description="t('power.cron.empty')" data-testid="cron-empty" />
 
-    <table v-else-if="jobs.length" class="rows" data-testid="cron-table">
-      <thead>
-        <tr>
-          <th>{{ t('power.cron.name') }}</th>
-          <th>{{ t('power.cron.schedule') }}</th>
-          <th>{{ t('power.cron.scope') }}</th>
-          <th>{{ t('power.cron.nextRun') }}</th>
-          <th>{{ t('power.cron.enabled') }}</th>
-          <th />
-        </tr>
-      </thead>
-      <tbody>
-        <tr v-for="job in jobs" :key="job.id" :data-cron-id="job.id">
-          <td>
-            <div class="title">{{ job.name }}</div>
-            <div class="muted small prompt-preview">{{ job.prompt }}</div>
-            <div class="tags">
-              <el-tag size="small" effect="plain">
-                {{ job.recurring ? t('power.cron.recurring') : t('power.cron.oneShot') }}
-              </el-tag>
-              <el-tag size="small" effect="plain" type="info">
-                {{ deliveryLabel(job.delivery) }}
-              </el-tag>
-              <el-tag v-if="job.last_status" size="small" effect="plain" :type="lastStatusType(job.last_status)">
-                {{ job.last_status }}
-              </el-tag>
-            </div>
-          </td>
-          <td class="mono">{{ job.schedule }}</td>
-          <td class="muted">{{ job.project || t('power.home.loose') }}</td>
-          <td class="muted small">
-            <div>{{ formatTime(job.next_run_at) }}</div>
-            <div v-if="job.last_run_at">{{ t('power.cron.lastRun', { time: formatTime(job.last_run_at) }) }}</div>
-          </td>
-          <td>
-            <el-switch
-              :model-value="job.enabled"
-              :loading="busy === `toggle:${job.id}`"
-              :disabled="busy !== ''"
-              :aria-label="job.name"
-              :data-cron-toggle="job.id"
-              @change="(val: string | number | boolean) => toggleEnabled(job, val === true)"
-            />
-          </td>
-          <td class="act">
-            <el-button
-              size="small"
-              :loading="busy === `run:${job.id}`"
-              :disabled="busy !== ''"
-              :data-cron-run="job.id"
-              @click="runNow(job)"
-            >
-              {{ t('power.cron.runNow') }}
-            </el-button>
-            <el-button size="small" :disabled="busy !== ''" :data-cron-edit="job.id" @click="openEdit(job)">
-              {{ t('power.cron.edit') }}
-            </el-button>
-            <el-button size="small" type="danger" plain :disabled="busy !== ''" :data-cron-delete="job.id" @click="askDelete(job)">
-              {{ t('power.cron.delete') }}
-            </el-button>
-          </td>
-        </tr>
-      </tbody>
-    </table>
+    <div v-else-if="jobs.length" class="rows-box">
+      <table class="rows" data-testid="cron-table">
+        <thead>
+          <tr>
+            <th>{{ t('power.cron.name') }}</th>
+            <th>{{ t('power.cron.schedule') }}</th>
+            <th>{{ t('power.cron.scope') }}</th>
+            <th>{{ t('power.cron.nextRun') }}</th>
+            <th>{{ t('power.cron.enabled') }}</th>
+            <th />
+          </tr>
+        </thead>
+        <tbody>
+          <tr v-for="job in jobs" :key="job.id" :data-cron-id="job.id">
+            <td>
+              <div class="title">{{ job.name }}</div>
+              <div class="muted small prompt-preview">{{ job.prompt }}</div>
+              <div class="tags">
+                <el-tag size="small" effect="plain">
+                  {{ job.recurring ? t('power.cron.recurring') : t('power.cron.oneShot') }}
+                </el-tag>
+                <el-tag size="small" effect="plain" type="info">
+                  {{ deliveryLabel(job.delivery) }}
+                </el-tag>
+                <el-tag v-if="job.last_status" size="small" effect="plain" :type="lastStatusType(job.last_status)">
+                  {{ job.last_status }}
+                </el-tag>
+              </div>
+            </td>
+            <td class="mono" :data-label="t('power.cron.schedule')">{{ job.schedule }}</td>
+            <td class="muted" :data-label="t('power.cron.scope')">{{ job.project || t('power.home.loose') }}</td>
+            <td class="muted small" :data-label="t('power.cron.nextRun')">
+              <div>{{ formatTime(job.next_run_at) }}</div>
+              <div v-if="job.last_run_at">{{ t('power.cron.lastRun', { time: formatTime(job.last_run_at) }) }}</div>
+            </td>
+            <td class="toggle">
+              <el-switch
+                :model-value="job.enabled"
+                :loading="busy === `toggle:${job.id}`"
+                :disabled="busy !== ''"
+                :aria-label="job.name"
+                :data-cron-toggle="job.id"
+                @change="(val: string | number | boolean) => toggleEnabled(job, val === true)"
+              />
+            </td>
+            <td class="act">
+              <el-button
+                size="small"
+                :loading="busy === `run:${job.id}`"
+                :disabled="busy !== ''"
+                :data-cron-run="job.id"
+                @click="runNow(job)"
+              >
+                {{ t('power.cron.runNow') }}
+              </el-button>
+              <el-button size="small" :disabled="busy !== ''" :data-cron-edit="job.id" @click="openEdit(job)">
+                {{ t('power.cron.edit') }}
+              </el-button>
+              <el-button size="small" type="danger" plain :disabled="busy !== ''" :data-cron-delete="job.id" @click="askDelete(job)">
+                {{ t('power.cron.delete') }}
+              </el-button>
+            </td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
 
     <el-dialog
       v-model="editing"
@@ -421,6 +423,8 @@ onMounted(load)
 .small { font-size: var(--nk-fs-xs); }
 .block { margin-bottom: 12px; }
 .status-note { margin-bottom: 10px; color: var(--nk-primary-ink); }
+/* Its own box, not the panel: what is measured here would also hold the dialog's overlay in. */
+.rows-box { container: cron / inline-size; }
 .rows { width: 100%; border-collapse: collapse; margin-top: 8px; }
 .rows th, .rows td { text-align: left; padding: 10px 8px; border-top: 1px solid var(--nk-card-edge); vertical-align: top; }
 .rows th { border-top: 0; font-weight: 500; font-size: var(--nk-fs-sm); color: var(--nk-ink-2); }
@@ -429,6 +433,22 @@ onMounted(load)
 .tags { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 4px; }
 .mono { font-family: var(--nk-font-mono); letter-spacing: 0; font-size: var(--nk-fs-xs); white-space: nowrap; }
 .act { text-align: right; white-space: nowrap; }
+
+/* A narrow panel has no room for six columns, and the three buttons were out of it altogether: each
+   job stands on its own there, what it is called with its switch, the rest below it under its name. */
+@container cron (max-width: 760px) {
+  .rows, .rows tbody { display: block; }
+  .rows thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  .rows tbody tr { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)) auto; gap: 6px 16px; padding: 12px 0; border-top: 1px solid var(--nk-card-edge); }
+  .rows td { display: block; padding: 0; border-top: 0; }
+  .rows td:first-child { grid-column: 1 / 3; grid-row: 1; }
+  .rows .toggle { grid-column: 3; grid-row: 1; }
+  /* A one-shot job says its time in full (2026-12-20T09:00:00+00:00): wider than its column here. */
+  .rows .mono { white-space: normal; overflow-wrap: anywhere; }
+  .rows td[data-label]::before { content: attr(data-label); display: block; color: var(--nk-ink-3); font: var(--nk-type-note); letter-spacing: var(--nk-type-note-track); }
+  .rows td[data-label]:nth-child(4) { grid-column: 1 / -1; }
+  .rows .act { grid-column: 1 / -1; text-align: start; white-space: normal; }
+}
 .act .el-button + .el-button { margin-left: 6px; }
 .presets { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 8px; }
 .preset-chip { font: inherit; font-size: var(--nk-fs-xs); padding: 3px 10px; border-radius: var(--nk-r-pill); border: 1px solid var(--nk-edge); background: var(--nk-surface-2); color: var(--nk-ink-2); cursor: pointer; }

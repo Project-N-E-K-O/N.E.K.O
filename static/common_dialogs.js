@@ -134,6 +134,7 @@
         }
 
         .modal-body {
+            overflow-wrap: anywhere;   /* 没有空格的长路径也要换行，不然右边被切、底下出横条 */
             padding: 20px 24px;
             color: var(--nts-modal-text, #444);
             font-size: 1rem;
