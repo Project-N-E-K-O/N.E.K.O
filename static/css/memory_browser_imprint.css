@@ -1,16 +1,4 @@
-/* Memory Browser Phase 1: Imprint, Profile Correction & 6-Axis Health Diagnostics */
-/* Strictly inherits --memory-* design tokens from memory_browser.css (light + dark). */
-
-.memory-editor-header {
-    flex-wrap: wrap;
-}
-
-.memory-editor-context {
-    display: flex;
-    align-items: center;
-    gap: 12px;
-    flex-wrap: wrap;
-}
+/* 记忆浏览页「我们的印记」：星图和手账两页，以及四个页签共用的几样 */
 
 .memory-view-tabs {
     display: inline-flex;
@@ -18,8 +6,8 @@
     gap: 4px;
     padding: 3px;
     border-radius: 999px;
-    background: var(--memory-surface-subtle);
-    border: 1px solid var(--memory-border);
+    background: var(--nk-surface-2);
+    border: 1px solid var(--nk-line);
     max-width: 100%;
     overflow-x: auto;
 }
@@ -33,27 +21,27 @@
     border: 0;
     border-radius: 999px;
     background: transparent;
-    color: var(--memory-text-secondary);
+    color: var(--nk-ink-2);
     font-size: 13px;
     font-weight: 650;
     line-height: 1.25;
     white-space: nowrap;
     cursor: pointer;
-    transition: background-color var(--memory-motion-fast) ease, color var(--memory-motion-fast) ease;
+    transition: background-color var(--nk-t-fast) ease, color var(--nk-t-fast) ease;
 }
 
 .memory-view-tab:hover {
-    color: var(--memory-text);
-    background: var(--memory-surface-hover);
+    color: var(--nk-ink);
+    background: var(--nk-primary-soft);
 }
 
 .memory-view-tab[aria-selected="true"] {
-    background: var(--memory-accent-brand);
-    color: var(--memory-on-brand);
+    background: var(--nk-primary);
+    color: var(--nk-on-lit);
 }
 
 .memory-view-tab:focus-visible {
-    outline: 2px solid var(--memory-focus);
+    outline: 2px solid var(--nk-primary-ink);
     outline-offset: 1px;
 }
 
@@ -85,11 +73,6 @@
     overflow: hidden;
     padding: 0;
     gap: 0;
-}
-
-#memory-recent-toast-slot:not(:empty) {
-    flex-shrink: 0;
-    margin: 12px 16px 0;
 }
 
 /* ── 「我们的印记」的两页 ────────────────────────────────────────── */
@@ -214,12 +197,6 @@
 /* 星图那一页右上角是提醒和「去看看」：提示条让到左页的右上角去，不盖住那颗按钮。 */
 #memory-panel-imprint[data-imprint-page="map"] > #memory-imprint-toast-slot {
     inset-inline-end: calc(var(--cluster-page-width) + var(--nk-s-4));
-}
-
-#memory-imprint-toast-slot > .memory-profile-toast {
-    background: var(--nk-surface-solid);
-    box-shadow: var(--nk-shadow-1);
-    font-weight: 500;
 }
 
 /* ── 第一页：星图（对开，这一屏不滚） ── */
@@ -737,7 +714,6 @@
     user-select: text;
 }
 
-
 .imprint-letter-text > p {
     margin: 0;
     text-indent: 2em;
@@ -1024,35 +1000,11 @@
     user-select: text;
 }
 
-
 .imprint-evolution-old {
     margin-inline-end: .6em;
     color: var(--nk-ink-3);
     text-decoration: line-through;
     text-decoration-thickness: 1px;
-}
-
-/* 「TA 眼中的你」和历史版本那几处还在用的三条（那一页下一步重做）。 */
-.imprint-note-meta {
-    font-size: 12px;
-    color: var(--memory-text-tertiary);
-}
-
-.imprint-section-title {
-    margin: 0;
-    font-size: 16px;
-    font-weight: 650;
-    color: var(--memory-text);
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 8px;
-}
-
-.imprint-section-sub {
-    margin: 0;
-    font-size: 12px;
-    color: var(--memory-text-secondary);
 }
 
 /* 窗口窄：第一页两页上下排（星图定一个高度，清单在自己里面滚）；第二页卡面那一栏收成上面的一行，
@@ -1172,6 +1124,41 @@
     }
 }
 
+/* 窗口宽、但是矮（高 580 以下）：卡面缩到最小，它下面的名字、阶段和页内导航还是放不下，三个字会掉到窗口外面。
+   卡面收成小图，名字和阶段排在它右边，页内导航紧跟在下面；窗口再矮，这一栏自己滚 */
+@media (min-width: 900px) and (max-height: 580px) {
+    .imprint-her {
+        display: grid;
+        grid-template-columns: auto minmax(0, 1fr);
+        align-content: start;
+        column-gap: var(--nk-s-4);
+        padding-top: calc(var(--imprint-switch-drop) + var(--nk-s-4));
+        overflow-y: auto;
+    }
+
+    .imprint-her-card {
+        grid-row: 1 / span 2;
+        height: 96px;
+        min-height: 0;
+        border-radius: var(--nk-r-ctl);
+    }
+
+    .imprint-her-name {
+        align-self: end;
+        margin: 0;
+        font: var(--nk-type-title);
+    }
+
+    .imprint-her-stage {
+        align-self: start;
+    }
+
+    .imprint-her-nav {
+        grid-column: 1 / -1;
+        margin-top: var(--nk-s-4);
+    }
+}
+
 @media (prefers-reduced-motion: reduce) {
     .imprint-page,
     .imprint-switch-item,
@@ -1183,322 +1170,31 @@
     }
 }
 
-/* ── Shared Capsule Buttons & Controls ──────────────────────────── */
-
-.memory-pill-btn {
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    gap: 6px;
-    padding: 6px 13px;
-    border-radius: 999px;
-    border: 1px solid var(--memory-border);
-    background: var(--memory-surface);
-    color: var(--memory-text);
-    font-size: 13px;
-    font-weight: 650;
-    line-height: 1.2;
-    cursor: pointer;
-    transition: background-color var(--memory-motion-fast) ease, border-color var(--memory-motion-fast) ease, transform var(--memory-motion-instant) ease;
-}
-
-.memory-pill-btn:hover:not(:disabled) {
-    background: var(--memory-accent-soft);
-    border-color: var(--memory-accent-brand);
-    transform: translateY(-1px);
-}
-
-.memory-pill-btn:active:not(:disabled) {
-    transform: translateY(1px);
-}
-
-.memory-pill-btn:disabled {
-    opacity: 0.55;
-    cursor: not-allowed;
-}
-
-.memory-pill-btn.is-primary {
-    background: var(--memory-accent-brand);
-    border-color: var(--memory-accent-brand);
-    color: var(--memory-on-brand);
-}
-
-.memory-pill-btn.is-primary:hover:not(:disabled) {
-    background: var(--memory-accent-hover);
-    border-color: var(--memory-accent-hover);
-}
-
-.memory-pill-btn.is-danger {
-    color: var(--memory-danger);
-    border-color: var(--memory-danger-soft);
-}
-
-.memory-pill-btn.is-danger:hover:not(:disabled) {
-    background: var(--memory-danger-soft);
-    border-color: var(--memory-danger);
-}
-
-.memory-pill-btn.is-sm {
-    padding: 4px 10px;
-    font-size: 12px;
-}
-
-/* ── Side window: vault and character card, next to every tab ────── */
-/* 它浮在哪、多宽、卡长什么样由外壳定（memory_browser.css 的「边窗」那一段），这里只有里面怎么滚和怎么进场。 */
-
-.memory-side-panel {
-    animation: memory-aux-panel-in var(--memory-motion-fast) var(--memory-ease-out);
-}
-
-.memory-side-panel:focus {
-    outline: none;
-}
-
-.memory-side-body {
-    flex: 1 1 auto;
-    min-height: 0;
-    overflow-y: auto;
-}
-
-.memory-side .memory-search-input {
-    text-overflow: ellipsis;
-}
-
-#memory-side-toast-slot:not(:empty) {
-    margin-block-end: 10px;
-}
-
-@media (prefers-reduced-motion: reduce) {
-    .memory-side-panel {
-        animation: none;
-    }
-}
-
-/* ── Overflow menu on a card or a backup row ────────────────────── */
-
-.memory-more > summary::-webkit-details-marker {
-    display: none;
-}
-
-.memory-more > summary {
-    list-style: none;
-}
-
-.memory-more-menu {
-    min-width: 120px;
-    padding: 4px;
-    border: 1px solid var(--memory-border);
-    border-radius: 10px;
-    background: var(--memory-surface);
-    box-shadow: var(--memory-shadow-float);
-}
-
-.memory-more-menu[popover] {
-    inset: auto;
-    margin: 4px 0;
-    position-area: bottom span-right;
-    position-try-fallbacks: flip-block, flip-inline, flip-block flip-inline;
-    position-visibility: anchors-visible;
-}
-
-.memory-more-menu:is(:not([popover]), :popover-open) {
-    display: grid;
-    gap: 2px;
-}
-
-.memory-more-item {
-    min-height: 32px;
-    padding: 0 10px;
-    border: 0;
-    border-radius: 6px;
-    background: transparent;
-    color: var(--memory-text);
-    font: inherit;
-    font-size: 13px;
-    text-align: start;
-    white-space: nowrap;
-    cursor: pointer;
-}
-
-.memory-more-item:hover,
-.memory-more-item:focus-visible {
-    background: var(--memory-accent-soft);
-    outline: none;
-}
-
-.memory-more-item.is-danger {
-    color: var(--memory-danger);
-}
-
-.memory-pill-btn:focus-visible {
-    outline: 2px solid var(--memory-focus);
-    outline-offset: 2px;
-}
-
-/* ── Profile & Correction Center ────────────────────────────────── */
-
-.memory-search-input {
-    flex: 1 1 auto;
-    min-width: 0;
-    height: 36px;
-    padding: 0 14px;
-    border-radius: 999px;
-    border: 1px solid var(--memory-border);
-    background: var(--memory-surface);
-    color: var(--memory-text);
-    font-size: 14px;
-}
-
-.memory-search-input:focus {
-    outline: 2px solid var(--memory-focus);
-    outline-offset: 1px;
-    border-color: var(--memory-accent-brand);
-}
-
-/* ── Pending Attention Cards (Corrections / Reflections / Dups) ─── */
-
-.memory-card-actions {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    flex-wrap: wrap;
-}
-
-/* ── Long-Term Memory Entry Cards ───────────────────────────────── */
-
-.memory-cards-list {
-    display: flex;
-    flex-direction: column;
-    gap: 10px;
-}
-
-.memory-entry-card {
-    padding: 12px 14px;
-    border-radius: 10px;
-    background: var(--memory-surface);
-    border: 1px solid var(--memory-border);
-    display: flex;
-    flex-direction: column;
-    gap: 8px;
-}
-
-.memory-entry-card.is-pinned {
-    border-color: var(--memory-accent-brand);
-}
-
-.memory-entry-card.is-suppressed {
-    opacity: 0.78;
-}
-
-.memory-entry-head {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 8px;
-    flex-wrap: wrap;
-}
-
-.memory-entry-badges {
-    display: flex;
-    align-items: center;
-    gap: 6px;
-    flex-wrap: wrap;
-}
-
-.memory-mini-badge {
-    display: inline-flex;
-    align-items: center;
-    padding: 2px 8px;
-    border-radius: 999px;
-    font-size: 12px;
-    font-weight: 650;
-    background: var(--memory-surface-subtle);
-    color: var(--memory-text-secondary);
-    border: 1px solid var(--memory-divider);
-}
-
-.memory-mini-badge.is-accent {
-    background: var(--memory-accent-soft);
-    color: var(--memory-accent);
-    border-color: var(--memory-border);
-}
-
-.memory-mini-badge.is-warn {
-    color: var(--memory-warning);
-}
-
-.memory-entry-text {
-    margin: 0;
-    font-size: 14px;
-    line-height: 1.55;
-    color: var(--memory-text);
-    word-break: break-word;
-    -webkit-user-select: text;
-    user-select: text;
-}
-
 /* ── Empty / Status / Toast Feedback ────────────────────────────── */
-
-.memory-empty-state {
-    padding: 20px 16px;
-    border-radius: 12px;
-    background: var(--memory-surface-subtle);
-    border: 1px dashed var(--memory-border);
-    text-align: center;
-    color: var(--memory-text-secondary);
-    font-size: 14px;
-}
 
 .memory-profile-toast {
     padding: 8px 14px;
     border-radius: 10px;
     font-size: 13px;
     font-weight: 650;
-    background: var(--memory-accent-soft);
-    color: var(--memory-accent);
-    border: 1px solid var(--memory-border);
+    background: var(--nk-primary-soft);
+    color: var(--nk-primary-ink);
+    border: 1px solid var(--nk-line);
 }
 
 .memory-profile-toast.is-error {
-    background: var(--memory-danger-soft);
-    color: var(--memory-danger);
-    border-color: var(--memory-danger);
-}
-
-/* ── Recent bubble inline edit support ──────────────────────────── */
-
-.chat-bubble.is-inline-editing {
-    padding: 4px 6px;
-}
-
-.chat-bubble-inline-input {
-    width: 100%;
-    min-width: 220px;
-    min-height: 44px;
-    box-sizing: border-box;
-    border: 1px solid var(--memory-accent-brand);
-    border-radius: 8px;
-    padding: 6px 8px;
-    background: var(--memory-surface);
-    color: var(--memory-text);
-    font-family: inherit;
-    font-size: 14px;
-    line-height: 1.5;
-    resize: vertical;
+    background: var(--nk-danger-soft);
+    color: var(--nk-danger);
+    border-color: var(--nk-danger);
 }
 
 /* ── Responsive Collapse ────────────────────────────────────────── */
 
 @media (prefers-reduced-motion: reduce) {
-    .memory-view-tab,
-    .memory-pill-btn {
+    .memory-view-tab {
         transition: none;
     }
 
-    .memory-pill-btn:hover:not(:disabled),
-    .memory-pill-btn:active:not(:disabled) {
-        transform: none;
-    }
 }
 
 /* ── Phase 2: Memory Star Map ───────────────────────────────────── */
@@ -1776,297 +1472,4 @@
     .memory-stage-note-stars > .nk-star {
         animation: none;
     }
-}
-
-/* ── Phase 2: 3-Step Lineage Story Drawer ───────────────────────── */
-
-/* 抽屉背后的遮罩：样子是样式库的 .nk-scrim，这里只定它在哪一层 */
-.memory-lineage-backdrop {
-    z-index: 320;
-}
-
-.memory-lineage-backdrop[hidden],
-.memory-lineage-drawer[hidden] {
-    display: none;
-}
-
-.memory-lineage-drawer {
-    position: fixed;
-    top: 0;
-    right: 0;
-    bottom: 0;
-    width: min(460px, 92vw);
-    z-index: 330;
-    background: var(--memory-surface);
-    border-left: 1px solid var(--memory-border);
-    display: flex;
-    flex-direction: column;
-}
-
-.memory-lineage-drawer-header {
-    padding: 14px 18px;
-    border-bottom: 1px solid var(--memory-divider);
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 10px;
-}
-
-.memory-lineage-drawer-header h3 {
-    margin: 0;
-    color: var(--nk-ink);
-    font: var(--nk-type-card);
-    letter-spacing: var(--nk-type-card-track);
-}
-
-.memory-lineage-drawer-body {
-    flex: 1 1 auto;
-    overflow-y: auto;
-    padding: 16px 18px 24px;
-    display: flex;
-    flex-direction: column;
-    gap: 14px;
-}
-
-.lineage-step-card {
-    padding: 12px 14px;
-    border-radius: 12px;
-    background: var(--memory-surface-subtle);
-    border: 1px solid var(--memory-divider);
-    display: flex;
-    flex-direction: column;
-    gap: 8px;
-}
-
-.lineage-step-head {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 8px;
-}
-
-.lineage-step-num {
-    display: inline-flex;
-    align-items: center;
-    gap: 6px;
-    font-size: 13px;
-    font-weight: 650;
-    color: var(--memory-accent);
-}
-
-.lineage-snippet {
-    padding: 8px 10px;
-    border-radius: 8px;
-    background: var(--memory-surface);
-    border: 1px solid var(--memory-divider);
-    display: flex;
-    flex-direction: column;
-    gap: 5px;
-    font-size: 13px;
-    line-height: 1.5;
-    color: var(--memory-text);
-    -webkit-user-select: text;
-    user-select: text;
-}
-
-.lineage-snippet-meta {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 8px;
-    font-size: 12px;
-    color: var(--memory-text-tertiary);
-}
-
-/* ── Phase 3: Keepsake Actions, Memory Vault, Developer Tools & 5-Lane DAG ── */
-
-.memory-vault-body {
-    display: flex;
-    flex-direction: column;
-    gap: 10px;
-}
-
-.memory-vault-create-row {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    flex-wrap: wrap;
-}
-
-.memory-vault-create-row .memory-search-input {
-    flex: 1 1 220px;
-}
-
-.memory-vault-list {
-    display: flex;
-    flex-direction: column;
-    gap: 8px;
-}
-
-.memory-vault-row {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 10px;
-    flex-wrap: wrap;
-    padding: 10px 12px;
-    border-radius: 10px;
-    background: var(--memory-surface);
-    border: 1px solid var(--memory-divider);
-}
-
-.memory-vault-info {
-    display: flex;
-    flex-direction: column;
-    gap: 4px;
-    min-width: 0;
-    flex: 1 1 220px;
-}
-
-.memory-vault-row-head {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    flex-wrap: wrap;
-}
-
-.memory-vault-label {
-    font-size: 13px;
-    font-weight: 650;
-    color: var(--memory-text);
-}
-
-.memory-vault-id {
-    overflow-wrap: anywhere;
-}
-
-.memory-vault-keep-note {
-    margin: 2px 0 0;
-    font-size: 12px;
-    line-height: 1.5;
-    color: var(--memory-text-tertiary);
-}
-
-.memory-vault-note {
-    font-size: 12px;
-    color: var(--memory-text-secondary);
-}
-
-.memory-vault-note.is-error {
-    color: var(--memory-danger);
-}
-
-.memory-dag-host {
-    display: flex;
-    flex-direction: column;
-    gap: 8px;
-    padding-top: 8px;
-    border-top: 1px solid var(--memory-divider);
-}
-
-.memory-dag-scroll {
-    overflow-x: auto;
-    border-radius: 10px;
-    border: 1px solid var(--memory-divider);
-    background: var(--memory-surface-subtle);
-    padding: 6px;
-}
-
-.memory-dag-svg {
-    display: block;
-}
-
-.memory-dag-lane-bg {
-    fill: var(--memory-surface);
-    stroke: var(--memory-divider);
-    stroke-width: 1;
-    opacity: 0.72;
-}
-
-.memory-dag-lane-title {
-    font-size: 12px;
-    font-weight: 650;
-    fill: var(--memory-text-secondary);
-}
-
-.memory-dag-edge {
-    fill: none;
-    stroke: var(--memory-accent-brand);
-    stroke-width: 1.6;
-    opacity: 0.45;
-    transition: opacity 0.16s ease, stroke-width 0.16s ease;
-}
-
-.memory-dag-edge.is-inferred {
-    stroke-dasharray: 4 3;
-    stroke: var(--memory-text-tertiary);
-}
-
-.memory-dag-edge.is-active {
-    stroke: var(--memory-accent-brand);
-    stroke-width: 2.4;
-    opacity: 0.95;
-}
-
-.memory-dag-edge.is-dimmed {
-    opacity: 0.1;
-}
-
-.memory-dag-node {
-    cursor: pointer;
-    transition: opacity 0.16s ease;
-}
-
-.memory-dag-node.is-dimmed {
-    opacity: 0.28;
-}
-
-.memory-dag-node-rect {
-    fill: var(--memory-surface);
-    stroke: var(--memory-border);
-    stroke-width: 1;
-}
-
-.memory-dag-node.is-selected .memory-dag-node-rect,
-.memory-dag-node:focus-visible .memory-dag-node-rect {
-    stroke: var(--memory-accent-brand);
-    stroke-width: 2;
-}
-
-.memory-dag-node-text {
-    font-size: 12px;
-    font-weight: 600;
-    fill: var(--memory-text);
-}
-
-.memory-dag-node-meta {
-    font-size: 10px;
-    fill: var(--memory-text-tertiary);
-}
-
-.memory-dag-inspector {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 10px;
-    flex-wrap: wrap;
-    padding: 8px 10px;
-    border-radius: 10px;
-    background: var(--memory-surface-subtle);
-    border: 1px solid var(--memory-divider);
-}
-
-.memory-dag-inspector-info {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    flex-wrap: wrap;
-    min-width: 0;
-    flex: 1 1 260px;
-}
-
-.memory-dag-inspector-text {
-    font-size: 12px;
-    color: var(--memory-text);
-    line-height: 1.45;
 }

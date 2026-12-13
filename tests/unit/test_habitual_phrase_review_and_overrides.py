@@ -847,7 +847,7 @@ def test_the_panel_script_is_loaded_after_the_browser_script():
     assert browser < panel
     for element_id in (
         "memory-habitual", "memory-habitual-recompute", "memory-habitual-status",
-        "memory-habitual-list", "memory-habitual-allowed-list", "memory-habitual-logic-list",
+        "memory-habitual-list", "memory-habitual-kept-list", "memory-habitual-allowed-list", "memory-habitual-logic-list",
     ):
         assert f'id="{element_id}"' in template
 
