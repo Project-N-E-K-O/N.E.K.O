@@ -14,6 +14,7 @@
 
 """Aliyun CosyVoice (hosted) TTS worker."""
 
+from functools import partial
 import threading
 import time
 
@@ -22,6 +23,7 @@ from utils.core_config_secrets import normalize_usable_tts_api_key
 from utils.dashscope_region import (
     DASHSCOPE_GLOBAL_LOCK,
     configure_dashscope_sdk_urls,
+    dashscope_region_from_base,
     prefer_dashscope_websocket_ipv4,
 )
 
@@ -75,10 +77,22 @@ def cosyvoice_vc_tts_worker(request_queue, response_queue, audio_api_key, voice_
     # usage mixes. Resolve region URLs at startup and capture in closures; each
     # _create_synthesizer restores module globals.
     try:
-        _dashscope_base_url = (_voice_meta or {}).get('dashscope_base_url') or (base_url or '').strip()
-        if not _dashscope_base_url:
-            _tts_api_config = get_config_manager().get_model_api_config('tts_custom')
-            _dashscope_base_url = _tts_api_config.get('base_url', '')
+        _meta_base_url = str((_voice_meta or {}).get('dashscope_base_url') or '').strip()
+        _bound_base_url = str(base_url or '').strip()
+        if dashscope_region_from_base(_meta_base_url, require_https=True):
+            _dashscope_base_url = _meta_base_url
+        elif dashscope_region_from_base(_bound_base_url, require_https=True):
+            _dashscope_base_url = _bound_base_url
+        else:
+            _tts_api_config = get_config_manager().get_model_api_config('tts_custom') or {}
+            _candidate_url = str(_tts_api_config.get('base_url') or '').strip()
+            # Never inherit a plaintext http:// or ws:// DashScope slot URL, which would
+            # downgrade DashScope SDK WebSockets to cleartext ws:// and leak Key Book keys.
+            _dashscope_base_url = (
+                _candidate_url
+                if dashscope_region_from_base(_candidate_url, require_https=True)
+                else ""
+            )
     except Exception as e:
         logger.warning("DashScope TTS 地域 URL 读取失败，回退到默认地域: %s", e, exc_info=True)
         _dashscope_base_url = ""
@@ -756,9 +770,40 @@ def cosyvoice_vc_tts_worker(request_queue, response_queue, audio_api_key, voice_
             pass
         synthesizer = None
 
+def select_cosyvoice_worker(
+    selected_region: str,
+    runtime_url: str,
+    tts_custom_url: str = "",
+    *,
+    worker_fn=cosyvoice_vc_tts_worker,
+):
+    """Bind a verified TLS runtime_url when intl or when tts_custom is cross-region or plaintext.
+
+    Plaintext ``http://`` / ``ws://`` DashScope URLs in ``tts_custom`` must
+    never let ``cosyvoice_vc_tts_worker`` downgrade to cleartext ``ws://`` and
+    send Key Book credentials over an unencrypted connection.
+    """
+    normalized_runtime_url = str(runtime_url or "").strip()
+    tts_custom_region = dashscope_region_from_base(tts_custom_url)
+    tts_custom_tls_region = dashscope_region_from_base(
+        tts_custom_url, require_https=True,
+    )
+    if (
+        normalized_runtime_url
+        and dashscope_region_from_base(normalized_runtime_url, require_https=True) == selected_region
+        and (
+            selected_region == "intl"
+            or (tts_custom_region and tts_custom_tls_region != selected_region)
+        )
+    ):
+        return partial(worker_fn, base_url=normalized_runtime_url)
+    return worker_fn
+
+
 def _cosyvoice_clone_is_selected(ctx) -> bool:
     vm = ctx.voice_meta
     return bool(vm and vm.get('provider') in ('cosyvoice', 'cosyvoice_intl'))
+
 
 def _cosyvoice_clone_resolve(ctx):
     vm = ctx.voice_meta or {}
@@ -775,6 +820,16 @@ def _cosyvoice_clone_resolve(ctx):
             ctx.voice_id, provider,
         )
         return dummy_tts_worker, None, None
+    runtime_url = str(runtime.get('base_url') or '').strip() if hasattr(runtime, 'get') else ''
+    selected_region = 'intl' if provider == 'cosyvoice_intl' else 'domestic'
+    tts_custom_url = ''
+    try:
+        tts_custom_cfg = ctx.cm.get_model_api_config('tts_custom') or {}
+        if isinstance(tts_custom_cfg, dict):
+            tts_custom_url = str(tts_custom_cfg.get('base_url') or '').strip()
+    except Exception:
+        tts_custom_url = ''
+    worker = select_cosyvoice_worker(selected_region, runtime_url, tts_custom_url)
     logger.info("检测到阿里 CosyVoice 克隆音色: %s (provider=%s)，使用 CosyVoice TTS Worker",
                 ctx.voice_id, provider)
-    return cosyvoice_vc_tts_worker, runtime_key, 'cosyvoice'
+    return worker, runtime_key, 'cosyvoice'

@@ -26,7 +26,6 @@ registration block, and the shared globals it looks up (``get_config_manager``,
 ``monkeypatch.setattr(tts_client, ...)`` in tests keeps hitting the names the
 dispatcher actually resolves.
 """
-from functools import partial
 import re
 import websockets
 
@@ -93,6 +92,7 @@ from .workers.qwen import (
 )
 from .workers.cosyvoice import (
     cosyvoice_vc_tts_worker,
+    select_cosyvoice_worker,
     _cosyvoice_clone_is_selected,
     _cosyvoice_clone_resolve,
 )
@@ -494,16 +494,15 @@ def get_tts_worker(
                     continue
                 runtime_url = str(runtime.get('base_url') or '').strip()
                 selected_region = 'intl' if cosy_provider == 'cosyvoice_intl' else 'domestic'
-                # Bind base_url explicitly whenever the selected runtime is intl or
-                # differs from tts_custom's region so worker endpoint and key region
-                # can never disagree (prevents domestic-key + intl-url 401 and vice versa).
-                if runtime_url and (
-                    selected_region == 'intl'
-                    or (tts_custom_region and tts_custom_region != selected_region)
-                ):
-                    worker = partial(cosyvoice_vc_tts_worker, base_url=runtime_url)
-                else:
-                    worker = cosyvoice_vc_tts_worker
+                # Bind the verified TLS runtime_url whenever the selected runtime is intl,
+                # differs from tts_custom's region, or tts_custom holds a plaintext
+                # http:// / ws:// DashScope URL so key region and TLS transport stay enforced.
+                worker = select_cosyvoice_worker(
+                    selected_region,
+                    runtime_url,
+                    tts_custom_url,
+                    worker_fn=cosyvoice_vc_tts_worker,
+                )
                 return worker, runtime_key, 'cosyvoice'
             logger.warning(
                 "CosyVoice 自定义音色 %s 选中，但阿里百炼国内/国际 API Key 均缺失，"

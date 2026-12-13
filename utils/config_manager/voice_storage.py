@@ -23,10 +23,7 @@ from copy import deepcopy
 
 from config import DEFAULT_CONFIG_DATA
 from config.api_profiles import TTS_KEY_BOOK_FIELDS as _TTS_KEY_BOOK_FIELDS
-from utils.dashscope_region import (
-    DASHSCOPE_DEFAULT_HTTP_API_URL,
-    dashscope_http_url_from_base,
-)
+from utils.dashscope_region import dashscope_region_from_base
 from utils.doubao_tts import DOUBAO_VOICE_STORAGE_KEY
 from utils.glm_tts import GLM_VOICE_STORAGE_KEY
 from utils.tts.native_voice_registry import (
@@ -250,9 +247,10 @@ class VoiceStorageMixin(ImportedVoiceStorageMixin):
             normalized_provider = 'cosyvoice'
 
         qwen_provider = 'qwen_intl' if normalized_provider == 'cosyvoice_intl' else 'qwen'
+        expected_region = 'intl' if qwen_provider == 'qwen_intl' else 'domestic'
         key_field = 'ASSIST_API_KEY_QWEN_INTL' if qwen_provider == 'qwen_intl' else 'ASSIST_API_KEY_QWEN'
+        raw_key_field = 'assistApiKeyQwenIntl' if qwen_provider == 'qwen_intl' else 'assistApiKeyQwen'
         core_config = self.get_core_config()
-        api_key = (core_config.get(key_field) or '').strip()
 
         profile = get_assist_api_profiles().get(qwen_provider, {})
         raw_core_cfg = deepcopy(DEFAULT_CONFIG_DATA['core_config.json'])
@@ -262,6 +260,29 @@ class VoiceStorageMixin(ImportedVoiceStorageMixin):
                 raw_core_cfg.update(file_data)
         except Exception:
             pass
+
+        # Preserve DashScope key provenance:
+        # 1. Dedicated region Key Book field (or a direct monkeypatched core_config
+        #    value that does not merely echo a foreign coreApi's CORE_API_KEY);
+        # 2. Same-provider coreApiKey (coreApi == 'qwen' for domestic, 'qwen_intl'
+        #    for international);
+        # 3. Verified enabled legacy tts_custom DashScope slot over HTTPS/WSS matching
+        #    expected_region (symmetric for domestic and international).
+        # Never treat a cross-provider assist fallback (e.g. coreApi='grok',
+        # assistApi='qwen', empty assistApiKeyQwen) as a DashScope clone credential.
+        raw_dedicated_key = (raw_core_cfg.get(raw_key_field) or '').strip()
+        resolved_key = (core_config.get(key_field) or '').strip()
+        core_api_type = str(
+            core_config.get('CORE_API_TYPE') or raw_core_cfg.get('coreApi') or ''
+        ).strip().lower()
+        core_api_key = str(core_config.get('CORE_API_KEY') or '').strip()
+        is_cross_provider_core_fallback = (
+            not raw_dedicated_key
+            and core_api_type != qwen_provider
+            and bool(core_api_key)
+            and resolved_key == core_api_key
+        )
+        api_key = '' if is_cross_provider_core_fallback else resolved_key
 
         base_url = self._get_saved_provider_url(
             raw_core_cfg,
@@ -274,21 +295,35 @@ class VoiceStorageMixin(ImportedVoiceStorageMixin):
         if not base_url:
             base_url = profile.get('OPENROUTER_URL', '')
 
-        if normalized_provider == 'cosyvoice' and not api_key:
-            if not self._is_vllm_omni_tts_selected(core_config):
+        if not api_key and not self._is_vllm_omni_tts_selected(core_config):
+            slot_provider = str(raw_core_cfg.get('ttsModelProvider') or '').strip().lower()
+            raw_slot_key = str(raw_core_cfg.get('ttsModelApiKey') or '').strip()
+            if (
+                _as_bool(core_config.get('ENABLE_CUSTOM_API'), False)
+                and not slot_provider.startswith('follow_')
+            ):
                 try:
                     legacy_tts_config = self.get_model_api_config('tts_custom')
                 except Exception:
                     legacy_tts_config = {}
                 legacy_key = (legacy_tts_config.get('api_key') or '').strip()
                 legacy_url = (legacy_tts_config.get('base_url') or '').strip()
-                # Only accept a legacy tts_custom slot when its URL resolves to domestic
-                # DashScope over HTTPS/WSS (dashscope.aliyuncs.com); rejecting plaintext
-                # http:// and ws:// domestic URLs is intentional so credentials never fall
-                # back over cleartext or to a non-DashScope assist/custom provider.
+                legacy_echoes_foreign_core_key = (
+                    not raw_slot_key
+                    and core_api_type != qwen_provider
+                    and bool(core_api_key)
+                    and legacy_key == core_api_key
+                )
+                # Only accept an enabled legacy tts_custom slot whose URL resolves
+                # to the matching DashScope region over HTTPS/WSS (domestic or intl);
+                # rejecting plaintext http:// and ws:// URLs is intentional so
+                # credentials never fall back over cleartext or to a non-DashScope
+                # or cross-region endpoint.
                 if (
-                    legacy_key
-                    and dashscope_http_url_from_base(legacy_url) == DASHSCOPE_DEFAULT_HTTP_API_URL
+                    legacy_tts_config.get('is_custom')
+                    and legacy_key
+                    and not legacy_echoes_foreign_core_key
+                    and dashscope_region_from_base(legacy_url, require_https=True) == expected_region
                 ):
                     api_key = legacy_key
                     base_url = legacy_url

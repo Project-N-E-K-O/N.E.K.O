@@ -44,7 +44,6 @@ from utils.config_manager.api_protocol_migration import migrate_custom_slot_prot
 from utils.config_manager.gptsovits_migration import migrate_legacy_gptsovits_provider
 from utils.core_config_secrets import (
     CORE_CONFIG_SECRET_SENTINEL,
-    _is_display_mask_shape,
     is_core_config_secret_placeholder,
     normalize_usable_tts_api_key,
 )
@@ -224,22 +223,29 @@ def _legacy_cosyvoice_dashscope_key(cfg: dict, *, region: str = 'domestic') -> s
     return normalize_usable_tts_api_key(cfg.get('ttsModelApiKey'))
 
 
-def _provider_has_effective_core_fallback(cfg: dict, provider_key: str) -> bool:
-    """Whether ``cfg`` already resolves ``provider_key`` via coreApi/assistApi -> coreApiKey."""
+def _provider_effective_core_fallback_key(cfg: dict, provider_key: str) -> str:
+    """Return the effective coreApiKey fallback for ``provider_key`` via coreApi/assistApi, else ``''``."""
     if not isinstance(cfg, dict):
-        return False
+        return ''
     core_api = str(cfg.get('coreApi') or 'qwen').strip().lower()
     assist_api = str(cfg.get('assistApi') or '').strip().lower()
     if not assist_api:
         assist_api = 'free' if core_api == 'free' else 'qwen'
     if provider_key not in (core_api, assist_api):
-        return False
+        return ''
     core_key = str(cfg.get('coreApiKey') or '').strip()
-    return bool(
-        core_key
-        and core_key != 'free-access'
-        and not is_core_config_secret_placeholder(core_key)
-    )
+    if (
+        not core_key
+        or core_key == 'free-access'
+        or is_core_config_secret_placeholder(core_key)
+    ):
+        return ''
+    return core_key
+
+
+def _provider_has_effective_core_fallback(cfg: dict, provider_key: str) -> bool:
+    """Whether ``cfg`` already resolves ``provider_key`` via coreApi/assistApi -> coreApiKey."""
+    return bool(_provider_effective_core_fallback_key(cfg, provider_key))
 
 
 @router.get("/core_api")
@@ -1159,16 +1165,24 @@ async def update_core_config(request: Request):
                     book_field in data
                     and not is_core_config_secret_placeholder(data[book_field])
                 )
-                # Only skip migration for an existing core fallback when that
-                # fallback remains active after this save; if the save switches
-                # assistApi away (or switches core to free / clears coreApiKey),
+                # Only skip migration for an existing core fallback when the exact
+                # same fallback credential remains active after this save; if the
+                # save switches assistApi away, switches coreApi to another vendor
+                # with a new key, switches core to free, or clears coreApiKey,
                 # preserve the verified DashScope slot key before the slot clears.
-                still_uses_existing_core_fallback = (
-                    _provider_has_effective_core_fallback(existing_core_cfg, provider_key)
-                    and _provider_has_effective_core_fallback(core_cfg, provider_key)
+                existing_fallback_key = _provider_effective_core_fallback_key(
+                    existing_core_cfg, provider_key,
                 )
+                post_save_fallback_key = _provider_effective_core_fallback_key(
+                    core_cfg, provider_key,
+                )
+                still_uses_existing_core_fallback = bool(
+                    existing_fallback_key
+                    and post_save_fallback_key == existing_fallback_key
+                )
+                post_save_core_api = str(core_cfg.get('coreApi') or 'qwen').strip().lower()
                 now_core_with_key = (
-                    str(core_cfg.get('coreApi') or '').strip().lower() == provider_key
+                    post_save_core_api == provider_key
                     and bool(_usable_provider_api_key(core_cfg.get('coreApiKey', '')))
                 )
                 if (
