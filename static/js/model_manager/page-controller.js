@@ -1365,6 +1365,12 @@ document.addEventListener('DOMContentLoaded', async () => {
         return normalized;
     }
 
+    function live2DStoredPath(value) {
+        // Keep the quoted Workshop URL. Selection matching may decode a copy,
+        // but the file-list request must still decode that quoted path only once.
+        return String(value || '').trim().replace(/\\/g, '/').split(/[?#]/, 1)[0];
+    }
+
     function normalizeLive2DSelectionSource(value, path = '') {
         const source = String(value || '').trim().toLowerCase();
         if (source === 'static' || source === 'builtin') return 'builtin';
@@ -1459,7 +1465,7 @@ document.addEventListener('DOMContentLoaded', async () => {
         if (!selection) return;
         const normalized = {
             item_id: String(selection.item_id || '').trim(),
-            path: normalizeLive2DSelectionPath(selection.path || ''),
+            path: live2DStoredPath(selection.path || ''),
             source: normalizeLive2DSelectionSource(selection.source, selection.path),
             name: String(selection.name || '').trim(),
             character_name: String(characterName || selection.character_name || '').trim(),
@@ -1467,7 +1473,8 @@ document.addEventListener('DOMContentLoaded', async () => {
         if (!normalized.item_id && !normalized.path && !normalized.name) return;
 
         const previous = readRememberedLive2DSelection();
-        if (previous && normalized.path && normalizeLive2DSelectionPath(previous.path) === normalized.path) {
+        if (previous && normalized.path
+            && normalizeLive2DSelectionPath(previous.path) === normalizeLive2DSelectionPath(normalized.path)) {
             // An exact Workshop entry is restored with an empty item_id. Do not
             // refill the catalog row's item ID, or a later mode switch reloads the item default.
             if (!options.keepEmptyItemId) {
@@ -1504,7 +1511,9 @@ document.addEventListener('DOMContentLoaded', async () => {
     function rememberSelectedLive2DModel(option, characterName = '') {
         const optionSelection = getLive2DOptionSelection(option);
         const model = findLive2DModelBySelection(optionSelection);
-        rememberLive2DSelection(getLive2DModelSelection(model) || optionSelection, characterName);
+        const selection = getLive2DModelSelection(model) || optionSelection;
+        if (model && model.path) selection.path = live2DStoredPath(model.path);
+        rememberLive2DSelection(selection, characterName);
     }
 
     function rememberDormantLive2DModelFromCharacterConfig(catgirlConfig, characterName) {
@@ -1519,7 +1528,9 @@ document.addEventListener('DOMContentLoaded', async () => {
         // asset_source / asset_source_id 属于当前激活模型，保存 PNGTuber 后已不再代表休眠的 Live2D。
         const matchedModel = findLive2DModelBySelection({ path: configuredPath });
         if (matchedModel) {
-            rememberLive2DSelection(getLive2DModelSelection(matchedModel), characterName);
+            const selection = getLive2DModelSelection(matchedModel);
+            if (matchedModel.path) selection.path = live2DStoredPath(matchedModel.path);
+            rememberLive2DSelection(selection, characterName);
             return;
         }
         const filename = configuredPath.split('/').pop() || '';
@@ -1548,11 +1559,12 @@ document.addEventListener('DOMContentLoaded', async () => {
         if (!selection || !selection.path || !modelSelect) return null;
         // Change handling looks up availableModels. A catalog-omitted saved entry
         // must be registered there as well as in the dropdown, or restore returns early.
+        const storedPath = live2DStoredPath(model.path || selection.path);
         if (!findLive2DModelBySelection(selection)) {
             availableModels.push({
-                name: selection.name || model.name || selection.path.split('/').pop(),
+                name: selection.name || model.name || storedPath.split('/').pop(),
                 display_name: model.display_name || selection.name,
-                path: selection.path,
+                path: storedPath,
                 source: selection.source || model.source,
                 item_id: selection.item_id,
                 model_workshop: model.model_workshop,
@@ -1561,9 +1573,9 @@ document.addEventListener('DOMContentLoaded', async () => {
         const existing = findLive2DOptionBySelection(selection);
         if (existing) return existing;
         const option = createLive2DModelOption({
-            name: selection.name || model.name || selection.path.split('/').pop(),
+            name: selection.name || model.name || storedPath.split('/').pop(),
             display_name: model.display_name || selection.name,
-            path: selection.path,
+            path: storedPath,
             source: selection.source || model.source,
             item_id: selection.item_id,
             model_workshop: model.model_workshop,
@@ -2481,6 +2493,7 @@ document.addEventListener('DOMContentLoaded', async () => {
         if (previousModelType === 'live2d' && type !== 'live2d' && currentModelInfo && currentModelInfo.type !== 'pngtuber') {
             const loaded = getLive2DModelSelection(currentModelInfo);
             if (loaded && !loaded.item_id && loaded.path) {
+                if (currentModelInfo.path) loaded.path = live2DStoredPath(currentModelInfo.path);
                 rememberLive2DSelection(loaded, '', { keepEmptyItemId: true });
             } else {
                 rememberSelectedLive2DModel(modelSelect?.selectedOptions?.[0]);
@@ -7815,7 +7828,9 @@ document.addEventListener('DOMContentLoaded', async () => {
             currentModelInfo.item_id = modelSteamId;
         }
 
-        rememberLive2DSelection(getLive2DModelSelection(currentModelInfo), '', {
+        const remembered = getLive2DModelSelection(currentModelInfo);
+        if (currentModelInfo.path) remembered.path = live2DStoredPath(currentModelInfo.path);
+        rememberLive2DSelection(remembered, '', {
             keepEmptyItemId: restoringExactEntry,
         });
         await loadModel(currentModelInfo.name || modelName, currentModelInfo, modelSteamId);
@@ -11017,6 +11032,7 @@ document.addEventListener('DOMContentLoaded', async () => {
                     } else {
                         modelSelect.value = model_name;
                     }
+                    if (model_info.path) loadedSelection.path = live2DStoredPath(model_info.path);
                     rememberLive2DSelection(loadedSelection, catgirl_name, {
                         keepEmptyItemId: !loadedSelection.item_id,
                     });
