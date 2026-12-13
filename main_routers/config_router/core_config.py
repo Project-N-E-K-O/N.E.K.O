@@ -477,11 +477,13 @@ _core_api_save_lock = asyncio.Lock()
 
 def _characters_losing_voice(config_manager, old_core_cfg: dict, new_core_cfg: dict) -> dict[str, str]:
     """``{character: voice_id}`` this save takes the speaker away from (blocking; run in a thread)."""
-    # Registers the TTS providers the dispatch rules are asked through.
-    import main_logic.tts_client  # noqa: F401
+    # Importing it also registers the TTS providers the dispatch rules are asked through.
+    from main_logic.tts_client import chosen_settings_tts_voice_id
     from utils.config_manager.voice_rebinding import characters_losing_voice
 
-    return characters_losing_voice(config_manager, old_core_cfg, new_core_cfg)
+    return characters_losing_voice(
+        config_manager, old_core_cfg, new_core_cfg, settings_voice_of=chosen_settings_tts_voice_id,
+    )
 
 
 async def _clear_lost_voices(config_manager, lost_voices: dict[str, str]) -> None:

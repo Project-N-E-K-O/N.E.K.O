@@ -2668,7 +2668,7 @@ async def _init_character_resources(
                 # read_legacy_voice_id accepts both flat strings and structured voice objects (lazy migration).
                 from utils.voice_config import read_legacy_voice_id
 
-                old_mgr.voice_id = read_legacy_voice_id(
+                card_voice_id = read_legacy_voice_id(
                     get_reserved(
                         lanlan_basic_config[k],
                         "voice_id",
@@ -2676,6 +2676,9 @@ async def _init_character_resources(
                         legacy_keys=("voice_id",),
                     )
                 )
+                # As at session start: a default free voice must not come back over the voice
+                # picked in the settings.
+                old_mgr.voice_id = old_mgr.settings_voice_over_default(card_voice_id) or card_voice_id
                 logger.info(f"{k} 有活跃session，只更新配置，不重新创建session_manager")
             except Exception as e:
                 logger.error(f"更新 {k} 的活跃session配置失败: {e}", exc_info=True)

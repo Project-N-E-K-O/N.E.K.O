@@ -1569,7 +1569,7 @@ class LifecycleMixin:
         if name in (prompts or {}) and self._session_prompt_version in ("v1", "v2"):
             self.lanlan_prompt = prompts[name].replace("{LANLAN_NAME}", name).replace("{MASTER_NAME}", master)
         old_voice_id = self.voice_id
-        self._apply_voice_id_for_route()
+        self._apply_voice_id_for_route(core_config_snapshot)
 
         # Without character voice_id, try custom API's TTS_VOICE_ID fallback.
         if not self.voice_id:
@@ -2822,7 +2822,7 @@ class LifecycleMixin:
             # Reread character configuration for latest voice_id, supporting voice hot updates after character switching.
             _, _, _, self.lanlan_basic_config, _, _, _, _, _ = await self._config_manager.aget_character_data()
             old_voice_id = self.voice_id
-            self._apply_voice_id_for_route()
+            self._apply_voice_id_for_route(core_config_snapshot)
 
             # Without character voice_id, try custom API's TTS_VOICE_ID fallback.
             if not self.voice_id:

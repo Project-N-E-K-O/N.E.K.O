@@ -55,7 +55,7 @@ from main_logic.tts_client import (
     TTS_PROVIDER_REGISTRY,
     worker_supports_preconnect,
 )
-from utils.config_manager import get_reserved
+from utils.config_manager import get_reserved, is_default_free_voice_id
 from utils.tts.native_voice_registry import (
     is_free_lanlan_tech_route,
     is_free_preset_voice_id,
@@ -2199,7 +2199,21 @@ class TtsRuntimeMixin:
         from utils.voice_config import read_legacy_voice_id
         return read_legacy_voice_id(raw)
 
-    def _apply_voice_id_for_route(self) -> None:
+    def settings_voice_over_default(self, voice_id: str, core_config: dict | None = None) -> str:
+        """Return the settings page's voice when it outranks a character's ``voice_id``, else "".
+
+        A voice picked for a character wins over the settings. A free voice the program put
+        on the card by itself does not: a TTS service picked in the settings comes first.
+        GPT-SoVITS would otherwise be asked for a voice it does not have and stay silent.
+        The card is left as it is, so the free voice is back once no service is picked.
+        """
+        if not is_default_free_voice_id(voice_id):
+            return ""
+        if core_config is None:
+            core_config = self._config_manager.get_core_config()
+        return _core_facade.chosen_settings_tts_voice_id(core_config, self._config_manager)
+
+    def _apply_voice_id_for_route(self, core_config: dict | None = None) -> None:
         """Resolve the character card's voice_id into self.voice_id /
         self._is_free_preset_voice according to the current route.
 
@@ -2214,11 +2228,18 @@ class TtsRuntimeMixin:
         voices won't hit the free_intl catalog under the overseas route and
         naturally fall through, no pre-clearing needed.
 
+        A default free voice gives way to the settings page's voice (see
+        settings_voice_over_default).
+
         An empty voice_id stays empty: under overseas free, the "empty → default
         voice" mapping is left to the server (www.lanlan.app); the client no
         longer injects a fallback voice.
         """
         raw_voice_id = self._get_voice_id()
+        settings_voice_id = self.settings_voice_over_default(raw_voice_id, core_config)
+        if settings_voice_id:
+            logger.info("🔊 默认免费音色让位于设置里选的音色: '%s'", settings_voice_id)
+            raw_voice_id = settings_voice_id
         self.voice_id = raw_voice_id
         self._is_free_preset_voice = is_free_preset_voice_id(raw_voice_id)
         # Free preset selected outside free mode → do not send it, avoiding leakage of preset ids to other providers.

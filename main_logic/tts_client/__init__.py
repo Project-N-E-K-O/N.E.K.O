@@ -215,6 +215,7 @@ __all__ = [
     "resolve_tts_api_key", "tts_worker_supports_completion",
     "tts_provider_endpoint_runtime_identity", "tts_provider_default_voice_identity",
     "has_configured_local_custom_tts", "resolve_fallback_custom_tts_voice_id",
+    "chosen_settings_tts_voice_id",
     "_minimax_clone_is_selected", "_minimax_clone_resolve",
     "_elevenlabs_clone_is_selected", "_elevenlabs_clone_resolve",
     "_cosyvoice_clone_is_selected", "_cosyvoice_clone_resolve",
@@ -642,6 +643,28 @@ def resolve_fallback_custom_tts_voice_id(core_config) -> str:
     ):
         return tts_voice_id
     return ""
+
+
+def chosen_settings_tts_voice_id(core_config, cm) -> str:
+    """Return the settings page's voice when the user picked a TTS service that can speak it.
+
+    "" when speech merely follows the core/assist API, when no voice is entered, or when the
+    service cannot speak yet (no API key, invalid address).
+    """
+    voice_id = resolve_fallback_custom_tts_voice_id(core_config).strip()
+    if not voice_id:
+        return ""
+    provider = _tts_providers.selected_provider(
+        _tts_providers.DispatchContext(core_config=core_config, cm=cm, voice_id=voice_id)
+    )
+    if provider is None:
+        return ""
+    # GPT-SoVITS is only ever selected by enabling it; older configs do so without a dropdown value.
+    if provider.key != "gptsovits" and not _tts_provider_is_explicit_choice(provider.key, core_config):
+        return ""
+    if not realtime_output_tts_provider_ready(core_config, cm, voice_id, provider.key):
+        return ""
+    return voice_id
 
 
 def tts_provider_falls_back_on_failure(provider_key):
