@@ -101,12 +101,9 @@ let flipping: Promise<string> | null = null
 /** Resolves to why it did not take, or ''. */
 function flip(enabled: boolean): Promise<string> {
   if (flipping) return flipping
-  let settled = false
-  const task = send(enabled, () => {
-    settled = true
-    if (flipping === task) flipping = null
-  })
-  if (!settled) flipping = task
+  // `release` is only called after the first await in `send`, so `task` is assigned by then.
+  const task = send(enabled, () => { if (flipping === task) flipping = null })
+  flipping = task
   return task
 }
 async function send(enabled: boolean, release: () => void) {
