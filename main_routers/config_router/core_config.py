@@ -28,9 +28,10 @@ from fastapi import Request
 from fastapi.responses import JSONResponse
 from ..shared_state import get_session_manager, get_initialize_character_data
 from ..system_router._shared import _validate_local_mutation_request
+from utils.character_memory import character_config_mutation_lock
 from utils.file_utils import read_json_async
 from utils.cloudsave_runtime import MaintenanceModeError
-from utils.config_manager import ensure_default_yui_voice_for_free_api
+from utils.config_manager import ensure_default_yui_voice_for_free_api, get_reserved, set_reserved
 from utils.config_manager.core_config import custom_asr_slot_key
 from utils.config_manager.tier_renames import migrate_renamed_tier_fields
 from utils.config_manager.api_protocol_migration import migrate_custom_slot_protocols, normalize_migration_notices
@@ -41,6 +42,7 @@ from utils.decision_client.workspace import (
     stored_workspace_host,
     workspace_id_of,
 )
+from utils.voice_config import read_legacy_voice_id
 from config.api_profiles import ASSIST_WORKSPACE_HOST_FIELDS, TTS_KEY_BOOK_FIELDS
 from config.providers import API_PROTOCOL_SLOT_PREFIXES, normalize_api_protocol
 
@@ -472,9 +474,42 @@ async def get_core_config_api():
 _core_api_save_lock = asyncio.Lock()
 
 
+def _characters_losing_voice(config_manager, old_core_cfg: dict, new_core_cfg: dict) -> dict[str, str]:
+    """``{character: voice_id}`` this save takes the speaker away from (blocking; run in a thread)."""
+    # Registers the TTS providers the dispatch rules are asked through.
+    import main_logic.tts_client  # noqa: F401
+    from utils.config_manager.voice_rebinding import characters_losing_voice
+
+    return characters_losing_voice(config_manager, old_core_cfg, new_core_cfg)
+
+
+async def _clear_lost_voices(config_manager, lost_voices: dict[str, str]) -> None:
+    """Clear the given characters' voices, skipping any that changed since they were judged."""
+    async with character_config_mutation_lock:
+        characters = await config_manager.aload_characters()
+        cleared = 0
+        for name, voice_id in lost_voices.items():
+            character = (characters.get('猫娘') or {}).get(name)
+            if not isinstance(character, dict):
+                continue
+            current = read_legacy_voice_id(
+                get_reserved(character, 'voice_id', default='', legacy_keys=('voice_id',))
+            )
+            if current == voice_id:
+                set_reserved(character, 'voice_id', '')
+                cleared += 1
+        if cleared:
+            await config_manager.asave_characters(characters)
+            logger.info("本次保存换掉了 %d 个角色音色的服务商或账号，已清空这些音色", cleared)
+
+
 @router.post("/core_api")
 async def update_core_config(request: Request):
-    """Update the core config (API keys); the snapshot-to-write section runs one save at a time."""
+    """Update the core config (API keys); the snapshot-to-write section runs one save at a time.
+
+    With ``previewVoiceChanges: true`` nothing is saved: the answer lists, in
+    ``voices_affected``, the characters whose voice this same save would clear.
+    """
     save_lock_held = False
     try:
         media_type = request.headers.get("content-type", "").split(";", 1)[0].strip().lower()
@@ -1093,6 +1128,22 @@ async def update_core_config(request: Request):
         if 'ttsVoiceId' in data:
             core_cfg['ttsVoiceId'] = data['ttsVoiceId']
 
+        preview_voice_changes = data.get('previewVoiceChanges') is True
+        try:
+            lost_voices = await asyncio.to_thread(
+                _characters_losing_voice, config_manager, existing_core_cfg, core_cfg
+            )
+        except Exception as exc:
+            # Never a reason to refuse the save: voices are kept, and the cleanup that runs
+            # with the reload below still drops the ones the new settings cannot resolve.
+            # Only the type is logged: a resolver error may quote an address or a key.
+            logger.warning("判断本次保存影响哪些角色音色失败，保留现有音色: %s", type(exc).__name__)
+            if preview_voice_changes:
+                return {"success": False, "error": "voice_preview_failed"}
+            lost_voices = {}
+        if preview_voice_changes:
+            return {"success": True, "voices_affected": list(lost_voices)}
+
         checked_resolved_urls = data.get('connectivityCheckedProviderUrls')
         if not isinstance(checked_resolved_urls, dict):
             checked_resolved_urls = {}
@@ -1131,6 +1182,15 @@ async def update_core_config(request: Request):
         # so the first call does not import it on the event loop.
         from utils.module_warmup import request_config_rewarm
         request_config_rewarm("core_api")
+
+        # Before any session restarts below, and before the default YUI voice is bound.
+        if lost_voices:
+            try:
+                await _clear_lost_voices(config_manager, lost_voices)
+            except MaintenanceModeError:
+                raise
+            except Exception as exc:
+                logger.warning("配置已保存，但清空失效音色失败: %s", type(exc).__name__)
 
         await ensure_default_yui_voice_for_free_api(config_manager, core_cfg)
 

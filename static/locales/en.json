@@ -1851,6 +1851,7 @@
         "ttsDeepSeekVoiceExamplePlaceholder": "e.g., stella / tide",
         "apiKeyChangeWarning": {
             "title": "Important Notice",
+            "affectedVoices": "After saving, the current voices of these characters will stop working. They will be cleared, and you'll need to pick new ones:",
             "message": "Detected that you are changing API Key. Please note the following:",
             "voiceIdBinding": "Voice ID is bound to your API Key. All registered Voice IDs will become invalid after changing API Key",
             "reRegisterVoice": "You may need to re-register the required voices after changing API Key",

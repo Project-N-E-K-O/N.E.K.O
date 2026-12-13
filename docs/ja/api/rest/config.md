@@ -72,7 +72,7 @@
 | メソッドとパス | 用途 |
 |---|---|
 | `GET /api/config/core_api` | core/assist/audio provider の実効設定を取得。保存済み secret は mask されます。 |
-| `POST /api/config/core_api` | 検証済み設定を merge し、影響する session を通知/再起動。UI が返した mask は新しい key として扱いません。 |
+| `POST /api/config/core_api` | 検証済み設定を merge し、影響する session を通知/再起動。UI が返した mask は新しい key として扱いません。この保存で provider またはアカウントを失う voice を使うキャラクターは、その voice が消去されます。他の voice はそのままです。`previewVoiceChanges: true` を付けると保存せず、該当するキャラクターを `voices_affected` で返します。 |
 | `GET /api/config/api_providers` | runtime provider catalog と frontend metadata を返します。 |
 | `GET /api/config/tts_mute` | 彼女の声がミュートかどうか（保存済みの `disableTts`）を `{ "success": true, "muted": bool }` で返します。 |
 | `POST /api/config/tts_mute` | `{ "muted": bool }` を `disableTts` として保存します。`POST /api/config/core_api` と違い、ページの再読み込みも session の終了も行いません。保存した値を返します。 |

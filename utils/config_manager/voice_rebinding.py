@@ -1,0 +1,154 @@
+"""Which characters lose their voice when ``core_config.json`` changes.
+
+A character's voice belongs to whoever speaks it: a cloned voice to the account
+(API key) it was registered with, a preset voice to the provider or endpoint
+serving it. Saving settings that leave that speaker alone must not touch the
+voice; saving settings that take it away leaves a voice that would fail or fall
+silent, so the caller clears it.
+
+The question is answered by asking the dispatch rules themselves
+(``utils.tts.provider_registry``) twice, once per config document, and comparing.
+Nothing is written, and no region probe is started: the settings page also asks
+this before the user has confirmed anything.
+"""
+from __future__ import annotations
+
+import copy
+from typing import TYPE_CHECKING, Any
+
+from utils.voice_config import read_legacy_voice_id
+
+if TYPE_CHECKING:
+    from . import ConfigManager
+
+_CORE_CONFIG_FILE = "core_config.json"
+
+# An imported voice whose account is not the configured one: starting it only reports an error.
+_UNAVAILABLE = ("unavailable",)
+
+
+def _manager_reading(manager: "ConfigManager", document: dict) -> "ConfigManager":
+    """A read-only stand-in for ``manager`` whose core_config.json is ``document``."""
+    from utils.config_manager import ConfigManager
+
+    view = copy.copy(manager)
+    other_files: dict[str, Any] = {}
+
+    def load_json_config(filename, default_value=None):
+        if filename == _CORE_CONFIG_FILE:
+            return copy.deepcopy(document)
+        if filename not in other_files:
+            other_files[filename] = manager.load_json_config(filename, default_value)
+        return other_files[filename]
+
+    view.load_json_config = load_json_config
+    view._read_core_config_file = lambda *, cached=True: copy.deepcopy(document)
+    # Building a snapshot normally records whether a free route is selected and may
+    # probe the region. Repeating the recorded answer keeps both from happening for
+    # a document that is not (or not yet) the real one.
+    view._config_needs_region = lambda config, hosts=None: ConfigManager._free_route_selected
+    view._check_non_mainland = lambda: bool(ConfigManager._region_cache)
+    return view
+
+
+class _Speakers:
+    """Who speaks each voice under one config document."""
+
+    def __init__(self, manager: "ConfigManager", document: dict):
+        self._document = document
+        self._view = _manager_reading(manager, document)
+        self._core_config = self._view.get_core_config()
+        realtime = self._view.get_model_api_config("realtime", _core_config=self._core_config)
+        self._core_api_type = realtime.get("api_type") or self._core_config.get("CORE_API_TYPE") or ""
+        self._realtime_url = realtime.get("base_url") or ""
+        self._voices = self._view.get_voices_for_current_api()
+
+    def speaker_of(self, voice_id: str) -> tuple | None:
+        """Comparable identity of the speaker; None when the session sets this voice aside."""
+        from utils.tts import provider_registry
+        from utils.tts.native_voice_registry import (
+            is_free_preset_voice_id,
+            resolve_native_voice_for_routing,
+        )
+
+        free_preset = is_free_preset_voice_id(voice_id)
+        if free_preset and self._core_api_type != "free":
+            return None  # Not an error: the session uses the default voice instead.
+        imported = self._view.get_imported_voice(voice_id, include_inactive=True)
+        if imported and imported.get("availability") != "available":
+            return _UNAVAILABLE
+
+        routed_id = imported["remote_voice_id"] if imported else voice_id
+        metadata = imported or self._voices.get(voice_id)
+        _, native = resolve_native_voice_for_routing(
+            self._core_api_type,
+            voice_id,
+            self._view.voice_id_exists_in_any_storage,
+            realtime_base_url=self._realtime_url,
+        )
+        provider = provider_registry.selected_provider(provider_registry.DispatchContext(
+            core_config=self._core_config,
+            cm=self._view,
+            voice_id=routed_id,
+            has_custom_voice=not native and not free_preset,
+            voice_meta_loader=lambda: metadata,
+        ))
+        # A cloned voice is only listed while the key it was registered with is configured,
+        # so its presence already stands for the account.
+        clone_of = str(metadata.get("provider") or "") if isinstance(metadata, dict) else ""
+        owner = provider.key if provider is not None else "core"
+        if clone_of:
+            return (owner, clone_of)
+        if provider is None:
+            return (owner, "", self._core_api_type)
+        if provider.kind != "local":
+            return (owner, "")
+        # A voice of a self-hosted service lives on that one server. Hosted services are not
+        # compared by address: the settings page may refill it without the account changing.
+        url = str(self._document.get(provider.url_field) or provider.default_url or "").strip().rstrip("/")
+        model = self._document.get(provider.model_field) if provider.editable_endpoint else ""
+        return (owner, "", url, str(model or provider.default_model or "").strip())
+
+
+def characters_losing_voice(
+    manager: "ConfigManager", old_document: dict, new_document: dict,
+) -> dict[str, str]:
+    """``{character name: voice_id}`` for every voice whose speaker the change takes away.
+
+    Both arguments are raw ``core_config.json`` documents. Two kinds are never reported:
+    a voice that did not work before either (this change did not break it, and the regular
+    ``cleanup_invalid_voice_ids`` pass judges it on its own), and a free preset voice off
+    the free service, which sessions set aside and pick up again on the way back.
+    """
+    from utils.config_manager import _is_default_yui_character, get_reserved
+    from utils.tts.native_voice_registry import is_free_preset_voice_id
+
+    characters = manager.load_characters()
+    # On the free service the current default YUI card gets its free voice back by itself
+    # (ensure_default_yui_voice_for_free_api), so reporting it would only be a false alarm.
+    rebound_by_itself = characters.get("当前猫娘") if new_document.get("coreApi") == "free" else None
+
+    voices: dict[str, str] = {}
+    for name, character in (characters.get("猫娘") or {}).items():
+        voice_id = read_legacy_voice_id(
+            get_reserved(character, "voice_id", default="", legacy_keys=("voice_id",))
+        )
+        if (
+            name == rebound_by_itself
+            and is_free_preset_voice_id(voice_id)
+            and _is_default_yui_character(name, character)
+        ):
+            continue
+        if voice_id:
+            voices[name] = voice_id
+    if not voices:
+        return {}
+
+    old = _Speakers(manager, old_document)
+    new = _Speakers(manager, new_document)
+    lost: dict[str, str] = {}
+    for name, voice_id in voices.items():
+        before, after = old.speaker_of(voice_id), new.speaker_of(voice_id)
+        if before not in (None, _UNAVAILABLE) and after not in (None, before):
+            lost[name] = voice_id
+    return lost

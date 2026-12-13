@@ -1,0 +1,359 @@
+"""Saving settings clears only the voices whose speaker that save takes away.
+
+Before this, every successful save of the AI service page cleared the voice of every
+character, whatever had been changed.
+"""
+from __future__ import annotations
+
+import asyncio
+from copy import deepcopy
+from types import SimpleNamespace
+
+import pytest
+
+import main_logic.tts_client  # noqa: F401 - registers the TTS providers
+from main_routers.config_router import core_config as core_config_router
+from utils.api_config_loader import get_free_voices
+from utils.config_manager import ConfigManager, get_config_manager, get_reserved, set_reserved
+from utils.config_manager.voice_rebinding import characters_losing_voice
+from utils.voice_config import read_legacy_voice_id
+
+pytestmark = pytest.mark.unit
+
+QWEN_KEY = "sk-qwen-00000001"
+FREE_VOICE = next(iter(get_free_voices().values()))
+CONFIG = {
+    "coreApi": "qwen",
+    "assistApi": "qwen",
+    "coreApiKey": QWEN_KEY,
+    "assistApiKeyQwen": QWEN_KEY,
+    "assistApiKeyMinimax": "mm-key-00000001",
+    "assistApiKeyElevenlabs": "el-key-00000001",
+    "assistApiKeyDoubaoTts": "db-key-00000001",
+    "assistApiKeyOpenai": "sk-openai-00000001",
+}
+CLONES = {
+    QWEN_KEY: {"cosyvoice-mine": {"provider": "cosyvoice"}},
+    "__MINIMAX__00000001": {"minimax-mine": {"provider": "minimax"}},
+    "__ELEVENLABS__00000001": {"eleven:mine": {"provider": "elevenlabs"}},
+    "__DOUBAO_TTS__00000001": {"S_mine": {"provider": "doubao_tts"}},
+}
+CLONE_VOICES = {
+    "Cosy": "cosyvoice-mine", "Mini": "minimax-mine", "Eleven": "eleven:mine", "Doubao": "S_mine",
+}
+VLLM = {
+    "enableCustomApi": True, "ttsModelProvider": "vllm_omni",
+    "ttsModelUrl": "http://127.0.0.1:8091/v1", "ttsModelId": "speech",
+}
+GSV = {
+    "enableCustomApi": True, "ttsModelProvider": "gptsovits", "ttsProvider": "gptsovits",
+    "ttsModelUrl": "http://127.0.0.1:9881",
+}
+
+
+@pytest.fixture
+def manager(clean_user_data_dir):
+    cm = get_config_manager("N.E.K.O")
+    cm.config_dir.mkdir(parents=True, exist_ok=True)
+    cm.save_voice_storage(CLONES)
+    return cm
+
+
+def _set_voices(cm, voices):
+    """Give the profile exactly these characters, each a copy of the bundled YUI card."""
+    characters = cm.load_characters()
+    template = next(iter(characters["猫娘"].values()))
+    characters["猫娘"] = {name: deepcopy(template) for name in voices}
+    for name, voice in voices.items():
+        set_reserved(characters["猫娘"][name], "voice_id", voice)
+    characters["当前猫娘"] = next(iter(voices))
+    cm.save_characters(characters)
+
+
+def _voices(cm):
+    return {
+        name: read_legacy_voice_id(
+            get_reserved(entry, "voice_id", default="", legacy_keys=("voice_id",))
+        )
+        for name, entry in cm.load_characters()["猫娘"].items()
+    }
+
+
+@pytest.mark.parametrize("change", [
+    {},
+    {"disableTts": True},
+    {"assistApi": "deepseek", "assistApiKeyDeepseek": "sk-deepseek"},
+    {"assistApiKeyOpenai": "sk-openai-changed"},
+    {"conversationModelProvider": "custom", "conversationModelId": "m", "conversationModelUrl": "http://127.0.0.1:1/v1"},
+    {"enableCustomApi": True},
+], ids=["nothing", "mute", "assist-provider", "other-key", "text-model", "custom-switch"])
+def test_a_save_that_leaves_the_speakers_alone_keeps_every_voice(manager, change):
+    _set_voices(manager, {**CLONE_VOICES, "Unused": FREE_VOICE})
+
+    assert characters_losing_voice(manager, CONFIG, {**CONFIG, **change}) == {}
+
+
+@pytest.mark.parametrize("field,owner", [
+    ("assistApiKeyMinimax", "Mini"),
+    ("assistApiKeyElevenlabs", "Eleven"),
+    ("assistApiKeyDoubaoTts", "Doubao"),
+])
+@pytest.mark.parametrize("value", ["another-account", ""], ids=["replaced", "removed"])
+def test_a_changed_key_takes_only_the_voices_of_that_account(manager, field, owner, value):
+    _set_voices(manager, CLONE_VOICES)
+
+    lost = characters_losing_voice(manager, CONFIG, {**CONFIG, field: value})
+
+    assert lost == {owner: CLONE_VOICES[owner]}
+
+
+def test_a_changed_core_key_takes_its_clones_but_not_the_providers_own_voices(manager):
+    _set_voices(manager, {**CLONE_VOICES, "Preset": "Cherry"})
+    changed = {**CONFIG, "coreApiKey": "sk-qwen-00000002", "assistApiKeyQwen": "sk-qwen-00000002"}
+
+    assert characters_losing_voice(manager, CONFIG, changed) == {"Cosy": "cosyvoice-mine"}
+
+
+def test_changing_the_core_provider_keeps_clones_whose_key_is_still_saved(manager):
+    _set_voices(manager, {**CLONE_VOICES, "Preset": "Cherry"})
+    changed = {**CONFIG, "coreApi": "gemini", "coreApiKey": "gm-key"}
+
+    assert characters_losing_voice(manager, CONFIG, changed) == {"Preset": "Cherry"}
+
+
+def test_a_free_voice_survives_leaving_the_free_service_and_coming_back(manager):
+    """Off the free service sessions set it aside and use the default voice, so nobody falls silent."""
+    _set_voices(manager, {**CLONE_VOICES, "Free": FREE_VOICE})
+    free = {**CONFIG, "coreApi": "free", "assistApi": "free", "coreApiKey": "free-access"}
+
+    assert characters_losing_voice(manager, free, CONFIG) == {}
+    assert characters_losing_voice(manager, CONFIG, free) == {}
+
+
+def test_a_speech_engine_picked_on_the_free_service_takes_the_free_voices(manager):
+    _set_voices(manager, {"Current": "", "Free": FREE_VOICE})
+    free = {**CONFIG, "coreApi": "free", "assistApi": "free", "coreApiKey": "free-access"}
+
+    assert characters_losing_voice(manager, free, {**free, **VLLM}) == {"Free": FREE_VOICE}
+
+
+def test_the_default_yui_card_is_not_warned_about_a_voice_it_gets_back_by_itself(manager):
+    _set_voices(manager, {"YUI": FREE_VOICE, "Other": FREE_VOICE})
+    free = {**CONFIG, "coreApi": "free", "assistApi": "free", "coreApiKey": "free-access"}
+
+    assert characters_losing_voice(manager, free, {**free, **GSV}) == {"Other": FREE_VOICE}
+
+
+def test_an_imported_voice_is_lost_with_its_account_but_not_reported_twice(manager, monkeypatch):
+    from utils.voice_management import providers
+
+    def adapter(_provider):
+        return SimpleNamespace(resolve_runtime=lambda cm, voice_data=None: SimpleNamespace(
+            scope_id="scope-" + cm.get_core_config()["ASSIST_API_KEY_MINIMAX"], api_key="key",
+        ))
+
+    monkeypatch.setattr(providers, "get_adapter", adapter)
+    manager.save_json_config("core_config.json", CONFIG)
+    ref, _, _ = manager.import_remote_voice(
+        "scope-mm-key-00000001", "minimax", "remote-id", {"prefix": "Voice"},
+    )
+    _set_voices(manager, {"Imported": ref})
+    moved = {**CONFIG, "assistApiKeyMinimax": "another-account"}
+
+    assert characters_losing_voice(manager, CONFIG, {**CONFIG, "disableTts": True}) == {}
+    assert characters_losing_voice(manager, CONFIG, moved) == {"Imported": ref}
+    assert characters_losing_voice(manager, moved, {**moved, "disableTts": True}) == {}
+
+
+@pytest.mark.parametrize("engine", [VLLM, GSV], ids=["vllm", "gptsovits"])
+def test_switching_the_speech_engine_takes_every_voice_it_would_speak_instead(manager, engine):
+    """The engine would be handed voice names it does not know."""
+    _set_voices(manager, CLONE_VOICES)
+
+    assert characters_losing_voice(manager, CONFIG, {**CONFIG, **engine}) == CLONE_VOICES
+
+
+@pytest.mark.parametrize("engine,voice", [(VLLM, "anna"), (GSV, "gsv:anna")], ids=["vllm", "gptsovits"])
+def test_a_self_hosted_voice_lives_on_its_endpoint(manager, engine, voice):
+    _set_voices(manager, {"Local": voice})
+    before = {**CONFIG, **engine}
+
+    assert characters_losing_voice(manager, before, {**before, "ttsModelUrl": before["ttsModelUrl"] + "/"}) == {}
+    assert characters_losing_voice(manager, before, {**before, "assistApiKeyMinimax": "another"}) == {}
+    moved = {**before, "ttsModelUrl": "http://192.0.2.1:9000/v1"}
+    assert characters_losing_voice(manager, before, moved) == {"Local": voice}
+    assert characters_losing_voice(manager, before, CONFIG) == {"Local": voice}
+
+
+@pytest.mark.parametrize("engine,voice,moved", [
+    ({"ttsModelProvider": "qwen_token_plan", "assistApiKeyQwenTokenPlan": "tp-key"}, "Cherry", {}),
+    ({"enableCustomApi": True, "ttsModelProvider": "custom", "ttsModelId": "tts-1", "ttsVoiceId": "alloy",
+      "ttsModelUrl": "http://127.0.0.1:8000/v1"}, "alloy", {"ttsModelId": "tts-1-hd"}),
+], ids=["token-plan", "custom"])
+def test_a_refilled_address_keeps_the_voice_the_service_still_answers_for(manager, engine, voice, moved):
+    _set_voices(manager, {"Preset": voice})
+    before = {**CONFIG, **engine}
+
+    after = {**before, "ttsModelUrl": "https://elsewhere.example/v1", **moved}
+
+    assert characters_losing_voice(manager, before, after) == {}
+
+
+def test_the_custom_service_answers_only_for_the_voice_set_on_the_page(manager):
+    _set_voices(manager, {"Pinned": "alloy"})
+    before = {
+        **CONFIG, "enableCustomApi": True, "ttsModelProvider": "custom", "ttsModelId": "tts-1",
+        "ttsModelUrl": "http://127.0.0.1:8000/v1", "ttsVoiceId": "alloy",
+    }
+
+    assert characters_losing_voice(manager, before, {**before, "ttsVoiceId": "echo"}) == {"Pinned": "alloy"}
+
+
+@pytest.mark.parametrize("provider,picked,key_field,bucket,voice", [
+    ("doubao_tts", {"ttsModelProvider": "doubao_tts"}, "assistApiKeyDoubaoTts", "__DOUBAO_TTS__", "S_mine"),
+    ("mimo", {"assistApi": "mimo"}, "assistApiKeyMimo", "__MIMO__", "mimo-mine"),
+])
+def test_an_account_voice_is_lost_even_when_its_provider_stays_selected(
+    manager, provider, picked, key_field, bucket, voice,
+):
+    """Picked as the speech provider it keeps answering, but no longer with this clone."""
+    manager.save_voice_storage({bucket + "00000001": {voice: {"provider": provider}}})
+    _set_voices(manager, {"Clone": voice})
+    before = {**CONFIG, **picked, key_field: "account-00000001"}
+
+    assert characters_losing_voice(manager, before, {**before, "disableTts": True}) == {}
+    assert characters_losing_voice(manager, before, {**before, key_field: "another-account"}) == {"Clone": voice}
+
+
+def test_asking_neither_probes_the_region_nor_touches_shared_state(manager, monkeypatch):
+    _set_voices(manager, {"Free": FREE_VOICE})
+    touched = []
+    for name in ("_ensure_ip_probe_started", "_kick_ip_probe", "_check_steam_non_mainland"):
+        monkeypatch.setattr(ConfigManager, name, lambda *a, _n=name, **k: touched.append(_n))
+    monkeypatch.setattr(ConfigManager, "_free_route_selected", False)
+    before = {p.name: p.read_bytes() for p in manager.config_dir.iterdir() if p.is_file()}
+    free = {"coreApi": "free", "assistApi": "free", "coreApiKey": "free-access"}
+
+    characters_losing_voice(manager, CONFIG, free)
+
+    assert touched == []
+    assert ConfigManager._free_route_selected is False
+    assert before == {p.name: p.read_bytes() for p in manager.config_dir.iterdir() if p.is_file()}
+
+
+# ---------------------------------------------------------------------------
+# The save route
+# ---------------------------------------------------------------------------
+
+
+class _Request:
+    def __init__(self, payload):
+        from starlette.datastructures import Headers
+        from main_routers.system_router._shared import AUTOSTART_CSRF_TOKEN
+
+        self._payload = payload
+        self.method = "POST"
+        self.base_url = "http://testserver/"
+        self.url = SimpleNamespace(path="/api/config/core_api")
+        self.headers = Headers({
+            "content-type": "application/json",
+            "origin": "http://testserver",
+            "x-csrf-token": AUTOSTART_CSRF_TOKEN,
+        })
+
+    async def json(self):
+        return self._payload
+
+
+@pytest.fixture
+def save(manager, monkeypatch):
+    """POST a body to the save route; no network, no sessions, the real reload cleanup."""
+    import httpx
+
+    class _NoNetwork:
+        def __init__(self, **_kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_exc):
+            return False
+
+        async def post(self, *_args, **_kwargs):
+            return SimpleNamespace(is_success=True)
+
+    async def reload_characters():
+        manager.cleanup_invalid_voice_ids()
+
+    async def no_resolve(*_args, **_kwargs):
+        return None
+
+    monkeypatch.setattr(httpx, "AsyncClient", _NoNetwork)
+    monkeypatch.setattr(core_config_router, "get_session_manager", dict)
+    monkeypatch.setattr(core_config_router, "get_initialize_character_data", lambda: reload_characters)
+    monkeypatch.setattr(core_config_router, "_auto_resolve_provider_urls_for_save", no_resolve)
+    monkeypatch.setattr(core_config_router, "_core_api_save_lock", asyncio.Lock())
+    manager.save_json_config("core_config.json", CONFIG)
+
+    async def post(**change):
+        return await core_config_router.update_core_config(_Request({
+            "coreApi": "qwen", "assistApi": "qwen", "coreApiKey": QWEN_KEY, **change,
+        }))
+
+    return post
+
+
+@pytest.mark.asyncio
+async def test_saving_an_unrelated_setting_keeps_the_voices(manager, save):
+    _set_voices(manager, CLONE_VOICES)
+
+    assert (await save(disableTts=True))["success"] is True
+
+    assert manager.load_json_config("core_config.json")["disableTts"] is True
+    assert _voices(manager) == CLONE_VOICES
+
+
+@pytest.mark.asyncio
+async def test_saving_a_new_key_clears_only_that_accounts_voices(manager, save):
+    _set_voices(manager, CLONE_VOICES)
+
+    assert (await save(assistApiKeyElevenlabs="another-account"))["success"] is True
+
+    assert _voices(manager) == {**CLONE_VOICES, "Eleven": ""}
+
+
+@pytest.mark.asyncio
+async def test_preview_names_the_characters_and_saves_nothing(manager, save):
+    _set_voices(manager, CLONE_VOICES)
+    before = manager.load_json_config("core_config.json")
+
+    result = await save(assistApiKeyMinimax="another-account", previewVoiceChanges=True)
+
+    assert result == {"success": True, "voices_affected": ["Mini"]}
+    assert manager.load_json_config("core_config.json") == before
+    assert _voices(manager) == CLONE_VOICES
+
+
+@pytest.mark.asyncio
+async def test_a_voice_changed_after_it_was_judged_is_left_alone(manager):
+    _set_voices(manager, {"Mini": "eleven:mine"})
+
+    await core_config_router._clear_lost_voices(manager, {"Mini": "minimax-mine", "Deleted": "x"})
+
+    assert _voices(manager) == {"Mini": "eleven:mine"}
+
+
+@pytest.mark.asyncio
+async def test_a_failed_check_still_saves_and_keeps_the_voices(manager, save, monkeypatch):
+    _set_voices(manager, CLONE_VOICES)
+
+    def broken(*_args):
+        raise RuntimeError("https://example.invalid?key=secret")
+
+    monkeypatch.setattr(core_config_router, "_characters_losing_voice", broken)
+
+    assert (await save(disableTts=True, previewVoiceChanges=True))["success"] is False
+    assert "disableTts" not in manager.load_json_config("core_config.json")
+    assert (await save(disableTts=True))["success"] is True
+    assert _voices(manager) == CLONE_VOICES
