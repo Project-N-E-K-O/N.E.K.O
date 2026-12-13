@@ -1929,6 +1929,51 @@ def test_visit_sheet_asks_in_place_before_it_clears_or_blocks(
 
 
 @pytest.mark.frontend
+@pytest.mark.parametrize(("what", "left"), [("one", 3), ("all", 3), ("everyone", 0)])
+def test_visit_clear_that_comes_back_late_touches_only_the_list_it_was_about(
+    mock_page: Page, running_server: str, seed_memory_file, what: str, left: int,
+):
+    """Another role is picked while the clearing is on its way, and her list cannot be read again afterwards."""
+    world = _visit_world()
+    _install_ready_memory_browser_routes(
+        mock_page, seed_memory_file, recent_files=["recent_测试猫娘.json", "recent_另一位.json"], current_catgirl="测试猫娘",
+    )
+    _install_visit_routes(mock_page, world)
+    mock_page.goto(f"{running_server}/memory_browser")
+    expect(mock_page.locator("#memory-visit-trigger")).to_be_enabled(timeout=10000)
+    _open_auxiliary_panel(mock_page, "visit")
+    sheet = mock_page.locator("#memory-visit-panel")
+    people = sheet.locator("#memory-visit-peers > li")
+    expect(people).to_have_count(3)
+    held: list = []
+    mock_page.route("**/api/visit/memory/forget*", lambda route: held.append(route))
+    if what == "one":
+        people.first.locator(".memory-visit-person").click()
+        people.first.get_by_role("button", name="清除这个人").click()
+    else:
+        sheet.locator("#memory-visit-forget-all").click()
+        if what == "everyone":
+            sheet.locator("#memory-visit-forget-all-confirm .nk-check").click()
+    sheet.get_by_role("button", name="确认清除").click()
+    _wait_until(mock_page, lambda: held)
+    assert _request_json(held[0]).get("catgirl") == (None if what == "everyone" else "测试猫娘")
+
+    mock_page.keyboard.press("Escape")
+    expect(sheet).to_be_hidden()
+    _open_role_list(mock_page)
+    mock_page.locator("#memory-file-list .cat-btn", has_text="另一位").click()
+    expect(mock_page.locator("#memory-compact-current-role-name")).to_have_text("另一位")
+    _open_auxiliary_panel(mock_page, "visit")
+    expect(people).to_have_count(3)
+    asked = [call[1] for call in world["calls"]].count("memory/peers")
+    world["fail"]["memory/peers"] = [(503, {"code": "unavailable"})]
+    held[0].fulfill(json={"ok": True, "forgotten": 1})
+    _wait_until(mock_page, lambda: [call[1] for call in world["calls"]].count("memory/peers") > asked)
+    mock_page.wait_for_timeout(150)
+    expect(people).to_have_count(left)
+
+
+@pytest.mark.frontend
 def test_visit_sheet_clears_everything_only_for_this_character_unless_told_otherwise(
     mock_page: Page, running_server: str, seed_memory_file,
 ):
@@ -2083,10 +2128,17 @@ def test_visit_transcript_reads_line_by_line_and_returns_to_its_row(
     # The contents still point at "visits"; the list itself is out of sight.
     expect(_sheet_toc(mock_page, "visit", "sessions")).to_have_attribute("aria-current", "true")
     expect(opener).to_be_hidden()
-    facts = sheet.locator("#memory-visit-details-summary > span")
+    facts = sheet.locator("#memory-visit-details-summary > *")
     expect(facts).to_have_count(4)
     assert facts.all_inner_texts() == ["2月8日 21:10", "聊了 18 分 47 秒", "扣掉 19 分钟免费时长", "语音 41 次"]
     expect(facts.nth(3)).to_have_attribute("title", "文字读入 48210、写出 3964，语音 41 次（2380 字）")
+    # the same without a pointer: the keyboard reaches it, and it writes itself out
+    usage = sheet.locator("#memory-visit-details-summary").get_by_role("button")
+    usage.focus()
+    for key, text, wide in (("Enter", "文字读入 48210、写出 3964，语音 41 次（2380 字）", "true"), ("Space", "语音 41 次", "false")):
+        usage.press(key)
+        expect(usage).to_have_text(text)
+        expect(usage).to_have_attribute("aria-expanded", wide)
 
     lines = sheet.locator("#memory-visit-details-lines > .memory-visit-line")
     expect(lines).to_have_count(6)
@@ -14217,7 +14269,11 @@ def test_memory_browser_lineage_forgets_one_source_at_a_time(
         if stories["on"]:
             stories["parked"].append(route)
         else:
-            route.fulfill(json=_lineage_story(facts=sources))
+            story = _lineage_story(facts=sources)
+            if parse_qs(urlparse(route.request.url).query)["entry_id"] != ["prom_1"]:
+                story["target"].update(id="rel_1", entity="relationship", text="约定每周五晚上一起看电影")
+                story["steps"]["facts"] = [dict(sources[0], id="root_film", text="说好一起看电影")]
+            route.fulfill(json=story)
 
     mock_page.route("**/api/memory/lineage/**", tell)
     mock_page.goto(f"{running_server}/memory_browser?tab=profile")
@@ -14344,6 +14400,7 @@ def test_memory_browser_lineage_forgets_one_source_at_a_time(
     _open_profile_list(mock_page, "relationship")
     open_story(_expand_profile_row(mock_page, "约定每周五晚上一起看电影"))
     expect(drawer.locator(".lineage-fact")).to_have_count(1)
+    expect(drawer.locator(".lineage-fact")).to_contain_text("说好一起看电影")
     # the same words were said a moment ago: wait until they are gone, so that the next ones come from this answer
     said = mock_page.locator("#memory-profile-toast-slot .memory-profile-toast")
     expect(said).to_have_count(0)
@@ -15293,6 +15350,64 @@ def test_recent_line_typed_back_is_the_line_of_the_file_again(mock_page: Page, r
 
 
 @pytest.mark.frontend
+@pytest.mark.parametrize("saved", [True, False])
+def test_recent_line_typed_back_while_it_is_being_saved_is_a_change_again(
+    mock_page: Page, running_server: str, seed_memory_file: Path, saved: bool,
+):
+    """The file will hold what was sent off, so the old words are unsaved ones, unless that saving fails."""
+    rows = [*RECENT_TALK, {"type": "ai", "data": {"content": "没有写时间的一句"}}]
+    _open_recent_talk(mock_page, running_server, seed_memory_file, rows)
+    held: list = []
+    mock_page.route("**/api/memory/recent_file/save", lambda route: held.append(route))
+    line = mock_page.locator(RECENT_LINES).last
+
+    def write(text: str) -> None:
+        line.locator(".chat-bubble").dblclick()
+        mock_page.locator(".chat-bubble-inline-input").fill(text)
+        mock_page.keyboard.press("Control+Enter")
+        expect(line.locator(".chat-bubble")).to_have_text(text)
+
+    write("改成了别的")
+    mock_page.locator("#save-memory-btn").click()
+    _wait_until(mock_page, lambda: held)
+    write("没有写时间的一句")
+    assert mock_page.evaluate("window._memoryHasUnsavedChanges") is True
+    held[0].fulfill(json={"success": True, "need_refresh": False, "fingerprint": "fp1", "identity_token": "token"} if saved
+                    else {"success": False, "error": "写不进去"})
+    expect(mock_page.locator("#memory-save-bar")).to_have_attribute("aria-busy", "false")
+    _unsaved(mock_page, 1 if saved else 0)
+
+
+@pytest.mark.frontend
+def test_recent_day_that_comes_twice_does_not_slide_from_the_place_of_the_other(
+    mock_page: Page, running_server: str, seed_memory_file: Path,
+):
+    rows = [{"type": "ai", "data": {"content": f"[{stamp}] {text}"}} for stamp, text in (
+        ("20261209 Wed 09:00", "第一句"), ("20261210 Thu 09:00", "第二句"), ("20261211 Fri 09:00", "第三句"),
+        ("20261211 Fri 09:01", "第四句"), ("20261210 Thu 09:02", "第五句"), ("20261210 Thu 09:03", "第六句"),
+    )]
+    mock_page.add_init_script("""(() => {
+        const play = Element.prototype.animate;
+        window.__slid = [];
+        Element.prototype.animate = function (...args) {
+            const key = this.getAttribute('data-chat-row-key');
+            if (key && String(args[0]?.[0]?.transform).startsWith('translateY')) window.__slid.push(key);
+            return play.apply(this, args);
+        };
+    })()""")
+    _open_recent_talk(mock_page, running_server, seed_memory_file, rows)
+    days = mock_page.locator("#memory-chat-edit .recent-day")
+    expect(days).to_have_text(["12月9日 周三", "12月10日 周四", "12月11日 周五", "12月10日 周四"])
+    _line_action(mock_page, mock_page.locator(RECENT_LINES).nth(2), "delete-btn").click()
+    expect(mock_page.locator(RECENT_LINES)).to_have_count(5)
+    mock_page.wait_for_function("window.__slid.length > 0")
+    _settle_animations(mock_page.locator("#memory-chat-edit"))
+    twice = days.nth(1).get_attribute("data-chat-row-key")
+    assert twice and twice == days.nth(3).get_attribute("data-chat-row-key")
+    assert twice not in mock_page.evaluate("window.__slid")
+
+
+@pytest.mark.frontend
 def test_recent_memo_can_be_written_where_there_was_none(mock_page: Page, running_server: str, seed_memory_file: Path):
     saves = _open_recent_talk(mock_page, running_server, seed_memory_file, [])
     note = mock_page.locator(RECENT_NOTE)
@@ -15838,7 +15953,10 @@ def test_history_reads_on_from_a_picked_day_without_skipping_what_lies_inside_it
 
 
 @pytest.mark.frontend
-def test_history_completes_a_day_that_looked_complete(mock_page: Page, running_server: str, seed_memory_file: Path):
+@pytest.mark.parametrize("missing", ["2026-12-05", "2026-12-04"])
+def test_history_completes_a_day_that_looked_complete(
+    mock_page: Page, running_server: str, seed_memory_file: Path, missing: str,
+):
     """The interleaving can show only after a day was drawn: its number of lines is then wrong until it is read whole."""
     _install_ready_memory_browser_routes(mock_page, seed_memory_file)
     rows = [
@@ -15852,7 +15970,8 @@ def test_history_completes_a_day_that_looked_complete(mock_page: Page, running_s
     assert _toc(mock_page)[:3] == ["2026年12月", "2026-12-05 5", "2026-12-04"]
     # It cannot be read whole yet: what is there stays readable, but is not given out as all of it.
     server["hold"] = lambda query: False
-    server["fail"] = lambda query: query.get("day") == "2026-12-05"
+    # (the same when its own answer came, and only the one for the next day did not)
+    server["fail"] = lambda query: query.get("day") == missing
     for route, query in server["held"]:
         server["answer"](route, query)
     retry = mock_page.locator(f"{HISTORY} .history-scroll > .history-status").get_by_role("button", name="重试")
@@ -15866,6 +15985,69 @@ def test_history_completes_a_day_that_looked_complete(mock_page: Page, running_s
     assert _toc(mock_page)[:4] == ["2026年12月", "2026-12-09 450", "2026-12-05 65", "2026-12-04 120"]
     # the local lines of that day are far down and were not reached yet
     assert all(int(query.get("cursor", "999")) > 160 for query in server["requests"] if "day" not in query)
+
+
+@pytest.mark.frontend
+@pytest.mark.parametrize("then", [None, "2026-11-20"])
+def test_history_goes_to_the_day_asked_for_last(mock_page: Page, running_server: str, seed_memory_file: Path, then: str | None):
+    """A day still being read is gone to as soon as it is complete, unless another one was picked in the meantime."""
+    _install_ready_memory_browser_routes(mock_page, seed_memory_file)
+    rows = _history_days(("2026-09-01", 10), ("2026-10-02", 90), ("2026-11-20", 230), ("2026-12-08", 40), ("2026-12-09", 12))
+    rows.append(_history_row(383, "user", "", "一句没有时间的话"))
+    server = _serve_history(mock_page, {"测试猫娘": rows})
+    server["hold"] = lambda query: query.get("cursor") == "84"
+    _open_history(mock_page, running_server)
+    expect(mock_page.locator(HISTORY_CHAPTERS)).to_have_count(3)
+    # lines without a day are complete only at the very end; until then nothing offers a way to them
+    assert _toc(mock_page)[-2:] == ["2026-10-02", "继续往前翻"]
+    mock_page.locator(f"{HISTORY_DAYS}[data-day='2026-10-02']").click()
+    _wait_until(mock_page, lambda: server["held"])
+    if then:
+        mock_page.locator(f"{HISTORY_DAYS}[data-day='{then}']").click()
+        expect(_current_day(mock_page)).to_have_attribute("data-day", then)
+    server["hold"] = lambda query: False
+    for route, query in server["held"]:
+        server["answer"](route, query)
+    expect(mock_page.locator(HISTORY_CHAPTERS)).to_have_count(6)
+    expect(mock_page.locator(HISTORY_CHAPTERS).last.locator("h2")).to_have_text("没有写日子的话")
+    mock_page.wait_for_timeout(150)
+    expect(_current_day(mock_page)).to_have_attribute("data-day", then or "2026-10-02")
+
+
+@pytest.mark.frontend
+def test_history_goes_on_with_what_is_under_way(mock_page: Page, running_server: str, seed_memory_file: Path):
+    """Pressing the tab one is on changes nothing; leaving it and coming back asks for everything that was cut off."""
+    _install_ready_memory_browser_routes(mock_page, seed_memory_file)
+    rows = _history_days(("2026-06-30", 45), *[(f"2026-08-{day:02d}", 60) for day in range(1, 11)], ("2026-12-09", 12))
+    server = _serve_history(mock_page, {"测试猫娘": rows})
+    # so high that a first page of hits leaves nothing to scroll
+    mock_page.set_viewport_size({"width": 1240, "height": 4200})
+    _open_history(mock_page, running_server)
+    tab = mock_page.locator("#memory-tab-history")
+
+    server["hold"] = lambda query: query.get("day") == "2026-06-30"
+    mock_page.locator("#memory-history-jump-btn").click()
+    for _ in range(6):
+        mock_page.keyboard.press("PageUp")
+    mock_page.locator("#memory-history-calendar [data-date='2026-06-30']").click()
+    _wait_until(mock_page, lambda: server["held"])
+    tab.click()
+    server["hold"] = lambda query: False
+    for route, query in server["held"]:
+        server["answer"](route, query)
+    expect(_current_day(mock_page)).to_have_attribute("data-day", "2026-06-30")
+    expect(mock_page.locator(HISTORY_CHAPTERS)).to_have_count(1)
+
+    server["held"].clear()
+    server["hold"] = lambda query: "anchor" in query or ("q" in query and "cursor" in query)
+    _search_history(mock_page, "2026-06-30")
+    expect(mock_page.locator(HISTORY_HITS)).to_have_count(30)
+    _wait_until(mock_page, lambda: len(server["held"]) == 2)
+    mock_page.locator("#memory-tab-recent").click()
+    server["hold"] = lambda query: False
+    tab.click()
+    expect(mock_page.locator(HISTORY_HITS)).to_have_count(45)
+    expect(mock_page.locator(f"{HISTORY_CONTEXT} [data-history-id]").first).to_be_visible()
 
 
 @pytest.mark.frontend

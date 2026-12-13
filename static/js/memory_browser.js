@@ -1100,7 +1100,10 @@
         if (result && result.status === 200 && result.payload.ok === true) {
             setVisitStatus('memory-visit-status', visitText('forgetPersonDone', '已清除她对这个人的串门记忆（只清本机）'), 'success');
             // 已经清掉的人先从手上的名单里拿走：重取没成时也不能还列着他
-            dropVisitPeers(function (listed) { return listed.peer_uid === peer.peer_uid; });
+            // （等结果的这一会儿可能换了角色：名单已经是另一位的了，不动它）
+            if (action.catgirl === visitMemoryState.catgirl) {
+                dropVisitPeers(function (listed) { return listed.peer_uid === peer.peer_uid; });
+            }
         } else {
             setVisitStatus('memory-visit-status', visitErrorText(result), 'error');
         }
@@ -1124,7 +1127,7 @@
         if (result && result.status === 200 && result.payload.ok === true) {
             setVisitStatus('memory-visit-status', visitText('forgetAllDone', '已清除 {{count}} 人的串门记忆（只清本机）',
                 { count: visitCount(result.payload.forgotten) }), 'success');
-            dropVisitPeers(function () { return true; });
+            if (!catgirl || catgirl === visitMemoryState.catgirl) dropVisitPeers(function () { return true; });
         } else {
             setVisitStatus('memory-visit-status', visitErrorText(result), 'error');
         }
@@ -1697,13 +1700,21 @@
             summary.appendChild(createVisitElement('span', '', visitText('detailsUsagePending', '用量等本机记录上传后才看得到')));
             return;
         }
-        // 语音次数写出来，文字的读入、写出这些细数收进提示
-        const voice = createVisitElement('span', '', visitText('detailsVoice', '语音 {{count}} 次', { count: visitCount(usage.tts_requests) }));
+        // 平时只写语音次数；点一下（键盘、触屏也行）换成全的，连文字的读入、写出
+        const brief = visitText('detailsVoice', '语音 {{count}} 次', { count: visitCount(usage.tts_requests) });
+        const voice = createVisitElement('button', 'memory-visit-usage', brief);
+        voice.type = 'button';
+        voice.setAttribute('aria-expanded', 'false');
         voice.title = visitText('detailsUsageValue', '文字读入 {{input}}、写出 {{output}}，语音 {{tts}} 次（{{chars}} 字）', {
             input: visitCount(usage.llm_input_tokens),
             output: visitCount(usage.llm_output_tokens),
             tts: visitCount(usage.tts_requests),
             chars: visitCount(usage.tts_chars)
+        });
+        voice.addEventListener('click', function () {
+            const open = voice.getAttribute('aria-expanded') !== 'true';
+            voice.setAttribute('aria-expanded', open ? 'true' : 'false');
+            voice.textContent = open ? voice.title : brief;
         });
         summary.appendChild(voice);
     }
@@ -4782,7 +4793,9 @@
         const positions = new Map();
         document.querySelectorAll('#memory-chat-edit [data-chat-row-key]').forEach(item => {
             if (excluded.has(item)) return;
-            positions.set(item.getAttribute('data-chat-row-key'), item.getBoundingClientRect().top);
+            const key = item.getAttribute('data-chat-row-key');
+            // 日子来回交错时，同一天的标题不止一个，分不清谁是谁：这几个不参加补位的动画
+            positions.set(key, positions.has(key) ? null : item.getBoundingClientRect().top);
         });
         return positions;
     }
@@ -4792,7 +4805,7 @@
         const animations = [];
         document.querySelectorAll('#memory-chat-edit [data-chat-row-key]').forEach(item => {
             const key = item.getAttribute('data-chat-row-key');
-            if (!previousPositions.has(key)) return;
+            if (!Number.isFinite(previousPositions.get(key))) return;
             const deltaY = previousPositions.get(key) - item.getBoundingClientRect().top;
             if (Math.abs(deltaY) < 0.5) return;
             item.classList.add('is-reflowing');
@@ -5694,6 +5707,8 @@
     let recentPointerDown = false;
     // 每一条在文件里的原文。「有几处改动」对着它数，改回原样就不算
     let recentBaseline = new Map();
+    // 正在存的那一份是什么字（{ selection, texts }），没在存就是 null
+    let recentSubmitted = null;
     let recentEdit = null;
     let recentMemoEdit = null;
     let recentOlderFolded = false;
@@ -5802,9 +5817,16 @@
 
     // 改过的一句、删掉的一句、备忘录的两段，各算一处。
     function countRecentChanges() {
+        const count = countChangesSince(recentBaseline);
+        // 正存着的时候又改回了原样：存成以后文件里是交出去的那一份，和它不一样，就还是没保存的改动
+        if (count || !recentSubmitted || recentSubmitted.selection !== memoryFileRequestId) return count;
+        return countChangesSince(recentSubmitted.texts);
+    }
+
+    function countChangesSince(baseline) {
         const current = new Set(chatData);
         let count = 0;
-        recentBaseline.forEach(function (text, msg) {
+        baseline.forEach(function (text, msg) {
             if (!current.has(msg)) {
                 count += 1;
             } else if (msg.text !== text) {
@@ -5813,7 +5835,7 @@
         });
         // 原来没有备忘录、这次新写的
         chatData.forEach(function (msg) {
-            if (recentBaseline.has(msg)) return;
+            if (baseline.has(msg)) return;
             count += countMemoChanges({ body: '', older: '' }, recentMemoParts(msg.text));
         });
         return count;
@@ -7232,6 +7254,9 @@
         } finally {
             if (memorySaveInFlight === activeSave) {
                 memorySaveInFlight = null;
+                // 存成了就对着新的原样数，没存成文件还是老样子
+                recentSubmitted = null;
+                syncRecentDirty();
             }
             paintRecentSaving();
         }
@@ -7259,6 +7284,7 @@
         const savedRows = chatData.slice();
         // 这一次交出去的每一条是什么字：存成了以后，「有几处改动」就对着它数
         const savedTexts = new Map(chatData.map(msg => [msg, msg.text]));
+        recentSubmitted = { selection: saveSelectionId, texts: savedTexts };
         const saveChat = chatData.map(msg => {
             const saved = { ...msg };
             // 时间和剧目名只拿来看，不写回文件

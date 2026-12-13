@@ -1036,6 +1036,24 @@ button.memory-habitual-row:hover .memory-sheet-phrase {
     letter-spacing: var(--nk-type-note-track);
 }
 
+/* 用量那一格：点一下写全。看着还是这一行里的字，底下一条点线说明它能点 */
+.memory-visit-usage {
+    padding: 0;
+    border: 0;
+    background: none;
+    color: inherit;
+    font: inherit;
+    letter-spacing: inherit;
+    text-align: start;
+    text-decoration: underline dotted 1px;
+    text-underline-offset: 3px;
+    cursor: pointer;
+}
+
+.memory-visit-usage:hover {
+    color: var(--nk-hover-ink, var(--nk-primary-ink));
+}
+
 .memory-visit-details-notice {
     display: flex;
     flex-wrap: wrap;

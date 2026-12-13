@@ -384,6 +384,8 @@
                     if (touched.size) drawChapters(target, Array.from(touched));
                 }
                 const ready = [];
+                // 这一趟单独取全了的。和它的句子一起算数：后面哪一天没取成，前面的不能先标成「全了」却还摆着旧的几句
+                const full = new Set();
                 // 先后对不上是刚发现的话，之前当成翻完了画出来的那几天也未必全，一起补齐
                 const unsure = !target.mixed ? [] : Array.from(target.days.keys()).filter(function (day) {
                     return day && !target.whole.has(day);
@@ -391,7 +393,7 @@
                 for (const day of new Set(unsure.concat(Array.from(target.pending.keys())))) {
                     if (target.mixed && day) {
                         target.pending.set(day, await askWholeDay(day, target.role, controller.signal));
-                        target.whole.add(day);
+                        full.add(day);
                         ready.push(day);
                     } else if (target.done || (day && day !== target.tail)) {
                         ready.push(day);
@@ -400,6 +402,7 @@
                 ready.forEach(function (day) {
                     target.days.set(day, target.pending.get(day));
                     target.pending.delete(day);
+                    if (full.has(day)) target.whole.add(day);
                     if (day) visitedDays.add(day);
                 });
                 target.ended = target.done && !target.pending.size;
@@ -791,7 +794,8 @@
     function paintToc() {
         const list = refs.toc;
         const holder = list.contains(document.activeElement) ? document.activeElement.closest('[data-toc]') : null;
-        const days = Array.from(new Set(Array.from(feed.days.keys()).concat(Array.from(feed.pending.keys())))).sort(compareDays);
+        // 没写日子的那几句要翻到头才凑得齐，凑齐之前不列：列了也点不到
+        const days = Array.from(new Set(Array.from(feed.days.keys()).concat(Array.from(feed.pending.keys()).filter(Boolean)))).sort(compareDays);
         const nodes = [];
         if (feed.from && days.length) {
             const latest = link(htr('backToLatest', '回到最近'), backToLatest, 'history-latest');
@@ -889,6 +893,8 @@
             }
             return;
         }
+        // 到了：先前点过、还在等着取全的那一天不再作数，别等它来了又把人带走
+        feed.wanted = '';
         const row = rowId ? chapter.querySelector('[data-history-id="' + rowId + '"]') : null;
         const scroller = refs.dayScroll;
         const gap = row ? Math.max(0, (scroller.clientHeight - row.offsetHeight) / 3) : 20;
@@ -1510,14 +1516,15 @@
     function resume() {
         if (!canRead()) return;
         if (!search) {
-            if (jump && !jump.error) jump = null;
             paintDays();
             readOnIfNear();
             return;
         }
         if (!search.ended && !search.entries.length) moreHits();
-        else if (search.context && !search.context.rows && !search.context.error) selectHit(search.selectedId);
-        else moreHitsIfNear();
+        else {
+            if (search.context && !search.context.rows && !search.context.error) selectHit(search.selectedId);
+            moreHitsIfNear();
+        }
     }
 
     function handleTabChanged(tab) {
