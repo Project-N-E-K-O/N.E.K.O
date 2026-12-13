@@ -125,6 +125,8 @@ function buildApiSettingsHarness({
     register('key-book-toggle-btn', 'BUTTON');
     register('tts-clone-providers-hint-text', 'SPAN');
     register('tts-clone-providers-keybook-btn', 'BUTTON');
+    const useMimoTokenPlan = register('useMimoTokenPlan', 'INPUT');
+    useMimoTokenPlan.checked = false;
     register('mimoTokenPlanKeyInput', 'INPUT');
 
     const defaultRegistry = apiKeyRegistry || {
@@ -197,6 +199,7 @@ function buildApiSettingsHarness({
         String,
         Boolean,
         MIMO_TOKEN_PLAN_PROVIDER_KEY: 'mimo_token_plan',
+        MIMO_ACTIVE_PROVIDER_KEY: 'mimo_active',
         MODEL_TYPES,
         MODEL_DEFAULT_PROVIDER: { conversation: 'follow_assist', tts: 'follow_assist' },
         FOLLOW_OPTIONS_BY_TYPE: {},
@@ -254,6 +257,7 @@ function buildApiSettingsHarness({
     };
 
     const snippets = [
+        sliceBetween(API_SETTINGS_JS, 'function isMimoAssistSelected(', 'function getMimoTokenPlanUrl('),
         sliceBetween(API_SETTINGS_JS, 'function isProviderRestricted(', 'const statusHideTimers'),
         sliceBetween(API_SETTINGS_JS, 'let _pendingKeyBookFocus =', 'function syncKeyFromBook('),
         sliceBetween(API_SETTINGS_JS, 'function getDefaultProviderForModelType(', 'function getProviderType('),
@@ -590,6 +594,175 @@ test('api_key_settings.js deep-link parsing, restricted fallback, and message de
         requestId: 'mimo-tp-1',
     });
     assert.equal(tpH.doc.activeElement, otherField);
+
+    // Thread 11: a second overlapping scheduleInitialKeyBookFocus() call while pending req-B's 80ms timer
+    // is still active must NOT cancel req-B's timer or mark req-B as completed via the URL fallback branch.
+    const overlapH = buildApiSettingsHarness({
+        isMainlandChinaUser: false,
+        search: '?focus=key_book&provider=qwen',
+    });
+    const overlapCalls = [];
+    overlapH.windowObj.expandAndScrollToKeyBook = opts => overlapCalls.push({ ...opts });
+    overlapH.context.handleFocusApiKeyBookMessage({ type: 'focus_api_key_book', providerKey: 'elevenlabs', requestId: 'overlap-B' });
+    overlapH.windowObj.apiKeySettingsInitialized = true;
+    overlapH.context.scheduleInitialKeyBookFocus();
+    assert.equal(overlapH.timers.size, 1);
+    // Second scheduleInitialKeyBookFocus() while timer is active must preserve overlap-B.
+    overlapH.context.scheduleInitialKeyBookFocus();
+    assert.equal(overlapH.timers.size, 1);
+    assert.equal(
+        vm.runInContext('_completedKeyBookFocusRequestIds.has("overlap-B")', overlapH.context),
+        false,
+        'overlapping scheduleInitialKeyBookFocus must not mark unexecuted pending request as completed'
+    );
+    overlapH.flushTimers();
+    assert.deepEqual(overlapCalls, [{ providerKey: 'elevenlabs' }]);
+
+    // Thread 12 (pre-init mimo_active): even if #keyBookInput_mimo is already rendered by loadApiProviders()
+    // before loadCurrentApiKey() populates #useMimoTokenPlan, providerKey='mimo_active' must defer until init
+    // finishes, then resolve to 'mimo_token_plan' (before api_key_home.js screen selection) and focus
+    // #mimoTokenPlanKeyInput.
+    const activeMimoH = buildApiSettingsHarness({
+        isMainlandChinaUser: false,
+        search: '?focus=key_book&provider=mimo_active',
+    });
+    const { input: ordinaryMimoInput } = activeMimoH.addKeyBookInput('mimo');
+    const activeTpRow = makeMockEl('mimoTokenPlanKeyRow', 'DIV');
+    activeTpRow.style.display = 'none';
+    const activeTpInput = activeMimoH.doc.getElementById('mimoTokenPlanKeyInput');
+    activeTpInput._closestRow = activeTpRow;
+    activeTpInput.disabled = true;
+    const dispatchedProviders = [];
+    const realExpand = activeMimoH.context.expandAndScrollToKeyBook;
+    activeMimoH.windowObj.expandAndScrollToKeyBook = opts => {
+        dispatchedProviders.push(opts && opts.providerKey ? opts.providerKey : '');
+        return realExpand(opts);
+    };
+    activeMimoH.context.handleFocusApiKeyBookMessage({
+        type: 'focus_api_key_book',
+        providerKey: 'mimo_active',
+        requestId: 'mimo-active-1',
+    });
+    assert.equal(ordinaryMimoInput.focusedCount, 0, 'pre-init mimo_active must defer even when #keyBookInput_mimo exists');
+    assert.equal(activeTpInput.focusedCount, 0);
+    // Simulate loadCurrentApiKey() finishing with MiMo Token Plan enabled.
+    activeMimoH.doc.getElementById('assistApiSelect').value = 'mimo';
+    activeMimoH.doc.getElementById('useMimoTokenPlan').checked = true;
+    activeTpRow.style.display = 'flex';
+    activeTpInput.disabled = false;
+    activeMimoH.windowObj.apiKeySettingsInitialized = true;
+    activeMimoH.context.scheduleInitialKeyBookFocus();
+    activeMimoH.flushTimers();
+    assert.deepEqual(dispatchedProviders, ['mimo_token_plan']);
+    assert.equal(activeMimoH.doc.activeElement, activeTpInput);
+    assert.equal(ordinaryMimoInput.focusedCount, 0);
+
+    // Explicit providerKey='mimo' (used by api_key_settings.js's own { useTokenPlan: false } Key Book links)
+    // must STILL target #keyBookInput_mimo even while MiMo Token Plan is active.
+    activeMimoH.windowObj.expandAndScrollToKeyBook({ providerKey: 'mimo' });
+    assert.equal(activeMimoH.doc.activeElement, ordinaryMimoInput);
+    assert.equal(ordinaryMimoInput.focusedCount, 1);
+
+    // Thread 12 (URL-only fallback without postMessage, e.g. popup-blocked location.href):
+    // ?focus=key_book&provider=mimo_active resolves to mimo_token_plan when active, or mimo when inactive.
+    const urlActiveH = buildApiSettingsHarness({
+        isMainlandChinaUser: false,
+        search: '?focus=key_book&provider=mimo_active',
+    });
+    const urlTpRow = makeMockEl('mimoTokenPlanKeyRow', 'DIV');
+    urlTpRow.style.display = 'flex';
+    const urlTpInput = urlActiveH.doc.getElementById('mimoTokenPlanKeyInput');
+    urlTpInput._closestRow = urlTpRow;
+    urlTpInput.disabled = false;
+    urlActiveH.doc.getElementById('assistApiSelect').value = 'mimo';
+    urlActiveH.doc.getElementById('useMimoTokenPlan').checked = true;
+    urlActiveH.windowObj.apiKeySettingsInitialized = true;
+    urlActiveH.context.scheduleInitialKeyBookFocus();
+    urlActiveH.flushTimers();
+    assert.equal(urlActiveH.doc.activeElement, urlTpInput);
+
+    const inactiveMimoH = buildApiSettingsHarness({ isMainlandChinaUser: false });
+    const { input: inactiveMimoInput } = inactiveMimoH.addKeyBookInput('mimo');
+    inactiveMimoH.doc.getElementById('assistApiSelect').value = 'mimo';
+    inactiveMimoH.doc.getElementById('useMimoTokenPlan').checked = false;
+    inactiveMimoH.windowObj.apiKeySettingsInitialized = true;
+    inactiveMimoH.context.handleFocusApiKeyBookMessage({
+        type: 'focus_api_key_book',
+        providerKey: 'mimo_active',
+        requestId: 'mimo-inactive-1',
+    });
+    assert.equal(inactiveMimoH.doc.activeElement, inactiveMimoInput);
+});
+
+test('initializePage guards against concurrent DOMContentLoaded + load invocations and resets on failure', async () => {
+    const initSnippet = sliceBetween(
+        API_SETTINGS_JS,
+        'let _apiKeySettingsInitializing = false;',
+        '// 页面加载完成后开始初始化'
+    );
+    const makeInitContext = ({ failLoadProviders = false } = {}) => {
+        let releaseI18n;
+        const i18nPromise = new Promise(resolve => { releaseI18n = resolve; });
+        let initBodyStarts = 0;
+        let scheduleFocusCalls = 0;
+        const win = { apiKeySettingsInitialized: false, addEventListener() {} };
+        const ctx = vm.createContext({
+            window: win,
+            document: { getElementById() { return null; } },
+            console: { log() {}, warn() {}, error() {} },
+            Promise,
+            setTimeout: fn => { fn(); return 1; },
+            MODEL_TYPES: [],
+            isMainlandChinaUser: false,
+            initProviderSelectDropdowns() { initBodyStarts += 1; },
+            initModelIdPickers() {},
+            waitForI18n() { return i18nPromise; },
+            checkMainlandChinaUser: async () => false,
+            loadApiProviders: async () => !failLoadProviders,
+            loadCurrentApiKey: async () => {},
+            initTooltips() {},
+            updateAssistApiRecommendation() {},
+            initConnectivityLights() {},
+            toggleCustomApi() {},
+            scheduleInitialKeyBookFocus() { scheduleFocusCalls += 1; },
+            showStatus() {},
+        });
+        vm.runInContext(initSnippet, ctx, { filename: 'api_key_settings_init.js' });
+        return {
+            ctx,
+            win,
+            releaseI18n,
+            getInitBodyStarts: () => initBodyStarts,
+            getScheduleFocusCalls: () => scheduleFocusCalls,
+        };
+    };
+
+    // Concurrent calls while first initializePage() is awaiting must coalesce into one run.
+    const h = makeInitContext();
+    const p1 = h.ctx.initializePage();
+    const p2 = h.ctx.initializePage();
+    assert.equal(h.getInitBodyStarts(), 1);
+    h.releaseI18n(true);
+    await Promise.all([p1, p2]);
+    assert.equal(h.win.apiKeySettingsInitialized, true);
+    assert.equal(h.getInitBodyStarts(), 1);
+    assert.equal(h.getScheduleFocusCalls(), 1);
+    // Subsequent call after completion also stays a no-op.
+    await h.ctx.initializePage();
+    assert.equal(h.getInitBodyStarts(), 1);
+
+    // On failure, finally resets _apiKeySettingsInitializing so a retry can run.
+    const failH = makeInitContext({ failLoadProviders: true });
+    const fp1 = failH.ctx.initializePage();
+    failH.releaseI18n(true);
+    await fp1;
+    assert.equal(failH.win.apiKeySettingsInitialized, false);
+    assert.equal(vm.runInContext('_apiKeySettingsInitializing', failH.ctx), false);
+    await failH.ctx.initializePage();
+    assert.equal(failH.getInitBodyStarts(), 2);
+
+    // Load fallback checks both initialized and initializing flags.
+    assert.ok(API_SETTINGS_JS.includes('if (!window.apiKeySettingsInitialized && !_apiKeySettingsInitializing)'));
 });
 
 test('voice_clone.js maps every provider to Key Book, avoids bogus vllm_omni keybook link, and excludes vllm_omni from local WS detection', () => {
@@ -647,7 +820,9 @@ test('voice_clone.js maps every provider to Key Book, avoids bogus vllm_omni key
         cosyvoice_intl: 'qwen_intl',
         minimax: 'minimax',
         minimax_intl: 'minimax_intl',
-        mimo: 'mimo',
+        // Before voiceCloneApiConfigState.cfg loads (cfg === null), mimo defers to 'mimo_active'
+        // so api_key_settings.js resolves Token Plan vs ordinary MiMo after loading config.
+        mimo: 'mimo_active',
         doubao_tts: 'doubao_tts',
         glm_tts: 'glm',
         vllm_omni: '',
@@ -692,7 +867,12 @@ test('voice_clone.js maps every provider to Key Book, avoids bogus vllm_omni key
     assert.equal(opened[0].url, '/api_key?focus=key_book&provider=elevenlabs');
 
     // MiMo Token Plan active (assistApi === 'mimo' && useMimoTokenPlan === true) must route to mimo_token_plan,
-    // while MiMo normal (Token Plan off or another assistApi) must stay on 'mimo'.
+    // MiMo normal (Token Plan off or another assistApi) must stay on 'mimo',
+    // and pre-load (cfg === null) must emit 'mimo_active' so api_key_settings.js resolves the active input.
+    assert.equal(
+        context.resolveVoiceCloneKeyBookProviderKey('mimo', null),
+        'mimo_active'
+    );
     assert.equal(
         context.resolveVoiceCloneKeyBookProviderKey('mimo', { assistApi: 'mimo', useMimoTokenPlan: false }),
         'mimo'

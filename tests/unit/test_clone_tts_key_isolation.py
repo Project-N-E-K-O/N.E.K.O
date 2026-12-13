@@ -678,3 +678,172 @@ async def test_update_core_config_legacy_cosyvoice_respects_existing_or_explicit
     saved = cm.load_json_config("core_config.json", {})
     assert saved.get("assistApiKeyQwen", "") == expected_qwen_key
     assert saved["ttsModelApiKey"] == ""
+
+
+@pytest.mark.unit
+async def test_update_core_config_legacy_cosyvoice_does_not_shadow_active_qwen_core_fallback(
+    clean_user_data_dir, monkeypatch,
+) -> None:
+    """When coreApi='qwen' already supplies Qwen via coreApiKey, legacy cosyvoice slot key must not shadow it."""
+    cm = get_config_manager("N.E.K.O")
+    core_config_router = _neutralize_core_config_save_side_effects(monkeypatch)
+    _write_core_config(cm, {
+        "coreApi": "qwen",
+        "coreApiKey": "sk-core-qwen-A",
+        "assistApi": "deepseek",
+        "assistApiKeyDeepseek": "sk-deepseek-secret",
+        "assistApiKeyQwen": "",
+        "enableCustomApi": True,
+        "ttsModelProvider": "cosyvoice",
+        "ttsModelUrl": "https://dashscope.aliyuncs.com/compatible-mode/v1",
+        "ttsModelId": "cosyvoice-v3-plus",
+        "ttsModelApiKey": "sk-slot-qwen-B",
+    })
+
+    assert cm.get_cosyvoice_clone_runtime("cosyvoice")["api_key"] == "sk-core-qwen-A"
+
+    result = await core_config_router.update_core_config(_make_core_config_post_request({
+        "coreApi": "qwen",
+        "coreApiKey": core_config_router.CORE_CONFIG_SECRET_SENTINEL,
+        "assistApi": "deepseek",
+        "assistApiKeyQwen": core_config_router.CORE_CONFIG_SECRET_SENTINEL,
+        "enableCustomApi": True,
+        "ttsModelProvider": "follow_assist",
+        "ttsModelApiKey": "",
+    }))
+
+    assert result["success"] is True
+    saved = cm.load_json_config("core_config.json", {})
+    assert saved.get("assistApiKeyQwen", "") == ""
+    assert saved["coreApiKey"] == "sk-core-qwen-A"
+    assert saved["ttsModelApiKey"] == ""
+    assert cm.get_cosyvoice_clone_runtime("cosyvoice")["api_key"] == "sk-core-qwen-A"
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    "legacy_url",
+    [
+        "https://dashscope.aliyuncs.com/compatible-mode/v1",
+        "https://dashscope.aliyuncs.com:443/compatible-mode/v1",
+    ],
+)
+async def test_update_core_config_switching_core_to_qwen_promotes_legacy_cosyvoice_slot_key(
+    clean_user_data_dir, monkeypatch, legacy_url: str,
+) -> None:
+    """Switching coreApi to 'qwen' with masked keys promotes a verified legacy domestic CosyVoice slot key."""
+    cm = get_config_manager("N.E.K.O")
+    core_config_router = _neutralize_core_config_save_side_effects(monkeypatch)
+    _write_core_config(cm, {
+        "coreApi": "grok",
+        "coreApiKey": "sk-grok-secret",
+        "assistApi": "deepseek",
+        "assistApiKeyDeepseek": "sk-deepseek-secret",
+        "assistApiKeyQwen": "",
+        "enableCustomApi": True,
+        "ttsModelProvider": "cosyvoice",
+        "ttsModelUrl": legacy_url,
+        "ttsModelId": "cosyvoice-v3-plus",
+        "ttsModelApiKey": "sk-slot-qwen-B",
+    })
+
+    shown = await core_config_router.get_core_config_api()
+    assert shown["assistApiKeyQwen"] == core_config_router.CORE_CONFIG_SECRET_SENTINEL
+
+    result = await core_config_router.update_core_config(_make_core_config_post_request({
+        "coreApi": "qwen",
+        "coreApiKey": core_config_router.CORE_CONFIG_SECRET_SENTINEL,
+        "assistApi": "deepseek",
+        "assistApiKeyQwen": core_config_router.CORE_CONFIG_SECRET_SENTINEL,
+        "enableCustomApi": False,
+        "ttsModelProvider": "follow_assist",
+        "ttsModelApiKey": "",
+    }))
+
+    assert result["success"] is True, result
+    saved = cm.load_json_config("core_config.json", {})
+    assert saved["coreApi"] == "qwen"
+    assert saved["coreApiKey"] == "sk-slot-qwen-B"
+    assert saved["assistApiKeyGrok"] == "sk-grok-secret"
+    assert saved["ttsModelApiKey"] == ""
+    assert cm.get_cosyvoice_clone_runtime("cosyvoice")["api_key"] == "sk-slot-qwen-B"
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    ("slot_url", "submitted_qwen_key"),
+    [
+        ("https://dashscope.aliyuncs.com/compatible-mode/v1", ""),
+        ("https://dashscope-intl.aliyuncs.com/compatible-mode/v1", "__NEKO_SECRET_MASKED__"),
+        ("https://api.deepseek.com/v1", "__NEKO_SECRET_MASKED__"),
+    ],
+    ids=["explicit-clear-qwen", "intl-dashscope-url", "non-dashscope-url"],
+)
+async def test_update_core_config_switching_core_to_qwen_rejects_cleared_or_unverified_slot(
+    clean_user_data_dir, monkeypatch, slot_url: str, submitted_qwen_key: str,
+) -> None:
+    """Core switch to qwen must reject an explicitly cleared Qwen key or non-domestic slot URL."""
+    cm = get_config_manager("N.E.K.O")
+    core_config_router = _neutralize_core_config_save_side_effects(monkeypatch)
+    _write_core_config(cm, {
+        "coreApi": "grok",
+        "coreApiKey": "sk-grok-secret",
+        "assistApi": "deepseek",
+        "assistApiKeyDeepseek": "sk-deepseek-secret",
+        "assistApiKeyQwen": "",
+        "enableCustomApi": True,
+        "ttsModelProvider": "cosyvoice",
+        "ttsModelUrl": slot_url,
+        "ttsModelId": "cosyvoice-v3-plus",
+        "ttsModelApiKey": "sk-slot-unusable",
+    })
+
+    result = await core_config_router.update_core_config(_make_core_config_post_request({
+        "coreApi": "qwen",
+        "coreApiKey": core_config_router.CORE_CONFIG_SECRET_SENTINEL,
+        "assistApi": "deepseek",
+        "assistApiKeyQwen": submitted_qwen_key,
+        "enableCustomApi": False,
+        "ttsModelProvider": "follow_assist",
+        "ttsModelApiKey": "",
+    }))
+
+    assert result["success"] is False
+
+
+@pytest.mark.unit
+async def test_update_core_config_switching_assist_to_qwen_migrates_legacy_cosyvoice_slot_key(
+    clean_user_data_dir, monkeypatch,
+) -> None:
+    """Switching assistApi to 'qwen' while coreApi stays 'grok' must migrate the legacy slot key instead of borrowing Grok's key."""
+    cm = get_config_manager("N.E.K.O")
+    core_config_router = _neutralize_core_config_save_side_effects(monkeypatch)
+    _write_core_config(cm, {
+        "coreApi": "grok",
+        "coreApiKey": "sk-grok-secret",
+        "assistApi": "deepseek",
+        "assistApiKeyDeepseek": "sk-deepseek-secret",
+        "assistApiKeyQwen": "",
+        "enableCustomApi": True,
+        "ttsModelProvider": "cosyvoice",
+        "ttsModelUrl": "https://dashscope.aliyuncs.com/compatible-mode/v1",
+        "ttsModelId": "cosyvoice-v3-plus",
+        "ttsModelApiKey": "sk-slot-qwen-B",
+    })
+
+    result = await core_config_router.update_core_config(_make_core_config_post_request({
+        "coreApi": "grok",
+        "coreApiKey": core_config_router.CORE_CONFIG_SECRET_SENTINEL,
+        "assistApi": "qwen",
+        "assistApiKeyQwen": core_config_router.CORE_CONFIG_SECRET_SENTINEL,
+        "enableCustomApi": False,
+        "ttsModelProvider": "follow_assist",
+        "ttsModelApiKey": "",
+    }))
+
+    assert result["success"] is True, result
+    saved = cm.load_json_config("core_config.json", {})
+    assert saved["assistApi"] == "qwen"
+    assert saved["assistApiKeyQwen"] == "sk-slot-qwen-B"
+    assert saved["ttsModelApiKey"] == ""
+    assert cm.get_cosyvoice_clone_runtime("cosyvoice")["api_key"] == "sk-slot-qwen-B"

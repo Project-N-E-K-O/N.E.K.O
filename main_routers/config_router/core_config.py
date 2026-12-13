@@ -235,6 +235,40 @@ def get_core_config_provider_api_key_field(provider, api_key_registry):
     return field
 
 
+def _legacy_cosyvoice_qwen_key_from_config(cfg: dict) -> str:
+    """Return a verified domestic DashScope key stored only in a legacy cosyvoice TTS slot."""
+    if not isinstance(cfg, dict):
+        return ''
+    slot_provider = str(cfg.get('ttsModelProvider') or '').strip().lower()
+    if slot_provider != 'cosyvoice':
+        return ''
+    slot_url = str(cfg.get('ttsModelUrl') or '').strip()
+    if dashscope_http_url_from_base(slot_url) != DASHSCOPE_DEFAULT_HTTP_API_URL:
+        return ''
+    slot_key = str(cfg.get('ttsModelApiKey') or '').strip()
+    if not slot_key or is_core_config_secret_placeholder(slot_key) or '***' in slot_key:
+        return ''
+    return slot_key
+
+
+def _qwen_has_effective_core_fallback(cfg: dict) -> bool:
+    """Whether ``cfg`` already resolves Qwen's key via coreApi/assistApi -> coreApiKey."""
+    if not isinstance(cfg, dict):
+        return False
+    core_api = str(cfg.get('coreApi') or 'free').strip().lower()
+    assist_api = str(cfg.get('assistApi') or '').strip().lower()
+    if not assist_api:
+        assist_api = 'free' if core_api == 'free' else 'qwen'
+    if 'qwen' not in (core_api, assist_api):
+        return False
+    core_key = str(cfg.get('coreApiKey') or '').strip()
+    return bool(
+        core_key
+        and core_key != 'free-access'
+        and not is_core_config_secret_placeholder(core_key)
+    )
+
+
 @router.get("/core_api")
 async def get_core_config_api():
     """Get the core config (API keys)."""
@@ -321,17 +355,6 @@ async def get_core_config_api():
         def _tts_shared_key(provider: str) -> str:
             return core_cfg.get('ttsModelApiKey', '') if _tts_slot_provider == provider else ''
 
-        def _legacy_cosyvoice_qwen_key() -> str:
-            if _tts_slot_provider.lower() != 'cosyvoice':
-                return ''
-            slot_url = str(core_cfg.get('ttsModelUrl') or '').strip()
-            if dashscope_http_url_from_base(slot_url) != DASHSCOPE_DEFAULT_HTTP_API_URL:
-                return ''
-            slot_key = str(core_cfg.get('ttsModelApiKey') or '').strip()
-            if not slot_key or is_core_config_secret_placeholder(slot_key) or '***' in slot_key:
-                return ''
-            return slot_key
-
         def _fb(provider: str) -> str:
             """Fall back to coreApiKey only when the provider matches the user-selected coreApi/assistApi."""
             return fallback_key if provider in _fallback_providers else ''
@@ -358,7 +381,11 @@ async def get_core_config_api():
             # ("missing_credentials", "misconfigured"); sessions fail closed.
             "asrSlotAvailability": _asr_slot.availability.value if _asr_slot is not None else None,
             "assistApi": _assist_api_provider,
-            "assistApiKeyQwen": core_cfg.get('assistApiKeyQwen', '') or _fb('qwen') or _legacy_cosyvoice_qwen_key(),
+            "assistApiKeyQwen": (
+                core_cfg.get('assistApiKeyQwen', '')
+                or _fb('qwen')
+                or _legacy_cosyvoice_qwen_key_from_config(core_cfg)
+            ),
             "assistApiKeyQwenIntl": core_cfg.get('assistApiKeyQwenIntl', '') or _fb('qwen_intl'),
             "assistApiKeyOpenai": core_cfg.get('assistApiKeyOpenai', '') or _fb('openai'),
             "assistApiKeyGlm": core_cfg.get('assistApiKeyGlm', '') or _fb('glm'),
@@ -756,6 +783,15 @@ async def update_core_config(request: Request):
                             target_key = submitted_target_key
                         else:
                             target_key = core_cfg.get(target_provider_field, '')
+                            if (
+                                target_provider_field == 'assistApiKeyQwen'
+                                and not _usable_provider_api_key(target_key)
+                            ):
+                                # GET /api/config/core_api hydrates assistApiKeyQwen from a
+                                # verified legacy domestic DashScope cosyvoice slot; resolve the
+                                # same fallback here so switching coreApi to 'qwen' with a
+                                # masked sentinel promotes that key instead of rejecting as empty.
+                                target_key = _legacy_cosyvoice_qwen_key_from_config(existing_core_cfg)
                         promoted_core_api_key = _usable_provider_api_key(target_key)
 
                     if promoted_core_api_key is None:
@@ -1125,11 +1161,17 @@ async def update_core_config(request: Request):
             # Leaving a legacy domestic DashScope CosyVoice slot: older configs could keep
             # the only Alibaba key in ttsModelApiKey while assistApiKeyQwen was empty.
             # Preserve that verified domestic DashScope key in assistApiKeyQwen before the
-            # shared slot is cleared or replaced, unless assistApiKeyQwen already has a key
-            # or was explicitly edited/cleared in this save.
+            # shared slot is cleared or replaced, unless Qwen already has an effective
+            # core fallback credential, assistApiKeyQwen already has a key, or assistApiKeyQwen
+            # was explicitly edited/cleared in this save.
             qwen_book_explicitly_updated = (
                 'assistApiKeyQwen' in data
                 and not is_core_config_secret_placeholder(data['assistApiKeyQwen'])
+            )
+            qwen_already_used_core_fallback = _qwen_has_effective_core_fallback(existing_core_cfg)
+            qwen_is_now_core_with_key = (
+                str(core_cfg.get('coreApi') or '').strip().lower() == 'qwen'
+                and bool(_usable_provider_api_key(core_cfg.get('coreApiKey', '')))
             )
             if (
                 stored_tts_slot_key
@@ -1137,6 +1179,8 @@ async def update_core_config(request: Request):
                 and '***' not in stored_tts_slot_key
                 and not str(core_cfg.get('assistApiKeyQwen') or '').strip()
                 and not qwen_book_explicitly_updated
+                and not qwen_already_used_core_fallback
+                and not qwen_is_now_core_with_key
             ):
                 core_cfg['assistApiKeyQwen'] = stored_tts_slot_key
         if _tts_book_field:

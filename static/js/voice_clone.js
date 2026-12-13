@@ -98,6 +98,7 @@ async function fetchVoiceCloneLoaderJson(url, options = {}) {
 const VOICE_CLONE_KEY_BOOK_SKIP_PROVIDERS = new Set(['vllm_omni']);
 const VOICE_CLONE_MIMO_TOKEN_PLAN_KEY_FIELD = 'assistApiKeyMimoTokenPlan';
 const VOICE_CLONE_MIMO_TOKEN_PLAN_PROVIDER_KEY = 'mimo_token_plan';
+const VOICE_CLONE_MIMO_ACTIVE_PROVIDER_KEY = 'mimo_active';
 
 function resolveVoiceCloneKeyBookProviderKey(provider, cfg = voiceCloneApiConfigState.cfg) {
     const raw = typeof provider === 'string' && provider.trim()
@@ -106,8 +107,13 @@ function resolveVoiceCloneKeyBookProviderKey(provider, cfg = voiceCloneApiConfig
     if (!raw || VOICE_CLONE_KEY_BOOK_SKIP_PROVIDERS.has(raw)) {
         return '';
     }
-    if (raw === 'mimo' && getActiveMimoKeyField(cfg) === VOICE_CLONE_MIMO_TOKEN_PLAN_KEY_FIELD) {
-        return VOICE_CLONE_MIMO_TOKEN_PLAN_PROVIDER_KEY;
+    if (raw === 'mimo') {
+        if (!cfg) {
+            return VOICE_CLONE_MIMO_ACTIVE_PROVIDER_KEY;
+        }
+        return getActiveMimoKeyField(cfg) === VOICE_CLONE_MIMO_TOKEN_PLAN_KEY_FIELD
+            ? VOICE_CLONE_MIMO_TOKEN_PLAN_PROVIDER_KEY
+            : 'mimo';
     }
     const registryKey = getVoiceCloneProviderRegistryKey(raw);
     return registryKey && !VOICE_CLONE_KEY_BOOK_SKIP_PROVIDERS.has(registryKey)

@@ -61,6 +61,7 @@ const MASKED_SECRET_DISPLAY = '••••••••••••';
 // 显示局部遮蔽；绝不写入 localStorage、不会发送到后端，也不会让后端 GET 回显明文。
 let _secretDisplayCache = null;
 const MIMO_TOKEN_PLAN_PROVIDER_KEY = 'mimo_token_plan';
+const MIMO_ACTIVE_PROVIDER_KEY = 'mimo_active';
 const MIMO_TOKEN_PLAN_OPENROUTER_URLS = [
     'https://token-plan-cn.xiaomimimo.com/v1',
     'https://token-plan-sgp.xiaomimimo.com/v1',
@@ -1406,6 +1407,16 @@ function getKeyBookFocusRequestIdFromPayload(payload) {
     return typeof raw === 'string' ? raw.trim() : '';
 }
 
+function resolveEffectiveKeyBookProviderKey(providerKey) {
+    const raw = typeof providerKey === 'string' ? providerKey.trim() : '';
+    if (raw === MIMO_ACTIVE_PROVIDER_KEY) {
+        return (typeof isMimoTokenPlanActive === 'function' && isMimoTokenPlanActive())
+            ? MIMO_TOKEN_PLAN_PROVIDER_KEY
+            : 'mimo';
+    }
+    return raw;
+}
+
 function executeKeyBookFocusRequest({ providerKey = '', requestId = '' } = {}) {
     if (requestId && _completedKeyBookFocusRequestIds.has(requestId)) {
         return false;
@@ -1420,7 +1431,8 @@ function executeKeyBookFocusRequest({ providerKey = '', requestId = '' } = {}) {
     if (requestId) {
         rememberCompletedKeyBookFocusRequestId(requestId);
     }
-    expandFn(providerKey ? { providerKey } : {});
+    const resolvedProviderKey = resolveEffectiveKeyBookProviderKey(providerKey);
+    expandFn(resolvedProviderKey ? { providerKey: resolvedProviderKey } : {});
     return true;
 }
 
@@ -1438,7 +1450,7 @@ function scheduleInitialKeyBookFocus() {
         }, 80);
         return;
     }
-    if (_keyBookFocusHandledSinceLoad || !shouldFocusKeyBookFromLocation()) return;
+    if (_keyBookFocusHandledSinceLoad || _pendingKeyBookFocusTimer !== null || !shouldFocusKeyBookFromLocation()) return;
     const focusProviderKey = getKeyBookFocusProviderFromLocation();
     clearPendingKeyBookFocus();
     _pendingKeyBookFocusTimer = setTimeout(() => {
@@ -1448,7 +1460,7 @@ function scheduleInitialKeyBookFocus() {
 }
 
 function resolveKeyBookTargetElement(providerKey) {
-    const rawProviderKey = typeof providerKey === 'string' ? providerKey.trim() : '';
+    const rawProviderKey = resolveEffectiveKeyBookProviderKey(providerKey);
     const effectiveKey = rawProviderKey && !isProviderRestricted(rawProviderKey) ? rawProviderKey : '';
     const targetInputId = effectiveKey === MIMO_TOKEN_PLAN_PROVIDER_KEY
         ? 'mimoTokenPlanKeyInput'
@@ -1536,6 +1548,12 @@ function handleFocusApiKeyBookMessage(payload) {
         ? window.expandAndScrollToKeyBook
         : (typeof expandAndScrollToKeyBook === 'function' ? expandAndScrollToKeyBook : null);
     if (!expandFn) return;
+
+    if (!window.apiKeySettingsInitialized && providerKey === MIMO_ACTIVE_PROVIDER_KEY) {
+        clearPendingKeyBookFocus({ keepRequestId: requestId });
+        _pendingKeyBookFocus = { requested: true, providerKey, requestId };
+        return;
+    }
 
     const { targetInputId, targetInput } = resolveKeyBookTargetElement(providerKey);
     const targetReady = !targetInputId || !!targetInput;
@@ -7469,11 +7487,14 @@ async function waitForI18n(timeout = 3000) {
     return !!window.t;
 }
 
+let _apiKeySettingsInitializing = false;
+
 // 页面初始化函数 - 先加载配置再显示UI
 async function initializePage() {
-    if (window.apiKeySettingsInitialized) {
+    if (window.apiKeySettingsInitialized || _apiKeySettingsInitializing) {
         return;
     }
+    _apiKeySettingsInitializing = true;
 
     try {
         const loadingOverlay = document.getElementById('loading-overlay');
@@ -7667,6 +7688,8 @@ async function initializePage() {
         if (loadingOverlay) {
             loadingOverlay.style.display = 'none';
         }
+    } finally {
+        _apiKeySettingsInitializing = false;
     }
 }
 
@@ -7682,7 +7705,7 @@ window.addEventListener('message', event => {
 
 // 兼容性：防止在某些情况下DOMContentLoaded不触发
 window.addEventListener('load', () => {
-    if (!window.apiKeySettingsInitialized) {
+    if (!window.apiKeySettingsInitialized && !_apiKeySettingsInitializing) {
         initializePage();
     }
     // Electron白屏修复：强制重绘
