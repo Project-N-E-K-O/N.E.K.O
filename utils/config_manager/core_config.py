@@ -68,6 +68,7 @@ from copy import deepcopy
 from urllib.parse import urlparse, urlunparse
 
 from config import DEFAULT_CONFIG_DATA, GEOIP_FORCE_NON_MAINLAND
+from utils.core_config_secrets import normalize_usable_tts_api_key
 from utils.dashscope_region import dashscope_http_url_from_base
 from utils.gptsovits_config import normalize_gsv_api_url
 from utils.steam_state import get_steamworks
@@ -1440,8 +1441,14 @@ class CoreConfigMixin:
         def _fb(provider: str) -> str:
             return _core_key_fallback if provider in _fallback_providers else ''
 
-        config['ASSIST_API_KEY_QWEN'] = core_cfg.get('assistApiKeyQwen', '') or _fb('qwen')
-        config['ASSIST_API_KEY_QWEN_INTL'] = core_cfg.get('assistApiKeyQwenIntl', '') or _fb('qwen_intl')
+        config['ASSIST_API_KEY_QWEN'] = (
+            normalize_usable_tts_api_key(core_cfg.get('assistApiKeyQwen', ''))
+            or _fb('qwen')
+        )
+        config['ASSIST_API_KEY_QWEN_INTL'] = (
+            normalize_usable_tts_api_key(core_cfg.get('assistApiKeyQwenIntl', ''))
+            or _fb('qwen_intl')
+        )
         config['ASSIST_API_KEY_OPENAI'] = core_cfg.get('assistApiKeyOpenai', '') or _fb('openai')
         config['ASSIST_API_KEY_GLM'] = core_cfg.get('assistApiKeyGlm', '') or _fb('glm')
         config['ASSIST_API_KEY_STEP'] = core_cfg.get('assistApiKeyStep', '') or _fb('step')

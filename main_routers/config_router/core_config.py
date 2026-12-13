@@ -48,7 +48,7 @@ from utils.core_config_secrets import (
     normalize_usable_tts_api_key,
 )
 from utils.dashscope_region import (
-    dashscope_compatible_url_from_base,
+    dashscope_http_url_from_base,
     dashscope_region_from_base,
 )
 from utils.decision_client.workspace import (
@@ -226,30 +226,24 @@ def _legacy_cosyvoice_dashscope_key(cfg: dict, *, region: str = 'domestic') -> s
     return normalize_usable_tts_api_key(cfg.get('ttsModelApiKey'))
 
 
-def _preserve_legacy_intl_cosyvoice_endpoint(core_cfg: dict, existing_core_cfg: dict) -> None:
-    """Preserve a verified intl DashScope slot host in resolvedProviderUrls['assist:qwen_intl'] when unset."""
-    resolved_urls = core_cfg.get('resolvedProviderUrls')
-    existing_intl_url = (
-        str(resolved_urls.get('assist:qwen_intl') or '').strip()
-        if isinstance(resolved_urls, dict)
-        else ''
-    )
-    if (
-        existing_intl_url
-        and dashscope_region_from_base(existing_intl_url, require_https=True) == 'intl'
-    ):
-        return
-    compatible_url = dashscope_compatible_url_from_base(
+def _preserve_legacy_intl_cosyvoice_endpoint(core_cfg: dict, existing_core_cfg: dict) -> bool:
+    """Pin a verified intl DashScope legacy slot endpoint in ``cosyvoiceIntlBaseUrl``.
+
+    Stored independently from ``resolvedProviderUrls['assist:qwen_intl']`` so
+    text-LLM connectivity probes and voice-rebinding previews cannot overwrite
+    or clear the imported CosyVoice voice endpoint/scope_id.
+    """
+    pinned_url = dashscope_http_url_from_base(
         str(existing_core_cfg.get('ttsModelUrl') or ''),
         require_https=True,
     )
     if (
-        compatible_url
-        and dashscope_region_from_base(compatible_url, require_https=True) == 'intl'
+        pinned_url
+        and dashscope_region_from_base(pinned_url, require_https=True) == 'intl'
     ):
-        updated_resolved = dict(resolved_urls) if isinstance(resolved_urls, dict) else {}
-        updated_resolved['assist:qwen_intl'] = compatible_url
-        core_cfg['resolvedProviderUrls'] = updated_resolved
+        core_cfg['cosyvoiceIntlBaseUrl'] = pinned_url
+        return True
+    return False
 
 
 def _provider_has_effective_core_fallback(cfg: dict, provider_key: str) -> bool:
@@ -1153,6 +1147,7 @@ async def update_core_config(request: Request):
         # disable GSV. Partial updates omitting ttsModelProvider retain the flag for legacy users who never resave.
         if _incoming_tts_provider and _incoming_tts_provider != 'gptsovits':
             core_cfg['gptsovitsEnabled'] = False
+        preserved_legacy_intl_endpoint = False
         if (
             stored_tts_model_provider in TTS_KEY_BOOK_FIELDS
             and _effective_tts_provider != stored_tts_model_provider
@@ -1204,10 +1199,60 @@ async def update_core_config(request: Request):
                 ):
                     core_cfg[book_field] = migrated_key
                     if legacy_region == 'intl':
-                        _preserve_legacy_intl_cosyvoice_endpoint(core_cfg, existing_core_cfg)
+                        preserved_legacy_intl_endpoint = _preserve_legacy_intl_cosyvoice_endpoint(
+                            core_cfg, existing_core_cfg,
+                        )
+                elif (
+                    not book_explicitly_updated
+                    and core_cfg.get(book_field)
+                    and not normalize_usable_tts_api_key(core_cfg.get(book_field))
+                ):
+                    # Clear stale masked placeholders left in the Key Book field
+                    # (e.g. when now_core_with_key skipped migration) so invalid masks
+                    # are not kept on disk.
+                    core_cfg[book_field] = ''
                 break
         if promoted_legacy_cosyvoice_region == 'intl':
-            _preserve_legacy_intl_cosyvoice_endpoint(core_cfg, existing_core_cfg)
+            preserved_legacy_intl_endpoint = (
+                _preserve_legacy_intl_cosyvoice_endpoint(core_cfg, existing_core_cfg)
+                or preserved_legacy_intl_endpoint
+            )
+        if not preserved_legacy_intl_endpoint and 'cosyvoiceIntlBaseUrl' in core_cfg:
+            # Drop the migrated intl clone endpoint pin once the user changes or
+            # clears the intl credential, so a later Singapore account is not stuck
+            # on the old US host. Keep it when leaving coreApi='qwen_intl' because
+            # the same key is backfilled into assistApiKeyQwenIntl above.
+            prev_intl_book = normalize_usable_tts_api_key(
+                existing_core_cfg.get('assistApiKeyQwenIntl')
+            )
+            post_intl_book = normalize_usable_tts_api_key(
+                core_cfg.get('assistApiKeyQwenIntl')
+            )
+            intl_book_explicitly_changed = (
+                'assistApiKeyQwenIntl' in data
+                and not is_core_config_secret_placeholder(data['assistApiKeyQwenIntl'])
+                and normalize_usable_tts_api_key(data['assistApiKeyQwenIntl']) != prev_intl_book
+            )
+            post_core_api = str(core_cfg.get('coreApi') or 'qwen').strip().lower()
+            post_core_key = _usable_provider_api_key(core_cfg.get('coreApiKey', ''))
+            has_post_intl_credential = bool(
+                post_intl_book
+                or (post_core_api == 'qwen_intl' and post_core_key)
+            )
+            prev_core_key = _usable_provider_api_key(existing_core_cfg.get('coreApiKey', ''))
+            intl_core_key_explicitly_changed = (
+                not post_intl_book
+                and post_core_api == 'qwen_intl'
+                and 'coreApiKey' in data
+                and not is_core_config_secret_placeholder(data['coreApiKey'])
+                and _usable_provider_api_key(data['coreApiKey']) != prev_core_key
+            )
+            if (
+                intl_book_explicitly_changed
+                or not has_post_intl_credential
+                or intl_core_key_explicitly_changed
+            ):
+                core_cfg.pop('cosyvoiceIntlBaseUrl', None)
         if _tts_book_field:
             book_key = str(core_cfg.get(_tts_book_field) or '').strip()
             if tts_book_key_was_explicitly_updated:

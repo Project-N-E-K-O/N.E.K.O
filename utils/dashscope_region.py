@@ -148,27 +148,19 @@ def dashscope_ws_url_from_base(base_url: str, path_tail: str, default_url: str =
     return urlunparse((ws_scheme, host, f"/api-ws/v1/{path_tail.strip('/')}", "", "", ""))
 
 
-def dashscope_http_url_from_base(base_url: str, default_url: str = "") -> str:
-    """Derive the corresponding HTTP API address from a DashScope REST/WS address."""
-    http_scheme, host = _extract_dashscope_scheme_and_host(base_url)
-    if not host:
-        return default_url
-    return urlunparse((http_scheme, host, "/api/v1", "", "", ""))
-
-
-def dashscope_compatible_url_from_base(
+def dashscope_http_url_from_base(
     base_url: str,
     default_url: str = "",
     *,
     require_https: bool = False,
 ) -> str:
-    """Derive the canonical DashScope OpenAI-compatible REST URL from a DashScope URL."""
+    """Derive the corresponding HTTP API address from a DashScope REST/WS address."""
     http_scheme, host = _extract_dashscope_scheme_and_host(base_url)
     if not host:
         return default_url
     if require_https and http_scheme != "https":
         return default_url
-    return urlunparse((http_scheme, host, "/compatible-mode/v1", "", "", ""))
+    return urlunparse((http_scheme, host, "/api/v1", "", "", ""))
 
 
 def configure_dashscope_sdk_urls(

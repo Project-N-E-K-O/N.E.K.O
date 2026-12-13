@@ -2199,25 +2199,56 @@ async def test_legacy_cosyvoice_migration_replaces_stale_masked_placeholder_in_k
         "wss://dashscope-us.aliyuncs.com/api-ws/v1/inference",
     ],
 )
+@pytest.mark.parametrize(
+    "probe_mode",
+    ["probe_singapore", "frontend_checked_singapore", "probe_both_fail"],
+)
 async def test_migrating_legacy_us_intl_cosyvoice_slot_preserves_endpoint_and_voice_scope(
-    clean_user_data_dir, monkeypatch, legacy_us_url: str,
+    clean_user_data_dir, monkeypatch, legacy_us_url: str, probe_mode: str,
 ) -> None:
-    """Migrating a legacy US DashScope CosyVoice slot preserves dashscope-us.aliyuncs.com in resolvedProviderUrls['assist:qwen_intl'] (canonical /compatible-mode/v1), keeping clone runtime base_url and voice-management scope_id identical without overwriting an already-resolved endpoint."""
+    """Migrating a legacy US DashScope CosyVoice slot pins cosyvoiceIntlBaseUrl independently of resolvedProviderUrls['assist:qwen_intl'], keeping voice preview, character binding, and scope_id intact across Singapore probes, frontend-checked URLs, and probe failures."""
+    from main_routers.config_router import connectivity as connectivity_router
+    from main_routers.config_router import core_config as core_config_router
     from utils.voice_management.providers import get_adapter
 
+    async def _noop(*_args, **_kwargs):
+        return None
+
+    # Keep the real _auto_resolve_provider_urls_for_save and _characters_losing_voice active;
+    # only stub session reload and network probing.
+    monkeypatch.setattr(core_config_router, "get_session_manager", lambda: {})
+    monkeypatch.setattr(core_config_router, "get_initialize_character_data", lambda: _noop)
+    monkeypatch.setattr(core_config_router, "ensure_default_yui_voice_for_free_api", _noop)
+
+    sg_compat_url = "https://dashscope-intl.aliyuncs.com/compatible-mode/v1"
+
+    async def _fake_probe(urls, *_args, **_kwargs):
+        if probe_mode == "probe_both_fail":
+            return {
+                "success": False,
+                "error": "simulated network failure",
+                "error_code": "CONNECTION_ERROR",
+                "resolved_url": None,
+            }
+        return {
+            "success": True,
+            "error": None,
+            "error_code": None,
+            "resolved_url": sg_compat_url if sg_compat_url in urls else urls[0],
+        }
+
+    monkeypatch.setattr(connectivity_router, "_test_connectivity_candidates", _fake_probe)
+
     cm = get_config_manager("N.E.K.O")
-    core_config_router = _neutralize_core_config_save_side_effects(monkeypatch)
     adapter = get_adapter("cosyvoice_intl")
 
-    # 1. No resolvedProviderUrls['assist:qwen_intl'] yet: migration preserves US endpoint & scope_id.
     _write_core_config(cm, {
         "coreApi": "grok",
         "coreApiKey": "sk-grok-secret",
-        "assistApi": "deepseek",
-        "assistApiKeyDeepseek": "sk-deepseek-secret",
+        "assistApi": "qwen_intl",
         "assistApiKeyQwen": "",
         "assistApiKeyQwenIntl": "",
-        "resolvedProviderUrls": {},
+        "resolvedProviderUrls": {"assist:qwen_intl": sg_compat_url},
         "enableCustomApi": True,
         "ttsModelProvider": "cosyvoice",
         "ttsModelUrl": legacy_us_url,
@@ -2230,39 +2261,81 @@ async def test_migrating_legacy_us_intl_cosyvoice_slot_preserves_endpoint_and_vo
     assert "dashscope-us.aliyuncs.com" in before_clone["base_url"]
     assert before_mgmt.base_url == "https://dashscope-us.aliyuncs.com/api/v1"
 
-    migrated = await core_config_router.update_core_config(_make_core_config_post_request({
-        "coreApi": "grok",
-        "coreApiKey": core_config_router.CORE_CONFIG_SECRET_SENTINEL,
-        "assistApi": "deepseek",
-        "assistApiKeyQwenIntl": core_config_router.CORE_CONFIG_SECRET_SENTINEL,
-        "resolvedProviderUrls": {},
-        "enableCustomApi": True,
-        "ttsModelProvider": "follow_assist",
-        "ttsModelApiKey": "",
-    }))
-    assert migrated["success"] is True, migrated
-    saved = cm.load_json_config("core_config.json", {})
-    assert saved["assistApiKeyQwenIntl"] == "sk-us-legacy-slot"
-    assert saved["resolvedProviderUrls"]["assist:qwen_intl"] == (
-        "https://dashscope-us.aliyuncs.com/compatible-mode/v1"
-    )
+    # Snapshot characters.json and voice_storage.json so later tests on the same
+    # pytest worker (e.g. test_voice_rebinding.py) keep the bundled YUI template.
+    orig_characters = cm.load_characters()
+    orig_voice_storage = cm.load_voice_storage()
+    try:
+        # Import a US-scoped voice and bind it to a character card.
+        imported_ref, _, _ = cm.import_remote_voice(
+            before_mgmt.scope_id,
+            "cosyvoice_intl",
+            "remote-us-voice-001",
+            {"prefix": "USVoice", "dashscope_base_url": before_mgmt.base_url, "clone_model": "cosyvoice-v3-plus"},
+        )
+        cm.save_characters({
+            "当前猫娘": "USCat",
+            "主人": {"档案": {"昵称": "Master"}},
+            "猫娘": {"USCat": {"档案": {"名字": "USCat"}, "_reserved": {"voice_id": imported_ref}}},
+        })
 
-    after_clone = cm.get_cosyvoice_clone_runtime("cosyvoice_intl")
-    after_mgmt = adapter.resolve_runtime(cm)
-    assert after_clone["api_key"] == "sk-us-legacy-slot"
-    assert after_clone["base_url"] == "https://dashscope-us.aliyuncs.com/compatible-mode/v1"
-    assert after_mgmt.base_url == before_mgmt.base_url == "https://dashscope-us.aliyuncs.com/api/v1"
-    assert after_mgmt.scope_id == before_mgmt.scope_id
+        payload = {
+            "coreApi": "grok",
+            "coreApiKey": core_config_router.CORE_CONFIG_SECRET_SENTINEL,
+            "assistApi": "qwen_intl",
+            "assistApiKeyQwenIntl": core_config_router.CORE_CONFIG_SECRET_SENTINEL,
+            "resolvedProviderUrls": {"assist:qwen_intl": sg_compat_url},
+            "enableCustomApi": True,
+            "ttsModelProvider": "follow_assist",
+            "ttsModelApiKey": "",
+        }
+        if probe_mode == "frontend_checked_singapore":
+            payload["connectivityCheckedProviderUrls"] = {"assist:qwen_intl": sg_compat_url}
 
-    # Verify qwen_intl LLM config gets the valid OpenAI-compatible URL (never /api/v1).
-    saved["assistApi"] = "qwen_intl"
-    _write_core_config(cm, saved)
-    conv_cfg = cm.get_model_api_config("conversation")
-    assert conv_cfg["base_url"] == "https://dashscope-us.aliyuncs.com/compatible-mode/v1"
-    assert conv_cfg["api_key"] == "sk-us-legacy-slot"
+        # Preview must report zero affected voices even though voice_rebinding resets resolvedProviderUrls.
+        preview = await core_config_router.update_core_config(
+            _make_core_config_post_request({**payload, "previewVoiceChanges": True})
+        )
+        assert preview == {"success": True, "voices_affected": []}
 
-    # 2. Existing valid resolvedProviderUrls['assist:qwen_intl'] must NOT be overwritten by legacy slot.
-    existing_sg_url = "https://dashscope-intl.aliyuncs.com/compatible-mode/v1"
+        # Real save with real _auto_resolve_provider_urls_for_save must keep character binding and US scope_id.
+        migrated = await core_config_router.update_core_config(_make_core_config_post_request(payload))
+        assert migrated["success"] is True, migrated
+        saved = cm.load_json_config("core_config.json", {})
+        assert saved["assistApiKeyQwenIntl"] == "sk-us-legacy-slot"
+        assert saved["cosyvoiceIntlBaseUrl"] == "https://dashscope-us.aliyuncs.com/api/v1"
+        if probe_mode == "probe_both_fail":
+            assert "assist:qwen_intl" not in saved.get("resolvedProviderUrls", {})
+        else:
+            assert saved["resolvedProviderUrls"]["assist:qwen_intl"] == sg_compat_url
+
+        after_clone = cm.get_cosyvoice_clone_runtime("cosyvoice_intl")
+        after_mgmt = adapter.resolve_runtime(cm)
+        assert after_clone["api_key"] == "sk-us-legacy-slot"
+        assert after_clone["base_url"] == "https://dashscope-us.aliyuncs.com/api/v1"
+        assert after_mgmt.base_url == before_mgmt.base_url == "https://dashscope-us.aliyuncs.com/api/v1"
+        assert after_mgmt.scope_id == before_mgmt.scope_id
+        assert cm.get_imported_voice(imported_ref) is not None
+        chars_after = cm.load_characters()
+        assert chars_after["猫娘"]["USCat"]["_reserved"]["voice_id"] == imported_ref
+    finally:
+        cm.save_characters(orig_characters)
+        cm.save_voice_storage(orig_voice_storage)
+
+
+@pytest.mark.unit
+async def test_cosyvoice_intl_base_url_pin_lifecycle_on_promotion_backfill_and_key_change(
+    clean_user_data_dir, monkeypatch,
+) -> None:
+    """Promoting a legacy US slot pins cosyvoiceIntlBaseUrl, retains it across coreApi backfill, and clears it when the intl key is replaced, cleared, or rotated."""
+    from utils.voice_management.providers import get_adapter
+
+    cm = get_config_manager("N.E.K.O")
+    core_config_router = _neutralize_core_config_save_side_effects(monkeypatch)
+    adapter = get_adapter("cosyvoice_intl")
+    sg_compat_url = "https://dashscope-intl.aliyuncs.com/compatible-mode/v1"
+
+    # 1. Core switch grok -> qwen_intl promotes legacy US slot and pins cosyvoiceIntlBaseUrl.
     _write_core_config(cm, {
         "coreApi": "grok",
         "coreApiKey": "sk-grok-secret",
@@ -2270,61 +2343,144 @@ async def test_migrating_legacy_us_intl_cosyvoice_slot_preserves_endpoint_and_vo
         "assistApiKeyDeepseek": "sk-deepseek-secret",
         "assistApiKeyQwen": "",
         "assistApiKeyQwenIntl": "",
-        "resolvedProviderUrls": {"assist:qwen_intl": existing_sg_url},
+        "resolvedProviderUrls": {"assist:qwen_intl": sg_compat_url},
         "enableCustomApi": True,
         "ttsModelProvider": "cosyvoice",
-        "ttsModelUrl": legacy_us_url,
+        "ttsModelUrl": "https://dashscope-us.aliyuncs.com/api/v1",
         "ttsModelId": "cosyvoice-v3-plus",
         "ttsModelApiKey": "sk-us-legacy-slot",
     })
-    kept = await core_config_router.update_core_config(_make_core_config_post_request({
-        "coreApi": "grok",
-        "coreApiKey": core_config_router.CORE_CONFIG_SECRET_SENTINEL,
-        "assistApi": "deepseek",
-        "assistApiKeyQwenIntl": core_config_router.CORE_CONFIG_SECRET_SENTINEL,
-        "resolvedProviderUrls": {"assist:qwen_intl": existing_sg_url},
-        "enableCustomApi": True,
-        "ttsModelProvider": "follow_assist",
-        "ttsModelApiKey": "",
-    }))
-    assert kept["success"] is True, kept
-    saved_kept = cm.load_json_config("core_config.json", {})
-    assert saved_kept["assistApiKeyQwenIntl"] == "sk-us-legacy-slot"
-    assert saved_kept["resolvedProviderUrls"]["assist:qwen_intl"] == existing_sg_url
-
-    # 3. Switching coreApi -> qwen_intl (direct promotion) also preserves the US endpoint when unset.
-    _write_core_config(cm, {
-        "coreApi": "grok",
-        "coreApiKey": "sk-grok-secret",
-        "assistApi": "deepseek",
-        "assistApiKeyDeepseek": "sk-deepseek-secret",
-        "assistApiKeyQwen": "",
-        "assistApiKeyQwenIntl": "",
-        "resolvedProviderUrls": {},
-        "enableCustomApi": True,
-        "ttsModelProvider": "cosyvoice",
-        "ttsModelUrl": legacy_us_url,
-        "ttsModelId": "cosyvoice-v3-plus",
-        "ttsModelApiKey": "sk-us-legacy-slot",
-    })
+    before_scope = adapter.resolve_runtime(cm).scope_id
     promoted = await core_config_router.update_core_config(_make_core_config_post_request({
         "coreApi": "qwen_intl",
         "coreApiKey": core_config_router.CORE_CONFIG_SECRET_SENTINEL,
         "assistApi": "deepseek",
         "assistApiKeyQwenIntl": core_config_router.CORE_CONFIG_SECRET_SENTINEL,
-        "resolvedProviderUrls": {},
+        "resolvedProviderUrls": {"assist:qwen_intl": sg_compat_url},
         "enableCustomApi": False,
         "ttsModelProvider": "follow_assist",
         "ttsModelApiKey": "",
     }))
     assert promoted["success"] is True, promoted
-    saved_promoted = cm.load_json_config("core_config.json", {})
-    assert saved_promoted["coreApi"] == "qwen_intl"
-    assert saved_promoted["coreApiKey"] == "sk-us-legacy-slot"
-    assert saved_promoted["resolvedProviderUrls"]["assist:qwen_intl"] == (
-        "https://dashscope-us.aliyuncs.com/compatible-mode/v1"
-    )
-    assert adapter.resolve_runtime(cm).scope_id == before_mgmt.scope_id
+    saved = cm.load_json_config("core_config.json", {})
+    assert saved["coreApi"] == "qwen_intl"
+    assert saved["coreApiKey"] == "sk-us-legacy-slot"
+    assert saved["cosyvoiceIntlBaseUrl"] == "https://dashscope-us.aliyuncs.com/api/v1"
+    assert saved["resolvedProviderUrls"]["assist:qwen_intl"] == sg_compat_url
+    assert adapter.resolve_runtime(cm).scope_id == before_scope
+
+    # 2. Switching coreApi back to grok backfills sk-us-legacy-slot into assistApiKeyQwenIntl;
+    #    cosyvoiceIntlBaseUrl stays pinned to preserve continuity for the same key.
+    back_to_grok = await core_config_router.update_core_config(_make_core_config_post_request({
+        "coreApi": "grok",
+        "coreApiKey": core_config_router.CORE_CONFIG_SECRET_SENTINEL,
+        "assistApi": "deepseek",
+        "assistApiKeyQwenIntl": core_config_router.CORE_CONFIG_SECRET_SENTINEL,
+        "resolvedProviderUrls": {"assist:qwen_intl": sg_compat_url},
+        "enableCustomApi": False,
+    }))
+    assert back_to_grok["success"] is True, back_to_grok
+    saved_grok = cm.load_json_config("core_config.json", {})
+    assert saved_grok["assistApiKeyQwenIntl"] == "sk-us-legacy-slot"
+    assert saved_grok["cosyvoiceIntlBaseUrl"] == "https://dashscope-us.aliyuncs.com/api/v1"
+    assert adapter.resolve_runtime(cm).scope_id == before_scope
+
+    # 3. Replacing assistApiKeyQwenIntl with a new key clears cosyvoiceIntlBaseUrl so the new
+    #    account falls back cleanly to resolvedProviderUrls['assist:qwen_intl'] (Singapore).
+    replaced = await core_config_router.update_core_config(_make_core_config_post_request({
+        "coreApi": "grok",
+        "coreApiKey": core_config_router.CORE_CONFIG_SECRET_SENTINEL,
+        "assistApi": "deepseek",
+        "assistApiKeyQwenIntl": "sk-new-sg-account",
+        "resolvedProviderUrls": {"assist:qwen_intl": sg_compat_url},
+        "enableCustomApi": False,
+    }))
+    assert replaced["success"] is True, replaced
+    saved_replaced = cm.load_json_config("core_config.json", {})
+    assert "cosyvoiceIntlBaseUrl" not in saved_replaced
+    assert cm.get_cosyvoice_clone_runtime("cosyvoice_intl")["base_url"] == sg_compat_url
+
+    # 4. Rotating coreApiKey while on coreApi='qwen_intl' (with empty Key Book) also clears the pin.
+    _write_core_config(cm, {
+        "coreApi": "qwen_intl",
+        "coreApiKey": "sk-us-legacy-slot",
+        "assistApi": "deepseek",
+        "assistApiKeyDeepseek": "sk-deepseek-secret",
+        "assistApiKeyQwenIntl": "",
+        "cosyvoiceIntlBaseUrl": "https://dashscope-us.aliyuncs.com/api/v1",
+        "resolvedProviderUrls": {"assist:qwen_intl": sg_compat_url},
+        "enableCustomApi": False,
+    })
+    rotated = await core_config_router.update_core_config(_make_core_config_post_request({
+        "coreApi": "qwen_intl",
+        "coreApiKey": "sk-new-sg-core-key",
+        "assistApi": "deepseek",
+        "assistApiKeyQwenIntl": core_config_router.CORE_CONFIG_SECRET_SENTINEL,
+        "resolvedProviderUrls": {"assist:qwen_intl": sg_compat_url},
+        "enableCustomApi": False,
+    }))
+    assert rotated["success"] is True, rotated
+    saved_rotated = cm.load_json_config("core_config.json", {})
+    assert "cosyvoiceIntlBaseUrl" not in saved_rotated
+    assert cm.get_cosyvoice_clone_runtime("cosyvoice_intl")["base_url"] == sg_compat_url
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    ("provider_key", "book_field", "upper_key_field", "slot_url", "clone_provider"),
+    [
+        ("qwen", "assistApiKeyQwen", "ASSIST_API_KEY_QWEN", "https://dashscope.aliyuncs.com/compatible-mode/v1", "cosyvoice"),
+        ("qwen_intl", "assistApiKeyQwenIntl", "ASSIST_API_KEY_QWEN_INTL", "https://dashscope-intl.aliyuncs.com/compatible-mode/v1", "cosyvoice_intl"),
+    ],
+)
+async def test_masked_placeholder_in_qwen_book_falls_back_to_same_provider_core_key_and_clears_on_save(
+    clean_user_data_dir,
+    monkeypatch,
+    provider_key: str,
+    book_field: str,
+    upper_key_field: str,
+    slot_url: str,
+    clone_provider: str,
+) -> None:
+    """A stale masked placeholder in assistApiKeyQwen[_Intl] must not block fallback to same-provider coreApiKey, and leaving a legacy CosyVoice slot clears that placeholder cleanly."""
+    cm = get_config_manager("N.E.K.O")
+    core_config_router = _neutralize_core_config_save_side_effects(monkeypatch)
+    _write_core_config(cm, {
+        "coreApi": provider_key,
+        "coreApiKey": "sk-same-vendor-core-A",
+        "assistApi": "deepseek",
+        "assistApiKeyDeepseek": "sk-deepseek-secret",
+        "assistApiKeyQwen": "",
+        "assistApiKeyQwenIntl": "",
+        book_field: "••••••••••••",
+        "enableCustomApi": True,
+        "ttsModelProvider": "cosyvoice",
+        "ttsModelUrl": slot_url,
+        "ttsModelId": "cosyvoice-v3-plus",
+        "ttsModelApiKey": "sk-legacy-slot-B",
+    })
+
+    # Before save: get_core_config() and clone runtime ignore the stale placeholder and use coreApiKey.
+    assert cm.get_core_config()[upper_key_field] == "sk-same-vendor-core-A"
+    assert cm.get_cosyvoice_clone_runtime(clone_provider)["api_key"] == "sk-same-vendor-core-A"
+
+    # Leaving legacy cosyvoice skips slot migration (now_core_with_key=True) AND clears the stale mask.
+    res = await core_config_router.update_core_config(_make_core_config_post_request({
+        "coreApi": provider_key,
+        "coreApiKey": core_config_router.CORE_CONFIG_SECRET_SENTINEL,
+        "assistApi": "deepseek",
+        book_field: core_config_router.CORE_CONFIG_SECRET_SENTINEL,
+        "enableCustomApi": True,
+        "ttsModelProvider": "follow_assist",
+        "ttsModelApiKey": "",
+    }))
+    assert res["success"] is True, res
+    saved = cm.load_json_config("core_config.json", {})
+    assert saved[book_field] == ""
+    assert saved["coreApiKey"] == "sk-same-vendor-core-A"
+    assert saved["ttsModelApiKey"] == ""
+    assert cm.get_core_config()[upper_key_field] == "sk-same-vendor-core-A"
+    assert cm.get_cosyvoice_clone_runtime(clone_provider)["api_key"] == "sk-same-vendor-core-A"
 
 
 @pytest.mark.unit

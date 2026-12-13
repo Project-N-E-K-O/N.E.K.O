@@ -24,7 +24,10 @@ from copy import deepcopy
 from config import DEFAULT_CONFIG_DATA
 from config.api_profiles import TTS_KEY_BOOK_FIELDS as _TTS_KEY_BOOK_FIELDS
 from utils.core_config_secrets import normalize_usable_tts_api_key
-from utils.dashscope_region import dashscope_region_from_base
+from utils.dashscope_region import (
+    dashscope_http_url_from_base,
+    dashscope_region_from_base,
+)
 from utils.doubao_tts import DOUBAO_VOICE_STORAGE_KEY
 from utils.glm_tts import GLM_VOICE_STORAGE_KEY
 from utils.tts.native_voice_registry import (
@@ -303,14 +306,29 @@ class VoiceStorageMixin(ImportedVoiceStorageMixin):
         )
         api_key = raw_dedicated_key if is_foreign_core_echo else resolved_key
 
-        base_url = self._get_saved_provider_url(
-            raw_core_cfg,
-            'assist',
-            qwen_provider,
-            profile,
-            'OPENROUTER_URL',
-            'OPENROUTER_URLS',
-        )
+        base_url = ''
+        if normalized_provider == 'cosyvoice_intl' and api_key:
+            # Prefer a migrated legacy intl DashScope clone endpoint pinned independently
+            # from resolvedProviderUrls['assist:qwen_intl'] so text-LLM connectivity
+            # probes and voice-rebinding previews never shift the clone scope_id.
+            pinned_intl_url = dashscope_http_url_from_base(
+                str(raw_core_cfg.get('cosyvoiceIntlBaseUrl') or ''),
+                require_https=True,
+            )
+            if (
+                pinned_intl_url
+                and dashscope_region_from_base(pinned_intl_url, require_https=True) == 'intl'
+            ):
+                base_url = pinned_intl_url
+        if not base_url:
+            base_url = self._get_saved_provider_url(
+                raw_core_cfg,
+                'assist',
+                qwen_provider,
+                profile,
+                'OPENROUTER_URL',
+                'OPENROUTER_URLS',
+            )
         if not base_url:
             base_url = profile.get('OPENROUTER_URL', '')
 
