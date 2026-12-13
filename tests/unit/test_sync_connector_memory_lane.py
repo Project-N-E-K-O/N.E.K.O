@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 import re
 from contextlib import AsyncExitStack, asynccontextmanager
 from unittest.mock import AsyncMock, patch
@@ -246,7 +247,8 @@ async def test_recent_lock_refusal_replays_once_after_recovery(tmp_path, monkeyp
             marker.write_text(json.dumps(recent_file.next_recent_context()), encoding="utf-8")
 
             def deny_marker(filename, *args, **kwargs):
-                if str(filename) == str(marker):
+                # recent_file_access normalizes the drive and directory case on Windows.
+                if os.path.normcase(filename) == os.path.normcase(marker):
                     raise PermissionError("private persona path")
                 return open(filename, *args, **kwargs)
 
