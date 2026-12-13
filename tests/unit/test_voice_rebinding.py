@@ -14,6 +14,7 @@ import pytest
 import main_logic.tts_client  # noqa: F401 - registers the TTS providers
 from main_routers.config_router import core_config as core_config_router
 from utils.api_config_loader import get_free_voices
+from utils.character_memory import character_config_mutation_lock
 from utils.config_manager import ConfigManager, get_config_manager, get_reserved, set_reserved
 from utils.config_manager.voice_rebinding import characters_losing_voice
 from utils.voice_config import read_legacy_voice_id
@@ -108,17 +109,31 @@ def test_a_changed_key_takes_only_the_voices_of_that_account(manager, field, own
 
 
 def test_a_changed_core_key_takes_its_clones_but_not_the_providers_own_voices(manager):
-    _set_voices(manager, {**CLONE_VOICES, "Preset": "Cherry"})
+    _set_voices(manager, {**CLONE_VOICES, "Preset": "Puck"})
+    gemini = {**CONFIG, "coreApi": "gemini", "coreApiKey": "gm-key"}
     changed = {**CONFIG, "coreApiKey": "sk-qwen-00000002", "assistApiKeyQwen": "sk-qwen-00000002"}
 
     assert characters_losing_voice(manager, CONFIG, changed) == {"Cosy": "cosyvoice-mine"}
+    assert characters_losing_voice(manager, gemini, {**gemini, "coreApiKey": "gm-other"}) == {}
 
 
 def test_changing_the_core_provider_keeps_clones_whose_key_is_still_saved(manager):
-    _set_voices(manager, {**CLONE_VOICES, "Preset": "Cherry"})
-    changed = {**CONFIG, "coreApi": "gemini", "coreApiKey": "gm-key"}
+    _set_voices(manager, {**CLONE_VOICES, "Preset": "Puck"})
+    gemini = {**CONFIG, "coreApi": "gemini", "coreApiKey": "gm-key"}
 
-    assert characters_losing_voice(manager, CONFIG, changed) == {"Preset": "Cherry"}
+    assert characters_losing_voice(manager, gemini, CONFIG) == {"Preset": "Puck"}
+
+
+@pytest.mark.parametrize("before", [
+    {"assistApiKeyMinimax": "another-account", "assistApiKeyElevenlabs": ""}, GSV, VLLM,
+], ids=["account", "gptsovits", "vllm"])
+def test_a_voice_that_starts_working_again_is_not_reported_as_lost(manager, before):
+    """Bringing the account back, or dropping an engine that never knew these voices."""
+    free = {"coreApi": "free", "assistApi": "free", "coreApiKey": "free-access"}
+    _set_voices(manager, {**CLONE_VOICES, "Free": FREE_VOICE})
+
+    assert characters_losing_voice(manager, {**CONFIG, **before}, CONFIG) == {}
+    assert characters_losing_voice(manager, {**CONFIG, **free, **before}, {**CONFIG, **free}) == {}
 
 
 def test_a_free_voice_survives_leaving_the_free_service_and_coming_back(manager):
@@ -226,6 +241,17 @@ def test_a_refilled_address_keeps_the_voice_the_service_still_answers_for(manage
     after = {**before, "ttsModelUrl": "https://elsewhere.example/v1", **moved}
 
     assert characters_losing_voice(manager, before, after) == {}
+
+
+def test_an_old_clone_sharing_the_custom_services_voice_name_does_not_own_it(manager):
+    manager.save_voice_storage({"__MINIMAX__00000001": {"alloy": {"provider": "minimax"}}})
+    _set_voices(manager, {"Pinned": "alloy"})
+    before = {
+        **CONFIG, "enableCustomApi": True, "ttsModelProvider": "custom", "ttsModelId": "tts-1",
+        "ttsModelUrl": "http://127.0.0.1:8000/v1", "ttsVoiceId": "alloy",
+    }
+
+    assert characters_losing_voice(manager, before, {**before, "assistApiKeyMinimax": "another"}) == {}
 
 
 def test_the_custom_service_answers_only_for_the_voice_set_on_the_page(manager):
@@ -350,6 +376,29 @@ async def test_saving_a_new_key_clears_only_that_accounts_voices(manager, save):
     assert (await save(assistApiKeyElevenlabs="another-account"))["success"] is True
 
     assert _voices(manager) == {**CLONE_VOICES, "Eleven": ""}
+
+
+@pytest.mark.asyncio
+async def test_a_later_save_waits_until_the_voices_of_this_one_are_cleared(manager, save):
+    """Otherwise it could bring the account back first and still lose the voice afterwards."""
+    _set_voices(manager, CLONE_VOICES)
+
+    def saved_key():
+        return manager.load_json_config("core_config.json")["assistApiKeyMinimax"]
+
+    async with character_config_mutation_lock:
+        first = asyncio.create_task(save(assistApiKeyMinimax="another-account"))
+        for _ in range(200):
+            if saved_key() == "another-account":
+                break
+            await asyncio.sleep(0.02)
+        second = asyncio.create_task(save(assistApiKeyMinimax=CONFIG["assistApiKeyMinimax"]))
+        await asyncio.sleep(0.5)
+        assert saved_key() == "another-account" and not second.done()
+
+    assert (await first)["success"] is True and (await second)["success"] is True
+    assert saved_key() == CONFIG["assistApiKeyMinimax"]
+    assert _voices(manager) == {**CLONE_VOICES, "Mini": ""}
 
 
 @pytest.mark.asyncio

@@ -1174,6 +1174,16 @@ async def update_core_config(request: Request):
         core_cfg = await config_manager.aupdate_json_config(
             'core_config.json', _apply_core_config_changes
         )
+        # Still inside the save lock: a later save must not bring an account back and then
+        # have its voices cleared by what this one decided. Also before any session restarts
+        # and before the default YUI voice is bound below.
+        if lost_voices:
+            try:
+                await _clear_lost_voices(config_manager, lost_voices)
+            except MaintenanceModeError:
+                raise
+            except Exception as exc:
+                logger.warning("配置已保存，但清空失效音色失败: %s", type(exc).__name__)
         _core_api_save_lock.release()
         save_lock_held = False
 
@@ -1182,15 +1192,6 @@ async def update_core_config(request: Request):
         # so the first call does not import it on the event loop.
         from utils.module_warmup import request_config_rewarm
         request_config_rewarm("core_api")
-
-        # Before any session restarts below, and before the default YUI voice is bound.
-        if lost_voices:
-            try:
-                await _clear_lost_voices(config_manager, lost_voices)
-            except MaintenanceModeError:
-                raise
-            except Exception as exc:
-                logger.warning("配置已保存，但清空失效音色失败: %s", type(exc).__name__)
 
         await ensure_default_yui_voice_for_free_api(config_manager, core_cfg)
 

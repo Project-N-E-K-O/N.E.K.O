@@ -23,8 +23,8 @@ if TYPE_CHECKING:
 
 _CORE_CONFIG_FILE = "core_config.json"
 
-# An imported voice whose account is not the configured one: starting it only reports an error.
-_UNAVAILABLE = ("unavailable",)
+# The voice does not work under this config: nobody configured here knows it.
+_NOBODY = ("nobody",)
 
 
 def _manager_reading(manager: "ConfigManager", document: dict) -> "ConfigManager":
@@ -75,6 +75,7 @@ class _Speakers:
 
     def speaker_of(self, voice_id: str) -> tuple | None:
         """Comparable identity of the speaker; None when the session sets this voice aside."""
+        from config import GSV_VOICE_PREFIX
         from utils.tts import provider_registry
         from utils.tts.native_voice_registry import (
             is_free_preset_voice_id,
@@ -86,7 +87,7 @@ class _Speakers:
             return None  # Not an error: the session uses the default voice instead.
         imported = self._view.get_imported_voice(voice_id, include_inactive=True)
         if imported and imported.get("availability") != "available":
-            return _UNAVAILABLE
+            return _NOBODY
 
         routed_id = imported["remote_voice_id"] if imported else voice_id
         metadata = imported or self._voices.get(voice_id)
@@ -104,18 +105,25 @@ class _Speakers:
             voice_meta_loader=lambda: metadata,
         ))
         clone_of = str(metadata.get("provider") or "") if isinstance(metadata, dict) else ""
-        owner = provider.key if provider is not None else "core"
-        if clone_of:
-            return (owner, clone_of, self._account_key(clone_of))
         if provider is None:
-            return (owner, "", self._core_api_type)
+            if clone_of:
+                return ("core", clone_of, self._account_key(clone_of))
+            return ("core", "", self._core_api_type) if native or free_preset else _NOBODY
+        # A service picked in the settings speaks from its own list. A stored clone of another
+        # provider that merely shares the name does not make the voice that account's.
+        if clone_of.startswith(provider.key):
+            return (provider.key, clone_of, self._account_key(clone_of))
+        if free_preset:
+            return _NOBODY
         if provider.kind != "local":
-            return (owner, "")
-        # A voice of a self-hosted service lives on that one server. Hosted services are not
-        # compared by address: the settings page may refill it without the account changing.
+            # Not compared by address: the settings page may refill it without the account changing.
+            return (provider.key, "")
+        if clone_of or voice_id.startswith(GSV_VOICE_PREFIX) != (provider.key == "gptsovits"):
+            return _NOBODY
+        # A voice of a self-hosted service lives on that one server.
         url = str(self._document.get(provider.url_field) or provider.default_url or "").strip().rstrip("/")
         model = self._document.get(provider.model_field) if provider.editable_endpoint else ""
-        return (owner, "", url, str(model or provider.default_model or "").strip())
+        return (provider.key, "", url, str(model or provider.default_model or "").strip())
 
 
 def characters_losing_voice(
@@ -162,6 +170,6 @@ def characters_losing_voice(
     lost: dict[str, str] = {}
     for name, voice_id in voices.items():
         before, after = old.speaker_of(voice_id), new.speaker_of(voice_id)
-        if before not in (None, _UNAVAILABLE) and after not in (None, before):
+        if before not in (None, _NOBODY) and after not in (None, before):
             lost[name] = voice_id
     return lost
