@@ -727,7 +727,8 @@ def card_assist_form():
         try:
             page = browser.new_page()
             page.route('**/*', lambda route: route.abort())
-            page.set_content('<form id="synthetic-card"><textarea name="Personality">Quiet</textarea>'
+            page.set_content('<input id="content-folder" hidden><input id="preview-image" hidden>'
+                             '<form id="synthetic-card"><textarea name="Personality">Quiet</textarea>'
                              '<div class="add-field-area"></div></form>')
             for script in ('reserved_fields_utils.js', 'character_card_manager/core-and-upload.js',
                            'character_card_manager/card-companion.js', 'character_card_manager/master-profile.js'):
@@ -742,6 +743,40 @@ def card_assist_form():
             yield page
         finally:
             browser.close()
+
+
+@pytest.mark.parametrize('backup_busy', [False, True])
+def test_card_save_feedback_precedes_list_refresh_and_does_not_block_cache_update(card_assist_form, backup_busy):
+    page = card_assist_form
+    for script in ('character-data-and-transfer.js', 'card-form-and-actions.js'):
+        page.add_script_tag(path=str(ROOT / 'static/js/character_card_manager' / script))
+    page.evaluate("""backupBusy => {
+        const form = document.querySelector('form');
+        form.insertAdjacentHTML('afterbegin', '<input name="档案名" value="Synthetic" readonly>');
+        window.messages = [];
+        window.showMessage = (text, type) => messages.push([text, type]);
+        window.fetch = async () => ({ok: true, json: async () => ({
+            success: true, recovery_backup_cleanup_failed: backupBusy
+        })});
+        window.renderCharaCardsView = () => {};
+        window.buildCatgirlDetailForm = () => {};
+        window.loadCharacterData = async () => ({'猫娘': {Synthetic: {}}});
+        window.loadCharacterCards = async () => {
+            window.warningAtRefresh = document.querySelector('.ccm-modal-desc')?.textContent ?? null;
+            await new Promise(resolve => { window.finishRefresh = resolve; });
+            window.characterCards = [];
+        };
+        saveCatgirlFromPanel(form, 'Synthetic', false).then(saved => { window.saved = saved; });
+    }""", backup_busy)
+    page.wait_for_function("typeof window.finishRefresh === 'function'", timeout=2000)
+    assert page.evaluate("window.warningAtRefresh") == ('memory.recoveryBackupCleanupFailed' if backup_busy else None)
+    assert page.evaluate("window.messages") == ([] if backup_busy else [['character.saveSuccess', 'success']])
+    page.evaluate("finishRefresh()")
+    page.wait_for_function("window.saved !== undefined", timeout=2000)
+    assert page.evaluate("window.saved") is True
+    assert page.evaluate("characterCards[0].rawData.Personality") == 'Quiet'
+    assert page.evaluate("characterCards[0].rawData._reserved.field_order") == ['Personality']
+    assert page.locator('.ccm-modal-overlay').count() == int(backup_busy)
 
 
 @pytest.mark.parametrize('enabled', [False, True])
