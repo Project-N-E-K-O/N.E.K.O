@@ -2216,11 +2216,18 @@ async def test_ui_language_put_clears_recent_only_on_real_durable_change(
     durable_before,
     expect_cleared,
 ):
+    from utils import recent_file
+
     _fresh_character_config_lock(monkeypatch, preference_router)
     name = "SyntheticMimi"
     config_manager = SimpleNamespace(memory_dir=tmp_path)
     recent_path = tmp_path / name / "recent.json"
     recent_path.parent.mkdir(parents=True)
+    damaged = b'[{"role":"user","content":"synthetic fragment'
+    recent_path.write_bytes(damaged)
+    with recent_file.recent_file_access(recent_path) as locked:
+        assert recent_file.backup_corrupt_recent_unlocked(locked, damaged)
+    [backup] = recent_path.parent.glob("recent.json.corrupt.*.bak")
     synthetic_history = [
         {"type": "human", "data": {"content": f"synthetic message {i}"}}
         for i in range(10)
@@ -2314,7 +2321,9 @@ async def test_ui_language_put_clears_recent_only_on_real_durable_change(
     remaining = json.loads(recent_path.read_text(encoding="utf-8"))
     if expect_cleared:
         assert remaining == []
+        assert not backup.exists()
     else:
+        assert backup.read_bytes() == damaged
         assert remaining == synthetic_history
         assert ("settle",) not in calls
 

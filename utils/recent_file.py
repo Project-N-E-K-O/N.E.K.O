@@ -1085,18 +1085,48 @@ def write_recent_sidecar_unlocked(
     )
 
 
+def _clear_recovery_backups_unlocked(path: str) -> None:
+    """Remove only this recent file's content-addressed backups under its lock."""
+    from utils.file_utils import _fsync_directory
+
+    if os.path.basename(path) != "recent.json":
+        return
+    directory = os.path.dirname(path)
+    removed = False
+    with os.scandir(directory) as entries:
+        for entry in entries:
+            match = re.fullmatch(r"recent\.json\.corrupt\.([0-9a-f]{16})\.bak", entry.name)
+            if not match or not entry.is_file(follow_symlinks=False):
+                continue
+            # A collision was never ours to overwrite or remove.
+            with open(entry.path, "rb") as backup:
+                verified = os.fstat(backup.fileno())
+                if hashlib.file_digest(backup, "sha256").hexdigest()[:16] != match[1]:
+                    continue
+            if not _same_recovery_backup(entry.path, verified):
+                raise OSError("Recovery backup changed during recent history clear")
+            os.unlink(entry.path)
+            removed = True
+    if removed:
+        _fsync_directory(directory)
+
+
 def write_recent_payload(
     path: Any,
     payload: Any,
     *,
     expected_generation: tuple[str, int] | None = None,
 ) -> None:
-    """Authoritatively replace the file and invalidate older pending messages."""
+    """Authoritatively replace history. An explicit empty list also clears recovery copies."""
     with recent_file_access(
         path, expected_generation=expected_generation,
     ) as resolved_path:
         write_recent_payload_unlocked(resolved_path, payload)
         set_recent_pending_unlocked(resolved_path, [])
+        # Only a committed clear may erase the backups. Internal resets and
+        # ordinary saves use the unlocked writer and must keep them.
+        if isinstance(payload, list) and not payload:
+            _clear_recovery_backups_unlocked(resolved_path)
 
 
 # ── keyed entries leaving recent.json ─────────────────────────────────────

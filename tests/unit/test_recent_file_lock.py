@@ -1101,6 +1101,77 @@ async def test_full_queue_keeps_corruption_progress_without_accepting_overflow(t
     assert not mgr._pending_batches(name)
 
 
+def test_authoritative_clear_removes_only_own_recovery_copies(tmp_path, monkeypatch):
+    path = tmp_path / "recent.json"
+    other = tmp_path / "Other" / "recent.json"
+    other.parent.mkdir()
+    for target, raw in [(path, b"{broken"), (path, b"\xff"), (other, b"{broken")]:
+        target.write_bytes(raw)
+        with recent_file.recent_file_access(target) as locked:
+            assert recent_file.backup_corrupt_recent_unlocked(locked, raw)
+    backups = list(tmp_path.glob("recent.json.corrupt.*.bak"))
+    assert len(backups) == 2
+    [neighbor] = other.parent.glob("recent.json.corrupt.*.bak")
+    unrelated = [tmp_path / name for name in (
+        "recent.json.corrupt.0000000000000000.bak", "recent.json.corrupt.manual.bak",
+        "recent.json.bak", "startup.json.corrupt.1234567890abcdef.bak",
+    )]
+    for file in unrelated:
+        file.write_bytes(b"unrelated")
+    if os.name != "nt":
+        link = tmp_path / f"recent.json.corrupt.{hashlib.sha256(b'unrelated').hexdigest()[:16]}.bak"
+        link.symlink_to(unrelated[0])
+
+    # Normal writes, internal resets, and a stale clear cannot erase the backups.
+    with recent_file.recent_file_access(path) as locked:
+        recent_file.write_recent_payload_unlocked(locked, [])
+    recent_file.write_recent_payload(path, [{"content": "current"}])
+    generation = recent_file.capture_recent_generation(path)
+    recent_file.activate_recent_paths([path])
+    with pytest.raises(recent_file.RecentFileDeletedError):
+        recent_file.write_recent_payload(path, [], expected_generation=generation)
+
+    def denied(*args, **kwargs):
+        raise PermissionError("busy")
+
+    with monkeypatch.context() as fault:
+        fault.setattr(recent_file, "write_recent_payload_unlocked", denied)
+        with pytest.raises(PermissionError):
+            recent_file.write_recent_payload(path, [])
+    assert all(file.exists() for file in backups)
+    recent_file.write_recent_payload(path, [])
+    assert not any(file.exists() for file in backups)
+    assert neighbor.read_bytes() == b"{broken"
+    assert all(file.read_bytes() == b"unrelated" for file in unrelated)
+    if os.name != "nt":
+        assert link.is_symlink()
+
+
+def test_clear_reports_backup_unlink_failure_without_replaying_cleared_pending(tmp_path, monkeypatch):
+    path = tmp_path / "recent.json"
+    path.write_bytes(b"{broken")
+    with recent_file.recent_file_access(path) as locked:
+        assert recent_file.backup_corrupt_recent_unlocked(locked, b"{broken")
+        recent_file.set_recent_pending_unlocked(locked, [HumanMessage("pending")])
+    [backup] = tmp_path.glob("recent.json.corrupt.*.bak")
+    unlink = os.unlink
+
+    def deny_backup(filename, *args, **kwargs):
+        if Path(filename) == backup:
+            raise PermissionError("busy")
+        return unlink(filename, *args, **kwargs)
+
+    with monkeypatch.context() as fault:
+        fault.setattr(os, "unlink", deny_backup)
+        with pytest.raises(PermissionError):
+            recent_file.write_recent_payload(path, [])
+    assert json.loads(path.read_bytes()) == []
+    assert not recent_file.get_recent_pending(path)
+    assert backup.exists()
+    recent_file.write_recent_payload(path, [])
+    assert not backup.exists()
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("sync_failure", [None, "file", "directory"])
 async def test_retry_syncs_existing_corrupt_backup_without_another_copy(tmp_path, monkeypatch, sync_failure):
