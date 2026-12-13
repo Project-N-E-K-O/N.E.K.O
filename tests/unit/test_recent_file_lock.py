@@ -1672,6 +1672,8 @@ def test_character_rename_merges_boundaries_and_restores_both_on_rollback(tmp_pa
         merged = recent_file.get_recent_pending_unlocked(new)
         expected = {None: "previous", "disk": "current", "message": None}
         assert merged.disk_boundary_id == expected[source_boundary]
+        if source_boundary != "disk":
+            assert [message.content for message in merged] == ["New说：pending"]
         if source_boundary == "message":
             assert merged[0].metadata[key] == "current"
     finally:
