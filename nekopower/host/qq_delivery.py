@@ -73,10 +73,11 @@ class QQTextDelivery:
         except Exception as exc:
             # Never display exception bodies/URLs; QQ API codes are safe numbers.
             from utils.connection.qq.open_platform import QQOpenPlatformAPIError, QQMessageNotSent
+            # A business code alone does not prove rejection: a 2xx response
+            # can mean acceptance pending moderation. Keep such sends fenced.
             if isinstance(exc, QQMessageNotSent) or (
-                isinstance(exc, QQOpenPlatformAPIError) and (
-                    exc.request_not_sent or 400 <= exc.http_status < 500
-                    or (exc.http_status < 500 and exc.err_code))
+                isinstance(exc, QQOpenPlatformAPIError)
+                and (exc.request_not_sent or 400 <= exc.http_status < 500)
             ):
                 ack["status"] = "failed"
             code = getattr(exc, "err_code", None)

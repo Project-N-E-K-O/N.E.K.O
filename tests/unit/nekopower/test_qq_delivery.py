@@ -134,7 +134,10 @@ async def test_real_transport_reply_anchor_and_error_reporting(tmp_path, chat_ty
         assert await send("test-target", [{"type": "text", "data": {"text": "test"}}]) is None
 
 
-@pytest.mark.parametrize("status,expected", [(400, "failed"), (429, "failed"), (500, "unknown_delivery")])
+@pytest.mark.parametrize("status,expected", [
+    (0, "unknown_delivery"), (200, "unknown_delivery"), (202, "unknown_delivery"),
+    (302, "unknown_delivery"), (400, "failed"), (429, "failed"), (500, "unknown_delivery"),
+])
 async def test_only_definitive_rejections_are_retried(tmp_path, status, expected):
     from utils.connection.qq.open_platform import QQOpenPlatformAPIError
     service = await configured(tmp_path)
@@ -312,3 +315,47 @@ async def test_real_token_refresh_preserves_definitive_rejection(tmp_path, chat_
     assert len(conn._http.calls) == (2 if failure in ("refresh_success", "retry_transport", "retry_5xx") else 1)
     assert conn._refresh_token.await_count == (0 if failure in ("transport", "5xx", "5xx_token_code") else 1)
     assert "private" not in service.last_delivery
+
+
+@pytest.mark.parametrize("status", [200, 202])
+@pytest.mark.parametrize("code_key", ["code", "err_code"])
+@pytest.mark.parametrize("code", [304023, 304024])
+async def test_2xx_business_code_keeps_real_outbox_fenced(tmp_path, status, code_key, code):
+    from tests.unit.nekopower.host_fakes import make_host
+    from tests.unit.test_qq_open_platform_api_v2 import _conn, _Response
+
+    host = make_host(tmp_path)
+    adapter = host.channel_adapter
+    now = [1000.0]
+    adapter._clock = lambda: now[0]
+    conn = _conn([_Response({code_key: code}, status_code=status)])
+    service = QQTextDelivery(adapter)
+    try:
+        await adapter.bind_plugin_platform(PLUGIN_ID, "qq_official")
+        await adapter.set_channel_policy(
+            platform="qq_official", external_chat_id="g", chat_type="group",
+            lanlan_name="cat", authorized=True,
+        )
+        queued = await adapter.enqueue_outbound(
+            channel_slug="send-test", plugin_id=PLUGIN_ID, platform="qq_official",
+            external_chat_id="g", text="reply", reply_to_message_id="anchor",
+            semantic_key="send-test", chat_type="group",
+        )
+        assert queued["queued"] is True
+        item, = (await adapter.pull_outbound(PLUGIN_ID, {}))["items"]
+        await service._send_item(conn, item)
+        row = await adapter._ledger.run(lambda db: dict(db.execute(
+            "SELECT status, lease_token, attempts FROM channel_outbox WHERE id = ?",
+            (item["outbox_id"],),
+        ).fetchone()))
+        assert row == dict(status="unknown_delivery", lease_token="", attempts=0)
+        assert len(conn._http.calls) == 1
+        assert service.sent == 0
+        # Neither a late failed ACK nor expiration of retry/lease delays may replay it.
+        late_ack = await adapter.ack_outbound(PLUGIN_ID, dict(item, status="failed"))
+        assert late_ack["changed"] is False
+        assert late_ack["status"] == "unknown_delivery"
+        now[0] += 600
+        assert (await adapter.pull_outbound(PLUGIN_ID, {}))["items"] == []
+    finally:
+        await host.shutdown()
