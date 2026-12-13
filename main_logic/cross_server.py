@@ -1533,8 +1533,9 @@ async def run_sync_connector(
                 if ok or result.get("error_code") not in _MEMORY_PRE_ADMISSION_CODES:
                     return ok, detail, result
         # A blocked /settle still carries the session's language and summary
-        # check. Only queued messages imply unwritten conversation history.
-        deferred_writes.append(_DeferredMemoryWrite(endpoint, payload, options, on_failure))
+        # check. Only retries with actual messages can fail to save conversation
+        # text. An empty retry must not cast doubt on an earlier /cache.
+        deferred_writes.append(_DeferredMemoryWrite(endpoint, payload, options, on_failure if payload else None))
         steps = ["recent"] if any(write.payload for write in deferred_writes) else ["settle"]
         return True, "", {"status": "pending", "pending_steps": steps}
 

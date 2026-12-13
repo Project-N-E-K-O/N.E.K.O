@@ -927,6 +927,44 @@ async def test_deferred_session_end_reports_terminal_result_once_without_replay(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("final", ["rejected", "lost_reply", "offline", "interrupted"])
+async def test_deferred_empty_settlement_does_not_report_a_failed_conversation_write(monkeypatch, final):
+    from main_logic import cross_server
+
+    result = {
+        "rejected": (False, "invalid request", {"http_status": 422}),
+        "lost_reply": httpx.ReadTimeout("timed out"),
+        "offline": httpx.ConnectError("still offline"),
+        "interrupted": (True, "", {}),
+    }[final]
+    memory = _Memory(results={"settle": [httpx.ConnectError("offline"), result]})
+    monkeypatch.setattr(cross_server, "_post_memory_server", memory)
+    monkeypatch.setattr(cross_server, "_publish_turn_check_with_fallback", AsyncMock(return_value=True))
+    queue = asyncio.Queue()
+    statuses = []
+    task = asyncio.create_task(cross_server.run_sync_connector(
+        queue, "Lan", config={"bullet": False}, status_callback=statuses.append,
+    ))
+    try:
+        for item in _turn("cached", "answer"):
+            queue.put_nowait(item)
+        queue.put_nowait({"type": "system", "data": "session end"})
+        await _until(lambda: memory.endpoints() == ["cache", "settle"])
+        if final == "interrupted":
+            monkeypatch.setattr(cross_server, "MEMORY_LANE_DRAIN_TIMEOUT_S", 0.1)
+            memory.blocked.add("settle")
+        elif final != "offline":
+            assert await _flush_memory(queue)
+    finally:
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(task, 3)
+    assert _texts(memory.posts[0][1]) == ["cached", "answer"]
+    assert memory.posts[1:] == [("settle", [])] * 2
+    assert statuses == []
+
+
+@pytest.mark.asyncio
 async def test_flush_retries_only_confirmed_refusals_and_stops_after_an_index_error(connector):
     refused = (False, "full", {"status": "error", "error_code": "recent_pending_full"})
     accepted = (False, "time index unavailable", {"status": "error"})
