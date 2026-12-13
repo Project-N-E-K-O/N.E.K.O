@@ -7,7 +7,8 @@ link, a discovery topic, or letting the companion pick); the slash command and
 proactive mini-game invitation policy can also open it. In manual mode, only
 pressing Play starts audible playback. Enabling Automatic watching may start
 audible playback once a selected or discovered video is ready, subject to
-browser autoplay restrictions. Manual links passed via `prepare_url` still go
+browser autoplay restrictions. Manual links handed off from the toolbar use a
+short-lived, single-use, session-bound same-origin launch token and still go
 through the same over-five-minute confirmation guard before analysis starts.
 
 ## Storage and migration

@@ -698,6 +698,8 @@
         drawing_guess: '/drawing_guess_demo',
     };
     var TOOLBAR_LAUNCH_DEDUPE_MS = 600;
+    var WATCH_TOGETHER_LAUNCH_PREFIX = 'neko.watchTogether.launch.';
+    var WATCH_TOGETHER_LAUNCH_TTL_MS = 60000;
     var lastToolbarLaunchAt = 0;
     var lastToolbarLaunchKey = '';
 
@@ -718,11 +720,75 @@
             if (window.crypto && typeof window.crypto.randomUUID === 'function') {
                 return window.crypto.randomUUID();
             }
+            if (window.crypto && typeof window.crypto.getRandomValues === 'function') {
+                var bytes = new Uint8Array(16);
+                window.crypto.getRandomValues(bytes);
+                return Array.prototype.map.call(bytes, function (b) {
+                    return b.toString(16).padStart(2, '0');
+                }).join('');
+            }
         } catch (_) {}
         return 'tb_' + Date.now().toString(36) + '_' + Math.random().toString(36).slice(2, 10);
     }
 
-    function openToolbarActivityWindow(pathname, extraParams, dedupeKey) {
+    function createWatchTogetherLaunchToken() {
+        try {
+            if (window.crypto && typeof window.crypto.randomUUID === 'function') {
+                return window.crypto.randomUUID();
+            }
+            if (window.crypto && typeof window.crypto.getRandomValues === 'function') {
+                var bytes = new Uint8Array(16);
+                window.crypto.getRandomValues(bytes);
+                return Array.prototype.map.call(bytes, function (b) {
+                    return b.toString(16).padStart(2, '0');
+                }).join('');
+            }
+        } catch (_) {}
+        return '';
+    }
+
+    function storeWatchTogetherLaunchIntent(intent) {
+        var token = createWatchTogetherLaunchToken();
+        if (!token) return null;
+        try {
+            var storage = window.localStorage;
+            if (!storage) return null;
+            var now = Date.now();
+            // 顺手清理过期的一次性启动凭证，避免 localStorage 残留
+            for (var i = storage.length - 1; i >= 0; i -= 1) {
+                var k = storage.key(i);
+                if (!k || k.indexOf(WATCH_TOGETHER_LAUNCH_PREFIX) !== 0) continue;
+                try {
+                    var existing = JSON.parse(storage.getItem(k) || 'null');
+                    if (!existing || typeof existing.expires_at !== 'number' || existing.expires_at < now) {
+                        storage.removeItem(k);
+                    }
+                } catch (_) {
+                    storage.removeItem(k);
+                }
+            }
+            var storageKey = WATCH_TOGETHER_LAUNCH_PREFIX + token;
+            storage.setItem(storageKey, JSON.stringify({
+                token: token,
+                session_id: intent.sessionId,
+                lanlan_name: intent.lanlanName || '',
+                mode: intent.mode,
+                prepare_url: intent.prepareUrl || '',
+                topic: intent.topic || '',
+                expires_at: now + WATCH_TOGETHER_LAUNCH_TTL_MS,
+            }));
+            return {
+                token: token,
+                cleanup: function () {
+                    try { storage.removeItem(storageKey); } catch (_) {}
+                },
+            };
+        } catch (_) {
+            return null;
+        }
+    }
+
+    function openToolbarActivityWindow(pathname, extraParams, dedupeKey, beforeOpen) {
         if (I.isHomeTutorialInteractionLocked()) return;
         var now = Date.now();
         var key = dedupeKey || pathname;
@@ -734,8 +800,9 @@
 
         var params = new URLSearchParams();
         var lanlanName = resolveCurrentLaunchLanlanName();
+        var sessionId = createLaunchSessionId();
         if (lanlanName) params.set('lanlan_name', lanlanName);
-        params.set('session_id', createLaunchSessionId());
+        params.set('session_id', sessionId);
         if (extraParams && typeof extraParams === 'object') {
             Object.keys(extraParams).forEach(function (k) {
                 var val = extraParams[k];
@@ -743,6 +810,10 @@
                     params.set(k, val.trim());
                 }
             });
+        }
+        var cleanupOnBlock = null;
+        if (typeof beforeOpen === 'function') {
+            cleanupOnBlock = beforeOpen(params, sessionId, lanlanName) || null;
         }
         var targetUrl = pathname + '?' + params.toString();
         // 在用户点击的同步调用栈里开窗，避免异步后被浏览器弹窗拦截
@@ -753,6 +824,9 @@
             popup = null;
         }
         if (!popup) {
+            if (typeof cleanupOnBlock === 'function') {
+                cleanupOnBlock();
+            }
             I.showToast(
                 I.getI18nText('chat.toolbarPopupBlocked', '浏览器拦截了新窗口，请允许弹出窗口后再试'),
                 3500
@@ -768,16 +842,27 @@
 
     I.handleWatchTogetherLaunch = function handleWatchTogetherLaunch(request) {
         var payload = request && typeof request === 'object' ? request : { mode: 'open' };
-        var extra = {};
-        if (payload.mode === 'prepare' && typeof payload.url === 'string' && payload.url.trim()) {
-            extra.prepare_url = payload.url.trim();
-        } else if (payload.mode === 'discover') {
-            extra.discover = '1';
-            if (typeof payload.topic === 'string' && payload.topic.trim()) {
-                extra.topic = payload.topic.trim();
-            }
+        var mode = payload.mode === 'prepare' || payload.mode === 'discover' ? payload.mode : 'open';
+        var prepareUrl = mode === 'prepare' && typeof payload.url === 'string' ? payload.url.trim() : '';
+        var topic = mode === 'discover' && typeof payload.topic === 'string' ? payload.topic.trim() : '';
+        if (mode === 'prepare' && !prepareUrl) {
+            mode = 'open';
         }
-        openToolbarActivityWindow('/watch_together', extra, 'watch:' + (payload.mode || 'open'));
+        // 自动准备/发现只通过同源短时一次性、绑定 session_id 的 launch_token 交接，
+        // 绝不信任外部通过 URL query 直接传入的 prepare_url / discover=1。
+        var beforeOpen = mode === 'open' ? null : function (params, sessionId, lanlanName) {
+            var stored = storeWatchTogetherLaunchIntent({
+                sessionId: sessionId,
+                lanlanName: lanlanName,
+                mode: mode,
+                prepareUrl: prepareUrl,
+                topic: topic,
+            });
+            if (!stored) return null;
+            params.set('launch_token', stored.token);
+            return stored.cleanup;
+        };
+        openToolbarActivityWindow('/watch_together', null, 'watch:' + mode, beforeOpen);
     }
 
     function captureAvatarDirect() {

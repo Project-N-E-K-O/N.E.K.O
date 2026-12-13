@@ -1052,18 +1052,40 @@ console.log('watch-together scene: presentation hooks, asynchronous confirmation
 }
 console.log('watch-together scene: stop hides preparation, failed library offers retry, character failure keeps library');
 
-async function launchFixture({search,confirm=false,discoverResult=null}) {
+async function launchFixture({search,confirm=false,discoverResult=null,storedLaunch=null,framed=false,referrer='http://localhost/'}) {
   const elements = new Map();
-  globalThis.document = {createElement(){return {};},getElementById(id) {
-    if (!elements.has(id)) elements.set(id,{value:'',textContent:'',disabled:false,children:[],replaceChildren(){this.children=[];},append(child){this.children.push(child);}});
-    return elements.get(id);
-  }};
+  globalThis.document = {
+    referrer,
+    createElement(){return {};},
+    getElementById(id) {
+      if (!elements.has(id)) elements.set(id,{value:'',textContent:'',disabled:false,children:[],replaceChildren(){this.children=[];},append(child){this.children.push(child);}});
+      return elements.get(id);
+    }
+  };
   document.getElementById('url');document.getElementById('topic');
   globalThis.location = {search,href:`http://localhost/watch_together${search}`};
   const replaced = [];
   globalThis.history = {replaceState(_state,_title,url){replaced.push(String(url));}};
+  const storageMap = new Map();
+  if (storedLaunch) {
+    storageMap.set(`neko.watchTogether.launch.${storedLaunch.key || storedLaunch.token}`, JSON.stringify(storedLaunch));
+  }
+  const localStorage = {
+    get length(){return storageMap.size;},
+    key(i){return Array.from(storageMap.keys())[i] ?? null;},
+    getItem(k){return storageMap.has(k) ? storageMap.get(k) : null;},
+    setItem(k,v){storageMap.set(k,String(v));},
+    removeItem(k){storageMap.delete(k);},
+  };
   const prompts = [];
-  globalThis.window = {i18n:{t:(key,params)=>params?[key,...Object.values(params)].join(' '):key},confirm:message=>{prompts.push(message);return confirm;}};
+  const win = {
+    i18n:{t:(key,params)=>params?[key,...Object.values(params)].join(' '):key},
+    confirm:message=>{prompts.push(message);return confirm;},
+    localStorage,
+  };
+  win.self = win;
+  win.top = framed ? {} : win;
+  globalThis.window = win;
   const calls = [];
   const game = {
     runtime:{state:'idle',configure(){},reset(){this.state='idle';},async end(){},async start(){this.state='running';return {ok:true};}},
@@ -1082,32 +1104,96 @@ async function launchFixture({search,confirm=false,discoverResult=null}) {
     }}
   };
   await run(game,'cat');
-  return {elements,calls,prompts,replaced};
+  return {elements,calls,prompts,replaced,storageMap};
 }
 
 {
-  // One-shot ?prepare_url= launches manual preparation, cleans the URL so refresh won't re-run, and still enforces over-5-min confirmation.
-  const viaUrl = await launchFixture({search:'?lanlan_name=cat&prepare_url=BV1GJ411x7h7',confirm:false});
+  // Valid short-lived, session-bound launch token triggers manual preparation, deletes the token, cleans the URL, and still enforces over-5-min confirmation.
+  const viaUrl = await launchFixture({
+    search:'?lanlan_name=cat&session_id=s1&launch_token=tok-prepare',
+    confirm:false,
+    storedLaunch:{
+      token:'tok-prepare',
+      session_id:'s1',
+      lanlan_name:'cat',
+      mode:'prepare',
+      prepare_url:'BV1GJ411x7h7',
+      expires_at:Date.now()+60000,
+    },
+  });
   assert.equal(viaUrl.elements.get('url').value,'BV1GJ411x7h7');
-  assert.equal(viaUrl.prompts.length,1,'manual prepare_url must never bypass the over-5-min confirmation');
+  assert.equal(viaUrl.prompts.length,1,'manual prepare launch must never bypass the over-5-min confirmation');
   assert.equal(viaUrl.calls.filter(c=>c.action==='prepare').length,1);
   assert.match(viaUrl.elements.get('status').textContent,/cancelled/);
   assert.equal(viaUrl.replaced.length,1);
-  assert.doesNotMatch(viaUrl.replaced[0],/prepare_url=/);
+  assert.doesNotMatch(viaUrl.replaced[0],/launch_token=/);
+  assert.equal(viaUrl.storageMap.size,0,'launch token is single-use and removed immediately');
 
-  // One-shot ?topic=...&discover=1 fills the topic, clears launch params, and runs discovery for that topic.
-  const viaTopic = await launchFixture({search:'?lanlan_name=cat&topic=%E7%8C%AB%E5%92%AA&discover=1'});
+  // Valid launch token for topic discovery fills the topic and runs discovery.
+  const viaTopic = await launchFixture({
+    search:'?lanlan_name=cat&session_id=s2&launch_token=tok-topic',
+    storedLaunch:{
+      token:'tok-topic',
+      session_id:'s2',
+      lanlan_name:'cat',
+      mode:'discover',
+      topic:'猫咪',
+      expires_at:Date.now()+60000,
+    },
+  });
   assert.equal(viaTopic.elements.get('topic').value,'猫咪');
   const discCall = viaTopic.calls.find(c=>c.action==='discover');
-  assert.ok(discCall,'discover=1 triggers discovery');
+  assert.ok(discCall,'verified discover launch token triggers discovery');
   assert.equal(discCall.payload.topic,'猫咪');
-  assert.equal(viaTopic.replaced.length,1);
-  assert.doesNotMatch(viaTopic.replaced[0],/(topic|discover)=/);
+  assert.equal(viaTopic.storageMap.size,0);
 
-  // One-shot ?discover=1 without topic runs hot discovery.
-  const viaHot = await launchFixture({search:'?lanlan_name=cat&discover=1'});
+  // Valid launch token for hot discovery (empty topic) runs discovery.
+  const viaHot = await launchFixture({
+    search:'?lanlan_name=cat&session_id=s3&launch_token=tok-hot',
+    storedLaunch:{
+      token:'tok-hot',
+      session_id:'s3',
+      lanlan_name:'cat',
+      mode:'discover',
+      topic:'',
+      expires_at:Date.now()+60000,
+    },
+  });
   const hotCall = viaHot.calls.find(c=>c.action==='discover');
   assert.ok(hotCall);
   assert.equal(hotCall.payload.topic,'');
+
+  // Security: raw ?prepare_url= or ?discover=1 without a same-origin launch token MUST NOT trigger prepare or discover.
+  for (const rawSearch of ['?lanlan_name=cat&prepare_url=BV1GJ411x7h7', '?lanlan_name=cat&discover=1', '?lanlan_name=cat&session_id=s4&launch_token=forged']) {
+    const blocked = await launchFixture({search:rawSearch});
+    assert.equal(blocked.calls.filter(c=>c.action==='prepare'||c.action==='discover').length,0,`unverified query ${rawSearch} must not auto-start work`);
+  }
+
+  // Security: expired token, mismatched session_id, framed entry document, or cross-origin referrer MUST be rejected.
+  const expired = await launchFixture({
+    search:'?lanlan_name=cat&session_id=s5&launch_token=tok-exp',
+    storedLaunch:{token:'tok-exp',session_id:'s5',lanlan_name:'cat',mode:'prepare',prepare_url:'BV1GJ411x7h7',expires_at:Date.now()-1000},
+  });
+  assert.equal(expired.calls.filter(c=>c.action==='prepare').length,0,'expired token rejected');
+
+  const wrongSession = await launchFixture({
+    search:'?lanlan_name=cat&session_id=s-other&launch_token=tok-sess',
+    storedLaunch:{token:'tok-sess',session_id:'s6',lanlan_name:'cat',mode:'prepare',prepare_url:'BV1GJ411x7h7',expires_at:Date.now()+60000},
+  });
+  assert.equal(wrongSession.calls.filter(c=>c.action==='prepare').length,0,'session-mismatched token rejected');
+
+  const framed = await launchFixture({
+    search:'?lanlan_name=cat&session_id=s7&launch_token=tok-frame',
+    framed:true,
+    storedLaunch:{token:'tok-frame',session_id:'s7',lanlan_name:'cat',mode:'prepare',prepare_url:'BV1GJ411x7h7',expires_at:Date.now()+60000},
+  });
+  assert.equal(framed.calls.filter(c=>c.action==='prepare').length,0,'framed entry document rejected');
+
+  const crossSite = await launchFixture({
+    search:'?lanlan_name=cat&session_id=s8&launch_token=tok-xref',
+    referrer:'https://evil.example/landing',
+    storedLaunch:{token:'tok-xref',session_id:'s8',lanlan_name:'cat',mode:'discover',topic:'',expires_at:Date.now()+60000},
+  });
+  assert.equal(crossSite.calls.filter(c=>c.action==='discover').length,0,'cross-origin referrer rejected');
 }
-console.log('watch-together scene: launch query params (prepare_url, topic, discover) passed');
+console.log('watch-together scene: verified launch tokens and security rejections passed');

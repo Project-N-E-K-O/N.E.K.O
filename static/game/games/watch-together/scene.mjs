@@ -2,9 +2,102 @@ import {createNextVideoQueue} from './next-video.mjs';
 import {createAutomatic} from './automatic.mjs';
 import {clock, when} from './format.mjs';
 
+const LAUNCH_TOKEN_PREFIX = 'neko.watchTogether.launch.';
+const LAUNCH_TOKEN_MAX_TTL_MS = 120000;
+
+function consumeVerifiedLaunchIntent(search, requestedCharacter, resolvedCharacter) {
+  const launchToken = (search.get('launch_token') || '').trim();
+  const hasLegacyParams = Boolean(
+    (search.get('prepare_url') || '').trim()
+    || (search.get('topic') || '').trim()
+    || search.get('discover') === '1',
+  );
+  if (launchToken || hasLegacyParams) {
+    try {
+      const cleaned = new URL(location.href);
+      cleaned.searchParams.delete('launch_token');
+      cleaned.searchParams.delete('prepare_url');
+      cleaned.searchParams.delete('topic');
+      cleaned.searchParams.delete('discover');
+      history.replaceState(null, '', cleaned);
+    } catch (_) {}
+  }
+  if (!launchToken) return null;
+
+  // Reject framed documents and cross-site referrers before consuming or acting on launch intents.
+  let isTopLevel = true;
+  try {
+    if ('top' in window || 'self' in window) {
+      isTopLevel = window.top === window.self;
+    }
+  } catch (_) {
+    isTopLevel = false;
+  }
+  if (!isTopLevel) return null;
+
+  try {
+    const referrer = typeof document.referrer === 'string' ? document.referrer.trim() : '';
+    if (referrer && new URL(referrer).origin !== new URL(location.href).origin) {
+      return null;
+    }
+  } catch (_) {
+    return null;
+  }
+
+  let storage = null;
+  try {
+    storage = window.localStorage || null;
+  } catch (_) {
+    storage = null;
+  }
+  if (!storage) return null;
+
+  const storageKey = `${LAUNCH_TOKEN_PREFIX}${launchToken}`;
+  let raw = null;
+  try {
+    raw = storage.getItem(storageKey);
+    storage.removeItem(storageKey);
+  } catch (_) {
+    return null;
+  }
+  if (!raw) return null;
+
+  let entry = null;
+  try {
+    entry = JSON.parse(raw);
+  } catch (_) {
+    return null;
+  }
+  if (!entry || typeof entry !== 'object') return null;
+
+  const now = Date.now();
+  const sessionId = (search.get('session_id') || '').trim();
+  if (entry.token !== launchToken) return null;
+  if (typeof entry.expires_at !== 'number' || entry.expires_at < now || (entry.expires_at - now) > LAUNCH_TOKEN_MAX_TTL_MS) {
+    return null;
+  }
+  if (typeof entry.session_id !== 'string' || !entry.session_id || entry.session_id !== sessionId) {
+    return null;
+  }
+  const boundCharacter = typeof entry.lanlan_name === 'string' ? entry.lanlan_name.trim() : '';
+  if (boundCharacter && boundCharacter !== requestedCharacter && boundCharacter !== resolvedCharacter) {
+    return null;
+  }
+
+  if (entry.mode === 'prepare' && typeof entry.prepare_url === 'string' && entry.prepare_url.trim()) {
+    return { mode: 'prepare', prepareUrl: entry.prepare_url.trim() };
+  }
+  if (entry.mode === 'discover') {
+    const topic = typeof entry.topic === 'string' ? entry.topic.trim().slice(0, 200) : '';
+    return { mode: 'discover', topic };
+  }
+  return null;
+}
+
 // `ui` holds optional presentation hooks from the trusted host page (confirmLong,
 // decorateAnalysis, preparation, next, selected); the scene works without them.
 export async function run(game, character, ui = {}) {
+  const requestedCharacter = typeof character === 'string' ? character.trim() : '';
   const $ = id => document.getElementById(id);
   const t = (key, params) => window.i18n?.t?.(`watchTogether.${key}`, params) || key;
   const renderLanguage = () => document.documentElement?.lang || window.i18n?.language || new URLSearchParams(location.search).get('ui_lang') || '';
@@ -607,24 +700,14 @@ export async function run(game, character, ui = {}) {
     const match = data.analyses.find(row=>row.job===job && (!version || row.version===version) && row.status==='ready');
     if(match) { await load(match); return; }
     if(job && version) { await load({job,version}); return; }
-    const prepareUrl = (search.get('prepare_url') || '').trim();
-    const initialTopic = (search.get('topic') || '').trim();
-    const autoDiscover = search.get('discover') === '1';
-    if (prepareUrl || initialTopic || autoDiscover) {
-      // Clear one-shot launch parameters immediately so refreshing the page does not repeat downloads or LLM work.
-      try {
-        const cleaned = new URL(location.href);
-        cleaned.searchParams.delete('prepare_url');
-        cleaned.searchParams.delete('topic');
-        cleaned.searchParams.delete('discover');
-        history.replaceState(null, '', cleaned);
-      } catch (_) {}
-      if (prepareUrl) {
-        $('url').value = prepareUrl;
-        await prepareVideo(prepareUrl, 'manual');
-      } else {
-        if (initialTopic) $('topic').value = initialTopic;
-        if (autoDiscover) await runManualDiscovery();
+    const launchIntent = consumeVerifiedLaunchIntent(search, requestedCharacter, character);
+    if (launchIntent) {
+      if (launchIntent.mode === 'prepare') {
+        $('url').value = launchIntent.prepareUrl;
+        await prepareVideo(launchIntent.prepareUrl, 'manual');
+      } else if (launchIntent.mode === 'discover') {
+        if (launchIntent.topic) $('topic').value = launchIntent.topic;
+        await runManualDiscovery();
       }
     }
   } catch(error) { status(error.message); }
