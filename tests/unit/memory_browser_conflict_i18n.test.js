@@ -79,6 +79,7 @@ function buildSaveHarness(responsePayload) {
     memorySaveInFlight: null,
     memoryEditRevision: 1,
     recentSubmitted: null,
+    recentClearSelection: null,
     chatData: [{ role: 'human', text: 'hi' }],
     PARENT_ORIGIN: 'http://127.0.0.1:48911',
     window: {
@@ -132,4 +133,23 @@ test('R1111-P2-31: saveCurrentMemory maps 409 conflict/theater codes via i18n in
     );
     assert.equal(/[\u4e00-\u9fff]/.test(statuses[0].msg), false, `unexpected Chinese in en status: ${statuses[0].msg}`);
   }
+});
+
+test('a failed clear can be retried, but a committed clear only warns about leftover backups', async () => {
+  const response = { success: false, error: 'write failed' };
+  const { context, statuses, enLocale } = buildSaveHarness(response);
+  Object.assign(context, {
+    chatData: [],
+    recentClearSelection: context.memoryFileRequestId,
+    memoryHasUnsavedChanges: false,
+    memoryUnsavedSwitchBusy: false,
+    recentConversation: () => [],
+    renderChatEdit() {},
+  });
+  assert.equal(await context.saveCurrentMemory(), false);
+  assert.equal(context.recentClearSelection, context.memoryFileRequestId);
+  Object.assign(response, { success: true, recovery_backup_cleanup_failed: true });
+  assert.equal(await context.saveCurrentMemory(), true);
+  assert.equal(context.recentClearSelection, null);
+  assert.deepEqual(statuses[1], { msg: enLocale.memory.recoveryBackupCleanupFailed, ok: 'error' });
 });

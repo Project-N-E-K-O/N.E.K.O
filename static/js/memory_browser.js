@@ -5715,6 +5715,8 @@
     let recentBaseline = new Map();
     // 正在存的那一份是什么字（{ selection, texts }），没在存就是 null
     let recentSubmitted = null;
+    // 只有明确按过「清空对话」才清理恢复副本。逐句删到空也不算。
+    let recentClearSelection = null;
     let recentEdit = null;
     let recentMemoEdit = null;
     let recentOlderFolded = false;
@@ -6487,10 +6489,13 @@
         }
         // 只清空对话轮次（用户 / AI）；备忘录和小剧场一律保留
         chatData = chatData.filter(function (msg) { return msg.theater || isRecentMemo(msg); });
+        recentClearSelection = memoryFileRequestId;
         noteRecentChange();
+        const saveRequestId = memorySaveRequestId;
         exitChatItems(rows, function () {
             renderChatEdit();
-            sayCleared();
+            // 动画过程中就按了保存时，不盖掉保存结果。
+            if (saveRequestId === memorySaveRequestId) sayCleared();
         }, { batch: true });
     }
 
@@ -6736,6 +6741,7 @@
     function dropRecentEdits() {
         recentEdit = null;
         recentMemoEdit = null;
+        recentClearSelection = null;
         recentRefreshDue = false;
     }
 
@@ -7120,7 +7126,7 @@
             finishMemoryUnsavedSwitch(selection, closeRequested, false);
         });
         document.addEventListener('keydown', function (event) {
-            if (dialog.hidden) return;
+            if (dialog.hidden || document.querySelector('.modal-overlay')) return;
             if (event.key === 'Escape') {
                 event.preventDefault();
                 event.stopImmediatePropagation();
@@ -7288,6 +7294,7 @@
             && memorySaveRequestId === saveRequestId
         );
         const savedRows = chatData.slice();
+        const clearDialogue = recentClearSelection === saveSelectionId;
         // 这一次交出去的每一条是什么字：存成了以后，「有几处改动」就对着它数
         const savedTexts = new Map(chatData.map(msg => [msg, msg.text]));
         recentSubmitted = { selection: saveSelectionId, texts: savedTexts };
@@ -7319,12 +7326,14 @@
                 body: JSON.stringify({
                     filename: saveFile,
                     chat: saveChat,
+                    ...(clearDialogue ? { clear_dialogue: true } : {}),
                     fingerprint: saveFingerprint,
                     identity_token: saveIdentityToken
                 })
             });
             const data = await resp.json();
             if (data.success) {
+                const cleanupFailed = data.recovery_backup_cleanup_failed === true;
                 if (stillTargetsSavedSelection()) {
                     // 保存后的文件与本次提交逐条对应；把 source_index 对齐到新快照，
                     // 否则删除过条目后再次保存会让下标指向错误的原始条目。
@@ -7338,11 +7347,15 @@
                         ? data.identity_token
                         : null;
                     recentBaseline = savedTexts;
+                    // 旧的保存请求可能在点「清空」后才完成，只消费本次交出去的清空请求。
+                    if (clearDialogue) recentClearSelection = null;
                     syncRecentDirty();
                     // 存的这一会儿又改了别的：还有没保存的，先不说「保存成功」
                     if (!memoryHasUnsavedChanges) {
                         if (!recentConversation().length) renderChatEdit();
-                        showSaveStatus(window.t ? window.t('memory.saveSuccess') : '保存成功', 'success', 3000);
+                        if (!cleanupFailed) {
+                            showSaveStatus(window.t ? window.t('memory.saveSuccess') : '保存成功', 'success', 3000);
+                        }
                     }
                 }
 
@@ -7378,6 +7391,12 @@
                         }, PARENT_ORIGIN);
                         console.log('[MemoryBrowser] 已通过 postMessage 发送 memory_edited 消息（后备方案）');
                     }
+                }
+                if (cleanupFailed && stillTargetsSavedSelection()) {
+                    const warning = translate('memory.recoveryBackupCleanupFailed', '对话已清空，但恢复副本未能全部清理。');
+                    // 保存后马上切换、刷新或关闭会带走提示条，先让用户看完再继续。
+                    if (memoryUnsavedSwitchBusy) await window.showAlert(warning);
+                    else showSaveStatus(warning, 'error');
                 }
                 return true;
             } else {

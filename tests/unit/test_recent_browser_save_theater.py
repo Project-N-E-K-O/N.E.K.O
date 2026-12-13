@@ -2,7 +2,9 @@
 """Memory Browser saves must never turn theater capsules into ordinary memory."""
 from __future__ import annotations
 
+import hashlib
 import json
+import os
 
 import pytest
 
@@ -63,7 +65,7 @@ def _original_history() -> list:
     ]
 
 
-async def _save_through_route(tmp_path, monkeypatch, build_chat):
+async def _save_through_route(tmp_path, monkeypatch, build_chat, **request_fields):
     from main_routers import memory_router
     import httpx
     import utils.config_manager as config_manager_module
@@ -85,6 +87,7 @@ async def _save_through_route(tmp_path, monkeypatch, build_chat):
                 "chat": build_chat(loaded_items),
                 "fingerprint": loaded["fingerprint"],
                 "identity_token": loaded["identity_token"],
+                **request_fields,
             }
 
     class _Client:
@@ -130,6 +133,78 @@ def _assert_capsule_intact(saved: list) -> None:
         message for message in saved
         if message.content == "共同守住了雨夜里的住处。"
     ] == capsules
+
+
+def _make_recovery_backup(tmp_path):
+    raw = b"incomplete history"
+    digest = hashlib.sha256(raw).hexdigest()[:16]
+    path = tmp_path / "Role" / f"recent.json.corrupt.{digest}.bak"
+    path.write_bytes(raw)
+    return path
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+@pytest.mark.parametrize("intent", [{}, {"clear_dialogue": True}, {"clear_dialogue": False}])
+async def test_browser_only_removes_recovery_on_explicit_clear(tmp_path, monkeypatch, intent):
+    def _build(items):
+        _make_recovery_backup(tmp_path)
+        return [msg for msg in _browser_chat(items) if msg["role"] == "system"]
+
+    response, saved = await _save_through_route(tmp_path, monkeypatch, _build, **intent)
+    assert response["success"] and "recovery_backup_cleanup_failed" not in response
+    assert len(saved) == 2 and saved[0].content == _original_history()[0].content
+    _assert_capsule_intact(saved)
+    assert bool(list((tmp_path / "Role").glob("*.bak"))) is not bool(intent.get("clear_dialogue"))
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("fields", "roles", "status"), [
+    ({"fingerprint": "stale"}, {"system"}, 409),
+    ({"identity_token": "stale"}, {"system"}, 409),
+    ({"clear_dialogue": "true"}, {"system"}, 400),
+    ({"clear_dialogue": 1}, {"system"}, 400),
+    ({}, {"human", "system"}, 409),
+    ({}, set(), 409),
+])
+async def test_rejected_browser_clear_keeps_recovery_and_history(tmp_path, monkeypatch, fields, roles, status):
+    def _build(items):
+        _make_recovery_backup(tmp_path)
+        return [msg for msg in _browser_chat(items) if msg["role"] in roles]
+
+    body = {"clear_dialogue": True, **fields}
+    response, saved = await _save_through_route(tmp_path, monkeypatch, _build, **body)
+    assert response.status_code == status
+    assert messages_to_dict(saved) == messages_to_dict(_original_history())
+    assert len(list((tmp_path / "Role").glob("*.bak"))) == 1
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+async def test_browser_clear_cleanup_warning_keeps_new_snapshot(tmp_path, monkeypatch):
+    from main_routers import memory_router
+
+    def _build(items):
+        path = _make_recovery_backup(tmp_path)
+        unlink = os.unlink
+
+        def fail_backup(target, *args, **kwargs):
+            if os.fspath(target) == str(path):
+                raise PermissionError("busy")
+            return unlink(target, *args, **kwargs)
+
+        monkeypatch.setattr(os, "unlink", fail_backup)
+        return [_browser_chat(items)[0]]
+
+    response, saved = await _save_through_route(tmp_path, monkeypatch, _build, clear_dialogue=True)
+    assert response["success"] and response["need_refresh"] and response["recovery_backup_cleanup_failed"]
+    snapshot = await memory_router.get_recent_file("recent_Role.json")
+    assert response["fingerprint"] == snapshot["fingerprint"]
+    assert response["identity_token"] == snapshot["identity_token"]
+    assert len(saved) == 2 and saved[0].content == _original_history()[0].content
+    _assert_capsule_intact(saved)
+    assert len(list((tmp_path / "Role").glob("*.bak"))) == 1
 
 
 @pytest.mark.unit

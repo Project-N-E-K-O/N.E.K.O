@@ -18,11 +18,14 @@ import asyncio
 import hashlib
 import json
 from contextlib import suppress
+from dataclasses import dataclass
 from pathlib import Path
 from fastapi import Request
 from utils.cloudsave_runtime import MaintenanceModeError
 from utils.recent_file import (
+    RecentBackupCleanupError,
     RecentFileDeletedError,
+    clear_recovery_backups_unlocked,
     get_recent_pending_unlocked,
     read_recent_text_unlocked,
     recent_file_access,
@@ -209,6 +212,14 @@ def _merge_browser_payload_with_theater(
     return merged
 
 
+@dataclass(frozen=True)
+class _BrowserSaveResult:
+    saved: bool
+    fingerprint: str
+    identity_token: str
+    cleanup_failed: bool = False
+
+
 def _write_recent_browser_payload(
     path: Path,
     payload: list[dict],
@@ -217,7 +228,8 @@ def _write_recent_browser_payload(
     expected_identity_token: str | None,
     expected_generation: tuple[str, int],
     browser_chat: list | None = None,
-) -> tuple[bool, str, str]:
+    clear_dialogue: bool = False,
+) -> _BrowserSaveResult:
     """Replace a browser snapshot unless disk or pending state changed since read."""
     with recent_file_access(
         path, expected_generation=expected_generation,
@@ -232,7 +244,7 @@ def _write_recent_browser_payload(
             expected_fingerprint is not None
             and expected_fingerprint != current_fingerprint
         ):
-            return False, current_fingerprint, current_identity_token
+            return _BrowserSaveResult(False, current_fingerprint, current_identity_token)
         # Retain projection identity through edits without accepting IDs supplied by the browser.
         from memory.recent_sync import ID_KEY, TIME_KEY
         from utils.llm_client import message_metadata
@@ -258,13 +270,30 @@ def _write_recent_browser_payload(
         payload = _merge_browser_payload_with_theater(
             current_text, payload, browser_chat,
         )
+        if clear_dialogue:
+            from memory.message_sources import is_theater_memory_message
+
+            def retained(row):
+                return _recent_payload_type_and_content(row)[0] == "system" or is_theater_memory_message(row)
+
+            # A clear may edit memo text, but cannot drop memos or leave dialogue.
+            if not all(map(retained, payload)) or len(payload) < sum(map(retained, current_rows)):
+                return _BrowserSaveResult(False, current_fingerprint, current_identity_token)
         write_recent_payload_unlocked(resolved_path, payload)
         set_recent_pending_unlocked(resolved_path, [])
+        cleanup_failed = False
+        if clear_dialogue:
+            try:
+                clear_recovery_backups_unlocked(resolved_path)
+            except RecentBackupCleanupError as exc:
+                logger.warning("Recent browser recovery cleanup incomplete: errno=%s", exc.errno)
+                cleanup_failed = True
         saved_text = json.dumps(payload, ensure_ascii=False, indent=2)
-        return (
+        return _BrowserSaveResult(
             True,
             _recent_browser_fingerprint(saved_text),
             current_identity_token,
+            cleanup_failed=cleanup_failed,
         )
 
 
@@ -357,6 +386,9 @@ async def save_recent_file(request: Request):
     chat = data.get('chat')
     snapshot_fingerprint = data.get('fingerprint')
     snapshot_identity_token = data.get('identity_token')
+    clear_dialogue = data.get("clear_dialogue", False)
+    if not isinstance(clear_dialogue, bool):
+        return JSONResponse({"success": False, "error": "清空对话标记必须是布尔值"}, status_code=400)
     
     # Validate filename
     is_valid, error_msg = validate_recent_filename(filename)
@@ -430,7 +462,7 @@ async def save_recent_file(request: Request):
         })
     async def _commit_browser_save():
         try:
-            saved, saved_fingerprint, saved_identity_token = await asyncio.to_thread(
+            save_result = await asyncio.to_thread(
                 _mr._write_recent_browser_payload,
                 resolved_path,
                 arr,
@@ -438,6 +470,7 @@ async def save_recent_file(request: Request):
                 expected_identity_token=snapshot_identity_token,
                 expected_generation=admission_generation,
                 browser_chat=chat,
+                clear_dialogue=clear_dialogue,
             )
         except _RecentBrowserTheaterEditRejected:
             return JSONResponse(
@@ -457,7 +490,9 @@ async def save_recent_file(request: Request):
                 saved_fingerprint,
                 saved_identity_token,
             )
-        if not saved:
+        saved_fingerprint = save_result.fingerprint
+        saved_identity_token = save_result.identity_token
+        if not save_result.saved:
             return _recent_browser_conflict_response(
                 saved_fingerprint,
                 saved_identity_token,
@@ -491,6 +526,7 @@ async def save_recent_file(request: Request):
             "catgirl_name": catgirl_name,
             "fingerprint": saved_fingerprint,
             "identity_token": saved_identity_token,
+            **({"recovery_backup_cleanup_failed": True} if save_result.cleanup_failed else {}),
         }
 
     try:

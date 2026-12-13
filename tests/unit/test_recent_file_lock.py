@@ -3369,18 +3369,16 @@ def test_recent_browser_stale_save_preserves_new_pending_batch(tmp_path):
             resolved_path, [HumanMessage(content="arrived-after-read")],
         )
 
-    saved, current_fingerprint, _current_identity = (
-        memory_router._write_recent_browser_payload(
+    result = memory_router._write_recent_browser_payload(
         recent_path,
         [{"type": "human", "data": {"content": "stale-editor"}}],
         expected_fingerprint=loaded_fingerprint,
         expected_identity_token=loaded_identity,
         expected_generation=generation,
-        )
     )
 
-    assert saved is False
-    assert current_fingerprint != loaded_fingerprint
+    assert result.saved is False
+    assert result.fingerprint != loaded_fingerprint
     assert json.loads(recent_path.read_text(encoding="utf-8"))[0]["data"]["content"] == "disk"
     with recent_file.recent_file_access(recent_path) as resolved_path:
         pending = recent_file.get_recent_pending_unlocked(resolved_path)
