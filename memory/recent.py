@@ -2194,10 +2194,15 @@ class CompressedRecentHistoryManager:
             file_path, expected_generation=expected_generation,
         ) as file_path:
             pending = recent_file.get_recent_pending_unlocked(file_path)
+            previous_recovery = pending.corrupt_revision, pending.corrupt_appends
             status, history = self._load_history_unlocked(
                 file_path, lanlan_name, preserve_invalid=bool(boundary_id or resume_boundary_id),
                 pending_append=pending if new_messages else None,
             )
+            if (pending.corrupt_revision, pending.corrupt_appends) != previous_recovery:
+                # Save progress (including an I/O reset) on the accepted batch
+                # before a capacity refusal can discard the new messages.
+                recent_file.set_recent_pending_unlocked(file_path, pending)
             pending.extend(new_messages)
             if boundary_id and boundary_id != pending.disk_boundary_id:
                 target = _last_dialogue_index(pending)

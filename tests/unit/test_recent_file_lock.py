@@ -1045,6 +1045,62 @@ async def test_pending_boundary_recovers_only_on_repeated_corrupt_appends(tmp_pa
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("failure", [None, "io", "changed", "backup", "replace"])
+async def test_full_queue_keeps_corruption_progress_without_accepting_overflow(tmp_path, monkeypatch, failure):
+    from memory.recent import RECENT_PENDING_MAX_ITEMS, RecentHistoryCapacityError, RecentHistoryPendingError
+
+    mgr, name, path = _make_manager(tmp_path)
+    damage = b"[null]"
+    Path(path).write_bytes(damage)
+    accepted = [str(i) for i in range(RECENT_PENDING_MAX_ITEMS)]
+    with pytest.raises(RecentHistoryPendingError):
+        await mgr.update_history([HumanMessage(s) for s in accepted], name, compress=False, defer_summary=True)
+    with pytest.raises(RecentHistoryPendingError):
+        await mgr.update_history([], name, compress=False, defer_summary=True, boundary_id="old")
+
+    async def rejected():
+        with pytest.raises(RecentHistoryCapacityError):
+            await mgr.update_history([HumanMessage("retry")], name, compress=False, defer_summary=True)
+        queued = mgr._pending_batches(name)
+        assert [m.content for m in queued] == accepted
+        assert queued[-1].metadata[recent_file.RECENT_SUMMARY_BOUNDARY_META_KEY] == "old"
+        assert Path(path).read_bytes() == damage
+
+    def unavailable(*args, **kwargs):
+        raise PermissionError("busy")
+
+    await rejected()
+    await rejected()
+    if failure == "changed":
+        damage = b"[true]"
+        Path(path).write_bytes(damage)
+    if failure == "io":
+        with monkeypatch.context() as fault:
+            fault.setattr(recent_file, "read_recent_text_unlocked", unavailable)
+            await rejected()
+    if failure in {"changed", "io"}:
+        # A different file or an actual I/O failure restarts the count.
+        await rejected()
+        await rejected()
+    assert not list(tmp_path.glob("recent.json.corrupt.*"))
+    if failure in {"backup", "replace"}:
+        with monkeypatch.context() as fault:
+            if failure == "backup":
+                fault.setattr("utils.file_utils.atomic_write_bytes", unavailable)
+            else:
+                fault.setattr(recent_file, "write_recent_payload_unlocked", unavailable)
+            await rejected()
+
+    await mgr.update_history([HumanMessage("retry")], name, compress=False, defer_summary=True)
+    [backup] = tmp_path.glob("recent.json.corrupt.*")
+    assert backup.read_bytes() == damage
+    saved = _read_disk(path)
+    assert [m.content for m in saved] == [*accepted, "retry"]
+    assert [m.content for m in saved if m.metadata.get(recent_file.RECENT_SUMMARY_BOUNDARY_META_KEY)] == [accepted[-1]]
+    assert not mgr._pending_batches(name)
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("fault", ["backup", "write", "fence", "io", "changed", "late-fence", "collision"])
 async def test_corrupt_boundary_recovery_preserves_original_and_queue_on_failure(tmp_path, monkeypatch, fault):
     from memory.recent import RecentHistoryPendingError
