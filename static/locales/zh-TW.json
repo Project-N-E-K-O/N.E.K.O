@@ -986,14 +986,26 @@
         "composerOverflowMenu": "更多工具",
         "toolDrawerAriaLabel": "工具",
         "toolDrawerScreenshot": "截圖",
-        "toolDrawerProps": "道具",
         "toolDrawerTranslate": "翻譯",
         "toolDrawerJukebox": "點歌",
         "toolDrawerImport": "圖片",
         "toolDrawerExport": "匯出",
         "toolDrawerChoices": "靈感",
-        "toolDrawerBack": "返回工具",
         "toolDrawerClose": "收起工具",
+        "toolbarEdit": "整理",
+        "toolbarEditDone": "完成",
+        "toolbarEditHint": "拖動換位置，點一下拿掉",
+        "toolbarTrayTitle": "還能放上去的",
+        "toolbarTrayEmpty": "都擺上去了",
+        "toolbarTrayStowed": "條太窄放不下，先收在這裡",
+        "toolbarAddItem": "放上{{name}}",
+        "toolbarBringBackItem": "擺回{{name}}",
+        "toolbarRemoveItem": "拿掉{{name}}",
+        "toolbarKeepOne": "至少留一個",
+        "toolbarFull": "最多放 {{count}} 個，先拿掉一個再加",
+        "toolbarStowedMore": "還有 {{count}} 個收在這裡",
+        "toolbarPropHeld": "拿著{{name}}：點她一下，按 Esc 放下",
+        "toolbarManageProps": "管理、自製道具",
         "compactCollapseToBall": "收成小球",
         "compactHistoryHandleOpen": "看聊天記錄",
         "compactHistoryHandleClose": "收起聊天記錄",
@@ -1014,10 +1026,7 @@
         "avatarToolRpsResultAvatarWin": "{{name}}贏了",
         "avatarToolRpsResultDraw": "平手",
         "avatarToolRpsRoundAnnouncement": "你出了{{userGesture}}，{{name}}出了{{avatarGesture}}。{{result}}。",
-        "avatarToolsButtonAriaLabel": "頭像道具",
         "clearAvatarToolAriaLabel": "取消道具",
-        "avatarToolQuickbarAriaLabel": "頭像快捷道具",
-        "avatarToolQuickbarEmpty": "暫無快捷道具",
         "avatarToolEdit": "編輯快捷道具",
         "avatarToolSlotFull": "請先卸下一個道具。",
         "avatarToolManagerTitle": "管理道具",
@@ -1222,6 +1231,7 @@
         "avatarToolUpdateDelete": "刪除道具",
         "avatarToolUpdateDeleting": "正在刪除…",
         "avatarToolManagerSubtitle": "最多選擇 3 個快捷道具。",
+        "avatarToolManagerLibrarySubtitle": "改自己做的道具，或者新做一個",
         "avatarToolLoading": "正在載入自訂道具…",
         "avatarToolLoadError": "無法載入自訂道具，請稍後再試。",
         "avatarToolRefreshError": "無法重新整理本機道具，仍可繼續使用上一次的清單。",
@@ -8209,18 +8219,18 @@
         },
         "tools": {
             "title": "開啟工具",
-            "body": "點右邊的加號，工具會在聊天條裡一字排開。"
+            "body": "點右邊的加號，按鈕會一顆顆掛出來。"
         },
         "toolsDraft": {
             "body": "輸入框有文字或附件時，右邊是傳送按鈕，工具挪到了它左邊的小加號裡，點它一樣能開啟。也可以點「先跳過工具」繼續。"
         },
         "screenshot": {
             "title": "截圖",
-            "body": "工具都排在這一行裡，名字寫在圖示下面。截圖會加入訊息附件。"
+            "body": "滑鼠停在按鈕上會顯示名字。截圖會加入訊息附件。"
         },
         "avatar": {
             "title": "互動道具",
-            "body": "想和角色玩點小互動，就從這裡打開道具列。常用道具可以自己挑選和調整。"
+            "body": "想和角色玩點小互動，點一下道具拿起來，再去點角色。再點一次道具就放下。擺哪幾個，點末尾的小加號自己挑。"
         },
         "avatarTools": {
             "title": "常用道具",

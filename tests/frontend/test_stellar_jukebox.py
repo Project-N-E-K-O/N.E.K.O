@@ -1205,3 +1205,176 @@ def test_jukebox_and_manager_8_locale_no_overflow(page: Page):
         assert mgr_check["tabsOverlapClose"] is False, f"/jukebox/manager tabs overlap close in {locale}"
         assert mgr_check["closeClipped"] is False, f"/jukebox/manager close clipped in {locale}"
         assert mgr_check["clippedBtns"] == 0, f"/jukebox/manager footer button clipped in {locale}"
+
+
+# Only the song list gives way in this window, so everything around it has to leave it some room. What is
+# left between the list's own title row (and header row, when shown) and its bottom edge, in pixels.
+SONG_LIST_ROOM = """() => {
+    const list = document.querySelector('.jukebox-content').getBoundingClientRect();
+    const bar = document.querySelector('.jukebox-list-toolbar').getBoundingClientRect();
+    const head = document.querySelector('.jukebox-table thead').getBoundingClientRect();
+    const player = document.querySelector('.jukebox-controls-row').getBoundingClientRect();
+    return { room: Math.round(list.bottom - Math.max(bar.bottom, head.height ? head.bottom : 0)),
+             listBottom: Math.round(list.bottom), playerTop: Math.round(player.top), playerBottom: Math.round(player.bottom) };
+}"""
+
+
+@pytest.mark.frontend
+@pytest.mark.parametrize("viewport", [(640, 560), (560, 480), (640, 470)])
+def test_jukebox_song_list_keeps_two_songs_with_every_panel_open(page: Page, viewport):
+    """At its default size and down to a small laptop: calibrating and reading the notice leave the song list its room."""
+    _mount_jukebox(page, viewport=viewport)
+    page.evaluate(
+        """() => {
+            document.getElementById('jukebox-calibration-section').style.display = 'block';
+            Jukebox.toggleCalibrationPanel();
+            document.querySelector('.jukebox-notice-disclosure').open = true;
+        }"""
+    )
+    page.wait_for_timeout(120)
+    seen = page.evaluate(SONG_LIST_ROOM)
+    assert seen["room"] >= 90, seen
+    assert seen["listBottom"] <= seen["playerTop"] and seen["playerBottom"] <= viewport[1], seen
+
+
+@pytest.mark.frontend
+def test_jukebox_column_names_stay_for_a_screen_reader_when_the_header_is_folded(page: Page):
+    _mount_jukebox(page, viewport=(640, 470))
+    assert page.evaluate("() => document.querySelector('.jukebox-table thead').getBoundingClientRect().height") <= 1
+    cdp = page.context.new_cdp_session(page)
+    nodes = cdp.send("Accessibility.getFullAXTree")["nodes"]
+    names = [n["name"]["value"] for n in nodes if not n["ignored"] and n["role"]["value"] == "columnheader"]
+    assert len(names) == 4 and all(names), names
+
+
+@pytest.mark.frontend
+def test_jukebox_calibration_button_hands_the_focus_to_the_panel_and_back(page: Page):
+    """In a low window the open panel takes the place of the button that opened it."""
+    _mount_jukebox(page, viewport=(640, 560))
+    page.evaluate("() => { document.getElementById('jukebox-calibration-section').style.display = 'block'; }")
+    page.focus("#jukebox-calibration-toggle")
+    page.keyboard.press("Enter")
+    assert page.evaluate("() => document.activeElement.className").split()[0] == "jukebox-calibration-close"
+    page.keyboard.press("Enter")
+    assert page.evaluate("() => document.activeElement.id") == "jukebox-calibration-toggle"
+
+
+@pytest.mark.frontend
+@pytest.mark.parametrize("viewport", [(1100, 800), (480, 600), (420, 360), (420, 160)])
+@pytest.mark.parametrize("row", ["first", "last"])
+def test_jukebox_manager_candidates_can_be_seen_and_picked(page: Page, viewport, row):
+    """The list that "+" opens used to be cut off whole by the row it sits in, at any window size."""
+    _mount_jukebox_manager(page, viewport=viewport)
+    page.evaluate(
+        """() => {
+            const SAM = Jukebox.SongActionManager;
+            for (let i = 0; i < 14; i++) {
+                SAM.data.actions['more-' + i] = { name: '动作 ' + i, format: 'vmd', visible: true };
+                SAM.data.songs['more-' + i] = { name: '歌 ' + i, artist: '', visible: true };
+            }
+            SAM.renderTab('bindings');
+            window.__bound = [];
+            SAM.bindSongToAction = (song, action) => window.__bound.push([song, action]);
+        }"""
+    )
+    page.locator('.sam-tab[data-tab="bindings"]').click()
+    page.wait_for_timeout(350)
+    add = getattr(page.locator(".songs-for-drop .sam-add-binding-btn"), row)
+    add.scroll_into_view_if_needed()
+    add.click()
+    page.wait_for_timeout(120)
+    seen = page.evaluate(
+        """async () => {
+            const list = document.querySelector('.sam-add-binding-dropdown'), box = list.getBoundingClientRect();
+            const options = [...list.children], missed = [];
+            for (const option of options) {
+                list.scrollTop = option.offsetTop;
+                await new Promise((done) => requestAnimationFrame(done));
+                const r = option.getBoundingClientRect();
+                const hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+                if (!option.contains(hit)) missed.push(option.textContent.trim());
+            }
+            return { options: options.length, missed, inside: box.top >= 0 && box.left >= 0 && box.bottom <= innerHeight && box.right <= innerWidth };
+        }"""
+    )
+    assert seen["options"] >= 14 and seen["missed"] == [] and seen["inside"] is True, seen
+    page.locator(".sam-add-binding-option").last.click()
+    assert len(page.evaluate("() => window.__bound")) == 1
+    assert page.locator(".sam-add-binding-dropdown").count() == 0
+
+
+@pytest.mark.frontend
+def test_jukebox_manager_candidates_close_on_a_press_outside(page: Page):
+    _mount_jukebox_manager(page, viewport=(480, 600))
+    page.locator('.sam-tab[data-tab="bindings"]').click()
+    page.wait_for_timeout(350)
+    page.locator(".songs-for-drop .sam-add-binding-btn").first.click()
+    assert page.locator(".sam-add-binding-dropdown").is_visible()
+    page.locator(".sam-title").click()
+    assert not page.locator(".sam-add-binding-dropdown").is_visible()
+    page.locator(".sam-add-binding-input").click()
+    assert page.locator(".sam-add-binding-dropdown").is_visible()
+    page.keyboard.press("Escape")
+    assert page.locator(".sam-add-binding-input").count() == 0
+
+
+@pytest.mark.frontend
+@pytest.mark.parametrize("viewport", [(480, 600), (420, 360)])
+def test_jukebox_manager_candidates_leave_with_the_row_they_belong_to(page: Page, viewport):
+    """Scrolled out of its list, the field takes its candidates with it: left floating, a stray press would bind."""
+    _mount_jukebox_manager(page, viewport=viewport)
+    page.evaluate(
+        """() => {
+            const SAM = Jukebox.SongActionManager;
+            for (let i = 0; i < 14; i++) SAM.data.songs['more-' + i] = { name: '歌 ' + i, artist: '', visible: true };
+            SAM.renderTab('bindings');
+        }"""
+    )
+    page.locator('.sam-tab[data-tab="bindings"]').click()
+    page.wait_for_timeout(350)
+    scroll = """async (by) => {
+        const list = document.querySelector('.songs-for-drop .sam-bindings-list') || document.querySelector('.songs-for-drop');
+        list.scrollTop += by;
+        await new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)));
+        const input = document.querySelector('.sam-add-binding-input').getBoundingClientRect(), drop = document.querySelector('.sam-add-binding-dropdown');
+        return { moved: list.scrollTop, shown: drop.matches(':popover-open'), input: input.top, drop: drop.getBoundingClientRect().top };
+    }"""
+    page.locator(".songs-for-drop .sam-add-binding-btn").nth(1).click()
+    near = page.evaluate(scroll, 6)
+    assert near["moved"] >= 5 and near["shown"] is True, near
+    gone = page.evaluate(scroll, 400)
+    assert gone["moved"] > 200 and gone["shown"] is False, gone
+
+
+@pytest.mark.frontend
+def test_jukebox_manager_candidates_close_when_nothing_matches(page: Page):
+    _mount_jukebox_manager(page, viewport=(480, 600))
+    page.locator('.sam-tab[data-tab="bindings"]').click()
+    page.wait_for_timeout(350)
+    page.locator(".songs-for-drop .sam-add-binding-btn").first.click()
+    field, dropdown = page.locator(".sam-add-binding-input"), page.locator(".sam-add-binding-dropdown")
+    field.fill("没有这一首")
+    assert not dropdown.is_visible()
+    field.click()
+    assert not dropdown.is_visible()
+    field.fill("")
+    assert dropdown.is_visible()
+
+
+@pytest.mark.frontend
+@pytest.mark.parametrize("viewport", [(480, 470), (420, 360)])
+def test_jukebox_manager_lists_keep_a_row_in_a_low_window(page: Page, viewport):
+    """Both lists keep a title and a whole row, even when the buttons below fold into four lines."""
+    _mount_jukebox_manager(page, viewport=viewport)
+    page.locator('.sam-tab[data-tab="bindings"]').click()
+    page.evaluate("() => document.querySelectorAll('.sam-btn-export-all').forEach((b) => { b.textContent = 'Экспортировать всё (включая скрытые)'; })")
+    page.wait_for_timeout(350)
+    lists = page.evaluate(
+        "() => [...document.querySelectorAll('.sam-bindings-list')].map((l) => ({ list: l.clientHeight, row: l.querySelector('.sam-binding-item').offsetHeight }))"
+    )
+    assert all(item["list"] >= item["row"] for item in lists), lists
+    # The rows below the tabs scroll, and the buttons can still be brought into the window.
+    page.locator(".sam-btn-export-all").last.scroll_into_view_if_needed()
+    box = page.locator(".sam-btn-export-all").last.bounding_box()
+    assert box["y"] + box["height"] <= viewport[1] + 1, box
+    assert page.locator(".sam-close-btn").bounding_box()["y"] >= 0

@@ -898,58 +898,61 @@ export default function CompactExportHistoryPanel({
           </div>
         </div>
       </div>
-      {exportFormatOptions.length > 1 ? (
-        <div className="compact-export-preview-format-strip" aria-label={i18n('chat.exportFormatLabel', 'Export Format')}>
-          {exportFormatOptions.map(option => (
-            <button
-              key={option.id}
-              type="button"
-              className={clsx('compact-export-preview-chip', {
-                'is-active': exportFormat === option.id,
-              })}
-              aria-pressed={exportFormat === option.id}
-              onClick={() => setExportFormat(option.id)}
-            >
-              {option.label}
-            </button>
-          ))}
-        </div>
-      ) : null}
-      {exportFormat === 'image' ? (
-        <div className="compact-export-preview-options" aria-label={i18n('chat.exportFormatImage', 'Image')}>
-          <div className="compact-export-preview-option-row">
-            {imageStyleOptions.map(option => (
+      {/* 窗口矮时只有中间这一段自己滚，返回和导出一直露着 */}
+      <div className="compact-export-preview-body">
+        {exportFormatOptions.length > 1 ? (
+          <div className="compact-export-preview-format-strip" aria-label={i18n('chat.exportFormatLabel', 'Export Format')}>
+            {exportFormatOptions.map(option => (
               <button
                 key={option.id}
                 type="button"
                 className={clsx('compact-export-preview-chip', {
-                  'is-active': imageStyle === option.id,
+                  'is-active': exportFormat === option.id,
                 })}
-                aria-pressed={imageStyle === option.id}
-                onClick={() => setImageStyle(option.id)}
+                aria-pressed={exportFormat === option.id}
+                onClick={() => setExportFormat(option.id)}
               >
                 {option.label}
               </button>
             ))}
           </div>
-          <div className="compact-export-preview-option-row">
-            {imageFormatOptions.map(option => (
-              <button
-                key={option.id}
-                type="button"
-                className={clsx('compact-export-preview-chip', {
-                  'is-active': imageFormat === option.id,
-                })}
-                aria-pressed={imageFormat === option.id}
-                onClick={() => setImageFormat(option.id)}
-              >
-                {option.label}
-              </button>
-            ))}
+        ) : null}
+        {exportFormat === 'image' ? (
+          <div className="compact-export-preview-options" aria-label={i18n('chat.exportFormatImage', 'Image')}>
+            <div className="compact-export-preview-option-row">
+              {imageStyleOptions.map(option => (
+                <button
+                  key={option.id}
+                  type="button"
+                  className={clsx('compact-export-preview-chip', {
+                    'is-active': imageStyle === option.id,
+                  })}
+                  aria-pressed={imageStyle === option.id}
+                  onClick={() => setImageStyle(option.id)}
+                >
+                  {option.label}
+                </button>
+              ))}
+            </div>
+            <div className="compact-export-preview-option-row">
+              {imageFormatOptions.map(option => (
+                <button
+                  key={option.id}
+                  type="button"
+                  className={clsx('compact-export-preview-chip', {
+                    'is-active': imageFormat === option.id,
+                  })}
+                  aria-pressed={imageFormat === option.id}
+                  onClick={() => setImageFormat(option.id)}
+                >
+                  {option.label}
+                </button>
+              ))}
+            </div>
           </div>
-        </div>
-      ) : null}
-      {renderPreviewStage()}
+        ) : null}
+        {renderPreviewStage()}
+      </div>
       <div className="compact-export-preview-actions" role="group" aria-label={i18n('chat.exportAction', 'Export')}>
         <button
           type="button"

@@ -599,6 +599,8 @@ def _mount_compact_export_surface(
     page.evaluate(
         """([messages, theme]) => {
             window.localStorage.setItem('neko.reactChatWindow.compactExportHistoryOpen', 'true');
+            // Export is not one of the six buttons a newcomer gets: this player hung it up themselves.
+            localStorage.setItem('neko.reactChatWindow.compactToolbar', JSON.stringify(['screenshot', 'export']));
             const shell = document.getElementById('react-chat-window-shell');
             shell.style.setProperty('--compact-surface-left', '380px');
             shell.style.setProperty('--compact-surface-top', '700px');
@@ -643,7 +645,7 @@ def _mount_compact_export_surface(
         [messages, theme],
     )
     page.wait_for_selector(".compact-export-history-anchor")
-    # Open the compact tool drawer via the paw/plus toggle button and trigger Export controls.
+    # Let the buttons out via the plus on the round button and trigger Export controls.
     page.locator(".compact-input-tool-toggle").click()
     page.wait_for_selector('[data-compact-tool-id="export"]')
     page.locator('[data-compact-tool-id="export"]').click()
@@ -937,6 +939,112 @@ def test_compact_export_history_and_preview_stellar(page: Page):
         # Return to selection list cleanly via back button.
         page.locator(".compact-export-preview-back").click()
         page.wait_for_selector(".compact-export-history-controls")
+
+
+# Puts the compact bar at a height, the way the host page does.
+PARK_BAR = """(top) => {
+    for (const el of [document.documentElement, document.getElementById('react-chat-window-shell')]) {
+        el.style.setProperty('--compact-surface-left', Math.round(innerWidth / 2 - 215) + 'px');
+        el.style.setProperty('--compact-surface-top', top + 'px');
+        el.style.setProperty('--compact-surface-width', '430px');
+        el.style.setProperty('--compact-surface-height', '54px');
+    }
+    window.dispatchEvent(new CustomEvent('neko:compact-surface-layout-change'));
+}"""
+
+# Where the parts stand, and which of the controls cannot be brought under the pointer by scrolling.
+STACK_REACH = """async (parts) => {
+    const shown = [...document.querySelectorAll(parts)].filter((el) => el.getClientRects().length);
+    const boxes = shown.map((el) => el.getBoundingClientRect());
+    const bar = document.querySelector('.compact-chat-surface-frame').getBoundingClientRect();
+    const out = { parts: shown.length, top: Math.min(...boxes.map((b) => b.top)), bottom: Math.max(...boxes.map((b) => b.bottom)),
+                  win: innerHeight, bar: [bar.top, bar.bottom], missed: [], controls: 0 };
+    for (const control of shown.flatMap((el) => [...el.querySelectorAll('button, .compact-export-history-bubble')])) {
+        if (control.disabled || !control.getClientRects().length) continue;
+        out.controls++;
+        control.scrollIntoView({ block: 'center' });
+        await new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)));
+        const r = control.getBoundingClientRect();
+        const hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+        if (!hit || !control.contains(hit)) out.missed.push(control.textContent.trim().slice(0, 12));
+    }
+    return out;
+}"""
+
+
+@pytest.mark.skipif(not BUNDLE_JS.exists(), reason="Built react-neko-chat bundle not present")
+@pytest.mark.parametrize("part", ["top", "middle", "bottom"])
+@pytest.mark.parametrize("size", [(1280, 680), (911, 470)])
+def test_what_grows_from_the_compact_bar_stays_in_a_low_window(page: Page, size, part):
+    """Above the bar, or below it when the bar is parked near the top: never out of the window, every control in reach."""
+    _mount_compact_export_surface(page)
+    page.set_viewport_size({"width": size[0], "height": size[1]})
+    page.evaluate(PARK_BAR, {"top": 60, "middle": size[1] // 2, "bottom": size[1] - 100}[part])
+    page.wait_for_timeout(300)
+
+    def check(parts: str, controls: int) -> None:
+        seen = page.evaluate(STACK_REACH, parts)
+        assert seen["parts"] >= 1 and seen["controls"] >= controls and seen["missed"] == [], seen
+        assert seen["top"] >= 0 and seen["bottom"] <= seen["win"], seen
+        below = seen["top"] >= seen["bar"][1]
+        assert below if part == "top" else seen["bottom"] <= seen["bar"][0], seen
+
+    check(".compact-export-history-scroll, .compact-export-history-controls", 6)
+    page.locator(".compact-export-history-export").click()
+    page.wait_for_selector(".compact-export-preview-frame")
+    page.wait_for_timeout(250)
+    check(".compact-export-preview-region", 8)
+    assert page.locator(".compact-export-preview-stage").bounding_box()["height"] >= 118
+
+    page.evaluate(
+        """() => {
+            localStorage.setItem('neko.reactChatWindow.compactExportHistoryOpen', 'false');
+            const root = document.getElementById('react-chat-window-root');
+            window.NekoChatWindow.unmountChatWindow?.(root);
+            const question = (n) => ({ id: 'q' + n, question: '第 ' + n + ' 个问题，选一个就好？', options: [{ label: '第一种' }, { label: '第二种' }, { label: '都不要' }] });
+            window.NekoChatWindow.mountChatWindow(root, {
+                title: '小八', userName: '你', assistantName: '小八', chatSurfaceMode: 'compact', compactChatState: 'input',
+                onMessageAction: () => {}, onComposerSubmit: () => {},
+                messages: [{ id: 'ask', role: 'system', author: '喵能力', time: '20:13', status: 'sent', blocks: [{
+                    type: 'nekopower_ask', taskId: 't', questionId: 'q', title: '发布相册', state: 'pending',
+                    question: { kind: 'questions', id: 'q', questions: [1, 2, 3, 4].map(question) } }] }],
+            });
+        }"""
+    )
+    page.wait_for_selector(".compact-nekopower-ask-prompt")
+    page.wait_for_timeout(300)
+    check(".compact-nekopower-ask-prompt", 12)
+
+
+@pytest.mark.skipif(not BUNDLE_JS.exists(), reason="Built react-neko-chat bundle not present")
+@pytest.mark.parametrize("part", ["top", "middle", "bottom"])
+def test_the_history_makes_room_for_the_buttons_hanging_from_the_bar(page: Page, part):
+    """The buttons hang outside the glass: whichever side each of the two ends up on, they never share the same spot."""
+    _mount_compact_export_surface(page)
+    page.set_viewport_size({"width": 911, "height": 470})
+    page.evaluate(PARK_BAR, {"top": 60, "middle": 235, "bottom": 370}[part])
+    page.locator(".compact-input-tool-toggle").click()
+    page.wait_for_selector('.compact-tool-hang[data-hang-phase="open"]', state="attached")
+    page.wait_for_timeout(300)
+    seen = page.evaluate(
+        """() => {
+            const box = (nodes) => {
+                const all = [...nodes].map((el) => el.getBoundingClientRect()).filter((r) => r.height);
+                return all.length ? [Math.min(...all.map((r) => r.top)), Math.max(...all.map((r) => r.bottom))] : null;
+            };
+            return {
+                buttons: box(document.querySelectorAll('.compact-tool-hangers .compact-tool-orb')),
+                history: box(document.querySelectorAll('.compact-export-history-scroll, .compact-export-history-controls')),
+            };
+        }"""
+    )
+    buttons, history = seen["buttons"], seen["history"]
+    assert buttons and history, seen
+    assert history[1] <= buttons[0] or history[0] >= buttons[1], seen
+    for top, bottom in (buttons, history):
+        assert top >= 0 and bottom <= 470, seen
+    if part == "top":
+        assert history[0] >= buttons[1], seen
 
 
 @pytest.mark.skipif(not BUNDLE_JS.exists(), reason="Built react-neko-chat bundle not present")

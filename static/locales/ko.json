@@ -986,14 +986,26 @@
         "composerOverflowMenu": "더 많은 도구",
         "toolDrawerAriaLabel": "도구",
         "toolDrawerScreenshot": "캡처",
-        "toolDrawerProps": "소품",
         "toolDrawerTranslate": "번역",
         "toolDrawerJukebox": "노래",
         "toolDrawerImport": "이미지",
         "toolDrawerExport": "내보내기",
         "toolDrawerChoices": "영감",
-        "toolDrawerBack": "도구로 돌아가기",
         "toolDrawerClose": "도구 닫기",
+        "toolbarEdit": "정리",
+        "toolbarEditDone": "완료",
+        "toolbarEditHint": "끌어서 옮기고, 누르면 빠져요",
+        "toolbarTrayTitle": "더 걸 수 있어요",
+        "toolbarTrayEmpty": "모두 걸었어요",
+        "toolbarTrayStowed": "채팅 바가 좁아서 여기에 넣어 두었어요",
+        "toolbarAddItem": "{{name}} 걸기",
+        "toolbarBringBackItem": "{{name}} 다시 걸기",
+        "toolbarRemoveItem": "{{name}} 빼기",
+        "toolbarKeepOne": "하나는 남겨 두세요",
+        "toolbarFull": "최대 {{count}}개예요. 하나를 먼저 빼 주세요",
+        "toolbarStowedMore": "{{count}}개가 여기에 더 있어요",
+        "toolbarPropHeld": "{{name}} 들고 있어요: 그녀를 클릭, Esc로 내려놓기",
+        "toolbarManageProps": "소품 관리·만들기",
         "compactCollapseToBall": "공으로 접기",
         "compactHistoryHandleOpen": "대화 기록 보기",
         "compactHistoryHandleClose": "대화 기록 닫기",
@@ -1014,10 +1026,7 @@
         "avatarToolRpsResultAvatarWin": "{{name}} 승리",
         "avatarToolRpsResultDraw": "무승부",
         "avatarToolRpsRoundAnnouncement": "당신은 {{userGesture}}를 냈고, {{name}}는 {{avatarGesture}}를 냈습니다. {{result}}입니다.",
-        "avatarToolsButtonAriaLabel": "아바타 도구",
         "clearAvatarToolAriaLabel": "도구 해제",
-        "avatarToolQuickbarAriaLabel": "아바타 빠른 도구",
-        "avatarToolQuickbarEmpty": "빠른 도구 없음",
         "avatarToolEdit": "빠른 도구 편집",
         "avatarToolSlotFull": "먼저 도구 하나를 해제하세요.",
         "avatarToolManagerTitle": "도구 관리",
@@ -1222,6 +1231,7 @@
         "avatarToolUpdateDelete": "도구 삭제",
         "avatarToolUpdateDeleting": "삭제 중…",
         "avatarToolManagerSubtitle": "빠른 도구는 최대 3개까지 선택하세요.",
+        "avatarToolManagerLibrarySubtitle": "직접 만든 소품을 고치거나 새로 만들어요",
         "avatarToolLoading": "사용자 지정 도구를 불러오는 중…",
         "avatarToolLoadError": "사용자 지정 도구를 불러오지 못했습니다. 다시 시도해 주세요.",
         "avatarToolRefreshError": "로컬 도구를 새로 고칠 수 없습니다. 이전 목록은 계속 사용할 수 있습니다.",
@@ -8209,18 +8219,18 @@
         },
         "tools": {
             "title": "도구 열기",
-            "body": "오른쪽 + 버튼을 누르면 채팅창 안에 도구가 한 줄로 펼쳐집니다."
+            "body": "오른쪽의 더하기를 누르면 버튼이 하나씩 걸려요."
         },
         "toolsDraft": {
             "body": "글이나 첨부 파일이 있으면 오른쪽 버튼은 보내기가 되고, 도구는 그 왼쪽의 작은 + 버튼으로 옮겨갑니다. 그 버튼을 누르거나 도구 소개 건너뛰기를 눌러 계속하세요."
         },
         "screenshot": {
             "title": "스크린샷",
-            "body": "모든 도구가 이름과 함께 이 줄에 있습니다. 스크린샷은 메시지에 첨부됩니다."
+            "body": "버튼 위에 마우스를 올리면 이름이 보여요. 스크린샷은 메시지에 첨부됩니다."
         },
         "avatar": {
             "title": "상호작용 도구",
-            "body": "캐릭터와 놀고 싶을 때 여기서 도구 모음을 열어 보세요. 자주 쓰는 도구를 고르고 배치할 수 있어요."
+            "body": "캐릭터와 놀고 싶을 때는 소품을 눌러 들고 캐릭터를 클릭하세요. 소품을 다시 누르면 내려놓아요. 어떤 것을 걸지는 끝의 작은 더하기에서 골라요."
         },
         "avatarTools": {
             "title": "즐겨찾는 도구",

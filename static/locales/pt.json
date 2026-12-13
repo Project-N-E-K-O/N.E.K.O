@@ -986,14 +986,26 @@
         "composerOverflowMenu": "Mais ferramentas",
         "toolDrawerAriaLabel": "Ferramentas",
         "toolDrawerScreenshot": "Captura",
-        "toolDrawerProps": "Itens",
         "toolDrawerTranslate": "Traduzir",
         "toolDrawerJukebox": "Música",
         "toolDrawerImport": "Imagem",
         "toolDrawerExport": "Exportar",
         "toolDrawerChoices": "Ideias",
-        "toolDrawerBack": "Voltar às ferramentas",
         "toolDrawerClose": "Ocultar ferramentas",
+        "toolbarEdit": "Organizar",
+        "toolbarEditDone": "Pronto",
+        "toolbarEditHint": "Arraste para mover, toque para tirar",
+        "toolbarTrayTitle": "Dá para colocar",
+        "toolbarTrayEmpty": "Já está tudo no lugar",
+        "toolbarTrayStowed": "A barra está estreita, estes esperam aqui",
+        "toolbarAddItem": "Colocar {{name}}",
+        "toolbarBringBackItem": "Trazer de volta {{name}}",
+        "toolbarRemoveItem": "Tirar {{name}}",
+        "toolbarKeepOne": "Deixe pelo menos um",
+        "toolbarFull": "Até {{count}}. Tire um primeiro",
+        "toolbarStowedMore": "Mais {{count}} guardados aqui",
+        "toolbarPropHeld": "{{name}} na mão: clique nela, Esc para soltar",
+        "toolbarManageProps": "Itens próprios",
         "compactCollapseToBall": "Enrolar no novelo",
         "compactHistoryHandleOpen": "Ver histórico do chat",
         "compactHistoryHandleClose": "Ocultar histórico do chat",
@@ -1014,10 +1026,7 @@
         "avatarToolRpsResultAvatarWin": "{{name}} venceu",
         "avatarToolRpsResultDraw": "Empate",
         "avatarToolRpsRoundAnnouncement": "Você jogou {{userGesture}}. {{name}} jogou {{avatarGesture}}. {{result}}.",
-        "avatarToolsButtonAriaLabel": "Ferramentas do avatar",
         "clearAvatarToolAriaLabel": "Desativar ferramenta",
-        "avatarToolQuickbarAriaLabel": "Ferramentas rápidas do avatar",
-        "avatarToolQuickbarEmpty": "Sem ferramentas rápidas",
         "avatarToolEdit": "Editar ferramentas rápidas",
         "avatarToolSlotFull": "Remova uma ferramenta primeiro.",
         "avatarToolManagerTitle": "Gerenciar ferramentas",
@@ -1222,6 +1231,7 @@
         "avatarToolUpdateDelete": "Excluir ferramenta",
         "avatarToolUpdateDeleting": "Excluindo…",
         "avatarToolManagerSubtitle": "Escolha até 3 ferramentas rápidas.",
+        "avatarToolManagerLibrarySubtitle": "Mude os itens que você fez ou crie um novo",
         "avatarToolLoading": "Carregando ferramentas personalizadas…",
         "avatarToolLoadError": "Não foi possível carregar as ferramentas personalizadas. Tente novamente.",
         "avatarToolRefreshError": "Não foi possível atualizar as ferramentas locais. A lista anterior continua disponível.",
@@ -8209,18 +8219,18 @@
         },
         "tools": {
             "title": "Abra as ferramentas",
-            "body": "Clique no sinal de mais à direita para ver todas as ferramentas na barra do chat."
+            "body": "Clique no sinal de mais à direita e os botões aparecem um a um."
         },
         "toolsDraft": {
             "body": "Com texto ou anexo, o botão da direita vira Enviar e as ferramentas passam para o pequeno sinal de mais ao lado. Clique nele ou escolha Pular ferramentas para continuar."
         },
         "screenshot": {
             "title": "Captura de tela",
-            "body": "Todas as ferramentas ficam nesta fileira, com o nome sob o ícone. A captura é adicionada à sua mensagem."
+            "body": "Passe o cursor sobre um botão para ver o nome. A captura é anexada à sua mensagem."
         },
         "avatar": {
             "title": "Itens interativos",
-            "body": "Abra estas ferramentas quando quiser brincar com seu personagem. Você pode escolher e organizar suas favoritas."
+            "body": "Para brincar com a personagem, clique num item para pegá-lo e depois na personagem. Clique de novo no item para soltar. O pequeno mais no fim escolhe quais ficam aqui."
         },
         "avatarTools": {
             "title": "Seus itens",

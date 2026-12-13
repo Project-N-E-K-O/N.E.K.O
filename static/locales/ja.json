@@ -986,14 +986,26 @@
         "composerOverflowMenu": "その他のツール",
         "toolDrawerAriaLabel": "ツール",
         "toolDrawerScreenshot": "撮影",
-        "toolDrawerProps": "小道具",
         "toolDrawerTranslate": "翻訳",
         "toolDrawerJukebox": "選曲",
         "toolDrawerImport": "画像",
         "toolDrawerExport": "出力",
         "toolDrawerChoices": "着想",
-        "toolDrawerBack": "ツールに戻る",
         "toolDrawerClose": "ツールを閉じる",
+        "toolbarEdit": "並べ替え",
+        "toolbarEditDone": "完了",
+        "toolbarEditHint": "ドラッグで移動、押すと外れます",
+        "toolbarTrayTitle": "ほかに置けるもの",
+        "toolbarTrayEmpty": "全部並んでいます",
+        "toolbarTrayStowed": "バーが狭くて置けないので、ここにしまっています",
+        "toolbarAddItem": "{{name}}を置く",
+        "toolbarBringBackItem": "{{name}}を戻す",
+        "toolbarRemoveItem": "{{name}}を外す",
+        "toolbarKeepOne": "1つは残してください",
+        "toolbarFull": "最大 {{count}} 個です。先に1つ外してください",
+        "toolbarStowedMore": "あと {{count}} 個ここにあります",
+        "toolbarPropHeld": "{{name}}を持っています：彼女をクリック、Esc で戻す",
+        "toolbarManageProps": "道具の管理・自作",
         "compactCollapseToBall": "ボールにしまう",
         "compactHistoryHandleOpen": "チャット履歴を見る",
         "compactHistoryHandleClose": "チャット履歴を閉じる",
@@ -1014,10 +1026,7 @@
         "avatarToolRpsResultAvatarWin": "{{name}}の勝ち",
         "avatarToolRpsResultDraw": "あいこ",
         "avatarToolRpsRoundAnnouncement": "あなたは{{userGesture}}、{{name}}は{{avatarGesture}}。{{result}}です。",
-        "avatarToolsButtonAriaLabel": "アバターツール",
         "clearAvatarToolAriaLabel": "道具を解除",
-        "avatarToolQuickbarAriaLabel": "アバタークイックツール",
-        "avatarToolQuickbarEmpty": "クイックツールなし",
         "avatarToolEdit": "クイックツールを編集",
         "avatarToolSlotFull": "先にツールを1つ外してください。",
         "avatarToolManagerTitle": "ツール管理",
@@ -1222,6 +1231,7 @@
         "avatarToolUpdateDelete": "道具を削除",
         "avatarToolUpdateDeleting": "削除しています…",
         "avatarToolManagerSubtitle": "クイックツールは最大3個まで選択できます。",
+        "avatarToolManagerLibrarySubtitle": "自作の道具を直すか、新しく作れます",
         "avatarToolLoading": "カスタム道具を読み込んでいます…",
         "avatarToolLoadError": "カスタム道具を読み込めませんでした。もう一度お試しください。",
         "avatarToolRefreshError": "ローカル道具を更新できませんでした。以前の一覧は引き続き使用できます。",
@@ -8209,18 +8219,18 @@
         },
         "tools": {
             "title": "ツールを開く",
-            "body": "右側の＋を押すと、チャットバーの中にツールが並びます。"
+            "body": "右側の＋を押すと、ボタンがひとつずつ出てきます。"
         },
         "toolsDraft": {
             "body": "文章や添付があると右端は送信ボタンになり、ツールはその左の小さな＋に移ります。＋から開くか、「ツール紹介をスキップ」で先に進めます。"
         },
         "screenshot": {
             "title": "スクリーンショット",
-            "body": "ツールはこの列に名前付きで並んでいます。スクリーンショットはメッセージに添付されます。"
+            "body": "ボタンにマウスを重ねると名前が出ます。スクリーンショットはメッセージに添付されます。"
         },
         "avatar": {
             "title": "ふれあい道具",
-            "body": "キャラクターと遊びたいときは、ここから道具バーを開きます。よく使う道具を選んで並べ替えられます。"
+            "body": "キャラクターと遊びたいときは、道具を押して手に取り、キャラクターをクリックします。もう一度押すと戻ります。並べる道具は、端の小さな＋で選べます。"
         },
         "avatarTools": {
             "title": "よく使う道具",

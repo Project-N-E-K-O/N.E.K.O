@@ -986,14 +986,26 @@
         "composerOverflowMenu": "Ещё инструменты",
         "toolDrawerAriaLabel": "Инструменты",
         "toolDrawerScreenshot": "Снимок",
-        "toolDrawerProps": "Вещи",
         "toolDrawerTranslate": "Титры",
         "toolDrawerJukebox": "Музыка",
         "toolDrawerImport": "Фото",
         "toolDrawerExport": "Экспорт",
         "toolDrawerChoices": "Идеи",
-        "toolDrawerBack": "Назад к инструментам",
         "toolDrawerClose": "Скрыть инструменты",
+        "toolbarEdit": "Настроить",
+        "toolbarEditDone": "Готово",
+        "toolbarEditHint": "Тяните — сдвиг, нажмите — снять",
+        "toolbarTrayTitle": "Можно добавить",
+        "toolbarTrayEmpty": "Всё уже висит",
+        "toolbarTrayStowed": "Панель узкая, эти пока лежат здесь",
+        "toolbarAddItem": "Добавить: {{name}}",
+        "toolbarBringBackItem": "Вернуть: {{name}}",
+        "toolbarRemoveItem": "Снять: {{name}}",
+        "toolbarKeepOne": "Оставьте хотя бы одну",
+        "toolbarFull": "Не больше {{count}}. Сначала снимите одну",
+        "toolbarStowedMore": "Ещё здесь: {{count}}",
+        "toolbarPropHeld": "{{name}} в руке: нажмите на неё, Esc — убрать",
+        "toolbarManageProps": "Свои вещи",
         "compactCollapseToBall": "Свернуть в клубок",
         "compactHistoryHandleOpen": "Показать историю чата",
         "compactHistoryHandleClose": "Скрыть историю чата",
@@ -1014,10 +1026,7 @@
         "avatarToolRpsResultAvatarWin": "Побеждает {{name}}",
         "avatarToolRpsResultDraw": "Ничья",
         "avatarToolRpsRoundAnnouncement": "Вы: {{userGesture}}. {{name}}: {{avatarGesture}}. {{result}}.",
-        "avatarToolsButtonAriaLabel": "Инструменты аватара",
         "clearAvatarToolAriaLabel": "Убрать инструмент",
-        "avatarToolQuickbarAriaLabel": "Быстрые инструменты аватара",
-        "avatarToolQuickbarEmpty": "Нет быстрых инструментов",
         "avatarToolEdit": "Изменить быстрые инструменты",
         "avatarToolSlotFull": "Сначала снимите один инструмент.",
         "avatarToolManagerTitle": "Управление инструментами",
@@ -1222,6 +1231,7 @@
         "avatarToolUpdateDelete": "Удалить предмет",
         "avatarToolUpdateDeleting": "Удаление…",
         "avatarToolManagerSubtitle": "Выберите до 3 быстрых инструментов.",
+        "avatarToolManagerLibrarySubtitle": "Измените свои вещи или сделайте новую",
         "avatarToolLoading": "Загрузка пользовательских инструментов…",
         "avatarToolLoadError": "Не удалось загрузить пользовательские инструменты. Повторите попытку.",
         "avatarToolRefreshError": "Не удалось обновить локальные инструменты. Предыдущий список по-прежнему доступен.",
@@ -8209,18 +8219,18 @@
         },
         "tools": {
             "title": "Откройте инструменты",
-            "body": "Нажмите плюс справа — все инструменты появятся в строке чата."
+            "body": "Нажмите плюс справа: кнопки появятся одна за другой."
         },
         "toolsDraft": {
             "body": "Когда есть текст или вложение, кнопка справа отправляет сообщение, а инструменты переезжают в маленький плюс рядом. Нажмите его или пропустите инструменты."
         },
         "screenshot": {
             "title": "Снимок экрана",
-            "body": "Все инструменты — в этой строке, с подписями под значками. Снимок экрана добавится к сообщению."
+            "body": "Наведите курсор на кнопку, чтобы увидеть её название. Снимок экрана добавится к сообщению."
         },
         "avatar": {
             "title": "Предметы для игры",
-            "body": "Откройте эту панель, когда захотите поиграть с персонажем. Любимые предметы можно выбирать и расставлять по своему вкусу."
+            "body": "Чтобы поиграть с персонажем, нажмите на вещь, чтобы взять её, а затем на персонажа. Нажмите на вещь ещё раз, чтобы убрать. Маленький плюс в конце помогает выбрать, что здесь висит."
         },
         "avatarTools": {
             "title": "Ваши предметы",
