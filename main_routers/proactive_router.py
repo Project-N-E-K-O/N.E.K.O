@@ -80,7 +80,6 @@ _PROACTIVE_BOOL_FIELDS = (
     "proactivePersonalChatEnabled",
     "proactiveMusicEnabled",
     "proactiveMemeEnabled",
-    "proactiveMiniGameInviteEnabled",
     "proactiveTheaterInviteEnabled",
 )
 _PROACTIVE_INT_FIELDS = (
@@ -106,7 +105,6 @@ PROACTIVE_PRESETS: dict[str, dict[str, Any]] = {
         "proactivePersonalChatEnabled": False,
         "proactiveMusicEnabled": False,
         "proactiveMemeEnabled": False,
-        "proactiveMiniGameInviteEnabled": False,
         "proactiveTheaterInviteEnabled": False,
     },
     "normal": {
@@ -118,7 +116,6 @@ PROACTIVE_PRESETS: dict[str, dict[str, Any]] = {
         "proactivePersonalChatEnabled": True,
         "proactiveMusicEnabled": True,
         "proactiveMemeEnabled": True,
-        "proactiveMiniGameInviteEnabled": True,
         "proactiveTheaterInviteEnabled": True,
         "proactiveChatInterval": 15,
         "proactiveVisionInterval": 10,
@@ -134,7 +131,6 @@ PROACTIVE_PRESETS: dict[str, dict[str, Any]] = {
         "proactivePersonalChatEnabled": True,
         "proactiveMusicEnabled": False,
         "proactiveMemeEnabled": False,
-        "proactiveMiniGameInviteEnabled": False,
         "proactiveTheaterInviteEnabled": False,
         "proactiveChatInterval": 60,
         "proactiveVisionInterval": 60,
@@ -149,7 +145,6 @@ PROACTIVE_PRESETS: dict[str, dict[str, Any]] = {
         "proactivePersonalChatEnabled": True,
         "proactiveMusicEnabled": True,
         "proactiveMemeEnabled": True,
-        "proactiveMiniGameInviteEnabled": True,
         "proactiveTheaterInviteEnabled": True,
         "proactiveChatInterval": 5,
         "proactiveVisionInterval": 5,

@@ -1337,7 +1337,6 @@ const messages: PowerMessages = {
       proactivePersonalChatEnabled: 'Temas personales proactivos',
       proactiveMusicEnabled: 'Música proactiva',
       proactiveMemeEnabled: 'Memes proactivos',
-      proactiveMiniGameInviteEnabled: 'Invitaciones a minijuegos',
       proactiveTheaterInviteEnabled: 'Invitaciones a miniteatro',
       proactiveChatInterval: 'Intervalo de chat proactivo',
       proactiveVisionInterval: 'Intervalo de revisión visual',

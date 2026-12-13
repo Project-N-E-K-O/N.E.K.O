@@ -338,7 +338,7 @@
         proactiveChatEnabled: true, proactiveChatInterval: 15,
         proactiveVisionChatEnabled: true, proactiveNewsChatEnabled: false, proactiveCommunityChatEnabled: false,
         proactiveVideoChatEnabled: true, proactivePersonalChatEnabled: false, proactiveMusicEnabled: true,
-        proactiveMemeEnabled: true, proactiveMiniGameInviteEnabled: true, proactiveTheaterInviteEnabled: false,
+        proactiveMemeEnabled: true, proactiveTheaterInviteEnabled: false,
         allowInterrupt: true, mergeMessagesEnabled: false, textGuardMaxLength: 300,
         focusCognitionEnabled: true, autoMemoryRecallEnabled: true, slopFilterEnabled: true, activityContextPromptEnabled: true,
         proactiveVisionEnabled: true, proactiveVisionInterval: 15, captureSelfUiMaskEnabled: true,

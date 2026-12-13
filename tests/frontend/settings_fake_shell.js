@@ -141,7 +141,6 @@
                 proactivePersonalChatEnabled: false,
                 proactiveMusicEnabled: true,
                 proactiveMemeEnabled: true,
-                proactiveMiniGameInviteEnabled: true,
                 proactiveTheaterInviteEnabled: true,
                 mergeMessagesEnabled: false,
                 allowInterrupt: true,

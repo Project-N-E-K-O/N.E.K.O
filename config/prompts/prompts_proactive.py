@@ -4084,9 +4084,8 @@ THEATER_STORY_INVITE_LINES: dict[str, str] = {
     "pt": "{master_name}, tem uma história chamada “{story_title}” esperando por nós… Vamos lá ver?",
 }
 
-# Multigame contract: outer game_type keys match config.MINI_GAME_INVITE_AVAILABLE_GAMES,
-# inner keys hold supported-locale lines. New games require another outer
-# key only, without shortcut-dispatch changes.
+# Multigame contract: outer game_type keys cover config.MINI_GAME_INVITE_AVAILABLE_GAMES
+# and config.WORK_BREAK_INVITE_AVAILABLE_GAMES; inner keys hold supported-locale lines.
 MINI_GAME_INVITE_LINES_BY_GAME: dict[str, dict[str, str]] = {
     "theater": {
         "zh": "{master_name}，有个故事在等我们……要不要跟我一起去看看？",
