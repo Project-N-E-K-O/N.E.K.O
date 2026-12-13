@@ -149,7 +149,7 @@ def test_a_speech_engine_picked_on_the_free_service_takes_the_free_voices(manage
     _set_voices(manager, {"Current": "", "Free": FREE_VOICE})
     free = {**CONFIG, "coreApi": "free", "assistApi": "free", "coreApiKey": "free-access"}
 
-    assert characters_losing_voice(manager, free, {**free, **VLLM}) == {"Free": FREE_VOICE}
+    assert characters_losing_voice(manager, free, {**free, **GSV}) == {"Free": FREE_VOICE}
 
 
 def test_the_default_yui_card_is_not_warned_about_a_voice_it_gets_back_by_itself(manager):
@@ -180,18 +180,33 @@ def test_an_imported_voice_is_lost_with_its_account_but_not_reported_twice(manag
     assert characters_losing_voice(manager, moved, {**moved, "disableTts": True}) == {}
 
 
-@pytest.mark.parametrize("engine", [VLLM, GSV], ids=["vllm", "gptsovits"])
-def test_switching_the_speech_engine_takes_every_voice_it_would_speak_instead(manager, engine):
-    """The engine would be handed voice names it does not know."""
+def test_switching_to_gptsovits_takes_every_voice_it_would_speak_instead(manager):
+    """It is handed the saved voice as is, and does not know these names."""
     _set_voices(manager, CLONE_VOICES)
 
-    assert characters_losing_voice(manager, CONFIG, {**CONFIG, **engine}) == CLONE_VOICES
+    assert characters_losing_voice(manager, CONFIG, {**CONFIG, **GSV}) == CLONE_VOICES
 
 
-@pytest.mark.parametrize("engine,voice", [(VLLM, "anna"), (GSV, "gsv:anna")], ids=["vllm", "gptsovits"])
-def test_a_self_hosted_voice_lives_on_its_endpoint(manager, engine, voice):
+def test_vllm_speaks_the_voice_in_the_settings_so_saved_ones_are_only_set_aside(manager, monkeypatch):
+    monkeypatch.setattr(tts_client, "get_config_manager", lambda: manager)
+    voices = {**CLONE_VOICES, "Same": "anna"}
+    _set_voices(manager, voices)
+    vllm = {**CONFIG, **VLLM, "ttsVoiceId": "anna"}
+    manager.save_json_config("core_config.json", vllm)
+    for voice in voices.values():
+        worker, _, provider = tts_client.get_tts_worker("qwen", True, voice)
+        assert (provider, worker.keywords["voice"]) == ("vllm_omni", "anna")
+
+    assert characters_losing_voice(manager, CONFIG, vllm) == {}
+    for change in ({"ttsVoiceId": "bob"}, {"ttsModelUrl": "http://192.0.2.1:9000/v1"}, {"ttsModelId": "other"}):
+        assert characters_losing_voice(manager, vllm, {**vllm, **change}) == {}
+    assert characters_losing_voice(manager, vllm, CONFIG) == {"Same": "anna"}
+
+
+def test_a_gptsovits_voice_lives_on_its_server(manager):
+    voice = "gsv:anna"
     _set_voices(manager, {"Local": voice})
-    before = {**CONFIG, **engine}
+    before = {**CONFIG, **GSV}
 
     assert characters_losing_voice(manager, before, {**before, "ttsModelUrl": before["ttsModelUrl"] + "/"}) == {}
     assert characters_losing_voice(manager, before, {**before, "assistApiKeyMinimax": "another"}) == {}
@@ -291,9 +306,9 @@ def test_a_local_speech_server_takes_the_voices_registered_on_it(manager):
 def test_gptsovits_without_an_address_is_the_default_one(manager):
     """The settings page fills the default in on the next save; the server did not change."""
     _set_voices(manager, {"Local": "gsv:anna"})
-    blank = {**CONFIG, **GSV, "ttsModelUrl": ""}
-
-    assert characters_losing_voice(manager, blank, {**blank, "ttsModelUrl": "http://127.0.0.1:9881"}) == {}
+    for blank in ("", "   ", None):
+        before = {**CONFIG, **GSV, "ttsModelUrl": blank}
+        assert characters_losing_voice(manager, before, {**before, "ttsModelUrl": "http://127.0.0.1:9881"}) == {}
 
 
 def test_the_custom_service_answers_only_for_the_voice_set_on_the_page(manager):
@@ -444,6 +459,28 @@ async def test_a_later_save_waits_until_the_voices_of_this_one_are_cleared(manag
     assert (await first)["success"] is True and (await second)["success"] is True
     assert saved_key() == CONFIG["assistApiKeyMinimax"]
     assert _voices(manager) == {**CLONE_VOICES, "Mini": ""}
+
+
+@pytest.mark.asyncio
+async def test_cancelling_the_request_does_not_leave_the_clearing_half_done(manager, save):
+    """A write that outlives the locks could overwrite a voice picked afterwards."""
+    _set_voices(manager, CLONE_VOICES)
+
+    async with character_config_mutation_lock:
+        saving = asyncio.create_task(save(assistApiKeyMinimax="another-account"))
+        for _ in range(200):
+            if manager.load_json_config("core_config.json")["assistApiKeyMinimax"] == "another-account":
+                break
+            await asyncio.sleep(0.02)
+        await asyncio.sleep(0.1)
+        saving.cancel()
+        await asyncio.sleep(0.1)
+        assert not saving.done() and core_config_router._core_api_save_lock.locked()
+
+    with pytest.raises(asyncio.CancelledError):
+        await saving
+    assert _voices(manager) == {**CLONE_VOICES, "Mini": ""}
+    assert not core_config_router._core_api_save_lock.locked()
 
 
 @pytest.mark.asyncio

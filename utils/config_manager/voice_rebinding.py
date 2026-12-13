@@ -75,7 +75,7 @@ class _Speakers:
 
     def _server_address(self, default: str = "") -> str:
         """The self-hosted speech server in the settings, as its worker would connect to it."""
-        return str(self._document.get("ttsModelUrl") or default).strip().rstrip("/")
+        return (str(self._document.get("ttsModelUrl") or "").strip() or default).rstrip("/")
 
     def speaker_of(self, voice_id: str) -> tuple | None:
         """Comparable identity of the speaker; None when the session sets this voice aside."""
@@ -121,23 +121,21 @@ class _Speakers:
         # provider that merely shares the name does not make the voice that account's.
         if clone_of.startswith(provider.key):
             return (provider.key, clone_of, self._account_key(clone_of))
-        if free_preset:
+        listed = provider_registry.is_preset_voice(provider.key, voice_id, self._core_config)
+        if provider.configured_preset_voice:
+            # It speaks the one voice entered in the settings whatever the character has saved,
+            # so any other voice is only set aside: nobody falls silent, and it is back as soon
+            # as another service is picked.
+            return (provider.key, "") if listed else None
+        if free_preset or voice_id.startswith(GSV_VOICE_PREFIX) != (provider.key == "gptsovits"):
             return _NOBODY
-        if provider.kind != "local":
-            if (
-                not provider_registry.is_preset_voice(provider.key, voice_id, self._core_config)
-                and self._view.voice_id_exists_in_any_storage(voice_id)
-            ):
-                return _NOBODY  # A clone whose account is not configured, the provider's own included.
-            # Not compared by address: the settings page may refill it without the account changing.
-            return (provider.key, "")
-        if clone_of or voice_id.startswith(GSV_VOICE_PREFIX) != (provider.key == "gptsovits"):
-            return _NOBODY
-        # A voice of a self-hosted service lives on that one server.
         if provider.key == "gptsovits":
+            # A voice of a self-hosted service lives on that one server.
             return (provider.key, "", self._server_address(DEFAULT_GSV_API_URL))
-        model = str(self._document.get(provider.model_field) or provider.default_model or "").strip()
-        return (provider.key, "", self._server_address(provider.default_url), model)
+        if not listed and self._view.voice_id_exists_in_any_storage(voice_id):
+            return _NOBODY  # A clone whose account is not configured, the provider's own included.
+        # Not compared by address: the settings page may refill it without the account changing.
+        return (provider.key, "")
 
 
 def characters_losing_voice(
@@ -147,8 +145,9 @@ def characters_losing_voice(
 
     Both arguments are raw ``core_config.json`` documents. Two kinds are never reported:
     a voice that did not work before either (this change did not break it, and the regular
-    ``cleanup_invalid_voice_ids`` pass judges it on its own), and a free preset voice off
-    the free service, which sessions set aside and pick up again on the way back.
+    ``cleanup_invalid_voice_ids`` pass judges it on its own), and a voice sessions merely
+    set aside for another one and pick up again later: a free preset off the free service,
+    or any voice while a service speaks the one entered in the settings.
     """
     from utils.config_manager import _is_default_yui_character, get_reserved
     from utils.tts.native_voice_registry import is_free_preset_voice_id

@@ -28,6 +28,7 @@ from fastapi import Request
 from fastapi.responses import JSONResponse
 from ..shared_state import get_session_manager, get_initialize_character_data
 from ..system_router._shared import _validate_local_mutation_request
+from utils.asyncio_retirement import await_retirement
 from utils.character_memory import character_config_mutation_lock
 from utils.file_utils import read_json_async
 from utils.cloudsave_runtime import MaintenanceModeError
@@ -1134,10 +1135,11 @@ async def update_core_config(request: Request):
                 _characters_losing_voice, config_manager, existing_core_cfg, core_cfg
             )
         except Exception as exc:
-            # Never a reason to refuse the save: voices are kept, and the cleanup that runs
-            # with the reload below still drops the ones the new settings cannot resolve.
+            # Never a reason to refuse the save. This step then clears nothing; the regular
+            # cleanup, which runs with the reload below and at every session start anyway,
+            # still drops the voices the new settings cannot resolve.
             # Only the type is logged: a resolver error may quote an address or a key.
-            logger.warning("判断本次保存影响哪些角色音色失败，保留现有音色: %s", type(exc).__name__)
+            logger.warning("判断本次保存影响哪些角色音色失败，只按常规清理处理: %s", type(exc).__name__)
             if preview_voice_changes:
                 return {"success": False, "error": "voice_preview_failed"}
             lost_voices = {}
@@ -1179,7 +1181,8 @@ async def update_core_config(request: Request):
         # and before the default YUI voice is bound below.
         if lost_voices:
             try:
-                await _clear_lost_voices(config_manager, lost_voices)
+                # A cancelled request must not let go of the locks while the write is under way.
+                await await_retirement(_clear_lost_voices(config_manager, lost_voices))
             except Exception as exc:
                 # The settings are already on disk: the sessions below must still restart on them.
                 logger.warning("配置已保存，但清空失效音色失败: %s", type(exc).__name__)
