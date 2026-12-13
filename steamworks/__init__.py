@@ -80,8 +80,8 @@ def _run_native_init(call, *, timeout: float | None = None, wait_for_pending: bo
     if timeout is None:
         timeout = STEAM_INIT_TIMEOUT_SECONDS
     deadline = time.monotonic() + timeout
-    if not (_native_init_guard.acquire(timeout=timeout) if wait_for_pending
-            else _native_init_guard.acquire(blocking=False)):
+    guard = _native_init_guard
+    if not (guard.acquire(timeout=timeout) if wait_for_pending else guard.acquire(blocking=False)):
         raise SteamConnectionException('A previous Steam initialization is still waiting for the Steam client')
 
     outcome: dict = {}
@@ -92,13 +92,13 @@ def _run_native_init(call, *, timeout: float | None = None, wait_for_pending: bo
         except BaseException as exc:
             outcome['error'] = exc
         finally:
-            _native_init_guard.release()
+            guard.release()
 
     worker = threading.Thread(target=_worker, name='steam-native-init', daemon=True)
     try:
         worker.start()
     except BaseException:
-        _native_init_guard.release()
+        guard.release()
         raise
     worker.join(max(0.0, deadline - time.monotonic()))
     if worker.is_alive():

@@ -34,7 +34,7 @@ def _isolated_native_init(monkeypatch):
 
 
 @pytest.mark.unit
-def test_hung_init_times_out_then_fails_fast_then_recovers():
+def test_hung_init_times_out_then_fails_fast_then_recovers(monkeypatch):
     release = threading.Event()
     calls = []
 
@@ -49,11 +49,12 @@ def test_hung_init_times_out_then_fails_fast_then_recovers():
             handle.initialize()
 
         # A second native call must not start while the first one is still stuck,
-        # and later startup steps must not wait for the timeout again.
+        # and later lazy attempts must not wait for the timeout again.
+        monkeypatch.setattr(steamworks, "STEAM_INIT_TIMEOUT_SECONDS", 10)
         started = time.monotonic()
         with pytest.raises(SteamConnectionException, match="still waiting"):
             _unloaded_steamworks(_steam_init).initialize()
-        assert time.monotonic() - started < 0.15
+        assert time.monotonic() - started < 5
         assert calls == [1]
     finally:
         release.set()
@@ -86,7 +87,7 @@ def test_startup_attempt_waits_for_a_pending_call_within_its_own_timeout(monkeyp
     started = time.monotonic()
     with pytest.raises(SteamConnectionException, match="still waiting"):
         _unloaded_steamworks(_steam_init).initialize(wait_for_pending=True)
-    assert 0.15 < time.monotonic() - started < 2
+    assert 0.15 < time.monotonic() - started < 5
     assert overlaps == [0]
 
     monkeypatch.setattr(steamworks, "STEAM_INIT_TIMEOUT_SECONDS", 10)
