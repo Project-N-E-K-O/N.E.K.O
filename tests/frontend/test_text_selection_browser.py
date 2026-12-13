@@ -24,6 +24,7 @@ MEMORY_CSS = ROOT / "static" / "css" / "memory_browser.css"
 MEMORY_HISTORY_CSS = ROOT / "static" / "css" / "memory_browser_history.css"
 MEMORY_IMPRINT_CSS = ROOT / "static" / "css" / "memory_browser_imprint.css"
 MEMORY_PROFILE_CSS = ROOT / "static" / "css" / "memory_browser_profile.css"
+MEMORY_PANELS_CSS = ROOT / "static" / "css" / "memory_browser_panels.css"
 STORAGE_CSS = ROOT / "static" / "css" / "storage-location.css"
 TOAST_CSS = ROOT / "static" / "css" / "toast_window.css"
 EMOTE_CSS = ROOT / "static" / "css" / "emote_maker.css"
@@ -398,11 +399,13 @@ def test_legacy_memory_storage_and_license_selection_contract(page: Page) -> Non
             <div id="archive-err" class="chat-archive-status-error">Failed to load archive</div>
             <div id="imprint-letter" class="imprint-letter-text"><p>Her letter paragraph</p></div>
             <span id="imprint-timeline" class="imprint-timeline-text">Timeline entry text</span>
-            <p id="memory-entry" class="memory-entry-text">Long-term memory entry text</p>
+            <p id="card-fact" class="memory-card-fact-text">A line of the character card</p>
             <span id="profile-toc-name" class="profile-toc-name">About you</span>
             <span id="profile-row-text" class="profile-row-text">A memory she keeps in the list</span>
             <p id="profile-ask-text" class="profile-ask-text">Her guess waiting on the stage</p>
-            <div id="lineage-snippet" class="lineage-snippet">Lineage snippet text</div>
+            <div id="lineage-words" class="lineage-words">A line of the chat behind a memory</div>
+            <p id="lineage-memory" class="lineage-memory">The memory as it is now</p>
+            <p id="storage-root" class="storage-location-mini-value">D:\\NekoData</p>
             <div id="storage-path" class="storage-location-path">D:\\NekoData\\storage</div>
             <p id="storage-err" class="storage-location-error-text">Storage error detail</p>
             <article id="license-article" class="builtin-license-text">
@@ -417,6 +420,7 @@ def test_legacy_memory_storage_and_license_selection_contract(page: Page) -> Non
     page.add_style_tag(path=str(MEMORY_HISTORY_CSS))
     page.add_style_tag(path=str(MEMORY_IMPRINT_CSS))
     page.add_style_tag(path=str(MEMORY_PROFILE_CSS))
+    page.add_style_tag(path=str(MEMORY_PANELS_CSS))
     page.add_style_tag(path=str(STORAGE_CSS))
     page.add_style_tag(path=str(EMOTE_CSS))
 
@@ -439,11 +443,13 @@ def test_legacy_memory_storage_and_license_selection_contract(page: Page) -> Non
             "archive_err": "#archive-err",
             "imprint_letter": "#imprint-letter",
             "imprint_timeline": "#imprint-timeline",
-            "memory_entry": "#memory-entry",
+            "card_fact": "#card-fact",
             "profile_toc_name": "#profile-toc-name",
             "profile_row_text": "#profile-row-text",
             "profile_ask_text": "#profile-ask-text",
-            "lineage_snippet": "#lineage-snippet",
+            "lineage_words": "#lineage-words",
+            "lineage_memory": "#lineage-memory",
+            "storage_root": "#storage-root",
             "storage_path": "#storage-path",
             "storage_err": "#storage-err",
             "license_h3": "#license-h3",
@@ -466,10 +472,12 @@ def test_legacy_memory_storage_and_license_selection_contract(page: Page) -> Non
         "archive_err",
         "imprint_letter",
         "imprint_timeline",
-        "memory_entry",
+        "card_fact",
         "profile_row_text",
         "profile_ask_text",
-        "lineage_snippet",
+        "lineage_words",
+        "lineage_memory",
+        "storage_root",
         "storage_path",
         "storage_err",
         "license_h3",

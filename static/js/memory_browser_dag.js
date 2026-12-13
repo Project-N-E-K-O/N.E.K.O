@@ -94,8 +94,8 @@
         const edges = (graphData && Array.isArray(graphData.edges)) ? graphData.edges : [];
 
         if (!nodes.length) {
-            const empty = document.createElement('div');
-            empty.className = 'memory-empty-state';
+            const empty = document.createElement('p');
+            empty.className = 'memory-dag-empty';
             empty.textContent = tr('memory.dagEmpty', '当前暂无可绘制的记忆因果节点。');
             container.appendChild(empty);
             return;
@@ -107,14 +107,6 @@
             fact: tr('memory.dagLane_fact', '提取事实'),
             reflection: tr('memory.dagLane_reflection', '归纳反思'),
             persona_entry: tr('memory.dagLane_persona_entry', '长期人设'),
-        };
-
-        const laneColors = {
-            message: '#64748b',
-            recent_memo: '#0ea5e9',
-            fact: '#14b8a6',
-            reflection: '#6366f1',
-            persona_entry: '#2563eb',
         };
 
         const nodesByLane = {};
@@ -246,7 +238,9 @@
                     width: 4,
                     height: cardH,
                     rx: 2,
-                    fill: laneColors[n.lane] || '#2563eb',
+                    // 颜色归样式表：越往右（越接近她记住的）越深
+                    class: 'memory-dag-node-mark',
+                    'data-dag-lane': n.lane,
                 }));
                 g.appendChild(svgEl('text', {
                     x: pos.x + 12,
@@ -290,28 +284,25 @@
             inspector.textContent = '';
             const chosen = selectedId && posById[selectedId] ? posById[selectedId].node : null;
             if (!chosen) {
-                const hint = document.createElement('span');
-                hint.className = 'imprint-note-meta';
+                const hint = document.createElement('p');
+                hint.className = 'memory-panel-hint';
                 hint.textContent = tr(
                     'memory.dagSelectHint',
-                    '点击任意节点高亮其上下游因果链路（共 {{nodes}} 个节点 · {{edges}} 条因果边）。',
+                    '点一个节点，亮出它的来龙去脉（共 {{nodes}} 个节点 · {{edges}} 条线）',
                     { nodes: nodes.length, edges: edges.length }
                 );
                 inspector.appendChild(hint);
                 return;
             }
-            const info = document.createElement('div');
-            info.className = 'memory-dag-inspector-info';
-            const badge = document.createElement('span');
-            badge.className = 'memory-mini-badge is-accent';
-            badge.textContent = laneLabels[chosen.lane] || chosen.lane;
+            // 点中的那一个：它在哪一列、写的是什么，右端是去看它来由的入口
+            const kind = document.createElement('span');
+            kind.className = 'memory-panel-note memory-dag-inspector-kind';
+            kind.textContent = laneLabels[chosen.lane] || chosen.lane;
             const chosenLabel = nodeDisplayLabel(chosen);
-            const txt = document.createElement('span');
-            txt.className = 'memory-dag-inspector-text';
-            txt.textContent = chosenLabel;
-            info.appendChild(badge);
-            info.appendChild(txt);
-            inspector.appendChild(info);
+            const text = document.createElement('p');
+            text.className = 'memory-dag-inspector-text nk-voice';
+            text.textContent = chosenLabel;
+            inspector.append(kind, text);
 
             if (
                 (chosen.kind === 'persona' || chosen.kind === 'reflection' || chosen.kind === 'fact')
@@ -319,8 +310,10 @@
             ) {
                 const btn = document.createElement('button');
                 btn.type = 'button';
-                btn.className = 'memory-pill-btn is-sm is-primary';
-                btn.textContent = tr('memory.actionWhyRemember', '为什么这么记？');
+                btn.className = 'nk-btn nk-btn--secondary nk-btn--sm';
+                const label = document.createElement('span');
+                label.textContent = tr('memory.actionWhyRemember', '为什么这么记？');
+                btn.appendChild(label);
                 btn.addEventListener('click', function () {
                     cb.onTrace({ kind: chosen.kind, id: chosen.raw_id, text: chosenLabel });
                 });
