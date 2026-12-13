@@ -2223,7 +2223,7 @@
     const askState = { order: [], done: 0, answering: null, editingKey: '', forgettingKey: '', landed: false };
     // 清单里展开的那一条（一次只展开一条）。mode：'' 平常、'edit' 在改、'forget' 等确认遗忘。
     // entering：这一次重画是刚点开它（展开的那一块落下来一次）；reveal：这一次重画以后把它挪到看得见的地方。
-    const listState = { openKey: '', mode: '', versionsFolded: false, entering: false, reveal: false, busy: false };
+    const listState = { openKey: '', mode: '', versionsFolded: false, entering: false, reveal: false, busy: false, sitting: null };
     // 健康诊断的小卡：宽窗口里折没折（记在这台设备上）；窄窗口里它平时是一颗圆环，peek 是点开了没有。
     let healthCardFolded = false;
     let healthCardPeek = false;
@@ -2916,8 +2916,10 @@
     }
 
     // 换一种样子（平常、在改、等确认遗忘）以后把焦点放到指定的那样东西上。
+    // 每换一次样子都是新的一回（sitting）：写入回来时只收起它自己那一回，后来又点开的不碰。
     function setEntryMode(mode, focusKey) {
         listState.mode = mode;
+        listState.sitting = {};
         paintProfile();
         focusProfile(focusKey);
     }
@@ -2948,6 +2950,7 @@
         if (!nextText) return Promise.resolve(false);
         return runEntryWrite(async function (held) {
             const targetChar = activeCharacter;
+            const sitting = listState.sitting;
             let ok = false;
             if (item.kind === 'persona') {
                 ok = await postMutation('/api/memory/persona/edit', {
@@ -2971,7 +2974,7 @@
                 }, tr('memory.savedToast', '已保存修改'));
             }
             if (ok && held()) {
-                if (listState.openKey === entryKeyOf(item)) listState.mode = '';
+                if (listState.sitting === sitting) listState.mode = '';
                 paintProfile();
                 checkRelatedMemoriesAfterMutation(item.kind, item.id, item.text || nextText, targetChar, entryScope(item), anchor);
             }
@@ -2982,6 +2985,7 @@
     function forgetEntry(item, anchor) {
         return runEntryWrite(async function (held) {
             const targetChar = activeCharacter;
+            const sitting = listState.sitting;
             let ok = false;
             if (item.kind === 'persona') {
                 ok = await postMutation('/api/memory/persona/archive', {
@@ -3002,9 +3006,10 @@
                 }, tr('memory.forgottenToast', '已遗忘该条记忆'));
             }
             if (!held()) return ok;
-            if (listState.openKey === entryKeyOf(item)) {
+            if (listState.sitting === sitting) listState.mode = '';
+            if (ok && listState.openKey === entryKeyOf(item)) {
+                listState.openKey = '';
                 listState.mode = '';
-                if (ok) listState.openKey = '';
             }
             paintProfile();
             if (ok) {
@@ -3284,10 +3289,7 @@
                     nkButton('ghost', tr('memory.cancelSwitch', '取消'), {
                         size: 'sm',
                         'data-profile-focus': 'act:' + key + ':edit-cancel',
-                        onClick: function () {
-                            // 正在保存的时候退不出去：退出去再改一次，前一次保存回来会把新写的关掉
-                            if (!listState.busy) setEntryMode('', 'act:' + key + ':edit');
-                        },
+                        onClick: function () { setEntryMode('', 'act:' + key + ':edit'); },
                     }),
                 ]),
             ]));
@@ -4777,11 +4779,15 @@
                 // 在列表里再选一次同一位是刷新：新的一份取到了再换上，在那以前照旧摆着。
                 // 停在哪一页、读到哪、选中哪颗星、改到一半的字，都不动。停在出错那一页时和按「重试」一样
                 const failed = Boolean(overviewError);
+                // 因果图和深度核查不在重取的那一份里，留着就是旧话：收掉，要看再点一次
+                const outdated = dagExpanded || Boolean(deepConflictsData);
+                dataVersion += 1;
+                dagData = null;
+                dagExpanded = false;
+                deepConflictsData = null;
                 fetchOverview(catName);
-                if (failed) {
-                    renderImprintPanel();
-                    renderProfilePanel();
-                }
+                if (failed) renderImprintPanel();
+                if (failed || outdated) renderProfilePanel();
                 return;
             }
             clusterPageView.key = '';

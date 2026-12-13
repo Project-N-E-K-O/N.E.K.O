@@ -10383,7 +10383,7 @@ def test_memory_browser_profile_refresh_is_not_a_new_start(
 def test_memory_browser_profile_older_requests_give_way(
     mock_page: Page, running_server: str, seed_memory_file,
 ):
-    """Related memories of an earlier edit do not replace those of a later one; a save from before a role switch does not close a new edit."""
+    """Related memories of an earlier edit do not replace those of a later one; a write that comes back late does not close a newer edit."""
     overview = _profile_overview(corrections=0, reflections=0, duplicates=0)
     calls: list[tuple[str, dict]] = []
     hold: dict = {"on": False}
@@ -10408,12 +10408,12 @@ def test_memory_browser_profile_older_requests_give_way(
     def answer(route, text: str) -> None:
         route.fulfill(json={"success": True, "related": [{"kind": "fact", "id": f"fact_{text}", "entity": "master", "text": text}]})
 
-    def wait_asked(count: int) -> None:
+    def wait_asked(count: int, requests: list = asked) -> None:
         for _ in range(100):
-            if len(asked) >= count:
+            if len(requests) >= count:
                 return
             mock_page.wait_for_timeout(20)
-        pytest.fail(f"{count} related queries expected, got {len(asked)}")
+        pytest.fail(f"{count} requests expected, got {len(requests)}")
 
     edit("about_you", "最近改喝燕麦拿铁", "最近改喝热可可")
     wait_asked(1)
@@ -10427,12 +10427,37 @@ def test_memory_browser_profile_older_requests_give_way(
     mock_page.evaluate("() => new Promise(done => setTimeout(done, 50))")
     expect(banner).to_contain_text("后改的那一条带出来的")
 
-    # While a save is on its way the edit cannot be left, so nothing newer can be written over it.
+    # The edit can be left while its save is on the way; what is written next outlives that save.
     hold["on"] = True
-    saving = edit("about_you", "最近改喝热可可", "第一次的写法")
+    row = edit("about_you", "最近改喝热可可", "第一次的写法")
     _wait_until_parked(mock_page, hold)
-    saving.get_by_role("button", name="取消", exact=True).click()
-    expect(saving.locator("textarea")).to_have_value("第一次的写法")
+    row.get_by_role("button", name="取消", exact=True).click()
+    expect(row.locator("textarea")).to_have_count(0)
+    row.get_by_role("button", name="修改", exact=True).click()
+    row.locator("textarea").fill("保存以后接着写的")
+    hold["parked"].pop()()
+    # the related query is the last thing a save does
+    wait_asked(3)
+    asked[2].fulfill(json={"success": True, "related": []})
+    expect(row.locator("textarea")).to_have_value("保存以后接着写的")
+    row.get_by_role("button", name="取消", exact=True).click()
+    expect(row.locator(".profile-row-text")).to_have_text("第一次的写法")
+
+    # Neither does a refused forget close the edit that was started after it.
+    forgetting: list = []
+    mock_page.route("**/api/memory/persona/archive", lambda route: forgetting.append(route))
+    row.get_by_role("button", name="遗忘", exact=True).click()
+    row.get_by_role("button", name="确认遗忘").click()
+    wait_asked(1, forgetting)
+    row.get_by_role("button", name="取消", exact=True).click()
+    row.get_by_role("button", name="修改", exact=True).click()
+    row.locator("textarea").fill("没忘成，接着改")
+    with mock_page.expect_response("**/api/memory/overview/**"):
+        forgetting[0].fulfill(status=409, json={"success": False, "error": "这条刚在别处改过"})
+    mock_page.evaluate("() => new Promise(done => setTimeout(done, 200))")
+    expect(row.locator("textarea")).to_have_value("没忘成，接着改")
+    row.get_by_role("button", name="保存", exact=True).click()
+    _wait_until_parked(mock_page, hold)
 
     # Away to another role and back, and the same row opened for another edit: the old save leaves it alone.
     for role in ("备用猫娘", "测试猫娘"):
@@ -10441,7 +10466,7 @@ def test_memory_browser_profile_older_requests_give_way(
         expect(mock_page.locator("#memory-compact-current-role-name")).to_have_text(role)
         expect(_profile_stage(mock_page)).to_have_attribute("data-stage", "clear", timeout=10_000)
     _open_profile_list(mock_page, "about_you")
-    row = _expand_profile_row(mock_page, "最近改喝热可可")
+    row = _expand_profile_row(mock_page, "第一次的写法")
     row.get_by_role("button", name="修改", exact=True).click()
     row.locator("textarea").fill("第二次还没写完")
     with mock_page.expect_response("**/api/memory/overview/**"):
@@ -12698,6 +12723,20 @@ def test_memory_browser_phase3_developer_mode_unlocks_dag_and_deep_conflicts(
     assert sizes == [True, 0]
     mock_page.locator("#memory-dag-host .memory-dag-node[data-dag-node-id='persona:p1']").click()
     expect(mock_page.locator("#memory-dag-host .memory-dag-inspector")).to_contain_text("最近改喝燕麦拿铁")
+
+    # The same role picked again is a refresh: both were worked out from the old memories, so both go,
+    # the report stays open, and the graph is fetched anew when it is asked for.
+    _open_role_list(mock_page)
+    with mock_page.expect_response("**/api/memory/overview/**"):
+        mock_page.locator("#memory-file-list .cat-btn", has_text="测试猫娘").click()
+    expect(results).to_have_count(0)
+    expect(mock_page.locator("#memory-dag-host")).to_have_count(0)
+    expect(dev_box).to_be_visible()
+    expect(mock_page.locator("#memory-dag-toggle-btn")).to_have_text("展开 5 泳道因果图 (DAG)")
+    with mock_page.expect_request("**/api/memory/lineage_graph/**"):
+        mock_page.locator("#memory-dag-toggle-btn").click()
+    expect(mock_page.locator("#memory-dag-host svg.memory-dag-svg")).to_be_visible(timeout=5_000)
+    assert conflict_calls == 1
 
 
 @pytest.mark.frontend
