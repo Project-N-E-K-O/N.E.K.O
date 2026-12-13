@@ -130,6 +130,7 @@ def test_the_service_picked_in_the_settings_speaks_with_its_voice(manager, setti
 @pytest.mark.parametrize("settings", [
     {},
     {**GSV, "ttsVoiceId": ""},
+    {**GSV, "ttsModelUrl": "http:///bad"},
     {**CUSTOM, "ttsModelUrl": "ws://127.0.0.1:1"},
     {**MIMO, "assistApiKeyMimo": ""},
     # Speech follows the assist API here; the voice is a leftover nobody uses.
@@ -138,7 +139,7 @@ def test_the_service_picked_in_the_settings_speaks_with_its_voice(manager, setti
         "enableCustomApi": True, "ttsModelProvider": "follow_assist", "ttsVoiceId": "茉莉",
         "assistApi": "mimo", "assistApiKeyMimo": "mimo-key",
     },
-], ids=["no-service", "no-voice", "bad-address", "no-key", "leftover-voice", "assist-default"])
+], ids=["no-service", "no-voice", "gptsovits-bad-address", "bad-address", "no-key", "leftover-voice", "assist-default"])
 def test_the_free_voice_stays_without_a_usable_choice_in_the_settings(manager, settings):
     _save(manager, settings)
 
