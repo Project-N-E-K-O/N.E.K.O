@@ -74,7 +74,15 @@ def test_unknown_side_is_rejected(client):
     assert response.status_code == 422
 
 
-@pytest.mark.parametrize("card_no", ["123", "abcdefghijklmnopqr", "99010120110101814Y"])
+@pytest.mark.parametrize(
+    "card_no",
+    [
+        "123",
+        "abcdefghijklmnopqr",
+        "99010120110101814Y",
+        "\uff19\uff19\uff10\uff11\uff10\uff11\uff12\uff10\uff11\uff11\uff10\uff11\uff10\uff11\uff18\uff11\uff14\uff19",
+    ],
+)
 def test_bad_card_no_is_rejected(client, card_no):
     response = client.get(
         "/api/neko-id-card/image",
