@@ -2221,8 +2221,10 @@ async def test_migrating_legacy_us_intl_cosyvoice_slot_preserves_endpoint_and_vo
     monkeypatch.setattr(core_config_router, "ensure_default_yui_voice_for_free_api", _noop)
 
     sg_compat_url = "https://dashscope-intl.aliyuncs.com/compatible-mode/v1"
+    probed_url_lists: list[list[str]] = []
 
     async def _fake_probe(urls, *_args, **_kwargs):
+        probed_url_lists.append(list(urls))
         if probe_mode == "probe_both_fail":
             return {
                 "success": False,
@@ -2301,6 +2303,11 @@ async def test_migrating_legacy_us_intl_cosyvoice_slot_preserves_endpoint_and_vo
         # Real save with real _auto_resolve_provider_urls_for_save must keep character binding and US scope_id.
         migrated = await core_config_router.update_core_config(_make_core_config_post_request(payload))
         assert migrated["success"] is True, migrated
+        probed_qwen_intl = [urls for urls in probed_url_lists if sg_compat_url in urls]
+        if probe_mode == "frontend_checked_singapore":
+            assert probed_qwen_intl == []
+        else:
+            assert probed_qwen_intl != []
         saved = cm.load_json_config("core_config.json", {})
         assert saved["assistApiKeyQwenIntl"] == "sk-us-legacy-slot"
         assert saved["cosyvoiceIntlBaseUrl"] == "https://dashscope-us.aliyuncs.com/api/v1"
@@ -2424,6 +2431,62 @@ async def test_cosyvoice_intl_base_url_pin_lifecycle_on_promotion_backfill_and_k
     assert "cosyvoiceIntlBaseUrl" not in saved_rotated
     assert cm.get_cosyvoice_clone_runtime("cosyvoice_intl")["base_url"] == sg_compat_url
 
+    # 5. Clearing a redundant assistApiKeyQwenIntl copy when coreApi='qwen_intl' still holds
+    #    the same key A must keep cosyvoiceIntlBaseUrl pinned (effective clone key unchanged).
+    _write_core_config(cm, {
+        "coreApi": "qwen_intl",
+        "coreApiKey": "sk-us-key-A",
+        "assistApi": "deepseek",
+        "assistApiKeyDeepseek": "sk-deepseek-secret",
+        "assistApiKeyQwenIntl": "sk-us-key-A",
+        "cosyvoiceIntlBaseUrl": "https://dashscope-us.aliyuncs.com/api/v1",
+        "resolvedProviderUrls": {"assist:qwen_intl": sg_compat_url},
+        "enableCustomApi": False,
+    })
+    before_redundant_scope = adapter.resolve_runtime(cm).scope_id
+    cleared_redundant = await core_config_router.update_core_config(_make_core_config_post_request({
+        "coreApi": "qwen_intl",
+        "coreApiKey": core_config_router.CORE_CONFIG_SECRET_SENTINEL,
+        "assistApi": "deepseek",
+        "assistApiKeyQwenIntl": "",
+        "resolvedProviderUrls": {"assist:qwen_intl": sg_compat_url},
+        "enableCustomApi": False,
+    }))
+    assert cleared_redundant["success"] is True, cleared_redundant
+    saved_redundant = cm.load_json_config("core_config.json", {})
+    assert saved_redundant["assistApiKeyQwenIntl"] == ""
+    assert saved_redundant["cosyvoiceIntlBaseUrl"] == "https://dashscope-us.aliyuncs.com/api/v1"
+    assert adapter.resolve_runtime(cm).scope_id == before_redundant_scope
+
+    # 6. Switching away from coreApi='qwen_intl'('A') when Key Book previously held a
+    #    distinct US-pinned key 'B' backfills 'A' into assistApiKeyQwenIntl (effective
+    #    clone key changes B -> A), so B's US pin must be cleared instead of attached to A.
+    _write_core_config(cm, {
+        "coreApi": "qwen_intl",
+        "coreApiKey": "sk-sg-core-A",
+        "assistApi": "deepseek",
+        "assistApiKeyDeepseek": "sk-deepseek-secret",
+        "assistApiKeyQwenIntl": "sk-us-book-B",
+        "assistApiKeyGrok": "sk-grok-secret",
+        "cosyvoiceIntlBaseUrl": "https://dashscope-us.aliyuncs.com/api/v1",
+        "resolvedProviderUrls": {"assist:qwen_intl": sg_compat_url},
+        "enableCustomApi": False,
+    })
+    switched_backfill = await core_config_router.update_core_config(_make_core_config_post_request({
+        "coreApi": "grok",
+        "coreApiKey": core_config_router.CORE_CONFIG_SECRET_SENTINEL,
+        "assistApi": "deepseek",
+        "assistApiKeyQwenIntl": core_config_router.CORE_CONFIG_SECRET_SENTINEL,
+        "assistApiKeyGrok": core_config_router.CORE_CONFIG_SECRET_SENTINEL,
+        "resolvedProviderUrls": {"assist:qwen_intl": sg_compat_url},
+        "enableCustomApi": False,
+    }))
+    assert switched_backfill["success"] is True, switched_backfill
+    saved_backfill = cm.load_json_config("core_config.json", {})
+    assert saved_backfill["assistApiKeyQwenIntl"] == "sk-sg-core-A"
+    assert "cosyvoiceIntlBaseUrl" not in saved_backfill
+    assert cm.get_cosyvoice_clone_runtime("cosyvoice_intl")["base_url"] == sg_compat_url
+
 
 @pytest.mark.unit
 @pytest.mark.parametrize(
@@ -2481,6 +2544,46 @@ async def test_masked_placeholder_in_qwen_book_falls_back_to_same_provider_core_
     assert saved["ttsModelApiKey"] == ""
     assert cm.get_core_config()[upper_key_field] == "sk-same-vendor-core-A"
     assert cm.get_cosyvoice_clone_runtime(clone_provider)["api_key"] == "sk-same-vendor-core-A"
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    ("provider_key", "book_field", "upper_key_field", "image_provider"),
+    [
+        ("qwen", "assistApiKeyQwen", "ASSIST_API_KEY_QWEN", "qwen"),
+        ("qwen_intl", "assistApiKeyQwenIntl", "ASSIST_API_KEY_QWEN_INTL", "qwen_intl"),
+    ],
+)
+@pytest.mark.parametrize("stale_mask", ["••••••••••••", "********", "sk-***masked", "__NEKO_SECRET_MASKED__"])
+async def test_stale_masked_placeholder_in_qwen_book_never_triggers_cross_provider_fallback(
+    clean_user_data_dir,
+    monkeypatch,
+    provider_key: str,
+    book_field: str,
+    upper_key_field: str,
+    image_provider: str,
+    stale_mask: str,
+) -> None:
+    """When coreApi='grok' and assistApi='qwen'/'qwen_intl', a stale masked placeholder in assistApiKeyQwen[_Intl] must resolve to '' (never Grok's coreApiKey) in get_core_config(), image generation, and GET /api/config/core_api."""
+    cm = get_config_manager("N.E.K.O")
+    core_config_router = _neutralize_core_config_save_side_effects(monkeypatch)
+    _write_core_config(cm, {
+        "coreApi": "grok",
+        "coreApiKey": "sk-grok-foreign-secret",
+        "assistApi": provider_key,
+        "assistApiKeyQwen": "",
+        "assistApiKeyQwenIntl": "",
+        book_field: stale_mask,
+        "enableCustomApi": True,
+        "imageModelProvider": image_provider,
+    })
+
+    resolved = cm.get_core_config()
+    assert resolved[upper_key_field] == ""
+    assert cm.get_model_api_config("image")["api_key"] == ""
+
+    shown = await core_config_router.get_core_config_api()
+    assert shown[book_field] == ""
 
 
 @pytest.mark.unit

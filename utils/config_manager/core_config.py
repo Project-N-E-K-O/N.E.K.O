@@ -1441,13 +1441,28 @@ class CoreConfigMixin:
         def _fb(provider: str) -> str:
             return _core_key_fallback if provider in _fallback_providers else ''
 
-        config['ASSIST_API_KEY_QWEN'] = (
-            normalize_usable_tts_api_key(core_cfg.get('assistApiKeyQwen', ''))
-            or _fb('qwen')
+        def _resolve_qwen_assist_key(raw_value: object, provider: str) -> str:
+            raw_str = raw_value.strip() if isinstance(raw_value, str) else ''
+            usable = normalize_usable_tts_api_key(raw_str)
+            if usable:
+                return usable
+            if raw_str:
+                # A stale masked placeholder in the dedicated Key Book field may
+                # fall back only to a same-provider coreApiKey, never to a
+                # cross-provider assist fallback (e.g. coreApi='grok' -> DashScope
+                # image generation).
+                return (
+                    normalize_usable_tts_api_key(_core_key_fallback)
+                    if _core_api_provider == provider
+                    else ''
+                )
+            return _fb(provider)
+
+        config['ASSIST_API_KEY_QWEN'] = _resolve_qwen_assist_key(
+            core_cfg.get('assistApiKeyQwen', ''), 'qwen',
         )
-        config['ASSIST_API_KEY_QWEN_INTL'] = (
-            normalize_usable_tts_api_key(core_cfg.get('assistApiKeyQwenIntl', ''))
-            or _fb('qwen_intl')
+        config['ASSIST_API_KEY_QWEN_INTL'] = _resolve_qwen_assist_key(
+            core_cfg.get('assistApiKeyQwenIntl', ''), 'qwen_intl',
         )
         config['ASSIST_API_KEY_OPENAI'] = core_cfg.get('assistApiKeyOpenai', '') or _fb('openai')
         config['ASSIST_API_KEY_GLM'] = core_cfg.get('assistApiKeyGlm', '') or _fb('glm')

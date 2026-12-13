@@ -226,6 +226,20 @@ def _legacy_cosyvoice_dashscope_key(cfg: dict, *, region: str = 'domestic') -> s
     return normalize_usable_tts_api_key(cfg.get('ttsModelApiKey'))
 
 
+def _effective_intl_cosyvoice_key(cfg: dict) -> str:
+    """Return the effective international CosyVoice key for ``cfg`` (Key Book > same-provider core)."""
+    if not isinstance(cfg, dict):
+        return ''
+    dedicated = normalize_usable_tts_api_key(cfg.get('assistApiKeyQwenIntl'))
+    if dedicated:
+        return dedicated
+    core_api = str(cfg.get('coreApi') or 'qwen').strip().lower()
+    if core_api == 'qwen_intl':
+        core_key = normalize_usable_tts_api_key(cfg.get('coreApiKey'))
+        return '' if core_key == 'free-access' else core_key
+    return ''
+
+
 def _preserve_legacy_intl_cosyvoice_endpoint(core_cfg: dict, existing_core_cfg: dict) -> bool:
     """Pin a verified intl DashScope legacy slot endpoint in ``cosyvoiceIntlBaseUrl``.
 
@@ -354,6 +368,21 @@ async def get_core_config_api():
             """Fall back to coreApiKey only when the provider matches the user-selected coreApi/assistApi."""
             return fallback_key if provider in _fallback_providers else ''
 
+        def _qwen_book_or_fb(raw_value: object, provider: str, legacy_region: str) -> str:
+            raw_str = raw_value.strip() if isinstance(raw_value, str) else ''
+            usable = normalize_usable_tts_api_key(raw_str)
+            if usable:
+                return usable
+            # Match get_core_config(): a stale masked placeholder in the dedicated
+            # Qwen field may fall back only to a same-provider coreApiKey (never a
+            # cross-provider assist fallback), then to a verified legacy slot.
+            fb_key = (
+                (normalize_usable_tts_api_key(fallback_key) if _core_api_provider == provider else '')
+                if raw_str
+                else _fb(provider)
+            )
+            return fb_key or _legacy_cosyvoice_dashscope_key(core_cfg, region=legacy_region)
+
         response = {
             "api_key": api_key,
             "coreApi": _core_api_provider,
@@ -376,15 +405,11 @@ async def get_core_config_api():
             # ("missing_credentials", "misconfigured"); sessions fail closed.
             "asrSlotAvailability": _asr_slot.availability.value if _asr_slot is not None else None,
             "assistApi": _assist_api_provider,
-            "assistApiKeyQwen": (
-                normalize_usable_tts_api_key(core_cfg.get('assistApiKeyQwen', ''))
-                or _fb('qwen')
-                or _legacy_cosyvoice_dashscope_key(core_cfg, region='domestic')
+            "assistApiKeyQwen": _qwen_book_or_fb(
+                core_cfg.get('assistApiKeyQwen', ''), 'qwen', 'domestic',
             ),
-            "assistApiKeyQwenIntl": (
-                normalize_usable_tts_api_key(core_cfg.get('assistApiKeyQwenIntl', ''))
-                or _fb('qwen_intl')
-                or _legacy_cosyvoice_dashscope_key(core_cfg, region='intl')
+            "assistApiKeyQwenIntl": _qwen_book_or_fb(
+                core_cfg.get('assistApiKeyQwenIntl', ''), 'qwen_intl', 'intl',
             ),
             "assistApiKeyOpenai": core_cfg.get('assistApiKeyOpenai', '') or _fb('openai'),
             "assistApiKeyGlm": core_cfg.get('assistApiKeyGlm', '') or _fb('glm'),
@@ -1218,40 +1243,14 @@ async def update_core_config(request: Request):
                 or preserved_legacy_intl_endpoint
             )
         if not preserved_legacy_intl_endpoint and 'cosyvoiceIntlBaseUrl' in core_cfg:
-            # Drop the migrated intl clone endpoint pin once the user changes or
-            # clears the intl credential, so a later Singapore account is not stuck
-            # on the old US host. Keep it when leaving coreApi='qwen_intl' because
-            # the same key is backfilled into assistApiKeyQwenIntl above.
-            prev_intl_book = normalize_usable_tts_api_key(
-                existing_core_cfg.get('assistApiKeyQwenIntl')
-            )
-            post_intl_book = normalize_usable_tts_api_key(
-                core_cfg.get('assistApiKeyQwenIntl')
-            )
-            intl_book_explicitly_changed = (
-                'assistApiKeyQwenIntl' in data
-                and not is_core_config_secret_placeholder(data['assistApiKeyQwenIntl'])
-                and normalize_usable_tts_api_key(data['assistApiKeyQwenIntl']) != prev_intl_book
-            )
-            post_core_api = str(core_cfg.get('coreApi') or 'qwen').strip().lower()
-            post_core_key = _usable_provider_api_key(core_cfg.get('coreApiKey', ''))
-            has_post_intl_credential = bool(
-                post_intl_book
-                or (post_core_api == 'qwen_intl' and post_core_key)
-            )
-            prev_core_key = _usable_provider_api_key(existing_core_cfg.get('coreApiKey', ''))
-            intl_core_key_explicitly_changed = (
-                not post_intl_book
-                and post_core_api == 'qwen_intl'
-                and 'coreApiKey' in data
-                and not is_core_config_secret_placeholder(data['coreApiKey'])
-                and _usable_provider_api_key(data['coreApiKey']) != prev_core_key
-            )
-            if (
-                intl_book_explicitly_changed
-                or not has_post_intl_credential
-                or intl_core_key_explicitly_changed
-            ):
+            # Keep the pinned intl clone endpoint if and only if the actual
+            # effective international CosyVoice key is unchanged (preserving it
+            # when the same key moves between coreApiKey and assistApiKeyQwenIntl
+            # or when a redundant duplicate is cleared); drop it whenever the
+            # effective clone key changes or disappears.
+            prev_intl_key = _effective_intl_cosyvoice_key(existing_core_cfg)
+            next_intl_key = _effective_intl_cosyvoice_key(core_cfg)
+            if not next_intl_key or next_intl_key != prev_intl_key:
                 core_cfg.pop('cosyvoiceIntlBaseUrl', None)
         if _tts_book_field:
             book_key = str(core_cfg.get(_tts_book_field) or '').strip()
