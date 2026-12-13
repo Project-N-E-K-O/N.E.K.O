@@ -2638,14 +2638,29 @@ def _capture_dialog_locale_admission(name: str) -> _DialogLocaleAdmission:
 
 async def _resume_hot_summary(name: str, boundary_id: str) -> Literal["ready", "pending", "lost"]:
     """Finish an accepted settlement without replaying its messages, index or signals."""
-    from utils.recent_file import RecentFileDeletedError
-
     pending = _pending_hot_summaries.get(name)
     if pending is None or pending.boundary_id != boundary_id:
         publication = _published_locale_identities.get(name)
         if publication is not None and publication.retired_boundary == boundary_id:
             return "lost"
         return "ready"
+
+    # A dispatched file mutation must drain under the settle lock, even if
+    # this reader times out. Cancel only its private retry, never the shared
+    # summary. The next reader can recheck the same boundary after the drain.
+    task = asyncio.create_task(_resume_pending_hot_summary(name, pending))
+    try:
+        return await asyncio.shield(task)
+    except asyncio.CancelledError:
+        task.cancel()
+        runtime._track_background_task(task)
+        raise
+
+
+async def _resume_pending_hot_summary(name: str, pending: _PendingHotSummary) -> Literal["ready", "pending", "lost"]:
+    from utils.recent_file import RecentFileDeletedError
+
+    boundary_id = pending.boundary_id
 
     def retire_boundary() -> Literal["lost"]:
         # Concurrent readers and a lost HTTP response need the same outcome.
@@ -2706,6 +2721,7 @@ async def new_dialog(
     ``include_user_profile``: defaults to True for ordinary dialogue starts; proactive
     chat passes False so Phase 2 can fetch and revalidate both the shared dialog slice
     and rhythm slice right before dispatch without stale traits baked into ``inner_thoughts``."""
+    started = asyncio.get_running_loop().time()
     has_explicit_language = is_supported_language_code(language)
     request_language = language if has_explicit_language else render_language
     read_options = {} if include_user_profile else {"include_user_profile": False}
@@ -2718,15 +2734,22 @@ async def new_dialog(
                 if has_explicit_language:
                     # A later cold start can persist its preference while we wait.
                     read_options["locale_admission"] = _capture_dialog_locale_admission(lanlan_name)
-                # A drained connector can still have an accepted, unpersisted
-                # settlement here. Release the settle lock before joining its task.
-                if until:
-                    outcome = await _resume_hot_summary(lanlan_name, until)
-                    if outcome == "lost":
-                        return _summary_boundary_lost(until)
-                    if outcome == "pending":
-                        return _summary_pending()
-                if await review.wait_for_background_summary(lanlan_name) == "pending":
+                # Lock acquisition, recovery and the shared worker all draw
+                # from the same request budget. Join only after releasing the lock.
+                budget = asyncio.timeout_at(started + review._SUMMARY_READER_TIMEOUT_S)
+                try:
+                    async with budget:
+                        if until:
+                            outcome = await _resume_hot_summary(lanlan_name, until)
+                            if outcome == "lost":
+                                return _summary_boundary_lost(until)
+                            if outcome == "pending":
+                                return _summary_pending()
+                        if await review.wait_for_background_summary(lanlan_name) == "pending":
+                            return _summary_pending()
+                except TimeoutError:
+                    if not budget.expired():
+                        raise
                     return _summary_pending()
             return await _new_dialog(
                 lanlan_name,

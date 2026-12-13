@@ -1762,6 +1762,49 @@ async def test_hot_dialog_cannot_treat_unavailable_roster_as_empty_context(runti
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("blocked", ["lock", "write"])
+async def test_hot_summary_deadline_includes_settlement_recovery(runtime, monkeypatch, blocked):
+    from app.memory_server import review, routes
+
+    name = "Neko"
+    pending = routes._PendingHotSummary("old", "en", True, routes._locale_identity(name))
+    monkeypatch.setattr(routes, "_pending_hot_summaries", {name: pending})
+    monkeypatch.setattr(routes, "_new_dialog", AsyncMock(return_value="ready"))
+    monkeypatch.setattr(review, "_SUMMARY_READER_TIMEOUT_S", 0.05)
+    lock = runtime._get_settle_lock(name)
+    release = asyncio.Event()
+
+    async def update(*args, **kwargs):
+        # A dispatched recent-file mutation drains before giving up its lock.
+        try:
+            await release.wait()
+        finally:
+            await asyncio.wait_for(release.wait(), 2)
+
+    manager = SimpleNamespace(update_history=AsyncMock(side_effect=update))
+    monkeypatch.setattr(runtime, "recent_history_manager", manager)
+    if blocked == "lock":
+        await lock.acquire()
+    try:
+        response = await asyncio.wait_for(routes.new_dialog(name, wait_summary=True, until="old"), 1)
+        assert response.status_code == 503
+        assert json.loads(response.body) == {"status": "pending", "pending_steps": ["summary"]}
+        routes._new_dialog.assert_not_awaited()
+        assert routes._pending_hot_summaries[name] is pending
+        assert lock.locked()
+        assert manager.update_history.await_count == int(blocked == "write")
+    finally:
+        release.set()
+        if blocked == "lock":
+            lock.release()
+    assert await asyncio.wait_for(routes.new_dialog(name, wait_summary=True, until="old"), 1) == "ready"
+    assert name not in routes._pending_hot_summaries
+    assert manager.update_history.await_count == 1 + int(blocked == "write")
+    assert all(c.args == ([], name) and c.kwargs["resume_boundary_id"] == "old"
+               for c in manager.update_history.await_args_list)
+
+
+@pytest.mark.asyncio
 async def test_hot_new_dialog_waits_without_cancelling_shared_summary(runtime, monkeypatch):
     from app.memory_server import review, routes
 
