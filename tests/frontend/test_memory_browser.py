@@ -1451,6 +1451,14 @@ def test_repetition_insights_runs_only_on_request_and_is_session_scoped(
     dialog.locator(".modal-btn-ghost").click()
     expect(dialog).to_have_count(0)
     assert effect_reset_requests == []
+    # Escape answers the dialog on top, and only that: the sheet under it stays open.
+    reset_effects.click()
+    expect(dialog).to_have_count(1)
+    mock_page.keyboard.press("Escape")
+    expect(dialog).to_have_count(0)
+    expect(mock_page.locator("#memory-insights-panel")).to_be_visible()
+    expect(mock_page.locator("#memory-insights-trigger")).to_have_attribute("aria-expanded", "true")
+    assert effect_reset_requests == []
     reset_effects.click()
     dialog.locator(".modal-btn-danger").click()
     expect(dialog).to_have_count(0)
