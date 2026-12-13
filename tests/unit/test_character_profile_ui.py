@@ -841,3 +841,39 @@ def test_card_field_autosave_excludes_sync_control(card_assist_form, enabled):
     assert result['calls'][0]['body']['Personality'] == 'Quiet'
     assert 'chat_sync_enabled' not in result['calls'][0]['body']
     assert result['checked'] is enabled
+
+
+def test_manager_dialog_removes_its_keydown_listener_on_every_close(card_assist_form):
+    page = card_assist_form
+    page.add_script_tag(path=str(ROOT / 'static/js/character_card_manager/character-data-and-transfer.js'))
+    page.add_style_tag(path=str(ROOT / 'static/css/character_card_manager.css'))
+    page.evaluate("""() => {
+        window.keyHandlers = new Set();
+        const add = document.addEventListener.bind(document);
+        const remove = document.removeEventListener.bind(document);
+        document.addEventListener = (name, fn, options) => {
+            if (name === 'keydown') keyHandlers.add(fn);
+            add(name, fn, options);
+        };
+        document.removeEventListener = (name, fn, options) => {
+            if (name === 'keydown') keyHandlers.delete(fn);
+            remove(name, fn, options);
+        };
+    }""")
+    for action, expected in [('ok', True), ('overlay', None), ('escape', None), ('cancel', False)]:
+        page.evaluate("""action => {
+            window.answer = 'pending';
+            const dialog = action === 'cancel' ? showConfirmDialog('Continue?') : showAlertDialog('Warning');
+            dialog.then(result => { window.answer = result; });
+        }""", action)
+        assert page.evaluate("keyHandlers.size") == 1
+        overlay = page.locator('.ccm-modal-overlay')
+        if action == 'escape':
+            page.keyboard.press('Escape')
+        elif action == 'overlay':
+            overlay.click(position={'x': 2, 'y': 2})
+        else:
+            overlay.get_by_role('button', name=f'common.{action}', exact=True).click()
+        assert overlay.count() == 0
+        assert page.evaluate("window.answer") == expected
+        assert page.evaluate("keyHandlers.size") == 0, action
