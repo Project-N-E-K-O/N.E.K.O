@@ -3870,6 +3870,40 @@ def test_nested_plugin_skips_only_ignored_build_excluded_links(
         assert str(link.relative_to(plugin_dir)) in capsys.readouterr().err
 
 
+def test_nested_plugin_still_counts_an_ignored_excluded_uv_lock_link(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    # The build copies uv.lock (and pyproject.toml) whatever its rules say.
+    if shutil.which("git") is None:
+        pytest.skip("git is not available")
+    root = tmp_path / "neko"
+    defaults = CliDefaults(root / "plugin", root / "target", root / "plugin/plugins", root / "profiles")
+    monkeypatch.setattr(neko_plugin_cli, "resolve_default_paths", lambda: defaults)
+    subprocess.run(["git", "init", "-q", str(root)], check=True)
+    plugin_dir = defaults.plugins_root / "nested_demo"
+    assert neko_plugin_cli.main(["init", "nested_demo", "--output", str(plugin_dir)]) == 0
+    with (plugin_dir / ".gitignore").open("a", encoding="utf-8") as gitignore:
+        gitignore.write("uv.lock\n")
+    with (plugin_dir / "pyproject.toml").open("a", encoding="utf-8") as pyproject:
+        pyproject.write('\n[tool.neko.build]\nexclude_files = ["uv.lock"]\n')
+    _commit_all(plugin_dir)
+    outside = tmp_path / "outside.lock"
+    outside.write_text("SECRET-OUTSIDE-BYTES\n", encoding="utf-8")
+    try:
+        (plugin_dir / "uv.lock").symlink_to(outside)
+    except OSError:
+        pytest.skip("symlinks are not available here")
+    capsys.readouterr()
+
+    assert neko_plugin_cli.main(["check", "nested_demo"]) == 0
+    assert "1 symbolic link(s) in gitignored paths (uv.lock)" in capsys.readouterr().out
+    assert _release_check(plugin_dir, root / "target") == 1
+    assert "plugin source must not contain symbolic links: uv.lock\n" in capsys.readouterr().err
+    assert not (root / "target/nested_demo.neko-plugin").exists()
+
+
 def test_link_scan_ignores_no_paths_without_a_nested_repository_in_the_builtin_root(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,

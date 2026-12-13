@@ -55,6 +55,7 @@ from ..core.build_rules import BuildRuleSet, load_build_rules, reraise_walk_erro
 from ..core.fs_links import is_link
 from ..core.plugin_source import load_plugin_source
 from ..core.toml_utils import load_toml
+from ..core.uv_lock_install import LOCK_FILE_NAME
 from . import _permission_messages as permission_messages
 
 _PLUGIN_RUNTIME_TIMEOUT_MAX = 300.0
@@ -1967,6 +1968,8 @@ def _check_gitignore(path: Path, issues: list[tuple[str, str]], *, strict: bool)
 
 # Start of the error for links in the plugin source (other commands match it).
 SYMLINK_ERROR = "plugin source must not contain symbolic links"
+# Root files the build copies even when its rules exclude them.
+_FORCED_BUILD_FILES = frozenset({LOCK_FILE_NAME, "pyproject.toml"})
 
 
 def _build_rules_or_defaults(pyproject_toml: dict[str, object] | None) -> BuildRuleSet:
@@ -2047,7 +2050,12 @@ def _check_symlink_tree(
                         # The build walks into a junction, so it is judged as
                         # a subtree like the pruning above.
                         link_rules = tree_rules if link_is_dir else rules
-                        if not should_skip_path(path.relative_to(plugin_dir), is_dir=link_is_dir, rules=link_rules):
+                        # The build copies uv.lock and pyproject.toml beside
+                        # it whatever its rules say (copy_plugin_runtime_files).
+                        forced = base == plugin_dir and name in _FORCED_BUILD_FILES and not link_is_dir
+                        if forced or not should_skip_path(
+                            path.relative_to(plugin_dir), is_dir=link_is_dir, rules=link_rules
+                        ):
                             ignored_links.append(path)
             directories[:] = [name for name in directories if name not in linked]
     except OSError as exc:
