@@ -78,6 +78,7 @@ function buildSaveHarness(responsePayload) {
     memorySaveRequestId: 0,
     memorySaveInFlight: null,
     memoryEditRevision: 1,
+    recentSubmitted: null,
     chatData: [{ role: 'human', text: 'hi' }],
     PARENT_ORIGIN: 'http://127.0.0.1:48911',
     window: {
@@ -95,6 +96,7 @@ function buildSaveHarness(responsePayload) {
       json: async () => responsePayload,
     }),
     paintRecentSaving() {},
+    syncRecentDirty() {},
     showSaveStatus(msg, ok) {
       statuses.push({ msg, ok });
     },
