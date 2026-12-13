@@ -1925,16 +1925,21 @@ class CompressedRecentHistoryManager:
                 return (RECENT_READ_OK, messages_from_dict(file_content))
             except (TypeError, ValueError, KeyError):
                 return invalid("消息格式无效", reset=False)
-        except json.JSONDecodeError:
+        except json.JSONDecodeError as exc:
             # Keep the existing reset fence contract. Syntax errors propagate
             # a blocked reset; empty and non-list reads retain the pending tail.
+            logger.debug("[RecentHistory] JSONDecodeError line=%d column=%d", exc.lineno, exc.colno)
             return invalid("JSON 解析失败")
         except RecentHistoryCorruptError:
             raise
         except Exception as e:
             if pending_append is not None:
                 pending_append.corrupt_appends = 0
-            logger.warning(f"读取 {lanlan_name} 的历史记录文件失败: {type(e).__name__}，本轮视为读不到（不覆盖）")
+            # Exception text and tracebacks may expose dialogue or private paths.
+            detail = type(e).__name__
+            if isinstance(e, OSError) and isinstance(e.errno, int):
+                detail += f" errno={e.errno}"
+            logger.warning(f"读取 {lanlan_name} 的历史记录文件失败: {detail}，本轮视为读不到（不覆盖）")
             return (RECENT_READ_UNREADABLE, [])
 
     def _cache_history_view(

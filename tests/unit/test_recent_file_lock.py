@@ -13,6 +13,7 @@ import asyncio
 import errno
 import hashlib
 import json
+import logging
 import os
 import re
 import sys
@@ -1176,6 +1177,32 @@ async def test_strict_read_distinguishes_corruption_from_io_failure(tmp_path, mo
     assert not isinstance(exc.value, RecentHistoryCorruptError)
     assert Path(path).read_bytes() == damage
     assert not list(tmp_path.glob("recent.json.corrupt.*"))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failure", ["syntax", "permission"])
+async def test_strict_history_read_diagnostics_exclude_private_text(tmp_path, monkeypatch, caplog, failure):
+    from memory import recent
+
+    mgr, name, path = _make_manager(tmp_path)
+    monkeypatch.setattr(recent, "logger", logging.getLogger(__name__))
+    if failure == "syntax":
+        Path(path).write_bytes(b'["private-dialogue",\n  ]')
+        expected = "line=2 column=3"
+        error = recent.RecentHistoryCorruptError
+    else:
+        def denied(*args, **kwargs):
+            raise PermissionError(errno.EACCES, "private-dialogue", "private-filename")
+
+        monkeypatch.setattr(recent_file, "read_recent_text_unlocked", denied)
+        expected = f"errno={errno.EACCES}"
+        error = OSError
+
+    with caplog.at_level(logging.DEBUG, logger=__name__), pytest.raises(error):
+        await mgr.aget_recent_history(name, require_readable=True)
+    assert expected in caplog.text
+    assert "private-" not in caplog.text
+    assert not any(r.exc_info for r in caplog.records if r.name == __name__)
 
 
 @pytest.mark.asyncio
