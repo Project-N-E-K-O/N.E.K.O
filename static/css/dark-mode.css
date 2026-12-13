@@ -661,8 +661,7 @@ html[data-theme="dark"].subtitle-window-host body.subtitle-window-host {
 
 /* ===========================================================
    子页面通用暗色模式覆盖
-   适用于 character_card_manager, api_key_settings,
-   model_manager, voice_clone,
+   适用于 character_card_manager, model_manager, voice_clone,
    vrm_emotion_manager, live2d_emotion_manager 等
    =========================================================== */
 
@@ -683,10 +682,6 @@ html[data-theme="dark"].subtitle-window-host body.subtitle-window-host {
 
 [data-theme="dark"] .container-content {
   background: #1e1e1e;
-  color: #e0e0e0;
-}
-[data-theme="dark"] .save-button-box {
-  background: transparent;
   color: #e0e0e0;
 }
 
@@ -812,27 +807,6 @@ html[data-theme="dark"].subtitle-window-host body.subtitle-window-host {
   color: #4aa3df;
 }
 
-/* ===== 子页面：提示框 ===== */
-[data-theme="dark"] #advanced-options > div[style*="background: #e7f3ff"],
-[data-theme="dark"] #advanced-options > div[style*="background: #f0f8ff"],
-[data-theme="dark"] #custom-api-options > div[style*="background: #f0f8ff"],
-[data-theme="dark"] #key-book-options > div[style*="background: #e7f3ff"] {
-  background: rgba(42, 123, 196, 0.15) !important;
-  border-color: rgba(74, 163, 223, 0.3) !important;
-}
-
-[data-theme="dark"] #assist-api-key-hint {
-  background: rgba(42, 123, 196, 0.12) !important;
-  border-color: rgba(74, 163, 223, 0.25) !important;
-  color: #4aa3df !important;
-}
-
-[data-theme="dark"] #gptsovits-config-fields > div[style*="background: #fff8e6"] {
-  background: rgba(153, 102, 0, 0.2) !important;
-  border-color: rgba(204, 153, 0, 0.4) !important;
-  color: #e0c080 !important;
-}
-
 /* ===== 子页面：卡片 ===== */
 [data-theme="dark"] .master-card,
 [data-theme="dark"] .catgirl-card,
@@ -927,406 +901,11 @@ html[data-theme="dark"].subtitle-window-host body.subtitle-window-host {
   border-color: #1565c0;
 }
 
-/* ===== 子页面：API Key 信息区 ===== */
-[data-theme="dark"] .api-key-info {
-  background: #252525;
-  border-color: #3a5a6e;
-}
-
-[data-theme="dark"] .api-key-info h3,
-[data-theme="dark"] .api-key-info li {
-  color: #4aa3df;
-}
-
-[data-theme="dark"] .api-key-info a {
-  background: linear-gradient(to bottom, #1565c0, #0d47a1);
-  color: #e3f2fd;
-  box-shadow: 0 2px 4px rgba(13, 71, 161, 0.4);
-}
-
-[data-theme="dark"] .api-key-info a:hover {
-  background: linear-gradient(to bottom, #1976d2, #1565c0);
-  box-shadow: 0 4px 8px rgba(13, 71, 161, 0.5);
-}
-
-[data-theme="dark"] .api-key-info a:active {
-  box-shadow: 0 1px 3px rgba(13, 71, 161, 0.3);
-}
-
-[data-theme="dark"] #current-api-key {
-  background: #2d2d2d;
-  color: rgba(74, 163, 223, 0.9);
-  border-color: #3a5a6e;
-}
-
-[data-theme="dark"] #advanced-options {
-  background: #252525;
-}
-
-/* ===== 子页面：API Key Book 管理簿与 ChatGPT 账号面板 =====
-   api_key_settings.css 中：
-   - #key-book-inputs / #subscriptions-options：浅蓝面板 #f0f9ff + #d0e8ff 边框
-   - .key-book-row input：白底 #fff + #b3e5fc 边框 + var(--text-blue) 文字
-   - .key-book-row input::placeholder：浅蓝 #b3e5fc
-   - .key-book-row input[readonly]：#f0f0f0 灰底 + #666 文字
-   暗色基调：面板 #252525，输入 #2d2d2d，边框 #3a5a6e。 */
-[data-theme="dark"] #key-book-inputs,
-[data-theme="dark"] #subscriptions-options {
-  background: #252525;
-  border-color: #3a5a6e;
-}
-
-[data-theme="dark"] .subscription-card {
-  background: #2d2d2d;
-  border-color: #3a5a6e;
-}
-
-[data-theme="dark"] .subscription-name,
-[data-theme="dark"] .subscription-feature-note em {
-  color: #8fd3f4;
-}
-
-[data-theme="dark"] .subscription-tiers-title,
-[data-theme="dark"] .subscription-state,
-[data-theme="dark"] .subscription-tier-note {
-  color: #aaa;
-}
-
-[data-theme="dark"] .subscription-state[data-kind="error"] {
-  color: #ef9a9a;
-}
-
-[data-theme="dark"] .subscription-summary {
-  background: #252525;
-  border-color: #3a5a6e;
-  color: #8fd3f4;
-}
-
-[data-theme="dark"] .subscription-tag {
-  background: #1e3a48;
-  border-color: #3a5a6e;
-  color: #b3e5fc;
-}
-
-[data-theme="dark"] .subscription-badge {
-  background: #3a2e1a;
-  border-color: #6b5426;
-  color: #f3d19e;
-}
-
-[data-theme="dark"] .key-book-row label {
-  color: #5cb8f0;
-}
-
-[data-theme="dark"] .key-book-row input {
-  background: #2d2d2d;
-  color: #5cb8f0;
-  border-color: #3a5a6e;
-}
-
-[data-theme="dark"] .key-book-row input:focus {
-  border-color: #4aa3df;
-  box-shadow: 0 0 0 3px rgba(74, 163, 223, 0.2);
-}
-
-[data-theme="dark"] .key-book-row input::placeholder {
-  color: #6f98b0;
-}
-
-/* readonly 自动填充态（同时覆盖 .field-row input[readonly] 与 model-content
-   中的 readonly），避免在暗色下出现浅灰条 */
-[data-theme="dark"] .field-row input[readonly],
-[data-theme="dark"] .key-book-row input[readonly],
-[data-theme="dark"] .model-content .field-row input[readonly] {
+/* readonly 自动填充态，避免在暗色下出现浅灰条 */
+[data-theme="dark"] .field-row input[readonly] {
   background: #1a1a1a;
   color: #888;
   border-color: #3a3a3a;
-}
-
-/* ===== 子页面：模型配置区 ===== */
-[data-theme="dark"] .model-config-container {
-  border-color: transparent;
-}
-
-[data-theme="dark"] .model-header {
-  background: linear-gradient(135deg, #2a7bc4, #1e5fa3);
-  border-color: #365a72;
-}
-
-[data-theme="dark"] .custom-api-container
-  > .model-config-container
-  > .model-header[aria-expanded="true"] {
-  background: linear-gradient(135deg, #318bd0, #2173bb);
-  box-shadow:
-    inset 0 0 0 2px rgba(185, 225, 250, 0.9),
-    0 0 16px rgba(74, 163, 223, 0.24),
-    0 8px 18px rgba(0, 0, 0, 0.38);
-}
-
-[data-theme="dark"] .model-content {
-  background: #2d2d2d;
-}
-
-[data-theme="dark"] .model-content.expanded {
-  border-color: #444;
-  border-top-color: #4aa3df;
-}
-
-[data-theme="dark"] .nested-model-config-container {
-  background: transparent;
-  border-color: transparent;
-}
-
-[data-theme="dark"] .nested-model-header {
-  background: rgba(42, 123, 196, 0.22);
-  border-color: #365a72;
-}
-
-[data-theme="dark"] .nested-model-content.expanded {
-  background: rgba(42, 123, 196, 0.12);
-  border-color: #365a72;
-}
-
-[data-theme="dark"] .nested-model-header .model-title,
-[data-theme="dark"] .nested-model-header .toggle-icon {
-  color: #8ac7ff;
-}
-
-[data-theme="dark"] .model-content .field-row {
-  border-bottom-color: #333;
-}
-
-[data-theme="dark"] .model-content .field-row input {
-  border-color: #3a5a6e;
-}
-
-/* ===== API Key 高级选项：暗色模式输入框适配 ===== */
-/* 覆盖 api_key_settings.css 中 ID 选择器的 background: #ffffff */
-[data-theme="dark"] #advanced-options .field-row input,
-[data-theme="dark"] #advanced-options .field-row select,
-[data-theme="dark"] #custom-api-section .field-row input,
-[data-theme="dark"] #custom-api-section .field-row select {
-  background: #333;
-  color: #e0e0e0;
-  border-color: #3a5a6e;
-}
-
-[data-theme="dark"] #advanced-options .field-row input:focus,
-[data-theme="dark"] #advanced-options .field-row select:focus,
-[data-theme="dark"] #custom-api-section .field-row input:focus,
-[data-theme="dark"] #custom-api-section .field-row select:focus {
-  border-color: #4aa3df;
-  box-shadow: 0 0 0 3px rgba(74, 163, 223, 0.15);
-}
-
-[data-theme="dark"] #advanced-options .field-row input::placeholder {
-  color: #bfbfbf;
-}
-
-/* 覆盖 model-content 中 input:focus 的白色背景 */
-[data-theme="dark"] .model-content .field-row input:focus {
-  background: #3a3a3a;
-}
-
-/* 下拉框覆盖内联 border */
-[data-theme="dark"] #coreApiSelect,
-[data-theme="dark"] #assistApiSelect {
-  border-color: #3a5a6e !important;
-  background: #333 !important;
-}
-
-[data-theme="dark"] .api-provider-dropdown-trigger {
-  background: linear-gradient(180deg, #363636 0%, #2f2f2f 100%);
-  color: #4aa3df;
-  border-color: #3a5a6e;
-  box-shadow: 0 12px 28px rgba(0, 0, 0, 0.2);
-}
-
-[data-theme="dark"] .api-provider-dropdown-trigger:hover:not(:disabled) {
-  border-color: #4a7fa0;
-  box-shadow: 0 16px 32px rgba(0, 0, 0, 0.24);
-}
-
-[data-theme="dark"] .api-provider-dropdown-trigger:focus-visible {
-  outline: none;
-  border-color: #5fb7ea;
-  box-shadow: 0 0 0 3px rgba(74, 163, 223, 0.22);
-}
-
-[data-theme="dark"] .api-provider-dropdown-trigger:active:not(:disabled) {
-  transform: translateY(1px);
-  box-shadow: 0 8px 18px rgba(0, 0, 0, 0.24);
-}
-
-[data-theme="dark"] .api-provider-dropdown-current.placeholder {
-  color: #6f98b0;
-}
-
-[data-theme="dark"] .api-provider-dropdown-arrow {
-  filter: brightness(0) saturate(100%) invert(71%) sepia(12%) saturate(1175%) hue-rotate(165deg) brightness(90%) contrast(93%);
-}
-
-[data-theme="dark"] .api-provider-dropdown.disabled .api-provider-dropdown-trigger,
-[data-theme="dark"] .api-provider-dropdown-trigger:disabled {
-  background: #2b2b2b;
-  color: #6f98b0;
-  border-color: #3a4d5c;
-}
-
-[data-theme="dark"] .api-provider-dropdown-menu {
-  background: rgba(37, 37, 37, 0.98);
-  border-color: #3a5a6e;
-  box-shadow: 0 18px 36px rgba(0, 0, 0, 0.32);
-}
-
-[data-theme="dark"] .api-provider-dropdown-menu-scroll {
-  scrollbar-color: rgba(74, 163, 223, 0.48) transparent;
-}
-
-[data-theme="dark"] .api-provider-dropdown-menu-scroll::-webkit-scrollbar {
-  width: 6px;
-}
-
-[data-theme="dark"] .api-provider-dropdown-menu-scroll::-webkit-scrollbar-track {
-  background: transparent;
-}
-
-[data-theme="dark"] .api-provider-dropdown-menu-scroll::-webkit-scrollbar-thumb {
-  background: rgba(74, 163, 223, 0.48);
-  border-radius: 999px;
-}
-
-[data-theme="dark"] .api-provider-dropdown-option,
-[data-theme="dark"] .api-provider-dropdown-empty {
-  color: #4aa3df;
-}
-
-[data-theme="dark"] .api-provider-dropdown-option:hover:not(:disabled),
-[data-theme="dark"] .api-provider-dropdown-option.selected {
-  background: linear-gradient(135deg, rgba(74, 163, 223, 0.22) 0%, rgba(74, 163, 223, 0.12) 100%);
-  color: #8dd1ff;
-}
-
-[data-theme="dark"] .api-provider-dropdown-option:disabled {
-  color: #6a7c87;
-}
-
-[data-theme="dark"] .api-provider-dropdown-empty {
-  color: #6f98b0;
-}
-
-[data-theme="dark"] #advanced-options #assistApiSelect option {
-  background: #2d2d2d !important;
-  color: #4aa3df !important;
-}
-
-/* 配置建议框（高级选项顶部蓝色提示） */
-[data-theme="dark"] .api-config-suggestion {
-  background: #1a2e3d !important;
-  border-color: #2a5a7e !important;
-  color: #4aa3df !important;
-}
-
-/* 自定义API 说明框 */
-[data-theme="dark"] .custom-api-desc {
-  background: #1a2e3d !important;
-  border-color: #2a5a7e !important;
-  color: #4aa3df !important;
-}
-
-/* GPT-SoVITS 说明框（暖色调） */
-[data-theme="dark"] .gptsovits-desc {
-  background: #2d2a1a !important;
-  border-color: #5a4a2a !important;
-  color: #d4a843 !important;
-}
-
-/* GPT-SoVITS 提示文字 */
-[data-theme="dark"] #gptsovits-model-content em {
-  color: #999 !important;
-}
-
-/* GPT-SoVITS 刷新列表按钮 */
-[data-theme="dark"] .gsv-refresh-btn {
-  background: #2d2d2d !important;
-  color: #3a9fd8 !important;
-  border-color: #3a9fd8 !important;
-}
-
-[data-theme="dark"] .gsv-refresh-btn:hover {
-  background: #3a9fd8 !important;
-  color: #fff !important;
-}
-
-/* GPT-SoVITS 教程文档按钮 */
-[data-theme="dark"] .gsv-tutorial-link {
-  background: #2d2d2d !important;
-  color: #3a9fd8 !important;
-  border-color: #3a9fd8 !important;
-}
-
-[data-theme="dark"] .gsv-tutorial-link:hover {
-  background: #3a9fd8 !important;
-  color: #fff !important;
-}
-
-/* GPT-SoVITS 声音卡片网格 */
-[data-theme="dark"] .gsv-voices-grid {
-  background: #1e1e1e;
-  border-color: #444;
-}
-
-[data-theme="dark"] .gsv-voice-card {
-  background: #2d2d2d;
-  border-color: #444;
-}
-
-[data-theme="dark"] .gsv-voice-card:hover {
-  background: #383838;
-  border-color: #3a9fd8;
-  box-shadow: 0 2px 8px rgba(58, 159, 216, 0.15);
-}
-
-[data-theme="dark"] .gsv-voice-card.selected {
-  background: linear-gradient(135deg, #1a3a4a 0%, #1e3040 100%);
-  border-color: #3a9fd8;
-  box-shadow: 0 2px 12px rgba(58, 159, 216, 0.25);
-}
-
-[data-theme="dark"] .gsv-voice-card.selected::after {
-  color: #3a9fd8;
-}
-
-[data-theme="dark"] .gsv-voice-card .gsv-card-name {
-  color: #e0e0e0;
-}
-
-[data-theme="dark"] .gsv-voice-card .gsv-card-id {
-  color: #888;
-}
-
-[data-theme="dark"] .gsv-voice-card .gsv-card-version {
-  color: #3a9fd8;
-  background: rgba(58, 159, 216, 0.15);
-}
-
-[data-theme="dark"] .gsv-voice-card .gsv-card-desc {
-  color: #999;
-}
-
-[data-theme="dark"] .gsv-voices-empty,
-[data-theme="dark"] .gsv-voices-loading {
-  color: #888;
-}
-
-/* 自定义API配置区域分隔线 */
-[data-theme="dark"] #custom-api-options {
-  border-top-color: #444 !important;
-}
-
-/* MCP 区域分隔线 */
-[data-theme="dark"] #advanced-options>.field-row[style*="border-top"] {
-  border-top-color: #555 !important;
 }
 
 /* ===== 子页面：切换开关 ===== */
@@ -1336,61 +915,6 @@ html[data-theme="dark"].subtitle-window-host body.subtitle-window-host {
 
 [data-theme="dark"] input:checked+.slider {
   background-color: #2a7bc4;
-}
-
-/* ===== 子页面：提示信息 ===== */
-[data-theme="dark"] .tooltip-content {
-  background: #2d2d2d;
-  color: #e0e0e0;
-}
-
-[data-theme="dark"] .tooltip-icon {
-  color: #4aa3df;
-}
-
-[data-theme="dark"] .api-key-settings-page .tooltip-content {
-  background: linear-gradient(145deg, rgba(30, 52, 68, 0.98), rgba(21, 37, 51, 0.98));
-  color: #d9eff8;
-  border-color: rgba(80, 202, 244, 0.42);
-  border-left-color: #50caf4;
-  box-shadow: 0 16px 38px rgba(0, 0, 0, 0.38), 0 3px 12px rgba(39, 171, 224, 0.16);
-}
-
-[data-theme="dark"] .api-key-settings-page .tooltip-icon {
-  color: #a7e9ff;
-  background: linear-gradient(180deg, #315f77 0%, #203f53 100%);
-  border-color: rgba(105, 220, 255, 0.72);
-  box-shadow: 0 3px 10px rgba(0, 0, 0, 0.28), inset 0 1px 0 rgba(255, 255, 255, 0.12);
-}
-
-[data-theme="dark"] .api-key-settings-page .tooltip-content strong {
-  color: #75dcff;
-}
-
-[data-theme="dark"] .api-key-settings-page .tooltip-content::before {
-  opacity: 0.16;
-}
-
-[data-theme="dark"] .api-key-settings-page .tooltip-content::after {
-  border-color: #172c3a transparent transparent transparent;
-}
-
-[data-theme="dark"] .api-key-settings-page .tooltip-content[data-position="bottom"]::after {
-  border-color: transparent transparent #1d3545 transparent;
-}
-
-/* ===== 子页面：模态框 / 警告 ===== */
-[data-theme="dark"] .modal-warning {
-  background: #2d2d2d;
-  color: #e0e0e0;
-}
-
-[data-theme="dark"] .modal-warning h3 {
-  color: #ef5350;
-}
-
-[data-theme="dark"] .modal-warning li {
-  color: #bbb;
 }
 
 /* ===== 子页面：当前角色栏 ===== */
@@ -1452,7 +976,7 @@ html[data-theme="dark"].subtitle-window-host body.subtitle-window-host {
 }
 
 /* ===== 子页面：页面根背景（修复白色滚动条） =====
-   多个子页面（chara_manager / api_key_settings / model_manager 等）的 CSS
+   多个子页面（chara_manager / model_manager 等）的 CSS
    将 html/body 背景设为 transparent。在暗色模式下，body 滚动条轨道（也是 transparent）
    会透出底层白色窗口。把非主聊天页的 body 设为暗色解决此问题。
    主页 body 带 .subtitle-web-host / .subtitle-window-host 类，必须保持透明（Live2D 透明背景）。 */
@@ -1627,22 +1151,6 @@ html[data-theme="dark"].subtitle-window-host body.subtitle-window-host {
 /* ===== 链接文字随背景自适应 ===== */
 [data-theme="dark"] .live2d-link {
   color: #5cb8f0;
-}
-
-[data-theme="dark"] .custom-api-toggle-note {
-  color: #4aa3df;
-}
-
-[data-theme="dark"] .clear-custom-api-btn {
-  background: linear-gradient(135deg, #c0392b, #a93226);
-  color: #fff;
-  box-shadow: 0 2px 8px rgba(192, 57, 43, 0.4);
-}
-
-[data-theme="dark"] .clear-custom-api-btn:hover {
-  background: linear-gradient(135deg, #d32f2f, #b71c1c);
-  color: #fff;
-  box-shadow: 0 4px 12px rgba(192, 57, 43, 0.5);
 }
 
 /* ===== 子页面：图标亮度 ===== */
