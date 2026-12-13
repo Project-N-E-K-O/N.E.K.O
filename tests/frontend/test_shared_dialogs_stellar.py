@@ -708,3 +708,97 @@ def test_pages_without_the_class_or_the_library_keep_the_legacy_dialog(page: Pag
         assert sticker["frameBottom"] == pytest.approx(2, abs=0.5)
         assert sticker["tucked"] == pytest.approx(58, abs=0.5)
         _close_all(page)
+
+
+LONG_MESSAGE = "\\n\\n".join(
+    f"Paragraph {i}: turning this on sends the scene to the image service you set up, which may charge per picture."
+    for i in range(12)
+)
+
+READ_LOW_WINDOW_DIALOG = """() => {
+    const dialog = document.querySelector('.modal-dialog');
+    const body = dialog.querySelector('.modal-body');
+    const card = dialog.getBoundingClientRect();
+    const title = dialog.querySelector('.modal-title').getBoundingClientRect();
+    const reachable = [...dialog.querySelectorAll('.modal-btn')].map((button) => {
+        const r = button.getBoundingClientRect();
+        const hit = (y) => { const e = document.elementFromPoint(r.left + r.width / 2, y); return e === button || button.contains(e); };
+        return r.bottom <= Math.min(card.bottom, window.innerHeight) && hit(r.top + 3) && hit(r.bottom - 3);
+    });
+    body.scrollTop = body.scrollHeight;
+    return {
+        reachable,
+        titleShown: title.top >= card.top && title.bottom <= window.innerHeight,
+        cardInWindow: card.top >= 0 && card.bottom <= window.innerHeight,
+        bodyScrollsToEnd: body.scrollHeight > body.clientHeight && Math.abs(body.scrollTop + body.clientHeight - body.scrollHeight) <= 1,
+    };
+}"""
+
+
+@pytest.mark.frontend
+@pytest.mark.parametrize("path", ["/home_host", "/legacy_host"])
+@pytest.mark.parametrize("size", [(911, 470), (360, 360)])
+def test_long_dialogs_keep_their_buttons_in_a_low_window(page: Page, path: str, size: tuple[int, int]) -> None:
+    """Only the message gives way: the title and the buttons stay in sight and clickable, the message scrolls."""
+    _mount(page, path)
+    page.set_viewport_size({"width": size[0], "height": size[1]})
+    dialogs = {
+        "confirm": f"window.showConfirm('{LONG_MESSAGE}', 'Pictures and music', {{ okText: 'Allow', cancelText: 'Not now' }})",
+        "decision": f"window.showDecisionPrompt({{ title: 'This talk is getting long', message: '{LONG_MESSAGE}', buttons: ["
+                    "{ value: 'a', text: 'Summarise and go on', variant: 'primary' },"
+                    "{ value: 'b', text: 'Start a new talk', variant: 'secondary' },"
+                    "{ value: 'c', text: 'Not now, keep talking', variant: 'secondary' }] })",
+    }
+    for kind, call in dialogs.items():
+        page.evaluate(f"() => {{ {call}; }}")
+        _settle(page)
+        state = page.evaluate(READ_LOW_WINDOW_DIALOG)
+        assert state["reachable"] and all(state["reachable"]), (kind, state)
+        assert state["titleShown"] and state["cardInWindow"] and state["bodyScrollsToEnd"], (kind, state)
+        _close_all(page)
+
+
+@pytest.mark.frontend
+def test_long_dialog_does_not_fill_a_tall_window(page: Page) -> None:
+    """The cap is the window, but the message alone never takes more than 60% of it: a long dialog on a
+    tall screen stays the size it was before low windows were handled."""
+    _mount(page, "/home_host")
+    page.evaluate(f"() => {{ window.showConfirm('{LONG_MESSAGE}'.repeat(3), 'Pictures and music'); }}")
+    _settle(page)
+    state = page.evaluate(
+        """() => {
+            const body = document.querySelector('.modal-body');
+            const pad = getComputedStyle(body);
+            const padding = pad.boxSizing === 'border-box' ? 0 : parseFloat(pad.paddingTop) + parseFloat(pad.paddingBottom);
+            return { message: body.getBoundingClientRect().height - padding,
+                     card: document.querySelector('.modal-dialog').getBoundingClientRect().height };
+        }"""
+    )
+    assert state["message"] == pytest.approx(0.6 * 800, abs=1)
+    assert state["card"] < 0.85 * 800
+    _close_all(page)
+
+
+@pytest.mark.frontend
+@pytest.mark.parametrize("locale", ["zh-CN", "ru", "es"])
+def test_autostart_prompt_drops_its_sticker_before_its_buttons_in_a_low_window(page: Page, locale: str) -> None:
+    _mount(page, "/home_host")
+    page.set_viewport_size({"width": 440, "height": 400})
+    _show_autostart_prompt(page, _locale(locale))
+    state = page.evaluate(
+        """() => {
+            const dialog = document.querySelector('.modal-dialog-autostart-retention');
+            const card = dialog.getBoundingClientRect();
+            const body = dialog.querySelector('.modal-body');
+            const reachable = [...dialog.querySelectorAll('.modal-btn')].map((button) => {
+                button.scrollIntoView({ block: 'nearest' });
+                const r = button.getBoundingClientRect();
+                const e = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+                return e === button || button.contains(e);
+            });
+            return { reachable, sticker: getComputedStyle(dialog.querySelector('.autostart-retention-peek')).display,
+                     inWindow: card.top >= 0 && card.bottom <= window.innerHeight, message: body.clientHeight === body.scrollHeight };
+        }"""
+    )
+    assert state == {"reachable": [True, True, True], "sticker": "none", "inWindow": True, "message": True}
+    _close_all(page)

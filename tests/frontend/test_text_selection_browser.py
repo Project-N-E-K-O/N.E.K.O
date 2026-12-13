@@ -23,6 +23,7 @@ CHAT_STYLES_CSS = ROOT / "frontend" / "react-neko-chat" / "src" / "styles.css"
 MEMORY_CSS = ROOT / "static" / "css" / "memory_browser.css"
 MEMORY_HISTORY_CSS = ROOT / "static" / "css" / "memory_browser_history.css"
 MEMORY_IMPRINT_CSS = ROOT / "static" / "css" / "memory_browser_imprint.css"
+MEMORY_PROFILE_CSS = ROOT / "static" / "css" / "memory_browser_profile.css"
 STORAGE_CSS = ROOT / "static" / "css" / "storage-location.css"
 TOAST_CSS = ROOT / "static" / "css" / "toast_window.css"
 EMOTE_CSS = ROOT / "static" / "css" / "emote_maker.css"
@@ -398,6 +399,9 @@ def test_legacy_memory_storage_and_license_selection_contract(page: Page) -> Non
             <div id="imprint-letter" class="imprint-letter-text"><p>Her letter paragraph</p></div>
             <span id="imprint-timeline" class="imprint-timeline-text">Timeline entry text</span>
             <p id="memory-entry" class="memory-entry-text">Long-term memory entry text</p>
+            <span id="profile-toc-name" class="profile-toc-name">About you</span>
+            <span id="profile-row-text" class="profile-row-text">A memory she keeps in the list</span>
+            <p id="profile-ask-text" class="profile-ask-text">Her guess waiting on the stage</p>
             <div id="lineage-snippet" class="lineage-snippet">Lineage snippet text</div>
             <div id="storage-path" class="storage-location-path">D:\\NekoData\\storage</div>
             <p id="storage-err" class="storage-location-error-text">Storage error detail</p>
@@ -412,6 +416,7 @@ def test_legacy_memory_storage_and_license_selection_contract(page: Page) -> Non
     page.add_style_tag(path=str(MEMORY_CSS))
     page.add_style_tag(path=str(MEMORY_HISTORY_CSS))
     page.add_style_tag(path=str(MEMORY_IMPRINT_CSS))
+    page.add_style_tag(path=str(MEMORY_PROFILE_CSS))
     page.add_style_tag(path=str(STORAGE_CSS))
     page.add_style_tag(path=str(EMOTE_CSS))
 
@@ -435,6 +440,9 @@ def test_legacy_memory_storage_and_license_selection_contract(page: Page) -> Non
             "imprint_letter": "#imprint-letter",
             "imprint_timeline": "#imprint-timeline",
             "memory_entry": "#memory-entry",
+            "profile_toc_name": "#profile-toc-name",
+            "profile_row_text": "#profile-row-text",
+            "profile_ask_text": "#profile-ask-text",
             "lineage_snippet": "#lineage-snippet",
             "storage_path": "#storage-path",
             "storage_err": "#storage-err",
@@ -443,7 +451,7 @@ def test_legacy_memory_storage_and_license_selection_contract(page: Page) -> Non
         },
     )
 
-    for key in ("mem_title", "chat_speaker", "theater_memo_label", "visit_sub", "visit_dt"):
+    for key in ("mem_title", "chat_speaker", "theater_memo_label", "visit_sub", "visit_dt", "profile_toc_name"):
         assert styles[key] == "none", f"{key} should be non-selectable, got {styles[key]!r}"
 
     for key in (
@@ -459,6 +467,8 @@ def test_legacy_memory_storage_and_license_selection_contract(page: Page) -> Non
         "imprint_letter",
         "imprint_timeline",
         "memory_entry",
+        "profile_row_text",
+        "profile_ask_text",
         "lineage_snippet",
         "storage_path",
         "storage_err",

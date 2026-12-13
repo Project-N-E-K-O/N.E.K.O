@@ -6,11 +6,13 @@
     trigger="click"
     :placement="placement"
     :persistent="false"
+    :max-height="maxHeight"
     popper-class="action-menu__popper"
     @command="onCommand"
-    @visible-change="emit('visible-change', $event)"
+    @visible-change="onVisibleChange"
   >
     <button
+      ref="button"
       type="button"
       class="action-menu__trigger nk-winbtn"
       :class="{ 'action-menu__trigger--sm': size === 'sm' }"
@@ -93,6 +95,23 @@ withDefaults(defineProps<{
 const checkWords = (item: ActionMenuItem) => (item.checked ? item.checkedLabel : item.uncheckedLabel)
 const emit = defineEmits<{ select: [id: string]; 'visible-change': [open: boolean] }>()
 const dropdown = ref<{ handleOpen: () => void; handleClose: () => void } | null>(null)
+const button = ref<HTMLButtonElement | null>(null)
+
+/**
+ * The list never grows past the roomier side of the button; a longer one scrolls inside. Element Plus
+ * puts no limit on it, and a list that runs out of a low window leaves its last items out of reach.
+ * Measured as it opens: the gap to the button and to the edge of the window come off.
+ */
+const LIST_MARGIN = 24
+const LIST_MIN = 120
+const maxHeight = ref<number | undefined>()
+function onVisibleChange(open: boolean) {
+  if (open && button.value) {
+    const { top, bottom } = button.value.getBoundingClientRect()
+    maxHeight.value = Math.max(LIST_MIN, Math.floor(Math.max(top, window.innerHeight - bottom)) - LIST_MARGIN)
+  }
+  emit('visible-change', open)
+}
 
 function onCommand(command: string | number | object) {
   emit('select', String(command))
