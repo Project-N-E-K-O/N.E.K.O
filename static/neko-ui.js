@@ -2295,7 +2295,9 @@
                     return item && item.measure ? item.measure() : el.scrollWidth - el.clientWidth;
                 });
                 const same = found && found.length === items.length
-                    && items.every((item, index) => item.el === found[index] && Math.abs(now[index] - item.distance) < MARQUEE_END_PADDING);
+                    && items.every((item, index) => item.el === found[index]
+                        && now[index] > MARQUEE_MIN_DISTANCE   // 放得下了就得回到开头，哪怕原来只超出一点点
+                        && Math.abs(now[index] - item.distance) < MARQUEE_END_PADDING);
                 if (!same) hoverScrollEnter(found ? host : null, hoverScroll.byFocus);
                 else items.forEach((item, index) => { if (item.retarget) item.retarget(now[index]); });
             });

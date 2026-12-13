@@ -1439,6 +1439,27 @@ def test_hover_scroll_survives_a_blur_elsewhere_and_a_ticking_number(page: Page)
         page.evaluate("(value) => { document.getElementById('clip').textContent = `Copying the model files, ${value}% done, please wait`; }", percent)
     indent = page.evaluate("() => -parseFloat(getComputedStyle(document.getElementById('clip')).textIndent)")
     assert overflow <= indent <= overflow + 40
+    # Cut off by only a little, then short enough to fit: it goes back to its start, not left hanging
+    # out of the box. A long one after that scrolls again.
+    page.mouse.move(2, 2)
+    page.evaluate(
+        """() => {
+            const el = document.getElementById('clip');
+            el.style.width = 'max-content';
+            el.textContent = 'Nearly fits in here';
+            el.style.width = el.getBoundingClientRect().width - 12 + 'px';
+        }"""
+    )
+    moved = "() => -parseFloat(getComputedStyle(document.getElementById('clip')).textIndent)"
+    page.hover("#clip")
+    page.wait_for_timeout(1900)
+    assert page.evaluate(moved) > 12
+    page.evaluate("() => { document.getElementById('clip').textContent = 'Fits'; }")
+    page.wait_for_timeout(400)
+    assert page.evaluate(moved) == 0
+    page.evaluate("() => { document.getElementById('clip').textContent = 'Now something rather long again'; }")
+    page.wait_for_timeout(600)
+    assert page.evaluate(moved) > 5
 
 
 @pytest.mark.frontend
