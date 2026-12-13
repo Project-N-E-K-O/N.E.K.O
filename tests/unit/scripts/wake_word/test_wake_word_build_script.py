@@ -6,7 +6,7 @@ from pathlib import Path
 import shutil
 import subprocess
 import sys
-import threading
+import warnings
 
 import pytest
 
@@ -21,16 +21,12 @@ pytestmark = pytest.mark.integration_serial
 # PowerShell start on a busy runner), and 60 s was hit once on the first
 # Windows PowerShell 5.1 (.NET 4.8) run of a fresh runner VM (#4833). Keep a
 # 60 s per-attempt guard so worst-case retries stay well under pytest's 300 s
-# thread timeout, and pair it with binary pre-warming, static session-scoped
-# wrappers, headless flags, and bounded stall retries.
+# thread timeout, and pair it with static session-scoped wrappers, headless
+# flags, and bounded stall retries.
 _POWERSHELL_GUARD_S = 60
 _SPAWN_ATTEMPTS = 3
 _STARTED_RERUNS = 1
-_PREWARM_CHUNK_BYTES = 1 << 20
 _STARTED_MARKER_ENV = "NEKO_TEST_PS_STARTED_MARKER"
-
-_prewarm_lock = threading.Lock()
-_prewarmed_shells: set[str] = set()
 
 BUILD_SCRIPT = Path(__file__).resolve().parents[4] / "scripts" / "wake_word" / "build_wake_word_runtime.ps1"
 PACKAGING_FLAGS = ("SHERPA_ONNX_SPLIT_PYTHON_PACKAGE", "SHERPA_ONNX_IS_FOR_PYPI")
@@ -39,8 +35,8 @@ POWERSHELLS = [path for name in ("powershell", "pwsh") if (path := shutil.which(
 _PREFLIGHT_WRAPPER_SOURCE = (
     "param([string]$BuildScript, [string]$OutputPath, [string]$PythonPath)\n"
     "$ErrorActionPreference = 'Stop'\n"
-    "if ($env:NEKO_TEST_PS_STARTED_MARKER) {\n"
-    "  [IO.File]::WriteAllText($env:NEKO_TEST_PS_STARTED_MARKER, '1')\n"
+    f"if ($env:{_STARTED_MARKER_ENV}) {{\n"
+    f"  [IO.File]::WriteAllText($env:{_STARTED_MARKER_ENV}, '1')\n"
     "}\n"
     "function global:git {\n"
     "  [IO.File]::AppendAllText($env:NEKO_BUILD_TEST_MARKER, 'git')\n"
@@ -55,13 +51,13 @@ _PREFLIGHT_WRAPPER_SOURCE = (
     "} catch { Write-Output $_.Exception.Message; exit 91 }\n"
 )
 
-_MOCK_BUILD_WRAPPER_SOURCE = r'''
-param([string]$BuildScript, [string]$OutputPath, [string]$PythonPath, [string]$Variant)
-$ErrorActionPreference = 'Stop'
-if ($env:NEKO_TEST_PS_STARTED_MARKER) {
-    [IO.File]::WriteAllText($env:NEKO_TEST_PS_STARTED_MARKER, '1')
-}
-function global:git {
+_MOCK_BUILD_WRAPPER_SOURCE = (
+    "param([string]$BuildScript, [string]$OutputPath, [string]$PythonPath, [string]$Variant)\n"
+    "$ErrorActionPreference = 'Stop'\n"
+    f"if ($env:{_STARTED_MARKER_ENV}) {{\n"
+    f"    [IO.File]::WriteAllText($env:{_STARTED_MARKER_ENV}, '1')\n"
+    "}\n"
+    r'''function global:git {
     $global:LASTEXITCODE = 0
     if ($args[0] -eq 'clone') {
         $mockSource = $args[-1]
@@ -122,6 +118,7 @@ try {
     & $BuildScript -Python $PythonPath -OutputDirectory $OutputPath -Variant $Variant
 } catch { Write-Output $_.Exception.Message; exit 91 }
 '''
+)
 
 
 def _excerpt(blob, limit: int = 400) -> str:
@@ -176,21 +173,6 @@ class PowerShellSpawnTimeout(subprocess.TimeoutExpired):
         return "\n".join(lines)
 
 
-def _prewarm_shell_binary(shell_path: str) -> None:
-    """Read the shell executable once per process to avoid cold-disk page faults."""
-    key = os.path.normcase(os.path.abspath(shell_path))
-    with _prewarm_lock:
-        if key in _prewarmed_shells:
-            return
-        _prewarmed_shells.add(key)
-        try:
-            with open(shell_path, "rb", buffering=0) as handle:
-                while handle.read(_PREWARM_CHUNK_BYTES):
-                    pass
-        except OSError:
-            pass
-
-
 def _build_powershell_command(shell: str, wrapper: Path, script_args: list[str]) -> list[str]:
     """Build a headless PowerShell invocation that cannot block on stdin or profiles."""
     return [
@@ -225,10 +207,8 @@ def _run_powershell_with_stall_retry(
     clears while a genuine hang in ``build_wake_word_runtime.ps1`` still fails
     promptly on the second attempt.
     """
-    _prewarm_shell_binary(shell)
     attempts = []
     attempts_started = []
-    last_cmd: list[str] = []
     for attempt in range(1, _SPAWN_ATTEMPTS + 1):
         attempt_dir = base_dir / f"attempt-{attempt}"
         attempt_dir.mkdir(parents=True, exist_ok=True)
@@ -239,7 +219,6 @@ def _run_powershell_with_stall_retry(
         run_env["POWERSHELL_UPDATECHECK"] = "Off"
         run_env["POWERSHELL_TELEMETRY_OPTOUT"] = "1"
         cmd = _build_powershell_command(shell, wrapper, script_args)
-        last_cmd = cmd
         try:
             result = runner(
                 cmd,
@@ -251,6 +230,14 @@ def _run_powershell_with_stall_retry(
                 errors="replace",
                 timeout=timeout,
             )
+            if any(attempts_started):
+                warnings.warn(
+                    f"PowerShell wrapper '{wrapper.name}' timed out after starting "
+                    f"({sum(attempts_started)} post-start stall(s) across {len(attempts)} failed attempt(s)) "
+                    f"before succeeding on attempt {attempt}; check for intermittent script stalls.",
+                    RuntimeWarning,
+                    stacklevel=2,
+                )
             return result, payload
         except subprocess.TimeoutExpired as exc:
             attempts.append(exc)
@@ -258,7 +245,7 @@ def _run_powershell_with_stall_retry(
             attempts_started.append(started)
             started_stalls = sum(attempts_started)
             if attempt == _SPAWN_ATTEMPTS or (started and started_stalls > _STARTED_RERUNS):
-                raise PowerShellSpawnTimeout(last_cmd, timeout, attempts, attempts_started) from exc
+                raise PowerShellSpawnTimeout(cmd, timeout, attempts, attempts_started) from exc
     raise AssertionError("unreachable")  # pragma: no cover
 
 
@@ -483,14 +470,15 @@ def test_powershell_stall_retry_reruns_started_stall_once_in_fresh_dir(tmp_path)
 
     wrapper = tmp_path / "dummy.ps1"
     wrapper.write_text("", encoding="utf-8")
-    result, winning_dir = _run_powershell_with_stall_retry(
-        sys.executable,
-        wrapper,
-        tmp_path / "runs",
-        lambda attempt_dir: ([], {}, attempt_dir),
-        timeout=5,
-        runner=fake_runner,
-    )
+    with pytest.warns(RuntimeWarning, match="timed out after starting"):
+        result, winning_dir = _run_powershell_with_stall_retry(
+            sys.executable,
+            wrapper,
+            tmp_path / "runs",
+            lambda attempt_dir: ([], {}, attempt_dir),
+            timeout=5,
+            runner=fake_runner,
+        )
     assert calls == 2
     assert result.returncode == 91
     assert winning_dir.name == "attempt-2"
@@ -518,5 +506,5 @@ def test_powershell_stall_retry_fails_promptly_when_started_hang_repeats(tmp_pat
             runner=fake_runner,
         )
     assert calls == _STARTED_RERUNS + 1
-    assert excinfo.value.attempts_started == [True, True]
+    assert excinfo.value.attempts_started == [True] * (_STARTED_RERUNS + 1)
     assert "real script hang" in str(excinfo.value)
