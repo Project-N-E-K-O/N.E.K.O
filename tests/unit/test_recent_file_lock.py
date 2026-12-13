@@ -1102,6 +1102,66 @@ async def test_full_queue_keeps_corruption_progress_without_accepting_overflow(t
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("sync_failure", [None, "file", "directory"])
+async def test_retry_syncs_existing_corrupt_backup_without_another_copy(tmp_path, monkeypatch, sync_failure):
+    from memory.recent import RecentHistoryPendingError
+    from utils import file_utils
+
+    mgr, name, path = _make_manager(tmp_path)
+    raw = b"{broken" * 4096
+    Path(path).write_bytes(raw)
+    with pytest.raises(RecentHistoryPendingError):
+        await mgr.update_history([], name, defer_summary=True, boundary_id="old")
+
+    def no_space(*args, **kwargs):
+        raise OSError(errno.ENOSPC, "no space")
+
+    # The backup was published but the first attempt to replace recent.json failed.
+    with monkeypatch.context() as fault:
+        fault.setattr(recent_file, "write_recent_payload_unlocked", no_space)
+        for i in range(3):
+            with pytest.raises(RecentHistoryPendingError):
+                await mgr.update_history([HumanMessage(str(i))], name, compress=False, defer_summary=True)
+    [backup] = tmp_path.glob("recent.json.corrupt.*.bak")
+    identity = backup.stat()
+    assert backup.read_bytes() == raw
+    synced = []
+    fsync, sync_directory = os.fsync, file_utils._fsync_directory
+
+    def sync_file(fd):
+        if os.path.samestat(os.fstat(fd), identity):
+            synced.append("file")
+            if sync_failure == "file":
+                raise OSError(errno.EIO, "file sync failed")
+        fsync(fd)
+
+    def sync_parent(directory):
+        if Path(directory) == tmp_path:
+            synced.append("directory")
+            if sync_failure == "directory":
+                raise OSError(errno.EIO, "directory sync failed")
+        sync_directory(directory)
+
+    monkeypatch.setattr(file_utils, "atomic_write_bytes", no_space)
+    with monkeypatch.context() as fault:
+        fault.setattr(os, "fsync", sync_file)
+        fault.setattr(file_utils, "_fsync_directory", sync_parent)
+        if sync_failure:
+            with pytest.raises(RecentHistoryPendingError):
+                await mgr.update_history([HumanMessage("3")], name, compress=False, defer_summary=True)
+            assert Path(path).read_bytes() == raw
+            assert [m.content for m in mgr._pending_batches(name)] == list("0123")
+        else:
+            await mgr.update_history([HumanMessage("3")], name, compress=False, defer_summary=True)
+    assert synced[:2] == (["file"] if sync_failure == "file" else ["file", "directory"])
+    if sync_failure:
+        await mgr.update_history([HumanMessage("4")], name, compress=False, defer_summary=True)
+    assert [m.content for m in _read_disk(path)] == list("01234" if sync_failure else "0123")
+    assert not mgr._pending_batches(name)
+    assert backup.read_bytes() == raw
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("fault", ["backup", "write", "fence", "io", "changed", "late-fence", "collision"])
 async def test_corrupt_boundary_recovery_preserves_original_and_queue_on_failure(tmp_path, monkeypatch, fault):
     from memory.recent import RecentHistoryPendingError

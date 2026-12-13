@@ -917,9 +917,18 @@ def read_recent_text_unlocked(path: Any, *, encoding: str | None = "utf-8") -> s
         return handle.read()
 
 
+def _same_recovery_backup(path: str, verified: os.stat_result) -> bool:
+    current = os.stat(path, follow_symlinks=False)
+    return (
+        os.path.samestat(verified, current)
+        and current.st_size == verified.st_size
+        and current.st_mtime_ns == verified.st_mtime_ns
+    )
+
+
 def backup_corrupt_recent_unlocked(path: Any, invalid_bytes: bytes) -> bool:
     """Preserve the exact bytes under the recent lock, without moving the original."""
-    from utils.file_utils import atomic_write_bytes
+    from utils.file_utils import _fsync_directory, atomic_write_bytes
 
     path = os.fspath(path)
     if os.path.islink(path) or os.path.basename(path) != "recent.json":
@@ -933,10 +942,16 @@ def backup_corrupt_recent_unlocked(path: Any, invalid_bytes: bytes) -> bool:
     if os.path.exists(backup):
         if not os.path.isfile(backup):
             return False
-        with open(backup, "rb") as previous:
-            if previous.read() != raw:
+        # A prior attempt may have published this backup but failed either
+        # the directory sync or the later history write. Flush the verified
+        # copy in place. Windows needs write access for FlushFileBuffers.
+        with open(backup, "r+b" if os.name == "nt" else "rb") as previous:
+            verified = os.fstat(previous.fileno())
+            if verified.st_size != len(raw) or previous.read() != raw:
                 return False
-    # A previous directory sync may have failed even if the file exists.
+            os.fsync(previous.fileno())
+        _fsync_directory(os.path.dirname(backup) or ".")
+        return _same_recovery_backup(backup, verified)
     atomic_write_bytes(backup, raw, strict_dir_sync=True)
     return True
 
