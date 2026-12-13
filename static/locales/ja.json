@@ -3045,6 +3045,7 @@
         "storageConfirmRestart": "確認して再起動",
         "storagePreflightRequired": "先に事前チェックを完了してください",
         "storageRestartStarting": "再起動を準備しています...",
+        "storageRestartSlow": "再起動の要求にまだ応答がありませんが、このダイアログは閉じてかまいません（要求が通りしだい再起動します）",
         "storageRestartInitiated": "再起動を要求しました。アプリはメンテナンス状態に入ります。再起動完了までお待ちください。",
         "storageRestartFailed": "再起動要求に失敗しました",
         "visit": {

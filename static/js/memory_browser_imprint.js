@@ -50,7 +50,8 @@
     let snapshotRestoringId = '';
     let snapshotDeletingId = '';
     let snapshotConfirmation = null;
-    let snapshotDeleteError = null;
+    // 没删成的原因，一个安全点记一句：收起来再展开还在，别的行的事也冲不掉它。再删一次、或者那一份没了才拿走
+    const snapshotDeleteErrors = new Map();
     // 保险箱里展开着的那一行（一次只展开一行），和这一次重画是不是刚点开它
     let vaultOpenId = '';
     let vaultEntering = false;
@@ -61,6 +62,8 @@
     let deepConflictsLoading = false;
     let exportingMode = '';
     let activeToast = null;
+    // 带按钮的那一条（「重试」）：那件事还没着落就一直记着。别的提示说话时它先让一让，说完了再回来
+    let standingToast = null;
     let shownToast = { toast: null, node: null };
     let csrfTokenCache = '';
     let overviewError = '';
@@ -321,15 +324,25 @@
         shownToast = { toast: activeToast, node: node };
     }
 
-    // action（{ id, label, onClick }）：带一颗按钮的提示条，不自己消失，等那件事有了着落再拿走。
+    // action（{ id, label, onClick }）：带一颗按钮的提示条，不自己消失，等那件事有了着落再拿走（standingToast）。
     function showToast(message, isError, action) {
+        // 键盘正停在它的按钮上就被别的提示顶掉了：记着，它回来时放回去
+        if (standingToast && shownToast.toast === standingToast && shownToast.node.contains(document.activeElement)) {
+            standingToast.hadFocus = true;
+        }
         activeToast = message ? { message: String(message), isError: Boolean(isError), action: action || null } : null;
+        if (activeToast && activeToast.action) standingToast = activeToast;
         renderActiveToastIntoHost();
         window.clearTimeout(showToast._timer);
         if (activeToast && !activeToast.action) {
             showToast._timer = window.setTimeout(function () {
-                activeToast = null;
+                activeToast = standingToast;
                 renderActiveToastIntoHost();
+                if (!standingToast || !standingToast.hadFocus) return;
+                standingToast.hadFocus = false;
+                if (shownToast.node && document.activeElement === document.body) {
+                    shownToast.node.querySelector('button').focus({ preventScroll: true });
+                }
             }, 3600);
         }
     }
@@ -419,9 +432,13 @@
 
     // 取到新的一份了（或者换了角色）：「没刷新成」那一条拿走。焦点正停在它的「重试」上时，交给这一页签里的东西。
     function dropRefreshNotice() {
-        if (!activeToast || !activeToast.action || activeToast.action.id !== REFRESH_RETRY_ID) return;
-        const hadFocus = document.activeElement && document.activeElement.id === REFRESH_RETRY_ID;
-        showToast('');
+        if (!standingToast || standingToast.action.id !== REFRESH_RETRY_ID) return;
+        const shown = activeToast === standingToast;
+        const active = document.activeElement;
+        const hadFocus = shown ? active && active.id === REFRESH_RETRY_ID : standingToast.hadFocus && active === document.body;
+        standingToast = null;
+        // 正说着别的一句的话，那一句照常说完，后面没有它了
+        if (shown) showToast('');
         if (!hadFocus) return;
         const panel = document.getElementById('memory-panel-' + activeTab);
         const next = panel && (panel.querySelector(':scope > .imprint-switch > [aria-current="page"]')
@@ -441,7 +458,7 @@
             dagData = null;
             deepConflictsData = null;
             snapshotConfirmation = null;
-            snapshotDeleteError = null;
+            snapshotDeleteErrors.clear();
             renderImprintPanel();
             renderProfilePanel();
             updateAttentionBadges();
@@ -524,6 +541,9 @@
             if (reqId !== snapshotsRequestId) return;
             if (resp.ok && data && data.success && Array.isArray(data.snapshots)) {
                 snapshotsList = data.snapshots;
+                Array.from(snapshotDeleteErrors.keys()).forEach(function (id) {
+                    if (!snapshotsList.some(function (snap) { return snap.snapshot_id === id; })) snapshotDeleteErrors.delete(id);
+                });
                 vaultMaxKeep = data.max_keep || null;
                 loaded = true;
             }
@@ -617,7 +637,7 @@
         if (!targetChar || !snapshotId || isVaultBusy()) return;
         snapshotDeletingId = snapshotId;
         snapshotConfirmation = null;
-        snapshotDeleteError = null;
+        snapshotDeleteErrors.delete(snapshotId);
         renderVaultPanel();
         let deleted = false;
         let message = tr('memory.snapshotDeleteFailed', '删除备份失败，请重试');
@@ -642,7 +662,7 @@
             snapshotsList = snapshotsList.filter(function (snap) { return snap.snapshot_id !== snapshotId; });
             showToast(tr('memory.snapshotDeletedToast', '已删除备份'), false);
         } else {
-            snapshotDeleteError = { id: snapshotId, message: message };
+            snapshotDeleteErrors.set(snapshotId, message);
         }
         // 先刷新列表再放开按钮：没删干净的备份已经不能恢复了，别让它闪回「恢复至此」。
         await fetchSnapshots(targetChar);
@@ -929,6 +949,11 @@
         if (!again) {
             fill(renderStageNote('loading', tr('memory.loading', '加载中...')));
             drawer.focus({ preventScroll: true });
+        } else {
+            // 留着的是旧的：只能看。刚忘掉的那一条还在上面，再点一次只会说找不到它
+            const active = document.activeElement;
+            if (active && active.closest('.lineage-fact') && body.contains(active)) drawer.focus({ preventScroll: true });
+            body.querySelectorAll('.lineage-fact button').forEach(function (button) { button.disabled = true; });
         }
 
         try {
@@ -4717,9 +4742,11 @@
                     'data-profile-focus': 'vault:reload',
                     onClick: async function () {
                         const reading = fetchSnapshots(activeCharacter);
+                        const mine = snapshotsRequestId;
                         renderVaultPanel();
                         await reading;
-                        returnVaultFocus(['reload', 'label']);
+                        // 换了角色、又读了一次：这一次的回来得再晚，焦点也不归它管
+                        if (mine === snapshotsRequestId) returnVaultFocus(['reload', 'label']);
                     },
                 })));
         } else {
@@ -4733,7 +4760,6 @@
         vaultOpenId = opening ? id : '';
         vaultEntering = opening;
         snapshotConfirmation = null;
-        snapshotDeleteError = null;
         renderVaultPanel();
     }
 
@@ -4756,7 +4782,7 @@
         const named = manual && label && label !== id && !/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}$/.test(label);
         const confirming = snapshotConfirmation && snapshotConfirmation.id === id ? snapshotConfirmation.action : '';
         const working = snapshotDeletingId === id ? 'delete' : (snapshotRestoringId === id ? 'restore' : '');
-        const failed = snapshotDeleteError && snapshotDeleteError.id === id ? snapshotDeleteError.message : '';
+        const failed = snapshotDeleteErrors.get(id) || '';
         // 上次没删干净的备份：只剩「再删一次」可做，不用展开。
         const pendingDelete = Boolean(snap.pending_delete);
         const open = pendingDelete || Boolean(working) || vaultOpenId === id;
@@ -4805,7 +4831,6 @@
         const ask = function (action) {
             if (isVaultBusy()) return;
             snapshotConfirmation = { id: id, action: action };
-            snapshotDeleteError = null;
             renderVaultPanel('cancel:' + id);
         };
         const cancel = function () {
@@ -4977,7 +5002,7 @@
             snapshotRestoringId = '';
             snapshotDeletingId = '';
             snapshotConfirmation = null;
-            snapshotDeleteError = null;
+            snapshotDeleteErrors.clear();
             snapshotsFailed = false;
             vaultOpenId = '';
             exportingMode = '';

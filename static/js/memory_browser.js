@@ -74,6 +74,10 @@
     let storageLocationSession = {};
     // 重启的请求已经发出去、还没回话：这一小会儿取消不了，弹窗也就关不掉
     let storageRestartRequested = false;
+    // 等过了这么久还没回话（后端在等别的存储操作收尾），弹窗就放开让人关。请求不作废：回话再晚也照样往下走
+    const STORAGE_RESTART_PATIENCE_MS = 60000;
+    // 请求还在路上，不管弹窗放没放开：这时不再发第二个
+    let storageRestartInFlight = false;
     const STORAGE_APP_FOLDER_NAME = 'N.E.K.O';
     // 角色列表在任何宽度下都是「点她的名字弹出」；模板把这个条件设成了永远成立。
     // 原来窗口够宽时的常驻角色栏、收起它、碰左缘浮出那一套已经退役。
@@ -119,6 +123,10 @@
         'memory-insights-limit': 'memory.repetitionInsightsRange',
         'memory-insights-coverage-filter': 'memory.repetitionInsightsCoverageFilter',
         'memory-insights-effect-filter': 'memory.repetitionInsightsEffectFilter'
+    };
+    // 藏着的原生下拉 → 说明它的那一行字。检查过以后那行字收起来了，读屏走到下拉上还念得到
+    const REPETITION_INSIGHTS_SELECT_HELP = {
+        'memory-insights-language': 'memory-insights-language-help'
     };
     let memoryExportLogsBusy = false;
     let memoryExportLogsStatusTimer = 0;
@@ -215,7 +223,8 @@
 
     // 重画一块（block 是那一页滚动的那一层）：里面有焦点就放回同一样东西上，滚到的地方、光标的位置也留着。
     // 原来那样东西没了：先给展开着的那一行，再给第一样能停的，都没有就落在这一块自己身上，不掉回页面顶上。
-    function repaintMemorySheet(block, paint) {
+    // onGone：第一样能停的是一颗「一按就动到别人」的按钮时给，没了的由它另外安排去处。
+    function repaintMemorySheet(block, paint, onGone) {
         const active = document.activeElement;
         const inside = Boolean(active && active !== document.body && block.contains(active));
         const holder = inside ? active.closest('[data-sheet-focus]') : null;
@@ -226,10 +235,12 @@
         block.scrollTop = top;
         if (!inside || block.contains(document.activeElement)) return;
         const current = block.querySelector('.is-current');
-        const target = (key && findMemorySheetFocus(block, key))
-            || (current && findMemorySheetFocus(current))
-            || findMemorySheetFocus(block)
-            || block;
+        const again = (key && findMemorySheetFocus(block, key)) || (current && findMemorySheetFocus(current));
+        if (!again && key && onGone) {
+            onGone();
+            return;
+        }
+        const target = again || findMemorySheetFocus(block) || block;
         target.focus({ preventScroll: true });
         if (caret && target.matches('textarea')) target.setSelectionRange(caret[0], caret[1]);
     }
@@ -446,6 +457,13 @@
         detailsRequestId: 0
     };
     let visitCsrfToken = '';
+    // 焦点认人，不认第几行：少了一个人，后面的行都往前挪。编号只在这一页里有用，完整的 peer_uid 不写到页面上
+    const visitPeerNumbers = new Map();
+
+    function visitPeerFocusKey(peer) {
+        if (!visitPeerNumbers.has(peer.peer_uid)) visitPeerNumbers.set(peer.peer_uid, visitPeerNumbers.size + 1);
+        return String(visitPeerNumbers.get(peer.peer_uid));
+    }
 
     function visitText(key, fallback, options) {
         return translate('memory.visit.' + key, fallback, options);
@@ -734,8 +752,8 @@
 
         repaintMemorySheet(list.parentElement, function () {
             list.textContent = '';
-            peers.forEach(function (peer, index) {
-                list.appendChild(renderVisitPeerRow(peer, index));
+            peers.forEach(function (peer) {
+                list.appendChild(renderVisitPeerRow(peer));
             });
             fillMemorySheetBlank(empty, peers.length ? null : visitBlankFor(phase, visitMemoryState.peersError, loadVisitPeers) || {
                 title: visitText('peersEmptyTitle', '还没有和别人串过门'),
@@ -745,10 +763,11 @@
                 action: { label: visitText('refresh', '刷新'), onClick: refreshVisitMemory }
             });
         });
+        // 黑名单里能停的只有一行一颗「解除拉黑」：刚解除的那个人没了，焦点给目录，不落到下一个人的那一颗上
         repaintMemorySheet(blockList.parentElement, function () {
             blockList.textContent = '';
-            blocked.forEach(function (peer, index) {
-                blockList.appendChild(renderVisitBlockRow(peer, index));
+            blocked.forEach(function (peer) {
+                blockList.appendChild(renderVisitBlockRow(peer));
             });
             const waiting = peers.length || nobody ? null : visitBlankFor(phase, visitMemoryState.peersError, loadVisitPeers);
             fillMemorySheetBlank(blockEmpty, blocked.length ? null : waiting || {
@@ -757,7 +776,7 @@
                     ? visitText('blocklistEmptyNote', '要拉黑谁，在「串过门的人」里点开 TA')
                     : visitText('peersEmptyNote', '没登录社区账号的时候，这里也是空的')
             });
-        });
+        }, focusVisitToc);
         visitMemoryState.entering = false;
 
         // 空着时大字就是这一页的标题，上面那一行标题和「认识了几位」收起来
@@ -783,7 +802,7 @@
         return who;
     }
 
-    function renderVisitPeerRow(peer, index) {
+    function renderVisitPeerRow(peer) {
         const label = visitPeerLabel(peer);
         const open = visitMemoryState.openPeer === peer;
         const item = createVisitElement('li', 'memory-sheet-item');
@@ -791,7 +810,7 @@
         item.classList.toggle('is-quiet', peer.blocked === true);
         const toggle = createVisitElement('button', 'memory-visit-person');
         toggle.type = 'button';
-        toggle.dataset.sheetFocus = 'peer:' + index;
+        toggle.dataset.sheetFocus = 'peer:' + visitPeerFocusKey(peer);
         toggle.setAttribute('aria-expanded', open ? 'true' : 'false');
         const who = createVisitNameBlock(label.name, label.code, toggle);
         if (peer.blocked === true) who.appendChild(createVisitElement('span', 'nk-chip', visitText('blockedBadge', '已拉黑')));
@@ -809,7 +828,7 @@
             toggleVisitPeer(peer);
         });
         item.appendChild(toggle);
-        if (open) item.appendChild(renderVisitPeerDetails(peer, index));
+        if (open) item.appendChild(renderVisitPeerDetails(peer));
         return item;
     }
 
@@ -823,7 +842,7 @@
         if (current) current.scrollIntoView({ block: 'nearest' });
     }
 
-    function renderVisitPeerDetails(peer, index) {
+    function renderVisitPeerDetails(peer) {
         const details = createVisitElement('div', 'memory-sheet-open memory-visit-open');
         details.classList.toggle('is-entering', visitMemoryState.entering);
         const figures = createVisitElement('dl', 'memory-visit-figures');
@@ -868,21 +887,22 @@
         const action = visitMemoryState.pendingAction;
         details.appendChild(action && action.peer === peer
             ? renderVisitConfirm(action)
-            : renderVisitPeerActions(peer, index));
+            : renderVisitPeerActions(peer));
         return details;
     }
 
-    function renderVisitPeerActions(peer, index) {
+    function renderVisitPeerActions(peer) {
         const acts = createVisitElement('div', 'memory-sheet-acts');
+        const focusKey = 'peer:' + visitPeerFocusKey(peer);
         const blocked = peer.blocked === true;
         const block = memorySheetButton('secondary',
             blocked ? visitText('unblock', '解除拉黑') : visitText('block', '拉黑'),
-            'peer:' + index + ':block',
+            focusKey + ':block',
             function () {
                 if (blocked) submitVisitBlock(peer, false);
                 else requestVisitBlock(peer);
             });
-        const forget = memorySheetButton('danger', visitText('forgetPerson', '清除这个人'), 'peer:' + index + ':forget',
+        const forget = memorySheetButton('danger', visitText('forgetPerson', '清除这个人'), focusKey + ':forget',
             function () {
                 requestVisitForgetPerson(peer);
             });
@@ -893,7 +913,7 @@
         return acts;
     }
 
-    function renderVisitBlockRow(peer, index) {
+    function renderVisitBlockRow(peer) {
         const label = visitPeerLabel(peer);
         const item = createVisitElement('li', 'memory-sheet-item');
         const row = createVisitElement('div', 'memory-visit-person is-flat');
@@ -901,7 +921,7 @@
         const lastSeen = formatVisitDay(peer.last_seen);
         row.appendChild(createVisitElement('span', 'memory-sheet-meta',
             lastSeen ? visitText('lastSeen', '最近 {{date}}', { date: lastSeen }) : ''));
-        const button = memorySheetButton('secondary', visitText('unblock', '解除拉黑'), 'blocked:' + index, function () {
+        const button = memorySheetButton('secondary', visitText('unblock', '解除拉黑'), 'blocked:' + visitPeerFocusKey(peer), function () {
             submitVisitBlock(peer, false);
         });
         button.classList.add('memory-visit-mutation');
@@ -1198,10 +1218,15 @@
             visitMemoryState.historyCursor = typeof next === 'string' && next ? next : '';
             visitMemoryState.historyPhase = 'ready';
         } else if (visitResultCode(result) === 'VISIT_LOGIN_REQUIRED') {
-            // 登录没了：手上的是上一个账号的场次，不留
+            // 登录没了：手上的是上一个账号的场次，不留。正看着的那一场也是，连同在路上的那一页一起收掉
             visitMemoryState.history = [];
             visitMemoryState.historyCursor = '';
             visitMemoryState.historyPhase = 'login';
+            visitMemoryState.reportOpenFor = '';
+            const active = document.activeElement;
+            const reading = Boolean(active && active.closest('[data-sheet-page="session"]'));
+            closeVisitDetails();
+            if (reading && !focusMemorySheet(visitSheet.scroller('sessions'), 'blank-action')) focusVisitToc();
         } else {
             visitMemoryState.historyPhase = 'error';
             visitMemoryState.historyError = visitErrorText(result);
@@ -2650,6 +2675,8 @@
                 native.dispatchEvent(new Event('change', { bubbles: true }));
             }
         });
+        const help = REPETITION_INSIGHTS_SELECT_HELP[native.id];
+        if (help) worn.element.setAttribute('aria-describedby', help);
         host.appendChild(worn.element);
         repetitionInsightsSelects.set(native, { worn: worn, signature: '' });
     }
@@ -3828,7 +3855,12 @@
         // 重启已经请求了就没有可取消的：两颗一起收起，这一栏整条不见
         const cancelBtn = document.getElementById('storage-location-cancel-btn');
         if (cancelBtn) cancelBtn.hidden = restartAccepted;
-        restartBtn.disabled = storagePreflightBusy || restartAccepted;
+        restartBtn.disabled = storagePreflightBusy || storageRestartInFlight || restartAccepted;
+    }
+
+    function sayStorageRestartSlow() {
+        setStoragePreflightResult(translate('memory.storageRestartSlow',
+            '重启请求还没有回应，可以先关掉这个弹窗，请求通过后会照常重启'), '');
     }
 
     function getTutorialDayLabel(day) {
@@ -4084,6 +4116,7 @@
         storagePreflightState = null;
         setStoragePreflightBusy(false);
         setStoragePreflightResult('', '');
+        if (storageRestartInFlight) sayStorageRestartSlow();
         renderStorageRestartButton();
         syncStorageTargetLandsHint();
         storageLocationModalOpener = opener;
@@ -4132,6 +4165,7 @@
         document.getElementById('storage-location-pick-btn')?.addEventListener('click', pickStorageTargetDirectory);
         document.getElementById('storage-target-root-input')?.addEventListener('input', function () {
             syncStorageTargetLandsHint();
+            if (storageRestartInFlight) return;
             storagePreflightState = null;
             setStoragePreflightResult('', '');
             renderStorageRestartButton();
@@ -4290,7 +4324,17 @@
         let restartAccepted = false;
         setStoragePreflightBusy(true);
         setStorageRestartRequested(true);
+        storageRestartInFlight = true;
         setStoragePreflightResult(translate('memory.storageRestartStarting', '正在准备重启...'), 'success');
+        const letGo = window.setTimeout(function () {
+            setStorageRestartRequested(false);
+            sayStorageRestartSlow();
+        }, STORAGE_RESTART_PATIENCE_MS);
+        const answered = function () {
+            window.clearTimeout(letGo);
+            storageRestartInFlight = false;
+            setStorageRestartRequested(false);
+        };
         try {
             const resp = await fetch('/api/storage/location/restart', {
                 method: 'POST',
@@ -4306,7 +4350,7 @@
                 throw new Error(storageErrorMessage(payload, translate('memory.storageRestartFailed', '重启请求失败')));
             }
             restartAccepted = true;
-            setStorageRestartRequested(false);
+            answered();
             setStoragePreflightResult(translate('memory.storageRestartInitiated', '已请求重启。应用即将进入维护状态，请等待重启完成。'), 'success');
             notifyStorageRestartInitiated(payload, selectedRoot);
             storagePreflightState = null;
@@ -4319,8 +4363,11 @@
             return true;
         } catch (e) {
             console.warn('[MemoryBrowser] storage location restart failed:', e);
-            setStorageRestartRequested(false);
-            setStoragePreflightResult(String(e && e.message ? e.message : translate('memory.storageRestartFailed', '重启请求失败')), 'error');
+            answered();
+            const reason = String(e && e.message ? e.message : translate('memory.storageRestartFailed', '重启请求失败'));
+            setStoragePreflightResult(reason, 'error');
+            // 等得太久、弹窗已经关掉了：写在设置里「存储位置」那一行，不让人一直以为会重启
+            if (!document.body.classList.contains('storage-location-memory-modal-open')) setElementText('storage-location-status', reason);
             renderStorageRestartButton();
             return false;
         } finally {
@@ -4495,7 +4542,7 @@
         if (list) {
             list.innerHTML = '';
             const item = document.createElement('li');
-            item.style.cssText = 'color: var(--memory-accent-foreground); padding: 8px; line-height: 1.5;';
+            item.className = 'memory-role-note is-limited';
             item.textContent = describeStorageState(state);
             list.appendChild(item);
         }
@@ -4612,8 +4659,21 @@
     }
 
     // ── 近期对话：时间 ──
-    // 角色的话开头有 [20261210 Thu 08:35] 这样一段。方括号里没有钟点的不是时间，是那句话本身。
-    const RECENT_TIME_PREFIX_RE = /^\[([^\]]*\d{1,2}:\d{2}[^\]]*)\]/;
+    // 角色的话开头有 [20261210 Thu 08:35] 这样一段。写进文件的只有这一种写法（main_logic/cross_server.py，星期跟着系统的语言走）；
+    // 别的方括号，哪怕里面带着钟点（「[Meet at 12:30]」），都是那句话本身。
+    const RECENT_TIME_PREFIX_RE = /^\[(\d{4})(\d{2})(\d{2}) [^\]\s]+ (\d{2}):(\d{2})\]/;
+
+    // 开头那一段时间：原样的字（prefix）和它说的那一刻（date）。不是这种写法、或者没有这样一天一刻，就是 null。
+    function readRecentTimePrefix(text) {
+        const head = text.match(RECENT_TIME_PREFIX_RE);
+        if (!head) return null;
+        const [year, month, day, hour, minute] = head.slice(1).map(Number);
+        const date = new Date(year, month - 1, day, hour, minute);
+        // 2 月 30 日、25 点这种，Date 会自己往后推到别的日子上
+        const real = date.getFullYear() === year && date.getMonth() === month - 1 && date.getDate() === day
+            && hour < 24 && minute < 60;
+        return real ? { prefix: head[0], date: date, clock: head[4] + ':' + head[5] } : null;
+    }
 
     function recentItemMetadata(item) {
         if (item.metadata && typeof item.metadata === 'object') return item.metadata;
@@ -4634,20 +4694,9 @@
     function recentLineParts(msg) {
         const text = String(msg.text || '');
         const hers = msg.role === 'ai';
-        const head = hers ? text.match(RECENT_TIME_PREFIX_RE) : null;
-        const rest = head ? text.slice(head[0].length).trim() : '';
-        if (rest) {
-            const stamp = head[1].match(/(\d{4})\D?(\d{2})\D?(\d{2})\D.*?(\d{1,2}):(\d{2})/);
-            const date = stamp
-                ? new Date(Number(stamp[1]), Number(stamp[2]) - 1, Number(stamp[3]), Number(stamp[4]), Number(stamp[5]))
-                : null;
-            return {
-                prefix: head[0],
-                body: rest,
-                date: date && Number.isFinite(date.getTime()) ? date : null,
-                clock: head[1].match(/\d{1,2}:\d{2}/)[0].padStart(5, '0'),
-            };
-        }
+        const head = hers ? readRecentTimePrefix(text) : null;
+        const rest = head ? text.slice(head.prefix.length).trim() : '';
+        if (rest) return { prefix: head.prefix, body: rest, date: head.date, clock: head.clock };
         const known = Number.isFinite(msg.at) ? new Date(msg.at) : null;
         const pad = value => String(value).padStart(2, '0');
         return {
@@ -4983,7 +5032,7 @@
     async function loadMemoryFileList() {
         const roleListRequestId = ++memoryRoleListRequestId;
         const ul = document.getElementById('memory-file-list');
-        ul.innerHTML = `<li style="color: var(--memory-text-tertiary); padding: 8px;">${window.t ? window.t('memory.loading') : '加载中...'}</li>`;
+        ul.innerHTML = `<li class="memory-role-note">${window.t ? window.t('memory.loading') : '加载中...'}</li>`;
         try {
             const resp = await fetch('/api/memory/recent_files');
             const data = await resp.json();
@@ -5063,10 +5112,10 @@
                     applyMemoryRoleSources(cardMetas, roleListRequestId);
                 });
             } else {
-                ul.innerHTML = `<li style="color: var(--memory-text-tertiary); padding: 8px;">${window.t ? window.t('memory.noFiles') : '无文件'}</li>`;
+                ul.innerHTML = `<li class="memory-role-note">${window.t ? window.t('memory.noFiles') : '无文件'}</li>`;
             }
         } catch (e) {
-            ul.innerHTML = `<li style="color: var(--memory-danger); padding: 8px;">${window.t ? window.t('memory.loadFailed') : '加载失败'}</li>`;
+            ul.innerHTML = `<li class="memory-role-note is-error">${window.t ? window.t('memory.loadFailed') : '加载失败'}</li>`;
         } finally {
             syncRepetitionInsightsCharacterSelect();
         }
@@ -5369,7 +5418,10 @@
         );
         if (!button) return;
         const listItem = button.closest('li');
-        if (memoryHasUnsavedChanges) {
+        // 等列表的这一会儿打开的输入框也算：先留着，收了手再读
+        const writing = Boolean(recentEdit || recentMemoEdit);
+        if (writing) recentRefreshDue = true;
+        if (memoryHasUnsavedChanges || writing) {
             Array.from(document.getElementById('memory-file-list').children).forEach(function (item) {
                 setRoleSelected(item, item === listItem);
             });
@@ -5852,23 +5904,39 @@
     // 前后空行数量都不强求，吃下 LLM 漏空行 / 多空行 / 多输几个连字符的常见漂移；
     // 切成 body / older 两段后 composeMemo 再统一拼回规范 `\n\n---\n\n`。
     // 整段里出现多次匹配（违反 prompt 约束）只取第一次。
-    const MEMO_DIVIDER_RE = /(?:\r?\n)+[ \t]*-{3,}[ \t]*(?:\r?\n)+/;
+    // 一行一行找，从头到尾只走一遍：每敲一个字都要找一次，写成一条跨行的正则，碰上一大段空行会慢到卡住输入。
+    const MEMO_DIVIDER_LINE_RE = /^[ \t]*-{3,}[ \t]*\r?$/;
 
     function splitMemoOnDivider(text) {
         const src = String(text == null ? '' : text);
-        const m = MEMO_DIVIDER_RE.exec(src);
-        if (!m) return { body: src, older: '' };
-        return {
-            body: src.slice(0, m.index),
-            older: src.slice(m.index + m[0].length),
-        };
+        // 第一行前面没有换行、最后一行后面没有换行，都不算分隔线
+        let start = src.indexOf('\n') + 1;
+        let end = start ? src.indexOf('\n', start) : -1;
+        while (end >= 0 && !MEMO_DIVIDER_LINE_RE.test(src.slice(start, end))) {
+            start = end + 1;
+            end = src.indexOf('\n', start);
+        }
+        if (end < 0) return { body: src, older: '' };
+        // 紧挨着它的空行，前后的都跟它一起拿走
+        let before = start;
+        while (src[before - 1] === '\n') before -= src[before - 2] === '\r' ? 2 : 1;
+        let after = end + 1;
+        while (src[after] === '\n' || (src[after] === '\r' && src[after + 1] === '\n')) after += src[after] === '\r' ? 2 : 1;
+        return { body: src.slice(0, before), older: src.slice(after) };
     }
 
     // body 的尾部 / older 的首部都只去掉"整行空白"——也就是 trailing blank
     // lines / leading blank lines——保留段内有意义的前导缩进（用户在 older
     // 那一段里手写嵌套列表 / 代码片段时不被吃）。
+    // 从末尾往前走，也只走一遍（理由同上面找分隔线）。
     function trimMemoBody(body) {
-        return String(body == null ? '' : body).replace(/(?:[ \t]*\r?\n)+$/, '');
+        const text = String(body == null ? '' : body);
+        let end = text.length;
+        while (text[end - 1] === '\n') {
+            end -= text[end - 2] === '\r' ? 2 : 1;
+            while (text[end - 1] === ' ' || text[end - 1] === '\t') end -= 1;
+        }
+        return text.slice(0, end);
     }
 
     function trimMemoOlder(older) {
@@ -6509,13 +6577,15 @@
         if (!tools || !label) return;
         const count = recentConversation().filter(function (msg) { return !msg.theater; }).length;
         label.textContent = translate('memory.recentLineCount', '对话 {{count}} 句', { count: count });
-        tools.hidden = recentState !== 'ready' || (!count && !memoryHasUnsavedChanges);
+        tools.hidden = recentState !== 'ready';
         const clear = document.getElementById('clear-memory-btn');
         // 一句都没有了就没得清。刚点完它焦点还在上面：交给聊天，不掉到页面上
         if (!count && document.activeElement === clear) {
             document.getElementById('memory-chat-edit').focus({ preventScroll: true });
         }
         clear.disabled = !count;
+        // 一句都没得清、也没有等着保存的：「清空」收起来，「再看一次」一直在（只剩小剧场的时候，舞台上没有别的地方能重新读）
+        clear.hidden = !count && !memoryHasUnsavedChanges;
     }
 
     // ── 滚动 ──
@@ -6572,12 +6642,10 @@
 
     // ── 读文件 ──
 
+    // 内容坏了（不是 JSON、不是一个列表）就抛出去，按没读出来算：说成「没有对话」的话，屏上好好的一份会被换成空的
     function parseRecentFile(content) {
-        let items = [];
-        if (content) {
-            try { items = JSON.parse(content); } catch (_error) { items = []; }
-        }
-        if (!Array.isArray(items)) items = [];
+        const items = content ? JSON.parse(content) : [];
+        if (!Array.isArray(items)) throw new Error('recent_file_not_a_list');
         const toChatItem = function (item) {
             if (!item || typeof item !== 'object') return null;
             if (item.type === 'system' || item.type === 'ai' || item.type === 'human') {

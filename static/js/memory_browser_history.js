@@ -500,7 +500,9 @@
         const ids = rows.map(function (row) { return row.id; });
         feed.started = true;
         feed.tail = day;
-        feed.cursor = feed.order === 'asc' ? Math.max(...ids) : Math.min(...ids);
+        // 从这一天的另一头接着翻，不从它翻完的那一头：同步来的对话会夹在这一天的两句中间存进来，
+        // 从近的那头起步就把它们跳过去了。这一天自己的那些句子已经记过，再碰到不重复
+        feed.cursor = feed.order === 'asc' ? Math.min(...ids) : Math.max(...ids);
         feed.days.set(day, rows);
         feed.whole.add(day);
         ids.forEach(function (id) { feed.seen.add(id); });
@@ -513,6 +515,8 @@
     }
 
     // 回到最近那一天。「最早在前」时从头翻起是最早那天，所以先问一句最近的是哪天。
+    // 接口只按存进来的先后给，不按日子给：从别的设备同步来的旧对话，存得比今天的还晚。所以取最后存的一页，
+    // 认里面日子最大的。这一页全是旧日子时（一口气同步来很多），更晚的一天还在后面几页里，这里就认不出来。
     async function backToLatest() {
         closePop(false);
         if (prefs.order === 'desc') {
@@ -529,9 +533,10 @@
             let cursor = null;
             do {
                 const page = await ask({
-                    character: viewing, role: dayRole, order: 'desc', limit: 1, cursor: cursor,
+                    character: viewing, role: dayRole, order: 'desc', limit: DAY_PAGE_LIMIT, cursor: cursor,
                 }, mine.controller.signal);
-                if (page.rows.length) day = dayKeyOf(page.rows[0]);
+                // 日子是「年-月-日」的写法，排在最后的就是最大的；没有日子的是空的，排在最前
+                day = page.rows.map(dayKeyOf).sort().pop() || '';
                 cursor = page.cursor;
             } while (!day && cursor !== null);
             if (jump !== mine) return;
@@ -823,8 +828,10 @@
     }
 
     function renderTocDay(day, opensMonth) {
-        const rows = feed.days.get(day);
-        // 还没取全的那一天先不写句数
+        // 还没取全的那一天先不写句数。存的先后和日子对不上的时候（feed.mixed），单独取全过的才算数：
+        // 补取没成的那一天，手上的几句不是全部
+        const whole = !feed.mixed || !day || feed.whole.has(day);
+        const rows = whole ? feed.days.get(day) : null;
         const count = rows ? String(rows.length) : '';
         return el('button', {
             type: 'button',
@@ -915,13 +922,18 @@
         if (!away) return;
         // 名字要单独一个样子，所以先拿一个记号占着它的位置，再从那里切开
         const pieces = htr('viewingOther', '现在翻的是 {{name}} 的', { name: '\u0001' }).split('\u0001');
+        // 每翻回来一批日子都会走到这里：要写的没变就不重画，键盘正停在「回到」那一颗上
+        const back = htr('backToCharacter', '回到{{name}}', { name: pageCharacter });
+        const said = JSON.stringify([viewing, pieces, back]);
+        if (refs.otherSaid === said) return;
+        refs.otherSaid = said;
         refs.other.replaceChildren(
             el('span', {}, [
                 el('span', { className: 'history-other-word', textContent: pieces[0] }),
                 el('b', { textContent: viewing }),
                 el('span', { className: 'history-other-word', textContent: pieces[1] || '' }),
             ]),
-            link(htr('backToCharacter', '回到{{name}}', { name: pageCharacter }), backToPageCharacter)
+            link(back, backToPageCharacter)
         );
     }
 
@@ -1083,6 +1095,8 @@
         // 第一条还没读出来过：没有原来那一段可留，先摆三颗星
         const keepOld = waiting && refs.contextRows.childElementCount > 0;
         refs.context.classList.toggle('is-waiting', keepOld);
+        // 屏上还是上一条的那一天，点下去去的却是新点的这一条的：对上了再让点
+        refs.contextWhole.disabled = keepOld;
         if (!keepOld) {
             refs.contextDay.textContent = dayLabel(day);
             refs.contextWhole.hidden = !day;
@@ -1286,8 +1300,14 @@
         );
     }
 
+    // 每来一批结果都会走到这里。选项没变就不重设：重设会收起正打开着的列表，键盘停在里面的位置也跟着没了
+    const shownOptions = new WeakMap();
     function setOptions(select, options, value) {
-        select.setOptions(options.map(function (pair) { return { value: pair[0], label: pair[1] }; }));
+        const signature = JSON.stringify(options);
+        if (shownOptions.get(select) !== signature) {
+            shownOptions.set(select, signature);
+            select.setOptions(options.map(function (pair) { return { value: pair[0], label: pair[1] }; }));
+        }
         select.setValue(value);
     }
 

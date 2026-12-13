@@ -97,7 +97,7 @@
         const recompute = byId('memory-habitual-recompute');
         const retry = byId('memory-habitual-retry');
         Array.from(document.querySelectorAll('#memory-insights-panel [data-habitual-action]'))
-            .concat(recompute || [])
+            .concat(recompute || [], retry || [])
             .forEach(function (button) {
                 // Going dead under the focus: its row keeps the focus, or else the page it is on does,
                 // so that Esc and Tab still belong to the sheet.

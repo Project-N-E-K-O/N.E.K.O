@@ -3045,6 +3045,7 @@
         "storageConfirmRestart": "確認並重新啟動",
         "storagePreflightRequired": "請先完成預檢",
         "storageRestartStarting": "正在準備重新啟動...",
+        "storageRestartSlow": "重新啟動請求還沒有回應，可以先關掉這個彈窗，請求通過後會照常重新啟動",
         "storageRestartInitiated": "已請求重新啟動。應用程式即將進入維護狀態，請等待重新啟動完成。",
         "storageRestartFailed": "重新啟動請求失敗",
         "visit": {

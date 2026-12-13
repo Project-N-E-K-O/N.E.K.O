@@ -3045,6 +3045,7 @@
         "storageConfirmRestart": "Confirmar e reiniciar",
         "storagePreflightRequired": "Execute a pré-verificação primeiro",
         "storageRestartStarting": "Preparando o reinício...",
+        "storageRestartSlow": "O pedido de reinício ainda não teve resposta; você pode fechar esta caixa de diálogo e o app reiniciará assim que o pedido for aceito",
         "storageRestartInitiated": "Reinício solicitado. O app entrará em manutenção; aguarde o reinício terminar.",
         "storageRestartFailed": "Falha ao solicitar reinício",
         "visit": {

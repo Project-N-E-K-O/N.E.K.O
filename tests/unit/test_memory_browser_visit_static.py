@@ -251,8 +251,12 @@ def test_rendering_never_interpolates_peer_uid_only_short_id():
     assert "visitPeerLabel(peer)" in function_body("renderVisitPeerRow")
     assert "visitPeerLabel(peer)" in function_body("renderVisitBlockRow")
     assert "item.peer_short_code" in function_body("renderVisitHistoryRow")
-    # peer_uid appears only in: list filtering and request bodies for forgetting or blocking this person
-    allowed = {"loadVisitPeers", "submitVisitForget", "submitVisitBlock"}
+    # peer_uid appears only in: list filtering, request bodies for forgetting or blocking this person, and the map that
+    # gives each person a number for this page. Only that number is written out, as the key the focus is found again by.
+    assert function_body("visitPeerFocusKey").rstrip().endswith(
+        "return String(visitPeerNumbers.get(peer.peer_uid));\n    }"
+    )
+    allowed = {"loadVisitPeers", "submitVisitForget", "submitVisitBlock", "visitPeerFocusKey"}
     for match in re.finditer(r"peer_uid", section):
         line_start = section.rfind("\n", 0, match.start()) + 1
         line = section[line_start: section.find("\n", match.start())]
@@ -275,8 +279,8 @@ def test_forget_and_block_request_bodies_take_the_row_peer_uid():
     actions = function_body("renderVisitPeerActions")
     assert "requestVisitForgetPerson(peer);" in actions
     assert "if (blocked) submitVisitBlock(peer, false);\n                else requestVisitBlock(peer);" in actions
-    assert "renderVisitPeerActions(peer, index)" in function_body("renderVisitPeerDetails")
-    assert "renderVisitPeerDetails(peer, index)" in function_body("renderVisitPeerRow")
+    assert "renderVisitPeerActions(peer)" in function_body("renderVisitPeerDetails")
+    assert "renderVisitPeerDetails(peer)" in function_body("renderVisitPeerRow")
     # The block list only lifts blocks
     block_row = function_body("renderVisitBlockRow")
     assert "submitVisitBlock(peer, false);" in block_row

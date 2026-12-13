@@ -3045,6 +3045,7 @@
         "storageConfirmRestart": "Confirm and Restart",
         "storagePreflightRequired": "Please run preflight first",
         "storageRestartStarting": "Preparing to restart...",
+        "storageRestartSlow": "No answer to the restart request yet; you can close this dialog, and the app will still restart once the request goes through",
         "storageRestartInitiated": "Restart requested. The app will enter maintenance mode; please wait for the restart to finish.",
         "storageRestartFailed": "Restart request failed",
         "visit": {

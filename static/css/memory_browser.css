@@ -45,6 +45,21 @@
     margin: 0;
 }
 
+/* 列表的位置上写着的一句话：加载中、没有文件、没读出来、存储位置还没就绪 */
+.memory-role-note {
+    padding: var(--nk-s-2);
+    color: var(--nk-ink-3);
+    line-height: 1.5;
+}
+
+.memory-role-note.is-error {
+    color: var(--nk-danger);
+}
+
+.memory-role-note.is-limited {
+    color: var(--nk-primary-ink);
+}
+
 /* 记忆库列表项 - 胶囊形状按钮 */
 .cat-btn {
     position: relative;
