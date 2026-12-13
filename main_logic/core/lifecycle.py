@@ -4443,6 +4443,7 @@ class LifecycleMixin:
                             self.session = None
                             self.message_handler_task = None
                             self.is_active = False
+                            self.session_ready = False
                             if isinstance(exc, TimeoutError):
                                 if self.input_mode == "audio":
                                     timed_out_audio_generation = self._session_generation

@@ -272,6 +272,7 @@ async def test_unticketed_swap_releases_lock_without_abandoning_slow_close(monke
     mgr.input_mode = "text" if stalled in ("old", "replacement") else "audio"
     mgr.is_hot_swap_imminent = True
     mgr.is_active = True
+    mgr.session_ready = True
     mgr.send_status = AsyncMock()
     mgr.send_session_ended_by_server = AsyncMock()
     started = asyncio.Event()
@@ -285,6 +286,7 @@ async def test_unticketed_swap_releases_lock_without_abandoning_slow_close(monke
         if stalled == "audio_takeover":
             mgr.session = winner
             mgr.is_active = True
+            mgr.session_ready = True
             mgr.message_handler_task = winner_listener
         if stalled in ("audio_asr_timeout", "audio_asr_cancelled"):
             asr_started.set()
@@ -339,8 +341,17 @@ async def test_unticketed_swap_releases_lock_without_abandoning_slow_close(monke
         if stalled in ("old", "old_cancelled", "audio", "audio_asr_timeout"):
             assert mgr.session is None and not mgr.is_active
             assert replacement.closed
+            # The first text starts a session. A second text can arrive before
+            # runtime configuration finishes and resets the input state.
+            mgr._starting_session_count = 1
+            mgr.input_cache_lock = asyncio.Lock()
+            mgr.pending_input_data = []
+            mgr.last_user_engagement_time = None
+            await mgr.stream_data({"input_type": "text", "data": "second input"})
+            assert [item["data"] for item in mgr.pending_input_data] == ["second input"]
         else:
             assert mgr.session is winner and mgr.message_handler_task is winner_listener
+            assert mgr.session_ready
             mgr.send_status.assert_not_awaited()
         release.set()
         await asyncio.wait_for(asyncio.shield(record.close_task), timeout=2)
