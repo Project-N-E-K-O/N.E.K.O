@@ -265,25 +265,6 @@ html #chat-container {
   background: rgba(74, 163, 223, 0.7);
 }
 
-/* ===== 暗色模式：旧输入框（如果使用） ===== */
-[data-theme="dark"] #userInput {
-  background: #2d2d2d;
-  color: #e0e0e0;
-  border-color: #777;
-}
-
-[data-theme="dark"] #sendButton {
-  background: #2a7bc4;
-}
-
-[data-theme="dark"] #sendButton:active {
-  background: #3590d9;
-}
-
-[data-theme="dark"] #sendButton:disabled {
-  background: #3a4a5a;
-}
-
 /* ===== 暗色模式：提示框 ===== */
 [data-theme="dark"] #chat-tooltip {
   background: rgba(42, 123, 196, 0.92);
@@ -292,15 +273,6 @@ html #chat-container {
 
 [data-theme="dark"] #chat-tooltip::after {
   border-bottom: 8px solid rgba(42, 123, 196, 0.92);
-}
-
-/* ===== 暗色模式：字幕切换 ===== */
-[data-theme="dark"] .subtitle-toggle-label {
-  color: #e0e0e0;
-}
-
-[data-theme="dark"] .subtitle-toggle-indicator {
-  border-color: #777;
 }
 
 /* ===== 暗色模式：字幕显示区域 ===== */
@@ -383,11 +355,6 @@ html #chat-container {
   filter: brightness(0.82);
 }
 
-/* 通过排除类或没有匹配的 UI 图标（如 .screenshot-thumbnail img 和 #chat-header img）将保持原图亮度 */
-[data-theme="dark"] img.no-dim {
-  filter: none !important;
-}
-
 /* ===== 暗色模式：Status Toast ===== */
 [data-theme="dark"] #status-toast {
   /* Toast 保持原有样式，仅微调 */
@@ -407,8 +374,7 @@ html #chat-container {
 }
 
 [data-theme="dark"] .btn:focus-visible,
-[data-theme="dark"] .close-btn:focus-visible,
-[data-theme="dark"] .model-header:focus-visible {
+[data-theme="dark"] .close-btn:focus-visible {
   outline: 2px solid #4aa3df;
 }
 
@@ -421,9 +387,6 @@ html #chat-container {
 }
 
 [data-theme="dark"] .modal-dialog,
-[data-theme="dark"] .modal-content,
-[data-theme="dark"] .dialog-content,
-[data-theme="dark"] .neko-dialog-content,
 [data-theme="dark"] .neko-dialog {
   background: var(--nts-modal-bg, #2d2d2d);
   color: var(--nts-modal-text, #e0e0e0);
@@ -436,28 +399,21 @@ html #chat-container {
   border-color: rgba(255, 255, 255, 0.1);
 }
 
-[data-theme="dark"] .modal-title,
-[data-theme="dark"] .dialog-title,
-[data-theme="dark"] .neko-dialog-title {
+[data-theme="dark"] .modal-title {
   color: var(--nts-modal-text, #ffffff);
 }
 
-[data-theme="dark"] .modal-body,
-[data-theme="dark"] .dialog-body {
+[data-theme="dark"] .modal-body {
   color: var(--nts-modal-text, #e0e0e0);
 }
 
-[data-theme="dark"] .modal-input,
-[data-theme="dark"] .dialog-input,
-[data-theme="dark"] .neko-dialog-input {
+[data-theme="dark"] .modal-input {
   background: #1a1a1a;
   color: #e0e0e0;
   border-color: #777;
 }
 
-[data-theme="dark"] .modal-input:focus,
-[data-theme="dark"] .dialog-input:focus,
-[data-theme="dark"] .neko-dialog-input:focus {
+[data-theme="dark"] .modal-input:focus {
   border-color: #4aa3df;
   box-shadow: 0 0 0 3px rgba(74, 163, 223, 0.15);
 }
@@ -489,34 +445,9 @@ html #chat-container {
   background: #e53935;
 }
 
-/* model_manager.css 中 .modal-header h3 设置了 color: #333（特异性 0,1,1），
-   .modal-content 的 color: #e0e0e0 通过继承被它覆盖，需显式提亮。 */
+/* common_dialogs.js 的弹窗标题是 h3，这里显式提亮，不靠继承 */
 [data-theme="dark"] .modal-header h3 {
   color: #ffffff;
-}
-
-[data-theme="dark"] .modal-close {
-  color: #b0b0b0;
-}
-
-[data-theme="dark"] .modal-close:hover {
-  color: #ffffff;
-}
-
-/* "Delete Imported Models" 弹窗内列表区与提示语 */
-[data-theme="dark"] .model-list-container {
-  background: #1e1e1e;
-  border-color: #3a3a3a;
-}
-
-[data-theme="dark"] .empty-message {
-  color: #b0b0b0;
-}
-
-/* 红色警告条：暗色下用更深的红色背景，文字保持红色保留语义 */
-[data-theme="dark"] .delete-warning {
-  background: rgba(220, 53, 69, 0.15);
-  color: #ff6b6b;
 }
 
 /* ===== 暗色模式：Live2D/VRM 浮动按钮弹出框（安全兜底） ===== */
@@ -563,52 +494,7 @@ html #chat-container {
 /* 屏幕源缩略图/占位符已通过 CSS 变量（--neko-popup-separator,
    --neko-screen-placeholder-bg）自动适配暗色模式，无需属性选择器兜底 */
 
-/* ===== 暗色模式：Live2D UI 按钮面板 ===== */
-[data-theme="dark"] .live2d-buttons-container,
-[data-theme="dark"] .button-panel {
-  background: rgba(30, 30, 30, 0.8);
-  backdrop-filter: saturate(180%) blur(20px);
-  border-color: rgba(255, 255, 255, 0.08);
-}
-
-[data-theme="dark"] .live2d-btn,
-[data-theme="dark"] .panel-btn,
-[data-theme="dark"] .action-btn {
-  background: rgba(45, 45, 45, 0.9);
-  color: #e0e0e0;
-  border-color: rgba(255, 255, 255, 0.1);
-}
-
-[data-theme="dark"] .live2d-btn:hover,
-[data-theme="dark"] .panel-btn:hover,
-[data-theme="dark"] .action-btn:hover {
-  background: rgba(60, 60, 60, 0.9);
-}
-
-/* ===== 暗色模式：HUD（成就系统等） ===== */
-[data-theme="dark"] .hud-container,
-[data-theme="dark"] .achievement-popup {
-  background: rgba(30, 30, 30, 0.9);
-  border-color: rgba(255, 255, 255, 0.1);
-  color: #e0e0e0;
-}
-
-/* ===== 暗色模式：弹出窗口 ===== */
-[data-theme="dark"] .popup-window,
-[data-theme="dark"] .popup-content {
-  background: #2d2d2d;
-  color: #e0e0e0;
-  border-color: rgba(255, 255, 255, 0.1);
-}
-
-/* ===== 暗色模式：Agent任务面板 =====
-   任务悬浮窗（#agent-task-hud）不在这里：它的两个主题都在 static/css/agent-task-hud.css，只用样式库的变量 */
-[data-theme="dark"] .agent-task-panel {
-  background: var(--neko-popup-bg) !important;
-  border-color: rgba(255, 255, 255, 0.1) !important;
-  color: var(--neko-popup-text) !important;
-  box-shadow: var(--neko-popup-shadow) !important;
-}
+/* 任务悬浮窗（#agent-task-hud）不在这里：它的两个主题都在 static/css/agent-task-hud.css，只用样式库的变量 */
 
 [data-theme="dark"] #neko-tutorial-skip-btn{
   color: #b1b1b1 ;
@@ -660,9 +546,9 @@ html[data-theme="dark"].subtitle-window-host body.subtitle-window-host {
 }
 
 /* ===========================================================
-   子页面通用暗色模式覆盖
-   适用于 character_card_manager, model_manager, voice_clone,
-   vrm_emotion_manager, live2d_emotion_manager 等
+   原「子页面通用暗色模式覆盖」留下的通用规则
+   各子页面已改用共享样式库，不再加载本文件；现在加载它的只有
+   index.html、chat.html、agenthud.html 和聊天导出预览。
    =========================================================== */
 
 /* ===== 子页面：CSS 变量覆盖 ===== */
@@ -680,11 +566,6 @@ html[data-theme="dark"].subtitle-window-host body.subtitle-window-host {
   background: linear-gradient(to right, #1880aa, #0a3585);
 }
 
-[data-theme="dark"] .container-content {
-  background: #1e1e1e;
-  color: #e0e0e0;
-}
-
 /* ===== 子页面：关闭按钮 ===== */
 [data-theme="dark"] .close-btn {
   color: #fff;
@@ -694,159 +575,12 @@ html[data-theme="dark"].subtitle-window-host body.subtitle-window-host {
   background: rgba(255, 255, 255, 0.15);
 }
 
-/* ===== 子页面：表单字段行 ===== */
-[data-theme="dark"] .field-row {
-  background: transparent;
-}
-
-[data-theme="dark"] .field-row:focus-within {
-  border-color: #4aa3df;
-}
-
-[data-theme="dark"] .field-row input,
-[data-theme="dark"] .field-row textarea,
-[data-theme="dark"] .field-row select {
-  background: #2d2d2d;
-  color: #e0e0e0;
-  border-color: #444;
-}
-
-[data-theme="dark"] .field-row input:focus,
-[data-theme="dark"] .field-row textarea:focus,
-[data-theme="dark"] .field-row select:focus {
-  border-color: #4aa3df;
-  box-shadow: 0 0 0 3px rgba(74, 163, 223, 0.15);
-}
-
-[data-theme="dark"] .field-row input:disabled,
-[data-theme="dark"] .field-row select:disabled {
-  background: #1a1a1a;
-  color: #666;
-  border-color: #333;
-}
-
-[data-theme="dark"] .field-row input::placeholder,
-[data-theme="dark"] .field-row textarea::placeholder {
-  color: #999;
-}
-
-/* voice_id 音色下拉菜单暗色适配 */
-[data-theme="dark"] .field-row select[name="voice_id"] {
-  background: #2d2d2d !important;
-  color: #e0e0e0 !important;
-}
-
-[data-theme="dark"] .field-row select option,
-[data-theme="dark"] .field-row select optgroup {
-  background: #2d2d2d;
-  color: #e0e0e0;
-}
-
-[data-theme="dark"] .field-row select option:checked {
-  background: #3a5a6e;
-  color: #fff;
-}
-
-[data-theme="dark"] .field-row select optgroup {
-  font-style: normal;
-  color: #4aa3df;
-}
-
-/* 角色面板音色自定义下拉暗色适配 */
-[data-theme="dark"] .catgirl-panel-right .voice-select-header {
-  color: #e6edf3;
-}
-
-[data-theme="dark"] .catgirl-panel-right .voice-select-header::after {
-  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 12 12'%3E%3Cpath fill='%238dd1ff' d='M6 9L1 4h10z'/%3E%3C/svg%3E");
-}
-
-[data-theme="dark"] .catgirl-panel-right .voice-select-options {
-  background: #252525 !important;
-  border-color: #3a5a6e !important;
-  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.5) !important;
-  scrollbar-color: rgba(74, 163, 223, 0.55) #1e1e1e !important;
-}
-
-[data-theme="dark"] .catgirl-panel-right .voice-select-options::-webkit-scrollbar-track {
-  background: #1e1e1e !important;
-}
-
-[data-theme="dark"] .catgirl-panel-right .voice-select-options::-webkit-scrollbar-thumb {
-  background: rgba(74, 163, 223, 0.55) !important;
-}
-
-[data-theme="dark"] .catgirl-panel-right .voice-select-options::-webkit-scrollbar-thumb:hover {
-  background: rgba(74, 163, 223, 0.8) !important;
-}
-
-[data-theme="dark"] .catgirl-panel-right .voice-select-option {
-  color: #e0e0e0;
-}
-
-[data-theme="dark"] .catgirl-panel-right .voice-select-option:not(.disabled):hover,
-[data-theme="dark"] .catgirl-panel-right .voice-select-option:not(.disabled):focus {
-  background: rgba(74, 163, 223, 0.18);
-  color: #f5fbff;
-}
-
-[data-theme="dark"] .catgirl-panel-right .voice-select-option.selected {
-  background: rgba(74, 163, 223, 0.25);
-  color: #8dd1ff;
-}
-
-[data-theme="dark"] .catgirl-panel-right .voice-select-option.disabled {
-  color: #7a8da3;
-}
-
-[data-theme="dark"] .catgirl-panel-right .voice-select-group-label {
-  color: #8dd1ff;
-}
-
-[data-theme="dark"] .field-row label {
-  color: #4aa3df;
-}
-
-/* ===== 子页面：卡片 ===== */
-[data-theme="dark"] .master-card,
-[data-theme="dark"] .catgirl-card,
-[data-theme="dark"] .catgirl-block,
-[data-theme="dark"] .catgirl-details,
-[data-theme="dark"] .catgirl-header {
-  background: #252525;
-  border-color: #3a5a6e;
-}
-
 /* ===== 子页面：标题和标签文字 ===== */
-[data-theme="dark"] .master-section-title,
-[data-theme="dark"] .catgirl-title,
-[data-theme="dark"] .tips,
-[data-theme="dark"] .catgirl-expand {
+[data-theme="dark"] .tips {
   color: #4aa3df;
 }
 
 [data-theme="dark"] .optional {
-  color: #888;
-}
-
-/* ===== 子页面：折叠面板 ===== */
-[data-theme="dark"] .fold-content {
-  background: #2d2d2d;
-  border-color: #3a5a6e;
-}
-
-[data-theme="dark"] .system-prompt-fold.open {
-  background: #252525;
-  border-color: #444;
-}
-
-[data-theme="dark"] .system-prompt-fold textarea {
-  color: #aaa;
-  border-color: #444;
-  background: #2d2d2d;
-}
-
-[data-theme="dark"] .system-prompt-fold .fold-toggle {
   color: #888;
 }
 
@@ -901,13 +635,6 @@ html[data-theme="dark"].subtitle-window-host body.subtitle-window-host {
   border-color: #1565c0;
 }
 
-/* readonly 自动填充态，避免在暗色下出现浅灰条 */
-[data-theme="dark"] .field-row input[readonly] {
-  background: #1a1a1a;
-  color: #888;
-  border-color: #3a3a3a;
-}
-
 /* ===== 子页面：切换开关 ===== */
 [data-theme="dark"] .slider {
   background-color: #555;
@@ -915,64 +642,6 @@ html[data-theme="dark"].subtitle-window-host body.subtitle-window-host {
 
 [data-theme="dark"] input:checked+.slider {
   background-color: #2a7bc4;
-}
-
-/* ===== 子页面：当前角色栏 ===== */
-[data-theme="dark"] .current-catgirl-bar {
-  background: #2a7bc4;
-  color: #fff;
-}
-
-/* ===== 子页面：角色管理 - 隐藏猫娘区域 =====
-   背景/边框：rgba(74,163,223,*) 在 #1e1e1e 上为装饰性元素，符合 WCAG 1.4.11 非 UI 组件豁免；
-   文字 #5cb8f0 在 #252525 上 ≈7.2:1，符合 WCAG AA/AAA；
-   按钮白字在 #2a7bc4 上 ≈4.6:1，符合 WCAG AA。 */
-[data-theme="dark"] #hidden-catgirl-area {
-  background: rgba(74, 163, 223, 0.06);
-  border-color: rgba(74, 163, 223, 0.4);
-}
-
-[data-theme="dark"] .hidden-catgirl-header,
-[data-theme="dark"] .hidden-catgirl-arrow {
-  color: #5cb8f0;
-}
-
-[data-theme="dark"] .hidden-catgirl-item {
-  background: #252525;
-  border-color: #3a5a6e;
-}
-
-[data-theme="dark"] .hidden-catgirl-item .catgirl-name {
-  color: #5cb8f0;
-}
-
-[data-theme="dark"] .hidden-catgirl-item:hover {
-  box-shadow: 0 8px 20px rgba(74, 163, 223, 0.3);
-}
-
-/* 提升特异性以覆盖 chara_manager.css 中的 .hidden-catgirl-item .btn.sm.unhide */
-[data-theme="dark"] .hidden-catgirl-item .btn.sm.unhide {
-  background: #2a7bc4;
-}
-
-[data-theme="dark"] .hidden-catgirl-item .btn.sm.unhide:hover {
-  background: #3590d9;
-}
-
-/* ===== 子页面：当前选中猫娘卡片（current）暗色覆盖 =====
-   chara_manager.css 中 .catgirl-block.current 及其子元素 (.catgirl-header / .catgirl-details)
-   设了 background: #E0FFFF（浅青）。复合选择器特异性高于 [data-theme="dark"] .catgirl-header，
-   需在此显式覆盖。
-   #1a3a4d 与默认卡片 #252525 区分明显（保留"当前"语义），同时不刺眼；
-   蓝色文字 #4aa3df 在 #1a3a4d 上 ≈4.5:1，符合 WCAG AA。 */
-[data-theme="dark"] .catgirl-block.current,
-[data-theme="dark"] .catgirl-block.current .catgirl-header,
-[data-theme="dark"] .catgirl-block.current .catgirl-details {
-  background: #1a3a4d;
-}
-
-[data-theme="dark"] .catgirl-block.current {
-  border-color: #00CED1;
 }
 
 /* ===== 子页面：页面根背景（修复白色滚动条） =====
@@ -1008,110 +677,7 @@ html[data-theme="dark"].subtitle-window-host body.subtitle-window-host {
   scrollbar-color: rgba(74, 163, 223, 0.45) #1e1e1e;
 }
 
-/* ===== 子页面：Live2D/VRM 表情管理器 ===== */
-[data-theme="dark"] .emotion-card,
-[data-theme="dark"] .emotion-item {
-  background: #2d2d2d;
-  border-color: #444;
-  color: #e0e0e0;
-}
-
-[data-theme="dark"] .emotion-card:hover {
-  background: #383838;
-}
-
-[data-theme="dark"] .emotion-label {
-  color: #4aa3df;
-}
-
-/* ===== 子页面：Steam Workshop（黑夜模式与白天保持一致，不做覆盖） ===== */
-
-/* ===== 子页面：Voice Clone ===== */
-[data-theme="dark"] .voice-card,
-[data-theme="dark"] .voice-item {
-  background: #2d2d2d;
-  border-color: #444;
-  color: #e0e0e0;
-}
-
-[data-theme="dark"] .voice-card:hover {
-  background: #383838;
-}
-
-/* voice-list-container：通过 class 覆盖 */
-[data-theme="dark"] .voice-list-bg {
-  background: #1e1e1e;
-  border-color: #444;
-}
-
-[data-theme="dark"] .voice-list-item {
-  background: #2d2d2d;
-  border-color: #444;
-  color: #e0e0e0;
-}
-
-[data-theme="dark"] .voice-list-item:hover {
-  border-color: #3a9fd8;
-  box-shadow: 0 4px 12px rgba(58, 159, 216, 0.15);
-}
-
-[data-theme="dark"] .voice-name {
-  color: #3a9fd8;
-}
-
-[data-theme="dark"] .voice-id {
-  color: #b0b0b0;
-}
-
-[data-theme="dark"] .voice-date {
-  color: #999;
-}
-
-[data-theme="dark"] .voice-list-empty {
-  color: #999;
-}
-
-/* voice-list-container 内加载/分隔线等 JS 内联样式覆盖 */
-[data-theme="dark"] #voice-list-container>div[id="voice-list-loading"] {
-  color: #999 !important;
-}
-
-[data-theme="dark"] #voice-list-container>div[style*="border-top"] {
-  border-top-color: rgba(255, 255, 255, 0.15) !important;
-  color: rgba(255, 255, 255, 0.45) !important;
-}
-
-/* ===== 子页面：Model Manager ===== */
-[data-theme="dark"] .model-item,
-[data-theme="dark"] .model-card {
-  background: #2d2d2d;
-  border-color: #444;
-  color: #e0e0e0;
-}
-
-[data-theme="dark"] .model-item:hover,
-[data-theme="dark"] .model-card:hover {
-  background: #383838;
-}
-
-[data-theme="dark"] .model-item input:disabled ~ label {
-  color: #b0b0b0;
-}
-
-/* ===== 子页面：Live2D 参数编辑器 ===== */
-[data-theme="dark"] .parameter-group {
-  background: #2d2d2d;
-  border-color: #444;
-}
-
-[data-theme="dark"] .parameter-label {
-  color: #4aa3df;
-}
-
-[data-theme="dark"] .parameter-value {
-  color: #e0e0e0;
-}
-
+/* ===== 暗色模式：滑动条 ===== */
 [data-theme="dark"] input[type="range"] {
   -webkit-appearance: none;
   appearance: none;
@@ -1148,11 +714,6 @@ html[data-theme="dark"].subtitle-window-host body.subtitle-window-host {
   border: none;
 }
 
-/* ===== 链接文字随背景自适应 ===== */
-[data-theme="dark"] .live2d-link {
-  color: #5cb8f0;
-}
-
 /* ===== 子页面：图标亮度 ===== */
 [data-theme="dark"] .container-header img,
 [data-theme="dark"] .btn img {
@@ -1161,50 +722,14 @@ html[data-theme="dark"].subtitle-window-host body.subtitle-window-host {
 
 /* ===== 模型管理器：图片按钮暗色遮罩 ===== */
 /* 图片背景按钮无法直接随主题换色，暗色下用伪元素加一层低透明遮罩。 */
-[data-theme="dark"] #backToMainBtn,
-[data-theme="dark"] #upload-btn,
-[data-theme="dark"] #model-workshop-btn,
-[data-theme="dark"] #model-type-select-btn,
-[data-theme="dark"] #model-select-btn,
-[data-theme="dark"] #live2d-model-select-btn,
-[data-theme="dark"] #motion-select-btn,
-[data-theme="dark"] #expression-select-btn,
-[data-theme="dark"] #persistent-expression-select-btn,
-[data-theme="dark"] #vrm-model-select-btn,
-[data-theme="dark"] #vrm-animation-select-btn,
-[data-theme="dark"] #vrm-expression-select-btn,
-[data-theme="dark"] #mmd-model-select-btn,
-[data-theme="dark"] #mmd-animation-select-btn,
-[data-theme="dark"] #upload-mmd-animation-btn,
-[data-theme="dark"] #parameter-editor-btn,
 [data-theme="dark"] #touch-anim-btn,
-[data-theme="dark"] #save-position-btn,
-[data-theme="dark"] #emotion-config-btn,
-[data-theme="dark"] #live3d-emotion-config-btn {
+[data-theme="dark"] #save-position-btn {
   position: relative;
   isolation: isolate;
 }
 
-[data-theme="dark"] #backToMainBtn::before,
-[data-theme="dark"] #upload-btn::before,
-[data-theme="dark"] #model-workshop-btn::before,
-[data-theme="dark"] #model-type-select-btn::before,
-[data-theme="dark"] #model-select-btn::before,
-[data-theme="dark"] #live2d-model-select-btn::before,
-[data-theme="dark"] #motion-select-btn::before,
-[data-theme="dark"] #expression-select-btn::before,
-[data-theme="dark"] #persistent-expression-select-btn::before,
-[data-theme="dark"] #vrm-model-select-btn::before,
-[data-theme="dark"] #vrm-animation-select-btn::before,
-[data-theme="dark"] #vrm-expression-select-btn::before,
-[data-theme="dark"] #mmd-model-select-btn::before,
-[data-theme="dark"] #mmd-animation-select-btn::before,
-[data-theme="dark"] #upload-mmd-animation-btn::before,
-[data-theme="dark"] #parameter-editor-btn::before,
 [data-theme="dark"] #touch-anim-btn::before,
-[data-theme="dark"] #save-position-btn::before,
-[data-theme="dark"] #emotion-config-btn::before,
-[data-theme="dark"] #live3d-emotion-config-btn::before {
+[data-theme="dark"] #save-position-btn::before {
   content: "";
   position: absolute;
   inset: 0;
@@ -1219,104 +744,19 @@ html[data-theme="dark"].subtitle-window-host body.subtitle-window-host {
     inset 0 -12px 18px rgba(0, 0, 0, 0.22);
 }
 
-[data-theme="dark"] #backToMainBtn:hover:not(:disabled)::before,
-[data-theme="dark"] #upload-btn:hover:not(:disabled)::before,
-[data-theme="dark"] #model-workshop-btn:hover:not(:disabled)::before,
-[data-theme="dark"] #model-type-select-btn:hover:not(:disabled)::before,
-[data-theme="dark"] #model-select-btn:hover:not(:disabled)::before,
-[data-theme="dark"] #live2d-model-select-btn:hover:not(:disabled)::before,
-[data-theme="dark"] #motion-select-btn:hover:not(:disabled)::before,
-[data-theme="dark"] #expression-select-btn:hover:not(:disabled)::before,
-[data-theme="dark"] #persistent-expression-select-btn:hover:not(:disabled)::before,
-[data-theme="dark"] #vrm-model-select-btn:hover:not(:disabled)::before,
-[data-theme="dark"] #vrm-animation-select-btn:hover:not(:disabled)::before,
-[data-theme="dark"] #vrm-expression-select-btn:hover:not(:disabled)::before,
-[data-theme="dark"] #mmd-model-select-btn:hover:not(:disabled)::before,
-[data-theme="dark"] #mmd-animation-select-btn:hover:not(:disabled)::before,
-[data-theme="dark"] #upload-mmd-animation-btn:hover:not(:disabled)::before,
-[data-theme="dark"] #parameter-editor-btn:hover:not(:disabled)::before,
 [data-theme="dark"] #touch-anim-btn:hover:not(:disabled)::before,
-[data-theme="dark"] #save-position-btn:hover:not(:disabled)::before,
-[data-theme="dark"] #emotion-config-btn:hover:not(:disabled)::before,
-[data-theme="dark"] #live3d-emotion-config-btn:hover:not(:disabled)::before {
+[data-theme="dark"] #save-position-btn:hover:not(:disabled)::before {
   background:
     linear-gradient(180deg, rgba(9, 22, 40, 0.28), rgba(4, 12, 24, 0.42)),
     linear-gradient(135deg, rgba(93, 184, 240, 0.2), rgba(0, 0, 0, 0));
 }
 
-/* 纯图片小按钮不套矩形遮罩，避免盖住透明 PNG 外沿。 */
-[data-theme="dark"] #delete-model-btn img,
-[data-theme="dark"] #pngtuber-resource-action img,
-[data-theme="dark"] #delete-mmd-model-btn img,
-[data-theme="dark"] #delete-mmd-animation-btn img,
-[data-theme="dark"] #play-motion-btn img,
-[data-theme="dark"] #play-expression-btn img,
-[data-theme="dark"] #play-vrm-animation-btn img,
-[data-theme="dark"] #play-mmd-animation-btn img,
-[data-theme="dark"] #trigger-vrm-expression-btn img {
-  filter: brightness(0.72) saturate(0.9) contrast(1.06) !important;
-}
-
-/* 保存设置、情感配置按钮 — 背景图和样式不被暗色模式覆盖 */
-[data-theme="dark"] #save-position-btn,
-[data-theme="dark"] #emotion-config-btn,
-[data-theme="dark"] #live3d-emotion-config-btn {
+/* 保存设置按钮 — 背景图和样式不被暗色模式覆盖 */
+[data-theme="dark"] #save-position-btn {
   background: url('/static/icons/bar_bg_1.png') center center / 100% 100% no-repeat !important;
   background-color: transparent !important;
   filter: none !important;
   opacity: 1 !important;
-}
-
-/* ===== 模型管理器（角色模型/Chara Appearance）：左侧 Sidebar 暗色适配 =====
-   原本的玻璃面板使用 rgba(255,255,255,0.5) 在暗色背景上显得过白，
-   常驻表情列表的 #fff 背景与列表项的浅蓝渐变在暗色模式下也很刺眼。
-   下方颜色基于 #1e1e1e 页面 / #252525 卡片的整体暗色基调。 */
-[data-theme="dark"] #sidebar.mode-live2d .sidebar-controls::before,
-[data-theme="dark"] #sidebar.mode-vrm .sidebar-controls::before {
-  background: rgba(30, 30, 30, 0.6);
-  border-color: rgba(74, 163, 223, 0.4);
-}
-
-/* 常驻表情列表容器 */
-[data-theme="dark"] #persistent-list {
-  background: #252525;
-  border-color: #3a5a6e;
-  scrollbar-color: rgba(74, 163, 223, 0.55) #1e1e1e;
-}
-
-/* 常驻表情列表项：深色蓝绿渐变；文字 #5cb8f0 在 #1d3a4d 上 ≈6:1，符合 WCAG AA */
-[data-theme="dark"] .persistent-item {
-  background: linear-gradient(135deg, rgba(58, 159, 216, 0.18), rgba(58, 159, 216, 0.1));
-  border-color: rgba(74, 163, 223, 0.35);
-  color: #cfdce6;
-}
-
-[data-theme="dark"] .persistent-item:hover {
-  background: linear-gradient(135deg, rgba(74, 163, 223, 0.32), rgba(74, 163, 223, 0.2));
-  border-color: rgba(74, 163, 223, 0.6);
-  box-shadow: 0 6px 12px rgba(0, 0, 0, 0.4), 0 2px 4px rgba(74, 163, 223, 0.2);
-}
-
-/* 常驻表情删除按钮在暗色下保持红色但稍微调亮以保证可识别 */
-[data-theme="dark"] .persistent-delete-btn {
-  background: #c62828;
-}
-
-[data-theme="dark"] .persistent-delete-btn:hover {
-  background: #d32f2f;
-}
-
-/* 常驻表情列表滚动条 */
-[data-theme="dark"] #persistent-list::-webkit-scrollbar-track {
-  background: #1e1e1e;
-}
-
-[data-theme="dark"] #persistent-list::-webkit-scrollbar-thumb {
-  background: rgba(74, 163, 223, 0.5);
-}
-
-[data-theme="dark"] #persistent-list::-webkit-scrollbar-thumb:hover {
-  background: rgba(74, 163, 223, 0.75);
 }
 
 /* Sidebar 滚动条（外层按钮容器）调整为暗色基调 */
@@ -1334,79 +774,6 @@ html[data-theme="dark"].subtitle-window-host body.subtitle-window-host {
 
 [data-theme="dark"] #sidebar::-webkit-scrollbar-thumb:hover {
   background: rgba(74, 163, 223, 0.8);
-}
-
-/* 模型管理器页面 body 背景图在暗色模式下被前面的
-   body:not(.subtitle-web-host):not(.subtitle-window-host) { background: #1e1e1e }
-   规则覆盖，移除浅色背景图。 */
-
-/* ===== 模型管理器：所有模型/动作/表情下拉菜单 =====
-   原浅色容器渐变 + dropdown_item_hover_bg.png 白色药丸悬停在暗色下太刺眼。
-   覆盖容器为暗色，悬停 background-image 替换为蓝色渐变。
-   文字 #40C5F1/#22b3ff 在 #1e1e1e 上 ≈4.7:1，符合 WCAG AA。 */
-[data-theme="dark"] .model-type-dropdown,
-[data-theme="dark"] .live2d-model-dropdown,
-[data-theme="dark"] .motion-dropdown,
-[data-theme="dark"] .expression-dropdown,
-[data-theme="dark"] .vrm-model-dropdown,
-[data-theme="dark"] .vrm-animation-dropdown,
-[data-theme="dark"] .vrm-expression-dropdown,
-[data-theme="dark"] .mmd-animation-dropdown,
-[data-theme="dark"] .persistent-expression-dropdown {
-  background: linear-gradient(to bottom, rgba(30, 30, 30, 0.92), rgba(40, 40, 40, 0.88));
-  border-color: rgba(74, 163, 223, 0.45);
-  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.5);
-}
-
-/* 悬停：用 CSS 渐变药丸取代白色 PNG 背景，保持 100% auto 拉伸特性 */
-[data-theme="dark"] .model-type-dropdown .dropdown-item:hover,
-[data-theme="dark"] .live2d-model-dropdown .dropdown-item:hover,
-[data-theme="dark"] .motion-dropdown .dropdown-item:hover,
-[data-theme="dark"] .expression-dropdown .dropdown-item:hover,
-[data-theme="dark"] .vrm-model-dropdown .dropdown-item:hover,
-[data-theme="dark"] .vrm-animation-dropdown .dropdown-item:hover,
-[data-theme="dark"] .vrm-expression-dropdown .dropdown-item:hover,
-[data-theme="dark"] .mmd-animation-dropdown .dropdown-item:hover,
-[data-theme="dark"] .persistent-expression-dropdown .dropdown-item:hover {
-  background-image: linear-gradient(135deg, rgba(74, 163, 223, 0.32), rgba(74, 163, 223, 0.18));
-}
-
-/* 各下拉菜单滚动条 */
-[data-theme="dark"] .model-type-dropdown::-webkit-scrollbar-track,
-[data-theme="dark"] .live2d-model-dropdown::-webkit-scrollbar-track,
-[data-theme="dark"] .motion-dropdown::-webkit-scrollbar-track,
-[data-theme="dark"] .expression-dropdown::-webkit-scrollbar-track,
-[data-theme="dark"] .vrm-model-dropdown::-webkit-scrollbar-track,
-[data-theme="dark"] .vrm-animation-dropdown::-webkit-scrollbar-track,
-[data-theme="dark"] .vrm-expression-dropdown::-webkit-scrollbar-track,
-[data-theme="dark"] .mmd-animation-dropdown::-webkit-scrollbar-track,
-[data-theme="dark"] .persistent-expression-dropdown::-webkit-scrollbar-track {
-  background: transparent;
-}
-
-[data-theme="dark"] .model-type-dropdown::-webkit-scrollbar-thumb,
-[data-theme="dark"] .live2d-model-dropdown::-webkit-scrollbar-thumb,
-[data-theme="dark"] .motion-dropdown::-webkit-scrollbar-thumb,
-[data-theme="dark"] .expression-dropdown::-webkit-scrollbar-thumb,
-[data-theme="dark"] .vrm-model-dropdown::-webkit-scrollbar-thumb,
-[data-theme="dark"] .vrm-animation-dropdown::-webkit-scrollbar-thumb,
-[data-theme="dark"] .vrm-expression-dropdown::-webkit-scrollbar-thumb,
-[data-theme="dark"] .mmd-animation-dropdown::-webkit-scrollbar-thumb,
-[data-theme="dark"] .persistent-expression-dropdown::-webkit-scrollbar-thumb {
-  background: rgba(74, 163, 223, 0.45);
-}
-
-/* Steam / VRM 角标在暗色下提亮以保证可见 */
-[data-theme="dark"] .steam-badge {
-  color: #5cb8f0;
-  background-color: rgba(74, 163, 223, 0.18);
-  border-color: rgba(74, 163, 223, 0.6);
-}
-
-[data-theme="dark"] .vrm-badge {
-  color: #c4b5fd;
-  background-color: rgba(167, 139, 250, 0.2);
-  border-color: rgba(167, 139, 250, 0.6);
 }
 
 /* ===== Touch Anim Config 对话框 =====
@@ -1578,118 +945,6 @@ html[data-theme="dark"].subtitle-window-host body.subtitle-window-host {
   color: #ff8a8a;
 }
 
-/* ===== Live2D 参数编辑器（Face Editor / Parameters） =====
-   参数列表卡片、搜索框、下拉框、参数项的暗色覆盖。
-   #reset-all-btn / #save-btn 使用图片背景，已在前面规则保持原样不被覆盖。 */
-[data-theme="dark"] .control-label {
-  color: #e0e0e0;
-}
-
-[data-theme="dark"] .control-select,
-[data-theme="dark"] .search-box {
-  background: #2d2d2d;
-  color: #e0e0e0;
-  border-color: #3a5a6e;
-}
-
-[data-theme="dark"] .control-select {
-  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 12 12'%3E%3Cpath fill='%235cb8f0' d='M6 9L1 4h10z'/%3E%3C/svg%3E");
-}
-
-[data-theme="dark"] .parameters-list-wrapper {
-  background: linear-gradient(135deg, rgba(29, 58, 77, 0.85), rgba(37, 37, 37, 0.95));
-  border-color: rgba(74, 163, 223, 0.5);
-  box-shadow:
-    0 0 20px rgba(0, 0, 0, 0.4),
-    inset 0 0 30px rgba(74, 163, 223, 0.08);
-}
-
-[data-theme="dark"] .parameters-list-wrapper::before {
-  background-image:
-    linear-gradient(0deg, transparent 48%, rgba(74, 163, 223, 0.18) 50%, transparent 52%),
-    linear-gradient(90deg, transparent 48%, rgba(74, 163, 223, 0.18) 50%, transparent 52%);
-}
-
-[data-theme="dark"] .parameters-list::-webkit-scrollbar-track {
-  background: rgba(30, 30, 30, 0.5);
-}
-
-[data-theme="dark"] .parameters-list::-webkit-scrollbar-thumb {
-  background: rgba(74, 163, 223, 0.5);
-}
-
-[data-theme="dark"] .parameters-list::-webkit-scrollbar-thumb:hover {
-  background: rgba(74, 163, 223, 0.75);
-}
-
-[data-theme="dark"] .parameters-list {
-  scrollbar-color: rgba(74, 163, 223, 0.5) rgba(30, 30, 30, 0.5);
-}
-
-[data-theme="dark"] .parameter-group {
-  background: rgba(45, 45, 45, 0.6);
-  border-color: rgba(74, 163, 223, 0.45);
-}
-
-[data-theme="dark"] .group-header {
-  background: linear-gradient(135deg, rgba(74, 163, 223, 0.2), rgba(74, 163, 223, 0.12));
-}
-
-[data-theme="dark"] .group-header:hover {
-  background: linear-gradient(135deg, rgba(74, 163, 223, 0.32), rgba(74, 163, 223, 0.2));
-}
-
-[data-theme="dark"] .group-header-text,
-[data-theme="dark"] .group-header-empty .group-header-text {
-  color: #5cb8f0;
-}
-
-[data-theme="dark"] .group-header-count {
-  color: #5cb8f0;
-  background: rgba(74, 163, 223, 0.2);
-}
-
-[data-theme="dark"] .group-arrow {
-  border-top-color: #5cb8f0;
-}
-
-[data-theme="dark"] .parameter-item {
-  background: rgba(45, 45, 45, 0.7);
-  border-color: rgba(74, 163, 223, 0.3);
-}
-
-[data-theme="dark"] .parameter-name {
-  color: #e0e0e0;
-}
-
-[data-theme="dark"] .parameter-value {
-  color: #b0b0b0;
-}
-
-[data-theme="dark"] .parameter-input {
-  background: #2d2d2d;
-  color: #e0e0e0;
-  border-color: #3a5a6e;
-}
-
-[data-theme="dark"] .parameter-slider {
-  background: #444;
-}
-
-[data-theme="dark"] .parameter-slider::-webkit-slider-runnable-track,
-[data-theme="dark"] .parameter-slider::-moz-range-track {
-  background: #444;
-}
-
-[data-theme="dark"] .parameter-slider::-webkit-slider-thumb,
-[data-theme="dark"] .parameter-slider::-moz-range-thumb {
-  background: #5cb8f0;
-}
-
-[data-theme="dark"] .empty-hint-text {
-  color: #6f98b0;
-}
-
 /* btn-secondary 在 live2d_parameter_editor.css 中是浅蓝 #d5f1ff，
    暗色模式下需调整为深色背景配亮色文字 */
 [data-theme="dark"] .btn-secondary {
@@ -1840,8 +1095,6 @@ html[data-theme="dark"].subtitle-window-host body.subtitle-window-host {
   box-shadow: 0 6px 18px rgba(2, 132, 199, 0.5);
 }
 
-/* Steam Workshop 图标保持原样（黑夜模式与白天一致） */
-
 /* ============================================================ */
 /* Live2D Emotion Mapping Manager — 内联样式暗色覆盖              */
 /* live2d_emotion_manager.html 的样式直接写在 <style> 标签内，    */
@@ -1852,74 +1105,6 @@ html[data-theme="dark"].subtitle-window-host body.subtitle-window-host {
 [data-theme="dark"] body > .container > .header {
   background: linear-gradient(to right, #1880aa, #0a3585);
   box-shadow: inset 0 -1px 0 rgba(255, 255, 255, 0.08);
-}
-
-/* 情感分组卡片：原 #e3f4ff（color-n-light）→ 深蓝灰 */
-[data-theme="dark"] .emotion-section {
-  background: #1d3a4d;
-  border-color: #3a5a6e;
-}
-
-[data-theme="dark"] .emotion-header {
-  color: #5cb8f0;
-}
-
-[data-theme="dark"] .emotion-header::before {
-  background: #5cb8f0;
-}
-
-[data-theme="dark"] .select-group label {
-  color: #b0b0b0;
-}
-
-/* 注：.field-row label 已在前面（子页面通用区块）有规则，无需重复定义 */
-
-/* 单选下拉触发条：原 white → #252525 */
-[data-theme="dark"] .singleselect-header {
-  background: #252525;
-  border-color: #3a5a6e;
-  color: #5cb8f0;
-}
-
-[data-theme="dark"] .singleselect-header:hover {
-  border-color: #4aa3df;
-}
-
-[data-theme="dark"] .singleselect-header::after {
-  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 12 12'%3E%3Cpath fill='%235cb8f0' d='M6 9L1 4h10z'/%3E%3C/svg%3E");
-}
-
-/* 单选下拉选项面板 */
-[data-theme="dark"] .singleselect-options {
-  background: #252525;
-  border-color: #3a5a6e;
-  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.5);
-  scrollbar-color: rgba(74, 163, 223, 0.55) #1e1e1e;
-}
-
-[data-theme="dark"] .singleselect-options::-webkit-scrollbar-track {
-  background: #1e1e1e;
-}
-
-[data-theme="dark"] .singleselect-options::-webkit-scrollbar-thumb {
-  background: rgba(74, 163, 223, 0.55);
-}
-
-[data-theme="dark"] .singleselect-options::-webkit-scrollbar-thumb:hover {
-  background: rgba(74, 163, 223, 0.8);
-}
-
-[data-theme="dark"] .singleselect-item {
-  color: #e0e0e0;
-}
-
-[data-theme="dark"] .singleselect-item:hover {
-  background: rgba(74, 163, 223, 0.18);
-}
-
-[data-theme="dark"] .singleselect-item.selected {
-  background: rgba(74, 163, 223, 0.25);
-  color: #8dd1ff;
 }
 
 /* multiselect-* 已在 Touch Anim Config 区块覆盖（共用同一组类名），此处无需重复 */
@@ -1936,187 +1121,9 @@ html[data-theme="dark"].subtitle-window-host body.subtitle-window-host {
   color: #5cb8f0;
 }
 
-/* status-info 文字色在暗色下需调亮 */
-[data-theme="dark"] .status-info {
-  color: #5cb8f0;
-}
-
 /* loading 文字 */
 [data-theme="dark"] .loading {
   color: #b0b0b0;
-}
-
-/* ============================================================ */
-/* VRM / MMD Model Settings 面板（侧边栏内）                     */
-/* model_manager.css 中：                                        */
-/*  - .vrm-lighting-content：浅蓝玻璃面板                         */
-/*  - .mmd-lighting-wrapper > .vrm-lighting-content：浅绿玻璃面板 */
-/*  - .lighting-control label：#555（暗色下不可读）              */
-/*  - .lighting-control span：#666（数值文字）                   */
-/*  - #tonemapping-select：浅蓝下拉                              */
-/*  - .toggle-slider off：#ccc                                   */
-/*  - 滑块 track：#ddd                                            */
-/* ============================================================ */
-
-/* VRM 蓝色面板 → 深蓝暗色玻璃 */
-[data-theme="dark"] .vrm-lighting-content {
-  background: linear-gradient(180deg, rgba(29, 58, 77, 0.65), rgba(37, 37, 37, 0.55));
-  border-color: rgba(74, 163, 223, 0.45);
-  box-shadow: 0 4px 10px rgba(0, 0, 0, 0.3);
-}
-
-/* MMD 绿色面板 → 深绿暗色玻璃 */
-[data-theme="dark"] .mmd-lighting-wrapper > .vrm-lighting-content {
-  background: linear-gradient(180deg, rgba(29, 58, 45, 0.65), rgba(37, 37, 37, 0.55));
-  border-color: rgba(46, 204, 113, 0.45);
-  box-shadow: 0 4px 10px rgba(0, 0, 0, 0.3);
-}
-
-/* 控件标签：原 #555（≈3:1 在 #2d2d2d 上，不达标），提亮到 #cfdce6 (~13:1) */
-[data-theme="dark"] .lighting-control label {
-  color: #cfdce6;
-}
-
-/* 数值文字：原 #666 → #b0b0b0 (~7:1 AA) */
-[data-theme="dark"] .lighting-control span {
-  color: #b0b0b0;
-}
-
-/* Tone Mapping 下拉框 — 原浅蓝渐变 + #4f8cff 文字 */
-[data-theme="dark"] #tonemapping-select {
-  background: linear-gradient(135deg, rgba(45, 45, 45, 0.95), rgba(37, 37, 37, 0.95)) !important;
-  border-color: rgba(74, 163, 223, 0.45) !important;
-  color: #5cb8f0 !important;
-}
-
-[data-theme="dark"] #tonemapping-select option {
-  background-color: #2d2d2d;
-  color: #5cb8f0;
-}
-
-[data-theme="dark"] #tonemapping-select option:checked {
-  background-color: rgba(74, 163, 223, 0.35);
-  color: #ffffff;
-}
-
-/* 滑块 track 浅灰 → 深灰 */
-[data-theme="dark"] .lighting-control input[type="range"],
-[data-theme="dark"] .lighting-control input[type="range"]::-webkit-slider-runnable-track,
-[data-theme="dark"] .lighting-control input[type="range"]::-moz-range-track {
-  background: #444;
-}
-
-/* Toggle 开关 OFF 状态：浅灰 → 深灰 */
-[data-theme="dark"] .toggle-slider {
-  background-color: #555;
-}
-
-/* ============================================================ */
-/* VRM / MMD Idle Animation 面板                                 */
-/* ============================================================ */
-
-/* VRM 待机动作面板背景 */
-[data-theme="dark"] .vrm-idle-animation-content {
-  background: linear-gradient(180deg, rgba(29, 58, 77, 0.65), rgba(37, 37, 37, 0.55));
-  border-color: rgba(74, 163, 223, 0.45);
-  box-shadow: 0 4px 10px rgba(0, 0, 0, 0.3);
-}
-
-/* MMD 待机动作面板背景 */
-[data-theme="dark"] .mmd-idle-animation-content {
-  background: linear-gradient(180deg, rgba(29, 58, 45, 0.65), rgba(37, 37, 37, 0.55));
-  border-color: rgba(46, 204, 113, 0.45);
-  box-shadow: 0 4px 10px rgba(0, 0, 0, 0.3);
-}
-
-/* VRM 多选触发条 */
-[data-theme="dark"] #vrm-idle-animation-multiselect .multiselect-header {
-  color: #5cb8f0;
-  background: linear-gradient(135deg, rgba(45, 45, 45, 0.95), rgba(37, 37, 37, 0.95));
-  border: 1px solid rgba(74, 163, 223, 0.45);
-}
-
-[data-theme="dark"] #vrm-idle-animation-multiselect .multiselect-header:hover {
-  border-color: rgba(74, 163, 223, 0.7);
-}
-
-[data-theme="dark"] #vrm-idle-animation-multiselect .multiselect-options {
-  background: rgba(37, 37, 37, 0.98);
-  border: 1px solid rgba(74, 163, 223, 0.45);
-  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.4);
-}
-
-[data-theme="dark"] #vrm-idle-animation-multiselect .multiselect-item {
-  color: #5cb8f0;
-}
-
-[data-theme="dark"] #vrm-idle-animation-multiselect .multiselect-item:hover {
-  background: rgba(74, 163, 223, 0.18);
-}
-
-[data-theme="dark"] #vrm-idle-animation-multiselect .selected-tag {
-  background: rgba(74, 163, 223, 0.22);
-  color: #8dd1ff;
-  border: 1px solid rgba(74, 163, 223, 0.4);
-}
-
-/* MMD 多选触发条（绿色主题） */
-[data-theme="dark"] #mmd-idle-animation-multiselect .multiselect-header {
-  color: #5fd1a4;
-  background: linear-gradient(135deg, rgba(45, 45, 45, 0.95), rgba(37, 37, 37, 0.95));
-  border: 1px solid rgba(46, 204, 113, 0.5);
-}
-
-[data-theme="dark"] #mmd-idle-animation-multiselect .multiselect-header:hover {
-  border-color: rgba(46, 204, 113, 0.75);
-}
-
-[data-theme="dark"] #mmd-idle-animation-multiselect .multiselect-options {
-  background: rgba(37, 37, 37, 0.98);
-  border: 1px solid rgba(46, 204, 113, 0.5);
-  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.4);
-}
-
-[data-theme="dark"] #mmd-idle-animation-multiselect .multiselect-item {
-  color: #5fd1a4;
-}
-
-[data-theme="dark"] #mmd-idle-animation-multiselect .multiselect-item:hover {
-  background: rgba(46, 204, 113, 0.18);
-}
-
-[data-theme="dark"] #mmd-idle-animation-multiselect .selected-tag {
-  background: rgba(46, 204, 113, 0.22);
-  color: #84e4b6;
-  border: 1px solid rgba(46, 204, 113, 0.45);
-}
-
-/* ============================================================ */
-/* Live2D Parameter Editor (Face Editor) "Select Model" 下拉菜单  */
-/* live2d_parameter_editor.css 中 .model-dropdown 用了与          */
-/* model_manager.css 不同的类名，需单独覆盖。                     */
-/* ============================================================ */
-
-[data-theme="dark"] .model-dropdown {
-  background: linear-gradient(to bottom, rgba(30, 30, 30, 0.92), rgba(40, 40, 40, 0.88));
-  border-color: rgba(74, 163, 223, 0.45);
-  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.5);
-}
-
-[data-theme="dark"] .model-dropdown .dropdown-item:hover {
-  background-image: linear-gradient(135deg, rgba(74, 163, 223, 0.32), rgba(74, 163, 223, 0.18));
-}
-
-[data-theme="dark"] .model-dropdown .dropdown-item-text::before {
-  --button-text-stroke-color: #4aa3df;
-}
-
-/* 用 background-image 而不是 background 简写：原规则同时设置了
-   -webkit-background-clip: text 让渐变只填充文字形状；
-   写 background 简写会把 background-clip 重置为 border-box，
-   导致渐变铺满整个伪元素（看起来就是一整条亮色药丸盖住文字）。 */
-[data-theme="dark"] .model-dropdown .dropdown-item-text::after {
-  background-image: linear-gradient(to bottom, #4aa3df, #8dd1ff, #cfdce6);
 }
 
 /* ============================================================ */
@@ -2161,14 +1168,7 @@ html[data-theme="dark"].subtitle-window-host body.subtitle-window-host {
   scrollbar-color: rgba(255, 255, 255, 0.22) rgba(0, 0, 0, 0.25);
 }
 
-[data-theme="dark"] #vrm-idle-animation-multiselect .multiselect-options,
-[data-theme="dark"] #mmd-idle-animation-multiselect .multiselect-options,
-[data-theme="dark"] #character-cards-list.cards-container,
 [data-theme="dark"] #subtitle-scroll,
-[data-theme="dark"] #control-panel,
-[data-theme="dark"] #sticker-grid,
-[data-theme="dark"] #layer-list,
-[data-theme="dark"] #persistent-list,
 [data-theme="dark"] #sidebar,
 [data-theme="dark"] #screenshots-list,
 [data-theme="dark"] #chat-content-wrapper {
@@ -2189,24 +1189,4 @@ html[data-theme="dark"].subtitle-window-host body.subtitle-window-host {
 [data-theme="dark"] body,
 [data-theme="dark"] * {
   scrollbar-color: rgba(255, 255, 255, 0.22) rgba(0, 0, 0, 0.25) !important;
-}
-
-/* ============================================================ */
-/* 页面初始化加载遮罩：暗色覆盖                                  */
-/* api_key_settings.html 的 #loading-overlay 是 inline 写死的    */
-/* background: rgba(255, 255, 255, 0.9)，在暗色模式下整个页面    */
-/* 会被白色雾蒙覆盖，需要用 !important 反转为深色。              */
-/* steam_workshop_manager.js 也通过 JS 动态创建同 id 的遮罩，    */
-/* 内含一个无 id 的 <div> 文本（color: #333），同样需要适配。    */
-/* card_export.css 的 #model-loading-overlay 已在该文件内有暗色   */
-/* 覆盖，此处不重复。                                            */
-/* ============================================================ */
-[data-theme="dark"] #loading-overlay {
-  background: rgba(20, 20, 20, 0.85) !important;
-}
-
-/* 仅作用于无 id 的直接子 div（steam_workshop_manager 的 loadingText），
-   避开 api_key_settings 的 #voice-preparing-toast（白字+蓝图背景，本就 OK）。 */
-[data-theme="dark"] #loading-overlay > div:not([id]) {
-  color: #e0e0e0;
 }
