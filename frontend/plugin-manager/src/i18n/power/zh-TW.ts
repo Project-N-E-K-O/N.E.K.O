@@ -1337,7 +1337,6 @@ const messages: PowerMessages = {
       proactivePersonalChatEnabled: '個人話題主動搭話',
       proactiveMusicEnabled: '音樂主動搭話',
       proactiveMemeEnabled: '梗圖主動搭話',
-      proactiveMiniGameInviteEnabled: '小遊戲邀請',
       proactiveTheaterInviteEnabled: '小劇場邀請',
       proactiveChatInterval: '主動搭話間隔',
       proactiveVisionInterval: '視覺檢查間隔',

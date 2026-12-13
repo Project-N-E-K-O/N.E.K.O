@@ -1518,7 +1518,7 @@ def test_home_tutorial_feature_controller_enforce_stops_runtime_without_rewritin
                 proactivePersonalChatEnabled: true,
                 proactiveMusicEnabled: true,
                 proactiveMemeEnabled: true,
-                proactiveMiniGameInviteEnabled: true,
+                proactiveTheaterInviteEnabled: true,
             };
             window.stopProactiveChatScheduleCalls = 0;
             window.stopProactiveVisionDuringSpeechCalls = 0;

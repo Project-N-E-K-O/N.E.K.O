@@ -40,7 +40,6 @@ TOPIC_KEYS = [
     "proactivePersonalChatEnabled",
     "proactiveMusicEnabled",
     "proactiveMemeEnabled",
-    "proactiveMiniGameInviteEnabled",
     "proactiveTheaterInviteEnabled",
 ]
 

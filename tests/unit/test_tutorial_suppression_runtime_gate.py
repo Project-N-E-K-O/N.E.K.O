@@ -49,7 +49,6 @@ PROACTIVE_KEYS = (
     "proactivePersonalChatEnabled",
     "proactiveMusicEnabled",
     "proactiveMemeEnabled",
-    "proactiveMiniGameInviteEnabled",
     "proactiveTheaterInviteEnabled",
 )
 

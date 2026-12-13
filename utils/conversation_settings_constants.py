@@ -25,7 +25,6 @@ ALLOWED_CONVERSATION_SETTINGS = frozenset({
     "proactivePersonalChatEnabled",
     "proactiveMusicEnabled",
     "proactiveMemeEnabled",
-    "proactiveMiniGameInviteEnabled",
     "proactiveTheaterInviteEnabled",
     "mergeMessagesEnabled",
     "focusModeEnabled",

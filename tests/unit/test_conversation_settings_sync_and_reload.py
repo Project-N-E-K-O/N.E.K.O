@@ -362,6 +362,35 @@ async def test_proactive_router_mode_and_settings_broadcast_only_on_actual_chang
         )
         assert upd_noop["success"] is True
         assert len(ws.messages) == 2
+
+        # 5. Deprecated-only legacy key -> silent no-op (no write, no broadcast);
+        # mixing user-owned or unknown keys still rejects.
+        dep_only = await proactive_router.update_proactive_settings(
+            _JsonRequest({"proactiveMiniGameInviteEnabled": True})
+        )
+        assert dep_only == {"success": True, "applied": {}}
+        assert len(ws.messages) == 2
+
+        dep_with_user_owned = await proactive_router.update_proactive_settings(
+            _JsonRequest({
+                "proactiveMiniGameInviteEnabled": True,
+                "proactiveVisionEnabled": False,
+            })
+        )
+        assert dep_with_user_owned["success"] is False
+        assert dep_with_user_owned["rejected_user_owned"] == ["proactiveVisionEnabled"]
+
+        dep_with_unknown = await proactive_router.update_proactive_settings(
+            _JsonRequest({
+                "proactiveMiniGameInviteEnabled": True,
+                "unknownProactiveField": True,
+            })
+        )
+        assert dep_with_unknown["success"] is False
+
+        empty_req = await proactive_router.update_proactive_settings(_JsonRequest({}))
+        assert empty_req["success"] is False
+        assert len(ws.messages) == 2
     finally:
         chat_avatar_connections.unregister_chat_avatar_connection(ws)
 

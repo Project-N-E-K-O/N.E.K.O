@@ -1337,7 +1337,6 @@ const messages: PowerMessages = {
       proactivePersonalChatEnabled: '個人話題の自発トーク',
       proactiveMusicEnabled: '音楽の自発トーク',
       proactiveMemeEnabled: 'ミームの自発トーク',
-      proactiveMiniGameInviteEnabled: 'ミニゲームのお誘い',
       proactiveTheaterInviteEnabled: 'ミニシアターのお誘い',
       proactiveChatInterval: '自発トーク間隔',
       proactiveVisionInterval: '画面チェック間隔',

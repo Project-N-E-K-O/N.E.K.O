@@ -211,7 +211,6 @@
         proactivePersonalChatEnabled: chatMode('proactivePersonalChatEnabled', false),
         proactiveMusicEnabled: chatMode('proactiveMusicEnabled', true),
         proactiveMemeEnabled: chatMode('proactiveMemeEnabled', true),
-        proactiveMiniGameInviteEnabled: chatMode('proactiveMiniGameInviteEnabled', true),
         proactiveTheaterInviteEnabled: chatMode('proactiveTheaterInviteEnabled', true),
         mergeMessagesEnabled: flag('mergeMessagesEnabled', false),
         // 「允许打断」存的是反过来的那个值（专注模式 = 不许打断）
