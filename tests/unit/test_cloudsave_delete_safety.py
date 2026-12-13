@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -351,7 +352,7 @@ def test_cloudsave_router_upload_maps_quota_exceeded_409_and_allow_bulk_delete(m
         return payload
 
     monkeypatch.setattr(router_mod, "export_cloudsave_character_unit", _fake_export)
-    monkeypatch.setattr(router_mod, "get_config_manager", lambda: object())
+    monkeypatch.setattr(router_mod, "get_config_manager", lambda: SimpleNamespace(cloudsave_dir="quota"))
     monkeypatch.setattr(router_mod, "is_cloudsave_provider_available", lambda _cm: True)
     monkeypatch.setattr(router_mod, "_build_steam_autocloud_payload", lambda _cm: {})
     monkeypatch.setattr(router_mod, "_enrich_cloudsave_payload_with_workshop_status", _no_enrich)

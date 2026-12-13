@@ -27,6 +27,7 @@ enforced by ``scripts/check_api_trailing_slash.py``.
 
 import asyncio
 import logging
+import threading
 
 from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse
@@ -58,12 +59,15 @@ from utils.cloudsave_runtime import (
     restore_cloudsave_operation_backup,
     rollback_cloudsave_character_import_registry,
 )
+from utils.steam_cloud_bundle import catch_up_remote_snapshot, note_local_export
 
 
 logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/api/cloudsave", tags=["cloudsave"])
 _character_download_apply_lock = asyncio.Lock()
+# Held by worker threads, always before the cloud apply fence taken inside.
+_character_upload_lock = threading.Lock()
 _claim_recovery_tasks: set[asyncio.Task] = set()
 
 
@@ -116,6 +120,8 @@ CLOUDSAVE_ERROR_I18N_KEYS = {
 
 
 def _build_steam_autocloud_payload(config_manager) -> dict:
+    # Call through asyncio.to_thread: a lazy SDK init may wait for a Steam client
+    # that is still starting.
     return build_steam_autocloud_status(
         config_manager,
         steamworks=ensure_steamworks(),
@@ -433,7 +439,7 @@ async def get_cloudsave_summary():
     config_manager = get_config_manager()
     summary = build_cloudsave_summary(config_manager)
     summary["sync_backend"] = STEAM_AUTO_CLOUD_SYNC_BACKEND
-    summary["steam_autocloud"] = _build_steam_autocloud_payload(config_manager)
+    summary["steam_autocloud"] = await asyncio.to_thread(_build_steam_autocloud_payload, config_manager)
     return await _enrich_cloudsave_payload_with_workshop_status(summary)
 
 
@@ -443,7 +449,7 @@ async def get_steam_autocloud_config():
     return {
         "success": True,
         "sync_backend": STEAM_AUTO_CLOUD_SYNC_BACKEND,
-        "steam_autocloud": _build_steam_autocloud_payload(config_manager),
+        "steam_autocloud": await asyncio.to_thread(_build_steam_autocloud_payload, config_manager),
     }
 
 
@@ -459,8 +465,30 @@ async def get_cloudsave_character_detail(name: str):
             character_name=name,
         )
     detail["sync_backend"] = STEAM_AUTO_CLOUD_SYNC_BACKEND
-    detail["steam_autocloud"] = _build_steam_autocloud_payload(config_manager)
+    detail["steam_autocloud"] = await asyncio.to_thread(_build_steam_autocloud_payload, config_manager)
     return await _enrich_cloudsave_payload_with_workshop_status(detail)
+
+
+def _export_character_onto_latest_snapshot(
+    config_manager, name: str, *, overwrite: bool, allow_bulk_delete: bool
+) -> dict:
+    """Stage one character for upload (blocking; may wait for Steam)."""
+    steamworks = ensure_steamworks()
+    # One upload at a time: a second one must see that the first staged its
+    # character, or its own catch-up could replace the snapshot again.
+    with _character_upload_lock:
+        if catch_up_remote_snapshot(config_manager, steamworks=steamworks):
+            # The user confirmed overwriting what the old snapshot showed. If the
+            # fresh one has this character too, let them look at it first.
+            overwrite = False
+        result = export_cloudsave_character_unit(
+            config_manager,
+            name,
+            overwrite=overwrite,
+            allow_bulk_delete=allow_bulk_delete,
+        )
+        note_local_export(config_manager)
+    return result
 
 
 @router.post("/character/{name}/upload")
@@ -507,7 +535,7 @@ async def post_cloudsave_character_upload(name: str, request: Request):
 
     try:
         result, export_cancelled = await _await_thread_call_to_completion(
-            export_cloudsave_character_unit,
+            _export_character_onto_latest_snapshot,
             config_manager,
             name,
             overwrite=overwrite,
@@ -542,7 +570,7 @@ async def post_cloudsave_character_upload(name: str, request: Request):
         "meta": result.get("meta"),
         "sequence_number": result.get("sequence_number"),
         "sync_backend": STEAM_AUTO_CLOUD_SYNC_BACKEND,
-        "steam_autocloud": _build_steam_autocloud_payload(config_manager),
+        "steam_autocloud": await asyncio.to_thread(_build_steam_autocloud_payload, config_manager),
     }
 
 
@@ -837,5 +865,5 @@ async def post_cloudsave_character_download(name: str, request: Request):
         "detail": await _enrich_cloudsave_payload_with_workshop_status(refreshed_detail),
         "backup_path": backup_path,
         "sync_backend": STEAM_AUTO_CLOUD_SYNC_BACKEND,
-        "steam_autocloud": _build_steam_autocloud_payload(config_manager),
+        "steam_autocloud": await asyncio.to_thread(_build_steam_autocloud_payload, config_manager),
     }
