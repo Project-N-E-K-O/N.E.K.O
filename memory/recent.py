@@ -1375,6 +1375,10 @@ class RecentHistoryWriteFencedError(MaintenanceModeError):
     """The cloud-save fence rejected this batch before recent history accepted it."""
 
 
+class RecentHistoryContextUnavailableError(OSError):
+    """The persona cutoff could not be checked before accepting this batch."""
+
+
 class RecentHistoryPendingError(OSError):
     """The batch passed admission and is queued for the next recent-file write."""
 
@@ -2199,16 +2203,23 @@ class CompressedRecentHistoryManager:
         with recent_file.recent_file_access(
             file_path, expected_generation=expected_generation,
         ) as file_path:
-            if recent_file.is_retired_recent_context_unlocked(file_path, recent_context):
-                # No append, summary or boundary stamp on the new persona's
-                # history. The caller can still finish indexing the old turn.
-                return [], True
+            try:
+                if recent_file.is_retired_recent_context_unlocked(file_path, recent_context):
+                    # No append, summary or boundary stamp on the new persona's
+                    # history. The caller can still finish indexing the old turn.
+                    return [], True
+                # Split-server pending rows may also require the cutoff. Both
+                # reads precede admission, so the connector still owns this batch.
+                pending = recent_file.get_recent_pending_unlocked(file_path)
+            except OSError as exc:
+                raise RecentHistoryContextUnavailableError(
+                    exc.errno, "Recent history context unavailable",
+                ) from exc
             if recent_context:
                 for message in new_messages:
                     # Transient provenance for a refused disk write. Neither
                     # metadata nor messages_to_dict exposes this on disk.
                     message._recent_context = recent_context
-            pending = recent_file.get_recent_pending_unlocked(file_path)
             previous_recovery = pending.corrupt_revision, pending.corrupt_appends
             status, history = self._load_history_unlocked(
                 file_path, lanlan_name, preserve_invalid=bool(boundary_id or resume_boundary_id),
@@ -3018,7 +3029,9 @@ class CompressedRecentHistoryManager:
                 raise RecentSummaryPendingError(SummaryRetry.capture(admission_generation, history, retry_cutoff)) from e
             # Foreground settlement also has to distinguish refusal at the
             # append lock from a failed splice after the text was saved.
-            if not persisted and isinstance(e, recent_file.RecentLockDirectoryError):
+            if not persisted and isinstance(
+                e, (recent_file.RecentLockDirectoryError, RecentHistoryContextUnavailableError),
+            ):
                 raise
             if isinstance(e, (MaintenanceModeError, RecentHistoryCapacityError)):
                 raise

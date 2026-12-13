@@ -58,7 +58,8 @@ MEMORY_CACHE_SCOPE_TURN_END = "turn end cache"
 _MEMORY_PRE_SEND_ERRORS = (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout, ConnectionRefusedError)
 _MEMORY_GUARD_CODES = ("character_publication_fenced", "storage_startup_blocked")
 _MEMORY_PRE_ADMISSION_CODES = (
-    "recent_pending_full", "recent_write_fenced", "recent_lock_unavailable", *_MEMORY_GUARD_CODES,
+    "recent_pending_full", "recent_write_fenced", "recent_lock_unavailable", "recent_context_unavailable",
+    *_MEMORY_GUARD_CODES,
 )
 emoji_pattern = re.compile(r'[^\w\u4e00-\u9fff\s>][^\w\u4e00-\u9fff\s]{2,}[^\w\u4e00-\u9fff\s<]', flags=re.UNICODE)
 emoji_pattern2 = re.compile("["
@@ -1493,10 +1494,12 @@ async def run_sync_connector(
         while deferred_writes:
             write = deferred_writes[0]
             if isinstance(write, _DeferredAvatarCache):
-                # Keep avatar writes isolated and single-shot. A failed attempt
-                # releases its dedupe slot instead of replaying the messages.
+                # A refused context read leaves this interaction unadmitted.
+                # Keep it isolated and ahead of later turns until a retry.
                 deferred_writes.popleft()
-                await _send_avatar_cache(write)
+                if await _send_avatar_cache(write, defer_context_refusal=True):
+                    deferred_writes.appendleft(write)
+                    return
                 continue
             endpoint, payload, options, on_failure = write
             if endpoint == "cache":
@@ -1574,10 +1577,11 @@ async def run_sync_connector(
         ))
         await _drain_memory_writes()
 
-    async def _send_avatar_cache(write: _DeferredAvatarCache):
+    async def _send_avatar_cache(write: _DeferredAvatarCache, *, defer_context_refusal: bool = False) -> bool:
         ok = False
+        retry = False
         try:
-            ok, err_detail, _ = await _post_memory_server(
+            ok, err_detail, result = await _post_memory_server(
                 "cache",
                 lanlan_name,
                 write.messages,
@@ -1599,6 +1603,8 @@ async def run_sync_connector(
                     err_detail,
                     memory_cache_health_state,
                 )
+                # Never replay an ambiguous write or carry it across a reset.
+                retry = defer_context_refusal and result.get("error_code") == "recent_context_unavailable"
         except Exception as e:
             _mark_memory_cache_exception(
                 lanlan_name,
@@ -1607,7 +1613,9 @@ async def run_sync_connector(
                 memory_cache_health_state,
             )
         finally:
-            _finish_avatar_cache(write, failed=not ok)
+            if not retry:
+                _finish_avatar_cache(write, failed=not ok)
+        return retry
 
     def _finish_avatar_cache(write: _DeferredAvatarCache, *, failed: bool):
         dedupe_key, written_entry, prior_entry = write.dedupe_key, write.written_entry, write.prior_entry

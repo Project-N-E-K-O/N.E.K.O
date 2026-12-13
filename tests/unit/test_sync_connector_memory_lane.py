@@ -220,7 +220,8 @@ async def _flush_memory(queue):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("endpoint", ["cache", "process", "renew", "settle"])
-async def test_recent_lock_refusal_replays_once_after_recovery(tmp_path, monkeypatch, connector, endpoint):
+@pytest.mark.parametrize("refusal", ["recent_lock_unavailable", "recent_context_unavailable"])
+async def test_recent_lock_refusal_replays_once_after_recovery(tmp_path, monkeypatch, connector, endpoint, refusal):
     from app import memory_server
     from app.memory_server import runtime
     from main_logic import cross_server
@@ -240,8 +241,20 @@ async def test_recent_lock_refusal_replays_once_after_recovery(tmp_path, monkeyp
         original = _read_recent(manager, "Lan")
         path = manager.log_file_path["Lan"]
         lock = recent_file.recent_file_lock(path)
+        if refusal == "recent_context_unavailable":
+            marker = tmp_path / ".recent.json.persona-context.json"
+            marker.write_text(json.dumps(recent_file.next_recent_context()), encoding="utf-8")
+
+            def deny_marker(filename, *args, **kwargs):
+                if str(filename) == str(marker):
+                    raise PermissionError("private persona path")
+                return open(filename, *args, **kwargs)
+
+            failure = patch.object(recent_file, "open", deny_marker, create=True)
+        else:
+            failure = patch.object(lock, "_acquire_file", side_effect=PermissionError("lock unavailable"))
         queue, _ = connector(cross_server._post_memory_server, user_language_provider=lambda: "ja")
-        with patch.object(lock, "_acquire_file", side_effect=PermissionError("lock unavailable")):
+        with failure:
             if endpoint == "cache":
                 for item in _turn("question", "answer"):
                     queue.put_nowait(item)
@@ -252,7 +265,8 @@ async def test_recent_lock_refusal_replays_once_after_recovery(tmp_path, monkeyp
                 queue.put_nowait({"type": "system", "data": action, "boundary_id": "old"})
             # The first attempt and the queued retry are both refused.
             assert not await _flush_memory(queue)
-            assert [r.get("error_code") for r in replies] == ["recent_lock_unavailable"] * 2
+            assert [r.get("error_code") for r in replies] == [refusal] * 2
+            assert "private persona path" not in str(replies)
             assert _read_recent(manager, "Lan") == original
             runtime.time_manager.astore_conversation.assert_not_awaited()
             runtime.time_manager.astore_conversation_strict.assert_not_awaited()
@@ -270,6 +284,69 @@ async def test_recent_lock_refusal_replays_once_after_recovery(tmp_path, monkeyp
         assert runtime.time_manager.astore_conversation.await_count == int(endpoint == "cache")
         assert runtime.time_manager.astore_conversation_strict.await_count == int(endpoint in {"process", "renew"})
         memory_server.post_turn._spawn_outbox_post_turn_signals.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_context_retry_checks_pending_and_respects_a_new_persona(tmp_path, monkeypatch, connector):
+    """A failed second cutoff read must neither claim the batch nor bypass a later reset."""
+    from app.memory_server import runtime
+    from main_logic import cross_server
+    from tests.unit.test_settle_summary_preemption import _read_recent
+    from utils import recent_file
+    from utils.cloudsave_runtime import fence
+    from utils.llm_client import HumanMessage, messages_to_dict
+
+    monkeypatch.setattr(fence, "get_root_mode", lambda _: fence.ROOT_MODE_NORMAL)
+    async with _memory_routes(tmp_path, monkeypatch) as manager:
+        path = manager.log_file_path["Lan"]
+        original = _read_recent(manager, "Lan")
+        pending = HumanMessage("old pending")
+        pending._recent_context = recent_file.next_recent_context()
+        with recent_file.recent_file_access(path) as locked:
+            recent_file.set_recent_pending_unlocked(locked, [pending])
+        queue, _ = connector(cross_server._post_memory_server)
+        with patch.object(recent_file, "_retired_context_unlocked", side_effect=[
+            None, PermissionError("pending unavailable"), None, PermissionError("pending unavailable"),
+        ]):
+            for item in _turn("old turn", "reply"):
+                queue.put_nowait(item)
+            assert not await _flush_memory(queue)
+        assert _read_recent(manager, "Lan") == original
+        assert recent_file.get_recent_pending(path) == [pending]
+        runtime.time_manager.astore_conversation.assert_not_awaited()
+        recent_file.write_recent_payload(path, [], retire_context=recent_file.next_recent_context())
+        recent_file.write_recent_payload(path, messages_to_dict([HumanMessage("new")]))
+        assert await _flush_memory(queue)
+        assert await _flush_memory(queue)
+        assert [msg.content for msg in _read_recent(manager, "Lan")] == ["new"]
+        assert not recent_file.get_recent_pending(path)
+        runtime.time_manager.astore_conversation.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("endpoint", ["process", "renew", "settle"])
+async def test_foreground_context_read_refusal_precedes_admission(tmp_path, monkeypatch, endpoint):
+    from app import memory_server
+    from app.memory_server import runtime
+    from main_logic import cross_server
+    from tests.unit.test_settle_summary_preemption import _read_recent
+    from utils import recent_file
+    from utils.cloudsave_runtime import fence
+
+    monkeypatch.setattr(fence, "get_root_mode", lambda _: fence.ROOT_MODE_NORMAL)
+    async with _memory_routes(tmp_path, monkeypatch) as manager:
+        original = _read_recent(manager, "Lan")
+        batch = [] if endpoint == "settle" else [{"role": "user", "content": "once"}]
+        with patch.object(recent_file, "_retired_context_unlocked", side_effect=PermissionError("private path")):
+            ok, _, result = await cross_server._post_memory_server(
+                endpoint, "Lan", batch, timeout_s=3, recent_context=recent_file.next_recent_context(),
+            )
+        assert not ok and result["error_code"] == "recent_context_unavailable"
+        assert "private path" not in str(result)
+        assert _read_recent(manager, "Lan") == original
+        assert not recent_file.get_recent_pending(manager.log_file_path["Lan"])
+        runtime.time_manager.astore_conversation_strict.assert_not_awaited()
+        memory_server.post_turn._spawn_outbox_post_turn_signals.assert_not_awaited()
 
 
 @pytest.mark.asyncio
@@ -316,7 +393,7 @@ async def test_foreground_lock_refusal_only_precedes_append(tmp_path, monkeypatc
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("failure", ["fence", "after_append", "late_lock", "read_timeout"])
+@pytest.mark.parametrize("failure", ["fence", "after_append", "late_lock", "late_context", "read_timeout"])
 async def test_cache_maintenance_retries_only_before_admission(tmp_path, monkeypatch, connector, failure):
     from app import memory_server
     from app.memory_server import routes, runtime
@@ -334,6 +411,12 @@ async def test_cache_maintenance_retries_only_before_admission(tmp_path, monkeyp
             else fence.MaintenanceModeError(fence.ROOT_MODE_MAINTENANCE_READONLY, operation="save")
         )
         monkeypatch.setattr(routes, "_queue_accepted_post_turn_signals", AsyncMock(side_effect=error))
+    if failure == "late_context":
+        from memory.recent import RecentHistoryContextUnavailableError
+
+        monkeypatch.setattr(routes, "_queue_accepted_post_turn_signals", AsyncMock(
+            side_effect=RecentHistoryContextUnavailableError("late context read"),
+        ))
     replies = []
 
     async def capture(response):
@@ -686,6 +769,22 @@ async def test_avatar_waits_for_an_earlier_settlement_without_joining_a_renewal(
     assert [_texts(payload) for _, payload in memory.posts] == [["A"]] * (refusals + 1) + [["摸头", "喵"], ["C"]]
     assert memory.languages == [("en", None)] * (refusals + 1) + [("ja", None), ("es", None)]
     assert memory.options[-1] == (10.0, True, "after-C")
+
+
+@pytest.mark.asyncio
+async def test_avatar_context_refusal_keeps_its_dedupe_slot_until_admission(connector):
+    refusal = (False, "context unavailable", {"error_code": "recent_context_unavailable"})
+    memory = _Memory(results={"cache": [refusal, refusal, (True, "", {})]})
+    queue, _ = connector(memory)
+    for item in _avatar_turn(1):
+        queue.put_nowait(item)
+    assert not await _flush_memory(queue)
+    for item in _avatar_turn(1):
+        queue.put_nowait(item)
+    assert await _flush_memory(queue)
+    assert await _flush_memory(queue)
+    assert memory.endpoints() == ["cache"] * 3
+    assert memory.posts[0] == memory.posts[1] == memory.posts[2]
 
 
 @pytest.mark.asyncio

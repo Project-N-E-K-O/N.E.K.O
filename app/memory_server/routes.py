@@ -101,6 +101,7 @@ from .rows import _extract_ai_response, _has_human_messages
 from memory.recent import (
     CompressionSnapshot,
     RecentHistoryCapacityError,
+    RecentHistoryContextUnavailableError,
     RecentHistoryCorruptError,
     RecentHistoryPendingError,
     RecentHistoryWriteFencedError,
@@ -1232,6 +1233,14 @@ def _recent_write_fenced(exc: MaintenanceModeError) -> dict[str, str]:
     return {"status": "error", "error_code": "recent_write_fenced", "message": str(exc)}
 
 
+def _recent_context_unavailable(exc: RecentHistoryContextUnavailableError) -> dict[str, str]:
+    logger.warning("[MemoryServer] recent context unavailable before append (errno=%s)", exc.errno)
+    return {
+        "status": "error", "error_code": "recent_context_unavailable",
+        "message": "Recent history context unavailable",
+    }
+
+
 def _recent_lock_unavailable(exc: RecentLockDirectoryError, *, before_append: bool = False) -> dict[str, str]:
     # Report the cause locally without forwarding a private lock path or OS account.
     logger.warning(
@@ -1379,6 +1388,8 @@ async def cache_conversation(request: HistoryRequest, lanlan_name: str):
                             input_history, lanlan_name, compress=False, defer_summary=True,
                             recent_context=request.recent_context,
                         )
+                    except RecentHistoryContextUnavailableError as exc:
+                        return _recent_context_unavailable(exc)
                     except RecentLockDirectoryError as exc:
                         # The append lock precedes both the pending ledger and
                         # the disk write. Later index/signal errors cannot replay.
@@ -1660,6 +1671,8 @@ async def _record_settlement(
             await _write_settlement_history(
                 request, lanlan_name, [] if cached else messages, detailed=endpoint != "process",
             )
+        except RecentHistoryContextUnavailableError as exc:
+            return _recent_context_unavailable(exc)
         except RecentLockDirectoryError as exc:
             # Once persisted, deferred summary errors are wrapped as
             # RecentSummaryPendingError and only the summary is retried.
