@@ -240,6 +240,8 @@ const COMPACT_HISTORY_SLOT_DEFAULT_VIEWPORT_RATIO = 0.63;
 // scroll 区上方的 bar(12px+margin) 与下方 controls(展开块 ≤44px) 的固定 chrome；
 // 从 anchor max-height 里扣掉，避免拖到上限时 scroll 吃满 anchor、controls 溢出被裁成非交互。
 const COMPACT_HISTORY_SLOT_CHROME_RESERVE = 72;
+// 剧场记录多一行标题和「结束」：和 styles.css 里 .is-theater-history 按剩余空间封顶时扣的一致
+const COMPACT_THEATER_HISTORY_CHROME_RESERVE = 84;
 const COMPACT_CHOICE_PLACEMENT_HYSTERESIS = 24;
 const COMPOSER_OPTION_MARQUEE_MIN_DISTANCE = 6;
 const COMPOSER_OPTION_MARQUEE_MIN_DURATION_MS = 1400;
@@ -3091,8 +3093,11 @@ function CompactChatApp({
   // 只管拖动，不写进 slot 变量：条挪开以后要能恢复成原来的高度
   const getCompactHistoryDragMaxHeight = useCallback(() => Math.max(
     COMPACT_HISTORY_SLOT_MIN_HEIGHT,
-    Math.min(getCompactHistorySlotMaxHeight(), getCompactHistoryVisibleCap() - COMPACT_HISTORY_SLOT_CHROME_RESERVE),
-  ), [getCompactHistorySlotMaxHeight]);
+    Math.min(
+      getCompactHistorySlotMaxHeight(),
+      getCompactHistoryVisibleCap() - (theaterActive ? COMPACT_THEATER_HISTORY_CHROME_RESERVE : COMPACT_HISTORY_SLOT_CHROME_RESERVE),
+    ),
+  ), [getCompactHistorySlotMaxHeight, theaterActive]);
 
   // 用户未拖动过时（slot 为 null），起拖高度取 styles.css 默认公式值（width*1.18 / 63%），
   // 保证拖动第一帧从当前可见高度连续起步、不跳变。
