@@ -2650,6 +2650,8 @@ async def test_fenced_merge_preserves_untried_summary_options(deferred_history, 
     monkeypatch.setattr(review, "_retired_derived_task_names", set())
     name, manager, settle = deferred_history
     started, release, waiting = asyncio.Event(), asyncio.Event(), asyncio.Event()
+    third_probe = asyncio.Event()
+    allow_restore = threading.Event()
     loop = asyncio.get_running_loop()
     settle_lock = runtime._get_settle_lock(name)
     probes = []
@@ -2664,7 +2666,13 @@ async def test_fenced_merge_preserves_untried_summary_options(deferred_history, 
     def fenced(_):
         probes.append(settle_lock.locked())
         loop.call_soon_threadsafe(waiting.set)
-        return len(probes) == 1 or case == "release" or (case == "blocked" and len(probes) <= 2)
+        if case == "blocked":
+            if len(probes) < 3:
+                return True
+            loop.call_soon_threadsafe(third_probe.set)
+            assert allow_restore.wait(timeout=5)
+            return False
+        return len(probes) == 1 or case == "release"
 
     manager.compress_history = compress
     manager.enforce_hard_cap = AsyncMock()
@@ -2705,11 +2713,14 @@ async def test_fenced_merge_preserves_untried_summary_options(deferred_history, 
                 return await routes.new_dialog(name, wait_summary=True, until="old")
 
             readers = await asyncio.wait_for(asyncio.gather(read(), read()), 2)
+            # The third probe must stay blocked even if the readers resume late.
+            await asyncio.wait_for(third_probe.wait(), 3)
             assert all(response.status_code == 503 for response in readers)
-            assert (await read()).status_code == 503
+            assert (await asyncio.wait_for(read(), 2)).status_code == 503
             routes._new_dialog.assert_not_awaited()
             assert not worker.done()
-            await asyncio.wait_for(asyncio.wait({worker}), 3)
+            allow_restore.set()
+            await asyncio.wait_for(asyncio.shield(worker), 3)
         if case in {"release", "replaced"}:
             await asyncio.wait_for(waiting.wait(), 2)
             if case == "release":
@@ -2719,6 +2730,7 @@ async def test_fenced_merge_preserves_untried_summary_options(deferred_history, 
         await asyncio.wait_for(review.wait_for_background_summary(name), 2)
     finally:
         release.set()
+        allow_restore.set()
         await _cleanup_task(worker)
 
     assert calls[0] == (_history(4), False, "en", 0)
