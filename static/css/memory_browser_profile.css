@@ -1705,20 +1705,6 @@ body.memory-browser-page #memory-panel-profile {
     font-weight: 400;
 }
 
-.profile-dev .memory-dag-inspector-text {
-    font-size: var(--nk-fs-sm);
-    font-weight: 400;
-}
-
-.profile-dev .memory-dag-inspector :is(.memory-mini-badge, .memory-pill-btn) {
-    font-weight: 500;
-}
-
-/* 溯源抽屉里「忘掉这条源头记忆」的确认那一行：和这一页签里别处的遗忘确认是同一个样子 */
-.lineage-forget {
-    margin-top: var(--nk-s-2);
-}
-
 /* ── 窗口宽不到 1080（最小 720x560）：左栏收成舞台上面的一行 ──
    目录横成一行（放不下时右端淡出，可以横着滚）；右端是搜索的图标按钮和一颗带分数的圆环，
    点了圆环小卡从它下面落下来，盖在舞台右上角。 */

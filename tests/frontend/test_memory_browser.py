@@ -1,5 +1,6 @@
 import json
 import time
+from datetime import datetime
 from urllib.parse import parse_qs, urlparse
 
 import pytest
@@ -12,23 +13,23 @@ from utils.file_utils import atomic_write_json
 
 def test_recent_sync_notification_refreshes_saved_view_and_preserves_dirty_draft(mock_page, running_server, seed_memory_file):
     _install_ready_memory_browser_routes(mock_page, seed_memory_file)
-    mock_page.goto(f'{running_server}/memory_browser')
-    rows = mock_page.locator('#memory-chat-edit .chat-item')
-    expect(rows).to_have_count(3)
+    mock_page.goto(f'{running_server}/memory_browser?tab=recent')
+    rows = mock_page.locator(RECENT_LINES)
+    expect(rows).to_have_count(2)
     current = json.loads(seed_memory_file.read_text())
     current.append({'type': 'human', 'data': {'content': 'remote visible chat'}})
     seed_memory_file.write_text(json.dumps(current, ensure_ascii=False))
     notify = """() => { const channel = new BroadcastChannel('neko_page_channel');
         channel.postMessage({action:'recent_memory_changed',catgirl_name:'测试猫娘'}); channel.close(); }"""
     mock_page.evaluate(notify)
-    expect(rows).to_have_count(4)
-    memo = mock_page.locator('#memory-chat-edit .memo-textarea').first
+    expect(rows).to_have_count(3)
+    memo = _edit_memo(mock_page)
     memo.fill('unsaved local draft')
     current.append({'type': 'ai', 'data': {'content': 'another remote chat'}})
     seed_memory_file.write_text(json.dumps(current, ensure_ascii=False))
     mock_page.evaluate(notify)
     mock_page.wait_for_timeout(150)
-    expect(rows).to_have_count(4)
+    expect(rows).to_have_count(3)
     expect(memo).to_have_value('unsaved local draft')
 
 
@@ -38,11 +39,11 @@ def _request_json(route):
 
 
 @pytest.mark.frontend
-@pytest.mark.parametrize('timezone,known,epoch', [
-    ('Asia/Shanghai', '[20261103 Tue 10:26]', '[19700101 Thu 08:00]'),
-    ('America/New_York', '[20261102 Mon 21:26]', '[19691231 Wed 19:00]'),
+@pytest.mark.parametrize('timezone,known,epoch,days', [
+    ('Asia/Shanghai', '10:26', '08:00', ['11月3日 周二', '1970年1月1日 周四']),
+    ('America/New_York', '21:26', '19:00', ['11月2日 周一', '11月3日 周二', '11月2日 周一', '1969年12月31日 周三']),
 ])
-def test_recent_memory_sync_time_is_display_only(mock_page, running_server, seed_memory_file, timezone, known, epoch):
+def test_recent_memory_sync_time_is_display_only(mock_page, running_server, seed_memory_file, timezone, known, epoch, days):
     rows = [
         {'type': 'system', 'data': {'content': 'memo'}},
         {'type': 'human', 'data': {'content': 'user text', 'metadata': {'recent_memory_time': '1793672815630'}}},
@@ -61,7 +62,7 @@ def test_recent_memory_sync_time_is_display_only(mock_page, running_server, seed
                                           'metadata': {'recent_memory_time': invalid}}})
     seed_memory_file.write_text(json.dumps(rows), encoding='utf-8')
     original_bytes = seed_memory_file.read_bytes()
-    context = mock_page.context.browser.new_context(timezone_id=timezone)
+    context = mock_page.context.browser.new_context(timezone_id=timezone, locale='zh-CN')
     try:
         _install_ready_memory_browser_routes(context, seed_memory_file)
         posts = []
@@ -72,22 +73,28 @@ def test_recent_memory_sync_time_is_display_only(mock_page, running_server, seed
 
         context.route('**/api/memory/recent_file/save', save)
         page = context.new_page()
-        page.goto(f'{running_server}/memory_browser', wait_until='domcontentloaded')
-        rendered = page.locator('#memory-chat-edit .chat-item')
-        expect(rendered).to_have_count(len(rows))
-        expect(rendered.nth(1).locator('.chat-time')).to_have_count(0)
-        for index, label in [(2, '[20261103 Tue 10:26]'), (3, known), (4, known), (5, epoch)]:
-            expect(rendered.nth(index).locator('.chat-time')).to_have_text(label)
-        expect(rendered.nth(3).locator('.chat-bubble')).to_have_text('synced nested reply')
-        for index in range(6, len(rows)):
+        # The labels of the day separators leave the year out when it is this year: pin "now".
+        page.clock.set_fixed_time('2026-12-11T12:00:00Z')
+        page.goto(f'{running_server}/memory_browser?tab=recent', wait_until='domcontentloaded')
+        # the memo has its own place now: line n of the chat is row n + 1 of the file
+        rendered = page.locator(RECENT_LINES)
+        expect(rendered).to_have_count(len(rows) - 1)
+        expect(rendered.nth(0).locator('.chat-time')).to_have_count(0)
+        for index, clock in [(1, '10:26'), (2, known), (3, known), (4, epoch)]:
+            expect(rendered.nth(index).locator('.chat-time')).to_have_text(clock)
+        expect(rendered.nth(2).locator('.chat-bubble')).to_have_text('synced nested reply')
+        for index in range(5, len(rows) - 1):
             expect(rendered.nth(index).locator('.chat-time')).to_have_count(0)
+        # A written time is shown as written, a synced one in the time zone of this computer. The synced time of
+        # your own line is not shown next to it, but its day is known.
+        expect(page.locator('#memory-chat-edit .recent-day')).to_have_text(days)
         assert seed_memory_file.read_bytes() == original_bytes
-        page.locator('#memory-chat-edit .memo-textarea').first.fill('edited memo')
+        _edit_memo(page).fill('edited memo')
         page.locator('#save-memory-btn').click()
         expect(page.locator('#memory-unsaved-status')).to_be_hidden()
         assert len(posts) == 1
         saved = posts[0]['chat']
-        assert all('displayTime' not in item for item in saved)
+        assert all(set(item) == {'role', 'text', 'source_index', 'theater'} for item in saved)
         assert [item['text'] for item in saved[1:]] == [
             item['data']['content'] if 'data' in item else item['content'] for item in rows[1:]
         ]
@@ -124,6 +131,48 @@ def _assert_tutorial_reset_notice(page: Page, message: str) -> None:
     _assert_notice_is_the_shared_dialog_in_both_themes(page)
     notice.locator(".modal-btn-primary").click()
     expect(notice).to_have_count(0)
+
+
+RECENT_NOTE = "#memory-recent-note"
+RECENT_LINES = "#memory-chat-edit .chat-item"
+
+
+def _edit_memo(page: Page, older: bool = False):
+    """Press the pencil of her memo (or of its older part) and return the input box it turns into."""
+    part = "older" if older else "body"
+    # while a file is being read the memo of the one before is still in the page, out of sight
+    expect(page.locator("#memory-recent-shell")).to_have_attribute("data-recent-state", "ready", timeout=10000)
+    pen = page.locator(f"{RECENT_NOTE} [data-recent-focus='memo:0:{part}']")
+    expect(pen).to_have_count(1)
+    strip = page.locator(f"{RECENT_NOTE} .recent-note-strip")
+    if strip.is_visible() and strip.get_attribute("aria-expanded") != "true":
+        strip.click()
+    pen.click()
+    box = page.locator(f"{RECENT_NOTE} .memo-textarea")
+    expect(box).to_have_count(1)
+    expect(box).to_be_focused()
+    return box
+
+
+def _line_action(page: Page, row, name: str):
+    """One of the two actions of a line. They only show while the line is pointed at.
+
+    A line can still move a frame or two after it was pointed at (the bar below goes, the chat grows). The click
+    would then look for a button that is no longer shown, so point again until the button is there and stays put.
+    """
+    button = row.locator(f".{name}")
+    for _ in range(20):
+        row.hover()
+        rests = button.evaluate(
+            """node => new Promise(done => {
+                const at = () => { const box = node.getBoundingClientRect(); return `${box.left},${box.top}`; };
+                const before = at();
+                requestAnimationFrame(() => requestAnimationFrame(() => done(at() === before)));
+            })"""
+        )
+        if rests and button.is_visible():
+            break
+    return button
 
 
 def _settle_animations(locator) -> None:
@@ -239,8 +288,9 @@ def _serve_handwriting_font(page: Page) -> None:
 def _open_role_list(page: Page) -> None:
     """The role list is folded behind her name at every width: open it before picking a role."""
     panel = page.locator("#memory-role-panel")
-    if not panel.is_visible():
-        page.locator("#memory-role-panel-trigger").click()
+    trigger = page.locator("#memory-role-panel-trigger")
+    if trigger.get_attribute("aria-expanded") != "true":   # its picture lingers for a moment while it fades out
+        trigger.click()
     expect(panel).to_be_visible()
 
 
@@ -252,7 +302,7 @@ MANAGE_MENU_ENTRIES = frozenset({"vault", "character-card", "visit", "import"})
 def _open_manage_menu(page: Page) -> None:
     menu = page.locator("#memory-manage-menu")
     trigger = page.locator("#memory-manage-trigger")
-    if not menu.is_visible():
+    if trigger.get_attribute("aria-expanded") != "true":   # its picture lingers for a moment while it fades out
         trigger.click()
     expect(menu).to_be_visible()
     expect(trigger).to_have_attribute("aria-expanded", "true")
@@ -426,7 +476,8 @@ def _run_and_observe_row_exit(
                     }
                     if (batchRows.length && batchRows.every(row => row.isConnected)) {
                         batchHeightSamples.push(batchRows.reduce(
-                            (height, row) => height + row.getBoundingClientRect().height,
+                            // the room a row takes up, not the size it is drawn at: the exit shrinks the drawing
+                            (height, row) => height + row.offsetHeight,
                             0,
                         ));
                     }
@@ -506,7 +557,7 @@ def seed_memory_file(clean_user_data_dir, running_server):
         {
             "type": "ai",
             "data": {
-                "content": "[2026-01-01 12:00:00] 你好主人！我是测试猫娘喵~",
+                "content": "[20260101 Thu 12:00] 你好主人！我是测试猫娘喵~",
                 "additional_kwargs": {},
                 "response_metadata": {},
                 "type": "ai",
@@ -524,6 +575,21 @@ def seed_memory_file(clean_user_data_dir, running_server):
     atomic_write_json(memory_file, test_data, ensure_ascii=False, indent=2)
 
     return memory_file
+
+
+def _open_vault_row(page: Page, text: str):
+    """Expand the row of the vault that holds ``text`` and return it; its actions are only there while it is open."""
+    row = page.locator("#memory-vault-section .memory-vault-row").filter(has_text=text)
+    head = row.locator(".memory-vault-save")
+    if head.get_attribute("aria-expanded") == "false":
+        head.click()
+    expect(head).to_have_attribute("aria-expanded", "true")
+    return row
+
+
+def _tutorial_row(page: Page, kind: str):
+    """The button of the guide panel that replays one kind of tutorial."""
+    return page.locator(f"#memory-guide-panel [data-tutorial-reset='{kind}']")
 
 
 def _open_side_window(page: Page, view: str) -> None:
@@ -1000,7 +1066,8 @@ def test_storage_location_link_opens_dialog_and_reuses_memory_page(
     expect(mock_page.locator("#storage-location-manage-btn")).to_be_focused()
     settings.locator("[data-memory-panel-close]").click()
 
-    draft = mock_page.locator("#memory-chat-edit .memo-textarea").first
+    mock_page.locator("#memory-tab-recent").click()
+    draft = _edit_memo(mock_page)
     draft.fill("unsaved memory draft")
     _request_storage_location_in_open_page(mock_page, storage_link)
     expect(settings).to_be_visible()
@@ -1052,7 +1119,7 @@ def test_storage_location_link_waits_for_unsaved_memory_confirmation(
     storage_link = f"{url}#change-storage-location"
     mock_page.goto(url)
     mock_page.locator("#memory-tab-recent").click()
-    draft = mock_page.locator("#memory-chat-edit .memo-textarea").first
+    draft = _edit_memo(mock_page)
     draft.fill("unsaved memory draft")
     target = mock_page.locator("#memory-file-list .cat-btn", has_text="备用猫娘")
     _open_role_list(mock_page)
@@ -1086,11 +1153,11 @@ def test_memory_browser_page_load(mock_page: Page, running_server: str, seed_mem
 
     # Navigate to the memory browser page
     mock_page.goto(f"{running_server}/memory_browser")
-    # The recent tab opens with one line of its own. The line that spoke for the whole page is on no tab.
-    recent_hints = mock_page.locator("#memory-panel-recent .memory-recent-hints p")
-    expect(recent_hints).to_have_count(1)
-    expect(recent_hints).to_have_text(
-        "刚结束的对话要稍等片刻才会载入，在角色列表里再选一次 TA 就能刷新"
+    # What used to be the standing tip of the recent tab is the hint of its refresh button.
+    # The line that spoke for the whole page is on no tab.
+    expect(mock_page.locator("#memory-panel-recent .memory-recent-hints")).to_have_count(0)
+    expect(mock_page.locator("#memory-recent-refresh")).to_have_attribute(
+        "title", "刚结束的对话要稍等片刻才会载入，点这里再看一次"
     )
     expect(mock_page.locator('[data-i18n="memory.tip2"]')).to_have_count(0)
     expect(mock_page.get_by_text("可浏览与 TA 共同留下的印记")).to_have_count(0)
@@ -1118,6 +1185,34 @@ def test_memory_browser_page_load(mock_page: Page, running_server: str, seed_mem
     for locale_file in sorted(locale_dir.glob("*.json")):
         memory_locale = json.loads(locale_file.read_text(encoding="utf-8"))["memory"]
         assert "applicationDataLocation" not in memory_locale
+
+
+def _insights_select(page: Page, host: str):
+    """The style-library select that stands in front of one of the sheet's hidden native ones."""
+    return page.locator(f"#memory-insights-panel [data-insights-select='{host}'] .nk-select")
+
+
+def _pick_insights_option(page: Page, host: str, label: str) -> None:
+    _insights_select(page, host).click()
+    # the list that was open a moment ago may still be fading out
+    page.locator(".nk-select__menu:not([inert]) .nk-select__option").get_by_text(label, exact=True).click()
+
+
+def _sheet_toc(page: Page, panel: str, key: str):
+    return page.locator(f"#memory-{panel}-panel [data-sheet-toc='{key}']")
+
+
+def _wait_until(page: Page, happened) -> None:
+    deadline = time.monotonic() + 10.0
+    while not happened() and time.monotonic() < deadline:
+        page.wait_for_timeout(20)
+    assert happened()
+
+
+def _turn_sheet(page: Page, panel: str, key: str) -> None:
+    item = _sheet_toc(page, panel, key)
+    item.click()
+    expect(item).to_have_attribute("aria-current", "true")
 
 
 @pytest.mark.frontend
@@ -1231,6 +1326,10 @@ def test_repetition_insights_runs_only_on_request_and_is_session_scoped(
     )
     mock_page.route("**/api/memory/repetition_insights", handle_insights)
     mock_page.route("**/api/memory/repetition_effects/reset", handle_effect_reset)
+    mock_page.route("**/api/memory/habitual_phrases?**", lambda route: route.fulfill(json=_habitual_panel()))
+    # None of this may fall back to the browser's own dialogs.
+    native_dialogs = []
+    mock_page.on("dialog", lambda dialog: (native_dialogs.append(dialog.message), dialog.dismiss()))
     mock_page.goto(f"{running_server}/memory_browser")
     expect(mock_page.locator("#memory-file-list button.cat-btn[aria-current='true']")).to_have_count(
         1,
@@ -1238,36 +1337,43 @@ def test_repetition_insights_runs_only_on_request_and_is_session_scoped(
     )
 
     _open_auxiliary_panel(mock_page, "insights")
+    _turn_sheet(mock_page, "insights", "check")
     assert requests == []
-    expect(mock_page.locator(".memory-insights-description")).to_be_visible()
-    expect(mock_page.locator(".memory-insights-description")).to_have_text(
-        "检查已发送回复中的重复说法及防复读效果。"
-    )
-    expect(mock_page.locator(".memory-insights-field-help")).to_be_visible()
-    expect(mock_page.locator(".memory-insights-field-help")).to_have_text(
-        "请选择回复实际使用的语言（不会自动识别）。"
-    )
-    expect(mock_page.locator(".memory-insights-note")).to_be_visible()
-    expect(mock_page.locator(".memory-insights-note")).to_have_text(
-        "仅分析本机已保存的助手回复；用户消息不会进入分析结果，不调用模型、不修改规则。"
-    )
-    expect(mock_page.locator(".memory-insights-feedback-note")).to_be_visible()
-    expect(mock_page.locator(".memory-insights-feedback-note")).to_have_text(
-        "导出只保存待检查说法，不会改变后续回复。"
-    )
-    expect(mock_page.locator("#memory-insights-character")).to_have_text("测试猫娘")
-    expect(mock_page.locator("#memory-insights-limit")).to_have_value("100")
-    expect(mock_page.locator("#memory-insights-effect-days")).to_have_count(0)
-    expect(mock_page.locator("#memory-insights-reset-effects")).to_be_enabled()
-    expect(mock_page.locator("#memory-insights-results")).not_to_contain_text("quiet lantern")
+    character = _insights_select(mock_page, "memory-insights-character-select")
+    language = _insights_select(mock_page, "memory-insights-language")
+    limit = _insights_select(mock_page, "memory-insights-limit")
+    analyze = mock_page.locator("#memory-insights-analyze")
+    reset_effects = mock_page.locator("#memory-insights-reset-effects")
+    rows = mock_page.locator(".memory-insights-item")
+    status = mock_page.locator("#memory-insights-status")
 
-    mock_page.locator("#memory-insights-language").select_option("en")
-    mock_page.locator("#memory-insights-limit").select_option("50")
-    mock_page.locator("#memory-insights-analyze").click()
-    expect(mock_page.locator(".memory-insights-card")).to_have_count(2)
-    expect(mock_page.locator("#memory-insights-status")).to_have_text(
-        "找到 3 个重复说法，仅显示前 2 个。"
-    )
+    # Before the first check: what it reads, which language to pick, her line, and one lit button.
+    expect(mock_page.locator(".memory-insights-privacy")).to_have_text("只看这台电脑上存下的回复，不调用模型")
+    expect(mock_page.locator(".memory-insights-privacy")).to_be_visible()
+    expect(mock_page.locator("#memory-insights-language-help")).to_be_visible()
+    expect(mock_page.locator("#memory-insights-language-help")).to_have_text("语言选她回复时实际用的那种，不会自动识别")
+    expect(language).to_have_accessible_description("语言选她回复时实际用的那种，不会自动识别")
+    expect(mock_page.locator("#memory-insights-invite .nk-bubble")).to_have_text("点一下「检查」，看看我哪句话说太多遍了")
+    expect(character).to_contain_text("测试猫娘")
+    expect(language).to_contain_text("简体中文")
+    expect(limit).to_contain_text("最近 100 条")
+    expect(analyze).to_have_text("检查")
+    expect(analyze).to_have_class(re.compile(r"\bnk-btn--primary\b"))
+    expect(reset_effects).to_be_enabled()
+    expect(reset_effects).to_have_class(re.compile(r"\bnk-btn--danger\b"))
+    expect(mock_page.locator("#memory-insights-export")).to_be_hidden()
+    expect(mock_page.locator("#memory-insights-clear")).to_be_hidden()
+    expect(mock_page.locator("#memory-insights-report")).to_be_hidden()
+    # The native selects only hold the values.
+    assert mock_page.locator("#memory-insights-panel select:visible").count() == 0
+
+    _pick_insights_option(mock_page, "memory-insights-language", "English")
+    _pick_insights_option(mock_page, "memory-insights-limit", "最近 50 条")
+    assert requests == []
+    analyze.click()
+    expect(rows).to_have_count(2)
+    expect(status).to_have_text("找到 3 个重复说法，只显示前 2 个")
+    expect(mock_page.locator(".memory-insights-privacy")).to_be_hidden()
     assert requests == [
         {
             "character_name": "测试猫娘",
@@ -1275,23 +1381,28 @@ def test_repetition_insights_runs_only_on_request_and_is_session_scoped(
             "assistant_message_limit": 50,
         }
     ]
+    expect(mock_page.locator("#memory-insights-invite")).to_be_hidden()
+    # the line itself makes room for the result; the language can still be changed, and still says what it means
+    expect(mock_page.locator("#memory-insights-language-help")).to_be_hidden()
+    expect(language).to_have_accessible_description("语言选她回复时实际用的那种，不会自动识别")
+    expect(analyze).to_have_text("重新检查")
+    expect(analyze).to_have_class(re.compile(r"\bnk-btn--secondary\b"))
+    expect(mock_page.locator("#memory-insights-count")).to_have_text("2")
     expect(mock_page.locator(".memory-insights-effect-metric")).to_have_count(4)
     increase_metric = mock_page.locator(".memory-insights-effect-metric").nth(3)
     expect(increase_metric).to_have_class(re.compile(r"\bis-warning\b"))
-    expect(increase_metric.locator("strong")).to_have_text("50%")
-    expect(increase_metric.locator("span")).to_have_text("平均上升（3 次）")
-    expect(mock_page.locator(".memory-insights-effect-pattern")).to_have_count(0)
-    expect(mock_page.locator(".memory-insights-card-status")).to_have_count(0)
-    first_candidate = mock_page.locator(".memory-insights-card").first
-    expect(first_candidate).to_contain_text("EN_001")
-    expect(first_candidate.locator(".memory-insights-card-header")).to_have_count(1)
-    expect(first_candidate.locator(".memory-insights-card-footer")).to_have_count(1)
-    expect(first_candidate.locator("h4")).to_have_text("Quiet Lantern")
-    second_candidate = mock_page.locator(".memory-insights-card").nth(1)
-    expect(second_candidate.locator("h4")).to_have_text("silver morning")
-    expect(second_candidate.locator(".memory-insights-card-normalized")).to_have_count(0)
-    expect(mock_page.locator(".memory-insights-card-normalized")).to_have_count(0)
-    expect(mock_page.locator(".memory-insights-feedback-note")).not_to_be_empty()
+    expect(increase_metric.locator("dd")).to_have_text("50%")
+    expect(increase_metric.locator("dt")).to_have_text("平均上升（3 次）")
+    first_candidate = rows.first
+    expect(first_candidate.locator(".memory-sheet-phrase")).to_have_text("Quiet Lantern")
+    expect(first_candidate).to_contain_text("5 次 · 4 条回复")
+    expect(first_candidate.locator(".memory-insights-rules")).to_have_text("已覆盖")
+    expect(first_candidate.locator(".memory-insights-rules")).to_have_attribute("title", "规则：EN_001")
+    expect(first_candidate.locator(".memory-insights-handled")).to_have_text("发现 6 · 通过 3")
+    second_candidate = rows.nth(1)
+    expect(second_candidate.locator(".memory-sheet-phrase")).to_have_text("silver morning")
+    expect(second_candidate.locator(".memory-insights-rules")).to_be_empty()
+    expect(second_candidate.locator(".memory-insights-handled")).to_be_empty()
 
     mock_page.evaluate(
         """
@@ -1312,57 +1423,94 @@ def test_repetition_insights_runs_only_on_request_and_is_session_scoped(
         }
         """
     )
-    mock_page.locator("#memory-insights-limit").select_option("100")
-    expect(mock_page.locator("#memory-insights-language")).to_be_disabled()
-    expect(mock_page.locator("#memory-insights-limit")).to_be_disabled()
+    # Another range after a check is checked right away; the old result stays up while it runs.
+    _pick_insights_option(mock_page, "memory-insights-limit", "最近 100 条")
+    expect(language).to_be_disabled()
+    expect(limit).to_be_disabled()
+    expect(character).to_be_disabled()
+    expect(rows).to_have_count(2)
+    # The select that held the focus went dead: the sheet itself has it now, not the page.
+    assert mock_page.evaluate("document.activeElement.id") == "memory-insights-panel"
     mock_page.evaluate("window.__releaseRepetitionInsightsFetch()")
-    expect(mock_page.locator("#memory-insights-language")).to_be_enabled()
-    expect(mock_page.locator("#memory-insights-limit")).to_be_enabled()
+    expect(language).to_be_enabled()
+    expect(limit).to_be_enabled()
+    expect(limit).to_be_focused()
     assert requests[-1] == {
         "character_name": "测试猫娘",
         "language": "en",
         "assistant_message_limit": 100,
     }
 
-    mock_page.locator("#memory-insights-effect-filter").select_option("processed")
-    expect(mock_page.locator(".memory-insights-card")).to_have_count(1)
-    expect(mock_page.locator(".memory-insights-card h4")).to_have_text("Quiet Lantern")
-    mock_page.locator("#memory-insights-effect-filter").select_option("all")
-    mock_page.locator("#memory-insights-coverage-filter").select_option("uncovered")
-    expect(mock_page.locator(".memory-insights-card")).to_have_count(1)
-    expect(mock_page.locator(".memory-insights-card h4")).to_have_text("silver morning")
-    mock_page.locator("#memory-insights-coverage-filter").select_option("all")
-    mock_page.locator("#memory-insights-query").fill("EN_001")
-    expect(mock_page.locator(".memory-insights-card")).to_have_count(1)
-    expect(mock_page.locator("#memory-insights-visible-count")).not_to_be_empty()
-    mock_page.locator("#memory-insights-query").fill("")
+    _pick_insights_option(mock_page, "memory-insights-effect-filter", "已处理")
+    expect(rows).to_have_count(1)
+    expect(rows.locator(".memory-sheet-phrase")).to_have_text("Quiet Lantern")
+    _pick_insights_option(mock_page, "memory-insights-effect-filter", "全部")
+    _pick_insights_option(mock_page, "memory-insights-coverage-filter", "未覆盖")
+    expect(rows).to_have_count(1)
+    expect(rows.locator(".memory-sheet-phrase")).to_have_text("silver morning")
+    _pick_insights_option(mock_page, "memory-insights-coverage-filter", "全部")
+    query = mock_page.locator("#memory-insights-query")
+    query.press_sequentially("EN_001")
+    expect(query).to_be_focused()
+    expect(rows).to_have_count(1)
+    expect(mock_page.locator("#memory-insights-visible-count")).to_have_text("1 / 2")
+    query.fill("没有这一句")
+    expect(rows).to_have_count(0)
+    expect(mock_page.locator("#memory-insights-results")).to_have_text("没有符合筛选条件的说法")
+    query.fill("")
+    assert len(requests) == 2
 
-    reset_dialogs = []
-    mock_page.once(
-        "dialog",
-        lambda dialog: (reset_dialogs.append(dialog.message), dialog.accept()),
+    # Clearing the statistics asks with the shared dialog, as the dangerous kind; "cancel" clears nothing.
+    dialog = mock_page.locator(".modal-overlay")
+    reset_effects.click()
+    expect(dialog.locator(".modal-title")).to_have_text("清空防复读统计？")
+    expect(dialog.locator(".modal-body")).to_have_text(
+        "当前角色的防复读统计会清空。已保存的聊天回复和本次找到的重复说法不会被删除。"
     )
-    mock_page.locator("#memory-insights-reset-effects").click()
-    expect(mock_page.locator(".memory-insights-effect-pattern")).to_have_count(0)
-    expect(mock_page.locator(".memory-insights-card-status.is-processed")).to_have_count(0)
-    expect(mock_page.locator("#memory-insights-reset-effects")).to_be_enabled()
-    assert reset_dialogs
+    dialog.locator(".modal-btn-ghost").click()
+    expect(dialog).to_have_count(0)
+    assert effect_reset_requests == []
+    # Escape answers the dialog on top, and only that: the sheet under it stays open.
+    reset_effects.click()
+    expect(dialog).to_have_count(1)
+    mock_page.keyboard.press("Escape")
+    expect(dialog).to_have_count(0)
+    expect(mock_page.locator("#memory-insights-panel")).to_be_visible()
+    expect(mock_page.locator("#memory-insights-trigger")).to_have_attribute("aria-expanded", "true")
+    assert effect_reset_requests == []
+    reset_effects.click()
+    dialog.locator(".modal-btn-danger").click()
+    expect(dialog).to_have_count(0)
+    expect(status).to_have_text("防复读统计已清空，存下的回复没有动")
+    expect(mock_page.locator(".memory-insights-effect-metric")).to_have_count(0)
+    expect(rows.first.locator(".memory-insights-handled")).to_be_empty()
+    expect(reset_effects).to_be_enabled()
     assert effect_reset_requests == [{"character_name": "测试猫娘"}]
 
-    mock_page.locator(".memory-insights-card button").first.click()
-    expect(mock_page.locator(".memory-insights-card")).to_have_count(1)
-    expect(mock_page.locator("#memory-insights-results")).not_to_contain_text("quiet lantern")
+    # "Hide" shows up for the row under the pointer, and for the one the keyboard walks to.
+    hide = rows.first.locator(".memory-insights-ignore")
+    mock_page.mouse.move(2, 2)
+    expect(hide).to_have_css("opacity", "0")
+    rows.first.hover()
+    expect(hide).to_have_css("opacity", "1")
+    mock_page.mouse.move(2, 2)
+    expect(hide).to_have_css("opacity", "0")
+    hide.focus()
+    expect(hide).to_have_css("opacity", "1")
+    hide.press("Enter")
+    expect(rows).to_have_count(1)
+    expect(mock_page.locator("#memory-insights-results")).not_to_contain_text("Quiet Lantern")
+    # The next row's button has the focus, not the page.
+    expect(rows.first.locator(".memory-insights-ignore")).to_be_focused()
 
-    dialog_messages = []
-    mock_page.once(
-        "dialog",
-        lambda dialog: (dialog_messages.append(dialog.message), dialog.accept()),
-    )
+    export = mock_page.locator("#memory-insights-export")
+    export.click()
+    expect(dialog.locator(".modal-title")).to_have_text("导出这次的结果？")
+    expect(dialog.locator(".modal-body")).to_contain_text("可能包含你的私人措辞")
     with mock_page.expect_download() as download_info:
-        mock_page.locator("#memory-insights-export").click()
+        dialog.locator(".modal-btn-primary").click()
     download = download_info.value
     exported = json.loads(Path(download.path()).read_text(encoding="utf-8"))
-    assert dialog_messages
     assert download.suggested_filename == (
         "natural-expression-candidates-测试猫娘-en.json"
     )
@@ -1376,86 +1524,1156 @@ def test_repetition_insights_runs_only_on_request_and_is_session_scoped(
         "source_available": True,
     }
     assert "user text" not in json.dumps(exported)
+    expect(dialog).to_have_count(0)
+    expect(status).to_have_text("已导出，她以后的回复不会因此改变")
+    assert native_dialogs == []
 
+    # Closed and opened again: still on the same page, with the same result.
     close_button = mock_page.locator(
         "#memory-insights-panel [data-memory-panel-close]"
     )
     close_button.click()
     _open_auxiliary_panel(mock_page, "insights")
-    expect(mock_page.locator(".memory-insights-card")).to_have_count(1)
+    expect(rows).to_have_count(1)
     mock_page.locator("#memory-insights-clear").click()
     expect(mock_page.locator("#memory-insights-results")).to_be_empty()
-    mock_page.locator("#memory-insights-analyze").click()
-    expect(mock_page.locator(".memory-insights-card")).to_have_count(2)
+    expect(mock_page.locator("#memory-insights-report")).to_be_hidden()
+    expect(analyze).to_be_focused()
+    expect(analyze).to_have_text("检查")
+    analyze.click()
+    expect(rows).to_have_count(2)
+    # Another language empties the result, and nothing is checked until it is asked for.
+    _pick_insights_option(mock_page, "memory-insights-language", "日本語")
+    expect(rows).to_have_count(0)
+    assert len(requests) == 3
+    analyze.click()
+    expect(rows).to_have_count(2)
     close_button.click()
 
     _open_role_list(mock_page)
     mock_page.locator("#memory-file-list button.cat-btn", has_text="备用猫娘").click()
-    expect(mock_page.locator("#memory-insights-character")).to_have_text("备用猫娘")
     _open_auxiliary_panel(mock_page, "insights")
-    expect(mock_page.locator(".memory-insights-card")).to_have_count(0)
-    assert len(requests) == 3
+    expect(character).to_contain_text("备用猫娘")
+    expect(rows).to_have_count(0)
+    assert len(requests) == 4
+    # Picking a character in the sheet is the same as picking her in the header.
+    _pick_insights_option(mock_page, "memory-insights-character-select", "测试猫娘")
+    expect(mock_page.locator("#memory-compact-current-role-name")).to_have_text("测试猫娘")
+    expect(character).to_contain_text("测试猫娘")
 
-    mock_page.set_viewport_size({"width": 768, "height": 720})
-    # The panel opens with `memory-aux-panel-in`, a 220ms translateX(12px) -> 0
-    # slide. Measuring straight after the resize catches a mid-animation frame
-    # and the fixed panel reads a few pixels past the viewport edge, which looks
-    # exactly like a narrow-window overflow bug. Settle the animation first so
-    # the assertion below is about layout only.
-    mock_page.wait_for_function(
-        """
-        () => {
-            const panel = document.getElementById('memory-insights-panel');
-            return panel.getAnimations().every(
-                (animation) => animation.playState === 'finished'
-            );
-        }
-        """
-    )
-    geometry = mock_page.evaluate(
-        """
-        () => {
-            const panel = document.getElementById('memory-insights-panel');
-            const fields = panel.querySelector('.memory-insights-fields');
-            const rect = panel.getBoundingClientRect();
-            return {
-                left: rect.left,
-                right: rect.right,
-                top: rect.top,
-                bottom: rect.bottom,
-                columns: getComputedStyle(fields).gridTemplateColumns,
-            };
-        }
-        """
-    )
-    assert geometry["left"] >= 0
-    assert geometry["right"] <= 768
-    assert geometry["top"] >= 0
-    assert geometry["bottom"] <= 720
-    assert " " not in geometry["columns"].strip()
-    expect(mock_page.locator("#tutorial-reset-select option[value='current_personality']")).to_have_count(1)
-    expect(mock_page.locator("#home-tutorial-reset-controls")).to_have_count(0)
-    expect(mock_page.locator(".tutorial-day-reset-menu")).to_have_count(0)
-    mock_page.keyboard.press("Escape")
-    _open_auxiliary_panel(mock_page, "guide")
-    tutorial = mock_page.locator("#tutorial-reset-cascader")
-    expect(tutorial.locator(".tutorial-cascader-day-column [data-tutorial-day]")).to_have_count(7)
-    expect(tutorial.locator(":scope > .tutorial-cascader-popup")).to_be_hidden()
-    expect(mock_page.locator("#tutorial-reset-btn")).to_be_disabled()
-    tutorial.locator(":scope > .tutorial-cascader-trigger").click()
-    expect(tutorial.locator(":scope > .tutorial-cascader-popup")).to_be_visible()
-    tutorial.locator(".tutorial-cascader-option[data-tutorial-page='home']").click()
-    expect(tutorial.locator(".tutorial-cascader-day-column")).to_be_visible()
-    expect(mock_page.locator("#tutorial-reset-btn")).to_be_disabled()
-    expect(tutorial.locator(".tutorial-cascader-option[data-tutorial-home-all='true']")).to_have_count(1)
-    tutorial.locator(".tutorial-cascader-option[data-tutorial-day='1']").click()
-    expect(tutorial.locator(".tutorial-reset-value")).to_have_text("主页 / 第 1 天")
-    expect(tutorial.locator(":scope > .tutorial-cascader-popup")).to_be_hidden()
-    expect(mock_page.locator("#tutorial-reset-btn")).to_be_enabled()
     assert mock_page.evaluate("typeof window.AvatarFloatingGuideReset") == "object"
     assert mock_page.evaluate("typeof window.appStorageLocation") == "object"
     assert mock_page.evaluate("typeof window.waitForStorageLocationStartupBarrier") == "undefined"
     assert mock_page.evaluate("typeof window.__nekoStorageLocationStartupBarrier") == "undefined"
+
+# ── The two large sheets: visit memories and repeated expressions ────────────────────────────
+
+
+def _visit_ts(month: int, day: int, hour: int = 20, minute: int = 0) -> int:
+    return int(datetime(datetime.now().year, month, day, hour, minute).timestamp())
+
+
+def _visit_world() -> dict:
+    """A small visit server: three people, two months of visits on two pages, one transcript on two pages."""
+    return {
+        "calls": [],
+        "fail": {},
+        "peers": [
+            {"peer_uid": "uid-chestnut-full-id", "display_name": "栗子", "short_id": "7Q2MXA", "blocked": False,
+             "first_seen": _visit_ts(1, 2), "last_seen": _visit_ts(2, 8), "visits": 6, "fact_count": 14,
+             "chars": [
+                 {"pair_id": "pair-a", "peer_char_id": "c1", "display_name": "月见", "last_visit_at": _visit_ts(2, 8), "fact_count": 9},
+                 {"pair_id": "pair-a", "peer_char_id": "c2", "display_name": "小葵", "last_visit_at": _visit_ts(1, 20), "fact_count": 5},
+             ]},
+            {"peer_uid": "uid-shop-full-id", "display_name": "夜班便利店", "short_id": "5D8RQ2", "blocked": False,
+             "first_seen": _visit_ts(1, 30), "last_seen": _visit_ts(1, 30), "visits": 1, "fact_count": 1,
+             "chars": [{"pair_id": "pair-b", "peer_char_id": "c3", "display_name": "关东煮", "last_visit_at": _visit_ts(1, 30), "fact_count": 1}]},
+            {"peer_uid": "uid-nameless-full-id", "display_name": "", "short_id": "9PLA77", "blocked": True,
+             "first_seen": _visit_ts(1, 28), "last_seen": _visit_ts(1, 28), "visits": 1, "fact_count": 0, "chars": []},
+        ],
+        "history": {
+            "": {"next_cursor": "page-2", "items": [
+                {"visit_id": "visit-3", "peer_display_name": "栗子", "peer_short_code": "7Q2MXA", "role": "host", "started_at": _visit_ts(2, 8, 21, 10)},
+                {"visit_id": "visit-2", "peer_display_name": "", "peer_short_code": "9PLA77", "role": "guest", "started_at": _visit_ts(1, 28, 19, 45)},
+            ] + [
+                {"visit_id": f"visit-old-{n}", "peer_display_name": f"邻居{n}", "peer_short_code": f"AAAA{n:02d}", "role": "guest",
+                 "started_at": _visit_ts(1, 20 - n, 18, 5)} for n in range(14)
+            ]},
+            "page-2": {"items": [
+                {"visit_id": "visit-first", "peer_display_name": "栗子", "peer_short_code": "7Q2MXA", "role": "guest", "started_at": _visit_ts(1, 2, 20, 15)},
+            ]},
+        },
+        "details": {
+            "": {
+                "visit_id": "visit-3", "requester_role": "host", "started_at": _visit_ts(2, 8, 21, 10), "duration_s": 1127,
+                "free_minutes_deducted": 19, "next_cursor": "lines-2",
+                "usage": {"llm_input_tokens": 48210, "llm_output_tokens": 3964, "tts_requests": 41, "tts_chars": 2380},
+                "lines": [
+                    {"status": "agree", "host": {"from": "own_cat", "text": "欢迎欢迎，外面冷不冷？"}, "guest": {"from": "peer_cat", "text": "欢迎欢迎，外面冷不冷？"}},
+                    {"status": "agree", "host": {"from": "peer_human", "text": "我作证，<b>冰箱里</b>还有三个"}, "guest": {"from": "own_human", "text": "我作证，<b>冰箱里</b>还有三个"}},
+                    {"status": "differ", "host": {"from": "peer_cat", "text": "鲑鱼的才有饭团的灵魂，我家那位每天早上都吃"},
+                     "guest": {"from": "own_human", "text": "鲑鱼的才有饭团的灵魂", "truncated": True}},
+                    {"status": "only_host", "host": {"from": "own_cat", "text": "那说好了，下周五", "truncated": True}, "guest": None},
+                    {"status": "only_guest", "host": None, "guest": {"from": "own_cat", "text": "我把便利店的新口味都带来"}},
+                    {"status": "agree", "host": {"from": "own_human", "text": "两种都买"}, "guest": {"from": "peer_human", "text": "两种都买"}},
+                ],
+            },
+            "lines-2": {
+                "visit_id": "visit-3", "requester_role": "host", "started_at": _visit_ts(2, 8, 21, 10), "duration_s": 1127,
+                "free_minutes_deducted": 19, "usage": None,
+                "lines": [{"status": "agree", "host": {"from": "own_cat", "text": "下次带你看我们家的多肉"}, "guest": None}],
+            },
+        },
+    }
+
+
+def _install_visit_routes(page: Page, world: dict) -> None:
+    """``world["fail"][tail]`` is a list of (status, body) answered, one after the other, before the real answer."""
+
+    def answer(route):
+        url = urlparse(route.request.url)
+        tail = url.path.split("/api/visit/", 1)[1]
+        cursor = parse_qs(url.query).get("cursor", [""])[0]
+        post = route.request.method == "POST"
+        world["calls"].append((route.request.method, tail, _request_json(route) if post else cursor))
+        kind = "details" if tail.startswith("details/") else tail
+        queued = world["fail"].get(kind) or []
+        if queued:
+            status, body = queued.pop(0)
+            route.fulfill(status=status, json=body)
+            return
+        body = {"ok": True}
+        if tail == "memory/peers":
+            body["peers"] = world["peers"]
+        elif tail == "history":
+            body = world["history"][cursor]
+        elif kind == "details":
+            body = world["details"][cursor]
+        elif tail == "memory/forget":
+            uid = _request_json(route)["peer_uid"]
+            world["peers"] = [peer for peer in world["peers"] if peer["peer_uid"] != uid]
+            body["forgotten"] = 1
+        elif tail == "memory/forget_all":
+            body["forgotten"] = len(world["peers"])
+            world["peers"] = []
+        elif tail == "memory/forget/discard_unreadable":
+            body["discarded"] = 2
+        elif tail == "contacts/block":
+            sent = _request_json(route)
+            world["peers"] = [dict(peer, blocked=sent["blocked"]) if peer["peer_uid"] == sent["peer_uid"] else peer
+                              for peer in world["peers"]]
+        route.fulfill(status=200, json=body)
+
+    page.route("**/api/visit/**", answer)
+    page.route("**/api/config/page_config**", lambda route: route.fulfill(json={"success": True, "autostart_csrf_token": "token-1"}))
+
+
+def _visit_writes(world: dict) -> list:
+    return [call for call in world["calls"] if call[0] == "POST"]
+
+
+def _open_visit_sheet(page: Page, running_server: str, seed_memory_file, world: dict, width: int = 1240, height: int = 940):
+    _install_ready_memory_browser_routes(page, seed_memory_file)
+    _install_visit_routes(page, world)
+    page.set_viewport_size({"width": width, "height": height})
+    page.goto(f"{running_server}/memory_browser")
+    expect(page.locator("#memory-visit-trigger")).to_be_enabled(timeout=10000)
+    _open_auxiliary_panel(page, "visit")
+    sheet = page.locator("#memory-visit-panel")
+    _settle_animations(sheet)
+    return sheet
+
+
+@pytest.mark.frontend
+@pytest.mark.parametrize(("width", "height"), [(1240, 940), (1100, 620), (720, 560)])
+def test_memory_sheets_stand_in_the_window_and_leave_the_window_buttons_alone(
+    mock_page: Page, running_server: str, seed_memory_file, width: int, height: int,
+):
+    """Wide: a centred sheet, the contents on the left. Narrow: the whole window, the contents in one row."""
+    world = _visit_world()
+    mock_page.emulate_media(reduced_motion="reduce")
+    mock_page.route("**/api/memory/habitual_phrases?**", lambda route: route.fulfill(json=_habitual_panel()))
+    sheet = _open_visit_sheet(mock_page, running_server, seed_memory_file, world, width, height)
+    wide = width >= 1080
+    probe = """
+        (panelId) => {
+            const panel = document.getElementById(panelId);
+            const rect = panel.getBoundingClientRect();
+            const toc = panel.querySelector('.memory-sheet-toc').getBoundingClientRect();
+            const stage = panel.querySelector('.memory-sheet-stage').getBoundingClientRect();
+            const items = Array.from(panel.querySelectorAll('[data-sheet-toc]')).map(item => item.getBoundingClientRect());
+            const foot = panel.querySelector('.memory-sheet-foot').getBoundingClientRect();
+            const controls = Array.from(document.querySelectorAll('.neko-window-controls button'))
+                .filter(button => button.getClientRects().length);
+            const reaches = (node) => {
+                const box = node.getBoundingClientRect();
+                const hit = document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2);
+                return node.contains(hit);
+            };
+            return {
+                left: Math.round(rect.left), right: Math.round(innerWidth - rect.right),
+                top: Math.round(rect.top), bottom: Math.round(innerHeight - rect.bottom), width: Math.round(rect.width),
+                tocOnTheLeft: toc.right <= stage.left, tocOnTop: toc.bottom <= stage.top,
+                oneRow: items.every(item => Math.round(item.top) === Math.round(items[0].top)),
+                footInTheRail: panel.querySelector('.memory-sheet-foot').parentElement.className.includes('memory-sheet-rail'),
+                footInside: foot.bottom <= rect.bottom,
+                windowButtons: controls.length >= 3 && controls.every(reaches),
+                restOfTheHeader: ['memory-guide-trigger', 'memory-settings-trigger'].map(id => reaches(document.getElementById(id))),
+                overflow: [document.scrollingElement.scrollWidth - innerWidth, panel.scrollWidth - panel.clientWidth],
+            };
+        }
+    """
+    for panel_id in ("memory-visit-panel", "memory-insights-panel"):
+        if panel_id == "memory-insights-panel":
+            mock_page.keyboard.press("Escape")
+            _open_auxiliary_panel(mock_page, "insights")
+            _settle_animations(mock_page.locator(f"#{panel_id}"))
+        box = mock_page.evaluate(probe, panel_id)
+        assert box["overflow"] == [0, 0], box
+        assert box["restOfTheHeader"] == [False, False], "the page under the sheet can still be clicked"
+        if wide:
+            assert abs(box["left"] - box["right"]) <= 1 and box["left"] >= 40, box
+            assert box["top"] == 60 and 8 <= box["bottom"] <= 60, box
+            assert box["width"] == 1000
+            assert box["tocOnTheLeft"] and box["footInTheRail"] and box["footInside"], box
+            assert box["windowButtons"], "the window buttons are covered"
+        else:
+            assert [box["left"], box["right"], box["top"], box["bottom"]] == [8, 8, 8, 8], box
+            assert box["tocOnTop"] and box["oneRow"] and not box["footInTheRail"], box
+    # In a low or narrow window the list scrolls on its own, and the last thing on the page can be reached.
+    mock_page.keyboard.press("Escape")
+    _open_auxiliary_panel(mock_page, "visit")
+    clear_all = sheet.locator("#memory-visit-forget-all")
+    clear_all.scroll_into_view_if_needed()
+    clear_all.click()
+    expect(sheet.locator("#memory-visit-forget-all-confirm")).to_be_visible()
+    expect(sheet.locator("#memory-visit-forget-all-confirm").get_by_role("button", name="取消")).to_be_focused()
+    assert _visit_writes(world) == []
+
+
+@pytest.mark.frontend
+def test_visit_sheet_turns_pages_without_asking_again_and_keeps_its_place(
+    mock_page: Page, running_server: str, seed_memory_file,
+):
+    """People, visits and the block list are pages of one sheet; each keeps its data, its open row and its scroll."""
+    world = _visit_world()
+    sheet = _open_visit_sheet(mock_page, running_server, seed_memory_file, world, 1240, 620)
+    people = sheet.locator("#memory-visit-peers > li")
+    visits = sheet.locator("#memory-visit-history .memory-visit-session")
+    expect(people).to_have_count(3)
+    expect(visits).to_have_count(16)
+    expect(sheet.locator("#memory-visit-peers-note")).to_have_text("测试猫娘认识了 3 位")
+    assert [item.text_content() for item in sheet.locator("[data-sheet-toc]").all()] == ["串过门的人3", "每场记录16+", "黑名单1"]
+    assert sorted(call[1] for call in world["calls"]) == ["history", "memory/peers"]
+
+    # One row: name, short code, how many nekos, last day. The full id is nowhere in the page.
+    first = people.first
+    expect(first.locator(".memory-visit-person")).to_contain_text("栗子")
+    expect(first.locator(".memory-visit-code")).to_have_text("7Q2MXA")
+    expect(first).to_contain_text("2 只猫娘")
+    expect(first).to_contain_text("最近 2月8日")
+    expect(people.nth(2)).to_contain_text("已拉黑")
+    toggle = first.locator(".memory-visit-person")
+    expect(toggle).to_have_attribute("aria-expanded", "false")
+    toggle.click()
+    expect(toggle).to_have_attribute("aria-expanded", "true")
+    expect(toggle).to_be_focused()
+    details = first.locator(".memory-visit-open")
+    assert re.sub(r"\s+", "", details.locator(".memory-visit-figures").inner_text()) in ("6次串门14条记忆", "次串门6条记忆14")
+    expect(details).to_contain_text("首次 1月2日")
+    cats = details.locator(".memory-visit-cats dd")
+    assert [re.sub(r"\s+", "", cat.inner_text()) for cat in cats.all()] == ["月见9条记忆最近2月8日", "小葵5条记忆最近1月20日"]
+    # Opening another one folds the first.
+    people.nth(2).locator(".memory-visit-person").click()
+    expect(details).to_have_count(0)
+    expect(people.nth(2).locator(".memory-visit-open")).to_contain_text("还没有记下对方的猫娘")
+    toggle.click()
+
+    _turn_sheet(mock_page, "visit", "sessions")
+    expect(visits.first).to_be_visible()
+    expect(people.first).to_be_hidden()
+    months = sheet.locator("#memory-visit-history > .memory-visit-month")
+    assert [month.locator("h5").inner_text() for month in months.all()] == ["二月", "一月"]
+    expect(visits.first).to_contain_text("8日 21:10")
+    expect(visits.first).to_contain_text("接待")
+    expect(visits.nth(1).locator(".memory-visit-name")).to_have_text("对方猫娘")
+    expect(visits.nth(1).locator(".memory-visit-code")).to_have_text("9PLA77")
+    expect(visits.nth(1)).to_contain_text("做客")
+    scroller = sheet.locator("[data-sheet-page='sessions'][data-sheet-scroll]")
+    scroller.evaluate("node => node.scrollTo({ top: 260, behavior: 'instant' })")
+    _turn_sheet(mock_page, "visit", "blocked")
+    blocked = sheet.locator("#memory-visit-blocklist-list > li")
+    expect(blocked).to_have_count(1)
+    expect(blocked).to_contain_text("9PLA77")
+    _turn_sheet(mock_page, "visit", "sessions")
+    assert scroller.evaluate("node => node.scrollTop") == 260
+    _turn_sheet(mock_page, "visit", "people")
+    expect(details).to_be_visible()
+    # None of that asked the server again; "refresh" does, for both lists.
+    assert len(world["calls"]) == 2
+    sheet.locator("[data-visit-refresh]:visible").click()
+    _wait_until(mock_page, lambda: len(world["calls"]) == 4)
+    assert sorted(call[1] for call in world["calls"]) == ["history", "history", "memory/peers", "memory/peers"]
+    expect(details).to_be_visible()
+
+    # "Load more" appends, and the keyboard goes on with the first new one.
+    _turn_sheet(mock_page, "visit", "sessions")
+    more = sheet.locator("#memory-visit-history-more")
+    more.focus()
+    more.press("Enter")
+    expect(visits).to_have_count(17)
+    expect(visits.nth(16).locator(".memory-visit-session-open")).to_be_focused()
+    expect(more).to_be_hidden()
+    expect(sheet.locator("#memory-visit-history-count")).to_have_text("17")
+    assert world["calls"][-1] == ("GET", "history", "page-2")
+    assert "full-id" not in mock_page.content()
+
+
+@pytest.mark.frontend
+def test_visit_sheet_asks_in_place_before_it_clears_or_blocks(
+    mock_page: Page, running_server: str, seed_memory_file,
+):
+    """Nothing is sent before the confirming button; "cancel" has the focus and gives it back."""
+    world = _visit_world()
+    sheet = _open_visit_sheet(mock_page, running_server, seed_memory_file, world)
+    status = sheet.locator("#memory-visit-status")
+    people = sheet.locator("#memory-visit-peers > li")
+    first = people.first
+    first.locator(".memory-visit-person").click()
+    forget = first.get_by_role("button", name="清除这个人")
+    block = first.get_by_role("button", name="拉黑")
+    cancel = sheet.locator(".memory-sheet-confirm").get_by_role("button", name="取消")
+
+    # Clear one person: the question stands in that person's row, under the name and the short code.
+    forget.click()
+    question = first.locator(".memory-sheet-confirm")
+    expect(question).to_contain_text("让测试猫娘忘掉和栗子串过门的事？")
+    expect(question).to_contain_text("其他角色记得的、栗子那边留着的、已存的对话和黑名单不动")
+    expect(forget).to_have_count(0)
+    expect(cancel).to_be_focused()
+    cancel.press("Enter")
+    expect(question).to_have_count(0)
+    expect(forget).to_be_focused()
+    # Escape takes the question back, not the sheet.
+    forget.press("Enter")
+    expect(cancel).to_be_focused()
+    mock_page.keyboard.press("Escape")
+    expect(question).to_have_count(0)
+    expect(sheet).to_be_visible()
+    expect(forget).to_be_focused()
+    # The confirming button stands clear of the one that asked: a double click only asks.
+    forget.dblclick()
+    expect(question).to_be_visible()
+    assert _visit_writes(world) == []
+
+    # Block from the same row.
+    cancel.click()
+    block.click()
+    expect(question).to_contain_text("拉黑栗子？")
+    expect(question).to_contain_text("正在进行的串门会立刻结束")
+    world["fail"]["contacts/block"] = [(503, {"code": "blocklist_unavailable"}), (200, {"ok": True, "ended": False})]
+    question.get_by_role("button", name="确认拉黑").click()
+    expect(status).to_have_text("黑名单暂时读写不了，请稍后重试")
+    expect(status).to_have_class(re.compile(r"\bis-error\b"))
+    expect(block).to_be_enabled()
+    block.click()
+    question.get_by_role("button", name="确认拉黑").click()
+    expect(status).to_have_text("已拉黑，但正在进行的串门没能自动结束，请手动结束")
+    assert _visit_writes(world) == [("POST", "contacts/block", {"peer_uid": "uid-chestnut-full-id", "blocked": True})] * 2
+
+    # Lifting a block asks nothing, from the block list. Someone blocked elsewhere meanwhile takes the place of the row
+    # that goes: the focus is on the contents then, and another Enter does not lift that one's block too.
+    world["calls"].clear()
+    world["peers"][1]["blocked"] = True
+    _turn_sheet(mock_page, "visit", "blocked")
+    blocked = sheet.locator("#memory-visit-blocklist-list > li")
+    lift = blocked.get_by_role("button", name="解除拉黑")
+    expect(blocked).to_contain_text("9PLA77")
+    lift.press("Enter")
+    expect(status).to_have_text("已解除拉黑")
+    expect(blocked).to_have_count(1)
+    expect(blocked).to_contain_text("夜班便利店")
+    expect(_sheet_toc(mock_page, "visit", "blocked")).to_be_focused()
+    mock_page.keyboard.press("Enter")
+    mock_page.wait_for_timeout(150)
+    lifted = [("POST", "contacts/block", {"peer_uid": "uid-nameless-full-id", "blocked": False})]
+    assert _visit_writes(world) == lifted
+    # what the focus is found again by tells the rows apart without spelling out the full id
+    assert "full-id" not in mock_page.content()
+    lift.press("Enter")
+    expect(sheet.locator("[data-sheet-page='blocked'] h5")).to_have_text("没有拉黑谁")
+    expect(_sheet_toc(mock_page, "visit", "blocked")).to_be_focused()
+    assert _visit_writes(world) == [*lifted, ("POST", "contacts/block", {"peer_uid": "uid-shop-full-id", "blocked": False})]
+
+    # Clear one person for real: while it runs every button that changes something is dead.
+    _turn_sheet(mock_page, "visit", "people")
+    world["calls"].clear()
+    held = []
+    mock_page.route("**/api/visit/memory/forget", lambda route: held.append(route))
+    forget.click()
+    question.get_by_role("button", name="确认清除").press("Enter")
+    expect(status).to_have_text("处理中…")
+    expect(forget).to_be_disabled()
+    expect(block).to_be_disabled()
+    expect(sheet.locator("#memory-visit-forget-all")).to_be_disabled()
+    assert mock_page.evaluate("document.activeElement.id") == "memory-visit-panel"
+    _wait_until(mock_page, lambda: held)
+    assert _request_json(held[0]) == {"catgirl": "测试猫娘", "peer_uid": "uid-chestnut-full-id"}
+    world["peers"] = world["peers"][1:]
+    held[0].fulfill(json={"ok": True, "forgotten": 1})
+    expect(status).to_have_text("已清除她对这个人的串门记忆（只清本机）")
+    expect(status).to_have_class(re.compile(r"\bis-success\b"))
+    expect(people).to_have_count(2)
+    # The row is gone: the focus is on the next person, not on the page.
+    expect(people.first.locator(".memory-visit-person")).to_be_focused()
+
+
+@pytest.mark.frontend
+@pytest.mark.parametrize(("what", "left"), [("one", 3), ("all", 3), ("everyone", 0)])
+def test_visit_clear_that_comes_back_late_touches_only_the_list_it_was_about(
+    mock_page: Page, running_server: str, seed_memory_file, what: str, left: int,
+):
+    """Another role is picked while the clearing is on its way, and her list cannot be read again afterwards."""
+    world = _visit_world()
+    _install_ready_memory_browser_routes(
+        mock_page, seed_memory_file, recent_files=["recent_测试猫娘.json", "recent_另一位.json"], current_catgirl="测试猫娘",
+    )
+    _install_visit_routes(mock_page, world)
+    mock_page.goto(f"{running_server}/memory_browser")
+    expect(mock_page.locator("#memory-visit-trigger")).to_be_enabled(timeout=10000)
+    _open_auxiliary_panel(mock_page, "visit")
+    sheet = mock_page.locator("#memory-visit-panel")
+    people = sheet.locator("#memory-visit-peers > li")
+    expect(people).to_have_count(3)
+    held: list = []
+    mock_page.route("**/api/visit/memory/forget*", lambda route: held.append(route))
+    if what == "one":
+        people.first.locator(".memory-visit-person").click()
+        people.first.get_by_role("button", name="清除这个人").click()
+    else:
+        sheet.locator("#memory-visit-forget-all").click()
+        if what == "everyone":
+            sheet.locator("#memory-visit-forget-all-confirm .nk-check").click()
+    sheet.get_by_role("button", name="确认清除").click()
+    _wait_until(mock_page, lambda: held)
+    assert _request_json(held[0]).get("catgirl") == (None if what == "everyone" else "测试猫娘")
+
+    mock_page.keyboard.press("Escape")
+    expect(sheet).to_be_hidden()
+    _open_role_list(mock_page)
+    mock_page.locator("#memory-file-list .cat-btn", has_text="另一位").click()
+    expect(mock_page.locator("#memory-compact-current-role-name")).to_have_text("另一位")
+    _open_auxiliary_panel(mock_page, "visit")
+    expect(people).to_have_count(3)
+    asked = [call[1] for call in world["calls"]].count("memory/peers")
+    world["fail"]["memory/peers"] = [(503, {"code": "unavailable"})]
+    held[0].fulfill(json={"ok": True, "forgotten": 1})
+    _wait_until(mock_page, lambda: [call[1] for call in world["calls"]].count("memory/peers") > asked)
+    mock_page.wait_for_timeout(150)
+    expect(people).to_have_count(left)
+
+
+@pytest.mark.frontend
+def test_visit_sheet_clears_everything_only_for_this_character_unless_told_otherwise(
+    mock_page: Page, running_server: str, seed_memory_file,
+):
+    world = _visit_world()
+    sheet = _open_visit_sheet(mock_page, running_server, seed_memory_file, world)
+    clear_all = sheet.locator("#memory-visit-forget-all")
+    pop = sheet.locator("#memory-visit-forget-all-confirm")
+    only = pop.locator("#memory-visit-confirm-scope-checkbox")
+    status = sheet.locator("#memory-visit-status")
+    clear_all.click()
+    expect(pop).to_contain_text("清除全部串门记忆？")
+    expect(pop.locator(".nk-check")).to_contain_text("只清测试猫娘的")
+    expect(pop.locator(".nk-check")).to_contain_text("不勾就清掉这台电脑上所有角色的")
+    expect(only).to_be_checked()
+    expect(pop.get_by_role("button", name="取消")).to_be_focused()
+    # A click anywhere else folds it, without sending anything.
+    sheet.locator(".memory-sheet-stage").click(position={"x": 500, "y": 600})
+    expect(pop).to_be_hidden()
+    expect(clear_all).to_have_attribute("aria-expanded", "false")
+    expect(sheet).to_be_visible()
+    assert _visit_writes(world) == []
+
+    # A damaged clearing record blocks it: the way out appears next to that very failure, nowhere else.
+    discard = sheet.locator("#memory-visit-discard-unreadable")
+    expect(discard).to_be_hidden()
+    world["fail"]["memory/forget_all"] = [(503, {"code": "forget_failed", "reason": "forget_record_unreadable", "retry": False})]
+    clear_all.click()
+    pop.get_by_role("button", name="确认清除").click()
+    expect(status).to_contain_text("有一份损坏的清除记录挡住了清除")
+    expect(discard).to_be_visible()
+    assert discard.evaluate(
+        "node => Math.abs(node.getBoundingClientRect().top - document.getElementById('memory-visit-status').getBoundingClientRect().top) < 40"
+    )
+    discard.click()
+    question = sheet.locator("#memory-visit-discard-confirm")
+    expect(question).to_contain_text("读不出的清除记录会挪进隔离目录，文件不删")
+    expect(question.get_by_role("button", name="取消")).to_be_focused()
+    assert [call[1] for call in _visit_writes(world)] == ["memory/forget_all"]
+    question.get_by_role("button", name="确认丢弃").click()
+    expect(status).to_have_text("已丢弃 2 份损坏的清除记录，可以重新清除了")
+    expect(discard).to_be_hidden()
+    assert _visit_writes(world)[-1] == ("POST", "memory/forget/discard_unreadable", {"confirm": True})
+
+    # The check box starts ticked every time; unticked, the request names no character.
+    clear_all.click()
+    expect(only).to_be_checked()
+    pop.locator(".nk-check").click()
+    expect(only).not_to_be_checked()
+    pop.get_by_role("button", name="确认清除").click()
+    expect(status).to_have_text("已清除 3 人的串门记忆（只清本机）")
+    sent = [call[2] for call in _visit_writes(world) if call[1] == "memory/forget_all"]
+    assert sent == [{"catgirl": "测试猫娘"}, {}]
+    # Nobody left: her line stands in the middle of the stage.
+    blank = sheet.locator("#memory-visit-peers-empty")
+    expect(blank.locator("h5")).to_have_text("还没有和别人串过门")
+    expect(blank.locator(".nk-bubble")).to_have_text("等有人来敲门，我就把他们一个个记在这里")
+    expect(sheet.locator("#memory-visit-peers-title")).to_be_hidden()
+
+
+@pytest.mark.frontend
+def test_visit_report_stays_quiet_until_its_row_is_reached_and_keeps_what_was_written(
+    mock_page: Page, running_server: str, seed_memory_file,
+):
+    world = _visit_world()
+    sheet = _open_visit_sheet(mock_page, running_server, seed_memory_file, world)
+    _turn_sheet(mock_page, "visit", "sessions")
+    rows = sheet.locator("#memory-visit-history .memory-visit-session")
+    row = rows.nth(1)
+    open_visit = row.locator(".memory-visit-session-open")
+    flag = row.locator(".memory-visit-flag")
+    mock_page.mouse.move(2, 2)
+    expect(flag).to_have_css("opacity", "0")
+    row.hover()
+    expect(flag).to_have_css("opacity", "1")
+    mock_page.mouse.move(2, 2)
+    expect(flag).to_have_css("opacity", "0")
+    # The keyboard finds it right after the row's own button.
+    open_visit.focus()
+    expect(flag).to_have_css("opacity", "1")
+    mock_page.keyboard.press("Tab")
+    expect(flag).to_be_focused()
+    mock_page.keyboard.press("Enter")
+    form = row.locator("form")
+    expect(form).to_be_visible()
+    expect(flag).to_have_attribute("aria-expanded", "true")
+    expect(form.locator("input[type='checkbox']")).to_be_checked()
+    expect(form.locator("textarea")).to_have_attribute("maxlength", "500")
+
+    form.locator(".nk-select").click()
+    options = mock_page.locator(".nk-select__menu:not([inert]) .nk-select__option")
+    assert [option.inner_text() for option in options.all()] == ["骚扰", "色情或性骚扰", "侵犯隐私", "垃圾信息或广告", "其他"]
+    options.nth(3).click()
+    form.locator("textarea").fill("一直在贴群二维码")
+    form.locator(".nk-check").click()
+    # Escape folds the form, keeps the sheet, and what was written is there when it opens again.
+    form.locator("textarea").focus()
+    mock_page.keyboard.press("Escape")
+    expect(form).to_have_count(0)
+    expect(sheet).to_be_visible()
+    expect(flag).to_be_focused()
+    mock_page.keyboard.press("Enter")
+    expect(form.locator("textarea")).to_have_value("一直在贴群二维码")
+    expect(form.locator(".nk-select")).to_contain_text("垃圾信息或广告")
+    expect(form.locator("input[type='checkbox']")).not_to_be_checked()
+
+    world["fail"]["report"] = [(500, {"code": "report_persist_failed"}), (202, {"queued": True})]
+    submit = form.get_by_role("button", name="提交举报")
+    submit.press("Enter")
+    result = row.locator(".memory-visit-report-result")
+    expect(result).to_have_text("举报没能保存到本机，请重试")
+    expect(result).to_have_attribute("role", "alert")
+    expect(form.locator("textarea")).to_have_value("一直在贴群二维码")
+    expect(submit).to_be_focused()
+    submit.press("Enter")
+    expect(result).to_have_text("举报已记录，网络恢复后自动提交")
+    expect(form).to_have_count(0)
+    expect(open_visit).to_be_focused()
+    assert _visit_writes(world) == [("POST", "report", {
+        "visit_id": "visit-2", "reason": "spam", "note": "一直在贴群二维码", "include_transcript": False,
+    })] * 2
+    # A settled one says so all the time and cannot be pressed again.
+    mock_page.mouse.move(2, 2)
+    rows.first.locator(".memory-visit-session-open").focus()
+    expect(flag).to_have_text("已排队")
+    expect(flag).to_have_css("opacity", "1")
+    expect(flag).to_be_disabled()
+
+    # "Cancel" throws the draft away.
+    other = rows.nth(2)
+    other.hover()
+    other.locator(".memory-visit-flag").click()
+    other.locator("textarea").fill("写错了")
+    other.get_by_role("button", name="取消").click()
+    other.locator(".memory-visit-flag").click()
+    expect(other.locator("textarea")).to_have_value("")
+
+
+@pytest.mark.frontend
+def test_visit_transcript_reads_line_by_line_and_returns_to_its_row(
+    mock_page: Page, running_server: str, seed_memory_file,
+):
+    world = _visit_world()
+    sheet = _open_visit_sheet(mock_page, running_server, seed_memory_file, world, 1240, 620)
+    _turn_sheet(mock_page, "visit", "sessions")
+    assert not any(call[1].startswith("details/") for call in world["calls"])
+    rows = sheet.locator("#memory-visit-history .memory-visit-session")
+    opener = rows.first.locator(".memory-visit-session-open")
+    opener.focus()
+    opener.press("Enter")
+    expect(sheet.locator("#memory-visit-details-title")).to_have_text("栗子来做客")
+    expect(sheet.locator("#memory-visit-details-back")).to_be_focused()
+    # The contents still point at "visits"; the list itself is out of sight.
+    expect(_sheet_toc(mock_page, "visit", "sessions")).to_have_attribute("aria-current", "true")
+    expect(opener).to_be_hidden()
+    facts = sheet.locator("#memory-visit-details-summary > *")
+    expect(facts).to_have_count(4)
+    assert facts.all_inner_texts() == ["2月8日 21:10", "聊了 18 分 47 秒", "扣掉 19 分钟免费时长", "语音 41 次"]
+    expect(facts.nth(3)).to_have_attribute("title", "文字读入 48210、写出 3964，语音 41 次（2380 字）")
+    # the same without a pointer: the keyboard reaches it, and it writes itself out
+    usage = sheet.locator("#memory-visit-details-summary").get_by_role("button")
+    usage.focus()
+    for key, text, wide in (("Enter", "文字读入 48210、写出 3964，语音 41 次（2380 字）", "true"), ("Space", "语音 41 次", "false")):
+        usage.press(key)
+        expect(usage).to_have_text(text)
+        expect(usage).to_have_attribute("aria-expanded", wide)
+
+    lines = sheet.locator("#memory-visit-details-lines > .memory-visit-line")
+    expect(lines).to_have_count(6)
+    speakers = lines.locator(".memory-visit-line-speaker").all_inner_texts()
+    assert speakers == ["我方猫娘", "栗子", "对方猫娘", "我方猫娘", "对方猫娘", "我"]
+    ours = lines.evaluate_all("nodes => nodes.map(node => node.classList.contains('is-ours'))")
+    assert ours == [True, False, False, True, False, True]
+    # The nekos' lines are in her hand, the people's are not; markup in a line stays text.
+    by_hand = lines.evaluate_all("nodes => nodes.map(node => node.querySelector('p').classList.contains('nk-voice'))")
+    assert by_hand == [True, False, True, True, True, False]
+    expect(lines.nth(1).locator(".memory-visit-line-body")).to_have_text("我作证，<b>冰箱里</b>还有三个")
+    marks = lines.locator(".memory-visit-mark")
+    expect(marks).to_have_count(3)
+    differ = lines.nth(2)
+    expect(differ.locator("p").first).to_have_text("鲑鱼的才有饭团的灵魂，我家那位每天早上都吃")
+    expect(differ.locator(".memory-visit-line-flag")).to_have_text("双方记录不一致")
+    # What the other side has: its words, who it says spoke when that differs too, and that it was cut
+    expect(differ.locator(".memory-visit-mark")).to_contain_text("对方那边记的是 · 栗子")
+    expect(differ.locator("q .memory-visit-line-body")).to_have_text("鲑鱼的才有饭团的灵魂")
+    expect(differ.locator(".memory-visit-mark")).to_contain_text("被截断")
+    expect(lines.nth(3).locator(".memory-visit-mark")).to_have_text("仅我方有记录 · 被截断")
+    expect(lines.nth(4).locator(".memory-visit-mark")).to_have_text("仅对方有记录")
+
+    # Next page, from its top; a page that cannot be read says so and can be asked for again.
+    world["fail"]["details"] = [(404, {"code": "unknown_visit"})]
+    pager_next = sheet.locator("#memory-visit-details-next")
+    expect(sheet.locator("#memory-visit-details-page")).to_have_text("第 1 页")
+    pager_next.scroll_into_view_if_needed()
+    pager_next.click()
+    expect(sheet.locator("#memory-visit-details-status")).to_have_text("服务器上找不到这一场（可能已过保留期）")
+    sheet.locator("#memory-visit-details-retry").click()
+    expect(lines).to_have_count(1)
+    expect(lines).to_contain_text("下次带你看我们家的多肉")
+    expect(sheet.locator("#memory-visit-details-page")).to_have_text("第 2 页")
+    expect(pager_next).to_be_hidden()
+    expect(facts.nth(3)).to_have_text("用量等本机记录上传后才看得到")
+    assert sheet.locator("[data-sheet-page='session'][data-sheet-scroll]").evaluate("node => node.scrollTop") == 0
+    assert [call[2] for call in world["calls"] if call[1] == "details/visit-3"] == ["", "lines-2", "lines-2"]
+
+    # Looking at another page and coming back finds the same visit; its own entry leads back to the list.
+    _turn_sheet(mock_page, "visit", "people")
+    _turn_sheet(mock_page, "visit", "sessions")
+    expect(lines).to_have_count(1)
+    back = sheet.locator("#memory-visit-details-back")
+    back.focus()
+    back.press("Enter")
+    expect(opener).to_be_focused()
+
+    # Reporting from inside a visit
+    opener.press("Enter")
+    expect(lines).to_have_count(6)
+    sheet.locator("#memory-visit-details-report .memory-visit-flag").click()
+    sheet.locator("#memory-visit-details-form textarea").fill("在这里举报")
+    submit = sheet.locator("#memory-visit-details-form").get_by_role("button", name="提交举报")
+    result = sheet.locator("#memory-visit-details-form .memory-visit-report-result")
+    # What comes of it draws the visit again: the usage numbers being read stay written out, with the keyboard on them.
+    held: list = []
+    mock_page.route("**/api/visit/report", lambda route: held.append(route), times=1)
+    submit.click()
+    _wait_until(mock_page, lambda: held)
+    usage.focus()
+    usage.press("Enter")
+    held[0].fulfill(status=500, json={"code": "report_persist_failed"})
+    expect(result).to_have_text("举报没能保存到本机，请重试")
+    expect(usage).to_have_text("文字读入 48210、写出 3964，语音 41 次（2380 字）")
+    expect(usage).to_have_attribute("aria-expanded", "true")
+    expect(usage).to_be_focused()
+    submit.click()
+    expect(result).to_have_text("举报已提交")
+    expect(sheet.locator("#memory-visit-details-report .memory-visit-flag")).to_have_text("已举报")
+    expect(back).to_be_focused()
+    # opened anew, a visit starts with the short form
+    back.press("Enter")
+    opener.press("Enter")
+    expect(usage).to_have_text("语音 41 次")
+
+
+@pytest.mark.frontend
+def test_visit_transcript_goes_with_the_account_it_belongs_to(
+    mock_page: Page, running_server: str, seed_memory_file,
+):
+    """Signed out while one visit is open: it is put away with the list. A network failure leaves both standing."""
+    world = _visit_world()
+    sheet = _open_visit_sheet(mock_page, running_server, seed_memory_file, world)
+    _turn_sheet(mock_page, "visit", "sessions")
+    rows = sheet.locator("#memory-visit-history .memory-visit-session")
+    lines = sheet.locator("#memory-visit-details-lines > .memory-visit-line")
+    login = sheet.locator("#memory-visit-history-empty")
+    rows.first.locator(".memory-visit-session-open").click()
+    expect(lines).to_have_count(6)
+
+    def refresh_from_another_page(status: int, code: str) -> None:
+        _turn_sheet(mock_page, "visit", "people")
+        world["fail"]["history"] = [(status, {"code": code})]
+        with mock_page.expect_response("**/api/visit/history"):
+            sheet.locator("[data-visit-refresh]:visible").click()
+        mock_page.wait_for_timeout(100)
+        _turn_sheet(mock_page, "visit", "sessions")
+
+    refresh_from_another_page(503, "servers_unreachable")
+    expect(lines.first).to_be_visible()
+    refresh_from_another_page(409, "VISIT_LOGIN_REQUIRED")
+    expect(login.locator("h5")).to_be_visible()
+    expect(login.locator("h5")).to_have_text("登录社区账号，就能看每场记录")
+    expect(lines.first).to_be_hidden()
+
+    # The answer to the list comes while a visit is being opened from the rows that were still there: the visit closes,
+    # its own answer is not drawn any more, and the keyboard goes on with the button that asks again.
+    login.get_by_role("button", name="刷新").click()
+    expect(rows).to_have_count(16)
+    lists: list = []
+    visits: list = []
+    mock_page.route("**/api/visit/history**", lambda route: lists.append(route))
+    mock_page.route("**/api/visit/details/**", lambda route: visits.append(route))
+    sheet.locator("[data-visit-refresh]:visible").click()
+    _wait_until(mock_page, lambda: lists)
+    rows.nth(1).locator(".memory-visit-session-open").click()
+    _wait_until(mock_page, lambda: visits)
+    expect(sheet.locator("#memory-visit-details-back")).to_be_focused()
+    lists.pop().fulfill(status=409, json={"code": "VISIT_LOGIN_REQUIRED"})
+    expect(login.locator("h5")).to_have_text("登录社区账号，就能看每场记录")
+    expect(login.get_by_role("button", name="刷新")).to_be_focused()
+    visits.pop().fulfill(json=dict(world["details"][""], visit_id="visit-2"))
+    mock_page.wait_for_timeout(150)
+    expect(sheet.locator("#memory-visit-details-title")).to_be_hidden()
+    expect(login.locator("h5")).to_be_visible()
+
+
+@pytest.mark.frontend
+def test_visit_sheet_says_what_went_wrong_and_keeps_what_it_already_has(
+    mock_page: Page, running_server: str, seed_memory_file,
+):
+    world = _visit_world()
+    # An expired token is fetched again once, without a word.
+    world["fail"]["memory/peers"] = [(403, {"error_code": "csrf_validation_failed"}), (503, {"retry": True})]
+    world["fail"]["history"] = [(409, {"code": "VISIT_LOGIN_REQUIRED"})]
+    sheet = _open_visit_sheet(mock_page, running_server, seed_memory_file, world)
+    people = sheet.locator("#memory-visit-peers > li")
+    empty = sheet.locator("#memory-visit-peers-empty")
+    expect(empty).to_contain_text("记忆服务暂时不可用（可能还在加载），请稍后重试")
+    assert [call[1] for call in world["calls"]].count("memory/peers") == 2
+    empty.get_by_role("button", name="重试").click()
+    expect(people).to_have_count(3)
+    expect(empty).to_be_hidden()
+
+    _turn_sheet(mock_page, "visit", "sessions")
+    login = sheet.locator("#memory-visit-history-empty")
+    expect(login.locator("h5")).to_have_text("登录社区账号，就能看每场记录")
+    login.get_by_role("button", name="刷新").click()
+    expect(sheet.locator("#memory-visit-history .memory-visit-session")).to_have_count(16)
+
+    # A refresh that fails keeps the list that is there and says so beside the title.
+    _turn_sheet(mock_page, "visit", "people")
+    world["fail"]["memory/peers"] = [(503, {"retry": True})]
+    world["fail"]["history"] = [(503, {"code": "servers_unreachable"})]
+    sheet.locator("[data-visit-refresh]:visible").click()
+    note = sheet.locator("#memory-visit-peers-note")
+    expect(note).to_have_text("记忆服务暂时不可用（可能还在加载），请稍后重试")
+    expect(note).to_have_class(re.compile(r"\bis-error\b"))
+    expect(people).to_have_count(3)
+    _turn_sheet(mock_page, "visit", "sessions")
+    expect(sheet.locator("#memory-visit-history-note")).to_have_text("暂时连不上串门服务器，请稍后重试")
+    expect(sheet.locator("#memory-visit-history .memory-visit-session")).to_have_count(16)
+
+    # The notes float up from the bottom of the contents; Escape folds them first, then the sheet.
+    notes = sheet.locator("#memory-visit-notes")
+    notes_button = sheet.get_by_role("button", name="说明")
+    notes_button.click()
+    expect(notes).to_be_visible()
+    expect(notes.locator("li")).to_have_count(6)
+    mock_page.keyboard.press("Escape")
+    expect(notes).to_be_hidden()
+    expect(notes_button).to_be_focused()
+    expect(sheet).to_be_visible()
+    mock_page.keyboard.press("Escape")
+    expect(sheet).to_be_hidden()
+    # Opened again it starts on the first page, with the lists asked for afresh.
+    world["calls"].clear()
+    _open_auxiliary_panel(mock_page, "visit")
+    expect(_sheet_toc(mock_page, "visit", "people")).to_have_attribute("aria-current", "true")
+    expect(people).to_have_count(3)
+    assert sorted(call[1] for call in world["calls"]) == ["history", "memory/peers"]
+
+
+def _habitual_panel(**changes) -> dict:
+    """GET /api/memory/habitual_phrases: two phrases held back, one left alone, two allowed."""
+
+    def entry(phrase, state, suppressed, sessions, **extra):
+        return {"phrase": phrase, "normalized_phrase": phrase, "state": state, "suppressed": suppressed, "session_count": sessions,
+                "day_count": sessions, "occurrence_count": sessions + 3, "last_seen_at": _visit_ts(2, 10), "review": {}, "excerpts": [], **extra}
+
+    panel = {
+        "success": True,
+        "rules": {"min_sessions": 3, "session_gap_minutes": 30, "max_items": 8, "prompt_max_tokens": 160,
+                  "refresh_interval_hours": 12, "max_age_days": 14},
+        "switches": {"natural_expression": True, "review": True},
+        "review": {"status": "ok"},
+        "source": {"analyzed_reply_count": 400, "session_count": 37, "window_start_at": _visit_ts(1, 11), "window_end_at": _visit_ts(2, 10)},
+        "computed_at": _visit_ts(2, 10, 23, 40), "next_refresh_at": _visit_ts(2, 11, 11, 40),
+        "stale": False, "language_matches": True,
+        "injected": ["我就知道你可以的", "老规矩"],
+        "entries": [
+            entry("燕麦拿铁", "kept", False, 14, review={"verdict": "topic", "reason": "每天都会提到的饮品"}),
+            entry("我就知道你可以的", "habit", True, 11, review={"verdict": "habit", "reason": "成了固定的收尾句"},
+                  excerpts=["太好了！我就知道你可以的。", "<i>测试过了</i>？我就知道你可以的"]),
+            entry("老规矩", "forced", True, 5, review={"verdict": "normal", "reason": "两人约好的说法"}),
+            entry("雨天配热茶刚刚好", "allowed", False, 3),
+            entry("下雨天配热茶刚刚好呀", "allowed", False, 3),
+        ],
+        "overrides": {
+            "allowed": [{"phrase": "雨天配热茶刚刚好", "normalized_phrase": "雨天配热茶刚刚好"}, {"phrase": "明早见", "normalized_phrase": "明早见"}],
+            "forced": [{"phrase": "老规矩", "normalized_phrase": "老规矩"}],
+        },
+    }
+    panel.update(changes)
+    return panel
+
+
+def _open_insights_sheet(page: Page, running_server: str, seed_memory_file, **routes):
+    _install_ready_memory_browser_routes(page, seed_memory_file, **routes)
+    page.set_viewport_size({"width": 1240, "height": 940})
+    page.goto(f"{running_server}/memory_browser")
+    expect(page.locator("#memory-file-list button.cat-btn[aria-current='true']")).to_have_count(1, timeout=10000)
+    _open_auxiliary_panel(page, "insights")
+    return page.locator("#memory-insights-panel")
+
+
+@pytest.mark.frontend
+def test_habitual_phrases_show_what_is_held_back_first_and_act_from_the_open_row(
+    mock_page: Page, running_server: str, seed_memory_file,
+):
+    sent = []
+    state = {"panel": _habitual_panel()}
+
+    def override(route):
+        body = _request_json(route)
+        sent.append(body)
+        panel = state["panel"]
+        allowed = [item for item in panel["overrides"]["allowed"] if item["phrase"] != body["phrase"]]
+        entries = []
+        for item in panel["entries"]:
+            if item["phrase"] == body["phrase"]:
+                item = dict(item, **{
+                    "allow": {"state": "allowed", "suppressed": False},
+                    "suppress": {"state": "forced", "suppressed": True},
+                    "clear": {"state": "kept", "suppressed": False},
+                }[body["action"]])
+            entries.append(item)
+        if body["action"] == "allow":
+            allowed.append({"phrase": body["phrase"], "normalized_phrase": body["phrase"]})
+        state["panel"] = dict(panel, entries=entries, overrides=dict(panel["overrides"], allowed=allowed),
+                              injected=[item["phrase"] for item in entries if item["suppressed"]])
+        route.fulfill(json=state["panel"])
+
+    mock_page.route("**/api/memory/habitual_phrases?**", lambda route: route.fulfill(json=state["panel"]))
+    mock_page.route("**/api/memory/habitual_phrases/override", override)
+    sheet = _open_insights_sheet(mock_page, running_server, seed_memory_file)
+    status = sheet.locator("#memory-habitual-status")
+    held = sheet.locator("#memory-habitual-list > li")
+    kept = sheet.locator("#memory-habitual-kept-list > li")
+
+    # The sentence on top and the small print are the server's numbers.
+    expect(status.locator(".is-lead")).to_have_text("下一次聊天开头，会提醒她换个方式说这 2 条")
+    expect(status).to_contain_text("2月10日 23:40 算过，下次约 2月11日 11:40")
+    expect(status).to_contain_text("看了最近 400 条回复、37 次聊天")
+    expect(status.locator("span[title]")).to_have_attribute("title", "统计范围：1月11日 至 2月10日")
+    assert [item.text_content() for item in sheet.locator("[data-sheet-toc]").all()] == ["口癖压制2", "检查重复说法", "已放行3"]
+    # Held back first, the ones left alone after them, the allowed ones on their own page.
+    assert held.locator(".memory-sheet-phrase").all_inner_texts() == ["我就知道你可以的", "老规矩"]
+    assert kept.locator(".memory-sheet-phrase").all_inner_texts() == ["燕麦拿铁"]
+    expect(held.locator(".memory-habitual-paw")).to_have_count(2)
+    expect(kept.locator(".memory-habitual-paw")).to_have_count(0)
+    expect(kept.first).to_contain_text("话题内容")
+    expect(held.nth(1)).to_contain_text("你强制压制")
+    expect(held.first).to_contain_text("11 次聊天")
+    # No action before a row is open.
+    expect(sheet.locator("[data-habitual-action]:visible")).to_have_count(0)
+
+    toggle = held.first.locator(".memory-habitual-row")
+    toggle.click()
+    expect(toggle).to_have_attribute("aria-expanded", "true")
+    body = held.first.locator(".memory-habitual-open")
+    expect(body).to_contain_text("11 次聊天 · 11 天 · 共 14 次 · 最近一次 2月10日")
+    expect(body).to_contain_text("成了固定的收尾句")
+    expect(held.first).to_contain_text("模型判为口癖")
+    quotes = body.locator("q")
+    expect(quotes).to_have_count(2)
+    expect(quotes.nth(1)).to_have_text("<i>测试过了</i>？我就知道你可以的")
+    assert quotes.locator("mark").all_inner_texts() == ["我就知道你可以的"] * 2
+    assert body.get_by_role("button").all_inner_texts() == ["放行"]
+
+    # "Suppress" belongs to an opened one that is left alone.
+    kept.first.locator(".memory-habitual-row").click()
+    expect(body).to_have_count(0)
+    suppress = kept.first.get_by_role("button", name="强制压制")
+    expect(suppress).to_be_visible()
+    suppress.press("Enter")
+    expect(held).to_have_count(3)
+    expect(kept).to_have_count(0)
+    expect(sheet.locator("#memory-habitual-kept-title")).to_be_hidden()
+    expect(status.locator(".is-lead")).to_contain_text("这 3 条")
+    moved = held.filter(has_text="燕麦拿铁")
+    # It moved to the other group and is still the open one, with the focus on it.
+    expect(moved.locator(".memory-habitual-row")).to_be_focused()
+    assert moved.locator(".memory-sheet-acts").get_by_role("button").all_inner_texts() == ["放行", "撤销我的设置"]
+
+    # Allowing one moves it to its own page, newest first; from there it can be taken back.
+    praise = held.filter(has_text="我就知道你可以的")
+    praise.locator(".memory-habitual-row").click()
+    praise.get_by_role("button", name="放行").click()
+    expect(held).to_have_count(2)
+    _turn_sheet(mock_page, "insights", "allowed")
+    allowed = sheet.locator("#memory-habitual-allowed-list > li")
+    assert allowed.locator(".memory-sheet-phrase").all_inner_texts() == ["我就知道你可以的", "明早见", "雨天配热茶刚刚好", "下雨天配热茶刚刚好呀"]
+    # The one that only contains an allowed phrase has nothing of its own to take back.
+    expect(allowed.nth(3)).to_contain_text("包含放行的说法")
+    expect(allowed.nth(3).get_by_role("button")).to_have_count(0)
+    restore = allowed.first.get_by_role("button", name="恢复压制")
+    restore.press("Enter")
+    expect(allowed).to_have_count(3)
+    expect(allowed.first.get_by_role("button", name="恢复压制")).to_be_focused()
+    assert [(item["character_name"], item["phrase"], item["action"]) for item in sent] == [
+        ("测试猫娘", "燕麦拿铁", "suppress"), ("测试猫娘", "我就知道你可以的", "allow"), ("测试猫娘", "我就知道你可以的", "clear"),
+    ]
+
+    # The rules float up from the bottom of the contents, with the server's numbers in them.
+    sheet.get_by_role("button", name="压制规则说明").click()
+    rules = sheet.locator("#memory-habitual-logic-list > li")
+    expect(rules).to_have_count(6)
+    expect(rules.nth(1)).to_contain_text("至少 3 次不同的聊天")
+    expect(rules.nth(4)).to_contain_text("每次最多压制 8 条，大约每 12 小时")
+
+
+@pytest.mark.frontend
+def test_habitual_phrases_recompute_and_failures_keep_the_list(
+    mock_page: Page, running_server: str, seed_memory_file,
+):
+    loads = []
+    answers = {"load": [(503, {"success": False})], "recompute": [(409, {"success": False}), (503, {"success": False})]}
+    held = []
+
+    def load(route):
+        loads.append(route.request.url)
+        status, body = answers["load"].pop(0) if answers["load"] else (200, _habitual_panel())
+        route.fulfill(status=status, json=body)
+
+    mock_page.route("**/api/memory/habitual_phrases?**", load)
+    mock_page.route("**/api/memory/habitual_phrases/recompute", lambda route: held.append(route))
+    sheet = _open_insights_sheet(mock_page, running_server, seed_memory_file)
+    status = sheet.locator("#memory-habitual-status")
+    rows = sheet.locator("#memory-habitual-list > li")
+    retry = sheet.locator("#memory-habitual-retry")
+    recompute = sheet.locator("#memory-habitual-recompute")
+
+    # It could not be read: that is the sentence on top, and it can be asked for again.
+    expect(status.locator(".is-lead.is-error")).to_have_text("口癖没读出来，请稍后再试")
+    _turn_sheet(mock_page, "insights", "allowed")
+    expect(sheet.locator("#memory-habitual-allowed-hint")).to_have_text("口癖没读出来，请稍后再试")
+    _turn_sheet(mock_page, "insights", "habits")
+    # While a recompute is on its way it cannot be asked for: a read in between would leave every button dead.
+    recompute.press("Enter")
+    _wait_until(mock_page, lambda: held)
+    expect(retry).to_be_disabled()
+    held.pop().fulfill(status=409, json={"success": False})
+    expect(recompute).to_be_enabled()
+    retry.click()
+    expect(rows).to_have_count(2)
+    expect(retry).to_be_hidden()
+    expect(recompute).to_be_enabled()
+
+    # Opened again: the list stays while it is read again, and stays when that fails.
+    mock_page.keyboard.press("Escape")
+    answers["load"].append((503, {"success": False}))
+    _open_auxiliary_panel(mock_page, "insights")
+    expect(status.locator(".is-error")).to_have_text("口癖没读出来，请稍后再试")
+    expect(rows).to_have_count(2)
+    assert len(loads) == 3
+
+    for expected, code in (("已经在算了，请稍等", 409), ("没算成，请稍后再试", 503)):
+        recompute.focus()
+        recompute.press("Enter")
+        expect(status).to_contain_text("正在重新计算，可能要一两分钟…")
+        expect(recompute).to_be_disabled()
+        _wait_until(mock_page, lambda: held)
+        held.pop().fulfill(status=code, json={"success": False})
+        expect(status).to_contain_text(expected)
+        expect(rows).to_have_count(2)
+        expect(recompute).to_be_enabled()
+        expect(recompute).to_be_focused()
+    recompute.press("Enter")
+    _wait_until(mock_page, lambda: held)
+    assert _request_json(held[0])["character_name"] == "测试猫娘"
+    held.pop().fulfill(json=_habitual_panel(stale=True, switches={"natural_expression": True, "review": False}))
+    expect(status.locator(".is-lead.is-warning")).to_have_text("这份列表超过 14 天没更新，现在不会提醒她")
+    expect(status).to_contain_text("「强力记忆模式」关着")
+
+
+@pytest.mark.frontend
+def test_picking_a_character_in_the_sheet_asks_about_unsaved_changes_first(
+    mock_page: Page, running_server: str, seed_memory_file,
+):
+    mock_page.route("**/api/memory/habitual_phrases?**", lambda route: route.fulfill(json=_habitual_panel()))
+    mock_page.route("**/api/memory/insight_characters", lambda route: route.fulfill(json={"characters": ["测试猫娘", "只有历史的猫娘"]}))
+    sheet = _open_insights_sheet(mock_page, running_server, seed_memory_file, recent_files=["recent_测试猫娘.json", "recent_备用猫娘.json"])
+    character = _insights_select(mock_page, "memory-insights-character-select")
+    mock_page.keyboard.press("Escape")
+    mock_page.locator("#memory-tab-recent").click()
+    mock_page.locator("#clear-memory-btn").click()
+    expect(mock_page.locator("#memory-unsaved-status")).to_be_visible()
+    _open_auxiliary_panel(mock_page, "insights")
+
+    # Someone without a conversation file is only looked at here: the page keeps its character and its draft.
+    _pick_insights_option(mock_page, "memory-insights-character-select", "只有历史的猫娘")
+    expect(character).to_contain_text("只有历史的猫娘")
+    expect(mock_page.locator("#memory-compact-current-role-name")).to_have_text("测试猫娘")
+    expect(mock_page.locator("#memory-unsaved-switch-dialog")).to_be_hidden()
+
+    _pick_insights_option(mock_page, "memory-insights-character-select", "备用猫娘")
+    ask = mock_page.locator("#memory-unsaved-switch-dialog")
+    expect(ask).to_be_visible()
+    # The question is the top layer: its buttons can be clicked, and Escape answers it, not the sheet.
+    assert ask.locator("#memory-unsaved-switch-cancel").evaluate(
+        "node => { const box = node.getBoundingClientRect(); return node.contains(document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2)); }"
+    )
+    expect(ask.locator("#memory-unsaved-switch-cancel")).to_be_focused()
+    mock_page.keyboard.press("Escape")
+    expect(ask).to_be_hidden()
+    expect(sheet).to_be_visible()
+    expect(mock_page.locator("#memory-compact-current-role-name")).to_have_text("测试猫娘")
+    expect(character).to_contain_text("只有历史的猫娘")
+    _pick_insights_option(mock_page, "memory-insights-character-select", "备用猫娘")
+    ask.locator("#memory-unsaved-switch-discard").click()
+    expect(mock_page.locator("#memory-compact-current-role-name")).to_have_text("备用猫娘")
+    expect(character).to_contain_text("备用猫娘")
+
+
+@pytest.mark.frontend
+def test_memory_sheets_follow_the_interface_language(
+    mock_page: Page, running_server: str, seed_memory_file,
+):
+    """Everything the scripts wrote is written again, the options of the worn selects included."""
+    world = _visit_world()
+    mock_page.route("**/api/memory/habitual_phrases?**", lambda route: route.fulfill(json=_habitual_panel()))
+    sheet = _open_visit_sheet(mock_page, running_server, seed_memory_file, world)
+    sheet.locator("#memory-visit-peers .memory-visit-person").first.click()
+    sheet.get_by_role("button", name="清除这个人").click()
+    switch = "(locale) => window.i18next.changeLanguage(locale)"
+    mock_page.evaluate(switch, "en")
+    expect(sheet.locator("#memory-visit-peers-note")).to_have_text("People 测试猫娘 has met: 3")
+    expect(sheet.locator(".memory-sheet-confirm")).to_contain_text("Have 测试猫娘 forget the visits with 栗子?")
+    expect(sheet.locator("#memory-visit-history .memory-visit-month h5").first).to_have_text("February")
+    mock_page.keyboard.press("Escape")
+    mock_page.keyboard.press("Escape")
+    _open_auxiliary_panel(mock_page, "insights")
+    insights = mock_page.locator("#memory-insights-panel")
+    expect(insights.locator("#memory-habitual-status .is-lead")).to_have_text("The next chat will open by asking her to rephrase these: 2")
+    _turn_sheet(mock_page, "insights", "check")
+    expect(_insights_select(mock_page, "memory-insights-limit")).to_contain_text("Latest 100")
+    # Nothing checked yet: the language to check follows the interface.
+    expect(_insights_select(mock_page, "memory-insights-language")).to_contain_text("English")
+    expect(insights.locator("#memory-insights-analyze")).to_have_text("Check")
+    mock_page.evaluate(switch, "zh-CN")
+    expect(_insights_select(mock_page, "memory-insights-limit")).to_contain_text("最近 100 条")
+    expect(_insights_select(mock_page, "memory-insights-language")).to_contain_text("简体中文")
+
+
+@pytest.mark.frontend
+def test_language_to_check_follows_the_interface_when_the_texts_load_before_the_page_is_ready(
+    mock_page: Page, running_server: str, seed_memory_file,
+):
+    """The page waits for the storage state before it listens for ``localechange``; the first one may be gone by then."""
+    held = []
+    _install_ready_memory_browser_routes(mock_page, seed_memory_file)
+    mock_page.add_init_script("window.localStorage.setItem('i18nextLng', 'en')")
+    mock_page.route("**/api/memory/habitual_phrases?**", lambda route: route.fulfill(json=_habitual_panel()))
+    mock_page.route("**/api/storage/location/bootstrap", lambda route: held.append(route))
+    mock_page.goto(f"{running_server}/memory_browser")
+    expect(mock_page.locator("#memory-insights-panel-title")).to_have_text("Repeated expressions")
+    _wait_until(mock_page, lambda: held)
+    for route in held:
+        route.fallback()
+    mock_page.unroute("**/api/storage/location/bootstrap")
+    expect(mock_page.locator("#memory-file-list button.cat-btn[aria-current='true']")).to_have_count(1, timeout=10000)
+    _open_auxiliary_panel(mock_page, "insights")
+    _turn_sheet(mock_page, "insights", "check")
+    expect(_insights_select(mock_page, "memory-insights-language")).to_contain_text("English")
+
+
+@pytest.mark.frontend
+def test_memory_sheet_contents_wrap_long_names_without_touching_the_counts(
+    mock_page: Page, running_server: str, seed_memory_file,
+):
+    """Russian and Spanish names are too long for the left column: they wrap, whole, and the number stays beside them."""
+    world = _visit_world()
+    mock_page.emulate_media(reduced_motion="reduce")
+    mock_page.route("**/api/memory/habitual_phrases?**", lambda route: route.fulfill(json=_habitual_panel()))
+    sheet = _open_visit_sheet(mock_page, running_server, seed_memory_file, world)
+    expect(sheet.locator("#memory-visit-peers > li")).to_have_count(3)
+    probe = """
+        (panelId) => {
+            const panel = document.getElementById(panelId);
+            const rail = panel.querySelector('.memory-sheet-rail').getBoundingClientRect();
+            return Array.from(panel.querySelectorAll('[data-sheet-toc]')).map(item => {
+                const name = item.querySelector('.memory-sheet-toc-name');
+                const count = item.querySelector('.memory-sheet-toc-count');
+                const lines = Array.from(name.getClientRects());
+                const last = lines[lines.length - 1];
+                const number = count.getBoundingClientRect();
+                const box = item.getBoundingClientRect();
+                return {
+                    inside: lines.every(line => line.right <= rail.right - 8 && line.top >= box.top && line.bottom <= box.bottom),
+                    // the number follows the last word, on its line
+                    beside: !count.textContent || (number.left >= last.right && number.left - last.right <= 16
+                        && number.right <= rail.right && number.top < last.bottom && number.bottom > last.top),
+                };
+            });
+        }
+    """
+    for locale in ("ru", "es"):
+        mock_page.evaluate("(locale) => window.i18next.changeLanguage(locale)", locale)
+        mock_page.wait_for_function("(locale) => document.documentElement.lang === locale", arg=locale)
+        mock_page.evaluate("document.fonts.ready")
+        for item in mock_page.evaluate(probe, "memory-visit-panel"):
+            assert item == {"inside": True, "beside": True}, locale
+        # a long name on the one button down there wraps too; its corners leave the two lines alone
+        button = sheet.locator("#memory-visit-forget-all")
+        assert button.evaluate(
+            "node => { const text = document.createRange(); text.selectNodeContents(node);"
+            " const word = text.getBoundingClientRect(), box = node.getBoundingClientRect();"
+            " return word.top - box.top >= 4 && box.bottom - word.bottom >= 4 && word.right <= box.right - 12; }"
+        ), locale
+    mock_page.keyboard.press("Escape")
+    _open_auxiliary_panel(mock_page, "insights")
+    for item in mock_page.evaluate(probe, "memory-insights-panel"):
+        assert item == {"inside": True, "beside": True}
 
 
 @pytest.mark.frontend
@@ -1671,7 +2889,7 @@ def test_memory_browser_export_logs_header_fits_and_keyboard_focus_is_visible(
 
     # The tool bar and the standing tip bar are gone. The page wears the standalone-page shell: the four
     # text entries sit in its header, one bar under it holds her, the four tabs and "manage"; the one
-    # tip that is about recent chats is the first line of the recent tab.
+    # tip that is about recent chats is the hint of the refresh button on the recent tab.
     expect(mock_page.locator(".memory-utility-bar")).to_have_count(0)
     expect(mock_page.locator(".tips-container")).to_have_count(0)
     expect(mock_page.locator("body.nk.nk-standalone-page.memory-browser-page")).to_have_count(1)
@@ -1680,7 +2898,8 @@ def test_memory_browser_export_logs_header_fits_and_keyboard_focus_is_visible(
     expect(header.locator(".nk-page-header__title")).to_have_text("记忆浏览")
     expect(header.locator(".memory-global-actions")).to_have_count(1)
     expect(header.locator(".memory-global-actions #memory-export-logs-status")).to_have_count(1)
-    expect(mock_page.locator("#memory-panel-recent .memory-recent-hints p")).to_have_count(1)
+    expect(mock_page.locator("#memory-panel-recent .memory-recent-hints")).to_have_count(0)
+    expect(mock_page.locator("#memory-recent-refresh")).to_have_attribute("data-i18n-title", "memory.recentRefreshHint")
 
     expect(mock_page.locator("#memory-compact-current-role-name")).to_have_text("测试猫娘")
 
@@ -2040,6 +3259,7 @@ def test_memory_browser_header_actions_fit_all_localized_labels_without_clipping
     mock_page.goto(f"{running_server}/memory_browser")
     mock_page.wait_for_function("window.i18next && window.i18next.isInitialized")
     _open_auxiliary_panel(mock_page, "settings")
+    _settle_animations(mock_page.locator("#memory-settings-panel"))
 
     expected_labels = {
         "en": ["Guide", "Repetitions", "Export logs", "Settings"],
@@ -2334,109 +3554,63 @@ def test_memory_browser_auxiliary_panels_keep_mounted_controls_operable_and_rest
 
     _open_auxiliary_panel(mock_page, "settings")
     settings_trigger = mock_page.locator("#memory-settings-trigger")
-    expect(mock_page.locator("#memory-settings-scope")).to_be_visible()
-    expect(mock_page.locator("#review-toggle-checkbox")).to_be_visible()
-    expect(mock_page.locator("#strong-memory-toggle-checkbox")).to_be_visible()
+    settings_panel = mock_page.locator("#memory-settings-panel")
+    expect(mock_page.locator("#memory-settings-scope")).to_have_text("这些设置适用于所有角色")
     expect(mock_page.locator("#review-toggle-checkbox")).to_be_enabled()
     expect(mock_page.locator("#strong-memory-toggle-checkbox")).to_be_enabled()
     expect(mock_page.locator("#advanced-diagnostics-toggle-checkbox")).to_be_visible()
     expect(mock_page.locator("#storage-location-manage-btn")).to_be_visible()
+    # what each switch does is one line under its name, there without pointing at anything
+    expect(settings_panel.locator(".memory-setting > .memory-setting-words > .memory-panel-hint")).to_have_text([
+        "聊完以后自动整理、合并记忆",
+        "记得更细，关掉约省 40% 模型调用",
+        "「完整诊断」里多出代号、矛盾核查和因果图",
+    ])
+    expect(settings_panel.locator("[role='tooltip'], img")).to_have_count(0)
     # two ordinary actions: both are the library's secondary button, nothing in this panel is lit but the switches
     for button in ("#storage-location-manage-btn", "#storage-location-open-btn"):
-        _assert_looks_like_library(mock_page, button, "nk-btn nk-btn--secondary nk-btn--block")
+        _assert_looks_like_library(mock_page, button, "nk-btn nk-btn--secondary nk-btn--sm")
     expect(mock_page.locator("#memory-settings-panel .nk-btn--primary")).to_have_count(0)
 
     settings_geometry = mock_page.evaluate(
         """
         () => {
             const panel = document.getElementById('memory-settings-panel');
-            const reviews = Array.from(panel.querySelectorAll('.review-toggle'));
-            const review = reviews[0];
-            const strongReview = reviews[1];
-            const storage = panel.querySelector('.storage-location-section');
+            const [review, strong] = panel.querySelectorAll('.memory-setting');
+            const box = node => node.getBoundingClientRect();
             const toggle = review.querySelector('.auto-review-toggle-btn');
-            const strongToggle = strongReview.querySelector('.auto-review-toggle-btn');
-            const reviewHelp = review.querySelector('.memory-setting-help');
-            const reviewTitle = review.querySelector('.review-toggle-title');
-            const strongReviewTitle = strongReview.querySelector('.review-toggle-title');
-            const manage = document.getElementById('storage-location-manage-btn');
-            const open = document.getElementById('storage-location-open-btn');
-            const reviewRect = review.getBoundingClientRect();
-            const strongReviewRect = strongReview.getBoundingClientRect();
-            const panelRect = panel.getBoundingClientRect();
-            const storageRect = storage.getBoundingClientRect();
-            const toggleRect = toggle.getBoundingClientRect();
-            const strongToggleRect = strongToggle.getBoundingClientRect();
-            const reviewHelpRect = reviewHelp.getBoundingClientRect();
-            const reviewTitleRect = reviewTitle.getBoundingClientRect();
-            const strongReviewTitleRect = strongReviewTitle.getBoundingClientRect();
-            const manageRect = manage.getBoundingClientRect();
-            const openRect = open.getBoundingClientRect();
+            const strongToggle = strong.querySelector('.auto-review-toggle-btn');
+            const name = review.querySelector('.memory-panel-name');
+            const hint = review.querySelector('.memory-panel-hint');
+            const manage = box(document.getElementById('storage-location-manage-btn'));
+            const open = box(document.getElementById('storage-location-open-btn'));
             return {
-                reviewHeight: Math.round(reviewRect.height),
-                strongReviewHeight: Math.round(strongReviewRect.height),
-                panelWidth: Math.round(panelRect.width),
-                panelHeight: Math.round(panelRect.height),
-                panelContentBottomGap: Math.round(panelRect.bottom - storageRect.bottom),
-                toggleWidth: Math.round(toggleRect.width),
-                toggleHeight: Math.round(toggleRect.height),
-                strongToggleWidth: Math.round(strongToggleRect.width),
-                strongToggleHeight: Math.round(strongToggleRect.height),
-                helpWidth: Math.round(reviewHelpRect.width),
-                helpHeight: Math.round(reviewHelpRect.height),
-                helpHitTargetExtended: document.elementFromPoint(
-                    reviewHelpRect.left - 6,
-                    reviewHelpRect.top + (reviewHelpRect.height / 2)
-                ) === reviewHelp,
+                panelWidth: Math.round(box(panel).width),
+                toggle: [Math.round(box(toggle).width), Math.round(box(toggle).height)],
                 toggleHitTargetExtended: document.elementFromPoint(
-                    toggleRect.left - 6,
-                    toggleRect.top + (toggleRect.height / 2)
-                ) === toggle,
-                settingTitlesAligned: Math.abs(reviewTitleRect.left - strongReviewTitleRect.left) <= 1,
-                settingSwitchesAligned: Math.abs(toggleRect.right - strongToggleRect.right) <= 1,
-                storageButtonsStacked: openRect.top > manageRect.bottom,
-                storageButtonsEqualWidth: Math.abs(manageRect.width - openRect.width) <= 1,
-                storageButtonGap: Math.round(openRect.top - manageRect.bottom),
+                    box(toggle).left - 6, box(toggle).top + box(toggle).height / 2) === toggle,
+                rowsAlike: box(review.querySelector('.memory-setting-words')).height === box(strong.querySelector('.memory-setting-words')).height,
+                switchesAligned: Math.abs(box(toggle).right - box(strongToggle).right) <= 1,
+                hintOnOneLine: Math.round(box(hint).height) <= Math.round(parseFloat(getComputedStyle(hint).lineHeight)),
+                hintUnderName: box(hint).top >= box(name).bottom,
+                storageButtonsSideBySide: Math.abs(manage.top - open.top) <= 1 && open.left > manage.right,
             };
         }
         """
     )
-    panel_height = settings_geometry.pop("panelHeight")
-    assert 490 <= panel_height <= 590
     assert settings_geometry == {
-        "reviewHeight": 52,
-        "strongReviewHeight": 52,
-        "panelWidth": 360,
-        "panelContentBottomGap": 17,
+        "panelWidth": 420,
         # the library's switch, 56 by 26 everywhere in the product
-        "toggleWidth": 56,
-        "toggleHeight": 26,
-        "strongToggleWidth": 56,
-        "strongToggleHeight": 26,
-        "helpWidth": 22,
-        "helpHeight": 22,
-        "helpHitTargetExtended": True,
+        "toggle": [56, 26],
         "toggleHitTargetExtended": True,
-        "settingTitlesAligned": True,
-        "settingSwitchesAligned": True,
-        "storageButtonsStacked": True,
-        "storageButtonsEqualWidth": True,
-        "storageButtonGap": 12,
+        "rowsAlike": True,
+        "switchesAligned": True,
+        "hintOnOneLine": True,
+        "hintUnderName": True,
+        "storageButtonsSideBySide": True,
     }
 
     checkbox = mock_page.locator("#review-toggle-checkbox")
-    review_help = mock_page.locator(".review-toggle", has=checkbox).locator(".memory-setting-help")
-    review_help.hover()
-    expect(mock_page.locator("#review-setting-tooltip")).to_be_visible()
-    mock_page.locator("#storage-location-manage-btn").hover()
-    expect(mock_page.locator("#review-setting-tooltip")).to_be_hidden()
-
-    review_help.focus()
-    expect(mock_page.locator("#review-setting-tooltip")).to_be_visible()
-    expect(review_help).to_be_focused()
-    mock_page.locator("#storage-location-manage-btn").focus()
-    expect(mock_page.locator("#review-setting-tooltip")).to_be_hidden()
-
     expected_review_state = not checkbox.is_checked()
     with mock_page.expect_response(
         lambda response: "/api/memory/review_config" in response.url
@@ -2444,19 +3618,13 @@ def test_memory_browser_auxiliary_panels_keep_mounted_controls_operable_and_rest
     ):
         mock_page.locator("label.auto-review-toggle-btn[for='review-toggle-checkbox']").click()
     expect(checkbox).to_be_checked(checked=expected_review_state)
-    expect(mock_page.locator("#review-setting-tooltip")).to_be_hidden()
 
     mock_page.keyboard.press("Escape")
-    expect(mock_page.locator("#memory-settings-panel")).to_be_hidden()
+    expect(settings_panel).to_be_hidden()
     expect(settings_trigger).to_be_focused()
 
     _open_auxiliary_panel(mock_page, "guide")
     guide_trigger = mock_page.locator("#memory-guide-trigger")
-    tutorial = mock_page.locator("#tutorial-reset-cascader")
-    tutorial.locator(":scope > .tutorial-cascader-trigger").click()
-    tutorial.locator("[data-tutorial-page='memory_browser']").click()
-    expect(mock_page.locator("#tutorial-reset-btn")).to_be_enabled()
-
     # aria-modal panels block pointer access to header actions until dismissed.
     assert mock_page.evaluate(
         """
@@ -2474,71 +3642,42 @@ def test_memory_browser_auxiliary_panels_keep_mounted_controls_operable_and_rest
     mock_page.keyboard.press("Escape")
     expect(mock_page.locator("#memory-guide-panel")).to_be_hidden()
     expect(guide_trigger).to_be_focused()
-    expect(mock_page.locator("#tutorial-reset-select")).to_have_count(1)
 
     _open_auxiliary_panel(mock_page, "settings")
     mock_page.keyboard.press("Escape")
 
     expect(mock_page.locator("#memory-import-trigger")).to_be_enabled()
     _open_auxiliary_panel(mock_page, "import")
-    import_trigger = mock_page.locator("#memory-import-trigger")
     import_panel = mock_page.locator("#memory-import-panel")
-    import_help = import_panel.locator(".external-memory-import-help")
-    import_tooltip = import_panel.locator("#external-memory-import-note-tooltip")
-    import_geometry = import_panel.evaluate(
-        """
-        panel => {
-            const rect = panel.getBoundingClientRect();
-            return {
-                height: Math.round(rect.height),
-                clearsViewportBottom: window.innerHeight - rect.bottom > 100,
-            };
-        }
-        """
-    )
-    assert import_geometry["height"] < 420
-    assert import_geometry["clearsViewportBottom"] is True
-    expect(import_panel.locator(".external-memory-import-note")).to_have_count(0)
-    expect(import_panel.locator(".external-memory-import-section > .file-list-title")).to_have_count(0)
-    expect(import_tooltip).to_be_hidden()
-    import_help.hover()
-    expect(import_tooltip).to_be_visible()
-    mock_page.locator("#external-memory-pick-btn").hover()
-    expect(import_tooltip).to_be_hidden()
-    import_help.focus()
-    expect(import_tooltip).to_be_visible()
-    mock_page.locator("#external-memory-pick-btn").focus()
-    expect(import_tooltip).to_be_hidden()
-    _assert_looks_like_library(mock_page, "#external-memory-import-btn", "nk-btn nk-btn--primary nk-btn--block")
-    expect(mock_page.locator("#external-memory-target")).to_contain_text("测试猫娘")
-    format_cascader = mock_page.locator("#external-memory-format-cascader")
-    format_trigger = format_cascader.locator(".external-memory-format-trigger")
-    format_geometry_before = import_panel.evaluate(
-        """
-        panel => ({
-            panelHeight: panel.getBoundingClientRect().height,
-            triggerHeight: panel.querySelector('.external-memory-format-trigger')
-                .getBoundingClientRect().height,
-        })
-        """
-    )
-    format_trigger.click()
-    format_cascader.locator("[data-external-memory-format='openclaw']").click()
-    expect(mock_page.locator("#external-memory-format")).to_have_value("openclaw")
-    format_geometry_after = import_panel.evaluate(
-        """
-        panel => ({
-            panelHeight: panel.getBoundingClientRect().height,
-            triggerHeight: panel.querySelector('.external-memory-format-trigger')
-                .getBoundingClientRect().height,
-        })
-        """
-    )
-    assert format_geometry_before == format_geometry_after
-    assert format_geometry_after["triggerHeight"] == 40
+    # who it is for, what can be picked, and one lit button: the one that picks
+    expect(mock_page.locator("#external-memory-target")).to_have_text("导给测试猫娘")
+    expect(import_panel.locator("#external-memory-drop .memory-panel-note")).to_have_text([
+        "Markdown：USER、SOUL、MEMORY 和每日记忆", "ZIP：OpenClaw、Hermes 的工作区，Molili 的导出包",
+    ])
+    _assert_looks_like_library(mock_page, "#external-memory-pick-btn", "nk-btn nk-btn--primary")
+    expect(mock_page.locator("#external-memory-import-btn")).to_have_text("导入到测试猫娘")
+    expect(mock_page.locator("#external-memory-import-btn")).to_be_disabled()
+    expect(mock_page.locator("#external-memory-import-status")).to_have_text("还没选文件")
+    # the format is the library's select: picking another one changes nothing but its words
+    format_picker = mock_page.locator("#external-memory-format")
+    expect(format_picker).to_have_text("自动识别")
+    size_of = "panel => [panel.getBoundingClientRect().height, panel.querySelector('#external-memory-format').getBoundingClientRect().width]"
+    _settle_animations(import_panel)
+    size_before = import_panel.evaluate(size_of)
+    format_picker.click()
+    options = mock_page.locator(".nk-select__menu [role='option']")
+    expect(options).to_have_text(["自动识别", "OpenClaw", "Hermes", "Molili"])
+    # Escape puts the list away and leaves the panel where it is
+    mock_page.keyboard.press("Escape")
+    expect(options).to_have_count(0)
+    expect(import_panel).to_be_visible()
+    format_picker.click()
+    options.filter(has_text="OpenClaw").click()
+    expect(format_picker).to_have_text("OpenClaw")
+    assert import_panel.evaluate(size_of) == size_before
 
     mock_page.keyboard.press("Escape")
-    expect(mock_page.locator("#memory-import-panel")).to_be_hidden()
+    expect(import_panel).to_be_hidden()
     # The import entry is a row of the "manage" menu, and the menu is closed again by now:
     # focus goes back to the button that opens the menu.
     manage_trigger = mock_page.locator("#memory-manage-trigger")
@@ -2593,87 +3732,180 @@ def test_memory_browser_auxiliary_panel_traps_tab_focus(
 
 
 @pytest.mark.frontend
+def test_memory_browser_everything_that_floats_says_at_once_whether_it_is_open_and_fades_on_its_own_time(
+    mock_page: Page, running_server: str, seed_memory_file,
+):
+    """Panels, menus, the side window, the drawer and the storage dialog: ``hidden`` is right the moment it is pressed,
+    the picture fades behind it, and opening again half way through the fade simply shows it."""
+    _install_ready_memory_browser_routes(mock_page, seed_memory_file)
+    mock_page.route("**/api/visit/**", lambda route: route.fulfill(json={"ok": True, "peers": [], "items": []}))
+    mock_page.emulate_media(reduced_motion="no-preference")
+    mock_page.goto(f"{running_server}/memory_browser", wait_until="networkidle")
+    expect(mock_page.locator("#memory-visit-trigger")).to_be_enabled(timeout=10_000)
+    walk = """async ([trigger, surface, close]) => {
+        const node = document.querySelector(surface);
+        const press = selector => document.querySelector(selector).click();
+        const look = () => ({
+            hidden: node.hidden,
+            expanded: document.querySelector(trigger).getAttribute('aria-expanded'),
+            drawn: getComputedStyle(node).display !== 'none',
+            leaving: node.classList.contains('nk-surface-leave'),
+            reachable: !node.inert,
+        });
+        const steps = {};
+        press(trigger);
+        steps.opened = look();
+        steps.enters = node.getAnimations().length > 0;
+        await Promise.all(node.getAnimations().map(animation => animation.finished.catch(() => null)));
+        press(close || trigger);
+        steps.closed = look();
+        press(trigger);
+        steps.reopened = look();
+        steps.solid = getComputedStyle(node).opacity === '1';
+        press(close || trigger);
+        await new Promise(done => setTimeout(done, 700));
+        steps.gone = look();
+        return steps;
+    }"""
+    open_, closed = ("true", "false")
+    for trigger, surface, close in (
+        ("#memory-guide-trigger", "#memory-guide-panel", "#memory-guide-panel [data-memory-panel-close]"),
+        ("#memory-insights-trigger", "#memory-insights-panel", "#memory-aux-panel-backdrop"),
+        ("#memory-settings-trigger", "#memory-settings-panel", None),
+        ("#memory-visit-trigger", "#memory-visit-panel", "#memory-visit-panel [data-memory-panel-close]"),
+        ("#memory-import-trigger", "#memory-import-panel", "#memory-import-panel [data-memory-panel-close]"),
+        ("#memory-settings-trigger", "#memory-aux-panel-backdrop", None),
+        ("#memory-vault-trigger", "#memory-side-panel", "#memory-side-toggle"),
+        ("#memory-character-card-trigger", "#memory-side-panel", None),
+        ("#memory-manage-trigger", "#memory-manage-menu", None),
+        ("#memory-role-panel-trigger", "#memory-role-panel", None),
+    ):
+        steps = mock_page.evaluate(walk, [trigger, surface, close])
+        shown = {"hidden": False, "expanded": open_, "drawn": True, "leaving": False, "reachable": True}
+        assert steps["opened"] == shown, surface
+        assert steps["enters"] is True, surface
+        assert steps["closed"] == {"hidden": True, "expanded": closed, "drawn": True, "leaving": True, "reachable": False}, surface
+        assert steps["reopened"] == shown and steps["solid"] is True, surface
+        assert steps["gone"] == {"hidden": True, "expanded": closed, "drawn": False, "leaving": False, "reachable": True}, surface
+
+    # the side window keeps its content while it fades, it does not go empty first
+    _open_side_window(mock_page, "vault")
+    assert mock_page.evaluate("""() => {
+        document.getElementById('memory-side-toggle').click();
+        return document.getElementById('memory-vault-section').getBoundingClientRect().height > 0;
+    }""") is True
+
+    # With motion reduced there is nothing to wait for.
+    mock_page.emulate_media(reduced_motion="reduce")
+    assert mock_page.evaluate("""() => {
+        const panel = document.getElementById('memory-guide-panel');
+        document.getElementById('memory-guide-trigger').click();
+        const still = getComputedStyle(panel).animationName;
+        panel.querySelector('[data-memory-panel-close]').click();
+        return [still, panel.hidden, getComputedStyle(panel).display, panel.classList.contains('nk-surface-leave')];
+    }""") == ["none", True, "none", False]
+
+
+@pytest.mark.frontend
 def test_memory_browser_guide_panel_skips_hidden_options_when_trapping_tab(
     mock_page: Page,
     running_server: str,
     seed_memory_file,
 ):
+    """One page, one row: the whole row replays it. The seven days are out of the keyboard's way until they are unfolded."""
     _install_ready_memory_browser_routes(mock_page, seed_memory_file)
     mock_page.goto(f"{running_server}/memory_browser")
     _open_auxiliary_panel(mock_page, "guide")
 
     panel = mock_page.locator("#memory-guide-panel")
     close_button = panel.locator("[data-memory-panel-close]")
-    tutorial_trigger = panel.locator("#tutorial-reset-cascader > .tutorial-cascader-trigger")
-    reset_button = panel.locator("#tutorial-reset-btn")
-    # the picker is the library's select; "reset" cannot be pressed yet and wears the library's disabled look
-    expect(tutorial_trigger).to_have_css("color", _library_color(mock_page, "--nk-ink"))
-    expect(tutorial_trigger).to_have_css("background-color", _library_color(mock_page, "--nk-surface-solid"))
-    _assert_looks_like_library(mock_page, "#tutorial-reset-btn", "nk-btn nk-btn--primary nk-btn--block")
-    _assert_looks_like_library(mock_page, "#click-guide-reset-btn", "nk-btn nk-btn--secondary nk-btn--block")
-    geometry = panel.evaluate(
-        """
-        panel => {
-            const cascade = panel.querySelector('#tutorial-reset-cascader').getBoundingClientRect();
-            const reset = panel.querySelector('#tutorial-reset-btn').getBoundingClientRect();
-            const panelRect = panel.getBoundingClientRect();
-            return {
-                width: Math.round(panelRect.width),
-                height: Math.round(panelRect.height),
-                stacked: reset.top > cascade.bottom,
-                gap: Math.round(reset.top - cascade.bottom),
-                aligned: Math.abs(cascade.left - reset.left) <= 1
-                    && Math.abs(cascade.right - reset.right) <= 1,
-                equalWidth: Math.abs(cascade.width - reset.width) <= 1,
-                controlWidth: Math.round(cascade.width),
-                duplicateTitles: panel.querySelectorAll('.file-list-title').length,
-            };
-        }
-        """
+    week = panel.locator("#memory-guide-week-toggle")
+    days = panel.locator("#memory-guide-days")
+    rows = panel.locator(".memory-guide-row")
+    # the old picker and its "reset" button are gone, and so is the choice between two kinds behind one button
+    expect(panel.locator("select, .tutorial-cascader, .nk-btn--primary, .nk-btn--tonal")).to_have_count(0)
+    expect(panel.locator("#memory-guide-panel-title")).to_have_text("新手引导")
+    expect(rows.locator(".memory-panel-name")).to_have_text(
+        ["主页的点击引导", "模型设置", "捏脸系统", "情感管理", "角色管理", "AI 服务", "语音克隆", "记忆浏览"]
     )
-    panel_height = geometry.pop("height")
-    control_width = geometry.pop("controlWidth")
-    # the header and three controls of the same height: the picker, "reset", "start the tutorial again"
-    assert 220 <= panel_height <= 260
-    assert 320 <= control_width <= 330
-    assert geometry == {
-        "width": 360,
-        "stacked": True,
-        "gap": 12,
-        "aligned": True,
-        "equalWidth": True,
-        "duplicateTitles": 0,
-    }
+    assert [row.get_attribute("data-tutorial-reset") for row in rows.all()] == [
+        "click", "model_manager", "parameter_editor", "emotion_manager", "chara_manager", "settings", "voice_clone", "memory_browser",
+    ]
+
+    # Tab goes: close, "replay all", the seven days' fold and its own replay; not into the folded days.
     expect(panel).to_be_focused()
     mock_page.keyboard.press("Tab")
     expect(close_button).to_be_focused()
-    close_button.press("Tab")
-    expect(tutorial_trigger).to_be_focused()
-    tutorial_trigger.press("Tab")
-    expect(panel.locator("#click-guide-reset-btn")).to_be_focused()
+    mock_page.keyboard.press("Tab")
+    expect(_tutorial_row(mock_page, "all")).to_be_focused()
+    mock_page.keyboard.press("Tab")
+    expect(week).to_be_focused()
+    expect(week).to_have_attribute("aria-expanded", "false")
+    assert days.evaluate("node => node.inert && node.getBoundingClientRect().height < 1") is True
+    mock_page.keyboard.press("Tab")
+    expect(_tutorial_row(mock_page, "home-all")).to_be_focused()
+    mock_page.keyboard.press("Tab")
+    expect(rows.first).to_be_focused()
+    # the last thing is "pick her personality again", in a section of its own; after it comes the first again
+    _tutorial_row(mock_page, "current_personality").focus()
     mock_page.keyboard.press("Tab")
     expect(close_button).to_be_focused()
 
-    tutorial_trigger.click()
-    tutorial_option = panel.locator("[data-tutorial-page='memory_browser']")
-    expect(tutorial_option).to_have_css("color", _library_color(mock_page, "--nk-ink-2"))
-    day_ink = _library_color(mock_page, "--nk-ink")
-    mock_page.evaluate("document.documentElement.setAttribute('data-theme', 'dark')")
-    night_ink = _library_color(mock_page, "--nk-ink")
-    assert night_ink != day_ink
-    expect(tutorial_trigger).to_have_css("color", night_ink)
-    expect(tutorial_option).to_have_css("color", _library_color(mock_page, "--nk-ink-2"))
-    # an open select of the library: its edge and the soft ring around it take the theme's own accent
-    expect(tutorial_trigger).to_have_css("border-top-color", _library_color(mock_page, "--nk-primary"))
-    expect(tutorial_trigger).to_have_css("box-shadow", f"{_library_color(mock_page, '--nk-primary-soft')} 0px 0px 0px 4px")
-    mock_page.evaluate("document.documentElement.removeAttribute('data-theme')")
-    tutorial_option.click()
-    expect(reset_button).to_be_enabled()
-    # something is picked: "reset" is what this panel is for now, and the only lit button in it
+    # unfolded: the seven days, each named in full, between the two halves of "day N"
+    week.click()
+    expect(week).to_have_attribute("aria-expanded", "true")
+    day_buttons = days.locator("[data-tutorial-reset='home-day']")
+    expect(day_buttons).to_have_text([str(day) for day in range(1, 8)])
+    expect(day_buttons.nth(2)).to_have_attribute("aria-label", "第 3 天")
+    expect(days).to_contain_text("第")
+    week.press("Tab")
+    mock_page.keyboard.press("Tab")
+    expect(day_buttons.first).to_be_focused()
+    week.click()
+    expect(week).to_have_attribute("aria-expanded", "false")
+    assert days.evaluate("node => node.inert") is True
+
+    # A row says what pressing it does only while it is pointed at or reached by keyboard; nothing moves for it.
+    _settle_animations(days)
+    row, word = rows.nth(1), rows.nth(1).locator(".memory-guide-word")
     mock_page.mouse.move(2, 2)
-    _settle_animations(reset_button)
-    _assert_looks_like_library(mock_page, "#tutorial-reset-btn", "nk-btn nk-btn--primary nk-btn--block")
-    expect(panel.locator(".nk-btn--primary")).to_have_count(1)
+    close_button.focus()
+    expect(word).to_have_css("opacity", "0")
+    place = row.locator(".memory-panel-name").bounding_box()
+    row.hover()
+    expect(word).to_have_css("opacity", "1")
+    expect(word).to_have_text("重看")
+    assert row.locator(".memory-panel-name").bounding_box() == place
+    mock_page.mouse.move(2, 2)
+    expect(word).to_have_css("opacity", "0")
+    _tutorial_row(mock_page, "click").focus()
+    mock_page.keyboard.press("Tab")
+    expect(row).to_be_focused()
+    expect(word).to_have_css("opacity", "1")
+
+
+@pytest.mark.frontend
+@pytest.mark.parametrize("size", [(1240, 940), (720, 560), (720, 440)])
+def test_memory_browser_small_panels_scroll_inside_a_low_window(
+    mock_page: Page, running_server: str, seed_memory_file, size,
+):
+    """However low the window is, a small panel ends inside it and its last control can be scrolled to."""
+    _install_ready_memory_browser_routes(mock_page, seed_memory_file)
+    mock_page.emulate_media(reduced_motion="reduce")
+    mock_page.set_viewport_size({"width": size[0], "height": size[1]})
+    mock_page.goto(f"{running_server}/memory_browser")
+    for name, last in (
+        ("guide", "#memory-guide-panel [data-tutorial-reset='current_personality']"),
+        ("settings", "#storage-location-open-btn"),
+        ("import", "#external-memory-import-btn"),
+    ):
+        _open_auxiliary_panel(mock_page, name)
+        box = mock_page.locator(f"#memory-{name}-panel").bounding_box()
+        assert box["y"] + box["height"] <= size[1] and box["x"] + box["width"] <= size[0], (name, box)
+        mock_page.locator(last).scroll_into_view_if_needed()
+        reached = mock_page.locator(last).bounding_box()
+        assert reached["y"] + reached["height"] <= box["y"] + box["height"], (name, reached)
+        mock_page.keyboard.press("Escape")
 
 
 @pytest.mark.frontend
@@ -2711,6 +3943,11 @@ def test_memory_browser_storage_dialog_is_the_shared_dialog_with_library_control
     _assert_looks_like_library(mock_page, "#storage-location-pick-btn", "nk-btn nk-btn--secondary")
     _assert_looks_like_library(mock_page, "#storage-location-restart-btn", "nk-btn nk-btn--primary")
     _assert_looks_like_library(mock_page, "#storage-location-modal-close", "nk-winbtn nk-winbtn--close")
+    _assert_looks_like_library(mock_page, "#storage-location-cancel-btn", "nk-btn nk-btn--ghost")
+    # it says what is going to happen before anything is typed
+    expect(modal.locator(".storage-location-modal-body > p").first).to_have_text(
+        "应用会重启一次，把全部数据搬到新位置。旧位置的数据默认保留。"
+    )
     # one lit button, and it is the one that does it
     expect(modal.locator(".nk-btn--primary")).to_have_count(1)
     # the field: the theme's paper and ink, lit up while the caret is in it
@@ -2748,6 +3985,160 @@ def test_memory_browser_storage_dialog_is_the_shared_dialog_with_library_control
 
 
 @pytest.mark.frontend
+def test_memory_browser_storage_dialog_can_be_called_off(
+    mock_page: Page, running_server: str, seed_memory_file,
+):
+    """Cancel, Escape, the cross and the scrim all close it, only it, and calling it off during the check means no restart."""
+    _install_ready_memory_browser_routes(mock_page, seed_memory_file)
+    held: list = []
+    restarts: list = []
+    mock_page.route("**/api/storage/location/preflight", lambda route: held.append(route))
+    mock_page.route("**/api/storage/location/restart", lambda route: restarts.append(route))
+    mock_page.goto(f"{running_server}/memory_browser", wait_until="networkidle")
+    _open_auxiliary_panel(mock_page, "settings")
+    settings = mock_page.locator("#memory-settings-panel")
+    manage = mock_page.locator("#storage-location-manage-btn")
+    modal = mock_page.locator("#storage-location-modal")
+    field = mock_page.locator("#storage-target-root-input")
+    lands = mock_page.locator("#storage-target-root-lands")
+    result = mock_page.locator("#storage-location-preflight-result")
+    for call_off in (
+        lambda: modal.locator("#storage-location-cancel-btn").click(),
+        lambda: mock_page.keyboard.press("Escape"),
+        lambda: modal.locator("#storage-location-modal-close").click(),
+        lambda: modal.click(position={"x": 5, "y": 5}),
+    ):
+        manage.click()
+        expect(field).to_be_focused()
+        call_off()
+        expect(modal).to_be_hidden()
+        expect(settings).to_be_visible()
+        expect(manage).to_be_focused()
+
+    # Where it ends up is said as long as the path does not say it itself; the line keeps its place.
+    manage.click()
+    expect(lands).to_have_text("会放在里面的 N.E.K.O 文件夹")
+    expect(lands).to_be_visible()
+    _settle_animations(modal.locator(".storage-location-modal-card"))
+    height = modal.locator(".storage-location-modal-card").bounding_box()["height"]
+    field.fill("E:/elsewhere/N.E.K.O")
+    expect(lands).to_have_css("visibility", "hidden")
+    assert modal.locator(".storage-location-modal-card").bounding_box()["height"] == height
+    field.fill("E:/elsewhere")
+    expect(lands).to_have_css("visibility", "visible")
+
+    modal.locator("#storage-location-restart-btn").click()
+    _wait_until_parked(mock_page, {"parked": held})
+    expect(result).to_have_text("正在预检...")
+    modal.locator("#storage-location-cancel-btn").click()
+    expect(modal).to_be_hidden()
+    # opened anew before the old answer is in: that answer neither restarts anything nor writes into the new dialog
+    manage.click()
+    with mock_page.expect_response("**/api/storage/location/preflight"):
+        held.pop().fulfill(json={
+            "ok": True, "result": "restart_required", "selected_root": "E:/elsewhere/N.E.K.O", "target_root": "E:/elsewhere/N.E.K.O",
+        })
+    mock_page.wait_for_timeout(200)
+    assert restarts == []
+    expect(result).to_have_text("")
+    expect(modal.locator("#storage-location-restart-btn")).to_be_enabled()
+
+    # Once the restart itself has been asked for there is nothing to call off until it has answered.
+    field.fill("E:/elsewhere")
+    modal.locator("#storage-location-restart-btn").click()
+    _wait_until_parked(mock_page, {"parked": held})
+    held.pop().fulfill(json={
+        "ok": True, "result": "restart_required", "selected_root": "E:/elsewhere/N.E.K.O", "target_root": "E:/elsewhere/N.E.K.O",
+    })
+    _wait_until_parked(mock_page, {"parked": restarts})
+    expect(modal.locator("#storage-location-cancel-btn")).to_be_disabled()
+    mock_page.keyboard.press("Escape")
+    expect(modal).to_be_visible()
+    restarts[0].fulfill(status=500, json={"ok": False})
+    expect(result).to_have_class(re.compile(r"\bis-error\b"))
+    expect(modal.locator("#storage-location-restart-btn")).to_be_focused()
+    mock_page.keyboard.press("Escape")
+    expect(modal).to_be_hidden()
+
+
+@pytest.mark.frontend
+def test_memory_browser_storage_restart_without_an_answer_lets_the_dialog_go(
+    mock_page: Page, running_server: str, seed_memory_file,
+):
+    """After a minute the dialog can be closed and says why; the answer still counts when it comes, whatever it is."""
+    _install_ready_memory_browser_routes(mock_page, seed_memory_file)
+    target = "E:/elsewhere/N.E.K.O"
+    restarts: list = []
+    mock_page.route("**/api/storage/location/preflight", lambda route: route.fulfill(json={
+        "ok": True, "result": "restart_required", "selected_root": target, "target_root": target,
+    }))
+    mock_page.route("**/api/storage/location/restart", lambda route: restarts.append(route))
+    mock_page.route("**/api/storage/location/status", lambda route: route.fulfill(json={
+        "ok": True, "ready": False, "status": "maintenance", "lifecycle_state": "maintenance", "migration_stage": "pending",
+        "poll_interval_ms": 500, "blocking_reason": "migration_pending", "migration": {"status": "pending", "target_root": target},
+    }))
+    mock_page.clock.install()
+    mock_page.goto(f"{running_server}/memory_browser", wait_until="networkidle")
+    _open_auxiliary_panel(mock_page, "settings")
+    manage = mock_page.locator("#storage-location-manage-btn")
+    modal = mock_page.locator("#storage-location-modal")
+    result = mock_page.locator("#storage-location-preflight-result")
+    confirm = modal.locator("#storage-location-restart-btn")
+    cancel = modal.locator("#storage-location-cancel-btn")
+    waiting = "重启请求还没有回应，可以先关掉这个弹窗，请求通过后会照常重启"
+
+    def ask_for_a_restart() -> None:
+        manage.click()
+        modal.locator("#storage-target-root-input").fill("E:/elsewhere")
+        confirm.click()
+        _wait_until(mock_page, lambda: restarts)
+        expect(result).to_have_text("正在准备重启...")
+        mock_page.clock.fast_forward(50000)
+        expect(cancel).to_be_disabled()
+        mock_page.clock.fast_forward(10000)
+        expect(result).to_have_text(waiting)
+        expect(cancel).to_be_enabled()
+        # no second one while the first is still under way, not even from a dialog that was opened anew
+        expect(confirm).to_be_disabled()
+        mock_page.keyboard.press("Escape")
+        expect(modal).to_be_hidden()
+        manage.click()
+        expect(result).to_have_text(waiting)
+        modal.locator("#storage-target-root-input").fill("E:/third")
+        expect(result).to_have_text(waiting)
+        expect(confirm).to_be_disabled()
+        # nor another place picked for it
+        expect(modal.locator("#storage-location-pick-btn")).to_be_disabled()
+
+    # Refused in the end: that is said, and it can be asked for again.
+    ask_for_a_restart()
+    restarts.pop().fulfill(status=500, json={"ok": False})
+    expect(result).to_have_text("重启请求失败")
+    expect(result).to_have_class(re.compile(r"\bis-error\b"))
+    expect(confirm).to_be_enabled()
+    expect(modal.locator("#storage-location-pick-btn")).to_be_enabled()
+    cancel.click()
+    expect(modal).to_be_hidden()
+    # with the dialog closed by then, the line about the storage location says so
+    ask_for_a_restart()
+    cancel.click()
+    expect(modal).to_be_hidden()
+    restarts.pop().fulfill(status=500, json={"ok": False})
+    expect(mock_page.locator("#storage-location-status")).to_have_text("重启请求失败")
+    expect(manage).to_be_enabled()
+
+    # Accepted in the end, with the dialog long closed: the page goes into maintenance all the same.
+    ask_for_a_restart()
+    cancel.click()
+    expect(modal).to_be_hidden()
+    restarts.pop().fulfill(json={"ok": True, "result": "restart_initiated", "selected_root": target, "target_root": target})
+    overlay = mock_page.locator("#storage-location-overlay")
+    expect(overlay).to_be_visible(timeout=10_000)
+    expect(overlay.locator(".storage-location-close")).to_be_focused()
+    assert restarts == []
+
+
+@pytest.mark.frontend
 def test_memory_browser_auxiliary_panels_use_existing_icon_assets(
     mock_page: Page,
     running_server: str,
@@ -2761,11 +4152,19 @@ def test_memory_browser_auxiliary_panels_use_existing_icon_assets(
     # the cross is a line icon that takes the colour of the library's close button, not a picture
     expect(close_buttons.locator("svg.nk-icon[aria-hidden='true']")).to_have_count(5)
     expect(close_buttons.locator("img")).to_have_count(0)
+    # The little cat pictures that had to be pointed at to read what a switch does are gone; the words stand there.
+    expect(mock_page.locator(".memory-aux-panel img[src='/static/icons/exclamation.png']")).to_have_count(0)
 
-    setting_help = mock_page.locator(".memory-setting-help")
-    expect(setting_help).to_have_count(4)
-    expect(setting_help.locator("img[src='/static/icons/exclamation.png'][alt=''][aria-hidden='true']")).to_have_count(4)
-    expect(mock_page.locator(".review-toggle-heading > [role='tooltip']")).to_have_count(3)
+    # Pointed at, every close button (the drawer's too) says what it does, and says it in the language in use.
+    closers = mock_page.locator("[data-memory-panel-close], #memory-lineage-drawer-close")
+    expect(closers).to_have_count(6)
+    for button in closers.all():
+        expect(button).to_have_attribute("title", "关闭面板")
+    mock_page.wait_for_function("window.i18next && window.i18next.isInitialized")
+    mock_page.evaluate("() => window.i18next.changeLanguage('en')")
+    for button in closers.all():
+        expect(button).to_have_attribute("title", "Close panel")
+        expect(button).to_have_attribute("aria-label", "Close panel")
 
 
 @pytest.mark.frontend
@@ -2792,12 +4191,11 @@ def test_memory_browser_wide_workspace_keeps_roles_and_save_actions_in_view(
     )
     expect(mock_page.locator("#memory-her-face")).to_be_in_viewport()
     expect(mock_page.locator("#memory-manage-trigger")).to_be_in_viewport()
-    # The standing tip about recent chats is the first line of this tab now.
-    hints = mock_page.locator("#memory-panel-recent .memory-recent-hints p")
-    expect(hints).to_have_count(1)
-    expect(hints).to_be_in_viewport()
+    expect(mock_page.locator("#memory-recent-refresh")).to_be_in_viewport()
     expect(mock_page.locator("#save-row")).to_be_in_viewport()
-    result = _run_and_observe_row_exit(mock_page, "#clear-memory-btn", 1)
+    expect(mock_page.locator("#save-memory-btn")).to_be_hidden()
+    result = _run_and_observe_row_exit(mock_page, "#clear-memory-btn", 0)
+    expect(mock_page.locator("#save-memory-btn")).to_be_in_viewport()
     assert result["elapsed"] <= 320
     assert result["scheduledDelays"]
     assert 300 in result["scheduledDelays"]
@@ -2915,7 +4313,7 @@ def test_memory_browser_compact_role_panel_reuses_selection_and_restores_focus(
     selected_role = mock_page.locator("#memory-file-list button.cat-btn[aria-current='true']")
     expect(selected_role).to_have_count(1, timeout=10000)
     expect(mock_page.locator("#memory-role-sidebar")).to_be_hidden()
-    expect(mock_page.locator("#memory-panel-recent .memory-recent-hints p").first).to_be_in_viewport()
+    expect(mock_page.locator("#memory-recent-refresh")).to_be_in_viewport()
     expect(mock_page.locator("#memory-compact-current-role-name")).not_to_be_empty()
     expect(mock_page.locator("#save-row")).to_be_in_viewport()
 
@@ -2994,7 +4392,8 @@ def test_memory_browser_compact_role_panel_reuses_selection_and_restores_focus(
     trigger.click()
     mock_page.mouse.click(width - 20, 120)
     expect(panel).to_be_hidden()
-    result = _run_and_observe_row_exit(mock_page, "#clear-memory-btn", 1)
+    result = _run_and_observe_row_exit(mock_page, "#clear-memory-btn", 0)
+    expect(mock_page.locator("#save-memory-btn")).to_be_in_viewport()
     assert result["elapsed"] <= 320
     assert result["scheduledDelays"]
     assert 300 in result["scheduledDelays"]
@@ -3130,9 +4529,9 @@ def test_memory_browser_role_pick_through_the_unsaved_question_ends_where_a_plai
     expect(panel).to_be_hidden()
     plain = where_the_focus_is()
     assert plain == ("memory-role-panel-trigger" if picked_with == "keyboard" else "page")
-    expect(mock_page.locator("#memory-chat-edit .memo-textarea").first).to_be_visible(timeout=5000)
+    expect(mock_page.locator(RECENT_NOTE)).to_contain_text("这是测试备忘录内容。", timeout=5000)
 
-    mock_page.locator("#memory-chat-edit .memo-textarea").first.fill("改了一半还没保存的一段话")
+    _edit_memo(mock_page).fill("改了一半还没保存的一段话")
     expect(mock_page.locator("#memory-unsaved-status")).to_be_visible()
     pick("测试猫娘")
     expect(dialog).to_be_visible()
@@ -3698,7 +5097,7 @@ def test_memory_browser_responsive_transition_reverses_without_snapshot_restart(
             const trigger = document.getElementById('memory-role-panel-trigger').getBoundingClientRect();
             const tabs = document.getElementById('memory-view-tabs').getBoundingClientRect();
             return tabs.top < trigger.bottom - 1
-                && document.getElementById('memory-role-panel').getAnimations().length === 0
+                && document.getElementById('memory-role-panel').getAnimations().every(animation => animation.playState === 'finished')
                 && Math.abs(panel.left - trigger.left) <= 1
                 && panel.top >= trigger.bottom && panel.top - trigger.bottom <= 9;
         }
@@ -4103,9 +5502,12 @@ def test_memory_browser_manual_sidebar_respects_reduced_motion(
         Path(__file__).parents[2] / "static/css/memory_browser.css"
     ).read_text(encoding="utf-8")
     reduced_motion_css = css.rsplit("@media (prefers-reduced-motion: reduce)", 1)[1]
-    assert "body.memory-browser-page #memory-role-panel:not([hidden])" in reduced_motion_css
-    assert "body.memory-browser-page .memory-manage-menu" in reduced_motion_css
     assert "body.memory-browser-page .memory-her-who" in reduced_motion_css
+    # what comes and goes (the role list, the "manage" menu, the panels) stands still in one place, for all of them
+    panels_css = (
+        Path(__file__).parents[2] / "static/css/memory_browser_panels.css"
+    ).read_text(encoding="utf-8")
+    assert "body.memory-browser-page .nk-surface-enter" in panels_css.rsplit("@media (prefers-reduced-motion: reduce)", 1)[1]
     assert "animation: none" in reduced_motion_css
     assert "transition: none" in reduced_motion_css
 
@@ -4193,7 +5595,7 @@ def test_memory_browser_beforeunload_blocks_unsaved_memory_changes(
         timeout=10000,
     )
 
-    memo = mock_page.locator("#memory-chat-edit .memo-textarea").first
+    memo = _edit_memo(mock_page)
     memo.evaluate(
         """
         element => {
@@ -4333,14 +5735,15 @@ def test_external_import_refreshes_open_memory_after_persisting(
     mock_page.evaluate(
         "() => { window.i18n = { language: '   ', on: () => undefined }; }"
     )
-    memo = mock_page.locator("#memory-chat-edit .memo-textarea").first
-    expect(memo).to_have_value("这是测试备忘录内容。", timeout=10000)
+    memo = mock_page.locator(f"{RECENT_NOTE} .recent-note-sheet")
+    expect(memo).to_contain_text("这是测试备忘录内容。", timeout=10000)
     if edit_during_import or refresh_failure:
         mock_page.evaluate(
             """({ editDuringImport, refreshFailure }) => {
-                window.confirm = () => {
+                window.showConfirm = async () => {
                     if (editDuringImport) {
-                        const memo = document.querySelector('#memory-chat-edit .memo-textarea');
+                        document.querySelector('#memory-recent-note .recent-note-pen').click();
+                        const memo = document.querySelector('#memory-recent-note .memo-textarea');
                         memo.value = '导入期间的未保存编辑。';
                         memo.dispatchEvent(new Event('input', { bubbles: true }));
                     }
@@ -4355,8 +5758,6 @@ def test_external_import_refreshes_open_memory_after_persisting(
                 "refreshFailure": refresh_failure,
             },
         )
-    else:
-        mock_page.on("dialog", lambda dialog: dialog.accept())
 
     _open_auxiliary_panel(mock_page, "import")
     mock_page.locator("#external-memory-files").set_input_files(
@@ -4368,6 +5769,13 @@ def test_external_import_refreshes_open_memory_after_persisting(
     )
     expect(mock_page.locator("#external-memory-import-btn")).to_be_enabled()
     mock_page.locator("#external-memory-import-btn").click()
+    if not (edit_during_import or refresh_failure):
+        # the question is the shared dialog: what comes in, for whom, and the button says the same
+        dialog = mock_page.locator(".modal-overlay .modal-dialog")
+        expect(dialog.locator(".modal-body")).to_contain_text("0 條人設和 1 條事實")
+        expect(dialog.locator(".modal-btn-primary")).to_have_text("匯入到测试猫娘")
+        assert commit_payloads == []
+        dialog.locator(".modal-btn-primary").click()
 
     expected_status = "is-error" if partial_import else "is-success"
     expect(mock_page.locator("#external-memory-import-status")).to_have_class(
@@ -4379,7 +5787,10 @@ def test_external_import_refreshes_open_memory_after_persisting(
         expected_memo = "导入期间的未保存编辑。"
     elif refresh_failure:
         expected_memo = "这是测试备忘录内容。"
-    expect(memo).to_have_value(expected_memo, timeout=10000)
+    if edit_during_import:
+        expect(mock_page.locator(f"{RECENT_NOTE} .memo-textarea")).to_have_value(expected_memo, timeout=10000)
+    else:
+        expect(memo).to_contain_text(expected_memo, timeout=10000)
     expect(mock_page.locator("#external-memory-files")).to_be_enabled()
     expect(mock_page.locator("#external-memory-format")).to_be_enabled()
     assert mock_page.evaluate("window._memoryImportInProgress") is False
@@ -4397,6 +5808,102 @@ def test_external_import_refreshes_open_memory_after_persisting(
         assert request_counts["recent_file"] == 1
     else:
         assert request_counts["recent_file"] >= 2
+
+
+@pytest.mark.frontend
+def test_memory_browser_import_shows_what_was_picked_and_asks_in_the_shared_dialog(
+    mock_page: Page, running_server: str, seed_memory_file,
+):
+    """Files are picked or dropped, listed, and nothing is written before the dialog has been answered; its keys stay its own."""
+    _install_ready_memory_browser_routes(mock_page, seed_memory_file)
+    commits: list = []
+    mock_page.route("**/api/memory/external_import/preview", lambda route: route.fulfill(json={
+        "success": True, "character_name": "测试猫娘", "counts": {"persona": 2, "facts": 5, "daily": 3}, "warning_count": 1,
+        "warnings": [{"source_file": "MEMORY.md", "text": "可疑的一句", "patterns": ["override"]}],
+        "persona_fusion_calls": 1, "persona_candidate_tokens": 100, "daily_extraction_calls": 3, "daily_candidate_tokens": 100,
+    }))
+    mock_page.route("**/api/memory/external_import/commit", lambda route: commits.append(route))
+    mock_page.goto(f"{running_server}/memory_browser", wait_until="networkidle")
+    _open_auxiliary_panel(mock_page, "import")
+    panel = mock_page.locator("#memory-import-panel")
+    drop = panel.locator("#external-memory-drop")
+    picked = panel.locator("#external-memory-picked")
+    files = panel.locator("#external-memory-file-list > li")
+    status = panel.locator("#external-memory-import-status")
+    go = panel.locator("#external-memory-import-btn")
+    expect(picked).to_be_hidden()
+
+    # "Choose files" opens the browser's own picker.
+    with mock_page.expect_file_chooser() as chooser:
+        drop.locator("#external-memory-pick-btn").click()
+    chooser.value.set_files([{"name": "MEMORY.md", "mimeType": "text/markdown", "buffer": b"# m" + b"x" * 3000}])
+    expect(drop).to_be_hidden()
+    expect(panel.locator("#external-memory-selection")).to_have_text("选好了 1 个文件")
+    expect(files).to_have_text(["MEMORY.md3 KB"])
+    expect(status).to_have_text("先给你看会导入几条，确认了才写进去")
+    expect(go).to_be_enabled()
+    # one lit button at a time: it is this one now
+    expect(panel.locator(".nk-btn--primary:visible")).to_have_count(1)
+    expect(go).to_be_focused()
+
+    # Files dropped on the box count as picked.
+    mock_page.locator("#external-memory-files").set_input_files([])
+    expect(drop).to_be_visible()
+    over = mock_page.evaluate(
+        """() => {
+            const drop = document.getElementById('external-memory-drop');
+            const data = new DataTransfer();
+            data.items.add(new File(['# one'], '2026-12-09 下雨天.md', { type: 'text/markdown' }));
+            data.items.add(new File(['# two'], 'USER.md', { type: 'text/markdown' }));
+            const send = type => drop.dispatchEvent(new DragEvent(type, { dataTransfer: data, bubbles: true, cancelable: true }));
+            const taken = !send('dragover');
+            const marked = drop.classList.contains('is-over');
+            send('drop');
+            return [taken, marked, drop.classList.contains('is-over')];
+        }"""
+    )
+    assert over == [True, True, False]
+    expect(files).to_have_count(2)
+    expect(files.first.locator(".memory-import-file-name")).to_have_text("2026-12-09 下雨天.md")
+
+    def ask():
+        go.click()
+        dialog = mock_page.locator(".modal-overlay .modal-dialog")
+        expect(dialog.locator(".modal-title")).to_have_text("导入外部记忆")
+        return dialog
+
+    dialog = ask()
+    for said in ("将 2 条人设和 5 条事实导入 测试猫娘？检测到 1 条可疑内容警告。", "每日日记（3 篇）", "- MEMORY.md: 可疑的一句 [override]"):
+        expect(dialog.locator(".modal-body")).to_contain_text(said)
+    expect(dialog.locator(".modal-btn-primary")).to_be_focused()
+    # While it is up the choices below are frozen; Tab goes round in it and Escape closes it and nothing else.
+    for control in ("#external-memory-repick-btn", "#external-memory-format", "#external-memory-files"):
+        expect(mock_page.locator(control)).to_be_disabled()
+    for key in ("Tab", "Tab", "Shift+Tab"):
+        mock_page.keyboard.press(key)
+        assert dialog.evaluate("node => node.contains(document.activeElement)"), key
+    mock_page.keyboard.press("Escape")
+    expect(dialog).to_have_count(0)
+    expect(panel).to_be_visible()
+    expect(status).to_have_text("已取消导入")
+    assert commits == []
+    expect(go).to_be_focused()
+
+    # Agreed: the progress is told where the note stood, and the panel cannot be left meanwhile.
+    ask().locator(".modal-btn-primary").click()
+    expect(status).to_have_class(re.compile(r"\bis-working\b"))
+    expect(status).to_contain_text("正在融合记忆，请勿关闭本窗口或退出程序，否则导入会失败。")
+    _wait_until_parked(mock_page, {"parked": commits})
+    mock_page.keyboard.press("Escape")
+    expect(panel).to_be_visible()
+    commits[0].fulfill(json={
+        "success": True, "character_name": "测试猫娘", "added_persona": 2, "added_facts": 5, "skipped_duplicates": 1, "warning_count": 0,
+    })
+    expect(status).to_have_text("已导入 2 条人设和 5 条事实，跳过 1 条重复内容。")
+    expect(go).to_be_enabled()
+    expect(go).to_be_focused()
+    mock_page.keyboard.press("Escape")
+    expect(panel).to_be_hidden()
 
 
 def test_memory_browser_responsive_motion_static_performance_contract() -> None:
@@ -4568,112 +6075,54 @@ def test_memory_browser_post_merge_cleanup_static_contract() -> None:
     assert "document.querySelector('.tutorial-section .file-list-title')" not in js
     assert "pendingMemorySelection.li" not in js
     assert "pendingMemorySelection = { filename, catName }" in js
-    assert 'data-i18n-aria="memory.autoReviewTooltipLabel"' in template
-    assert 'data-i18n-aria="memory.strongMemoryTooltipLabel"' in template
+    # what each switch does is a line of its own under the name, and it is what the switch is described by
+    for name, note in (("review", "autoReviewNote"), ("strong-memory", "strongMemoryNote")):
+        assert f'id="{name}-toggle-hint" class="memory-panel-hint" data-i18n="memory.{note}"' in template
+        assert f'aria-describedby="{name}-toggle-hint {name}-toggle-status"' in template
 
 
 @pytest.mark.frontend
-def test_memory_browser_tutorial_cascader_dark_mode_uses_readable_text(
+def test_memory_browser_small_panels_stay_readable_by_night(
     mock_page: Page,
     running_server: str,
     seed_memory_file,
 ):
+    """Names, notes and the quiet controls of the small panels reach 4.5 against the ground they stand on, in the night theme."""
     _install_ready_memory_browser_routes(mock_page, seed_memory_file)
     mock_page.add_init_script("window.localStorage.setItem('neko-dark-mode', 'true')")
-
+    mock_page.emulate_media(reduced_motion="reduce")
     mock_page.goto(f"{running_server}/memory_browser")
-    _open_auxiliary_panel(mock_page, "guide")
-    tutorial = mock_page.locator("#tutorial-reset-cascader")
-    tutorial.locator(":scope > .tutorial-cascader-trigger").wait_for(timeout=10000)
-    tutorial.locator(":scope > .tutorial-cascader-trigger").click()
+    assert mock_page.evaluate("document.documentElement.getAttribute('data-theme')") == "dark"
 
-    colors = mock_page.evaluate(
-        """
-        () => {
-            const tutorial = document.getElementById('tutorial-reset-cascader');
-            const trigger = tutorial.querySelector(':scope > .tutorial-cascader-trigger');
-            const popup = tutorial.querySelector(':scope > .tutorial-cascader-popup');
-            const column = popup.querySelector('.tutorial-cascader-column');
-            const option = tutorial.querySelector('.tutorial-cascader-option[data-tutorial-page="home"]');
-            const token = name => {
-                const probe = document.createElement('span');
-                probe.style.color = `var(${name})`;
-                document.body.appendChild(probe);
-                const color = getComputedStyle(probe).color;
-                probe.remove();
-                return color;
-            };
+    contrast = """
+        ([panel, selectors]) => {
+            const numbers = color => color.match(/[0-9.]+/g).slice(0, 3).map(Number);
             const luminance = color => {
-                const [r, g, b] = color.match(/[0-9.]+/g).slice(0, 3).map(Number).map(value => {
+                const [r, g, b] = numbers(color).map(value => {
                     const channel = value / 255;
                     return channel <= 0.03928 ? channel / 12.92 : ((channel + 0.055) / 1.055) ** 2.4;
                 });
                 return 0.2126 * r + 0.7152 * g + 0.0722 * b;
             };
-            const contrast = (first, second) => {
-                const [light, dark] = [luminance(first), luminance(second)].sort((a, b) => b - a);
-                return (light + 0.05) / (dark + 0.05);
-            };
-                return {
-                    tokens: Object.fromEntries([
-                        '--memory-surface', '--memory-border', '--memory-divider', '--memory-text',
-                        '--memory-accent-foreground',
-                        '--nk-surface-solid', '--nk-line', '--nk-line-strong', '--nk-ink', '--nk-ink-2', '--nk-primary-ink',
-                    ].map(name => [name, token(name)])),
-                    triggerContrast: contrast(getComputedStyle(trigger).color, getComputedStyle(trigger).backgroundColor),
-                    optionContrast: contrast(getComputedStyle(option).color, getComputedStyle(popup).backgroundColor),
-                    triggerBackground: getComputedStyle(trigger).backgroundColor,
-                    theme: document.documentElement.getAttribute('data-theme'),
-                    triggerColor: getComputedStyle(trigger).color,
-                    popupBackground: getComputedStyle(popup).backgroundColor,
-                    popupBorder: getComputedStyle(popup).borderTopColor,
-                    columnBorder: getComputedStyle(column).borderRightColor,
-                    optionColor: getComputedStyle(option).color,
-                    optionBackground: getComputedStyle(option).backgroundColor,
-                    guideSectionBackground: getComputedStyle(
-                        document.querySelector('#memory-guide-panel .file-list')
-                    ).backgroundColor,
-                    guideSectionRadius: getComputedStyle(
-                        document.querySelector('#memory-guide-panel .file-list')
-                    ).borderRadius,
-                    importSectionBackground: getComputedStyle(
-                        document.querySelector('#memory-import-panel .file-list')
-                    ).backgroundColor,
-                    importSectionRadius: getComputedStyle(
-                        document.querySelector('#memory-import-panel .file-list')
-                    ).borderRadius,
-                };
+            const ground = getComputedStyle(document.querySelector(panel)).backgroundColor;
+            return { ground, ratios: selectors.map(selector => {
+                const node = document.querySelector(panel + ' ' + selector);
+                const [light, dark] = [luminance(getComputedStyle(node).color), luminance(ground)].sort((a, b) => b - a);
+                return [selector, (light + 0.05) / (dark + 0.05)];
+            }) };
         }
-        """
-    )
-
-    assert colors["theme"] == "dark"
-    assert colors["optionBackground"] == "rgba(0, 0, 0, 0)"
-    assert colors["guideSectionBackground"] == "rgba(0, 0, 0, 0)"
-    assert colors["guideSectionRadius"] == "0px"
-    assert colors["importSectionBackground"] == "rgba(0, 0, 0, 0)"
-    assert colors["importSectionRadius"] == "0px"
-    # The page no longer carries a night palette of its own: every --memory-* colour is the style
-    # library's token for the active theme, and the picker is painted with those.
-    tokens = colors["tokens"]
-    for memory_name, library_name in (
-        ("--memory-surface", "--nk-surface-solid"),
-        ("--memory-border", "--nk-line"),
-        ("--memory-divider", "--nk-line"),
-        ("--memory-text", "--nk-ink"),
-        ("--memory-accent-foreground", "--nk-primary-ink"),
+    """
+    for name, selectors in (
+        ("guide", [".memory-panel-hint", ".memory-guide-row .memory-panel-name", ".memory-guide-word", "#memory-guide-persona-title"]),
+        ("settings", [".memory-settings-scope", ".memory-setting .memory-panel-name", ".memory-setting .memory-panel-hint", "#storage-current-root"]),
+        ("import", ["#external-memory-target", ".memory-import-drop .memory-panel-note", "#external-memory-format", "#external-memory-import-status"]),
     ):
-        assert tokens[memory_name] == tokens[library_name], memory_name
-    assert colors["popupBackground"] == tokens["--nk-surface-solid"]
-    # the picker is the library's select and its list: ink for what is picked, the second ink for the choices
-    assert colors["popupBorder"] == tokens["--nk-line-strong"]
-    assert colors["columnBorder"] == tokens["--nk-line"]
-    assert colors["triggerColor"] == tokens["--nk-ink"]
-    assert colors["optionColor"] == tokens["--nk-ink-2"]
-    # "Readable" is measured, not assumed: each text against the opaque ground it stands on.
-    assert colors["triggerBackground"].startswith("rgb("), colors["triggerBackground"]
-    assert colors["triggerContrast"] >= 4.5, colors["triggerContrast"]
-    assert colors["optionContrast"] >= 4.5, colors["optionContrast"]
+        _open_auxiliary_panel(mock_page, name)
+        seen = mock_page.evaluate(contrast, [f"#memory-{name}-panel", selectors])
+        assert seen["ground"] == _library_color(mock_page, "--nk-surface-solid")
+        for selector, ratio in seen["ratios"]:
+            assert ratio >= 4.5, (name, selector, ratio)
+        mock_page.keyboard.press("Escape")
 
 
 @pytest.mark.frontend
@@ -4687,17 +6136,21 @@ def test_memory_browser_dark_components_resolve_from_semantic_tokens(
 
     mock_page.goto(f"{running_server}/memory_browser?tab=recent")
     expect(mock_page.locator("#memory-chat-edit .delete-btn")).to_have_count(2, timeout=10000)
-    memo = mock_page.locator(".memo-textarea:not(.memo-textarea--older)")
-    memo.focus()
-    # the ring every control gets by night from the style library: the theme's own accent and a soft halo of it
-    expect(memo).to_have_css("outline-width", "2px")
-    expect(memo).to_have_css("outline-color", _library_color(mock_page, "--nk-primary-ink"))
+    # something to save, so that the bar with the lit button is there to be read
+    line = mock_page.locator('.chat-item[data-role="ai"] .chat-bubble')
+    line.dblclick()
+    mock_page.locator(".chat-bubble-inline-input").fill("夜里改过的一句")
+    mock_page.keyboard.press("Control+Enter")
+    memo = _edit_memo(mock_page)
+    # the box she writes in is the library's text area: lit edge and a soft halo of it while the caret is inside
+    _settle_animations(memo)
+    expect(memo).to_have_css("border-top-color", _library_color(mock_page, "--nk-primary"))
     expect(memo).to_have_css("box-shadow", f"{_library_color(mock_page, '--nk-primary-soft')} 0px 0px 0px 4px")
     mock_page.evaluate("document.activeElement.blur()")
+    mock_page.mouse.move(2, 2)
     _settle_animations(memo)
     # The page no longer carries night overrides of its own: every component below is painted with
-    # the same rules by day and by night, through --memory-* tokens that resolve to the style
-    # library's. The role list is a popup now; open it so that its surface can be read.
+    # the same rules by day and by night, through the variables of the style library. The role list is a popup now; open it so that its surface can be read.
     _open_role_list(mock_page)
     styles = mock_page.evaluate(
         """
@@ -4716,48 +6169,49 @@ def test_memory_browser_dark_components_resolve_from_semantic_tokens(
             return {
                 scopedBody: document.body.classList.contains('memory-browser-page'),
                 tokens: {
-                    sidebar: resolveToken('--memory-sidebar'),
-                    surface: resolveToken('--memory-surface'),
-                    surfaceSubtle: resolveToken('--memory-surface-subtle'),
+                    sidebar: resolveToken('--nk-card'),
+                    surface: resolveToken('--nk-surface-solid'),
+                    surfaceSubtle: resolveToken('--nk-surface-2'),
                     controlRadius: getComputedStyle(document.documentElement)
-                        .getPropertyValue('--memory-radius-control').trim(),
-                    text: resolveToken('--memory-text'),
-                    secondary: resolveToken('--memory-text-secondary'),
-                    tertiary: resolveToken('--memory-text-tertiary'),
-                    border: resolveToken('--memory-border'),
-                    accent: resolveToken('--memory-accent'),
-                    accentBrand: resolveToken('--memory-accent-brand'),
-                    accentForeground: resolveToken('--memory-accent-foreground'),
-                    onBrand: resolveToken('--memory-on-brand'),
-                    danger: resolveToken('--memory-danger'),
-                    dangerSoft: resolveToken('--memory-danger-soft'),
-                    clearSurface: resolveToken('--memory-clear-surface'),
+                        .getPropertyValue('--nk-r-ctl').trim(),
+                    text: resolveToken('--nk-ink'),
+                    secondary: resolveToken('--nk-ink-2'),
+                    tertiary: resolveToken('--nk-ink-3'),
+                    border: resolveToken('--nk-line'),
+                    accent: resolveToken('--nk-primary-ink'),
+                    accentBrand: resolveToken('--nk-primary'),
+                    accentForeground: resolveToken('--nk-primary-ink'),
+                    onBrand: resolveToken('--nk-on-lit'),
+                    danger: resolveToken('--nk-danger'),
+                    dangerSoft: resolveToken('--nk-danger-soft'),
+                    clearSurface: resolveToken('--nk-danger-soft'),
                 },
                 actual: {
                     retiredShell: document.querySelectorAll('.tips-container, .tip-text, .left-column').length,
-                    noticeSurface: read('#memory-panel-recent .memory-recent-hints', 'backgroundColor'),
-                    noticeText: read('#memory-panel-recent .memory-recent-hints p', 'color'),
+                    countText: read('#memory-recent-count', 'color'),
                     fileListSurface: read('#memory-role-panel', 'backgroundColor'),
                     fileTitleText: read('#memory-role-panel-title', 'color'),
                     storageSectionSurface: read(
                         '#memory-settings-panel .storage-location-section',
                         'backgroundColor'
                     ),
-                    storageSectionRadius: read(
+                    storageSectionEdge: read(
                         '#memory-settings-panel .storage-location-section',
-                        'borderRadius'
+                        'borderTopColor'
                     ),
                     editorSurface: read('.editor', 'backgroundColor'),
-                    memoSurface: read('.memo-textarea:not(.memo-textarea--older)', 'backgroundColor'),
-                    memoText: read('.memo-textarea:not(.memo-textarea--older)', 'color'),
-                    memoBorder: read('.memo-textarea:not(.memo-textarea--older)', 'borderTopColor'),
-                    memoResize: read('.memo-textarea:not(.memo-textarea--older)', 'resize'),
-                    speakerText: read('.chat-item[data-role="ai"] .chat-speaker', 'color'),
-                    humanSpeakerText: read('.chat-item[data-role="human"] .chat-speaker', 'color'),
+                    noteSurface: read('.recent-note-sheet', 'backgroundColor'),
+                    memoSurface: read('.memo-textarea', 'backgroundColor'),
+                    memoText: read('.memo-textarea', 'color'),
+                    memoResize: read('.memo-textarea', 'resize'),
+                    herSurface: read('.chat-item[data-role="ai"] > .chat-bubble', 'backgroundColor'),
+                    herText: read('.chat-item[data-role="ai"] > .chat-bubble', 'color'),
+                    yourText: read('.chat-item[data-role="human"] > .chat-bubble', 'color'),
                     timeText: read('.chat-time', 'color'),
-                    clearSurface: read('.clear-btn', 'backgroundColor'),
-                    deleteSurface: read('.delete-btn', 'backgroundColor'),
-                    reviewTitle: read('.review-toggle-title', 'color'),
+                    changedText: read('.chat-item.is-changed .recent-changed', 'color'),
+                    barSurface: read('#memory-save-bar', 'backgroundColor'),
+                    deleteText: read('.delete-btn', 'color'),
+                    reviewTitle: read('.memory-setting .memory-panel-name', 'color'),
                 },
             };
         }
@@ -4767,32 +6221,31 @@ def test_memory_browser_dark_components_resolve_from_semantic_tokens(
     assert styles["scopedBody"] is True
     tokens = styles["tokens"]
     actual = styles["actual"]
-    # The standing notice bar and the fixed role column are gone: the two hints are plain lines at
-    # the top of this tab, the role list is a popup on the opaque surface with a quiet group label.
+    # The standing notice bar and the fixed role column are gone: the role list is a popup on the
+    # opaque surface with a quiet group label.
     assert actual["retiredShell"] == 0
-    assert actual["noticeSurface"] == "rgba(0, 0, 0, 0)"
-    assert actual["noticeText"] == tokens["secondary"]
+    assert actual["countText"] == tokens["secondary"]
     assert actual["fileListSurface"] == tokens["surface"]
     assert actual["fileTitleText"] == tokens["tertiary"]
-    assert actual["storageSectionSurface"] == tokens["surfaceSubtle"]
-    assert actual["storageSectionRadius"] == tokens["controlRadius"]
+    # the storage part of the settings is set off by a line, not by a box of its own
+    assert actual["storageSectionSurface"] == "rgba(0, 0, 0, 0)"
+    assert actual["storageSectionEdge"] == tokens["border"]
     # The panels sit straight on the page's glass; the editor is no card of its own any more.
     assert actual["editorSurface"] == "rgba(0, 0, 0, 0)"
-    assert actual["memoSurface"] == tokens["surface"]
-    assert actual["memoText"] == tokens["text"]
-    assert actual["memoBorder"] == tokens["border"]
+    for opaque in ("noteSurface", "memoSurface", "herSurface", "barSurface"):
+        assert actual[opaque] == tokens["surface"], opaque
+    for ink in ("memoText", "herText", "yourText"):
+        assert actual[ink] == tokens["text"], ink
     assert actual["memoResize"] == "none"
-    assert actual["speakerText"] == tokens["accentForeground"]
-    assert actual["humanSpeakerText"] == tokens["secondary"]
     assert actual["timeText"] == tokens["tertiary"]
-    assert actual["clearSurface"] == tokens["clearSurface"]
-    assert actual["deleteSurface"] == tokens["dangerSoft"]
+    assert actual["changedText"] == tokens["accentForeground"]
+    assert actual["deleteText"] == tokens["danger"]
     assert actual["reviewTitle"] == tokens["text"]
+    _assert_looks_like_library(mock_page, "#clear-memory-btn", "nk-btn nk-btn--secondary nk-btn--sm")
     _assert_looks_like_library(mock_page, "#save-memory-btn", "nk-btn nk-btn--primary")
     # A button that cannot be pressed is the library's disabled one by night as well: no pale slab on the dark panel.
-    for button in ("#tutorial-reset-btn", "#external-memory-import-btn"):
-        expect(mock_page.locator(button)).to_be_disabled()
-        _assert_looks_like_library(mock_page, button, "nk-btn nk-btn--primary nk-btn--block")
+    expect(mock_page.locator("#external-memory-import-btn")).to_be_disabled()
+    _assert_looks_like_library(mock_page, "#external-memory-import-btn", "nk-btn nk-btn--primary")
 
 
 @pytest.mark.frontend
@@ -4819,8 +6272,8 @@ def test_memory_browser_contextual_delete_labels_and_quiet_panel_close(
         "buttons => buttons.map(button => ({ width: button.offsetWidth, height: button.offsetHeight }))"
     )
     assert delete_sizes == [
-        {"width": 32, "height": 28},
-        {"width": 32, "height": 28},
+        {"width": 32, "height": 32},
+        {"width": 32, "height": 32},
     ]
 
     _open_auxiliary_panel(mock_page, "settings")
@@ -4874,16 +6327,14 @@ def test_memory_browser_current_personality_reset_requests_home_reselect(
     mock_page.route("**/api/characters/persona-reselect-current", handle_reselect)
     mock_page.goto(f"{running_server}/memory_browser")
     _open_auxiliary_panel(mock_page, "guide")
-    tutorial = mock_page.locator("#tutorial-reset-cascader")
-    tutorial.locator(":scope > .tutorial-cascader-trigger").wait_for(timeout=10000)
-    tutorial.locator(":scope > .tutorial-cascader-trigger").click()
-    tutorial.locator(".tutorial-cascader-option[data-tutorial-page='current_personality']").click()
+    # It is about the character the app is using now, which need not be the one being looked at: the title names her.
+    expect(mock_page.locator("#memory-guide-persona-title")).to_have_text("测试猫娘的性格")
     with mock_page.expect_response(
         lambda r: "/api/characters/persona-reselect-current" in r.url
         and r.request.method == "POST"
         and r.status == 200
     ):
-        mock_page.locator("#tutorial-reset-btn").click()
+        _tutorial_row(mock_page, "current_personality").click()
 
     assert request_log == [{
         "url": f"{running_server}/api/characters/persona-reselect-current",
@@ -4974,8 +6425,6 @@ def test_memory_browser_all_tutorial_reset_includes_avatar_guide_state(
     _install_ready_memory_browser_routes(mock_page, seed_memory_file)
     mock_page.goto(f"{running_server}/memory_browser")
     _open_auxiliary_panel(mock_page, "guide")
-    tutorial = mock_page.locator("#tutorial-reset-cascader")
-    tutorial.locator(":scope > .tutorial-cascader-trigger").wait_for(timeout=10000)
     mock_page.evaluate(
         """
         () => {
@@ -4992,11 +6441,7 @@ def test_memory_browser_all_tutorial_reset_includes_avatar_guide_state(
         """
     )
 
-    tutorial.locator(":scope > .tutorial-cascader-trigger").click()
-    tutorial.locator(".tutorial-cascader-option[data-tutorial-page='all']").click()
-    expect(tutorial.locator(".tutorial-reset-value")).to_have_text("全部页面")
-    expect(mock_page.locator("#tutorial-reset-btn")).to_be_enabled()
-    mock_page.locator("#tutorial-reset-btn").click()
+    _tutorial_row(mock_page, "all").click()
     mock_page.wait_for_function("window.__tutorialResetCalls.length === 2")
 
     assert mock_page.evaluate("window.__tutorialResetCalls") == [
@@ -5014,8 +6459,6 @@ def test_memory_browser_home_all_reset_restarts_avatar_guide_from_day_one(
     _install_ready_memory_browser_routes(mock_page, seed_memory_file)
     mock_page.goto(f"{running_server}/memory_browser")
     _open_auxiliary_panel(mock_page, "guide")
-    tutorial = mock_page.locator("#tutorial-reset-cascader")
-    tutorial.locator(":scope > .tutorial-cascader-trigger").wait_for(timeout=10000)
     mock_page.evaluate(
         """
         () => {
@@ -5032,20 +6475,17 @@ def test_memory_browser_home_all_reset_restarts_avatar_guide_from_day_one(
         """
     )
 
-    tutorial.locator(":scope > .tutorial-cascader-trigger").click()
-    tutorial.locator(".tutorial-cascader-option[data-tutorial-page='home']").click()
-    tutorial.locator(".tutorial-cascader-option[data-tutorial-home-all='true']").click()
-    expect(tutorial.locator(".tutorial-reset-value")).to_have_text("主页 / 全部重置")
-    expect(tutorial.locator(":scope > .tutorial-cascader-popup")).to_be_hidden()
-    expect(mock_page.locator("#tutorial-reset-btn")).to_be_enabled()
-
-    mock_page.locator("#tutorial-reset-btn").click()
+    row = _tutorial_row(mock_page, "home-all")
+    expect(row).to_have_attribute("aria-label", "从第 1 天重看七天教程")
+    row.click()
     mock_page.wait_for_function("window.__tutorialResetCalls.length === 1")
 
     assert mock_page.evaluate("window.__tutorialResetCalls") == [
         {"type": "avatar", "options": {"source": "memory_browser_reset_home_all"}},
     ]
     _assert_tutorial_reset_notice(mock_page, "已重置主页 7 天新手教程，请重新加载 Neko 后从第 1 天开始。")
+    # the row that was pressed has the focus again once the notice is gone
+    expect(row).to_be_focused()
 
 
 @pytest.mark.frontend
@@ -5057,8 +6497,6 @@ def test_avatar_guide_all_reset_refreshes_first_seen_date(
     _install_ready_memory_browser_routes(mock_page, seed_memory_file)
     mock_page.goto(f"{running_server}/memory_browser")
     _open_auxiliary_panel(mock_page, "guide")
-    tutorial = mock_page.locator("#tutorial-reset-cascader")
-    tutorial.locator(":scope > .tutorial-cascader-trigger").wait_for(timeout=10000)
 
     state = mock_page.evaluate(
         """
@@ -5106,8 +6544,6 @@ def test_memory_browser_home_day_reset_uses_unified_avatar_reset_only(
     _install_ready_memory_browser_routes(mock_page, seed_memory_file)
     mock_page.goto(f"{running_server}/memory_browser")
     _open_auxiliary_panel(mock_page, "guide")
-    tutorial = mock_page.locator("#tutorial-reset-cascader")
-    tutorial.locator(":scope > .tutorial-cascader-trigger").wait_for(timeout=10000)
     mock_page.evaluate(
         """
         () => {
@@ -5121,50 +6557,85 @@ def test_memory_browser_home_day_reset_uses_unified_avatar_reset_only(
         """
     )
 
-    tutorial.locator(":scope > .tutorial-cascader-trigger").click()
-    tutorial.locator(".tutorial-cascader-option[data-tutorial-page='home']").click()
-    tutorial.locator(".tutorial-cascader-option[data-tutorial-day='1']").click()
-    mock_page.locator("#tutorial-reset-btn").click()
+    mock_page.locator("#memory-guide-week-toggle").click()
+    mock_page.locator("#memory-guide-days [data-tutorial-day='3']").click()
 
     mock_page.wait_for_function("window.__tutorialResetCalls.length === 1")
     assert mock_page.evaluate("window.__tutorialResetCalls") == [
-        {"type": "avatar-day", "day": 1, "options": {"source": "memory_browser_reset_select"}},
+        {"type": "avatar-day", "day": 3, "options": {"source": "memory_browser_reset_select"}},
     ]
 
 
 @pytest.mark.frontend
-def test_memory_browser_tutorial_cascader_localizes_home_day_labels_for_english(
+def test_memory_browser_guide_days_are_named_in_the_language_in_use(
     mock_page: Page,
     running_server: str,
     seed_memory_file,
 ):
+    """English puts its word in front of the number, Korean behind it: the row of numbers follows the language's own phrase."""
     _install_ready_memory_browser_routes(mock_page, seed_memory_file)
-    mock_page.add_init_script("window.localStorage.setItem('i18nextLng', 'en')")
-    mock_page.route(
-        "**/api/config/steam_language",
-        lambda route: route.fulfill(
-            status=200,
-            content_type="application/json",
-            json={
-                "success": True,
-                "uiLanguage": None,
-                "steam_language": "english",
-                "i18n_language": "en",
-                "ip_country": "US",
-            },
-        ),
-    )
+    mock_page.goto(f"{running_server}/memory_browser")
+    mock_page.wait_for_function("window.i18next && window.i18next.isInitialized")
+    _open_auxiliary_panel(mock_page, "guide")
+    mock_page.locator("#memory-guide-week-toggle").click()
+    before = mock_page.locator("[data-tutorial-day-before]")
+    after = mock_page.locator("[data-tutorial-day-after]")
+    third = mock_page.locator("#memory-guide-days [data-tutorial-day='3']")
+    for language, words in (
+        ("zh-CN", ("第", "天", "第 3 天")), ("en", ("Day", "", "Day 3")), ("ko", ("", "일차", "3일차")),
+    ):
+        mock_page.evaluate("language => window.i18next.changeLanguage(language)", language)
+        expect(third).to_have_attribute("aria-label", words[2])
+        expect(before).to_have_text(words[0])
+        expect(after).to_have_text(words[1])
+        expect(third).to_have_text("3")
 
+
+@pytest.mark.frontend
+def test_memory_browser_guide_replays_the_click_guide_and_single_pages_from_their_rows(
+    mock_page: Page, running_server: str, seed_memory_file,
+):
+    """The click guide has a row of its own and does what picking it in the old dialog did; so do the pages. One at a time."""
+    _install_ready_memory_browser_routes(mock_page, seed_memory_file)
     mock_page.goto(f"{running_server}/memory_browser")
     _open_auxiliary_panel(mock_page, "guide")
-    tutorial = mock_page.locator("#tutorial-reset-cascader")
-    tutorial.locator(":scope > .tutorial-cascader-trigger").wait_for(timeout=10000)
-    tutorial.locator(":scope > .tutorial-cascader-trigger").click()
-    expect(tutorial.locator(".tutorial-cascader-option[data-tutorial-page='home']")).to_have_text("Home")
-    expect(tutorial.locator(".tutorial-cascader-option[data-tutorial-day='1']")).to_have_text("Day 1")
-    tutorial.locator(".tutorial-cascader-option[data-tutorial-page='home']").click()
-    tutorial.locator(".tutorial-cascader-option[data-tutorial-day='1']").click()
-    expect(tutorial.locator(".tutorial-reset-value")).to_have_text("Home / Day 1")
+    mock_page.evaluate(
+        """() => {
+            window.calls = [];
+            window.clickGuideFails = false;
+            window.NekoClickGuideState = Object.assign({}, window.NekoClickGuideState, {
+                refresh: async () => { window.calls.push('refresh'); if (window.clickGuideFails) throw new Error('offline'); },
+                update: async (action, body) => { window.calls.push([action, body]); },
+            });
+            window.AvatarFloatingGuideReset = Object.assign({}, window.AvatarFloatingGuideReset, {
+                resetAllAvatarFloatingGuideDays: async () => { window.calls.push('seven-day'); },
+            });
+            window.resetTutorialForPage = page => new Promise(done => { window.calls.push(page); window.finishPage = done; });
+        }"""
+    )
+    click_row = _tutorial_row(mock_page, "click")
+    click_row.click()
+    _assert_tutorial_reset_notice(mock_page, "点击引导已重置，刷新主页即可开始。七天教程进度保持不变。")
+    # the seven-day progress is left alone, and no dialog asks which of the two it is to be
+    assert mock_page.evaluate("window.calls") == ["refresh", ["choose", {"choice": "click"}]]
+    expect(mock_page.locator(".click-guide-choice")).to_have_count(0)
+    expect(click_row).to_be_focused()
+
+    mock_page.evaluate("() => { window.calls = []; window.clickGuideFails = true; }")
+    click_row.click()
+    _assert_tutorial_reset_notice(mock_page, "保存失败，请重试。")
+    assert mock_page.evaluate("window.calls") == ["refresh"]
+
+    # A page's row passes the page on. Until that is through, nothing else is started.
+    mock_page.evaluate("() => { window.calls = []; }")
+    _tutorial_row(mock_page, "settings").click()
+    expect(_tutorial_row(mock_page, "settings")).to_have_attribute("aria-busy", "true")
+    _tutorial_row(mock_page, "voice_clone").click()
+    assert mock_page.evaluate("window.calls") == ["settings"]
+    mock_page.evaluate("() => window.finishPage()")
+    expect(_tutorial_row(mock_page, "settings")).not_to_have_attribute("aria-busy", "true")
+    _tutorial_row(mock_page, "voice_clone").click()
+    assert mock_page.evaluate("window.calls") == ["settings", "voice_clone"]
 
 
 @pytest.mark.frontend
@@ -5188,9 +6659,10 @@ def test_memory_browser_select_file(mock_page: Page, running_server: str, seed_m
     # The chat items should appear in #memory-chat-edit
     mock_page.wait_for_selector("#memory-chat-edit .chat-item", timeout=5000)
     
-    # Verify that chat items are displayed (we seeded 3: system, human, ai)
+    # Verify that what was seeded is displayed: the memo on her note, one line each in the chat
     chat_items = mock_page.locator("#memory-chat-edit .chat-item")
-    expect(chat_items).to_have_count(3, timeout=5000)
+    expect(chat_items).to_have_count(2, timeout=5000)
+    expect(mock_page.locator(f"{RECENT_NOTE} .recent-note-text")).to_have_text("这是测试备忘录内容。")
 
     message_surfaces = mock_page.evaluate(
         """
@@ -5199,48 +6671,38 @@ def test_memory_browser_select_file(mock_page: Page, running_server: str, seed_m
             const ai = document.querySelector('.chat-item[data-role="ai"]');
             const humanBubble = human.querySelector('.chat-bubble');
             const aiBubble = ai.querySelector('.chat-bubble');
-            const humanContent = human.querySelector('.chat-item-content');
-            const humanDelete = human.querySelector('.delete-btn-wrapper');
-            const aiDelete = ai.querySelector('.delete-btn-wrapper');
-            const humanStyle = getComputedStyle(human);
-            const aiStyle = getComputedStyle(ai);
-            const humanBubbleStyle = getComputedStyle(humanBubble);
-            const aiBubbleStyle = getComputedStyle(aiBubble);
-            const humanRect = human.getBoundingClientRect();
-            const aiRect = ai.getBoundingClientRect();
-            const contentRect = humanContent.getBoundingClientRect();
-            const deleteRect = humanDelete.getBoundingClientRect();
-            const aiDeleteRect = aiDelete.getBoundingClientRect();
+            const human_ = human.getBoundingClientRect();
+            const ai_ = ai.getBoundingClientRect();
+            const humanBox = humanBubble.getBoundingClientRect();
+            const aiBox = aiBubble.getBoundingClientRect();
+            const face = ai.querySelector('.recent-face').getBoundingClientRect();
             return {
-                humanRowBackground: humanStyle.backgroundColor,
-                aiRowBackground: aiStyle.backgroundColor,
-                humanBubbleBackground: humanBubbleStyle.backgroundColor,
-                aiBubbleBackground: aiBubbleStyle.backgroundColor,
-                humanBubbleBorder: humanBubbleStyle.borderTopColor,
-                humanBubblePaddingTop: parseFloat(humanBubbleStyle.paddingTop),
-                aiBubblePaddingTop: parseFloat(aiBubbleStyle.paddingTop),
-                deleteRightInset: Math.round((humanRect.right - deleteRect.right) * 10) / 10,
-                deleteEdgesAligned: Math.abs(deleteRect.right - aiDeleteRect.right) <= 1,
-                deleteClearsContent: deleteRect.left >= contentRect.right,
-                rowGap: Math.round((aiRect.top - humanRect.bottom) * 10) / 10,
+                humanRowBackground: getComputedStyle(human).backgroundColor,
+                aiRowBackground: getComputedStyle(ai).backgroundColor,
+                humanBubbleGround: getComputedStyle(humanBubble).backgroundImage,
+                aiBubbleGround: getComputedStyle(aiBubble).backgroundColor,
+                humanPaddingTop: getComputedStyle(humanBubble).paddingTop,
+                aiPaddingTop: getComputedStyle(aiBubble).paddingTop,
+                // you on the right, she on the left behind her small portrait
+                humanAtTheEnd: Math.abs(human_.right - humanBox.right) <= 1,
+                herAtTheStart: Math.abs(ai_.left - face.left) <= 1 && aiBox.left >= face.right,
+                neverFullWidth: humanBox.width < human_.width * 0.7 && aiBox.width < ai_.width * 0.7,
+                herHand: getComputedStyle(aiBubble).fontFamily !== getComputedStyle(humanBubble).fontFamily,
+                rowGap: Math.round((ai_.top - human_.bottom) * 10) / 10,
             };
         }
         """
     )
     assert message_surfaces["humanRowBackground"] == "rgba(0, 0, 0, 0)"
     assert message_surfaces["aiRowBackground"] == "rgba(0, 0, 0, 0)"
-    assert message_surfaces["humanBubbleBackground"] != message_surfaces["aiBubbleBackground"]
-    assert message_surfaces["humanBubbleBackground"] != "rgba(0, 0, 0, 0)"
-    assert message_surfaces["aiBubbleBackground"] != "rgba(0, 0, 0, 0)"
-    assert message_surfaces["humanBubbleBorder"] != "rgba(0, 0, 0, 0)"
-    assert message_surfaces["humanBubblePaddingTop"] == 8
-    assert message_surfaces["aiBubblePaddingTop"] == 8
-    # Arrange delete buttons in a column at the row ends, with right edges aligned.
-    assert message_surfaces["deleteRightInset"] == 0
-    assert message_surfaces["deleteEdgesAligned"] is True
-    assert message_surfaces["deleteClearsContent"] is True
-    assert 14 <= message_surfaces["rowGap"] <= 18
-    
+    assert message_surfaces["humanBubbleGround"] != "none"
+    assert message_surfaces["aiBubbleGround"] == _library_color(mock_page, "--nk-surface-solid")
+    assert message_surfaces["humanPaddingTop"] == "8px"
+    assert message_surfaces["aiPaddingTop"] == "8px"
+    for side in ("humanAtTheEnd", "herAtTheStart", "neverFullWidth", "herHand"):
+        assert message_surfaces[side] is True, side
+    assert message_surfaces["rowGap"] == 16
+
     # Verify the save row is now visible
     expect(mock_page.locator("#save-row")).to_be_visible()
 
@@ -5251,7 +6713,7 @@ def test_memory_browser_clear_fades_batch_without_crumpling_and_keeps_system_mem
     running_server: str,
     seed_memory_file,
 ):
-    """Clear uses a restrained stagger without collapsing rows and preserves the memo."""
+    """Clear folds the lines away one after another without collapsing rows and preserves the memo."""
     memory_data = json.loads(seed_memory_file.read_text(encoding="utf-8"))
     original_turns = memory_data[1:]
     for _ in range(3):
@@ -5261,16 +6723,22 @@ def test_memory_browser_clear_fades_batch_without_crumpling_and_keeps_system_mem
 
     mock_page.goto(f"{running_server}/memory_browser?tab=recent")
     mock_page.wait_for_selector("#memory-chat-edit .chat-item", timeout=5000)
-    expect(mock_page.locator("#memory-chat-edit .chat-item")).to_have_count(9)
-    actions_before = mock_page.locator(".actions-right").bounding_box()
+    expect(mock_page.locator("#memory-chat-edit .chat-item")).to_have_count(8)
+    # the button says what it clears: the number of lines stands right in front of it
+    expect(mock_page.locator("#memory-recent-count")).to_have_text("对话 8 句")
+    clear_button = mock_page.locator("#clear-memory-btn")
+    expect(clear_button).to_have_text("清空对话")
+    expect(clear_button).to_have_attribute("title", "只清对话，备忘录和小剧场会留着")
+    actions_before = clear_button.bounding_box()
     assert actions_before is not None
 
-    result = _run_and_observe_row_exit(mock_page, "#clear-memory-btn", 1)
+    result = _run_and_observe_row_exit(mock_page, "#clear-memory-btn", 0)
 
     assert result["sawLeaving"] is True
     assert result["sawParticleCanvas"] is False
-    assert result["sawClearDisabled"] is False
-    assert result["sawClearOpacityChange"] is False
+    # there is nothing left to clear from the moment of the click: the button goes out once and stays out
+    assert result["sawClearDisabled"] is True
+    expect(clear_button).to_be_disabled()
     assert result["sawDeleteDisabled"] is True
     assert result["elapsed"] <= 560
     assert result["scheduledDelays"]
@@ -5286,11 +6754,13 @@ def test_memory_browser_clear_fades_batch_without_crumpling_and_keeps_system_mem
     assert exit_delays[0] == 0
     assert exit_delays[-1] == 280
     assert all(
-        option["keyframes"][-1]["transform"] == "translateY(-10px)"
+        option["keyframes"][-1] == {"opacity": 0, "transform": "scale(0.86)"}
         for option in exit_options
     )
-    expect(mock_page.locator("#memory-chat-edit .chat-item")).to_have_count(1)
-    expect(mock_page.locator("#memory-chat-edit .memo-textarea").first).to_have_value("这是测试备忘录内容。")
+    expect(mock_page.locator("#memory-chat-edit .chat-item")).to_have_count(0)
+    expect(mock_page.locator(f"{RECENT_NOTE} .recent-note-text")).to_have_text("这是测试备忘录内容。")
+    # nothing is gone for good yet, and the empty stage says so
+    expect(mock_page.locator("#memory-chat-edit")).to_contain_text("还没保存，点「放弃」就都回来")
     status = mock_page.locator("#save-status")
     expect(status).to_contain_text("已清空对话记录，备忘录已保留")
     expect(status).to_have_class(re.compile(r"\bis-info\b"))
@@ -5298,14 +6768,12 @@ def test_memory_browser_clear_fades_batch_without_crumpling_and_keeps_system_mem
     expect(status).to_have_attribute("aria-live", "polite")
     unsaved = mock_page.locator("#memory-unsaved-status")
     expect(unsaved).to_be_visible()
-    expect(unsaved).to_contain_text("未保存")
+    expect(unsaved).to_have_text("有 8 处改动还没保存")
     expect(mock_page.locator("#save-memory-btn")).to_have_attribute(
         "aria-describedby",
         "memory-unsaved-status",
     )
-    actions_after = mock_page.locator(".actions-right").bounding_box()
-    assert actions_after is not None
-    assert abs(actions_after["x"] - actions_before["x"]) <= 0.5
+    assert clear_button.bounding_box() == actions_before
     expect(status).to_be_empty(timeout=5000)
     expect(status).to_be_hidden()
     expect(unsaved).to_be_visible()
@@ -5322,6 +6790,9 @@ def test_memory_browser_clear_fades_batch_without_crumpling_and_keeps_system_mem
         "memory-unsaved-status",
     )
     expect(status).to_have_class(re.compile(r"\bis-success\b"))
+    # saved: now there really is nothing, and nothing left to clear
+    expect(mock_page.locator("#memory-chat-edit")).to_contain_text("最近还没有聊过")
+    expect(clear_button).to_be_hidden()
 
 
 @pytest.mark.frontend
@@ -5341,16 +6812,18 @@ def test_memory_browser_command_buttons_use_consistent_desktop_styles(
         mock_page.locator("#memory-file-list .cat-btn", has_text="测试猫娘")
     ).to_have_attribute("aria-current", "true", timeout=10000)
 
-    # "clear" cannot be taken back and "save" is the one thing to do on this tab: the library's danger and primary buttons
-    _assert_looks_like_library(mock_page, "#clear-memory-btn", "nk-btn nk-btn--danger")
-    _assert_looks_like_library(mock_page, "#save-memory-btn", "nk-btn nk-btn--primary")
-    for button in ("#clear-memory-btn", "#save-memory-btn"):
-        box = mock_page.locator(button).bounding_box()
-        assert box["width"] >= 88 and box["height"] == 40, button
-        expect(mock_page.locator(button)).to_have_css("white-space", "nowrap")
-    assert mock_page.locator(".nk-btn--primary:visible").all_text_contents() == ["保存"]
-
+    # Nothing changed, nothing to save: no lit button. Clearing only counts once it is saved, so it is a plain second button.
+    expect(mock_page.locator(".nk-btn--primary:visible")).to_have_count(0)
+    _assert_looks_like_library(mock_page, "#clear-memory-btn", "nk-btn nk-btn--secondary nk-btn--sm")
     mock_page.locator("#clear-memory-btn").click()
+    mock_page.mouse.move(2, 2)
+    _settle_animations(mock_page.locator("#clear-memory-btn"))
+    _assert_looks_like_library(mock_page, "#save-memory-btn", "nk-btn nk-btn--primary")
+    for button, height in (("#clear-memory-btn", 32), ("#save-memory-btn", 40)):
+        box = mock_page.locator(button).bounding_box()
+        assert box["height"] == height, button
+        expect(mock_page.locator(button)).to_have_css("white-space", "nowrap")
+    expect(mock_page.locator(".nk-btn--primary:visible")).to_have_text(["保存"])
     _open_role_list(mock_page)
     mock_page.locator("#memory-file-list .cat-btn", has_text="备用猫娘").click()
     dialog = mock_page.locator("#memory-unsaved-switch-dialog")
@@ -5497,16 +6970,19 @@ def test_memory_browser_stale_save_response_does_not_overwrite_new_selection(
         """
     )
 
+    _edit_memo(mock_page).fill("测试猫娘的新备忘录")
     mock_page.locator("#save-memory-btn").click()
     mock_page.wait_for_function("window.__firstMemorySaveStarted === true")
+    expect(mock_page.locator("#memory-unsaved-status")).to_have_text("正在保存…")
 
     _open_role_list(mock_page)
     target.click()
+    # the first change is still on its way to the file: switching asks, as it does for any unsaved change
+    mock_page.locator("#memory-unsaved-switch-discard").click()
     expect(target).to_have_attribute("aria-current", "true", timeout=5000)
-    memo = mock_page.locator("#memory-chat-edit .memo-textarea").first
-    expect(memo).to_be_visible(timeout=5000)
-    memo.fill("备用猫娘的新备忘录")
-    expect(mock_page.locator("#memory-unsaved-status")).to_be_visible()
+    expect(mock_page.locator("#memory-unsaved-status")).to_be_hidden()
+    _edit_memo(mock_page).fill("备用猫娘的新备忘录")
+    expect(mock_page.locator("#memory-unsaved-status")).to_have_text("有 1 处改动还没保存")
 
     mock_page.evaluate(
         """
@@ -5598,9 +7074,7 @@ def test_memory_browser_serializes_concurrent_saves_for_same_file(
         """
     )
 
-    memo = mock_page.locator("#memory-chat-edit .memo-textarea").first
-    expect(memo).to_be_visible(timeout=5000)
-    memo.fill("第一版备忘录")
+    _edit_memo(mock_page).fill("第一版备忘录")
 
     mock_page.evaluate(
         """
@@ -5611,7 +7085,7 @@ def test_memory_browser_serializes_concurrent_saves_for_same_file(
         """
     )
     mock_page.wait_for_function("window.__memorySaveBodies.length === 1")
-    memo.fill("第二版备忘录")
+    _edit_memo(mock_page).fill("第二版备忘录")
     # Do not await the queued save: this test releases its predecessor below.
     mock_page.evaluate("() => { document.getElementById('save-memory-btn').onclick(); }")
     mock_page.wait_for_timeout(50)
@@ -5711,7 +7185,7 @@ def test_memory_browser_unsaved_role_switch_dialog_guards_discard_and_save(
 
     mock_page.locator("#clear-memory-btn").click()
     expect(mock_page.locator("#memory-unsaved-status")).to_be_visible()
-    expect(mock_page.locator("#memory-chat-edit .chat-item")).to_have_count(1, timeout=3000)
+    expect(mock_page.locator("#memory-chat-edit .chat-item")).to_have_count(0, timeout=3000)
     _open_role_list(mock_page)
     target.click()
 
@@ -5787,8 +7261,7 @@ def test_memory_browser_unsaved_role_switch_dialog_guards_discard_and_save(
     expect(target).to_have_attribute("aria-current", "true", timeout=5000)
     expect(mock_page.locator("#memory-unsaved-status")).to_be_hidden()
 
-    memo = mock_page.locator("#memory-chat-edit .memo-textarea").first
-    expect(memo).to_be_visible(timeout=5000)
+    memo = _edit_memo(mock_page)
     memo.fill("备用猫娘的新备忘录")
     memo.press("Tab")
     expect(mock_page.locator("#memory-unsaved-status")).to_be_visible()
@@ -5824,10 +7297,7 @@ def test_memory_browser_unsaved_switch_dialog_keeps_compact_role_panel_open_on_c
     ).to_have_attribute("aria-current", "true", timeout=10000)
 
     trigger = mock_page.locator("#memory-role-panel-trigger")
-    trigger.click()
-    expect(trigger).to_have_attribute("aria-expanded", "true")
-    expect(mock_page.locator("#memory-role-panel")).to_be_visible()
-    mock_page.locator("#memory-chat-edit .memo-textarea").first.fill("尚未保存")
+    _edit_memo(mock_page).fill("尚未保存")
     _open_role_list(mock_page)
     mock_page.locator("#memory-file-list .cat-btn", has_text="备用猫娘").click()
     expect(mock_page.locator("#memory-unsaved-switch-dialog")).to_be_visible()
@@ -5864,7 +7334,7 @@ def test_memory_browser_unsaved_switch_dialog_stays_open_when_save_fails(
     target = mock_page.locator("#memory-file-list .cat-btn", has_text="备用猫娘")
     expect(current).to_have_attribute("aria-current", "true", timeout=10000)
 
-    memo = mock_page.locator("#memory-chat-edit .memo-textarea").first
+    memo = _edit_memo(mock_page)
     memo.fill("无法保存的修改")
     memo.press("Tab")
     _open_role_list(mock_page)
@@ -5884,7 +7354,10 @@ def test_memory_browser_unsaved_switch_dialog_stays_open_when_save_fails(
     expect(current).to_have_attribute("aria-current", "true")
     expect(target).to_have_attribute("aria-current", "false")
     expect(mock_page.locator("#memory-unsaved-status")).to_be_visible()
+    # the bar stays, with the reason right above it
     expect(mock_page.locator("#save-status")).to_have_attribute("role", "alert")
+    expect(mock_page.locator("#save-status")).to_have_text("保存失败：测试失败")
+    expect(mock_page.locator("#save-memory-btn")).to_be_visible()
 
 
 @pytest.mark.frontend
@@ -5905,7 +7378,7 @@ def test_memory_browser_unsaved_switch_dialog_uses_dark_theme_tokens(
         mock_page.locator("#memory-file-list .cat-btn", has_text="测试猫娘")
     ).to_have_attribute("aria-current", "true", timeout=10000)
 
-    mock_page.locator("#memory-chat-edit .delete-btn").first.click()
+    _line_action(mock_page, mock_page.locator(RECENT_LINES).first, "delete-btn").click()
     _open_role_list(mock_page)
     mock_page.locator("#memory-file-list .cat-btn", has_text="备用猫娘").click()
     dialog = mock_page.locator("#memory-unsaved-switch-dialog")
@@ -5946,7 +7419,7 @@ def test_memory_browser_pagehide_commits_pending_row_exit_for_bfcache_restore(
 ):
     _install_ready_memory_browser_routes(mock_page, seed_memory_file)
     mock_page.goto(f"{running_server}/memory_browser?tab=recent")
-    expect(mock_page.locator("#memory-chat-edit .chat-item")).to_have_count(3, timeout=10000)
+    expect(mock_page.locator("#memory-chat-edit .chat-item")).to_have_count(2, timeout=10000)
 
     state = mock_page.evaluate(
         """
@@ -5971,10 +7444,10 @@ def test_memory_browser_pagehide_commits_pending_row_exit_for_bfcache_restore(
         """
     )
     assert state == {
-        "rowCount": 1,
+        "rowCount": 0,
         "pendingRows": 0,
         "pointerBlockedRows": 0,
-        "clearDisabled": False,
+        "clearDisabled": True,  # nothing is left to clear
     }
 
 
@@ -5988,10 +7461,10 @@ def test_memory_browser_delete_single_chat_item_uses_flip_reflow(
     _install_ready_memory_browser_routes(mock_page, seed_memory_file)
 
     mock_page.goto(f"{running_server}/memory_browser?tab=recent")
-    mock_page.wait_for_selector("#memory-chat-edit .delete-btn", timeout=5000)
-    expect(mock_page.locator("#memory-chat-edit .chat-item")).to_have_count(3)
+    mock_page.wait_for_selector("#memory-chat-edit .chat-item", timeout=5000)
+    expect(mock_page.locator("#memory-chat-edit .chat-item")).to_have_count(2)
 
-    result = _run_and_observe_row_exit(mock_page, "#memory-chat-edit .delete-btn", 2)
+    result = _run_and_observe_row_exit(mock_page, "#memory-chat-edit .delete-btn", 1)
 
     assert result["sawLeaving"] is True
     assert result["sawReflowing"] is True
@@ -6010,12 +7483,14 @@ def test_memory_browser_delete_single_chat_item_uses_flip_reflow(
         )
     )
     assert abs(result["followingRowTops"][-1] - result["followingRowTops"][-2]) <= 3
-    expect(mock_page.locator("#memory-chat-edit .chat-item")).to_have_count(2)
+    exits = [option for option in result["animationOptions"] if option["duration"] == 160]
+    assert [option["keyframes"][-1] for option in exits] == [{"opacity": 0, "transform": "scale(0.86)"}]
+    expect(mock_page.locator("#memory-chat-edit .chat-item")).to_have_count(1)
     expect(mock_page.locator("#memory-chat-edit")).not_to_contain_text("你好，测试猫娘！")
     expect(mock_page.locator("#memory-chat-edit")).to_contain_text("你好主人！我是测试猫娘喵~")
-    delete_image = mock_page.locator("#memory-chat-edit .delete-btn img")
-    expect(delete_image).to_have_count(1)
-    expect(delete_image).to_have_attribute("src", "/static/icons/delete.png")
+    # the library's icon, in its danger ink
+    expect(mock_page.locator("#memory-chat-edit .delete-btn svg.nk-icon")).to_have_count(1)
+    expect(mock_page.locator("#memory-chat-edit .delete-btn")).to_have_css("color", _library_color(mock_page, "--nk-danger"))
 
 
 @pytest.mark.frontend
@@ -6030,7 +7505,7 @@ def test_memory_browser_delete_respects_reduced_motion_synchronously(
 
     mock_page.goto(f"{running_server}/memory_browser?tab=recent")
     mock_page.wait_for_selector("#memory-chat-edit .chat-item", timeout=5000)
-    expect(mock_page.locator("#memory-chat-edit .chat-item")).to_have_count(3)
+    expect(mock_page.locator("#memory-chat-edit .chat-item")).to_have_count(2)
 
     result = mock_page.evaluate(
         """
@@ -6067,7 +7542,7 @@ def test_memory_browser_delete_respects_reduced_motion_synchronously(
         """
     )
 
-    assert result["count"] == 2
+    assert result["count"] == 1
     assert result["elapsed"] < 50
     assert result["sawLeaving"] is False
     assert result["particle"] is False
@@ -6300,37 +7775,6 @@ def test_memory_browser_task4_static_visual_contract() -> None:
     js = (project_root / "static/js/memory_browser.js").read_text(encoding="utf-8")
     template = (project_root / "templates/memory_browser.html").read_text(encoding="utf-8")
 
-    required_tokens = {
-        "--memory-canvas",
-        "--memory-sidebar",
-        "--memory-surface",
-        "--memory-surface-subtle",
-        "--memory-surface-hover",
-        "--memory-text",
-        "--memory-text-secondary",
-        "--memory-text-tertiary",
-        "--memory-scrollbar-thumb",
-        "--memory-scrollbar-thumb-hover",
-        "--memory-divider",
-        "--memory-border",
-        "--memory-accent",
-        "--memory-accent-brand",
-        "--memory-accent-hover",
-        "--memory-on-accent",
-        "--memory-on-brand",
-        "--memory-accent-soft",
-        "--memory-accent-soft-hover",
-        "--memory-focus",
-        "--memory-success",
-        "--memory-warning",
-        "--memory-danger",
-        "--memory-danger-hover",
-        "--memory-danger-soft",
-        "--memory-motion-instant",
-        "--memory-motion-fast",
-        "--memory-motion-panel",
-    }
-    assert required_tokens <= set(re.findall(r"--[a-z0-9-]+(?=\s*:)", css))
     assert "transition: all" not in css
     assert "memory-particle-canvas" not in css
     assert "memory-particle-canvas" not in js
@@ -6344,6 +7788,7 @@ def test_memory_browser_task4_static_visual_contract() -> None:
     assert "transition: all" not in history_css
     assert "blur(" not in history_css
     assert "cubic-bezier(0.34, 1.56" not in history_css
+    recent_css = (project_root / "static/css/memory_browser_recent.css").read_text(encoding="utf-8")
     assert '.cat-btn[aria-current="true"]::after' not in css
     assert "mask: url('/static/icons/paw_ui.png')" not in css
     assert "memory-role-source-tooltip" in css
@@ -6352,22 +7797,32 @@ def test_memory_browser_task4_static_visual_contract() -> None:
     assert "await fetch('/api/characters/card-metas')" not in js
     assert "syncMemoryRoleSourceCopies();" in js
     assert "mask-image" not in css.split(".memory-role-source", 1)[1].split(
-        ".review-toggle", 1
+        ".memory-limited-state", 1
     )[0]
     row_exit_duration = int(re.search(r"MEMORY_ROW_EXIT_MS\s*=\s*(\d+)", js).group(1))
     assert 140 <= row_exit_duration <= 180
-    # Both themes come from the style-library variables now: the page does not load dark-mode.css,
-    # the block that page had in it is gone, and the page's own tokens are a bridge onto --nk-*
-    # with no colour of their own and no second set for the dark theme.
+    # Both themes come from the style-library variables: the page does not load dark-mode.css,
+    # and the block that page had in it is gone.
     assert "memory-browser-page" not in dark_css
     assert "dark-mode.css" not in template
-    # Neither sheet writes a colour of its own anywhere, nor a second set for the dark theme: every colour is a
+    # No sheet writes a colour of its own anywhere, nor a second set for the dark theme: every colour is a
     # variable of the style library. The one literal left is the #000 of a fade mask, where it means "opaque".
     colour_literal = re.compile(
         r"#[0-9a-fA-F]{3,8}\b|\b(?:rgba?|hsla?|hwb|lab|lch|oklab|oklch)\("
         r"|(?<![-\w])(?:white|black|gr[ae]y|silver|red|green|blue|orange|yellow|pink|purple|gold)(?![-\w])"
     )
-    for name, sheet in (("memory_browser.css", css), ("memory_browser_imprint.css", imprint_css)):
+    panels_css = (project_root / "static/css/memory_browser_panels.css").read_text(encoding="utf-8")
+    profile_css = (project_root / "static/css/memory_browser_profile.css").read_text(encoding="utf-8")
+    sheet_css = (project_root / "static/css/memory_browser_sheet.css").read_text(encoding="utf-8")
+    for name, sheet in (
+        ("memory_browser.css", css),
+        ("memory_browser_imprint.css", imprint_css),
+        ("memory_browser_recent.css", recent_css),
+        ("memory_browser_history.css", history_css),
+        ("memory_browser_panels.css", panels_css),
+        ("memory_browser_profile.css", profile_css),
+        ("memory_browser_sheet.css", sheet_css),
+    ):
         rules = re.sub(r"/\*.*?\*/", "", sheet, flags=re.S)
         assert "[data-theme" not in rules, name
         literals = []
@@ -6378,22 +7833,38 @@ def test_memory_browser_task4_static_visual_contract() -> None:
             if colour_literal.search(value):
                 literals.append(f"{prop}: {value.strip()}")
         assert literals == [], name
-    bridge = css.split("/* ---------- 2.", 1)[0]
-    assert bridge.count(":root {") == 1 and "[data-theme" not in bridge
-    assert re.search(r"#[0-9a-fA-F]{3,8}\b", bridge) is None
-    assert re.search(r"\brgba?\(", bridge) is None
-    for token, source in (
-        ("--memory-text", "var(--nk-ink)"),
-        ("--memory-text-secondary", "var(--nk-ink-2)"),
-        ("--memory-divider", "var(--nk-line)"),
-        ("--memory-surface", "var(--nk-surface-solid)"),
-        ("--memory-accent-foreground", "var(--nk-primary-ink)"),
-        ("--memory-on-accent", "var(--nk-on-lit)"),
-        ("--memory-danger", "var(--nk-danger)"),
-        ("--memory-font-body", "var(--nk-fs-md)"),
-        ("--memory-font-weight-strong", "500"),
-    ):
-        assert re.search(rf"{re.escape(token)}:\s*{re.escape(source)};", bridge), token
+    # Colours, sizes and times are read from the library directly. What is still called --memory-* says where
+    # something is or how wide it is on this page, and nothing else.
+    geometry = {
+        "--memory-page-min-width", "--memory-page-inline", "--memory-header-block", "--memory-window-buttons",
+        "--memory-sheet-inline", "--memory-toc-before", "--memory-toc-after", "--memory-floating-panel-top",
+        "--memory-manage-menu-room", "--memory-role-panel-top", "--memory-role-panel-left", "--memory-role-panel-width",
+        "--memory-role-name-shift", "--memory-role-name-duration", "--memory-surface-display",
+    }
+    sheets = sorted((project_root / "static/css").glob("memory_browser*.css"))
+    assert len(sheets) == 7
+    scripts = [*sorted((project_root / "static/js").glob("memory_browser*.js")), project_root / "static/js/memory_habitual_phrases.js"]
+    assert len(scripts) == 6
+    markup = project_root / "templates/memory_browser.html"
+    for path in (*sheets, *scripts, markup):
+        text = re.sub(r"/\*.*?\*/|<!--.*?-->", "", path.read_text(encoding="utf-8"), flags=re.S)
+        assert set(re.findall(r"--memory-[\w-]+", text)) <= geometry, path.name
+    # Nor does the markup or a script colour anything by itself: it names a class, and the sheet says what that looks
+    # like. Only the star map has colours of its own: it paints the clusters on a canvas, and the dots beside it alike.
+    for path in (*scripts, markup):
+        text = path.read_text(encoding="utf-8")
+        assert "cssText" not in text, path.name
+        assert "var(--" not in text, path.name
+        inline = re.findall(r"\bstyle=(?:\"[^\"]*\"|'[^']*')", text)
+        assert [style for style in inline if style != 'style="display:none;"'] == [], path.name
+        if path.name != "memory_browser_star_map.js":
+            assert re.findall(r"['\"]#(?:[0-9a-fA-F]{6}|[0-9a-fA-F]{3})['\"]|\b(?:rgba?|hsla?)\(", text) == [], path.name
+            # a colour by its name counts as well: style.color = 'red', setProperty('background', 'white')
+            assert re.findall(
+                r"\.style\.(?:\w*[cC]olor|background|fill|stroke|border\w*|outline|boxShadow)\s*=\s*['\"`][^'\"`]"
+                r"|setProperty\(\s*['\"](?:[\w-]*color|background|fill|stroke|border[\w-]*|outline|box-shadow)['\"]\s*,\s*['\"`][^'\"`]",
+                text,
+            ) == [], path.name
 
     ids = re.findall(r'\bid="([^"]+)"', template)
     assert len(ids) == len(set(ids))
@@ -6464,8 +7935,8 @@ def test_memory_browser_renders_older_section_when_divider_present(
     running_server: str,
     seed_memory_file_with_older_divider,
 ):
-    """When a memo contains `\\n\\n---\\n\\n`, the frontend must render the \"Older\" section in a separate textarea,
-    and show a `memo-older-label` hint.
+    """When a memo contains `\\n\\n---\\n\\n`, the frontend must render the \"Older\" section as a paragraph of its own,
+    under a `memo-older-label` heading, and each of the two opens as an input box of its own.
 
     This implements the hard separator contract in SUMMARY_STALE_HINT — the end-to-end test pins the contract
     between LLM output and frontend recognition.
@@ -6477,22 +7948,18 @@ def test_memory_browser_renders_older_section_when_divider_present(
     mock_page.wait_for_selector("#memory-file-list button.cat-btn", state="attached", timeout=10000)
     _open_role_list(mock_page)
     mock_page.locator("#memory-file-list button.cat-btn", has_text="测试猫娘").first.click()
-    mock_page.wait_for_selector("#memory-chat-edit .chat-item", timeout=5000)
 
-    # Main textarea: excludes `---` and the trailing text
-    body_ta = mock_page.locator(".memo-textarea:not(.memo-textarea--older)")
-    expect(body_ta).to_have_count(1, timeout=5000)
-    body_value = body_ta.input_value()
+    # Main part: excludes `---` and the trailing text
+    texts = mock_page.locator(f"{RECENT_NOTE} .recent-note-text")
+    expect(texts).to_have_count(2, timeout=5000)
+    body_value = _edit_memo(mock_page).input_value()
     assert "正在和小猫娘一起挖铁矿" in body_value
     assert "---" not in body_value, "主体段不应含分隔符——已被 splitter 切掉"
     assert "草莓蛋糕" not in body_value, "尾段文本应只出现在 older textarea"
 
-    # Separate "Older" label and textarea
-    older_label = mock_page.locator(".memo-older-label")
-    expect(older_label).to_have_count(1, timeout=5000)
-    older_ta = mock_page.locator(".memo-textarea--older")
-    expect(older_ta).to_have_count(1, timeout=5000)
-    older_value = older_ta.input_value()
+    # Separate "Older" label and input box
+    expect(mock_page.locator(".memo-older-label")).to_have_text("较久前")
+    older_value = _edit_memo(mock_page, older=True).input_value()
     assert "草莓蛋糕" in older_value
     assert "正在和小猫娘一起挖铁矿" not in older_value
 
@@ -6528,17 +7995,15 @@ def test_memory_browser_splits_non_canonical_divider_spacing(
     mock_page.wait_for_selector("#memory-file-list button.cat-btn", state="attached", timeout=10000)
     _open_role_list(mock_page)
     mock_page.locator("#memory-file-list button.cat-btn", has_text="测试猫娘").first.click()
-    mock_page.wait_for_selector("#memory-chat-edit .chat-item", timeout=5000)
+    expect(mock_page.locator(f"{RECENT_NOTE} .recent-note-text")).to_have_count(2, timeout=5000)
 
-    older_ta = mock_page.locator(".memo-textarea--older")
-    expect(older_ta).to_have_count(1, timeout=5000)
-    body_ta = mock_page.locator(".memo-textarea:not(.memo-textarea--older)")
-    body_value = body_ta.input_value()
+    older_value = _edit_memo(mock_page, older=True).input_value()
+    body_value = _edit_memo(mock_page).input_value()
     assert _BODY_SENTENCE in body_value
     # Narrow this to separators with "≥3 hyphens" — one or two hyphens may be valid in body text
     # (dates, compound words), and should not trigger this assertion.
     assert "---" not in body_value, "body 不应残留分隔符"
-    assert _OLDER_SENTENCE in older_ta.input_value()
+    assert _OLDER_SENTENCE in older_value
 
 
 @pytest.mark.frontend
@@ -6588,7 +8053,11 @@ def test_memory_browser_saves_memo_with_divider_roundtrip(
         route.fulfill(
             status=200,
             content_type="application/json",
-            json={"content": seed_memory_file_with_older_divider.read_text(encoding="utf-8")},
+            json={
+                "content": seed_memory_file_with_older_divider.read_text(encoding="utf-8"),
+                "fingerprint": "fp",
+                "identity_token": "token",
+            },
         )
 
     def handle_review_config(route):
@@ -6613,13 +8082,12 @@ def test_memory_browser_saves_memo_with_divider_roundtrip(
     mock_page.wait_for_selector("#memory-file-list button.cat-btn", state="attached", timeout=10000)
     _open_role_list(mock_page)
     mock_page.locator("#memory-file-list button.cat-btn", has_text="测试猫娘").first.click()
-    mock_page.wait_for_selector(".memo-textarea--older", timeout=5000)
+    expect(mock_page.locator(f"{RECENT_NOTE} .recent-note-text.is-older")).to_have_count(1, timeout=5000)
 
-    # Rewrite the trailing section and commit (the textarea's `change` event fires on blur)
-    older_ta = mock_page.locator(".memo-textarea--older").first
-    older_ta.fill("几天前的旧事件——已归档。")
-    # Move focus away to trigger change
-    mock_page.locator(".memo-textarea:not(.memo-textarea--older)").first.click()
+    # Rewrite the trailing section
+    _edit_memo(mock_page, older=True).fill("几天前的旧事件——已归档。")
+    # Open the other part: the first one is put away with its text kept
+    _edit_memo(mock_page)
 
     with mock_page.expect_response(
         lambda r: "/api/memory/recent_file/save" in r.url
@@ -6685,7 +8153,11 @@ def test_memory_browser_preserves_leading_indent_in_older_section(
         route.fulfill(
             status=200,
             content_type="application/json",
-            json={"content": seed_memory_file_with_older_divider.read_text(encoding="utf-8")},
+            json={
+                "content": seed_memory_file_with_older_divider.read_text(encoding="utf-8"),
+                "fingerprint": "fp",
+                "identity_token": "token",
+            },
         )
 
     def handle_review_config(route):
@@ -6706,13 +8178,12 @@ def test_memory_browser_preserves_leading_indent_in_older_section(
     mock_page.wait_for_selector("#memory-file-list button.cat-btn", state="attached", timeout=10000)
     _open_role_list(mock_page)
     mock_page.locator("#memory-file-list button.cat-btn", has_text="测试猫娘").first.click()
-    mock_page.wait_for_selector(".memo-textarea--older", timeout=5000)
+    expect(mock_page.locator(f"{RECENT_NOTE} .recent-note-text.is-older")).to_have_count(1, timeout=5000)
 
     # Write content whose first character has 2 spaces of indentation and following lines have 4 spaces (simulates a nested list)
     indented_older = "  顶层条目一\n    子条目 a\n    子条目 b"
-    older_ta = mock_page.locator(".memo-textarea--older").first
-    older_ta.fill(indented_older)
-    mock_page.locator(".memo-textarea:not(.memo-textarea--older)").first.click()
+    _edit_memo(mock_page, older=True).fill(indented_older)
+    _edit_memo(mock_page)
 
     with mock_page.expect_response(
         lambda r: "/api/memory/recent_file/save" in r.url
@@ -6750,7 +8221,13 @@ def test_memory_browser_toggle_waits_for_initial_read(
     label = mock_page.locator(f"label.auto-review-toggle-btn[for='{checkbox_id}']")
     expect(checkbox).to_be_disabled()
     expect(text).to_have_attribute("data-i18n", "common.loading")
-    expect(mock_page.locator(f"#{checkbox_id.removesuffix('-checkbox')}-status")).to_be_visible()
+    # the state is said where the note about the switch stands otherwise
+    status = mock_page.locator(f"#{checkbox_id.removesuffix('-checkbox')}-status")
+    hint = mock_page.locator(f"#{checkbox_id.removesuffix('-checkbox')}-hint")
+    expect(status).to_be_visible()
+    expect(hint).to_be_hidden()
+    _settle_animations(mock_page.locator("#memory-settings-panel"))
+    status_place = status.bounding_box()
     label.click(force=True)
     assert mock_page.evaluate("window.__memoryConfigPostCount") == 0
     expect(checkbox).not_to_be_checked()
@@ -6758,6 +8235,9 @@ def test_memory_browser_toggle_waits_for_initial_read(
 
     _release_memory_config_read(mock_page)
     expect(checkbox).to_be_enabled()
+    expect(status).to_be_hidden()
+    expect(hint).to_be_visible()
+    assert [hint.bounding_box()[side] for side in "xy"] == pytest.approx([status_place[side] for side in "xy"], abs=2)
     expect(checkbox).to_be_checked(checked=initial_enabled)
     expect(text).to_have_attribute("data-i18n", "memory.enabled" if initial_enabled else "memory.disabled")
     with mock_page.expect_request(lambda request: endpoint in request.url and request.method == "POST"):
@@ -7006,6 +8486,8 @@ def test_memory_browser_storage_bootstrap_blocks_memory_apis(mock_page: Page, ru
 
     expect(mock_page.locator("#storage-location-status")).to_contain_text("存储位置", timeout=5000)
     expect(mock_page.locator("#memory-chat-edit .memory-limited-state")).to_be_visible()
+    # the line that stands where the roles would be takes its colour from the library
+    expect(mock_page.locator("#memory-file-list > .memory-role-note")).to_have_css("color", _library_color(mock_page, "--nk-primary-ink"))
     expect(mock_page.locator("#review-toggle-checkbox")).to_be_disabled()
     expect(mock_page.locator("#strong-memory-toggle-checkbox")).to_be_disabled()
     settings_trigger = mock_page.locator("#memory-settings-trigger")
@@ -7152,7 +8634,9 @@ def test_memory_browser_storage_picker_preflights_selected_directory(mock_page: 
     with mock_page.expect_response(lambda r: "/api/storage/location/preflight" in r.url and r.status == 200):
         mock_page.locator("#storage-location-restart-btn").click()
 
-    expect(mock_page.locator("#storage-location-preflight-result")).to_contain_text("/tmp/picked-storage/N.E.K.O", timeout=5000)
+    # a refusal is told in the page's own words for its code, not in the raw words of the answer
+    expect(mock_page.locator("#storage-location-preflight-result")).to_contain_text("目标路径当前不可写", timeout=5000)
+    expect(mock_page.locator("#storage-location-restart-btn")).to_be_enabled()
     assert requests == [{"selected_root": "/tmp/picked-storage/N.E.K.O", "selection_source": "custom"}]
 
 
@@ -7326,22 +8810,40 @@ def test_memory_browser_storage_restart_requires_preflight_and_confirms_existing
 
     mock_page.route("**/api/storage/location/preflight", handle_preflight)
     mock_page.route("**/api/storage/location/restart", handle_restart)
-    mock_page.on("dialog", lambda dialog: dialog.accept())
-
     mock_page.goto(f"{running_server}/memory_browser")
     _open_auxiliary_panel(mock_page, "settings")
     mock_page.wait_for_selector("#memory-file-list button.cat-btn", state="attached", timeout=10000)
     mock_page.locator("#storage-location-manage-btn").click()
     mock_page.locator("#storage-target-root-input").fill("/tmp/stage3-target")
 
-    with mock_page.expect_response(lambda r: "/api/storage/location/preflight" in r.url and r.status == 200):
-        with mock_page.expect_response(lambda r: "/api/storage/location/restart" in r.url and r.status == 200):
-            mock_page.locator("#storage-location-restart-btn").click()
+    restart = mock_page.locator("#storage-location-restart-btn")
+    question = mock_page.locator(".modal-overlay .modal-dialog")
+    restart.click()
+    # There is data there already: the shared dialog asks, above the first one, and the keys are its own.
+    expect(question.locator(".modal-body")).to_have_text("目标路径已经包含现有数据。")
+    expect(question.locator(".modal-btn-primary")).to_have_text("确认并重启")
+    expect(question.locator(".modal-btn-primary")).to_be_focused()
+    mock_page.keyboard.press("Tab")
+    assert question.evaluate("node => node.contains(document.activeElement)")
+    mock_page.keyboard.press("Escape")
+    expect(question).to_have_count(0)
+    # "No" leaves everything where it was, and the focus on the button that asked
+    expect(mock_page.locator("#storage-location-modal")).to_be_visible()
+    expect(restart).to_be_enabled()
+    expect(restart).to_be_focused()
+    assert [name for name, _body in requests] == ["preflight"]
+    requests.clear()
+
+    restart.click()
+    with mock_page.expect_response(lambda r: "/api/storage/location/restart" in r.url and r.status == 200):
+        question.locator(".modal-btn-primary").click()
 
     expect(mock_page.locator("#storage-location-preflight-result")).to_contain_text("重启", timeout=5000)
     expect(mock_page.locator("#storage-location-pick-btn")).to_be_disabled()
     expect(mock_page.locator("#storage-target-root-input")).to_be_disabled()
+    # nothing is left to press: the whole row of buttons is put away
     expect(mock_page.locator("#storage-location-restart-btn")).to_be_hidden()
+    expect(mock_page.locator("#storage-location-cancel-btn")).to_be_hidden()
     mock_page.wait_for_function("window.__storageRestartMessages.length === 1", timeout=5000)
     assert mock_page.evaluate("window.location.pathname") == "/memory_browser"
     restart_message = mock_page.evaluate("window.__storageRestartMessages[0]")
@@ -7805,6 +9307,7 @@ def test_memory_browser_keeps_theater_capsule_read_only_on_save(
                 "memory_tier": "episode_summary",
                 "story_id": "story_rain",
                 "session_id": "session_rain_1",
+                "story_title": "雨夜借宿",
             },
         },
     })
@@ -7822,12 +9325,18 @@ def test_memory_browser_keeps_theater_capsule_read_only_on_save(
     theater_row = mock_page.locator('#memory-chat-edit .chat-item[data-role="theater"]')
     expect(theater_row).to_have_count(1, timeout=10000)
     expect(theater_row).to_contain_text("共同守住了雨夜里的住处。")
+    expect(theater_row).to_contain_text("《雨夜借宿》")
+    expect(theater_row).to_contain_text("只能看")
+    theater_row.locator(".chat-bubble").dblclick()
     expect(theater_row.locator("textarea")).to_have_count(0)
-    expect(theater_row.locator(".delete-btn")).to_have_count(0)
+    expect(theater_row.locator("button")).to_have_count(0)
 
     mock_page.locator("#clear-memory-btn").click()
-    expect(mock_page.locator("#memory-chat-edit .chat-item")).to_have_count(2, timeout=3000)
+    expect(mock_page.locator("#memory-chat-edit .chat-item")).to_have_count(1, timeout=3000)
     expect(theater_row).to_have_count(1)
+    # no line left to clear: the button goes out, and the focus it had goes to the chat
+    expect(mock_page.locator("#clear-memory-btn")).to_be_disabled()
+    expect(mock_page.locator("#memory-chat-edit")).to_be_focused()
     mock_page.locator("#save-memory-btn").click()
 
     deadline = time.monotonic() + 10.0
@@ -7840,6 +9349,11 @@ def test_memory_browser_keeps_theater_capsule_read_only_on_save(
         ("system", 2, True),
     ]
     assert chat[1]["text"] == "共同守住了雨夜里的住处。"
+    assert all(set(item) == {"role", "text", "source_index", "theater"} for item in chat)
+    # only the play is left: nothing to clear, but the file can still be read again
+    expect(mock_page.locator("#clear-memory-btn")).to_be_hidden()
+    with mock_page.expect_response("**/api/memory/recent_file?**"):
+        mock_page.locator("#memory-recent-refresh").click()
 
 
 @pytest.mark.frontend
@@ -7877,24 +9391,24 @@ def test_memory_browser_edits_local_memory_without_chat_sync(
     mock_page.on("dialog", lambda dialog: (confirms.append(dialog.message), dialog.accept()))
     mock_page.goto(f"{running_server}/memory_browser?tab=recent")
     rows = mock_page.locator('#memory-chat-edit .chat-item')
-    expect(rows).to_have_count(3)
+    expect(rows).to_have_count(2)
     expect(mock_page.locator('[data-chat-sync-kind]')).to_have_count(0)
     expect(mock_page.locator('.memory-chat-section-label')).to_have_count(0)
     expect(mock_page.locator('#memory-chat-edit')).not_to_contain_text('same exact text')
     expect(mock_page.locator('#memory-chat-edit')).not_to_contain_text('local tool reply')
     if operation == "clear":
         mock_page.locator('#clear-memory-btn').click()
-        expect(rows).to_have_count(1)
+        expect(rows).to_have_count(0)
     else:
-        mock_page.locator('.chat-item[data-role="human"] .delete-btn').click()
-        expect(rows).to_have_count(2)
+        _line_action(mock_page, mock_page.locator('.chat-item[data-role="human"]'), 'delete-btn').click()
+        expect(rows).to_have_count(1)
     assert posts == []
     expect(mock_page.locator('#memory-unsaved-status')).to_be_visible()
     if operation == "discard":
         _open_role_list(mock_page)
         mock_page.locator('.cat-btn', has_text='备用猫娘').click()
         mock_page.locator('#memory-unsaved-switch-discard').click()
-        expect(rows).to_have_count(3)
+        expect(rows).to_have_count(2)
         expect(mock_page.locator('#memory-unsaved-status')).to_be_hidden()
         assert posts == []
     else:
@@ -7957,7 +9471,7 @@ def test_memory_browser_toggle_save_restores_only_owned_focus(
         mock_page.keyboard.press("Space")
     expect(checkbox).to_be_disabled()
     if focus_destination == "other":
-        destination = mock_page.locator("#memory-settings-panel .memory-setting-help").first
+        destination = mock_page.locator("#storage-location-open-btn")
         destination.focus()
     elif focus_destination == "closed":
         mock_page.locator("#memory-settings-panel [data-memory-panel-close]").click()
@@ -9961,7 +11475,18 @@ def test_memory_browser_profile_with_nothing_to_confirm_shows_what_she_keeps(
         ["最近改喝燕麦拿铁", "约定每周五晚上一起看电影", "学会了在主人加班后先递热茶安慰"]
     )
     expect(_profile_toc(mock_page, "about_you").locator(".profile-toc-count")).to_have_text("1")
-    expect(keepsake.get_by_role("button", name="看全部 1 条")).to_be_visible()
+    see_all = keepsake.get_by_role("button", name="看「关于你」全部 1 条")
+    expect(see_all).to_be_visible()
+    # it says which of the four kinds it opens, on one line at the right end in every language
+    for language in ("zh-TW", "en", "ja", "ko", "ru", "es", "pt", "zh-CN"):
+        mock_page.evaluate("language => window.i18next.changeLanguage(language)", language)
+        more = keepsake.locator(".profile-more")
+        expect(more).to_contain_text(mock_page.evaluate("window.i18next.t('memory.groupAboutYou')"))
+        assert more.evaluate("""node => {
+            const box = node.getBoundingClientRect();
+            const row = node.parentElement.getBoundingClientRect();
+            return node.scrollWidth <= node.clientWidth + 1 && box.height <= 34 && box.right <= row.right + 1;
+        }"""), language
     assert _lit_buttons(mock_page) == []
 
     # A row there opens that memory in its own category of the list.
@@ -9972,7 +11497,7 @@ def test_memory_browser_profile_with_nothing_to_confirm_shows_what_she_keeps(
     expect(opened).to_contain_text("约定每周五晚上一起看电影")
     expect(opened.get_by_role("button", name="取消牢记")).to_be_visible()
     _profile_toc(mock_page, "ask").click()
-    keepsake.get_by_role("button", name="看全部 1 条").click()
+    see_all.click()
     expect(stage).to_have_attribute("data-stage", "list:about_you")
 
 
@@ -10742,10 +12267,12 @@ def test_memory_browser_profile_whole_tab_states(
     """No character, still loading and failed-with-retry each fill the tab with one quiet note."""
     _install_ready_memory_browser_routes(mock_page, seed_memory_file)
     waiting: list = []
-    gate = {"open": False}
+    gate = {"open": False, "hold": False}
 
     def overview_route(route):
-        if gate["open"]:
+        if gate["hold"]:
+            waiting.append(route)
+        elif gate["open"]:
             route.fallback()
         elif state == "loading":
             waiting.append(route)
@@ -10773,9 +12300,195 @@ def test_memory_browser_profile_whole_tab_states(
         expect(_profile_stage(mock_page)).to_have_attribute("data-stage", "ask", timeout=10_000)
     else:
         expect(note).to_contain_text("记忆文件暂时读不出来")
-        gate["open"] = True
-        note.get_by_role("button", name="重试").click()
+        retry = note.get_by_role("button", name="重试")
+        # The focus is handed on while the page goes from "failed" to "loading" to the memories, and back again.
+        gate["hold"] = True
+        retry.focus()
+        mock_page.keyboard.press("Enter")
+        expect(note).to_have_text("加载中...")
+        expect(note).to_be_focused()
+        _wait_until_parked(mock_page, {"parked": waiting})
+        waiting.pop().fulfill(status=500, json={"success": False, "error": "记忆文件暂时读不出来"})
+        expect(retry).to_be_focused()
+        mock_page.keyboard.press("Enter")
+        expect(note).to_be_focused()
+        _wait_until_parked(mock_page, {"parked": waiting})
+        waiting.pop().fallback()
         expect(_profile_stage(mock_page)).to_have_attribute("data-stage", "ask", timeout=10_000)
+        expect(mock_page.locator("#memory-attention-title")).to_be_focused()
+
+
+@pytest.mark.frontend
+def test_memory_browser_imprint_hands_the_focus_on_from_retry_to_the_page(
+    mock_page: Page, running_server: str, seed_memory_file,
+):
+    """The same on the first tab: "retry", the loading note, then the word on the switch for the page showing."""
+    _install_ready_memory_browser_routes(mock_page, seed_memory_file)
+    waiting: list = []
+    mock_page.route("**/api/memory/overview/**", lambda route: waiting.append(route))
+    mock_page.goto(f"{running_server}/memory_browser")
+    note = mock_page.locator("#memory-panel-imprint > .memory-stage-note")
+    expect(note).to_have_text("加载中...", timeout=10_000)
+    _wait_until_parked(mock_page, {"parked": waiting})
+    waiting.pop().fulfill(status=500, json={"success": False, "error": "记忆文件暂时读不出来"})
+    note.get_by_role("button", name="重试").focus()
+    mock_page.keyboard.press("Enter")
+    expect(note).to_have_text("加载中...")
+    expect(note).to_be_focused()
+    _wait_until_parked(mock_page, {"parked": waiting})
+    waiting.pop().fallback()
+    expect(_imprint_switch_word(mock_page, "map")).to_be_focused(timeout=10_000)
+
+
+@pytest.mark.frontend
+def test_memory_browser_failed_refresh_keeps_what_is_on_screen(
+    mock_page: Page, running_server: str, seed_memory_file,
+):
+    """Once the memories are on screen, a refresh that fails leaves them there and says so; only "retry" or a success takes the notice away."""
+    _install_ready_memory_browser_routes(mock_page, seed_memory_file)
+    gate = {"mode": "serve"}
+
+    def overview_route(route):
+        if gate["mode"] == "serve":
+            route.fallback()
+        else:
+            route.fulfill(status=503, json={"success": False, "error": "[Errno 13] D:/somewhere"})
+
+    mock_page.route("**/api/memory/overview/**", overview_route)
+    mock_page.goto(f"{running_server}/memory_browser")
+    rows = mock_page.locator("#memory-cluster-page .cluster-page-item")
+    expect(rows.first).to_be_visible(timeout=10_000)
+    before = rows.all_text_contents()
+
+    gate["mode"] = "fail"
+    refresh = "() => window.nekoMemoryImprint.refresh()"
+    mock_page.evaluate(refresh)
+    notice = mock_page.locator("#memory-imprint-toast-slot .memory-profile-toast")
+    expect(notice).to_contain_text("没刷新成，先看刚才的")
+    expect(notice).not_to_contain_text("Errno")
+    assert rows.all_text_contents() == before
+    expect(mock_page.locator("#memory-panel-imprint > .memory-stage-note")).to_have_count(0)
+    # It goes along to the other tab, and stays: it is not one of the notes that leave by themselves.
+    mock_page.locator("#memory-tab-profile").click()
+    stage = _profile_stage(mock_page)
+    expect(stage).to_have_attribute("data-stage", "ask")
+    retry = mock_page.locator("#memory-profile-toast-slot").get_by_role("button", name="重试")
+    mock_page.wait_for_timeout(3900)
+    expect(retry).to_be_visible()
+    # An ordinary notice takes its place for as long as that one lasts; then it is back, with the keyboard on it as before.
+    mock_page.route("**/api/memory/export/**", lambda route: route.fulfill(content_type="application/zip", body=b"PK\x05\x06" + b"\x00" * 18))
+    retry.focus()
+    mock_page.evaluate("document.getElementById('memory-export-keepsake-btn').click()")
+    expect(mock_page.locator("#memory-profile-toast-slot")).to_have_text("珍藏记忆包 (ZIP) 已开始下载")
+    expect(retry).to_have_count(0)
+    expect(retry).to_be_focused(timeout=6000)
+    # Failing once more leaves the focus on "retry"; succeeding takes the notice away and hands the focus to the stage.
+    retry.focus()
+    with mock_page.expect_response("**/api/memory/overview/**"):
+        mock_page.keyboard.press("Enter")
+    expect(retry).to_be_focused()
+    gate["mode"] = "serve"
+    with mock_page.expect_response("**/api/memory/overview/**"):
+        mock_page.keyboard.press("Enter")
+    expect(retry).to_have_count(0)
+    expect(stage).to_have_attribute("data-stage", "ask")
+    assert stage.evaluate("node => node === document.activeElement || node.contains(document.activeElement)")
+
+
+@pytest.mark.frontend
+def test_memory_browser_related_memories_belong_to_the_latest_check(
+    mock_page: Page, running_server: str, seed_memory_file,
+):
+    """A question about one related memory outlives the forgetting of another; an empty or failed check clears the list; dismissed is dismissed."""
+    overview = _profile_overview(corrections=0, reflections=0, duplicates=0)
+    calls: list[tuple[str, dict]] = []
+    hold: dict = {"on": False}
+    asked: list = []
+    _install_ready_memory_browser_routes(mock_page, seed_memory_file, overview_data=overview)
+    _install_profile_writes(mock_page, overview, calls, hold)
+    mock_page.route("**/api/memory/related/**", lambda route: asked.append(route))
+    mock_page.goto(f"{running_server}/memory_browser?tab=profile")
+    expect(_profile_stage(mock_page)).to_have_attribute("data-stage", "clear", timeout=10_000)
+    _open_profile_list(mock_page, "about_you")
+    banner = mock_page.locator("#memory-related-check-banner")
+    two = {"success": True, "related": [
+        {"kind": "fact", "id": "fact_a", "entity": "master", "text": "之前常喝冰美式提神"},
+        {"kind": "fact", "id": "fact_b", "entity": "master", "text": "下午喝咖啡会睡不着"},
+    ]}
+
+    def edit(text: str, new_text: str) -> None:
+        before = len(asked)
+        row = _expand_profile_row(mock_page, text)
+        row.get_by_role("button", name="修改", exact=True).click()
+        row.locator("textarea").fill(new_text)
+        row.get_by_role("button", name="保存", exact=True).click()
+        _wait_until_parked(mock_page, {"parked": asked}, before + 1)
+
+    edit("最近改喝燕麦拿铁", "最近改喝热可可")
+    asked[-1].fulfill(json=two)
+    first, second = (banner.locator(".profile-related-list > li").nth(i) for i in range(2))
+    expect(second).to_contain_text("下午喝咖啡会睡不着")
+
+    # One is on its way out; meanwhile the other is asked about. The answer to the first does not close that question.
+    hold["on"] = True
+    first.get_by_role("button", name="遗忘", exact=True).click()
+    first.get_by_role("button", name="确认遗忘").click()
+    _wait_until_parked(mock_page, hold)
+    first.get_by_role("button", name="取消", exact=True).click()
+    second.get_by_role("button", name="遗忘", exact=True).click()
+    expect(second.get_by_role("button", name="确认遗忘")).to_be_visible()
+    hold["on"] = False
+    hold["parked"].pop()()
+    expect(banner.locator(".profile-related-list > li")).to_have_count(1)
+    expect(banner.get_by_role("button", name="确认遗忘")).to_be_visible()
+
+    # The next check finds nothing: the list of the one before it goes. So it does when the check fails.
+    edit("最近改喝热可可", "最近改喝红茶")
+    expect(banner).to_be_visible()
+    asked[-1].fulfill(json={"success": True, "related": []})
+    expect(banner).to_have_count(0)
+    edit("最近改喝红茶", "最近改喝绿茶")
+    asked[-1].fulfill(json=two)
+    expect(banner).to_be_visible()
+    edit("最近改喝绿茶", "最近改喝白茶")
+    asked[-1].fulfill(status=500, json={"success": False})
+    expect(banner).to_have_count(0)
+
+    # Dismissed while a newer check is still out: what that one brings does not come up any more.
+    edit("最近改喝白茶", "最近改喝花茶")
+    asked[-1].fulfill(json=two)
+    expect(banner).to_be_visible()
+    edit("最近改喝花茶", "最近改喝乌龙茶")
+    banner.get_by_role("button", name="知道了").click()
+    expect(banner).to_have_count(0)
+    with mock_page.expect_response("**/api/memory/related/**"):
+        asked[-1].fulfill(json=two)
+    mock_page.evaluate("() => new Promise(done => setTimeout(done, 80))")
+    expect(banner).to_have_count(0)
+
+
+@pytest.mark.frontend
+@pytest.mark.parametrize("size", [(1240, 560), (1000, 520), (1240, 470), (1240, 440)])
+def test_memory_browser_imprint_letter_nav_stays_in_a_low_window(
+    mock_page: Page, running_server: str, seed_memory_file, size,
+):
+    """In a window that is wide but low the three words of the journal's page nav are all inside it and can be pressed."""
+    _install_ready_memory_browser_routes(mock_page, seed_memory_file)
+    mock_page.emulate_media(reduced_motion="reduce")
+    mock_page.set_viewport_size({"width": size[0], "height": size[1]})
+    mock_page.goto(f"{running_server}/memory_browser")
+    expect(_imprint_switch_word(mock_page, "letter")).to_be_visible(timeout=10_000)
+    _turn_imprint_page(mock_page, "letter")
+    words = mock_page.locator(".imprint-her-nav > button")
+    expect(words).to_have_count(3)
+    for word in words.all():
+        box = word.bounding_box()
+        assert box["y"] >= 0 and box["y"] + box["height"] <= size[1], (size, box)
+    words.last.click()
+    expect(words.last).to_have_attribute("aria-current", "true")
+    # her card and her name are still there, not squeezed out by it
+    for part in (".imprint-her-card", ".imprint-her-name"):
+        assert mock_page.locator(part).bounding_box()["height"] >= 24, part
 
 
 @pytest.mark.frontend
@@ -10888,9 +12601,11 @@ def test_memory_browser_side_window_opens_from_its_icons(
     card_entry.press("Enter")
     # Picking a row folds the menu and puts focus into the side window.
     expect(menu).to_be_hidden()
-    expect(panel.get_by_role("heading", name="角色初始设定（受保护 · 1）")).to_be_visible()
+    expect(panel.get_by_role("heading", name="角色初始设定 1")).to_be_visible()
     expect(panel).to_be_focused()
-    card = panel.locator(".memory-entry-card")
+    card = panel.locator(".memory-card-facts")
+    expect(card.locator(".memory-card-locked")).to_contain_text("受保护，只能看")
+    expect(card.locator(".memory-card-fact")).to_have_count(1)
     expect(card).to_contain_text("性格温柔细心，喜欢泡茶和听雨声")
     expect(card.get_by_role("button")).to_have_count(0)
     expect(panel.locator("#memory-vault-section")).to_be_hidden()
@@ -11125,7 +12840,7 @@ def test_memory_browser_recent_bubble_double_click_inline_edit(
     mock_page.wait_for_timeout(200)
     assert len(saved_payloads) == 1
     ai_msgs = [m for m in saved_payloads[0].get("chat", []) if m.get("role") == "ai"]
-    assert ai_msgs and ai_msgs[0]["text"] == "[2026-01-01 12:00:00] 修正后的回复内容喵~"
+    assert ai_msgs and ai_msgs[0]["text"] == "[20260101 Thu 12:00] 修正后的回复内容喵~"
 
 
 @pytest.mark.frontend
@@ -12371,7 +14086,7 @@ def test_memory_browser_lineage_drawer_and_cascade_related_memories(
     running_server: str,
     seed_memory_file,
 ):
-    """List rows open the 3-step lineage drawer (root-fact forget asks first) and trigger cascade related checks after edits."""
+    """List rows open the lineage drawer (root-fact forget asks first) and trigger cascade related checks after edits."""
     _install_ready_memory_browser_routes(mock_page, seed_memory_file)
     archived_facts: list[dict] = []
 
@@ -12424,16 +14139,17 @@ def test_memory_browser_lineage_drawer_and_cascade_related_memories(
     _open_profile_list(mock_page, "about_you")
     first_row = _expand_profile_row(mock_page, "最近改喝燕麦拿铁")
 
-    # 1. Open 3-step lineage drawer & forget root fact: it asks in place, and only the confirmation sends it
+    # 1. Open the lineage drawer & forget root fact: it asks in place, and only the confirmation sends it
     first_row.get_by_role("button", name="为什么这么记？").click()
     drawer = mock_page.locator("#memory-lineage-drawer")
     expect(drawer).to_be_visible(timeout=5_000)
-    expect(drawer).to_contain_text("① 当时的那几句聊天")
-    expect(drawer).to_contain_text("② 记下的那件事")
-    expect(drawer).to_contain_text("③ 最终形成的印象")
+    # one line from the chat down to the memory as it is now, whose star is the lit one
+    expect(drawer.locator(".lineage-step h4")).to_have_text(["当时的那几句聊天", "记下的那件事", "中间的猜想", "现在这条记忆"])
+    expect(drawer.locator(".lineage-step.is-now .lineage-memory")).to_have_text("最近改喝燕麦拿铁")
+    expect(drawer.locator(".lineage-step").nth(0).locator(".lineage-who")).to_have_text("我")
     forget_root = drawer.get_by_role("button", name="忘掉这条源头记忆")
     forget_root.click()
-    confirm = drawer.locator(".lineage-forget")
+    confirm = drawer.locator(".lineage-fact .profile-acts-confirm")
     expect(confirm.locator(".profile-warn")).to_have_text("遗忘后，测试猫娘 不会再记得这件事")
     expect(confirm.get_by_role("button")).to_have_text(["取消", "确认遗忘"])
     expect(confirm.get_by_role("button", name="取消", exact=True)).to_be_focused()
@@ -12449,9 +14165,7 @@ def test_memory_browser_lineage_drawer_and_cascade_related_memories(
     assert archived_facts == []
     forget_root.click()
     confirm.get_by_role("button", name="确认遗忘").click()
-    expect(mock_page.locator("#memory-profile-toast-slot .memory-profile-toast")).to_have_text(
-        "已忘掉源头事件，避免再次总结出相同误解"
-    )
+    expect(drawer.locator(".memory-profile-toast")).to_have_text("已忘掉源头事件，避免再次总结出相同误解")
     assert archived_facts == [{"character_name": "测试猫娘", "fact_id": "fact_root_1"}]
 
     mock_page.keyboard.press("Shift+Tab")
@@ -12471,6 +14185,248 @@ def test_memory_browser_lineage_drawer_and_cascade_related_memories(
     expect(banner).to_contain_text("之前常喝冰美式提神")
     expect(first_row.locator("#memory-related-check-banner")).to_have_count(1)
     expect(banner.get_by_role("button")).to_have_text(["为什么这么记？", "遗忘", "知道了"])
+
+
+def _lineage_story(**steps) -> dict:
+    """A lineage answer with the given steps; the ones left out are empty."""
+    return {
+        "success": True, "character_name": "测试猫娘",
+        "target": {"kind": "persona", "id": "prom_1", "entity": "master", "text": "最近改喝燕麦拿铁", "created_at": "2026-10-16T09:10:00"},
+        "steps": {"conversations": [], "facts": [], "facts_inferred": False, "reflections": [], "version_history": [], **steps},
+    }
+
+
+@pytest.mark.frontend
+def test_memory_browser_lineage_tells_only_what_is_known_and_marks_what_is_guessed(
+    mock_page: Page, running_server: str, seed_memory_file,
+):
+    """Steps without anything in them are left out, guesses are named as guesses, long lines are folded, and a failure can be retried."""
+    _install_ready_memory_browser_routes(mock_page, seed_memory_file)
+    _freeze_profile_today(mock_page)
+    long_line = "今天又是组会前一晚，还差最后两页没做完。上次说我的实验设计不够严谨，这次想好好表现一下，所以每一页都改了三四遍，越改越觉得哪里都不对，干脆从头再来"
+    answers: list = [
+        (500, {"success": False}),
+        (200, _lineage_story(
+            conversations=[
+                {"role": "ai", "text": "改完对着镜子顺一遍，我陪你", "timestamp": "2026-10-12T20:42:00", "inferred": True},
+                {"role": "human", "text": long_line, "timestamp": "2026-10-12T20:41:00", "inferred": True},
+                {"role": "human", "text": "每周四都这样", "timestamp": "2026-10-19T23:10:00", "inferred": True},
+            ],
+            facts=[{"id": "", "text": "周四下午有组会", "created_at": "2026-10-12T20:45:00", "archived": False, "inferred": True},
+                   {"id": "old", "text": "方向是计算机视觉", "created_at": "2026-10-11T21:00:00", "archived": True, "inferred": True}],
+            facts_inferred=True,
+            version_history=[{"text": "以前喝冰美式", "replaced_at": "2026-11-02T10:00:00"}],
+        )),
+        (200, _lineage_story()),
+    ]
+
+    def serve(route):
+        status, body = answers.pop(0)
+        route.fulfill(status=status, json=body)
+
+    mock_page.route("**/api/memory/lineage/**", serve)
+    mock_page.goto(f"{running_server}/memory_browser?tab=profile")
+    expect(_profile_stage(mock_page)).to_have_attribute("data-stage", "ask", timeout=10_000)
+    _open_profile_list(mock_page, "about_you")
+    why = _expand_profile_row(mock_page, "最近改喝燕麦拿铁").get_by_role("button", name="为什么这么记？")
+    why.click()
+    drawer = mock_page.locator("#memory-lineage-drawer")
+    expect(drawer.get_by_role("alert")).to_contain_text("暂时找不到这条记忆的来龙去脉")
+    drawer.get_by_role("button", name="重试").click()
+
+    titles = drawer.locator(".lineage-step h4")
+    expect(titles).to_have_text(["推测来自这几句聊天", "记下的那件事", "现在这条记忆"])
+    expect(drawer.locator(".lineage-step").nth(1).locator(".lineage-flag")).to_have_text("推测有关")
+    # read in the order it was said, with the day in front of each day's first line, hers in her own hand
+    talk = drawer.locator(".lineage-talk")
+    expect(talk.locator(".lineage-who")).to_have_text(["我", "测试猫娘", "我"])
+    expect(talk.locator(".lineage-talk-day")).to_have_text(["10月12日", "10月19日"])
+    expect(talk.locator(".lineage-words.nk-voice")).to_have_text(["改完对着镜子顺一遍，我陪你"])
+    # the long one shows two lines until the rest is asked for
+    words = talk.locator(".lineage-words").first
+    folded = words.bounding_box()["height"]
+    more = talk.get_by_role("button", name="看完整的这一句")
+    expect(talk.get_by_role("button")).to_have_count(1)
+    more.click()
+    expect(talk.get_by_role("button", name="收起")).to_have_attribute("aria-expanded", "true")
+    assert words.bounding_box()["height"] > folded
+    assert words.evaluate("node => node.scrollHeight <= node.clientHeight + 1")
+    # nothing can be forgotten that has no id, or that is put away already
+    expect(drawer.get_by_role("button", name="忘掉这条源头记忆")).to_have_count(0)
+    expect(drawer.locator(".lineage-fact.is-archived")).to_contain_text("10月11日 已归档")
+    now = drawer.locator(".lineage-step.is-now")
+    expect(now).to_contain_text("11月2日改过")
+    expect(now.locator(".lineage-before")).to_contain_text("以前喝冰美式")
+    mock_page.keyboard.press("Escape")
+    expect(drawer).to_be_hidden()
+    expect(why).to_be_focused()
+
+    # Nothing is known about where it came from: only the memory itself, and one line that says so.
+    why.click()
+    expect(titles).to_have_text(["现在这条记忆"])
+    expect(drawer.locator(".lineage-none")).to_contain_text("没找到它是从哪儿来的")
+
+
+@pytest.mark.frontend
+def test_memory_browser_lineage_forgets_one_source_at_a_time(
+    mock_page: Page, running_server: str, seed_memory_file,
+):
+    """While one source is being forgotten the others show that they cannot be pressed; another memory or another role starts unlocked."""
+    overview = _profile_overview(corrections=0, reflections=0, duplicates=0)
+    calls: list[tuple[str, dict]] = []
+    hold: dict = {"on": True}
+    _install_ready_memory_browser_routes(
+        mock_page, seed_memory_file, overview_data=overview,
+        recent_files=["recent_测试猫娘.json", "recent_备用猫娘.json"], current_catgirl="测试猫娘",
+    )
+    _install_profile_writes(mock_page, overview, calls, hold)
+    sources = [{"id": f"root_{i}", "text": f"源头 {i}", "created_at": "2026-10-16T09:06:00", "archived": False, "inferred": False} for i in (1, 2)]
+    stories: dict = {"on": False, "parked": []}
+
+    def tell(route):
+        if stories["on"]:
+            stories["parked"].append(route)
+        else:
+            story = _lineage_story(facts=sources)
+            if parse_qs(urlparse(route.request.url).query)["entry_id"] != ["prom_1"]:
+                story["target"].update(id="rel_1", entity="relationship", text="约定每周五晚上一起看电影")
+                story["steps"]["facts"] = [dict(sources[0], id="root_film", text="说好一起看电影")]
+            route.fulfill(json=story)
+
+    mock_page.route("**/api/memory/lineage/**", tell)
+    mock_page.goto(f"{running_server}/memory_browser?tab=profile")
+    expect(_profile_stage(mock_page)).to_have_attribute("data-stage", "clear", timeout=10_000)
+    drawer = mock_page.locator("#memory-lineage-drawer")
+    first, second = (drawer.locator(".lineage-fact", has_text=f"源头 {i}") for i in (1, 2))
+
+    def open_drawer() -> None:
+        _open_profile_list(mock_page, "about_you")
+        _expand_profile_row(mock_page, "最近改喝燕麦拿铁").get_by_role("button", name="为什么这么记？").click()
+        expect(drawer.locator(".lineage-fact")).to_have_count(2)
+
+    def forget(row) -> None:
+        row.get_by_role("button", name="忘掉这条源头记忆").click()
+        row.get_by_role("button", name="确认遗忘").click()
+
+    open_drawer()
+    # "forget" takes the place of the day: the row is as tall, and the words stand where they stood
+    ask = first.get_by_role("button", name="忘掉这条源头记忆")
+    mock_page.mouse.move(2, 2)
+    expect(ask).to_have_css("opacity", "0")
+    _settle_animations(drawer)
+    place = first.bounding_box()
+    first.hover()
+    expect(ask).to_have_css("opacity", "1")
+    expect(first.locator(".lineage-fact-when")).to_have_css("opacity", "0")
+    assert first.bounding_box() == place
+    # by keyboard it comes up as well
+    mock_page.mouse.move(2, 2)
+    expect(ask).to_have_css("opacity", "0")
+    mock_page.locator("#memory-lineage-drawer-close").focus()
+    mock_page.keyboard.press("Tab")
+    expect(ask).to_be_focused()
+    expect(ask).to_have_css("opacity", "1")
+
+    # the second one is asked about, then the first is forgotten: until that is through, nothing of the second can be pressed
+    second.get_by_role("button", name="忘掉这条源头记忆").click()
+    forget(first)
+    _wait_until_parked(mock_page, hold)
+    expect(first.get_by_role("button", name="确认遗忘")).to_have_attribute("aria-busy", "true")
+    expect(first.get_by_role("button", name="取消", exact=True)).to_be_disabled()
+    for name in ("取消", "确认遗忘"):
+        expect(second.get_by_role("button", name=name, exact=True)).to_be_disabled()
+
+    # Closed and opened again: not locked any more, and the second one goes out while the first has not come back.
+    mock_page.locator("#memory-lineage-drawer-close").click()
+    expect(drawer).to_be_hidden()
+    open_drawer()
+    expect(second.get_by_role("button", name="忘掉这条源头记忆")).to_be_enabled()
+    forget(second)
+    _wait_until_parked(mock_page, hold, 2)
+    assert [body["fact_id"] for _endpoint, body in calls] == ["root_1", "root_2"]
+    # the first coming back does not let go of the second one's lock
+    with mock_page.expect_response("**/api/memory/overview/**"):
+        hold["parked"].pop(0)()
+    mock_page.evaluate("() => new Promise(done => setTimeout(done, 150))")
+    expect(first.get_by_role("button", name="忘掉这条源头记忆")).to_be_disabled()
+
+    # Another role while one is on its way: her drawer starts unlocked too.
+    mock_page.locator("#memory-lineage-drawer-close").click()
+    _open_role_list(mock_page)
+    mock_page.locator("#memory-file-list .cat-btn", has_text="备用猫娘").click()
+    expect(mock_page.locator("#memory-compact-current-role-name")).to_have_text("备用猫娘")
+    expect(_profile_stage(mock_page)).to_have_attribute("data-stage", "clear", timeout=10_000)
+    open_drawer()
+    forget(first)
+    _wait_until_parked(mock_page, hold, 2)
+    assert calls[-1] == ("fact/archive", {"character_name": "备用猫娘", "fact_id": "root_1"})
+
+    # It goes through: the drawer reloads in place, the old rows standing until the new ones are in.
+    # They can be read meanwhile, not acted on: the first one is forgotten already.
+    sources.pop(0)
+    hold["on"] = False
+    stories["on"] = True
+    hold["parked"].pop()()
+    _wait_until_parked(mock_page, stories)
+    expect(drawer.locator(".lineage-fact")).to_have_count(2)
+    for button in drawer.locator(".lineage-fact button").all():
+        expect(button).to_be_disabled()
+    expect(drawer).to_be_focused()
+    stories["on"] = False
+    stories["parked"].pop().fulfill(json=_lineage_story(facts=sources))
+    expect(drawer.locator(".lineage-fact")).to_have_count(1)
+    expect(second.get_by_role("button", name="忘掉这条源头记忆")).to_be_enabled()
+    assert drawer.evaluate("node => node === document.activeElement || node.contains(document.activeElement)")
+
+    # Refused: the reason is said in the drawer, which lies over the page; once it is closed the page goes on saying it.
+    def refuse(route) -> None:
+        route.fulfill(status=500, json={"success": False, "error": "这条现在动不了"})
+
+    mock_page.route("**/api/memory/fact/archive", refuse)
+    forget(second)
+    said = mock_page.locator(".memory-profile-toast")
+    expect(said).to_have_count(1)
+    expect(drawer.locator(".memory-profile-toast.is-error")).to_have_text("这条现在动不了")
+    expect(said).to_be_in_viewport(ratio=1)
+    mock_page.locator("#memory-lineage-drawer-close").click()
+    expect(drawer.locator(".memory-profile-toast")).to_have_count(0)
+    expect(said).to_have_text("这条现在动不了")
+    mock_page.unroute("**/api/memory/fact/archive", refuse)
+    _expand_profile_row(mock_page, "最近改喝燕麦拿铁").get_by_role("button", name="为什么这么记？").click()
+    expect(drawer.locator(".lineage-fact")).to_have_count(1)
+
+    # Closed while one is on its way: it still goes through, and the drawer does not open itself again.
+    hold["on"] = True
+    parked = len(hold["parked"])
+    forget(second)
+    _wait_until_parked(mock_page, hold, parked + 1)
+    mock_page.keyboard.press("Escape")
+    expect(drawer).to_be_hidden()
+    with mock_page.expect_response("**/api/memory/overview/**"):
+        hold["parked"].pop()()
+    mock_page.evaluate("() => new Promise(done => setTimeout(done, 150))")
+    expect(drawer).to_be_hidden()
+
+    # What comes of it is not said in the drawer of another memory, where it would read as if it were about that one.
+    open_story = lambda row: row.get_by_role("button", name="为什么这么记？").click()  # noqa: E731
+    open_story(_expand_profile_row(mock_page, "最近改喝燕麦拿铁"))
+    expect(drawer.locator(".lineage-fact")).to_have_count(1)
+    parked = len(hold["parked"])
+    forget(second)
+    _wait_until_parked(mock_page, hold, parked + 1)
+    mock_page.locator("#memory-lineage-drawer-close").click()
+    _open_profile_list(mock_page, "relationship")
+    open_story(_expand_profile_row(mock_page, "约定每周五晚上一起看电影"))
+    expect(drawer.locator(".lineage-fact")).to_have_count(1)
+    expect(drawer.locator(".lineage-fact")).to_contain_text("说好一起看电影")
+    # the same words were said a moment ago: wait until they are gone, so that the next ones come from this answer
+    said = mock_page.locator("#memory-profile-toast-slot .memory-profile-toast")
+    expect(said).to_have_count(0)
+    with mock_page.expect_response("**/api/memory/overview/**"):
+        hold["parked"].pop()()
+    expect(said).to_have_text("已忘掉源头事件，避免再次总结出相同误解")
+    expect(drawer).to_be_visible()
+    expect(drawer.locator(".memory-profile-toast")).to_have_count(0)
 
 
 @pytest.mark.frontend
@@ -12532,26 +14488,33 @@ def test_memory_browser_phase3_vault_snapshots_and_keepsake_export(
     # Open Memory Vault, create a snapshot, and restore an existing one via 2-step inline confirm
     _open_side_window(mock_page, "vault")
     vault = mock_page.locator("#memory-vault-section")
-    expect(mock_page.locator("#memory-side-title")).to_contain_text("(1)")
+    expect(mock_page.locator("#memory-side-title")).to_have_text("记忆保险箱 1")
     mock_page.locator("#memory-snapshot-label-input").fill("我的安全点")
     mock_page.locator("#memory-snapshot-create-btn").click()
     mock_page.wait_for_timeout(150)
     assert "我的安全点" in created_labels
 
-    vault.get_by_role("button", name="恢复至此").first.click()
-    vault.get_by_role("button", name="确认恢复").click()
-    mock_page.wait_for_timeout(150)
-    assert "snap_20261121_090000_abc123" in restored_ids
+    row = _open_vault_row(mock_page, "大整理前备份")
+    row.get_by_role("button", name="恢复至此").click()
+    expect(row).to_contain_text("现在的记忆会先自动留一份")
+    assert restored_ids == []
+    row.get_by_role("button", name="确认恢复").click()
+    expect(mock_page.locator("#memory-side-toast-slot")).to_contain_text("已恢复记忆安全点")
+    assert restored_ids == ["snap_20261121_090000_abc123"]
+    # the row that was pressed has the focus again, folded up as it was
+    expect(row.locator(".memory-vault-save")).to_be_focused()
+    expect(vault.get_by_role("button", name="确认恢复")).to_have_count(0)
 
 
 @pytest.mark.frontend
 def test_memory_browser_vault_deletes_one_backup_after_confirming(
     mock_page: Page, running_server: str, seed_memory_file,
 ):
-    """Delete sits in each row's menu, asks first, reports why it failed, and can be retried."""
+    """Delete is there once a row is opened, asks first, reports why it failed, and can be retried."""
     _install_ready_memory_browser_routes(mock_page, seed_memory_file)
+    _freeze_profile_today(mock_page)
     backups = [
-        {"snapshot_id": "manual_one", "label": "整理前的手动安全点", "reason": "manual"},
+        {"snapshot_id": "manual_one", "label": "整理前的手动安全点", "reason": "manual", "created_at": "2026-12-06T21:30:00"},
         {"snapshot_id": "auto_one", "label": "Auto backup", "reason": "pre_restore", "created_at": "2026-12-05T10:15:00"},
     ]
     delete_calls: list[str] = []
@@ -12574,43 +14537,63 @@ def test_memory_browser_vault_deletes_one_backup_after_confirming(
     _open_side_window(mock_page, "vault")
     panel = mock_page.locator("#memory-side-panel")
     manual = panel.locator(".memory-vault-row").filter(has_text="整理前的手动安全点")
-    automatic = panel.locator(".memory-vault-row").filter(has_text="恢复前自动备份 · 2026-12-05 10:15")
-    # Automatic backups carry a machine-made label; their kind and time say more
-    expect(automatic.locator(".memory-vault-label")).to_have_text("恢复前自动备份 · 2026-12-05 10:15")
+    automatic = panel.locator(".memory-vault-row").filter(has_text="恢复前自动备份")
+    # Automatic backups carry a machine-made label; their kind and time say more. No machine names anywhere.
+    expect(automatic.locator(".memory-vault-label")).to_have_text("恢复前自动备份")
+    expect(automatic.locator(".memory-vault-when")).to_contain_text("12月5日 10:15")
+    expect(panel).not_to_contain_text("auto_one")
+    expect(panel).not_to_contain_text("Auto backup")
+    # what kind a named one is, is said by its star to those who cannot see it
+    expect(manual.get_by_role("img", name="手动备份")).to_have_count(1)
     focus_inside = "node => node === document.activeElement || node.contains(document.activeElement)"
 
-    def ask_to_delete(row):
-        expect(row.get_by_role("button", name="删除", exact=True)).to_have_count(0)
-        row.get_by_role("button", name="更多操作").click()
-        row.get_by_role("button", name="删除", exact=True).click()
-        expect(row.get_by_role("button", name="确认删除")).to_be_focused()
-        expect(row).to_contain_text("这条备份将无法用于恢复")
+    # Folded, a row is one button and offers nothing else; only one is open at a time.
+    expect(manual.get_by_role("button")).to_have_count(1)
+    _open_vault_row(mock_page, "整理前的手动安全点")
+    _open_vault_row(mock_page, "恢复前自动备份")
+    expect(manual.get_by_role("button")).to_have_count(1)
 
-    ask_to_delete(manual)
+    def ask_to_delete(row, text):
+        _open_vault_row(mock_page, text)
+        row.get_by_role("button", name="删除", exact=True).click()
+        expect(row.get_by_role("button", name="取消", exact=True)).to_be_focused()
+        expect(row).to_contain_text("删掉这个安全点？")
+        expect(row).to_contain_text("删了以后就不能再恢复到这里")
+
+    ask_to_delete(manual, "整理前的手动安全点")
     expect(automatic.get_by_role("button", name="确认删除")).to_have_count(0)
-    manual.get_by_role("button", name="取消").click()
-    expect(manual.get_by_role("button", name="恢复至此")).to_be_focused()
+    manual.get_by_role("button", name="取消", exact=True).click()
+    expect(manual.get_by_role("button", name="删除", exact=True)).to_be_focused()
+    # Escape takes the question back and leaves the side window open; a double click on "delete" deletes nothing
+    ask_to_delete(manual, "整理前的手动安全点")
+    mock_page.keyboard.press("Escape")
+    expect(panel).to_be_visible()
+    expect(manual.get_by_role("button", name="删除", exact=True)).to_be_focused()
+    manual.get_by_role("button", name="删除", exact=True).dblclick()
+    mock_page.wait_for_timeout(150)
     assert delete_calls == []
 
     # A cleanup that stopped halfway leaves a row that can only be deleted again
-    ask_to_delete(manual)
     manual.get_by_role("button", name="确认删除").click()
     retry = manual.get_by_role("button", name="重试", exact=True)
     expect(retry).to_be_enabled()
+    expect(retry).to_be_focused()
     expect(manual).to_contain_text("删除备份失败")
-    expect(manual.get_by_role("button", name="恢复至此")).to_have_count(0)
-    assert panel.evaluate(focus_inside)
+    expect(manual.get_by_role("button")).to_have_count(1)
     retry.click()
     expect(manual).to_have_count(0)
     expect(panel.locator("#memory-side-toast-slot")).to_contain_text("已删除备份")
-    assert panel.evaluate(focus_inside)
+    # the row next to it takes the focus
+    expect(automatic.locator(".memory-vault-save")).to_be_focused()
 
-    ask_to_delete(automatic)
+    ask_to_delete(automatic, "恢复前自动备份")
     automatic.get_by_role("button", name="确认删除").click()
     expect(automatic).to_contain_text("上一次恢复还没做完")
-    ask_to_delete(automatic)
+    assert panel.evaluate(focus_inside)
+    ask_to_delete(automatic, "恢复前自动备份")
     automatic.get_by_role("button", name="确认删除").click()
     expect(panel).to_contain_text("还没有安全点")
+    expect(panel.locator("#memory-snapshot-label-input")).to_be_focused()
     assert delete_calls == ["manual_one", "manual_one", "auto_one", "auto_one"]
 
     # The note about it outlives the side window, on whichever tab is in front
@@ -12619,6 +14602,164 @@ def test_memory_browser_vault_deletes_one_backup_after_confirming(
     mock_page.locator("#memory-vault-trigger").click()
     expect(mock_page.locator("#memory-side-panel")).to_be_hidden()
     expect(mock_page.locator("#memory-recent-toast-slot")).to_contain_text("已删除备份")
+
+
+@pytest.mark.frontend
+def test_memory_browser_vault_remembers_why_each_backup_could_not_be_deleted(
+    mock_page: Page, running_server: str, seed_memory_file,
+):
+    """The reason stays with its backup: another row opened meanwhile, or failing as well, does not take it away."""
+    _install_ready_memory_browser_routes(mock_page, seed_memory_file)
+    backups = [
+        {"snapshot_id": f"snap_{i}", "label": f"第 {i} 份", "reason": "manual", "created_at": f"2026-12-0{i}T09:00:00"} for i in (1, 2)
+    ]
+    deletes: list = []
+    mock_page.route("**/api/memory/snapshots/*", lambda route: route.fulfill(json={"success": True, "snapshots": backups}))
+    mock_page.route("**/api/memory/snapshots/delete/**", lambda route: deletes.append(route))
+    mock_page.goto(f"{running_server}/memory_browser", wait_until="networkidle")
+    _open_side_window(mock_page, "vault")
+    first, second = (mock_page.locator("#memory-vault-section .memory-vault-row").filter(has_text=f"第 {i} 份") for i in (1, 2))
+    in_use = "上一次恢复还没做完，还要用到这份备份，暂时不能删"
+
+    def delete(row, text: str) -> None:
+        _open_vault_row(mock_page, text)
+        row.get_by_role("button", name="删除", exact=True).click()
+        row.get_by_role("button", name="确认删除").click()
+        _wait_until_parked(mock_page, {"parked": deletes})
+        expect(row.locator(".memory-vault-failed")).to_have_count(0)
+
+    delete(first, "第 1 份")
+    _open_vault_row(mock_page, "第 2 份")
+    deletes.pop().fulfill(status=409, json={"success": False, "error": "snapshot_in_use"})
+    expect(first.locator(".memory-vault-save")).to_have_attribute("aria-expanded", "false")
+    expect(second.get_by_role("button", name="删除", exact=True)).to_be_enabled()
+    expect(second.locator(".memory-vault-failed")).to_have_count(0)
+    _open_vault_row(mock_page, "第 1 份")
+    expect(first.locator(".memory-vault-failed")).to_have_text(in_use)
+
+    delete(second, "第 2 份")
+    deletes.pop().fulfill(status=500, json={"success": False, "error": "disk is busy"})
+    expect(second.locator(".memory-vault-failed")).to_have_text("删除备份失败，请重试")
+    _open_vault_row(mock_page, "第 1 份")
+    expect(first.locator(".memory-vault-failed")).to_have_text(in_use)
+    # asking and thinking better of it leaves it there; deleting it once more takes it away
+    first.get_by_role("button", name="删除", exact=True).click()
+    first.get_by_role("button", name="取消", exact=True).click()
+    expect(first.locator(".memory-vault-failed")).to_have_text(in_use)
+    delete(first, "第 1 份")
+    backups.pop(0)
+    deletes.pop().fulfill(json={"success": True, "deleted": True})
+    expect(first).to_have_count(0)
+    _open_vault_row(mock_page, "第 2 份")
+    expect(second.locator(".memory-vault-failed")).to_have_text("删除备份失败，请重试")
+
+
+@pytest.mark.frontend
+def test_memory_browser_vault_retry_of_the_role_before_leaves_the_focus_alone(
+    mock_page: Page, running_server: str, seed_memory_file,
+):
+    _install_ready_memory_browser_routes(
+        mock_page, seed_memory_file, recent_files=["recent_测试猫娘.json", "recent_备用猫娘.json"], current_catgirl="测试猫娘",
+    )
+    reads: dict = {"on": False, "parked": []}
+
+    def read(route):
+        if reads["on"]:
+            reads["parked"].append(route)
+        else:
+            route.fulfill(status=500, json={"success": False})
+
+    mock_page.route("**/api/memory/snapshots/*", read)
+    mock_page.goto(f"{running_server}/memory_browser", wait_until="networkidle")
+    _open_side_window(mock_page, "vault")
+    retry = mock_page.locator("#memory-vault-section").get_by_role("button", name="重试")
+    retry.focus()
+    reads["on"] = True
+    mock_page.keyboard.press("Enter")
+    _wait_until_parked(mock_page, reads)
+    before = reads["parked"].pop()
+
+    reads["on"] = False
+    _open_role_list(mock_page)
+    mock_page.locator("#memory-file-list .cat-btn", has_text="备用猫娘").click()
+    expect(mock_page.locator("#memory-compact-current-role-name")).to_have_text("备用猫娘")
+    expect(retry).to_be_visible()
+    retry.focus()
+    reads["on"] = True
+    mock_page.keyboard.press("Enter")
+    _wait_until_parked(mock_page, reads)
+    expect(retry).to_have_count(0)
+    # the read of the role before comes in now: it is not the one that was just asked for
+    before.fulfill(status=500, json={"success": False})
+    mock_page.wait_for_timeout(200)
+    expect(mock_page.locator("#memory-snapshot-label-input")).not_to_be_focused()
+    reads["parked"].pop().fulfill(status=500, json={"success": False})
+    expect(retry).to_be_focused()
+
+
+@pytest.mark.frontend
+def test_memory_browser_vault_keeps_its_place_while_it_works_and_says_when_it_cannot_be_read(
+    mock_page: Page, running_server: str, seed_memory_file,
+):
+    """Everything in the vault is locked while it works; a list that cannot be read is an error with a retry, not "none yet"; Enter creates."""
+    _install_ready_memory_browser_routes(mock_page, seed_memory_file)
+    mock_page.emulate_media(reduced_motion="reduce")
+    listing = {"mode": "fail"}
+    created: list = []
+    restores: list = []
+    backups = [
+        {"snapshot_id": f"snap_{i}", "label": f"第 {i} 份", "reason": "manual", "created_at": f"2026-12-0{i}T09:00:00"} for i in range(1, 8)
+    ]
+
+    def handle_list(route):
+        if listing["mode"] == "fail":
+            route.fulfill(status=500, json={"success": False})
+        else:
+            route.fulfill(json={"success": True, "snapshots": backups, "max_keep": {"manual": 10, "auto": 3}})
+
+    mock_page.route("**/api/memory/snapshots/*", handle_list)
+    mock_page.route("**/api/memory/snapshots/create/**", lambda route: created.append(route))
+    mock_page.route("**/api/memory/snapshots/restore/**", lambda route: restores.append(route))
+    mock_page.set_viewport_size({"width": 1000, "height": 600})
+    mock_page.goto(f"{running_server}/memory_browser", wait_until="networkidle")
+    _open_side_window(mock_page, "vault")
+    vault = mock_page.locator("#memory-vault-section")
+    expect(vault.get_by_role("alert")).to_contain_text("安全点没能读出来")
+    expect(vault).not_to_contain_text("还没有安全点")
+    listing["mode"] = "serve"
+    vault.get_by_role("button", name="重试").click()
+    rows = vault.locator(".memory-vault-row")
+    expect(rows).to_have_count(7)
+    expect(vault).to_contain_text("手动的留最近 10 份，自动的留最近 3 份")
+
+    # Enter in the name field keeps a copy; what is typed while that is on its way stays.
+    label = mock_page.locator("#memory-snapshot-label-input")
+    label.fill("搬家前")
+    label.press("Enter")
+    _wait_until_parked(mock_page, {"parked": created})
+    assert _request_json(created[0]) == {"label": "搬家前", "reason": "manual"}
+    expect(mock_page.locator("#memory-snapshot-create-btn")).to_be_disabled()
+    label.fill("下一个名字")
+    created[0].fulfill(json={"success": True})
+    expect(mock_page.locator("#memory-side-toast-slot")).to_contain_text("已创建记忆安全点")
+    expect(label).to_have_value("下一个名字")
+    expect(label).to_be_focused()
+
+    # The last row sits below the fold: opening it and asking brings the question into sight.
+    row = _open_vault_row(mock_page, "第 7 份")
+    row.get_by_role("button", name="恢复至此").click()
+    confirm = row.get_by_role("button", name="确认恢复")
+    side = mock_page.locator("#memory-side-panel").bounding_box()
+    box = confirm.bounding_box()
+    assert side["y"] < box["y"] and box["y"] + box["height"] <= side["y"] + side["height"], (side, box)
+    confirm.click()
+    _wait_until_parked(mock_page, {"parked": restores})
+    busy = row.get_by_role("button", name="恢复中...")
+    expect(busy).to_have_attribute("aria-busy", "true")
+    expect(vault.locator("button:not([disabled]):not(.memory-vault-save)")).to_have_count(0)
+    restores[0].fulfill(status=500, json={"success": False, "error": "这份备份读不出来"})
+    expect(mock_page.locator("#memory-side-toast-slot")).to_contain_text("这份备份读不出来")
+    expect(row.locator(".memory-vault-save")).to_be_focused()
 
 
 @pytest.mark.frontend
@@ -12714,6 +14855,8 @@ def test_memory_browser_phase3_developer_mode_unlocks_dag_and_deep_conflicts(
     expect(mock_page.locator("#memory-dag-host svg.memory-dag-svg")).to_be_visible(timeout=5_000)
     expect(mock_page.locator("#memory-dag-toggle-btn")).to_have_text("收起 5 泳道因果图")
     expect(mock_page.locator("#memory-dag-host .memory-dag-node")).to_have_count(4)
+    # whose a node is reads as "you" and her name, never as the words the data uses for them
+    expect(mock_page.locator("#memory-dag-host .memory-dag-node-meta")).to_have_text(["你", "你 · absorbed", "你 · promoted", "你 · pinned"])
     # The graph is wider than the column: it scrolls sideways in its own box, the page does not.
     sizes = mock_page.evaluate(
         """() => { const box = document.querySelector('#memory-dag-host .memory-dag-scroll');
@@ -12722,7 +14865,14 @@ def test_memory_browser_phase3_developer_mode_unlocks_dag_and_deep_conflicts(
     )
     assert sizes == [True, 0]
     mock_page.locator("#memory-dag-host .memory-dag-node[data-dag-node-id='persona:p1']").click()
-    expect(mock_page.locator("#memory-dag-host .memory-dag-inspector")).to_contain_text("最近改喝燕麦拿铁")
+    inspector = mock_page.locator("#memory-dag-host .memory-dag-inspector")
+    expect(inspector.locator(".memory-dag-inspector-kind")).to_have_text("长期人设")
+    expect(inspector.locator(".memory-dag-inspector-text")).to_have_text("最近改喝燕麦拿铁")
+    mock_page.mouse.move(2, 2)
+    _assert_looks_like_library(mock_page, "#memory-dag-host .memory-dag-inspector > button", "nk-btn nk-btn--secondary nk-btn--sm")
+    # the graph brings no colours of its own: the marks of the five lanes are painted by the stylesheet
+    expect(mock_page.locator("#memory-dag-host .memory-dag-node-mark").first).to_have_css("fill", _library_color(mock_page, "--nk-primary"))
+    expect(mock_page.locator("#memory-dag-host [fill]")).to_have_count(0)
 
     # The same role picked again is a refresh: both were worked out from the old memories, so both go,
     # the report stays open, and the graph is fetched anew when it is asked for.
@@ -12740,12 +14890,12 @@ def test_memory_browser_phase3_developer_mode_unlocks_dag_and_deep_conflicts(
 
 
 @pytest.mark.frontend
-def test_memory_browser_history_tab_search_context_and_focus_restore(
+def test_memory_browser_history_tab_lazy_load_search_and_retry(
     mock_page: Page,
     running_server: str,
     seed_memory_file,
 ):
-    """History tab lazy-loads on activation, guards markup, continues empty scans, retries errors, and restores context focus."""
+    """History tab lazy-loads on activation, guards markup, continues empty scans, retries errors, and keeps its settings."""
     _install_ready_memory_browser_routes(mock_page, seed_memory_file)
     _serve_handwriting_font(mock_page)
     requests_seen: list[dict[str, str]] = []
@@ -12778,7 +14928,7 @@ def test_memory_browser_history_tab_search_context_and_focus_restore(
                 content_type="application/json",
                 json={
                     "messages": [
-                        {"id": 100, "session": "s1", "role": "user", "text": "前一句问候", "time": "2026-11-02 09:00:00"},
+                        {"id": 100, "session": "s1", "role": "user", "text": "今天想听音乐", "time": "2026-11-02 09:00:00"},
                         {"id": 101, "session": "s1", "role": "assistant", "text": "聊到音乐 <img src=x onerror=window.__xss=1>", "time": "2026-11-02 09:01:00"},
                         {"id": 102, "session": "s1", "role": "user", "text": "后一句回复", "time": "2026-11-02 09:02:00"},
                     ],
@@ -12843,67 +14993,82 @@ def test_memory_browser_history_tab_search_context_and_focus_restore(
 
     mock_page.locator("#memory-tab-history").click()
     expect(mock_page.locator("#memory-tab-history")).to_have_attribute("aria-selected", "true")
-    expect(mock_page.locator("#memory-history-character-select option")).to_have_count(2, timeout=5_000)
-    rows = mock_page.locator("#memory-history-items .chat-archive-row")
+    rows = mock_page.locator("#memory-history-items .history-row")
     expect(rows).to_have_count(2, timeout=5_000)
+    assert len(char_requests_seen) == 1
     # Raw markup stays inert text, never parsed as HTML.
     expect(mock_page.locator("#memory-history-items img")).to_have_count(0)
     assert mock_page.evaluate("() => Boolean(window.__xss)") is False
-    expect(rows.first.locator(".chat-archive-text")).to_contain_text("<img src=x")
+    # within a day from early to late, whatever order the answer came in
+    assert rows.evaluate_all("nodes => nodes.map(node => node.dataset.historyId)") == ["100", "101"]
+    expect(rows.last.locator(".history-text")).to_contain_text("<img src=x")
 
-    # Search highlights literal hits and never persists query into localStorage.
+    # Order and clocks live in the small menu and are remembered on this device.
+    mock_page.locator("#memory-history-more-btn").click()
+    mock_page.locator("#memory-history-order-select").click()
+    mock_page.locator(".nk-select__option", has_text="最早在前").click()
+    mock_page.locator("#memory-history-show-time-checkbox").uncheck()
+    expect(mock_page.locator("#memory-history-items .history-time").first).to_be_hidden()
+    mock_page.keyboard.press("Escape")
+    expect(mock_page.locator("#memory-history-menu")).to_be_hidden()
+    expect(mock_page.locator("#memory-history-more-btn")).to_be_focused()
+    assert requests_seen[-1]["order"] == "asc"
+
+    # Search highlights literal hits and never persists the query into localStorage.
     mock_page.locator("#memory-history-search-input").fill("音乐")
     mock_page.locator("#memory-history-search-btn").click()
-    expect(mock_page.locator("#memory-history-items mark")).to_have_count(2, timeout=5_000)
-    mock_page.locator("#memory-history-order-select").select_option("asc")
-    mock_page.locator("#memory-history-show-time-checkbox").uncheck()
-    expect(mock_page.locator("#memory-history-items .chat-archive-time")).to_have_count(0)
+    hits = mock_page.locator("#memory-history-hits .history-hit")
+    expect(hits).to_have_count(2, timeout=5_000)
+    expect(mock_page.locator("#memory-history-hits mark")).to_have_count(2)
+    expect(mock_page.locator("#memory-history-hits img")).to_have_count(0)
     stored_prefs = mock_page.evaluate("() => window.localStorage.getItem('neko.memoryBrowser.historyPrefs')")
     assert stored_prefs is not None
     assert json.loads(stored_prefs) == {"order": "asc", "times": False}
     assert "音乐" not in stored_prefs
 
-    # Open context view, confirm anchor highlight and focus on Back, then return without re-fetching list.
+    # The first hit brings its context along; picking another one costs one request and leaves the list alone.
+    context = mock_page.locator("#memory-history-context-items")
+    expect(context.locator(".history-row.is-hit")).to_have_attribute("data-history-id", "101", timeout=5_000)
     before_context_count = len(requests_seen)
-    mock_page.locator("#memory-history-items [data-history-id='101'] .chat-archive-context-btn").click()
-    expect(mock_page.locator("#memory-history-context-view")).to_be_visible(timeout=5_000)
-    expect(mock_page.locator("#memory-history-list-view")).to_be_hidden()
-    expect(mock_page.locator("#memory-history-context-items .chat-archive-row.is-anchor")).to_have_attribute(
-        "data-history-id", "101"
-    )
-    assert mock_page.evaluate("() => document.activeElement && document.activeElement.id") == "memory-history-context-back-btn"
-    assert len(requests_seen) == before_context_count + 1
-
-    mock_page.locator("#memory-history-context-back-btn").click()
-    expect(mock_page.locator("#memory-history-list-view")).to_be_visible()
-    expect(mock_page.locator("#memory-history-context-view")).to_be_hidden()
-    assert len(requests_seen) == before_context_count + 1
-    assert mock_page.evaluate(
-        "() => document.activeElement && document.activeElement.closest('[data-history-id]')?.getAttribute('data-history-id')"
-    ) == "101"
+    hits.nth(1).click()
+    expect(context.locator(".history-row.is-hit")).to_have_attribute("data-history-id", "100")
+    expect(hits).to_have_count(2)
+    assert [query.get("anchor") for query in requests_seen[before_context_count:]] == ["100"]
+    # Escape from there puts the search away.
+    mock_page.keyboard.press("Escape")
+    expect(hits).to_have_count(0)
+    expect(rows).to_have_count(2)
 
     # Empty 5,000-row scan batch continues automatically until a hit arrives.
     mock_page.locator("#memory-history-search-input").fill("emptybatch")
     mock_page.locator("#memory-history-search-btn").click()
-    expect(mock_page.locator("#memory-history-items [data-history-id='12']")).to_be_visible(timeout=5_000)
+    expect(mock_page.locator("#memory-history-hits [data-hit-id='12']")).to_be_visible(timeout=5_000)
 
-    # Clear search restores full feed before exercising error + retry recovery.
+    # Clear search restores the days before exercising error + retry recovery.
     mock_page.locator("#memory-history-clear-search-btn").click()
-    expect(mock_page.locator("#memory-history-items .chat-archive-row")).to_have_count(2, timeout=5_000)
+    expect(rows).to_have_count(2, timeout=5_000)
 
-    # Error state offers inline retry and recovers.
+    # Error state offers inline retry and recovers; the focus follows to the retry button and on to the days.
     fail_once["armed"] = True
-    mock_page.locator("#memory-history-role-select").select_option("user")
-    alert = mock_page.locator("#memory-history-status [role='alert']")
+    mock_page.locator("#memory-history-more-btn").click()
+    mock_page.locator("#memory-history-role-select").click()
+    mock_page.locator(".nk-select__option", has_text=re.compile("^你$")).click()
+    mock_page.keyboard.press("Escape")
+    alert = mock_page.locator("#memory-history-note [role='alert']")
     expect(alert).to_be_visible(timeout=5_000)
-    alert.get_by_role("button").click()
-    expect(mock_page.locator("#memory-history-items .chat-archive-row")).to_have_count(2, timeout=5_000)
+    alert.get_by_role("button").focus()
+    mock_page.keyboard.press("Enter")
+    # the days of before are still in the page behind the message, so the message has to go first
+    expect(alert).to_have_count(0, timeout=5_000)
+    expect(rows).to_have_count(2)
+    expect(mock_page.locator("#memory-history-items")).to_be_focused()
+    assert requests_seen[-1]["role"] == "user"
 
     # Dark theme + narrow viewport check with zero console errors.
     mock_page.evaluate("() => document.documentElement.setAttribute('data-theme', 'dark')")
     mock_page.set_viewport_size({"width": 760, "height": 900})
     mock_page.wait_for_timeout(120)
-    expect(mock_page.locator("#memory-history-items .chat-archive-row").first).to_be_visible()
+    expect(mock_page.locator("#memory-history-items .history-row").first).to_be_visible()
     assert console_errors == []
 
 
@@ -12983,43 +15148,1299 @@ def test_memory_browser_history_tab_end_to_end_real_sqlite_archive(
     mock_page.goto(f"{running_server}/memory_browser?tab=history")
 
     expect(mock_page.locator("#memory-tab-history")).to_have_attribute("aria-selected", "true", timeout=10_000)
-    items = mock_page.locator("#memory-history-items .chat-archive-row")
+    items = mock_page.locator("#memory-history-items .history-row")
     expect(items).to_have_count(4, timeout=10_000)
+    # the latest day first, each day from early to late
+    assert items.evaluate_all("nodes => nodes.map(node => node.dataset.historyId)") == ["3", "4", "1", "2"]
     expect(mock_page.locator("#memory-history-items")).not_to_contain_text("SECRET_ACTION_NOTE")
     expect(mock_page.locator("#memory-history-items [data-history-id='2']")).to_contain_text("星空真漂亮")
-    # Microseconds are stripped from displayed timestamps.
-    expect(mock_page.locator("#memory-history-items [data-history-id='1'] .chat-archive-time")).to_have_text(
-        "2026-11-10 21:00:00"
-    )
+    # The clock is enough inside a day; the full time, without its microseconds, is on hover.
+    clock = mock_page.locator("#memory-history-items [data-history-id='1'] .history-time")
+    expect(clock).to_have_text("21:00")
+    expect(clock).to_have_attribute("title", "2026-11-10 21:00:00")
 
-    # Casefold search highlights Unicode expansions such as STRASSE -> Straße in list and context views.
+    # Casefold search highlights Unicode expansions such as STRASSE -> Straße in the list and in the context.
     mock_page.locator("#memory-history-search-input").fill("STRASSE")
     mock_page.locator("#memory-history-search-btn").click()
-    expect(items).to_have_count(1, timeout=5_000)
-    expect(mock_page.locator("#memory-history-items mark")).to_have_text("Straße")
-    mock_page.locator("#memory-history-items [data-history-id='4'] .chat-archive-context-btn").click()
+    expect(mock_page.locator("#memory-history-hits .history-hit")).to_have_count(1, timeout=5_000)
+    expect(mock_page.locator("#memory-history-hits mark")).to_have_text("Straße")
     expect(mock_page.locator("#memory-history-context-items mark")).to_have_text("Straße", timeout=5_000)
-    mock_page.locator("#memory-history-context-back-btn").click()
     mock_page.locator("#memory-history-clear-search-btn").click()
     expect(items).to_have_count(4, timeout=5_000)
 
-    mock_page.locator("#memory-history-date-input").fill("2026-11-10")
-    expect(items).to_have_count(2, timeout=5_000)
-    mock_page.locator("#memory-history-all-dates-btn").click()
-    expect(items).to_have_count(4, timeout=5_000)
-
-    mock_page.locator("#memory-history-items [data-history-id='2'] .chat-archive-context-btn").click()
-    ctx_rows = mock_page.locator("#memory-history-context-items .chat-archive-row")
+    # one of two lines: the context stops at the sitting, the line that was found is marked
+    mock_page.locator("#memory-history-search-input").fill("星空真漂亮")
+    mock_page.keyboard.press("Enter")
+    ctx_rows = mock_page.locator("#memory-history-context-items .history-row")
     expect(ctx_rows).to_have_count(2, timeout=5_000)
-    expect(mock_page.locator("#memory-history-context-items .is-anchor")).to_have_attribute("data-history-id", "2")
-    mock_page.keyboard.press("Escape")
-    expect(mock_page.locator("#memory-history-list-view")).to_be_visible()
+    expect(mock_page.locator("#memory-history-context-items .is-hit")).to_have_attribute("data-history-id", "2")
+    mock_page.locator("#memory-history-whole-day-btn").click()
+    expect(mock_page.locator("#memory-history-items [data-day='2026-11-10'] .history-row")).to_have_count(2)
+    expect(mock_page.locator("#memory-history-toc .history-day[aria-current='true']")).to_have_attribute("data-day", "2026-11-10")
 
     # Archive-only character without recent.json is selectable and readable without creating recent.json.
-    char_select = mock_page.locator("#memory-history-character-select")
-    expect(char_select.locator(f"option[value='{archive_only_name}']")).to_have_count(1, timeout=5_000)
-    char_select.select_option(archive_only_name)
+    mock_page.locator("#memory-history-more-btn").click()
+    mock_page.locator("#memory-history-character-select").click()
+    mock_page.locator(".nk-select__option", has_text=archive_only_name).click()
     expect(items).to_have_count(1, timeout=5_000)
     expect(items.first).to_contain_text("没有 recent 文件也能查看归档")
     assert not (archive_only_dir / "recent.json").exists()
     assert not (seed_memory_file.parent.parent / f"recent_{archive_only_name}.json").exists()
+
+
+# ── The recent tab: her memo on the left, the chat on the right ──
+
+RECENT_TALK = [
+    {"type": "system", "data": {"content": "先前对话的备忘录: 主要的一段。\n\n---\n\n更早的一段。"}},
+    {"type": "ai", "data": {"content": "[20261209 Wed 22:33] 那我们周五晚上八点。"}},
+    {"type": "human", "data": {"content": "早上好"}},
+    {"type": "ai", "data": {"content": "[20261210 Thu 08:35] 早呀！先吃点东西。"}},
+    {"type": "ai", "data": {"content": "[20261210 Thu 08:36] 围巾别忘了。"}},
+    {"type": "human", "data": {"content": "围上了"}},
+]
+
+
+def _open_recent_talk(page: Page, running_server: str, memory_file: Path, rows: list[dict] | None = None, **kwargs):
+    """Write these rows as the recent file, open the recent tab on them and return the live list of saved payloads."""
+    memory_file.write_text(json.dumps(RECENT_TALK if rows is None else rows, ensure_ascii=False), encoding="utf-8")
+    _install_ready_memory_browser_routes(page, memory_file, **kwargs)
+    saves: list[dict] = []
+
+    def save(route):
+        saves.append(_request_json(route))
+        route.fulfill(json={"success": True, "need_refresh": False, "fingerprint": f"fp{len(saves)}", "identity_token": "token"})
+
+    page.unroute("**/api/memory/recent_file/save")
+    page.route("**/api/memory/recent_file/save", save)
+    page.clock.set_fixed_time("2026-12-11T12:00:00")
+    page.goto(f"{running_server}/memory_browser?tab=recent")
+    expect(page.locator("#memory-recent-shell")).to_have_attribute("data-recent-state", "ready", timeout=10000)
+    return saves
+
+
+def _unsaved(page: Page, count: int) -> None:
+    status = page.locator("#memory-unsaved-status")
+    if count:
+        expect(status).to_have_text(f"有 {count} 处改动还没保存")
+        expect(page.locator("#save-memory-btn")).to_be_visible()
+    else:
+        expect(status).to_be_hidden()
+        expect(page.locator("#save-memory-btn")).to_be_hidden()
+    assert page.evaluate("window._memoryHasUnsavedChanges") is bool(count)
+
+
+def _has_focus(page: Page, selector: str) -> bool:
+    return page.evaluate("selector => document.activeElement.matches(selector)", selector)
+
+
+@pytest.mark.frontend
+def test_recent_chat_is_dated_grouped_and_opens_on_the_last_line(mock_page: Page, running_server: str, seed_memory_file: Path):
+    rows = RECENT_TALK + [
+        {"type": "human", "data": {"content": f"第 {i} 句，凑够一屏用的"}} for i in range(40)
+    ]
+    _open_recent_talk(mock_page, running_server, seed_memory_file, rows)
+    lines = mock_page.locator(RECENT_LINES)
+    expect(lines).to_have_count(45)
+    # it opens on the latest line, and the fade at the bottom is gone there
+    expect(lines.last).to_be_in_viewport()
+    expect(mock_page.locator("#memory-chat-edit")).to_have_class(re.compile(r"\bis-scrolled-to-end\b"))
+
+    # The days stand between the lines. A line of yours carries no time: the one she answers right away belongs to her day.
+    layout = mock_page.locator("#memory-chat-edit .recent-chat > *").evaluate_all(
+        "nodes => nodes.slice(0, 8).map(node => node.matches('h3') ? node.textContent"
+        " : node.dataset.role + (node.querySelector('.recent-face') ? ' face' : '') + ' ' + (node.querySelector('time')?.textContent ?? '-'))"
+    )
+    assert layout == ["12月9日 周三", "ai face 22:33", "12月10日 周四", "human -", "ai face 08:35", "ai 08:36", "human -", "human -"]
+    expect(mock_page.locator("#memory-recent-count")).to_have_text("对话 45 句")
+
+    # Reading further up and coming back from another tab stays where it was.
+    mock_page.evaluate("document.getElementById('memory-chat-edit').scrollTop = 200")
+    mock_page.locator("#memory-tab-history").click()
+    mock_page.locator("#memory-tab-recent").click()
+    assert mock_page.evaluate("document.getElementById('memory-chat-edit').scrollTop") == 200
+
+
+@pytest.mark.frontend
+def test_recent_line_actions_follow_the_pointer_and_the_keyboard(mock_page: Page, running_server: str, seed_memory_file: Path):
+    _open_recent_talk(mock_page, running_server, seed_memory_file)
+    lines = mock_page.locator(RECENT_LINES)
+    first, second = lines.nth(0), lines.nth(1)
+    expect(first.locator(".delete-btn")).to_be_hidden()
+    first.hover()
+    expect(first.locator(".edit-btn")).to_be_visible()
+    expect(first.locator(".delete-btn")).to_be_visible()
+    expect(second.locator(".delete-btn")).to_be_hidden()
+    mock_page.mouse.move(2, 2)
+    expect(first.locator(".delete-btn")).to_be_hidden()
+
+    # By keyboard: the line itself, then its two actions, in that order on both sides of the chat.
+    second.locator(".chat-bubble").focus()
+    mock_page.keyboard.press("Tab")
+    assert _has_focus(mock_page, ".chat-item[data-role='human'] .edit-btn")
+    expect(second.locator(".delete-btn")).to_be_visible()
+    mock_page.keyboard.press("Tab")
+    mock_page.keyboard.press("Enter")
+    expect(lines).to_have_count(4)
+    # the button went away with its line: the focus is on the line that took its place
+    expect(lines.nth(1).locator(".chat-bubble")).to_be_focused()
+    expect(lines.nth(1)).to_contain_text("早呀！先吃点东西。")
+    _unsaved(mock_page, 1)
+
+
+@pytest.mark.frontend
+def test_recent_line_is_edited_in_place_and_the_count_is_exact(mock_page: Page, running_server: str, seed_memory_file: Path):
+    saves = _open_recent_talk(mock_page, running_server, seed_memory_file)
+    lines = mock_page.locator(RECENT_LINES)
+    hers = lines.nth(2)
+    box = mock_page.locator(".chat-bubble-inline-input")
+    _unsaved(mock_page, 0)
+
+    # Typing is already a change: nothing has been confirmed yet, and leaving would ask.
+    hers.locator(".chat-bubble").focus()
+    mock_page.keyboard.press("Enter")
+    expect(box).to_be_focused()
+    expect(box).to_have_value("早呀！先吃点东西。")
+    box.press_sequentially("再出门")
+    _unsaved(mock_page, 1)
+    # Escape puts the line back as it was, and back where the keyboard was
+    mock_page.keyboard.press("Escape")
+    expect(hers.locator(".chat-bubble")).to_have_text("早呀！先吃点东西。")
+    expect(hers.locator(".chat-bubble")).to_be_focused()
+    _unsaved(mock_page, 0)
+
+    # Emptied is not changed; the buttons under the box work with a pointer (pressing them does not close the box first).
+    _line_action(mock_page, hers, "edit-btn").click()
+    box.fill("   ")
+    _unsaved(mock_page, 0)
+    box.fill("早呀，改过了")
+    mock_page.locator(".recent-edit").get_by_role("button", name="改好了").click()
+    expect(box).to_have_count(0)
+    expect(hers).to_have_class(re.compile(r"\bis-changed\b"))
+    expect(hers.locator(".recent-changed")).to_be_visible()
+    # A click elsewhere keeps what was typed, and lands where it was aimed although the box under it folds away.
+    lines.nth(1).locator(".chat-bubble").dblclick()
+    box.fill("早上好呀")
+    _line_action(mock_page, lines.nth(4), "delete-btn").click()
+    expect(lines).to_have_count(4)
+    expect(lines.nth(1).locator(".chat-bubble")).to_have_text("早上好呀")
+    _edit_memo(mock_page).fill("主要的一段，改了。")
+    _edit_memo(mock_page, older=True).fill("更早的一段，也改了。")
+    _unsaved(mock_page, 5)
+
+    # Typed back to what the file says, it no longer counts.
+    mock_page.locator(f"{RECENT_NOTE} .memo-textarea--older").fill("更早的一段。")
+    _unsaved(mock_page, 4)
+    lines.nth(1).locator(".chat-bubble").dblclick()
+    box.fill("早上好")
+    mock_page.keyboard.press("Control+Enter")
+    expect(lines.nth(1)).not_to_have_class(re.compile(r"\bis-changed\b"))
+    _unsaved(mock_page, 3)
+
+    mock_page.locator("#save-memory-btn").click()
+    _unsaved(mock_page, 0)
+    expect(mock_page.locator("#save-status")).to_have_text("保存成功")
+    expect(mock_page.locator(".chat-item.is-changed")).to_have_count(0)
+    # the pressed button is gone: the focus is kept on the chat, not dropped on the page
+    assert _has_focus(mock_page, "#memory-chat-edit")
+    assert saves[0]["fingerprint"] == "fp:recent_测试猫娘.json"
+    assert saves[0]["identity_token"] == "token:recent_测试猫娘.json"
+    assert saves[0]["chat"] == [
+        {"role": "system", "text": "先前对话的备忘录: 主要的一段，改了。\n\n---\n\n更早的一段。", "source_index": 0, "theater": False},
+        {"role": "ai", "text": "[20261209 Wed 22:33] 那我们周五晚上八点。", "source_index": 1, "theater": False},
+        {"role": "human", "text": "早上好", "source_index": 2, "theater": False},
+        {"role": "ai", "text": "[20261210 Thu 08:35] 早呀，改过了", "source_index": 3, "theater": False},
+        {"role": "ai", "text": "[20261210 Thu 08:36] 围巾别忘了。", "source_index": 4, "theater": False},
+    ]
+
+
+@pytest.mark.frontend
+def test_recent_line_typed_back_is_the_line_of_the_file_again(mock_page: Page, running_server: str, seed_memory_file: Path):
+    """Changed, confirmed, then changed back in a second go: to the letter what the file holds, so nothing to save."""
+    rows = [*RECENT_TALK, {"type": "ai", "data": {"content": "没有写时间的一句"}}]
+    _open_recent_talk(mock_page, running_server, seed_memory_file, rows)
+    line = mock_page.locator(RECENT_LINES).last
+    for text, count in (("改成了别的", 1), ("没有写时间的一句", 0)):
+        line.locator(".chat-bubble").dblclick()
+        mock_page.locator(".chat-bubble-inline-input").fill(text)
+        mock_page.keyboard.press("Control+Enter")
+        expect(line.locator(".chat-bubble")).to_have_text(text)
+        _unsaved(mock_page, count)
+
+
+@pytest.mark.frontend
+@pytest.mark.parametrize("saved", [True, False])
+def test_recent_line_typed_back_while_it_is_being_saved_is_a_change_again(
+    mock_page: Page, running_server: str, seed_memory_file: Path, saved: bool,
+):
+    """The file will hold what was sent off, so the old words are unsaved ones, unless that saving fails."""
+    rows = [*RECENT_TALK, {"type": "ai", "data": {"content": "没有写时间的一句"}}]
+    _open_recent_talk(mock_page, running_server, seed_memory_file, rows)
+    held: list = []
+    mock_page.route("**/api/memory/recent_file/save", lambda route: held.append(route))
+    line = mock_page.locator(RECENT_LINES).last
+
+    def write(text: str) -> None:
+        line.locator(".chat-bubble").dblclick()
+        mock_page.locator(".chat-bubble-inline-input").fill(text)
+        mock_page.keyboard.press("Control+Enter")
+        expect(line.locator(".chat-bubble")).to_have_text(text)
+
+    write("改成了别的")
+    mock_page.locator("#save-memory-btn").click()
+    _wait_until(mock_page, lambda: held)
+    write("没有写时间的一句")
+    assert mock_page.evaluate("window._memoryHasUnsavedChanges") is True
+    held[0].fulfill(json={"success": True, "need_refresh": False, "fingerprint": "fp1", "identity_token": "token"} if saved
+                    else {"success": False, "error": "写不进去"})
+    expect(mock_page.locator("#memory-save-bar")).to_have_attribute("aria-busy", "false")
+    _unsaved(mock_page, 1 if saved else 0)
+
+
+@pytest.mark.frontend
+def test_recent_day_that_comes_twice_does_not_slide_from_the_place_of_the_other(
+    mock_page: Page, running_server: str, seed_memory_file: Path,
+):
+    rows = [{"type": "ai", "data": {"content": f"[{stamp}] {text}"}} for stamp, text in (
+        ("20261209 Wed 09:00", "第一句"), ("20261210 Thu 09:00", "第二句"), ("20261211 Fri 09:00", "第三句"),
+        ("20261211 Fri 09:01", "第四句"), ("20261210 Thu 09:02", "第五句"), ("20261210 Thu 09:03", "第六句"),
+    )]
+    mock_page.add_init_script("""(() => {
+        const play = Element.prototype.animate;
+        window.__slid = [];
+        Element.prototype.animate = function (...args) {
+            const key = this.getAttribute('data-chat-row-key');
+            if (key && String(args[0]?.[0]?.transform).startsWith('translateY')) window.__slid.push(key);
+            return play.apply(this, args);
+        };
+    })()""")
+    _open_recent_talk(mock_page, running_server, seed_memory_file, rows)
+    days = mock_page.locator("#memory-chat-edit .recent-day")
+    expect(days).to_have_text(["12月9日 周三", "12月10日 周四", "12月11日 周五", "12月10日 周四"])
+    _line_action(mock_page, mock_page.locator(RECENT_LINES).nth(2), "delete-btn").click()
+    expect(mock_page.locator(RECENT_LINES)).to_have_count(5)
+    mock_page.wait_for_function("window.__slid.length > 0")
+    _settle_animations(mock_page.locator("#memory-chat-edit"))
+    twice = days.nth(1).get_attribute("data-chat-row-key")
+    assert twice and twice == days.nth(3).get_attribute("data-chat-row-key")
+    assert twice not in mock_page.evaluate("window.__slid")
+
+
+@pytest.mark.frontend
+def test_recent_memo_can_be_written_where_there_was_none(mock_page: Page, running_server: str, seed_memory_file: Path):
+    saves = _open_recent_talk(mock_page, running_server, seed_memory_file, [])
+    note = mock_page.locator(RECENT_NOTE)
+    expect(note).to_contain_text("还没有要记的，等我们多聊几句")
+    expect(mock_page.locator("#memory-chat-edit")).to_contain_text("最近还没有聊过")
+    expect(mock_page.locator("#memory-recent-refresh")).to_be_visible()
+    expect(mock_page.locator("#clear-memory-btn")).to_be_hidden()
+
+    box = _edit_memo(mock_page)
+    box.fill("周五一起看电影")
+    _unsaved(mock_page, 1)
+    note.get_by_role("button", name="取消").click()
+    expect(note).to_contain_text("还没有要记的")
+    expect(note.locator(".recent-note-pen")).to_be_focused()
+    _unsaved(mock_page, 0)
+
+    _edit_memo(mock_page).fill("周五一起看电影")
+    note.get_by_role("button", name="改好了").click()
+    expect(note.locator(".recent-note-text")).to_have_text("周五一起看电影")
+    mock_page.locator("#save-memory-btn").click()
+    _unsaved(mock_page, 0)
+    assert saves[0]["chat"] == [{"role": "system", "text": "先前对话的备忘录: 周五一起看电影", "theater": False}]
+
+    # A click on the words opens them too; dragging over them is for copying and opens nothing.
+    words = note.locator(".recent-note-text")
+    box = words.bounding_box()
+    mock_page.mouse.move(box["x"] + 2, box["y"] + 12)
+    mock_page.mouse.down()
+    mock_page.mouse.move(box["x"] + 60, box["y"] + 12, steps=5)
+    mock_page.mouse.up()
+    assert mock_page.evaluate("getSelection().toString()") != ""
+    expect(note.locator("textarea")).to_have_count(0)
+    mock_page.evaluate("getSelection().removeAllRanges()")
+    words.click()
+    expect(note.locator("textarea")).to_be_focused()
+    # emptied, it is stored the way the rest of the program writes "no memo"
+    mock_page.keyboard.press("Control+a")
+    mock_page.keyboard.press("Delete")
+    _unsaved(mock_page, 1)
+    mock_page.locator("#save-memory-btn").click()
+    _unsaved(mock_page, 0)
+    assert saves[1]["chat"] == [{"role": "system", "text": "先前对话的备忘录: 无。", "theater": False, "source_index": 0}]
+    expect(note).to_contain_text("还没有要记的")
+
+
+@pytest.mark.frontend
+def test_recent_older_memo_folds_and_a_foreign_prefix_is_not_shown(mock_page: Page, running_server: str, seed_memory_file: Path):
+    rows = [{"type": "system", "data": {"content": "Memo from prior conversations: The main part.\n---\nThe older part."}}, *RECENT_TALK[1:]]
+    _open_recent_talk(mock_page, running_server, seed_memory_file, rows)
+    note = mock_page.locator(RECENT_NOTE)
+    expect(note.locator(".recent-note-text")).to_have_text(["The main part.", "The older part."])
+    fold = note.get_by_role("button", name="较久前", exact=True)
+    expect(fold).to_have_attribute("aria-expanded", "true")
+    fold.click()
+    expect(note.locator(".recent-note-text")).to_have_text(["The main part."])
+    expect(fold).to_be_focused()
+    fold.click()
+    expect(note.locator(".recent-note-text")).to_have_count(2)
+
+
+@pytest.mark.frontend
+def test_recent_discard_asks_and_reads_the_file_again(mock_page: Page, running_server: str, seed_memory_file: Path):
+    _open_recent_talk(mock_page, running_server, seed_memory_file)
+    lines = mock_page.locator(RECENT_LINES)
+    _line_action(mock_page, lines.nth(0), "delete-btn").click()
+    expect(lines).to_have_count(4)
+    _edit_memo(mock_page).fill("写了一半")
+    _unsaved(mock_page, 2)
+
+    mock_page.locator("#discard-memory-btn").click()
+    dialog = mock_page.locator(".modal-overlay")
+    expect(dialog.locator(".modal-title")).to_have_text("放弃这些改动？")
+    expect(dialog.locator(".modal-body")).to_have_text("2 处改动都不要了，回到上次保存时的样子。")
+    dialog.get_by_role("button", name="接着改").click()
+    expect(dialog).to_have_count(0)
+    _unsaved(mock_page, 2)
+    expect(mock_page.locator(f"{RECENT_NOTE} textarea")).to_have_value("写了一半")
+
+    # the file has moved on meanwhile: discarding shows what it says now
+    rows = RECENT_TALK + [{"type": "human", "data": {"content": "后来又聊的一句"}}]
+    seed_memory_file.write_text(json.dumps(rows, ensure_ascii=False), encoding="utf-8")
+    mock_page.locator("#discard-memory-btn").click()
+    dialog.get_by_role("button", name="放弃修改").click()
+    expect(lines).to_have_count(6)
+    expect(lines.last).to_contain_text("后来又聊的一句")
+    expect(mock_page.locator(f"{RECENT_NOTE} .recent-note-text").first).to_have_text("主要的一段。")
+    _unsaved(mock_page, 0)
+
+
+@pytest.mark.frontend
+def test_recent_refresh_keeps_the_place_and_never_drops_what_was_typed(mock_page: Page, running_server: str, seed_memory_file: Path):
+    rows = RECENT_TALK + [{"type": "human", "data": {"content": f"第 {i} 句，凑够一屏用的"}} for i in range(40)]
+    saves = _open_recent_talk(mock_page, running_server, seed_memory_file, rows)
+    lines = mock_page.locator(RECENT_LINES)
+    refresh = mock_page.locator("#memory-recent-refresh")
+    expect(lines).to_have_count(45)
+
+    def grow(text: str, drop: int = 0) -> None:
+        rows.append({"type": "human", "data": {"content": text}})
+        seed_memory_file.write_text(json.dumps([rows[0], *rows[1 + drop:]], ensure_ascii=False), encoding="utf-8")
+
+    # at the end: still at the end, on the new last line
+    grow("新的一句")
+    refresh.click()
+    expect(lines).to_have_count(46)
+    expect(lines.last).to_have_text(re.compile("新的一句"))
+    expect(lines.last).to_be_in_viewport()
+
+    # further up: the line being read stays put, also when the oldest lines have moved into her memo
+    top_of = """text => {
+        const row = [...document.querySelectorAll('#memory-chat-edit .chat-item')].find(node => node.textContent.includes(text));
+        return Math.round(row.getBoundingClientRect().top);
+    }"""
+    mock_page.evaluate("document.getElementById('memory-chat-edit').scrollTop = 500")
+    mock_page.wait_for_timeout(100)
+    before = mock_page.evaluate(top_of, "第 12 句")
+    grow("又一句", drop=3)
+    refresh.click()
+    expect(lines).to_have_count(44)
+    assert abs(mock_page.evaluate(top_of, "第 12 句") - before) <= 1
+
+    # with something unsaved it asks first, the same way as switching the role does
+    _edit_memo(mock_page).fill("还没保存的一段")
+    refresh.click()
+    dialog = mock_page.locator("#memory-unsaved-switch-dialog")
+    expect(dialog.locator("#memory-unsaved-switch-title")).to_have_text("重新读一遍？")
+    expect(dialog.locator("#memory-unsaved-switch-save")).to_have_text("保存并刷新")
+    mock_page.locator("#memory-unsaved-switch-cancel").click()
+    expect(dialog).to_be_hidden()
+    expect(refresh).to_be_focused()
+    expect(mock_page.locator(f"{RECENT_NOTE} .recent-note-text").first).to_have_text("还没保存的一段")
+    _unsaved(mock_page, 1)
+    refresh.click()
+    mock_page.locator("#memory-unsaved-switch-save").click()
+    expect(dialog).to_be_hidden()
+    assert len(saves) == 1 and saves[0]["chat"][0]["text"].startswith("先前对话的备忘录: 还没保存的一段")
+    _unsaved(mock_page, 0)
+    _edit_memo(mock_page).fill("不要了的一段")
+    refresh.click()
+    mock_page.locator("#memory-unsaved-switch-discard").click()
+    expect(mock_page.locator(f"{RECENT_NOTE} .recent-note-text").first).to_have_text("主要的一段。")
+    _unsaved(mock_page, 0)
+
+
+@pytest.mark.frontend
+def test_recent_sync_notice_waits_for_an_open_input_box(mock_page: Page, running_server: str, seed_memory_file: Path):
+    """A box that is open but still unchanged must not vanish under the caret; the refresh happens once it is closed."""
+    _open_recent_talk(mock_page, running_server, seed_memory_file)
+    lines = mock_page.locator(RECENT_LINES)
+    lines.nth(1).locator(".chat-bubble").dblclick()
+    box = mock_page.locator(".chat-bubble-inline-input")
+    expect(box).to_be_focused()
+    rows = RECENT_TALK + [{"type": "ai", "data": {"content": "别处新聊的一句"}}]
+    seed_memory_file.write_text(json.dumps(rows, ensure_ascii=False), encoding="utf-8")
+    mock_page.evaluate("""() => { const channel = new BroadcastChannel('neko_page_channel');
+        channel.postMessage({action: 'recent_memory_changed', catgirl_name: '测试猫娘'}); channel.close(); }""")
+    mock_page.wait_for_timeout(200)
+    expect(box).to_be_focused()
+    expect(lines).to_have_count(5)
+    mock_page.keyboard.press("Escape")
+    expect(lines).to_have_count(6)
+    expect(lines.last).to_contain_text("别处新聊的一句")
+
+    # The notice finds no box open, but one is opened while the list of roles is still being asked for.
+    held: list = []
+    mock_page.route("**/api/memory/recent_files", lambda route: held.append(route))
+    for count, text in ((7, "又一句"), (8, "再一句")):
+        rows.append({"type": "ai", "data": {"content": text}})
+        seed_memory_file.write_text(json.dumps(rows, ensure_ascii=False), encoding="utf-8")
+        mock_page.evaluate("""() => { const channel = new BroadcastChannel('neko_page_channel');
+            channel.postMessage({action: 'recent_memory_changed', catgirl_name: '测试猫娘'}); channel.close(); }""")
+        _wait_until(mock_page, lambda: held)
+        if count == 7:
+            box = _edit_memo(mock_page)
+        else:
+            lines.nth(1).locator(".chat-bubble").dblclick()
+        expect(box).to_be_focused()
+        held.pop().fallback()
+        mock_page.wait_for_timeout(250)
+        expect(box).to_be_focused()
+        expect(lines).to_have_count(count - 1)
+        # the list was drawn anew: the role shown is still the one marked in it
+        expect(mock_page.locator("#memory-file-list .cat-btn[aria-current='true']")).to_have_count(1)
+        mock_page.keyboard.press("Escape")
+        _wait_until(mock_page, lambda: held)
+        held.pop().fallback()
+        expect(lines).to_have_count(count)
+        expect(lines.last).to_contain_text(text)
+        box = mock_page.locator(".chat-bubble-inline-input")
+
+
+@pytest.mark.frontend
+def test_recent_read_failure_offers_a_retry_and_a_failed_refresh_keeps_the_page(
+    mock_page: Page, running_server: str, seed_memory_file: Path
+):
+    _install_ready_memory_browser_routes(mock_page, seed_memory_file)
+    broken = {"on": True}
+    mock_page.route(
+        "**/api/memory/recent_file?**",
+        lambda route: route.fulfill(status=500, json={"success": False, "error": "x"}) if broken["on"] else route.fallback(),
+    )
+    mock_page.goto(f"{running_server}/memory_browser?tab=recent")
+    chat = mock_page.locator("#memory-chat-edit")
+    expect(chat.locator("[role='alert']")).to_contain_text("近期对话没读出来", timeout=10000)
+    expect(mock_page.locator(".recent-side")).to_be_hidden()
+    broken["on"] = False
+    retry = chat.get_by_role("button", name="重试")
+    retry.focus()
+    mock_page.keyboard.press("Enter")
+    expect(mock_page.locator(RECENT_LINES)).to_have_count(2)
+    assert not _has_focus(mock_page, "body")
+
+    refresh, status = mock_page.locator("#memory-recent-refresh"), mock_page.locator("#save-status")
+    broken["on"] = True
+    refresh.click()
+    expect(status).to_have_text("近期对话没读出来")
+    expect(mock_page.locator(RECENT_LINES)).to_have_count(2)
+    broken["on"] = False
+    # an answer that holds no list does not say "nothing has been said yet" either
+    garbled: dict = {"content": None}
+    mock_page.route("**/api/memory/recent_file?**", lambda route: route.fallback() if garbled["content"] is None else route.fulfill(
+        json={"content": garbled["content"], "fingerprint": "fp:other", "identity_token": "token:other"}
+    ))
+    for content in ("{}", '[{"type": "ai"', "null"):
+        # a reading that goes well takes the last complaint away, so that the next one is about this answer
+        garbled["content"] = None
+        refresh.click()
+        expect(status).to_be_hidden()
+        garbled["content"] = content
+        refresh.click()
+        expect(status).to_be_visible()
+        expect(status).to_have_text("近期对话没读出来")
+        expect(mock_page.locator(RECENT_LINES)).to_have_count(2)
+    garbled["content"] = None
+    # what is still shown can still be edited and saved against the file it came from
+    _edit_memo(mock_page).fill("读不出来以后改的")
+    with mock_page.expect_request("**/api/memory/recent_file/save") as saved:
+        mock_page.locator("#save-memory-btn").click()
+    assert saved.value.post_data_json["fingerprint"] == "fp:recent_测试猫娘.json"
+
+
+@pytest.mark.frontend
+def test_recent_save_conflict_stays_on_the_bar_until_it_is_settled(mock_page: Page, running_server: str, seed_memory_file: Path):
+    _open_recent_talk(mock_page, running_server, seed_memory_file)
+    mock_page.route(
+        "**/api/memory/recent_file/save",
+        lambda route: route.fulfill(status=409, json={"success": False, "code": "RECENT_FILE_CONFLICT", "error": "x"}),
+    )
+    _line_action(mock_page, mock_page.locator(RECENT_LINES).first, "delete-btn").click()
+    mock_page.locator("#save-memory-btn").click()
+    status = mock_page.locator("#save-status")
+    expect(status).to_have_attribute("role", "alert")
+    expect(status).to_contain_text("近期记忆已在其他任务中更新")
+    mock_page.wait_for_timeout(300)
+    expect(status).to_be_visible()
+    _unsaved(mock_page, 1)
+    # the reason stands above the bar in the same place, it does not cover the chat or the buttons
+    boxes = mock_page.evaluate("""() => ['#memory-chat-edit', '#save-status', '#memory-save-bar'].map(selector => {
+        const rect = document.querySelector(selector).getBoundingClientRect(); return [rect.top, rect.bottom]; })""")
+    assert boxes[0][1] <= boxes[1][0] and boxes[1][1] <= boxes[2][0]
+
+
+@pytest.mark.frontend
+def test_recent_memo_folds_into_one_row_in_a_narrow_window(mock_page: Page, running_server: str, seed_memory_file: Path):
+    mock_page.set_viewport_size({"width": 720, "height": 440})
+    _open_recent_talk(mock_page, running_server, seed_memory_file)
+    note = mock_page.locator(RECENT_NOTE)
+    strip, sheet = note.locator(".recent-note-strip"), note.locator(".recent-note-sheet")
+    expect(strip).to_contain_text("主要的一段。")
+    expect(sheet).to_be_hidden()
+    strip.click()
+    expect(strip).to_have_attribute("aria-expanded", "true")
+    expect(sheet).to_be_visible()
+    # it drops over the chat and stays inside the window; the chat does not move
+    box = sheet.bounding_box()
+    assert box["y"] >= strip.bounding_box()["y"] + 48 and box["y"] + box["height"] <= 440
+    mock_page.keyboard.press("Escape")
+    expect(sheet).to_be_hidden()
+    expect(strip).to_be_focused()
+    strip.click()
+    mock_page.locator("#memory-chat-edit").click(position={"x": 660, "y": 120})
+    expect(sheet).to_be_hidden()
+
+    # while it is being written in, a click outside does not take it away; Escape first leaves the box, then the sheet
+    _edit_memo(mock_page).fill("窄窗口里写的")
+    mock_page.locator("#memory-chat-edit").click(position={"x": 660, "y": 120})
+    expect(sheet).to_be_visible()
+    note.locator("textarea").press("Escape")
+    expect(note.locator("textarea")).to_have_count(0)
+    expect(sheet).to_be_visible()
+    mock_page.keyboard.press("Escape")
+    expect(sheet).to_be_hidden()
+    # every button of the tab is reachable in the lowest window, the bar included
+    _line_action(mock_page, mock_page.locator(RECENT_LINES).last, "delete-btn").click()
+    for selector in ("#memory-recent-refresh", "#clear-memory-btn", "#discard-memory-btn", "#save-memory-btn"):
+        expect(mock_page.locator(selector)).to_be_in_viewport(ratio=1)
+
+
+# ── The history tab: days to read, words to look for ──
+
+HISTORY = "#memory-panel-history"
+HISTORY_DAYS = f"{HISTORY} .history-day"
+HISTORY_ROWS = "#memory-history-items .history-row"
+HISTORY_CHAPTERS = "#memory-history-items .history-chapter"
+HISTORY_HITS = f"{HISTORY} .history-hit"
+HISTORY_CONTEXT = "#memory-history-context-items"
+
+
+def _history_row(row_id: int, role: str, time_: str, text: str) -> dict:
+    return {"id": row_id, "session": f"s{row_id}", "role": role, "text": text, "time": time_}
+
+
+def _history_days(*days: tuple[str, int], start: int = 1) -> list[dict]:
+    """Rows for (day, how many lines), oldest day first, ids in the order they were written."""
+    rows: list[dict] = []
+    for day, count in days:
+        for i in range(count):
+            row_id = start + len(rows)
+            role = "user" if i % 2 == 0 else "assistant"
+            rows.append(_history_row(row_id, role, f"{day} {8 + i // 60:02d}:{i % 60:02d}:30.000001", f"{day} 的第 {i + 1} 句"))
+    return rows
+
+
+def _serve_history(page: Page, archives: dict[str, list[dict]], characters: list[str] | None = None) -> dict:
+    """Answer the two history endpoints like services/chat_history/store.py does.
+
+    One order (the id), an exclusive cursor, a day filter on the written date, an anchor with its neighbours.
+    ``state["hold"]`` is asked for every request: the ones it says yes to are kept in ``state["held"]``.
+    """
+    state: dict = {"requests": [], "hold": lambda query: False, "held": [], "fail": lambda query: False}
+
+    def answer(route, query: dict[str, str]) -> None:
+        rows = archives.get(query["character"])
+        if rows is None:
+            route.fulfill(json={"messages": [], "nextCursor": None, "scanned": 0, "available": False})
+            return
+        wanted = query.get("q", "").casefold()
+
+        def mark(row: dict) -> dict:
+            if not wanted:
+                return dict(row)
+            at = row["text"].casefold().find(wanted)
+            return dict(row, matches=[[at, at + len(wanted)]] if at >= 0 else [])
+
+        if "anchor" in query:
+            at = next(i for i, row in enumerate(rows) if row["id"] == int(query["anchor"]))
+            near = [mark(row) for row in rows[max(0, at - 10):at + 11]]
+            route.fulfill(json={"messages": near, "nextCursor": None, "scanned": len(near), "available": True})
+            return
+        newest_first = query.get("order", "desc") == "desc"
+        cursor, limit = int(query.get("cursor", "0")), int(query.get("limit", "30"))
+        assert 1 <= limit <= 100
+        pool = [
+            row for row in (rows[::-1] if newest_first else rows)
+            if (not cursor or (row["id"] < cursor if newest_first else row["id"] > cursor))
+            and (not query.get("day") or row["time"].startswith(query["day"]))
+            and query.get("role", "all") in ("all", row["role"])
+            and wanted in row["text"].casefold()
+        ]
+        shown = pool[:limit]
+        route.fulfill(json={
+            "messages": [mark(row) for row in shown],
+            "nextCursor": shown[-1]["id"] if len(pool) > limit else None,
+            "scanned": len(pool),
+            "available": True,
+        })
+
+    def handle(route):
+        query = {key: value[0] for key, value in parse_qs(urlparse(route.request.url).query).items()}
+        state["requests"].append(query)
+        if state["hold"](query):
+            state["held"].append((route, query))
+        elif state["fail"](query):
+            route.fulfill(status=503, json={"detail": "history_unavailable"})
+        else:
+            answer(route, query)
+
+    state["answer"] = answer
+    page.route("**/api/chat-history/messages*", handle)
+    page.route("**/api/chat-history/characters*", lambda route: route.fulfill(
+        json={"characters": sorted({"测试猫娘", *(characters or []), *archives})}
+    ))
+    return state
+
+
+def _open_history(page: Page, running_server: str) -> None:
+    page.clock.set_fixed_time("2026-12-11T12:00:00")
+    page.goto(f"{running_server}/memory_browser?tab=history")
+    expect(page.locator(f"{HISTORY} .history-shell")).to_have_attribute("data-history-state", "ready", timeout=10000)
+
+
+def _toc(page: Page) -> list[str]:
+    """The directory of days as it reads: the month headings, and each day with its number of lines."""
+    return page.locator("#memory-history-toc > *").evaluate_all(
+        "nodes => nodes.map(node => node.matches('.history-day')"
+        " ? `${node.dataset.day} ${node.querySelector('.history-day-count').textContent}`.trim() : node.textContent)"
+    )
+
+
+def _current_day(page: Page):
+    return page.locator(f"{HISTORY_DAYS}[aria-current='true']")
+
+
+def _search_history(page: Page, text: str) -> None:
+    page.locator("#memory-history-search-input").fill(text)
+    page.keyboard.press("Enter")
+
+
+def _pick_history_option(page: Page, control: str, label: str) -> None:
+    """Open the small menu and choose in one of its lists."""
+    trigger = page.locator("#memory-history-more-btn")
+    # asked of the button: the menu itself is still visible for a moment while it fades out
+    if trigger.get_attribute("aria-expanded") != "true":
+        trigger.click()
+    # the list opened last is still fading out for a moment
+    expect(page.locator(".nk-select__menu")).to_have_count(0)
+    page.locator(f"#memory-history-{control}-select").click()
+    page.locator(".nk-select__option", has_text=re.compile(f"^{re.escape(label)}$")).click()
+
+
+@pytest.mark.frontend
+def test_history_reads_whole_days_and_the_directory_follows(mock_page: Page, running_server: str, seed_memory_file: Path):
+    _install_ready_memory_browser_routes(mock_page, seed_memory_file)
+    rows = _history_days(("2026-09-01", 10), ("2026-10-02", 90), ("2026-11-20", 230), ("2026-12-08", 40), ("2026-12-09", 12))
+    server = _serve_history(mock_page, {"测试猫娘": rows})
+    # hold the fourth page: the day at the bottom of the directory is then known, but not complete
+    server["hold"] = lambda query: query.get("cursor") == "83"
+    _open_history(mock_page, running_server)
+
+    # Days from late to early, each with its own number of lines. A day longer than one answer is read to its end
+    # before it is drawn or counted; the one that is still being read carries no number.
+    expect(_current_day(mock_page)).to_have_attribute("data-day", "2026-12-09")
+    expect(mock_page.locator(HISTORY_DAYS)).to_have_count(4)
+    assert _toc(mock_page) == [
+        "2026年12月", "2026-12-09 12", "2026-12-08 40", "2026年11月", "2026-11-20 230", "2026年10月", "2026-10-02", "继续往前翻",
+    ]
+    chapters = mock_page.locator(HISTORY_CHAPTERS)
+    expect(chapters).to_have_count(3)
+    assert chapters.evaluate_all("nodes => nodes.map(node => [node.dataset.day, node.querySelectorAll('.history-row').length])") == [
+        ["2026-12-09", 12], ["2026-12-08", 40], ["2026-11-20", 230],
+    ]
+    feed = [query for query in server["requests"] if "day" not in query]
+    assert {query["limit"] for query in feed} == {"100"} and {query["order"] for query in feed} == {"desc"}
+    assert [query.get("cursor") for query in feed] == [None, "283", "183"]
+    # Within a day from early to late; a name once per run of lines; the clock on the right, the full time on hover.
+    first = chapters.first
+    expect(first.locator(".history-head")).to_have_text("12月9日 周三")
+    assert first.locator(".history-time").evaluate_all("nodes => nodes.slice(0, 3).map(node => node.textContent)") == ["08:00", "08:01", "08:02"]
+    expect(first.locator(".history-time").first).to_have_attribute("title", "2026-12-09 08:00:30")
+
+    # The mark in the directory follows the scroll; a click in it goes there.
+    mock_page.locator("#memory-history-items").hover()
+    for _ in range(40):
+        if _current_day(mock_page).get_attribute("data-day") == "2026-12-08":
+            break
+        mock_page.mouse.wheel(0, 120)
+        mock_page.wait_for_timeout(30)
+    expect(_current_day(mock_page)).to_have_attribute("data-day", "2026-12-08")
+    mock_page.locator(f"{HISTORY_DAYS}[data-day='2026-11-20']").click()
+    expect(_current_day(mock_page)).to_have_attribute("data-day", "2026-11-20")
+    expect(chapters.nth(2).locator(".history-head")).to_be_in_viewport()
+
+    # Reaching the end fetches the next batch by itself; the day that was incomplete gets its number.
+    mock_page.evaluate("() => { const box = document.getElementById('memory-history-items'); box.scrollTop = box.scrollHeight; }")
+    mock_page.wait_for_function("() => document.querySelector('.history-older')?.getAttribute('aria-busy') === 'true'")
+    server["hold"] = lambda query: False
+    for route, query in server["held"]:
+        server["answer"](route, query)
+    expect(chapters).to_have_count(5)
+    assert _toc(mock_page) == [
+        "2026年12月", "2026-12-09 12", "2026-12-08 40", "2026年11月", "2026-11-20 230",
+        "2026年10月", "2026-10-02 90", "2026年9月", "2026-09-01 10",
+    ]
+    expect(mock_page.locator(f"{HISTORY} .history-scroll > .history-status").first).to_have_text("都在这里了")
+
+
+@pytest.mark.frontend
+def test_history_asks_for_each_day_when_the_archive_is_interleaved(mock_page: Page, running_server: str, seed_memory_file: Path):
+    """Conversations synced from another device are stored later than they happened: the stored order jumps back and forth."""
+    _install_ready_memory_browser_routes(mock_page, seed_memory_file)
+    rows = [
+        *_history_days(("2026-12-05", 3), ("2026-12-08", 4)),
+        # synced on the 9th, between two local lines of that day
+        *_history_days(("2026-12-09", 1), ("2026-12-05", 5), ("2026-12-08", 2), ("2026-12-09", 1), start=8),
+        _history_row(99, "user", "", "一句没有时间的话"),
+        # the very last one that came in is an old one again
+        *_history_days(("2026-12-05", 1), start=100),
+    ]
+    server = _serve_history(mock_page, {"测试猫娘": rows})
+    _open_history(mock_page, running_server)
+    expect(mock_page.locator(f"{HISTORY} .history-scroll > .history-status").first).to_have_text("都在这里了")
+    assert _toc(mock_page) == ["2026年12月", "2026-12-09 2", "2026-12-08 6", "2026-12-05 9", " 1".strip()]
+    assert {query["day"] for query in server["requests"] if "day" in query} == {"2026-12-05", "2026-12-08", "2026-12-09"}
+    assert mock_page.locator(HISTORY_CHAPTERS).evaluate_all("nodes => nodes.map(node => node.querySelector('h2').textContent)") == [
+        "12月9日 周三", "12月8日 周二", "12月5日 周六", "没有写日子的话",
+    ]
+    clocks = mock_page.locator(f"{HISTORY_CHAPTERS}[data-day='2026-12-05'] .history-time").all_text_contents()
+    assert clocks == sorted(clocks) and len(clocks) == 9
+
+    # Read from the earliest on, "back to the latest" goes to the latest day, not to the day of the line stored last.
+    _pick_history_option(mock_page, "order", "最早在前")
+    expect(mock_page.locator(HISTORY_DAYS).first).to_have_attribute("data-day", "2026-12-05")
+    mock_page.locator("#memory-history-jump-btn").click()
+    with mock_page.expect_request("**/api/chat-history/messages*day=*") as jumped:
+        mock_page.locator("#memory-history-calendar").get_by_role("button", name="回到最近").click()
+    assert "day=2026-12-09" in jumped.value.url
+    expect(_current_day(mock_page)).to_have_attribute("data-day", "2026-12-09")
+
+
+@pytest.mark.frontend
+@pytest.mark.parametrize("order", ["desc", "asc"])
+def test_history_reads_on_from_a_picked_day_without_skipping_what_lies_inside_it(
+    mock_page: Page, running_server: str, seed_memory_file: Path, order: str,
+):
+    """A day's first and last line can have another day's lines stored between them: reading on finds those as well."""
+    _install_ready_memory_browser_routes(mock_page, seed_memory_file)
+    prefs = json.dumps({"order": order, "times": True})
+    mock_page.add_init_script(f"localStorage.setItem('neko.memoryBrowser.historyPrefs', {json.dumps(prefs)})")
+    inside = [
+        *_history_days(("2026-12-03", 1), ("2026-12-02", 2), ("2026-12-03", 1)),
+        *_history_days(("2026-12-03", 1), ("2026-12-04", 2), ("2026-12-03", 1), start=5),
+    ]
+    # far enough from both ends that the first pages do not reach it
+    rows = [
+        *_history_days(("2026-11-01", 300), ("2026-11-02", 300)),
+        *[dict(row, id=row["id"] + 600) for row in inside],
+        *_history_days(("2026-12-08", 300), ("2026-12-09", 300), start=609),
+    ]
+    _serve_history(mock_page, {"测试猫娘": rows})
+    _open_history(mock_page, running_server)
+    assert not any("2026-12-03" in line for line in _toc(mock_page))
+
+    mock_page.locator("#memory-history-jump-btn").click()
+    calendar = mock_page.locator("#memory-history-calendar")
+    if order == "asc":  # the calendar opens on the month being read
+        calendar.get_by_role("button", name="下个月").click()
+    expect(calendar.locator(".history-cal-head b")).to_have_text("2026年12月")
+    calendar.locator("[data-date='2026-12-03']").click()
+    for day, count in (("2026-12-02", 2), ("2026-12-03", 4), ("2026-12-04", 2)):
+        expect(mock_page.locator(f"{HISTORY_DAYS}[data-day='{day}'] .history-day-count")).to_have_text(str(count))
+        expect(mock_page.locator(f"{HISTORY_CHAPTERS}[data-day='{day}'] .history-row")).to_have_count(count)
+    expect(_current_day(mock_page)).to_have_attribute("data-day", "2026-12-03")
+
+
+@pytest.mark.frontend
+@pytest.mark.parametrize("missing", ["2026-12-05", "2026-12-04"])
+def test_history_completes_a_day_that_looked_complete(
+    mock_page: Page, running_server: str, seed_memory_file: Path, missing: str,
+):
+    """The interleaving can show only after a day was drawn: its number of lines is then wrong until it is read whole."""
+    _install_ready_memory_browser_routes(mock_page, seed_memory_file)
+    rows = [
+        *_history_days(("2026-12-05", 60), ("2026-12-09", 450)),
+        # synced later; the newest answer holds the end of it and reads like a day that is over
+        *_history_days(("2026-12-04", 120), ("2026-12-05", 5), start=511),
+    ]
+    server = _serve_history(mock_page, {"测试猫娘": rows})
+    server["hold"] = lambda query: query.get("cursor") == "536"
+    _open_history(mock_page, running_server)
+    assert _toc(mock_page)[:3] == ["2026年12月", "2026-12-05 5", "2026-12-04"]
+    # It cannot be read whole yet: what is there stays readable, but is not given out as all of it.
+    server["hold"] = lambda query: False
+    # (the same when its own answer came, and only the one for the next day did not)
+    server["fail"] = lambda query: query.get("day") == missing
+    for route, query in server["held"]:
+        server["answer"](route, query)
+    retry = mock_page.locator(f"{HISTORY} .history-scroll > .history-status").get_by_role("button", name="重试")
+    expect(retry).to_be_visible()
+    assert _toc(mock_page)[:4] == ["2026年12月", "2026-12-09", "2026-12-05", "2026-12-04"]
+    expect(mock_page.locator(f"{HISTORY_DAYS}[data-day='2026-12-05']")).to_have_accessible_name("12月5日 周六")
+    expect(mock_page.locator(f"{HISTORY_CHAPTERS}[data-day='2026-12-05'] .history-row")).to_have_count(5)
+    server["fail"] = lambda query: False
+    retry.click()
+    expect(mock_page.locator(f"{HISTORY_DAYS}[data-day='2026-12-05'] .history-day-count")).to_have_text("65")
+    assert _toc(mock_page)[:4] == ["2026年12月", "2026-12-09 450", "2026-12-05 65", "2026-12-04 120"]
+    # the local lines of that day are far down and were not reached yet
+    assert all(int(query.get("cursor", "999")) > 160 for query in server["requests"] if "day" not in query)
+
+
+@pytest.mark.frontend
+@pytest.mark.parametrize("then", [None, "2026-11-20"])
+def test_history_goes_to_the_day_asked_for_last(mock_page: Page, running_server: str, seed_memory_file: Path, then: str | None):
+    """A day still being read is gone to as soon as it is complete, unless another one was picked in the meantime."""
+    _install_ready_memory_browser_routes(mock_page, seed_memory_file)
+    rows = _history_days(("2026-09-01", 10), ("2026-10-02", 90), ("2026-11-20", 230), ("2026-12-08", 40), ("2026-12-09", 12))
+    rows.append(_history_row(383, "user", "", "一句没有时间的话"))
+    server = _serve_history(mock_page, {"测试猫娘": rows})
+    server["hold"] = lambda query: query.get("cursor") == "84"
+    _open_history(mock_page, running_server)
+    expect(mock_page.locator(HISTORY_CHAPTERS)).to_have_count(3)
+    # lines without a day are complete only at the very end; until then nothing offers a way to them
+    assert _toc(mock_page)[-2:] == ["2026-10-02", "继续往前翻"]
+    mock_page.locator(f"{HISTORY_DAYS}[data-day='2026-10-02']").click()
+    _wait_until(mock_page, lambda: server["held"])
+    if then:
+        mock_page.locator(f"{HISTORY_DAYS}[data-day='{then}']").click()
+        expect(_current_day(mock_page)).to_have_attribute("data-day", then)
+    server["hold"] = lambda query: False
+    for route, query in server["held"]:
+        server["answer"](route, query)
+    expect(mock_page.locator(HISTORY_CHAPTERS)).to_have_count(6)
+    expect(mock_page.locator(HISTORY_CHAPTERS).last.locator("h2")).to_have_text("没有写日子的话")
+    mock_page.wait_for_timeout(150)
+    expect(_current_day(mock_page)).to_have_attribute("data-day", then or "2026-10-02")
+    # the page itself stands there, not only the mark in the directory
+    expect(mock_page.locator(f"{HISTORY_CHAPTERS}[data-day='{then or '2026-10-02'}'] .history-head")).to_be_in_viewport()
+
+
+@pytest.mark.frontend
+def test_history_goes_on_with_what_is_under_way(mock_page: Page, running_server: str, seed_memory_file: Path):
+    """Pressing the tab one is on changes nothing; leaving it and coming back asks for everything that was cut off."""
+    _install_ready_memory_browser_routes(mock_page, seed_memory_file)
+    rows = _history_days(("2026-06-30", 45), *[(f"2026-08-{day:02d}", 60) for day in range(1, 11)], ("2026-12-09", 12))
+    server = _serve_history(mock_page, {"测试猫娘": rows})
+    # so high that a first page of hits leaves nothing to scroll
+    mock_page.set_viewport_size({"width": 1240, "height": 4200})
+    _open_history(mock_page, running_server)
+    tab = mock_page.locator("#memory-tab-history")
+
+    server["hold"] = lambda query: query.get("day") == "2026-06-30"
+    mock_page.locator("#memory-history-jump-btn").click()
+    for _ in range(6):
+        mock_page.keyboard.press("PageUp")
+    mock_page.locator("#memory-history-calendar [data-date='2026-06-30']").click()
+    _wait_until(mock_page, lambda: server["held"])
+    tab.click()
+    server["hold"] = lambda query: False
+    for route, query in server["held"]:
+        server["answer"](route, query)
+    expect(_current_day(mock_page)).to_have_attribute("data-day", "2026-06-30")
+    expect(mock_page.locator(HISTORY_CHAPTERS)).to_have_count(1)
+
+    server["held"].clear()
+    server["hold"] = lambda query: "anchor" in query or ("q" in query and "cursor" in query)
+    _search_history(mock_page, "2026-06-30")
+    expect(mock_page.locator(HISTORY_HITS)).to_have_count(30)
+    _wait_until(mock_page, lambda: len(server["held"]) == 2)
+    mock_page.locator("#memory-tab-recent").click()
+    server["hold"] = lambda query: False
+    tab.click()
+    expect(mock_page.locator(HISTORY_HITS)).to_have_count(45)
+    expect(mock_page.locator(f"{HISTORY_CONTEXT} [data-history-id]").first).to_be_visible()
+
+
+@pytest.mark.frontend
+def test_history_calendar_jumps_to_a_day_and_back(mock_page: Page, running_server: str, seed_memory_file: Path):
+    _install_ready_memory_browser_routes(mock_page, seed_memory_file)
+    rows = _history_days(("2026-06-30", 8), *[(f"2026-08-{day:02d}", 60) for day in range(1, 11)], ("2026-12-09", 12))
+    server = _serve_history(mock_page, {"测试猫娘": rows})
+    _open_history(mock_page, running_server)
+    opener, calendar = mock_page.locator("#memory-history-jump-btn"), mock_page.locator("#memory-history-calendar")
+    day = lambda key: calendar.locator(f"[data-date='{key}']")  # noqa: E731
+
+    opener.click()
+    expect(opener).to_have_attribute("aria-expanded", "true")
+    expect(calendar.locator(".history-cal-head b")).to_have_text("2026年12月")
+    # the day being read is lit and has the keyboard; days already read are dotted; the future cannot be picked
+    expect(day("2026-12-09")).to_be_focused()
+    expect(day("2026-12-09")).to_have_attribute("aria-current", "date")
+    expect(day("2026-12-09")).to_have_class(re.compile(r"\bis-known\b"))
+    expect(day("2026-12-08")).not_to_have_class(re.compile(r"\bis-known\b"))
+    expect(day("2026-12-11")).to_be_enabled()
+    expect(day("2026-12-12")).to_be_disabled()
+    expect(calendar.get_by_role("button", name="下个月")).to_be_disabled()
+
+    # Arrows walk days and weeks, PageUp a month, End stops at today instead of walking into the future.
+    mock_page.keyboard.press("End")
+    expect(day("2026-12-11")).to_be_focused()
+    mock_page.keyboard.press("ArrowRight")
+    expect(day("2026-12-11")).to_be_focused()
+    mock_page.keyboard.press("ArrowUp")
+    mock_page.keyboard.press("ArrowLeft")
+    expect(day("2026-12-03")).to_be_focused()
+    # a day nobody talked on: the stage says so, the directory stays, one press leads back
+    mock_page.keyboard.press("Enter")
+    expect(calendar).to_be_hidden()
+    note = mock_page.locator("#memory-history-note")
+    expect(note).to_contain_text("12月3日 周四")
+    expect(note).to_contain_text("这一天没有聊过")
+    expect(_current_day(mock_page)).to_have_count(0)
+    note.get_by_role("button", name="回到最近").click()
+    expect(_current_day(mock_page)).to_have_attribute("data-day", "2026-12-09")
+    expect(note).to_be_hidden()
+
+    # A day that was never read: only that day is fetched, then the reading goes on from there into the past.
+    opener.click()
+    mock_page.keyboard.press("Escape")
+    expect(calendar).to_be_hidden()
+    expect(opener).to_be_focused()
+    seen = len(server["requests"])
+    opener.click()
+    for _ in range(6):
+        mock_page.keyboard.press("PageUp")
+    expect(calendar.locator(".history-cal-head b")).to_have_text("2026年6月")
+    day("2026-06-30").click()
+    expect(mock_page.locator(HISTORY_CHAPTERS)).to_have_count(1)
+    expect(mock_page.locator(HISTORY_ROWS)).to_have_count(8)
+    asked = server["requests"][seen:]
+    assert asked[0]["day"] == "2026-06-30"
+    # reading on starts at the end of that day stored last, so that nothing stored in between is passed over
+    assert all(query.get("cursor") == "8" for query in asked if "day" not in query)
+    assert _toc(mock_page) == ["回到最近", "2026年6月", "2026-06-30 8"]
+    mock_page.locator("#memory-history-toc").get_by_role("button", name="回到最近").click()
+    expect(_current_day(mock_page)).to_have_attribute("data-day", "2026-12-09")
+
+    # Earliest first: the days run the other way, a day still runs from morning to night, and "latest" still means the latest.
+    _pick_history_option(mock_page, "order", "最早在前")
+    expect(mock_page.locator(HISTORY_CHAPTERS).first).to_have_attribute("data-day", "2026-06-30")
+    mock_page.keyboard.press("Escape")
+    clocks = mock_page.locator(HISTORY_CHAPTERS).first.locator(".history-time").all_text_contents()
+    assert clocks == sorted(clocks)
+    opener.click()
+    calendar.get_by_role("button", name="回到最近").click()
+    expect(mock_page.locator(HISTORY_CHAPTERS).first).to_have_attribute("data-day", "2026-12-09")
+    expect(_current_day(mock_page)).to_have_attribute("data-day", "2026-12-09")
+
+
+@pytest.mark.frontend
+def test_history_search_lists_hits_beside_their_context_and_returns_to_the_page(
+    mock_page: Page, running_server: str, seed_memory_file: Path
+):
+    _install_ready_memory_browser_routes(mock_page, seed_memory_file)
+    rows = _history_days(*[(f"2026-12-0{day}", 40) for day in range(1, 10)])
+    for at, text in ((5, "实验室停电了"), (170, "去实验室跑数据"), (171, "在实验室别待太晚"), (355, "很长的一段话" * 12 + "最后才说到实验室")):
+        rows[at]["text"] = text
+    server = _serve_history(mock_page, {"测试猫娘": rows})
+    _open_history(mock_page, running_server)
+    scroller = mock_page.locator("#memory-history-items")
+    mock_page.evaluate("document.getElementById('memory-history-items').scrollTop = 900")
+    mock_page.wait_for_timeout(100)
+    reading = _current_day(mock_page).get_attribute("data-day")
+
+    # nothing is asked while typing; Enter searches
+    seen = len(server["requests"])
+    mock_page.locator("#memory-history-search-input").press_sequentially("实验室")
+    mock_page.wait_for_timeout(150)
+    assert len(server["requests"]) == seen
+    mock_page.keyboard.press("Enter")
+    hits = mock_page.locator(HISTORY_HITS)
+    expect(hits).to_have_count(4)
+    expect(mock_page.locator(f"{HISTORY} .history-results-head b")).to_have_text("4 句")
+    expect(mock_page.locator(f"{HISTORY_HITS} mark")).to_have_text(["实验室"] * 4)
+    # a word far into a long line is still in view: the line is shown from a little before it
+    expect(hits.first.locator(".history-hit-text")).to_have_text(re.compile(r"^….{12}实验室$"))
+    expect(hits.first.locator("mark")).to_be_in_viewport()
+
+    # the first one is picked; picking another changes the right side only
+    context = mock_page.locator(HISTORY_CONTEXT)
+    expect(hits.first).to_have_attribute("aria-current", "true")
+    expect(context.locator(".history-row.is-hit")).to_have_attribute("data-history-id", "356")
+    expect(context.locator(".history-row.is-hit")).to_be_in_viewport()
+    expect(scroller).to_be_hidden()
+    hits.first.focus()
+    mock_page.keyboard.press("ArrowDown")
+    expect(hits.nth(1)).to_be_focused()
+    # until its lines are here the ones before stay, and "read the whole day" cannot be pressed: it would go to the other day
+    server["hold"] = lambda query: query.get("anchor") == "172"
+    whole_day = mock_page.locator("#memory-history-whole-day-btn")
+    expect(whole_day).to_be_enabled()
+    mock_page.keyboard.press("Enter")
+    expect(hits.nth(1)).to_have_attribute("aria-current", "true")
+    _wait_until(mock_page, lambda: server["held"])
+    expect(context.locator(".history-head h2")).to_have_text("12月9日 周三")
+    expect(whole_day).to_be_disabled()
+    server["hold"] = lambda query: False
+    server["answer"](*server["held"].pop())
+    expect(hits.nth(1)).to_be_focused()
+    expect(context.locator(".history-head h2")).to_have_text("12月5日 周六")
+    expect(whole_day).to_be_enabled()
+    expect(context.locator(".history-row.is-hit mark")).to_have_text("实验室")
+    expect(hits).to_have_count(4)
+    # the line above the hit by the same speaker keeps its own name, so does the hit
+    expect(context.locator(".history-row.is-hit .history-name")).not_to_be_empty()
+
+    # who said it stands on top of the hits
+    mock_page.get_by_role("radio", name="你", exact=True).click()
+    expect(mock_page.get_by_role("radio", name="你", exact=True)).to_have_attribute("aria-checked", "true")
+    assert server["requests"][-1].get("role", "") == "user" or any(query.get("role") == "user" for query in server["requests"][-3:])
+    mock_page.locator("#memory-history-more-btn").click()
+    expect(mock_page.locator("#memory-history-role-select")).to_be_hidden()
+    mock_page.keyboard.press("Escape")
+
+    # Cleared, the page is back where it was being read, and nothing is read a second time for it.
+    expect(hits).to_have_count(1)
+    mock_page.wait_for_timeout(150)
+    asked = len(server["requests"])
+    mock_page.locator("#memory-history-clear-search-btn").click()
+    expect(hits).to_have_count(0)
+    expect(scroller).to_be_visible()
+    assert mock_page.evaluate("document.getElementById('memory-history-items').scrollTop") == 900
+    assert _current_day(mock_page).get_attribute("data-day") == reading
+    expect(mock_page.locator("#memory-history-search-input")).to_have_value("")
+    mock_page.wait_for_timeout(150)
+    assert len(server["requests"]) == asked
+
+    # "Read the whole day" goes to that day, with the line it came from in view and under the keyboard.
+    _search_history(mock_page, "停电")
+    expect(context.locator(".history-row.is-hit")).to_have_attribute("data-history-id", "6")
+    mock_page.locator("#memory-history-whole-day-btn").click()
+    expect(_current_day(mock_page)).to_have_attribute("data-day", "2026-12-01")
+    row = mock_page.locator(f"{HISTORY_ROWS}[data-history-id='6']")
+    expect(row).to_be_in_viewport()
+    expect(row).to_be_focused()
+    expect(mock_page.locator(f"{HISTORY_CHAPTERS}[data-day='2026-12-01'] .history-row")).to_have_count(40)
+
+    _search_history(mock_page, "草莓大福")
+    expect(mock_page.locator("#memory-history-results")).to_contain_text("没有搜到「草莓大福」")
+    # with no hit to show, the right side keeps the day that was being read
+    expect(scroller).to_be_visible()
+
+    # More hits coming in leave an open list of the small menu open, with the keyboard where it was in it.
+    _search_history(mock_page, "的第")
+    expect(hits).to_have_count(30)
+    expect(context.locator(".history-row.is-hit")).to_be_visible()
+    server["hold"] = lambda query: "cursor" in query
+    mock_page.evaluate("() => { const box = document.getElementById('memory-history-hits'); box.scrollTop = box.scrollHeight; }")
+    _wait_until(mock_page, lambda: server["held"])
+    mock_page.locator("#memory-history-more-btn").click()
+    mock_page.locator("#memory-history-order-select").click()
+    mock_page.keyboard.press("ArrowDown")
+    earliest = mock_page.locator(".nk-select__menu:not([inert]) .nk-select__option").nth(1)
+    expect(earliest).to_be_focused()
+    server["answer"](*server["held"].pop())
+    expect(hits).to_have_count(60)
+    expect(earliest).to_be_focused()
+
+
+@pytest.mark.frontend
+def test_history_drops_answers_that_arrive_too_late(mock_page: Page, running_server: str, seed_memory_file: Path):
+    _install_ready_memory_browser_routes(
+        mock_page, seed_memory_file, recent_files=["recent_测试猫娘.json", "recent_另一位.json"], current_catgirl="测试猫娘",
+    )
+    server = _serve_history(mock_page, {
+        "测试猫娘": [_history_row(1, "user", "2026-12-01 08:00:00", "第一位的话，有暗号")],
+        "另一位": [_history_row(1, "user", "2026-11-01 08:00:00", "第二位的话，有暗号")],
+    })
+
+    def held_back(**wanted) -> None:
+        """The request that is going to be late has been sent, and it is the one that was meant."""
+        _wait_until(mock_page, lambda: server["held"])
+        assert [{key: query.get(key) for key in wanted} for _route, query in server["held"]] == [wanted]
+
+    def release() -> None:
+        held, server["held"] = server["held"], []
+        assert held
+        for route, query in held:
+            server["answer"](route, query)
+        mock_page.wait_for_timeout(150)
+
+    # the first role's days are still on their way when the other role is picked
+    server["hold"] = lambda query: query["character"] == "测试猫娘"
+    mock_page.clock.set_fixed_time("2026-12-11T12:00:00")
+    mock_page.goto(f"{running_server}/memory_browser?tab=history")
+    mock_page.wait_for_function("() => document.querySelector('.history-shell')?.dataset.historyState === 'loading'")
+    held_back(character="测试猫娘")
+    _open_role_list(mock_page)
+    mock_page.locator("#memory-file-list .cat-btn", has_text="另一位").click()
+    expect(mock_page.locator(HISTORY_ROWS)).to_have_count(1)
+    release()
+    expect(mock_page.locator(HISTORY_ROWS)).to_have_text([re.compile("第二位的话")])
+
+    # an earlier search answers after a later one
+    server["hold"] = lambda query: query.get("q") == "第二位"
+    _search_history(mock_page, "第二位")
+    held_back(q="第二位")
+    _search_history(mock_page, "暗号")
+    expect(mock_page.locator(HISTORY_HITS)).to_have_count(1)
+    expect(mock_page.locator(f"{HISTORY_HITS} mark")).to_have_text("暗号")
+    release()
+    expect(mock_page.locator(f"{HISTORY_HITS} mark")).to_have_text("暗号")
+
+    # the same when its answer was all in already, and only the page's turn to go on with it comes too late
+    server["hold"] = lambda query: False
+    mock_page.evaluate("""() => {
+        const read = Response.prototype.json;
+        window.__lateAnswers = [];
+        Response.prototype.json = function () {
+            const answer = read.call(this);
+            return new URL(this.url).searchParams.get('q') !== '第二位' ? answer
+                : answer.then(data => new Promise(done => window.__lateAnswers.push(() => done(data))));
+        };
+    }""")
+    _search_history(mock_page, "第二位")
+    mock_page.wait_for_function("window.__lateAnswers.length === 1")
+    _search_history(mock_page, "暗号")
+    expect(mock_page.locator(f"{HISTORY_HITS} mark")).to_have_text("暗号")
+    mock_page.evaluate("window.__lateAnswers.forEach(go => go())")
+    mock_page.wait_for_timeout(150)
+    expect(mock_page.locator(f"{HISTORY_HITS} mark")).to_have_text(["暗号"])
+
+    # leaving the tab gives up on what is under way; coming back asks again
+    server["hold"] = lambda query: query.get("q") == "话"
+    _search_history(mock_page, "话")
+    expect(mock_page.locator("#memory-history-results")).to_contain_text("正在找…")
+    held_back(q="话")
+    mock_page.locator("#memory-tab-recent").click()
+    release()
+    expect(mock_page.locator(HISTORY_HITS)).to_have_count(0)
+    server["hold"] = lambda query: False
+    mock_page.locator("#memory-tab-history").click()
+    expect(mock_page.locator(HISTORY_HITS)).to_have_count(1)
+    expect(mock_page.locator(f"{HISTORY_HITS} mark")).to_have_text("话")
+
+
+@pytest.mark.frontend
+def test_history_of_a_role_without_recent_file_says_whose_it_is(mock_page: Page, running_server: str, seed_memory_file: Path):
+    _install_ready_memory_browser_routes(
+        mock_page, seed_memory_file, recent_files=["recent_测试猫娘.json", "recent_另一位.json"], current_catgirl="测试猫娘",
+    )
+    server = _serve_history(mock_page, {
+        "测试猫娘": _history_days(("2026-12-09", 3)), "另一位": _history_days(("2026-12-08", 3)), "只剩历史的": _history_days(("2026-08-14", 5)),
+    })
+    _open_history(mock_page, running_server)
+    other = mock_page.locator("#memory-history-other")
+    expect(other).to_be_hidden()
+    mock_page.locator("#memory-history-more-btn").click()
+    mock_page.locator("#memory-history-character-select").click()
+    # the role picked in the page header, and those the header cannot offer; the others are switched up there
+    expect(mock_page.locator(".nk-select__option")).to_have_text(["测试猫娘", "只剩历史的"])
+    server["hold"] = lambda query: query["character"] == "只剩历史的"
+    mock_page.locator(".nk-select__option", has_text="只剩历史的").click()
+    expect(other).to_contain_text("现在翻的是 只剩历史的 的")
+    # the way back is there before the days are, and keeps the keyboard while they come in
+    back = other.get_by_role("button", name="回到测试猫娘")
+    back.focus()
+    _wait_until(mock_page, lambda: server["held"])
+    server["hold"] = lambda query: False
+    server["answer"](*server["held"].pop())
+    expect(mock_page.locator(HISTORY_ROWS)).to_have_count(5)
+    expect(back).to_be_focused()
+    expect(mock_page.locator(f"{HISTORY_ROWS}[data-role='assistant'] .history-name").first).to_have_text("只剩历史的")
+    expect(mock_page.locator("#memory-compact-current-role-name")).to_have_text("测试猫娘")
+    back.press("Enter")
+    expect(mock_page.locator(HISTORY_ROWS)).to_have_count(3)
+    expect(other).to_be_hidden()
+
+    # switching in the header leads here as well
+    _pick_history_option(mock_page, "character", "只剩历史的")
+    expect(other).to_be_visible()
+    _open_role_list(mock_page)
+    mock_page.locator("#memory-file-list .cat-btn", has_text="另一位").click()
+    expect(other).to_be_hidden()
+    expect(_current_day(mock_page)).to_have_attribute("data-day", "2026-12-08")
+
+
+@pytest.mark.frontend
+def test_history_without_any_line_offers_a_way_on(mock_page: Page, running_server: str, seed_memory_file: Path):
+    _install_ready_memory_browser_routes(mock_page, seed_memory_file)
+    _serve_history(mock_page, {"只剩历史的": _history_days(("2026-08-14", 5))})
+    mock_page.goto(f"{running_server}/memory_browser?tab=history")
+    note = mock_page.locator("#memory-history-note")
+    expect(note).to_contain_text("还没有可以翻的旧对话", timeout=10000)
+    expect(mock_page.locator(f"{HISTORY} .history-side")).to_be_hidden()
+    note.get_by_role("button", name="翻翻别的角色的").click()
+    note.get_by_role("button", name="只剩历史的").click()
+    expect(mock_page.locator(HISTORY_ROWS)).to_have_count(5)
+    assert not _has_focus(mock_page, "body")
+    mock_page.locator("#memory-history-other").get_by_role("button", name="回到测试猫娘").click()
+    expect(note).to_contain_text("还没有可以翻的旧对话")
+
+
+@pytest.mark.frontend
+def test_history_fits_narrow_and_low_windows(mock_page: Page, running_server: str, seed_memory_file: Path):
+    mock_page.set_viewport_size({"width": 720, "height": 440})
+    _install_ready_memory_browser_routes(mock_page, seed_memory_file)
+    rows = _history_days(("2026-11-30", 40), ("2026-12-08", 30), ("2026-12-09", 12))
+    rows[75]["text"] = "今天实验室停电了"
+    rows[40]["text"] = "去实验室跑数据"
+    _serve_history(mock_page, {"测试猫娘": rows})
+    _open_history(mock_page, running_server)
+
+    # at least four lines of the day are readable in the lowest window, under one row of days
+    fully = mock_page.locator("#memory-history-items").evaluate("""box => {
+        const seen = box.getBoundingClientRect();
+        const top = Math.max(0, seen.top);
+        // the lowest strip is where the lines fade out
+        const bottom = Math.min(innerHeight, seen.bottom) - 24;
+        return [...box.querySelectorAll('.history-row')].filter(row => {
+            const r = row.getBoundingClientRect();
+            return r.height && r.top >= top && r.bottom <= bottom;
+        }).length;
+    }""")
+    assert fully >= 4, fully
+    expect(mock_page.locator(f"{HISTORY} .history-day-full").first).to_have_text("12月9日")
+    for selector in ("#memory-history-jump-btn", "#memory-history-search-btn", "#memory-history-more-btn"):
+        expect(mock_page.locator(selector)).to_be_in_viewport(ratio=1)
+    for opener, pop in (("#memory-history-jump-btn", "#memory-history-calendar"), ("#memory-history-more-btn", "#memory-history-menu")):
+        mock_page.locator(opener).click()
+        box = mock_page.locator(pop).bounding_box()
+        assert box["y"] + box["height"] <= 440 and box["x"] >= 0 and box["x"] + box["width"] <= 720, pop
+        mock_page.keyboard.press("Escape")
+        expect(mock_page.locator(pop)).to_be_hidden()
+
+    # the magnifier opens the box; given up empty, it folds away again
+    field = mock_page.locator("#memory-history-search-input")
+    expect(field).to_be_hidden()
+    mock_page.locator("#memory-history-search-btn").click()
+    expect(field).to_be_focused()
+    mock_page.keyboard.press("Tab")
+    expect(field).to_be_hidden()
+    mock_page.locator("#memory-history-search-btn").click()
+    _search_history(mock_page, "实验室")
+    # one column: the picked hit unfolds in place
+    context = mock_page.locator(f"{HISTORY} .history-hits li.is-open {HISTORY_CONTEXT}")
+    expect(context.locator(".history-row.is-hit")).to_contain_text("今天实验室停电了")
+    second = mock_page.locator(HISTORY_HITS).nth(1)
+    second.focus()
+    mock_page.keyboard.press("Enter")
+    expect(context.locator(".history-row.is-hit")).to_contain_text("去实验室跑数据")
+    expect(context).to_be_focused()
+    assert mock_page.evaluate("document.documentElement.scrollWidth <= document.documentElement.clientWidth")
+    # wide again, the same hit stands on the stage
+    mock_page.set_viewport_size({"width": 1240, "height": 700})
+    expect(mock_page.locator(f"{HISTORY} .history-hit-scroll .history-row.is-hit")).to_contain_text("去实验室跑数据")
+    mock_page.set_viewport_size({"width": 720, "height": 440})
+    mock_page.locator("#memory-history-clear-search-btn").click()
+    expect(field).to_be_hidden()
+    expect(mock_page.locator("#memory-history-search-btn")).to_be_focused()

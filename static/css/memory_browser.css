@@ -1,131 +1,30 @@
-/* 记忆浏览页（/memory_browser）。
+/* 记忆浏览页（/memory_browser）：页头下面那一条、角色列表、几块浮层共用的壳。
  *
  * 这一页走独立页路线：整窗的底、页头、窗口按钮、焦点环、浮动滚动条都来自样式库
  * （static/css/neko-ui.css、static/css/neko-page.css、static/neko-ui.js）。
- * 这份样式表分三段：
- *   1. 一座桥：这一页原来的 --memory-* 变量改成从样式库的 --nk-* 变量取值；
- *   2. 面板里面的内容样式（近期对话、重复表达、串门、导入、设置……）：这次没有重写，靠桥跟着晴窗、星辉走；
- *   3. 新骨架（文件末尾「新骨架」一段）：页头右边的入口、页头下面那一条（她、四个页签、「记忆管理」）、角色浮层、面板区、边窗。
+ * 每一块里面的样子各有一份：印记 _imprint、TA 眼中的你 _profile、近期对话 _recent、历史对话 _history、
+ * 两个大窗 _sheet、右边的小窗和抽屉 _panels。颜色、间距、字号都用样式库的变量，晴窗和星辉靠变量自己换。
  * 不写自带滚动条的样式，不给 html、body、.container 画底色。
  */
 
-/* ---------- 1. 桥：--memory-* 从样式库取值 ----------
- * 变量名先都留着：印记、历史两份样式表（memory_browser_imprint.css、memory_browser_history.css）还在用。
- * 两套主题只靠样式库的变量换，这里不再另写夜间的那一组。
- * 等三份样式表都按新样子重写完，这座桥整段拆掉。
- */
 :root {
     --memory-page-min-width: 720px;
-
-    /* 面 */
-    --memory-canvas: transparent;                       /* 整窗的底由 neko-page.css 画 */
-    --memory-sidebar: var(--nk-card);
-    --memory-surface: var(--nk-surface-solid);          /* 浮层、弹窗、输入框：不透明的纸面 */
-    --memory-surface-subtle: var(--nk-surface-2);
-    --memory-surface-hover: var(--nk-primary-soft);
-    --memory-editor-scrim: var(--nk-scrim);
-
-    /* 字 */
-    --memory-text: var(--nk-ink);
-    --memory-text-secondary: var(--nk-ink-2);
-    --memory-text-tertiary: var(--nk-ink-3);
-
-    /* 线和边 */
-    --memory-divider: var(--nk-line);
-    --memory-border: var(--nk-line);
-    --memory-scrollbar-thumb: color-mix(in srgb, var(--nk-ink-2) 26%, transparent);
-    --memory-scrollbar-thumb-hover: var(--nk-hover-ink, var(--nk-primary-ink));
-
-    /* 主色。实心的主色块上面的字用 --memory-on-accent / --memory-on-brand */
-    --memory-accent: var(--nk-primary-ink);
-    --memory-accent-brand: var(--nk-primary);
-    --memory-accent-foreground: var(--nk-primary-ink);
-    --memory-accent-border: var(--nk-primary);
-    --memory-accent-hover: var(--nk-hover-ink, var(--nk-primary-ink));
-    --memory-accent-soft: var(--nk-primary-soft);
-    --memory-accent-soft-hover: var(--nk-tonal-hover-bg);
-    --memory-on-accent: var(--nk-on-lit);
-    --memory-on-brand: var(--nk-on-lit);
-    --memory-primary-gradient: var(--nk-lit);
-    --memory-primary-gradient-hover: var(--nk-lit);
-    --memory-primary-shadow: var(--nk-lit-shadow), var(--nk-lit-glow);
-    --memory-primary-shadow-hover: var(--nk-lit-shadow), var(--nk-lit-glow);
-    --memory-focus: var(--nk-primary-ink);
-    --memory-focus-ring: 0 0 0 4px var(--nk-primary-soft);
-
-    /* 状态色 */
-    --memory-success: var(--nk-ok);
-    --memory-success-soft: var(--nk-ok-soft);
-    --memory-success-border: color-mix(in srgb, var(--nk-ok) 34%, transparent);
-    --memory-warning: var(--nk-warn);
-    --memory-danger: var(--nk-danger);
-    --memory-danger-hover: var(--nk-danger-hover-ink, var(--nk-danger));
-    --memory-danger-soft: var(--nk-danger-soft);
-    --memory-danger-gradient: var(--nk-danger-soft);
-    --memory-danger-shadow: 0 0 0 0 transparent;
-    --memory-danger-shadow-hover: 0 0 0 0 transparent;
-    --memory-clear-surface: var(--nk-danger-soft);
-    --memory-clear-surface-hover: var(--nk-danger-hover-bg);
-    --memory-clear-surface-pressed: var(--nk-danger-active-bg);
-    --memory-clear-border: transparent;
-    --memory-clear-border-hover: transparent;
-    --memory-clear-shadow: 0 0 0 0 transparent;
-
-    /* 间距 */
-    --memory-space-1: var(--nk-s-1);
-    --memory-space-2: var(--nk-s-2);
-    --memory-space-3: var(--nk-s-3);
-    --memory-space-4: var(--nk-s-4);
-    --memory-space-5: var(--nk-s-5);
-    --memory-space-6: var(--nk-s-6);
-    --memory-space-8: var(--nk-s-8);
-
-    /* 圆角 */
-    --memory-radius-control: var(--nk-r-ctl);
-    --memory-radius-row: var(--nk-r-row);
-    --memory-radius-panel: var(--nk-r-card);
-    --memory-radius-dialog: var(--nk-r-popup);
-    --memory-radius-pill: var(--nk-r-pill);
-    --memory-action-radius: var(--nk-r-pill);
-
-    /* 影子 */
-    --memory-shadow-panel: var(--nk-card-shadow);
-    --memory-shadow-selected: var(--nk-lit-shadow);
-    --memory-shadow-float: var(--nk-shadow-2);
-
-    /* 时长和缓动 */
-    --memory-motion-instant: var(--nk-t-fast);
-    --memory-motion-fast: var(--nk-t-fast);
-    --memory-motion-panel: var(--nk-t-base);
-    --memory-ease-out: var(--nk-ease);
-    --memory-ease-standard: var(--nk-ease);
-
-    /* 字号五档对到样式库的档：12、13、15、17、22。字重只有常规和强调（500）。 */
-    --memory-font-caption: var(--nk-fs-xs);
-    --memory-font-control: var(--nk-fs-sm);
-    --memory-font-body: var(--nk-fs-md);
-    --memory-font-title: var(--nk-fs-lg);
-    --memory-font-dialog: var(--nk-fs-xl);
-    --memory-font-weight-regular: 400;
-    --memory-font-weight-strong: 500;
 }
 
-/* ---------- 2. 面板里面的内容（这次没有重写） ---------- */
-
 .file-list {
-    border: 1px solid var(--memory-divider);
-    border-radius: var(--memory-radius-panel);
-    padding: var(--memory-space-3);
-    background: var(--memory-sidebar);
+    border: 1px solid var(--nk-line);
+    border-radius: var(--nk-r-card);
+    padding: var(--nk-s-3);
+    background: var(--nk-card);
     box-sizing: border-box;
 }
 
 .file-list-title,
 .editor-title {
-    font-weight: var(--memory-font-weight-strong);
-    margin-bottom: var(--memory-space-3);
-    color: var(--memory-text);
-    font-size: var(--memory-font-title);
+    font-weight: 500;
+    margin-bottom: var(--nk-s-3);
+    color: var(--nk-ink);
+    font-size: var(--nk-fs-lg);
     line-height: 24px;
 }
 
@@ -135,7 +34,7 @@
     margin: 0;
     display: flex;
     flex-direction: column;
-    gap: var(--memory-space-2);
+    gap: var(--nk-s-2);
 }
 
 #memory-file-list {
@@ -144,6 +43,21 @@
 
 .file-list li {
     margin: 0;
+}
+
+/* 列表的位置上写着的一句话：加载中、没有文件、没读出来、存储位置还没就绪 */
+.memory-role-note {
+    padding: var(--nk-s-2);
+    color: var(--nk-ink-3);
+    line-height: 1.5;
+}
+
+.memory-role-note.is-error {
+    color: var(--nk-danger);
+}
+
+.memory-role-note.is-limited {
+    color: var(--nk-primary-ink);
 }
 
 /* 记忆库列表项 - 胶囊形状按钮 */
@@ -160,13 +74,13 @@
     overflow: visible;
     background: transparent;
     border: 1px solid transparent;
-    border-radius: var(--memory-radius-row);
-    color: var(--memory-text);
-    font-size: var(--memory-font-control);
+    border-radius: var(--nk-r-row);
+    color: var(--nk-ink);
+    font-size: var(--nk-fs-sm);
     cursor: pointer;
-    transition: background-color var(--memory-motion-fast) var(--memory-ease-standard), border-color var(--memory-motion-fast) var(--memory-ease-standard), box-shadow var(--memory-motion-fast) var(--memory-ease-standard), transform var(--memory-motion-fast) var(--memory-ease-standard);
+    transition: background-color var(--nk-t-fast) var(--nk-ease), border-color var(--nk-t-fast) var(--nk-ease), box-shadow var(--nk-t-fast) var(--nk-ease), transform var(--nk-t-fast) var(--nk-ease);
     text-align: left;
-    font-weight: var(--memory-font-weight-strong);
+    font-weight: 500;
     white-space: normal;
     word-break: break-word;
     line-height: 1.2;
@@ -182,26 +96,26 @@
 }
 
 .cat-btn:hover {
-    border-color: var(--memory-divider);
-    background: var(--memory-surface-hover);
+    border-color: var(--nk-line);
+    background: var(--nk-primary-soft);
 }
 
 .cat-btn[aria-current="true"] {
     border-color: color-mix(
         in srgb,
-        var(--memory-accent-border) 58%,
-        var(--memory-divider)
+        var(--nk-primary) 58%,
+        var(--nk-line)
     );
-    background: var(--memory-accent-soft);
-    color: var(--memory-text);
+    background: var(--nk-primary-soft);
+    color: var(--nk-ink);
     box-shadow: none;
     transform: none;
 }
 
 .cat-btn.is-switch-target {
-    border-color: var(--memory-accent-border);
-    background: var(--memory-accent-soft);
-    box-shadow: 0 0 0 1px color-mix(in srgb, var(--memory-accent-border) 18%, transparent);
+    border-color: var(--nk-primary);
+    background: var(--nk-primary-soft);
+    box-shadow: 0 0 0 1px color-mix(in srgb, var(--nk-primary) 18%, transparent);
 }
 
 .cat-btn[aria-current="true"]::before {
@@ -211,8 +125,8 @@
     inset-block: 8px;
     inset-inline-start: 4px;
     width: 3px;
-    border-radius: var(--memory-radius-pill);
-    background: var(--memory-accent-brand);
+    border-radius: var(--nk-r-pill);
+    background: var(--nk-primary);
 }
 
 .memory-role-name {
@@ -265,9 +179,9 @@
     justify-content: center;
     width: 22px;
     height: 22px;
-    color: var(--memory-accent-brand);
+    color: var(--nk-primary);
     opacity: 0.76;
-    transition: opacity var(--memory-motion-fast) var(--memory-ease-standard);
+    transition: opacity var(--nk-t-fast) var(--nk-ease);
 }
 
 .cat-btn:hover .memory-role-source,
@@ -281,7 +195,7 @@
     width: 17px;
     height: 17px;
     opacity: 0.72;
-    transition: opacity var(--memory-motion-fast) var(--memory-ease-standard);
+    transition: opacity var(--nk-t-fast) var(--nk-ease);
 }
 
 .memory-role-source-icon.is-steam {
@@ -312,13 +226,13 @@ svg.memory-role-source-icon {
     width: max-content;
     max-width: 180px;
     padding: 6px 8px;
-    border: 1px solid var(--memory-border);
-    border-radius: var(--memory-radius-control);
-    background: var(--memory-surface);
-    color: var(--memory-text-secondary);
-    box-shadow: var(--memory-shadow-float);
-    font-size: var(--memory-font-caption);
-    font-weight: var(--memory-font-weight-regular);
+    border: 1px solid var(--nk-line);
+    border-radius: var(--nk-r-ctl);
+    background: var(--nk-surface-solid);
+    color: var(--nk-ink-2);
+    box-shadow: var(--nk-shadow-2);
+    font-size: var(--nk-fs-xs);
+    font-weight: 400;
     line-height: 16px;
     white-space: normal;
     opacity: 0;
@@ -346,748 +260,8 @@ svg.memory-role-source-icon {
         transition: none;
     }}
 
-/* 设置面板里的三个开关：样式库的 .nk-switch，外面的 label 只管把能点的范围放大一圈 */
-.auto-review-toggle-btn {
-    position: relative;
-    display: flex;
-    cursor: pointer;
-}
-
-.auto-review-toggle-btn::before {
-    content: '';
-    position: absolute;
-    inset: -9px -8px;
-}
-
-/* 「已开启」「加载中」这几个字只留给脚本记状态，界面上看开关本身 */
-.auto-review-toggle-text {
-    position: absolute;
-    width: 1px;
-    height: 1px;
-    margin: -1px;
-    overflow: hidden;
-    clip: rect(0, 0, 0, 0);
-    white-space: nowrap;
-}
-
-/* 新手引导重置区域 */
-.tutorial-section {
-    margin-top: 0;
-}
-
-.tutorial-reset-wrapper {
-    display: flex;
-    flex-direction: column;
-    gap: 10px;
-}
-
-.tutorial-reset-cascade {
-    display: flex;
-    flex-direction: column;
-    gap: 10px;
-}
-
-.tutorial-cascader {
-    position: relative;
-    width: 100%;
-}
-
-/* 两个下拉框的触发按钮是样式库的 .nk-select，这里撑满一行、和下面的按钮一样高 */
-.tutorial-cascader-trigger {
-    --nk-select-width: 100%;
-    justify-content: space-between;
-    height: 40px;
-}
-
-.tutorial-reset-value {
-    min-width: 0;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-}
-
-.tutorial-cascader-popup {
-    position: absolute;
-    left: 0;
-    top: calc(100% + 8px);
-    z-index: 40;
-    min-width: 100%;
-    display: flex;
-    overflow: hidden;
-    border: 1px solid var(--nk-line-strong);
-    border-radius: var(--nk-r-ctl);
-    background: var(--nk-surface-solid);
-    box-shadow: var(--nk-shadow-2);
-}
-
-.tutorial-cascader-popup[hidden] {
-    display: none;
-}
-
-.tutorial-cascader-column {
-    width: 180px;
-    max-height: 280px;
-    overflow-y: auto;
-    padding: 6px;
-    border-right: 1px solid var(--memory-divider);
-}
-
-.tutorial-cascader-column:last-child {
-    border-right: 0;
-}
-
-.tutorial-cascader-option {
-    width: 100%;
-    min-height: 34px;
-    padding: 0 10px;
-    border: 0;
-    border-radius: var(--nk-r-row);
-    background: none;
-    color: var(--nk-ink-2);
-    font: var(--nk-fw-text) var(--nk-fs-sm)/1.4 var(--nk-font);
-    text-align: left;
-    cursor: pointer;
-    transition: background-color var(--nk-t-fast) ease, color var(--nk-t-fast) ease;
-}
-
-.tutorial-cascader-option:hover,
-.tutorial-cascader-option:focus-visible,
-.tutorial-cascader-option.is-selected {
-    background: var(--nk-primary-soft);
-    color: var(--nk-ink);
-    outline: none;
-}
-
-.tutorial-cascader-option.is-selected {
-    color: var(--nk-primary-ink);
-}
-
-@media (max-width: 760px) {
-    .tutorial-cascader-popup {
-        width: 100%;
-    }
-
-    .tutorial-cascader-column {
-        width: 50%;
-    }
-}
-
-/* 存储位置常驻入口 */
-.storage-location-section {
-    margin-top: 0;
-}
-
-.storage-location-card-mini {
-    display: flex;
-    flex-direction: column;
-    gap: 12px;
-}
-
-.storage-location-mini-row {
-    display: flex;
-    flex-direction: column;
-    gap: 8px;
-}
-
-.storage-location-mini-label {
-    color: var(--nk-ink-2);
-    font: var(--nk-type-hint);
-    letter-spacing: var(--nk-type-hint-track);
-}
-
-/* 一条路径：凹下去的一格，可以选中复制（设置面板和「更改存储位置」弹窗里是同一个样子）。
-   用界面的字，不用等宽字：文件夹名字常有中文，等宽字那一组里没有中文，会退回系统的点阵宋体 */
-.storage-location-mini-value,
-.storage-location-modal-value {
-    box-sizing: border-box;
-    width: 100%;
-    padding: var(--nk-s-2) var(--nk-s-3);
-    border-radius: var(--nk-r-row);
-    background: var(--nk-surface-sunken);
-    color: var(--nk-ink);
-    font: var(--nk-fw-text) var(--nk-fs-sm)/1.45 var(--nk-font);
-    letter-spacing: 0;
-    overflow-wrap: anywhere;
-    -webkit-user-select: text;
-    user-select: text;
-}
-
-.storage-location-mini-status {
-    min-height: 16px;
-    color: var(--nk-ink-2);
-    font: var(--nk-type-hint);
-    letter-spacing: var(--nk-type-hint-track);
-    overflow-wrap: anywhere;
-}
-
-.storage-location-mini-status:empty {
-    display: none;
-}
-
-.memory-limited-state {
-    color: var(--memory-accent-foreground);
-    padding: 28px 18px;
-    text-align: center;
-    line-height: 1.7;
-    background: var(--memory-accent-soft);
-    border: 1px dashed var(--memory-accent-border);
-    border-radius: var(--memory-radius-panel);
-    overflow-wrap: anywhere;
-}
-
 body.storage-location-memory-modal-open {
     overflow: hidden;
-}
-
-/* 「更改存储位置」弹窗：遮罩、壳、标题、正文、按钮那一栏、输入框都是样式库共用弹窗的类（.nk-scrim、.modal-*），
-   这里只写它多出来的几样：放得下一条路径的宽度、右上角的关闭、路径那两栏、结果那一句。
-   选择器带 body.memory-browser-page，才压得过样式库里 body.nk-standalone-page .modal-* 那几条 */
-body.memory-browser-page .storage-location-modal-card {
-    display: flex;
-    flex-direction: column;
-    width: min(560px, calc(100vw - 32px));
-    max-height: calc(100vh - 32px);
-}
-
-body.memory-browser-page .storage-location-modal-head {
-    display: flex;
-    flex: none;
-    align-items: center;
-    justify-content: space-between;
-    gap: var(--nk-s-3);
-    padding-inline-end: var(--nk-s-4);
-}
-
-.storage-location-modal-field {
-    display: flex;
-    flex-direction: column;
-    gap: var(--nk-s-2);
-}
-
-/* 窗口矮的时候只有中间这一块滚，标题和按钮不动 */
-body.memory-browser-page .storage-location-modal-body {
-    display: flex;
-    flex: 0 1 auto;
-    flex-direction: column;
-    gap: var(--nk-s-5);
-    min-height: 0;
-    max-height: none;
-    white-space: normal;
-}
-
-.storage-location-modal-label {
-    color: var(--nk-ink-2);
-    font: var(--nk-type-hint);
-    letter-spacing: var(--nk-type-hint-track);
-}
-
-/* 输入框和「选择位置」同一行；别的语言里按钮上的字长，放不下就换到下一行靠右 */
-.storage-location-modal-pick {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    justify-content: flex-end;
-    gap: var(--nk-s-3);
-}
-
-body.memory-browser-page .storage-location-target-input {
-    flex: 1 1 240px;
-    width: auto;
-    min-width: 0;
-    height: 40px;
-    margin: 0;
-    padding: 0 var(--nk-s-3);
-    font: var(--nk-fw-text) var(--nk-fs-sm)/1.4 var(--nk-font);
-    letter-spacing: 0;
-}
-
-.storage-location-target-input::placeholder {
-    color: var(--nk-ink-3);
-    opacity: 1;
-}
-
-.storage-location-target-input:disabled {
-    opacity: .5;
-}
-
-/* 预检的结果：一句话，不铺色块；出错时是警示色的字 */
-.storage-location-preflight-result {
-    color: var(--nk-ink-2);
-    font: var(--nk-type-hint);
-    letter-spacing: var(--nk-type-hint-track);
-    white-space: pre-line;
-    overflow-wrap: anywhere;
-}
-
-.storage-location-preflight-result:empty {
-    display: none;
-}
-
-.storage-location-preflight-result.is-error {
-    color: var(--nk-danger);
-}
-
-/* 已经请求重启以后没有可点的了，按钮那一栏整条收起 */
-body.memory-browser-page .storage-location-modal-actions:not(:has(> button:not([hidden]))) {
-    display: none;
-}
-
-/* 聊天记录样式 */
-#memory-chat-edit {
-    flex: 1;
-    min-height: 0;
-    overflow-y: auto;
-    margin-right: -14px;
-    padding-right: 8px;
-}
-
-.chat-item {
-    max-height: none;
-    /* 组间距 16px 对组内 4px（说话人 / 气泡 / 时间），4:1 的对比让眼睛自动把
-     * 一条消息的三个部件归为一组，而不是把时间戳读成下一条的开头。 */
-    margin-bottom: var(--memory-space-4);
-    display: flex;
-    align-items: flex-start;
-    gap: var(--memory-space-2);
-    position: relative;
-    opacity: 1;
-}
-
-.chat-item.is-exit-ready {
-    pointer-events: none;
-    will-change: opacity, transform;
-}
-
-.chat-item.is-reflowing {
-    z-index: 1;
-    will-change: transform;
-}
-
-.chat-item + .chat-item::before {
-    content: none;
-}
-
-html.neko-window-maximized .chat-item + .chat-item::before {
-    content: none;
-}
-
-.chat-item-content {
-    flex: 1;
-    min-width: 0;
-}
-
-.chat-item[data-role="ai"] .chat-item-content,
-.chat-item[data-role="human"] .chat-item-content {
-    flex: 0 1 auto;
-    max-width: calc(85% - 44px);
-}
-
-.memo-label {
-    font-weight: var(--memory-font-weight-strong);
-    color: var(--memory-text);
-    margin-bottom: var(--memory-space-2);
-    display: block;
-    font-size: var(--memory-font-title);
-    line-height: 24px;
-}
-
-/* 备忘录是页面里唯一可编辑的区域，却嵌在滚动列表内部——再给它自己一条滚动条
- * 就会出现两条并排的滚动条，滚轮停在 textarea 上时会被吃掉。改成随内容撑高，
- * 40vh 封顶后才允许内部滚动，常规长度的备忘录不会再出现第二条滚动条。 */
-.memo-textarea {
-    width: 100%;
-    max-width: 100%;
-    min-height: 120px;
-    max-height: 40vh;
-    overflow-y: auto;
-    padding: 12px;
-    border-radius: var(--memory-radius-control);
-    border: 1px solid var(--memory-border);
-    background: var(--memory-surface);
-    color: var(--memory-text);
-    caret-color: var(--memory-focus);
-    font-size: var(--memory-font-body);
-    resize: none;
-    box-sizing: border-box;
-    font-family: inherit;
-    transition: border-color var(--memory-motion-instant) ease, box-shadow var(--memory-motion-instant) ease, background-color var(--memory-motion-instant) ease;
-}
-
-.memo-textarea:focus-visible {
-    outline: none;
-    outline-offset: 0;
-    border-color: var(--memory-border);
-    background-color: var(--memory-surface-hover);
-    box-shadow: none;
-}
-
-/* "较久前"尾段：视觉上比主体降一档，让阅读时第一眼就能看出这是 LLM 已归档的旧
- * 事件。前置 label + 缩小字号 + 轻量背景；编辑功能保持完整。 */
-.memo-older-label {
-    display: block;
-    margin-top: var(--memory-space-4);
-    margin-bottom: var(--memory-space-1);
-    font-size: var(--memory-font-caption);
-    line-height: 18px;
-    color: var(--memory-text-tertiary);
-    letter-spacing: 0.02em;
-}
-
-.memo-textarea--older {
-    min-height: 80px;
-    font-size: var(--memory-font-body);
-    color: var(--memory-text-secondary);
-    background: var(--memory-surface-subtle);
-    border-color: var(--memory-divider);
-}
-
-.chat-bubble {
-    background: transparent;
-    color: var(--memory-text);
-    padding: 8px 11px;
-    border-radius: var(--memory-radius-control);
-    border: 1px solid var(--memory-divider);
-    margin: 0;
-    display: inline-block;
-    max-width: 100%;
-    box-sizing: border-box;
-    overflow-wrap: break-word;
-    line-height: 22px;
-    font-size: var(--memory-font-body);
-    -webkit-user-select: text;
-    user-select: text;
-}
-
-/* 「根部」收一个小圆角，让气泡朝说话人一侧有归属感——比做左右分栏成本低，
- * 又不改变现有的全左对齐布局。 */
-.chat-item[data-role="ai"] .chat-bubble,
-.chat-item[data-role="human"] .chat-bubble {
-    border-top-left-radius: var(--memory-space-1);
-}
-
-.chat-item[data-role="ai"] .chat-bubble {
-    border-color: var(--memory-border);
-    background: var(--memory-accent-soft);
-}
-
-.chat-item[data-role="human"] .chat-bubble {
-    background: var(--memory-surface);
-}
-
-/* 可编辑消息样式 */
-.chat-bubble.editable-message {
-    width: 100%;
-    max-width: 100%;
-    min-height: 60px;
-    resize: vertical;
-    box-sizing: border-box;
-    font-family: inherit;
-    transition: border-color var(--memory-motion-instant) ease, box-shadow var(--memory-motion-instant) ease, background-color var(--memory-motion-instant) ease;
-    display: block;
-}
-
-.chat-bubble.editable-message:focus-visible {
-    outline: 2px solid var(--memory-focus);
-    outline-offset: 2px;
-    padding: 10px;
-    border-color: var(--memory-focus);
-    background: var(--memory-surface-subtle);
-    box-shadow: none;
-}
-
-.chat-speaker {
-    color: var(--memory-accent-foreground);
-    font-weight: var(--memory-font-weight-strong);
-    margin-bottom: var(--memory-space-1);
-    font-size: var(--memory-font-control);
-    line-height: 18px;
-}
-
-.chat-item[data-role="human"] .chat-speaker {
-    color: var(--memory-text-secondary);
-}
-
-.chat-time {
-    color: var(--memory-text-tertiary);
-    font-size: var(--memory-font-caption);
-    line-height: 16px;
-    margin-top: var(--memory-space-1);
-    font-variant-numeric: tabular-nums;
-}
-
-.chat-actions {
-    display: flex;
-    align-items: center;
-    gap: 10px;
-    margin-top: 10px;
-}
-
-.delete-btn-wrapper {
-    flex-shrink: 0;
-    display: flex;
-    align-items: center;
-    margin-left: auto;
-}
-
-.chat-item[data-role="ai"] .delete-btn-wrapper,
-.chat-item[data-role="human"] .delete-btn-wrapper {
-    align-self: center;
-}
-
-.delete-btn {
-    width: 32px;
-    height: 28px;
-    padding: 0;
-    justify-content: center;
-    position: relative;
-    background: var(--memory-danger-soft);
-    color: var(--memory-danger);
-    border: 1px solid var(--memory-clear-border);
-    border-radius: 999px;
-    cursor: pointer;
-    display: flex;
-    align-items: center;
-    transition: background-color var(--memory-motion-instant) ease, box-shadow var(--memory-motion-instant) ease, transform var(--memory-motion-instant) ease;
-    font-weight: 500;
-}
-
-/* 和样式库的危险按钮一样：悬停时浅底深一档，不位移 */
-.delete-btn:hover,
-.delete-btn:focus-visible {
-    background: var(--nk-danger-hover-bg);
-    color: var(--nk-danger-hover-ink, var(--nk-danger));
-    filter: var(--nk-danger-hover-filter, var(--nk-hover));
-}
-
-.delete-btn:focus-visible {
-    outline: 2px solid var(--memory-focus);
-    outline-offset: 2px;
-}
-
-.delete-btn:active {
-    background: var(--nk-danger-active-bg);
-    transform: scale(var(--nk-press-sm));
-}
-
-.delete-btn img {
-    width: 15px;
-    height: 15px;
-    object-fit: contain;
-    opacity: 0;
-}
-
-.delete-btn::before {
-    content: "";
-    position: absolute;
-    width: 15px;
-    height: 15px;
-    background-color: currentColor;
-    -webkit-mask: url('/static/icons/delete.png') center / contain no-repeat;
-    mask: url('/static/icons/delete.png') center / contain no-repeat;
-}
-
-/* 底部按钮 */
-.editor-actions {
-    position: relative;
-    margin-top: 20px;
-    display: flex;
-    align-items: center;
-    gap: 16px;
-}
-
-.actions-right {
-    position: relative;
-    margin-left: auto;
-    display: flex;
-    gap: 12px;
-    align-items: center;
-}
-
-/* 「清空」「保存」是样式库的按钮，这里只定最窄多宽 */
-.save-btn,
-.clear-btn {
-    min-width: 88px;
-}
-
-#save-status {
-    position: absolute;
-    z-index: 20;
-    right: 0;
-    bottom: calc(100% + 10px);
-    display: flex;
-    align-items: center;
-    gap: 9px;
-    width: max-content;
-    max-width: min(360px, calc(100vw - 48px));
-    padding: 10px 12px;
-    box-sizing: border-box;
-    border: 1px solid var(--memory-border);
-    border-radius: 10px;
-    background: var(--memory-surface);
-    box-shadow: var(--memory-shadow-float);
-    color: var(--memory-text);
-    font-size: var(--memory-font-control);
-    font-weight: var(--memory-font-weight-strong);
-    line-height: 19px;
-    pointer-events: none;
-    transform-origin: bottom right;
-    will-change: opacity, transform;
-}
-
-#save-status[hidden] {
-    display: none;
-}
-
-#save-status.is-visible {
-    animation: memory-save-toast-in var(--memory-motion-fast) var(--memory-ease-out) both;
-}
-
-#save-status.is-leaving {
-    animation: memory-save-toast-out 120ms var(--memory-ease-standard) both;
-}
-
-.memory-save-toast-icon {
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    width: 20px;
-    height: 20px;
-    flex: 0 0 20px;
-    border-radius: 50%;
-    font-size: var(--memory-font-caption);
-    font-weight: var(--memory-font-weight-strong);
-    line-height: 1;
-}
-
-.memory-save-toast-message {
-    min-width: 0;
-    overflow-wrap: anywhere;
-}
-
-#save-status.is-success {
-    border-color: var(--memory-success-border);
-}
-
-#save-status.is-success .memory-save-toast-icon {
-    background: var(--memory-success-soft);
-    color: var(--memory-success);
-}
-
-#save-status.is-success .memory-save-toast-icon::before,
-#save-status.is-info .memory-save-toast-icon::before {
-    content: '\2713';
-}
-
-#save-status.is-error {
-    border-color: color-mix(in srgb, var(--memory-danger) 42%, transparent);
-}
-
-#save-status.is-error .memory-save-toast-icon {
-    background: var(--memory-danger-soft);
-    color: var(--memory-danger);
-}
-
-#save-status.is-error .memory-save-toast-icon::before {
-    content: '!';
-}
-
-#save-status.is-info {
-    border-color: var(--memory-border);
-}
-
-#save-status.is-info .memory-save-toast-icon {
-    background: var(--memory-accent-soft);
-    color: var(--memory-accent-foreground);
-}
-
-.memory-unsaved-status {
-    position: absolute;
-    top: 50%;
-    right: calc(100% + 12px);
-    display: inline-flex;
-    align-items: center;
-    gap: 6px;
-    max-width: 170px;
-    color: var(--memory-text-secondary);
-    font-size: var(--memory-font-caption);
-    font-weight: var(--memory-font-weight-strong);
-    line-height: 18px;
-    white-space: nowrap;
-    transform: translateY(-50%);
-}
-
-.memory-unsaved-status[hidden] {
-    display: none;
-}
-
-.memory-unsaved-status.is-visible {
-    animation: memory-unsaved-status-in var(--memory-motion-fast) var(--memory-ease-out) both;
-}
-
-.memory-unsaved-dot {
-    width: 7px;
-    height: 7px;
-    flex: 0 0 7px;
-    border-radius: 50%;
-    background: var(--memory-accent-brand);
-    box-shadow: 0 0 0 3px var(--memory-accent-soft);
-}
-
-.external-memory-import-card {
-    display: grid;
-    gap: 10px;
-}
-
-.external-memory-selection,
-.external-memory-import-status {
-    margin: 0;
-    color: var(--nk-ink-2);
-    font: var(--nk-type-hint);
-    letter-spacing: var(--nk-type-hint-track);
-    overflow-wrap: anywhere;
-}
-
-.external-memory-format-wrapper {
-    position: relative;
-    width: 100%;
-}
-
-.external-memory-format-cascader,
-.external-memory-format-popup {
-    width: 100%;
-}
-
-.external-memory-format-options {
-    width: 100%;
-    box-sizing: border-box;
-    border-right: 0;
-}
-
-.external-memory-import-status {
-    min-height: 1.2em;
-}
-
-.external-memory-import-status:empty {
-    display: none;
-}
-
-.external-memory-import-status.is-working { color: var(--memory-accent-foreground); }
-.external-memory-import-status.is-success { color: var(--memory-success); }
-.external-memory-import-status.is-warning { color: var(--memory-warning); }
-.external-memory-import-status.is-error { color: var(--memory-danger); }
-
-.memory-setting-help {
-    border: 1px solid var(--memory-border);
-    background: var(--memory-surface);
-    color: var(--memory-accent-foreground);
-    font: inherit;
-    cursor: pointer;
-    transition: background-color var(--memory-motion-fast) ease, border-color var(--memory-motion-fast) ease;
-}
-
-.memory-setting-help:hover {
-    border-color: var(--memory-accent-border);
-    background: var(--memory-surface-hover);
 }
 
 #memory-export-logs-trigger::before {
@@ -1101,9 +275,9 @@ html.neko-window-maximized .chat-item + .chat-item::before {
 }
 
 #memory-export-logs-trigger[data-export-state="pending"] {
-    border-color: var(--memory-accent-border);
-    background: var(--memory-accent-soft);
-    color: var(--memory-accent-foreground);
+    border-color: var(--nk-primary);
+    background: var(--nk-primary-soft);
+    color: var(--nk-primary-ink);
     opacity: 1;
 }
 
@@ -1119,23 +293,23 @@ html.neko-window-maximized .chat-item + .chat-item::before {
 }
 
 #memory-export-logs-trigger[data-export-state="success"] {
-    border-color: var(--memory-success-border);
-    background: var(--memory-success-soft);
-    color: var(--memory-success);
+    border-color: color-mix(in srgb, var(--nk-ok) 34%, transparent);
+    background: var(--nk-ok-soft);
+    color: var(--nk-ok);
 }
 
 #memory-export-logs-trigger[data-export-state="success"]::before {
     content: '\2713';
     display: block;
-    font-size: var(--memory-font-control);
-    font-weight: var(--memory-font-weight-strong);
+    font-size: var(--nk-fs-sm);
+    font-weight: 500;
     line-height: 1;
 }
 
 #memory-export-logs-trigger[data-export-state="error"] {
-    border-color: var(--memory-danger);
-    background: var(--memory-danger-soft);
-    color: var(--memory-danger);
+    border-color: var(--nk-danger);
+    background: var(--nk-danger-soft);
+    color: var(--nk-danger);
 }
 
 #memory-export-logs-trigger[data-export-state="error"]::before {
@@ -1146,14 +320,14 @@ html.neko-window-maximized .chat-item + .chat-item::before {
     place-items: center;
     border: 1px solid currentColor;
     border-radius: 50%;
-    font-size: var(--memory-font-caption);
-    font-weight: var(--memory-font-weight-strong);
+    font-size: var(--nk-fs-xs);
+    font-weight: 500;
     line-height: 1;
 }
 
 #memory-export-logs-trigger[data-export-state="success"]:hover,
 #memory-export-logs-trigger[data-export-state="error"]:hover {
-    background: var(--memory-surface-hover);
+    background: var(--nk-primary-soft);
 }
 
 .memory-export-logs-status {
@@ -1172,20 +346,9 @@ html.neko-window-maximized .chat-item + .chat-item::before {
     to { transform: rotate(360deg); }
 }
 
-.memory-setting-help:focus-visible {
-    outline: 2px solid var(--memory-focus);
-    outline-offset: 2px;
-    box-shadow: none;
-}
-
 /* 五个浮动面板共用的遮罩：样子是样式库的 .nk-scrim，这里只定它在哪一层 */
 .memory-aux-panel-backdrop {
     z-index: 280;
-}
-
-.memory-aux-panel-backdrop[hidden],
-.memory-aux-panel[hidden] {
-    display: none;
 }
 
 .memory-aux-panel {
@@ -1203,485 +366,10 @@ html.neko-window-maximized .chat-item + .chat-item::before {
     background: var(--nk-surface-solid);
     color: var(--nk-ink);
     box-shadow: var(--nk-shadow-2);
-    animation: memory-aux-panel-in var(--memory-motion-panel) var(--memory-ease-out);
 }
 
 .memory-aux-panel:focus {
     outline: none;
-}
-
-#memory-settings-panel {
-    box-sizing: border-box;
-    bottom: auto;
-    width: min(360px, calc(100vw - 24px));
-    max-height: calc(100vh - var(--memory-floating-panel-top, 70px) - 12px);
-}
-
-#memory-guide-panel {
-    box-sizing: border-box;
-    bottom: auto;
-    width: min(360px, calc(100vw - 24px));
-    max-height: calc(100vh - var(--memory-floating-panel-top, 70px) - 12px);
-}
-
-#memory-import-panel {
-    box-sizing: border-box;
-    bottom: auto;
-    max-height: calc(100vh - var(--memory-floating-panel-top, 70px) - 12px);
-}
-
-#memory-insights-panel {
-    box-sizing: border-box;
-    bottom: auto;
-    width: min(460px, calc(100vw - 24px));
-    max-height: calc(100vh - var(--memory-floating-panel-top, 70px) - 12px);
-}
-
-/* 串门记忆面板（visit-infrastructure PR-15） */
-#memory-visit-panel {
-    box-sizing: border-box;
-    bottom: auto;
-    width: min(460px, calc(100vw - 24px));
-    max-height: calc(100vh - var(--memory-floating-panel-top, 70px) - 12px);
-}
-
-.memory-visit-main,
-.memory-visit-details {
-    display: flex;
-    flex-direction: column;
-    gap: 12px;
-}
-
-.memory-visit-main[hidden],
-.memory-visit-details[hidden] {
-    display: none;
-}
-
-.memory-visit-description,
-.memory-visit-note,
-.memory-visit-empty {
-    margin: 0;
-    color: var(--memory-text-secondary);
-    font-size: var(--memory-font-control);
-    line-height: 1.55;
-}
-
-.memory-visit-empty.is-error {
-    color: var(--memory-danger);
-}
-
-.memory-visit-facts {
-    margin: 0;
-    padding-left: 18px;
-    color: var(--memory-text-tertiary);
-    font-size: var(--memory-font-caption);
-    line-height: 1.6;
-    -webkit-user-select: text;
-    user-select: text;
-}
-
-.memory-visit-status {
-    margin: 0;
-    color: var(--memory-text-secondary);
-    font-size: var(--memory-font-control);
-    line-height: 20px;
-}
-
-.memory-visit-status:empty {
-    display: none;
-}
-
-.memory-visit-status.is-error {
-    color: var(--memory-danger);
-}
-
-.memory-visit-status.is-success {
-    color: var(--memory-success);
-}
-
-.memory-visit-section {
-    display: flex;
-    flex-direction: column;
-    gap: 8px;
-    padding-top: 12px;
-    border-top: 1px solid var(--memory-divider);
-}
-
-.memory-visit-section-header {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 8px;
-}
-
-.memory-visit-section h4,
-.memory-visit-details h4 {
-    margin: 0;
-    color: var(--memory-text);
-    font-size: var(--memory-font-body);
-    font-weight: var(--memory-font-weight-strong);
-}
-
-.memory-visit-blocklist summary {
-    cursor: pointer;
-    color: var(--memory-text);
-    font-size: var(--memory-font-body);
-    font-weight: var(--memory-font-weight-strong);
-}
-
-.memory-visit-blocklist summary:focus-visible {
-    outline: 2px solid var(--memory-focus);
-    outline-offset: 2px;
-    border-radius: var(--memory-radius-control);
-}
-
-.memory-visit-list,
-.memory-visit-cats,
-.memory-visit-transcript {
-    display: flex;
-    flex-direction: column;
-    gap: 6px;
-    margin: 0;
-    padding: 0;
-    list-style: none;
-}
-
-.memory-visit-item {
-    padding: 8px 10px;
-    border: 1px solid var(--memory-divider);
-    border-radius: var(--memory-radius-row);
-    background: var(--memory-surface-subtle);
-}
-
-.memory-visit-row {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 8px;
-    min-width: 0;
-}
-
-.memory-visit-peer-toggle,
-.memory-visit-row-label {
-    display: flex;
-    flex: 1 1 auto;
-    flex-wrap: wrap;
-    align-items: baseline;
-    gap: 2px 8px;
-    min-width: 0;
-    padding: 0;
-    border: 0;
-    background: transparent;
-    color: var(--memory-text);
-    font: inherit;
-    text-align: left;
-}
-
-.memory-visit-peer-toggle {
-    cursor: pointer;
-}
-
-.memory-visit-peer-toggle::before {
-    content: "▸";
-    color: var(--memory-text-tertiary);
-    font-size: var(--memory-font-caption);
-}
-
-.memory-visit-peer-toggle[aria-expanded="true"]::before {
-    content: "▾";
-}
-
-.memory-visit-peer-toggle:focus-visible {
-    outline: 2px solid var(--memory-focus);
-    outline-offset: 2px;
-    border-radius: var(--memory-radius-control);
-}
-
-.memory-visit-name {
-    overflow-wrap: anywhere;
-    font-size: var(--memory-font-body);
-    font-weight: var(--memory-font-weight-strong);
-}
-
-.memory-visit-meta {
-    color: var(--memory-text-secondary);
-    font-size: var(--memory-font-caption);
-}
-
-.memory-visit-badge {
-    padding: 0 6px;
-    border-radius: var(--memory-radius-pill);
-    background: var(--memory-danger-soft);
-    color: var(--memory-danger);
-    font-size: var(--memory-font-caption);
-}
-
-.memory-visit-row-actions {
-    display: inline-flex;
-    flex: 0 0 auto;
-    gap: 4px;
-}
-
-.memory-visit-link {
-    flex: 0 0 auto;
-    padding: 4px 6px;
-    border: 0;
-    border-radius: var(--memory-radius-control);
-    background: transparent;
-    color: var(--memory-accent-foreground);
-    font: inherit;
-    font-size: var(--memory-font-control);
-    cursor: pointer;
-}
-
-.memory-visit-link:hover {
-    background: var(--memory-surface-hover);
-}
-
-.memory-visit-link-quiet {
-    color: var(--memory-text-tertiary);
-    font-size: var(--memory-font-caption);
-}
-
-.memory-visit-link-danger {
-    color: var(--memory-danger);
-}
-
-.memory-visit-link:focus-visible,
-.memory-visit-button:focus-visible {
-    outline: 2px solid var(--memory-focus);
-    outline-offset: 2px;
-}
-
-.memory-visit-link:disabled,
-.memory-visit-button:disabled {
-    cursor: not-allowed;
-    opacity: 0.48;
-}
-
-.memory-visit-peer-details {
-    display: flex;
-    flex-direction: column;
-    gap: 6px;
-    margin-top: 8px;
-    padding-left: 14px;
-}
-
-.memory-visit-peer-details[hidden] {
-    display: none;
-}
-
-.memory-visit-pair-title {
-    margin: 0;
-    color: var(--memory-text-secondary);
-    font-size: var(--memory-font-caption);
-    font-weight: var(--memory-font-weight-strong);
-}
-
-.memory-visit-cats li {
-    color: var(--memory-text);
-    font-size: var(--memory-font-control);
-    overflow-wrap: anywhere;
-}
-
-.memory-visit-button {
-    min-height: 34px;
-    padding: 6px 12px;
-    border: 1px solid var(--memory-border);
-    border-radius: var(--memory-radius-control);
-    background: var(--memory-surface);
-    color: var(--memory-accent-foreground);
-    font: inherit;
-    font-size: var(--memory-font-control);
-    font-weight: var(--memory-font-weight-strong);
-    cursor: pointer;
-}
-
-.memory-visit-button:hover {
-    border-color: var(--memory-accent-border);
-    background: var(--memory-surface-hover);
-}
-
-.memory-visit-button.memory-visit-danger {
-    border-color: color-mix(in srgb, var(--memory-danger) 45%, var(--memory-border));
-    color: var(--memory-danger);
-}
-
-.memory-visit-confirm {
-    display: flex;
-    flex-direction: column;
-    gap: 10px;
-    padding: 12px;
-    border: 1px solid var(--memory-clear-border);
-    border-radius: var(--memory-radius-row);
-    background: var(--memory-clear-surface);
-}
-
-.memory-visit-confirm[hidden] {
-    display: none;
-}
-
-.memory-visit-confirm p {
-    margin: 0;
-    color: var(--memory-text);
-    font-size: var(--memory-font-control);
-    line-height: 1.6;
-}
-
-.memory-visit-confirm-scope,
-.memory-visit-check {
-    display: flex;
-    align-items: flex-start;
-    gap: 8px;
-    color: var(--memory-text);
-    font-size: var(--memory-font-control);
-    line-height: 1.5;
-}
-
-.memory-visit-confirm-scope[hidden] {
-    display: none;
-}
-
-.memory-visit-confirm-actions {
-    display: flex;
-    justify-content: flex-end;
-    gap: 8px;
-}
-
-.memory-visit-footer {
-    display: flex;
-    justify-content: flex-end;
-    padding-top: 12px;
-    border-top: 1px solid var(--memory-divider);
-}
-
-.memory-visit-footer .memory-visit-button[hidden] {
-    display: none;
-}
-
-.memory-visit-report-form {
-    display: flex;
-    flex-direction: column;
-    gap: 8px;
-    margin-top: 8px;
-}
-
-.memory-visit-field {
-    display: flex;
-    flex-direction: column;
-    gap: 4px;
-    color: var(--memory-text-secondary);
-    font-size: var(--memory-font-control);
-}
-
-.memory-visit-field select,
-.memory-visit-field textarea {
-    box-sizing: border-box;
-    width: 100%;
-    padding: 6px 8px;
-    border: 1px solid var(--memory-border);
-    border-radius: var(--memory-radius-control);
-    background: var(--memory-surface);
-    color: var(--memory-text);
-    font: inherit;
-    resize: vertical;
-}
-
-.memory-visit-details-summary {
-    display: grid;
-    grid-template-columns: auto minmax(0, 1fr);
-    gap: 4px 12px;
-    margin: 0;
-    font-size: var(--memory-font-control);
-}
-
-.memory-visit-details-summary dt {
-    color: var(--memory-text-secondary);
-}
-
-.memory-visit-details-summary dd {
-    margin: 0;
-    color: var(--memory-text);
-    overflow-wrap: anywhere;
-    -webkit-user-select: text;
-    user-select: text;
-}
-
-.memory-visit-details-subtitle {
-    margin: 0;
-    color: var(--memory-text);
-    font-size: var(--memory-font-control);
-    font-weight: var(--memory-font-weight-strong);
-}
-
-.memory-visit-line {
-    display: flex;
-    flex-direction: column;
-    gap: 2px;
-    padding: 6px 8px;
-    border-radius: var(--memory-radius-control);
-    background: var(--memory-surface-subtle);
-    font-size: var(--memory-font-control);
-}
-
-.memory-visit-line.is-differ {
-    border: 1px solid color-mix(in srgb, var(--memory-warning) 45%, transparent);
-}
-
-.memory-visit-line-text {
-    overflow-wrap: anywhere;
-    white-space: pre-wrap;
-    color: var(--memory-text);
-    line-height: 1.55;
-    -webkit-user-select: text;
-    user-select: text;
-}
-
-.memory-visit-line-version,
-.memory-visit-line-speaker {
-    margin-right: 6px;
-    color: var(--memory-text-secondary);
-    font-weight: var(--memory-font-weight-strong);
-}
-
-.memory-visit-line-flag {
-    color: var(--memory-warning);
-    font-size: var(--memory-font-caption);
-}
-
-.memory-visit-details-pager {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 8px;
-}
-
-#memory-guide-panel .memory-aux-panel-body {
-    overflow: visible;
-}
-
-#memory-guide-panel .tutorial-reset-wrapper {
-    display: flex;
-    flex-direction: column;
-    align-items: stretch;
-    gap: var(--nk-s-3);
-}
-
-#memory-guide-panel .tutorial-cascader {
-    width: 100%;
-    min-width: 0;
-}
-
-#memory-guide-panel .tutorial-cascader-popup {
-    right: auto;
-    left: 0;
-    width: 100%;
-}
-
-#memory-guide-panel .tutorial-cascader-column {
-    width: auto;
-    min-width: 0;
-    flex: 1 1 0;
 }
 
 .memory-aux-panel-header {
@@ -1690,7 +378,7 @@ html.neko-window-maximized .chat-item + .chat-item::before {
     justify-content: space-between;
     gap: 12px;
     padding: 14px 16px;
-    border-bottom: 1px solid var(--memory-divider);
+    border-bottom: 1px solid var(--nk-line);
 }
 
 /* 面板的标题和共用弹窗的标题是同一种字 */
@@ -1699,31 +387,6 @@ html.neko-window-maximized .chat-item + .chat-item::before {
     color: var(--nk-ink);
     font: var(--nk-type-card);
     letter-spacing: var(--nk-type-card-track);
-}
-
-/* 面板里撑满一行的按钮：八种语言的字长短不定，放不下就在按钮里折行、按钮跟着长高 */
-.memory-aux-panel .nk-btn--block {
-    height: auto;
-    min-height: 40px;
-    padding-block: 6px;
-    line-height: 1.25;
-    white-space: normal;
-}
-
-.memory-aux-panel-title-group {
-    position: relative;
-    display: flex;
-    align-items: center;
-    min-width: 0;
-    gap: 8px;
-}
-
-.memory-setting-help {
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    flex: 0 0 auto;
-    border-radius: var(--memory-radius-control);
 }
 
 /* 面板、边窗、溯源抽屉右上角的关闭：样式库的窗口按钮（.nk-winbtn） */
@@ -1741,815 +404,6 @@ html.neko-window-maximized .chat-item + .chat-item::before {
     min-height: 0;
     overflow-y: auto;
     padding: 16px;
-}
-
-.memory-aux-panel .file-list {
-    width: auto;
-    margin: 0;
-    padding: 0;
-    border: 0;
-    border-radius: 0;
-    background: transparent;
-    box-shadow: none;
-}
-
-.memory-settings-scope {
-    margin: 0 0 14px;
-    color: var(--memory-text-secondary);
-    font-size: var(--memory-font-control);
-    line-height: 20px;
-}
-
-.memory-insights-body {
-    display: flex;
-    flex-direction: column;
-    gap: 10px;
-}
-
-.memory-insights-description,
-.memory-insights-note,
-.memory-insights-scope-note {
-    margin: 0;
-    color: var(--memory-text-secondary);
-    font-size: var(--memory-font-control);
-    line-height: 1.55;
-}
-
-.memory-insights-target {
-    display: flex;
-    align-items: baseline;
-    justify-content: space-between;
-    gap: 12px;
-    padding: 7px 10px;
-    border: 1px solid var(--memory-divider);
-    border-radius: var(--memory-radius-control);
-    background: var(--memory-surface-subtle);
-    font-size: var(--memory-font-control);
-}
-
-.memory-insights-target strong {
-    min-width: 0;
-    overflow: hidden;
-    color: var(--memory-text);
-    text-overflow: ellipsis;
-    white-space: nowrap;
-}
-
-.memory-insights-target strong[hidden] {
-    display: none;
-}
-
-.memory-insights-target select {
-    min-width: 0;
-    width: min(220px, 68%);
-    min-height: 34px;
-    padding: 5px 30px 5px 9px;
-    border: 1px solid var(--memory-border);
-    border-radius: var(--memory-radius-control);
-    background: var(--memory-surface);
-    color: var(--memory-text);
-    font: inherit;
-    cursor: pointer;
-}
-
-.memory-insights-target select:focus-visible {
-    outline: 2px solid var(--memory-accent-border);
-    outline-offset: 1px;
-}
-
-.memory-insights-target select:disabled {
-    cursor: not-allowed;
-    opacity: 0.6;
-}
-
-.memory-insights-fields {
-    display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(120px, 1fr));
-    gap: 8px;
-}
-
-.memory-insights-fields label {
-    display: flex;
-    flex-direction: column;
-    gap: 4px;
-    color: var(--memory-text-secondary);
-    font-size: var(--memory-font-control);
-}
-
-.memory-insights-fields label[hidden] {
-    display: none;
-}
-
-.memory-insights-field-help {
-    color: var(--memory-text-tertiary);
-    font-size: var(--memory-font-caption);
-    font-weight: var(--memory-font-weight-regular);
-    line-height: 1.45;
-}
-
-.memory-insights-fields select,
-.memory-insights-filters select,
-.memory-insights-filters input {
-    width: 100%;
-    min-height: 38px;
-    padding: 7px 30px 7px 10px;
-    border: 1px solid var(--memory-border);
-    border-radius: var(--memory-radius-control);
-    background: var(--memory-surface);
-    color: var(--memory-text);
-    font: inherit;
-}
-
-.memory-insights-actions {
-    display: grid;
-    grid-template-columns: repeat(3, minmax(0, 1fr));
-    gap: 6px;
-}
-
-.memory-insights-actions button,
-.memory-insights-card button {
-    min-height: 36px;
-    padding: 7px 12px;
-    border: 1px solid var(--memory-border);
-    border-radius: var(--memory-radius-control);
-    background: var(--memory-surface);
-    color: var(--memory-accent-foreground);
-    font-size: var(--memory-font-control);
-    font-weight: var(--memory-font-weight-strong);
-}
-
-.memory-insights-actions .memory-insights-primary {
-    grid-column: 1 / -1;
-    border-color: var(--memory-accent-border);
-    background: var(--memory-primary-gradient);
-    color: var(--memory-on-accent);
-}
-
-.memory-insights-actions .memory-insights-danger {
-    border-color: color-mix(in srgb, var(--memory-danger) 45%, var(--memory-border));
-    color: var(--memory-danger);
-}
-
-.memory-insights-actions button:disabled {
-    cursor: not-allowed;
-    opacity: 0.48;
-}
-
-.memory-insights-status {
-    min-height: 0;
-    color: var(--memory-text-secondary);
-    font-size: var(--memory-font-control);
-    line-height: 20px;
-}
-
-.memory-insights-status.is-error {
-    color: var(--memory-danger);
-}
-
-.memory-insights-status.is-success {
-    color: var(--memory-success);
-}
-
-.memory-insights-status:not(:empty) + .memory-insights-effectiveness {
-    margin-top: 8px;
-}
-
-.memory-insights-feedback-note {
-    margin: -2px 0 0;
-    color: var(--memory-text-tertiary);
-    font-size: var(--memory-font-caption);
-    line-height: 1.5;
-}
-
-.memory-insights-effectiveness {
-    display: grid;
-    gap: 10px;
-}
-
-.memory-insights-section-title {
-    margin: 0;
-    color: var(--memory-text);
-    font-size: var(--memory-font-body);
-}
-
-.memory-insights-effect-summary {
-    display: grid;
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: 8px;
-}
-
-.memory-insights-effect-metric {
-    display: grid;
-    gap: 2px;
-    padding: 9px 10px;
-    border: 1px solid var(--memory-divider);
-    border-radius: var(--memory-radius-control);
-    background: var(--memory-surface-subtle);
-}
-
-.memory-insights-effect-metric strong {
-    color: var(--memory-text);
-    font-size: var(--memory-font-title);
-    line-height: 1.2;
-}
-
-.memory-insights-effect-metric.is-highlight {
-    border-color: var(--memory-accent-border);
-    background: var(--memory-accent-soft);
-}
-
-.memory-insights-effect-metric.is-highlight strong {
-    color: var(--memory-accent-foreground);
-    font-size: var(--memory-font-dialog);
-}
-
-.memory-insights-effect-metric.is-warning {
-    border-color: color-mix(in srgb, var(--memory-warning) 45%, var(--memory-border));
-    background: color-mix(in srgb, var(--memory-warning) 10%, var(--memory-surface));
-}
-
-.memory-insights-effect-metric.is-warning strong {
-    color: var(--memory-warning);
-}
-
-.memory-insights-effect-metric span,
-.memory-insights-visible-count {
-    color: var(--memory-text-secondary);
-    font-size: var(--memory-font-caption);
-}
-
-.memory-insights-filters {
-    display: grid;
-    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
-    gap: 10px;
-    padding-top: 12px;
-    border-top: 1px solid var(--memory-divider);
-}
-
-.memory-insights-filters label {
-    display: grid;
-    gap: 5px;
-    color: var(--memory-text-secondary);
-    font-size: var(--memory-font-caption);
-}
-
-.memory-insights-filters label:first-child {
-    grid-column: 1 / -1;
-}
-
-.memory-insights-filters :disabled {
-    cursor: not-allowed;
-    opacity: 0.55;
-}
-
-.memory-insights-visible-count {
-    min-height: 18px;
-}
-
-.memory-insights-results {
-    display: grid;
-    gap: 10px;
-}
-
-.memory-insights-card {
-    display: grid;
-    gap: 5px;
-    padding: 9px 10px;
-    border: 1px solid var(--memory-divider);
-    border-radius: var(--memory-radius-row);
-    background: var(--memory-surface-subtle);
-}
-
-.memory-insights-card-header {
-    display: flex;
-    align-items: flex-start;
-    justify-content: space-between;
-    gap: 12px;
-}
-
-.memory-insights-card-badges {
-    display: flex;
-    flex: 0 0 auto;
-    flex-wrap: wrap;
-    justify-content: flex-end;
-    gap: 5px;
-}
-
-.memory-insights-card h4 {
-    margin: 0;
-    overflow-wrap: anywhere;
-    color: var(--memory-text);
-    font-size: var(--memory-font-body);
-    line-height: 1.45;
-}
-
-.memory-insights-card-meta {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 6px;
-    color: var(--memory-text-secondary);
-    font-size: var(--memory-font-caption);
-}
-
-.memory-insights-card-meta-item {
-    display: inline-flex;
-    align-items: center;
-    min-height: 22px;
-    padding: 1px 8px;
-    border: 1px solid var(--memory-accent-border);
-    border-radius: var(--memory-radius-pill);
-    background: var(--memory-accent-soft);
-    color: var(--memory-accent-foreground);
-    font-weight: var(--memory-font-weight-strong);
-}
-
-.memory-insights-card-meta-item.is-messages {
-    border-color: color-mix(in srgb, var(--memory-accent-border) 52%, transparent);
-    background: color-mix(in srgb, var(--memory-accent-soft) 62%, transparent);
-    color: var(--memory-text-secondary);
-}
-
-.memory-insights-card-rules {
-    min-width: 0;
-    flex: 1 1 auto;
-    overflow-wrap: anywhere;
-    color: var(--memory-text-tertiary);
-    font-size: var(--memory-font-caption);
-}
-
-.memory-insights-card-effect {
-    padding: 7px 9px;
-    border: 1px solid color-mix(in srgb, var(--memory-accent-border) 38%, transparent);
-    border-left: 3px solid var(--memory-accent-border);
-    border-radius: var(--memory-radius-control);
-    background: linear-gradient(
-        90deg,
-        color-mix(in srgb, var(--memory-warning) 7%, var(--memory-surface)),
-        color-mix(in srgb, var(--memory-success) 7%, var(--memory-surface))
-    );
-    color: var(--memory-text-secondary);
-    font-size: var(--memory-font-caption);
-    line-height: 1.45;
-}
-
-.memory-insights-card-effect-value {
-    display: inline-block;
-    min-width: 19px;
-    margin: 0 2px;
-    padding: 0 5px;
-    border-radius: var(--memory-radius-pill);
-    text-align: center;
-    font-size: var(--memory-font-control);
-    font-weight: var(--memory-font-weight-strong);
-}
-
-.memory-insights-card-effect-value.is-detected {
-    background: color-mix(in srgb, var(--memory-warning) 14%, transparent);
-    color: var(--memory-warning);
-}
-
-.memory-insights-card-effect-value.is-passed {
-    background: var(--memory-success-soft);
-    color: var(--memory-success);
-}
-
-.memory-insights-card-footer {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 12px;
-}
-
-.memory-insights-card-footer[hidden] {
-    display: none;
-}
-
-/* Habitual-phrase section of the insights panel (memory_habitual_phrases.js). */
-.memory-habitual {
-    display: grid;
-    gap: 8px;
-    padding: 10px;
-    border: 1px solid var(--memory-divider);
-    border-radius: var(--memory-radius-row);
-    background: var(--memory-surface-subtle);
-}
-
-.memory-habitual-header {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 10px;
-}
-
-.memory-habitual-header h4 {
-    margin: 0;
-    color: var(--memory-text);
-    font-size: var(--memory-font-body);
-}
-
-.memory-habitual button {
-    flex: 0 0 auto;
-    min-height: 30px;
-    padding: 4px 10px;
-    border: 1px solid var(--memory-border);
-    border-radius: var(--memory-radius-control);
-    background: var(--memory-surface);
-    color: var(--memory-accent-foreground);
-    font-size: var(--memory-font-caption);
-    font-weight: var(--memory-font-weight-strong);
-    cursor: pointer;
-}
-
-.memory-habitual button:disabled {
-    cursor: not-allowed;
-    opacity: 0.48;
-}
-
-.memory-habitual-logic {
-    color: var(--memory-text-secondary);
-    font-size: var(--memory-font-caption);
-    line-height: 1.55;
-}
-
-.memory-habitual-logic summary {
-    color: var(--memory-accent-foreground);
-    cursor: pointer;
-}
-
-.memory-habitual-logic ul {
-    margin: 6px 0 0;
-    padding-left: 18px;
-}
-
-.memory-habitual-status p {
-    margin: 0;
-    color: var(--memory-text-secondary);
-    font-size: var(--memory-font-control);
-    line-height: 1.55;
-}
-
-.memory-habitual-status p.is-active {
-    color: var(--memory-accent-foreground);
-    font-weight: var(--memory-font-weight-strong);
-}
-
-.memory-habitual-status p.is-warning {
-    color: var(--memory-warning);
-}
-
-.memory-habitual-status p.is-error {
-    color: var(--memory-danger);
-}
-
-.memory-habitual-list,
-.memory-habitual-allowed ul {
-    display: grid;
-    gap: 6px;
-    margin: 0;
-    padding: 0;
-    list-style: none;
-}
-
-.memory-habitual-entry {
-    display: grid;
-    gap: 4px;
-    padding: 8px 10px;
-    border: 1px solid var(--memory-divider);
-    border-left-width: 3px;
-    border-radius: var(--memory-radius-control);
-    background: var(--memory-surface);
-}
-
-.memory-habitual-entry.is-suppressed {
-    border-left-color: var(--memory-accent);
-}
-
-.memory-habitual-entry.is-released {
-    border-left-color: var(--memory-divider);
-}
-
-.memory-habitual-entry-header {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: baseline;
-    justify-content: space-between;
-    gap: 6px;
-}
-
-.memory-habitual-phrase {
-    min-width: 0;
-    overflow-wrap: anywhere;
-    color: var(--memory-text);
-    font-size: var(--memory-font-control);
-}
-
-.memory-habitual-badge {
-    padding: 1px 8px;
-    border-radius: var(--memory-radius-pill);
-    background: var(--memory-divider);
-    color: var(--memory-text-secondary);
-    font-size: var(--memory-font-caption);
-}
-
-.memory-habitual-entry.is-suppressed .memory-habitual-badge {
-    background: var(--memory-accent-soft);
-    color: var(--memory-accent-foreground);
-}
-
-.memory-habitual-entry[data-state="allowed"] .memory-habitual-badge {
-    background: var(--memory-success-soft);
-    color: var(--memory-success);
-}
-
-.memory-habitual-meta,
-.memory-habitual-reason,
-.memory-habitual-empty {
-    margin: 0;
-    color: var(--memory-text-secondary);
-    font-size: var(--memory-font-caption);
-    line-height: 1.5;
-}
-
-.memory-habitual-excerpts {
-    display: grid;
-    gap: 2px;
-}
-
-.memory-habitual-excerpt {
-    overflow-wrap: anywhere;
-    color: var(--memory-text-tertiary);
-    font-size: var(--memory-font-caption);
-    line-height: 1.5;
-}
-
-.memory-habitual-actions {
-    display: flex;
-    flex-wrap: wrap;
-    justify-content: flex-end;
-    gap: 6px;
-}
-
-.memory-habitual-allowed[hidden] {
-    display: none;
-}
-
-.memory-habitual-allowed h5 {
-    margin: 4px 0 6px;
-    color: var(--memory-text-secondary);
-    font-size: var(--memory-font-caption);
-    font-weight: var(--memory-font-weight-strong);
-}
-
-.memory-habitual-allowed-item {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 8px;
-}
-
-.memory-insights-card button {
-    flex: 0 0 auto;
-    min-height: 30px;
-    padding: 4px 10px;
-    font-size: var(--memory-font-caption);
-}
-
-.memory-insights-card-header .memory-insights-card-badges button {
-    min-height: 28px;
-    padding: 3px 9px;
-}
-
-.memory-insights-card-header .memory-insights-card-ignore {
-    border-color: color-mix(in srgb, var(--memory-accent-border) 62%, transparent);
-    border-radius: var(--memory-radius-pill);
-    background: var(--memory-accent-soft);
-    color: var(--memory-accent-foreground);
-    font-weight: var(--memory-font-weight-strong);
-}
-
-.memory-insights-card-header .memory-insights-card-ignore:hover {
-    border-color: var(--memory-accent-border);
-    background: var(--memory-accent-soft-hover);
-}
-
-.memory-aux-panel .review-toggle {
-    position: relative;
-    margin: 0;
-    padding: 0;
-    border: 0;
-    border-radius: 0;
-    background: transparent;
-}
-
-#memory-settings-panel .memory-settings-toggle-group {
-    border: 1px solid var(--nk-line);
-    border-radius: var(--nk-r-ctl);
-}
-
-#memory-settings-panel .review-toggle + .review-toggle {
-    border-top: 0;
-}
-
-#memory-settings-panel .review-toggle + .review-toggle::before {
-    content: '';
-    position: absolute;
-    z-index: 1;
-    top: 0;
-    right: 12px;
-    left: 14px;
-    height: 1px;
-    background: var(--memory-divider);
-    pointer-events: none;
-}
-
-#memory-settings-panel .review-toggle-control {
-    box-sizing: border-box;
-    display: grid;
-    grid-template-columns: minmax(0, 1fr) auto;
-    align-items: center;
-    column-gap: 16px;
-    min-height: 52px;
-    padding: 8px 12px 8px 14px;
-    border-radius: inherit;
-}
-
-#memory-settings-panel .review-toggle-heading {
-    display: flex;
-    align-items: center;
-    min-width: 0;
-    gap: 7px;
-}
-
-.memory-aux-panel .review-toggle-title {
-    position: relative;
-    display: flex;
-    align-items: center;
-    gap: 7px;
-    margin-bottom: 10px;
-    color: var(--memory-text);
-}
-
-#memory-settings-panel .review-toggle-title {
-    margin: 0;
-    display: block;
-    min-width: 0;
-    font-size: var(--memory-font-body);
-    font-weight: var(--memory-font-weight-strong);
-    line-height: 20px;
-    text-align: left;
-    cursor: pointer;
-}
-
-#memory-settings-panel .memory-setting-help {
-    position: relative;
-    width: 22px;
-    height: 22px;
-    padding: 2px;
-    border-color: var(--memory-accent-border);
-    border-radius: 7px;
-    background: var(--memory-accent-soft);
-}
-
-#memory-settings-panel .memory-setting-help::after {
-    content: '';
-    position: absolute;
-    z-index: 1;
-    inset: -11px;
-    border-radius: 11px;
-}
-
-#memory-import-panel .external-memory-import-help {
-    width: 22px;
-    height: 22px;
-    padding: 2px;
-    border-color: var(--memory-accent-border);
-    border-radius: 7px;
-    background: var(--memory-accent-soft);
-}
-
-#memory-settings-panel .memory-setting-help img {
-    display: block;
-    width: 16px;
-    height: 16px;
-}
-
-#memory-import-panel .external-memory-import-help img {
-    display: block;
-    width: 16px;
-    height: 16px;
-}
-
-#memory-settings-panel .review-toggle-control.is-disabled {
-    cursor: not-allowed;
-}
-
-#memory-settings-panel .review-toggle-control.is-disabled .review-toggle-heading {
-    opacity: 0.72;
-}
-
-#memory-settings-panel .memory-setting-feedback,
-#memory-settings-panel .memory-toggle-repair {
-    grid-column: 1 / -1;
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: 8px;
-    font-size: var(--memory-font-caption);
-}
-
-#memory-settings-panel .memory-toggle-repair {
-    width: 100%;
-}
-
-#memory-settings-panel .memory-toggle-repair > .nk-btn {
-    flex: 1;
-}
-
-#memory-settings-panel .memory-setting-feedback[hidden],
-#memory-settings-panel .memory-setting-feedback [hidden] {
-    display: none;
-}
-
-/* 说明弹出来时盖住整行，不从下一行的开关中间切过去 */
-#memory-settings-panel .memory-setting-tooltip {
-    right: 12px;
-    width: auto;
-}
-
-/* 存储位置取不到的时候「更改存储位置」点不了，原因写在它的 title 上：样式库的禁用按钮不接鼠标，这一颗要接，悬停才看得到 */
-#storage-location-manage-btn:disabled {
-    cursor: not-allowed;
-    filter: none;
-    pointer-events: auto;
-    box-shadow: none;
-}
-
-.memory-setting-tooltip {
-    position: absolute;
-    z-index: 10;
-    top: calc(100% + 6px);
-    left: 14px;
-    visibility: hidden;
-    width: min(280px, calc(100vw - 88px));
-    padding: 9px 10px;
-    border: 1px solid var(--memory-border);
-    border-radius: var(--memory-radius-control);
-    background: var(--memory-surface);
-    color: var(--memory-text-secondary);
-    box-shadow: var(--memory-shadow-float);
-    font-size: var(--memory-font-caption);
-    font-weight: 500;
-    line-height: 18px;
-    opacity: 0;
-    transform: translateY(-3px);
-    pointer-events: none;
-    transition: opacity 120ms ease, transform 120ms ease, visibility 0s linear 120ms;
-}
-
-.memory-aux-panel .memory-setting-help:hover + .memory-setting-tooltip,
-.memory-aux-panel .memory-setting-help:focus + .memory-setting-tooltip {
-    visibility: visible;
-    opacity: 1;
-    transform: translateY(0);
-    transition-delay: 280ms, 280ms, 0s;
-}
-
-#memory-import-panel .external-memory-import-tooltip {
-    top: calc(100% + 10px);
-    left: 0;
-    width: min(300px, calc(100vw - 88px));
-}
-
-.memory-settings-section-title {
-    margin: 20px 0 10px;
-    color: var(--memory-text);
-    font-size: var(--memory-font-body);
-    line-height: 20px;
-}
-
-#memory-settings-panel .storage-location-section {
-    margin-top: 16px;
-    padding: 14px;
-    border: 1px solid var(--memory-divider);
-    border-radius: var(--memory-radius-control);
-    background: var(--memory-surface-subtle);
-}
-
-#memory-settings-panel .storage-location-section .file-list-title {
-    margin-bottom: 12px;
-    font-size: var(--memory-font-body);
-    line-height: 20px;
-}
-
-@keyframes memory-aux-panel-in {
-    from {
-        opacity: 0;
-        transform: translateX(12px);
-    }
-    to {
-        opacity: 1;
-        transform: translateX(0);
-    }
 }
 
 .memory-unsaved-switch-blocker {
@@ -2587,67 +441,9 @@ body.is-memory-switch-confirming .editor::after {
     z-index: 30;
     inset: 0;
     border-radius: inherit;
-    background: var(--memory-editor-scrim);
+    background: var(--nk-scrim);
     pointer-events: none;
-    animation: memory-unsaved-editor-scrim-in var(--memory-motion-fast) var(--memory-ease-out);
-}
-
-#memory-chat-edit {
-    min-width: 0;
-    min-height: 0;
-    margin-right: 0;
-    padding-right: 8px;
-    overflow-y: auto;
-    /* 底部 16px 渐隐，告诉用户「下面还有」，而不是让最后一条气泡看起来被切断。
-     * 用 mask 而不是伪元素遮罩，滚动条不会被盖住。 */
-    -webkit-mask-image: linear-gradient(to bottom, #000 calc(100% - 16px), transparent 100%);
-    mask-image: linear-gradient(to bottom, #000 calc(100% - 16px), transparent 100%);
-}
-
-/* 滚到底之后没有更多内容，渐隐就该撤掉——否则最后一条会一直半透明。 */
-#memory-chat-edit.is-scrolled-to-end,
-#memory-chat-edit.is-not-scrollable {
-    -webkit-mask-image: none;
-    mask-image: none;
-}
-
-/* 空态：没有对话记录时给一个居中的说明，而不是一行贴在左上角的灰字。 */
-.memory-empty-state {
-    display: flex;
-    flex-direction: column;
-    align-items: center;
-    justify-content: center;
-    gap: var(--memory-space-2);
-    min-height: 220px;
-    padding: var(--memory-space-6);
-    text-align: center;
-}
-
-.memory-empty-state-icon {
-    width: 44px;
-    height: 44px;
-    opacity: 0.5;
-}
-
-.memory-empty-state-title {
-    color: var(--memory-text-secondary);
-    font-size: var(--memory-font-body);
-    font-weight: var(--memory-font-weight-strong);
-    line-height: 20px;
-}
-
-.memory-empty-state-hint {
-    max-width: 30ch;
-    color: var(--memory-text-tertiary);
-    font-size: var(--memory-font-caption);
-    line-height: 18px;
-}
-
-.editor-actions {
-    min-height: 48px;
-    margin-top: 12px;
-    padding-top: var(--nk-s-4);   /* 「保存」角上的星探出按钮，离上面那条线留够，不骑在线上 */
-    border-top: 1px solid var(--memory-divider);
+    animation: memory-unsaved-editor-scrim-in var(--nk-t-fast) var(--nk-ease);
 }
 
 @media (max-width: 839px) {
@@ -2657,79 +453,10 @@ body.is-memory-switch-confirming .editor::after {
         width: min(320px, calc(100vw - 16px));
     }
 
-    #memory-settings-panel {
-        bottom: auto;
-        width: min(320px, calc(100vw - 16px));
-        max-height: calc(100vh - var(--memory-floating-panel-top, 70px) - 8px);
-    }
-
-    #memory-insights-panel {
-        bottom: auto;
-        width: min(360px, calc(100vw - 16px));
-        max-height: calc(100vh - var(--memory-floating-panel-top, 70px) - 8px);
-    }
-
-    .memory-insights-fields {
-        grid-template-columns: 1fr;
-    }
-
-    .memory-insights-actions,
-    .memory-insights-filters {
-        grid-template-columns: 1fr;
-    }
-
-    .memory-insights-filters label:first-child {
-        grid-column: auto;
-    }
-
     .editor-title {
         margin-bottom: 8px;
-        font-size: var(--memory-font-title);
+        font-size: var(--nk-fs-lg);
         line-height: 24px;
-    }
-
-    .editor-actions {
-        min-height: 48px;
-        margin-top: 8px;
-    }
-}
-
-@media (max-height: 620px) {
-
-    .chat-item {
-        margin-bottom: 12px;
-    }}
-
-@keyframes memory-save-toast-in {
-    from {
-        opacity: 0;
-        transform: translateY(6px) scale(0.98);
-    }
-    to {
-        opacity: 1;
-        transform: translateY(0) scale(1);
-    }
-}
-
-@keyframes memory-save-toast-out {
-    from {
-        opacity: 1;
-        transform: translateY(0) scale(1);
-    }
-    to {
-        opacity: 0;
-        transform: translateY(4px) scale(0.99);
-    }
-}
-
-@keyframes memory-unsaved-status-in {
-    from {
-        opacity: 0;
-        transform: translate(-4px, -50%);
-    }
-    to {
-        opacity: 1;
-        transform: translate(0, -50%);
     }
 }
 
@@ -2740,20 +467,13 @@ body.is-memory-switch-confirming .editor::after {
 
 @media (prefers-reduced-motion: reduce) {
 
-    #memory-role-panel:not([hidden]),
-    .memory-aux-panel,
-    #save-status,
-    .memory-unsaved-status,
     body.is-memory-switch-confirming .editor::after {
         animation: none;
     }
 
     .cat-btn,
     .cat-btn[aria-current="true"],
-    .cat-btn.is-switch-target,
-    .chat-item.is-exit-ready,
-    .chat-item.is-leaving,
-    .delete-btn {
+    .cat-btn.is-switch-target {
         transform: none;
         transition-duration: 0ms;
     }
@@ -2764,22 +484,13 @@ body.is-memory-switch-confirming .editor::after {
     }
 }
 
-#memory-visit-discard-unreadable {
-    align-self: flex-start;
-    margin-top: 8px;
-}
-
-#memory-visit-discard-unreadable[hidden] {
-    display: none;
-}
-
-/* ---------- 3. 新骨架 ----------
+/* ---------- 骨架 ----------
  * 页头（标题、四个只有字的入口、窗口按钮）下面是一条（#memory-bar）：
  *   左端是她（小圆像、名字、小箭头，整颗是换角色的按钮），中间四个页签，右端「记忆管理」。
  * 这一条下面整块是面板区（.main > .editor），占满剩下的高度。
  *   「我们的印记」面板不留内边距、不套框、自己不滚，铺到窗口左右两边（里面的两页各管各的，归印记那份样式表）；
- *   「TA 眼中的你」面板同样自己不滚，里面的目录和舞台各管各的（归 memory_browser_profile.css）；
- *   另外两个面板照页边留白、自己滚。
+ *   另外三个面板同样自己不滚，里面的左栏和舞台各管各的
+ *   （归 memory_browser_profile.css、memory_browser_recent.css、memory_browser_history.css）。
  * 窗口宽不到 1080 时这一条折成两行：第一行她和「记忆管理」，第二行四个页签。
  * 小圆像里的图、「记忆管理」的菜单、角色浮层的开合和定位都归主脚本（memory_browser.js）。
  * 选择器都带 body.memory-browser-page：印记那份样式表排在这份后面，壳的规则要压得过它。
@@ -3070,7 +781,6 @@ body.memory-browser-page .memory-manage-menu {
     border-radius: var(--nk-r-card);
     background: var(--nk-surface-solid);
     box-shadow: var(--nk-shadow-2);
-    animation: nk-dropdown-in var(--nk-t-base) var(--nk-ease) backwards;
 }
 
 body.memory-browser-page :is(.memory-manage-item, .memory-manage-extra > button) {
@@ -3141,7 +851,7 @@ body.memory-browser-page #memory-role-sidebar {
     display: contents;
 }
 
-body.memory-browser-page #memory-role-panel:not([hidden]) {
+body.memory-browser-page #memory-role-panel {
     --memory-role-panel-width: min(320px, calc(100vw - 24px));
     position: fixed;
     z-index: 220;
@@ -3157,7 +867,6 @@ body.memory-browser-page #memory-role-panel:not([hidden]) {
     border-radius: var(--nk-r-card);
     background: var(--nk-surface-solid);
     box-shadow: var(--nk-shadow-2);
-    animation: nk-dropdown-in var(--nk-t-base) var(--nk-ease) backwards;
 }
 
 body.memory-browser-page #memory-role-panel .file-list-title {
@@ -3214,45 +923,6 @@ body.memory-browser-page #memory-panel-imprint {
     box-shadow: none;
 }
 
-/* 近期对话：顶上一行说明，下面的对话清单自己滚（同样在说明下面淡出），底下是保存那一行 */
-body.memory-browser-page .memory-panel-recent-shell {
-    padding-block: var(--nk-s-5) var(--nk-s-6);
-}
-
-body.memory-browser-page .memory-recent-hints {
-    display: grid;
-    flex: none;
-    gap: 2px;
-}
-
-body.memory-browser-page .memory-recent-hints p {
-    margin: 0;
-    color: var(--nk-ink-2);
-    font: var(--nk-type-hint);
-    letter-spacing: var(--nk-type-hint-track);
-}
-
-body.memory-browser-page #memory-chat-edit {
-    padding-top: var(--nk-s-5);
-    -webkit-mask-image: linear-gradient(to bottom, transparent, #000 var(--nk-s-5), #000 calc(100% - 16px), transparent);
-    mask-image: linear-gradient(to bottom, transparent, #000 var(--nk-s-5), #000 calc(100% - 16px), transparent);
-}
-
-body.memory-browser-page #memory-chat-edit.is-scrolled-to-end,
-body.memory-browser-page #memory-chat-edit.is-not-scrollable {
-    -webkit-mask-image: linear-gradient(to bottom, transparent, #000 var(--nk-s-5));
-    mask-image: linear-gradient(to bottom, transparent, #000 var(--nk-s-5));
-}
-
-/* 历史对话：筛选条、清单、页脚是一整块，落在一张卡上（这一页的样子后面再重写） */
-body.memory-browser-page .memory-panel-history-shell {
-    margin: var(--nk-s-5) var(--memory-page-inline) var(--nk-s-6);
-    padding: 0;
-    border-radius: var(--nk-r-card);
-    background: var(--nk-card);
-    box-shadow: 0 0 0 .75px var(--nk-card-edge), var(--nk-card-shadow);
-}
-
 /* 边窗（记忆保险箱、角色初始设定）：从「记忆管理」里的行打开，浮在面板区的右侧，不挤动页面。
    它从那一条的下面起，不盖住「记忆管理」：边窗开着的时候还能再点开菜单，换另一样或把它收起来 */
 body.memory-browser-page .memory-side {
@@ -3267,7 +937,6 @@ body.memory-browser-page .memory-side {
 body.memory-browser-page .memory-side-panel {
     display: flex;
     flex-direction: column;
-    width: min(360px, calc(100vw - 24px));
     min-height: 0;
     max-height: 100%;
     overflow: hidden;
@@ -3285,7 +954,7 @@ body.memory-browser-page .memory-side-header {
     justify-content: space-between;
     gap: var(--nk-s-3);
     padding: 14px var(--nk-s-4);
-    border-bottom: 1px solid var(--memory-divider);
+    border-bottom: 1px solid var(--nk-line);
 }
 
 body.memory-browser-page .memory-side-title {
@@ -3295,10 +964,6 @@ body.memory-browser-page .memory-side-title {
     color: var(--nk-ink);
     font: var(--nk-type-card);
     letter-spacing: var(--nk-type-card-track);
-}
-
-body.memory-browser-page .memory-side-body {
-    padding: var(--nk-s-4);
 }
 
 /* ---- 窗口宽不到 1080：那一条折成两行 ----
@@ -3336,14 +1001,6 @@ body.memory-browser-page .memory-side-body {
     body.memory-browser-page .memory-view-tab:first-child {
         margin-inline-start: calc(var(--nk-s-4) * -1);
     }
-
-    body.memory-browser-page .memory-panel-recent-shell {
-        padding-block: var(--nk-s-3) var(--nk-s-4);
-    }
-
-    body.memory-browser-page .memory-panel-history-shell {
-        margin-block: var(--nk-s-3) var(--nk-s-4);
-    }
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -3354,9 +1011,7 @@ body.memory-browser-page .memory-side-body {
         transition: none;
     }
 
-    body.memory-browser-page .memory-her-face img,
-    body.memory-browser-page .memory-manage-menu,
-    body.memory-browser-page #memory-role-panel:not([hidden]) {
+    body.memory-browser-page .memory-her-face img {
         animation: none;
     }
 

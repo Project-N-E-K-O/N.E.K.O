@@ -62,6 +62,13 @@ const PAGE_CSS = [
   'static/css/character_card_manager.css',
   'static/css/character_personality_onboarding.css',
   'static/css/api_key_settings.css',
+  'static/css/memory_browser.css',
+  'static/css/memory_browser_imprint.css',
+  'static/css/memory_browser_profile.css',
+  'static/css/memory_browser_recent.css',
+  'static/css/memory_browser_history.css',
+  'static/css/memory_browser_sheet.css',
+  'static/css/memory_browser_panels.css',
 ].map((f) => path.join(ROOT, f));
 // 设置窗口的分区分在三个文件里：她的设置在 avatar-ui-menu.js，「桌面」「关于」在 -app.js，「快捷键」在 -hotkeys.js；
 // 快捷面板里「喵能力」那一行在 -power.js
