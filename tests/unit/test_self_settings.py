@@ -487,17 +487,17 @@ def test_prompts_self_settings_eight_languages_no_forbidden_terms_and_visit_labe
 
 
 def test_registry_whitelist_counts_disjointness_and_proactive_parity():
-    """Registry covers 31 writable + 27 guided/denied keys and stays disjoint from user-owned fields."""
+    """Registry covers 30 writable + 27 guided/denied keys and stays disjoint from user-owned fields."""
     writable = [s for s in SETTING_SPECS.values() if s.is_writable]
     low = [s for s in writable if s.risk == RiskTier.LOW]
     medium = [s for s in writable if s.risk == RiskTier.MEDIUM]
     persona = [s for s in writable if s.risk == RiskTier.PERSONA]
     protected = [s for s in SETTING_SPECS.values() if not s.is_writable]
 
-    assert len(low) == 22
+    assert len(low) == 21
     assert len(medium) == 6
     assert len(persona) == 3
-    assert len(writable) == 31
+    assert len(writable) == 30
     assert len(protected) == 27
     assert WRITABLE_CONVERSATION_SETTING_KEYS.isdisjoint(proactive_router._USER_OWNED_FIELDS)
     assert PROACTIVE_WRITABLE_FIELDS == proactive_router._PROACTIVE_WRITABLE_FIELDS

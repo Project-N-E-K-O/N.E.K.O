@@ -3142,7 +3142,7 @@ class Engine:
                 base_interval_seconds=float(page_fields.get("base_interval_seconds", proactive.base_interval_seconds)),
                 now=self.sim_epoch(),
                 **{key: page_fields[key] for key in (
-                    "is_music_occupied", "mini_game_invite_enabled", "theater_invite_enabled", "vision_chat_enabled",
+                    "is_music_occupied", "theater_invite_enabled", "vision_chat_enabled",
                     "vision_interval_seconds",
                 ) if key in page_fields},
             )
