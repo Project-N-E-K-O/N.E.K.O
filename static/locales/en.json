@@ -2816,6 +2816,8 @@
         "recentKeepEditing": "Keep editing",
         "recentClear": "Clear chat",
         "recentClearHint": "Only the chat is cleared; the memo and theater scenes stay",
+        "recentClearBackups": "Clear backups",
+        "recentClearBackupsHint": "Save to remove all current chat recovery backups for this character.",
         "recentLineCount": "Chat lines: {{count}}",
         "recentRefreshHint": "A chat that just ended takes a moment to load; press here to look again",
         "recentLookAgain": "Look again",

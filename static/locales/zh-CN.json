@@ -2816,6 +2816,8 @@
         "recentKeepEditing": "接着改",
         "recentClear": "清空对话",
         "recentClearHint": "只清对话，备忘录和小剧场会留着",
+        "recentClearBackups": "清理恢复副本",
+        "recentClearBackupsHint": "点「保存」后，清理该角色当前的所有对话恢复副本。",
         "recentLineCount": "对话 {{count}} 句",
         "recentRefreshHint": "刚结束的对话要稍等片刻才会载入，点这里再看一次",
         "recentLookAgain": "再看一次",

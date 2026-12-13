@@ -2816,6 +2816,8 @@
         "recentKeepEditing": "編集を続ける",
         "recentClear": "会話を消す",
         "recentClearHint": "消えるのは会話だけ、メモと小劇場は残ります",
+        "recentClearBackups": "バックアップを削除",
+        "recentClearBackupsHint": "「保存」を押すと、このキャラクターの会話の復元用バックアップがすべて削除されます。",
         "recentLineCount": "会話 {{count}} 件",
         "recentRefreshHint": "終わったばかりの会話は読み込みに少し時間がかかります。ここを押すともう一度確認します",
         "recentLookAgain": "もう一度見る",

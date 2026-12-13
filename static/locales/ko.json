@@ -2816,6 +2816,8 @@
         "recentKeepEditing": "계속 고치기",
         "recentClear": "대화 비우기",
         "recentClearHint": "대화만 비워지고 메모와 소극장은 남아요",
+        "recentClearBackups": "백업 삭제",
+        "recentClearBackupsHint": "저장하면 이 캐릭터의 현재 대화 복구용 백업이 모두 삭제됩니다.",
         "recentLineCount": "대화 {{count}}마디",
         "recentRefreshHint": "방금 끝난 대화는 불러오는 데 잠시 걸려요. 여기를 누르면 다시 확인합니다",
         "recentLookAgain": "다시 보기",

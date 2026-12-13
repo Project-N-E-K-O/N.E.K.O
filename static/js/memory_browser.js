@@ -5717,6 +5717,8 @@
     let recentSubmitted = null;
     // 只有明确按过「清空对话」才清理恢复副本。逐句删到空也不算。
     let recentClearSelection = null;
+    // 对话已经存空，副本没删完。这里只开放再次清理的入口，不让下一次普通保存替用户决定。
+    let recentBackupClearSelection = null;
     let recentEdit = null;
     let recentMemoEdit = null;
     let recentOlderFolded = false;
@@ -5825,7 +5827,9 @@
 
     // 改过的一句、删掉的一句、备忘录的两段，各算一处。
     function countRecentChanges() {
-        const count = countChangesSince(recentBaseline);
+        // 单独清理副本也要点保存，这时对话和备忘录可能一个字都没变。
+        const count = countChangesSince(recentBaseline)
+            + Number(recentBackupClearSelection === memoryFileRequestId && recentClearSelection === memoryFileRequestId);
         // 正存着的时候又改回了原样：存成以后文件里是交出去的那一份，和它不一样，就还是没保存的改动
         if (count || !recentSubmitted || recentSubmitted.selection !== memoryFileRequestId) return count;
         return countChangesSince(recentSubmitted.texts);
@@ -6477,6 +6481,13 @@
     function clearRecentLines() {
         if (recentReloading || memoryRowExitInProgress) return;
         commitRecentEdits();
+        if (recentBackupClearSelection === memoryFileRequestId && !recentConversation().some(msg => !msg.theater)) {
+            if (recentClearSelection === memoryFileRequestId) return;
+            recentClearSelection = memoryFileRequestId;
+            noteRecentChange();
+            showSaveStatus(translate('memory.recentClearBackupsHint', '点「保存」后，清理该角色当前的所有对话恢复副本。'), 'info');
+            return;
+        }
         const sayCleared = function () {
             showSaveStatus(translate('memory.clearedChatKeptMemo', '已清空对话记录，备忘录已保留'), 'info', 3200);
         };
@@ -6611,13 +6622,23 @@
         label.textContent = translate('memory.recentLineCount', '对话 {{count}} 句', { count: count });
         tools.hidden = recentState !== 'ready';
         const clear = document.getElementById('clear-memory-btn');
+        const backups = !count && recentBackupClearSelection === memoryFileRequestId;
+        const titleKey = backups ? 'memory.recentClearBackupsHint' : 'memory.recentClearHint';
+        if (clear.dataset.i18nTitle !== titleKey) {
+            const text = clear.querySelector('span');
+            text.dataset.i18n = backups ? 'memory.recentClearBackups' : 'memory.recentClear';
+            text.textContent = translate(text.dataset.i18n, backups ? '清理恢复副本' : '清空对话');
+            clear.dataset.i18nTitle = titleKey;
+            clear.title = translate(titleKey, backups ? '点「保存」后，清理该角色当前的所有对话恢复副本。' : '只清对话，备忘录和小剧场会留着');
+        }
         // 一句都没有了就没得清。刚点完它焦点还在上面：交给聊天，不掉到页面上
-        if (!count && document.activeElement === clear) {
+        const disabled = !count && (!backups || recentClearSelection === memoryFileRequestId);
+        if (disabled && document.activeElement === clear) {
             document.getElementById('memory-chat-edit').focus({ preventScroll: true });
         }
-        clear.disabled = !count;
+        clear.disabled = disabled;
         // 一句都没得清、也没有等着保存的：「清空」收起来，「再看一次」一直在（只剩小剧场的时候，舞台上没有别的地方能重新读）
-        clear.hidden = !count && !memoryHasUnsavedChanges;
+        clear.hidden = !count && !backups && !memoryHasUnsavedChanges;
     }
 
     // ── 滚动 ──
@@ -6742,6 +6763,7 @@
         recentEdit = null;
         recentMemoEdit = null;
         recentClearSelection = null;
+        recentBackupClearSelection = null;
         recentRefreshDue = false;
     }
 
@@ -7348,7 +7370,10 @@
                         : null;
                     recentBaseline = savedTexts;
                     // 旧的保存请求可能在点「清空」后才完成，只消费本次交出去的清空请求。
-                    if (clearDialogue) recentClearSelection = null;
+                    if (clearDialogue) {
+                        recentClearSelection = null;
+                        recentBackupClearSelection = cleanupFailed ? saveSelectionId : null;
+                    }
                     syncRecentDirty();
                     // 存的这一会儿又改了别的：还有没保存的，先不说「保存成功」
                     if (!memoryHasUnsavedChanges) {

@@ -80,6 +80,7 @@ function buildSaveHarness(responsePayload) {
     memoryEditRevision: 1,
     recentSubmitted: null,
     recentClearSelection: null,
+    recentBackupClearSelection: null,
     chatData: [{ role: 'human', text: 'hi' }],
     PARENT_ORIGIN: 'http://127.0.0.1:48911',
     window: {
@@ -153,4 +154,82 @@ test('a failed clear can be retried, but a committed clear only warns about left
   assert.equal(await context.saveCurrentMemory(), true);
   assert.equal(context.recentClearSelection, null);
   assert.deepEqual(statuses[1], { msg: enLocale.memory.recoveryBackupCleanupFailed, ok: 'error' });
+});
+
+function backupClearHarness() {
+  const response = { success: true, fingerprint: 'fp-2', identity_token: 'id-2', recovery_backup_cleanup_failed: true };
+  const { context, statuses, enLocale } = buildSaveHarness(response);
+  const source = fs.readFileSync(MEMORY_BROWSER_PATH, 'utf8');
+  const requests = [];
+  const label = { dataset: {} };
+  const clear = { dataset: {}, querySelector: () => label };
+  Object.assign(context, {
+    document: {
+      getElementById: id => id === 'clear-memory-btn' ? clear : {},
+      querySelectorAll: () => [],
+    },
+    recentState: 'ready',
+    recentReloading: false,
+    memoryRowExitInProgress: false,
+    memoryUnsavedSwitchBusy: false,
+    recentClearSelection: context.memoryFileRequestId,
+    chatData: [{ role: 'system', text: 'memo' }, { role: 'system', text: 'story', theater: true }],
+    commitRecentEdits() {},
+    syncRecentDirty() {
+      context.memoryHasUnsavedChanges = context.countRecentChanges() > 0;
+      context.syncRecentTools();
+    },
+    fetch: async (_, options) => {
+      requests.push(JSON.parse(options.body));
+      return { json: async () => response };
+    },
+  });
+  for (const name of ['isRecentMemo', 'recentConversation', 'countChangesSince', 'countRecentChanges',
+    'noteRecentChange', 'clearRecentLines', 'syncRecentTools', 'dropRecentEdits']) {
+    vm.runInContext(extractFunction(source, name), context);
+  }
+  return { context, enLocale, clear, label, requests, response, statuses };
+}
+
+test('leftover backups need another explicit clear and Save, even with no dialogue left', async () => {
+  const { context, clear, label, requests, response, statuses, enLocale } = backupClearHarness();
+  assert.equal(await context.saveCurrentMemory(), true);
+  assert.equal(context.memoryHasUnsavedChanges, false);
+  assert.equal(clear.hidden, false);
+  assert.equal(clear.disabled, false);
+  assert.equal(label.textContent, enLocale.memory.recentClearBackups);
+
+  // An ordinary memo save must not clean up recovery copies.
+  context.chatData[0].text = 'updated memo';
+  Object.assign(response, { fingerprint: 'fp-3', identity_token: 'id-3', recovery_backup_cleanup_failed: false });
+  assert.equal(await context.saveCurrentMemory(), true);
+  assert.ok(!('clear_dialogue' in requests[1]));
+  assert.equal(clear.disabled, false);
+
+  context.clearRecentLines();
+  assert.equal(requests.length, 2);
+  assert.equal(statuses.at(-1).msg, enLocale.memory.recentClearBackupsHint);
+  assert.equal(context.countRecentChanges(), 1);
+  assert.equal(clear.disabled, true);
+  assert.equal(await context.saveCurrentMemory(), true);
+  assert.equal(requests[2].clear_dialogue, true);
+  assert.equal(requests[2].fingerprint, 'fp-3');
+  assert.equal(requests[2].identity_token, 'id-3');
+  assert.deepEqual(requests[2].chat.map(row => row.text), ['updated memo', 'story']);
+  assert.equal(context.memoryHasUnsavedChanges, false);
+  assert.equal(clear.hidden, true);
+});
+
+test('a backup clear cannot follow a new file selection', async () => {
+  const { context, clear, requests } = backupClearHarness();
+  assert.equal(await context.saveCurrentMemory(), true);
+  context.clearRecentLines();
+  assert.equal(context.memoryHasUnsavedChanges, true);
+  context.memoryFileRequestId++;
+  context.dropRecentEdits();
+  context.syncRecentDirty();
+  assert.equal(clear.hidden, true);
+  assert.equal(context.memoryHasUnsavedChanges, false);
+  assert.equal(await context.saveCurrentMemory(), true);
+  assert.ok(!('clear_dialogue' in requests[1]));
 });

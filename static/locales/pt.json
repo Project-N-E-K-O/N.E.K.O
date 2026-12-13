@@ -2816,6 +2816,8 @@
         "recentKeepEditing": "Continuar editando",
         "recentClear": "Limpar o chat",
         "recentClearHint": "Só o chat é limpo; as notas e o teatro ficam",
+        "recentClearBackups": "Apagar cópias",
+        "recentClearBackupsHint": "Salve para apagar todas as cópias de recuperação das conversas deste personagem.",
         "recentLineCount": "Mensagens: {{count}}",
         "recentRefreshHint": "Uma conversa recém-encerrada demora um momento para carregar; toque aqui para olhar de novo",
         "recentLookAgain": "Olhar de novo",
