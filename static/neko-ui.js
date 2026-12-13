@@ -38,6 +38,8 @@
  *   NekoUI.highlightActionRefs(root)                      给说明文案里引用的按钮名（「…」/“…”/«…»/"…"）套 .nk-action-ref
  *   NekoUI.icon(name)                                     线性图标（static/avatar/avatar-ui-icons.js）
  *
+ * 不用调、加载了这个文件就有的：浮动滚动条；悬停滚动（写了 text-overflow: ellipsis 又放不下的一行字，鼠标移上去滚动着看全）。
+ *
  * 工厂只管「长什么样、怎么交互」，不管业务：读写哪个设置由调用方在回调里做。
  * 返回的都是原生元素（<input>、<button>），可以照常加类名、data- 属性、事件。
  */
@@ -668,11 +670,7 @@
     // 做法和聊天输入框里的选项文字（react-neko-chat 的 composer-option-marquee）一样，速度、停顿用同一组数。
     // text：显示文字的元素；trigger：鼠标移到谁身上就开始滚（一般是文字所在的那一行），不给就是文字自己。
     // 滚动靠 text-indent，不往文字外面套元素：调用方以后直接给 text.textContent 赋值也不会弄坏它。
-    const MARQUEE_MIN_DISTANCE = 6;
-    const MARQUEE_END_PADDING = 28;
-    const MARQUEE_PIXELS_PER_SECOND = 96;
-    const MARQUEE_MIN_DURATION_MS = 1400;
-    const MARQUEE_MAX_DURATION_MS = 12000;
+    // 只是写了省略号的字不用调它：「悬停滚动」那一节整页自动管。要保证这段字只占一行、或者要整行都触发时才用。速度的几个数也在那一节。
     function attachMarquee(text, trigger) {
         if (!text || text._nekoMarquee) return text;
         text._nekoMarquee = true;
@@ -688,10 +686,7 @@
             const overflow = Math.ceil(text.scrollWidth - text.clientWidth);
             if (overflow <= MARQUEE_MIN_DISTANCE) return;
             const distance = overflow + MARQUEE_END_PADDING;
-            const duration = Math.min(
-                Math.max(Math.ceil((distance / MARQUEE_PIXELS_PER_SECOND) * 1000), MARQUEE_MIN_DURATION_MS),
-                MARQUEE_MAX_DURATION_MS
-            );
+            const duration = marqueeDuration(distance);
             text.style.setProperty('--nk-marquee-distance', distance + 'px');
             text.style.setProperty('--nk-marquee-duration', duration + 'ms');
             text.setAttribute('data-nk-marquee', 'true');
@@ -2133,6 +2128,184 @@
         });
     }
     installFloatbars();
+
+    // ── 悬停滚动 ────────────────────────────────────────────
+    // 一行放不下、被省略号截断的字：鼠标移到它所在的那一行上（或者用键盘聚焦到那一行），就滚动着把后半截露出来，移开回到开头。
+    // 加载了样式库的页面自动生效，不用每处各接一遍：整页只在文档上听一次指针，凡是写了
+    // text-overflow: ellipsis、又真的放不下的字都算。自己已经会滚、或者另有提示框的不管（HOVER_SCROLL_SKIP）。
+    // 喵能力控制台也跑这一段（和浮动滚动条一起切过去的），所以这里只用浏览器自己的东西和本节、上一节的函数。
+    // attachMarquee 的速度也用下面这组数。
+    const MARQUEE_MIN_DISTANCE = 6;
+    const MARQUEE_END_PADDING = 28;
+    const MARQUEE_PIXELS_PER_SECOND = 96;
+    const MARQUEE_MIN_DURATION_MS = 1400;
+    const MARQUEE_MAX_DURATION_MS = 12000;
+    const HOVER_SCROLL = {
+        delayMs: 200,    // 停这么久才开始滚：鼠标一路划过一张列表时，不要每一行都抽一下
+        rowMax: 96,      // 比这高的不算「一行」（卡片、大块的按钮）：只有移到字自己身上才滚
+        titleMs: 5000,   // 滚完要这么久的（长路径），自带的小框留着，看它比等滚完快
+        maxNodes: 200
+    };
+    const HOVER_SCROLL_ROW = 'button, a, label, li, tr, summary, [role="button"], [role="option"], [role="listitem"], '
+        + '[role="menuitem"], [role="menuitemradio"], [role="tab"], [role="row"]';
+    const HOVER_SCROLL_SKIP = 'input, textarea, select, [contenteditable="true"], .nk-marquee, [data-neko-marquee], .is-marquee, '
+        + '.composer-galgame-option, .el-tooltip';
+    const hoverScroll = { host: null, timer: 0, items: [], watch: null };
+    const hoverScrollOurs = typeof WeakSet === 'function' ? new WeakSet() : null;   // 我们挪过滚动位置的那些
+
+    function marqueeDuration(distance) {
+        const ms = Math.ceil((distance / MARQUEE_PIXELS_PER_SECOND) * 1000);
+        return Math.min(Math.max(ms, MARQUEE_MIN_DURATION_MS), MARQUEE_MAX_DURATION_MS);
+    }
+
+    function hoverScrollClipped(el) {
+        if (hoverScroll.items.some((item) => item.el === el)) return true;   // 正在滚的：样式已经换过，别再量
+        if (!el.clientWidth || el.scrollWidth - el.clientWidth <= MARQUEE_MIN_DISTANCE || el.closest(HOVER_SCROLL_SKIP)) return false;
+        const style = getComputedStyle(el);
+        return style.textOverflow.indexOf('ellipsis') !== -1
+            && (style.whiteSpace === 'nowrap' || style.whiteSpace === 'pre')
+            && (style.overflowX === 'hidden' || style.overflowX === 'clip')
+            // clip 的靠缩进滚，flex 里的图标不跟着缩进走，字会从它上面滑过去
+            && !(style.overflowX === 'clip' && /flex|grid/.test(style.display) && el.children.length)
+            && !!el.textContent.trim();
+    }
+
+    // 指针底下算哪一行：一层层往外找，到不再是「一行」为止。展开的下拉菜单挂在某一行里时，
+    // 菜单项落在那一行的外面，各算各的
+    function hoverScrollHost(target) {
+        let host = null;
+        let box = null;
+        for (let row = target.closest(HOVER_SCROLL_ROW); row; row = row.parentElement && row.parentElement.closest(HOVER_SCROLL_ROW)) {
+            const rect = row.getBoundingClientRect();
+            if (rect.height > HOVER_SCROLL.rowMax || (box && (rect.top > box.top + 1 || rect.bottom < box.bottom - 1))) break;
+            host = row;
+            box = rect;
+        }
+        if (host) return host;
+        for (let el = target, up = 0; el && up < 4; el = el.parentElement, up += 1) {
+            if (hoverScrollClipped(el)) return el;
+        }
+        return null;
+    }
+
+    function hoverScrollStyle(item, el, values) {
+        Object.keys(values).forEach((name) => {
+            const value = el.style.getPropertyValue(name);
+            const priority = el.style.getPropertyPriority(name);
+            item.undo.push(() => { if (value) el.style.setProperty(name, value, priority); else el.style.removeProperty(name); });
+            el.style.setProperty(name, values[name], 'important');
+        });
+    }
+
+    // 绝大多数是 overflow: hidden 的：挪 scrollLeft，版面一点都不受影响。
+    // 它会发 scroll 事件，而有的下拉一收到滚动就自己收起，所以在最外层拦掉（installHoverScroll）。
+    function hoverScrollSlide(item) {
+        const el = item.el;
+        const from = performance.now();
+        let frame = 0;
+        const step = (now) => {
+            const part = Math.min(Math.max((now - from) / item.duration, 0), 1);
+            el.scrollLeft = item.distance * part;
+            if (part < 1) frame = requestAnimationFrame(step);
+        };
+        hoverScrollOurs.add(el);
+        frame = requestAnimationFrame(step);
+        item.undo.push(() => { cancelAnimationFrame(frame); el.scrollLeft = 0; });
+    }
+
+    // overflow-x: clip 的不是滚动容器，只能和 attachMarquee 一样动 text-indent。缩进会让这段字的固有宽度变小，
+    // flex 里会跟着重新分地方、旁边的东西挪一两像素，所以先把宽度定在现在这么宽
+    function hoverScrollIndent(item) {
+        const el = item.el;
+        const style = getComputedStyle(el);
+        const parent = el.parentElement ? getComputedStyle(el.parentElement) : null;
+        const values = { width: style.width, 'min-width': style.width, 'max-width': style.width, 'text-align': 'start' };
+        if (parent && /flex/.test(parent.display) && parent.flexDirection.indexOf('row') === 0) values.flex = '0 0 auto';
+        hoverScrollStyle(item, el, values);
+        // text-indent 会传给子元素：行内块自己也会再缩一次，变成走两倍
+        Array.from(el.children).forEach((child) => {
+            if (/^inline-/.test(getComputedStyle(child).display)) hoverScrollStyle(item, child, { 'text-indent': '0px' });
+        });
+        const end = -(item.distance + MARQUEE_END_PADDING) + 'px';
+        const animation = el.animate([{ textIndent: '0px' }, { textIndent: end }], { duration: item.duration, fill: 'forwards' });
+        item.undo.push(() => animation.cancel());
+    }
+
+    function hoverScrollRun(item) {
+        const clip = getComputedStyle(item.el).overflowX === 'clip';
+        hoverScrollStyle(item, item.el, { 'text-overflow': 'clip' });
+        if (clip) hoverScrollIndent(item); else hoverScrollSlide(item);
+    }
+
+    function hoverScrollLeave() {
+        clearTimeout(hoverScroll.timer);
+        if (hoverScroll.watch) hoverScroll.watch.disconnect();
+        hoverScroll.items.forEach((item) => item.undo.reverse().forEach((undo) => undo()));
+        hoverScroll.items = [];
+        hoverScroll.host = null;
+    }
+
+    function hoverScrollEnter(host) {
+        hoverScrollLeave();
+        hoverScroll.host = host;
+        if (!host) return;
+        const box = host.getBoundingClientRect();
+        const slower = typeof window.matchMedia === 'function' && window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 1.6 : 1;   // 只有滚起来才读得全，所以照滚，放慢
+        hoverScroll.items = [host].concat(Array.from(host.querySelectorAll('*')).slice(0, HOVER_SCROLL.maxNodes)).filter((el) => {
+            if (!hoverScrollClipped(el)) return false;
+            const rect = el.getBoundingClientRect();
+            const middle = (rect.top + rect.bottom) / 2;
+            return middle >= box.top && middle <= box.bottom;
+        }).map((el) => {
+            const distance = el.scrollWidth - el.clientWidth;
+            return { el, distance, duration: marqueeDuration(distance) * slower, undo: [] };
+        });
+        if (!hoverScroll.items.length) return;
+        // 浏览器自带的小框（title）说的是同一句话，还会盖在正在滚的字上：先收走，移开还回去。说的是别的就留着
+        hoverScroll.items.forEach((item) => {
+            if (item.duration > HOVER_SCROLL.titleMs) return;
+            for (let el = item.el; el; el = el === host ? null : el.parentElement) {
+                const title = el.getAttribute('title');
+                if (!title || title.trim() !== item.el.textContent.trim()) continue;
+                el.removeAttribute('title');
+                item.undo.push(() => { if (!el.hasAttribute('title')) el.setAttribute('title', title); });
+            }
+        });
+        // 滚着的时候字换了（状态、进度）：按新的重来，不然短下来的字会停在框外面。只是跳个秒数、长短没怎么变的接着滚
+        if (typeof MutationObserver === 'function') {
+            hoverScroll.watch = new MutationObserver(() => {
+                const same = hoverScroll.items.every((item) => item.el.isConnected
+                    && Math.abs(item.el.scrollWidth - item.el.clientWidth - item.distance) < MARQUEE_END_PADDING);
+                if (!same) hoverScrollEnter(host.isConnected ? host : null);
+            });
+            hoverScroll.items.forEach((item) => hoverScroll.watch.observe(item.el, { childList: true, characterData: true, subtree: true }));
+        }
+        hoverScroll.timer = setTimeout(() => hoverScroll.items.forEach(hoverScrollRun), HOVER_SCROLL.delayMs);
+    }
+
+    function installHoverScroll() {
+        if (typeof document === 'undefined' || typeof document.addEventListener !== 'function' || typeof window.addEventListener !== 'function') return;
+        if (!hoverScrollOurs || typeof Element !== 'function' || typeof Element.prototype.animate !== 'function') return;
+        ['scroll', 'scrollend'].forEach((type) => window.addEventListener(type, (event) => {
+            if (hoverScrollOurs.has(event.target)) event.stopImmediatePropagation();
+        }, true));
+        const listen = { capture: true, passive: true };
+        const follow = (target) => {
+            const host = target && target.nodeType === 1 ? hoverScrollHost(target) : null;
+            if (host !== hoverScroll.host) hoverScrollEnter(host);
+        };
+        document.addEventListener('pointerover', (event) => {
+            if (event.pointerType !== 'touch' && !event.buttons) follow(event.target);   // 按着键是在拖东西
+        }, listen);
+        document.addEventListener('pointerout', (event) => {
+            if (!event.relatedTarget) hoverScrollLeave();   // 指针离开了页面
+        }, listen);
+        document.addEventListener('focusin', (event) => {
+            if (event.target && event.target.nodeType === 1 && event.target.matches(':focus-visible')) follow(event.target);
+        }, listen);
+        document.addEventListener('focusout', hoverScrollLeave, listen);
+    }
+    installHoverScroll();
 
     // ── 弹层的离场 ──────────────────────────────────────────
     // 进场只要加类名 nk-surface-enter；离场要等动效播完才能摘元素，所以包成两个函数。

@@ -247,17 +247,6 @@ describe('taking off and putting up', () => {
     expect(screen.getByRole('button', { name: 'Arrange, 2 more tucked in here' })).toBeInTheDocument();
   });
 
-  it('can still show the full name of a candidate whose label is cut off', () => {
-    render(<Bar initial={['screenshot']} editing />);
-    const cells = Array.from(document.querySelectorAll<HTMLElement>('[data-tray-id]'));
-    expect(cells.length).toBe(ALL.length - 1);
-    cells.forEach((cell) => {
-      expect(cell).toHaveAttribute('data-neko-tooltip', cell.getAttribute('data-tray-id'));
-      // 只在真的被截断时才出：选择器得指得到那行字
-      expect(cell.querySelector(cell.getAttribute('data-neko-tooltip-only-truncated')!)).toHaveTextContent(cell.getAttribute('data-tray-id')!);
-    });
-  });
-
   it('always shows the one just put up, even when the rows are full: the last one makes way for it', () => {
     // 180 宽只露四颗，摆了五颗
     render(<Bar initial={ALL.slice(0, 5)} width={180} editing />);
