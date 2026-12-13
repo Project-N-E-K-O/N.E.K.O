@@ -752,7 +752,9 @@ async def test_drain_delivers_held_turns_in_order_with_their_original_languages(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("final", ["accepted", "refused", "timeout", "retry_before_next"])
+@pytest.mark.parametrize("final", [
+    "accepted", "refused", "timeout", "retry_before_next", "retry_before_empty", "retry_before_hot",
+])
 async def test_stopping_connector_retries_a_refused_final_batch_during_drain(monkeypatch, final):
     from main_logic import cross_server
 
@@ -770,22 +772,27 @@ async def test_stopping_connector_retries_a_refused_final_batch_during_drain(mon
         queue.put_nowait(_user("last"))
         queue.put_nowait({"type": "system", "data": "session end"})
         await _until(lambda: len(memory.posts) == 1)
-        if final in {"timeout", "retry_before_next"}:
+        if final == "timeout" or final.startswith("retry_before_"):
             monkeypatch.setattr(cross_server, "MEMORY_LANE_DRAIN_TIMEOUT_S", 0.1)
             memory.blocked.add("process")
-        if final == "retry_before_next":
+        if final.startswith("retry_before_"):
             # The second settlement is draining the first. Only the retry is in flight.
-            queue.put_nowait(_user("not sent"))
-            queue.put_nowait({"type": "system", "data": "session end"})
+            if final != "retry_before_empty":
+                queue.put_nowait(_user("not sent"))
+            terminal = "renew session" if final == "retry_before_hot" else "session end"
+            queue.put_nowait({"type": "system", "data": terminal})
             await _until(lambda: len(memory.posts) == 2)
     finally:
         task.cancel()
-        await asyncio.wait_for(asyncio.gather(task, return_exceptions=True), 3)
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(task, 3)
     assert memory.endpoints() == ["process", "process"]
     assert memory.posts[1] == memory.posts[0]
     expected = ["MEMORY_WRITE_PENDING"]
     if final != "accepted":
         expected.append("MEMORY_WRITE_FAILED" if final == "refused" else "MEMORY_WRITE_UNKNOWN")
+    if final in {"retry_before_next", "retry_before_empty"}:
+        expected.append("MEMORY_WRITE_FAILED")
     assert [json.loads(message)["code"] for message in statuses] == expected
 
 

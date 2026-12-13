@@ -1514,7 +1514,14 @@ async def run_sync_connector(
     async def _post_settlement(endpoint, payload, *, on_failure=None, **options):
         if endpoint == "cache":  # The context-reset barrier forbids later replays.
             return await _send_initial_settlement(endpoint, payload, options, on_failure)
-        await _drain_memory_writes()
+        try:
+            await _drain_memory_writes()
+        except asyncio.CancelledError:
+            # The drain owns the earlier requests. This settlement has neither
+            # started its own HTTP request nor joined the queue for cleanup.
+            if on_failure:
+                on_failure("MEMORY_WRITE_FAILED")
+            raise
         if not deferred_writes:
             try:
                 ok, detail, result = await _send_initial_settlement(endpoint, payload, options, on_failure)
