@@ -5903,8 +5903,7 @@ def test_memory_browser_dark_components_resolve_from_semantic_tokens(
     mock_page.mouse.move(2, 2)
     _settle_animations(memo)
     # The page no longer carries night overrides of its own: every component below is painted with
-    # the same rules by day and by night, through --memory-* tokens that resolve to the style
-    # library's. The role list is a popup now; open it so that its surface can be read.
+    # the same rules by day and by night, through the variables of the style library. The role list is a popup now; open it so that its surface can be read.
     _open_role_list(mock_page)
     styles = mock_page.evaluate(
         """
@@ -5923,22 +5922,22 @@ def test_memory_browser_dark_components_resolve_from_semantic_tokens(
             return {
                 scopedBody: document.body.classList.contains('memory-browser-page'),
                 tokens: {
-                    sidebar: resolveToken('--memory-sidebar'),
-                    surface: resolveToken('--memory-surface'),
-                    surfaceSubtle: resolveToken('--memory-surface-subtle'),
+                    sidebar: resolveToken('--nk-card'),
+                    surface: resolveToken('--nk-surface-solid'),
+                    surfaceSubtle: resolveToken('--nk-surface-2'),
                     controlRadius: getComputedStyle(document.documentElement)
-                        .getPropertyValue('--memory-radius-control').trim(),
-                    text: resolveToken('--memory-text'),
-                    secondary: resolveToken('--memory-text-secondary'),
-                    tertiary: resolveToken('--memory-text-tertiary'),
-                    border: resolveToken('--memory-border'),
-                    accent: resolveToken('--memory-accent'),
-                    accentBrand: resolveToken('--memory-accent-brand'),
-                    accentForeground: resolveToken('--memory-accent-foreground'),
-                    onBrand: resolveToken('--memory-on-brand'),
-                    danger: resolveToken('--memory-danger'),
-                    dangerSoft: resolveToken('--memory-danger-soft'),
-                    clearSurface: resolveToken('--memory-clear-surface'),
+                        .getPropertyValue('--nk-r-ctl').trim(),
+                    text: resolveToken('--nk-ink'),
+                    secondary: resolveToken('--nk-ink-2'),
+                    tertiary: resolveToken('--nk-ink-3'),
+                    border: resolveToken('--nk-line'),
+                    accent: resolveToken('--nk-primary-ink'),
+                    accentBrand: resolveToken('--nk-primary'),
+                    accentForeground: resolveToken('--nk-primary-ink'),
+                    onBrand: resolveToken('--nk-on-lit'),
+                    danger: resolveToken('--nk-danger'),
+                    dangerSoft: resolveToken('--nk-danger-soft'),
+                    clearSurface: resolveToken('--nk-danger-soft'),
                 },
                 actual: {
                     retiredShell: document.querySelectorAll('.tips-container, .tip-text, .left-column').length,
@@ -6490,8 +6489,9 @@ def test_memory_browser_clear_fades_batch_without_crumpling_and_keeps_system_mem
 
     assert result["sawLeaving"] is True
     assert result["sawParticleCanvas"] is False
-    assert result["sawClearDisabled"] is False
-    assert result["sawClearOpacityChange"] is False
+    # there is nothing left to clear from the moment of the click: the button goes out once and stays out
+    assert result["sawClearDisabled"] is True
+    expect(clear_button).to_be_disabled()
     assert result["sawDeleteDisabled"] is True
     assert result["elapsed"] <= 560
     assert result["scheduledDelays"]
@@ -7528,37 +7528,6 @@ def test_memory_browser_task4_static_visual_contract() -> None:
     js = (project_root / "static/js/memory_browser.js").read_text(encoding="utf-8")
     template = (project_root / "templates/memory_browser.html").read_text(encoding="utf-8")
 
-    required_tokens = {
-        "--memory-canvas",
-        "--memory-sidebar",
-        "--memory-surface",
-        "--memory-surface-subtle",
-        "--memory-surface-hover",
-        "--memory-text",
-        "--memory-text-secondary",
-        "--memory-text-tertiary",
-        "--memory-scrollbar-thumb",
-        "--memory-scrollbar-thumb-hover",
-        "--memory-divider",
-        "--memory-border",
-        "--memory-accent",
-        "--memory-accent-brand",
-        "--memory-accent-hover",
-        "--memory-on-accent",
-        "--memory-on-brand",
-        "--memory-accent-soft",
-        "--memory-accent-soft-hover",
-        "--memory-focus",
-        "--memory-success",
-        "--memory-warning",
-        "--memory-danger",
-        "--memory-danger-hover",
-        "--memory-danger-soft",
-        "--memory-motion-instant",
-        "--memory-motion-fast",
-        "--memory-motion-panel",
-    }
-    assert required_tokens <= set(re.findall(r"--[a-z0-9-]+(?=\s*:)", css))
     assert "transition: all" not in css
     assert "memory-particle-canvas" not in css
     assert "memory-particle-canvas" not in js
@@ -7585,9 +7554,8 @@ def test_memory_browser_task4_static_visual_contract() -> None:
     )[0]
     row_exit_duration = int(re.search(r"MEMORY_ROW_EXIT_MS\s*=\s*(\d+)", js).group(1))
     assert 140 <= row_exit_duration <= 180
-    # Both themes come from the style-library variables now: the page does not load dark-mode.css,
-    # the block that page had in it is gone, and the page's own tokens are a bridge onto --nk-*
-    # with no colour of their own and no second set for the dark theme.
+    # Both themes come from the style-library variables: the page does not load dark-mode.css,
+    # and the block that page had in it is gone.
     assert "memory-browser-page" not in dark_css
     assert "dark-mode.css" not in template
     # No sheet writes a colour of its own anywhere, nor a second set for the dark theme: every colour is a
@@ -7597,13 +7565,16 @@ def test_memory_browser_task4_static_visual_contract() -> None:
         r"|(?<![-\w])(?:white|black|gr[ae]y|silver|red|green|blue|orange|yellow|pink|purple|gold)(?![-\w])"
     )
     panels_css = (project_root / "static/css/memory_browser_panels.css").read_text(encoding="utf-8")
-    assert "--memory-" not in re.sub(r"--memory-(?:surface-display|floating-panel-top|page-inline)\b", "", panels_css)
+    profile_css = (project_root / "static/css/memory_browser_profile.css").read_text(encoding="utf-8")
+    sheet_css = (project_root / "static/css/memory_browser_sheet.css").read_text(encoding="utf-8")
     for name, sheet in (
         ("memory_browser.css", css),
         ("memory_browser_imprint.css", imprint_css),
         ("memory_browser_recent.css", recent_css),
         ("memory_browser_history.css", history_css),
         ("memory_browser_panels.css", panels_css),
+        ("memory_browser_profile.css", profile_css),
+        ("memory_browser_sheet.css", sheet_css),
     ):
         rules = re.sub(r"/\*.*?\*/", "", sheet, flags=re.S)
         assert "[data-theme" not in rules, name
@@ -7615,25 +7586,19 @@ def test_memory_browser_task4_static_visual_contract() -> None:
             if colour_literal.search(value):
                 literals.append(f"{prop}: {value.strip()}")
         assert literals == [], name
-    # The sheets written for the new look take the library's variables directly; the bridge is for the older ones.
-    for name, sheet in (("memory_browser_recent.css", recent_css), ("memory_browser_history.css", history_css)):
-        assert set(re.findall(r"var\((--memory-[\w-]+)", sheet)) == {"--memory-page-inline"}, name
-    bridge = css.split("/* ---------- 2.", 1)[0]
-    assert bridge.count(":root {") == 1 and "[data-theme" not in bridge
-    assert re.search(r"#[0-9a-fA-F]{3,8}\b", bridge) is None
-    assert re.search(r"\brgba?\(", bridge) is None
-    for token, source in (
-        ("--memory-text", "var(--nk-ink)"),
-        ("--memory-text-secondary", "var(--nk-ink-2)"),
-        ("--memory-divider", "var(--nk-line)"),
-        ("--memory-surface", "var(--nk-surface-solid)"),
-        ("--memory-accent-foreground", "var(--nk-primary-ink)"),
-        ("--memory-on-accent", "var(--nk-on-lit)"),
-        ("--memory-danger", "var(--nk-danger)"),
-        ("--memory-font-body", "var(--nk-fs-md)"),
-        ("--memory-font-weight-strong", "500"),
-    ):
-        assert re.search(rf"{re.escape(token)}:\s*{re.escape(source)};", bridge), token
+    # Colours, sizes and times are read from the library directly. What is still called --memory-* says where
+    # something is or how wide it is on this page, and nothing else.
+    geometry = {
+        "--memory-page-min-width", "--memory-page-inline", "--memory-header-block", "--memory-window-buttons",
+        "--memory-sheet-inline", "--memory-toc-before", "--memory-toc-after", "--memory-floating-panel-top",
+        "--memory-manage-menu-room", "--memory-role-panel-top", "--memory-role-panel-left", "--memory-role-panel-width",
+        "--memory-role-name-shift", "--memory-role-name-duration", "--memory-surface-display",
+    }
+    sheets = sorted((project_root / "static/css").glob("memory_browser*.css"))
+    assert len(sheets) == 7
+    for path in sheets:
+        rules = re.sub(r"/\*.*?\*/", "", path.read_text(encoding="utf-8"), flags=re.S)
+        assert set(re.findall(r"--memory-[\w-]+", rules)) <= geometry, path.name
 
     ids = re.findall(r'\bid="([^"]+)"', template)
     assert len(ids) == len(set(ids))
