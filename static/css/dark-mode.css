@@ -551,12 +551,12 @@ html[data-theme="dark"].subtitle-window-host body.subtitle-window-host {
    index.html、chat.html、agenthud.html 和聊天导出预览。
    =========================================================== */
 
-/* ===== 子页面：CSS 变量覆盖 ===== */
+/* ===== 通用规则：CSS 变量覆盖 ===== */
 [data-theme="dark"] {
   --text-blue-sub: #4DB8D4;
 }
 
-/* ===== 子页面：body 和容器 ===== */
+/* ===== 通用规则：body 和容器 ===== */
 [data-theme="dark"] .container {
   background: #1e1e1e;
   color: #e0e0e0;
@@ -566,7 +566,7 @@ html[data-theme="dark"].subtitle-window-host body.subtitle-window-host {
   background: linear-gradient(to right, #1880aa, #0a3585);
 }
 
-/* ===== 子页面：关闭按钮 ===== */
+/* ===== 通用规则：关闭按钮 ===== */
 [data-theme="dark"] .close-btn {
   color: #fff;
 }
@@ -575,7 +575,7 @@ html[data-theme="dark"].subtitle-window-host body.subtitle-window-host {
   background: rgba(255, 255, 255, 0.15);
 }
 
-/* ===== 子页面：标题和标签文字 ===== */
+/* ===== 通用规则：标题和标签文字 ===== */
 [data-theme="dark"] .tips {
   color: #4aa3df;
 }
@@ -584,7 +584,7 @@ html[data-theme="dark"].subtitle-window-host body.subtitle-window-host {
   color: #888;
 }
 
-/* ===== 子页面：通用按钮 ===== */
+/* ===== 通用规则：通用按钮 ===== */
 [data-theme="dark"] .btn {
   background: #2a7bc4;
   color: #fff;
@@ -616,7 +616,7 @@ html[data-theme="dark"].subtitle-window-host body.subtitle-window-host {
   background: #666;
 }
 
-/* ===== 子页面：状态消息 ===== */
+/* ===== 通用规则：状态消息 ===== */
 [data-theme="dark"] .status.success {
   background: #1b5e20;
   color: #a5d6a7;
@@ -635,7 +635,7 @@ html[data-theme="dark"].subtitle-window-host body.subtitle-window-host {
   border-color: #1565c0;
 }
 
-/* ===== 子页面：切换开关 ===== */
+/* ===== 通用规则：切换开关 ===== */
 [data-theme="dark"] .slider {
   background-color: #555;
 }
@@ -644,16 +644,14 @@ html[data-theme="dark"].subtitle-window-host body.subtitle-window-host {
   background-color: #2a7bc4;
 }
 
-/* ===== 子页面：页面根背景（修复白色滚动条） =====
-   多个子页面（chara_manager / model_manager 等）的 CSS
-   将 html/body 背景设为 transparent。在暗色模式下，body 滚动条轨道（也是 transparent）
-   会透出底层白色窗口。把非主聊天页的 body 设为暗色解决此问题。
-   主页 body 带 .subtitle-web-host / .subtitle-window-host 类，必须保持透明（Live2D 透明背景）。 */
+/* ===== 通用规则：页面根背景 =====
+   index.html 和 chat.html 的 body 带 .subtitle-web-host，必须保持透明，所以排除在外。
+   现在只匹配到 agenthud.html 和聊天导出预览，这两处的底色又各有自己的规则盖在上面。 */
 [data-theme="dark"] body:not(.subtitle-web-host):not(.subtitle-window-host) {
   background: #1e1e1e;
 }
 
-/* ===== 子页面：自定义滚动条 ===== */
+/* ===== 通用规则：自定义滚动条 ===== */
 [data-theme="dark"] ::-webkit-scrollbar {
   width: 6px;
   height: 6px;
@@ -672,7 +670,7 @@ html[data-theme="dark"].subtitle-window-host body.subtitle-window-host {
   background: rgba(74, 163, 223, 0.55);
 }
 
-/* Firefox 滚动条颜色（子页面 body 滚动条） */
+/* Firefox 滚动条颜色（匹配范围同上面的根背景） */
 [data-theme="dark"] body:not(.subtitle-web-host):not(.subtitle-window-host) {
   scrollbar-color: rgba(74, 163, 223, 0.45) #1e1e1e;
 }
@@ -714,13 +712,13 @@ html[data-theme="dark"].subtitle-window-host body.subtitle-window-host {
   border: none;
 }
 
-/* ===== 子页面：图标亮度 ===== */
+/* ===== 通用规则：图标亮度 ===== */
 [data-theme="dark"] .container-header img,
 [data-theme="dark"] .btn img {
   filter: brightness(0.85);
 }
 
-/* ===== 模型管理器：图片按钮暗色遮罩 ===== */
+/* ===== 图片按钮暗色遮罩（原模型管理页，现已不加载本文件） ===== */
 /* 图片背景按钮无法直接随主题换色，暗色下用伪元素加一层低透明遮罩。 */
 [data-theme="dark"] #touch-anim-btn,
 [data-theme="dark"] #save-position-btn {
@@ -945,8 +943,7 @@ html[data-theme="dark"].subtitle-window-host body.subtitle-window-host {
   color: #ff8a8a;
 }
 
-/* btn-secondary 在 live2d_parameter_editor.css 中是浅蓝 #d5f1ff，
-   暗色模式下需调整为深色背景配亮色文字 */
+/* btn-secondary：原为 Live2D 参数编辑器写的，那一页已不加载本文件；类名太通用，先留着 */
 [data-theme="dark"] .btn-secondary {
   background: #2d2d2d;
   color: #5cb8f0;
@@ -1096,21 +1093,17 @@ html[data-theme="dark"].subtitle-window-host body.subtitle-window-host {
 }
 
 /* ============================================================ */
-/* Live2D Emotion Mapping Manager — 内联样式暗色覆盖              */
-/* live2d_emotion_manager.html 的样式直接写在 <style> 标签内，    */
-/* 这里通过更高特异性的 [data-theme="dark"] 选择器覆盖。           */
+/* 原为表情管理页写的几条，那一页已不加载本文件；                 */
+/* 选择器和类名太通用，先留着。                                   */
 /* ============================================================ */
 
-/* 标题栏：与通用设置页暗色标题保持同一深度 */
+/* 标题栏 */
 [data-theme="dark"] body > .container > .header {
   background: linear-gradient(to right, #1880aa, #0a3585);
   box-shadow: inset 0 -1px 0 rgba(255, 255, 255, 0.08);
 }
 
-/* multiselect-* 已在 Touch Anim Config 区块覆盖（共用同一组类名），此处无需重复 */
-
-/* btn-secondary 内联样式额外有 border: 2px solid var(--color-n-border)，
-   需要单独覆盖边框颜色（前面 .btn-secondary 通用规则未涉及边框） */
+/* btn-secondary 的边框颜色（前面那条没有涉及边框） */
 [data-theme="dark"] .btn-secondary {
   border-color: #3a5a6e;
 }
