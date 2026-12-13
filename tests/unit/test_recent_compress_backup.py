@@ -11,6 +11,7 @@ import asyncio
 import json
 import threading
 from functools import partial
+from itertools import chain, repeat
 from unittest.mock import DEFAULT, AsyncMock, MagicMock, patch
 
 import pytest
@@ -2110,7 +2111,7 @@ async def test_ordinary_summary_repair_keeps_the_accepted_range(deferred_history
     monkeypatch.setattr(routes, "_pending_hot_summaries", {})
     monkeypatch.setattr(routes, "_index_accepted_turn", AsyncMock(return_value=True))
     monkeypatch.setattr(routes, "_queue_accepted_post_turn_signals", AsyncMock(return_value=False))
-    monkeypatch.setattr("config.MEMORY_LIVENESS_MAX_ATTEMPTS", 2 if mode in {"read-error", "unreadable"} else 1)
+    monkeypatch.setattr("config.MEMORY_LIVENESS_MAX_ATTEMPTS", 2 if mode == "unreadable" else 1)
     monkeypatch.setattr("memory.recent.RECENT_HARD_CAP_TOKENS", 1)
     monkeypatch.setattr("utils.tokenize.count_tokens", lambda _: 1)
     manager.acommit_compression_experiences = AsyncMock()
@@ -2172,12 +2173,16 @@ async def test_ordinary_summary_repair_keeps_the_accepted_range(deferred_history
                     write(locked, messages_to_dict([*saved, HumanMessage("live")]))
             if mode == "reused":
                 recent_file.activate_recent_paths([path])
+                manager.aget_recent_history = AsyncMock(side_effect=PermissionError("replacement is locked"))
             if mode == "republished":
                 routes._replace_locale_identity(name)
             if mode == "read-error":
-                manager.aget_recent_history = AsyncMock(
-                    wraps=manager.aget_recent_history, side_effect=[OSError("busy"), DEFAULT],
+                # Transient disk failures can outlast the corruption budget.
+                read = MagicMock(
+                    wraps=recent_file.read_recent_text_unlocked,
+                    side_effect=chain([PermissionError("busy"), OSError("retry")], repeat(DEFAULT)),
                 )
+                monkeypatch.setattr(recent_file, "read_recent_text_unlocked", read)
             if mode == "unreadable":
                 path.write_bytes(b"{broken")
                 manager.aget_recent_history = AsyncMock(wraps=manager.aget_recent_history)
@@ -2188,6 +2193,11 @@ async def test_ordinary_summary_repair_keeps_the_accepted_range(deferred_history
             repair.result()
         await asyncio.wait_for(review.wait_for_background_summary(name), 2)
         assert not outbox_infra._volatile_cache_repairs
+        if mode == "reused":
+            manager.aget_recent_history.assert_not_awaited()
+        if mode == "read-error":
+            assert read.call_count >= 3
+            assert work.attempts == 0
         if mode == "unreadable":
             assert manager.aget_recent_history.await_count == work.attempts == 2
             assert not calls
