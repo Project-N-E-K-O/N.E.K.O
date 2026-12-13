@@ -70,6 +70,10 @@
     let storagePreflightState = null;
     let storagePreflightBusy = false;
     let storageLocationModalOpener = null;
+    // 「更改存储位置」弹窗这一次打开的记号，关掉就换新的：预检还在路上时关掉弹窗，回来的结果不再往下走到重启
+    let storageLocationSession = {};
+    // 重启的请求已经发出去、还没回话：这一小会儿取消不了，弹窗也就关不掉
+    let storageRestartRequested = false;
     const STORAGE_APP_FOLDER_NAME = 'N.E.K.O';
     // 角色列表在任何宽度下都是「点她的名字弹出」；模板把这个条件设成了永远成立。
     // 原来窗口够宽时的常驻角色栏、收起它、碰左缘浮出那一套已经退役。
@@ -2189,6 +2193,53 @@
         }
     }
 
+    // 浮在页面上的东西出现和收起：五个浮动面板和它们的遮罩、更改存储位置、角色列表、「记忆管理」菜单，
+    // 还有印记脚本管的边窗和来由抽屉，都走下面两个函数。出现是样式库的 .nk-surface-enter，收起是 NekoUI.playLeave。
+    // hidden 在点下去的那一刻就改好：测试、页面引导、别的脚本都靠它判断开没开。淡出的那一小会儿靠
+    // memory_browser_panels.css 里 [hidden].nk-surface-leave 那一条还画着，点不到，也聚焦不进去。
+    const memorySurfaceLeaves = new WeakMap();
+
+    function showMemorySurface(element) {
+        if (!element) return;
+        const leaving = memorySurfaceLeaves.get(element);
+        if (!element.hidden && !leaving) return;
+        if (leaving) leaving.cancel();
+        memorySurfaceLeaves.delete(element);
+        // 收到一半又打开：直接站住，不从头再进一次场
+        element.classList.toggle('nk-surface-enter', !leaving);
+        element.inert = false;
+        element.hidden = false;
+    }
+
+    // atOnce：不淡出，当场让开（同一个位置上马上要换上另一张面板）
+    function hideMemorySurface(element, atOnce) {
+        if (!element) return;
+        const ui = window.NekoUI;
+        if (atOnce || !ui || typeof ui.playLeave !== 'function') {
+            const leaving = memorySurfaceLeaves.get(element);
+            if (leaving) leaving.cancel();
+            memorySurfaceLeaves.delete(element);
+            element.inert = false;
+            element.hidden = true;
+            return;
+        }
+        if (element.hidden) return;
+        element.style.setProperty('--memory-surface-display', window.getComputedStyle(element).display);
+        element.hidden = true;
+        element.inert = true;
+        let gone = false;
+        const leaving = ui.playLeave(element, function () {
+            gone = true;
+            memorySurfaceLeaves.delete(element);
+            element.classList.remove('nk-surface-leave');
+            element.inert = false;
+        });
+        // 减少动效时上一句当场就收完了
+        if (!gone) memorySurfaceLeaves.set(element, leaving);
+    }
+
+    window.nekoMemorySurface = { show: showMemorySurface, hide: hideMemorySurface };
+
     function setMemoryRolePanelOpen(open, restoreFocus) {
         const trigger = document.getElementById('memory-role-panel-trigger');
         const panel = document.getElementById('memory-role-panel');
@@ -2200,7 +2251,8 @@
         // 焦点不在列表里的收起不动焦点：页面刚打开时的自动选中、导入以后的后台选中、点了别处。
         const active = document.activeElement;
         const keyboardFocusInside = !shouldOpen && !!active && panel.contains(active) && active.matches(':focus-visible');
-        panel.hidden = !shouldOpen;
+        if (shouldOpen) showMemorySurface(panel);
+        else hideMemorySurface(panel);
         panel.classList.toggle('is-open', shouldOpen);
         trigger.setAttribute('aria-expanded', shouldOpen ? 'true' : 'false');
         document.body.classList.toggle('memory-role-panel-open', shouldOpen);
@@ -2286,7 +2338,8 @@
             menu.style.setProperty('--memory-manage-menu-room', room + 'px');
         };
         const setOpen = function (open, restoreFocus) {
-            menu.hidden = !open;
+            if (open) showMemorySurface(menu);
+            else hideMemorySurface(menu);
             trigger.setAttribute('aria-expanded', open ? 'true' : 'false');
             fitToWindow();
             if (!open && restoreFocus) trigger.focus({ preventScroll: true });
@@ -3445,11 +3498,10 @@
         MEMORY_AUXILIARY_PANEL_NAMES.forEach(function (name) {
             const panel = getMemoryAuxiliaryPanel(name);
             const trigger = getMemoryAuxiliaryTrigger(name);
-            if (panel) panel.hidden = true;
+            hideMemorySurface(panel);
             if (trigger) trigger.setAttribute('aria-expanded', 'false');
         });
-        const backdrop = document.getElementById('memory-aux-panel-backdrop');
-        if (backdrop) backdrop.hidden = true;
+        hideMemorySurface(document.getElementById('memory-aux-panel-backdrop'));
         document.body.classList.remove('memory-aux-panel-open');
 
         if (restoreFocus && opener && document.contains(opener) && !opener.disabled) {
@@ -3469,13 +3521,13 @@
         MEMORY_AUXILIARY_PANEL_NAMES.forEach(function (panelName) {
             const candidate = getMemoryAuxiliaryPanel(panelName);
             const candidateTrigger = getMemoryAuxiliaryTrigger(panelName);
-            if (candidate) candidate.hidden = panelName !== name;
+            if (panelName === name) showMemorySurface(candidate);
+            else hideMemorySurface(candidate, true);
             if (candidateTrigger) {
                 candidateTrigger.setAttribute('aria-expanded', panelName === name ? 'true' : 'false');
             }
         });
-        const backdrop = document.getElementById('memory-aux-panel-backdrop');
-        if (backdrop) backdrop.hidden = false;
+        showMemorySurface(document.getElementById('memory-aux-panel-backdrop'));
         setMemoryRolePanelOpen(false, false);
         activeMemoryAuxiliaryPanel = name;
         memoryAuxiliaryPanelOpener = opener || trigger;
@@ -3485,6 +3537,7 @@
             notifyHabitualPhrasePanel(true);
         }
         if (name === 'visit') openVisitMemoryPanel();
+        if (name === 'guide') refreshTutorialPersonaName();
         panel.focus({ preventScroll: true });
     }
 
@@ -3537,12 +3590,22 @@
 
         document.addEventListener('keydown', function (event) {
             if (event.key !== 'Tab' && event.key !== 'Escape') return;
-            const storageDialog = document.querySelector('#storage-location-overlay:not([hidden])')
-                || document.querySelector('#storage-location-modal:not([hidden])');
+            // 共用弹窗（确认、结果提示）盖在最上面，这两个键归它自己管，不落到下面的面板上
+            if (document.querySelector('.modal-overlay')) return;
+            const maintenance = document.querySelector('#storage-location-overlay:not([hidden])');
+            const storageModal = document.querySelector('#storage-location-modal:not([hidden])');
+            const storageDialog = maintenance || storageModal;
             // 「为什么这么记」的抽屉盖在最上面，Escape 由它自己处理，一次只关一层。
             const lineageDrawer = document.querySelector('#memory-lineage-drawer:not([hidden])');
             if (event.key === 'Escape' && lineageDrawer && !storageDialog) return;
             if (!storageDialog && !lineageDrawer && !activeMemoryAuxiliaryPanel) return;
+            if (event.key === 'Escape' && storageModal && !maintenance) {
+                // 输入法正在组字时的 Escape 是放弃这几个字，不是关弹窗
+                if (event.isComposing) return;
+                event.preventDefault();
+                requestCloseStorageLocationManager();
+                return;
+            }
             if (event.key === 'Escape' && !storageDialog) {
                 event.preventDefault();
                 closeMemoryAuxiliaryPanel(true, true);
@@ -3616,7 +3679,15 @@
         if (input) {
             input.value = normalized;
         }
+        syncStorageTargetLandsHint();
         return normalized;
+    }
+
+    // 「会放在里面的 N.E.K.O 文件夹」：框里的路径已经写到这一层了就不再说（位置留着，版面不跳）
+    function syncStorageTargetLandsHint() {
+        const input = document.getElementById('storage-target-root-input');
+        const hint = document.getElementById('storage-target-root-lands');
+        if (input && hint) hint.classList.toggle('is-settled', pathEndsWithAppFolder(input.value));
     }
 
     function getStorageDirectoryPickerStartPath() {
@@ -3742,52 +3813,26 @@
         resultEl.classList.toggle('is-success', type === 'success');
     }
 
+    function setStorageRestartRequested(requested) {
+        storageRestartRequested = requested;
+        const cancelBtn = document.getElementById('storage-location-cancel-btn');
+        if (cancelBtn) cancelBtn.disabled = requested;
+    }
+
     function renderStorageRestartButton() {
         const restartBtn = document.getElementById('storage-location-restart-btn');
         if (!restartBtn) return;
         const input = document.getElementById('storage-target-root-input');
         const restartAccepted = !!(input && input.disabled);
         restartBtn.hidden = restartAccepted;
+        // 重启已经请求了就没有可取消的：两颗一起收起，这一栏整条不见
+        const cancelBtn = document.getElementById('storage-location-cancel-btn');
+        if (cancelBtn) cancelBtn.hidden = restartAccepted;
         restartBtn.disabled = storagePreflightBusy || restartAccepted;
     }
 
-    let selectedTutorialDay = 0;
-    let selectedTutorialHomeAll = false;
-
-    const TUTORIAL_CASCADER_PAGE_LABELS = {
-        all: '全部页面',
-        home: '主页',
-        model_manager: '模型设置',
-        parameter_editor: '捏脸系统',
-        emotion_manager: '情感管理',
-        chara_manager: '角色管理',
-        settings: 'API设置',
-        voice_clone: '语音克隆',
-        memory_browser: '记忆浏览',
-        current_personality: '当前角色性格'
-    };
-
-    function getTutorialPageLabel(pageKey) {
-        const option = document.querySelector('#tutorial-reset-select option[value="' + pageKey + '"]');
-        return option ? String(option.textContent || '').trim() : (TUTORIAL_CASCADER_PAGE_LABELS[pageKey] || pageKey);
-    }
-
     function getTutorialDayLabel(day) {
-        const fallback = '第 ' + day + ' 天';
-        if (!window.t || typeof window.t !== 'function') {
-            return fallback;
-        }
-        const translated = window.t('memory.tutorialHomeDayLabel', { day: day });
-        return translated && translated !== 'memory.tutorialHomeDayLabel' ? translated : fallback;
-    }
-
-    function getTutorialHomeAllResetLabel() {
-        const fallback = '全部重置';
-        if (!window.t || typeof window.t !== 'function') {
-            return fallback;
-        }
-        const translated = window.t('memory.tutorialHomeAllReset', fallback);
-        return translated && translated !== 'memory.tutorialHomeAllReset' ? translated : fallback;
+        return translate('memory.tutorialHomeDayLabel', '第 {{day}} 天', { day: day });
     }
 
     function getTutorialHomeAllResetSuccessMessage() {
@@ -3799,95 +3844,91 @@
         return translated && translated !== 'memory.tutorialHomeAllResetSuccess' ? translated : fallback;
     }
 
-    function refreshTutorialCascaderDayLabels() {
-        const tutorialCascader = document.getElementById('tutorial-reset-cascader');
-        if (!tutorialCascader) return;
-        tutorialCascader.querySelectorAll('.tutorial-cascader-option[data-tutorial-home-all]').forEach(function (option) {
-            option.textContent = getTutorialHomeAllResetLabel();
+    // 七颗数字前后的那两个字，取自同一句「第 N 天」：数字前面的和后面的，哪边没有就空着（英文是「Day 1」，后面没有）
+    function syncTutorialDayLabels() {
+        const panel = document.getElementById('memory-guide-panel');
+        if (!panel) return;
+        panel.querySelectorAll('[data-tutorial-day]').forEach(function (button) {
+            button.setAttribute('aria-label', getTutorialDayLabel(Number(button.dataset.tutorialDay)));
         });
-        tutorialCascader.querySelectorAll('.tutorial-cascader-option[data-tutorial-day]').forEach(function (option) {
-            const day = Number(option.dataset.tutorialDay || 0);
-            if (day > 0) {
-                option.textContent = getTutorialDayLabel(day);
-            }
+        const around = getTutorialDayLabel('#').split('#');
+        panel.querySelector('[data-tutorial-day-before]').textContent = (around[0] || '').trim();
+        panel.querySelector('[data-tutorial-day-after]').textContent = (around[1] || '').trim();
+    }
+
+    // 「重新选」改的是应用里当前那位角色，不一定是这一页正看着的那位：标题写谁，每次打开面板时现问一次。
+    let tutorialPersonaName = '';
+    let tutorialPersonaRequestId = 0;
+    function renderTutorialPersonaTitle() {
+        setElementText('memory-guide-persona-title', tutorialPersonaName
+            ? translate('memory.guidePersonaTitle', '{{name}}的性格', { name: tutorialPersonaName })
+            : translate('memory.tutorialPageCurrentPersonality', '当前角色性格'));
+    }
+
+    async function refreshTutorialPersonaName() {
+        const requestId = ++tutorialPersonaRequestId;
+        let name = '';
+        try {
+            const answer = await (await fetch('/api/characters/current_catgirl')).json();
+            name = String((answer && answer.current_catgirl) || '');
+        } catch (error) {
+            console.warn('[MemoryBrowser] Failed to resolve the current character:', error);
+        }
+        if (requestId !== tutorialPersonaRequestId) return;
+        tutorialPersonaName = name;
+        renderTutorialPersonaTitle();
+    }
+
+    function setTutorialDaysOpen(open) {
+        const toggle = document.getElementById('memory-guide-week-toggle');
+        const days = document.getElementById('memory-guide-days');
+        if (!toggle || !days) return;
+        toggle.setAttribute('aria-expanded', open ? 'true' : 'false');
+        days.inert = !open;
+    }
+
+    // 「新手引导」面板：一页一行。data-tutorial-reset 写着重看的是哪一种：all 全部、home-all 七天从头、home-day 其中一天、
+    // click 点击引导、current_personality 重新选性格，别的是各页自己的引导（值就是那一页的名字）。
+    function initTutorialGuide() {
+        const panel = document.getElementById('memory-guide-panel');
+        if (!panel) return;
+        syncTutorialDayLabels();
+        renderTutorialPersonaTitle();
+        const weekToggle = document.getElementById('memory-guide-week-toggle');
+        weekToggle?.addEventListener('click', function () {
+            setTutorialDaysOpen(weekToggle.getAttribute('aria-expanded') !== 'true');
+        });
+        panel.addEventListener('click', function (event) {
+            const button = event.target.closest('[data-tutorial-reset]');
+            if (!button) return;
+            runTutorialReset(button);
         });
     }
 
-    function resolveSelectedTutorialReset() {
-        const tutorialSelect = document.getElementById('tutorial-reset-select');
-        const pageKey = tutorialSelect ? String(tutorialSelect.value || '') : '';
-        if (pageKey !== 'home') {
-            return { type: pageKey ? 'page' : '', pageKey: pageKey };
-        }
-        if (selectedTutorialHomeAll) {
-            return {
-                type: 'home-all',
-                pageKey: 'home'
-            };
-        }
-        return {
-            type: selectedTutorialDay ? 'home-day' : '',
-            pageKey: 'home',
-            day: selectedTutorialDay
-        };
-    }
-
-    function setTutorialCascaderOpen(open) {
-        const tutorialCascader = document.getElementById('tutorial-reset-cascader');
-        const popup = tutorialCascader && tutorialCascader.querySelector(':scope > .tutorial-cascader-popup');
-        const trigger = tutorialCascader && tutorialCascader.querySelector(':scope > .tutorial-cascader-trigger');
-        if (popup) {
-            popup.hidden = !open;
-        }
-        if (trigger) {
-            trigger.setAttribute('aria-expanded', open ? 'true' : 'false');
-            trigger.classList.toggle('is-open', !!open);
-        }
-    }
-
-    function syncTutorialResetCascader() {
-        const tutorialSelect = document.getElementById('tutorial-reset-select');
-        const tutorialResetBtn = document.getElementById('tutorial-reset-btn');
-        const tutorialCascader = document.getElementById('tutorial-reset-cascader');
-        const dayColumn = tutorialCascader && tutorialCascader.querySelector('.tutorial-cascader-day-column');
-        const valueEl = tutorialCascader && tutorialCascader.querySelector('.tutorial-reset-value');
-        if (!tutorialSelect || !tutorialResetBtn || !tutorialCascader) return;
-
-        const pageKey = String(tutorialSelect.value || '');
-        if (pageKey !== 'home') {
-            selectedTutorialDay = 0;
-            selectedTutorialHomeAll = false;
-        }
-        if (dayColumn) {
-            dayColumn.hidden = pageKey !== 'home';
-        }
-        tutorialCascader.querySelectorAll('.tutorial-cascader-option[data-tutorial-page]').forEach(function (option) {
-            option.classList.toggle('is-selected', option.dataset.tutorialPage === pageKey);
-        });
-        tutorialCascader.querySelectorAll('.tutorial-cascader-option[data-tutorial-day]').forEach(function (option) {
-            option.classList.toggle('is-selected', Number(option.dataset.tutorialDay) === selectedTutorialDay);
-        });
-        tutorialCascader.querySelectorAll('.tutorial-cascader-option[data-tutorial-home-all]').forEach(function (option) {
-            option.classList.toggle('is-selected', selectedTutorialHomeAll);
-        });
-        if (valueEl) {
-            if (!pageKey) {
-                valueEl.textContent = getTutorialPageLabel('');
-            } else if (pageKey === 'home' && selectedTutorialHomeAll) {
-                valueEl.textContent = getTutorialPageLabel('home') + ' / ' + getTutorialHomeAllResetLabel();
-            } else if (pageKey === 'home' && selectedTutorialDay) {
-                valueEl.textContent = getTutorialPageLabel('home') + ' / ' + getTutorialDayLabel(selectedTutorialDay);
+    // 一次只走一件，走完以前再点不算数。不把按钮禁用：禁用会让焦点掉回页面上，结果提示关掉以后就回不到这一行了。
+    let tutorialResetRunning = false;
+    async function runTutorialReset(button) {
+        if (tutorialResetRunning) return;
+        tutorialResetRunning = true;
+        button.setAttribute('aria-busy', 'true');
+        const kind = button.dataset.tutorialReset;
+        try {
+            if (kind === 'click') {
+                await replayClickGuide();
+            } else if (kind === 'home-day') {
+                await resetTutorial({ type: 'home-day', pageKey: 'home', day: Number(button.dataset.tutorialDay) });
+            } else if (kind === 'home-all') {
+                await resetTutorial({ type: 'home-all', pageKey: 'home' });
             } else {
-                valueEl.textContent = getTutorialPageLabel(pageKey);
+                await resetTutorial({ type: 'page', pageKey: kind });
             }
+        } finally {
+            tutorialResetRunning = false;
+            button.removeAttribute('aria-busy');
         }
-
-        const selection = resolveSelectedTutorialReset();
-        tutorialResetBtn.disabled = selection.type !== 'page' && selection.type !== 'home-day' && selection.type !== 'home-all';
     }
 
-    async function performSelectedTutorialReset() {
-        const selection = resolveSelectedTutorialReset();
+    async function performTutorialReset(selection) {
         async function syncSevenDayChoice() {
             try {
                 await window.NekoClickGuideState.refresh();
@@ -3944,45 +3985,58 @@
         }
     }
 
+    // 以前「重新激活教程」是一颗按钮加二选一的弹窗，现在面板里各是各的一行。
+    // 弹窗这条路还留着（window.resetClickGuide），两边选定以后做的是同一件事：commitTutorialReactivation。
     async function resetClickGuide() {
-        const button = document.getElementById('click-guide-reset-btn');
-        if (button) button.disabled = true;
         try {
-            const choice = await window.NekoTutorialReactivation.open(async choice => {
-                if (choice === 'seven-day') {
-                    const reset = window.AvatarFloatingGuideReset?.resetAllAvatarFloatingGuideDays
-                        || window.resetAllAvatarFloatingGuideDays;
-                    if (!reset) throw new Error('Seven-day reset unavailable');
-                    await reset({ source: 'memory_browser_reactivate' });
-                    // The authoritative seven-day reset has committed. Its newer
-                    // resetHistory supersedes the old click mode even if this
-                    // auxiliary mode write fails; do not offer a misleading cancel.
-                    try {
-                        await window.NekoClickGuideState.refresh();
-                        await window.NekoClickGuideState.update('choose', { choice });
-                    } catch (error) {
-                        console.warn('[MemoryBrowser] Seven-day replay activated; mode sync failed:', error);
-                    }
-                    return;
-                }
-                // Commit the selected mode only after its reset succeeds.
-                await window.NekoClickGuideState.refresh();
-                await window.NekoClickGuideState.update('choose', { choice });
-            });
+            const choice = await window.NekoTutorialReactivation.open(commitTutorialReactivation);
             if (choice) await showTutorialResetNotice(choice === 'click'
                 ? translate('clickGuide.resetSuccess', '点击引导已重置，刷新主页即可开始。七天教程进度保持不变。')
                 : getTutorialHomeAllResetSuccessMessage());
         } catch (error) {
             console.error('[MemoryBrowser] Click guide reset failed:', error);
             await showTutorialResetNotice(translate('clickGuide.saveFailed', '保存失败，请重试。'), { variant: 'error' });
-        } finally {
-            if (button) button.disabled = false;
         }
     }
 
-    async function resetSelectedTutorial() {
+    async function commitTutorialReactivation(choice) {
+        if (choice === 'seven-day') {
+            const reset = window.AvatarFloatingGuideReset?.resetAllAvatarFloatingGuideDays
+                || window.resetAllAvatarFloatingGuideDays;
+            if (!reset) throw new Error('Seven-day reset unavailable');
+            await reset({ source: 'memory_browser_reactivate' });
+            // The authoritative seven-day reset has committed. Its newer
+            // resetHistory supersedes the old click mode even if this
+            // auxiliary mode write fails; do not offer a misleading cancel.
+            try {
+                await window.NekoClickGuideState.refresh();
+                await window.NekoClickGuideState.update('choose', { choice });
+            } catch (error) {
+                console.warn('[MemoryBrowser] Seven-day replay activated; mode sync failed:', error);
+            }
+            return;
+        }
+        // Commit the selected mode only after its reset succeeds.
+        await window.NekoClickGuideState.refresh();
+        await window.NekoClickGuideState.update('choose', { choice });
+    }
+
+    // 面板里「主页的点击引导」那一行
+    async function replayClickGuide() {
         try {
-            return await performSelectedTutorialReset();
+            await commitTutorialReactivation('click');
+            await showTutorialResetNotice(
+                translate('clickGuide.resetSuccess', '点击引导已重置，刷新主页即可开始。七天教程进度保持不变。')
+            );
+        } catch (error) {
+            console.error('[MemoryBrowser] Click guide reset failed:', error);
+            await showTutorialResetNotice(translate('clickGuide.saveFailed', '保存失败，请重试。'), { variant: 'error' });
+        }
+    }
+
+    async function resetTutorial(selection) {
+        try {
+            return await performTutorialReset(selection);
         } catch (error) {
             console.error('[MemoryBrowser] 新手教程重置失败:', error);
             await showTutorialResetNotice(
@@ -4031,17 +4085,22 @@
         setStoragePreflightBusy(false);
         setStoragePreflightResult('', '');
         renderStorageRestartButton();
+        syncStorageTargetLandsHint();
         storageLocationModalOpener = opener;
-        modal.hidden = false;
+        showMemorySurface(modal);
         document.body.classList.add('storage-location-memory-modal-open');
         (input || document.getElementById('storage-location-modal-close'))?.focus({ preventScroll: true });
     }
 
+    // 「取消」、右上角的关闭、点遮罩、Escape 走这里
+    function requestCloseStorageLocationManager() {
+        if (storageRestartRequested) return;
+        closeStorageLocationManager();
+    }
+
     function closeStorageLocationManager(restoreFocus = true) {
-        const modal = document.getElementById('storage-location-modal');
-        if (modal) {
-            modal.hidden = true;
-        }
+        storageLocationSession = {};
+        hideMemorySurface(document.getElementById('storage-location-modal'));
         document.body.classList.remove('storage-location-memory-modal-open');
         const input = document.getElementById('storage-target-root-input');
         if (input) {
@@ -4064,13 +4123,15 @@
         document.getElementById('storage-location-open-btn')?.addEventListener('click', openCurrentStorageRoot);
         const manageButton = document.getElementById('storage-location-manage-btn');
         manageButton?.addEventListener('click', () => openStorageLocationManager(manageButton));
-        document.getElementById('storage-location-modal-close')?.addEventListener('click', () => closeStorageLocationManager());
+        document.getElementById('storage-location-modal-close')?.addEventListener('click', requestCloseStorageLocationManager);
+        document.getElementById('storage-location-cancel-btn')?.addEventListener('click', requestCloseStorageLocationManager);
         const modal = document.getElementById('storage-location-modal');
         modal?.addEventListener('click', function (event) {
-            if (event.target === modal) closeStorageLocationManager();
+            if (event.target === modal) requestCloseStorageLocationManager();
         });
         document.getElementById('storage-location-pick-btn')?.addEventListener('click', pickStorageTargetDirectory);
         document.getElementById('storage-target-root-input')?.addEventListener('input', function () {
+            syncStorageTargetLandsHint();
             storagePreflightState = null;
             setStoragePreflightResult('', '');
             renderStorageRestartButton();
@@ -4161,6 +4222,7 @@
             return null;
         }
         selectedRoot = applyStorageTargetRootDisplay(selectedRoot);
+        const session = storageLocationSession;
         setStoragePreflightBusy(true);
         setStoragePreflightResult(translate('memory.storagePreflightRunning', '正在预检...'), 'success');
         try {
@@ -4173,6 +4235,7 @@
                 })
             });
             const payload = await readJsonResponse(resp);
+            if (session !== storageLocationSession) return null;
             if (!resp.ok || !payload || payload.ok !== true) {
                 throw new Error(storageErrorMessage(payload, translate('memory.storagePreflightFailed', '预检失败')));
             }
@@ -4183,6 +4246,7 @@
             return payload;
         } catch (e) {
             console.warn('[MemoryBrowser] storage location preflight failed:', e);
+            if (session !== storageLocationSession) return null;
             storagePreflightState = null;
             setStoragePreflightResult(String(e && e.message ? e.message : translate('memory.storagePreflightFailed', '预检失败')), 'error');
             renderStorageRestartButton();
@@ -4211,9 +4275,11 @@
         if (storagePreflightState.requires_existing_target_confirmation) {
             const message = storagePreflightState.existing_target_confirmation_message
                 || translate('memory.storageExistingTargetWarning', '目标位置已经包含现有数据，后续确认迁移前需要二次确认。');
-            if (!window.confirm(message)) {
-                return false;
-            }
+            const session = storageLocationSession;
+            const confirmed = await window.showConfirm(message, translate('memory.storageManagementTitle', '更改存储位置'), {
+                okText: translate('memory.storageConfirmRestart', '确认并重启')
+            });
+            if (!confirmed || session !== storageLocationSession) return false;
             confirmExistingTargetContent = true;
         }
 
@@ -4223,6 +4289,7 @@
         }
         let restartAccepted = false;
         setStoragePreflightBusy(true);
+        setStorageRestartRequested(true);
         setStoragePreflightResult(translate('memory.storageRestartStarting', '正在准备重启...'), 'success');
         try {
             const resp = await fetch('/api/storage/location/restart', {
@@ -4239,6 +4306,7 @@
                 throw new Error(storageErrorMessage(payload, translate('memory.storageRestartFailed', '重启请求失败')));
             }
             restartAccepted = true;
+            setStorageRestartRequested(false);
             setStoragePreflightResult(translate('memory.storageRestartInitiated', '已请求重启。应用即将进入维护状态，请等待重启完成。'), 'success');
             notifyStorageRestartInitiated(payload, selectedRoot);
             storagePreflightState = null;
@@ -4251,6 +4319,7 @@
             return true;
         } catch (e) {
             console.warn('[MemoryBrowser] storage location restart failed:', e);
+            setStorageRestartRequested(false);
             setStoragePreflightResult(String(e && e.message ? e.message : translate('memory.storageRestartFailed', '重启请求失败')), 'error');
             renderStorageRestartButton();
             return false;
@@ -4262,7 +4331,10 @@
     }
 
     async function preflightAndRestartWithStorageLocation() {
+        const session = storageLocationSession;
         const payload = await runStorageLocationPreflight({ keepBusy: true });
+        // 等结果的时候人已经取消了（也许又打开了一次）：到此为止，不重启，也不碰后来那一次的样子
+        if (session !== storageLocationSession) return;
         if (
             !payload
             || payload.result !== 'restart_required'
@@ -4270,13 +4342,22 @@
             || payload.blocking_error_message
         ) {
             setStoragePreflightBusy(false);
+            focusStorageRestartButton();
             return;
         }
 
         const restartAccepted = await restartWithStorageLocation({ keepBusy: true });
-        if (!restartAccepted) {
+        if (!restartAccepted && session === storageLocationSession) {
             setStoragePreflightBusy(false);
+            focusStorageRestartButton();
         }
+    }
+
+    // 忙的时候「确认并重启」是禁用的，点它的焦点会掉到页面上：没成，按钮又能点了，把焦点放回去（人自己走开了就不动）
+    function focusStorageRestartButton() {
+        const button = document.getElementById('storage-location-restart-btn');
+        const active = document.activeElement;
+        if (button && !button.disabled && (!active || active === document.body)) button.focus({ preventScroll: true });
     }
 
     function buildStorageRestartMessage(payload, selectedRoot) {
@@ -4991,41 +5072,159 @@
         }
     }
 
+    // 「导入外部记忆」面板：来源格式那个下拉（样式库的工厂建的），选中的是什么问它要
+    let externalImportFormat = null;
+    // 按钮左边那一行现在写的是不是过程和结果；不是的时候写的是提示（还没选文件、点了以后会先给你看）
+    let externalImportStatusKind = '';
+    const EXTERNAL_IMPORT_FILE_ICON = [
+        'M5 4.5A1.5 1.5 0 0 1 6.5 3H19v15H6.5A1.5 1.5 0 0 0 5 19.5v-15ZM5 19.5A1.5 1.5 0 0 0 6.5 21H19',
+        'M12 7.5c.3 1.6 1.2 2.5 2.8 2.8-1.6.3-2.5 1.2-2.8 2.8-.3-1.6-1.2-2.5-2.8-2.8 1.6-.3 2.5-1.2 2.8-2.8Z'
+    ];
+
     function setExternalImportStatus(message, kind) {
         const status = document.getElementById('external-memory-import-status');
         if (!status) return;
-        status.textContent = message || '';
-        status.className = 'external-memory-import-status' + (kind ? ' is-' + kind : '');
+        externalImportStatusKind = message ? (kind || 'note') : '';
+        status.textContent = message || (externalImportFiles().length
+            ? translate('memory.externalImportReadyHint', '先给你看会导入几条，确认了才写进去')
+            : translate('memory.externalImportNoSelection', '还没选文件'));
+        status.className = 'external-memory-import-status' + (message && kind ? ' is-' + kind : '');
     }
 
-    function setExternalMemoryFormatOpen(open) {
-        const cascader = document.getElementById('external-memory-format-cascader');
-        if (!cascader) return;
-        const popup = cascader.querySelector('.external-memory-format-popup');
-        const trigger = cascader.querySelector('.external-memory-format-trigger');
-        if (popup) popup.hidden = !open;
-        if (trigger) {
-            trigger.setAttribute('aria-expanded', open ? 'true' : 'false');
-            trigger.classList.toggle('is-open', !!open);
-        }
+    function externalImportFiles() {
+        const input = document.getElementById('external-memory-files');
+        return Array.from((input && input.files) || []);
     }
 
-    function syncExternalMemoryFormatDropdown() {
-        const select = document.getElementById('external-memory-format');
-        const cascader = document.getElementById('external-memory-format-cascader');
-        if (!select || !cascader) return;
-        const selectedValue = String(select.value || 'auto');
-        const valueEl = cascader.querySelector('.external-memory-format-value');
-        if (valueEl) {
-            valueEl.textContent = selectedValue === 'auto'
-                ? translate('memory.externalImportAuto', 'Auto detect')
-                : (selectedValue === 'openclaw' ? 'OpenClaw' : selectedValue === 'molili' ? 'Molili' : 'Hermes');
-        }
-        cascader.querySelectorAll('[data-external-memory-format]').forEach(function (option) {
-            const selected = option.dataset.externalMemoryFormat === selectedValue;
-            option.classList.toggle('is-selected', selected);
-            option.setAttribute('aria-selected', selected ? 'true' : 'false');
+    function formatFileSize(bytes) {
+        if (bytes < 1024 * 1024) return Math.max(1, Math.round(bytes / 1024)) + ' KB';
+        return (bytes / (1024 * 1024)).toFixed(1) + ' MB';
+    }
+
+    // 还没选：选文件的那一块；选好了：换成「选好了 N 个文件」和一份清单（名字太长的移上去滚动着露出后半截）
+    function renderExternalImportFiles() {
+        const files = externalImportFiles();
+        const drop = document.getElementById('external-memory-drop');
+        const picked = document.getElementById('external-memory-picked');
+        const list = document.getElementById('external-memory-file-list');
+        if (!drop || !picked || !list) return;
+        drop.hidden = files.length > 0;
+        picked.hidden = !files.length;
+        setElementText('external-memory-selection', files.length
+            ? translate('memory.externalImportPicked', '选好了 {{count}} 个文件', { count: files.length })
+            : '');
+        list.textContent = '';
+        files.forEach(function (file) {
+            const row = document.createElement('li');
+            const icon = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+            icon.setAttribute('class', 'nk-icon');
+            icon.setAttribute('viewBox', '0 0 24 24');
+            icon.setAttribute('aria-hidden', 'true');
+            EXTERNAL_IMPORT_FILE_ICON.forEach(function (d) {
+                const path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+                path.setAttribute('d', d);
+                icon.appendChild(path);
+            });
+            const name = document.createElement('span');
+            name.className = 'memory-import-file-name';
+            name.textContent = file.name;
+            const size = document.createElement('span');
+            size.className = 'memory-panel-note';
+            size.textContent = formatFileSize(file.size);
+            row.append(icon, name, size);
+            list.appendChild(row);
+            if (window.NekoUI && typeof window.NekoUI.attachMarquee === 'function') {
+                window.NekoUI.attachMarquee(name, row);
+            }
         });
+    }
+
+    // 导给谁：她的小圆像。和页头下面那一条问的是同一处，没有图就是一颗星
+    let externalImportFaceName = null;
+    function renderExternalImportFace() {
+        const face = document.getElementById('external-memory-face');
+        if (!face || externalImportFaceName === currentCatName) return;
+        const name = currentCatName;
+        externalImportFaceName = name;
+        face.querySelector('img')?.remove();
+        if (!name || !window.nekoMemoryHer || typeof window.nekoMemoryHer.image !== 'function') return;
+        Promise.resolve(window.nekoMemoryHer.image(name)).then(function (url) {
+            if (!url || externalImportFaceName !== name) return;
+            const image = document.createElement('img');
+            image.alt = '';
+            image.draggable = false;
+            image.addEventListener('error', function () { image.remove(); });
+            image.src = url;
+            face.appendChild(image);
+        }).catch(function () {
+            // 取不到图就留着那颗星
+        });
+    }
+
+    // 换了语言：下拉框里显示的、按钮和提示里写的都重来一遍。正在说过程和结果的那一句不动
+    function renderExternalImportPanel() {
+        if (externalImportFormat) externalImportFormat.setValue(externalImportFormat.getValue());
+        renderExternalImportFiles();
+        updateExternalImportButton();
+        if (!externalImportStatusKind) setExternalImportStatus('', '');
+    }
+
+    function initExternalImport() {
+        const input = document.getElementById('external-memory-files');
+        const drop = document.getElementById('external-memory-drop');
+        const formatRow = document.getElementById('external-memory-format-row');
+        if (formatRow && window.NekoUI && typeof window.NekoUI.createSelect === 'function') {
+            externalImportFormat = window.NekoUI.createSelect({
+                options: [
+                    { value: 'auto', label: '自动识别', labelKey: 'memory.externalImportAuto' },
+                    { value: 'openclaw', label: 'OpenClaw' },
+                    { value: 'hermes', label: 'Hermes' },
+                    { value: 'molili', label: 'Molili' }
+                ],
+                value: 'auto',
+                ariaLabel: '来源格式',
+                ariaLabelKey: 'memory.externalImportFormat',
+                className: 'memory-import-format-select'
+            });
+            externalImportFormat.element.id = 'external-memory-format';
+            formatRow.appendChild(externalImportFormat.element);
+        }
+        if (input) {
+            ['external-memory-pick-btn', 'external-memory-repick-btn'].forEach(function (id) {
+                document.getElementById(id)?.addEventListener('click', function () { input.click(); });
+            });
+            input.addEventListener('change', function () {
+                const adrift = drop && drop.contains(document.activeElement);
+                setExternalImportStatus('', '');
+                renderExternalImportFiles();
+                updateExternalImportButton();
+                // 「选择文件」那一块换成了清单：焦点交给接下来要点的那一颗
+                if (adrift && externalImportFiles().length) {
+                    document.getElementById('external-memory-import-btn')?.focus({ preventScroll: true });
+                }
+            });
+        }
+        if (input && drop) {
+            // 拖进来的文件和选的一样：交给同一个文件框，后面的检查都一样
+            ['dragenter', 'dragover'].forEach(function (type) {
+                drop.addEventListener(type, function (event) {
+                    event.preventDefault();
+                    drop.classList.add('is-over');
+                });
+            });
+            drop.addEventListener('dragleave', function (event) {
+                if (!drop.contains(event.relatedTarget)) drop.classList.remove('is-over');
+            });
+            drop.addEventListener('drop', function (event) {
+                event.preventDefault();
+                drop.classList.remove('is-over');
+                if (window._memoryImportInProgress || !event.dataTransfer || !event.dataTransfer.files.length) return;
+                input.files = event.dataTransfer.files;
+                input.dispatchEvent(new Event('change', { bubbles: true }));
+            });
+        }
+        document.getElementById('external-memory-import-btn')?.addEventListener('click', importExternalMemory);
+        renderExternalImportPanel();
     }
 
     function updateExternalImportButton() {
@@ -5042,12 +5241,19 @@
             button.disabled = !!window._memoryImportInProgress
                 || !(currentCatName && input && input.files && input.files.length);
         }
+        const label = button && button.querySelector('span');
+        if (label) {
+            label.textContent = currentCatName
+                ? translate('memory.externalImportAction', '导入到{{name}}', { name: currentCatName })
+                : translate('memory.openExternalImport', '导入记忆');
+        }
         setElementText(
             'external-memory-target',
             currentCatName
-                ? translate('memory.externalImportTarget', 'Target character: {{name}}', { name: currentCatName })
-                : translate('memory.externalImportSelectCharacter', 'Select a target character first.')
+                ? translate('memory.externalImportTarget', '导给{{name}}', { name: currentCatName })
+                : translate('memory.externalImportSelectCharacter', '请先选择目标角色')
         );
+        renderExternalImportFace();
     }
 
     function bytesToBase64(buffer) {
@@ -5068,9 +5274,8 @@
     }
 
     async function buildExternalImportPayload(targetCharacter) {
-        const input = document.getElementById('external-memory-files');
-        const format = document.getElementById('external-memory-format');
-        const selected = Array.from((input && input.files) || []);
+        const selected = externalImportFiles();
+        const formatValue = externalImportFormat ? externalImportFormat.getValue() : 'auto';
         if (!targetCharacter) {
             throw new Error(translate('memory.externalImportSelectCharacter', 'Select a target character first.'));
         }
@@ -5085,7 +5290,6 @@
             // 上限与后端 _decode_external_archive 的 archive_cap 对齐：auto/molili
             // 放行到 MAX_ZIP_BYTES（64 MiB，Molili 导出本体就带几 MB 图片附件），
             // 其余格式仍按 Markdown 预算 8 MiB。
-            const formatValue = format ? String(format.value || 'auto') : 'auto';
             const zipCapBytes = (formatValue === 'molili' || formatValue === 'auto')
                 ? 64 * 1024 * 1024 : 8 * 1024 * 1024;
             if (zipFiles[0].size > zipCapBytes) {
@@ -5093,7 +5297,7 @@
             }
             const payload = {
                 character_name: targetCharacter,
-                source_format: format ? format.value : 'auto',
+                source_format: formatValue,
                 archive_b64: bytesToBase64(await zipFiles[0].arrayBuffer())
             };
             return payload;
@@ -5115,7 +5319,7 @@
         }
         const payload = {
             character_name: targetCharacter,
-            source_format: format ? format.value : 'auto',
+            source_format: formatValue,
             files: files
         };
         return payload;
@@ -5209,10 +5413,14 @@
         syncRepetitionInsightsControls();
         // 冻结文件 / 格式选择：payload 在预览前已快照，期间若改选，commit 仍发旧
         // payload，会导入与界面所示不同的 workspace（Codex P2）。finally 复原。
-        const fileInput = document.getElementById('external-memory-files');
-        const formatSelect = document.getElementById('external-memory-format');
-        if (fileInput) fileInput.disabled = true;
-        if (formatSelect) formatSelect.disabled = true;
+        const freezeChoices = function (frozen) {
+            ['external-memory-files', 'external-memory-pick-btn', 'external-memory-repick-btn'].forEach(function (id) {
+                const control = document.getElementById(id);
+                if (control) control.disabled = frozen;
+            });
+            if (externalImportFormat) externalImportFormat.setDisabled(frozen);
+        };
+        freezeChoices(true);
         // 融合期间每秒刷新「已用 Ns」的计时器；try/catch 任一出口都要清（finally 兜底）。
         let etaTimer = null;
         let persistedCharacterName = '';
@@ -5257,7 +5465,12 @@
                 }).join('\n');
                 confirmation += `\n\n${warningDetails}`;
             }
-            if (!window.confirm(confirmation)) {
+            const confirmed = await window.showConfirm(
+                confirmation,
+                translate('memory.externalImportTitle', '导入外部记忆'),
+                { okText: translate('memory.externalImportAction', '导入到{{name}}', { name: targetCharacter }) }
+            );
+            if (!confirmed) {
                 setExternalImportStatus(translate('memory.externalImportCancelled', 'Import cancelled.'), '');
                 return;
             }
@@ -5392,9 +5605,14 @@
                 console.error('Failed to refresh imported memory view:', refreshError);
             } finally {
                 window._memoryImportInProgress = false;
-                if (fileInput) fileInput.disabled = false;
-                if (formatSelect) formatSelect.disabled = false;
+                freezeChoices(false);
                 updateExternalImportButton();
+                // 导入期间按钮是禁用的，点它的焦点会掉到页面上：面板还开着、人也没走开，就放回按钮上
+                const active = document.activeElement;
+                if (button && !button.disabled && activeMemoryAuxiliaryPanel === 'import'
+                    && (!active || active === document.body)) {
+                    button.focus({ preventScroll: true });
+                }
                 syncRepetitionInsightsControls();
                 openStorageLocationFromHash();
             }
@@ -7315,9 +7533,9 @@
                 if (storageLocationState && storageLocationState.limited) {
                     renderMemoryBrowserLimitedState(storageLocationState);
                 }
-                refreshTutorialCascaderDayLabels();
-                syncTutorialResetCascader();
-                syncExternalMemoryFormatDropdown();
+                syncTutorialDayLabels();
+                renderTutorialPersonaTitle();
+                renderExternalImportPanel();
                 renderVisitMemoryPanel();
                 syncMemoryRoleTriggerLabel();
                 if (!repetitionInsightsLanguageTouched && !repetitionInsightsReport) {
@@ -7330,9 +7548,9 @@
             });
         }
         window.addEventListener('localechange', function () {
-            refreshTutorialCascaderDayLabels();
-            syncTutorialResetCascader();
-            syncExternalMemoryFormatDropdown();
+            syncTutorialDayLabels();
+            renderTutorialPersonaTitle();
+            renderExternalImportPanel();
             renderVisitMemoryPanel();
             syncMemoryRoleTriggerLabel();
             syncMemoryRoleSourceCopies();
@@ -7345,114 +7563,8 @@
             syncRepetitionInsightsControls();
         });
 
-        const externalFiles = document.getElementById('external-memory-files');
-        const externalPick = document.getElementById('external-memory-pick-btn');
-        const externalImport = document.getElementById('external-memory-import-btn');
-        const externalFormatSelect = document.getElementById('external-memory-format');
-        const externalFormatCascader = document.getElementById('external-memory-format-cascader');
-        if (externalFormatSelect && externalFormatCascader) {
-            const externalFormatTrigger = externalFormatCascader.querySelector('.external-memory-format-trigger');
-            const externalFormatPopup = externalFormatCascader.querySelector('.external-memory-format-popup');
-            syncExternalMemoryFormatDropdown();
-            if (externalFormatTrigger) {
-                externalFormatTrigger.addEventListener('click', function () {
-                    if (window._memoryImportInProgress) return;  // 导入期间冻结格式选择 (Codex P2)
-                    setExternalMemoryFormatOpen(!(externalFormatPopup && !externalFormatPopup.hidden));
-                });
-            }
-            if (externalFormatPopup) {
-                externalFormatPopup.addEventListener('click', function (event) {
-                    if (window._memoryImportInProgress) return;  // 导入期间冻结格式选择 (Codex P2)
-                    const option = event.target.closest('[data-external-memory-format]');
-                    if (!option) return;
-                    externalFormatSelect.value = option.dataset.externalMemoryFormat || 'auto';
-                    externalFormatSelect.dispatchEvent(new Event('change', { bubbles: true }));
-                    syncExternalMemoryFormatDropdown();
-                    setExternalMemoryFormatOpen(false);
-                    if (externalFormatTrigger) externalFormatTrigger.focus();
-                });
-            }
-            document.addEventListener('click', function (event) {
-                if (!externalFormatCascader.contains(event.target)) {
-                    setExternalMemoryFormatOpen(false);
-                }
-            });
-            externalFormatCascader.addEventListener('keydown', function (event) {
-                if (event.key === 'Escape') {
-                    setExternalMemoryFormatOpen(false);
-                    if (externalFormatTrigger) externalFormatTrigger.focus();
-                }
-            });
-        }
-        if (externalPick && externalFiles) {
-            externalPick.addEventListener('click', function () { externalFiles.click(); });
-            externalFiles.addEventListener('change', function () {
-                const names = Array.from(externalFiles.files || []).map(file => file.name);
-                setElementText(
-                    'external-memory-selection',
-                    names.length
-                        ? names.join(', ')
-                        : translate('memory.externalImportNoSelection', 'No files selected')
-                );
-                setExternalImportStatus('', '');
-                updateExternalImportButton();
-            });
-        }
-        if (externalImport) {
-            externalImport.addEventListener('click', importExternalMemory);
-        }
-        updateExternalImportButton();
-
-        // 监听新手引导重置级联选择器变化
-        const tutorialSelect = document.getElementById('tutorial-reset-select');
-        const tutorialResetBtn = document.getElementById('tutorial-reset-btn');
-        const tutorialCascader = document.getElementById('tutorial-reset-cascader');
-        if (tutorialSelect && tutorialResetBtn && tutorialCascader) {
-            refreshTutorialCascaderDayLabels();
-            syncTutorialResetCascader();
-            const trigger = tutorialCascader.querySelector(':scope > .tutorial-cascader-trigger');
-            const popup = tutorialCascader.querySelector(':scope > .tutorial-cascader-popup');
-            if (trigger) {
-                trigger.addEventListener('click', function () {
-                    setTutorialCascaderOpen(!(popup && !popup.hidden));
-                });
-            }
-            if (popup) {
-                popup.addEventListener('click', function (event) {
-                    const pageOption = event.target.closest('[data-tutorial-page]');
-                    if (pageOption) {
-                        tutorialSelect.value = pageOption.dataset.tutorialPage || '';
-                        if (tutorialSelect.value !== 'home') {
-                            selectedTutorialDay = 0;
-                            selectedTutorialHomeAll = false;
-                            setTutorialCascaderOpen(false);
-                        }
-                        syncTutorialResetCascader();
-                        return;
-                    }
-                    const homeAllOption = event.target.closest('[data-tutorial-home-all]');
-                    if (homeAllOption) {
-                        selectedTutorialHomeAll = true;
-                        selectedTutorialDay = 0;
-                        syncTutorialResetCascader();
-                        setTutorialCascaderOpen(false);
-                        return;
-                    }
-                    const dayOption = event.target.closest('[data-tutorial-day]');
-                    if (dayOption) {
-                        selectedTutorialHomeAll = false;
-                        selectedTutorialDay = Number(dayOption.dataset.tutorialDay || 0);
-                        syncTutorialResetCascader();
-                        setTutorialCascaderOpen(false);
-                    }
-                });
-            }
-            document.addEventListener('click', function (event) {
-                if (!tutorialCascader.contains(event.target)) {
-                    setTutorialCascaderOpen(false);
-                }
-            });
-        }
+        initExternalImport();
+        initTutorialGuide();
 
         // Electron白屏修复
         if (document.body) {
@@ -7487,8 +7599,8 @@
         checkbox.checked = !limited && (setting.phase === 'saving'
             ? setting.pendingEnabled : setting.enabled === true);
         checkbox.setAttribute('aria-busy', String(busy));
-        const control = checkbox.closest('.review-toggle-control');
-        if (control) control.classList.toggle('is-disabled', disabled);
+        const row = checkbox.closest('.memory-setting');
+        if (row) row.classList.toggle('is-disabled', disabled);
 
         let statusKey = '';
         if (!limited) {
@@ -7500,7 +7612,7 @@
         const valueKey = checkbox.checked ? 'memory.enabled' : 'memory.disabled';
         const statusFallback = statusKey === 'common.loading' ? '加载中...'
             : statusKey === 'common.loadFailed' ? '加载失败'
-            : statusKey === 'memory.invalidToggleValue' ? '此设置的值无效，请选择开启或关闭以修复。' : '保存失败';
+            : statusKey === 'memory.invalidToggleValue' ? '此设置的值无效，请选择开启或关闭来修复' : '保存失败';
         const textKey = setting.phase === 'ready' || limited ? valueKey
             : setting.repairable && setting.phase === 'error' ? 'common.loadFailed' : statusKey;
         const text = document.getElementById(`${setting.id}-toggle-text`);
@@ -7521,6 +7633,9 @@
                 status.textContent = '';
             }
             status.parentElement.hidden = !statusKey;
+            // 说明和状态占的是同一行：有状态要说的时候，说明让开
+            const hint = document.getElementById(`${setting.id}-toggle-hint`);
+            if (hint) hint.hidden = !!statusKey;
         }
         if (retry) retry.hidden = memoryStorageLimited || setting.phase !== 'error';
         if (repair) repair.hidden = memoryStorageLimited || setting.phase !== 'error' || !setting.repairable;
@@ -7606,7 +7721,6 @@
         }
     }
 
-    window.resetSelectedTutorial = resetSelectedTutorial;
     window.resetClickGuide = resetClickGuide;
     window.showTutorialResetNotice = showTutorialResetNotice;
 

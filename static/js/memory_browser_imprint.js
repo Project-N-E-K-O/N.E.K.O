@@ -43,12 +43,17 @@
     let relatedRequestId = 0;
     let snapshotsList = [];
     let snapshotsLoading = false;
+    // 保险箱的清单没取到，手上也没有上一份：显示出错和「重试」，不说成「还没有安全点」
+    let snapshotsFailed = false;
     let snapshotsRequestId = 0;
     let snapshotCreating = false;
     let snapshotRestoringId = '';
     let snapshotDeletingId = '';
     let snapshotConfirmation = null;
     let snapshotDeleteError = null;
+    // 保险箱里展开着的那一行（一次只展开一行），和这一次重画是不是刚点开它
+    let vaultOpenId = '';
+    let vaultEntering = false;
     let dagExpanded = false;
     let dagData = null;
     let dagLoading = false;
@@ -56,16 +61,21 @@
     let deepConflictsLoading = false;
     let exportingMode = '';
     let activeToast = null;
+    let shownToast = { toast: null, node: null };
     let csrfTokenCache = '';
     let overviewError = '';
     let dataVersion = 0;
     let searchRequestId = 0;
     let lineageRequestId = 0;
     let lineageOpener = null;
+    // 抽屉里现在讲的是哪一条
+    let lineageTargetKey = '';
     let dagRequestId = 0;
     let unmountStarMap = null;
     // 右侧边窗里正开着的那一项：'' | 'vault' | 'character-card'
     let sideView = '';
+    // 边窗里摆着的内容是哪一项：收起来以后还留着，淡出的那一小会儿里面不空
+    let sideShown = 'vault';
     let vaultMaxKeep = null;
 
     async function fetchCsrfToken(forceRefresh) {
@@ -193,6 +203,7 @@
         return el('div', {
             className: 'memory-stage-note is-' + kind,
             role: kind === 'error' ? 'alert' : 'status',
+            tabindex: -1,
         }, [
             kind === 'loading'
                 ? el('span', { className: 'memory-stage-note-stars', 'aria-hidden': 'true' }, [
@@ -204,6 +215,11 @@
             el('p', { className: 'memory-stage-note-text', textContent: message }),
             action || null,
         ]);
+    }
+
+    // 焦点原来就在这一块里、里面整个换成了一种状态：出错落在「重试」上，加载中落在这句话上，不掉回页面顶上。
+    function focusStageNote(note) {
+        (note.querySelector('button') || note).focus({ preventScroll: true });
     }
 
     function getUiLanguage() {
@@ -287,21 +303,30 @@
             'memory-recent-toast-slot',
             'memory-side-toast-slot',
         ].map(function (id) { return document.getElementById(id); }).filter(Boolean);
-        hosts.forEach(function (host) { host.textContent = ''; });
-        const host = hosts.reverse().find(function (node) { return !node.closest('[hidden]'); });
+        const host = hosts.slice().reverse().find(function (node) { return !node.closest('[hidden]'); });
+        // 同一条已经摆在该在的地方：别的页签重画也会走到这里，不拆了重来（焦点可能正停在它的按钮上）
+        if (host && activeToast && shownToast.toast === activeToast && shownToast.node.parentNode === host) return;
+        hosts.forEach(function (node) { node.textContent = ''; });
+        shownToast = { toast: null, node: null };
         if (!host || !activeToast || !activeToast.message) return;
-        host.appendChild(el('div', {
+        const action = activeToast.action;
+        const node = el('div', {
             className: 'memory-profile-toast' + (activeToast.isError ? ' is-error' : ''),
             role: 'status',
-            textContent: activeToast.message,
-        }));
+        }, [
+            el('span', { textContent: activeToast.message }),
+            action ? nkButton('ghost', action.label, { id: action.id, size: 'sm', onClick: action.onClick }) : null,
+        ]);
+        host.appendChild(node);
+        shownToast = { toast: activeToast, node: node };
     }
 
-    function showToast(message, isError) {
-        activeToast = message ? { message: String(message), isError: Boolean(isError) } : null;
+    // action（{ id, label, onClick }）：带一颗按钮的提示条，不自己消失，等那件事有了着落再拿走。
+    function showToast(message, isError, action) {
+        activeToast = message ? { message: String(message), isError: Boolean(isError), action: action || null } : null;
         renderActiveToastIntoHost();
         window.clearTimeout(showToast._timer);
-        if (activeToast) {
+        if (activeToast && !activeToast.action) {
             showToast._timer = window.setTimeout(function () {
                 activeToast = null;
                 renderActiveToastIntoHost();
@@ -330,12 +355,6 @@
         } catch (_e) {
             return formatShortDate(iso);
         }
-    }
-
-    function formatShortDateTime(iso) {
-        const d = new Date(iso || NaN);
-        if (Number.isNaN(d.getTime())) return '';
-        return formatShortDate(iso) + ' ' + String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0');
     }
 
     function setActiveTab(tabName) {
@@ -376,6 +395,41 @@
         }));
     }
 
+    const REFRESH_RETRY_ID = 'memory-refresh-retry';
+
+    // 这一次没取到。手上还有这位角色上一次取到的：照旧摆着，另说一句、给一颗「重试」；一份都没有才是整页出错。
+    function settleFailedOverview(characterName, reason) {
+        if (overviewData && overviewCharacter === characterName) {
+            console.warn('[MemoryBrowser] memory overview refresh failed:', reason);
+            const retrying = document.activeElement && document.activeElement.id === REFRESH_RETRY_ID;
+            showToast(tr('memory.refreshFailed', '没刷新成，先看刚才的'), true, {
+                id: REFRESH_RETRY_ID,
+                label: tr('memory.retry', '重试'),
+                onClick: function () { fetchOverview(characterName); },
+            });
+            const retry = retrying ? document.getElementById(REFRESH_RETRY_ID) : null;
+            if (retry) retry.focus({ preventScroll: true });
+            return;
+        }
+        overviewData = null;
+        overviewError = reason;
+        renderImprintPanel();
+        renderProfilePanel();
+    }
+
+    // 取到新的一份了（或者换了角色）：「没刷新成」那一条拿走。焦点正停在它的「重试」上时，交给这一页签里的东西。
+    function dropRefreshNotice() {
+        if (!activeToast || !activeToast.action || activeToast.action.id !== REFRESH_RETRY_ID) return;
+        const hadFocus = document.activeElement && document.activeElement.id === REFRESH_RETRY_ID;
+        showToast('');
+        if (!hadFocus) return;
+        const panel = document.getElementById('memory-panel-' + activeTab);
+        const next = panel && (panel.querySelector(':scope > .imprint-switch > [aria-current="page"]')
+            || panel.querySelector('#memory-attention-title')
+            || panel.querySelector('.profile-stage'));
+        (next || document.querySelector('#memory-view-tabs [aria-selected="true"]')).focus({ preventScroll: true });
+    }
+
     async function fetchOverview(characterName) {
         if (!characterName) {
             overviewData = null;
@@ -412,23 +466,18 @@
             const data = await resp.json();
             if (reqId !== loadingRequestId) return;
             if (!resp.ok || !data.success) {
-                overviewData = null;
-                overviewError = data.error || tr('memory.loadFailed', '加载失败');
-                renderImprintPanel();
-                renderProfilePanel();
+                settleFailedOverview(characterName, data.error || tr('memory.loadFailed', '加载失败'));
                 return;
             }
             overviewError = '';
             overviewData = data;
+            dropRefreshNotice();
             updateAttentionBadges();
             renderImprintPanel();
             renderProfilePanel();
         } catch (err) {
             if (reqId !== loadingRequestId) return;
-            overviewData = null;
-            overviewError = (err && err.message) ? err.message : tr('memory.loadFailed', '加载失败');
-            renderImprintPanel();
-            renderProfilePanel();
+            settleFailedOverview(characterName, (err && err.message) ? err.message : tr('memory.loadFailed', '加载失败'));
         }
     }
 
@@ -466,6 +515,7 @@
         }
         const reqId = ++snapshotsRequestId;
         snapshotsLoading = true;
+        let loaded = false;
         try {
             const resp = await fetch(
                 '/api/memory/snapshots/' + encodeURIComponent(characterName)
@@ -475,12 +525,14 @@
             if (resp.ok && data && data.success && Array.isArray(data.snapshots)) {
                 snapshotsList = data.snapshots;
                 vaultMaxKeep = data.max_keep || null;
+                loaded = true;
             }
-        } catch (_err) {
-            // Non-blocking
+        } catch (err) {
+            console.warn('[MemoryBrowser] memory vault failed to load:', err);
         } finally {
             if (reqId === snapshotsRequestId) {
                 snapshotsLoading = false;
+                snapshotsFailed = !loaded && !snapshotsList.length;
                 renderVaultPanel();
             }
         }
@@ -519,6 +571,7 @@
             if (targetChar === activeCharacter) {
                 snapshotCreating = false;
                 renderVaultPanel();
+                returnVaultFocus(['label']);
             }
         }
     }
@@ -554,6 +607,7 @@
             if (targetChar === activeCharacter) {
                 snapshotRestoringId = '';
                 renderVaultPanel();
+                returnVaultFocus(['row:' + snapshotId, 'label']);
             }
         }
     }
@@ -566,7 +620,7 @@
         snapshotDeleteError = null;
         renderVaultPanel();
         let deleted = false;
-        let message = tr('memory.snapshotDeleteFailed', '删除备份失败，请重试。');
+        let message = tr('memory.snapshotDeleteFailed', '删除备份失败，请重试');
         try {
             const resp = await postJsonWithCsrf(
                 '/api/memory/snapshots/delete/' + encodeURIComponent(targetChar),
@@ -575,13 +629,16 @@
             const data = await resp.json();
             deleted = Boolean(resp.ok && data.success);
             if (data.error === 'snapshot_in_use') {
-                message = tr('memory.snapshotDeleteInUse', '上一次恢复还没做完，还要用到这份备份，暂时不能删。');
+                message = tr('memory.snapshotDeleteInUse', '上一次恢复还没做完，还要用到这份备份，暂时不能删');
             }
         } catch (_err) {
             // 请求没走完，按失败提示
         }
         if (targetChar !== activeCharacter) return;
+        const at = snapshotsList.findIndex(function (snap) { return snap.snapshot_id === snapshotId; });
+        const neighbour = snapshotsList[at + 1] || snapshotsList[at - 1];
         if (deleted) {
+            vaultOpenId = '';
             snapshotsList = snapshotsList.filter(function (snap) { return snap.snapshot_id !== snapshotId; });
             showToast(tr('memory.snapshotDeletedToast', '已删除备份'), false);
         } else {
@@ -592,6 +649,10 @@
         if (targetChar !== activeCharacter) return;
         snapshotDeletingId = '';
         renderVaultPanel();
+        // 删掉了：焦点给挨着的那一行；没删成：给这一行自己能点的那一颗
+        returnVaultFocus(deleted
+            ? (neighbour ? ['row:' + neighbour.snapshot_id, 'retry:' + neighbour.snapshot_id, 'label'] : ['label'])
+            : ['retry:' + snapshotId, 'row:' + snapshotId]);
     }
 
     async function handleExportZip(mode) {
@@ -790,28 +851,39 @@
             );
             const data = await resp.json();
             if (targetChar !== activeCharacter || reqId !== relatedRequestId) return;
-            if (resp.ok && data && data.success && Array.isArray(data.related) && data.related.length > 0) {
-                relatedCheckContext = {
-                    sourceText: text,
-                    items: data.related,
-                    anchor: anchor || null,
-                    forgetting: '',
-                };
-                paintProfile();
-            }
+            const related = resp.ok && data && data.success && Array.isArray(data.related) ? data.related : [];
+            listRelatedMemories(related.length ? {
+                sourceText: text,
+                items: related,
+                anchor: anchor || null,
+                forgetting: '',
+            } : null);
         } catch (_err) {
             // Best-effort cascade helper
+            if (targetChar === activeCharacter && reqId === relatedRequestId) listRelatedMemories(null);
         }
     }
 
+    // 横条里列的永远是最新一次检查的结果：这一次什么都没查到、或者没查成，前一条留下的也不再摆着。
+    function listRelatedMemories(context) {
+        if (!context && !relatedCheckContext) return;
+        relatedCheckContext = context;
+        paintProfile();
+    }
+
+    // ── 来由抽屉：「为什么 TA 会这么记？」 ──
+
+    // 原话长过这么多个汉字宽（抽屉里大约三行）就先只露两行，下面一颗「看完整的这一句」
+    const LINEAGE_QUOTE_WIDTH = 66;
+
     function closeLineageDrawer() {
         const drawer = document.getElementById('memory-lineage-drawer');
-        const backdrop = document.getElementById('memory-lineage-backdrop');
         const opener = lineageOpener;
         lineageOpener = null;
-        if (backdrop) backdrop.hidden = true;
+        lineageForgetting = null;
+        window.nekoMemorySurface.hide(document.getElementById('memory-lineage-backdrop'));
         if (!drawer || drawer.hidden) return;
-        drawer.hidden = true;
+        window.nekoMemorySurface.hide(drawer);
         // 在抽屉里忘掉一条记忆会重绘后面的页面，原来那颗按钮就没了，退回当前页签。
         const target = opener && opener.isConnected && !opener.closest('[hidden]')
             ? opener
@@ -823,20 +895,41 @@
         const targetChar = activeCharacter;
         if (!targetChar || !item || !item.id) return;
         const reqId = ++lineageRequestId;
+        // 换一条、重开一次：上一次没走完的「忘掉」不再锁着这一次的
+        lineageForgetting = null;
         const drawer = document.getElementById('memory-lineage-drawer');
         const backdrop = document.getElementById('memory-lineage-backdrop');
         const body = document.getElementById('memory-lineage-drawer-body');
         if (!drawer || !backdrop || !body) return;
 
+        // 抽屉开着、还是同一条（刚忘掉它的一条源头，重取一遍）：新的到了再换上，不整块空一下
+        const again = !drawer.hidden && lineageTargetKey === entryKeyOf(item);
+        lineageTargetKey = entryKeyOf(item);
         if (drawer.hidden) lineageOpener = document.activeElement;
-        backdrop.hidden = false;
-        drawer.hidden = false;
-        drawer.focus();
-        body.textContent = '';
-        body.appendChild(el('div', {
-            className: 'memory-empty-state',
-            textContent: tr('memory.loading', '加载中...'),
-        }));
+        window.nekoMemorySurface.show(backdrop);
+        window.nekoMemorySurface.show(drawer);
+        // 里面的东西整个换掉：焦点原来在里面（或者跟着没了），就落到抽屉自己身上
+        const fill = function (node) {
+            const active = document.activeElement;
+            const adrift = !active || active === document.body || body.contains(active);
+            body.textContent = '';
+            body.appendChild(node);
+            if (adrift) drawer.focus({ preventScroll: true });
+        };
+        const fail = function (message) {
+            fill(renderStageNote('error', message || tr('memory.lineageLoadFailed', '暂时找不到这条记忆的来龙去脉'),
+                nkButton('secondary', tr('memory.retry', '重试'), {
+                    size: 'sm',
+                    onClick: function () {
+                        lineageTargetKey = '';
+                        openLineageDrawer(item);
+                    },
+                })));
+        };
+        if (!again) {
+            fill(renderStageNote('loading', tr('memory.loading', '加载中...')));
+            drawer.focus({ preventScroll: true });
+        }
 
         try {
             const qs = '?kind=' + encodeURIComponent(item.kind || 'persona')
@@ -847,192 +940,221 @@
             const data = await resp.json();
             if (targetChar !== activeCharacter || reqId !== lineageRequestId) return;
             if (!resp.ok || !data.success) {
-                body.textContent = '';
-                body.appendChild(el('div', {
-                    className: 'memory-empty-state',
-                    textContent: data.error || tr('memory.lineageLoadFailed', '暂时找不到这条记忆的来龙去脉'),
-                }));
+                fail(data.error);
                 return;
             }
-            renderLineageStory(body, data);
+            fill(renderLineageStory(data));
         } catch (err) {
             if (targetChar !== activeCharacter || reqId !== lineageRequestId) return;
-            body.textContent = '';
-            body.appendChild(el('div', {
-                className: 'memory-empty-state',
-                textContent: (err && err.message) || tr('memory.lineageLoadFailed', '暂时找不到这条记忆的来龙去脉'),
-            }));
+            fail(err && err.message);
         }
     }
 
-    // 抽屉里的「忘掉这条源头记忆」：点了原地换成一句话加「取消」「确认遗忘」，确认了才真的忘。
-    // 抽屉里可能不止一条源头记忆，各有各的「忘掉」：一次只让一个在路上，不然先回来的那次刷新会把后一条照旧列着
-    let lineageForgetting = false;
-    function renderLineageForget(fact, target) {
-        const host = el('div', { className: 'memory-card-actions lineage-forget' });
-        const showButton = function (refocus) {
-            host.textContent = '';
-            const button = nkButton('danger', tr('memory.lineageForgetRootFact', '忘掉这条源头记忆'), {
-                size: 'sm',
-                onClick: showConfirm,
-            });
-            host.appendChild(button);
-            if (refocus) button.focus({ preventScroll: true });
-        };
-        const showConfirm = function () {
-            host.textContent = '';
-            host.appendChild(renderForgetConfirm('lineage', function () {
-                showButton(true);
-            }, async function () {
-                if (lineageForgetting) return;
-                lineageForgetting = true;
-                const targetChar = activeCharacter;
-                const opened = lineageRequestId;
-                const ok = await postMutation('/api/memory/fact/archive', {
-                    character_name: targetChar,
-                    fact_id: fact.id,
-                }, tr('memory.lineageRootForgottenToast', '已忘掉源头事件'));
-                lineageForgetting = false;
-                const drawer = document.getElementById('memory-lineage-drawer');
-                if (ok) {
-                    // 等结果的时候人可能关了抽屉、看了别的一条、换了角色：忘掉已经成了，但不把抽屉再打开、不抢焦点
-                    if (targetChar === activeCharacter && opened === lineageRequestId && drawer && !drawer.hidden) {
-                        openLineageDrawer(target);
-                    }
-                } else if (host.isConnected) {
-                    showButton(true);
-                }
-            }, 'sm'));
-            host.querySelector('[data-profile-focus="lineage:forget-cancel"]').focus({ preventScroll: true });
-        };
-        showButton(false);
-        return host;
+    // 这几条是不是同一天的：是就给那一天（写在这一段标题的右端），不是就空着（各条自己写）。
+    function sharedDay(items, key) {
+        const days = items.map(function (item) { return formatDayLabel(item[key]); });
+        return days.length && days[0] && days.every(function (day) { return day === days[0]; }) ? days[0] : '';
     }
 
-    function renderLineageStory(body, story) {
-        body.textContent = '';
+    // 一段：线上的一颗星、标题（后面可以跟一个小记号）、右端的日子，下面是这一段的内容。
+    function renderLineageStep(title, when, content, options) {
+        const opts = options || {};
+        return el('li', { className: 'lineage-step' + (opts.now ? ' is-now' : '') }, [
+            el('i', { className: 'lineage-node', 'aria-hidden': 'true' }),
+            el('header', { className: 'lineage-step-head' }, [
+                el('h4', { textContent: title }),
+                opts.flag ? el('span', { className: 'memory-panel-note lineage-flag', textContent: opts.flag }) : null,
+                when ? el('span', { className: 'memory-panel-note lineage-when', textContent: when }) : null,
+            ]),
+        ].concat(content));
+    }
+
+    // 一句原话：左边窄列是谁说的，右边是话（她的话用她的字体）。太长的先露两行。
+    function renderLineageQuote(line) {
+        const hers = line.role === 'ai';
+        const words = el('p', { className: 'lineage-words' + (hers ? ' nk-voice' : ''), textContent: line.text });
+        const side = el('div', { className: 'lineage-quote' }, [words]);
+        if (voiceWidth(line.text) > LINEAGE_QUOTE_WIDTH) {
+            const toggle = el('button', {
+                type: 'button',
+                className: 'lineage-more',
+                onClick: function () { fold(words.classList.contains('is-clamped')); },
+            });
+            const fold = function (open) {
+                words.classList.toggle('is-clamped', !open);
+                toggle.setAttribute('aria-expanded', open ? 'true' : 'false');
+                toggle.textContent = open
+                    ? tr('common.collapse', '收起')
+                    : tr('memory.lineageWholeQuote', '看完整的这一句');
+            };
+            fold(false);
+            side.appendChild(toggle);
+        }
+        return [
+            el('span', {
+                className: 'lineage-who',
+                textContent: hers ? (activeCharacter || 'AI') : tr('memory.lineageSpeakerMe', '我'),
+            }),
+            side,
+        ];
+    }
+
+    function renderLineageTalk(lines) {
+        const oneDay = Boolean(sharedDay(lines, 'timestamp'));
+        let day = '';
+        return el('div', { className: 'lineage-talk' }, lines.reduce(function (cells, line) {
+            const on = formatDayLabel(line.timestamp);
+            if (!oneDay && on && on !== day) {
+                day = on;
+                cells.push(el('span', { className: 'memory-panel-note lineage-talk-day', textContent: on }));
+            }
+            return cells.concat(renderLineageQuote(line));
+        }, []));
+    }
+
+    // 一条正在忘的时候，别的「忘掉」都显示成点不动；正在忘的那一条自己也不能再点、不能取消。
+    // 换了角色、关了抽屉、换一条看，这把锁就放开（见 openLineageDrawer、closeLineageDrawer）。
+    let lineageForgetting = null;
+    function syncLineageForget() {
+        document.querySelectorAll('#memory-lineage-drawer-body .lineage-fact').forEach(function (row) {
+            const mine = Boolean(lineageForgetting) && lineageForgetting.row === row;
+            row.querySelectorAll('button').forEach(function (button) {
+                const pressed = mine && button.matches('[data-profile-focus$=":forget-confirm"]');
+                button.disabled = Boolean(lineageForgetting) && !pressed;
+                if (pressed) button.setAttribute('aria-busy', 'true');
+                else button.removeAttribute('aria-busy');
+            });
+        });
+    }
+
+    // 记下的一件事：正文（她的字体），右端是日子；指到、键盘走到这一条，日子的位置换成「忘掉」（触摸屏上一直都在）。
+    // 点了在这一条下面原地换成一句话加「取消」「确认遗忘」，确认了才真的忘。已归档的那几条只能看。
+    function renderLineageFact(fact, target) {
+        const row = el('li', { className: 'lineage-fact' + (fact.archived ? ' is-archived' : '') });
+        const when = formatDayLabel(fact.created_at);
+        const side = el('div', { className: 'lineage-fact-side' }, [
+            el('span', {
+                className: 'memory-panel-note lineage-fact-when',
+                textContent: fact.archived
+                    ? [when, tr('memory.badgeArchived', '已归档')].filter(Boolean).join(' ')
+                    : when,
+            }),
+        ]);
+        row.appendChild(el('p', { className: 'lineage-memory nk-voice', textContent: fact.text }));
+        row.appendChild(side);
+        if (fact.archived || !fact.id) return row;
+
+        const whole = tr('memory.lineageForgetRootFact', '忘掉这条源头记忆');
+        const ask = nkButton('danger', tr('memory.lineageForget', '忘掉'), {
+            className: 'nk-btn nk-btn--danger nk-btn--sm lineage-fact-forget',
+            'aria-label': whole,
+            title: whole,
+            onClick: function () {
+                row.classList.add('is-asking');
+                row.appendChild(confirmation);
+                revealWithin(document.getElementById('memory-lineage-drawer-body'), row, false, 8, 24);
+                confirmation.querySelector('[data-profile-focus="lineage:forget-cancel"]').focus({ preventScroll: true });
+            },
+        });
+        const stopAsking = function () {
+            if (lineageForgetting && lineageForgetting.row === row) return false;
+            row.classList.remove('is-asking');
+            confirmation.remove();
+            ask.focus({ preventScroll: true });
+            return true;
+        };
+        const confirmation = renderForgetConfirm('lineage', stopAsking, async function () {
+            if (lineageForgetting) return;
+            const mine = { row: row };
+            lineageForgetting = mine;
+            syncLineageForget();
+            const targetChar = activeCharacter;
+            const opened = lineageRequestId;
+            const ok = await postMutation('/api/memory/fact/archive', {
+                character_name: targetChar,
+                fact_id: fact.id,
+            }, tr('memory.lineageRootForgottenToast', '已忘掉源头事件'));
+            // 锁已经不是这一次的了：人关了抽屉、看了别的一条、换了角色。忘掉已经成了，但不把抽屉再打开、不抢焦点
+            if (lineageForgetting !== mine) return;
+            lineageForgetting = null;
+            syncLineageForget();
+            if (!ok) stopAsking();
+            else if (targetChar === activeCharacter && opened === lineageRequestId) openLineageDrawer(target);
+        }, 'sm');
+        side.appendChild(ask);
+        return row;
+    }
+
+    // 一条从上到下的线，越往下越接近现在这条：哪几句聊天 → 记下的事 → 中间的猜想 → 现在这条记忆（点亮的那一颗）。
+    // 哪一段没有就跳过；一段都没有时说一声它没有来由可查。推测出来的在标题上写明。
+    function renderLineageStory(story) {
         const steps = story.steps || {};
         const target = story.target || {};
-        const conversations = steps.conversations || [];
+        const byTime = function (a, b) { return String(a.timestamp || '').localeCompare(String(b.timestamp || '')); };
+        const conversations = (steps.conversations || []).slice().sort(byTime);
         const facts = steps.facts || [];
-        const reflections = steps.reflections || [];
-
-        // Step 1: Conversations
-        const step1 = el('section', { className: 'lineage-step-card' }, [
-            el('div', { className: 'lineage-step-head' }, [
-                el('span', { className: 'lineage-step-num', textContent: tr('memory.lineageStep1Title', '① 当时的那几句聊天') }),
-                conversations.some(function (c) { return c.inferred; })
-                    ? el('span', { className: 'memory-mini-badge', textContent: tr('memory.lineageInferredTag', '推测来自这段聊天') })
-                    : null,
-            ]),
-        ]);
-        if (!conversations.length) {
-            step1.appendChild(el('div', {
-                className: 'imprint-note-meta',
-                textContent: tr('memory.lineageNoConv', '原始对话已较久远，未匹配到直接片段。'),
-            }));
-        } else {
-            conversations.forEach(function (c) {
-                const who = c.role === 'ai'
-                    ? (activeCharacter || 'AI')
-                    : tr('memory.me', '我');
-                step1.appendChild(el('div', { className: 'lineage-snippet' }, [
-                    el('div', { className: 'lineage-snippet-meta' }, [
-                        el('span', { textContent: who }),
-                        el('span', { textContent: formatShortDate(c.timestamp) }),
-                    ]),
-                    el('div', { textContent: c.text }),
-                ]));
-            });
-        }
-        body.appendChild(step1);
-
-        // Step 2: Concrete Facts (with 1-click root forget!)
-        const step2 = el('section', { className: 'lineage-step-card' }, [
-            el('div', { className: 'lineage-step-head' }, [
-                el('span', { className: 'lineage-step-num', textContent: tr('memory.lineageStep2Title', '② 记下的那件事') }),
-                steps.facts_inferred
-                    ? el('span', { className: 'memory-mini-badge', textContent: tr('memory.lineageInferredFactTag', '关联推测') })
-                    : null,
-            ]),
-        ]);
-        if (!facts.length) {
-            step2.appendChild(el('div', {
-                className: 'imprint-note-meta',
-                textContent: tr('memory.lineageNoFacts', '没有关联到独立的事件记录（可能来自手动添加或外部导入）。'),
-            }));
-        } else {
-            facts.forEach(function (f) {
-                const snippet = el('div', { className: 'lineage-snippet' }, [
-                    el('div', { className: 'lineage-snippet-meta' }, [
-                        el('span', { textContent: f.archived ? tr('memory.lineageFactArchived', '已归档事件') : tr('memory.lineageFactActive', '具体事件') }),
-                        el('span', { textContent: formatShortDate(f.created_at) }),
-                    ]),
-                    el('div', { textContent: f.text }),
-                ]);
-                if (!f.archived && f.id) {
-                    snippet.appendChild(renderLineageForget(f, target));
-                }
-                step2.appendChild(snippet);
-            });
-        }
-        body.appendChild(step2);
-
-        // Step 3: Current Impression
-        const targetDisplayText = target.text || (target.archived ? tr('memory.badgeArchived', '已归档') : '');
-        const step3 = el('section', { className: 'lineage-step-card' }, [
-            el('div', { className: 'lineage-step-head' }, [
-                el('span', { className: 'lineage-step-num', textContent: tr('memory.lineageStep3Title', '③ 最终形成的印象') }),
-            ]),
-            el('div', { className: 'lineage-snippet' }, [
-                el('div', { className: 'lineage-snippet-meta' }, [
-                    el('span', { textContent: tr('memory.lineageCurrentImpression', '当前记忆') }),
-                    el('span', { textContent: formatShortDate(target.created_at) }),
-                ]),
-                el('div', { textContent: targetDisplayText }),
-            ]),
-        ]);
-        reflections.forEach(function (r) {
-            const displayText = r.text || (r.archived ? tr('memory.badgeArchived', '已归档') : '');
-            const sameAsTarget = target.kind === 'reflection'
-                && String(r.id || '') !== ''
+        const archivedText = function (entry) {
+            return entry.text || (entry.archived ? tr('memory.badgeArchived', '已归档') : '');
+        };
+        const nowText = archivedText(target);
+        const reflections = (steps.reflections || []).filter(function (r) {
+            const text = archivedText(r);
+            const sameAsTarget = target.kind === 'reflection' && String(r.id || '') !== ''
                 && String(r.id || '') === String(target.id || '');
-            if (displayText && !sameAsTarget && displayText !== targetDisplayText) {
-                step3.appendChild(el('div', { className: 'lineage-snippet' }, [
-                    el('div', { className: 'lineage-snippet-meta' }, [
-                        el('span', { textContent: tr('memory.lineageLinkedReflection', '中间总结') }),
-                        el('span', { textContent: formatShortDate(r.created_at) }),
-                    ]),
-                    el('div', { textContent: displayText }),
-                ]));
-            }
+            return text && !sameAsTarget && text !== nowText;
         });
-        const versionHist = Array.isArray(steps.version_history) ? steps.version_history : [];
-        if (versionHist.length > 0) {
-            versionHist.slice().reverse().forEach(function (vh) {
-                step3.appendChild(el('div', { className: 'lineage-snippet' }, [
-                    el('div', { className: 'lineage-snippet-meta' }, [
-                        el('span', { textContent: tr('memory.evolutionTag', '印象演变') }),
-                        el('span', { textContent: formatShortDate(vh.replaced_at) }),
-                    ]),
-                    el('div', { textContent: vh.text }),
-                ]));
-            });
+        const versions = (Array.isArray(steps.version_history) ? steps.version_history : []).slice().reverse();
+        const items = [];
+        [
+            [tr('memory.lineageStep1Title', '当时的那几句聊天'), conversations.filter(function (c) { return !c.inferred; })],
+            [tr('memory.lineageInferredTag', '推测来自这几句聊天'), conversations.filter(function (c) { return c.inferred; })],
+        ].forEach(function (group) {
+            if (!group[1].length) return;
+            items.push(renderLineageStep(group[0], sharedDay(group[1], 'timestamp'), [renderLineageTalk(group[1])]));
+        });
+        if (facts.length) {
+            items.push(renderLineageStep(tr('memory.lineageStep2Title', '记下的那件事'), '', [
+                el('ul', { className: 'lineage-rows' }, facts.map(function (fact) { return renderLineageFact(fact, target); })),
+            ], { flag: steps.facts_inferred ? tr('memory.lineageInferredFactTag', '推测有关') : '' }));
         }
-        body.appendChild(step3);
-    }
-
-    function renderErrorState(msg) {
-        const imp = document.getElementById('memory-panel-imprint');
-        const prof = document.getElementById('memory-panel-profile');
-        [imp, prof].forEach(function (panel) {
-            if (!panel) return;
-            panel.textContent = '';
-            panel.appendChild(el('div', {
-                className: 'memory-empty-state',
-                textContent: msg,
-            }));
-        });
+        if (reflections.length) {
+            const day = sharedDay(reflections, 'created_at');
+            items.push(renderLineageStep(tr('memory.lineageLinkedReflection', '中间的猜想'), day, [
+                el('ul', { className: 'lineage-rows' }, reflections.map(function (r) {
+                    const notes = [day ? '' : formatDayLabel(r.created_at), r.archived ? tr('memory.badgeArchived', '已归档') : '']
+                        .filter(Boolean).join(' ');
+                    return el('li', { className: 'lineage-fact' + (r.archived ? ' is-archived' : '') }, [
+                        el('p', { className: 'lineage-memory nk-voice', textContent: archivedText(r) }),
+                        notes ? el('span', { className: 'memory-panel-note', textContent: notes }) : null,
+                    ]);
+                })),
+            ]));
+        }
+        const lonely = !items.length;
+        const changed = versions.length ? formatDayLabel(versions[0].replaced_at) : '';
+        items.push(renderLineageStep(
+            tr('memory.lineageStep3Title', '现在这条记忆'),
+            changed ? tr('memory.lineageChangedOn', '{{date}}改过', { date: changed }) : formatDayLabel(target.created_at),
+            [
+                el('p', { className: 'lineage-memory nk-voice', textContent: nowText }),
+                versions.length ? el('div', { className: 'lineage-before' }, [
+                    el('span', { className: 'memory-panel-note', textContent: tr('memory.lineageBefore', '以前记的是') }),
+                ].concat(versions.map(function (version) {
+                    return el('p', {}, [
+                        el('span', { className: 'lineage-memory nk-voice', textContent: version.text }),
+                        version.replaced_at
+                            ? el('span', { className: 'memory-panel-note', textContent: formatDayLabel(version.replaced_at) })
+                            : null,
+                    ]);
+                }))) : null,
+                lonely ? el('p', {
+                    className: 'memory-panel-note lineage-none',
+                    textContent: tr('memory.lineageNoSource', '没找到它是从哪儿来的，可能是手动添加或从外部导入的'),
+                }) : null,
+            ],
+            { now: true }
+        ));
+        return el('ol', { className: 'lineage-story' }, items);
     }
 
     // 有几件事等人确认：页签角标、印记两页上的提醒、目录和舞台都按这一个数，就是舞台上真要一件件问的那几件。
@@ -2093,6 +2215,23 @@
         setImprintPage.timer = window.setTimeout(function () { show(true); }, wait || 0);
     }
 
+    // 整页的三种状态：没选角色、没取到（带「重试」）、正在取。「我们的印记」「TA 眼中的你」两页都用它。
+    function renderOverviewNote() {
+        if (!activeCharacter) {
+            return renderStageNote('empty', tr('memory.selectCharacterPrompt', '请先在左侧选择一位角色'));
+        }
+        if (!overviewError) return renderStageNote('loading', tr('memory.loading', '加载中...'));
+        return renderStageNote('error', overviewError, nkButton('secondary', tr('memory.retry', '重试'), {
+            size: 'sm',
+            onClick: function () {
+                overviewError = '';
+                renderImprintPanel();
+                renderProfilePanel();
+                fetchOverview(activeCharacter);
+            },
+        }));
+    }
+
     // 「我们的印记」是两页：星图那一页（对开）和她写给你的话那一页。两页都画出来，
     // 面板上的 data-imprint-page 决定露哪一页；整块重画以后停在原来那一页。两页外面、面板左上角是小切换。
     function paintImprintPanel(panel) {
@@ -2115,27 +2254,10 @@
         panel.appendChild(el('div', { id: 'memory-imprint-toast-slot' }));
         renderActiveToastIntoHost();
 
-        if (!activeCharacter) {
-            panel.appendChild(renderStageNote(
-                'empty',
-                tr('memory.selectCharacterPrompt', '请先在左侧选择一位角色')
-            ));
-            return;
-        }
-        if (overviewError) {
-            panel.appendChild(renderStageNote('error', overviewError, nkButton('secondary', tr('memory.retry', '重试'), {
-                size: 'sm',
-                onClick: function () {
-                    overviewError = '';
-                    renderImprintPanel();
-                    renderProfilePanel();
-                    fetchOverview(activeCharacter);
-                },
-            })));
-            return;
-        }
-        if (!overviewData || !overviewData.imprint) {
-            panel.appendChild(renderStageNote('loading', tr('memory.loading', '加载中...')));
+        if (!activeCharacter || overviewError || !overviewData || !overviewData.imprint) {
+            const note = renderOverviewNote();
+            panel.appendChild(note);
+            if (hadFocus) focusStageNote(note);
             return;
         }
 
@@ -2246,11 +2368,15 @@
     }
 
     function profileIcon(name) {
+        return drawIcon(PROFILE_ICONS[name]);
+    }
+
+    function drawIcon(paths) {
         const svg = document.createElementNS(SVG_NS, 'svg');
         svg.setAttribute('viewBox', '0 0 24 24');
         svg.setAttribute('class', 'nk-icon nk-icon--sm');
         svg.setAttribute('aria-hidden', 'true');
-        PROFILE_ICONS[name].forEach(function (d) {
+        paths.forEach(function (d) {
             const path = document.createElementNS(SVG_NS, 'path');
             path.setAttribute('d', d);
             svg.appendChild(path);
@@ -2523,10 +2649,10 @@
             role: 'group',
             'aria-label': tr('memory.forgetConfirmBtn', '确认遗忘'),
             onKeydown: function (event) {
-                if (event.key !== 'Escape') return;
+                // onCancel 说 false：已经在办了、收不回来，这一下 Escape 留给外面那一层（抽屉照样关得掉）
+                if (event.key !== 'Escape' || onCancel() === false) return;
                 event.preventDefault();
                 event.stopPropagation();
-                onCancel();
             },
         }, [
             el('p', { className: 'profile-warn' }, [
@@ -2806,11 +2932,16 @@
         const pinned = live.filter(function (m) { return m.user_pinned; });
         const picks = pinned.concat(live.filter(function (m) { return !m.user_pinned && Number(m.strength || 1) >= 3; }))
             .slice(0, KEEPSAKE_ROWS);
-        // 「看全部」去的是清单里的一类（这几条里第一条住的那一类），写的就是那一类的条数
+        // 右端那颗「看「某一类」全部」去的是清单里的一类（这几条里第一条住的那一类），写的就是那一类的名字和条数
         const seeAllKey = ['about_you', 'relationship', 'growth'].find(function (key) {
             return ((memories.groups || {})[key] || []).indexOf(picks[0]) >= 0;
         }) || 'about_you';
         const seeAllCount = ((memories.groups || {})[seeAllKey] || []).length;
+        const seeAllGroup = {
+            about_you: tr('memory.groupAboutYou', '关于你'),
+            relationship: tr('memory.groupRelationship', '我们的关系与回忆'),
+            growth: tr('memory.groupGrowth', '因你而成长的 TA'),
+        }[seeAllKey];
         const cleared = askState.done > 0;
         const figures = [
             [stats.imprint_persona_count, tr('memory.statImprintPersona', '刻进心里的了解')],
@@ -2851,7 +2982,7 @@
             picks.length ? el('div', { className: 'profile-keepsake' }, [
                 el('header', { className: 'profile-keepsake-cap' }, [
                     el('h3', { textContent: tr('memory.askKeepsake', 'TA 记得最牢的') }),
-                    profileLink('profile-more', tr('memory.askSeeAll', '看全部 {{n}} 条', { n: seeAllCount }), function () {
+                    profileLink('profile-more', tr('memory.askSeeAll', '看「{{group}}」全部 {{n}} 条', { group: seeAllGroup, n: seeAllCount }), function () {
                         openProfileView(seeAllKey);
                     }),
                 ]),
@@ -3137,7 +3268,8 @@
                 const ok = await postMutation(ep, payload, tr('memory.forgottenToast', '已遗忘该条记忆'));
                 // 等结果的时候可能已经换成另一条带出来的那一份了：那一份的确认不归这里管
                 if (targetChar !== activeCharacter || relatedCheckContext !== context) return ok;
-                relatedCheckContext.forgetting = '';
+                // 等结果的时候人可能已经点了另一条的「遗忘」：那一条的确认留着
+                if (context.forgetting === entryKeyOf(relItem)) context.forgetting = '';
                 if (ok) {
                     relatedCheckContext.items = relatedCheckContext.items.filter(function (x) {
                         return !(x.kind === relItem.kind && x.id === relItem.id);
@@ -3192,8 +3324,9 @@
                     size: 'sm',
                     'data-profile-focus': 'related:dismiss',
                     onClick: function () {
-                        relatedCheckContext = null;
-                        paintProfile();
+                        // 还在路上的那一次检查也不要了：不然关掉以后又冒出来
+                        relatedRequestId += 1;
+                        listRelatedMemories(null);
                     },
                 }),
             ]),
@@ -4276,29 +4409,15 @@
         const panel = document.getElementById('memory-panel-profile');
         if (!panel) return;
         const ready = Boolean(activeCharacter && !overviewError && overviewData && overviewData.memories);
+        const hadFocus = panel.contains(document.activeElement);
         let shell = panel.querySelector(':scope > .profile-shell');
         if (!ready) {
             panel.textContent = '';
             panel.appendChild(el('div', { id: 'memory-profile-toast-slot' }));
             renderActiveToastIntoHost();
-            if (!activeCharacter) {
-                panel.appendChild(renderStageNote(
-                    'empty',
-                    tr('memory.selectCharacterPrompt', '请先在左侧选择一位角色')
-                ));
-            } else if (overviewError) {
-                panel.appendChild(renderStageNote('error', overviewError, nkButton('secondary', tr('memory.retry', '重试'), {
-                    size: 'sm',
-                    onClick: function () {
-                        overviewError = '';
-                        renderImprintPanel();
-                        renderProfilePanel();
-                        fetchOverview(activeCharacter);
-                    },
-                })));
-            } else {
-                panel.appendChild(renderStageNote('loading', tr('memory.loading', '加载中...')));
-            }
+            const note = renderOverviewNote();
+            panel.appendChild(note);
+            if (hadFocus) focusStageNote(note);
             return;
         }
         if (!shell) {
@@ -4319,6 +4438,11 @@
         paintProfileToc(shell, memories, queue.length);
         paintHealthCard(shell);
         paintProfileStage(shell, memories, queue);
+        // 焦点原来在「加载中」那句话上（按过「重试」）：内容来了，交给舞台上的标题，没有就落在舞台自己身上
+        if (hadFocus && !panel.contains(document.activeElement)) {
+            (document.getElementById('memory-attention-title') || shell.querySelector('.profile-stage'))
+                .focus({ preventScroll: true });
+        }
     }
 
     function renderProfilePanel() {
@@ -4391,83 +4515,48 @@
         });
     }
 
-    // 次要操作收进一个小菜单。浮层画在最顶层，不会被滚动区裁掉；不支持的浏览器退回就地展开。
-    function renderMoreActions(buttons, disabled) {
-        const label = tr('memory.entryMoreActions', '更多操作');
-        const menu = el('div', { className: 'memory-more-menu', popover: 'auto' }, buttons);
-        if (typeof menu.hidePopover !== 'function' || !CSS.supports('position-area', 'bottom span-left')) {
-            menu.removeAttribute('popover');
-            buttons.forEach(function (button) { button.disabled = Boolean(disabled); });
-            return el('details', { className: 'memory-more' }, [
-                el('summary', { className: 'memory-pill-btn is-sm', textContent: label }),
-                menu,
-            ]);
-        }
-        const trigger = el('button', {
-            type: 'button',
-            className: 'memory-pill-btn is-sm',
-            'aria-haspopup': 'true',
-            disabled: disabled,
-            textContent: label,
-        });
-        trigger.popoverTargetElement = menu;
-        // 捕获阶段先收起菜单，按钮自己的处理才能放心重绘这一行。
-        menu.addEventListener('click', function (event) {
-            if (!event.target.closest('button')) return;
-            menu.hidePopover();
-            trigger.focus({ preventScroll: true });
-        }, true);
-        return el('div', { className: 'memory-more' }, [trigger, menu]);
-    }
+    // ── 边窗「角色初始设定」：只能看的几行 ──
 
-    // 边窗「角色初始设定」里的卡：只读，没有任何动作。
-    function renderMemoryCard(item) {
-        const isArchived = Boolean(item.archived);
-        const isPermRetired = Boolean(item.permanent_suppression);
-        const card = el('article', {
-            className: 'memory-entry-card'
-                + (item.user_pinned ? ' is-pinned' : '')
-                + ((item.suppress || isPermRetired) ? ' is-suppressed' : ''),
-        });
-
-        const badges = el('div', { className: 'memory-entry-badges' });
-        if (item.user_pinned) {
-            badges.appendChild(el('span', { className: 'memory-mini-badge is-accent', textContent: tr('memory.badgePinned', '已牢记') }));
-        }
-        if (isPermRetired) {
-            badges.appendChild(el('span', { className: 'memory-mini-badge is-warn', textContent: tr('memory.badgePermanentlyRetired', '已自动退役') }));
-        } else if (item.suppress) {
-            badges.appendChild(el('span', { className: 'memory-mini-badge is-warn', textContent: tr('memory.badgeSuppressed', '暂不提起') }));
-        }
-        if (isArchived) {
-            badges.appendChild(el('span', { className: 'memory-mini-badge', textContent: tr('memory.badgeArchived', '已归档') }));
-        } else if (item.protected) {
-            badges.appendChild(el('span', { className: 'memory-mini-badge', textContent: tr('memory.badgeCardProtected', '角色初始设定') }));
-        }
-
-        card.appendChild(el('div', { className: 'memory-entry-head' }, [
-            badges,
-            item.created_at
-                ? el('span', { className: 'imprint-note-meta', textContent: formatShortDate(item.created_at) })
-                : null,
-        ]));
-        card.appendChild(el('p', { className: 'memory-entry-text', textContent: item.text }));
-        if (isPermRetired) {
-            card.appendChild(el('div', {
-                className: 'imprint-note-meta',
-                textContent: tr('memory.permanentlyRetiredNote', '该条印象已由自动整理退役，不会再被提起。'),
-            }));
-        }
-        return card;
-    }
+    const SIDE_LOCK_ICON = [
+        'M8 10.5h8a2.5 2.5 0 0 1 2.5 2.5v4.5a2.5 2.5 0 0 1-2.5 2.5H8a2.5 2.5 0 0 1-2.5-2.5V13A2.5 2.5 0 0 1 8 10.5Z',
+        'M8.500 10.500V8a3.500 3.500 0 0 1 7 0v2.500',
+    ];
 
     function renderCharacterCardPanel() {
         const host = document.getElementById('memory-character-card-content');
         const items = characterCardItems();
         document.getElementById('memory-character-card-trigger').disabled = !items.length;
         host.textContent = '';
-        host.appendChild(el('div', { className: 'memory-cards-list' }, items.map(renderMemoryCard)));
+        // 都是同一天写进来的：只在顶上说一次；不是同一天的各条自己写
+        const day = sharedDay(items, 'created_at');
+        host.appendChild(el('div', { className: 'memory-card-facts' }, [
+            el('p', { className: 'memory-card-locked' }, [
+                drawIcon(SIDE_LOCK_ICON),
+                el('span', { className: 'memory-panel-hint', textContent: tr('memory.characterCardReadOnly', '受保护，只能看') }),
+                day ? el('span', {
+                    className: 'memory-panel-note',
+                    textContent: tr('memory.characterCardWrittenOn', '{{date}}写入', { date: day }),
+                }) : null,
+            ]),
+            el('ul', {}, items.map(function (item) { return renderCharacterCardRow(item, !day); })),
+        ]));
         syncSideWindow();
+    }
+
+    function renderCharacterCardRow(item, dated) {
+        const notes = renderEntryFlags(Object.assign({}, item, { protected: false }));
+        if (dated && item.created_at) {
+            notes.unshift(el('span', {
+                textContent: tr('memory.characterCardWrittenOn', '{{date}}写入', { date: formatDayLabel(item.created_at) }),
+            }));
+        }
+        if (item.permanent_suppression) {
+            notes.push(el('span', { textContent: tr('memory.permanentlyRetiredNote', '该条印象已由自动整理退役，不会再被提起。') }));
+        }
+        return el('li', { className: 'memory-card-fact' }, [
+            el('p', { className: 'memory-card-fact-text', textContent: item.text }),
+            notes.length ? el('div', { className: 'memory-panel-note memory-card-fact-notes' }, notes) : null,
+        ]);
     }
 
     function characterCardItems() {
@@ -4482,14 +4571,20 @@
     }
 
     function syncSideWindow() {
+        if (sideView) sideShown = sideView;
         ['vault', 'character-card'].forEach(function (view) {
             sideTrigger(view).setAttribute('aria-expanded', String(sideView === view));
-            document.getElementById('memory-' + view + '-content').hidden = sideView !== view;
+            document.getElementById('memory-' + view + '-content').hidden = sideShown !== view;
         });
-        document.getElementById('memory-side-panel').hidden = !sideView;
-        document.getElementById('memory-side-title').textContent = sideView === 'character-card'
-            ? tr('memory.characterCardSection', '角色初始设定（受保护 · {{count}}）', { count: characterCardItems().length })
-            : tr('memory.vaultTitle', '记忆保险箱 · 安全点与撤回 ({{count}})', { count: snapshotsList.length });
+        const panel = document.getElementById('memory-side-panel');
+        if (sideView) window.nekoMemorySurface.show(panel);
+        else window.nekoMemorySurface.hide(panel);
+        const card = sideShown === 'character-card';
+        const count = card ? characterCardItems().length : snapshotsList.length;
+        document.getElementById('memory-side-title').replaceChildren(
+            (card ? tr('memory.badgeCardProtected', '角色初始设定') : tr('memory.vaultPanelTitle', '记忆保险箱')) + ' ',
+            el('span', { className: 'memory-side-count', textContent: count ? String(count) : '' })
+        );
     }
 
     function setSideView(view) {
@@ -4520,7 +4615,7 @@
             // 上面还盖着别的东西时，Escape 先关那一层。不认识 :popover-open 的浏览器会因为它整串报错，先问一声。
             const openPopover = CSS.supports('selector(:popover-open)') ? ':popover-open, ' : '';
             if (document.body.classList.contains('memory-aux-panel-open') || document.querySelector(
-                openPopover + '#memory-lineage-drawer:not([hidden]), #storage-location-overlay:not([hidden]), '
+                openPopover + '.modal-overlay, #memory-lineage-drawer:not([hidden]), #storage-location-overlay:not([hidden]), '
                 + '#storage-location-modal:not([hidden]), #memory-unsaved-switch-dialog:not([hidden])'
             )) return;
             const view = sideView;
@@ -4529,187 +4624,254 @@
         });
     }
 
-    // ``focusRow`` = { id, action }: the control of a row to focus after the redraw.
-    function renderVaultPanel(focusRow) {
+    // ── 边窗「记忆保险箱」：最上面存一份，下面一个安全点一行 ──
+
+    // 重画保险箱。里面有焦点、输入框里写到一半的字都留着（和「TA 眼中的你」同一套，见 repaintKeeping）。
+    // focusKey：刚点的那一下要把焦点放到哪（写法是 data-profile-focus 去掉前面的 vault:）。
+    function renderVaultPanel(focusKey) {
         const host = document.getElementById('memory-vault-content');
         const ready = Boolean(activeCharacter && !overviewError && overviewData && overviewData.memories);
         sideTrigger('vault').disabled = !ready;
         syncSideWindow();
-        const previousInput = host.querySelector('#memory-snapshot-label-input');
-        const hadFocus = host.contains(document.activeElement);
-        const typing = hadFocus && document.activeElement === previousInput;
-        host.textContent = '';
-        if (ready) {
-            host.appendChild(renderMemoryVaultSection());
-        } else {
-            host.appendChild(el('div', {
-                className: 'memory-empty-state',
-                textContent: overviewError || tr('memory.loading', '加载中...'),
-            }));
-        }
-        const nextInput = host.querySelector('#memory-snapshot-label-input');
-        if (nextInput && previousInput) nextInput.value = previousInput.value;
-        if (!hadFocus) return;
-        // 重绘会把焦点弄丢：先找要去的那一行，再退回输入框或边窗本身。
-        const row = focusRow && host.querySelector('[data-snapshot-id="' + CSS.escape(focusRow.id) + '"]');
-        const target = (row && row.querySelector('[data-snapshot-action="' + focusRow.action + '"]'))
-            || (typing && nextInput)
-            || document.getElementById('memory-side-panel');
-        target.focus({ preventScroll: true });
+        host.tabIndex = -1;
+        repaintKeeping(host, function () {
+            host.textContent = '';
+            host.appendChild(ready ? renderMemoryVaultSection() : renderOverviewNote());
+        });
+        // 刚点开一行、刚问出一句：窗口矮的时候它多半在底下，挪到看得见的地方
+        const current = vaultEntering || focusKey ? host.querySelector('.memory-vault-row.is-current[data-snapshot-id="' + CSS.escape(vaultOpenId) + '"]') : null;
+        if (current) revealWithin(host.parentElement, current, false, 8, 24);
+        vaultEntering = false;
+        if (focusKey) focusVault([focusKey]);
+    }
+
+    // 按顺序找第一样点得了的，一样都没有就落在边窗自己身上。
+    function focusVault(keys) {
+        const host = document.getElementById('memory-vault-content');
+        const target = keys.reduce(function (found, key) {
+            return found || findProfileFocus(host, 'vault:' + key);
+        }, null);
+        (target || document.getElementById('memory-side-panel')).focus({ preventScroll: true });
+    }
+
+    // 一件事做完了：做的时候按钮都禁用着，焦点没了着落，交给接下来最该在的地方。人自己已经走到别处去了就不动。
+    function returnVaultFocus(keys) {
+        const active = document.activeElement;
+        const adrift = !active || active === document.body
+            || active.id === 'memory-vault-content' || active.id === 'memory-side-panel';
+        if (sideView === 'vault' && adrift) focusVault(keys);
+    }
+
+    function vaultButton(kind, label, focusKey, onClick, attrs) {
+        return nkButton(kind, label, Object.assign({
+            size: 'sm',
+            'data-profile-focus': 'vault:' + focusKey,
+            disabled: isVaultBusy(),
+            onClick: onClick,
+        }, attrs || {}));
     }
 
     function renderMemoryVaultSection() {
-        const vaultBody = el('div', { id: 'memory-vault-section', className: 'memory-vault-body' });
-        vaultBody.appendChild(el('p', {
-            className: 'imprint-section-sub',
-            textContent: tr('memory.vaultDesc', '批量整理或合并重复记忆前可创建安全点；恢复任何历史安全点前会自动留存当前状态的备份。'),
-        }));
-
-        const labelInput = el('input', {
+        const vault = el('div', { id: 'memory-vault-section', className: 'memory-vault' });
+        const label = el('input', {
             type: 'text',
             id: 'memory-snapshot-label-input',
-            className: 'memory-search-input',
-            placeholder: tr('memory.snapshotLabelPlaceholder', '给这个安全点起个备注（可选，例如：大整理前）'),
+            autocomplete: 'off',
+            spellcheck: 'false',
+            'aria-label': tr('memory.snapshotLabelName', '安全点的名字'),
+            placeholder: tr('memory.snapshotLabelPlaceholder', '给它起个名字，可以不填'),
+            'data-profile-keep': 'vault:label',
+            'data-profile-focus': 'vault:label',
+            onKeydown: function (event) {
+                // 输入法正在组字时的回车是「上屏」
+                if (event.key !== 'Enter' || event.isComposing) return;
+                event.preventDefault();
+                handleCreateSnapshot(label.value);
+            },
         });
-        const createBtn = el('button', {
-            type: 'button',
-            id: 'memory-snapshot-create-btn',
-            className: 'memory-pill-btn is-primary is-sm',
-            disabled: isVaultBusy(),
-            textContent: snapshotCreating
+        vault.appendChild(el('div', { className: 'memory-vault-create' }, [
+            el('div', { className: 'nk-field nk-field--row' }, [label]),
+            vaultButton('tonal', snapshotCreating
                 ? tr('memory.snapshotCreating', '创建中...')
-                : tr('memory.snapshotCreateBtn', '创建安全点'),
-            onClick: function () { handleCreateSnapshot(labelInput.value); },
-        });
-        vaultBody.appendChild(el('div', { className: 'memory-vault-create-row' }, [labelInput, createBtn]));
+                : tr('memory.snapshotCreateBtn', '创建安全点'), 'create', function () { handleCreateSnapshot(label.value); }, {
+                id: 'memory-snapshot-create-btn',
+                'aria-busy': snapshotCreating ? 'true' : null,
+            }),
+            vaultMaxKeep ? el('p', {
+                className: 'memory-panel-note',
+                textContent: tr('memory.vaultKeepNote', '手动的留最近 {{manual}} 份，自动的留最近 {{auto}} 份', {
+                    manual: vaultMaxKeep.manual,
+                    auto: vaultMaxKeep.auto,
+                }),
+            }) : null,
+        ]));
 
-        if (snapshotsLoading && !snapshotsList.length) {
-            vaultBody.appendChild(el('div', {
-                className: 'imprint-note-meta',
-                textContent: tr('memory.loading', '加载中...'),
-            }));
-        } else if (!snapshotsList.length) {
-            vaultBody.appendChild(el('div', {
-                className: 'memory-empty-state',
-                textContent: tr('memory.vaultEmpty', '还没有安全点，点击上方按钮即可随时备份当前长期记忆。'),
-            }));
+        if (snapshotsList.length) {
+            vault.appendChild(el('ul', { className: 'memory-vault-list' }, snapshotsList.map(renderVaultRow)));
+        } else if (snapshotsLoading) {
+            vault.appendChild(renderStageNote('loading', tr('memory.loading', '加载中...')));
+        } else if (snapshotsFailed) {
+            vault.appendChild(renderStageNote('error', tr('memory.vaultLoadFailed', '安全点没能读出来'),
+                nkButton('secondary', tr('memory.retry', '重试'), {
+                    size: 'sm',
+                    'data-profile-focus': 'vault:reload',
+                    onClick: async function () {
+                        const reading = fetchSnapshots(activeCharacter);
+                        renderVaultPanel();
+                        await reading;
+                        returnVaultFocus(['reload', 'label']);
+                    },
+                })));
         } else {
-            vaultBody.appendChild(el('div', { className: 'memory-vault-list' }, snapshotsList.map(renderVaultRow)));
+            vault.appendChild(renderProfileEmpty(tr('memory.vaultEmpty', '还没有安全点，随时可以给现在的记忆留一份')));
         }
-        if (vaultMaxKeep) {
-            vaultBody.appendChild(el('p', {
-                className: 'memory-vault-keep-note',
-                textContent: tr(
-                    'memory.vaultKeepNote',
-                    '手动备份留最近 {{manual}} 份，自动备份留最近 {{auto}} 份，更旧的会自动清掉。',
-                    { manual: vaultMaxKeep.manual, auto: vaultMaxKeep.auto }
-                ),
-            }));
-        }
-        return vaultBody;
+        return vault;
     }
 
+    function toggleVaultRow(id) {
+        const opening = vaultOpenId !== id;
+        vaultOpenId = opening ? id : '';
+        vaultEntering = opening;
+        snapshotConfirmation = null;
+        snapshotDeleteError = null;
+        renderVaultPanel();
+    }
+
+    // 「12月10日 21:30」
+    function formatMomentLabel(iso) {
+        const date = new Date(iso || NaN);
+        if (Number.isNaN(date.getTime())) return '';
+        return formatDayLabel(iso) + ' ' + String(date.getHours()).padStart(2, '0') + ':' + String(date.getMinutes()).padStart(2, '0');
+    }
+
+    // 一个安全点一行：手动的是一颗星，自动的是一颗小点；名字，下面一行小字写时间和里面有多少条。
+    // 点一行才展开，露出「恢复至此」「删除」；两样都在原地再确认一次。
     function renderVaultRow(snap) {
         const id = snap.snapshot_id;
         const stats = snap.stats || {};
+        const manual = (snap.reason || 'manual') === 'manual';
         const reason = tr('memory.snapshotReason_' + (snap.reason || 'manual'), snap.reason || 'manual');
-        // 没起名的、自动建的备份没有能看的名字（编号或一串时间），用「类型 · 时间」当标题。
+        // 没起名的、自动建的备份没有能看的名字（编号或一串时间），写它是哪一种。
         const label = String(snap.label || '').trim();
-        const named = (snap.reason || 'manual') === 'manual' && label && label !== id && !/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}$/.test(label);
-        const when = formatShortDateTime(snap.created_at);
-        const title = named ? label : (when ? reason + ' · ' + when : id);
+        const named = manual && label && label !== id && !/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}$/.test(label);
         const confirming = snapshotConfirmation && snapshotConfirmation.id === id ? snapshotConfirmation.action : '';
-        const deleting = snapshotDeletingId === id;
-        // 上次没删干净的备份：只剩「再删一次」可做。
+        const working = snapshotDeletingId === id ? 'delete' : (snapshotRestoringId === id ? 'restore' : '');
+        const failed = snapshotDeleteError && snapshotDeleteError.id === id ? snapshotDeleteError.message : '';
+        // 上次没删干净的备份：只剩「再删一次」可做，不用展开。
         const pendingDelete = Boolean(snap.pending_delete);
-        let note = '';
-        let noteIsError = false;
-        if (snapshotDeleteError && snapshotDeleteError.id === id) {
-            note = snapshotDeleteError.message;
-            noteIsError = true;
-        } else if (pendingDelete && !deleting) {
-            note = tr('memory.snapshotDeleteFailed', '删除备份失败，请重试。');
-            noteIsError = true;
-        } else if (confirming === 'delete') {
-            note = tr('memory.snapshotConfirmDeleteHint', '删除后，这条备份将无法用于恢复。');
-        }
+        const open = pendingDelete || Boolean(working) || vaultOpenId === id;
 
-        function action(name, className, text, onClick) {
-            return el('button', {
-                type: 'button',
-                className: 'memory-pill-btn is-sm ' + className,
-                'data-snapshot-action': name,
-                disabled: isVaultBusy(),
-                textContent: text,
-                onClick: onClick,
-            });
-        }
-
-        function ask(kind) {
-            if (isVaultBusy()) return;
-            snapshotConfirmation = { id: id, action: kind };
-            snapshotDeleteError = null;
-            renderVaultPanel({ id: id, action: 'confirm' });
-        }
-
-        let buttons;
-        if (deleting) {
-            buttons = [action('delete', '', tr('memory.snapshotDeleting', '删除中…'))];
-        } else if (pendingDelete) {
-            buttons = [action('delete', 'is-danger', tr('memory.retry', '重试'), function () { handleDeleteSnapshot(id); })];
-        } else if (confirming) {
-            buttons = [
-                confirming === 'delete'
-                    ? action('confirm', 'is-danger', tr('memory.snapshotConfirmDeleteBtn', '确认删除'), function () { handleDeleteSnapshot(id); })
-                    : action('confirm', 'is-primary', tr('memory.snapshotConfirmRestoreBtn', '确认恢复'), function () { handleRestoreSnapshot(id); }),
-                action('cancel', '', tr('memory.cancel', '取消'), function () {
-                    snapshotConfirmation = null;
-                    renderVaultPanel({ id: id, action: 'restore' });
+        const words = [
+            el('i', {
+                className: 'memory-vault-mark' + (manual ? '' : ' is-auto'),
+                role: named ? 'img' : null,
+                'aria-label': named ? reason : null,
+                'aria-hidden': named ? null : 'true',
+            }),
+            el('span', { className: 'memory-panel-name memory-vault-label', textContent: named ? label : reason }),
+            el('span', { className: 'memory-panel-note memory-vault-when' }, [
+                el('span', { textContent: formatMomentLabel(snap.created_at) }),
+                pendingDelete ? null : el('span', {
+                    textContent: tr('memory.snapshotStatsLine', '了解 {{p}} · 猜想 {{r}} · 事实 {{f}}', {
+                        p: stats.persona_count || 0,
+                        r: stats.reflections_count || 0,
+                        f: stats.facts_count || 0,
+                    }),
                 }),
+            ]),
+        ];
+        return el('li', {
+            className: 'memory-vault-row' + (open ? ' is-current' : ''),
+            'data-snapshot-id': id,
+        }, [
+            pendingDelete
+                ? el('div', { className: 'memory-vault-save' }, words)
+                : el('button', {
+                    type: 'button',
+                    className: 'memory-vault-save',
+                    'aria-expanded': open ? 'true' : 'false',
+                    'data-profile-focus': 'vault:row:' + id,
+                    onClick: function () { toggleVaultRow(id); },
+                }, words),
+            open ? renderVaultRowOpened(id, confirming, working, pendingDelete, failed) : null,
+        ]);
+    }
+
+    function renderVaultRowOpened(id, confirming, working, pendingDelete, failed) {
+        const deleting = confirming === 'delete';
+        const question = deleting
+            ? tr('memory.snapshotConfirmDeleteTitle', '删掉这个安全点？')
+            : tr('memory.snapshotConfirmRestoreTitle', '恢复到这一份？');
+        const ask = function (action) {
+            if (isVaultBusy()) return;
+            snapshotConfirmation = { id: id, action: action };
+            snapshotDeleteError = null;
+            renderVaultPanel('cancel:' + id);
+        };
+        const cancel = function () {
+            snapshotConfirmation = null;
+            renderVaultPanel(confirming + ':' + id);
+        };
+        let content;
+        if (working) {
+            content = [el('div', { className: 'memory-panel-acts' }, [
+                vaultButton(working === 'delete' ? 'danger' : 'tonal', working === 'delete'
+                    ? tr('memory.snapshotDeleting', '删除中…')
+                    : tr('memory.snapshotRestoring', '恢复中...'), working + ':' + id, null, { 'aria-busy': 'true' }),
+            ])];
+        } else if (confirming) {
+            content = [
+                el('p', { className: 'memory-panel-name', textContent: question }),
+                el('p', {
+                    className: 'memory-panel-hint',
+                    textContent: deleting
+                        ? tr('memory.snapshotConfirmDeleteHint', '删了以后就不能再恢复到这里')
+                        : tr('memory.snapshotConfirmRestoreHint', '现在的记忆会先自动留一份'),
+                }),
+                el('div', { className: 'memory-panel-acts is-end' }, [
+                    vaultButton('ghost', tr('memory.cancel', '取消'), 'cancel:' + id, cancel, { 'data-snapshot-action': 'cancel' }),
+                    // 连着点的第二下不算数：第一下点的「恢复至此」「删除」就在这附近
+                    vaultButton(deleting ? 'danger' : 'tonal', deleting
+                        ? tr('memory.snapshotConfirmDeleteBtn', '确认删除')
+                        : tr('memory.snapshotConfirmRestoreBtn', '确认恢复'), 'confirm:' + id, function (event) {
+                        if (event.detail > 1) return;
+                        if (deleting) handleDeleteSnapshot(id);
+                        else handleRestoreSnapshot(id);
+                    }, { 'data-snapshot-action': 'confirm' }),
+                ]),
             ];
         } else {
-            buttons = [
-                action('restore', '', snapshotRestoringId === id
-                    ? tr('memory.snapshotRestoring', '恢复中...')
-                    : tr('memory.snapshotRestoreBtn', '恢复至此'), function () { ask('restore'); }),
-                renderMoreActions([
-                    el('button', {
-                        type: 'button',
-                        className: 'memory-more-item is-danger',
-                        textContent: tr('memory.snapshotDeleteBtn', '删除'),
-                        onClick: function () { ask('delete'); },
-                    }),
-                ], isVaultBusy()),
+            const note = failed || (pendingDelete ? tr('memory.snapshotDeleteFailed', '删除备份失败，请重试') : '');
+            content = [
+                note ? el('p', { className: 'memory-panel-hint memory-vault-failed', role: 'status', textContent: note }) : null,
+                el('div', { className: 'memory-panel-acts' }, pendingDelete
+                    ? [vaultButton('danger', tr('memory.retry', '重试'), 'retry:' + id, function () { handleDeleteSnapshot(id); }, {
+                        'data-snapshot-action': 'delete',
+                    })]
+                    : [
+                        vaultButton('tonal', tr('memory.snapshotRestoreBtn', '恢复至此'), 'restore:' + id, function () { ask('restore'); }, {
+                            'data-snapshot-action': 'restore',
+                        }),
+                        el('span', { className: 'memory-panel-note', textContent: tr('memory.snapshotRestoreNote', '现在的会先留一份') }),
+                        vaultButton('danger', tr('memory.snapshotDeleteBtn', '删除'), 'delete:' + id, function () { ask('delete'); }, {
+                            className: 'nk-btn nk-btn--danger nk-btn--sm is-last',
+                            'data-snapshot-action': 'delete',
+                        }),
+                    ]),
             ];
         }
-
-        return el('div', { className: 'memory-vault-row', 'data-snapshot-id': id }, [
-            el('div', { className: 'memory-vault-info' }, [
-                el('div', { className: 'memory-vault-row-head' }, [
-                    el('span', { className: 'memory-vault-label', textContent: title, title: id }),
-                    named && !pendingDelete ? el('span', { className: 'memory-mini-badge', textContent: reason }) : null,
-                ]),
-                pendingDelete ? null : el('div', {
-                    className: 'imprint-note-meta',
-                    textContent: (named ? when + ' · ' : '') + tr(
-                        'memory.snapshotStatsLine',
-                        '了解 {{p}} · 猜想 {{r}} · 事实 {{f}}',
-                        {
-                            p: stats.persona_count || 0,
-                            r: stats.reflections_count || 0,
-                            f: stats.facts_count || 0,
-                        }
-                    ),
-                }),
-                named || title === id ? null : el('div', { className: 'imprint-note-meta memory-vault-id', textContent: id }),
-                note ? el('div', {
-                    className: 'memory-vault-note' + (noteIsError ? ' is-error' : ''),
-                    role: 'status',
-                    textContent: note,
-                }) : null,
-            ]),
-            el('div', { className: 'memory-card-actions' }, buttons),
-        ]);
+        return el('div', {
+            className: 'memory-vault-open' + (vaultEntering && vaultOpenId === id ? ' is-entering' : ''),
+            role: confirming ? 'group' : null,
+            'aria-label': confirming ? question : null,
+            onKeydown: confirming ? function (event) {
+                // Esc 先收回这一问，再按才收边窗
+                if (event.key !== 'Escape') return;
+                event.preventDefault();
+                event.stopPropagation();
+                cancel();
+            } : null,
+        }, content);
     }
 
     function init() {
@@ -4765,12 +4927,9 @@
             lineageBackdrop.addEventListener('click', closeLineageDrawer);
         }
         document.addEventListener('keydown', function (ev) {
-            if (ev.key === 'Escape') {
-                const drawer = document.getElementById('memory-lineage-drawer');
-                if (drawer && !drawer.hidden) {
-                    closeLineageDrawer();
-                }
-            }
+            if (ev.key !== 'Escape' || document.querySelector('.modal-overlay')) return;
+            const drawer = document.getElementById('memory-lineage-drawer');
+            if (drawer && !drawer.hidden) closeLineageDrawer();
         });
 
         window.addEventListener('neko:memory-character-selected', function (evt) {
@@ -4819,7 +4978,10 @@
             snapshotDeletingId = '';
             snapshotConfirmation = null;
             snapshotDeleteError = null;
+            snapshotsFailed = false;
+            vaultOpenId = '';
             exportingMode = '';
+            dropRefreshNotice();
             closeLineageDrawer();
             setActiveTab(activeTab);
             updateAttentionBadges();
