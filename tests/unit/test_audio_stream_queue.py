@@ -3576,6 +3576,58 @@ async def test_dead_display_socket_does_not_swallow_the_recorder_teardown(
     ]
 
 
+@pytest.mark.parametrize("change", ["takeover", "new_session", "unchanged", "single_window", "recorder_display"])
+async def test_session_ended_only_reaches_the_original_recorder_once(change):
+    recorder, display = _fake_socket_pair()
+    replacement, newer_display = _fake_socket_pair()
+    if change == "single_window":
+        display = recorder
+    mgr = _make_routable_audio_manager(True)
+    mgr._begin_voice_input_connection("socket-a")
+    _authorize_core_lease(mgr)
+    assert mgr._set_voice_input_websocket("socket-a", recorder)
+    mgr.websocket = display
+    mgr.input_mode = "audio"
+    mgr.session = None
+    mgr._session_generation = 7
+    started, resume = asyncio.Event(), asyncio.Event()
+    send = display.send_text
+
+    async def delayed_send(data):
+        started.set()
+        await resume.wait()
+        await send(data)
+
+    display.send_text = delayed_send
+    notice = asyncio.create_task(mgr.send_session_ended_by_server())
+    try:
+        await asyncio.wait_for(started.wait(), timeout=2)
+        if change == "takeover":
+            assert mgr._begin_voice_input_connection("socket-b")
+            _authorize_core_lease(mgr)
+            assert mgr._set_voice_input_websocket("socket-b", replacement)
+        elif change == "new_session":
+            mgr._session_generation += 1
+        elif change == "single_window":
+            # The recorder already got its copy via the original display send.
+            mgr.websocket = newer_display
+        elif change == "recorder_display":
+            # Still the same lease. The pending display send targeted another socket.
+            mgr.websocket = recorder
+    finally:
+        resume.set()
+        await notice
+
+    expected = [{"type": "session_ended_by_server", "input_mode": "audio"}]
+    assert [json.loads(data) for data in display.sent] == expected
+    assert replacement.sent == []
+    assert newer_display.sent == []
+    if recorder is not display:
+        assert [json.loads(data) for data in recorder.sent] == (
+            expected if change in {"unchanged", "recorder_display"} else []
+        )
+
+
 @pytest.mark.parametrize("display_error", _DEAD_DISPLAY_SENDS)
 async def test_dead_display_socket_does_not_swallow_the_text_takeover(
     display_error,
