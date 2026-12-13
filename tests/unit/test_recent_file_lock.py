@@ -1197,6 +1197,79 @@ def test_clear_reports_backup_unlink_failure_without_replaying_cleared_pending(t
 
 
 @pytest.mark.asyncio
+async def test_cleanup_retry_preserves_backup_reused_by_later_recovery(tmp_path, monkeypatch):
+    from memory.recent import RecentHistoryPendingError
+
+    mgr, name, path = _make_manager(tmp_path)
+    damage = b"{broken"
+    for raw in (damage, b"{other"):
+        Path(path).write_bytes(raw)
+        with recent_file.recent_file_access(path) as locked:
+            assert recent_file.backup_corrupt_recent_unlocked(locked, raw)
+    copies = {p.read_bytes(): p for p in tmp_path.glob("recent.json.corrupt.*.bak")}
+    unlink = os.unlink
+
+    def busy(target, *args, **kwargs):
+        if Path(target) in copies.values():
+            raise PermissionError("backup busy")
+        return unlink(target, *args, **kwargs)
+
+    with monkeypatch.context() as fault:
+        fault.setattr(os, "unlink", busy)
+        with pytest.raises(recent_file.RecentBackupCleanupError) as failed:
+            recent_file.write_recent_payload(path, [])
+    scope = failed.value.scope
+    assert scope is not None and set(scope) == {p.name for p in copies.values()}
+
+    # Identical damage later reuses a verified copy without allocating another.
+    Path(path).write_bytes(damage)
+    with pytest.raises(RecentHistoryPendingError):
+        await mgr.update_history([], name, defer_summary=True, boundary_id="later")
+    for i in range(2):
+        with pytest.raises(RecentHistoryPendingError):
+            await mgr.update_history([HumanMessage(str(i))], name, compress=False, defer_summary=True)
+    await mgr.update_history([HumanMessage("2")], name, compress=False, defer_summary=True)
+    assert [m.content for m in _read_disk(path)] == ["0", "1", "2"]
+    with recent_file.recent_file_access(path) as locked:
+        recent_file.clear_recovery_backups_unlocked(locked, retry_scope=scope)
+    assert not copies[b"{other"].exists()
+    assert copies[damage].read_bytes() == damage
+    recent_file.write_recent_payload(path, [])
+    assert not copies[damage].exists()
+
+
+@pytest.mark.parametrize("frozen", [False, True])
+def test_backup_reuse_requires_a_distinct_revision_even_on_coarse_storage(tmp_path, monkeypatch, frozen):
+    from tests.fake_clock import patch_module_clock
+
+    path = tmp_path / "recent.json"
+    raw = b"{broken"
+    path.write_bytes(raw)
+    with recent_file.recent_file_access(path) as locked:
+        assert recent_file.backup_corrupt_recent_unlocked(locked, raw)
+        [backup] = tmp_path.glob("recent.json.corrupt.*.bak")
+        tick = 2_000_000_000
+        base = backup.stat().st_mtime_ns // tick * tick
+        os.utime(backup, ns=(base, base))
+        original = backup.stat()
+        utime = os.utime
+
+        def coarse_clock(target, *args, **kwargs):
+            if isinstance(target, str) and Path(target) == backup:
+                if frozen:
+                    return
+                atime, mtime = kwargs["ns"]
+                kwargs["ns"] = atime, mtime // tick * tick
+            utime(target, *args, **kwargs)
+
+        patch_module_clock(monkeypatch, recent_file, time_ns=lambda: base)
+        monkeypatch.setattr(os, "utime", coarse_clock)
+        assert recent_file.backup_corrupt_recent_unlocked(locked, raw) is not frozen
+        assert (backup.stat().st_mtime_ns > original.st_mtime_ns) is not frozen
+        assert path.read_bytes() == backup.read_bytes() == raw
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("sync_failure", [None, "file", "directory"])
 async def test_retry_syncs_existing_corrupt_backup_without_another_copy(tmp_path, monkeypatch, sync_failure):
     from memory.recent import RecentHistoryPendingError

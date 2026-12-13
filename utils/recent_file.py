@@ -935,9 +935,46 @@ def _same_recovery_backup(path: str, verified: os.stat_result) -> bool:
     )
 
 
+def _renew_recovery_backup(path: str, raw: bytes) -> bool:
+    """Invalidate older cleanup snapshots before relying on the same copy again."""
+    from utils.file_utils import _fsync_directory
+
+    with open(path, "rb") as previous:
+        original = os.fstat(previous.fileno())
+        if original.st_size != len(raw) or previous.read() != raw:
+            return False
+
+    # Close before utime for Windows. Keep mtime strictly increasing across
+    # clock adjustments and retry at FAT's two-second granularity if needed.
+    if not _same_recovery_backup(path, original):
+        return False
+    for step_ns in (1_000, 2_000_000_000):
+        stamp = max(time.time_ns(), original.st_mtime_ns + step_ns)
+        os.utime(
+            path, ns=(original.st_atime_ns, stamp),
+            follow_symlinks=os.utime not in os.supports_follow_symlinks,
+        )
+        current = os.stat(path, follow_symlinks=False)
+        if not os.path.samestat(original, current) or current.st_size != len(raw):
+            return False
+        if current.st_mtime_ns > original.st_mtime_ns:
+            break
+    else:
+        return False
+
+    # Recheck the bytes after reopening and flush in place, including after
+    # an earlier sync failure. Windows needs write access for FlushFileBuffers.
+    with open(path, "r+b" if os.name == "nt" else "rb") as renewed:
+        if not os.path.samestat(current, os.fstat(renewed.fileno())) or renewed.read() != raw:
+            return False
+        os.fsync(renewed.fileno())
+    _fsync_directory(os.path.dirname(path) or ".")
+    return _same_recovery_backup(path, current)
+
+
 def backup_corrupt_recent_unlocked(path: Any, invalid_bytes: bytes) -> bool:
     """Preserve the exact bytes under the recent lock, without moving the original."""
-    from utils.file_utils import _fsync_directory, atomic_write_bytes
+    from utils.file_utils import atomic_write_bytes
 
     path = os.fspath(path)
     if os.path.islink(path) or os.path.basename(path) != "recent.json":
@@ -949,18 +986,7 @@ def backup_corrupt_recent_unlocked(path: Any, invalid_bytes: bytes) -> bool:
     if os.path.islink(backup):
         return False
     if os.path.exists(backup):
-        if not os.path.isfile(backup):
-            return False
-        # A prior attempt may have published this backup but failed either
-        # the directory sync or the later history write. Flush the verified
-        # copy in place. Windows needs write access for FlushFileBuffers.
-        with open(backup, "r+b" if os.name == "nt" else "rb") as previous:
-            verified = os.fstat(previous.fileno())
-            if verified.st_size != len(raw) or previous.read() != raw:
-                return False
-            os.fsync(previous.fileno())
-        _fsync_directory(os.path.dirname(backup) or ".")
-        return _same_recovery_backup(backup, verified)
+        return os.path.isfile(backup) and _renew_recovery_backup(backup, raw)
     atomic_write_bytes(backup, raw, strict_dir_sync=True)
     return True
 
