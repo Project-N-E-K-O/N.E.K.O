@@ -161,6 +161,28 @@ export function chooseCompactChoicePlacement(options: {
   return next;
 }
 
+// 聊天记录、导出预览、剧场记录、询问卡和推荐卡放在条的上方还是下方：平时在上方；上面不到 220（一张询问卡放不下几行）
+// 而下面更宽裕，就一起到下方。带迟滞，在边界上不来回翻。
+export const COMPACT_STACK_MIN_ABOVE = 220;
+export const COMPACT_STACK_HYSTERESIS = 24;
+
+export function chooseCompactStackSide(options: {
+  current: 'above' | 'below';
+  availableAbove: number;
+  availableBelow: number;
+}): 'above' | 'below' {
+  const { current, availableAbove, availableBelow } = options;
+  if (current === 'below') {
+    return availableAbove >= COMPACT_STACK_MIN_ABOVE + COMPACT_STACK_HYSTERESIS
+      || availableAbove >= availableBelow + COMPACT_STACK_HYSTERESIS
+      ? 'above'
+      : 'below';
+  }
+  return availableAbove < COMPACT_STACK_MIN_ABOVE && availableBelow >= availableAbove + COMPACT_STACK_HYSTERESIS
+    ? 'below'
+    : 'above';
+}
+
 // 她的话在条里的位置：
 //   inline     条里那一行
 //   ticker     缩成一行小字，移到条的上沿外面（她正在说、你在打字）
