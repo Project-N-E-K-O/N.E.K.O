@@ -1509,6 +1509,12 @@ async def run_sync_connector(
         if not deferred_writes:
             try:
                 ok, detail, result = await _post_memory_server(endpoint, lanlan_name, payload, **options)
+            except asyncio.CancelledError:
+                # The first request may already have reached the server. Leave
+                # cancellation of earlier retries to _drain_memory_writes.
+                if on_failure:
+                    on_failure("MEMORY_WRITE_UNKNOWN")
+                raise
             except _MEMORY_PRE_SEND_ERRORS:
                 # No request reached the server. Even an empty /settle
                 # must retain the language for the session's summary check.

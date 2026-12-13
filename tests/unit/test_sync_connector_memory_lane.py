@@ -752,7 +752,7 @@ async def test_drain_delivers_held_turns_in_order_with_their_original_languages(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("final", ["accepted", "refused", "timeout"])
+@pytest.mark.parametrize("final", ["accepted", "refused", "timeout", "retry_before_next"])
 async def test_stopping_connector_retries_a_refused_final_batch_during_drain(monkeypatch, final):
     from main_logic import cross_server
 
@@ -770,9 +770,14 @@ async def test_stopping_connector_retries_a_refused_final_batch_during_drain(mon
         queue.put_nowait(_user("last"))
         queue.put_nowait({"type": "system", "data": "session end"})
         await _until(lambda: len(memory.posts) == 1)
-        if final == "timeout":
+        if final in {"timeout", "retry_before_next"}:
             monkeypatch.setattr(cross_server, "MEMORY_LANE_DRAIN_TIMEOUT_S", 0.1)
             memory.blocked.add("process")
+        if final == "retry_before_next":
+            # The second settlement is draining the first. Only the retry is in flight.
+            queue.put_nowait(_user("not sent"))
+            queue.put_nowait({"type": "system", "data": "session end"})
+            await _until(lambda: len(memory.posts) == 2)
     finally:
         task.cancel()
         await asyncio.wait_for(asyncio.gather(task, return_exceptions=True), 3)
@@ -1105,24 +1110,34 @@ async def test_memory_write_backlog_is_logged(connector, monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_drain_timeout_reports_the_write_in_flight(monkeypatch):
+@pytest.mark.parametrize("endpoint", ["renew", "process", "settle"])
+async def test_drain_timeout_reports_the_write_in_flight(monkeypatch, endpoint):
     from main_logic import cross_server
 
     monkeypatch.setattr(cross_server, "MEMORY_LANE_DRAIN_TIMEOUT_S", 0.1)
     warnings = []
     monkeypatch.setattr(cross_server.logger, "warning", lambda msg, *a, **k: warnings.append(msg))
-    memory = _Memory(blocked={"renew"})
+    memory = _Memory(blocked={endpoint})
     monkeypatch.setattr(cross_server, "_post_memory_server", memory)
+    monkeypatch.setattr(cross_server, "_publish_turn_check_with_fallback", AsyncMock(return_value=True))
     queue = asyncio.Queue()
+    statuses = []
     task = asyncio.create_task(cross_server.run_sync_connector(
-        queue, "Lan", config={"bullet": False},
+        queue, "Lan", config={"bullet": False}, status_callback=statuses.append,
     ))
-    queue.put_nowait(_user("u1"))
-    queue.put_nowait({"type": "system", "data": "renew session"})
-    await _until(lambda: memory.endpoints() == ["renew"])
-
-    task.cancel()
-    await asyncio.wait_for(asyncio.gather(task, return_exceptions=True), 2)
+    try:
+        if endpoint != "settle":
+            queue.put_nowait(_user("u1"))
+        terminal = "renew session" if endpoint == "renew" else "session end"
+        queue.put_nowait({"type": "system", "data": terminal})
+        await _until(lambda: memory.endpoints() == [endpoint])
+    finally:
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(task, 2)
+    assert memory.endpoints() == [endpoint]
+    expected = [] if endpoint == "renew" else ["MEMORY_WRITE_UNKNOWN"]
+    assert [json.loads(message)["code"] for message in statuses] == expected
     assert any("执行中 1 个，排队中 0 个" in w for w in warnings)
 
 
