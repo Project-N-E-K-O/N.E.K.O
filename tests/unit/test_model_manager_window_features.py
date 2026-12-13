@@ -596,6 +596,9 @@ def test_live2d_preview_ignores_stale_load_upload_and_persistent_list():
     remember = source.split("function rememberLive2DSelection(selection, characterName = '', options = {}) {", 1)[1]
     remember = remember.split("function findLive2DOptionBySelection(selection) {", 1)[0]
     assert "path: live2DStoredPath(selection.path || '')" in remember
+    option = source.split("function createLive2DModelOption(model) {", 1)[1]
+    option = option.split("async function loadLive2DModelOptions(", 1)[0]
+    assert "option.dataset.modelPath = live2DStoredPath(model.path || selection.path)" in option
     persistent_list = source.split("async function loadPersistentExpressions() {", 1)[1]
     persistent_list = persistent_list.split("// 添加常驻表情", 1)[0]
     assert "persistentExpressionDisplayName(file, workshop)" in persistent_list

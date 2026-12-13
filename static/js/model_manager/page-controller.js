@@ -1593,7 +1593,9 @@ document.addEventListener('DOMContentLoaded', async () => {
         option.textContent = model.display_name || selection.name;
         option.setAttribute('data-model-type', 'live2d');
         option.dataset.modelName = selection.name;
-        option.dataset.modelPath = selection.path;
+        // Keep the same quoted path the catalog and remembered selection use.
+        // Matching and the exact-entry restore guard both decode this value once.
+        option.dataset.modelPath = live2DStoredPath(model.path || selection.path);
         option.dataset.modelSource = selection.source;
         if (selection.item_id) option.dataset.itemId = selection.item_id;
         // Local installation identity is separate from the existing Steam item ID.
