@@ -1123,6 +1123,41 @@ async def test_strict_read_distinguishes_corruption_from_io_failure(tmp_path, mo
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("limit", ["depth", "integer"])
+async def test_json_decoder_limits_preserve_bytes_until_boundary_recovery(tmp_path, limit):
+    from memory.recent import RecentHistoryCorruptError, RecentHistoryPendingError
+
+    mgr, name, path = _make_manager(tmp_path)
+    if limit == "depth":
+        levels = sys.getrecursionlimit() + 1
+        raw = b"[" * levels + b"]" * levels
+    else:
+        digits = sys.get_int_max_str_digits()
+        if not digits:
+            pytest.skip("Interpreter has no decimal digit limit")
+        raw = b"[" + b"7" * (digits + 1) + b"]"
+    Path(path).write_bytes(raw)
+
+    # Valid JSON beyond local decoder limits must not be reset on an ordinary read.
+    assert await mgr.aget_recent_history(name) == []
+    assert Path(path).read_bytes() == raw
+    with pytest.raises(RecentHistoryCorruptError):
+        await mgr.aget_recent_history(name, require_readable=True)
+    with pytest.raises(RecentHistoryPendingError):
+        await mgr.update_history([HumanMessage("accepted")], name, defer_summary=True, boundary_id="old")
+    for i in range(2):
+        with pytest.raises(RecentHistoryPendingError):
+            await mgr.update_history([HumanMessage(str(i))], name, compress=False, defer_summary=True)
+        assert Path(path).read_bytes() == raw
+        assert not list(tmp_path.glob("recent.json.corrupt.*"))
+    await mgr.update_history([HumanMessage("2")], name, compress=False, defer_summary=True)
+    [backup] = tmp_path.glob("recent.json.corrupt.*")
+    assert backup.read_bytes() == raw
+    assert [m.content for m in _read_disk(path)] == ["accepted", "0", "1", "2"]
+    assert not mgr._pending_batches(name)
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("damage", [b"[null]", b"[\xff]\r\n"])
 async def test_pending_recovery_requires_a_boundary_and_same_bytes(tmp_path, damage):
     from memory.recent import RecentHistoryPendingError

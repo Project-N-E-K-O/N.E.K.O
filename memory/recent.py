@@ -1910,7 +1910,14 @@ class CompressedRecentHistoryManager:
             if not raw_content.strip():
                 return invalid("文件为空")
 
-            file_content = json.loads(raw_content)
+            try:
+                file_content = json.loads(raw_content)
+            except json.JSONDecodeError:
+                raise  # Syntax errors retain the reset fence handling below.
+            except (ValueError, RecursionError):
+                # Excessive integer digits or nesting can reject otherwise
+                # valid JSON. Never reset those bytes on an ordinary read.
+                return invalid("JSON 超出解码限制", reset=False)
             if not isinstance(file_content, list):
                 return invalid("JSON 根节点不是列表")
 
