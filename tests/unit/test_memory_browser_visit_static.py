@@ -119,7 +119,8 @@ def test_history_list_only_comes_from_the_history_endpoint():
     # List state is written from the history response only in loadVisitHistory
     for match in re.finditer(r"visitMemoryState\.history = ", section):
         assert enclosing_function(section, match.start()) == "loadVisitHistory"
-    assert "visitMemoryState.history.concat(items)" in load
+    # "Load more" appends to the pages already there; a refresh replaces them
+    assert "visitMemoryState.history = append ? visitMemoryState.history.concat(items) : items;" in load
     render = function_body("renderVisitHistory")
     assert "visitMemoryState.history.forEach" in render
     # Do not assemble the list from the local copy
@@ -141,12 +142,14 @@ def test_details_endpoint_is_only_called_after_clicking_view_details():
     # loadVisitDetailsPage is called only by openVisitDetails / pagination
     callers = {enclosing_function(section, m.start()) for m in re.finditer(r"(?<!function )\bloadVisitDetailsPage\(\)", section)}
     assert callers == {"openVisitDetails", "stepVisitDetailsPage"}
-    # openVisitDetails is called only by the "View details" button click handler
+    # openVisitDetails is called only by the click handler of the visit's own row
     calls = [m.start() for m in re.finditer(r"(?<!function )\bopenVisitDetails\(visitId\)", section)]
     assert len(calls) == 1
     assert enclosing_function(section, calls[0]) == "renderVisitHistoryRow"
     before = section[: calls[0]]
     assert before.rstrip().endswith("detailsButton.addEventListener('click', function () {")
+    # The retry button under a failed page asks for that same page again, also only when clicked
+    assert "bind('memory-visit-details-retry', loadVisitDetailsPage);" in function_body("initVisitMemoryPanel")
     # Do not prefetch details when opening the panel or loading the list
     for name in ("openVisitMemoryPanel", "loadVisitHistory", "renderVisitHistory"):
         assert "details/" not in function_body(name)
@@ -158,6 +161,10 @@ def test_transcript_text_is_written_with_text_content_only():
         assert forbidden not in section, forbidden
     half = function_body("renderVisitTranscriptHalf")
     assert "createVisitElement('span', 'memory-visit-line-body', typeof half.text === 'string' ? half.text : '')" in half
+    # Both sides' text goes through it, the main line and the "their side has" quote alike
+    line = function_body("renderVisitTranscriptLine")
+    assert line.count("renderVisitTranscriptHalf(") == 2
+    assert ".text" not in line.replace("half.text", "")
     helper = function_body("createVisitElement")
     assert "el.textContent = String(text)" in helper
 
@@ -168,7 +175,7 @@ def test_transcript_text_is_written_with_text_content_only():
 def test_report_202_queued_is_shown_as_recorded_not_as_error():
     report = function_body("submitVisitReport")
     branch = report.index("result.status === 202 && result.payload.queued === true")
-    queued_key = report.index("visitText('reportQueued', '举报已记录，网络恢复后自动提交。')", branch)
+    queued_key = report.index("visitText('reportQueued', '举报已记录，网络恢复后自动提交')", branch)
     error_branch = report.index("visitErrorText(result)")
     assert branch < queued_key < error_branch
     queued_block = report[branch:report.index("} else if", branch)]
@@ -183,15 +190,15 @@ def test_failed_report_keeps_the_draft_and_only_settled_outcomes_drop_it():
     # discard the draft only on success, queued (including queued but login expired), already queued, or cancel
     form = function_body("renderVisitReportForm")
     assert "const draft = visitMemoryState.reportDrafts.get(visitId);" in form
-    for line in ("reason.value = draft.reason;", "note.value = draft.note;",
-                 "include.checked = draft.include_transcript;"):
+    for line in ("? draft.reason : VISIT_REPORT_REASONS[0]", "value: draft ? draft.note : ''",
+                 "checked: draft ? draft.include_transcript : true"):
         assert line in form, line
     submit_handler = form[form.index("form.addEventListener('submit'"):]
     assert submit_handler.index("saveDraft();") < submit_handler.index("submitVisitReport(visitId")
-    for listener in ("reason.addEventListener('change', saveDraft);", "note.addEventListener('input', saveDraft);",
-                     "include.addEventListener('change', saveDraft);"):
-        assert listener in form, listener
-    cancel = form[form.index("cancel.addEventListener('click'"):form.index("const submit = ")]
+    # The reason, the note and the check box each store the draft as they change
+    assert form.count("onChange: saveDraft") == 2
+    assert form.count("onInput: saveDraft") == 1
+    cancel = form[form.index("const cancel = "):form.index("const submit = ")]
     assert "visitMemoryState.reportDrafts.delete(visitId);" in cancel
     submit = function_body("submitVisitReport")
     branches = re.split(r"\n        \} else ", submit[submit.index("const code = visitResultCode(result);"):])
@@ -206,8 +213,9 @@ def test_report_submission_is_guarded_while_in_flight():
     guard = submit.index("if (visitMemoryState.reportInFlight.has(visitId)) return;")
     assert guard < submit.index("visitMemoryState.reportInFlight.add(visitId);") < submit.index("visitRequest(")
     assert "visitMemoryState.reportInFlight.delete(visitId);" in submit[submit.index("} finally {"):]
+    # The button stays focusable and only shows that it is busy: the guard above is what stops the second one
     form = function_body("renderVisitReportForm")
-    assert "submit.disabled = visitMemoryState.reportInFlight.has(visitId);" in form
+    assert "submit.setAttribute('aria-busy', visitMemoryState.reportInFlight.has(visitId) ? 'true' : 'false');" in form
 
 
 def test_queued_report_with_an_expired_login_is_shown_as_queued():
@@ -243,8 +251,12 @@ def test_rendering_never_interpolates_peer_uid_only_short_id():
     assert "visitPeerLabel(peer)" in function_body("renderVisitPeerRow")
     assert "visitPeerLabel(peer)" in function_body("renderVisitBlockRow")
     assert "item.peer_short_code" in function_body("renderVisitHistoryRow")
-    # peer_uid appears only in: list filtering and request bodies for forgetting or blocking this person
-    allowed = {"loadVisitPeers", "submitVisitForget", "submitVisitBlock"}
+    # peer_uid appears only in: list filtering, request bodies for forgetting or blocking this person, and the map that
+    # gives each person a number for this page. Only that number is written out, as the key the focus is found again by.
+    assert function_body("visitPeerFocusKey").rstrip().endswith(
+        "return String(visitPeerNumbers.get(peer.peer_uid));\n    }"
+    )
+    allowed = {"loadVisitPeers", "submitVisitForget", "submitVisitBlock", "visitPeerFocusKey"}
     for match in re.finditer(r"peer_uid", section):
         line_start = section.rfind("\n", 0, match.start()) + 1
         line = section[line_start: section.find("\n", match.start())]
@@ -263,11 +275,16 @@ def test_forget_and_block_request_bodies_take_the_row_peer_uid():
     block = function_body("submitVisitBlock")
     assert "body: { peer_uid: peer.peer_uid, blocked: blocked }" in block
     assert "visitRequest(VISIT_BLOCK_URL, {" in block
-    row = function_body("renderVisitPeerRow")
-    assert "requestVisitForgetPerson(peer);" in row
+    # The open row of a person: clear, block, and unblock when already blocked
+    actions = function_body("renderVisitPeerActions")
+    assert "requestVisitForgetPerson(peer);" in actions
+    assert "if (blocked) submitVisitBlock(peer, false);\n                else requestVisitBlock(peer);" in actions
+    assert "renderVisitPeerActions(peer)" in function_body("renderVisitPeerDetails")
+    assert "renderVisitPeerDetails(peer)" in function_body("renderVisitPeerRow")
+    # The block list only lifts blocks
     block_row = function_body("renderVisitBlockRow")
-    assert "requestVisitBlock(peer);" in block_row
     assert "submitVisitBlock(peer, false);" in block_row
+    assert "requestVisitBlock(" not in block_row
 
 
 def test_forget_body_carries_the_current_catgirl_of_the_panel():
@@ -298,21 +315,27 @@ def test_forget_requests_are_only_sent_after_confirmation():
                    for m in re.finditer(r"\b" + submit + r"\(", section)} - {submit}
         assert callers == {"confirmVisitAction"}, (submit, callers)
     confirm = function_body("confirmVisitAction")
-    assert "await submitVisitForgetAll(onlyCurrent ? action.catgirl : '');" in confirm
+    assert "await submitVisitForgetAll(action.onlyCurrent ? action.catgirl : '');" in confirm
     assert "await submitVisitForget(action);" in confirm
     assert "await submitVisitBlock(action.peer, true);" in confirm
-    # The bottom button and "Forget this person" only open the confirmation dialog; they do not send a request
+    # Clearing all and clearing one person only ask in place; they do not send a request
     for name in ("requestVisitForgetAll", "requestVisitForgetPerson", "requestVisitBlock"):
         body = function_body(name)
         assert "openVisitConfirm(" in body
         assert "visitRequest(" not in body and "fetch(" not in body
     init = function_body("initVisitMemoryPanel")
     assert "bind('memory-visit-forget-all', requestVisitForgetAll);" in init
-    assert "bind('memory-visit-confirm-ok', function () {\n            confirmVisitAction();" in init
+    # Only the confirming button of that question sends it
+    users = {enclosing_function(section, m.start()) for m in re.finditer(r"\bconfirmVisitAction\b", section)} - {"confirmVisitAction"}
+    assert users == {"renderVisitConfirm"}
+    ask = function_body("renderVisitConfirm")
+    assert "memorySheetButton('danger', okText, 'confirm-ok', confirmVisitAction);" in ask
+    # Clearing everything starts out limited to the current character
+    assert "catgirl: visitMemoryState.catgirl, onlyCurrent: true });" in function_body("requestVisitForgetAll")
+    assert "id: 'memory-visit-confirm-scope-checkbox'" in ask
+    assert "onChange: function (checked) { action.onlyCurrent = checked; }" in ask
     forget_all = function_body("submitVisitForgetAll")
     assert "body: catgirl ? { catgirl: catgirl } : {}" in forget_all
-    html = read(HTML_PATH)
-    assert 'id="memory-visit-confirm-scope-checkbox"' in html
 
 
 def test_unreadable_forget_record_offers_the_confirmed_discard_entry():
@@ -364,7 +387,8 @@ def test_error_codes_get_their_own_copy():
                    "result.status === 503", "result.status === 403"):
         assert needle in errors, needle
     peers = function_body("renderVisitPeers")
-    assert "visitText('peersEmpty'" in peers
+    for key in ("peersEmptyTitle", "peersEmptySay", "peersEmptyNote"):
+        assert f"visitText('{key}'" in peers, key
     history = function_body("loadVisitHistory")
     assert "visitResultCode(result) === 'VISIT_LOGIN_REQUIRED'" in history
 
@@ -395,20 +419,24 @@ def test_every_visit_key_used_by_the_page_exists():
 
 
 @pytest.mark.parametrize("lang,marker", [
-    ("zh-CN", "当前角色"),
-    ("zh-TW", "目前角色"),
-    ("en", "current character"),
-    ("ja", "現在のキャラクター"),
-    ("ko", "현재 캐릭터"),
-    ("ru", "текущий персонаж"),
-    ("es", "personaje actual"),
-    ("pt", "personagem atual"),
+    ("zh-CN", "其他角色"),
+    ("zh-TW", "其他角色"),
+    ("en", "other characters"),
+    ("ja", "ほかのキャラクター"),
+    ("ko", "다른 캐릭터"),
+    ("ru", "других персонажей"),
+    ("es", "otros personajes"),
+    ("pt", "outros personagens"),
 ])
 def test_forget_person_confirmation_says_only_the_current_character(lang, marker):
-    text = visit_locale(lang)["forgetPersonConfirm"]
-    assert marker in text
-    assert "{{catgirl}}" in text
-    assert "{{code}}" in text
+    copy = visit_locale(lang)
+    # It names whose memory goes and whose visits, and says that the other characters keep theirs
+    assert "{{catgirl}}" in copy["forgetPersonAsk"]
+    assert "{{name}}" in copy["forgetPersonAsk"]
+    assert marker in copy["forgetPersonKeeps"]
+    # The short code stands in the person's own row, right above the question
+    assert "createVisitNameBlock(label.name, label.code, toggle)" in function_body("renderVisitPeerRow")
+    assert "renderVisitConfirm(action)" in function_body("renderVisitPeerDetails")
 
 
 def test_visit_copy_has_no_dehumanizing_terms():
@@ -431,6 +459,10 @@ def test_current_catgirl_fallback_syncs_the_panel_triggers():
 
 
 def test_history_row_renders_frontend_peer_cat_fallback_without_duplicate_short_code():
+    name = function_body("visitHistoryName")
+    assert "visitText('speakerPeerCat', '对方猫娘') + ' ' + shortCode" in name
     body = function_body("renderVisitHistoryRow")
-    assert "visitText('speakerPeerCat'" in body
-    assert "rawName ? shortCode : ''" in body
+    # in the row the code stands in its own column of the name block: once, and never cut off with a long name
+    assert "rawName || (shortCode ? visitText('speakerPeerCat', '对方猫娘') : visitText('unnamed', '未命名'))" in body
+    assert "createVisitNameBlock(name, shortCode, detailsButton)" in body
+    assert body.count("shortCode, detailsButton") == 1
