@@ -1145,3 +1145,217 @@ async def test_inactive_custom_api_disables_legacy_cosyvoice_hydration_migration
         "ttsModelApiKey": "",
     }))
     assert promoted["success"] is False
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    ("target_core", "book_field", "slot_url", "clone_provider"),
+    [
+        ("qwen", "assistApiKeyQwen", "https://dashscope.aliyuncs.com/compatible-mode/v1", "cosyvoice"),
+        ("qwen_intl", "assistApiKeyQwenIntl", "https://dashscope-intl.aliyuncs.com/compatible-mode/v1", "cosyvoice_intl"),
+    ],
+)
+async def test_core_switch_does_not_promote_unshown_legacy_slot_when_assist_fallback_active(
+    clean_user_data_dir,
+    monkeypatch,
+    target_core: str,
+    book_field: str,
+    slot_url: str,
+    clone_provider: str,
+) -> None:
+    """When GET shows the active coreApiKey fallback for assistApi=qwen[_intl], switching coreApi must fail closed instead of promoting an unshown slot key."""
+    cm = get_config_manager("N.E.K.O")
+    core_config_router = _neutralize_core_config_save_side_effects(monkeypatch)
+    initial = {
+        "coreApi": "grok",
+        "coreApiKey": "sk-grok-fallback-A",
+        "assistApi": target_core,
+        "assistApiKeyQwen": "",
+        "assistApiKeyQwenIntl": "",
+        "enableCustomApi": True,
+        "ttsModelProvider": "cosyvoice",
+        "ttsModelUrl": slot_url,
+        "ttsModelId": "cosyvoice-v3-plus",
+        "ttsModelApiKey": "sk-slot-dashscope-B",
+    }
+    _write_core_config(cm, initial)
+
+    shown = await core_config_router.get_core_config_api()
+    assert shown[book_field] == core_config_router.CORE_CONFIG_SECRET_SENTINEL
+    assert shown["assist_api_key_display"] == core_config_router.mask_core_config_secret_for_display(
+        "sk-grok-fallback-A"
+    )
+    assert cm.get_cosyvoice_clone_runtime(clone_provider)["api_key"] == "sk-grok-fallback-A"
+
+    # Switching coreApi to qwen[_intl] with masked keys must neither silently promote
+    # the unshown legacy slot B nor cross-promote Grok's key A; it fails closed cleanly.
+    result = await core_config_router.update_core_config(_make_core_config_post_request({
+        "coreApi": target_core,
+        "coreApiKey": core_config_router.CORE_CONFIG_SECRET_SENTINEL,
+        "assistApi": target_core,
+        book_field: core_config_router.CORE_CONFIG_SECRET_SENTINEL,
+        "enableCustomApi": False,
+        "ttsModelProvider": "follow_assist",
+        "ttsModelApiKey": "",
+    }))
+    assert result["success"] is False
+    saved = cm.load_json_config("core_config.json", {})
+    assert saved["coreApi"] == "grok"
+    assert saved["coreApiKey"] == "sk-grok-fallback-A"
+    assert saved[book_field] == ""
+    assert saved["ttsModelApiKey"] == "sk-slot-dashscope-B"
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    ("target_core", "book_field", "slot_url"),
+    [
+        ("qwen", "assistApiKeyQwen", "https://dashscope.aliyuncs.com/compatible-mode/v1"),
+        ("qwen_intl", "assistApiKeyQwenIntl", "https://dashscope-intl.aliyuncs.com/compatible-mode/v1"),
+    ],
+)
+async def test_core_switch_from_free_promotes_legacy_cosyvoice_slot_even_when_assist_matches(
+    clean_user_data_dir, monkeypatch, target_core: str, book_field: str, slot_url: str,
+) -> None:
+    """When coreApi='free' (free-access), there is no effective core fallback so GET hydrates and core switch promotes the verified legacy slot key."""
+    cm = get_config_manager("N.E.K.O")
+    core_config_router = _neutralize_core_config_save_side_effects(monkeypatch)
+    _write_core_config(cm, {
+        "coreApi": "free",
+        "coreApiKey": "free-access",
+        "assistApi": target_core,
+        "assistApiKeyQwen": "",
+        "assistApiKeyQwenIntl": "",
+        "enableCustomApi": True,
+        "ttsModelProvider": "cosyvoice",
+        "ttsModelUrl": slot_url,
+        "ttsModelId": "cosyvoice-v3-plus",
+        "ttsModelApiKey": "sk-slot-dashscope-B",
+    })
+
+    shown = await core_config_router.get_core_config_api()
+    assert shown[book_field] == core_config_router.CORE_CONFIG_SECRET_SENTINEL
+    assert shown["assist_api_key_display"] == core_config_router.mask_core_config_secret_for_display(
+        "sk-slot-dashscope-B"
+    )
+
+    result = await core_config_router.update_core_config(_make_core_config_post_request({
+        "coreApi": target_core,
+        "coreApiKey": core_config_router.CORE_CONFIG_SECRET_SENTINEL,
+        "assistApi": target_core,
+        book_field: core_config_router.CORE_CONFIG_SECRET_SENTINEL,
+        "enableCustomApi": False,
+        "ttsModelProvider": "follow_assist",
+        "ttsModelApiKey": "",
+    }))
+    assert result["success"] is True, result
+    saved = cm.load_json_config("core_config.json", {})
+    assert saved["coreApi"] == target_core
+    assert saved["coreApiKey"] == "sk-slot-dashscope-B"
+    assert saved["ttsModelApiKey"] == ""
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    ("provider_key", "book_field", "slot_url", "clone_provider"),
+    [
+        ("qwen", "assistApiKeyQwen", "https://dashscope.aliyuncs.com/compatible-mode/v1", "cosyvoice"),
+        ("qwen_intl", "assistApiKeyQwenIntl", "https://dashscope-intl.aliyuncs.com/compatible-mode/v1", "cosyvoice_intl"),
+    ],
+)
+async def test_leaving_legacy_cosyvoice_migrates_slot_key_when_assist_fallback_removed_but_skips_if_retained(
+    clean_user_data_dir,
+    monkeypatch,
+    provider_key: str,
+    book_field: str,
+    slot_url: str,
+    clone_provider: str,
+) -> None:
+    """Leaving legacy cosyvoice preserves the DashScope slot key if assistApi switches away from qwen[_intl], while keeping active fallback unshadowed if assistApi stays."""
+    cm = get_config_manager("N.E.K.O")
+    core_config_router = _neutralize_core_config_save_side_effects(monkeypatch)
+    base_cfg = {
+        "coreApi": "grok",
+        "coreApiKey": "sk-grok-fallback-A",
+        "assistApi": provider_key,
+        "assistApiKeyQwen": "",
+        "assistApiKeyQwenIntl": "",
+        "assistApiKeyDeepseek": "sk-deepseek-secret",
+        "enableCustomApi": True,
+        "ttsModelProvider": "cosyvoice",
+        "ttsModelUrl": slot_url,
+        "ttsModelId": "cosyvoice-v3-plus",
+        "ttsModelApiKey": "sk-slot-dashscope-B",
+    }
+
+    # 1. Switching assistApi away (qwen[_intl] -> deepseek) removes the old fallback:
+    #    preserve the verified DashScope slot key B in assistApiKeyQwen[_Intl].
+    _write_core_config(cm, dict(base_cfg))
+    switched = await core_config_router.update_core_config(_make_core_config_post_request({
+        "coreApi": "grok",
+        "coreApiKey": core_config_router.CORE_CONFIG_SECRET_SENTINEL,
+        "assistApi": "deepseek",
+        book_field: core_config_router.CORE_CONFIG_SECRET_SENTINEL,
+        "enableCustomApi": True,
+        "ttsModelProvider": "follow_assist",
+        "ttsModelApiKey": "",
+    }))
+    assert switched["success"] is True, switched
+    saved_switched = cm.load_json_config("core_config.json", {})
+    assert saved_switched["assistApi"] == "deepseek"
+    assert saved_switched[book_field] == "sk-slot-dashscope-B"
+    assert saved_switched["ttsModelApiKey"] == ""
+    assert cm.get_cosyvoice_clone_runtime(clone_provider)["api_key"] == "sk-slot-dashscope-B"
+
+    # 2. Keeping assistApi on qwen[_intl] keeps the existing fallback active post-save:
+    #    skip migration so slot B does not silently shadow fallback A.
+    _write_core_config(cm, dict(base_cfg))
+    retained = await core_config_router.update_core_config(_make_core_config_post_request({
+        "coreApi": "grok",
+        "coreApiKey": core_config_router.CORE_CONFIG_SECRET_SENTINEL,
+        "assistApi": provider_key,
+        book_field: core_config_router.CORE_CONFIG_SECRET_SENTINEL,
+        "enableCustomApi": True,
+        "ttsModelProvider": "follow_assist",
+        "ttsModelApiKey": "",
+    }))
+    assert retained["success"] is True, retained
+    saved_retained = cm.load_json_config("core_config.json", {})
+    assert saved_retained["assistApi"] == provider_key
+    assert saved_retained.get(book_field, "") == ""
+    assert saved_retained["ttsModelApiKey"] == ""
+    assert cm.get_cosyvoice_clone_runtime(clone_provider)["api_key"] == "sk-grok-fallback-A"
+
+
+@pytest.mark.unit
+async def test_legacy_config_omitting_core_api_defaults_to_qwen_fallback_and_is_not_shadowed(
+    clean_user_data_dir, monkeypatch,
+) -> None:
+    """When coreApi is omitted in core_config.json, it defaults to 'qwen' and must not be shadowed by a legacy slot key."""
+    cm = get_config_manager("N.E.K.O")
+    core_config_router = _neutralize_core_config_save_side_effects(monkeypatch)
+    _write_core_config(cm, {
+        "coreApiKey": "sk-default-qwen-A",
+        "assistApi": "deepseek",
+        "assistApiKeyDeepseek": "sk-deepseek-secret",
+        "assistApiKeyQwen": "",
+        "enableCustomApi": True,
+        "ttsModelProvider": "cosyvoice",
+        "ttsModelUrl": "https://dashscope.aliyuncs.com/compatible-mode/v1",
+        "ttsModelId": "cosyvoice-v3-plus",
+        "ttsModelApiKey": "sk-slot-dashscope-B",
+    })
+
+    result = await core_config_router.update_core_config(_make_core_config_post_request({
+        "coreApiKey": core_config_router.CORE_CONFIG_SECRET_SENTINEL,
+        "assistApi": "deepseek",
+        "assistApiKeyQwen": core_config_router.CORE_CONFIG_SECRET_SENTINEL,
+        "enableCustomApi": True,
+        "ttsModelProvider": "follow_assist",
+        "ttsModelApiKey": "",
+    }))
+    assert result["success"] is True, result
+    saved = cm.load_json_config("core_config.json", {})
+    assert saved.get("assistApiKeyQwen", "") == ""
+    assert saved["coreApiKey"] == "sk-default-qwen-A"
+    assert cm.get_cosyvoice_clone_runtime("cosyvoice")["api_key"] == "sk-default-qwen-A"

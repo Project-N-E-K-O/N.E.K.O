@@ -203,6 +203,10 @@ _LEGACY_COSYVOICE_QWEN_SPEC = (
     ('domestic', 'qwen', 'assistApiKeyQwen'),
     ('intl', 'qwen_intl', 'assistApiKeyQwenIntl'),
 )
+_LEGACY_COSYVOICE_BY_BOOK_FIELD = {
+    book_field: (region, provider_key)
+    for region, provider_key, book_field in _LEGACY_COSYVOICE_QWEN_SPEC
+}
 
 
 def _legacy_cosyvoice_dashscope_key(cfg: dict, *, region: str = 'domestic') -> str:
@@ -224,7 +228,7 @@ def _provider_has_effective_core_fallback(cfg: dict, provider_key: str) -> bool:
     """Whether ``cfg`` already resolves ``provider_key`` via coreApi/assistApi -> coreApiKey."""
     if not isinstance(cfg, dict):
         return False
-    core_api = str(cfg.get('coreApi') or 'free').strip().lower()
+    core_api = str(cfg.get('coreApi') or 'qwen').strip().lower()
     assist_api = str(cfg.get('assistApi') or '').strip().lower()
     if not assist_api:
         assist_api = 'free' if core_api == 'free' else 'qwen'
@@ -759,17 +763,24 @@ async def update_core_config(request: Request):
                         else:
                             target_key = core_cfg.get(target_provider_field, '')
                             if not _usable_provider_api_key(target_key):
-                                legacy_region = {
-                                    'assistApiKeyQwen': 'domestic',
-                                    'assistApiKeyQwenIntl': 'intl',
-                                }.get(target_provider_field, '')
-                                if legacy_region:
-                                    # GET /api/config/core_api hydrates assistApiKeyQwen[_Intl]
-                                    # from an active legacy DashScope cosyvoice slot; resolve
-                                    # the same fallback here so switching coreApi to qwen or
-                                    # qwen_intl with a masked sentinel promotes that key.
+                                legacy_target = _LEGACY_COSYVOICE_BY_BOOK_FIELD.get(
+                                    target_provider_field
+                                )
+                                if (
+                                    legacy_target
+                                    and not _provider_has_effective_core_fallback(
+                                        existing_core_cfg, legacy_target[1],
+                                    )
+                                ):
+                                    # GET /api/config/core_api only hydrates
+                                    # assistApiKeyQwen[_Intl] from an active legacy
+                                    # DashScope cosyvoice slot when no core fallback
+                                    # shadows that provider. Match that guard so
+                                    # switching coreApi with a masked sentinel never
+                                    # silently promotes an unshown slot key (nor
+                                    # cross-promotes the old core provider's key).
                                     target_key = _legacy_cosyvoice_dashscope_key(
-                                        existing_core_cfg, region=legacy_region,
+                                        existing_core_cfg, region=legacy_target[0],
                                     )
                         promoted_core_api_key = _usable_provider_api_key(target_key)
 
@@ -1148,8 +1159,13 @@ async def update_core_config(request: Request):
                     book_field in data
                     and not is_core_config_secret_placeholder(data[book_field])
                 )
-                already_used_core_fallback = _provider_has_effective_core_fallback(
-                    existing_core_cfg, provider_key,
+                # Only skip migration for an existing core fallback when that
+                # fallback remains active after this save; if the save switches
+                # assistApi away (or switches core to free / clears coreApiKey),
+                # preserve the verified DashScope slot key before the slot clears.
+                still_uses_existing_core_fallback = (
+                    _provider_has_effective_core_fallback(existing_core_cfg, provider_key)
+                    and _provider_has_effective_core_fallback(core_cfg, provider_key)
                 )
                 now_core_with_key = (
                     str(core_cfg.get('coreApi') or '').strip().lower() == provider_key
@@ -1158,7 +1174,7 @@ async def update_core_config(request: Request):
                 if (
                     not str(core_cfg.get(book_field) or '').strip()
                     and not book_explicitly_updated
-                    and not already_used_core_fallback
+                    and not still_uses_existing_core_fallback
                     and not now_core_with_key
                 ):
                     core_cfg[book_field] = migrated_key
