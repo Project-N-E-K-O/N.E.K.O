@@ -351,6 +351,7 @@ async def _clear_character_recent_history(
     character_name: str,
     *,
     expected_generation: tuple[str, int] | None = None,
+    retire_context: str | None = None,
 ) -> None:
     recent_path = Path(config_manager.memory_dir) / character_name / "recent.json"
     if expected_generation is None:
@@ -368,6 +369,7 @@ async def _clear_character_recent_history(
         recent_path,
         [],
         expected_generation=expected_generation,
+        retire_context=retire_context,
     )
 
 

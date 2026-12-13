@@ -2187,6 +2187,7 @@ class CompressedRecentHistoryManager:
 
     def _append_and_persist_locked(
         self, file_path, lanlan_name, new_messages, expected_generation=None, boundary_id=None, resume_boundary_id=None,
+        recent_context=None,
     ) -> tuple[list, bool]:
         """Read → merge unpersisted batches → append → persist, as one critical section.
 
@@ -2198,6 +2199,15 @@ class CompressedRecentHistoryManager:
         with recent_file.recent_file_access(
             file_path, expected_generation=expected_generation,
         ) as file_path:
+            if recent_file.is_retired_recent_context_unlocked(file_path, recent_context):
+                # No append, summary or boundary stamp on the new persona's
+                # history. The caller can still finish indexing the old turn.
+                return [], True
+            if recent_context:
+                for message in new_messages:
+                    # Transient provenance for a refused disk write. Neither
+                    # metadata nor messages_to_dict exposes this on disk.
+                    message._recent_context = recent_context
             pending = recent_file.get_recent_pending_unlocked(file_path)
             previous_recovery = pending.corrupt_revision, pending.corrupt_appends
             status, history = self._load_history_unlocked(
@@ -2821,6 +2831,7 @@ class CompressedRecentHistoryManager:
     async def update_history(
         self, new_messages, lanlan_name, detailed=False, compress=True, on_compress_done=None,
         preempted=None, *, defer_summary=False, boundary_id=None, resume_boundary_id=None,
+        recent_context=None,
     ):
         """``preempted``: optional future; once it resolves, a summary in progress is abandoned
         like a failed one (the messages are already persisted and ``on_compress_done`` hands
@@ -2870,6 +2881,7 @@ class CompressedRecentHistoryManager:
                 admission_generation,
                 boundary_id,
                 resume_boundary_id,
+                recent_context,
             )
             logger.debug(
                 f"[RecentHistory] {lanlan_name} 添加了 {len(new_messages)} 条新消息，"

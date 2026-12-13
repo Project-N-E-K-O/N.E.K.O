@@ -438,7 +438,8 @@ async def test_cross_server_independent_metadata_multi_segment_first_stamp_and_r
     # End-to-end run_sync_connector test: multi-segment voice keeps FIRST non-empty stamp.
     posts: list[tuple[str, list]] = []
 
-    async def _fake_post(endpoint, name, payload, *, timeout_s, language=None, render_language=None):
+    async def _fake_post(endpoint, name, payload, *, timeout_s, language=None, render_language=None, recent_context=None):
+        assert recent_context
         posts.append((endpoint, list(payload)))
         return True, "", {}
 

@@ -32,6 +32,7 @@ from __future__ import annotations
 
 import errno
 import hashlib
+import itertools
 import json
 import logging
 import math
@@ -41,6 +42,7 @@ import stat
 import tempfile
 import threading
 import time
+import uuid
 import weakref
 from contextlib import contextmanager
 from typing import Any, Iterator, overload
@@ -52,6 +54,7 @@ from utils.file_utils import atomic_write_json
 logger = logging.getLogger(__name__)
 
 __all__ = [
+    "RECENT_CONTEXT_PATTERN",
     "RECENT_IDEMPOTENCY_META_KEY",
     "RECENT_SUMMARY_BOUNDARY_META_KEY",
     "RECENT_SYNC_ARRIVAL_META_KEY",
@@ -82,6 +85,9 @@ __all__ = [
     "get_recent_pending",
     "get_recent_pending_unlocked",
     "get_recent_content_version_unlocked",
+    "is_retired_recent_context_unlocked",
+    "next_recent_context",
+    "queue_recent_context",
     "recent_file_lock",
     "recent_file_access",
     "recent_file_locks",
@@ -735,10 +741,67 @@ def restore_recent_deletions(paths: list[Any], snapshot: set[str]) -> None:
         _DELETED.update(snapshot)
 
 
+# A connector and the main server share a process, but the memory server
+# may not. Order barriers at enqueue time, independent of HTTP completion.
+_CONTEXT_SOURCE = uuid.uuid4().hex
+_CONTEXT_SEQUENCE = itertools.count()
+RECENT_CONTEXT_PATTERN = r"^[0-9a-f]{32}:[0-9]{1,20}$"
+
+
+def next_recent_context() -> str:
+    """Allocate a process-scoped position in the connector's write order."""
+    return f"{_CONTEXT_SOURCE}:{next(_CONTEXT_SEQUENCE)}"
+
+
+def queue_recent_context(queue: Any) -> str:
+    """Keep the current context on the queue even while its connector is stopped."""
+    if not getattr(queue, "_recent_context", None):
+        queue._recent_context = next_recent_context()
+    return queue._recent_context
+
+
+def _context_filename(path: Any) -> str:
+    return "." + os.path.basename(os.fspath(path)) + ".persona-context.json"
+
+
+def _retired_context_unlocked(path: Any) -> str | None:
+    try:
+        with open(recent_sidecar_path(path, _context_filename(path)), encoding="utf-8") as handle:
+            cutoff = json.load(handle)
+    except FileNotFoundError:
+        return None
+    if not isinstance(cutoff, str) or not re.fullmatch(RECENT_CONTEXT_PATTERN, cutoff):
+        raise ValueError("invalid_recent_context")
+    return cutoff
+
+
+def _retired(context: str | None, cutoff: str | None) -> bool:
+    if not context or not cutoff:
+        return False
+    source, _, serial = context.partition(":")
+    owner, _, last = cutoff.partition(":")
+    return source == owner and int(serial) <= int(last)
+
+
+def is_retired_recent_context_unlocked(path: Any, context: str | None) -> bool:
+    """Reject only pre-barrier connector writes for this particular recent file."""
+    return bool(context) and _retired(context, _retired_context_unlocked(path))
+
+
 def get_recent_pending_unlocked(path: Any) -> RecentPending:
     """Return a copy of the unpersisted batch while the path lock is held."""
     with _PENDING_GUARD:
-        return RecentPending(_PENDING.get(_lock_key(path), ()))
+        pending = RecentPending(_PENDING.get(_lock_key(path), ()))
+    # In split mode a main-server clear cannot directly drop this process's
+    # pending rows. Never replay a retired turn alongside the next live one.
+    if any(getattr(row, "_recent_context", None) for row in pending):
+        cutoff = _retired_context_unlocked(path)
+        if cutoff:
+            kept = [row for row in pending if not _retired(getattr(row, "_recent_context", None), cutoff)]
+            if len(kept) != len(pending):
+                pending[:] = kept
+                set_recent_pending_unlocked(path, pending)
+    return pending
 
 
 def get_recent_pending(path: Any) -> list[Any]:
@@ -1179,11 +1242,21 @@ def write_recent_payload(
     payload: Any,
     *,
     expected_generation: tuple[str, int] | None = None,
+    retire_context: str | None = None,
 ) -> None:
     """Authoritatively replace history. An explicit empty list also clears recovery copies."""
     with recent_file_access(
         path, expected_generation=expected_generation,
     ) as resolved_path:
+        if retire_context and isinstance(payload, list) and not payload:
+            # The persona change is already committed. Fence old writes even
+            # if the owed clear needs a retry. This must work with undecodable
+            # history and must not depend on optional sync write receipts.
+            if not re.fullmatch(RECENT_CONTEXT_PATTERN, retire_context):
+                raise ValueError("invalid_recent_context")
+            write_recent_sidecar_unlocked(
+                resolved_path, _context_filename(resolved_path), retire_context, strict_dir_sync=True,
+            )
         write_recent_payload_unlocked(resolved_path, payload)
         set_recent_pending_unlocked(resolved_path, [])
         # Only a committed clear may erase the backups. Internal resets and

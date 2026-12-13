@@ -1197,6 +1197,57 @@ def test_clear_reports_backup_unlink_failure_without_replaying_cleared_pending(t
 
 
 @pytest.mark.asyncio
+async def test_persona_clear_retires_split_server_pending_without_dropping_new_rows(tmp_path, monkeypatch):
+    """The legacy memory server owns pending rows in another process."""
+    mgr, name, path = _make_manager(tmp_path)
+    _write_disk(path, [])
+    old = recent_file.next_recent_context()
+    cutoff = recent_file.next_recent_context()
+    live = recent_file.next_recent_context()
+    with monkeypatch.context() as fault:
+        def refuse(*args, **kwargs):
+            raise PermissionError("history busy")
+
+        fault.setattr(recent_file, "write_recent_payload_unlocked", refuse)
+        await mgr.update_history([HumanMessage("old")], name, compress=False, recent_context=old)
+        await mgr.update_history([HumanMessage("separate")], name, compress=False)
+        assert [row.content for row in recent_file.get_recent_pending(path)] == ["old", "separate"]
+
+    await asyncio.to_thread(subprocess.run, [
+        sys.executable, "-c",
+        "import sys\nfrom utils.recent_file import write_recent_payload\n"
+        "write_recent_payload(sys.argv[1], [], retire_context=sys.argv[2])",
+        path, cutoff,
+    ], check=True, timeout=15)
+    assert [row.content for row in recent_file.get_recent_pending(path)] == ["separate"]
+    await mgr.update_history([HumanMessage("live")], name, compress=False, recent_context=live)
+    expected = messages_to_dict([HumanMessage("separate"), HumanMessage("live")])
+    # An empty settlement belonging to the retired lane cannot stamp the live tail.
+    await mgr.update_history([], name, boundary_id="stale", defer_summary=True, recent_context=old)
+    await mgr.update_history([HumanMessage("old")], name, compress=False, recent_context=old)
+    assert json.loads(Path(path).read_bytes()) == expected
+    assert not recent_file.get_recent_pending(path)
+    # A fresh main server and another character have independent write orders.
+    with recent_file.recent_file_access(path) as locked:
+        assert not recent_file.is_retired_recent_context_unlocked(locked, "a" * 32 + ":0")
+    with recent_file.recent_file_access(tmp_path / "other.json") as locked:
+        assert not recent_file.is_retired_recent_context_unlocked(locked, old)
+
+
+@pytest.mark.parametrize("damage", ["bytes", "receipt"])
+def test_persona_clear_does_not_require_readable_history_or_optional_receipts(tmp_path, damage):
+    path = tmp_path / "recent.json"
+    path.write_bytes(b"\xff" if damage == "bytes" else b"[]")
+    if damage == "receipt":
+        (tmp_path / ".recent.json.write-receipts.json").write_bytes(b"{broken")
+    old = recent_file.next_recent_context()
+    recent_file.write_recent_payload(path, [], retire_context=old)
+    assert json.loads(path.read_bytes()) == []
+    with recent_file.recent_file_access(path) as locked:
+        assert recent_file.is_retired_recent_context_unlocked(locked, old)
+
+
+@pytest.mark.asyncio
 async def test_cleanup_retry_preserves_backup_reused_by_later_recovery(tmp_path, monkeypatch):
     from memory.recent import RecentHistoryPendingError
 

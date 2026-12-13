@@ -46,6 +46,7 @@ from utils.internal_http_client import get_internal_http_client
 from utils.language_utils import is_supported_language_code
 from utils.llm_tool_leak_filter import strip_tool_call_leaks
 from utils.logger_config import get_module_logger
+from utils.recent_file import next_recent_context, queue_recent_context
 from main_logic.agent_event_bus import publish_turn_check_reliably
 from services.chat_sync.source import LATE_TEXT_GRACE_SECONDS, AssistantOriginalBuffer
 
@@ -961,6 +962,7 @@ async def _post_memory_server(
     render_language: str | None = None,
     summary_in_background: bool = False,
     boundary_id: str | None = None,
+    recent_context: str | None = None,
 ) -> tuple[bool, str, dict]:
     """Post history payload to memory_server and treat only 2xx+valid JSON as success."""
     encoded_name = quote(lanlan_name, safe="")
@@ -981,6 +983,8 @@ async def _post_memory_server(
         request_payload["summary_in_background"] = True
     if boundary_id:
         request_payload["boundary_id"] = boundary_id
+    if recent_context:
+        request_payload["recent_context"] = recent_context
     # Only a live explicit frontend/session locale is durable provenance.
     # A renderer locale is a request-local fallback, never a substitute for the
     # durable ``language`` field.  Keep the two wire fields mutually exclusive
@@ -1407,6 +1411,7 @@ async def run_sync_connector(
     # and the loop never waits for them (#3601): a hot-reset /renew summary or a slow /cache must
     # not hold up analyzer requests, bullet forwarding, or the next turn of a live conversation.
     memory_lane: asyncio.Queue = asyncio.Queue()
+    recent_context = queue_recent_context(message_queue)
     # Undelivered caches, refused settlements and the turns held behind them
     # drain in delivery order with their original language and boundary.
     deferred_writes: deque[_DeferredMemoryWrite | _DeferredAvatarCache] = deque()
@@ -1458,11 +1463,13 @@ async def run_sync_connector(
             elif write.on_failure:
                 write.on_failure("MEMORY_WRITE_FAILED")
 
-    async def _finish_memory_barrier(message) -> None:
-        if callable(message.get("_after_memory_settlement")):
+    async def _finish_memory_barrier(message, successor: str | None) -> None:
+        nonlocal recent_context
+        if successor:
             # Even if preparing the terminal write raised, never carry the old
-            # context across a language reset. This must run on the lane.
+            # context across a reset. Retry old requests only before this job.
             _discard_unsent_writes()
+            recent_context = successor
         await _complete_session_end_memory_barrier(message, lanlan_name)
 
     def _take_memory_carry(messages, language, render_language) -> list:
@@ -1499,7 +1506,9 @@ async def run_sync_connector(
                 deferred_writes.popleft()
                 continue
             try:
-                ok, detail, result = await _post_memory_server(endpoint, lanlan_name, payload, **options)
+                ok, detail, result = await _post_memory_server(
+                    endpoint, lanlan_name, payload, recent_context=recent_context, **options,
+                )
             except _MEMORY_PRE_SEND_ERRORS:
                 return  # No request reached the server.
             except asyncio.CancelledError:
@@ -1523,7 +1532,9 @@ async def run_sync_connector(
 
     async def _send_initial_settlement(endpoint, payload, options, on_failure):
         try:
-            return await _post_memory_server(endpoint, lanlan_name, payload, **options)
+            return await _post_memory_server(
+                endpoint, lanlan_name, payload, recent_context=recent_context, **options,
+            )
         except asyncio.CancelledError:
             # Even a terminal /cache may have reached the server before shutdown.
             if on_failure:
@@ -1570,6 +1581,7 @@ async def run_sync_connector(
                 "cache",
                 lanlan_name,
                 write.messages,
+                recent_context=recent_context,
                 timeout_s=10.0,
                 language=write.language,
                 render_language=write.render_language,
@@ -1641,6 +1653,7 @@ async def run_sync_connector(
                 "cache",
                 lanlan_name,
                 payload,
+                recent_context=recent_context,
                 timeout_s=10.0,
                 language=language,
                 render_language=render_language,
@@ -2353,9 +2366,15 @@ async def run_sync_connector(
                         had_user_input_this_turn = False
                         current_turn_start_index = 0
                         pending_user_images = []
-                        # Behind the settlement on the memory lane, so the callback still follows
-                        # the terminal memory-server write without the loop waiting for it.
-                        _enqueue_memory_write(functools.partial(_finish_memory_barrier, message))
+                        # The input queue has consumed the barrier. A restarted
+                        # connector must inherit the next context even if this
+                        # lane is cancelled before its terminal write finishes.
+                        successor = None
+                        if callable(message.get("_after_memory_settlement")):
+                            successor = message.get("_next_recent_context") or next_recent_context()
+                            message_queue._recent_context = successor
+                        # Advance the running lane only behind the terminal write.
+                        _enqueue_memory_write(functools.partial(_finish_memory_barrier, message, successor))
 
             # WS maintenance lives in independent _slot_maintainer tasks; the main loop no longer inspects it.
 

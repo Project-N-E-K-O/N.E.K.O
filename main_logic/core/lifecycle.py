@@ -47,6 +47,7 @@ from main_logic.proactive_delivery import (
 from config.prompts.prompts_sys import get_context_summary_ready, normalize_sys_prompt_locale
 from utils.config_manager import ensure_default_yui_voice_for_free_api
 from utils.language_utils import normalize_language_code, get_global_language_full
+from utils.recent_file import next_recent_context
 from utils.game_route_state import get_active_game_route_generation_identity
 from queue import Empty
 from uuid import uuid4
@@ -5002,6 +5003,9 @@ class LifecycleMixin:
             **self._session_end_message(),
             '_after_memory_settlement': callback,
             '_memory_settlement_done': completion,
+            # Allocate now, not when a delayed lane reaches this barrier.
+            # A later persona change can time out behind this one.
+            '_next_recent_context': next_recent_context(),
         })
         return completion
 

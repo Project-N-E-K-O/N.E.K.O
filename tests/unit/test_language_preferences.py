@@ -96,6 +96,7 @@ def run_connector(monkeypatch):
             render_language=None,
             summary_in_background=False,
             boundary_id=None,
+            recent_context=None,
         ):
             assert timeout_s > 0
             assert summary_in_background is (endpoint != "cache")

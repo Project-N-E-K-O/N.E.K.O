@@ -74,7 +74,7 @@ class _Memory:
 
     async def __call__(
         self, endpoint, name, payload, *, timeout_s, language=None, render_language=None,
-        summary_in_background=False, boundary_id=None,
+        summary_in_background=False, boundary_id=None, recent_context=None,
     ):
         self.posts.append((endpoint, list(payload)))
         self.options.append((timeout_s, summary_in_background, boundary_id))

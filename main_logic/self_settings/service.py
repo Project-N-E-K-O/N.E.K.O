@@ -110,6 +110,8 @@ from utils.recent_file import (
     RecentFileDeletedError,
     capture_recent_generation,
     clear_recovery_backups_unlocked,
+    next_recent_context,
+    queue_recent_context,
     read_recent_text_unlocked,
     recent_file_access,
     write_recent_payload,
@@ -2871,11 +2873,21 @@ async def _apply_setting_mutation(
                 recent_clear_lock = asyncio.Lock()
                 ledger_committed = False
                 memory_settled = False
+                retire_context = None
+                context_retired = False
                 recent_cleared = False
                 recent_clear_failed = False
                 backup_cleanup_failed = False
 
                 clear_outcome: dict[str, str | None] = {"reason": None}
+
+                def _capture_context(manager) -> None:
+                    nonlocal retire_context
+                    queue = getattr(manager, "sync_message_queue", None)
+                    if queue is not None:
+                        # Old work may still be queued even before a connector starts.
+                        queue_recent_context(queue)
+                        retire_context = next_recent_context()
 
                 async def _do_clear_recent() -> None:
                     clear_outcome["reason"] = None
@@ -2885,10 +2897,11 @@ async def _apply_setting_mutation(
                         await _clear_pending_recent_clear_shielded(active_ledger, pending_cid)
 
                 async def _do_clear_recent_locked() -> None:
-                    nonlocal recent_cleared, recent_clear_failed, backup_cleanup_failed
+                    nonlocal recent_cleared, recent_clear_failed, backup_cleanup_failed, context_retired
                     async with recent_clear_lock, character_config_mutation_lock:
-                        if backup_cleanup_failed:
-                            # A late settlement must not broaden the failed selection.
+                        if backup_cleanup_failed or context_retired:
+                            # The published cutoff isolates delayed writes. Re-clearing
+                            # would erase newer rows and broaden the backup selection.
                             return
                         if _PERSONA_PRESET_OWNERSHIP_SEQ.get(lanlan_name) != ownership_seq:
                             clear_outcome["reason"] = "superseded"
@@ -2922,32 +2935,24 @@ async def _apply_setting_mutation(
 
                         clear_hook = _HOST_HOOKS.get("clear_character_recent_history")
                         try:
+                            cutoff = retire_context if memory_settled else None
                             if callable(clear_hook):
-                                try:
-                                    clear_sig = inspect.signature(clear_hook)
-                                    accepts_gen = (
-                                        "expected_generation" in clear_sig.parameters
-                                        or any(
-                                            p.kind == inspect.Parameter.VAR_KEYWORD
-                                            for p in clear_sig.parameters.values()
-                                        )
-                                    )
-                                except (TypeError, ValueError):
-                                    accepts_gen = False
-                                if accepts_gen:
-                                    await clear_hook(
-                                        cm,
-                                        lanlan_name,
-                                        expected_generation=admission_generation,
-                                    )
-                                else:
-                                    await clear_hook(cm, lanlan_name)
+                                options = {}
+                                if _hook_accepts_kwarg(clear_hook, "expected_generation"):
+                                    options["expected_generation"] = admission_generation
+                                if cutoff:
+                                    if _hook_accepts_kwarg(clear_hook, "retire_context"):
+                                        options["retire_context"] = cutoff
+                                    else:
+                                        cutoff = None
+                                await clear_hook(cm, lanlan_name, **options)
                             else:
                                 await asyncio.to_thread(
                                     write_recent_payload,
                                     recent_path,
                                     [],
                                     expected_generation=admission_generation,
+                                    retire_context=cutoff,
                                 )
                         except RecentFileDeletedError:
                             clear_outcome["reason"] = "recent_deleted"
@@ -2968,6 +2973,7 @@ async def _apply_setting_mutation(
                             )
                         else:
                             _persona_backup_cleanups.pop(lanlan_name, None)
+                        context_retired = cutoff is not None
                         recent_clear_failed = False
                         recent_cleared = True
                         clear_outcome["reason"] = "cleared"
@@ -3119,6 +3125,7 @@ async def _apply_setting_mutation(
                                     )
                                 ):
                                     end_kwargs["after_memory_settlement"] = _on_memory_settled
+                                    _capture_context(mgr)
                             except (TypeError, ValueError):
                                 logger.debug(
                                     "self_settings could not inspect mgr.end_session signature; "
@@ -3201,8 +3208,8 @@ async def _apply_setting_mutation(
                 runtime_sync_failed = False
                 # Clear recent history ONLY after both init_one AND ledger commit succeed
                 # and queued memory writes settle (or immediately as fallback if settlement
-                # timed out / no manager); late connector settlement re-runs
-                # _on_memory_settled -> _do_clear_recent with ownership + generation checks.
+                # timed out / no manager). Only an unfenced or failed clear can
+                # need a later settlement pass, still under ownership checks.
                 try:
                     if expected_session is None:
                         settle_mgr = sm.get(lanlan_name) or mgr
@@ -3213,6 +3220,7 @@ async def _apply_setting_mutation(
                         )
                         if callable(settle_idle):
                             try:
+                                _capture_context(settle_mgr)
                                 await settle_idle(_on_memory_settled)
                             except Exception as exc:
                                 logger.warning("self_settings persona idle memory settle error: %s", exc)

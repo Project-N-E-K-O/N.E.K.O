@@ -150,6 +150,7 @@ def _install_self_settings_host_hooks() -> None:
         name: str,
         *,
         expected_generation: tuple[str, int] | None = None,
+        retire_context: str | None = None,
     ) -> None:
         from main_routers.characters_router import crud as _char_crud
 
@@ -157,6 +158,7 @@ def _install_self_settings_host_hooks() -> None:
             config_manager,
             name,
             expected_generation=expected_generation,
+            retire_context=retire_context,
         )
 
     def _append_rename_event(profile: dict[str, Any], old_name: str, new_name: str) -> None:

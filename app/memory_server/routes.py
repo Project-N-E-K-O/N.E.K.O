@@ -116,12 +116,14 @@ from memory.recent import (
 )
 from .runtime import app
 from utils.recent_file import KEYED_CACHE_KEY_RE as _KEYED_CACHE_KEY_RE  # noqa: E402
-from utils.recent_file import RECENT_SYNC_ARRIVAL_META_KEY
+from utils.recent_file import RECENT_CONTEXT_PATTERN, RECENT_SYNC_ARRIVAL_META_KEY
 from contextlib import AsyncExitStack, contextmanager
 
 
 class HistoryRequest(BaseModel):
     input_history: str
+    # Connector order for recent-history isolation only, never dialogue metadata.
+    recent_context: str | None = Field(default=None, pattern=RECENT_CONTEXT_PATTERN)
     language: str | None = None
     render_language: str | None = None
     summary_in_background: bool = False
@@ -1375,6 +1377,7 @@ async def cache_conversation(request: HistoryRequest, lanlan_name: str):
                         # settlement. The lightweight cache never starts a summary.
                         await runtime.recent_history_manager.update_history(
                             input_history, lanlan_name, compress=False, defer_summary=True,
+                            recent_context=request.recent_context,
                         )
                     except RecentLockDirectoryError as exc:
                         # The append lock precedes both the pending ledger and
@@ -1629,12 +1632,14 @@ async def _write_settlement_history(request, lanlan_name, messages, *, detailed=
             messages, lanlan_name, detailed=detailed,
             on_compress_done=partial(review._on_compress_done, deferred=True),
             defer_summary=True, boundary_id=request.boundary_id,
+            recent_context=request.recent_context,
         )
         return
     with runtime._summary_preemption(lanlan_name) as preempted:
         await runtime.recent_history_manager.update_history(
             messages, lanlan_name, detailed=detailed,
             on_compress_done=review._on_compress_done, preempted=preempted,
+            recent_context=request.recent_context,
         )
 
 
