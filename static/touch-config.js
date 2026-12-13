@@ -515,6 +515,7 @@ function showTouchSetConfigWindow(hitAreas, motions, expressions){
     
     const cleanupMultiselect = () => {
         document.removeEventListener('click', closeAllMultiselects);
+        document.querySelectorAll('.custom-multiselect.active').forEach(closeMultiSelect);
     };
     floatingWindow.onClose = function(){
         const hadPendingAutoSave = Boolean(autoSaveTimeout);
@@ -579,6 +580,7 @@ function getCustomTouchAreasFromSet(touchSet, nativeIds) {
 }
 
 function renderTouchAreaConfigList(configDiv, hitAreas, motions, expressions, touchSet) {
+    configDiv.querySelectorAll('.custom-multiselect.active').forEach(closeMultiSelect)
     configDiv.innerHTML = ''
 
     const tableHead = document.createElement('div')

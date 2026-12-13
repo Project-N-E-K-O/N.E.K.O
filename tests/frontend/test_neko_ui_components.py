@@ -3326,13 +3326,22 @@ def test_a_page_menu_floats_out_of_the_panel_that_clips_it_and_leaves_no_trace(p
                 return { inside: b.top >= 0 && b.bottom <= innerHeight, width: b.width === a.width, clear: b.bottom <= a.top || b.top >= a.bottom }; };
             const places = [read()];
             for (const top of [100, 40]) { panel.scrollTop = top; await frame(); places.push(read()); }
+            panel.scrollTop = 120; await frame();
+            button.style.height = '70px'; await frame(); places.push(read());   // the chosen tags wrap onto more lines
+            button.style.height = '30px'; await frame();
             menu.scrollTop = 1e6; await frame();
             const last = menu.lastElementChild.getBoundingClientRect();
             const reached = menu.contains(document.elementFromPoint(last.left + 20, last.top + 15)) && lost === 0;
             panel.scrollTop = 500; await frame();
             stop(); stop();
-            return { places, reached, lost: lost > 0, restored: own() === before, popover: menu.hasAttribute('popover') };
+            const restored = own() === before, popover = menu.hasAttribute('popover');
+            panel.scrollTop = 0; await frame();
+            let gone = 0;
+            NekoUI.floatMenu(menu, button, { onLost: () => { gone++; } });
+            await frame(); panel.remove(); await frame();
+            window.dispatchEvent(new Event('resize'));   // nothing is left listening
+            return { places, reached, lost: lost > 0, restored, popover, gone };
         }"""
     )
     fine = {"inside": True, "width": True, "clear": True}
-    assert seen == {"places": [fine, fine, fine], "reached": True, "lost": True, "restored": True, "popover": False}
+    assert seen == {"places": [fine] * 4, "reached": True, "lost": True, "restored": True, "popover": False, "gone": 1}

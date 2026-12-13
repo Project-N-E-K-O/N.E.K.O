@@ -734,11 +734,13 @@
             const rect = anchor.getBoundingClientRect();
             const below = window.innerHeight - rect.bottom - gap - edge;
             const above = rect.top - gap - edge;
+            const scrolled = menu.scrollTop;   // 放开高度量一下会把它顶回去：量完还原，别让正在选的那一项跳走
             if (opts.width !== 'own') menu.style.width = rect.width + 'px';
             menu.style.maxHeight = limit + 'px';
             const wanted = menu.offsetHeight;
             const up = below < wanted && above > below;
             menu.style.maxHeight = Math.max(0, Math.min(limit, up ? above : below)) + 'px';
+            menu.scrollTop = scrolled;
             menu.style.left = Math.max(edge, Math.min(rect.left, window.innerWidth - menu.offsetWidth - edge)) + 'px';
             menu.style.top = (up ? rect.top - gap - menu.offsetHeight : rect.bottom + gap) + 'px';
         };
@@ -752,13 +754,17 @@
             if (menu.isConnected) place();
             if ((!menu.isConnected || !anchorInSight()) && typeof opts.onLost === 'function') opts.onLost();
         };
-        place();
-        window.addEventListener('scroll', onMove, true);
-        window.addEventListener('resize', onMove);
+        // 按钮自己变高（多选选中的标签折行）也跟着挪；整块被页面拿掉了就自己收干净，不留监听
+        const watcher = typeof ResizeObserver !== 'function' ? null : new ResizeObserver(() => {
+            if (menu.isConnected && anchor.isConnected) { place(); return; }
+            stop();
+            if (typeof opts.onLost === 'function') opts.onLost();
+        });
         let stopped = false;
-        return () => {
+        const stop = () => {
             if (stopped) return;
             stopped = true;
+            if (watcher) watcher.disconnect();
             window.removeEventListener('scroll', onMove, true);
             window.removeEventListener('resize', onMove);
             if (menu.isConnected && menu.matches(':popover-open')) menu.hidePopover();
@@ -768,6 +774,11 @@
                 else menu.style.removeProperty(name);
             });
         };
+        place();
+        window.addEventListener('scroll', onMove, true);
+        window.addEventListener('resize', onMove);
+        if (watcher) watcher.observe(anchor);
+        return stop;
     }
 
     // ── 下拉单选 ────────────────────────────────────────────
