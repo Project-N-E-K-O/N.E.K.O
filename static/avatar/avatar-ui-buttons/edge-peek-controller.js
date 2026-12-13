@@ -27,6 +27,12 @@
     }
     function sync(state) {
         if (!state || !state.container) return;
+        const screenEdge = state.mode === 'drag-edge' || state.mode === 'live2d-edge-peek';
+        global.NekoCatArtInput?.setScreenEdgeAttached?.(state.button, screenEdge && state.phase === 'peeking');
+        if (state.locked && isWindowCat(state)) {
+            state.locked = false;
+            clearFade(state);
+        }
         state.container.classList.toggle('is-cat1-edge-peek-active', state.phase !== 'idle');
         state.container.classList.toggle('is-cat1-edge-peek-locked', state.locked === true);
         state.container.toggleAttribute('data-edge-peek-locked', state.locked === true);
@@ -58,6 +64,18 @@
         }
     }
     function cancel(button, options) { return clear(button, options); }
+    function releaseCat(button) {
+        const state = states.get(button);
+        if (state?.phase !== 'peeking') return false;
+        if (state.mode === 'drag-edge') {
+            if (typeof global._clearNekoIdleCat1EdgePeek === 'function') global._clearNekoIdleCat1EdgePeek(button);
+            else button.classList.remove(`is-cat1-edge-peek-${state.edge}`);
+        }
+        state.releaseAnchor?.();
+        global.NekoDesktopWindowInteractions?.releaseCat?.(button);
+        clear(button);
+        return true;
+    }
     function find(button) {
         pruneDetached();
         const exact = states.get(key(button));
@@ -87,7 +105,14 @@
             return !!(manager && (manager.isLocked === true || (manager.interaction && manager.interaction.isLocked === true)));
         });
     }
+    function isWindowCat(state) {
+        return (state?.mode === 'desktop-window' || state?.mode === 'top-edge')
+            && state.container?.getAttribute?.('data-neko-goodbye-idle-appearance') === 'cat';
+    }
+    function isCatOnWindowEdge(target) { return isWindowCat(find(target)); }
     function shouldBlockReturnBallDrag(button, container) {
+        if (isCatOnWindowEdge(button || container)) return false;
+        if (global.NekoCatArtInput?.canRedragDuringEdgeEntry?.(container || button)) return false;
         if (isModelEdgePeekLocked()) return true;
         if (button && isLocked(button)) return true;
         if (container && isLocked(container)) return true;
@@ -115,6 +140,7 @@
     function getActiveEdge(button) { const s=find(button); return s && s.phase !== 'idle' ? s.edge : null; }
     function nearArt(state, event) {
         if (!state || state.phase !== 'peeking' || !state.locked || !state.container) return false;
+        if (global.NekoCatArtInput?.canRedragDuringEdgeEntry?.(state.button)) return false;
         const art = state.container.querySelector('.neko-idle-return-art');
         if (!art || !art.getBoundingClientRect) return false;
         const r = art.getBoundingClientRect(); const x = event.clientX; const y = event.clientY; const m = 24;
@@ -148,7 +174,7 @@
     function onPointerDown(event) {
         const target = event && event.target;
         const button = target && target.closest ? target.closest('.neko-idle-return-btn') : null;
-        if (button && isLocked(button)) {
+        if (button && isLocked(button) && !global.NekoCatArtInput?.canRedragDuringEdgeEntry?.(button)) {
             // Preserve the browser's synthesized click for a stationary touch.
             // Stopping propagation is sufficient to keep drag handlers idle.
             if (event.type !== 'touchstart' && event.pointerType !== 'touch') event.preventDefault();
@@ -166,6 +192,6 @@
         global.document.addEventListener('mousedown', onPointerDown, true);
         global.document.addEventListener('touchstart', onPointerDown, { capture: true, passive: false });
     }
-    global.NekoEdgePeekController = Object.freeze({ begin, setPhase, applyLock, isActive, isLocked, isAnyLocked, isModelInputLocked, shouldBlockReturnBallDrag, getActiveMode, getActiveEdge, getDiagnostics, record: trace, cancel, clear });
+    global.NekoEdgePeekController = Object.freeze({ begin, setPhase, applyLock, isActive, isLocked, isAnyLocked, isModelInputLocked, isCatOnWindowEdge, shouldBlockReturnBallDrag, getActiveMode, getActiveEdge, getDiagnostics, record: trace, cancel, clear, releaseCat });
     global.addEventListener('neko-edge-peek-lock-changed', onLockChanged);
 })(typeof window !== 'undefined' ? window : null);

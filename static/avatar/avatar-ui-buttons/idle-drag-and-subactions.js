@@ -786,7 +786,8 @@ function _reclampNekoIdleCat1EdgePeekToViewport(containerOrButton) {
 }
 
 function _restoreNekoIdleCat1EdgePeekBeforeDrag(container) {
-    if (!container) return;
+    // Window-edge runners release their own anchor when the corresponding drag event arrives.
+    if (!container || window.NekoEdgePeekController?.isCatOnWindowEdge?.(container)) return;
     _clearNekoIdleCat1EdgePeek(container);
     if (!_isNekoIdleCat1EdgePeekEligible(container)) return;
     const w = container.offsetWidth || 64;
