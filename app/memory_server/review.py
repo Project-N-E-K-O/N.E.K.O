@@ -1238,6 +1238,10 @@ async def _on_compress_done(
         if deferred and trim_done.done():
             trim_error = trim_done.result()
             if trim_error is not None:
+                logger.info(
+                    "[CompressBackup] %s 摘要等待硬上限裁剪重试 (%s)",
+                    lanlan_name, type(trim_error).__name__,
+                )
                 raise trim_error
         return
     if deferred:
