@@ -791,7 +791,8 @@ async def test_stopping_connector_retries_a_refused_final_batch_during_drain(mon
     expected = ["MEMORY_WRITE_PENDING"]
     if final != "accepted":
         expected.append("MEMORY_WRITE_FAILED" if final == "refused" else "MEMORY_WRITE_UNKNOWN")
-    if final in {"retry_before_next", "retry_before_empty"}:
+    # An empty second settlement has no additional dialogue to lose.
+    if final == "retry_before_next":
         expected.append("MEMORY_WRITE_FAILED")
     assert [json.loads(message)["code"] for message in statuses] == expected
 
@@ -888,8 +889,8 @@ async def test_initial_settlement_does_not_retry_ambiguous_or_isolated_writes(co
     await asyncio.wait_for(done, 1)
     assert memory.endpoints() == [endpoint, "cache"]
     assert _texts(memory.posts[1][1]) == ["new", "reply"]
-    expected = "MEMORY_WRITE_FAILED" if endpoint == "cache" else "MEMORY_WRITE_UNKNOWN"
-    assert [json.loads(message)["code"] for message in statuses] == [expected]
+    expected = {"process": ["MEMORY_WRITE_UNKNOWN"], "settle": [], "cache": ["MEMORY_WRITE_FAILED"]}
+    assert [json.loads(message)["code"] for message in statuses] == expected[endpoint]
 
 
 @pytest.mark.asyncio
@@ -1120,21 +1121,34 @@ async def test_session_end_reports_only_unpersisted_history_without_resending_it
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("endpoint", ["process", "settle"])
+@pytest.mark.parametrize("source", ["tail", "cached", "undelivered"])
 @pytest.mark.parametrize(("failure", "expected"), [
     ((False, "invalid character", {"http_status": 400}), "MEMORY_WRITE_FAILED"),
     (httpx.ReadTimeout("write timed out"), "MEMORY_WRITE_UNKNOWN"),
 ])
-async def test_session_end_status_reports_write_failure(connector, failure, expected, endpoint):
+async def test_session_end_status_reports_only_writes_with_dialogue(connector, monkeypatch, failure, expected, source):
+    from main_logic import cross_server
+
+    warnings = []
+    monkeypatch.setattr(cross_server.logger, "warning", lambda msg, *a, **k: warnings.append(msg))
+    endpoint = "settle" if source == "cached" else "process"
     memory = _Memory(results={endpoint: failure})
+    if source == "undelivered":
+        memory.results["cache"] = httpx.ConnectError("offline")
     statuses = []
     queue, _ = connector(memory, status_callback=statuses.append)
-    if endpoint == "process":
+    if source == "tail":
         queue.put_nowait(_user("u1"))
+    else:
+        for item in _turn("u1", "a1"):
+            queue.put_nowait(item)
     queue.put_nowait({"type": "system", "data": "session end"})
 
-    await _until(lambda: len(statuses) == 1)
-    assert json.loads(statuses[0]) == {"code": expected}
+    assert await _flush_memory(queue)
+    assert memory.endpoints() == ([] if source == "tail" else ["cache"]) + [endpoint]
+    assert _texts(memory.posts[-1][1]) == {"tail": ["u1"], "cached": [], "undelivered": ["u1", "a1"]}[source]
+    assert any(f"session end 记忆写入失败 ({endpoint})" in warning for warning in warnings)
+    assert [json.loads(message)["code"] for message in statuses] == ([] if source == "cached" else [expected])
 
 
 @pytest.mark.asyncio
@@ -1184,7 +1198,7 @@ async def test_drain_timeout_reports_the_write_in_flight(monkeypatch, endpoint):
         with pytest.raises(asyncio.CancelledError):
             await asyncio.wait_for(task, 2)
     assert memory.endpoints() == [endpoint]
-    expected = [] if endpoint == "renew" else ["MEMORY_WRITE_UNKNOWN"]
+    expected = ["MEMORY_WRITE_UNKNOWN"] if endpoint in {"process", "cache"} else []
     assert [json.loads(message)["code"] for message in statuses] == expected
     # Only the language reset has a cleanup barrier queued behind the write.
     queued = int(endpoint == "cache")

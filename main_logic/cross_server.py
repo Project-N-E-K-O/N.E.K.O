@@ -1532,10 +1532,8 @@ async def run_sync_connector(
             else:
                 if ok or result.get("error_code") not in _MEMORY_PRE_ADMISSION_CODES:
                     return ok, detail, result
-        # A blocked /settle still carries the session's language and summary
-        # check. Only retries with actual messages can fail to save conversation
-        # text. An empty retry must not cast doubt on an earlier /cache.
-        deferred_writes.append(_DeferredMemoryWrite(endpoint, payload, options, on_failure if payload else None))
+        # An empty /settle still carries the session's language and summary check.
+        deferred_writes.append(_DeferredMemoryWrite(endpoint, payload, options, on_failure))
         steps = ["recent"] if any(write.payload for write in deferred_writes) else ["settle"]
         return True, "", {"status": "pending", "pending_steps": steps}
 
@@ -1691,6 +1689,9 @@ async def run_sync_connector(
             endpoint = "process" if payload else "settle"
         if endpoint is None:
             return
+        # Decide after folding in undelivered turns. An empty settlement
+        # cannot fail to save text already accepted by a previous /cache.
+        on_failure = _notify_session_write if payload else None
         try:
             ok, err_detail, result = await _post_settlement(
                 endpoint,
@@ -1699,25 +1700,22 @@ async def run_sync_connector(
                 language=language,
                 render_language=render_language,
                 summary_in_background=not is_context_reset_barrier,
-                on_failure=_notify_session_write,
+                on_failure=on_failure,
             )
         except Exception as e:
             ok, err_detail, result = False, f"{type(e).__name__}: {e}", e
         if not ok:
-            code = _memory_write_failure_code(result)
             logger.warning(f"[{lanlan_name}] session end 记忆写入失败 ({endpoint}): {err_detail}")
+            if on_failure:
+                on_failure(_memory_write_failure_code(result))
         elif result.get("status") == "pending":
             steps = result.get("pending_steps")
             logger.warning(f"[{lanlan_name}] session end 记忆等待补写 ({endpoint}): {steps}")
-            # The UI message specifically says the conversation is not on
-            # disk. Do not infer this from an index, signal or legacy reply.
-            if not isinstance(steps, list) or "recent" not in steps:
-                return
-            code = "MEMORY_WRITE_PENDING"
+            # An earlier turn may still be pending even on an empty settlement.
+            if isinstance(steps, list) and "recent" in steps:
+                _notify_session_write("MEMORY_WRITE_PENDING")
         else:
             logger.info(f"[{lanlan_name}] session end 记忆结算完成（{endpoint}），{len(payload)} 条消息")
-            return
-        _notify_session_write(code)
 
     memory_lane_task = asyncio.create_task(
         _run_memory_lane(),
