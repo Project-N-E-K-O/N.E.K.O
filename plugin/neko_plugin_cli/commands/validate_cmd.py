@@ -1970,6 +1970,9 @@ def _check_gitignore(path: Path, issues: list[tuple[str, str]], *, strict: bool)
 SYMLINK_ERROR = "plugin source must not contain symbolic links"
 # Root files the build copies even when its rules exclude them.
 _FORCED_BUILD_FILES = frozenset({LOCK_FILE_NAME, "pyproject.toml"})
+# Root files the build always reads and writes into the package's profile
+# (load_plugin_source / write_default_profile), whatever its rules say.
+_READ_BUILD_FILES = frozenset({"plugin.toml", "config.example.toml"})
 
 
 def _build_rules_or_defaults(pyproject_toml: dict[str, object] | None) -> BuildRuleSet:
@@ -2052,12 +2055,19 @@ def _check_symlink_tree(
                         link_rules = tree_rules if link_is_dir else rules
                         # The build copies uv.lock and pyproject.toml beside
                         # it whatever its rules say, when uv.lock is a file
-                        # (copy_plugin_runtime_files).
+                        # (copy_plugin_runtime_files), and always reads
+                        # plugin.toml and config.example.toml into the
+                        # package's profile.
                         forced = (
                             base == plugin_dir
-                            and name in _FORCED_BUILD_FILES
                             and not link_is_dir
-                            and (plugin_dir / LOCK_FILE_NAME).is_file()
+                            and (
+                                name in _READ_BUILD_FILES
+                                or (
+                                    name in _FORCED_BUILD_FILES
+                                    and (plugin_dir / LOCK_FILE_NAME).is_file()
+                                )
+                            )
                         )
                         if forced or not should_skip_path(
                             path.relative_to(plugin_dir), is_dir=link_is_dir, rules=link_rules

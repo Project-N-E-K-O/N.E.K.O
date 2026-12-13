@@ -3870,12 +3870,22 @@ def test_nested_plugin_skips_only_ignored_build_excluded_links(
         assert str(link.relative_to(plugin_dir)) in capsys.readouterr().err
 
 
-def test_nested_plugin_still_counts_an_ignored_excluded_uv_lock_link(
+@pytest.mark.parametrize(
+    ("name", "content"),
+    [
+        # The build copies uv.lock (and pyproject.toml) whatever its rules say.
+        ("uv.lock", "SECRET-OUTSIDE-BYTES\n"),
+        # The build writes config.example.toml into the package's profile.
+        ("config.example.toml", '[nested_demo]\napi_key = "SECRET-OUTSIDE-BYTES"\n'),
+    ],
+)
+def test_nested_plugin_still_counts_an_ignored_excluded_link_the_build_reads(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
+    name: str,
+    content: str,
 ) -> None:
-    # The build copies uv.lock (and pyproject.toml) whatever its rules say.
     if shutil.which("git") is None:
         pytest.skip("git is not available")
     root = tmp_path / "neko"
@@ -3885,22 +3895,22 @@ def test_nested_plugin_still_counts_an_ignored_excluded_uv_lock_link(
     plugin_dir = defaults.plugins_root / "nested_demo"
     assert neko_plugin_cli.main(["init", "nested_demo", "--output", str(plugin_dir)]) == 0
     with (plugin_dir / ".gitignore").open("a", encoding="utf-8") as gitignore:
-        gitignore.write("uv.lock\n")
+        gitignore.write(f"{name}\n")
     with (plugin_dir / "pyproject.toml").open("a", encoding="utf-8") as pyproject:
-        pyproject.write('\n[tool.neko.build]\nexclude_files = ["uv.lock"]\n')
+        pyproject.write(f'\n[tool.neko.build]\nexclude_files = ["{name}"]\n')
     _commit_all(plugin_dir)
-    outside = tmp_path / "outside.lock"
-    outside.write_text("SECRET-OUTSIDE-BYTES\n", encoding="utf-8")
+    outside = tmp_path / f"outside-{name}"
+    outside.write_text(content, encoding="utf-8")
     try:
-        (plugin_dir / "uv.lock").symlink_to(outside)
+        (plugin_dir / name).symlink_to(outside)
     except OSError:
         pytest.skip("symlinks are not available here")
     capsys.readouterr()
 
     assert neko_plugin_cli.main(["check", "nested_demo"]) == 0
-    assert "1 symbolic link(s) in gitignored paths (uv.lock)" in capsys.readouterr().out
+    assert f"1 symbolic link(s) in gitignored paths ({name})" in capsys.readouterr().out
     assert _release_check(plugin_dir, root / "target") == 1
-    assert "plugin source must not contain symbolic links: uv.lock\n" in capsys.readouterr().err
+    assert f"plugin source must not contain symbolic links: {name}\n" in capsys.readouterr().err
     assert not (root / "target/nested_demo.neko-plugin").exists()
 
 
