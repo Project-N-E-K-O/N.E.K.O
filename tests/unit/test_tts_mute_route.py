@@ -225,7 +225,9 @@ def test_mute_saved_during_final_character_read_suppresses_ambient_clip(env, mon
     resume = threading.Event()
 
     def load_characters():
-        if picked.is_set():
+        # Only pause the clip's first read after pick. Once reading is set,
+        # /core_api must be free to load characters for its voice check.
+        if picked.is_set() and not reading.is_set():
             reading.set()
             assert resume.wait(5)
         return {"当前猫娘": "Test"}
