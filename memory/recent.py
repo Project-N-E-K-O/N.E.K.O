@@ -2887,6 +2887,10 @@ class CompressedRecentHistoryManager:
                 raise RecentSummaryPendingError(SummaryRetry(
                     admission_generation, len(history), span_fingerprint(history), retry_cutoff,
                 )) from e
+            # Foreground settlement also has to distinguish refusal at the
+            # append lock from a failed splice after the text was saved.
+            if not persisted and isinstance(e, recent_file.RecentLockDirectoryError):
+                raise
             if isinstance(e, (MaintenanceModeError, RecentHistoryCapacityError)):
                 raise
             logger.error(f"[RecentHistory] 更新历史记录时出错: {e}", exc_info=True)

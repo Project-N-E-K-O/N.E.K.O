@@ -252,6 +252,49 @@ async def test_recent_lock_refusal_replays_once_after_recovery(tmp_path, monkeyp
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("endpoint", ["process", "renew", "settle"])
+@pytest.mark.parametrize("failure", ["initial", "splice"])
+async def test_foreground_lock_refusal_only_precedes_append(tmp_path, monkeypatch, endpoint, failure):
+    from app import memory_server
+    from app.memory_server import runtime
+    from main_logic import cross_server
+    from tests.unit.test_settle_summary_preemption import _read_recent
+    from utils import recent_file
+    from utils.cloudsave_runtime import fence
+    from utils.llm_client import SystemMessage
+
+    monkeypatch.setattr(fence, "get_root_mode", lambda _: fence.ROOT_MODE_NORMAL)
+    async with _memory_routes(tmp_path, monkeypatch) as manager:
+        original = _read_recent(manager, "Lan")
+        manager.compress_threshold = 3
+        manager.compress_history = AsyncMock(return_value=(SystemMessage("memo"), "memo"))
+        batch = [] if endpoint == "settle" else [{"role": "user", "content": "once"}]
+        lock = recent_file.recent_file_lock(manager.log_file_path["Lan"])
+        acquire = lock._acquire_file
+        attempts = 0
+
+        def fail_once(timeout):
+            nonlocal attempts
+            attempts += 1
+            if attempts == (1 if failure == "initial" else 2):
+                raise PermissionError("private lock path")
+            return acquire(timeout)
+
+        with patch.object(lock, "_acquire_file", fail_once):
+            ok, _, result = await cross_server._post_memory_server(endpoint, "Lan", batch, timeout_s=3)
+        saved = _read_recent(manager, "Lan")
+        if failure == "initial":
+            assert not ok and result["error_code"] == "recent_lock_unavailable"
+            assert saved == original
+            runtime.time_manager.astore_conversation_strict.assert_not_awaited()
+            memory_server.post_turn._spawn_outbox_post_turn_signals.assert_not_awaited()
+        else:
+            assert attempts == 2 and ok and "error_code" not in result
+            assert [m.content for m in saved[len(original):]] == (["once"] if batch else [])
+            assert memory_server.post_turn._spawn_outbox_post_turn_signals.await_count == int(bool(batch))
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("failure", ["fence", "after_append", "late_lock", "read_timeout"])
 async def test_cache_maintenance_retries_only_before_admission(tmp_path, monkeypatch, connector, failure):
     from app import memory_server
