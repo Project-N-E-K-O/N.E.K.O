@@ -811,7 +811,6 @@
         ['proactivePersonalChatEnabled', 'settings.toggles.proactivePersonalChat', '个人动态'],
         ['proactiveMusicEnabled', 'settings.toggles.proactiveMusicChat', '音乐推荐'],
         ['proactiveMemeEnabled', 'settings.toggles.proactiveMemeChat', '表情包分享'],
-        ['proactiveMiniGameInviteEnabled', 'settings.toggles.proactiveMiniGameInviteChat', '小游戏邀请'],
         ['proactiveTheaterInviteEnabled', 'settings.toggles.proactiveTheaterInviteChat', '小剧场']
     ];
 

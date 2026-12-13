@@ -521,7 +521,7 @@ def test_changed_settings_change_the_proactive_request_as_the_page_builds_it():
     features = _features(backend, enabled_modes=("video", "music", "meme"), base_interval_seconds=20.0)
     assert features.proactive_request() == {
         "enabled_modes": ["video", "music", "meme"], "base_interval_seconds": 20.0, "is_music_occupied": False,
-        "mini_game_invite_enabled": True, "theater_invite_enabled": True, "vision_chat_enabled": True,
+        "theater_invite_enabled": True, "vision_chat_enabled": True,
         "vision_interval_seconds": 10.0,
     }
 
@@ -548,15 +548,14 @@ def test_the_screen_chat_switch_goes_with_the_request_and_alone_needs_screen_acc
     _run(features.read_settings(DAY1_MORNING))
     assert features.proactive_request()["vision_chat_enabled"] is False
     # Chat about the screen the only thing on: a request only when the page may look at the screen.
-    backend.settings = {"proactiveVideoChatEnabled": False, "proactiveMiniGameInviteEnabled": False,
-                        "proactiveTheaterInviteEnabled": False}
+    backend.settings = {"proactiveVideoChatEnabled": False, "proactiveTheaterInviteEnabled": False}
     _run(features.read_settings(DAY1_MORNING))
     assert features.proactive_request() is None
     assert features.proactive_held_until(DAY1_MORNING) == float("inf")
     features.page.vision_enabled = True
     assert features.proactive_request() == {
         "enabled_modes": [], "base_interval_seconds": 15.0, "is_music_occupied": False,
-        "mini_game_invite_enabled": False, "theater_invite_enabled": False, "vision_chat_enabled": True,
+        "theater_invite_enabled": False, "vision_chat_enabled": True,
         "vision_interval_seconds": 10.0,
     }
     backend.settings = {**backend.settings, "proactiveVisionChatEnabled": False}
@@ -1141,7 +1140,7 @@ def test_a_song_the_server_had_decided_otherwise_is_put_down_as_that_and_takes_n
 def test_with_music_the_only_mode_the_hold_ends_when_the_song_would_and_settings_off_hold_for_good():
     backend = Backend()
     features = _features(backend, enabled_modes=("music",))
-    backend.settings = {"proactiveMiniGameInviteEnabled": False, "proactiveTheaterInviteEnabled": False}
+    backend.settings = {"proactiveTheaterInviteEnabled": False}
     _run(features.read_settings(DAY1_MORNING))
     shown = _run(features.on_proactive_answer({**ANSWER, "proactive_recommendations": []}, DAY1_MORNING))
     # A card counting down: held until its ten seconds are up.
@@ -1270,7 +1269,7 @@ def test_links_the_page_would_not_open_and_blank_titles():
 def test_a_song_card_counts_as_music_taken_until_it_expires_and_a_song_plays_only_on_a_grant():
     backend = Backend()
     features = _features(backend, enabled_modes=("music",))
-    backend.settings = {"proactiveMiniGameInviteEnabled": False, "proactiveTheaterInviteEnabled": False}
+    backend.settings = {"proactiveTheaterInviteEnabled": False}
     _run(features.read_settings(DAY1_MORNING))
     expires = DAY1_MORNING + 1800
     answer = {**ANSWER, "proactive_recommendations": [],

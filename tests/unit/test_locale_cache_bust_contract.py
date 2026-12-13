@@ -66,6 +66,8 @@ LOCALE_VERSION_PATTERN = re.compile(r"^\d{4}-\d{2}-\d{2}-[a-z0-9][a-z0-9._-]*$")
 # When incrementing LOCALE_VERSION, append old value here.
 RETIRED_LOCALE_VERSIONS = frozenset(
     {
+        "2026-12-13-memory-recovery-cleanup",
+        "2026-12-13-remove-minigame-proactive-toggle",
         "2026-12-13-chat-bar-memory-recovery",
         "2026-12-13-memory-browser-write-merge",
         "2026-12-13-chat-bar-play-watch",
@@ -885,7 +887,7 @@ RETIRED_LOCALE_VERSIONS = frozenset(
 #
 # Arrays expand by index too, so appending badminton.lines.* dialogue also fails:
 # stale caches yield undefined, equivalent to missing keys.
-LOCALE_KEY_SIGNATURE = "510afb1d0aa3342f8aa7da25bef75600118d1b64616e43e76a16d96530494c01"
+LOCALE_KEY_SIGNATURE = "9fc0bb24b8d315ff24909e064549dfc6e5f94a36410caf5953ffb0f6cb11dd10"
 
 
 _BUMP_INSTRUCTIONS = (

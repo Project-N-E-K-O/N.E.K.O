@@ -36,7 +36,6 @@ PET_PREFS = {
     "proactivePersonalChatEnabled": False,
     "proactiveMusicEnabled": True,
     "proactiveMemeEnabled": True,
-    "proactiveMiniGameInviteEnabled": True,
     "proactiveTheaterInviteEnabled": True,
     "allowInterrupt": True,
     "mergeMessagesEnabled": False,
