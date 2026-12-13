@@ -382,12 +382,12 @@
             else stop();
         }
 
-        function grabCat() {
+        function grabCat(currentSprite) {
             if (stage !== 'approaching' || !container.isConnected) return false;
             snapshot = document.createElement('canvas');
             snapshot.width = sprite.width;
             snapshot.height = sprite.height;
-            snapshot.getContext('2d').drawImage(sprite, 0, 0);
+            snapshot.getContext('2d').drawImage(currentSprite, 0, 0, sprite.width, sprite.height);
             startStage('lifting');
             container.setAttribute(lifting, '');
             draw();

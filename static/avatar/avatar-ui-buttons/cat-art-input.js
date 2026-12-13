@@ -177,10 +177,16 @@
         }
         if (interrupted) endHover();
 
-        const layer = hover && containsPaintedPixel(hover.layer, point)
-            ? hover.layer
+        const hoverLayer = hover?.layer;
+        const drift = hover && Math.hypot(x - hover.x, y - hover.y);
+        // A replacement may briefly have no pixels to sample. Keep the current dwell
+        // while the pointer is still, and require a painted hit before grabbing.
+        const keepHover = hoverLayer && (containsPaintedPixel(hoverLayer, point)
+            || (drift <= maxHoverDrift && overlays.get(hoverLayer)?.maskPending && !pixelRaster(hoverLayer)));
+        const layer = keepHover
+            ? hoverLayer
             : [...document.querySelectorAll(`.neko-idle-return-hit-area[${hoverRequired}]`)]
-                .find(candidate => candidate !== hover?.layer && !overlays.get(candidate)?.cancelLift
+                .find(candidate => candidate !== hoverLayer && !overlays.get(candidate)?.cancelLift
                     && containsPaintedPixel(candidate, point));
         if (!layer) {
             endHover();
@@ -193,7 +199,7 @@
             if (!moved) return;
             hover = { layer, x, y, since: now };
             restart = true;
-        } else if (Math.hypot(x - hover.x, y - hover.y) > maxHoverDrift) {
+        } else if (drift > maxHoverDrift) {
             Object.assign(hover, { x, y, since: now });
             restart = true;
         }
@@ -204,7 +210,9 @@
         entry.sampleTimer = setTimeout(() => {
             if (hover === entry) endHover();
         }, maxSampleGapMs);
-        if (now - entry.since >= hoverDelayMs && reach?.grabCat()) {
+        if (!reach || now - entry.since < hoverDelayMs) return;
+        const raster = pixelRaster(layer, point);
+        if (raster && reach.grabCat(raster.frame.canvas)) {
             const overlay = overlays.get(layer);
             overlay.reach = null;
             overlay.cancelLift = reach.stop;
@@ -243,7 +251,7 @@
         return rects;
     }
 
-    function createFrame(art, layer, syncMask) {
+    function createFrame(art, layer, onFrameChange) {
         const surface = document.createElement('div');
         surface.className = 'neko-cat-art-frame';
         const canvas = document.createElement('canvas');
@@ -276,13 +284,16 @@
         shape.addEventListener('touchend', finishTouch, { passive: true });
         shape.addEventListener('touchcancel', finishTouch, { passive: true });
 
-        function restoreImage() {
+        function clearFrame() {
             canvas.style.visibility = 'hidden';
             shape.removeAttribute('d');
             frame.revision = 0;
             art.removeAttribute('data-neko-cat-frame-rendered');
-            syncMask();
-            changed();
+        }
+
+        function restoreImage() {
+            clearFrame();
+            onFrameChange(frame);
         }
 
         function paint(source, width, height) {
@@ -302,8 +313,7 @@
             if (shape.getAttribute('d') !== path) {
                 shape.setAttribute('d', path);
                 frame.revision++;
-                syncMask();
-                changed();
+                onFrameChange(frame);
             }
             art.setAttribute('data-neko-cat-frame-rendered', '');
         }
@@ -387,7 +397,7 @@
             clearTimeout(timer);
             decoder?.close();
             decoder = null;
-            restoreImage();
+            clearFrame();
             // Touch events keep their original target until the gesture ends.
             if (touchActive) surface.hidden = true;
             else surface.remove();
@@ -438,17 +448,30 @@
             && matchMedia('(any-pointer: fine)').matches;
         const overlay = { frames, raster: null, dwellSupported };
         let images = [];
-        function syncMask() {
-            const ready = images.length > 0 && images.every(art => {
+        function onFrameChange(frame) {
+            if (frames.get(frame.art) === frame) syncMask(true);
+        }
+
+        function syncMask(geometryChanged = false) {
+            const usable = images.length > 0 && images.every(art => {
                 const frame = frames.get(art);
-                return frame?.revision && art.src === frame.url;
+                return !art.complete || (frame?.revision && art.src === frame.url);
             });
-            if (overlay.hasMask === ready) return;
-            overlay.hasMask = ready;
-            overlay.raster = null;
-            container.toggleAttribute(maskReady, ready);
-            if (!ready && hover?.layer === layer && !hover.edgeEntry) endHover();
-            changed();
+            const loading = images.some(art => !art.complete);
+            const pending = usable && loading && overlay.hasMask === true;
+            const masked = usable && (!loading || pending);
+            const maskChanged = overlay.hasMask !== masked;
+            const pendingChanged = overlay.maskPending !== pending;
+            overlay.maskPending = pending;
+            if (maskChanged) {
+                overlay.hasMask = masked;
+                container.toggleAttribute(maskReady, masked);
+                if (!masked && hover?.layer === layer && !hover.edgeEntry) endHover();
+            }
+            if (maskChanged || pendingChanged || geometryChanged) {
+                overlay.raster = null;
+                changed();
+            }
         }
         overlays.set(layer, overlay);
         container.setAttribute('data-neko-cat-art-input', '');
@@ -485,22 +508,27 @@
             }
             if (active) beginEdgeEntryGrace(layer, overlay);
             images = active ? [...button.querySelectorAll('img.neko-idle-return-art')] : [];
+            let removedFrame = false;
             for (const [art, frame] of frames) {
-                if (!images.includes(art) || frame.url !== art.src || !art.complete) {
+                // The browser can keep displaying currentSrc while a new src loads.
+                const visibleUrl = art.complete ? art.src : art.currentSrc;
+                if (!images.includes(art) || frame.url !== visibleUrl) {
                     frame.dispose();
                     resize.unobserve(art);
                     frames.delete(art);
+                    removedFrame = true;
                 }
             }
             for (const art of images) {
-                if (!art.complete || !art.naturalWidth) continue;
-                if (!frames.has(art)) {
-                    frames.set(art, createFrame(art, layer, syncMask));
+                let frame = frames.get(art);
+                if (!frame && art.complete && art.naturalWidth) {
+                    frame = createFrame(art, layer, onFrameChange);
+                    frames.set(art, frame);
                     resize.observe(art);
                 }
-                syncPlacement(frames.get(art));
+                if (frame) syncPlacement(frame);
             }
-            syncMask();
+            syncMask(removedFrame);
             if (!button.isConnected) {
                 observer.disconnect();
                 resize.disconnect();
@@ -514,6 +542,7 @@
             subtree: true,
         });
         button.addEventListener('load', schedule, true);
+        button.addEventListener('error', schedule, true);
         resize.observe(button);
         schedule();
     }

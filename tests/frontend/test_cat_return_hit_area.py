@@ -506,6 +506,81 @@ def test_freshly_docked_cat_can_be_grabbed_again_before_hover_is_required(page: 
     assert page.evaluate("[catAt(112, 150), nativeCatAt(112, 150), dragBlocked()]") == [False, False, True]
 
 
+@pytest.mark.parametrize("replacement", ["cached", "loading", "failure", "transparent"])
+def test_screen_edge_hover_tracks_cat_art_replacement(page: Page, replacement: str) -> None:
+    before = Image.new("RGBA", (100, 100))
+    after = Image.new("RGBA", (100, 100))
+    ImageDraw.Draw(before).rectangle((10, 10, 60, 80), fill="red")
+    left = 45 if replacement == "transparent" else 15
+    ImageDraw.Draw(after).rectangle((left, 10, 80, 80), fill="blue")
+    page.clock.install()
+    _mount(page, _image_url([before], "PNG"), dwell=True)
+    page.add_script_tag(path=str(EDGE_CONTROLLER_JS))
+    after_url = _image_url([after], "PNG")
+    delayed = replacement in ("loading", "failure")
+    pending = []
+    if delayed:
+        _, encoded = after_url.split(",", 1)
+        png = base64.b64decode(encoded)
+        after_url = "http://localhost/replacement-cat.png"
+        page.route(after_url, lambda route: pending.append(route))
+    else:
+        page.evaluate("""async url => {
+            const image = new Image();
+            image.src = url;
+            await image.decode();
+        }""", after_url)
+
+    page.clock.pause_at(page.evaluate("Date.now() + 100"))
+    page.evaluate("""() => {
+        const container = document.querySelector('#cat');
+        const button = container.querySelector('.neko-idle-return-btn');
+        const layer = button.querySelector('.neko-idle-return-hit-area');
+        const input = window.NekoCatArtInput;
+        window.NekoEdgePeekController.begin({button, container, mode: 'drag-edge', phase: 'peeking', edge: 'left'});
+        window.sampleCat = (x = 130) => input.sampleDesktopPointer({x, y: 150});
+        window.catIsPassingInputThrough = () => !catAt(130, 150) && !nativeCatAt(130, 150)
+            && !input.allowsPointerInput(layer);
+        window.catIsLifting = () => container.hasAttribute('data-neko-cat-lifting');
+    }""")
+    page.clock.run_for(2100)
+    page.evaluate("sampleCat(1); sampleCat(); window.approachingHand = document.querySelector('.neko-cat-edge-lift')")
+    assert page.evaluate("!!approachingHand && catIsPassingInputThrough()")
+    page.clock.run_for(125)
+    page.evaluate("sampleCat()")
+    art = page.locator(".neko-idle-return-art")
+    if delayed:
+        with page.expect_request(after_url):
+            art.evaluate("(art, url) => { art.src = url; }", after_url)
+        page.clock.run_for(75)
+        assert art.evaluate("art => !art.complete")
+        assert page.evaluate("catIsPassingInputThrough()")
+        page.evaluate("sampleCat()")
+        if replacement == "failure":
+            pending[0].abort()
+            art.evaluate("art => art.decode().catch(() => {})")
+            page.clock.run_for(200)
+            assert page.evaluate("catAt(130, 150) && !approachingHand.isConnected && !catIsLifting()")
+            return
+        pending[0].fulfill(content_type="image/png", body=png)
+        page.route(after_url, lambda route: route.fulfill(content_type="image/png", body=png))
+    else:
+        art.evaluate("(art, url) => { art.src = url; }", after_url)
+        page.clock.run_for(75)
+    art.evaluate("art => art.decode()")
+    page.clock.run_for(50)
+    assert page.evaluate("approachingHand.isConnected && catIsPassingInputThrough()")
+    page.evaluate("sampleCat()")
+    page.clock.run_for(125)
+    page.evaluate("sampleCat()")
+    page.clock.run_for(124)
+    page.evaluate("sampleCat()")
+    assert page.evaluate("!catIsLifting() && catIsPassingInputThrough()")
+    page.clock.run_for(1)
+    page.evaluate("sampleCat()")
+    assert page.evaluate("catIsLifting() && approachingHand.isConnected") is (replacement != "transparent")
+
+
 @pytest.mark.parametrize("format", ["GIF", "WEBP"])
 def test_animation_hit_area_comes_from_the_frame_being_drawn(page: Page, format: str) -> None:
     left = Image.new("RGBA", (20, 20), (0, 0, 0, 0))
