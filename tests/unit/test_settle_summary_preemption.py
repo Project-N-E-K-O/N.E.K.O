@@ -1560,6 +1560,59 @@ async def test_hot_summary_retry_does_not_capture_a_replacement_tail(tmp_path, r
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("retirement", ["deleted", "already-reused", "reused", "new-settlement"])
+async def test_hot_summary_loses_only_the_retired_boundary(tmp_path, runtime, monkeypatch, retirement):
+    from app.memory_server import routes
+    from utils import recent_file
+
+    name = "Neko"
+    (tmp_path / name).mkdir()
+    manager = _make_manager(tmp_path / name)
+    path = manager.log_file_path[name]
+    saved = _read_recent(manager)
+    monkeypatch.setattr(runtime, "recent_history_manager", manager)
+    monkeypatch.setattr(runtime, "_config_manager", SimpleNamespace(memory_dir=tmp_path))
+    monkeypatch.setattr(routes, "_published_locale_identities", {})
+    monkeypatch.setattr(routes, "_new_dialog", AsyncMock(return_value="unsafe"))
+    monkeypatch.setattr(recent_file, "_DELETED", set())
+    monkeypatch.setattr(recent_file, "_GENERATIONS", {})
+    pending = routes._PendingHotSummary("old", "en", True, routes._locale_identity(name))
+    monkeypatch.setattr(routes, "_pending_hot_summaries", {name: pending})
+    load = manager._config_manager.aget_character_data
+
+    async def retire_after_admission():
+        # The operation has captured the generation but has not taken the file lock yet.
+        if retirement == "deleted":
+            recent_file.mark_recent_deleted([path])
+        else:
+            recent_file.activate_recent_paths([path])
+            if retirement == "new-settlement":
+                routes._replace_locale_identity(name)
+                routes._pending_hot_summaries[name] = pending._replace(
+                    boundary_id="fresh", identity=routes._locale_identity(name),
+                )
+        return await load()
+
+    manager._config_manager.aget_character_data = AsyncMock(side_effect=retire_after_admission)
+    if retirement == "already-reused":
+        recent_file.activate_recent_paths([path])
+    async with runtime._get_settle_lock(name):
+        readers = asyncio.gather(*(routes.new_dialog(name, wait_summary=True, until="old") for _ in range(2)))
+        await asyncio.sleep(0)  # Both readers captured the original settlement.
+    for response in await asyncio.wait_for(readers, 2):
+        assert response.status_code == 410
+        assert json.loads(response.body) == {"error_code": "summary_boundary_lost", "boundary_id": "old"}
+    if retirement == "new-settlement":
+        current = routes._pending_hot_summaries[name]
+        assert current.boundary_id == "fresh" and not current.lost
+    else:
+        assert routes._pending_hot_summaries[name].lost
+    assert manager._config_manager.aget_character_data.await_count == int(retirement != "already-reused")
+    routes._new_dialog.assert_not_awaited()
+    assert _read_recent(manager) == saved
+
+
+@pytest.mark.asyncio
 async def test_hot_new_dialog_waits_without_cancelling_shared_summary(runtime, monkeypatch):
     from app.memory_server import review, routes
 

@@ -2568,17 +2568,25 @@ def _capture_dialog_locale_admission(name: str) -> _DialogLocaleAdmission:
 
 async def _resume_hot_summary(name: str, boundary_id: str) -> Literal["ready", "pending", "lost"]:
     """Finish an accepted settlement without replaying its messages, index or signals."""
+    from utils.recent_file import RecentFileDeletedError
+
     pending = _pending_hot_summaries.get(name)
     if pending is None or pending.boundary_id != boundary_id:
         return "ready"
+
+    def retire_boundary() -> Literal["lost"]:
+        # Concurrent readers and a lost HTTP response need the same outcome.
+        # Never retire work published for a replacement character.
+        if _pending_hot_summaries.get(name) is pending:
+            _pending_hot_summaries[name] = pending._replace(lost=True)
+        return "lost"
+
     async with runtime._get_settle_lock(name):
         current = _pending_hot_summaries.get(name)
-        if pending.identity != _locale_identity(name):
-            if current is pending:
-                _pending_hot_summaries.pop(name, None)
-            return "pending"
         if current and current.boundary_id == boundary_id and current.lost:
             return "lost"
+        if pending.identity != _locale_identity(name):
+            return retire_boundary()
         if current is not pending:
             return "ready" if current is None else "pending"  # A concurrent reader may have registered it.
         try:
@@ -2588,13 +2596,8 @@ async def _resume_hot_summary(name: str, boundary_id: str) -> Literal["ready", "
                     resume_boundary_id=boundary_id,
                     on_compress_done=partial(review._on_compress_done, deferred=True),
                 )
-        except RecentSummaryBoundaryLostError:
-            if _pending_hot_summaries.get(name) is not pending:
-                return "pending"
-            # A lost HTTP response or a concurrent reader must see the same
-            # outcome until the next settlement replaces this character's ID.
-            _pending_hot_summaries[name] = pending._replace(lost=True)
-            return "lost"
+        except (RecentSummaryBoundaryLostError, RecentFileDeletedError):
+            return retire_boundary()
         except (OSError, MaintenanceModeError) as exc:
             logger.info("[MemoryServer] %s 热切换摘要仍待补写: %s", name, type(exc).__name__)
             return "pending"
