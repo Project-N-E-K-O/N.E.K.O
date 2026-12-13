@@ -1379,6 +1379,10 @@ class RecentHistoryPendingError(OSError):
     """The batch passed admission and is queued for the next recent-file write."""
 
 
+class RecentHistoryCorruptError(OSError):
+    """A strict reader obtained the complete file but could not decode its history."""
+
+
 class RecentSummaryBoundaryLostError(OSError):
     """A readable, persisted history no longer identifies the accepted prefix."""
 
@@ -1832,7 +1836,7 @@ class CompressedRecentHistoryManager:
         except Exception as reset_error:
             logger.error(f"[RecentHistory] 重置 {lanlan_name} 的历史记录文件失败: {reset_error}", exc_info=True)
 
-    def _backup_corrupt_append_unlocked(self, file_path, lanlan_name, pending, invalid_text) -> bool:
+    def _backup_corrupt_append_unlocked(self, file_path, lanlan_name, pending, invalid_bytes) -> bool:
         """Allow a stalled boundary to flush only after preserving this exact revision."""
         from utils.character_memory import is_character_write_fenced
 
@@ -1840,7 +1844,7 @@ class CompressedRecentHistoryManager:
         if not revision:
             pending.corrupt_appends = 0
             return False
-        identity = revision, hashlib.sha256(invalid_text.encode()).hexdigest()
+        identity = revision, hashlib.sha256(invalid_bytes).hexdigest()
         if identity != pending.corrupt_revision:
             pending.corrupt_revision = identity
             pending.corrupt_appends = 0
@@ -1850,7 +1854,7 @@ class CompressedRecentHistoryManager:
         target = f"memory/{lanlan_name}/recent.json"
         try:
             assert_cloudsave_writable(self._config_manager, operation="save", target=target)
-            if not recent_file.backup_corrupt_recent_unlocked(file_path, invalid_text):
+            if not recent_file.backup_corrupt_recent_unlocked(file_path, invalid_bytes):
                 return False
             assert_cloudsave_writable(self._config_manager, operation="save", target=target)
             return _disk_revision(file_path) == revision and not is_character_write_fenced(lanlan_name)
@@ -1859,10 +1863,12 @@ class CompressedRecentHistoryManager:
             return False
 
     def _load_history_unlocked(
-        self, file_path, lanlan_name, *, require_readable=False, pending_append=None,
+        self, file_path, lanlan_name, *, require_readable=False, preserve_invalid=False, pending_append=None,
     ) -> tuple[str, list]:
         """Read and parse the recent file. The caller MUST already hold the file lock.
 
+        Strict readers raise RecentHistoryCorruptError on malformed content.
+        Writers preserving a boundary receive the usual unreadable status.
         Returns ``(status, history)``:
           ``(RECENT_READ_OK, [...])``       parsed successfully;
           ``(RECENT_READ_MISSING, [])``     the file is absent, or an ordinary
@@ -1873,25 +1879,34 @@ class CompressedRecentHistoryManager:
           ``(_RECENT_READ_BACKED_UP, [])``  an ordinary append may now flush its
               pending batch in one atomic write, without an intermediate reset.
         """
-        def invalid(reason):
+        def invalid(reason, *, reset=True):
             if require_readable:
+                raise RecentHistoryCorruptError("Cannot verify recent history on disk") from None
+            if preserve_invalid:
                 return (RECENT_READ_UNREADABLE, [])
             pending = pending_append if pending_append is not None else recent_file.get_recent_pending_unlocked(file_path)
             if pending.replaces_boundary:
                 if pending_append is not None and self._backup_corrupt_append_unlocked(
-                    file_path, lanlan_name, pending, raw_content,
+                    file_path, lanlan_name, pending, raw_bytes,
                 ):
                     return (_RECENT_READ_BACKED_UP, [])
+                return (RECENT_READ_UNREADABLE, [])
+            if not reset:
+                # Preserve the ordinary read policy for previously unreadable formats.
                 return (RECENT_READ_UNREADABLE, [])
             self._reset_history_file_unlocked(file_path, lanlan_name, reason)
             return (RECENT_READ_MISSING, [])
 
         try:
             try:
-                raw_content = recent_file.read_recent_text_unlocked(file_path)
+                raw_bytes = recent_file.read_recent_text_unlocked(file_path, encoding=None)
             except FileNotFoundError:
                 return (RECENT_READ_MISSING, [])
 
+            try:
+                raw_content = raw_bytes.decode("utf-8")
+            except UnicodeDecodeError:
+                return invalid("UTF-8 解码失败", reset=False)
             if not raw_content.strip():
                 return invalid("文件为空")
 
@@ -1899,15 +1914,20 @@ class CompressedRecentHistoryManager:
             if not isinstance(file_content, list):
                 return invalid("JSON 根节点不是列表")
 
-            return (RECENT_READ_OK, messages_from_dict(file_content))
-        except json.JSONDecodeError as e:
-            # Same as before refactor: MaintenanceModeError raised by reset in this handler
-            # propagates directly (except Exception below is a sibling branch and cannot catch it).
-            return invalid(f"JSON 解析失败: {e}")
+            try:
+                return (RECENT_READ_OK, messages_from_dict(file_content))
+            except (TypeError, ValueError, KeyError):
+                return invalid("消息格式无效", reset=False)
+        except json.JSONDecodeError:
+            # Keep the existing reset fence contract. Syntax errors propagate
+            # a blocked reset; empty and non-list reads retain the pending tail.
+            return invalid("JSON 解析失败")
+        except RecentHistoryCorruptError:
+            raise
         except Exception as e:
             if pending_append is not None:
                 pending_append.corrupt_appends = 0
-            logger.warning(f"读取 {lanlan_name} 的历史记录文件失败: {e}，本轮视为读不到（不覆盖）")
+            logger.warning(f"读取 {lanlan_name} 的历史记录文件失败: {type(e).__name__}，本轮视为读不到（不覆盖）")
             return (RECENT_READ_UNREADABLE, [])
 
     def _cache_history_view(
@@ -1989,7 +2009,7 @@ class CompressedRecentHistoryManager:
         with recent_file.recent_file_access(
             file_path, expected_generation=expected_generation,
         ) as file_path:
-            status, current = self._load_history_unlocked(file_path, lanlan_name, require_readable=True)
+            status, current = self._load_history_unlocked(file_path, lanlan_name, preserve_invalid=True)
             if status == RECENT_READ_UNREADABLE:
                 return 'failed'
             pending = recent_file.get_recent_pending_unlocked(file_path)
@@ -2168,7 +2188,7 @@ class CompressedRecentHistoryManager:
         ) as file_path:
             pending = recent_file.get_recent_pending_unlocked(file_path)
             status, history = self._load_history_unlocked(
-                file_path, lanlan_name, require_readable=bool(boundary_id or resume_boundary_id),
+                file_path, lanlan_name, preserve_invalid=bool(boundary_id or resume_boundary_id),
                 pending_append=pending if new_messages else None,
             )
             pending.extend(new_messages)

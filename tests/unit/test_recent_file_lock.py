@@ -1008,7 +1008,7 @@ def test_strict_history_preserves_invalid_disk_for_boundary_retry(tmp_path, monk
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("damage", [b"{broken\r\n", b"", b"  ", b"{}"])
+@pytest.mark.parametrize("damage", [b"{broken\r\n", b"", b"  ", b"{}", b"[null]", b"[\xff]\r\n"])
 @pytest.mark.parametrize("empty", [True, False])
 async def test_pending_boundary_recovers_only_on_repeated_corrupt_appends(tmp_path, damage, empty):
     from memory.recent import RecentHistoryPendingError, RecentSummaryBoundaryLostError
@@ -1099,6 +1099,60 @@ async def test_corrupt_boundary_recovery_preserves_original_and_queue_on_failure
     assert [m.content for m in _read_disk(path)] == list("012345")
     [backup] = tmp_path.glob("recent.json.corrupt.*")
     assert backup.read_bytes() == original
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("damage", [b"{broken", b"  ", b"{}", b"[null]", b"[\xff]\r\n"])
+async def test_strict_read_distinguishes_corruption_from_io_failure(tmp_path, monkeypatch, damage):
+    from memory.recent import RecentHistoryCorruptError
+
+    mgr, name, path = _make_manager(tmp_path)
+    Path(path).write_bytes(damage)
+    with pytest.raises(RecentHistoryCorruptError, match="Cannot verify recent history on disk"):
+        await mgr.aget_recent_history(name, require_readable=True)
+
+    def denied(*args, **kwargs):
+        raise PermissionError("sharing violation")
+
+    monkeypatch.setattr(recent_file, "read_recent_text_unlocked", denied)
+    with pytest.raises(OSError, match="Cannot verify recent history on disk") as exc:
+        await mgr.aget_recent_history(name, require_readable=True)
+    assert not isinstance(exc.value, RecentHistoryCorruptError)
+    assert Path(path).read_bytes() == damage
+    assert not list(tmp_path.glob("recent.json.corrupt.*"))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("damage", [b"[null]", b"[\xff]\r\n"])
+async def test_pending_recovery_requires_a_boundary_and_same_bytes(tmp_path, damage):
+    from memory.recent import RecentHistoryPendingError
+
+    mgr, name, path = _make_manager(tmp_path)
+    original = Path(path)
+    original.write_bytes(damage)
+    for i in range(3):
+        with pytest.raises(RecentHistoryPendingError):
+            await mgr.update_history([HumanMessage(str(i))], name, compress=False, defer_summary=True)
+        assert original.read_bytes() == damage
+    with pytest.raises(RecentHistoryPendingError):
+        await mgr.update_history([], name, defer_summary=True, boundary_id="old")
+    for i in range(3, 5):
+        with pytest.raises(RecentHistoryPendingError):
+            await mgr.update_history([HumanMessage(str(i))], name, compress=False, defer_summary=True)
+    # Keep the same inode, size and timestamps while changing the bytes.
+    before = original.stat()
+    changed = damage.replace(b"null", b"true").replace(b"\xff", b"\xfe")
+    original.write_bytes(changed)
+    os.utime(original, ns=(before.st_atime_ns, before.st_mtime_ns))
+    for i in range(5, 7):
+        with pytest.raises(RecentHistoryPendingError):
+            await mgr.update_history([HumanMessage(str(i))], name, compress=False, defer_summary=True)
+        assert original.read_bytes() == changed
+        assert not list(tmp_path.glob("recent.json.corrupt.*"))
+    await mgr.update_history([HumanMessage("7")], name, compress=False, defer_summary=True)
+    [backup] = tmp_path.glob("recent.json.corrupt.*")
+    assert backup.read_bytes() == changed
+    assert [m.content for m in _read_disk(path)] == list("01234567")
 
 
 def test_unreadable_file_never_writes_and_never_wipes(tmp_path, monkeypatch):
@@ -2746,6 +2800,31 @@ def test_hard_cap_rejects_stale_caller_token_before_read(tmp_path, monkeypatch):
     assert [message.content for message in _read_disk(path)] == [
         message.content for message in history
     ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("invalid", [b"  ", b"{}"])
+async def test_fenced_reset_keeps_ordinary_reads_and_accepted_pending_tail(tmp_path, monkeypatch, invalid):
+    from memory.recent import RecentHistoryPendingError
+
+    mgr, name, path = _make_manager(tmp_path)
+    Path(path).write_bytes(invalid)
+
+    def fence(*args, **kwargs):
+        if kwargs["operation"] == "reset":
+            raise MaintenanceModeError("maintenance_readonly", operation="reset")
+
+    with monkeypatch.context() as blocked:
+        blocked.setattr("memory.recent.assert_cloudsave_writable", fence)
+        assert await mgr.aget_recent_history(name) == []
+        with pytest.raises(RecentHistoryPendingError):
+            await mgr.update_history([HumanMessage("pending")], name, compress=False, defer_summary=True)
+        assert Path(path).read_bytes() == invalid
+        assert [m.content for m in await mgr.aget_recent_history(name)] == ["pending"]
+
+    await mgr.update_history([HumanMessage("next")], name, compress=False)
+    assert [m.content for m in _read_disk(path)] == ["pending", "next"]
+    assert not mgr._pending_batches(name)
 
 
 def test_reset_maintenance_error_still_reaches_update_caller(tmp_path, monkeypatch):

@@ -43,7 +43,7 @@ import threading
 import time
 import weakref
 from contextlib import contextmanager
-from typing import Any, Iterator
+from typing import Any, Iterator, overload
 
 from filelock import FileLock, Timeout as FileLockTimeout
 
@@ -900,23 +900,32 @@ def restore_recent_registry_state(
                     _GENERATIONS.pop(key, None)
 
 
-def read_recent_text_unlocked(path: Any, *, encoding: str = "utf-8") -> str:
-    """Read the raw file text. The caller MUST already hold ``recent_file_lock(path)``."""
+@overload
+def read_recent_text_unlocked(path: Any, *, encoding: str = "utf-8") -> str: ...
+
+
+@overload
+def read_recent_text_unlocked(path: Any, *, encoding: None) -> bytes: ...
+
+
+def read_recent_text_unlocked(path: Any, *, encoding: str | None = "utf-8") -> str | bytes:
+    """Read under the recent lock. Pass encoding=None to preserve undecodable bytes and newlines."""
+    if encoding is None:
+        with open(path, "rb") as handle:
+            return handle.read()
     with open(path, "r", encoding=encoding) as handle:
         return handle.read()
 
 
-def backup_corrupt_recent_unlocked(path: Any, invalid_text: str) -> bool:
+def backup_corrupt_recent_unlocked(path: Any, invalid_bytes: bytes) -> bool:
     """Preserve the exact bytes under the recent lock, without moving the original."""
     from utils.file_utils import atomic_write_bytes
 
     path = os.fspath(path)
     if os.path.islink(path) or os.path.basename(path) != "recent.json":
         return False
-    with open(path, "rb") as source:
-        raw = source.read()
-    # Universal newlines in the original text read must not change the backup.
-    if raw.decode("utf-8").replace("\r\n", "\n").replace("\r", "\n") != invalid_text:
+    raw = read_recent_text_unlocked(path, encoding=None)
+    if raw != invalid_bytes:
         return False
     backup = f"{path}.corrupt.{hashlib.sha256(raw).hexdigest()[:16]}.bak"
     if os.path.islink(backup):
