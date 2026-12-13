@@ -631,6 +631,7 @@ def download_cloudsave_bundle_from_steam(
                 "meta": meta_payload,
             }
         if isinstance(meta_payload, dict) and _local_cloudsave_snapshot_is_newer_or_equal(config_manager, meta_payload):
+            _reconciled_remote_fingerprints[str(config_manager.cloudsave_dir)] = remote_fingerprint
             return {
                 "success": True,
                 "action": "skipped",
