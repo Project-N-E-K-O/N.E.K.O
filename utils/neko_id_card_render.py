@@ -18,6 +18,27 @@ from typing import Optional
 from PIL import Image, ImageDraw, ImageFilter, ImageFont
 
 # ---------------------------------------------------------------- 字体
+_PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+# 仓库自带的字体，装了就有中文，不依赖系统
+_BUNDLED_FONTS = [
+    os.path.join(
+        _PROJECT_ROOT, "frontend", "react-neko-chat", "public", "assets", "Yozai-Medium.ttf"
+    ),
+]
+
+# 跨平台常见中文字体，给没有自带字体的环境兵底
+_CROSS_PLATFORM_FONTS = [
+    "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
+    "/usr/share/fonts/truetype/noto/NotoSansCJK-Regular.ttc",
+    "/usr/share/fonts/truetype/wqy/wqy-zenhei.ttc",
+    "/usr/share/fonts/truetype/droid/DroidSansFallbackFull.ttf",
+    "C:/Windows/Fonts/msyh.ttc",
+    "C:/Windows/Fonts/simhei.ttf",
+    "/System/Library/Fonts/PingFang.ttc",
+    "/System/Library/Fonts/STHeiti Medium.ttc",
+]
+
 FONT_CANDIDATES = {
     "bold": [
         "/usr/share/fonts/HarmonyFont/Harmony-Bold.ttf",
@@ -37,11 +58,81 @@ FONT_CANDIDATES = {
 }
 
 
+_FONT_CACHE: dict[tuple[str, int], ImageFont.FreeTypeFont] = {}
+
+
 def _font(weight: str, size: int) -> ImageFont.FreeTypeFont:
-    for p in FONT_CANDIDATES.get(weight, FONT_CANDIDATES["regular"]):
-        if os.path.exists(p):
-            return ImageFont.truetype(p, size)
-    return ImageFont.load_default()
+    """取一个能显示中文的字体。全都没有就报错，不静默输出缺字图片。"""
+    key = (weight, size)
+    cached = _FONT_CACHE.get(key)
+    if cached is not None:
+        return cached
+    candidates = (
+        list(_BUNDLED_FONTS)
+        + list(FONT_CANDIDATES.get(weight, FONT_CANDIDATES["regular"]))
+        + list(_CROSS_PLATFORM_FONTS)
+    )
+    for path in candidates:
+        if not os.path.exists(path):
+            continue
+        try:
+            font = ImageFont.truetype(path, size)
+        except OSError:
+            continue
+        _FONT_CACHE[key] = font
+        return font
+    raise RuntimeError(
+        "找不到可用的中文字体：请安装 Noto Sans CJK，或确认 "
+        "frontend/react-neko-chat/public/assets/Yozai-Medium.ttf 存在"
+    )
+
+
+def _fit_font(
+    draw: ImageDraw.ImageDraw,
+    text: str,
+    weight: str,
+    size: int,
+    max_width: int,
+    min_size: int = 12,
+) -> ImageFont.FreeTypeFont:
+    """按可用宽度缩字号，短字段保持原样。"""
+    while size > min_size:
+        font = _font(weight, size)
+        if draw.textlength(text, font=font) <= max_width:
+            return font
+        size -= 2
+    return _font(weight, min_size)
+
+
+def _split_for_width(
+    draw: ImageDraw.ImageDraw,
+    text: str,
+    font: ImageFont.FreeTypeFont,
+    max_width: int,
+) -> list[str]:
+    """把超宽文本切成两行，第二行放不下就加省略号。"""
+    limit = int(max_width * 0.88)
+    first = ""
+    cut = 0
+    for index, char in enumerate(text):
+        if draw.textlength(first + char, font=font) <= limit:
+            first += char
+            cut = index + 1
+        else:
+            break
+    rest = text[cut:]
+    if not rest:
+        return [first]
+    second = ""
+    for char in rest:
+        if draw.textlength(second + char, font=font) <= limit:
+            second += char
+        else:
+            second = (second[:-1] if second else "") + "…"
+            break
+    if not second:
+        second = "…"
+    return [first, second]
 
 
 # ---------------------------------------------------------------- 调色
@@ -166,6 +257,14 @@ def _serial(seed: str) -> str:
     return _id_number(name or seed, age or "15", "")
 
 
+def generate_card_no(
+    name: str, age: str = "15", issue_date: Optional[str] = None
+) -> tuple[str, str]:
+    """一次生成证件号和签发日期，正反面共用。"""
+    issue = issue_date or _dt.date.today().strftime("%Y.%m.%d")
+    return _id_number(name, age, issue), issue
+
+
 def render_card(
     name: str = "YUI",
     race: str = "猫娘",
@@ -231,7 +330,19 @@ def render_card(
     y = 146
     for label, value in fields:
         draw.text((x, y + 8), label, font=_font("regular", 17), fill=SUB)
-        draw.text((x + 92, y), str(value), font=_font("bold", 30), fill=INK)
+        text = str(value)
+        max_width = W - 56 - (x + 92)
+        value_font = _fit_font(draw, text, "bold", 30, max_width)
+        if draw.textlength(text, font=value_font) <= max_width:
+            draw.text((x + 92, y), text, font=value_font, fill=INK)
+        else:
+            for line_index, line in enumerate(_split_for_width(draw, text, value_font, max_width)):
+                draw.text(
+                    (x + 92, y + line_index * (value_font.size + 4)),
+                    line,
+                    font=value_font,
+                    fill=INK,
+                )
         y += 62
 
     # 分隔线
@@ -282,12 +393,13 @@ def render_back(
     name: str = "YUI",
     card_no: Optional[str] = None,
     issue_date: Optional[str] = None,
+    age: str = "15",
     authority: str = "猫娘计划 · Project N.E.K.O.",
     out_path: str = "neko_id_card_back.png",
 ) -> str:
     """身份证反面：签发机关、有效期限、注意事项、印章。"""
     issue_date = issue_date or _dt.date.today().strftime("%Y.%m.%d")
-    card_no = card_no or _id_number(name, "15", issue_date)
+    card_no = card_no or _id_number(name, age, issue_date)
 
     img = _gradient((W, H), (255, 248, 251), (238, 244, 255)).convert("RGBA")
     pattern = Image.new("RGBA", (W, H), (0, 0, 0, 0))
@@ -352,6 +464,12 @@ def render_back(
     return out_path
 
 
+def _back_path(out_path: str) -> str:
+    """反面路径：换后缀不靠字符串替换，避免 .PNG / 无后缀时覆盖正面。"""
+    stem, ext = os.path.splitext(out_path)
+    return f"{stem}_back{ext or '.png'}"
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--name", default="YUI")
@@ -362,11 +480,29 @@ def main():
     ap.add_argument("--out", default="neko_id_card.png")
     ap.add_argument("--side", choices=["front", "back", "both"], default="front")
     a = ap.parse_args()
+    back_out = _back_path(a.out)
     if a.side == "back":
-        print(render_back(a.name, out_path=a.out.replace(".png", "_back.png")))
+        print(render_back(a.name, age=a.age, out_path=back_out))
     elif a.side == "both":
-        front = render_card(a.name, a.race, a.age, a.self_call, a.avatar, out_path=a.out)
-        back = render_back(a.name, out_path=a.out.replace(".png", "_back.png"))
+        issue_date = _dt.date.today().strftime("%Y.%m.%d")
+        card_no = _id_number(a.name, a.age, issue_date)
+        front = render_card(
+            a.name,
+            a.race,
+            a.age,
+            a.self_call,
+            a.avatar,
+            issue_date=issue_date,
+            card_no=card_no,
+            out_path=a.out,
+        )
+        back = render_back(
+            a.name,
+            card_no=card_no,
+            issue_date=issue_date,
+            age=a.age,
+            out_path=back_out,
+        )
         print(front)
         print(back)
     else:
