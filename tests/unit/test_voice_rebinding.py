@@ -391,6 +391,46 @@ def test_a_region_verdict_changing_meanwhile_is_the_same_for_both_sides(manager,
     assert characters_losing_voice(manager, free, {**free, "disableTts": True}) == {}
 
 
+@pytest.mark.parametrize("recorded", [False, True])
+def test_the_region_matters_by_the_new_settings_not_by_the_route_in_use_so_far(
+    manager, monkeypatch, recorded,
+):
+    """Coming from a paid service nothing has recorded a free route yet."""
+    _set_voices(manager, {"Overseas": "Puck"})
+    paid = {**CONFIG, **VLLM, "ttsVoiceId": "bob"}
+    free = {**CONFIG, "coreApi": "free", "assistApi": "free", "coreApiKey": "free-access"}
+    monkeypatch.setattr(ConfigManager, "_free_route_selected", recorded)
+
+    monkeypatch.setattr(ConfigManager, "_region_cache", True)
+    assert characters_losing_voice(manager, paid, free) == {}
+    monkeypatch.setattr(ConfigManager, "_region_cache", False)
+    assert characters_losing_voice(manager, paid, free) == {"Overseas": "Puck"}
+    assert ConfigManager._free_route_selected is recorded
+
+
+def test_an_unknown_region_costs_nobody_a_voice_that_works_in_one_of_them(manager, monkeypatch):
+    """Steam saying overseas while the probe is out is not stored, so the cache alone looks like mainland."""
+    from utils.config_manager import core_config
+
+    _set_voices(manager, {"Overseas": "Puck"})
+    free = {**CONFIG, "coreApi": "free", "assistApi": "free", "coreApiKey": "free-access"}
+    vllm = {**free, **VLLM, "ttsVoiceId": "bob"}
+    monkeypatch.setattr(ConfigManager, "_region_cache", None)
+    monkeypatch.setattr(ConfigManager, "_ip_check_cache", None)
+    monkeypatch.setattr(ConfigManager, "_steam_check_cache", True)
+
+    assert characters_losing_voice(manager, vllm, free) == {}
+    # Off the free service no region knows it, so it is lost wherever the user turns out to be.
+    assert characters_losing_voice(manager, free, CONFIG) == {"Overseas": "Puck"}
+
+    for owner, field in ((ConfigManager, "_ip_check_cache"), (core_config, "GEOIP_FORCE_NON_MAINLAND")):
+        with monkeypatch.context() as known:
+            known.setattr(owner, field, False)
+            assert characters_losing_voice(manager, vllm, free) == {"Overseas": "Puck"}, field
+            known.setattr(owner, field, True)
+            assert characters_losing_voice(manager, vllm, free) == {}, field
+
+
 # ---------------------------------------------------------------------------
 # The save route
 # ---------------------------------------------------------------------------

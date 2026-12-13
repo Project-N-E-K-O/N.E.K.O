@@ -31,8 +31,6 @@ _BY_SETTINGS = ("settings",)
 
 def _manager_reading(manager: "ConfigManager", document: dict, overseas: bool) -> "ConfigManager":
     """A read-only stand-in for ``manager`` whose core_config.json is ``document``."""
-    from utils.config_manager import ConfigManager
-
     view = copy.copy(manager)
     other_files: dict[str, Any] = {}
 
@@ -46,11 +44,27 @@ def _manager_reading(manager: "ConfigManager", document: dict, overseas: bool) -
     view.load_json_config = load_json_config
     view._read_core_config_file = lambda *, cached=True: copy.deepcopy(document)
     # Building a snapshot normally records whether a free route is selected and may
-    # probe the region. Repeating the recorded answer keeps both from happening for
-    # a document that is not (or not yet) the real one.
-    view._config_needs_region = lambda config, hosts=None: ConfigManager._free_route_selected
+    # probe the region. Neither may happen for a document that is not (or not yet)
+    # the real one; whether it depends on the region is still worked out from itself.
+    view._note_free_route_selection = lambda needs_region: None
     view._check_non_mainland = lambda: overseas
     return view
+
+
+def _possible_regions() -> tuple[bool, ...]:
+    """Every answer "is this user overseas" may still turn out to have.
+
+    Until the IP probe has answered, sessions run on Steam's answer or on the mainland
+    default, and neither is a verdict to delete data on (``_region_verdict_is_provisional``).
+    """
+    from utils.config_manager import ConfigManager, core_config
+
+    for verdict in (
+        core_config.GEOIP_FORCE_NON_MAINLAND, ConfigManager._region_cache, ConfigManager._ip_check_cache,
+    ):
+        if verdict is not None:
+            return (bool(verdict),)
+    return (True, False)
 
 
 class _Speakers:
@@ -150,8 +164,10 @@ def characters_losing_voice(
     ``cleanup_invalid_voice_ids`` pass judges it on its own), and a voice sessions merely
     set aside for another one under the new settings and pick up again later: a free preset
     off the free service, or any voice while a service speaks the one entered in the settings.
+    While the region is still unknown, a voice that would be fine in either one is kept; the
+    regular cleanup judges it once the region is known.
     """
-    from utils.config_manager import ConfigManager, _is_default_yui_character, get_reserved
+    from utils.config_manager import _is_default_yui_character, get_reserved
     from utils.tts.native_voice_registry import is_free_preset_voice_id
 
     characters = manager.load_characters()
@@ -175,24 +191,32 @@ def characters_losing_voice(
     if not voices:
         return {}
 
-    # The region verdict may land or be withdrawn at any time; read it once for both sides.
-    overseas = bool(ConfigManager._region_cache)
-    old = _Speakers(manager, old_document, overseas)
     # Which regional address answers is probed again on every save, after the page has asked
     # this. It is not something the user changed, and it may flip back on the next save, so
     # both sides are judged on the address in use now.
-    new = _Speakers(manager, {
+    new_document = {
         **new_document, "resolvedProviderUrls": old_document.get("resolvedProviderUrls") or {},
-    }, overseas)
-    lost: dict[str, str] = {}
-    for name, voice_id in voices.items():
-        before, after = old.speaker_of(voice_id), new.speaker_of(voice_id)
-        if before == _NOBODY or after in (None, before):
-            continue
-        # Nobody knows it any more: also for a voice that was only set aside so far, because
-        # the character could be heard until now. Otherwise somebody still speaks it, which is
-        # a loss only when it used to be somebody else's. A voice that was set aside, or that
-        # merely shares its name with the one entered in the settings, belonged to nobody else.
-        if after == _NOBODY or (before is not None and _BY_SETTINGS not in (before, after)):
-            lost[name] = voice_id
-    return lost
+    }
+    taken_away: set[str] = set()
+    # The region verdict may land or be withdrawn at any time; it is read once, for both sides.
+    for overseas in _possible_regions():
+        old = _Speakers(manager, old_document, overseas)
+        new = _Speakers(manager, new_document, overseas)
+        for name, voice_id in list(voices.items()):
+            before, after = old.speaker_of(voice_id), new.speaker_of(voice_id)
+            if before == _NOBODY == after:
+                continue  # Nothing to lose in this region, and nothing that speaks for keeping it.
+            # Nobody knows it any more: also for a voice that was only set aside so far, because
+            # the character could be heard until now. Otherwise somebody still speaks it, which is
+            # a loss only when it used to be somebody else's. A voice that was set aside, or that
+            # merely shares its name with the one entered in the settings, belonged to nobody else.
+            if after == _NOBODY or (
+                after not in (None, before) and before not in (None, _NOBODY)
+                and _BY_SETTINGS not in (before, after)
+            ):
+                taken_away.add(name)
+            else:
+                del voices[name]
+        if not voices:
+            break  # Everybody keeps the voice, the usual answer: no need to ask for the other region.
+    return {name: voice_id for name, voice_id in voices.items() if name in taken_away}
