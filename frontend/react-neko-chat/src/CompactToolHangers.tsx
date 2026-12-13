@@ -855,10 +855,6 @@ export default function CompactToolHangers({
         type="button"
         aria-label={label}
         data-tray-id={id}
-        // 名字长、一格里放不下的（外文的、自己起的）：停一会儿能看到全名
-        data-neko-tooltip={entry.label}
-        data-neko-tooltip-only-truncated=".compact-tool-tray-label"
-        data-neko-tooltip-placement="top"
         tabIndex={trayOpen ? 0 : -1}
         onMouseDown={event => event.preventDefault()}
         onClick={event => addItem(id, event.currentTarget, event.detail === 0)}

@@ -60,6 +60,7 @@ function mountApp() {
   // Floating scrollbars, the same code as static/neko-ui.js. Native scrollbars are hidden from
   // the first paint (index.html marks <html data-nk-scrollbar="float">, the rules come with
   // the core styles); this draws the thin thumbs, after mount to keep the bootstrap small.
+  // The same chunk scrolls text cut off by an ellipsis into view while its row is hovered.
   // If that chunk never arrives, give the page its native scrollbars back: the float scope
   // would otherwise keep them hidden with nothing drawn in their place.
   void import('virtual:neko-floatbar.js').catch(error => {
