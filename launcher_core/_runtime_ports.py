@@ -454,7 +454,7 @@ def start_server(server: Dict) -> bool:
         _lr.report_startup_failure(f"Start failed: {server['name']} exception: {e}")
         return False
 
-def wait_for_servers(timeout: int = 60) -> bool | str:
+def wait_for_servers(timeout: int = 180) -> bool | str:
     """Wait for all servers to finish starting"""
     from . import runtime as _lr
     print("\n等待服务器准备就绪...", flush=True)

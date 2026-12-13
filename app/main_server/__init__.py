@@ -1031,6 +1031,17 @@ async def _ensure_main_server_runtime_initialized(*, reason: str) -> bool:
             return False
 
         try:
+            # Before the cloud import, so it reuses this handle instead of
+            # running its own SDK init + shutdown. Off the loop: in merged mode
+            # all three servers share it, and Steam may be slow right after boot.
+            logger.info("正在初始化 Steamworks...")
+            steamworks = await asyncio.to_thread(initialize_steamworks)
+
+            from main_routers.shared_state import set_steamworks
+
+            set_steamworks(steamworks)
+            await asyncio.to_thread(get_default_steam_info)
+
             if is_cloudsave_disabled():
                 logger.warning(
                     "Steam Auto-Cloud startup skipped because cloudsave is disabled for this session"
@@ -1048,6 +1059,7 @@ async def _ensure_main_server_runtime_initialized(*, reason: str) -> bool:
                         "import_if_needed",
                         reason="main_server_startup",
                         budget_seconds=10.0,
+                        **({"steamworks": steamworks} if steamworks is not None else {}),
                         **({"on_characters_removed": recorder} if recorder is not None else {}),
                     )
                     logger.info("Steam Auto-Cloud startup import: %s", import_result)
@@ -1071,14 +1083,6 @@ async def _ensure_main_server_runtime_initialized(*, reason: str) -> bool:
             except Exception as e:
                 logger.warning("角色稳定 id 补发失败，下次启动重试: %s", e)
             await _sync_memory_server_after_startup_import(import_result)
-
-            logger.info("正在初始化 Steamworks...")
-            steamworks = initialize_steamworks()
-
-            from main_routers.shared_state import set_steamworks
-
-            set_steamworks(steamworks)
-            get_default_steam_info()
 
             _preload_task = asyncio.create_task(_background_preload())
             # Start game-session timeout cleanup tasks.

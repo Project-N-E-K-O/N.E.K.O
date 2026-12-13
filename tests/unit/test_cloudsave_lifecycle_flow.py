@@ -1,4 +1,5 @@
 import contextlib
+import threading
 import json
 import shutil
 import asyncio
@@ -388,8 +389,13 @@ async def test_main_server_manual_startup_performs_fallback_import_and_continues
         mock_set_root_mode = stack.enter_context(
             patch.object(main_server, "set_root_mode", Mock(return_value={"mode": "normal"}))
         )
+        init_steam_threads = []
         mock_init_steam = stack.enter_context(
-            patch.object(main_server, "initialize_steamworks", Mock(return_value=None))
+            patch.object(
+                main_server,
+                "initialize_steamworks",
+                Mock(side_effect=lambda: init_steam_threads.append(threading.current_thread())),
+            )
         )
         mock_default_steam_info = stack.enter_context(
             patch.object(main_server, "get_default_steam_info", Mock())
@@ -427,6 +433,8 @@ async def test_main_server_manual_startup_performs_fallback_import_and_continues
         mock_sync_reload.assert_awaited_once_with(fake_import_result)
         mock_set_root_mode.assert_called_once()
         mock_init_steam.assert_called_once_with()
+        # A slow Steam client must not stall the loop all three servers share.
+        assert init_steam_threads[0] is not threading.current_thread()
         # set_steamworks is wired twice on startup: init_shared_state seeds the
         # shared registry with the current (None) handle, then runtime init
         # publishes the freshly initialized handle. Under this mock
