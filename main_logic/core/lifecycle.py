@@ -3072,7 +3072,12 @@ class LifecycleMixin:
             except Exception as _sync_err:
                 logger.warning("⚠️ pending_session post-connect tool sync failed: %s", _sync_err)
 
-            if self.pending_session is candidate and still_current() and self.pending_session_warmed_up_event:
+            if self.pending_session is not candidate:
+                return
+            if not still_current():
+                await self._cleanup_pending_session_resources()
+                return
+            if self.pending_session_warmed_up_event:
                 self.pending_session_warmed_up_event.set()
 
         except asyncio.CancelledError:

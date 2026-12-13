@@ -162,7 +162,49 @@ async def test_superseded_preparation_never_reads_the_next_renewal(monkeypatch):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("phase", ["prompt", "request", "timeout", "cancel"])
+async def test_warmup_retires_its_connection_if_reconnect_loses_the_live_session(monkeypatch):
+    from tests.unit.session_handoff_harness import drain_manager, make_full_manager
+
+    mgr, created, clients = await make_full_manager(monkeypatch)
+    mgr._core_voice_listener_cancel_timeout_s = 0.05
+    get = AsyncMock(return_value=httpx.Response(200, text="MEMORY"))
+    monkeypatch.setattr("utils.internal_http_client.get_internal_http_client", lambda: SimpleNamespace(get=get))
+    release = asyncio.Event()
+
+    async def stuck_listener():
+        live.handler_entered.set()
+        try:
+            await release.wait()
+        except asyncio.CancelledError:
+            await release.wait()
+
+    starting = asyncio.create_task(mgr.start_session(mgr.websocket, input_mode="audio"))
+    try:
+        live = await asyncio.wait_for(created.get(), 3)
+        live.handle_messages = stuck_listener
+        live.allow_connect.set()
+        await asyncio.wait_for(starting, 3)
+        await asyncio.wait_for(live.handler_entered.wait(), 3)
+        await mgr._trigger_immediate_preparation_for_extra()
+        preparing = mgr.background_preparation_task
+        pending = await asyncio.wait_for(created.get(), 3)
+        await asyncio.wait_for(pending.connect_entered.wait(), 3)
+
+        # A listener that ignores cancellation retires the live connection
+        # without cancelling the warmup that still owns the second slot.
+        assert not await mgr._restart_message_handler_after_session_reconnect(live)
+        assert mgr.session is None and mgr.pending_session is pending
+        pending.allow_connect.set()
+        await asyncio.wait_for(preparing, 3)
+        assert not mgr.pending_session_warmed_up_event.is_set()
+        assert pending.closed.is_set() and mgr.pending_session is None
+    finally:
+        release.set()
+        await drain_manager(mgr, clients, starting)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("phase", ["prompt", "request", "timeout", "cancel", "tool-sync"])
 async def test_old_preparation_cannot_warm_or_close_a_replacement(monkeypatch, phase):
     mgr, pending = _manager(monkeypatch)
     del mgr._new_dialog_request_kwargs
@@ -182,7 +224,8 @@ async def test_old_preparation_cannot_warm_or_close_a_replacement(monkeypatch, p
         return OpeningPromptParts(head="SYSTEM\n", volatile="")
 
     async def respond(*args, **kwargs):
-        await replace()
+        if phase != "tool-sync":
+            await replace()
         if phase == "timeout":
             raise httpx.ReadTimeout("old request")
         if phase == "cancel":
@@ -190,6 +233,8 @@ async def test_old_preparation_cannot_warm_or_close_a_replacement(monkeypatch, p
         return httpx.Response(200, text="MEMORY")
 
     mgr._build_initial_prompt_parts = prompt
+    if phase == "tool-sync":
+        mgr._sync_tools_to_active_session = replace
     get = AsyncMock(side_effect=respond)
     monkeypatch.setattr("utils.internal_http_client.get_internal_http_client", lambda: SimpleNamespace(get=get))
     try:
