@@ -244,6 +244,19 @@ async function _saveCharacterLanguagePreference(name, select, selectUi) {
         // A cross-window event or a newer local request may have superseded this
         // response while it was in flight. Never roll back or cache stale data.
         if (select.dataset.languageSaveId !== saveId || select.value !== language) return;
+        if (
+            retryCleanup && response.status === 409
+            && payload.error_code === 'recovery_backup_cleanup_unavailable'
+        ) {
+            delete select.dataset.cleanupRetryLanguage;
+            const warning = _characterLanguageT(
+                'memory.recoveryBackupCleanupUnavailable',
+                '未找到可重试的清理记录，无法确认恢复副本是否已全部清理。'
+            );
+            if (typeof showAlert === 'function') await showAlert(warning);
+            else showMessage(warning, 'warning');
+            return;
+        }
         // Only this endpoint's causal-order conflict means "re-read the state".
         // Both servers also answer 409 for storage-limited startup and for the
         // cloudsave maintenance fence; those persisted nothing, so they must

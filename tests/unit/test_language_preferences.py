@@ -769,6 +769,18 @@ def test_character_manager_mutation_security_and_language_save_fences(node_path)
           await save(current);
           assert.equal(current.select.dataset.previousValue, 'ja');
           assert.equal(alerts.at(-1), 'memory.recoveryBackupCleanupFailed');
+          const beforeRetry = [cached.length, messages.length];
+          outcomes = [response(409, {
+            success: false, error_code: 'recovery_backup_cleanup_unavailable'
+          })];
+          await save(current);
+          assert.deepEqual(JSON.parse(requests.at(-1).options.body), {
+            language: 'ja', retry_cleanup_only: true
+          });
+          assert.equal(alerts.at(-1), 'memory.recoveryBackupCleanupUnavailable');
+          assert.equal(current.select.dataset.cleanupRetryLanguage, undefined);
+          assert.equal(current.select.dataset.previousValue, 'ja');
+          assert.deepEqual([cached.length, messages.length], beforeRetry);
         }
 
         function focusScenario() {
@@ -2351,6 +2363,13 @@ async def test_same_locale_retries_only_failed_backup_cleanup(monkeypatch, tmp_p
             fence.setattr(preference_router, "assert_cloudsave_writable", reject_write)
             assert (await save())["recovery_backup_cleanup_failed"]
             assert original.exists()
+    if scenario in {"uid", "generation"}:
+        order = durable["order"]
+        stale_retry = await preference_router.apply_character_language_preference(
+            name, "ja", retry_cleanup_only=True,
+        )
+        assert not stale_retry["success"] and durable["order"] == order
+        assert stale_retry["error_code"] == "recovery_backup_cleanup_unavailable"
     if scenario == "panel":
         async def read_payload(_request):
             return {"language": "ja", "retry_cleanup_only": True}, None
@@ -2378,6 +2397,11 @@ async def test_same_locale_retries_only_failed_backup_cleanup(monkeypatch, tmp_p
         final = json.loads(retry.body)
         loaded = await preference_router.get_character_language_preference(name)
         assert not loaded.get("recovery_backup_cleanup_pending")
+        # A stale panel can retry after another window finished or the server restarted.
+        missing = await preference_router.set_character_language_preference(name, object())
+        assert missing.status_code == 409
+        assert json.loads(missing.body)["error_code"] == "recovery_backup_cleanup_unavailable"
+        assert not live_updates and durable["order"] == order
     else:
         final = await save()
     assert not final["changed"] and not final["recent_history_cleared"]

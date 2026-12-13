@@ -302,6 +302,11 @@ async def _reconcile_after_language_change(
     }
     if character_uid is not None:
         result["character_uid"] = character_uid
+    if retry_cleanup_only and cleanup_retry_succeeded is None:
+        # Restart, identity change or a retry in another window can invalidate
+        # the panel's selection. A same-language read proves nothing about it.
+        result.update(success=False, error_code="recovery_backup_cleanup_unavailable")
+        return result
 
     # A panel retry is scoped to old backups, even if the current session's
     # live locale has drifted since the original request.
@@ -710,6 +715,8 @@ async def set_character_language_preference(name: str, request: Request):
             payload.get("language"),
             retry_cleanup_only=retry_only,
         )
+        if result.get("error_code") == "recovery_backup_cleanup_unavailable":
+            return JSONResponse(result, status_code=409)
         return JSONResponse(
             result,
             status_code=(
