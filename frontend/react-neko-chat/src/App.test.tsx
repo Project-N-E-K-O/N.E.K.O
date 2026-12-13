@@ -9758,6 +9758,67 @@ describe('compact composer behaviors kept from the design review', () => {
       expect(getDrawer()).toHaveAttribute('data-compact-input-tool-drawer-open', 'false');
     });
 
+    it('opens play and watch popovers, launches games or watch-together, closes on Esc first, and blocks during guide', () => {
+      window.localStorage.setItem(
+        COMPACT_TOOLBAR_STORAGE_KEY,
+        JSON.stringify(['screenshot', 'import', 'jukebox', 'galgame', 'play', 'watch']),
+      );
+      const onMiniGameLaunch = vi.fn();
+      const onWatchTogetherLaunch = vi.fn();
+      render(
+        <App
+          chatSurfaceMode="compact"
+          compactChatState="input"
+          onMiniGameLaunch={onMiniGameLaunch}
+          onWatchTogetherLaunch={onWatchTogetherLaunch}
+        />,
+      );
+      fireEvent.click(screen.getByRole('button', { name: '更多工具' }), { detail: 1 });
+      const playOrb = getDrawer().querySelector('[data-compact-tool-id="play"]') as HTMLButtonElement;
+      const watchOrb = getDrawer().querySelector('[data-compact-tool-id="watch"]') as HTMLButtonElement;
+
+      // 点「一起玩」出小面板，Esc 先关小面板而不收起挂件串
+      fireEvent.click(playOrb, { detail: 1 });
+      const playDialog = screen.getByRole('dialog', { name: 'Play together' });
+      expect(playDialog).toBeInTheDocument();
+      // 鼠标打开不强夺焦点到第一个游戏格
+      expect(document.activeElement).not.toBe(playDialog.querySelector('[data-play-game-id="soccer"]'));
+      fireEvent.keyDown(document, { key: 'Escape' });
+      expect(getDrawer()).toHaveAttribute('data-compact-input-tool-drawer-open', 'true');
+      expect(playOrb).toHaveAttribute('aria-expanded', 'false');
+
+      // 键盘打开「一起玩」时聚焦第一个游戏格
+      fireEvent.click(playOrb, { detail: 0 });
+      expect(document.activeElement).toBe(screen.getByRole('dialog', { name: 'Play together' }).querySelector('[data-play-game-id="soccer"]'));
+
+      // 从「一起玩」切换到「一起看」互斥；焦点落在输入框，输入主题词并点开始
+      fireEvent.click(watchOrb, { detail: 1 });
+      const watchDialog = screen.getByRole('dialog', { name: 'Watch together' });
+      const input = watchDialog.querySelector('input') as HTMLInputElement;
+      expect(document.activeElement).toBe(input);
+      // 绝不在外层 composer form 里再嵌套一层 <form>
+      expect(watchDialog.querySelector('form')).toBeNull();
+      fireEvent.change(input, { target: { value: '猫咪' } });
+      fireEvent.click(watchDialog.querySelector('[data-watch-action="start"]') as HTMLButtonElement);
+      expect(onWatchTogetherLaunch).toHaveBeenCalledWith({ mode: 'discover', topic: '猫咪' });
+      // 提交后整串挂件自动收起
+      expect(getDrawer()).toHaveAttribute('data-compact-input-tool-drawer-open', 'false');
+
+      // 再打开点「一起玩」-> 选足球
+      fireEvent.click(screen.getByRole('button', { name: '更多工具' }), { detail: 1 });
+      fireEvent.click(getDrawer().querySelector('[data-compact-tool-id="play"]') as HTMLButtonElement);
+      fireEvent.click(screen.getByRole('dialog', { name: 'Play together' }).querySelector('[data-play-game-id="soccer"]') as HTMLButtonElement);
+      expect(onMiniGameLaunch).toHaveBeenCalledWith('soccer');
+      expect(getDrawer()).toHaveAttribute('data-compact-input-tool-drawer-open', 'false');
+
+      // 再打开点「一起看」-> 打开片库
+      fireEvent.click(screen.getByRole('button', { name: '更多工具' }), { detail: 1 });
+      fireEvent.click(getDrawer().querySelector('[data-compact-tool-id="watch"]') as HTMLButtonElement);
+      fireEvent.click(screen.getByRole('dialog', { name: 'Watch together' }).querySelector('[data-watch-action="open"]') as HTMLButtonElement);
+      expect(onWatchTogetherLaunch).toHaveBeenLastCalledWith({ mode: 'open' });
+      expect(getDrawer()).toHaveAttribute('data-compact-input-tool-drawer-open', 'false');
+    });
+
     it('keeps focus in the input when a hanging button is clicked with the mouse', () => {
       render(<App chatSurfaceMode="compact" compactChatState="input" />);
       const input = screen.getByPlaceholderText('Type a message...');

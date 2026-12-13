@@ -1051,3 +1051,63 @@ console.log('watch-together scene: presentation hooks, asynchronous confirmation
   assert.equal(orphan.elements.get('title').textContent,'Cats','the ?job= selection still loads');
 }
 console.log('watch-together scene: stop hides preparation, failed library offers retry, character failure keeps library');
+
+async function launchFixture({search,confirm=false,discoverResult=null}) {
+  const elements = new Map();
+  globalThis.document = {createElement(){return {};},getElementById(id) {
+    if (!elements.has(id)) elements.set(id,{value:'',textContent:'',disabled:false,children:[],replaceChildren(){this.children=[];},append(child){this.children.push(child);}});
+    return elements.get(id);
+  }};
+  document.getElementById('url');document.getElementById('topic');
+  globalThis.location = {search,href:`http://localhost/watch_together${search}`};
+  const replaced = [];
+  globalThis.history = {replaceState(_state,_title,url){replaced.push(String(url));}};
+  const prompts = [];
+  globalThis.window = {i18n:{t:(key,params)=>params?[key,...Object.values(params)].join(' '):key},confirm:message=>{prompts.push(message);return confirm;}};
+  const calls = [];
+  const game = {
+    runtime:{state:'idle',configure(){},reset(){this.state='idle';},async end(){},async start(){this.state='running';return {ok:true};}},
+    speech:{onState(){}},voice:{onState(){},onTranscript(){}},events:{on(){}},
+    media:{async mount(){return {async play(){},dispose(){}};},async request(action,payload) {
+      calls.push({action,payload});
+      if(action==='character')return {lanlan_name:'cat'};
+      if(action==='history')return {analyses:[],watches:[]};
+      if(action==='watches')return {watches:[]};
+      if(action==='discover')return discoverResult || {video:null};
+      if(action==='prepare') {
+        if(!payload.confirmed_duration)return {confirmation_required:true,video:{title:'Long',duration:301,url:payload.url}};
+        game.disposed=true;return {id:'prepared'};
+      }
+      throw Error(action);
+    }}
+  };
+  await run(game,'cat');
+  return {elements,calls,prompts,replaced};
+}
+
+{
+  // One-shot ?prepare_url= launches manual preparation, cleans the URL so refresh won't re-run, and still enforces over-5-min confirmation.
+  const viaUrl = await launchFixture({search:'?lanlan_name=cat&prepare_url=BV1GJ411x7h7',confirm:false});
+  assert.equal(viaUrl.elements.get('url').value,'BV1GJ411x7h7');
+  assert.equal(viaUrl.prompts.length,1,'manual prepare_url must never bypass the over-5-min confirmation');
+  assert.equal(viaUrl.calls.filter(c=>c.action==='prepare').length,1);
+  assert.match(viaUrl.elements.get('status').textContent,/cancelled/);
+  assert.equal(viaUrl.replaced.length,1);
+  assert.doesNotMatch(viaUrl.replaced[0],/prepare_url=/);
+
+  // One-shot ?topic=...&discover=1 fills the topic, clears launch params, and runs discovery for that topic.
+  const viaTopic = await launchFixture({search:'?lanlan_name=cat&topic=%E7%8C%AB%E5%92%AA&discover=1'});
+  assert.equal(viaTopic.elements.get('topic').value,'猫咪');
+  const discCall = viaTopic.calls.find(c=>c.action==='discover');
+  assert.ok(discCall,'discover=1 triggers discovery');
+  assert.equal(discCall.payload.topic,'猫咪');
+  assert.equal(viaTopic.replaced.length,1);
+  assert.doesNotMatch(viaTopic.replaced[0],/(topic|discover)=/);
+
+  // One-shot ?discover=1 without topic runs hot discovery.
+  const viaHot = await launchFixture({search:'?lanlan_name=cat&discover=1'});
+  const hotCall = viaHot.calls.find(c=>c.action==='discover');
+  assert.ok(hotCall);
+  assert.equal(hotCall.payload.topic,'');
+}
+console.log('watch-together scene: launch query params (prepare_url, topic, discover) passed');

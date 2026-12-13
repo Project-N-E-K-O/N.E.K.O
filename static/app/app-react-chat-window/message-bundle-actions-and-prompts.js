@@ -691,6 +691,95 @@
         }
     }
 
+    var TOOLBAR_MINI_GAME_URLS = {
+        soccer: '/soccer_demo',
+        badminton: '/badminton_demo',
+        air_basketball: '/air_basketball',
+        drawing_guess: '/drawing_guess_demo',
+    };
+    var TOOLBAR_LAUNCH_DEDUPE_MS = 600;
+    var lastToolbarLaunchAt = 0;
+    var lastToolbarLaunchKey = '';
+
+    function resolveCurrentLaunchLanlanName() {
+        try {
+            // 优先读 window.appState.lanlan_name：切换角色时它先更新，window.lanlan_config 可能滞后
+            var name = (window.appState && window.appState.lanlan_name)
+                || (window.lanlan_config && window.lanlan_config.lanlan_name)
+                || '';
+            return typeof name === 'string' ? name.trim() : '';
+        } catch (_) {
+            return '';
+        }
+    }
+
+    function createLaunchSessionId() {
+        try {
+            if (window.crypto && typeof window.crypto.randomUUID === 'function') {
+                return window.crypto.randomUUID();
+            }
+        } catch (_) {}
+        return 'tb_' + Date.now().toString(36) + '_' + Math.random().toString(36).slice(2, 10);
+    }
+
+    function openToolbarActivityWindow(pathname, extraParams, dedupeKey) {
+        if (I.isHomeTutorialInteractionLocked()) return;
+        var now = Date.now();
+        var key = dedupeKey || pathname;
+        if (key === lastToolbarLaunchKey && (now - lastToolbarLaunchAt) < TOOLBAR_LAUNCH_DEDUPE_MS) {
+            return;
+        }
+        lastToolbarLaunchAt = now;
+        lastToolbarLaunchKey = key;
+
+        var params = new URLSearchParams();
+        var lanlanName = resolveCurrentLaunchLanlanName();
+        if (lanlanName) params.set('lanlan_name', lanlanName);
+        params.set('session_id', createLaunchSessionId());
+        if (extraParams && typeof extraParams === 'object') {
+            Object.keys(extraParams).forEach(function (k) {
+                var val = extraParams[k];
+                if (typeof val === 'string' && val.trim()) {
+                    params.set(k, val.trim());
+                }
+            });
+        }
+        var targetUrl = pathname + '?' + params.toString();
+        // 在用户点击的同步调用栈里开窗，避免异步后被浏览器弹窗拦截
+        var popup = null;
+        try {
+            popup = window.open(targetUrl, '_blank');
+        } catch (_) {
+            popup = null;
+        }
+        if (!popup) {
+            I.showToast(
+                I.getI18nText('chat.toolbarPopupBlocked', '浏览器拦截了新窗口，请允许弹出窗口后再试'),
+                3500
+            );
+        }
+    }
+
+    I.handleMiniGameLaunch = function handleMiniGameLaunch(gameType) {
+        var pathname = TOOLBAR_MINI_GAME_URLS[gameType];
+        if (!pathname) return;
+        openToolbarActivityWindow(pathname, null, 'game:' + gameType);
+    }
+
+    I.handleWatchTogetherLaunch = function handleWatchTogetherLaunch(request) {
+        var payload = request && typeof request === 'object' ? request : { mode: 'open' };
+        var extra = {};
+        if (payload.mode === 'prepare' && typeof payload.url === 'string' && payload.url.trim()) {
+            extra.prepare_url = payload.url.trim();
+        } else if (payload.mode === 'discover') {
+            extra.discover = '1';
+            if (typeof payload.topic === 'string' && payload.topic.trim()) {
+                extra.topic = payload.topic.trim();
+            }
+        }
+        openToolbarActivityWindow('/watch_together', extra, 'watch:' + (payload.mode || 'open'));
+    }
+
     function captureAvatarDirect() {
         if (!window.avatarPortrait || typeof window.avatarPortrait.capture !== 'function') {
             // Electron 多窗口模式：通过 IPC 请求 Pet 窗口截取头像

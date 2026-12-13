@@ -230,11 +230,23 @@ describe('message-schema', () => {
       return inner instanceof z.ZodFunction ? [[key, inner] as const] : [];
     });
     // 精确数量：新增 / 删除回调时同步更新，防止覆盖面静默缩水。
-    expect(callbacks.map(([key]) => key)).toHaveLength(26);
+    expect(callbacks.map(([key]) => key)).toHaveLength(28);
     for (const [key, fn] of callbacks) {
       const input = fn._zod.def.input as z.core.$ZodTuple;
       expect(input._zod.def.rest, key).toBeInstanceOf(z.ZodUnknown);
     }
+  });
+
+  it('validates mini-game and watch-together launch callbacks at the schema boundary', () => {
+    const onMiniGameLaunch = vi.fn();
+    const onWatchTogetherLaunch = vi.fn();
+    const props = parseChatWindowProps({ onMiniGameLaunch, onWatchTogetherLaunch });
+    props.onMiniGameLaunch?.('soccer');
+    props.onWatchTogetherLaunch?.({ mode: 'discover', topic: '猫咪' });
+    expect(onMiniGameLaunch).toHaveBeenCalledWith('soccer');
+    expect(onWatchTogetherLaunch).toHaveBeenCalledWith({ mode: 'discover', topic: '猫咪' });
+    expect(() => props.onMiniGameLaunch?.('theater' as never)).toThrow(ZodCallbackError);
+    expect(() => props.onWatchTogetherLaunch?.({ mode: 'invalid' } as never)).toThrow(ZodCallbackError);
   });
 
   it('tolerates extra trailing arguments on validated host callbacks like zod 3 did', () => {

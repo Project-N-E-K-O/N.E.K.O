@@ -434,8 +434,8 @@ export async function run(game, character, ui = {}) {
   $('prepare').onsubmit = event => {
     event.preventDefault(); return prepareVideo($('url').value);
   };
-  $('discover').onsubmit = async event => {
-    event.preventDefault();if(nextQueue.busy || preparing)return;
+  async function runManualDiscovery() {
+    if(nextQueue.busy || preparing)return;
     const generation=selectionGeneration;
     preparing=true;updatePrepareButtons();
     try {
@@ -452,6 +452,9 @@ export async function run(game, character, ui = {}) {
       await prepareVideo(info.url,'discovery');
     } catch(error) {if(generation===selectionGeneration && !game.disposed)status(error.message);}
     finally {preparing=false;updatePrepareButtons();ui.preparation?.(null);}
+  }
+  $('discover').onsubmit = event => {
+    event.preventDefault(); return runManualDiscovery();
   };
   $('prefetch-enabled').onchange=()=>{
     if(!$('prefetch-enabled').checked){nextQueue.clear();queuedFor=null;}
@@ -598,10 +601,31 @@ export async function run(game, character, ui = {}) {
     await refreshWatches();
     // The user may already have chosen, prepared or started automatic watching while the library loaded.
     if(selectionGeneration!==0 || preparing || automatic.enabled)return;
-    const job = new URLSearchParams(location.search).get('job');
-    const version = new URLSearchParams(location.search).get('version');
+    const search = new URLSearchParams(location.search);
+    const job = search.get('job');
+    const version = search.get('version');
     const match = data.analyses.find(row=>row.job===job && (!version || row.version===version) && row.status==='ready');
-    if(match) await load(match);
-    else if(job && version)await load({job,version});
+    if(match) { await load(match); return; }
+    if(job && version) { await load({job,version}); return; }
+    const prepareUrl = (search.get('prepare_url') || '').trim();
+    const initialTopic = (search.get('topic') || '').trim();
+    const autoDiscover = search.get('discover') === '1';
+    if (prepareUrl || initialTopic || autoDiscover) {
+      // Clear one-shot launch parameters immediately so refreshing the page does not repeat downloads or LLM work.
+      try {
+        const cleaned = new URL(location.href);
+        cleaned.searchParams.delete('prepare_url');
+        cleaned.searchParams.delete('topic');
+        cleaned.searchParams.delete('discover');
+        history.replaceState(null, '', cleaned);
+      } catch (_) {}
+      if (prepareUrl) {
+        $('url').value = prepareUrl;
+        await prepareVideo(prepareUrl, 'manual');
+      } else {
+        if (initialTopic) $('topic').value = initialTopic;
+        if (autoDiscover) await runManualDiscovery();
+      }
+    }
   } catch(error) { status(error.message); }
 }

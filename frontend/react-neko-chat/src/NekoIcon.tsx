@@ -23,7 +23,15 @@ export type NekoIconName =
   | 'lollipop'
   | 'paw'
   | 'hammer'
-  | 'rps';
+  | 'rps'
+  | 'play'
+  | 'watch'
+  | 'soccer'
+  | 'shuttle'
+  | 'hoop'
+  | 'palette'
+  | 'link'
+  | 'star';
 
 function readIconPath(name: NekoIconName): string {
   if (typeof window === 'undefined') return '';

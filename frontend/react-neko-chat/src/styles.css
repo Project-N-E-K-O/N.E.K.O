@@ -5622,12 +5622,17 @@ body.electron-chat-window.subtitle-web-host .compact-chat-surface-shell {
 .compact-tool-hang .compact-tool-hint,
 .compact-tool-hang .compact-tool-hint *,
 .compact-tool-hang .compact-tool-tray.is-leaving,
-.compact-tool-hang .compact-tool-tray.is-leaving * {
+.compact-tool-hang .compact-tool-tray.is-leaving *,
+.compact-tool-hang .compact-tool-pop-wrap,
+.compact-tool-hang .compact-tool-pop.is-leaving,
+.compact-tool-hang .compact-tool-pop.is-leaving * {
   pointer-events: none !important;
 }
 
 .compact-tool-hang:is([data-hang-phase="opening"], [data-hang-phase="open"]) .compact-tool-hangers .compact-tool-orb,
-.compact-tool-hang .compact-tool-tray:not(.is-leaving) {
+.compact-tool-hang .compact-tool-tray:not(.is-leaving),
+.compact-tool-hang .compact-tool-pop:not(.is-leaving),
+.compact-tool-hang .compact-tool-pop:not(.is-leaving) * {
   pointer-events: auto !important;
 }
 
@@ -6290,6 +6295,199 @@ body.electron-chat-window.subtitle-web-host .compact-chat-surface-shell {
 .compact-tool-tray-cell:focus-visible { outline: 2px solid var(--nk-primary-ink-base); outline-offset: -2px; }
 .compact-tool-tray-cell.is-full { opacity: .5; }
 .compact-tool-tray-cell[data-incoming] { opacity: 0; }
+
+/* ── 通用小面板：一起玩、一起看（及后续表情包） ── */
+.compact-tool-pop-wrap {
+  position: absolute;
+  left: 0;
+  top: 0;
+  z-index: 9;
+  max-width: var(--hang-pop-max-w, 340px);
+}
+
+.compact-tool-pop {
+  --nk-rise-shift: 8px;
+  box-sizing: border-box;
+  max-width: var(--hang-pop-max-w, 340px);
+  padding: var(--nk-s-3);
+  border: var(--nk-stroke) solid var(--nk-line-strong);
+  border-radius: var(--nk-r-card);
+  box-shadow: var(--nk-shadow-1), var(--nk-shadow-2);
+  animation-name: nk-rise, var(--nk-rise-extra, none);
+  animation-duration: var(--nk-t-base), var(--nk-t-slow);
+  animation-timing-function: var(--nk-ease);
+  animation-fill-mode: both;
+}
+
+.compact-tool-pop-wrap[data-side="below"] .compact-tool-pop {
+  animation-name: nk-dropdown-in, var(--nk-rise-extra, none);
+}
+
+.compact-tool-pop.is-leaving {
+  opacity: 0;
+  transition: opacity var(--nk-t-fast) ease;
+  animation: none;
+}
+
+.compact-tool-pop-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--nk-s-2);
+  padding: 2px var(--nk-s-1) var(--nk-s-2);
+}
+
+.compact-tool-pop-title {
+  color: var(--nk-ink-2);
+  font: var(--nk-type-group);
+  letter-spacing: var(--nk-type-group-track);
+  white-space: nowrap;
+}
+
+.compact-tool-pop-open-scene {
+  min-height: 28px;
+  height: 28px;
+  padding: 0 12px;
+  font: var(--nk-type-note);
+  letter-spacing: var(--nk-type-note-track);
+}
+
+.compact-tool-pop-cells {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(64px, 76px));
+  gap: 2px;
+}
+
+@media (max-width: 356px) {
+  .compact-tool-pop-cells {
+    grid-template-columns: repeat(2, minmax(64px, 1fr));
+  }
+}
+
+.compact-tool-pop-cell {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  box-sizing: border-box;
+  min-width: 0;
+  min-height: 58px;
+  margin: 0;
+  padding: 7px 4px 6px;
+  border: 0;
+  border-radius: var(--nk-r-row);
+  background: transparent;
+  color: var(--nk-icon);
+  cursor: pointer;
+  transition:
+    background-color var(--nk-t-fast) var(--nk-ease),
+    color var(--nk-t-fast) var(--nk-ease),
+    transform var(--nk-t-fast) var(--nk-ease);
+}
+
+.compact-tool-pop-cell-icon {
+  flex: none;
+  width: 22px;
+  height: 22px;
+}
+
+.compact-tool-pop-cell-label {
+  max-width: 100%;
+  overflow: hidden;
+  color: var(--nk-hang-label-ink, var(--nk-ink-ice));
+  font: var(--nk-type-note);
+  letter-spacing: var(--nk-type-note-track);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.compact-tool-pop-cell:hover {
+  background-color: var(--nk-primary-soft);
+  color: var(--nk-hang-hover-ink, var(--nk-primary-ink-base));
+}
+
+.compact-tool-pop-cell:hover .compact-tool-pop-cell-label {
+  color: var(--nk-ink-ice);
+}
+
+.compact-tool-pop-cell:active {
+  transform: scale(var(--nk-press, .97));
+}
+
+.compact-tool-pop-cell:focus-visible {
+  outline: 2px solid var(--nk-primary-ink-base);
+  outline-offset: -2px;
+}
+
+/* 「一起看」小面板：窄条和宽条都自适应 */
+.compact-tool-pop--watch {
+  width: min(304px, var(--hang-pop-max-w, 304px));
+}
+
+.compact-tool-pop-watch-form {
+  display: flex;
+  flex-direction: column;
+  gap: var(--nk-s-3);
+}
+
+.compact-tool-pop-field {
+  min-height: 40px;
+  padding: 0 12px;
+  gap: var(--nk-s-2);
+}
+
+.compact-tool-pop-field-icon {
+  flex: none;
+  width: 16px;
+  height: 16px;
+  color: var(--nk-ink-2);
+}
+
+/* 压过首页 dark-mode.css 对全局 input 的方底与蓝框，只留外层 .nk-field 胶囊焦点环 */
+:root:root .compact-tool-pop .compact-tool-pop-field input,
+:root:root .compact-tool-pop .compact-tool-pop-field input:hover,
+:root:root .compact-tool-pop .compact-tool-pop-field input:focus,
+:root:root .compact-tool-pop .compact-tool-pop-field input:focus-visible {
+  width: 100%;
+  min-width: 0;
+  height: 36px;
+  padding: 0;
+  border: 0 !important;
+  border-radius: 0 !important;
+  background: none !important;
+  color: var(--nk-ink);
+  font: var(--nk-type-hint);
+  letter-spacing: var(--nk-type-hint-track);
+  outline: 0 !important;
+  box-shadow: none !important;
+}
+
+.compact-tool-pop-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--nk-s-2);
+}
+
+.compact-tool-pop .nk-btn {
+  cursor: pointer;
+}
+
+.compact-tool-pop .nk-btn:focus-visible {
+  outline: 2px solid var(--nk-primary-ink-base);
+  outline-offset: 2px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .compact-tool-pop,
+  .compact-tool-pop.is-leaving,
+  .compact-tool-pop-cell {
+    animation: none !important;
+    transition: none !important;
+  }
+}
 
 /* 整条收成了小球：挂件跟着没了，不留在原地 */
 .compact-chat-surface-shell[data-compact-yarn-folded]:not([data-compact-yarn-rolling]) > .compact-tool-hang { visibility: hidden; }

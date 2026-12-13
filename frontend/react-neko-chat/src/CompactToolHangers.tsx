@@ -19,6 +19,11 @@ import {
   type PointerEvent as ReactPointerEvent,
 } from 'react';
 import CompactToolHangerArt, { type CompactToolHangerPhase } from './CompactToolHangerArt';
+import {
+  CompactToolPopover,
+  type CompactToolPopoverCloseReason,
+  type CompactToolPopoverSpec,
+} from './CompactToolPopover';
 import { prefersReducedMotion, readCompactEasing, readCompactMotionMs } from './compactMotion';
 import {
   findNearestToolbarSlot,
@@ -49,6 +54,8 @@ export type CompactToolbarEntry = {
   isProp: boolean;
   // 开关型的开着没有、道具拿着没有；一次性的不给
   pressed?: boolean;
+  // 带小面板的按钮声明 hasPopup，方便读屏与展开态
+  hasPopup?: boolean;
   disabled?: boolean;
   extraClassName?: string;
   onActivate: (event: ReactMouseEvent<HTMLButtonElement>) => void;
@@ -74,6 +81,8 @@ type CompactToolHangersProps = {
   onIdsChange: (ids: CompactToolbarItemId[]) => void;
   onEditingChange: (editing: boolean) => void;
   onManageProps: (anchor: DOMRect) => void;
+  popover?: CompactToolPopoverSpec | null;
+  onPopoverClose?: (reason: CompactToolPopoverCloseReason) => void;
 };
 
 const TAIL = '__tail';
@@ -195,6 +204,8 @@ export default function CompactToolHangers({
   onIdsChange,
   onEditingChange,
   onManageProps,
+  popover = null,
+  onPopoverClose,
 }: CompactToolHangersProps) {
   // ── 展开、收起 ──
   const [phase, setPhase] = useState<CompactToolHangerPhase>(open ? 'open' : 'closed');
@@ -702,8 +713,16 @@ export default function CompactToolHangers({
     hangersRef.current?.querySelector<HTMLButtonElement>('button:not(:disabled)')?.focus({ preventScroll: true });
   }, [focusFirstOnOpen, open]);
 
+  const popoverOpen = open && !editing && popover !== null;
+  const activePopoverId = popoverOpen && popover ? popover.id : null;
+  useEffect(() => {
+    if (!popoverOpen) return;
+    hideTag();
+    setHint(null);
+  }, [hideTag, popoverOpen]);
+
   // ── 候选面板、提示条的位置 ──
-  const trayOpen = open && editing;
+  const trayOpen = open && editing && !popoverOpen;
   const [trayMounted, setTrayMounted] = useState(false);
   if (trayOpen && !trayMounted) setTrayMounted(true);
   useEffect(() => {
@@ -767,7 +786,7 @@ export default function CompactToolHangers({
   // ── 让宿主重新收集上报的矩形：现在一次；平常的滑动播完一次；换排的一颗比一颗晚出发，最晚的那颗也落了位再一次 ──
   // （滑动途中量到的是半路的位置）。宿主比对过快照，没变就什么都不做
   const geometryKey = [
-    phase, trayOpen, trayMounted, hintKey, order.join(), candidates.length,
+    phase, trayOpen, trayMounted, popoverOpen, activePopoverId ?? '', hintKey, order.join(), candidates.length,
     layout.direction, layout.cols, layout.box.left, layout.box.top, layout.box.width, layout.box.height,
   ].join('|');
   useEffect(() => {
@@ -830,14 +849,14 @@ export default function CompactToolHangers({
   const hoverProps = (key: string, col: number) => ({
     onPointerEnter: () => {
       if (!open || dragRef.current?.active) return;
-      setTagFor(key);
+      if (!popoverOpen) setTagFor(key);
       if (phase === 'open' && !editing) nudge(col);
     },
     onPointerLeave: () => hideTag(key),
   });
   const focusProps = (key: string) => ({
     onFocus: (event: { currentTarget: HTMLElement }) => {
-      if (open && event.currentTarget.matches(':focus-visible')) setTagFor(key);
+      if (open && !popoverOpen && event.currentTarget.matches(':focus-visible')) setTagFor(key);
     },
     onBlur: () => hideTag(key),
   });
@@ -910,6 +929,8 @@ export default function CompactToolHangers({
               const entry = entries.get(id);
               if (!entry) return null;
               const held = entry.isProp && heldId === id;
+              const isPopoverAnchor = activePopoverId === id;
+              const isActiveVisual = Boolean(entry.pressed) || isPopoverAnchor;
               const isDragging = dragging?.id === id;
               const toolClassName = entry.isProp
                 ? 'compact-input-tool-item-avatar composer-emoji-btn'
@@ -930,17 +951,19 @@ export default function CompactToolHangers({
                     <button
                       className={`composer-tool-btn compact-tool-orb compact-input-tool-cell compact-input-tool-item ${toolClassName}${
                         entry.extraClassName ? ` ${entry.extraClassName}` : ''}${
-                        entry.pressed ? ' is-active' : ''}${held && justLit ? ' is-just-lit' : ''}`}
+                        isActiveVisual ? ' is-active' : ''}${held && justLit ? ' is-just-lit' : ''}`}
                       type="button"
                       aria-label={editing && canRemove
                         ? i18n('chat.toolbarRemoveItem', 'Take off {{name}}', { name: entry.label })
                         : entry.ariaLabel}
-                      aria-pressed={editing ? undefined : entry.pressed}
+                      aria-pressed={editing || entry.hasPopup ? undefined : entry.pressed}
+                      aria-haspopup={editing || !entry.hasPopup ? undefined : 'dialog'}
+                      aria-expanded={editing || !entry.hasPopup ? undefined : isPopoverAnchor}
                       disabled={(entry.disabled && !editing) || !open}
                       tabIndex={open ? 0 : -1}
                       data-compact-tool-id={id}
                       data-avatar-tool-id={entry.isProp ? id : undefined}
-                      data-compact-tool-active={entry.pressed ? 'true' : 'false'}
+                      data-compact-tool-active={isActiveVisual ? 'true' : 'false'}
                       data-compact-hit-region={open ? 'true' : undefined}
                       data-compact-hit-region-id={`input:tool:${id}`}
                       data-compact-hit-region-kind="input-tool"
@@ -1011,9 +1034,19 @@ export default function CompactToolHangers({
         ) : null}
       </div>
       <div ref={ghostLayerRef} className="compact-tool-ghosts" aria-hidden="true" />
-      {visible && tagSlot ? (
+      {visible && !popoverOpen && tagSlot ? (
         <div ref={tagRef} className="compact-tool-tag" aria-hidden="true">{tagText}</div>
       ) : null}
+      <CompactToolPopover
+        open={popoverOpen}
+        spec={popoverOpen ? popover : null}
+        anchorSlot={activePopoverId ? layout.slots.find(slot => shownIds[slot.index] === activePopoverId) ?? null : null}
+        layout={layout}
+        glassTop={open ? glassTop : lastOpenRef.current.glassTop}
+        rootRef={rootRef}
+        anchorElement={activePopoverId ? nodesRef.current.get(activePopoverId)?.querySelector('button') ?? null : null}
+        onClose={reason => onPopoverClose?.(reason)}
+      />
       {trayMounted || hint ? (
         <div
           ref={floatRef}

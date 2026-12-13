@@ -425,3 +425,67 @@ describe('when the bar is dragged narrower or wider', () => {
     expect(shown()).toEqual(six.slice(0, 4));
   });
 });
+
+describe('popover mutual exclusion with tag and active orb state', () => {
+  it('marks the anchor orb active/expanded and hides the hover tag while a popover is open', () => {
+    const ids: CompactToolbarItemId[] = ['screenshot', 'play', 'watch'];
+    const entries = new Map<CompactToolbarItemId, CompactToolbarEntry>(ids.map(id => [id, {
+      id,
+      icon: 'props',
+      label: id,
+      ariaLabel: id,
+      isProp: false,
+      hasPopup: id === 'play' || id === 'watch',
+      onActivate: () => {},
+    }]));
+    const layout = getCompactToolbarLayout({ width: 430, count: ids.length, direction: 'down', glassEdge: 0 });
+    const closed = () => {};
+    const { rerender, container } = render(
+      <CompactToolHangers
+        open
+        layout={layout}
+        glassTop={-54}
+        entries={entries}
+        ids={ids}
+        candidates={[]}
+        heldId={null}
+        editing={false}
+        editable
+        focusFirstOnOpen={() => false}
+        onIdsChange={() => {}}
+        onEditingChange={() => {}}
+        onManageProps={() => {}}
+        popover={null}
+        onPopoverClose={closed}
+      />,
+    );
+    fireEvent.pointerEnter(hanger('play'));
+    expect(container.querySelector('.compact-tool-tag')).toHaveTextContent('play');
+    expect(orb('play')).toHaveAttribute('aria-haspopup', 'dialog');
+    expect(orb('play')).toHaveAttribute('aria-expanded', 'false');
+
+    rerender(
+      <CompactToolHangers
+        open
+        layout={layout}
+        glassTop={-54}
+        entries={entries}
+        ids={ids}
+        candidates={[]}
+        heldId={null}
+        editing={false}
+        editable
+        focusFirstOnOpen={() => false}
+        onIdsChange={() => {}}
+        onEditingChange={() => {}}
+        onManageProps={() => {}}
+        popover={{ id: 'play', title: 'Play together', ariaLabel: 'Play together', content: <button type="button">Soccer</button> }}
+        onPopoverClose={closed}
+      />,
+    );
+    expect(container.querySelector('.compact-tool-tag')).toBeNull();
+    expect(orb('play')).toHaveClass('is-active');
+    expect(orb('play')).toHaveAttribute('aria-expanded', 'true');
+    expect(screen.getByRole('dialog', { name: 'Play together' })).toBeInTheDocument();
+  });
+});
