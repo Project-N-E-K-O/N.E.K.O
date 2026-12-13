@@ -745,6 +745,8 @@ compress_backup_task_generations: dict[str, tuple[str, int] | None] = {}
 # startup or a name reused after release cannot leak work.
 _queued_summaries: WeakKeyDictionary[asyncio.Task, tuple[list, bool, str]] = WeakKeyDictionary()
 _paused_summaries: WeakKeyDictionary[asyncio.Task, asyncio.Future] = WeakKeyDictionary()
+# Leave five seconds of Main's 60-second hot-swap request for the rest of /new_dialog.
+_SUMMARY_READER_TIMEOUT_S = 55.0
 # Only the event loop touches this registry. The file worker atomically
 # claims the same gate after its disk comparison, including on a CAS retry.
 _pending_backup_trims: dict[str, tuple[list, Future, tuple[bool, str] | None]] = {}
@@ -760,7 +762,13 @@ async def wait_for_background_summary(lanlan_name: str) -> str | None:
     """Release readers during prolonged maintenance without cancelling queued work."""
     task = compress_backup_tasks.get(lanlan_name)
     if task is not None and not task.done():
-        await asyncio.wait({task, _summary_pause_signal(task)}, return_when=asyncio.FIRST_COMPLETED)
+        # A fence probe may still be queued on the executor. The event loop
+        # can release this reader independently while the shared worker stays live.
+        await asyncio.wait(
+            {task, _summary_pause_signal(task)},
+            timeout=_SUMMARY_READER_TIMEOUT_S,
+            return_when=asyncio.FIRST_COMPLETED,
+        )
         if not task.done():
             return "pending"
 

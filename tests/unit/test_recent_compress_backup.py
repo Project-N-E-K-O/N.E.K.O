@@ -2639,7 +2639,9 @@ async def test_same_prefix_retries_changed_options_only_after_failure(
 
 @pytest.mark.unit
 @pytest.mark.asyncio
-@pytest.mark.parametrize("case", ["detail", "locale", "refresh", "unchanged", "blocked", "release", "replaced"])
+@pytest.mark.parametrize("case", [
+    "detail", "locale", "refresh", "unchanged", "blocked", "stalled", "release", "replaced",
+])
 async def test_fenced_merge_preserves_untried_summary_options(deferred_history, monkeypatch, case):
     from app.memory_server import gates, review, routes, runtime
     from utils import cloudsave_runtime
@@ -2666,6 +2668,10 @@ async def test_fenced_merge_preserves_untried_summary_options(deferred_history, 
     def fenced(_):
         probes.append(settle_lock.locked())
         loop.call_soon_threadsafe(waiting.set)
+        if case == "stalled":
+            # No probe completes during the request's entire wait budget.
+            assert allow_restore.wait(timeout=5)
+            return False
         if case == "blocked":
             if len(probes) < 3:
                 return True
@@ -2705,22 +2711,30 @@ async def test_fenced_merge_preserves_untried_summary_options(deferred_history, 
             manager.aget_recent_history = refresh_options
             locale = "ja"
         release.set()
-        if case == "blocked":
+        if case in {"blocked", "stalled"}:
             # A long restore must release readers without retiring the queued options.
             monkeypatch.setattr(routes, "_new_dialog", AsyncMock(return_value="early"))
+            if case == "stalled":
+                await asyncio.wait_for(waiting.wait(), 2)
+                monkeypatch.setattr(review, "_SUMMARY_READER_TIMEOUT_S", 0.05)
 
             async def read():
                 return await routes.new_dialog(name, wait_summary=True, until="old")
 
             readers = await asyncio.wait_for(asyncio.gather(read(), read()), 2)
-            # The third probe must stay blocked even if the readers resume late.
-            await asyncio.wait_for(third_probe.wait(), 3)
+            if case == "blocked":
+                # The third probe must stay blocked even if the readers resume late.
+                await asyncio.wait_for(third_probe.wait(), 3)
             assert all(response.status_code == 503 for response in readers)
             assert (await asyncio.wait_for(read(), 2)).status_code == 503
             routes._new_dialog.assert_not_awaited()
             assert not worker.done()
             allow_restore.set()
             await asyncio.wait_for(asyncio.shield(worker), 3)
+        elif case == "detail":
+            monkeypatch.setattr(routes, "_new_dialog", AsyncMock(return_value="ready"))
+            assert await asyncio.wait_for(routes.new_dialog(name, wait_summary=True, until="old"), 3) == "ready"
+            assert worker.done()
         if case in {"release", "replaced"}:
             await asyncio.wait_for(waiting.wait(), 2)
             if case == "release":
@@ -2734,9 +2748,9 @@ async def test_fenced_merge_preserves_untried_summary_options(deferred_history, 
         await _cleanup_task(worker)
 
     assert calls[0] == (_history(4), False, "en", 0)
-    assert probes == [False] * ({"unchanged": 0, "release": 1, "blocked": 3}.get(case, 2))
+    assert probes == [False] * ({"unchanged": 0, "release": 1, "stalled": 1, "blocked": 3}.get(case, 2))
     history = [m.content for m in await manager.aget_recent_history(name)]
-    if case in {"detail", "locale", "refresh", "blocked"}:
+    if case in {"detail", "locale", "refresh", "blocked", "stalled"}:
         assert calls[1:] == [(_history(4), detailed, locale, len(probes))]
         assert history == ["memo", "u4", "a5", "live"]
     else:
