@@ -2253,7 +2253,7 @@ async def test_same_locale_retries_only_failed_backup_cleanup(monkeypatch, tmp_p
     unlink = os.unlink
 
     def fail_unlink(target, *args, **kwargs):
-        if os.fspath(target) == str(original):
+        if os.path.normcase(target) == os.path.normcase(original):
             raise PermissionError("busy")
         return unlink(target, *args, **kwargs)
 
