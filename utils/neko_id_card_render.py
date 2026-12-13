@@ -22,6 +22,11 @@ _PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 # 仓库自带的字体，装了就有中文，不依赖系统
 _BUNDLED_FONTS = [
+    # 桌面端打包后，前端构建产物会落到 static/react/neko-chat/
+    os.path.join(
+        _PROJECT_ROOT, "static", "react", "neko-chat", "assets", "Yozai-Medium.ttf"
+    ),
+    # 源码树里前端原始资源位置
     os.path.join(
         _PROJECT_ROOT, "frontend", "react-neko-chat", "public", "assets", "Yozai-Medium.ttf"
     ),
