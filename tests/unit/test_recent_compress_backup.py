@@ -11,7 +11,7 @@ import asyncio
 import json
 import threading
 from functools import partial
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import DEFAULT, AsyncMock, MagicMock, patch
 
 import pytest
 
@@ -2237,7 +2237,9 @@ async def test_failed_backup_tries_queued_prefix_before_hard_cap(
 
 @pytest.mark.unit
 @pytest.mark.asyncio
-@pytest.mark.parametrize("arrival", ["settle", "empty-on-retry", "cache", "duplicate", "failed-again"])
+@pytest.mark.parametrize("arrival", [
+    "settle", "empty-on-retry", "cache", "duplicate", "options", "options-trim-error", "failed-again",
+])
 async def test_settlement_during_hard_cap_commit_preserves_its_prefix(
     tmp_path, monkeypatch, deferred_history, arrival,
 ):
@@ -2260,11 +2262,14 @@ async def test_settlement_during_hard_cap_commit_preserves_its_prefix(
         if index == 0 or (arrival == "empty-on-retry" and index == 1):
             loop.call_soon_threadsafe(entered[index].set)
             assert release[index].wait(5)
+            if arrival == "options-trim-error":
+                raise OSError("stale trim failed")
         status = commit(*args)
         attempts.append(status)
         return status
 
     manager._commit_hard_cap_locked = pause_commit
+    changed_options = arrival in {"options", "options-trim-error"}
     await settle(_history(6))
     worker = review.compress_backup_tasks[name]
     try:
@@ -2274,7 +2279,8 @@ async def test_settlement_during_hard_cap_commit_preserves_its_prefix(
         if arrival in {"cache", "empty-on-retry"}:
             await manager.update_history(_history(8)[6:], name, compress=False)
         else:
-            await settle([] if arrival == "duplicate" else _history(8)[6:], detailed=True)
+            same_prefix = arrival == "duplicate" or changed_options
+            await settle([] if same_prefix else _history(8)[6:], detailed=arrival != "duplicate")
         release[0].set()
         if arrival == "empty-on-retry":
             # The first CAS missed. An empty settlement now adopts the cached
@@ -2294,10 +2300,11 @@ async def test_settlement_during_hard_cap_commit_preserves_its_prefix(
         manager.compress_history.assert_awaited_once()
     else:
         assert manager.compress_history.await_count == 2
-        assert manager.compress_history.await_args.args == (_history(6), name, True)
-    if arrival in {"settle", "empty-on-retry"}:
+        assert manager.compress_history.await_args.args == (_history(4 if changed_options else 6), name, True)
+    if changed_options or arrival in {"settle", "empty-on-retry"}:
         assert "committed" not in attempts
-        assert [m.content for m in history] == ["memo", "u6", "a7"]
+        tail = ["u4", "a5"] if changed_options else ["u6", "a7"]
+        assert [m.content for m in history] == ["memo", *tail]
     else:
         assert history == _history(6 if arrival == "duplicate" else 8)[-3:]
         assert attempts.count("committed") == 1
@@ -2454,6 +2461,67 @@ async def test_same_settlement_prefix_refreshes_only_queued_options(deferred_his
 
     assert calls[0] == (["u0", "a1", "u2", "a3"], False, "en")
     assert calls[1:] == ([(["memo", "u4", "a5"], True, "zh-TW")] if queued else [])
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+@pytest.mark.parametrize("case", ["detail", "locale", "merge-failed", "moot", "exhausted"])
+async def test_same_prefix_retries_changed_options_only_after_failure(
+    deferred_history, monkeypatch, tmp_path, case,
+):
+    from app.memory_server import gates, review
+    from utils.language_utils import get_global_language_full, language_context
+
+    monkeypatch.delenv("NEKO_LANGUAGE", raising=False)
+    monkeypatch.setattr("config.MEMORY_LIVENESS_MAX_ATTEMPTS", 1 if case == "exhausted" else 2)
+    monkeypatch.setattr("memory.recent.RECENT_HARD_CAP_TOKENS", 1)
+    monkeypatch.setattr("utils.tokenize.count_tokens", lambda _: 1)
+    name, manager, settle = deferred_history
+    started, release = asyncio.Event(), asyncio.Event()
+    calls = []
+
+    async def compress(messages, _, detailed):
+        calls.append((messages, detailed, get_global_language_full()))
+        if len(calls) == 1:
+            started.set()
+            await release.wait()
+            if case not in {"merge-failed", "moot"}:
+                return None
+        return SystemMessage("memo"), "memo"
+
+    manager.compress_history = compress
+    if case == "merge-failed":
+        manager.merge_backup_memo = AsyncMock(wraps=manager.merge_backup_memo, side_effect=["failed", DEFAULT])
+    with language_context("en"):
+        await settle(_history(6))
+    worker = review.compress_backup_tasks[name]
+    detailed, locale = case != "locale", "zh-TW" if case == "locale" else "en"
+    try:
+        await asyncio.wait_for(started.wait(), 2)
+        with language_context(locale):
+            await settle([], detailed=detailed)
+        if case == "moot":
+            assert await manager.merge_backup_memo(name, _history(4), SystemMessage("winner")) == "merged"
+        await manager.update_history([HumanMessage("live")], name, compress=False)
+        release.set()
+        await asyncio.wait_for(worker, 2)
+    finally:
+        release.set()
+        await _cleanup_task(worker)
+
+    history = messages_from_dict(json.loads((tmp_path / "recent.json").read_text(encoding="utf-8")))
+    assert calls[0] == (_history(4), False, "en")
+    if case == "moot":
+        assert len(calls) == 1
+        assert [m.content for m in history] == ["winner", "u4", "a5", "live"]
+    elif case == "exhausted":
+        assert len(calls) == 1
+        assert gates._maint_view(name)["compress_backup_fail_attempts"] == 1
+        assert [m.content for m in history] == ["u4", "a5", "live"]
+    else:
+        assert calls[1:] == [(_history(4), detailed, locale)]
+        assert not gates._maint_view(name)["compress_backup_fail_attempts"]
+        assert [m.content for m in history] == ["memo", "u4", "a5", "live"]
 
 
 @pytest.mark.unit

@@ -744,7 +744,7 @@ compress_backup_task_generations: dict[str, tuple[str, int] | None] = {}
 _queued_summaries: WeakKeyDictionary[asyncio.Task, tuple[list, bool, str]] = WeakKeyDictionary()
 # Only the event loop touches this registry. The file worker atomically
 # claims the same gate after its disk comparison, including on a CAS retry.
-_pending_backup_trims: dict[str, tuple[list, Future]] = {}
+_pending_backup_trims: dict[str, tuple[list, Future, tuple[bool, str] | None]] = {}
 
 
 async def wait_for_background_summary(lanlan_name: str) -> None:
@@ -917,12 +917,21 @@ def _backup_is_current(lanlan_name, admission_generation) -> bool:
     )
 
 
-def _next_queued_summary(task, snapshot, merged_prefix=None):
-    """Carry only the admitted suffix across a foreground or background splice."""
+def _summary_covers(snapshot, queued, failed_options):
+    """A failed attempt covers an equal prefix only with the options it tried."""
+    from memory.recent import history_has_prefix
+
+    return history_has_prefix(snapshot, queued[0]) and (
+        failed_options is None or len(queued[0]) < len(snapshot) or queued[1:] == failed_options
+    )
+
+
+def _next_queued_summary(task, snapshot, merged_prefix=None, *, failed_options=None):
+    """Carry only the admitted suffix across a splice, or untried options after failure."""
     from memory.recent import history_has_prefix
 
     queued = _queued_summaries.get(task)
-    if queued is None or queued[0] is snapshot or history_has_prefix(snapshot, queued[0]):
+    if queued is None or queued[0] is snapshot or _summary_covers(snapshot, queued, failed_options):
         return None
     latest, detailed, language = queued
     if merged_prefix is not None and history_has_prefix(latest, snapshot):
@@ -941,7 +950,9 @@ def _mutate_check_backup_dead_letter(cur_fp, max_attempts, admission_generation,
     )
 
 
-async def _trim_backup_if_current(lanlan_name, snapshot, admission_generation, *, dead_letter):
+async def _trim_backup_if_current(
+    lanlan_name, snapshot, admission_generation, *, dead_letter, failed_options=None,
+):
     """Revalidate a trim after waiting for either the spawn or settlement lock."""
     if dead_letter:
         from config import MEMORY_LIVENESS_MAX_ATTEMPTS
@@ -960,10 +971,10 @@ async def _trim_backup_if_current(lanlan_name, snapshot, admission_generation, *
     # A settlement can queue more work while we wait for either lock or
     # the state check. Trimming the head would invalidate that snapshot.
     if (not _backup_is_current(lanlan_name, admission_generation)
-            or _next_queued_summary(asyncio.current_task(), snapshot) is not None):
+            or _next_queued_summary(asyncio.current_task(), snapshot, failed_options=failed_options) is not None):
         return
     trim_gate = Future()
-    pending = (snapshot, trim_gate)
+    pending = (snapshot, trim_gate, failed_options)
     _pending_backup_trims[lanlan_name] = pending
     try:
         return await runtime.recent_history_manager.enforce_hard_cap(
@@ -975,10 +986,12 @@ async def _trim_backup_if_current(lanlan_name, snapshot, admission_generation, *
             del _pending_backup_trims[lanlan_name]
 
 
-async def _trim_failed_backup(lanlan_name, snapshot, admission_generation, *, dead_letter=False):
+async def _trim_failed_backup(
+    lanlan_name, snapshot, admission_generation, *, dead_letter=False, failed_options=None,
+):
     async with runtime._get_settle_lock(lanlan_name):
         await _trim_backup_if_current(
-            lanlan_name, snapshot, admission_generation, dead_letter=dead_letter,
+            lanlan_name, snapshot, admission_generation, dead_letter=dead_letter, failed_options=failed_options,
         )
 
 
@@ -1013,11 +1026,15 @@ async def _run_backup_compress(
             task, (snapshot, detailed, get_global_language_full()),
         )
         while True:
+            options = (detailed, language)
             with language_context(language):
-                merged_prefix = await _compress_backup_snapshot(
-                    lanlan_name, snapshot, detailed, admission_generation,
+                outcome = await _compress_backup_snapshot(
+                    lanlan_name, snapshot, options, admission_generation,
                 )
-            queued = _next_queued_summary(task, snapshot, merged_prefix)
+            if outcome == 'failed':
+                queued = _next_queued_summary(task, snapshot, failed_options=options)
+            else:
+                queued = _next_queued_summary(task, snapshot, outcome)
             if queued is None or not _backup_is_current(lanlan_name, admission_generation):
                 return
             snapshot, detailed, language = queued
@@ -1028,8 +1045,9 @@ async def _run_backup_compress(
             compress_backup_task_generations.pop(lanlan_name, None)
 
 
-async def _compress_backup_snapshot(lanlan_name, snapshot, detailed, admission_generation):
-    """Return the replacement prefix only when it actually landed on disk."""
+async def _compress_backup_snapshot(lanlan_name, snapshot, options, admission_generation):
+    """Return the committed prefix, 'failed' for a counted failure, or None for skipped work."""
+    detailed, _ = options
     try:
         # The previous attempt may have exhausted the budget after this
         # snapshot was queued. Check the actual input after any prefix splice.
@@ -1079,8 +1097,12 @@ async def _compress_backup_snapshot(lanlan_name, snapshot, detailed, admission_g
             if attempts is None:
                 return
             logger.warning(f"[CompressBackup] {lanlan_name} 后台压缩失败，退避计数 → {attempts}")
-            await _trim_failed_backup(lanlan_name, snapshot, admission_generation)
-            return
+            try:
+                await _trim_failed_backup(lanlan_name, snapshot, admission_generation, failed_options=options)
+            except Exception as exc:
+                # A follow-up admitted during the trim still needs its retry.
+                logger.warning(f"[CompressBackup] {lanlan_name} 兜底裁剪失败: {exc}")
+            return 'failed'
         # 2) Merge back under lock (fast). merge_backup_memo aligns fingerprints; if the primary path already compressed
         #    or cleared the backlog, return 'moot' and discard the redundant work.
         async with runtime._get_settle_lock(lanlan_name):
@@ -1101,7 +1123,7 @@ async def _compress_backup_snapshot(lanlan_name, snapshot, detailed, admission_g
             if attempts is None:
                 return
             logger.warning(f"[CompressBackup] {lanlan_name} 后台压缩合并落盘失败，退避计数 → {attempts}")
-            return
+            return 'failed'
         # 'merged' and 'moot' both mean backlog handled or obsolete; clear backoff counts.
         await _clear_compress_backup_failure(lanlan_name, admission_generation)
         logger.info(f"[CompressBackup] {lanlan_name} 后台压缩完成：{status}")
@@ -1185,9 +1207,10 @@ async def _on_compress_done(
             or not history_has_prefix(snapshot, queued[0])
         ):
             return True
+        latest = (list(snapshot), detailed, get_global_language_full())
         if pending is not None:
-            failed_prefix, trim_gate = pending
-            if not history_has_prefix(failed_prefix, snapshot):
+            failed_prefix, trim_gate, failed_options = pending
+            if not _summary_covers(failed_prefix, latest, failed_options):
                 trim_gate.cancel()
         if existing.cancelling():
             return False
@@ -1197,7 +1220,7 @@ async def _on_compress_done(
         if (queued is not None and len(snapshot) < len(queued[0])
                 and history_has_prefix(queued[0], snapshot)):
             return True
-        _queued_summaries[existing] = (list(snapshot), detailed, get_global_language_full())
+        _queued_summaries[existing] = latest
         return True
 
     # A running worker owns the retry decision and any last-resort trim.
