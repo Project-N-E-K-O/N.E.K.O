@@ -1110,7 +1110,7 @@ async def test_memory_write_backlog_is_logged(connector, monkeypatch):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("endpoint", ["renew", "process", "settle"])
+@pytest.mark.parametrize("endpoint", ["renew", "process", "settle", "cache"])
 async def test_drain_timeout_reports_the_write_in_flight(monkeypatch, endpoint):
     from main_logic import cross_server
 
@@ -1129,7 +1129,10 @@ async def test_drain_timeout_reports_the_write_in_flight(monkeypatch, endpoint):
         if endpoint != "settle":
             queue.put_nowait(_user("u1"))
         terminal = "renew session" if endpoint == "renew" else "session end"
-        queue.put_nowait({"type": "system", "data": terminal})
+        end = {"type": "system", "data": terminal}
+        if endpoint == "cache":
+            end["_after_memory_settlement"] = lambda: None
+        queue.put_nowait(end)
         await _until(lambda: memory.endpoints() == [endpoint])
     finally:
         task.cancel()
@@ -1138,7 +1141,9 @@ async def test_drain_timeout_reports_the_write_in_flight(monkeypatch, endpoint):
     assert memory.endpoints() == [endpoint]
     expected = [] if endpoint == "renew" else ["MEMORY_WRITE_UNKNOWN"]
     assert [json.loads(message)["code"] for message in statuses] == expected
-    assert any("执行中 1 个，排队中 0 个" in w for w in warnings)
+    # Only the language reset has a cleanup barrier queued behind the write.
+    queued = int(endpoint == "cache")
+    assert any(f"执行中 1 个，排队中 {queued} 个，待补写 0 批" in w for w in warnings)
 
 
 @pytest.mark.asyncio

@@ -1502,19 +1502,22 @@ async def run_sync_connector(
                 if on_failure:
                     on_failure(_memory_write_failure_code(result))
 
+    async def _send_initial_settlement(endpoint, payload, options, on_failure):
+        try:
+            return await _post_memory_server(endpoint, lanlan_name, payload, **options)
+        except asyncio.CancelledError:
+            # Even a terminal /cache may have reached the server before shutdown.
+            if on_failure:
+                on_failure("MEMORY_WRITE_UNKNOWN")
+            raise
+
     async def _post_settlement(endpoint, payload, *, on_failure=None, **options):
         if endpoint == "cache":  # The context-reset barrier forbids later replays.
-            return await _post_memory_server(endpoint, lanlan_name, payload, **options)
+            return await _send_initial_settlement(endpoint, payload, options, on_failure)
         await _drain_memory_writes()
         if not deferred_writes:
             try:
-                ok, detail, result = await _post_memory_server(endpoint, lanlan_name, payload, **options)
-            except asyncio.CancelledError:
-                # The first request may already have reached the server. Leave
-                # cancellation of earlier retries to _drain_memory_writes.
-                if on_failure:
-                    on_failure("MEMORY_WRITE_UNKNOWN")
-                raise
+                ok, detail, result = await _send_initial_settlement(endpoint, payload, options, on_failure)
             except _MEMORY_PRE_SEND_ERRORS:
                 # No request reached the server. Even an empty /settle
                 # must retain the language for the session's summary check.
