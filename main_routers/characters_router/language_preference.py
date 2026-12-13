@@ -16,6 +16,8 @@
 """Per-character language preference for internal conversation templates."""
 
 import asyncio
+import os
+from dataclasses import dataclass
 from pathlib import Path
 from urllib.parse import quote
 
@@ -25,10 +27,17 @@ from fastapi.responses import JSONResponse
 from config import MEMORY_SERVER_PORT
 from utils.internal_http_client import get_internal_http_client
 from utils.character_memory import character_config_mutation_lock
+from utils.cloudsave_runtime import assert_cloudsave_writable
 from utils.config_manager import get_reserved
 from utils.language_utils import is_supported_language_code, normalize_language_code
 from utils.preferences import aload_ui_language_override
-from utils.recent_file import RecentFileDeletedError, capture_recent_generation
+from utils.recent_file import (
+    RecentBackupCleanupError,
+    RecentFileDeletedError,
+    capture_recent_generation,
+    clear_recovery_backups_unlocked,
+    recent_file_access,
+)
 
 from ..shared_state import get_config_manager, get_session_manager
 from ..system_router._shared import _validate_local_mutation_request
@@ -39,6 +48,31 @@ from ._shared import (
     router,
 )
 from .crud import _clear_character_recent_history
+
+
+@dataclass(frozen=True)
+class _PendingBackupCleanup:
+    generation: tuple[str, int]
+    character_uid: str | None
+    language: str
+    scope: dict[str, os.stat_result] | None
+
+    def retry(self) -> None:
+        if self.scope is None:
+            # An incomplete directory listing cannot authorize a broader future clear.
+            raise RecentBackupCleanupError("Recovery backup selection unavailable")
+        with recent_file_access(self.generation[0], expected_generation=self.generation) as path:
+            clear_recovery_backups_unlocked(path, retry_scope=self.scope)
+
+
+# Like recent generations, these identities are valid only in this process.
+# Serialize reads and writes with character_config_mutation_lock.
+_pending_backup_cleanups: dict[str, _PendingBackupCleanup] = {}
+
+
+def _report_cleanup_warning(result: dict) -> None:
+    result.update(success=False, partial_success=True, recovery_backup_cleanup_failed=True)
+    result.setdefault("error", "语言偏好已保存，但恢复副本未能全部清理")
 
 
 class LanguagePreferenceConflictError(Exception):
@@ -166,6 +200,7 @@ async def apply_character_language_preference(
     # token captured here.
     durable_before: str | None = None
     current_uid: str | None = None
+    cleanup_retry_succeeded: bool | None = None
     async with character_config_mutation_lock:
         config_manager, _characters = await _load_existing_character(name)
         char_entry = (_characters.get("猫娘") or {}).get(name)
@@ -204,6 +239,24 @@ async def apply_character_language_preference(
         if memory_result.get("previous_language") is None and durable_before is not None:
             memory_result = dict(memory_result)
             memory_result["previous_language"] = durable_before
+        key = admission_generation[0]
+        pending = _pending_backup_cleanups.get(key)
+        if pending is not None:
+            if pending.generation != admission_generation or pending.character_uid != current_uid:
+                _pending_backup_cleanups.pop(key)
+            elif not memory_result.get("changed") and pending.language == normalized:
+                # A same-value PUT never resets history or the pending message queue.
+                cleanup_retry_succeeded = False
+                try:
+                    if await _durable_write_still_owned(name, normalized, _write_order(memory_result)):
+                        assert_cloudsave_writable(
+                            config_manager, operation="save", target=f"memory/{name}/recent.json",
+                        )
+                        await asyncio.to_thread(pending.retry)
+                        _pending_backup_cleanups.pop(key)
+                        cleanup_retry_succeeded = True
+                except Exception as exc:
+                    logger.warning("Recovery backup cleanup retry incomplete: %s", type(exc).__name__)
 
     return await _reconcile_after_language_change(
         name,
@@ -213,6 +266,7 @@ async def apply_character_language_preference(
         admission_generation=admission_generation,
         write_order=_write_order(memory_result),
         character_uid=current_uid,
+        cleanup_retry_succeeded=cleanup_retry_succeeded,
     )
 
 
@@ -225,6 +279,7 @@ async def _reconcile_after_language_change(
     admission_generation: tuple[str, int],
     write_order: int | None,
     character_uid: str | None = None,
+    cleanup_retry_succeeded: bool | None = None,
 ) -> dict:
     result = {
         "success": True,
@@ -287,11 +342,12 @@ async def _reconcile_after_language_change(
     # move, so there is no language switch to isolate from.  This also covers a
     # setter that updated the live locale and then raised -- the live state now
     # matches the unchanged durable locale, and the failure is already surfaced
-    # as ``partial_success``.  Exact repeats and provenance-only promotion stay
-    # side-effect free as before.
+    # as ``partial_success``. A cleanup retry only touches pre-switch backups.
     if not result["changed"]:
-        if live_locale_changed:
-            # The live locale was just realigned, so the response still has to
+        if cleanup_retry_succeeded is False:
+            _report_cleanup_warning(result)
+        if live_locale_changed or cleanup_retry_succeeded is not None:
+            # After live realignment or cleanup, the response still has to
             # prove this language is the durable one: a session start can
             # persist a newer locale while this request is in flight, and that
             # must surface as a conflict rather than a stale success.
@@ -336,11 +392,18 @@ async def _reconcile_after_language_change(
                     name,
                     expected_generation=admission_generation,
                 )
+            except RecentBackupCleanupError as exc:
+                _pending_backup_cleanups[admission_generation[0]] = _PendingBackupCleanup(
+                    admission_generation, character_uid, normalized, exc.scope,
+                )
+                _report_cleanup_warning(result)
             except RecentFileDeletedError:
                 # The name was renamed/deleted/reused after this PUT was
                 # admitted.  A late old-session callback must not recreate
                 # or clear the newer identity's recent history.
                 return
+            else:
+                _pending_backup_cleanups.pop(admission_generation[0], None)
             result["recent_history_cleared"] = True
 
     # ``is_active`` remains false while start_session owns its in-flight setup.

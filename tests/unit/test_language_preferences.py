@@ -761,6 +761,14 @@ def test_character_manager_mutation_security_and_language_save_fences(node_path)
             [current.select.value, current.ui.refreshCount, alerts.length, current.ui.disabled],
             ['en', 1, 3, false]
           );
+          current = state();
+          outcomes = [response(200, {
+            success: false, partial_success: true, language: 'ja',
+            recovery_backup_cleanup_failed: true
+          })];
+          await save(current);
+          assert.equal(current.select.dataset.previousValue, 'ja');
+          assert.equal(alerts.at(-1), 'memory.recoveryBackupCleanupFailed');
         }
 
         function focusScenario() {
@@ -2196,6 +2204,118 @@ def _install_ui_language_runtime(
         "apply_character_language_preference",
         apply_language,
     )
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+@pytest.mark.parametrize("scenario", ["unlink", "sync", "replacement", "uid", "generation", "maintenance", "scan"])
+async def test_same_locale_retries_only_failed_backup_cleanup(monkeypatch, tmp_path, scenario):
+    import hashlib
+    import os
+    from utils import file_utils, recent_file
+    from utils.llm_client import HumanMessage
+
+    _fresh_character_config_lock(monkeypatch, preference_router)
+    name = "SyntheticMimi"
+    config = SimpleNamespace(memory_dir=tmp_path)
+    path = tmp_path / name / "recent.json"
+    path.parent.mkdir()
+    path.write_text('[{"type": "human", "data": {"content": "before"}}]', encoding="utf-8")
+    character = {"character_uid": "uid-1"}
+    durable = {"language": "en", "order": 0}
+
+    async def load_character(_name):
+        return config, {"猫娘": {name: character}}
+
+    async def persist(method, _name, *, language=None):
+        if method == "GET":
+            return dict(durable)
+        previous = durable["language"]
+        durable.update(language=language, order=durable["order"] + 1)
+        return {**durable, "previous_language": previous, "changed": previous != language}
+
+    def backup(raw):
+        digest = hashlib.sha256(raw).hexdigest()[:16]
+        target = path.with_name(f"recent.json.corrupt.{digest}.bak")
+        target.write_bytes(raw)
+        return target
+
+    async def save():
+        return await preference_router.apply_character_language_preference(name, "ja")
+
+    monkeypatch.setattr(preference_router, "_load_existing_character", load_character)
+    monkeypatch.setattr(preference_router, "_request_memory_prompt_locale", persist)
+    monkeypatch.setattr(preference_router, "get_session_manager", lambda: {})
+    monkeypatch.setattr(preference_router, "assert_cloudsave_writable", lambda *a, **k: None)
+    monkeypatch.setattr(preference_router, "_pending_backup_cleanups", {})
+    monkeypatch.setattr(characters_crud, "assert_cloudsave_writable", lambda *a, **k: None)
+    original = backup(b"before")
+    unlink = os.unlink
+
+    def fail_unlink(target, *args, **kwargs):
+        if os.fspath(target) == str(original):
+            raise PermissionError("busy")
+        return unlink(target, *args, **kwargs)
+
+    def fail_sync(directory):
+        raise OSError("directory sync failed")
+
+    scandir = os.scandir
+
+    def fail_scandir(directory):
+        if directory == str(path.parent):
+            raise PermissionError("directory unavailable")
+        return scandir(directory)
+
+    with monkeypatch.context() as fault:
+        if scenario == "sync":
+            fault.setattr(file_utils, "_fsync_directory", fail_sync)
+        elif scenario == "scan":
+            fault.setattr(os, "scandir", fail_scandir)
+        else:
+            fault.setattr(os, "unlink", fail_unlink)
+        first = await save()
+        assert json.loads(path.read_text(encoding="utf-8")) == []
+        assert original.exists() == (scenario != "sync")
+        new_history = [{"type": "human", "data": {"content": "after"}}]
+        recent_file.write_recent_payload(path, new_history)
+        new_backup = backup(b"after")
+        with recent_file.recent_file_access(path) as locked:
+            recent_file.set_recent_pending_unlocked(locked, [HumanMessage(content="pending")])
+        again = await save()
+        assert not again["changed"] and not again["recent_history_cleared"]
+        assert again.get("partial_success") and again["recovery_backup_cleanup_failed"]
+        assert first["partial_success"] and first["recent_history_cleared"]
+        assert first["recovery_backup_cleanup_failed"] and not first["success"]
+
+    if scenario == "replacement":
+        replacement = path.with_name("replacement")
+        replacement.write_bytes(original.read_bytes())
+        replacement.replace(original)
+    elif scenario == "uid":
+        character["character_uid"] = "uid-2"
+    elif scenario == "generation":
+        recent_file.activate_recent_paths([path])
+    elif scenario == "maintenance":
+        def reject_write(*args, **kwargs):
+            raise RuntimeError("maintenance")
+
+        with monkeypatch.context() as fence:
+            fence.setattr(preference_router, "assert_cloudsave_writable", reject_write)
+            assert (await save())["recovery_backup_cleanup_failed"]
+            assert original.exists()
+    final = await save()
+    assert not final["changed"] and not final["recent_history_cleared"]
+    if scenario == "scan":
+        assert not final["success"] and final["recovery_backup_cleanup_failed"]
+    else:
+        assert final["success"]
+    assert original.exists() == (scenario in {"replacement", "uid", "generation", "scan"})
+    assert new_backup.read_bytes() == b"after"
+    assert json.loads(path.read_text(encoding="utf-8")) == new_history
+    with recent_file.recent_file_access(path) as locked:
+        assert [m.content for m in recent_file.get_recent_pending_unlocked(locked)] == ["pending"]
+        recent_file.set_recent_pending_unlocked(locked, [])
 
 
 @pytest.mark.unit

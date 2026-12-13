@@ -108,6 +108,9 @@ __all__ = [
 class RecentBackupCleanupError(OSError):
     """History and pending writes were cleared, but backup removal was not confirmed."""
 
+    # None means enumeration failed. An empty snapshot still needs directory sync.
+    scope: dict[str, os.stat_result] | None = None
+
 
 class RecentFileDeletedError(RuntimeError):
     """Raised when a stale writer targets a character deleted in this process."""
@@ -1091,34 +1094,56 @@ def write_recent_sidecar_unlocked(
     )
 
 
-def clear_recovery_backups_unlocked(path: str) -> None:
+_RECOVERY_BACKUP_NAME = re.compile(r"recent\.json\.corrupt\.([0-9a-f]{16})\.bak")
+
+
+def clear_recovery_backups_unlocked(
+    path: str, *, retry_scope: dict[str, os.stat_result] | None = None,
+) -> None:
     """Call only after publishing an explicit clear under the recent lock."""
-    try:
-        _clear_recovery_backups_unlocked(path)
-    except OSError as exc:
-        raise RecentBackupCleanupError(exc.errno, "Recovery backup cleanup incomplete") from exc
-
-
-def _clear_recovery_backups_unlocked(path: str) -> None:
-    """Remove only this recent file's content-addressed backups under its lock."""
-    from utils.file_utils import _fsync_directory
-
     if os.path.basename(path) != "recent.json":
         return
     directory = os.path.dirname(path)
-    with os.scandir(directory) as entries:
-        for entry in entries:
-            match = re.fullmatch(r"recent\.json\.corrupt\.([0-9a-f]{16})\.bak", entry.name)
-            if not match or not entry.is_file(follow_symlinks=False):
+    scope = retry_scope
+    try:
+        if scope is None:
+            # Capture the entire selection before the first unlink can fail.
+            # DirEntry.stat can omit inode/device on Windows; match os.stat below.
+            with os.scandir(directory) as entries:
+                scope = {
+                    entry.name: os.stat(entry.path, follow_symlinks=False)
+                    for entry in entries
+                    if _RECOVERY_BACKUP_NAME.fullmatch(entry.name) and entry.is_file(follow_symlinks=False)
+                }
+        _clear_recovery_backups_unlocked(directory, scope)
+    except OSError as exc:
+        error = RecentBackupCleanupError(exc.errno, "Recovery backup cleanup incomplete")
+        error.scope = scope
+        raise error from exc
+
+
+def _clear_recovery_backups_unlocked(directory: str, scope: dict[str, os.stat_result]) -> None:
+    """Remove only this recent file's content-addressed backups under its lock."""
+    from utils.file_utils import _fsync_directory
+
+    for name, original in scope.items():
+        match = _RECOVERY_BACKUP_NAME.fullmatch(name)
+        if not match or not stat.S_ISREG(original.st_mode):
+            continue
+        target = os.path.join(directory, name)
+        try:
+            if not _same_recovery_backup(target, original):
+                continue  # A later recovery can reuse an identical digest.
+        except FileNotFoundError:
+            continue
+        # A collision was never ours to overwrite or remove.
+        with open(target, "rb") as backup:
+            verified = os.fstat(backup.fileno())
+            if hashlib.file_digest(backup, "sha256").hexdigest()[:16] != match[1]:
                 continue
-            # A collision was never ours to overwrite or remove.
-            with open(entry.path, "rb") as backup:
-                verified = os.fstat(backup.fileno())
-                if hashlib.file_digest(backup, "sha256").hexdigest()[:16] != match[1]:
-                    continue
-            if not _same_recovery_backup(entry.path, verified):
-                raise OSError("Recovery backup changed during recent history clear")
-            os.unlink(entry.path)
+        if not os.path.samestat(original, verified) or not _same_recovery_backup(target, original):
+            raise OSError("Recovery backup changed during recent history clear")
+        os.unlink(target)
     # An earlier unlink may already be visible even though its sync failed.
     _fsync_directory(directory)
 

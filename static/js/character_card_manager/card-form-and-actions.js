@@ -282,6 +282,12 @@ async function _saveCharacterLanguagePreference(name, select, selectUi) {
             _cacheCharacterLanguagePreference(name, language, 'character-card-manager');
         }
         if (partialSave) {
+            if (payload.recovery_backup_cleanup_failed && typeof showAlert === 'function') {
+                await showAlert(_characterLanguageT(
+                    'memory.recoveryBackupCleanupFailed', '对话已清空，但恢复副本未能全部清理。'
+                ));
+                return;
+            }
             showMessage(
                 _characterLanguageT(
                     'character.languagePreferencePartiallySaved',
