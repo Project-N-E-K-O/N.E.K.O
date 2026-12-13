@@ -1762,6 +1762,52 @@ async def test_hot_dialog_cannot_treat_unavailable_roster_as_empty_context(runti
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("blocked", ["lock", "elapsed"])
+async def test_hot_dialog_final_lock_shares_the_summary_deadline(tmp_path, runtime, monkeypatch, blocked):
+    from app.memory_server import long_term_sync, review, routes
+
+    name = "Neko"
+    manager = _make_manager(tmp_path, name)
+    await manager.update_history([AIMessage("accepted")], name, compress=False, boundary_id="saved")
+    await manager.update_history([HumanMessage("later")], name, compress=False)
+    monkeypatch.setattr(runtime, "recent_history_manager", manager)
+    monkeypatch.setattr(runtime._config_manager, "aload_characters", AsyncMock(return_value={"猫娘": {name: {}}}))
+    monkeypatch.setattr(runtime._config_manager, "aget_character_data", manager._config_manager.aget_character_data)
+    monkeypatch.setattr(runtime, "user_profile_store", None)
+    monkeypatch.setattr(routes, "_pending_hot_summaries", {})
+    monkeypatch.setattr(runtime, "time_manager", SimpleNamespace(aget_last_conversation_time=AsyncMock(return_value=None)))
+    monkeypatch.setattr(routes, "_arender_behavior_notes", AsyncMock(return_value=""))
+    render = AsyncMock(return_value=SimpleNamespace(pinned_prefix="", persona="profile"))
+    monkeypatch.setattr("memory.introspection.arender_injected_memory", render)
+    monkeypatch.setattr(review, "_SUMMARY_READER_TIMEOUT_S", 0.05)
+    lock = runtime._get_settle_lock(name)
+
+    async def after_summary(_):
+        # Another writer may enter while the reader is loading its roster.
+        if blocked == "lock":
+            await lock.acquire()
+        else:
+            await asyncio.sleep(0.08)
+
+    monkeypatch.setattr(long_term_sync, "consume_for_name", after_summary)
+    try:
+        result = await asyncio.wait_for(routes.new_dialog(name, wait_summary=True, until="saved"), 1)
+        assert result.status_code == 503
+        assert json.loads(result.body) == {"status": "pending", "pending_steps": ["summary"]}
+        assert lock.locked() == (blocked == "lock")
+        render.assert_not_awaited()
+    finally:
+        if lock.locked():
+            lock.release()
+    monkeypatch.setattr(long_term_sync, "consume_for_name", AsyncMock())
+    monkeypatch.setattr(review, "_SUMMARY_READER_TIMEOUT_S", 2.0)
+    result = await routes.new_dialog(name, wait_summary=True, until="saved")
+    assert result.status_code == 200
+    assert b"accepted" in result.body and b"later" not in result.body
+    assert not lock.locked()
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("blocked", ["lock", "write"])
 async def test_hot_summary_deadline_includes_settlement_recovery(runtime, monkeypatch, blocked):
     from app.memory_server import review, routes
@@ -1832,11 +1878,14 @@ async def test_hot_new_dialog_waits_without_cancelling_shared_summary(runtime, m
         assert not task.done()
 
         release.set()
+        started = asyncio.get_running_loop().time()
         assert await asyncio.wait_for(
             routes.new_dialog("Neko", wait_summary=True, until="renew-1"), 1,
         ) == "context"
         assert task.done()
-        read.assert_awaited_once_with("Neko", None, None, until="renew-1")
+        deadline = read.await_args.kwargs["settle_deadline"]
+        assert started <= deadline - review._SUMMARY_READER_TIMEOUT_S <= asyncio.get_running_loop().time()
+        read.assert_awaited_once_with("Neko", None, None, until="renew-1", settle_deadline=deadline)
     finally:
         release.set()
         await asyncio.gather(waiting, task, return_exceptions=True)

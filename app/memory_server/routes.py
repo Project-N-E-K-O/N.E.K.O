@@ -2737,6 +2737,7 @@ async def new_dialog(
                 # Lock acquisition, recovery and the shared worker all draw
                 # from the same request budget. Join only after releasing the lock.
                 budget = asyncio.timeout_at(started + review._SUMMARY_READER_TIMEOUT_S)
+                read_options["settle_deadline"] = budget.when()
                 try:
                     async with budget:
                         if until:
@@ -3010,6 +3011,7 @@ async def _new_dialog(
     include_user_profile: bool = True,
     until: str | None = None,
     locale_admission: _DialogLocaleAdmission | None = None,
+    settle_deadline: float | None = None,
 ):
     lanlan_name = validate_lanlan_name(lanlan_name)
     if not is_supported_language_code(language):
@@ -3125,7 +3127,20 @@ async def _new_dialog(
     # without racing these reads. Phase C makes review a background task concurrent with /process;
     # /new_dialog no longer cancels running reviews (old cancellation was Phase A
     # residue, making reviews almost never finish in active sessions).
-    async with runtime._hold_settle_lock_reporting_stalls(lanlan_name, "/new_dialog"):
+    async with AsyncExitStack() as stack:
+        # A writer may have taken the lock after the summary finished.
+        # Bound acquisition only. Once admitted, validate and render the same snapshot.
+        if settle_deadline is not None and asyncio.get_running_loop().time() >= settle_deadline:
+            return _summary_pending()
+        budget = asyncio.timeout_at(settle_deadline)
+        try:
+            async with budget:
+                await stack.enter_async_context(runtime._hold_settle_lock_reporting_stalls(lanlan_name, "/new_dialog"))
+        except TimeoutError:
+            if not budget.expired():
+                raise
+            return _summary_pending()
+
         # Regex removes all bracket types and contents (including [], (), {}, <>, 【】, （）, etc.).
         brackets_pattern = re.compile(r'(\[.*?\]|\(.*?\)|（.*?）|【.*?】|\{.*?\}|<.*?>)')
         master_name, _, _, _, name_mapping, _, _, _, _ = await runtime._config_manager.aget_character_data()
