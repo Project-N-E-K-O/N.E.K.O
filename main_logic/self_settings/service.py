@@ -38,6 +38,7 @@ import uuid
 from config.prompts.prompts_self_settings import (
     BOOL_OFF_LABEL,
     BOOL_ON_LABEL,
+    CARD_REPORT_BACKUP_CLEANUP_WARNING,
     CARD_REPORT_RUNTIME_SYNC_WARNING,
     CONFLICT_DRIFT,
     DEFAULT_VALUE_LABEL,
@@ -103,6 +104,7 @@ from utils.preferences import (
     suppress_preferences_write_generation_bump,
 )
 from utils.recent_file import (
+    RecentBackupCleanupError,
     RecentFileDeletedError,
     capture_recent_generation,
     read_recent_text_unlocked,
@@ -1222,6 +1224,15 @@ def _extract_ui_sync_rollback_meta(
     uid_raw = rb_meta.get("synced_character_uid")
     char_uid = uid_raw.strip() if isinstance(uid_raw, str) and uid_raw.strip() else None
     return char_name, char_from, char_to, char_uid
+
+
+def mutation_warning_flags(result: Mapping[str, Any]) -> dict[str, bool]:
+    """Keep the same post-commit warnings on confirmation and rollback responses."""
+    return {
+        key: True
+        for key in ("runtime_sync_failed", "partial_success", "recovery_backup_cleanup_failed")
+        if result.get(key)
+    }
 
 
 async def _apply_setting_mutation(
@@ -2789,6 +2800,7 @@ async def _apply_setting_mutation(
                 memory_settled = False
                 recent_cleared = False
                 recent_clear_failed = False
+                backup_cleanup_failed = False
 
                 clear_outcome: dict[str, str | None] = {"reason": None}
 
@@ -2800,7 +2812,7 @@ async def _apply_setting_mutation(
                         await _clear_pending_recent_clear_shielded(active_ledger, pending_cid)
 
                 async def _do_clear_recent_locked() -> None:
-                    nonlocal recent_cleared, recent_clear_failed
+                    nonlocal recent_cleared, recent_clear_failed, backup_cleanup_failed
                     async with recent_clear_lock, character_config_mutation_lock:
                         if _PERSONA_PRESET_OWNERSHIP_SEQ.get(lanlan_name) != ownership_seq:
                             clear_outcome["reason"] = "superseded"
@@ -2864,6 +2876,13 @@ async def _apply_setting_mutation(
                         except RecentFileDeletedError:
                             clear_outcome["reason"] = "recent_deleted"
                             return
+                        except RecentBackupCleanupError as exc:
+                            # The file and pending queue are already empty. Settle
+                            # the ledger instead of running the idle clear again.
+                            backup_cleanup_failed = True
+                            logger.warning(
+                                "self_settings persona recovery backup cleanup incomplete: errno=%s", exc.errno,
+                            )
                         recent_clear_failed = False
                         recent_cleared = True
                         clear_outcome["reason"] = "cleared"
@@ -3140,6 +3159,12 @@ async def _apply_setting_mutation(
                 }
                 if runtime_sync_failed:
                     persona_result["runtime_sync_failed"] = True
+                if backup_cleanup_failed:
+                    persona_result.update(
+                        partial_success=True,
+                        recovery_backup_cleanup_failed=True,
+                        notes=loc_self_settings(CARD_REPORT_BACKUP_CLEANUP_WARNING, lang),
+                    )
                 return persona_result
 
         return await _run_cancellation_shielded(_commit_persona_preset_unit())
@@ -3675,8 +3700,7 @@ async def rollback_change(
         "reverted_change": reverted_record,
         "summary": apply_res.get("summary", ""),
     }
-    if apply_res.get("runtime_sync_failed"):
-        rollback_resp["runtime_sync_failed"] = True
+    rollback_resp.update(mutation_warning_flags(apply_res))
     return rollback_resp
 
 

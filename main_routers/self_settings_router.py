@@ -30,7 +30,7 @@ from fastapi.responses import JSONResponse
 
 from main_logic.self_settings import cards
 from main_logic.self_settings.ledger import get_default_ledger
-from main_logic.self_settings.service import configure_host, rollback_change
+from main_logic.self_settings.service import configure_host, mutation_warning_flags, rollback_change
 from main_routers.local_access import (
     is_local_or_instance_authorized_request,
     validate_local_browser_request,
@@ -287,8 +287,7 @@ async def rollback_self_settings_change(change_id: str, request: Request):
             "change": result["change"],
             "reverted_change": result["reverted_change"],
         }
-        if result.get("runtime_sync_failed"):
-            resp["runtime_sync_failed"] = True
+        resp.update(mutation_warning_flags(result))
         return resp
     if status_code == 409 and result.get("code") == "setting_drifted":
         return JSONResponse(

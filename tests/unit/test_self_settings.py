@@ -1477,6 +1477,61 @@ async def test_invariant_1_ledger_atomic_reverts_change_id_and_real_config_manag
 
 
 @pytest.mark.asyncio
+async def test_persona_backup_failure_settles_clear_and_warns(isolated_env, monkeypatch):
+    from utils import recent_file
+    from utils.persona_presets import list_persona_presets
+
+    mgr = isolated_env["mgr"]
+    sm = isolated_env["sm"]
+    ledger = isolated_env["ledger"]
+    path = isolated_env["cm"].memory_dir / "Lanlan" / "recent.json"
+    recent_file.write_recent_payload(path, [{"role": "user", "content": "old"}])
+    with recent_file.recent_file_access(path) as locked:
+        recent_file.set_recent_pending_unlocked(locked, [{"role": "user", "content": "pending"}])
+
+    async def settle_idle(callback):
+        await callback()
+
+    mgr.settle_session_memory_if_idle = settle_idle
+    configure_host(get_init_one_catgirl=None)
+    attempts = []
+
+    def busy(directory, scope):
+        attempts.append(directory)
+        raise PermissionError("backup in use")
+
+    monkeypatch.setattr(recent_file, "_clear_recovery_backups_unlocked", busy)
+    preset_id = list_persona_presets()[0]["preset_id"]
+    _, card = cards.create_card(
+        lanlan_name="Lanlan", lang="en", setting_key="character.persona_preset",
+        risk="persona", via="tool", target_name="Lanlan",
+        target_value=preset_id, old_value=None,
+        restarts_session=True, clears_recent_history=True, conflict_warnings=[],
+        diffs=[{"field": "character.persona_preset", "before": None, "after": preset_id}],
+        short_summary="Change persona", ledger=ledger,
+    )
+    result = await cards.answer_card(
+        card.task_id, question_id=card.question_id, choice="once", session_manager=sm,
+    )
+    assert result["success"] and result["outcome"] == cards.ACCEPTED
+    assert json.loads(path.read_text(encoding="utf-8")) == []
+    assert not recent_file.get_recent_pending(path)
+    assert len(attempts) == 1  # The idle fallback must not clear again.
+    assert not await ledger.list_pending_reconciliation(exclude_owner_id="next-proc")
+    assert result["partial_success"] and result["recovery_backup_cleanup_failed"]
+    assert not result.get("runtime_sync_failed")
+    summary = mgr.callbacks[-1]["summary"]
+    assert pss.CARD_REPORT_BACKUP_CLEANUP_WARNING["en"] in summary
+    assert pss.CARD_REPORT_RUNTIME_SYNC_WARNING["en"] not in summary
+
+    rollback = await rollback_change(result["change"]["change_id"], session_manager=sm, ledger=ledger)
+    assert rollback["success"] and rollback["partial_success"]
+    assert rollback["recovery_backup_cleanup_failed"] and not rollback.get("runtime_sync_failed")
+    assert len(attempts) == 2
+    assert not await ledger.list_pending_reconciliation(exclude_owner_id="next-proc")
+
+
+@pytest.mark.asyncio
 async def test_invariant_2_persona_preset_memory_settlement_active_idle_and_init_one_failure(isolated_env):
     """Persona preset settles queued memory writes with expected_generation and preserves recent.json on init_one failure."""
     from utils.persona_presets import list_persona_presets
