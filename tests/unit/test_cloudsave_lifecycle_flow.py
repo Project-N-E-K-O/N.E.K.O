@@ -472,6 +472,34 @@ def test_manual_overwrite_needs_a_new_confirmation_when_the_snapshot_was_just_re
 
 
 @pytest.mark.unit
+@pytest.mark.parametrize("steam_at_first_upload", [True, False])
+def test_second_manual_upload_keeps_the_first_one_staged(steam_at_first_upload):
+    """Another device publishes between two uploads; the second must not drop the first."""
+    from main_routers import cloudsave_router
+
+    with TemporaryDirectory() as td:
+        device_a = _make_config_manager(Path(td) / "device_a")
+        device_b = _make_config_manager(Path(td) / "device_b")
+        for device in (device_a, device_b):
+            bootstrap_local_cloudsave_environment(device)
+        handles = iter([object() if steam_at_first_upload else None, object()])
+        with _steam_remote({}) as reconciled, patch.object(
+            cloudsave_router, "ensure_steamworks", side_effect=lambda: next(handles)
+        ):
+            for name in ("角色一", "角色二"):
+                _write_runtime_state(device_b, character_name=name, recent_message=name)
+                cloudsave_router._export_character_onto_latest_snapshot(
+                    device_b, name, overwrite=False, allow_bulk_delete=False
+                )
+                if name == "角色一":
+                    _write_runtime_state(device_a, character_name="设备A角色", recent_message="A")
+                    export_cloudsave_character_unit(device_a, "设备A角色")
+                    upload_cloudsave_bundle_to_steam(device_a)
+            assert set(reconciled) == {str(device_a.cloudsave_dir), str(device_b.cloudsave_dir)}
+        assert _snapshot_character_names(device_b) == {"角色一", "角色二"}
+
+
+@pytest.mark.unit
 @pytest.mark.parametrize("steam", ["absent", "failing"])
 def test_manual_upload_still_works_when_the_remote_cannot_be_checked(steam):
     from main_routers import cloudsave_router

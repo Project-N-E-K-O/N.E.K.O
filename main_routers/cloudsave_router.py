@@ -58,7 +58,7 @@ from utils.cloudsave_runtime import (
     restore_cloudsave_operation_backup,
     rollback_cloudsave_character_import_registry,
 )
-from utils.steam_cloud_bundle import catch_up_remote_snapshot
+from utils.steam_cloud_bundle import catch_up_remote_snapshot, note_local_export
 
 
 logger = logging.getLogger(__name__)
@@ -474,12 +474,14 @@ def _export_character_onto_latest_snapshot(
         # The user confirmed overwriting what the old snapshot showed. If the
         # fresh one has this character too, let them look at it first.
         overwrite = False
-    return export_cloudsave_character_unit(
+    result = export_cloudsave_character_unit(
         config_manager,
         name,
         overwrite=overwrite,
         allow_bulk_delete=allow_bulk_delete,
     )
+    note_local_export(config_manager)
+    return result
 
 
 @router.post("/character/{name}/upload")
