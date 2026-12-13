@@ -6277,7 +6277,7 @@ body.electron-chat-window.subtitle-web-host .compact-chat-surface-shell {
 .compact-tool-tray-label {
   max-width: 100%;
   overflow: hidden;
-  color: var(--nk-ink-2);
+  color: var(--nk-hang-label-ink, var(--nk-ink-ice));
   font: var(--nk-type-note);
   letter-spacing: var(--nk-type-note-track);
   text-overflow: ellipsis;
@@ -6285,7 +6285,7 @@ body.electron-chat-window.subtitle-web-host .compact-chat-surface-shell {
 }
 
 .compact-tool-tray-cell:hover { background-color: var(--nk-primary-soft); }
-.compact-tool-tray-cell:hover .compact-tool-tray-label { color: var(--nk-ink); }
+.compact-tool-tray-cell:hover .compact-tool-tray-label { color: var(--nk-ink-ice); }
 .compact-tool-tray-cell:active { transform: scale(var(--nk-press, .97)); }
 .compact-tool-tray-cell:focus-visible { outline: 2px solid var(--nk-primary-ink-base); outline-offset: -2px; }
 .compact-tool-tray-cell.is-full { opacity: .5; }
