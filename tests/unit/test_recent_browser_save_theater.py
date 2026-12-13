@@ -190,7 +190,7 @@ async def test_browser_clear_cleanup_warning_keeps_new_snapshot(tmp_path, monkey
         unlink = os.unlink
 
         def fail_backup(target, *args, **kwargs):
-            if os.fspath(target) == str(path):
+            if os.path.normcase(target) == os.path.normcase(path):
                 raise PermissionError("busy")
             return unlink(target, *args, **kwargs)
 
