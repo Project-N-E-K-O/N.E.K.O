@@ -165,6 +165,26 @@ def _local_cloudsave_snapshot_is_newer_or_equal(config_manager, remote_manifest_
     return local_exported_at >= remote_exported_at
 
 
+def _remote_snapshot_is_newer(previous_meta_bytes: bytes | None, local_meta: dict[str, Any]) -> bool:
+    """Whether the remote bundle was exported after the snapshot about to replace it.
+
+    Unreadable or undated metadata answers no, so it never blocks uploads for good.
+    """
+    try:
+        remote_meta = json.loads((previous_meta_bytes or b"").decode("utf-8"))
+    except ValueError:
+        return False
+    if not isinstance(remote_meta, dict):
+        return False
+    if str(remote_meta.get("manifest_fingerprint") or "") == local_meta["manifest_fingerprint"]:
+        return False
+    remote_exported_at = _parse_manifest_export_time(remote_meta.get("exported_at_utc"))
+    local_exported_at = _parse_manifest_export_time(local_meta["exported_at_utc"])
+    if remote_exported_at is None or local_exported_at is None:
+        return False
+    return remote_exported_at > local_exported_at
+
+
 def _write_remote_bundle(
     stage_bundle_path: Path,
     config_manager,
@@ -694,6 +714,16 @@ def upload_cloudsave_bundle_to_steam(
                 previous_bundle_bytes = bridge.read_file(REMOTE_BUNDLE_FILENAME)
             if bridge.file_exists(REMOTE_META_FILENAME):
                 previous_meta_bytes = bridge.read_file(REMOTE_META_FILENAME)
+            # When Steam only became available after startup, the startup download
+            # never ran. Keep the newer remote snapshot for the next download.
+            if previous_bundle_bytes is not None and _remote_snapshot_is_newer(
+                previous_meta_bytes, bundle_payload["meta"]
+            ):
+                return {
+                    "success": True,
+                    "action": "skipped",
+                    "reason": "remote_snapshot_newer",
+                }
 
             batch_started = False
             begin_batch = getattr(bridge, "begin_file_write_batch", None)

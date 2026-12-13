@@ -317,6 +317,39 @@ def test_full_cloudsave_chain_runtime_snapshot_steam_cloud_and_manual_apply():
         assert remote_meta_v2["manifest_fingerprint"] == manifest_b["fingerprint"]
 
 
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    ("remote_exported_at", "expected"),
+    [("2999-01-01T00:00:00Z", "skipped"), ("2000-01-01T00:00:00Z", "uploaded")],
+)
+def test_upload_never_replaces_a_newer_remote_snapshot(remote_exported_at, expected):
+    """Steam that answers only after startup skipped the download, so the local snapshot may be stale."""
+    with TemporaryDirectory() as td:
+        device = _make_config_manager(Path(td) / "device")
+        bootstrap_local_cloudsave_environment(device)
+        _write_runtime_state(device, character_name="跨端角色", recent_message="本机旧快照")
+        export_cloudsave_character_unit(device, "跨端角色", overwrite=True)
+        remote_meta = json.dumps(
+            {"manifest_fingerprint": "other-device", "exported_at_utc": remote_exported_at}
+        ).encode("utf-8")
+        remote_storage = {REMOTE_BUNDLE_FILENAME: b"other-device-bundle", REMOTE_META_FILENAME: remote_meta}
+
+        with patch("utils.steam_cloud_bundle.is_source_launch", return_value=True), patch(
+            "utils.steam_cloud_bundle.sys.platform",
+            "win32",
+        ), patch(
+            "utils.steam_cloud_bundle.steam_cloud_bundle_bridge", _build_in_memory_steam_bridge(remote_storage)
+        ):
+            result = upload_cloudsave_bundle_to_steam(device)
+
+        assert (result["success"], result["action"]) == (True, expected)
+        kept = remote_storage == {
+            REMOTE_BUNDLE_FILENAME: b"other-device-bundle",
+            REMOTE_META_FILENAME: remote_meta,
+        }
+        assert kept is (expected == "skipped")
+
+
 @contextlib.contextmanager
 def _isolate_main_limited_mode(main_server):
     """Restore main_server's limited-mode globals after a test drives on_startup().

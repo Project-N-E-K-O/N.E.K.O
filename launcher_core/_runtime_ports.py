@@ -468,7 +468,7 @@ def wait_for_servers(timeout: int = 180) -> bool | str:
     start_time = _lr.time.time()
     all_ready = False
 
-    # Step 1: await all ports.
+    # Await every port and ready_event; the latter marks synchronous initialization as complete.
     while _lr.time.time() - start_time < timeout:
         # Servers can start plugin hosts while still getting ready, and a
         # storage restart may end Main at any point here: refresh before
@@ -478,7 +478,8 @@ def wait_for_servers(timeout: int = 180) -> bool | str:
         # Report early child exit immediately rather than waiting for timeout.
         for server in _lr.SERVERS:
             proc = server.get('process')
-            if proc is not None and not proc.is_alive() and not _lr.check_port(server['port']):
+            # Even if the port answers: another program may have taken it.
+            if proc is not None and not proc.is_alive():
                 if (
                     server.get("module") == "main_server"
                     and _lr._is_pending_storage_restart_request()
@@ -500,27 +501,14 @@ def wait_for_servers(timeout: int = 180) -> bool | str:
 
         ready_count = 0
         for server in _lr.SERVERS:
-            if _lr.check_port(server['port']):
+            if _lr.check_port(server['port']) and server['ready_event'].is_set():
                 ready_count += 1
 
         if ready_count == len(_lr.SERVERS):
+            all_ready = True
             break
 
         _lr.time.sleep(0.5)
-
-    # Step 2: await every ready_event for synchronous initialization completion.
-    if ready_count == len(_lr.SERVERS):
-        for server in _lr.SERVERS:
-            remaining_time = timeout - (_lr.time.time() - start_time)
-            if remaining_time > 0:
-                if server['ready_event'].wait(timeout=remaining_time):
-                    continue
-                else:
-                    # Timeout.
-                    break
-        else:
-            # All servers ready.
-            all_ready = True
 
     # Stop animation.
     stop_spinner.set()
