@@ -2992,9 +2992,20 @@ async def _new_dialog(
 
     # Check whether character exists in configuration.
     try:
-        character_data = await runtime._config_manager.aload_characters()
-        catgirl_names = list(character_data.get('猫娘', {}).keys())
-        if lanlan_name not in catgirl_names:
+        config = runtime._config_manager
+        if until:
+            # Only the runtime roster can invalidate a boundary, never a seed or default.
+            character_data = await config.aload_characters(
+                character_json_path=str(config.get_runtime_config_path("characters.json")),
+                require_authoritative=True,
+                allow_missing_default=False,
+            )
+        else:
+            character_data = await config.aload_characters()
+        roster = character_data.get("猫娘")
+        if not isinstance(roster, dict):
+            return _summary_pending() if until else PlainTextResponse("")
+        if lanlan_name not in roster:
             logger.warning(f"角色 '{lanlan_name}' 不在配置中，返回空上下文")
             return _summary_boundary_lost(until) if until else PlainTextResponse("")
     except Exception as e:

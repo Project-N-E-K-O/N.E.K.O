@@ -1645,21 +1645,41 @@ async def test_hot_summary_loses_only_the_retired_boundary(tmp_path, runtime, mo
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("missing", [True, False])
-async def test_hot_dialog_cannot_treat_unavailable_roster_as_empty_context(runtime, monkeypatch, missing):
-    from app.memory_server import long_term_sync, routes
+@pytest.mark.parametrize("content", [None, "seed-only", "{", "[]", "{}", '{"猫娘": null}'])
+async def test_hot_dialog_cannot_treat_unavailable_roster_as_empty_context(runtime, monkeypatch, tmp_path, content):
+    from copy import copy
+
+    from app.memory_server import long_term_sync
 
     monkeypatch.setattr(long_term_sync, "consume_for_name", AsyncMock())
-    roster = AsyncMock(return_value={"猫娘": {}}) if missing else AsyncMock(side_effect=OSError("busy"))
-    monkeypatch.setattr(runtime, "_config_manager", SimpleNamespace(aload_characters=roster))
-    response = await routes.new_dialog("Retired", wait_summary=True, until="previous")
-    if missing:
-        assert response.status_code == 410
-        assert json.loads(response.body) == {"error_code": "summary_boundary_lost", "boundary_id": "previous"}
-    else:
+    monkeypatch.setattr(runtime, "_memory_runtime_init_completed", True)
+    monkeypatch.setattr(runtime, "_memory_storage_blocked_after_init", False)
+    config = copy(runtime._config_manager)
+    config.config_dir = tmp_path
+    config.project_config_dir = tmp_path / "project"
+    config.get_default_characters = lambda: {"猫娘": {}}
+    monkeypatch.setattr(runtime, "_config_manager", config)
+    roster = config.get_runtime_config_path("characters.json")
+    if content == "seed-only":
+        config.project_config_dir.mkdir()
+        (config.project_config_dir / roster.name).write_text('{"猫娘": {}}', encoding="utf-8")
+    elif content is not None:
+        roster.write_text(content, encoding="utf-8")
+
+    url = "/new_dialog/Retired"
+    params = {"wait_summary": "true", "until": "previous"}
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=runtime.app), base_url="http://127.0.0.1") as client:
+        response = await client.get(url, params=params)
         assert response.status_code == 503
-    cold = await routes.new_dialog("Retired")
-    assert cold.status_code == 200 and cold.body == b""
+        assert response.json() == {"status": "pending", "pending_steps": ["summary"]}
+        cold = await client.get(url)
+        assert cold.status_code == 200 and cold.content == b""
+
+        # Only a restored runtime roster can confirm that the character was removed.
+        roster.write_text('{"猫娘": {}}', encoding="utf-8")
+        response = await client.get(url, params=params)
+        assert response.status_code == 410
+        assert response.json() == {"error_code": "summary_boundary_lost", "boundary_id": "previous"}
 
 
 @pytest.mark.asyncio
