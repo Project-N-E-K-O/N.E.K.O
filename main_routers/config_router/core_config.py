@@ -37,6 +37,10 @@ from utils.config_manager.core_config import custom_asr_slot_key
 from utils.config_manager.tier_renames import migrate_renamed_tier_fields
 from utils.config_manager.api_protocol_migration import migrate_custom_slot_protocols, normalize_migration_notices
 from utils.config_manager.gptsovits_migration import migrate_legacy_gptsovits_provider
+from utils.dashscope_region import (
+    DASHSCOPE_DEFAULT_HTTP_API_URL,
+    dashscope_http_url_from_base,
+)
 from utils.decision_client.workspace import (
     InvalidWorkspaceHostError,
     normalize_workspace_host,
@@ -317,6 +321,17 @@ async def get_core_config_api():
         def _tts_shared_key(provider: str) -> str:
             return core_cfg.get('ttsModelApiKey', '') if _tts_slot_provider == provider else ''
 
+        def _legacy_cosyvoice_qwen_key() -> str:
+            if _tts_slot_provider.lower() != 'cosyvoice':
+                return ''
+            slot_url = str(core_cfg.get('ttsModelUrl') or '').strip()
+            if dashscope_http_url_from_base(slot_url) != DASHSCOPE_DEFAULT_HTTP_API_URL:
+                return ''
+            slot_key = str(core_cfg.get('ttsModelApiKey') or '').strip()
+            if not slot_key or is_core_config_secret_placeholder(slot_key) or '***' in slot_key:
+                return ''
+            return slot_key
+
         def _fb(provider: str) -> str:
             """Fall back to coreApiKey only when the provider matches the user-selected coreApi/assistApi."""
             return fallback_key if provider in _fallback_providers else ''
@@ -343,7 +358,7 @@ async def get_core_config_api():
             # ("missing_credentials", "misconfigured"); sessions fail closed.
             "asrSlotAvailability": _asr_slot.availability.value if _asr_slot is not None else None,
             "assistApi": _assist_api_provider,
-            "assistApiKeyQwen": core_cfg.get('assistApiKeyQwen', '') or _fb('qwen'),
+            "assistApiKeyQwen": core_cfg.get('assistApiKeyQwen', '') or _fb('qwen') or _legacy_cosyvoice_qwen_key(),
             "assistApiKeyQwenIntl": core_cfg.get('assistApiKeyQwenIntl', '') or _fb('qwen_intl'),
             "assistApiKeyOpenai": core_cfg.get('assistApiKeyOpenai', '') or _fb('openai'),
             "assistApiKeyGlm": core_cfg.get('assistApiKeyGlm', '') or _fb('glm'),
@@ -890,7 +905,8 @@ async def update_core_config(request: Request):
         stored_tts_model_provider = str(
             core_cfg.get('ttsModelProvider') or ''
         ).strip().lower()
-        # The slot key as stored, before the submitted model fields overwrite it.
+        # The slot URL and key as stored, before the submitted model fields overwrite them.
+        stored_tts_slot_url = str(core_cfg.get('ttsModelUrl') or '').strip()
         stored_tts_slot_key = str(core_cfg.get('ttsModelApiKey') or '').strip()
         _incoming_tts_provider = str(data.get('ttsModelProvider', '') or '').strip()
         # A partial update that omits ttsModelProvider keeps the stored provider.
@@ -1101,6 +1117,28 @@ async def update_core_config(request: Request):
                 and not previous_book_explicitly_updated
             ):
                 core_cfg[previous_book_field] = slot_key
+        elif (
+            stored_tts_model_provider == 'cosyvoice'
+            and _effective_tts_provider != 'cosyvoice'
+            and dashscope_http_url_from_base(stored_tts_slot_url) == DASHSCOPE_DEFAULT_HTTP_API_URL
+        ):
+            # Leaving a legacy domestic DashScope CosyVoice slot: older configs could keep
+            # the only Alibaba key in ttsModelApiKey while assistApiKeyQwen was empty.
+            # Preserve that verified domestic DashScope key in assistApiKeyQwen before the
+            # shared slot is cleared or replaced, unless assistApiKeyQwen already has a key
+            # or was explicitly edited/cleared in this save.
+            qwen_book_explicitly_updated = (
+                'assistApiKeyQwen' in data
+                and not is_core_config_secret_placeholder(data['assistApiKeyQwen'])
+            )
+            if (
+                stored_tts_slot_key
+                and not is_core_config_secret_placeholder(stored_tts_slot_key)
+                and '***' not in stored_tts_slot_key
+                and not str(core_cfg.get('assistApiKeyQwen') or '').strip()
+                and not qwen_book_explicitly_updated
+            ):
+                core_cfg['assistApiKeyQwen'] = stored_tts_slot_key
         if _tts_book_field:
             book_key = str(core_cfg.get(_tts_book_field) or '').strip()
             if tts_book_key_was_explicitly_updated:

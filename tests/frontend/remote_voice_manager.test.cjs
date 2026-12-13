@@ -1139,4 +1139,17 @@ test('Go to API Settings button deep-links Key Book to the active remote manager
         }
         h.window.RemoteVoiceManager.close();
     }
+
+    // When MiMo Token Plan is active, resolveVoiceCloneKeyBookProviderKey maps 'mimo' -> 'mimo_token_plan'.
+    const hTp = harness();
+    const tpCalls = [];
+    hTp.window.resolveVoiceCloneKeyBookProviderKey = p => (p === 'mimo' ? 'mimo_token_plan' : p);
+    hTp.window.openApiSettings = options => tpCalls.push({ ...options });
+    hTp.provider.value = 'mimo';
+    hTp.window.RemoteVoiceManager.openImport();
+    hTp.resolve(0, { ...hTp.ctx, provider: 'mimo', configured: false, capabilities: { ...hTp.ctx.capabilities, list: false } });
+    await tick();
+    hTp.button('apiSettings').dispatch('click');
+    assert.deepEqual(tpCalls, [{ focusKeyBook: true, providerKey: 'mimo_token_plan' }]);
+    hTp.window.RemoteVoiceManager.close();
 });

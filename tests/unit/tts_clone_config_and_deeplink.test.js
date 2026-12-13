@@ -465,6 +465,39 @@ test('api_key_settings.js deep-link parsing, restricted fallback, and message de
     raceH.flushTimers();
     assert.deepEqual(raceCalls, [{ providerKey: 'elevenlabs' }]);
 
+    // Thread 8: late staggered 800ms/1500ms retries of superseded req-A must also be ignored
+    // so focus stays on B even after #keyBookInput_qwen is rendered.
+    raceH.addKeyBookInput('qwen');
+    raceH.context.handleFocusApiKeyBookMessage({ type: 'focus_api_key_book', provider: 'qwen', requestId: 'req-A' });
+    assert.deepEqual(raceCalls, [{ providerKey: 'elevenlabs' }], 'late retry of superseded req-A must be ignored');
+
+    // Thread 8 (timer window): if req-A was moved into the 80ms initial timer and req-B supersedes it,
+    // late retries of req-A are ALSO invalidated.
+    const schedSupH = buildApiSettingsHarness({ isMainlandChinaUser: false });
+    const schedSupCalls = [];
+    schedSupH.windowObj.expandAndScrollToKeyBook = opts => schedSupCalls.push({ ...opts });
+    schedSupH.context.handleFocusApiKeyBookMessage({ type: 'focus_api_key_book', provider: 'qwen', requestId: 'sched-A' });
+    schedSupH.windowObj.apiKeySettingsInitialized = true;
+    schedSupH.context.scheduleInitialKeyBookFocus();
+    schedSupH.addKeyBookInput('elevenlabs');
+    schedSupH.addKeyBookInput('qwen');
+    schedSupH.context.handleFocusApiKeyBookMessage({ type: 'focus_api_key_book', provider: 'elevenlabs', requestId: 'sched-B' });
+    schedSupH.flushTimers();
+    schedSupH.context.handleFocusApiKeyBookMessage({ type: 'focus_api_key_book', provider: 'qwen', requestId: 'sched-A' });
+    assert.deepEqual(schedSupCalls, [{ providerKey: 'elevenlabs' }], 'superseded scheduled req-A retry must be ignored');
+
+    // Pre-init retry with the SAME requestId must NOT mark itself completed prematurely.
+    const samePreH = buildApiSettingsHarness({ isMainlandChinaUser: false });
+    const samePreCalls = [];
+    samePreH.windowObj.expandAndScrollToKeyBook = opts => samePreCalls.push({ ...opts });
+    samePreH.context.handleFocusApiKeyBookMessage({ type: 'focus_api_key_book', provider: 'qwen', requestId: 'same-pre' });
+    samePreH.context.handleFocusApiKeyBookMessage({ type: 'focus_api_key_book', provider: 'qwen', requestId: 'same-pre' });
+    samePreH.addKeyBookInput('qwen');
+    samePreH.windowObj.apiKeySettingsInitialized = true;
+    samePreH.context.scheduleInitialKeyBookFocus();
+    samePreH.flushTimers();
+    assert.deepEqual(samePreCalls, [{ providerKey: 'qwen' }]);
+
     // Thread 1 (timer cancellation): if scheduleInitialKeyBookFocus already queued an 80ms timer for A,
     // a newer request B arriving before 80ms cancels that timer so A never fires later.
     const timerRaceH = buildApiSettingsHarness({
@@ -514,6 +547,49 @@ test('api_key_settings.js deep-link parsing, restricted fallback, and message de
     slowQwen.focus();
     slowH.context.handleFocusApiKeyBookMessage({ type: 'focus_api_key_book', providerKey: 'elevenlabs', requestId: 'slow-1' });
     assert.equal(slowH.doc.activeElement, slowQwen, 'post-replay retry with same requestId must be ignored');
+
+    // Pre-init deferral for mimo_token_plan: #mimoTokenPlanKeyInput exists in static HTML but its row
+    // starts hidden (display:none) and disabled before loadCurrentApiKey() runs updateMimoTokenPlanControls().
+    // A focus message arriving pre-init MUST defer until the row is revealed, then focus #mimoTokenPlanKeyInput
+    // and deduplicate subsequent retries.
+    const tpH = buildApiSettingsHarness({
+        isMainlandChinaUser: false,
+        search: '?focus=key_book&provider=mimo_token_plan',
+    });
+    assert.equal(tpH.context.getKeyBookFocusProviderFromLocation(), 'mimo_token_plan');
+    const tpRow = makeMockEl('mimoTokenPlanKeyRow', 'DIV');
+    tpRow.style.display = 'none';
+    const tpInput = tpH.doc.getElementById('mimoTokenPlanKeyInput');
+    tpInput._closestRow = tpRow;
+    tpInput.disabled = true;
+    tpH.context.handleFocusApiKeyBookMessage({
+        type: 'focus_api_key_book',
+        providerKey: 'mimo_token_plan',
+        requestId: 'mimo-tp-1',
+    });
+    assert.equal(tpInput.focusedCount, 0, 'hidden pre-init mimoTokenPlanKeyInput must defer instead of firing prematurely');
+    assert.deepEqual(
+        { ...vm.runInContext('_pendingKeyBookFocus', tpH.context) },
+        { requested: true, providerKey: 'mimo_token_plan', requestId: 'mimo-tp-1' }
+    );
+    // Simulate loadCurrentApiKey() -> updateMimoTokenPlanControls() revealing the Token Plan input.
+    tpRow.style.display = 'flex';
+    tpInput.disabled = false;
+    tpH.windowObj.apiKeySettingsInitialized = true;
+    tpH.context.scheduleInitialKeyBookFocus();
+    tpH.flushTimers();
+    assert.equal(tpH.doc.activeElement, tpInput);
+    assert.equal(tpInput.focusedCount, 1);
+    assert.equal(tpRow.scrollCalls.length, 1);
+    // Staggered retry with same requestId must not steal focus after user clicks elsewhere.
+    const { input: otherField } = tpH.addKeyBookInput('qwen');
+    otherField.focus();
+    tpH.context.handleFocusApiKeyBookMessage({
+        type: 'focus_api_key_book',
+        providerKey: 'mimo_token_plan',
+        requestId: 'mimo-tp-1',
+    });
+    assert.equal(tpH.doc.activeElement, otherField);
 });
 
 test('voice_clone.js maps every provider to Key Book, avoids bogus vllm_omni keybook link, and excludes vllm_omni from local WS detection', () => {
@@ -554,11 +630,13 @@ test('voice_clone.js maps every provider to Key Book, avoids bogus vllm_omni key
         Date,
         Math,
         encodeURIComponent,
+        voiceCloneApiConfigState: { loaded: false, loadingPromise: null, cfg: null, isLocalTts: false },
     });
 
     const vcSnippets = [
         sliceBetween(VOICE_CLONE_JS, 'const VOICE_CLONE_PROVIDER_REGISTRY_KEYS =', 'const VOICE_CLONE_RESTRICTED_REGISTRY_KEYS'),
         sliceBetween(VOICE_CLONE_JS, 'const VOICE_CLONE_KEY_BOOK_SKIP_PROVIDERS =', '// 安全地解析 fetch 响应'),
+        sliceBetween(VOICE_CLONE_JS, 'function getActiveMimoKeyField(', 'function cfgHasDoubaoTtsKey('),
         sliceBetween(VOICE_CLONE_JS, 'function getVoiceCloneProviderRegistryKey(', 'async function loadVoiceCloneApiConfigState('),
     ];
     vm.runInContext(vcSnippets.join('\n\n'), context, { filename: 'voice_clone_subset.js' });
@@ -612,6 +690,42 @@ test('voice_clone.js maps every provider to Key Book, avoids bogus vllm_omni key
     voiceSelect.value = 'elevenlabs';
     context.openApiSettingsKeyBook({ type: 'click', target: {} });
     assert.equal(opened[0].url, '/api_key?focus=key_book&provider=elevenlabs');
+
+    // MiMo Token Plan active (assistApi === 'mimo' && useMimoTokenPlan === true) must route to mimo_token_plan,
+    // while MiMo normal (Token Plan off or another assistApi) must stay on 'mimo'.
+    assert.equal(
+        context.resolveVoiceCloneKeyBookProviderKey('mimo', { assistApi: 'mimo', useMimoTokenPlan: false }),
+        'mimo'
+    );
+    assert.equal(
+        context.resolveVoiceCloneKeyBookProviderKey('mimo', { assistApi: 'qwen', useMimoTokenPlan: true }),
+        'mimo'
+    );
+    assert.equal(
+        context.resolveVoiceCloneKeyBookProviderKey('mimo', { assistApi: 'mimo', useMimoTokenPlan: true }),
+        'mimo_token_plan'
+    );
+    assert.equal(
+        context.resolveVoiceCloneKeyBookProviderKey('elevenlabs', { assistApi: 'mimo', useMimoTokenPlan: true }),
+        'elevenlabs'
+    );
+
+    // End-to-end openApiSettingsKeyBook() reads default voiceCloneApiConfigState.cfg.
+    opened.length = 0;
+    posted.length = 0;
+    scheduled.length = 0;
+    context.voiceCloneApiConfigState.cfg = { assistApi: 'mimo', useMimoTokenPlan: true };
+    voiceSelect.value = 'mimo';
+    context.openApiSettingsKeyBook();
+    assert.equal(opened[0].url, '/api_key?focus=key_book&provider=mimo_token_plan');
+    scheduled.forEach(item => item.fn());
+    assert.equal(posted[0].payload.providerKey, 'mimo_token_plan');
+
+    // Switching Token Plan off returns to ordinary 'mimo' Key Book input.
+    opened.length = 0;
+    context.voiceCloneApiConfigState.cfg = { assistApi: 'mimo', useMimoTokenPlan: false };
+    context.openApiSettingsKeyBook();
+    assert.equal(opened[0].url, '/api_key?focus=key_book&provider=mimo');
 
     // isLocalVoiceCloneServerConfigured must NOT false-positive on vllm_omni ws:// endpoints.
     assert.equal(context.isLocalVoiceCloneServerConfigured({

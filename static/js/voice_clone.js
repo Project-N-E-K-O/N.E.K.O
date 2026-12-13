@@ -96,13 +96,18 @@ async function fetchVoiceCloneLoaderJson(url, options = {}) {
 }
 
 const VOICE_CLONE_KEY_BOOK_SKIP_PROVIDERS = new Set(['vllm_omni']);
+const VOICE_CLONE_MIMO_TOKEN_PLAN_KEY_FIELD = 'assistApiKeyMimoTokenPlan';
+const VOICE_CLONE_MIMO_TOKEN_PLAN_PROVIDER_KEY = 'mimo_token_plan';
 
-function resolveVoiceCloneKeyBookProviderKey(provider) {
+function resolveVoiceCloneKeyBookProviderKey(provider, cfg = voiceCloneApiConfigState.cfg) {
     const raw = typeof provider === 'string' && provider.trim()
         ? provider.trim()
         : ((document.getElementById('voiceProvider') || {}).value || '').trim();
     if (!raw || VOICE_CLONE_KEY_BOOK_SKIP_PROVIDERS.has(raw)) {
         return '';
+    }
+    if (raw === 'mimo' && getActiveMimoKeyField(cfg) === VOICE_CLONE_MIMO_TOKEN_PLAN_KEY_FIELD) {
+        return VOICE_CLONE_MIMO_TOKEN_PLAN_PROVIDER_KEY;
     }
     const registryKey = getVoiceCloneProviderRegistryKey(raw);
     return registryKey && !VOICE_CLONE_KEY_BOOK_SKIP_PROVIDERS.has(registryKey)
@@ -579,8 +584,6 @@ function getVoiceCloneProviderKeyField(provider) {
 // （token plan 激活取 assistApiKeyMimoTokenPlan，否则取 assistApiKeyMimo）。前端可用性判定必须
 // 镜像同一条规则，否则会出现「OR 判定有 key 但后端取的是另一个空字段 → 上传后 400」的假阳性
 // （Codex review #1851）。
-const VOICE_CLONE_MIMO_TOKEN_PLAN_KEY_FIELD = 'assistApiKeyMimoTokenPlan';
-
 function getActiveMimoKeyField(cfg) {
     const tokenPlanActive = String((cfg && cfg.assistApi) || '').trim().toLowerCase() === 'mimo'
         && !!(cfg && cfg.useMimoTokenPlan);

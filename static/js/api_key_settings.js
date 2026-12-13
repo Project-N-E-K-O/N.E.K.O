@@ -1369,6 +1369,7 @@ function toggleKeyBook() {
 
 let _pendingKeyBookFocus = { requested: false, providerKey: '', requestId: '' };
 let _pendingKeyBookFocusTimer = null;
+let _scheduledKeyBookFocusRequestId = '';
 let _keyBookFocusHandledSinceLoad = false;
 const _completedKeyBookFocusRequestIds = new Set();
 const MAX_COMPLETED_KEY_BOOK_FOCUS_IDS = 64;
@@ -1382,8 +1383,17 @@ function rememberCompletedKeyBookFocusRequestId(requestId) {
     _completedKeyBookFocusRequestIds.add(requestId);
 }
 
-function clearPendingKeyBookFocus() {
+function clearPendingKeyBookFocus({ keepRequestId = '' } = {}) {
+    const stalePendingId = _pendingKeyBookFocus.requestId;
+    if (stalePendingId && stalePendingId !== keepRequestId) {
+        rememberCompletedKeyBookFocusRequestId(stalePendingId);
+    }
+    const staleScheduledId = _scheduledKeyBookFocusRequestId;
+    if (staleScheduledId && staleScheduledId !== keepRequestId) {
+        rememberCompletedKeyBookFocusRequestId(staleScheduledId);
+    }
     _pendingKeyBookFocus = { requested: false, providerKey: '', requestId: '' };
+    _scheduledKeyBookFocusRequestId = '';
     if (_pendingKeyBookFocusTimer !== null) {
         clearTimeout(_pendingKeyBookFocusTimer);
         _pendingKeyBookFocusTimer = null;
@@ -1405,7 +1415,7 @@ function executeKeyBookFocusRequest({ providerKey = '', requestId = '' } = {}) {
         : (typeof expandAndScrollToKeyBook === 'function' ? expandAndScrollToKeyBook : null);
     if (!expandFn) return false;
 
-    clearPendingKeyBookFocus();
+    clearPendingKeyBookFocus({ keepRequestId: requestId });
     _keyBookFocusHandledSinceLoad = true;
     if (requestId) {
         rememberCompletedKeyBookFocusRequestId(requestId);
@@ -1418,10 +1428,12 @@ function scheduleInitialKeyBookFocus() {
     if (_pendingKeyBookFocus.requested) {
         const focusProviderKey = _pendingKeyBookFocus.providerKey;
         const focusRequestId = _pendingKeyBookFocus.requestId;
-        clearPendingKeyBookFocus();
+        clearPendingKeyBookFocus({ keepRequestId: focusRequestId });
         if (focusRequestId && _completedKeyBookFocusRequestIds.has(focusRequestId)) return;
+        _scheduledKeyBookFocusRequestId = focusRequestId;
         _pendingKeyBookFocusTimer = setTimeout(() => {
             _pendingKeyBookFocusTimer = null;
+            _scheduledKeyBookFocusRequestId = '';
             executeKeyBookFocusRequest({ providerKey: focusProviderKey, requestId: focusRequestId });
         }, 80);
         return;
@@ -1435,6 +1447,26 @@ function scheduleInitialKeyBookFocus() {
     }, 80);
 }
 
+function resolveKeyBookTargetElement(providerKey) {
+    const rawProviderKey = typeof providerKey === 'string' ? providerKey.trim() : '';
+    const effectiveKey = rawProviderKey && !isProviderRestricted(rawProviderKey) ? rawProviderKey : '';
+    const targetInputId = effectiveKey === MIMO_TOKEN_PLAN_PROVIDER_KEY
+        ? 'mimoTokenPlanKeyInput'
+        : (effectiveKey ? `keyBookInput_${effectiveKey}` : '');
+    const candidateInput = targetInputId ? document.getElementById(targetInputId) : null;
+    const candidateRow = candidateInput ? candidateInput.closest('.key-book-row, .field-row') : null;
+    const isTargetHidden = !candidateInput
+        || candidateInput.disabled
+        || candidateInput.hidden
+        || (candidateRow && (candidateRow.hidden || candidateRow.style.display === 'none'));
+    return {
+        effectiveKey,
+        targetInputId,
+        targetInput: isTargetHidden ? null : candidateInput,
+        targetRow: isTargetHidden ? null : candidateRow,
+    };
+}
+
 function expandAndScrollToKeyBook(options = {}) {
     const keyBookOptions = document.getElementById('key-book-options');
     const keyBookButton = document.getElementById('key-book-toggle-btn');
@@ -1444,19 +1476,8 @@ function expandAndScrollToKeyBook(options = {}) {
     }
 
     const section = document.getElementById('key-book-section');
-    const rawProviderKey = typeof options.providerKey === 'string' ? options.providerKey.trim() : '';
-    const providerKey = rawProviderKey && !isProviderRestricted(rawProviderKey) ? rawProviderKey : '';
-    const targetInputId = providerKey === MIMO_TOKEN_PLAN_PROVIDER_KEY
-        ? 'mimoTokenPlanKeyInput'
-        : (providerKey ? `keyBookInput_${providerKey}` : '');
-    const candidateInput = targetInputId ? document.getElementById(targetInputId) : null;
-    const candidateRow = candidateInput ? candidateInput.closest('.key-book-row, .field-row') : null;
-    const isTargetHidden = !candidateInput
-        || candidateInput.disabled
-        || candidateInput.hidden
-        || (candidateRow && (candidateRow.hidden || candidateRow.style.display === 'none'));
-    const targetInput = isTargetHidden ? null : candidateInput;
-    const scrollTarget = (targetInput && candidateRow) || section;
+    const { targetInput, targetRow } = resolveKeyBookTargetElement(options.providerKey);
+    const scrollTarget = (targetInput && targetRow) || section;
 
     if (scrollTarget) {
         scrollTarget.scrollIntoView({
@@ -1516,12 +1537,10 @@ function handleFocusApiKeyBookMessage(payload) {
         : (typeof expandAndScrollToKeyBook === 'function' ? expandAndScrollToKeyBook : null);
     if (!expandFn) return;
 
-    const targetInputId = providerKey === MIMO_TOKEN_PLAN_PROVIDER_KEY
-        ? 'mimoTokenPlanKeyInput'
-        : (providerKey ? `keyBookInput_${providerKey}` : '');
-    const targetReady = !targetInputId || !!document.getElementById(targetInputId);
+    const { targetInputId, targetInput } = resolveKeyBookTargetElement(providerKey);
+    const targetReady = !targetInputId || !!targetInput;
     if (!window.apiKeySettingsInitialized && !targetReady) {
-        clearPendingKeyBookFocus();
+        clearPendingKeyBookFocus({ keepRequestId: requestId });
         _pendingKeyBookFocus = { requested: true, providerKey, requestId };
         return;
     }
