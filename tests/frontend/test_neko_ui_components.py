@@ -1387,6 +1387,49 @@ def test_hover_scroll_follows_the_text_and_lets_go_of_the_element_afterwards(pag
 
 
 @pytest.mark.frontend
+def test_hover_scroll_survives_a_blur_elsewhere_and_a_ticking_number(page: Page) -> None:
+    _install(page)
+    page.evaluate(
+        """() => {
+            const cut = 'width:160px;text-overflow:ellipsis;white-space:nowrap;font:13px/1.35 sans-serif;';
+            document.getElementById('host').innerHTML = `
+                <input id="field">
+                <button id="row" style="display:block;width:180px"><div class="name" style="${cut}overflow:hidden">A name that is clearly too long for this box</div></button>
+                <button id="other">Other</button>
+                <div id="clip" class="name" style="${cut}overflow-x:clip;overflow-y:visible">Copying the model files, 10% done, please wait</div>`;
+        }"""
+    )
+    row = "() => document.querySelector('#row .name').scrollLeft"
+    # The pointer rests on a row while something else loses focus (clicking the row does just that).
+    page.focus("#field")
+    page.hover("#row")
+    page.wait_for_timeout(500)
+    before = page.evaluate(row)
+    page.evaluate("() => document.getElementById('field').blur()")
+    page.wait_for_timeout(200)
+    assert page.evaluate(row) > before > 0
+    # A row scrolled by the keyboard stops when the focus moves on.
+    page.mouse.move(2, 2)
+    page.focus("#field")
+    page.keyboard.press("Tab")
+    page.wait_for_timeout(500)
+    assert page.evaluate(row) > 0
+    page.keyboard.press("Tab")
+    page.wait_for_timeout(50)
+    assert page.evaluate(row) == 0
+    # A clip box scrolls by its indent, which hides part of its width: a percentage ticking over
+    # is not a different text, and the end still comes into view.
+    overflow = page.evaluate("() => { const el = document.getElementById('clip'); return el.scrollWidth - el.clientWidth; }")
+    assert overflow > 60
+    page.hover("#clip")
+    for percent in range(11, 20):
+        page.wait_for_timeout(300)
+        page.evaluate("(value) => { document.getElementById('clip').textContent = `Copying the model files, ${value}% done, please wait`; }", percent)
+    indent = page.evaluate("() => -parseFloat(getComputedStyle(document.getElementById('clip')).textIndent)")
+    assert overflow <= indent <= overflow + 40
+
+
+@pytest.mark.frontend
 def test_marquee_text_is_never_a_scroll_container_even_when_the_caller_sets_overflow_hidden(page: Page) -> None:
     # The voice panel builds its sub-label with an inline overflow: hidden. A scroll container whose
     # text only changes text-indent is not repainted by Chrome until its scrollable range changes, so

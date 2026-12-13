@@ -2150,7 +2150,7 @@
         + '[role="menuitem"], [role="menuitemradio"], [role="tab"], [role="row"]';
     const HOVER_SCROLL_SKIP = 'input, textarea, select, [contenteditable="true"], .nk-marquee, [data-neko-marquee], .is-marquee, '
         + '.composer-galgame-option, .el-tooltip';
-    const hoverScroll = { host: null, timer: 0, items: [], watch: null };
+    const hoverScroll = { host: null, byFocus: false, timer: 0, items: [], watch: null };
     const hoverScrollOurs = new WeakMap();   // 正在被我们挪滚动位置的元素 → 哪一次；它们的 scroll 事件不往外传
 
     function marqueeDuration(distance) {
@@ -2197,32 +2197,37 @@
         });
     }
 
+    // 从头匀速挪到末尾，put(x) 是怎么挪。中途字长了一点，终点跟着往后，已经停住的再动起来
+    function hoverScrollMove(item, put, extra) {
+        const speed = (item.distance + extra) / item.duration;
+        let at = 0;
+        let last = 0;
+        let frame = 0;
+        const step = (now) => {
+            at = Math.min(at + Math.max(now - last, 0) * speed, item.distance + extra);
+            last = now;
+            put(at);
+            frame = at < item.distance + extra ? requestAnimationFrame(step) : 0;
+        };
+        const go = () => { last = performance.now(); frame = requestAnimationFrame(step); };
+        item.retarget = (distance) => { item.distance = distance; if (!frame) go(); };
+        item.undo.push(() => cancelAnimationFrame(frame));
+        go();
+        return () => at;
+    }
+
     // 绝大多数是 overflow: hidden 的：挪 scrollLeft，版面一点都不受影响。
     // 它会发 scroll 事件，而有的下拉一收到滚动就自己收起，所以在最外层拦掉（installHoverScroll）。
     function hoverScrollSlide(item) {
         const el = item.el;
         const sign = getComputedStyle(el).direction === 'rtl' ? -1 : 1;   // 从右往左排的（想露出末尾的路径），藏着的在左边，滚动位置是负的
-        const speed = item.distance / item.duration;
-        let at = 0;
-        let last = 0;
-        let frame = 0;
-        const step = (now) => {
-            at = Math.min(at + Math.max(now - last, 0) * speed, item.distance);
-            last = now;
-            el.scrollLeft = sign * at;
-            frame = at < item.distance ? requestAnimationFrame(step) : 0;
-        };
-        const go = () => { last = performance.now(); frame = requestAnimationFrame(step); };
         hoverScrollOurs.set(el, item);
-        go();
-        // 字长了一点：接着往后滚，已经停住的再动起来
-        item.retarget = (distance) => { item.distance = distance; if (!frame) go(); };
         item.undo.push(() => {
-            cancelAnimationFrame(frame);
             el.scrollLeft = 0;
             // 回到开头的这一下也会发事件，要等下一帧才发，等它过去再放开：这个元素以后可能真的要滚（状态文字报错时变成多行）
             requestAnimationFrame(() => requestAnimationFrame(() => { if (hoverScrollOurs.get(el) === item) hoverScrollOurs.delete(el); }));
         });
+        hoverScrollMove(item, (x) => { el.scrollLeft = sign * x; }, 0);
     }
 
     // overflow-x: clip 的不是滚动容器，只能和 attachMarquee 一样动 text-indent。缩进会让这段字的固有宽度变小，
@@ -2231,16 +2236,17 @@
         const el = item.el;
         const style = getComputedStyle(el);
         const parent = el.parentElement ? getComputedStyle(el.parentElement) : null;
-        const values = { width: style.width, 'min-width': style.width, 'max-width': style.width, 'text-align': 'start' };
+        const values = { width: style.width, 'min-width': style.width, 'max-width': style.width, 'text-align': 'start', 'text-indent': '0px' };
         if (parent && /flex/.test(parent.display) && parent.flexDirection.indexOf('row') === 0) values.flex = '0 0 auto';
         hoverScrollStyle(item, el, values);
         // text-indent 会传给子元素：行内块自己也会再缩一次，变成走两倍
         Array.from(el.children).forEach((child) => {
             if (/^inline-/.test(getComputedStyle(child).display)) hoverScrollStyle(item, child, { 'text-indent': '0px' });
         });
-        const end = -(item.distance + MARQUEE_END_PADDING) + 'px';
-        const animation = el.animate([{ textIndent: '0px' }, { textIndent: end }], { duration: item.duration, fill: 'forwards' });
-        item.undo.push(() => animation.cancel());
+        const put = (x) => el.style.setProperty('text-indent', -x + 'px', 'important');
+        const at = hoverScrollMove(item, put, MARQUEE_END_PADDING);
+        // 缩进着的时候 scrollWidth 少算了滚出去的那截，要回到开头才量得准
+        item.measure = () => { put(0); const overflow = el.scrollWidth - el.clientWidth; put(at()); return overflow; };
     }
 
     function hoverScrollRun(item) {
@@ -2256,6 +2262,7 @@
         hoverScroll.items.forEach((item) => item.undo.reverse().forEach((undo) => undo()));
         hoverScroll.items = [];
         hoverScroll.host = null;
+        hoverScroll.byFocus = false;
     }
 
     // 这一行里要滚的是哪几段
@@ -2269,20 +2276,24 @@
         });
     }
 
-    function hoverScrollEnter(host) {
+    function hoverScrollEnter(host, byFocus) {
         hoverScrollLeave();
         hoverScroll.host = host;
         if (!host) return;
+        hoverScroll.byFocus = byFocus;
         // 字换了（状态、进度）：要滚的换了几段、或者长短差得多，就按新的重来，不然短下来的字会停在框外面。
         // 只是跳个秒数、长短没怎么变的接着滚。眼下没有要滚的也看着：过一会儿可能又变长
         if (typeof MutationObserver === 'function') {
             hoverScroll.watch = new MutationObserver(() => {
                 const items = hoverScroll.items;
                 const found = host.isConnected ? hoverScrollFind(host) : null;
-                const now = found && found.map((el) => el.scrollWidth - el.clientWidth);
+                const now = found && found.map((el) => {
+                    const item = items.find((candidate) => candidate.el === el);
+                    return item && item.measure ? item.measure() : el.scrollWidth - el.clientWidth;
+                });
                 const same = found && found.length === items.length
                     && items.every((item, index) => item.el === found[index] && Math.abs(now[index] - item.distance) < MARQUEE_END_PADDING);
-                if (!same) hoverScrollEnter(found ? host : null);
+                if (!same) hoverScrollEnter(found ? host : null, hoverScroll.byFocus);
                 else items.forEach((item, index) => { if (item.retarget) item.retarget(now[index]); });
             });
             hoverScroll.watch.observe(host, { childList: true, characterData: true, subtree: true });
@@ -2308,25 +2319,28 @@
 
     function installHoverScroll() {
         if (typeof document === 'undefined' || typeof document.addEventListener !== 'function' || typeof window.addEventListener !== 'function') return;
-        if (typeof Element !== 'function' || typeof Element.prototype.animate !== 'function') return;
         ['scroll', 'scrollend'].forEach((type) => window.addEventListener(type, (event) => {
             if (hoverScrollOurs.has(event.target)) event.stopImmediatePropagation();
         }, true));
         const listen = { capture: true, passive: true };
-        const follow = (target) => {
+        const follow = (target, byFocus) => {
             const host = target && target.nodeType === 1 ? hoverScrollHost(target) : null;
-            if (host !== hoverScroll.host) hoverScrollEnter(host);
+            if (host !== hoverScroll.host) hoverScrollEnter(host, byFocus);
+            else if (!byFocus) hoverScroll.byFocus = false;   // 键盘聚焦的那行，指针也移上来了：以后按指针算
         };
         document.addEventListener('pointerover', (event) => {
-            if (event.pointerType !== 'touch' && !event.buttons) follow(event.target);   // 按着键是在拖东西
+            if (event.pointerType !== 'touch' && !event.buttons) follow(event.target, false);   // 按着键是在拖东西
         }, listen);
         document.addEventListener('pointerout', (event) => {
             if (!event.relatedTarget) hoverScrollLeave();   // 指针离开了页面
         }, listen);
         document.addEventListener('focusin', (event) => {
-            if (event.target && event.target.nodeType === 1 && event.target.matches(':focus-visible')) follow(event.target);
+            if (event.target && event.target.nodeType === 1 && event.target.matches(':focus-visible')) follow(event.target, true);
         }, listen);
-        document.addEventListener('focusout', hoverScrollLeave, listen);
+        document.addEventListener('focusout', (event) => {
+            // 指针停着的那行，别处失焦不关它的事
+            if (hoverScroll.byFocus && !hoverScroll.host.contains(event.relatedTarget)) hoverScrollLeave();
+        }, listen);
     }
     installHoverScroll();
 
