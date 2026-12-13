@@ -14344,9 +14344,12 @@ def test_memory_browser_lineage_forgets_one_source_at_a_time(
     _open_profile_list(mock_page, "relationship")
     open_story(_expand_profile_row(mock_page, "约定每周五晚上一起看电影"))
     expect(drawer.locator(".lineage-fact")).to_have_count(1)
+    # the same words were said a moment ago: wait until they are gone, so that the next ones come from this answer
+    said = mock_page.locator("#memory-profile-toast-slot .memory-profile-toast")
+    expect(said).to_have_count(0)
     with mock_page.expect_response("**/api/memory/overview/**"):
         hold["parked"].pop()()
-    expect(mock_page.locator("#memory-profile-toast-slot .memory-profile-toast")).to_have_text("已忘掉源头事件，避免再次总结出相同误解")
+    expect(said).to_have_text("已忘掉源头事件，避免再次总结出相同误解")
     expect(drawer).to_be_visible()
     expect(drawer.locator(".memory-profile-toast")).to_have_count(0)
 

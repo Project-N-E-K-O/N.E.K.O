@@ -44,7 +44,7 @@ Electron 通过 preload 提供的 API 控制原生窗口。`chat.html` 检查 `w
 
 ## 主题
 
-`static/theme-manager.js` 在大部分页面内容之前初始化主题，避免闪烁。主题样式位于 `static/css/dark-mode.css`；需要深色模式的页面必须同时加载两者，并使用共享的数据属性/CSS 变量。
+`static/theme-manager.js` 在大部分页面内容之前初始化主题，避免闪烁。新页面加载共享样式库（`static/css/neko-ui.css`，独立页面再加 `static/css/neko-page.css`），颜色用其中的 `--nk-*` 变量；变量跟随 `data-theme` 属性切换，一套规则同时适用于日间和夜间。`static/css/dark-mode.css` 是旧的全局夜间覆盖，只有 `index.html`、`chat.html`、`agenthud.html` 和聊天导出预览加载；其他页面不要引入。
 
 ## 静态挂载点
 

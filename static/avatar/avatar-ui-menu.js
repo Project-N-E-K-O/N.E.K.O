@@ -2382,6 +2382,11 @@
             navButtons[section.id].setAttribute('aria-current', 'page');
             // 当前所在的那一项带星角（样式库的通用件）
             navButtons[section.id].classList.add('nk-starcorner');
+            // 导航这一列放不下时，把当前这一项滚进来（只滚这一列，不带动外面）
+            const navRect = nav.getBoundingClientRect();
+            const currentRect = navButtons[section.id].getBoundingClientRect();
+            if (currentRect.bottom > navRect.bottom - 24) nav.scrollTop += currentRect.bottom - navRect.bottom + 24;
+            else if (currentRect.top < navRect.top + 12) nav.scrollTop -= navRect.top + 12 - currentRect.top;
             // 勾选格的说明和档位线的步距跟着语言变长变短：每次显示前重新对齐
             window.NekoUI.fitChecks(built[section.id]);
             if (typeof window.NekoUI.fitTracks === 'function') window.NekoUI.fitTracks(built[section.id]);
@@ -2460,6 +2465,7 @@
         activeWindow = { root, onKeydown, cleanup, returnFocus: document.activeElement };
         document.body.appendChild(root);
         window.NekoUI.attachScrollHint(pane);
+        window.NekoUI.attachScrollHint(nav);
         show(sectionId || 'chat');
         // 焦点移进窗口（Esc、Tab 从这里开始），落在面板本身，不给哪个按钮画焦点框
         panel.tabIndex = -1;

@@ -983,14 +983,26 @@
         "composerOverflowMenu": "More tools",
         "toolDrawerAriaLabel": "Tools",
         "toolDrawerScreenshot": "Capture",
-        "toolDrawerProps": "Props",
         "toolDrawerTranslate": "Subs",
         "toolDrawerJukebox": "Music",
         "toolDrawerImport": "Image",
         "toolDrawerExport": "Export",
         "toolDrawerChoices": "Ideas",
-        "toolDrawerBack": "Back to tools",
         "toolDrawerClose": "Close tools",
+        "toolbarEdit": "Arrange",
+        "toolbarEditDone": "Done",
+        "toolbarEditHint": "Drag to move, tap to take off",
+        "toolbarTrayTitle": "More to put up",
+        "toolbarTrayEmpty": "Everything is up",
+        "toolbarTrayStowed": "The bar is too narrow for these, so they wait here",
+        "toolbarAddItem": "Put up {{name}}",
+        "toolbarBringBackItem": "Bring back {{name}}",
+        "toolbarRemoveItem": "Take off {{name}}",
+        "toolbarKeepOne": "Keep at least one",
+        "toolbarFull": "Up to {{count}}. Take one off first",
+        "toolbarStowedMore": "{{count}} more tucked in here",
+        "toolbarPropHeld": "{{name}} in hand: click her, Esc to put it down",
+        "toolbarManageProps": "Manage, make props",
         "compactCollapseToBall": "Roll into a ball",
         "compactHistoryHandleOpen": "Show chat history",
         "compactHistoryHandleClose": "Hide chat history",
@@ -1011,10 +1023,7 @@
         "avatarToolRpsResultAvatarWin": "{{name}} wins",
         "avatarToolRpsResultDraw": "Draw",
         "avatarToolRpsRoundAnnouncement": "You played {{userGesture}}. {{name}} played {{avatarGesture}}. {{result}}.",
-        "avatarToolsButtonAriaLabel": "Avatar tools",
         "clearAvatarToolAriaLabel": "Clear tool",
-        "avatarToolQuickbarAriaLabel": "Avatar quick tools",
-        "avatarToolQuickbarEmpty": "No quick tools",
         "avatarToolEdit": "Edit quick tools",
         "avatarToolSlotFull": "Unequip a tool first.",
         "avatarToolManagerTitle": "Manage tools",
@@ -1219,6 +1228,7 @@
         "avatarToolUpdateDelete": "Delete tool",
         "avatarToolUpdateDeleting": "Deleting…",
         "avatarToolManagerSubtitle": "Choose up to 3 quick tools.",
+        "avatarToolManagerLibrarySubtitle": "Change the props you made, or make a new one",
         "avatarToolLoading": "Loading custom tools…",
         "avatarToolLoadError": "Could not load custom tools. Please try again.",
         "avatarToolRefreshError": "Could not refresh local tools. The previous list is still available.",
@@ -8278,18 +8288,18 @@
         },
         "tools": {
             "title": "Open the tools",
-            "body": "Click the plus on the right to lay out all the tools in the chat bar."
+            "body": "Click the plus on the right and the buttons come out one by one."
         },
         "toolsDraft": {
             "body": "With text or an attachment, the right-hand button is Send and the tools move to the small plus beside it. Click it to open them, or choose Skip tools to continue."
         },
         "screenshot": {
             "title": "Screenshot",
-            "body": "Every tool sits in this row with its name under the icon. A screenshot is added to your message."
+            "body": "Hover over a button to see its name. A screenshot is added to your message."
         },
         "avatar": {
             "title": "Interaction tools",
-            "body": "Open this tray when you want to play with your character. You can choose and arrange your favorite tools."
+            "body": "To play with your character, click a prop to pick it up, then click the character. Click the prop again to put it down. Use the small plus at the end to choose which ones hang here."
         },
         "avatarTools": {
             "title": "Your tool bar",

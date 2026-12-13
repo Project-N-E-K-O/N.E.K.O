@@ -2107,8 +2107,14 @@ function _panelCreateVoiceSelectUi(selectEl) {
         applyDropdownDirection();
         startTransformGeometryTracking();
 
+        // 只滚列表自己：scrollIntoView 会带着外面的面板一起滚，把这颗按钮顶出去
         const selectedItem = options.querySelector('.voice-select-option.selected:not(.disabled)');
-        if (selectedItem) selectedItem.scrollIntoView({ block: 'nearest' });
+        if (selectedItem) {
+            const item = selectedItem.getBoundingClientRect();
+            const list = options.getBoundingClientRect();
+            if (item.top < list.top) options.scrollTop -= list.top - item.top;
+            else if (item.bottom > list.bottom) options.scrollTop += item.bottom - list.bottom;
+        }
     }
 
     function toggleDropdown() {

@@ -655,6 +655,13 @@ body.neko-social-hub-standalone {
   .neko-social-hub-presence-menu { width: min(248px, calc(100vw - 92px)); }
 }
 
+/* 窗口矮：好友那一块不再自己挤成一条缝，整个面板一起滚，按钮和好友都滚得到 */
+@media (max-height: 580px) {
+  .neko-social-hub-panel { overflow: hidden auto; overscroll-behavior: contain; }
+  .neko-social-hub-panel > * { flex: none; }
+  .neko-social-hub-friend-scroller { overflow: visible; }
+}
+
 @media (prefers-reduced-motion: reduce) {
   .neko-social-hub-panel, .neko-social-hub-panel::after { animation: none; }
   .neko-social-hub-spinner { animation-duration: 2s; }

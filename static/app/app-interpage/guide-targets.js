@@ -188,8 +188,6 @@
     }
 
     function getYuiGuideChatSpotlightItemTargets(kind) {
-        var popover = document.getElementById('composer-tool-popover-compact');
-        var quickbar = document.getElementById('composer-avatar-tool-quickbar');
         if (kind === 'tool-toggle') {
             return [getYuiGuideChatVisibleElement('.compact-input-tool-toggle')].filter(Boolean);
         }
@@ -200,13 +198,12 @@
         }
         if (kind === 'avatar-tools') {
             return [
-                getYuiGuideChatVisibleElement('.compact-input-tool-item-avatar', popover),
-                getYuiGuideChatVisibleElement('[data-avatar-tool-id]', quickbar)
+                getYuiGuideChatVisibleElement('.compact-input-tool-item-avatar[data-avatar-tool-id="fist"]'),
+                getYuiGuideChatVisibleElement('.compact-input-tool-item-avatar')
             ].filter(Boolean);
         }
         if (kind === 'avatar-tool-items') {
-            return getYuiGuideChatVisibleElements('#composer-tool-popover-compact .composer-icon-button[data-avatar-tool-id]')
-                .concat(getYuiGuideChatVisibleElements('#composer-avatar-tool-quickbar .composer-icon-button[data-avatar-tool-id]'))
+            return getYuiGuideChatVisibleElements('.compact-input-tool-item-avatar[data-avatar-tool-id]')
                 .concat(getYuiGuideChatVisibleElements('.composer-icon-button[data-avatar-tool-id]'))
                 .filter(function (element, index, array) {
                     return array.indexOf(element) === index;
@@ -214,8 +211,8 @@
         }
         if (kind === 'galgame') {
             return [
-                getYuiGuideChatVisibleElement('.compact-input-tool-item-galgame', popover),
-                getYuiGuideChatVisibleElement('.composer-galgame-btn', popover)
+                getYuiGuideChatVisibleElement('.compact-input-tool-item-galgame'),
+                getYuiGuideChatVisibleElement('.composer-galgame-btn')
             ].filter(Boolean);
         }
         return [];

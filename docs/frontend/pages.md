@@ -44,7 +44,7 @@ Electron uses preload-provided APIs for native window behavior. `chat.html` chec
 
 ## Theme
 
-`static/theme-manager.js` initializes the theme before most page content to avoid a flash. Theme styles are in `static/css/dark-mode.css`; pages that need dark mode must load both resources and use the shared data attributes/CSS variables.
+`static/theme-manager.js` initializes the theme before most page content to avoid a flash. New pages load the shared style library (`static/css/neko-ui.css`, plus `static/css/neko-page.css` for standalone pages) and take colors from its `--nk-*` variables, which follow the `data-theme` attribute, so one set of rules covers both themes. `static/css/dark-mode.css` holds legacy global night overrides and is loaded only by `index.html`, `chat.html`, `agenthud.html`, and the chat export preview; do not add it to other pages.
 
 ## Static mounts
 

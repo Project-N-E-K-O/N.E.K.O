@@ -610,7 +610,10 @@
                 && !element.classList.contains('neko-terminal-queue-card')
             ) return items;
             if (!shouldIncludeCompactGeometryElement(element)) return items;
-            var compactGeometryItem = element.getAttribute('data-compact-geometry-item');
+            // 聊天条外面挂着的按钮、候选面板用 group，不用 item：桌面壳给触屏画输入区域时，会把带 item 的元素整块算进去，
+            // 圆钮之间的空隙就点不穿了。这里两种一样收：整块只用来撑窗口大小，能点的是里面带 hit-region 的那些
+            var compactGeometryItem = element.getAttribute('data-compact-geometry-item')
+                || element.getAttribute('data-compact-geometry-group');
             if (compactGeometryItem === 'input') {
                 return items.concat(collectCompactInputSurfaceGeometryItems(element));
             }

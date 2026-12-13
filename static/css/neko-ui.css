@@ -159,6 +159,16 @@
   --nk-t-paw-lift: 200ms;      /* 取消勾选：猫爪抬起来要多久，比踩下去快 */
   --nk-paw-fx-delay: 0ms;      /* 格子点亮的那一下晚多久开始：晴窗是同时漫开；星辉等猫爪拍上去的那一刻才过曝 */
 
+  /* 聊天条挂着的按钮（react-neko-chat 的 CompactToolHangers）。晴窗是从毛线球里抽出的一根线，圆钮吊在线上；星辉是星图。
+     画哪一样、怎么出现和收起都在这里定，组件只引用。动画名在聊天窗自己的样式里 */
+  --nk-hang-yarn: block;  --nk-hang-chart: none;
+  --nk-hang-in: compact-tool-drop;        /* 圆钮出现：落下来晃两下（总纲 3.7 名单里的一处） */
+  --nk-t-hang-in: 1300ms;  --nk-hang-step: 75ms;  --nk-hang-wait: 220ms;   /* 一颗要多久、一颗比一颗晚多久、第一颗等线走过来多久 */
+  --nk-hang-out: compact-tool-tow;        /* 收起：被线带着往球那头走 */
+  --nk-t-hang-out: 210ms;  --nk-hang-out-step: 26ms;  --nk-t-hang-close: 640ms;   /* 最后一个是整段 */
+  --nk-hang-nudge: compact-tool-nudge;    /* 被碰到：轻晃一次 */
+  --nk-hang-ball-out: compact-tool-ball-out;  --nk-hang-ball-in: compact-tool-ball-in;   /* 球转一圈放线、收线 */
+
   /* 层级 */
   --nk-z-dock: 100;  --nk-z-popover: 200;  --nk-z-sheet: 300;
   --nk-z-dialog: 400; --nk-z-toast: 500;
@@ -236,6 +246,15 @@
   --nk-shadow-1: 0 3px 6px rgb(43 77 112 / .19);   /* 美术：圆钮的影子 */
   --nk-shadow-2: 0 14px 36px -14px rgb(43 77 112 / .34);
   --nk-scrim: rgb(210 232 250 / .55);
+
+  /* 聊天条挂着的按钮：毛线（和球上的线是一家）、小加号、名字牌 */
+  --nk-yarn: #6fb8e8;  --nk-yarn-hi: #d8f0fd;  --nk-yarn-pink: #f6b9d6;   /* 线的本色、斜着绕的浅纹、夹着的粉纹 */
+  --nk-yarn-knot: #5faee2;  --nk-yarn-cord: #8cc8ee;  --nk-yarn-ring: #74bbe8;   /* 系在线上的结、吊线、吊线头上的小环 */
+  --nk-yarn-pin: #f4a7cc;                  /* 两头的小星钉、亮着的圆钮角上的星 */
+  --nk-yarn-shade: rgb(70 120 170 / .16);
+  --nk-hang-plus-ink: #4f93cf;  --nk-hang-plus-edge: #86c1ea;  --nk-hang-plus-bg: rgb(255 255 255 / .72);
+  --nk-hang-tag-ink: var(--nk-ink-ice);  --nk-hang-tag-bg: rgb(255 255 255 / .92);
+  --nk-hang-hover-ink: var(--nk-primary-ink-base);
 
   /* 字：冰晶玻璃和卡片上（也是默认值）。晴空玻璃上的字是 --nk-ink-sky 这一组，玻璃的类会自己换 */
   --nk-ink: #223751;      /* 美术：正文，深海军蓝，不用纯黑 */
@@ -333,6 +352,11 @@
   --nk-paw-drop: 4px;  --nk-paw-tilt: -10deg;  --nk-paw-from: 1.7;
   --nk-paw-sink: .84;  --nk-t-paw-press: 240ms;  --nk-t-paw-lift: 110ms;
   --nk-paw-fx-delay: 120ms;
+  /* 聊天条挂着的按钮：星图，不晃、不位移 */
+  --nk-hang-yarn: none;  --nk-hang-chart: block;
+  --nk-hang-in: compact-tool-fade-in;  --nk-t-hang-in: 300ms;  --nk-hang-step: 60ms;  --nk-hang-wait: 210ms;
+  --nk-hang-out: compact-tool-fade-out;  --nk-t-hang-out: 120ms;  --nk-hang-out-step: 14ms;  --nk-t-hang-close: 260ms;
+  --nk-hang-nudge: none;  --nk-hang-ball-out: none;  --nk-hang-ball-in: none;
 
   /* ===== 星辉（夜间）：紫、金、粉 =====
      深靛蓝是暗下来的房间和夜空；金是她发出的光，只落在点亮的东西上，别处留暗；
@@ -401,6 +425,14 @@
   --nk-shadow-1: 0 3px 8px rgb(4 6 28 / .5);
   --nk-shadow-2: 0 16px 40px -14px rgb(4 6 28 / .7);
   --nk-scrim: rgb(8 8 26 / .62);
+
+  /* 聊天条挂着的按钮：星图（没点亮的星是空心的，点亮的是实心金星）、小加号、名字牌 */
+  --nk-chart-line: #b3a8ee;  --nk-chart-star: #d9d1ff;  --nk-chart-star-fill: rgb(30 24 74 / .9);
+  --nk-chart-dust: #d6ceff;  --nk-chart-rim: rgb(22 16 60 / .95);  --nk-chart-rim-soft: rgb(22 16 60 / .7);
+  --nk-chart-lit: #ffd98a;  --nk-chart-lit-star: #ffe9bd;  --nk-chart-lit-core: #fffaf0;
+  --nk-hang-plus-ink: #b9aef0;  --nk-hang-plus-edge: #8d82c4;  --nk-hang-plus-bg: rgb(34 27 80 / .6);
+  --nk-hang-tag-ink: #ffe1a3;  --nk-hang-tag-bg: rgb(30 24 70 / .94);
+  --nk-hang-hover-ink: var(--nk-ink-sky);
 
   /* 字 */
   --nk-ink: #eeeafa;

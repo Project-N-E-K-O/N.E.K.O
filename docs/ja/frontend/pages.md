@@ -44,7 +44,7 @@ Electron は preload 提供 API でネイティブウィンドウを制御しま
 
 ## テーマ
 
-`static/theme-manager.js` は表示のちらつきを避けるため、ほとんどのページ内容より先にテーマを初期化します。テーマスタイルは `static/css/dark-mode.css` にあり、ダークモード対応ページは両方を読み込み、共通の data 属性/CSS 変数を使います。
+`static/theme-manager.js` は表示のちらつきを避けるため、ほとんどのページ内容より先にテーマを初期化します。新しいページは共有スタイルライブラリ（`static/css/neko-ui.css`、独立ページではさらに `static/css/neko-page.css`）を読み込み、色にはその `--nk-*` 変数を使います。変数は `data-theme` 属性に応じて切り替わるため、1 組のルールで両方のテーマに対応できます。`static/css/dark-mode.css` は旧来の全体的なナイトモード上書きで、読み込むのは `index.html`、`chat.html`、`agenthud.html`、チャット書き出しプレビューだけです。ほかのページには追加しないでください。
 
 ## 静的マウント
 

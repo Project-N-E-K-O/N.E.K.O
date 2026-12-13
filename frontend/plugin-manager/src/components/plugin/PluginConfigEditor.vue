@@ -719,7 +719,7 @@ defineExpose({ refresh, openProfiles, confirmDiscard, release })
 .config-error { margin-bottom: var(--nk-s-5); }
 /* A field brought into view (moving on with Tab) stops clear of what sticks to the top of the page
    and of the bar at its bottom. */
-.config-content :deep(:is(input, textarea, button, .el-select__wrapper)) { scroll-margin-block: 120px 110px; }
+.config-content :deep(:is(input, textarea, button, .el-select__wrapper)) { scroll-margin-block: 120px 150px; }
 
 /* ── The bar at the bottom ── */
 .config-footer {

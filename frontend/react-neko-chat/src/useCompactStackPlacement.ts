@@ -7,8 +7,10 @@ const SIDE_ATTR = 'data-compact-stack-side';
 const VARS = ['--compact-stack-room', '--compact-stack-glass-extra'];
 
 // 样式表里夹在条和这些东西之间的那几样，各占多高（都写在根节点上）
-const ABOVE_RESERVES = ['--compact-visit-layer-reserved-block-size', '--compact-speech-ticker-lift', '--compact-choice-above-reserve'];
-const BELOW_RESERVES = ['--compact-choice-below-reserve'];
+const ABOVE_RESERVES = [
+  '--compact-visit-layer-reserved-block-size', '--compact-speech-ticker-lift', '--compact-choice-above-reserve', '--compact-tool-hang-reserve',
+];
+const BELOW_RESERVES = ['--compact-choice-below-reserve', '--compact-tool-hang-below-reserve'];
 
 function sumRootPx(root: HTMLElement, names: string[]): number {
   return names.reduce((sum, name) => sum + (Number.parseFloat(root.style.getPropertyValue(name)) || 0), 0);
@@ -36,9 +38,9 @@ export function getCompactHistoryVisibleCap(): number {
  * 写在根节点上，样式表照着摆（styles.css 的「条上方的东西」一节）：
  *   data-compact-stack-side        above / below
  *   --compact-stack-room           那一侧还剩多高
- *   --compact-stack-glass-extra    玻璃往下多伸了多少（附件、抽屉），放在下方时要让开
+ *   --compact-stack-glass-extra    玻璃往下多伸了多少（附件），放在下方时要让开
  * 只管网页版。桌面壳里聊天条是单独一个窗口，位置和大小由壳按屏幕算，这里什么都不写，样式走原来的。
- * 返回「重新量一次」：夹在中间的东西（Gal 选项、她那行小字、串门条）变了高以后由写它们的那边来叫。
+ * 返回「重新量一次」：夹在中间的东西（Gal 选项、她那行小字、串门条、挂着的按钮）变了高以后由写它们的那边来叫。
  */
 export function useCompactStackPlacement(options: {
   enabled: boolean;

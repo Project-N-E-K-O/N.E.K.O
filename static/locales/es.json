@@ -983,14 +983,26 @@
         "composerOverflowMenu": "Más herramientas",
         "toolDrawerAriaLabel": "Herramientas",
         "toolDrawerScreenshot": "Captura",
-        "toolDrawerProps": "Objetos",
         "toolDrawerTranslate": "Traducir",
         "toolDrawerJukebox": "Música",
         "toolDrawerImport": "Imagen",
         "toolDrawerExport": "Exportar",
         "toolDrawerChoices": "Ideas",
-        "toolDrawerBack": "Volver a herramientas",
         "toolDrawerClose": "Ocultar herramientas",
+        "toolbarEdit": "Organizar",
+        "toolbarEditDone": "Listo",
+        "toolbarEditHint": "Arrastra para mover, toca para quitar",
+        "toolbarTrayTitle": "Puedes añadir",
+        "toolbarTrayEmpty": "Ya está todo puesto",
+        "toolbarTrayStowed": "La barra es estrecha, estos esperan aquí",
+        "toolbarAddItem": "Añadir {{name}}",
+        "toolbarBringBackItem": "Volver a poner {{name}}",
+        "toolbarRemoveItem": "Quitar {{name}}",
+        "toolbarKeepOne": "Deja al menos uno",
+        "toolbarFull": "Hasta {{count}}. Quita uno primero",
+        "toolbarStowedMore": "Hay {{count}} más aquí",
+        "toolbarPropHeld": "{{name}} en mano: haz clic en ella, Esc para soltar",
+        "toolbarManageProps": "Objetos propios",
         "compactCollapseToBall": "Enrollar en ovillo",
         "compactHistoryHandleOpen": "Ver historial del chat",
         "compactHistoryHandleClose": "Ocultar historial del chat",
@@ -1011,10 +1023,7 @@
         "avatarToolRpsResultAvatarWin": "{{name}} ha ganado",
         "avatarToolRpsResultDraw": "Empate",
         "avatarToolRpsRoundAnnouncement": "Has sacado {{userGesture}}. {{name}} ha sacado {{avatarGesture}}. {{result}}.",
-        "avatarToolsButtonAriaLabel": "Herramientas de avatar",
         "clearAvatarToolAriaLabel": "Desactivar herramienta",
-        "avatarToolQuickbarAriaLabel": "Herramientas rápidas de avatar",
-        "avatarToolQuickbarEmpty": "No hay herramientas rápidas",
         "avatarToolEdit": "Editar herramientas rápidas",
         "avatarToolSlotFull": "Quita una herramienta primero.",
         "avatarToolManagerTitle": "Gestionar herramientas",
@@ -1219,6 +1228,7 @@
         "avatarToolUpdateDelete": "Eliminar herramienta",
         "avatarToolUpdateDeleting": "Eliminando…",
         "avatarToolManagerSubtitle": "Elige hasta 3 herramientas rápidas.",
+        "avatarToolManagerLibrarySubtitle": "Cambia los objetos que hiciste o crea uno nuevo",
         "avatarToolLoading": "Cargando herramientas personalizadas…",
         "avatarToolLoadError": "No se pudieron cargar las herramientas personalizadas. Inténtalo de nuevo.",
         "avatarToolRefreshError": "No se pudieron actualizar las herramientas locales. La lista anterior sigue disponible.",
@@ -8278,18 +8288,18 @@
         },
         "tools": {
             "title": "Abre las herramientas",
-            "body": "Pulsa el signo más de la derecha para ver todas las herramientas en la barra del chat."
+            "body": "Haz clic en el signo más de la derecha y los botones irán saliendo uno a uno."
         },
         "toolsDraft": {
             "body": "Con texto o archivos, el botón derecho es Enviar y las herramientas pasan al pequeño signo más de al lado. Púlsalo o elige Omitir herramientas para seguir."
         },
         "screenshot": {
             "title": "Captura de pantalla",
-            "body": "Todas las herramientas están en esta fila, con su nombre bajo el icono. La captura se añade a tu mensaje."
+            "body": "Pasa el cursor sobre un botón para ver su nombre. La captura se añade a tu mensaje."
         },
         "avatar": {
             "title": "Objetos interactivos",
-            "body": "Abre estas herramientas cuando quieras jugar con tu personaje. Puedes elegir y ordenar tus favoritas."
+            "body": "Para jugar con tu personaje, haz clic en un objeto para tomarlo y luego en el personaje. Haz clic otra vez en el objeto para soltarlo. Con el pequeño signo más del final eliges cuáles cuelgan aquí."
         },
         "avatarTools": {
             "title": "Tus objetos",

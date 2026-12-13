@@ -86,7 +86,8 @@ body.nk-standalone-page.visit-persona-window-page .page-title-bar .nk-page-heade
   flex: 1 1 auto;
   min-width: 0;
   min-height: 0;
-  padding: var(--nk-s-6) var(--nk-s-5) var(--nk-s-8);
+  /* 底下的留白放在内容里（.visit-persona-page-surface）：写在这里的话，粘在底边的按钮栏会贴着留白的上沿，横在正文中间 */
+  padding: var(--nk-s-6) var(--nk-s-5) 0;
   overflow-x: hidden;
   overflow-y: auto;
   overscroll-behavior: contain;
@@ -121,6 +122,8 @@ body.nk-standalone-page.visit-persona-window-page .page-title-bar .nk-page-heade
   justify-content: center;
   width: 100%;
   min-height: 100%;
+  box-sizing: border-box;
+  padding-bottom: var(--nk-s-8);
 }
 
 .visit-persona-document,
@@ -314,7 +317,11 @@ body.nk-standalone-page.visit-persona-window-page .page-title-bar .nk-page-heade
   }
 
   #visit-persona-window-root {
-    padding: var(--nk-s-3) var(--nk-s-3) var(--nk-s-5);
+    padding: var(--nk-s-3) var(--nk-s-3) 0;
+  }
+
+  .visit-persona-page-surface {
+    padding-bottom: var(--nk-s-5);
   }
 
   .visit-persona-content {

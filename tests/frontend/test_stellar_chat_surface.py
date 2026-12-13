@@ -599,6 +599,8 @@ def _mount_compact_export_surface(
     page.evaluate(
         """([messages, theme]) => {
             window.localStorage.setItem('neko.reactChatWindow.compactExportHistoryOpen', 'true');
+            // Export is not one of the six buttons a newcomer gets: this player hung it up themselves.
+            localStorage.setItem('neko.reactChatWindow.compactToolbar', JSON.stringify(['screenshot', 'export']));
             const shell = document.getElementById('react-chat-window-shell');
             shell.style.setProperty('--compact-surface-left', '380px');
             shell.style.setProperty('--compact-surface-top', '700px');
@@ -643,7 +645,7 @@ def _mount_compact_export_surface(
         [messages, theme],
     )
     page.wait_for_selector(".compact-export-history-anchor")
-    # Open the compact tool drawer via the paw/plus toggle button and trigger Export controls.
+    # Let the buttons out via the plus on the round button and trigger Export controls.
     page.locator(".compact-input-tool-toggle").click()
     page.wait_for_selector('[data-compact-tool-id="export"]')
     page.locator('[data-compact-tool-id="export"]').click()
@@ -1012,6 +1014,37 @@ def test_what_grows_from_the_compact_bar_stays_in_a_low_window(page: Page, size,
     page.wait_for_selector(".compact-nekopower-ask-prompt")
     page.wait_for_timeout(300)
     check(".compact-nekopower-ask-prompt", 12)
+
+
+@pytest.mark.skipif(not BUNDLE_JS.exists(), reason="Built react-neko-chat bundle not present")
+@pytest.mark.parametrize("part", ["top", "middle", "bottom"])
+def test_the_history_makes_room_for_the_buttons_hanging_from_the_bar(page: Page, part):
+    """The buttons hang outside the glass: whichever side each of the two ends up on, they never share the same spot."""
+    _mount_compact_export_surface(page)
+    page.set_viewport_size({"width": 911, "height": 470})
+    page.evaluate(PARK_BAR, {"top": 60, "middle": 235, "bottom": 370}[part])
+    page.locator(".compact-input-tool-toggle").click()
+    page.wait_for_selector('.compact-tool-hang[data-hang-phase="open"]', state="attached")
+    page.wait_for_timeout(300)
+    seen = page.evaluate(
+        """() => {
+            const box = (nodes) => {
+                const all = [...nodes].map((el) => el.getBoundingClientRect()).filter((r) => r.height);
+                return all.length ? [Math.min(...all.map((r) => r.top)), Math.max(...all.map((r) => r.bottom))] : null;
+            };
+            return {
+                buttons: box(document.querySelectorAll('.compact-tool-hangers .compact-tool-orb')),
+                history: box(document.querySelectorAll('.compact-export-history-scroll, .compact-export-history-controls')),
+            };
+        }"""
+    )
+    buttons, history = seen["buttons"], seen["history"]
+    assert buttons and history, seen
+    assert history[1] <= buttons[0] or history[0] >= buttons[1], seen
+    for top, bottom in (buttons, history):
+        assert top >= 0 and bottom <= 470, seen
+    if part == "top":
+        assert history[0] >= buttons[1], seen
 
 
 @pytest.mark.skipif(not BUNDLE_JS.exists(), reason="Built react-neko-chat bundle not present")

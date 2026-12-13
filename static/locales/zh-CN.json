@@ -983,14 +983,26 @@
         "composerOverflowMenu": "更多工具",
         "toolDrawerAriaLabel": "工具",
         "toolDrawerScreenshot": "截图",
-        "toolDrawerProps": "道具",
         "toolDrawerTranslate": "翻译",
         "toolDrawerJukebox": "点歌",
         "toolDrawerImport": "图片",
         "toolDrawerExport": "导出",
         "toolDrawerChoices": "灵感",
-        "toolDrawerBack": "返回工具",
         "toolDrawerClose": "收起工具",
+        "toolbarEdit": "整理",
+        "toolbarEditDone": "完成",
+        "toolbarEditHint": "拖动换位置，点一下拿掉",
+        "toolbarTrayTitle": "还能放上去的",
+        "toolbarTrayEmpty": "都摆上去了",
+        "toolbarTrayStowed": "条太窄放不下，先收在这里",
+        "toolbarAddItem": "放上{{name}}",
+        "toolbarBringBackItem": "摆回{{name}}",
+        "toolbarRemoveItem": "拿掉{{name}}",
+        "toolbarKeepOne": "至少留一个",
+        "toolbarFull": "最多放 {{count}} 个，先拿掉一个再加",
+        "toolbarStowedMore": "还有 {{count}} 个收在这里",
+        "toolbarPropHeld": "拿着{{name}}：点她一下，按 Esc 放下",
+        "toolbarManageProps": "管理、自制道具",
         "compactCollapseToBall": "收成小球",
         "compactHistoryHandleOpen": "看聊天记录",
         "compactHistoryHandleClose": "收起聊天记录",
@@ -1011,10 +1023,7 @@
         "avatarToolRpsResultAvatarWin": "{{name}}赢了",
         "avatarToolRpsResultDraw": "平局",
         "avatarToolRpsRoundAnnouncement": "你出了{{userGesture}}，{{name}}出了{{avatarGesture}}。{{result}}。",
-        "avatarToolsButtonAriaLabel": "头像道具",
         "clearAvatarToolAriaLabel": "取消道具",
-        "avatarToolQuickbarAriaLabel": "头像快捷道具",
-        "avatarToolQuickbarEmpty": "暂无快捷道具",
         "avatarToolEdit": "编辑快捷道具",
         "avatarToolSlotFull": "请先卸下一个道具。",
         "avatarToolManagerTitle": "管理道具",
@@ -1219,6 +1228,7 @@
         "avatarToolUpdateDelete": "删除道具",
         "avatarToolUpdateDeleting": "正在删除…",
         "avatarToolManagerSubtitle": "最多选择 3 个快捷道具。",
+        "avatarToolManagerLibrarySubtitle": "改自己做的道具，或者新做一个",
         "avatarToolLoading": "正在加载自定义道具…",
         "avatarToolLoadError": "无法加载自定义道具，请稍后重试。",
         "avatarToolRefreshError": "无法刷新本地道具，仍可继续使用上一次的列表。",
@@ -8278,18 +8288,18 @@
         },
         "tools": {
             "title": "打开工具",
-            "body": "点右边的加号，工具会在聊天条里一字排开。"
+            "body": "点右边的加号，按钮会一颗颗挂出来。"
         },
         "toolsDraft": {
             "body": "输入框有文字或附件时，右边是发送按钮，工具挪到了它左边的小加号里，点它一样能打开。也可以点“先跳过工具”继续。"
         },
         "screenshot": {
             "title": "截图",
-            "body": "工具都排在这一行里，名字写在图标下面。截图会加入消息附件。"
+            "body": "鼠标停在按钮上会显示名字。截图会加入消息附件。"
         },
         "avatar": {
             "title": "互动道具",
-            "body": "想和角色玩点小互动，就从这里打开道具栏。常用道具可以自己挑选和调整。"
+            "body": "想和角色玩点小互动，点一下道具拿起来，再去点角色。再点一次道具就放下。摆哪几个，点末尾的小加号自己挑。"
         },
         "avatarTools": {
             "title": "常用道具",

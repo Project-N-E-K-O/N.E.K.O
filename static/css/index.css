@@ -1678,6 +1678,12 @@ body.react-chat-adapter-active #chat-container {
     pointer-events: none;
 }
 
+/* 她的面板、喵宇宙、触摸配置开着时，聊天条让到它们下面：它停在底边，面板最下面几项会被压住点不到。
+   面板开着的标记是圆钮栏自己写的（data-nk-open），收起就恢复 */
+body:has([id$="-floating-buttons"][data-nk-open], > .touch-config-overlay) > :is(#react-chat-window-overlay, .compact-chat-choice-anchor, .compact-chat-visit-anchor) {
+    z-index: 9990;
+}
+
 #react-chat-window-overlay[hidden] {
     display: none !important;
 }
