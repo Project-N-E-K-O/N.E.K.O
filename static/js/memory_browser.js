@@ -1535,7 +1535,8 @@
         if (!visitSheet) return;
         const item = visitMemoryState.history.find(function (listed) { return listed.visit_id === visitId; }) || {};
         visitMemoryState.details = {
-            visitId: visitId, item: item, cursors: [''], page: 0, nextCursor: '', data: null, phase: 'loading', error: ''
+            visitId: visitId, item: item, cursors: [''], page: 0, nextCursor: '', data: null, phase: 'loading', error: '',
+            usageOpen: false
         };
         visitSheet.show('session', 'sessions');
         visitSheet.scroller('session').scrollTop = 0;
@@ -1702,20 +1703,25 @@
         }
         // 平时只写语音次数；点一下（键盘、触屏也行）换成全的，连文字的读入、写出
         const brief = visitText('detailsVoice', '语音 {{count}} 次', { count: visitCount(usage.tts_requests) });
-        const voice = createVisitElement('button', 'memory-visit-usage', brief);
+        const voice = createVisitElement('button', 'memory-visit-usage');
         voice.type = 'button';
-        voice.setAttribute('aria-expanded', 'false');
+        voice.setAttribute('data-sheet-focus', 'visit:' + details.visitId + ':usage');
         voice.title = visitText('detailsUsageValue', '文字读入 {{input}}、写出 {{output}}，语音 {{tts}} 次（{{chars}} 字）', {
             input: visitCount(usage.llm_input_tokens),
             output: visitCount(usage.llm_output_tokens),
             tts: visitCount(usage.tts_requests),
             chars: visitCount(usage.tts_chars)
         });
+        // 展没展开记在这一场上：举报有了结果会重画这一块，正看着的数不能收回去
+        const write = function () {
+            voice.setAttribute('aria-expanded', details.usageOpen ? 'true' : 'false');
+            voice.textContent = details.usageOpen ? voice.title : brief;
+        };
         voice.addEventListener('click', function () {
-            const open = voice.getAttribute('aria-expanded') !== 'true';
-            voice.setAttribute('aria-expanded', open ? 'true' : 'false');
-            voice.textContent = open ? voice.title : brief;
+            details.usageOpen = !details.usageOpen;
+            write();
         });
+        write();
         summary.appendChild(voice);
     }
 

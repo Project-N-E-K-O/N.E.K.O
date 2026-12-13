@@ -2192,10 +2192,28 @@ def test_visit_transcript_reads_line_by_line_and_returns_to_its_row(
     expect(lines).to_have_count(6)
     sheet.locator("#memory-visit-details-report .memory-visit-flag").click()
     sheet.locator("#memory-visit-details-form textarea").fill("在这里举报")
-    sheet.locator("#memory-visit-details-form").get_by_role("button", name="提交举报").click()
-    expect(sheet.locator("#memory-visit-details-form .memory-visit-report-result")).to_have_text("举报已提交")
+    submit = sheet.locator("#memory-visit-details-form").get_by_role("button", name="提交举报")
+    result = sheet.locator("#memory-visit-details-form .memory-visit-report-result")
+    # What comes of it draws the visit again: the usage numbers being read stay written out, with the keyboard on them.
+    held: list = []
+    mock_page.route("**/api/visit/report", lambda route: held.append(route), times=1)
+    submit.click()
+    _wait_until(mock_page, lambda: held)
+    usage.focus()
+    usage.press("Enter")
+    held[0].fulfill(status=500, json={"code": "report_persist_failed"})
+    expect(result).to_have_text("举报没能保存到本机，请重试")
+    expect(usage).to_have_text("文字读入 48210、写出 3964，语音 41 次（2380 字）")
+    expect(usage).to_have_attribute("aria-expanded", "true")
+    expect(usage).to_be_focused()
+    submit.click()
+    expect(result).to_have_text("举报已提交")
     expect(sheet.locator("#memory-visit-details-report .memory-visit-flag")).to_have_text("已举报")
     expect(back).to_be_focused()
+    # opened anew, a visit starts with the short form
+    back.press("Enter")
+    opener.press("Enter")
+    expect(usage).to_have_text("语音 41 次")
 
 
 @pytest.mark.frontend
@@ -16012,6 +16030,8 @@ def test_history_goes_to_the_day_asked_for_last(mock_page: Page, running_server:
     expect(mock_page.locator(HISTORY_CHAPTERS).last.locator("h2")).to_have_text("没有写日子的话")
     mock_page.wait_for_timeout(150)
     expect(_current_day(mock_page)).to_have_attribute("data-day", then or "2026-10-02")
+    # the page itself stands there, not only the mark in the directory
+    expect(mock_page.locator(f"{HISTORY_CHAPTERS}[data-day='{then or '2026-10-02'}'] .history-head")).to_be_in_viewport()
 
 
 @pytest.mark.frontend
