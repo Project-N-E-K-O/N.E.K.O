@@ -761,14 +761,18 @@ def _cosyvoice_clone_resolve(ctx):
     provider = vm.get('provider') or 'cosyvoice'
     runtime = ctx.cm.get_cosyvoice_clone_runtime(provider)
     runtime_key = (runtime.get('api_key') or '').strip()
-    # provider=='cosyvoice_intl' requires international keys/endpoints. Returning None here would let
-    # tts_client.resolve_tts_api_key fall back to tts_custom's domestic key (when allows_default_key_fallback
-    # is True), causing 401 on every international utterance, harder to diagnose than dummy silence.
-    if provider == 'cosyvoice_intl' and not runtime_key:
+    if isinstance(runtime_key, str) and '***' in runtime_key:
+        runtime_key = ''
+    # Both domestic cosyvoice and cosyvoice_intl require their own DashScope key.
+    # Fail closed to dummy_tts_worker when unset (matching doubao_tts, glm_tts, and minimax)
+    # so another provider's credentials are never sent to DashScope endpoints.
+    if not runtime_key:
         logger.warning(
-            "阿里国际版 CosyVoice 克隆音色 %s 选中，但 intl key 缺失，"
-            "改用 dummy TTS worker 避免用错凭证打 intl 端点", ctx.voice_id)
+            "阿里 CosyVoice 克隆音色 %s (provider=%s) 已选中但 API Key 缺失，"
+            "改用 dummy TTS worker 避免用错凭证打 DashScope 端点",
+            ctx.voice_id, provider,
+        )
         return dummy_tts_worker, None, None
     logger.info("检测到阿里 CosyVoice 克隆音色: %s (provider=%s)，使用 CosyVoice TTS Worker",
                 ctx.voice_id, provider)
-    return cosyvoice_vc_tts_worker, (runtime_key or None), 'cosyvoice'
+    return cosyvoice_vc_tts_worker, runtime_key, 'cosyvoice'

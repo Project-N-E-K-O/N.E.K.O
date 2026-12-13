@@ -42,6 +42,7 @@ from .._preconnect import (
     ws_may_hold_connection,
 )
 from .._telemetry import _record_tts_telemetry
+from .dummy import dummy_tts_worker
 from utils.logger_config import get_module_logger
 
 logger = get_module_logger(__name__, "Main")
@@ -635,7 +636,17 @@ def _elevenlabs_clone_is_selected(ctx) -> bool:
 
 def _elevenlabs_clone_resolve(ctx):
     vm = ctx.voice_meta or {}
+    api_key = _resolve_elevenlabs_api_key(ctx.cm)
+    if isinstance(api_key, str) and '***' in api_key:
+        api_key = ''
+    if not api_key:
+        logger.warning(
+            "ElevenLabs 克隆音色 %s 已选中但 API Key 缺失，"
+            "改用 dummy TTS worker 避免用错凭证打 ElevenLabs 端点",
+            ctx.voice_id,
+        )
+        return dummy_tts_worker, None, None
     logger.info("检测到 ElevenLabs 克隆音色: %s，使用 ElevenLabs TTS Worker", ctx.voice_id)
     elevenlabs_options = _get_elevenlabs_options()
     base_url = vm.get('elevenlabs_base_url') or elevenlabs_options['base_url']
-    return partial(elevenlabs_tts_worker, base_url=base_url), _resolve_elevenlabs_api_key(ctx.cm), 'elevenlabs'
+    return partial(elevenlabs_tts_worker, base_url=base_url), api_key, 'elevenlabs'

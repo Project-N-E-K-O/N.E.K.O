@@ -1,0 +1,433 @@
+# Copyright 2025-2026 Project N.E.K.O. Team
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+"""Clone-TTS credential isolation and fail-closed dispatch/preview tests."""
+
+from __future__ import annotations
+
+import json
+from functools import partial
+
+import pytest
+from starlette.requests import Request
+
+from main_logic import tts_client
+from main_routers.characters_router import voice_preview
+from utils.config_manager import get_config_manager
+from utils.tts import provider_registry
+
+
+def _write_core_config(cm, data: dict) -> None:
+    cm.config_dir.mkdir(parents=True, exist_ok=True)
+    cm.save_json_config("core_config.json", data)
+
+
+@pytest.mark.unit
+def test_cosyvoice_clone_runtime_does_not_leak_deepseek_or_grok_key(clean_user_data_dir) -> None:
+    """Core=Grok + Assist=DeepSeek with empty Qwen key must not feed DeepSeek/Grok keys to DashScope."""
+    cm = get_config_manager("N.E.K.O")
+    _write_core_config(cm, {
+        "coreApi": "grok",
+        "coreApiKey": "sk-grok-secret",
+        "assistApi": "deepseek",
+        "assistApiKeyDeepseek": "sk-deepseek-secret",
+        "assistApiKeyQwen": "",
+        "enableCustomApi": False,
+    })
+
+    runtime = cm.get_cosyvoice_clone_runtime("cosyvoice")
+
+    assert runtime["provider"] == "cosyvoice"
+    assert runtime["api_key"] == ""
+    assert runtime["storage_key"] == ""
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    ("extra_config",),
+    [
+        (
+            {
+                "enableCustomApi": True,
+                "ttsModelProvider": "custom",
+                "ttsModelUrl": "https://custom-tts.example/v1",
+                "ttsModelId": "tts-1",
+                "ttsModelApiKey": "sk-custom-tts-secret",
+            },
+        ),
+        (
+            {
+                "assistApi": "qwen_intl",
+                "assistApiKeyQwenIntl": "sk-qwen-intl-secret",
+                "enableCustomApi": False,
+            },
+        ),
+        (
+            {
+                "enableCustomApi": True,
+                "ttsModelProvider": "custom",
+                "ttsModelUrl": "https://dashscope.aliyuncs.com.evil.example/v1",
+                "ttsModelId": "cosyvoice-v3-plus",
+                "ttsModelApiKey": "sk-spoofed-host",
+            },
+        ),
+    ],
+    ids=["custom-openai-tts", "qwen-intl-assist", "spoofed-dashscope-host"],
+)
+def test_cosyvoice_clone_runtime_rejects_non_domestic_dashscope_fallback(
+    clean_user_data_dir, extra_config: dict,
+) -> None:
+    """Legacy tts_custom fallback must reject custom, international, and spoofed hosts."""
+    cm = get_config_manager("N.E.K.O")
+    _write_core_config(cm, {
+        "coreApi": "grok",
+        "coreApiKey": "sk-grok-secret",
+        "assistApi": "deepseek",
+        "assistApiKeyDeepseek": "sk-deepseek-secret",
+        "assistApiKeyQwen": "",
+        **extra_config,
+    })
+
+    runtime = cm.get_cosyvoice_clone_runtime("cosyvoice")
+
+    assert runtime["api_key"] == ""
+    assert runtime["storage_key"] == ""
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    "legacy_url",
+    [
+        "https://dashscope.aliyuncs.com/compatible-mode/v1",
+        "wss://dashscope.aliyuncs.com/api-ws/v1/inference",
+    ],
+)
+def test_cosyvoice_clone_runtime_preserves_legacy_domestic_dashscope_slot(
+    clean_user_data_dir, legacy_url: str,
+) -> None:
+    """Legacy tts_custom slot pointing to domestic dashscope.aliyuncs.com still works."""
+    cm = get_config_manager("N.E.K.O")
+    _write_core_config(cm, {
+        "coreApi": "grok",
+        "coreApiKey": "sk-grok-secret",
+        "assistApi": "deepseek",
+        "assistApiKeyDeepseek": "sk-deepseek-secret",
+        "assistApiKeyQwen": "",
+        "enableCustomApi": True,
+        "ttsModelProvider": "custom",
+        "ttsModelUrl": legacy_url,
+        "ttsModelId": "cosyvoice-v3-plus",
+        "ttsModelApiKey": "sk-legacy-dashscope",
+    })
+
+    runtime = cm.get_cosyvoice_clone_runtime("cosyvoice")
+
+    assert runtime["api_key"] == "sk-legacy-dashscope"
+    assert runtime["base_url"] == legacy_url
+    assert runtime["storage_key"] == "sk-legacy-dashscope"
+
+
+@pytest.mark.unit
+def test_cosyvoice_clone_runtime_uses_key_book_qwen_key_with_grok_and_deepseek(clean_user_data_dir) -> None:
+    """Saving assistApiKeyQwen in Key Book works cleanly even when Core=Grok and Assist=DeepSeek."""
+    cm = get_config_manager("N.E.K.O")
+    _write_core_config(cm, {
+        "coreApi": "grok",
+        "coreApiKey": "sk-grok-secret",
+        "assistApi": "deepseek",
+        "assistApiKeyDeepseek": "sk-deepseek-secret",
+        "assistApiKeyQwen": "sk-qwen-cn-book",
+        "enableCustomApi": False,
+    })
+
+    runtime = cm.get_cosyvoice_clone_runtime("cosyvoice")
+
+    assert runtime["api_key"] == "sk-qwen-cn-book"
+    assert runtime["storage_key"] == "sk-qwen-cn-book"
+    assert "dashscope.aliyuncs.com" in runtime["base_url"]
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("provider", ["cosyvoice", "cosyvoice_intl"])
+@pytest.mark.parametrize("bad_key", ["", "   ", "sk-***masked"])
+def test_cosyvoice_clone_resolve_fails_closed_when_key_missing(
+    monkeypatch, provider: str, bad_key: str,
+) -> None:
+    """Both domestic and international CosyVoice clones must fail closed to dummy_tts_worker."""
+    class _CM:
+        def get_core_config(self):
+            return {"TTS_PROVIDER": "", "GPTSOVITS_ENABLED": False}
+
+        def load_json_config(self, filename, default=None):
+            return {}
+
+        def get_model_api_config(self, model_type):
+            return {"is_custom": False, "api_key": "sk-foreign-deepseek"}
+
+        def get_cosyvoice_clone_runtime(self, requested_provider):
+            assert requested_provider == provider
+            return {"provider": requested_provider, "api_key": bad_key, "base_url": ""}
+
+    monkeypatch.setattr(tts_client, "get_config_manager", lambda: _CM())
+    monkeypatch.setattr(
+        tts_client,
+        "_get_voice_meta",
+        lambda _voice_id: {"provider": provider, "source": "clone"},
+    )
+
+    worker, api_key, provider_key = tts_client.get_tts_worker(
+        core_api_type="grok",
+        has_custom_voice=True,
+        voice_id="cosyvoice-v3-plus-demo",
+    )
+
+    assert worker is tts_client.dummy_tts_worker
+    assert api_key is None
+    assert provider_key is None
+
+
+@pytest.mark.unit
+def test_cosyvoice_legacy_unmetadated_voice_uses_qwen_key_or_fails_closed(
+    clean_user_data_dir, monkeypatch,
+) -> None:
+    """Manual CosyVoice voice_ids without voice_meta receive the Qwen key when set and fail closed otherwise."""
+    cm = get_config_manager("N.E.K.O")
+    monkeypatch.setattr(tts_client, "get_config_manager", lambda: cm)
+    monkeypatch.setattr(tts_client, "_get_voice_meta", lambda _voice_id: None)
+
+    _write_core_config(cm, {
+        "coreApi": "grok",
+        "coreApiKey": "sk-grok-secret",
+        "assistApi": "deepseek",
+        "assistApiKeyDeepseek": "sk-deepseek-secret",
+        "assistApiKeyQwen": "",
+    })
+    worker, api_key, provider_key = tts_client.get_tts_worker(
+        core_api_type="grok",
+        has_custom_voice=True,
+        voice_id="cosyvoice-v3-plus-orphan",
+    )
+    assert worker is tts_client.dummy_tts_worker
+    assert api_key is None
+    assert provider_key is None
+
+    _write_core_config(cm, {
+        "coreApi": "grok",
+        "coreApiKey": "sk-grok-secret",
+        "assistApi": "deepseek",
+        "assistApiKeyDeepseek": "sk-deepseek-secret",
+        "assistApiKeyQwen": "sk-qwen-cn-book",
+    })
+    worker, api_key, provider_key = tts_client.get_tts_worker(
+        core_api_type="grok",
+        has_custom_voice=True,
+        voice_id="cosyvoice-v3-plus-orphan",
+    )
+    assert worker is tts_client.cosyvoice_vc_tts_worker
+    assert api_key == "sk-qwen-cn-book"
+    assert provider_key == "cosyvoice"
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("provider", ["minimax", "minimax_intl"])
+@pytest.mark.parametrize("bad_key", [None, "", "   ", "mm-***masked"])
+def test_minimax_clone_resolve_fails_closed_when_key_missing(
+    monkeypatch, provider: str, bad_key: str | None,
+) -> None:
+    """Both domestic and international MiniMax clones must fail closed to dummy_tts_worker."""
+    class _CM:
+        def get_core_config(self):
+            return {"TTS_PROVIDER": "", "GPTSOVITS_ENABLED": False}
+
+        def load_json_config(self, filename, default=None):
+            return {}
+
+        def get_model_api_config(self, model_type):
+            return {"is_custom": False, "api_key": "sk-foreign-deepseek"}
+
+        def get_tts_api_key(self, requested_provider):
+            assert requested_provider == provider
+            return bad_key
+
+    monkeypatch.setattr(tts_client, "get_config_manager", lambda: _CM())
+    monkeypatch.setattr(
+        tts_client,
+        "_get_voice_meta",
+        lambda _voice_id: {"provider": provider, "source": "clone"},
+    )
+
+    worker, api_key, provider_key = tts_client.get_tts_worker(
+        core_api_type="grok",
+        has_custom_voice=True,
+        voice_id="minimax-voice-001",
+    )
+
+    assert worker is tts_client.dummy_tts_worker
+    assert api_key is None
+    assert provider_key is None
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("provider", ["minimax", "minimax_intl"])
+def test_minimax_clone_resolve_succeeds_with_key(monkeypatch, provider: str) -> None:
+    """MiniMax clones still resolve to minimax_tts_worker when the matching key is present."""
+    class _CM:
+        def get_core_config(self):
+            return {"TTS_PROVIDER": "", "GPTSOVITS_ENABLED": False}
+
+        def load_json_config(self, filename, default=None):
+            return {}
+
+        def get_model_api_config(self, model_type):
+            return {"is_custom": False}
+
+        def get_tts_api_key(self, requested_provider):
+            assert requested_provider == provider
+            return "  mm-valid-key  "
+
+    monkeypatch.setattr(tts_client, "get_config_manager", lambda: _CM())
+    monkeypatch.setattr(
+        tts_client,
+        "_get_voice_meta",
+        lambda _voice_id: {"provider": provider, "source": "clone"},
+    )
+
+    worker, api_key, provider_key = tts_client.get_tts_worker(
+        core_api_type="grok",
+        has_custom_voice=True,
+        voice_id="minimax-voice-001",
+    )
+
+    assert isinstance(worker, partial)
+    assert worker.func is tts_client.minimax_tts_worker
+    assert api_key == "mm-valid-key"
+    assert provider_key == "minimax"
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("bad_key", [None, "", "   ", "el-***masked"])
+def test_elevenlabs_clone_resolve_fails_closed_when_key_missing(
+    monkeypatch, bad_key: str | None,
+) -> None:
+    """ElevenLabs clones must fail closed to dummy_tts_worker on missing or masked keys."""
+    class _CM:
+        def get_core_config(self):
+            return {"TTS_PROVIDER": "", "GPTSOVITS_ENABLED": False}
+
+        def load_json_config(self, filename, default=None):
+            return {}
+
+        def get_model_api_config(self, model_type):
+            return {"is_custom": False, "api_key": "sk-foreign-deepseek"}
+
+        def get_tts_api_key(self, requested_provider):
+            assert requested_provider == "elevenlabs"
+            return bad_key
+
+    monkeypatch.setattr(tts_client, "get_config_manager", lambda: _CM())
+    monkeypatch.setattr(
+        tts_client,
+        "_get_voice_meta",
+        lambda _voice_id: {"provider": "elevenlabs", "source": "clone"},
+    )
+
+    worker, api_key, provider_key = tts_client.get_tts_worker(
+        core_api_type="grok",
+        has_custom_voice=True,
+        voice_id="eleven:voice-001",
+    )
+
+    assert worker is tts_client.dummy_tts_worker
+    assert api_key is None
+    assert provider_key is None
+
+
+@pytest.mark.unit
+def test_elevenlabs_clone_resolve_succeeds_with_key(monkeypatch) -> None:
+    """ElevenLabs clones still resolve to elevenlabs_tts_worker when a valid key is present."""
+    class _CM:
+        def get_core_config(self):
+            return {"TTS_PROVIDER": "", "GPTSOVITS_ENABLED": False}
+
+        def load_json_config(self, filename, default=None):
+            return {}
+
+        def get_model_api_config(self, model_type):
+            return {"is_custom": False}
+
+        def get_tts_api_key(self, requested_provider):
+            assert requested_provider == "elevenlabs"
+            return "  el-valid-key  "
+
+    monkeypatch.setattr(tts_client, "get_config_manager", lambda: _CM())
+    monkeypatch.setattr(
+        tts_client,
+        "_get_voice_meta",
+        lambda _voice_id: {"provider": "elevenlabs", "source": "clone"},
+    )
+
+    worker, api_key, provider_key = tts_client.get_tts_worker(
+        core_api_type="grok",
+        has_custom_voice=True,
+        voice_id="eleven:voice-001",
+    )
+
+    assert isinstance(worker, partial)
+    assert worker.func is tts_client.elevenlabs_tts_worker
+    assert api_key == "el-valid-key"
+    assert provider_key == "elevenlabs"
+
+
+@pytest.mark.unit
+def test_clone_providers_disable_default_key_fallback_in_registry() -> None:
+    """All 5 hosted clone-only providers must opt out of default tts_config key fallback."""
+    for key in ("minimax", "minimax_intl", "elevenlabs", "cosyvoice", "doubao_tts", "glm_tts"):
+        provider = provider_registry.get(key)
+        assert provider is not None
+        assert provider.allows_default_key_fallback is False
+        assert provider_registry.allows_default_key_fallback(key) is False
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("provider", ["cosyvoice", "cosyvoice_intl"])
+async def test_cosyvoice_voice_preview_fails_closed_when_key_missing(
+    monkeypatch, provider: str,
+) -> None:
+    """Voice preview for domestic and international CosyVoice must reject missing keys instead of leaking AUDIO_API_KEY."""
+    class _CM:
+        async def aensure_region_resolved(self):
+            return True
+
+        def get_voices_for_current_api(self):
+            return {"cosy-demo": {"provider": provider, "source": "clone"}}
+
+        async def aget_model_api_config(self, model_type):
+            return {"api_key": "sk-foreign-deepseek", "base_url": "https://api.deepseek.com/v1"}
+
+        async def aget_core_config(self):
+            return {"AUDIO_API_KEY": "sk-foreign-grok"}
+
+        def get_cosyvoice_clone_runtime(self, requested_provider):
+            assert requested_provider == provider
+            return {"provider": requested_provider, "api_key": "", "base_url": ""}
+
+    monkeypatch.setattr(voice_preview, "get_config_manager", lambda: _CM())
+
+    request = Request({"type": "http", "headers": [], "query_string": b""})
+    response = await voice_preview.get_voice_preview(request, voice_id="cosy-demo")
+
+    assert response.status_code == 400
+    payload = json.loads(response.body)
+    assert payload["success"] is False
+    assert payload["code"] == "TTS_AUDIO_API_KEY_MISSING"

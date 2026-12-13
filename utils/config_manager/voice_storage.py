@@ -23,6 +23,10 @@ from copy import deepcopy
 
 from config import DEFAULT_CONFIG_DATA
 from config.api_profiles import TTS_KEY_BOOK_FIELDS as _TTS_KEY_BOOK_FIELDS
+from utils.dashscope_region import (
+    DASHSCOPE_DEFAULT_HTTP_API_URL,
+    dashscope_http_url_from_base,
+)
 from utils.doubao_tts import DOUBAO_VOICE_STORAGE_KEY
 from utils.glm_tts import GLM_VOICE_STORAGE_KEY
 from utils.tts.native_voice_registry import (
@@ -278,13 +282,16 @@ class VoiceStorageMixin(ImportedVoiceStorageMixin):
                     legacy_tts_config = {}
                 legacy_key = (legacy_tts_config.get('api_key') or '').strip()
                 legacy_url = (legacy_tts_config.get('base_url') or '').strip()
-                if legacy_key and not (
-                    'dashscope-intl.aliyuncs.com' in legacy_url
-                    or 'dashscope-us.aliyuncs.com' in legacy_url
+                # Only accept a legacy tts_custom slot when its URL resolves to domestic
+                # DashScope (dashscope.aliyuncs.com). Otherwise tts_custom may have fallen
+                # back to a non-DashScope assist/custom provider (e.g. DeepSeek/OpenAI)
+                # whose key must never be sent to Alibaba DashScope.
+                if (
+                    legacy_key
+                    and dashscope_http_url_from_base(legacy_url) == DASHSCOPE_DEFAULT_HTTP_API_URL
                 ):
                     api_key = legacy_key
-                    if legacy_url:
-                        base_url = legacy_url
+                    base_url = legacy_url
 
         if normalized_provider == 'cosyvoice_intl' and api_key:
             suffix = api_key[-8:] if len(api_key) >= 8 else api_key

@@ -1103,3 +1103,115 @@ def test_voice_clone_localizes_free_api_native_voice_labels(mock_page: Page, run
     assert "免费 API" not in text
     assert "青春少女" not in text
     assert "温柔男声" not in text
+
+
+@pytest.mark.frontend
+def test_voice_clone_api_settings_entries_deeplink_keybook_provider(
+    mock_page: Page, running_server: str
+):
+    """All four Go to API Settings entry points on /voice_clone pass the mapped Key Book provider."""
+    try:
+        route_voice_clone_region_dependencies(
+            mock_page,
+            {
+                "success": True,
+                "steam_language": "english",
+                "i18n_language": "en",
+                "ip_country": "US",
+                "is_mainland_china": False,
+            },
+        )
+        mock_page.route(
+            "**/api/config/core_api",
+            lambda route: route.fulfill(
+                status=200,
+                content_type="application/json",
+                body=json.dumps({
+                    "success": True,
+                    "enableCustomApi": False,
+                    "ttsModelUrl": "",
+                }),
+            ),
+        )
+        mock_page.route(
+            "**/api/characters/remote_voices/context*",
+            lambda route: route.fulfill(
+                status=200,
+                content_type="application/json",
+                body=json.dumps({
+                    "success": True,
+                    "provider": "elevenlabs",
+                    "configured": False,
+                    "capabilities": {"list": False, "import": False, "overwrite": False},
+                    "context_token": "tok_test",
+                }),
+            ),
+        )
+        mock_page.goto(f"{running_server}/voice_clone")
+        mock_page.wait_for_load_state("domcontentloaded")
+        mock_page.wait_for_function("() => document.querySelector('#voiceProvider option[value=\"elevenlabs\"]') && !document.querySelector('#voiceProvider option[value=\"elevenlabs\"]').disabled")
+        mock_page.wait_for_selector("#noApiModal", state="visible", timeout=5000)
+
+        mock_page.evaluate("""() => {
+            window.__openedApiSettings = [];
+            window.__postedApiSettingsMessages = [];
+            window.openOrFocusWindow = function (url, name, features) {
+                window.__openedApiSettings.push({ url, name, features });
+                return {
+                    focus() {},
+                    postMessage(payload, origin) {
+                        window.__postedApiSettingsMessages.push({ payload, origin });
+                    },
+                };
+            };
+            const sel = document.getElementById('voiceProvider');
+            sel.value = 'elevenlabs';
+            sel.dispatchEvent(new Event('change', { bubbles: true }));
+        }""")
+
+        # 1. #noApiModal primary button (dismisses the modal overlay first)
+        mock_page.click(".no-api-modal-btn")
+        expect(mock_page.locator("#noApiModal")).to_be_hidden(timeout=5000)
+        # 2. Header "Go to API Settings" button
+        mock_page.click(".goto-api-settings-btn")
+        # 3. #provider-notice banner click
+        mock_page.evaluate("() => { const n = document.getElementById('provider-notice'); n.style.display = 'block'; n.click(); }")
+        # 4. RemoteVoiceManager missing-key "Go to API Settings" button
+        mock_page.evaluate("() => { window.RemoteVoiceManager.openImport(); }")
+        mock_page.wait_for_selector(".remote-voice-dialog", timeout=5000)
+        mock_page.evaluate("""() => {
+            const buttons = Array.from(document.querySelectorAll('.remote-voice-dialog button.remote-voice-link'));
+            buttons[buttons.length - 1].click();
+            window.RemoteVoiceManager.close();
+        }""")
+
+        # 5. vllm_omni should not attach a bogus keybook provider
+        mock_page.evaluate("""() => {
+            const sel = document.getElementById('voiceProvider');
+            sel.value = 'vllm_omni';
+            sel.dispatchEvent(new Event('change', { bubbles: true }));
+        }""")
+        mock_page.click(".goto-api-settings-btn")
+
+        opened = mock_page.evaluate("() => window.__openedApiSettings")
+        assert len(opened) == 5
+        for idx in range(4):
+            assert opened[idx]["url"] == "/api_key?focus=key_book&provider=elevenlabs"
+        assert opened[4]["url"] == "/api_key?focus=key_book"
+
+        mock_page.wait_for_function(
+            """() => {
+                const payloads = window.__postedApiSettingsMessages.map(m => m.payload);
+                return payloads.some(p => p.type === 'focus_api_key_book' && p.providerKey === 'elevenlabs')
+                    && payloads.some(p => p.type === 'focus_api_key_book' && !('providerKey' in p));
+            }""",
+            timeout=3000,
+        )
+        posted = mock_page.evaluate("() => window.__postedApiSettingsMessages.map(m => m.payload)")
+        assert {"type": "focus_api_key_book", "providerKey": "elevenlabs"} in posted
+        assert {"type": "focus_api_key_book"} in posted
+    finally:
+        mock_page.unroute("**/api/config/steam_language")
+        mock_page.unroute("**/api/config/api_providers")
+        mock_page.unroute("**/api/config/core_api")
+        mock_page.unroute("**/api/characters/remote_voices/context*")

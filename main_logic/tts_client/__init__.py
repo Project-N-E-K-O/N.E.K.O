@@ -405,7 +405,7 @@ def get_tts_worker(
 
     # Clone providers (MiniMax / ElevenLabs / Alibaba CosyVoice) are integrated into
     # tts_provider_registry (priority 30/40/50, selected by voice_meta.provider),
-    # returned centrally by resolve_selected above (including missing cosyvoice_intl key → dummy fallback).
+    # returned centrally by resolve_selected above (including missing-key fail-closed dummy fallback).
     # Reuse ctx's lazily computed voice_meta below for grok / cosyvoice fallback:
     # voice_meta=None means remote clone without local metadata / xAI custom voice, requiring fallback.
     voice_meta = _dispatch_ctx.voice_meta
@@ -455,6 +455,28 @@ def get_tts_worker(
             grok_api_key = (cm.get_core_config() or {}).get('CORE_API_KEY', '')
             return grok_streaming_tts_worker, grok_api_key, 'grok'
         else:
+            # Resolve the domestic DashScope key explicitly because cosyvoice sets
+            # allows_default_key_fallback=False; remote/legacy voice_ids without local
+            # voice_meta still receive the Qwen key when configured, and fail closed to
+            # dummy_tts_worker instead of borrowing another provider's key when unset.
+            runtime_getter = getattr(dispatch_manager, 'get_cosyvoice_clone_runtime', None)
+            if callable(runtime_getter):
+                runtime = runtime_getter('cosyvoice') or {}
+                runtime_key = (
+                    (runtime.get('api_key') or '').strip()
+                    if hasattr(runtime, 'get')
+                    else ''
+                )
+                if isinstance(runtime_key, str) and '***' in runtime_key:
+                    runtime_key = ''
+                if not runtime_key:
+                    logger.warning(
+                        "CosyVoice 自定义音色 %s 选中，但阿里百炼 API Key 缺失，"
+                        "改用 dummy TTS worker 避免用错凭证打 DashScope 端点",
+                        voice_id,
+                    )
+                    return dummy_tts_worker, None, None
+                return cosyvoice_vc_tts_worker, runtime_key, 'cosyvoice'
             return cosyvoice_vc_tts_worker, None, 'cosyvoice'
 
     # Without custom voice, use default TTS matching core_api.
@@ -749,9 +771,13 @@ def realtime_output_tts_provider_ready(core_config, cm, voice_id, provider_key):
 # Cloned-voice providers (hosted SaaS, selected by voice_meta.provider). Priority 30/40/50
 # preserves original get_tts_worker clone order: after vllm(20), before mimo/native. capabilities
 # also declares supported clone/design sources; both route to the same worker by voice_meta after saving.
-# tts_dropdown_only=False: these providers use voice_meta rather than dropdown selection; minimax itself is also
-# an LLM provider and must never be hidden from conversation/summary LLM dropdowns. Their ui_metadata entries
-# let the frontend source-first voice picker read capabilities without participating in dropdown filtering.
+# tts_config_visible=False (matching doubao_tts and glm_tts): these hosted clone/design providers are
+# selected at runtime by voice_meta.provider rather than ttsModelProvider, so they must not appear as
+# pseudo-options in the TTS model configuration dropdown (#ttsModelProvider). Their ui_metadata entries
+# remain present so the voice registration / source-first voice picker can read capabilities and aliases.
+# tts_dropdown_only=False: minimax is also an LLM provider and must never be hidden from conversation/
+# summary LLM dropdowns; keeping False on elevenlabs/cosyvoice preserves existing metadata semantics
+# (neither is in assist_api_providers).
 _tts_providers.register(_tts_providers.TTSProvider(
     key='minimax',
     kind='hosted',
@@ -764,7 +790,10 @@ _tts_providers.register(_tts_providers.TTSProvider(
     voice_design=_tts_providers.VoiceDesignMetadata(),
     is_selected=_minimax_clone_is_selected,
     resolve=_minimax_clone_resolve,
+    allows_default_key_fallback=False,
     tts_dropdown_only=False,
+    # Hosted clone/design provider dispatched by voice_meta.provider, not ttsModelProvider.
+    tts_config_visible=False,
 ))
 
 _tts_providers.register(_tts_providers.TTSProvider(
@@ -780,7 +809,10 @@ _tts_providers.register(_tts_providers.TTSProvider(
     voice_design=_tts_providers.VoiceDesignMetadata(prompt_min=20, prompt_max=1000),
     is_selected=_elevenlabs_clone_is_selected,
     resolve=_elevenlabs_clone_resolve,
+    allows_default_key_fallback=False,
     tts_dropdown_only=False,
+    # Hosted clone/design provider dispatched by voice_meta.provider, not ttsModelProvider.
+    tts_config_visible=False,
 ))
 
 _tts_providers.register(_tts_providers.TTSProvider(
@@ -798,7 +830,10 @@ _tts_providers.register(_tts_providers.TTSProvider(
     ),
     is_selected=_cosyvoice_clone_is_selected,
     resolve=_cosyvoice_clone_resolve,
+    allows_default_key_fallback=False,
     tts_dropdown_only=False,
+    # Hosted clone/design provider dispatched by voice_meta.provider, not ttsModelProvider.
+    tts_config_visible=False,
 ))
 
 # MiMo: priority 60 (after clones, before native, preserving original get_tts_worker order).
@@ -855,6 +890,7 @@ _tts_providers.register(_tts_providers.TTSProvider(
     capabilities=frozenset({'clone'}),
     is_selected=_doubao_is_selected,
     resolve=_doubao_resolve,
+    allows_default_key_fallback=False,
     realtime_output_override=True,
     uses_configured_default_voice=True,
     default_url='https://openspeech.bytedance.com',
@@ -911,6 +947,7 @@ _tts_providers.register(_tts_providers.TTSProvider(
     capabilities=frozenset({'clone'}),
     is_selected=_glm_clone_is_selected,
     resolve=_glm_clone_resolve,
+    allows_default_key_fallback=False,
     default_url='https://open.bigmodel.cn/api/paas/v4',
     default_model='glm-tts-clone',
     default_voice='',

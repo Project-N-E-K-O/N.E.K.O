@@ -1,0 +1,519 @@
+'use strict';
+
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const test = require('node:test');
+const vm = require('node:vm');
+
+const ROOT = path.resolve(__dirname, '..', '..');
+const API_SETTINGS_JS = fs.readFileSync(path.join(ROOT, 'static', 'js', 'api_key_settings.js'), 'utf8');
+const API_SETTINGS_HTML = fs.readFileSync(path.join(ROOT, 'templates', 'api_key_settings.html'), 'utf8');
+const VOICE_CLONE_JS = fs.readFileSync(path.join(ROOT, 'static', 'js', 'voice_clone.js'), 'utf8');
+const VOICE_CLONE_HTML = fs.readFileSync(path.join(ROOT, 'templates', 'voice_clone.html'), 'utf8');
+
+function sliceBetween(source, startMarker, endMarker) {
+    const start = source.indexOf(startMarker);
+    assert.notEqual(start, -1, `missing start marker: ${startMarker}`);
+    const end = source.indexOf(endMarker, start + startMarker.length);
+    assert.notEqual(end, -1, `missing end marker: ${endMarker}`);
+    return source.slice(start, end);
+}
+
+function makeMockClassList() {
+    const classes = new Set();
+    return {
+        add(...names) { names.forEach(n => classes.add(n)); },
+        remove(...names) { names.forEach(n => classes.delete(n)); },
+        contains(name) { return classes.has(name); },
+    };
+}
+
+function makeMockEl(id = '', tagName = 'DIV') {
+    const attrs = {};
+    const listeners = {};
+    const el = {
+        id,
+        tagName,
+        value: '',
+        textContent: '',
+        placeholder: '',
+        disabled: false,
+        hidden: false,
+        style: { display: '' },
+        dataset: {},
+        classList: makeMockClassList(),
+        options: [],
+        children: [],
+        parentElement: null,
+        scrollCalls: [],
+        focusedCount: 0,
+        selectedCount: 0,
+        set innerHTML(v) {
+            if (v === '') {
+                this.options = [];
+                this.children = [];
+            }
+        },
+        appendChild(child) {
+            child.parentElement = this;
+            this.children.push(child);
+            if (child.tagName === 'OPTION') this.options.push(child);
+            return child;
+        },
+        setAttribute(k, v) { attrs[k] = String(v); },
+        getAttribute(k) { return Object.prototype.hasOwnProperty.call(attrs, k) ? attrs[k] : null; },
+        removeAttribute(k) { delete attrs[k]; },
+        hasAttribute(k) { return Object.prototype.hasOwnProperty.call(attrs, k); },
+        addEventListener(type, fn) { (listeners[type] ||= []).push(fn); },
+        removeEventListener(type, fn) {
+            listeners[type] = (listeners[type] || []).filter(item => item !== fn);
+        },
+        dispatchEvent(ev) { (listeners[ev.type] || []).forEach(fn => fn(ev)); },
+        closest(selector) {
+            const wantRow = selector.includes('.key-book-row') || selector.includes('.field-row');
+            if (wantRow && this._closestRow) return this._closestRow;
+            return null;
+        },
+        scrollIntoView(opts) { this.scrollCalls.push(opts); },
+        focus(opts) {
+            this.focusedCount += 1;
+            this._lastFocusOpts = opts;
+            if (this._doc) this._doc.activeElement = this;
+        },
+        select() { this.selectedCount += 1; },
+    };
+    return el;
+}
+
+function buildApiSettingsHarness({
+    isMainlandChinaUser = false,
+    apiKeyRegistry = null,
+    assistApiProviders = null,
+    keyBookApiProviders = null,
+    ttsProviders = null,
+    search = '',
+    hash = '',
+    translations = {},
+} = {}) {
+    const elements = new Map();
+    const doc = {
+        activeElement: null,
+        getElementById(id) { return elements.get(id) || null; },
+        createElement(tag) { return makeMockEl('', String(tag).toUpperCase()); },
+    };
+    const register = (id, tag = 'DIV') => {
+        const el = makeMockEl(id, tag);
+        el._doc = doc;
+        elements.set(id, el);
+        return el;
+    };
+
+    const MODEL_TYPES = ['conversation', 'tts'];
+    for (const mt of MODEL_TYPES) {
+        register(`${mt}ModelProvider`, 'SELECT');
+        register(`${mt}ModelUrl`, 'INPUT');
+        register(`${mt}ModelId`, 'INPUT');
+        register(`${mt}ModelApiKey`, 'INPUT');
+    }
+    register('ttsVoiceId', 'INPUT');
+    register('coreApiSelect', 'SELECT').value = 'free';
+    register('assistApiSelect', 'SELECT').value = 'qwen';
+    register('key-book-section', 'DIV');
+    const keyBookOptions = register('key-book-options', 'DIV');
+    keyBookOptions.style.display = 'none';
+    register('key-book-toggle-btn', 'BUTTON');
+    register('tts-clone-providers-hint-text', 'SPAN');
+    register('tts-clone-providers-keybook-btn', 'BUTTON');
+    register('mimoTokenPlanKeyInput', 'INPUT');
+
+    const defaultRegistry = apiKeyRegistry || {
+        qwen: { config_field: 'assistApiKeyQwen', restricted: false },
+        qwen_intl: { config_field: 'assistApiKeyQwenIntl', restricted: true },
+        minimax: { config_field: 'assistApiKeyMinimax', restricted: false },
+        minimax_intl: { config_field: 'assistApiKeyMinimaxIntl', restricted: true },
+        elevenlabs: { config_field: 'assistApiKeyElevenlabs', restricted: true },
+        doubao_tts: { config_field: 'assistApiKeyDoubaoTts', restricted: false },
+        glm: { config_field: 'assistApiKeyGlm', restricted: false },
+        mimo: { config_field: 'assistApiKeyMimo', restricted: false },
+        deepseek: { config_field: 'assistApiKeyDeepseek', restricted: false },
+        qwen_token_plan: { config_field: 'assistApiKeyQwenTokenPlan', restricted: false },
+        overseas_tts_only: { config_field: 'assistApiKeyOverseasTtsOnly', restricted: true },
+    };
+
+    const defaultAssist = assistApiProviders || {
+        free: { is_free_version: true, name: 'Free' },
+        qwen: { name: 'Alibaba Bailian', openrouter_url: 'https://dashscope.aliyuncs.com/compatible-mode/v1', conversation_model: 'qwen3.8-flash' },
+        minimax: { name: 'MiniMax', openrouter_url: 'https://api.minimaxi.com/v1', conversation_model: 'MiniMax-M3.1-Flash' },
+        minimax_intl: { name: 'MiniMax Intl', openrouter_url: 'https://api.minimax.io/v1', conversation_model: 'MiniMax-M3.1-Flash' },
+        mimo: { name: 'MiMo', openrouter_url: 'https://api.xiaomimimo.com/v1', conversation_model: 'mimo-v2.6-flash' },
+        deepseek: { name: 'DeepSeek', openrouter_url: 'https://api.deepseek.com/v1', conversation_model: 'deepseek-chat' },
+        vllm_omni: { name: 'vLLM-Omni', openrouter_url: 'ws://localhost:8091/v1', tts_default_model: 'Qwen3-TTS', tts_default_voice: 'default' },
+        kimi: { name: 'Kimi', openrouter_url: 'https://api.moonshot.cn/v1', conversation_model: 'kimi-k3' },
+    };
+
+    const defaultKeyBook = keyBookApiProviders || {
+        doubao_tts: { key: 'doubao_tts', name: 'Doubao Speech', openrouter_url: 'https://openspeech.bytedance.com', tts_config_visible: false },
+        qwen_token_plan: { key: 'qwen_token_plan', name: 'Alibaba Token Plan', openrouter_url: 'https://token-plan.cn-beijing.maas.aliyuncs.com' },
+    };
+
+    const defaultTts = ttsProviders || {
+        custom: { key: 'custom', aliases: [], tts_dropdown_only: false, tts_config_visible: false, editable_endpoint: true },
+        gptsovits: { key: 'gptsovits', aliases: [], tts_dropdown_only: true, tts_config_visible: true, editable_endpoint: true },
+        vllm_omni: { key: 'vllm_omni', aliases: [], tts_dropdown_only: true, tts_config_visible: true, editable_endpoint: true },
+        qwen_token_plan: { key: 'qwen_token_plan', aliases: [], tts_dropdown_only: true, tts_config_visible: true, editable_endpoint: true },
+        deepseek: { key: 'deepseek', aliases: [], tts_dropdown_only: false, tts_config_visible: true, editable_endpoint: false },
+        mimo: { key: 'mimo', aliases: [], tts_dropdown_only: false, tts_config_visible: true, editable_endpoint: false },
+        minimax: { key: 'minimax', aliases: ['minimax_intl'], tts_dropdown_only: false, tts_config_visible: false, editable_endpoint: false },
+        elevenlabs: { key: 'elevenlabs', aliases: [], tts_dropdown_only: false, tts_config_visible: false, editable_endpoint: false },
+        cosyvoice: { key: 'cosyvoice', aliases: [], tts_dropdown_only: false, tts_config_visible: false, editable_endpoint: false },
+        doubao_tts: { key: 'doubao_tts', aliases: [], tts_dropdown_only: true, tts_config_visible: false, editable_endpoint: false },
+        glm_tts: { key: 'glm_tts', aliases: [], tts_dropdown_only: true, tts_config_visible: false, editable_endpoint: false },
+        overseas_tts_only: { key: 'overseas_tts_only', aliases: [], tts_dropdown_only: true, tts_config_visible: true, editable_endpoint: true },
+    };
+
+    const windowObj = {
+        location: { search, hash, origin: 'http://localhost:48911' },
+        t: key => (Object.prototype.hasOwnProperty.call(translations, key) ? translations[key] : key),
+        apiKeySettingsInitialized: false,
+    };
+
+    const addKeyBookInput = (providerKey, { hidden = false } = {}) => {
+        const row = makeMockEl(`row_${providerKey}`, 'DIV');
+        row.style.display = hidden ? 'none' : '';
+        const input = register(`keyBookInput_${providerKey}`, 'INPUT');
+        input._closestRow = row;
+        return { input, row };
+    };
+
+    const context = vm.createContext({
+        document: doc,
+        window: windowObj,
+        console: { log() {}, warn() {}, error() {}, debug() {}, info() {}, dir() {}, trace() {}, group() {}, groupEnd() {} },
+        URLSearchParams,
+        Array,
+        Object,
+        Set,
+        String,
+        Boolean,
+        MIMO_TOKEN_PLAN_PROVIDER_KEY: 'mimo_token_plan',
+        MODEL_TYPES,
+        MODEL_DEFAULT_PROVIDER: { conversation: 'follow_assist', tts: 'follow_assist' },
+        FOLLOW_OPTIONS_BY_TYPE: {},
+        FOLLOW_OPTION_LABELS: {},
+        isMainlandChinaUser,
+        _isLoadingSavedConfig: false,
+        _loadedGptSovitsState: 'none',
+        _customTtsDraft: null,
+        _apiKeyRegistry: defaultRegistry,
+        _coreApiProviders: {},
+        _assistApiProviders: defaultAssist,
+        _keyBookApiProviders: defaultKeyBook,
+        _ttsProviders: defaultTts,
+        ensureApiProtocolRow() {},
+        updateApiProtocolVisibility() {},
+        syncProviderSelectDropdowns() {},
+        scheduleModelIdHintsRefresh() {},
+        followedModelType() { return ''; },
+        applyFixedModelProviderUi() { return false; },
+        getEffectiveAssistUrl(pk, profile) { return (profile && profile.openrouter_url) || ''; },
+        getProviderCoreUrl() { return ''; },
+        getProviderOpenrouterUrl(pk, profile) { return (profile && profile.openrouter_url) || ''; },
+        getEffectiveAssistKey(pk) { return pk === 'qwen' ? 'sk-qwen-from-book' : ''; },
+        getEffectiveAssistProviderKey(pk) { return pk; },
+        getRealKey(input) { return input.dataset.realKey !== undefined ? input.dataset.realKey : input.value; },
+        setMaskedInput(input, value) {
+            input.dataset.realKey = value || '';
+            input.value = value ? 'sk-***' : '';
+        },
+        ensureKeyBookLink() {},
+        removeKeyBookLink() {},
+        updateTtsProviderFieldVisibility() {},
+        setModelIdFieldHidden() {},
+        onCustomModelProviderChangeCalls: [],
+        addEventListener() {},
+    });
+
+    const snippets = [
+        sliceBetween(API_SETTINGS_JS, 'function isProviderRestricted(', 'const statusHideTimers'),
+        sliceBetween(API_SETTINGS_JS, 'let _pendingKeyBookFocus =', 'function syncKeyFromBook('),
+        sliceBetween(API_SETTINGS_JS, 'function getDefaultProviderForModelType(', 'function getProviderType('),
+        sliceBetween(API_SETTINGS_JS, 'function populateModelProviderDropdowns(', '/**\n * 当自定义模型的服务商选择变化时'),
+        sliceBetween(API_SETTINGS_JS, 'function onCustomModelProviderChange(', '/**\n * 按所选 TTS provider 切换字段可见性'),
+        sliceBetween(API_SETTINGS_JS, 'function updateTtsCloneProvidersHint(', '// 语言切换时同步更新教程文档链接'),
+    ];
+    vm.runInContext(snippets.join('\n\n'), context, { filename: 'api_key_settings_subset.js' });
+    windowObj.expandAndScrollToKeyBook = context.expandAndScrollToKeyBook;
+
+    const loadLoopSnippet = sliceBetween(
+        API_SETTINGS_JS,
+        '            _isLoadingSavedConfig = true;\n            MODEL_TYPES.forEach(mt => {',
+        '            _isLoadingSavedConfig = false;'
+    );
+
+    const runSavedProviderLoad = (data) => {
+        context._testData = data;
+        const urlEl = doc.getElementById('ttsModelUrl');
+        const idEl = doc.getElementById('ttsModelId');
+        const keyEl = doc.getElementById('ttsModelApiKey');
+        urlEl.value = data.ttsModelUrl || '';
+        idEl.value = data.ttsModelId || '';
+        keyEl.dataset.realKey = data.ttsModelApiKey || '';
+        keyEl.value = data.ttsModelApiKey || '';
+        vm.runInContext(`
+            (function(data) {
+                ${loadLoopSnippet}
+                _isLoadingSavedConfig = false;
+            })(_testData);
+        `, context);
+    };
+
+    return { context, doc, windowObj, elements, addKeyBookInput, runSavedProviderLoad };
+}
+
+test('populateModelProviderDropdowns hides clone-only TTS providers (including minimax_intl alias) and restricted registry-only TTS providers', () => {
+    // Overseas user: elevenlabs/minimax_intl are NOT region-restricted, yet must still stay out of #ttsModelProvider.
+    const globalH = buildApiSettingsHarness({ isMainlandChinaUser: false });
+    globalH.context.populateModelProviderDropdowns();
+
+    const globalTtsValues = globalH.doc.getElementById('ttsModelProvider').options.map(o => o.value);
+    const globalChatValues = globalH.doc.getElementById('conversationModelProvider').options.map(o => o.value);
+
+    for (const hidden of ['elevenlabs', 'cosyvoice', 'minimax', 'minimax_intl', 'doubao_tts', 'glm_tts']) {
+        assert.ok(!globalTtsValues.includes(hidden), `hidden clone provider ${hidden} leaked into #ttsModelProvider`);
+    }
+    for (const visible of ['follow_core', 'follow_assist', 'gptsovits', 'vllm_omni', 'qwen_token_plan', 'deepseek', 'mimo', 'overseas_tts_only', 'custom']) {
+        assert.ok(globalTtsValues.includes(visible), `expected visible TTS option ${visible} missing`);
+    }
+    assert.equal(globalTtsValues.filter(v => v === 'custom').length, 1, 'custom option must not be duplicated');
+    // minimax and minimax_intl remain available as LLM providers for conversation.
+    assert.ok(globalChatValues.includes('minimax'));
+    assert.ok(globalChatValues.includes('minimax_intl'));
+
+    // Mainland China user: restricted registry-only TTS provider must also be omitted.
+    const cnH = buildApiSettingsHarness({ isMainlandChinaUser: true });
+    cnH.context.populateModelProviderDropdowns();
+    const cnTtsValues = cnH.doc.getElementById('ttsModelProvider').options.map(o => o.value);
+    assert.ok(!cnTtsValues.includes('overseas_tts_only'), 'restricted registry-only TTS provider leaked to mainland CN');
+    assert.ok(!cnTtsValues.includes('elevenlabs'));
+    assert.ok(!cnTtsValues.includes('minimax'));
+    assert.ok(!cnTtsValues.includes('minimax_intl'));
+    assert.ok(cnTtsValues.includes('gptsovits'));
+    assert.ok(cnTtsValues.includes('qwen_token_plan'));
+});
+
+test('saved hidden clone-only TTS providers fall back to follow_assist (never custom) and overwrite stale credentials, while saved custom stays custom', () => {
+    for (const hiddenProvider of ['elevenlabs', 'cosyvoice', 'minimax', 'minimax_intl', 'doubao_tts', 'glm_tts']) {
+        const h = buildApiSettingsHarness({ isMainlandChinaUser: false });
+        h.context.populateModelProviderDropdowns();
+        h.runSavedProviderLoad({
+            ttsModelProvider: hiddenProvider,
+            ttsModelUrl: `https://stale.${hiddenProvider}.example/v1`,
+            ttsModelId: 'stale-model',
+            ttsModelApiKey: `sk-stale-${hiddenProvider}`,
+        });
+
+        const ttsSel = h.doc.getElementById('ttsModelProvider');
+        const ttsUrl = h.doc.getElementById('ttsModelUrl');
+        const ttsKey = h.doc.getElementById('ttsModelApiKey');
+
+        assert.equal(ttsSel.value, 'follow_assist', `${hiddenProvider} must fall back to follow_assist, not custom`);
+        assert.equal(ttsUrl.value, 'https://dashscope.aliyuncs.com/compatible-mode/v1');
+        assert.equal(ttsKey.dataset.realKey, 'sk-qwen-from-book');
+    }
+
+    // Regression guard: _ttsProviders.custom has tts_config_visible=false to avoid duplicate <option>;
+    // a legitimately saved ttsModelProvider='custom' MUST stay 'custom' and preserve user credentials!
+    const customH = buildApiSettingsHarness({ isMainlandChinaUser: false });
+    customH.context.populateModelProviderDropdowns();
+    customH.runSavedProviderLoad({
+        ttsModelProvider: 'custom',
+        ttsModelUrl: 'http://127.0.0.1:8880/v1/audio/speech',
+        ttsModelId: 'kokoro',
+        ttsModelApiKey: 'sk-my-custom-tts',
+    });
+    assert.equal(customH.doc.getElementById('ttsModelProvider').value, 'custom');
+    assert.equal(customH.doc.getElementById('ttsModelUrl').value, 'http://127.0.0.1:8880/v1/audio/speech');
+    assert.equal(customH.doc.getElementById('ttsModelApiKey').dataset.realKey, 'sk-my-custom-tts');
+});
+
+test('TTS panel clone-provider hint adapts by region and wires Key Book shortcut cleanly', () => {
+    // Template contract: note sits inside #tts-model-content with .ai-note and .nk-btn--secondary.
+    const ttsContent = sliceBetween(API_SETTINGS_HTML, '<div id="tts-model-content" class="model-content">', '<div id="tts-standard-fields">');
+    assert.ok(ttsContent.includes('id="tts-clone-providers-hint"'));
+    assert.ok(ttsContent.includes('class="ai-note tts-clone-providers-hint"'));
+    assert.ok(ttsContent.includes('id="tts-clone-providers-keybook-btn"'));
+    assert.ok(ttsContent.includes('class="nk-btn nk-btn--secondary nk-btn--sm"'));
+    assert.ok(ttsContent.includes('onclick="expandAndScrollToKeyBook()"'));
+
+    const translations = {
+        'api.ttsCloneProvidersHintGlobal': 'Global hint mentioning ElevenLabs, Alibaba Bailian, MiniMax, Doubao Speech, Zhipu GLM.',
+        'api.ttsCloneProvidersHintMainland': 'Mainland hint mentioning Alibaba Bailian, MiniMax, Doubao Speech, Zhipu GLM.',
+        'api.ttsCloneProvidersOpenKeyBook': 'Open API Key Book',
+    };
+
+    const globalH = buildApiSettingsHarness({ isMainlandChinaUser: false, translations });
+    globalH.context.updateTtsCloneProvidersHint();
+    assert.equal(globalH.doc.getElementById('tts-clone-providers-hint-text').getAttribute('data-i18n'), 'api.ttsCloneProvidersHintGlobal');
+    assert.ok(globalH.doc.getElementById('tts-clone-providers-hint-text').textContent.includes('ElevenLabs'));
+    assert.equal(globalH.doc.getElementById('tts-clone-providers-keybook-btn').textContent, 'Open API Key Book');
+
+    const cnH = buildApiSettingsHarness({ isMainlandChinaUser: true, translations });
+    cnH.context.updateTtsCloneProvidersHint();
+    assert.equal(cnH.doc.getElementById('tts-clone-providers-hint-text').getAttribute('data-i18n'), 'api.ttsCloneProvidersHintMainland');
+    assert.ok(!cnH.doc.getElementById('tts-clone-providers-hint-text').textContent.includes('ElevenLabs'));
+
+    // Fail-safe: mainland user with empty registry still omits ElevenLabs.
+    const cnEmptyH = buildApiSettingsHarness({ isMainlandChinaUser: true, apiKeyRegistry: {}, translations });
+    cnEmptyH.context.updateTtsCloneProvidersHint();
+    assert.equal(cnEmptyH.doc.getElementById('tts-clone-providers-hint-text').getAttribute('data-i18n'), 'api.ttsCloneProvidersHintMainland');
+});
+
+test('api_key_settings.js deep-link parsing, restricted fallback, and message deferral work cleanly', () => {
+    const h = buildApiSettingsHarness({
+        isMainlandChinaUser: false,
+        search: '?focus=key_book&provider=elevenlabs',
+    });
+    assert.equal(h.context.shouldFocusKeyBookFromLocation(), true);
+    assert.equal(h.context.getKeyBookFocusProviderFromLocation(), 'elevenlabs');
+
+    const { input: elInput, row: elRow } = h.addKeyBookInput('elevenlabs');
+    h.context.expandAndScrollToKeyBook({ providerKey: 'elevenlabs' });
+    assert.equal(h.doc.getElementById('key-book-options').style.display, 'block');
+    assert.equal(elRow.scrollCalls.length, 1);
+    assert.equal(elInput.focusedCount, 1);
+    assert.equal(elInput.selectedCount, 1);
+
+    // Repeating focus while already active must not re-select and clobber typing.
+    h.context.expandAndScrollToKeyBook({ providerKey: 'elevenlabs' });
+    assert.equal(elInput.focusedCount, 1);
+    assert.equal(elInput.selectedCount, 1);
+
+    // Hash with query string (?provider=...) is also supported.
+    const hashH = buildApiSettingsHarness({ hash: '#key-book?provider=doubao_tts' });
+    assert.equal(hashH.context.shouldFocusKeyBookFromLocation(), true);
+    assert.equal(hashH.context.getKeyBookFocusProviderFromLocation(), 'doubao_tts');
+
+    // Restricted or hidden input safely falls back to scrolling #key-book-section without focusing hidden field.
+    const cnH = buildApiSettingsHarness({ isMainlandChinaUser: true });
+    const { input: hiddenInput } = cnH.addKeyBookInput('elevenlabs', { hidden: true });
+    cnH.context.expandAndScrollToKeyBook({ providerKey: 'elevenlabs' });
+    assert.equal(hiddenInput.focusedCount, 0);
+    assert.equal(cnH.doc.getElementById('key-book-section').scrollCalls.length, 1);
+
+    // postMessage arriving before initialization defers until target renders, and accepts both providerKey and provider.
+    const deferH = buildApiSettingsHarness({ isMainlandChinaUser: false });
+    const expandCalls = [];
+    deferH.windowObj.expandAndScrollToKeyBook = opts => expandCalls.push(opts);
+    deferH.context.handleFocusApiKeyBookMessage({ type: 'focus_api_key_book', provider: 'qwen' });
+    assert.equal(expandCalls.length, 0);
+    assert.deepEqual({ ...vm.runInContext('_pendingKeyBookFocus', deferH.context) }, { requested: true, providerKey: 'qwen' });
+
+    deferH.windowObj.apiKeySettingsInitialized = true;
+    deferH.context.handleFocusApiKeyBookMessage({ type: 'focus_api_key_book', providerKey: 'elevenlabs' });
+    assert.deepEqual(expandCalls.map(item => ({ ...item })), [{ providerKey: 'elevenlabs' }]);
+});
+
+test('voice_clone.js maps every provider to Key Book, avoids bogus vllm_omni keybook link, and excludes vllm_omni from local WS detection', () => {
+    const opened = [];
+    const posted = [];
+    const scheduled = [];
+    const voiceSelect = makeMockEl('voiceProvider', 'SELECT');
+    const modal = makeMockEl('noApiModal', 'DIV');
+    modal.style.display = 'none';
+
+    const doc = {
+        getElementById(id) {
+            if (id === 'voiceProvider') return voiceSelect;
+            if (id === 'noApiModal') return modal;
+            return null;
+        },
+    };
+    const win = {
+        location: { origin: 'http://localhost:48911' },
+        buildApiKeySettingsWindowFeatures: () => 'width=1240,height=940',
+        openOrFocusWindow(url, name, features) {
+            opened.push({ url, name, features });
+            return {
+                focus() {},
+                postMessage(payload, origin) { posted.push({ payload, origin }); },
+            };
+        },
+    };
+    const context = vm.createContext({
+        document: doc,
+        window: win,
+        location: { href: '' },
+        setTimeout(fn, delay) { scheduled.push({ fn, delay }); return scheduled.length; },
+        Event: class MockEvent {},
+        Set,
+        Object,
+        String,
+        encodeURIComponent,
+    });
+
+    const vcSnippets = [
+        sliceBetween(VOICE_CLONE_JS, 'const VOICE_CLONE_PROVIDER_REGISTRY_KEYS =', 'const VOICE_CLONE_RESTRICTED_REGISTRY_KEYS'),
+        sliceBetween(VOICE_CLONE_JS, 'const VOICE_CLONE_KEY_BOOK_SKIP_PROVIDERS =', '// 安全地解析 fetch 响应'),
+        sliceBetween(VOICE_CLONE_JS, 'function getVoiceCloneProviderRegistryKey(', 'async function loadVoiceCloneApiConfigState('),
+    ];
+    vm.runInContext(vcSnippets.join('\n\n'), context, { filename: 'voice_clone_subset.js' });
+
+    const expectedMapping = {
+        elevenlabs: 'elevenlabs',
+        cosyvoice: 'qwen',
+        cosyvoice_intl: 'qwen_intl',
+        minimax: 'minimax',
+        minimax_intl: 'minimax_intl',
+        mimo: 'mimo',
+        doubao_tts: 'doubao_tts',
+        glm_tts: 'glm',
+        vllm_omni: '',
+    };
+
+    for (const [provider, expectedKey] of Object.entries(expectedMapping)) {
+        opened.length = 0;
+        posted.length = 0;
+        scheduled.length = 0;
+        voiceSelect.value = provider;
+        context.openApiSettingsKeyBook();
+        assert.equal(opened.length, 1);
+        assert.equal(opened[0].name, 'neko_api_key');
+        assert.equal(
+            opened[0].url,
+            expectedKey ? `/api_key?focus=key_book&provider=${expectedKey}` : '/api_key?focus=key_book',
+            `unexpected URL for ${provider}`
+        );
+        scheduled.forEach(item => item.fn());
+        assert.equal(posted.length, 3);
+        assert.deepEqual(
+            { ...posted[0].payload },
+            expectedKey ? { type: 'focus_api_key_book', providerKey: expectedKey } : { type: 'focus_api_key_book' }
+        );
+    }
+
+    // Passing a DOM click Event as first arg to openApiSettingsKeyBook must still use #voiceProvider.
+    opened.length = 0;
+    voiceSelect.value = 'elevenlabs';
+    context.openApiSettingsKeyBook({ type: 'click', target: {} });
+    assert.equal(opened[0].url, '/api_key?focus=key_book&provider=elevenlabs');
+
+    // isLocalVoiceCloneServerConfigured must NOT false-positive on vllm_omni ws:// endpoints.
+    assert.equal(context.isLocalVoiceCloneServerConfigured({
+        enableCustomApi: true,
+        ttsModelProvider: 'vllm_omni',
+        ttsModelUrl: 'ws://localhost:8091/v1',
+    }), false);
+    assert.equal(context.isLocalVoiceCloneServerConfigured({
+        enableCustomApi: true,
+        ttsModelProvider: 'custom',
+        ttsModelUrl: 'ws://localhost:9000/tts',
+    }), true);
+
+    // Template entry points wire both header button and #noApiModal primary button to openApiSettingsKeyBook.
+    assert.ok(VOICE_CLONE_HTML.includes('onclick="openApiSettingsKeyBook()"'));
+    assert.ok(VOICE_CLONE_HTML.includes('onclick="openApiSettingsKeyBook({ triggerButton: this })"'));
+    // ElevenLabs fallback notice points to Key Book.
+    assert.ok(VOICE_CLONE_JS.includes("'elevenlabs': 'voice.elevenlabsApiRequired'"));
+    assert.ok(VOICE_CLONE_JS.includes("API 管理簿中填写 ElevenLabs API Key"));
+});
