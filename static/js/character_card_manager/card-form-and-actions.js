@@ -1851,7 +1851,11 @@ function _panelResizeTextarea(textarea) {
     const threeLinesHeight = lineHeight * 3;
     const maxContentHeight = threeLinesHeight;
     const newContentHeight = Math.min(maxContentHeight, contentHeight);
-    const newHeight = Math.max(minHeight, Math.ceil(newContentHeight + paddingTop + paddingBottom + borderY));
+    // 超过三行时，输入框的下内边距里照样会画出第四行的上半截：这时下面只留行间那点空
+    const bottomRoom = contentHeight > maxContentHeight
+        ? Math.min(paddingBottom, Math.max(0, Math.floor((lineHeight - fontSize) / 2)))
+        : paddingBottom;
+    const newHeight = Math.max(minHeight, Math.ceil(newContentHeight + paddingTop + bottomRoom + borderY));
 
     textarea.style.height = newHeight + 'px';
 

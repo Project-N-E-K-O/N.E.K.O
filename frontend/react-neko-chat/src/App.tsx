@@ -32,6 +32,11 @@ import AvatarToolVisuals from './avatar-tools/presentation';
 import { useAvatarToolRuntime } from './avatar-tools/runtime';
 import { useLocalAvatarToolCatalog } from './avatar-tools/useLocalAvatarToolCatalog';
 import CompactToolHangers, { type CompactToolbarEntry } from './CompactToolHangers';
+import {
+  PlayTogetherPopoverContent,
+  WatchTogetherPopoverContent,
+  type CompactToolPopoverSpec,
+} from './CompactToolPopover';
 import { readCompactMotionMs } from './compactMotion';
 import { getCompactToolbarDepth, getCompactToolbarLayout, getCompactToolbarVisibleLimit, NO_TOOLBAR_INSETS } from './compactToolbarGeometry';
 import { useCompactToolbarInsets } from './useCompactToolbarInsets';
@@ -81,6 +86,8 @@ import {
   type ChoiceOption,
   type ChoicePromptSource,
   type TheaterPresentation,
+  type MiniGameLaunchType,
+  type WatchTogetherLaunchRequest,
 } from './message-schema';
 import {
   getAvatarToolItemLabel,
@@ -101,6 +108,8 @@ export type ChatWindowProps = ChatWindowSchemaProps & {
   onAvatarInteraction?: (payload: AvatarInteractionPayload) => void;
   onAvatarToolStateChange?: (payload: AvatarToolStatePayload) => void;
   onJukeboxClick?: () => void;
+  onMiniGameLaunch?: (game: MiniGameLaunchType) => void;
+  onWatchTogetherLaunch?: (request: WatchTogetherLaunchRequest) => void;
   onExportConversationClick?: () => void;
   onTranslateToggle?: () => void;
   onGalgameModeToggle?: () => void;
@@ -740,6 +749,8 @@ function CompactChatApp({
   onAvatarInteraction,
   onAvatarToolStateChange,
   onJukeboxClick,
+  onMiniGameLaunch,
+  onWatchTogetherLaunch,
   // Retained for host API compatibility; export lives outside the compact
   // surface now, so this handler is currently unused (the `_` prefix opts it
   // out of unused-var lint).
@@ -888,6 +899,8 @@ function CompactChatApp({
   const compactToolDrawerOpenRef = useRef(false);
   // 正在整理（增减、换位置）
   const [compactToolbarEditing, setCompactToolbarEditing] = useState(false);
+  const [compactToolPopoverId, setCompactToolPopoverId] = useState<'play' | 'watch' | null>(null);
+  const [compactToolPopoverFromKeyboard, setCompactToolPopoverFromKeyboard] = useState(false);
   const lastCompactToolDrawerToggleAtRef = useRef(0);
   // 挂着的按钮占了哪一块（开合、排数、往哪边）：选项跟着它让
   const [compactToolbarFootprint, setCompactToolbarFootprint] = useState('');
@@ -3430,6 +3443,7 @@ function CompactChatApp({
   }, []);
 
   const closeCompactToolDrawer = useCallback(() => {
+    setCompactToolPopoverId(null);
     setCompactToolbarEditing(false);
     // 引导临时补上的当场还回去：收起的动画照收起那一刻的样子播，马上又点开的看到的就是自己的那一串
     setCompactToolbarGuide(null);
@@ -3879,10 +3893,14 @@ function CompactChatApp({
   useEffect(() => {
     if (!compactToolDrawerOpen) return undefined;
     const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key !== 'Escape') return;
+      if (event.key !== 'Escape' || event.isComposing) return;
       // 管理道具的弹窗开着：这一下归弹窗
       if (avatarToolManagerOpen) return;
-      // 一层一层退：先退出整理，再放下手上的道具，再收起
+      // 一层一层退：先关小面板，再退出整理，再放下手上的道具，再收起
+      if (compactToolPopoverId) {
+        setCompactToolPopoverId(null);
+        return;
+      }
       if (compactToolbarEditing) {
         setCompactToolbarEditing(false);
         return;
@@ -3901,6 +3919,7 @@ function CompactChatApp({
     clearActiveAvatarToolSelection,
     closeCompactToolDrawer,
     compactToolDrawerOpen,
+    compactToolPopoverId,
     compactToolbarEditing,
   ]);
 
@@ -4005,6 +4024,7 @@ function CompactChatApp({
     // 「关」不做事：引导讲完道具接着讲别的，这一串还要开着，收不收听下面那个请求的
     if (!request.open) return;
     if (!openCompactToolDrawer({ ignoreDisabled: true })) return;
+    setCompactToolPopoverId(null);
     setCompactToolbarEditing(false);
     clearActiveAvatarToolSelection();
     const guide = resolveCompactToolbarGuide(typeof request.reason === 'string' ? request.reason : '');
@@ -4035,6 +4055,7 @@ function CompactChatApp({
     }
     // 引导打开的：把它要指的那几个临时补上（收起来就恢复，不动用户存的）
     if (openCompactToolDrawer({ ignoreDisabled: true })) {
+      setCompactToolPopoverId(null);
       setCompactToolbarEditing(false);
       setCompactToolbarGuide(resolveCompactToolbarGuide(reason));
     }
@@ -4155,6 +4176,7 @@ function CompactChatApp({
         compactSpeechRef.current,
         // 一次性的按钮点完那一串就收了：同一个地方紧跟着的第二下不能落到她身上
         document.querySelector('.compact-input-tool-drawer'),
+        document.querySelector('.compact-tool-pop'),
         document.querySelector('.compact-export-history-anchor'),
         document.querySelector('.compact-history-visibility-handle'),
       ].some(element => inRect(element, x, y)),
@@ -4912,6 +4934,36 @@ function CompactChatApp({
       disabled: composerDisabled,
       onActivate: runCompactTool('export', handleCompactExportControlsToggle),
     },
+    {
+      id: 'play',
+      icon: 'play',
+      label: i18n('chat.toolDrawerPlay', 'Play together'),
+      ariaLabel: i18n('chat.toolDrawerPlay', 'Play together'),
+      isProp: false,
+      hasPopup: true,
+      disabled: composerDisabled || compactToolbarGuideActive,
+      onActivate: (event) => {
+        if (composerDisabled || compactToolbarGuideActive) return;
+        setCompactToolbarEditing(false);
+        setCompactToolPopoverFromKeyboard(event.detail === 0);
+        setCompactToolPopoverId(current => (current === 'play' ? null : 'play'));
+      },
+    },
+    {
+      id: 'watch',
+      icon: 'watch',
+      label: i18n('chat.toolDrawerWatch', 'Watch together'),
+      ariaLabel: i18n('chat.toolDrawerWatch', 'Watch together'),
+      isProp: false,
+      hasPopup: true,
+      disabled: composerDisabled || compactToolbarGuideActive,
+      onActivate: (event) => {
+        if (composerDisabled || compactToolbarGuideActive) return;
+        setCompactToolbarEditing(false);
+        setCompactToolPopoverFromKeyboard(event.detail === 0);
+        setCompactToolPopoverId(current => (current === 'watch' ? null : 'watch'));
+      },
+    },
     ...toolIconItems.map((item): CompactToolbarEntry => {
       const label = getToolItemLabel(item);
       const icon = COMPACT_PROP_ICONS[item.id];
@@ -4935,10 +4987,12 @@ function CompactChatApp({
       if (nextIds.includes(id)) return;
       if (id === 'translate' && translateEnabled) onTranslateToggle?.();
       if (id === 'galgame' && galgameModeEnabled) onGalgameModeToggle?.();
+      if (id === compactToolPopoverId) setCompactToolPopoverId(null);
     });
     changeCompactToolbar(nextIds);
   };
   const handleCompactToolbarEditingChange = (nextEditing: boolean) => {
+    if (nextEditing) setCompactToolPopoverId(null);
     setCompactToolbarEditing(nextEditing);
     if (!nextEditing) return;
     // 整理时文字那一行换成提示：手上的道具放下，光标离开打字框，展开着的她的全文收回
@@ -5160,6 +5214,64 @@ function CompactChatApp({
     </button>
   );
 
+  const compactToolPopoverVisible = compactToolPopoverId !== null
+    && compactDrawerShown
+    && !compactToolbarEditingShown
+    && !compactToolbarGuideActive
+    && !composerDisabled
+    && compactToolbarIds.slice(0, compactToolbarLayout.count).includes(compactToolPopoverId);
+  useEffect(() => {
+    if (compactToolPopoverId !== null && !compactToolPopoverVisible) {
+      setCompactToolPopoverId(null);
+    }
+  }, [compactToolPopoverId, compactToolPopoverVisible]);
+
+  const handleCompactMiniGameSelect = (game: MiniGameLaunchType) => {
+    onMiniGameLaunch?.(game);
+    setCompactToolPopoverId(null);
+    closeCompactToolDrawer();
+    guardCompactPointerHard();
+  };
+  const handleCompactWatchTogetherLaunch = (request: WatchTogetherLaunchRequest) => {
+    onWatchTogetherLaunch?.(request);
+    setCompactToolPopoverId(null);
+    closeCompactToolDrawer();
+    guardCompactPointerHard();
+  };
+
+  let compactToolPopoverSpec: CompactToolPopoverSpec | null = null;
+  if (compactToolPopoverVisible && compactToolPopoverId === 'play') {
+    const playTitle = i18n('chat.toolDrawerPlay', 'Play together');
+    compactToolPopoverSpec = {
+      id: 'play',
+      title: playTitle,
+      ariaLabel: playTitle,
+      className: 'compact-tool-pop--play',
+      autoFocus: compactToolPopoverFromKeyboard ? 'first' : 'none',
+      content: <PlayTogetherPopoverContent onSelect={handleCompactMiniGameSelect} />,
+    };
+  } else if (compactToolPopoverVisible && compactToolPopoverId === 'watch') {
+    const watchTitle = i18n('chat.toolDrawerWatch', 'Watch together');
+    compactToolPopoverSpec = {
+      id: 'watch',
+      title: watchTitle,
+      ariaLabel: watchTitle,
+      className: 'compact-tool-pop--watch',
+      autoFocus: 'input',
+      titleAction: (
+        <button
+          className="nk-btn nk-btn--tonal nk-btn--sm compact-tool-pop-open-scene"
+          type="button"
+          data-watch-action="open"
+          onClick={() => handleCompactWatchTogetherLaunch({ mode: 'open' })}
+        >
+          {i18n('chat.watchPopoverOpenScene', 'Open library')}
+        </button>
+      ),
+      content: <WatchTogetherPopoverContent onLaunch={handleCompactWatchTogetherLaunch} />,
+    };
+  }
+
   const compactToolHangersNode = isCompactSurface && !catLocalTextOnly && !theaterActive ? (
     <CompactToolHangers
       open={compactDrawerShown}
@@ -5174,6 +5286,8 @@ function CompactChatApp({
       focusFirstOnOpen={focusFirstCompactToolOnOpen}
       onIdsChange={handleCompactToolbarChange}
       onEditingChange={handleCompactToolbarEditingChange}
+      popover={compactToolPopoverSpec}
+      onPopoverClose={() => setCompactToolPopoverId(null)}
       onManageProps={(rect) => {
         setAvatarToolManagerAnchorRect({
           left: rect.left,

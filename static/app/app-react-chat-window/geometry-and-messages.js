@@ -1487,6 +1487,8 @@
             onAvatarInteraction: I.handleAvatarInteraction,
             onAvatarToolStateChange: I.handleAvatarToolStateChange,
             onJukeboxClick: I.handleJukeboxClick,
+            onMiniGameLaunch: I.handleMiniGameLaunch,
+            onWatchTogetherLaunch: I.handleWatchTogetherLaunch,
             onAvatarGeneratorClick: I.handleAvatarGeneratorClick,
             onExportConversationClick: I.handleExportConversationClick,
             onTranslateToggle: I.handleTranslateToggle,

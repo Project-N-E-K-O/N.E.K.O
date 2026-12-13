@@ -447,6 +447,13 @@ function loadHarness() {
       stopThinkingEventMessage = function () {};
       updateControls = function () {};
     },
+    installSidePane: function (height) {
+      els.sidePane = {
+        style: {},
+        getBoundingClientRect: function () { return { height: height }; }
+      };
+      resizeActiveModelRenderer = function () {};
+    },
     installAiDrawingFitSpies: function (stage, metrics) {
       els.aiDrawing = stage;
       measureSvgContentMetrics = function () { return metrics; };
@@ -621,6 +628,18 @@ async function testLateHydrationKeepsLocalSideAndColorChanges() {
   assert(colorWrite, 'dirty color history should be persisted after hydration');
   assertEqual(sideWrite.value, 0.77, 'persisted side split should use the local value');
   assertDeepEqual(colorWrite.value, ['#123456', '#abcdef'], 'persisted colors should use local values');
+}
+
+async function testLoadedSideSplitSurvivesALowWindow() {
+  const api = loadHarness().api;
+  const client = makeStorageClient({ get: () => Promise.resolve(storageResult(0.8)) });
+  api.state.sdkClient = client;
+  api.installSidePane(400);
+
+  await api.hydrateSdkPreferenceChannel(client, api.ensureSdkPreferenceChannels().sideSplit);
+
+  assert(api.state.sideSplitShown < 0.8, 'a low window should hold the loaded side split back on screen');
+  assertEqual(api.state.sideSplitRatio, 0.8, 'the loaded side split must be kept for when the window is tall again');
 }
 
 async function testLateModelViewHydrationMergesWithLocalPriority() {
@@ -2984,6 +3003,7 @@ async function main() {
   await testWordChoiceRecoversCommittedBackendTransition();
   await testLateRoundStartCannotRestoreEndAfterCleanup();
   await testLateHydrationKeepsLocalSideAndColorChanges();
+  await testLoadedSideSplitSurvivesALowWindow();
   await testLateModelViewHydrationMergesWithLocalPriority();
   await testModelViewResetSurvivesReloadAndLateHydration();
   await testCommittedWriteWaitsForHydrationBeforePersisting();

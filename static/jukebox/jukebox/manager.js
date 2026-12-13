@@ -1219,6 +1219,11 @@ Object.assign(window.Jukebox, {
         ? this.formatActionDeleteTooltip(state.mode, state.ids)
         : this.formatSongDeleteTooltip(state.mode, state.ids);
       tooltip.style.display = 'block';
+      // 按钮在最右边，说明按它居中会伸出窗口：量一下，挪回来
+      tooltip.style.marginLeft = '';
+      const rect = tooltip.getBoundingClientRect();
+      const shift = Math.max(8 - rect.left, Math.min(0, window.innerWidth - 8 - rect.right));
+      if (shift) tooltip.style.marginLeft = shift + 'px';
     },
 
     hideManagerDeleteTooltip() {
@@ -2258,8 +2263,9 @@ Object.assign(window.Jukebox, {
       // 外面一滚，输入框就挪了地方：跟着挪；输入框看不见了就收起，别浮在别的按钮上面。列表自己滚不管
       const onScroll = (e) => {
         if (e.type !== 'resize' && dropdown.contains(e.target)) return;
-        if (inputWrapper.isConnected && inputInSight()) placeDropdown();
-        else closeDropdown();
+        // 先跟过去再看：输入框可能正好滚到列表原来的位置底下
+        if (inputWrapper.isConnected) placeDropdown();
+        if (!inputWrapper.isConnected || !inputInSight()) closeDropdown();
       };
       const openDropdown = () => {
         if (dropdown.style.display === 'block' || !filteredItems.length) return;
@@ -4358,7 +4364,7 @@ Object.assign(window.Jukebox, {
           z-index: 30;
           display: none;
           width: max-content;
-          max-width: 320px;
+          max-width: min(320px, calc(100vw - 16px));
           padding: 8px 10px;
           border-radius: 8px;
           background: linear-gradient(160deg, rgba(255,255,255,0.96), rgba(232,247,255,0.92));

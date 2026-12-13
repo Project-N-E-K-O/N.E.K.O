@@ -1016,6 +1016,7 @@ body.editor-empty #resize-dock {
 }
 
 .quick-preview-title {
+  flex: none;   /* 右边的提示让它：俄语这类长的，提示自己省略，别压在「全选」上 */
   display: flex;
   align-items: center;
   gap: var(--nk-s-2);

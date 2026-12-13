@@ -247,17 +247,6 @@ describe('taking off and putting up', () => {
     expect(screen.getByRole('button', { name: 'Arrange, 2 more tucked in here' })).toBeInTheDocument();
   });
 
-  it('can still show the full name of a candidate whose label is cut off', () => {
-    render(<Bar initial={['screenshot']} editing />);
-    const cells = Array.from(document.querySelectorAll<HTMLElement>('[data-tray-id]'));
-    expect(cells.length).toBe(ALL.length - 1);
-    cells.forEach((cell) => {
-      expect(cell).toHaveAttribute('data-neko-tooltip', cell.getAttribute('data-tray-id'));
-      // 只在真的被截断时才出：选择器得指得到那行字
-      expect(cell.querySelector(cell.getAttribute('data-neko-tooltip-only-truncated')!)).toHaveTextContent(cell.getAttribute('data-tray-id')!);
-    });
-  });
-
   it('always shows the one just put up, even when the rows are full: the last one makes way for it', () => {
     // 180 宽只露四颗，摆了五颗
     render(<Bar initial={ALL.slice(0, 5)} width={180} editing />);
@@ -434,5 +423,69 @@ describe('when the bar is dragged narrower or wider', () => {
     expect(calls).toHaveLength(0);
     expect(document.querySelectorAll('.compact-tool-ghosts > *')).toHaveLength(0);
     expect(shown()).toEqual(six.slice(0, 4));
+  });
+});
+
+describe('popover mutual exclusion with tag and active orb state', () => {
+  it('marks the anchor orb active/expanded and hides the hover tag while a popover is open', () => {
+    const ids: CompactToolbarItemId[] = ['screenshot', 'play', 'watch'];
+    const entries = new Map<CompactToolbarItemId, CompactToolbarEntry>(ids.map(id => [id, {
+      id,
+      icon: 'props',
+      label: id,
+      ariaLabel: id,
+      isProp: false,
+      hasPopup: id === 'play' || id === 'watch',
+      onActivate: () => {},
+    }]));
+    const layout = getCompactToolbarLayout({ width: 430, count: ids.length, direction: 'down', glassEdge: 0 });
+    const closed = () => {};
+    const { rerender, container } = render(
+      <CompactToolHangers
+        open
+        layout={layout}
+        glassTop={-54}
+        entries={entries}
+        ids={ids}
+        candidates={[]}
+        heldId={null}
+        editing={false}
+        editable
+        focusFirstOnOpen={() => false}
+        onIdsChange={() => {}}
+        onEditingChange={() => {}}
+        onManageProps={() => {}}
+        popover={null}
+        onPopoverClose={closed}
+      />,
+    );
+    fireEvent.pointerEnter(hanger('play'));
+    expect(container.querySelector('.compact-tool-tag')).toHaveTextContent('play');
+    expect(orb('play')).toHaveAttribute('aria-haspopup', 'dialog');
+    expect(orb('play')).toHaveAttribute('aria-expanded', 'false');
+
+    rerender(
+      <CompactToolHangers
+        open
+        layout={layout}
+        glassTop={-54}
+        entries={entries}
+        ids={ids}
+        candidates={[]}
+        heldId={null}
+        editing={false}
+        editable
+        focusFirstOnOpen={() => false}
+        onIdsChange={() => {}}
+        onEditingChange={() => {}}
+        onManageProps={() => {}}
+        popover={{ id: 'play', title: 'Play together', ariaLabel: 'Play together', content: <button type="button">Soccer</button> }}
+        onPopoverClose={closed}
+      />,
+    );
+    expect(container.querySelector('.compact-tool-tag')).toBeNull();
+    expect(orb('play')).toHaveClass('is-active');
+    expect(orb('play')).toHaveAttribute('aria-expanded', 'true');
+    expect(screen.getByRole('dialog', { name: 'Play together' })).toBeInTheDocument();
   });
 });

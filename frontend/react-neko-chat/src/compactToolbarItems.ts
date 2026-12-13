@@ -17,6 +17,8 @@ export const COMPACT_TOOLBAR_TOOL_IDS = [
   'galgame',
   'translate',
   'export',
+  'play',
+  'watch',
 ] as const;
 export type CompactToolbarToolId = typeof COMPACT_TOOLBAR_TOOL_IDS[number];
 export type CompactToolbarItemId = CompactToolbarToolId | AvatarToolId;
