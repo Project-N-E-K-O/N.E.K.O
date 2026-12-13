@@ -121,7 +121,7 @@ export async function run(game, character, ui = {}) {
   // The media whose automatic-mode intermission has started; until then its end belongs to the intermission.
   let intermissionMedia = null;
   // preparingJob: the backend job a manual preparation is polling; it keeps running if the page stops waiting.
-  let nextRow=null, queuedFor=null, preparing=false, preparingJob=null;
+  let nextRow=null, queuedFor=null, preparing=false, preparingJob=null, userStartedAction=false;
   let automaticPending=false;
   const automatic=createAutomatic({
     report:error=>{status(error.message);if(error.name==='NotAllowedError')void stopAutomatic();},
@@ -458,6 +458,7 @@ export async function run(game, character, ui = {}) {
   // The active scene owns speech. Ordinary/chat/plugin speech must not pause reactions.
   game.events.on('runtime-inactive',()=>{automatic.stop();$('automatic-enabled').checked=false;playbackGeneration++;media?.dispose();media=null;$('video').src=selected?.video || '';$('video').controls=false;$('play').hidden=false;clearInterval(progressTimer);clearInterval(liveTimer);liveTimer=null;heldLines=[];heldEpoch++;liveFlight=null;intermission=null;nextQueue.clear();queuedFor=null;});
   $('automatic-enabled').onchange=()=>{
+    userStartedAction=true;
     if($('automatic-enabled').checked){automaticPending=!!media;automatic.start();}
     else void stopAutomatic().catch(error=>status(error.message));
     updatePrepareButtons();
@@ -525,6 +526,7 @@ export async function run(game, character, ui = {}) {
     }
   }
   $('prepare').onsubmit = event => {
+    userStartedAction=true;
     event.preventDefault(); return prepareVideo($('url').value);
   };
   async function runManualDiscovery() {
@@ -547,6 +549,7 @@ export async function run(game, character, ui = {}) {
     finally {preparing=false;updatePrepareButtons();ui.preparation?.(null);}
   }
   $('discover').onsubmit = event => {
+    userStartedAction=true;
     event.preventDefault(); return runManualDiscovery();
   };
   $('prefetch-enabled').onchange=()=>{
@@ -689,26 +692,31 @@ export async function run(game, character, ui = {}) {
       catch(error) { $('avatar').textContent = error.message; }
     }
   } catch(error) { status(error.message); }
+  // Consume and clear one-shot launch tokens/params before awaiting history or early-return,
+  // so reload never re-triggers even if the user interacts during boot or the first history load fails.
+  const bootSearch = new URLSearchParams(location.search);
+  const pendingLaunchIntent = consumeVerifiedLaunchIntent(bootSearch, requestedCharacter, character);
+  const bootJob = bootSearch.get('job');
+  const bootVersion = bootSearch.get('version');
+  let loadedFromQuery = false;
   try {
     const data = await firstPage;
     await refreshWatches();
     // The user may already have chosen, prepared or started automatic watching while the library loaded.
-    if(selectionGeneration!==0 || preparing || automatic.enabled)return;
-    const search = new URLSearchParams(location.search);
-    const job = search.get('job');
-    const version = search.get('version');
-    const match = data.analyses.find(row=>row.job===job && (!version || row.version===version) && row.status==='ready');
-    if(match) { await load(match); return; }
-    if(job && version) { await load({job,version}); return; }
-    const launchIntent = consumeVerifiedLaunchIntent(search, requestedCharacter, character);
-    if (launchIntent) {
-      if (launchIntent.mode === 'prepare') {
-        $('url').value = launchIntent.prepareUrl;
-        await prepareVideo(launchIntent.prepareUrl, 'manual');
-      } else if (launchIntent.mode === 'discover') {
-        if (launchIntent.topic) $('topic').value = launchIntent.topic;
+    if(selectionGeneration!==0 || preparing || automatic.enabled || userStartedAction)return;
+    const match = data.analyses.find(row=>row.job===bootJob && (!bootVersion || row.version===bootVersion) && row.status==='ready');
+    if(match) { loadedFromQuery = true; await load(match); return; }
+    if(bootJob && bootVersion) { loadedFromQuery = true; await load({job:bootJob,version:bootVersion}); return; }
+  } catch(error) { status(error.message); }
+  if (!loadedFromQuery && !bootJob && pendingLaunchIntent && selectionGeneration === 0 && !preparing && !automatic.enabled && !userStartedAction && !game.disposed) {
+    try {
+      if (pendingLaunchIntent.mode === 'prepare') {
+        $('url').value = pendingLaunchIntent.prepareUrl;
+        await prepareVideo(pendingLaunchIntent.prepareUrl, 'manual');
+      } else if (pendingLaunchIntent.mode === 'discover') {
+        if (pendingLaunchIntent.topic) $('topic').value = pendingLaunchIntent.topic;
         await runManualDiscovery();
       }
-    }
-  } catch(error) { status(error.message); }
+    } catch(error) { status(error.message); }
+  }
 }

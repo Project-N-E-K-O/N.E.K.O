@@ -1052,7 +1052,7 @@ console.log('watch-together scene: presentation hooks, asynchronous confirmation
 }
 console.log('watch-together scene: stop hides preparation, failed library offers retry, character failure keeps library');
 
-async function launchFixture({search,confirm=false,discoverResult=null,storedLaunch=null,framed=false,referrer='http://localhost/'}) {
+async function launchFixture({search,confirm=false,discoverResult=null,storedLaunch=null,framed=false,referrer='http://localhost/',failHistory=false,interactDuringHistory=false}) {
   const elements = new Map();
   globalThis.document = {
     referrer,
@@ -1087,13 +1087,20 @@ async function launchFixture({search,confirm=false,discoverResult=null,storedLau
   win.top = framed ? {} : win;
   globalThis.window = win;
   const calls = [];
+  let releaseHistory = null;
   const game = {
     runtime:{state:'idle',configure(){},reset(){this.state='idle';},async end(){},async start(){this.state='running';return {ok:true};}},
     speech:{onState(){}},voice:{onState(){},onTranscript(){}},events:{on(){}},
     media:{async mount(){return {async play(){},dispose(){}};},async request(action,payload) {
       calls.push({action,payload});
       if(action==='character')return {lanlan_name:'cat'};
-      if(action==='history')return {analyses:[],watches:[]};
+      if(action==='history') {
+        if (failHistory) throw Error('history failed');
+        if (interactDuringHistory) {
+          return new Promise(resolve=>{releaseHistory=()=>resolve({analyses:[],watches:[]});});
+        }
+        return {analyses:[],watches:[]};
+      }
       if(action==='watches')return {watches:[]};
       if(action==='discover')return discoverResult || {video:null};
       if(action==='prepare') {
@@ -1103,7 +1110,17 @@ async function launchFixture({search,confirm=false,discoverResult=null,storedLau
       throw Error(action);
     }}
   };
-  await run(game,'cat');
+  const running = run(game,'cat');
+  if (interactDuringHistory) {
+    await waitFor(()=>typeof releaseHistory==='function');
+    elements.get('url').value = 'BV1USER12345';
+    const manualPrepare = elements.get('prepare').onsubmit({preventDefault(){}});
+    releaseHistory();
+    await running;
+    await manualPrepare;
+    return {elements,calls,prompts,replaced,storageMap};
+  }
+  await running;
   return {elements,calls,prompts,replaced,storageMap};
 }
 
@@ -1195,5 +1212,27 @@ async function launchFixture({search,confirm=false,discoverResult=null,storedLau
     storedLaunch:{token:'tok-xref',session_id:'s8',lanlan_name:'cat',mode:'discover',topic:'',expires_at:Date.now()+60000},
   });
   assert.equal(crossSite.calls.filter(c=>c.action==='discover').length,0,'cross-origin referrer rejected');
+
+  // Initial history failure does not swallow a verified launch intent.
+  const historyDown = await launchFixture({
+    search:'?lanlan_name=cat&session_id=s9&launch_token=tok-hfail',
+    failHistory:true,
+    confirm:false,
+    storedLaunch:{token:'tok-hfail',session_id:'s9',lanlan_name:'cat',mode:'prepare',prepare_url:'BV1GJ411x7h7',expires_at:Date.now()+60000},
+  });
+  assert.equal(historyDown.elements.get('url').value,'BV1GJ411x7h7','launch prepare still fills URL when initial history fails');
+  assert.equal(historyDown.calls.filter(c=>c.action==='prepare').length,1,'launch prepare still starts when initial history fails');
+  assert.equal(historyDown.storageMap.size,0);
+
+  // User interaction during boot skips the auto-launch, while still clearing the URL and consuming the launch token.
+  const userInteracted = await launchFixture({
+    search:'?lanlan_name=cat&session_id=s10&launch_token=tok-skip',
+    interactDuringHistory:true,
+    storedLaunch:{token:'tok-skip',session_id:'s10',lanlan_name:'cat',mode:'discover',topic:'猫咪',expires_at:Date.now()+60000},
+  });
+  assert.equal(userInteracted.calls.filter(c=>c.action==='discover').length,0,'user action during boot takes precedence over launch intent');
+  assert.equal(userInteracted.replaced.length,1,'launch_token is cleaned from URL even on early return');
+  assert.doesNotMatch(userInteracted.replaced[0],/launch_token=/);
+  assert.equal(userInteracted.storageMap.size,0,'launch token is consumed even on early return');
 }
 console.log('watch-together scene: verified launch tokens and security rejections passed');

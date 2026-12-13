@@ -152,29 +152,109 @@ describe('CompactToolPopover shell', () => {
     expect(container.querySelector('.compact-tool-pop')).toBeNull();
   });
 
-  it('avoids overlapping home side floating buttons horizontally', () => {
+  it('restores keyboard focus to the last valid anchor when closed without outside pointer/blur, even if anchorElement becomes null', () => {
+    const anchor = document.createElement('button');
+    document.body.appendChild(anchor);
+    function FocusHost({ open, passAnchor }: { open: boolean; passAnchor: boolean }) {
+      const rootRef = useRef<HTMLDivElement | null>(null);
+      const layout = getCompactToolbarLayout({ width: 430, count: 6, direction: 'down', glassEdge: 0 });
+      const spec: CompactToolPopoverSpec = {
+        id: 'play',
+        title: 'Play together',
+        ariaLabel: 'Play together',
+        autoFocus: 'first',
+        content: <PlayTogetherPopoverContent onSelect={() => {}} />,
+      };
+      return (
+        <div ref={rootRef} className="compact-tool-hang">
+          <CompactToolPopover
+            open={open}
+            spec={open ? spec : null}
+            anchorSlot={layout.slots[0] ?? null}
+            layout={layout}
+            glassTop={-54}
+            rootRef={rootRef}
+            anchorElement={passAnchor ? anchor : null}
+            onClose={() => {}}
+          />
+        </div>
+      );
+    }
+
+    const { rerender, unmount } = render(<FocusHost open passAnchor />);
+    const firstGame = screen.getByRole('dialog').querySelector('[data-play-game-id="soccer"]') as HTMLElement;
+    expect(document.activeElement).toBe(firstGame);
+
+    // 模拟 Esc 关闭：调用方把 open 置 false 且把 anchorElement 置 null，焦点仍回到原锚点
+    rerender(<FocusHost open={false} passAnchor={false} />);
+    expect(document.activeElement).toBe(anchor);
+
+    // 重新打开后点外部关闭：不应把焦点抢回原锚点
+    rerender(<FocusHost open passAnchor />);
+    expect(document.activeElement).toBe(screen.getByRole('dialog').querySelector('[data-play-game-id="soccer"]'));
+    const outsideBtn = document.createElement('button');
+    document.body.appendChild(outsideBtn);
+    fireEvent.pointerDown(outsideBtn);
+    outsideBtn.focus();
+    rerender(<FocusHost open={false} passAnchor={false} />);
+    expect(document.activeElement).toBe(outsideBtn);
+
+    unmount();
+    outsideBtn.remove();
+    anchor.remove();
+  });
+
+  it('avoids overlapping home side floating buttons horizontally and stays within viewport', () => {
+    const originalInnerWidth = window.innerWidth;
+    const originalInnerHeight = window.innerHeight;
+    Object.defineProperty(window, 'innerWidth', { configurable: true, value: 1280 });
+    Object.defineProperty(window, 'innerHeight', { configurable: true, value: 800 });
+
     const sideBtn = document.createElement('div');
     sideBtn.id = 'live2d-floating-buttons';
     const child = document.createElement('button');
     child.id = 'live2d-btn-mic';
     sideBtn.appendChild(child);
     document.body.appendChild(sideBtn);
-    vi.spyOn(child, 'getBoundingClientRect').mockReturnValue(new DOMRect(80, 100, 44, 220));
-    const spec: CompactToolPopoverSpec = {
+    // 侧边按钮占据 x ∈ [160, 204]，位于聊天条中心（x = 315）左侧
+    vi.spyOn(child, 'getBoundingClientRect').mockReturnValue(new DOMRect(160, 120, 44, 300));
+
+    const specA: CompactToolPopoverSpec = {
       id: 'play',
       title: 'Play together',
       ariaLabel: 'Play together',
       content: <PlayTogetherPopoverContent onSelect={() => {}} />,
     };
-    const { container } = render(<PopoverHost open spec={spec} />);
-    const wrap = container.querySelector('.compact-tool-pop-wrap') as HTMLElement;
+    const specB: CompactToolPopoverSpec = {
+      id: 'play',
+      title: 'Play together',
+      ariaLabel: 'Play together',
+      content: <PlayTogetherPopoverContent onSelect={() => {}} />,
+    };
+    const { container, rerender, unmount } = render(<PopoverHost open spec={specA} />);
     const root = container.querySelector('.compact-tool-hang') as HTMLElement;
+    const wrap = container.querySelector('.compact-tool-pop-wrap') as HTMLElement;
+    const panel = container.querySelector('.compact-tool-pop') as HTMLElement;
+
+    // 挂件起点 x = 100，条宽 430（中心 315）；槽 0 在相对位置 x ≈ 100，面板宽 320，不避让时左沿会落在 x ≈ 40 压住侧边按钮
     vi.spyOn(root, 'getBoundingClientRect').mockReturnValue(new DOMRect(100, 200, 0, 0));
-    // Re-render to re-measure with mocked rects
-    const { unmount } = render(<PopoverHost open spec={spec} />);
-    expect(wrap).toBeTruthy();
+    Object.defineProperty(panel, 'offsetWidth', { configurable: true, value: 320 });
+    Object.defineProperty(panel, 'offsetHeight', { configurable: true, value: 120 });
+
+    // 复用同一实例 rerender 触发重新测量与定位
+    rerender(<PopoverHost open spec={specB} />);
+
+    const relLeft = Number.parseFloat(wrap.style.left);
+    const absLeft = 100 + relLeft;
+    const absRight = absLeft + 320;
+    // 面板必须让开侧边按钮右沿（204 + 8 = 212）且完全留在视口内
+    expect(absLeft).toBeGreaterThanOrEqual(212);
+    expect(absRight).toBeLessThanOrEqual(1280 - 12);
+
     unmount();
     sideBtn.remove();
+    Object.defineProperty(window, 'innerWidth', { configurable: true, value: originalInnerWidth });
+    Object.defineProperty(window, 'innerHeight', { configurable: true, value: originalInnerHeight });
   });
 });
 

@@ -4176,6 +4176,7 @@ function CompactChatApp({
         compactSpeechRef.current,
         // 一次性的按钮点完那一串就收了：同一个地方紧跟着的第二下不能落到她身上
         document.querySelector('.compact-input-tool-drawer'),
+        document.querySelector('.compact-tool-pop'),
         document.querySelector('.compact-export-history-anchor'),
         document.querySelector('.compact-history-visibility-handle'),
       ].some(element => inRect(element, x, y)),

@@ -131,6 +131,11 @@ export function CompactToolPopover({
   onCloseRef.current = onClose;
   const anchorElementRef = useRef(anchorElement);
   anchorElementRef.current = anchorElement;
+  const lastAnchorElementRef = useRef<HTMLElement | null>(anchorElement);
+  if (isOpen && anchorElement) {
+    lastAnchorElementRef.current = anchorElement;
+  }
+  const suppressFocusRestoreRef = useRef(false);
 
   // 退场过渡播完后卸载 DOM；开启减少动效时立刻卸掉
   useEffect(() => {
@@ -148,6 +153,7 @@ export function CompactToolPopover({
     const previous = previousOpenedIdRef.current;
     previousOpenedIdRef.current = openedId;
     if (openedId && openedId !== previous) {
+      suppressFocusRestoreRef.current = false;
       if (autoFocusMode === 'input') {
         const input = panelRef.current?.querySelector<HTMLElement>('input:not(:disabled), textarea:not(:disabled)');
         input?.focus({ preventScroll: true });
@@ -159,10 +165,19 @@ export function CompactToolPopover({
       }
       return;
     }
-    if (open && !openedId && previous && panelRef.current?.contains(document.activeElement)) {
-      anchorElementRef.current?.focus({ preventScroll: true });
+    // 面板通过键盘（如 Esc）关闭且焦点仍在面板内时，把焦点还给最后一个有效锚点；外部点击或失焦不抢焦
+    if (!openedId && previous) {
+      const shouldRestore = !suppressFocusRestoreRef.current
+        && Boolean(panelRef.current?.contains(document.activeElement));
+      suppressFocusRestoreRef.current = false;
+      if (shouldRestore) {
+        const anchor = anchorElementRef.current ?? lastAnchorElementRef.current;
+        if (anchor && anchor.isConnected) {
+          anchor.focus({ preventScroll: true });
+        }
+      }
     }
-  }, [autoFocusMode, open, openedId]);
+  }, [autoFocusMode, openedId]);
 
   // 点面板和触发圆钮以外关闭；桌面端点击透明聊天窗外面时靠 window blur 关闭
   useEffect(() => {
@@ -172,9 +187,11 @@ export function CompactToolPopover({
       if (!target) return;
       if (panelRef.current?.contains(target)) return;
       if (anchorElementRef.current?.contains(target)) return;
+      suppressFocusRestoreRef.current = true;
       onCloseRef.current('outside');
     };
     const handleWindowBlur = () => {
+      suppressFocusRestoreRef.current = true;
       onCloseRef.current('blur');
     };
     document.addEventListener('pointerdown', handlePointerDown, true);
