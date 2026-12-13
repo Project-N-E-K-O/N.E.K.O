@@ -1147,6 +1147,29 @@ def test_authoritative_clear_removes_only_own_recovery_copies(tmp_path, monkeypa
         assert link.is_symlink()
 
 
+def test_repeated_clear_requires_directory_sync_even_when_backup_is_already_gone(tmp_path, monkeypatch):
+    from utils import file_utils
+
+    path = tmp_path / "recent.json"
+    path.write_bytes(b"{broken")
+    with recent_file.recent_file_access(path) as locked:
+        assert recent_file.backup_corrupt_recent_unlocked(locked, b"{broken")
+    [backup] = tmp_path.glob("recent.json.corrupt.*.bak")
+
+    def fail_sync(directory):
+        raise OSError(errno.EIO, "directory sync failed")
+
+    with monkeypatch.context() as fault:
+        fault.setattr(file_utils, "_fsync_directory", fail_sync)
+        for _ in range(2):
+            with pytest.raises(OSError) as failed:
+                recent_file.write_recent_payload(path, [])
+            assert failed.value.errno == errno.EIO
+            assert not backup.exists()
+            assert json.loads(path.read_bytes()) == []
+    recent_file.write_recent_payload(path, [])
+
+
 def test_clear_reports_backup_unlink_failure_without_replaying_cleared_pending(tmp_path, monkeypatch):
     path = tmp_path / "recent.json"
     path.write_bytes(b"{broken")

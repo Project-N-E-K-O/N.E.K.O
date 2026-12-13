@@ -1092,7 +1092,6 @@ def _clear_recovery_backups_unlocked(path: str) -> None:
     if os.path.basename(path) != "recent.json":
         return
     directory = os.path.dirname(path)
-    removed = False
     with os.scandir(directory) as entries:
         for entry in entries:
             match = re.fullmatch(r"recent\.json\.corrupt\.([0-9a-f]{16})\.bak", entry.name)
@@ -1106,9 +1105,8 @@ def _clear_recovery_backups_unlocked(path: str) -> None:
             if not _same_recovery_backup(entry.path, verified):
                 raise OSError("Recovery backup changed during recent history clear")
             os.unlink(entry.path)
-            removed = True
-    if removed:
-        _fsync_directory(directory)
+    # An earlier unlink may already be visible even though its sync failed.
+    _fsync_directory(directory)
 
 
 def write_recent_payload(
