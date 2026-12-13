@@ -2817,17 +2817,26 @@ class LifecycleMixin:
 
         live_session = self.session
         boundary_id = getattr(self, "_memory_summary_boundary_id", None)
+
+        def still_current():
+            return (
+                self.session is live_session
+                and getattr(self, "_memory_summary_boundary_id", None) == boundary_id
+                and self.background_preparation_task in (None, asyncio.current_task())
+            )
+
         # Release previous pending sessions to prevent a third-instance leak.
         if self.pending_session:
             logger.info("🧹 BG Prep: 清理残留的 pending session 后再创建新的")
             await self._cleanup_pending_session_resources()
 
         # 2. Create PENDING session components (as before, store in self.pending_connector, self.pending_session)
+        candidate = None
         try:
             if boundary_id:
                 # A refused renewal has no summary to join yet. Keep the live
                 # session and its cache for the next turn's preparation attempt.
-                if not await self._wait_queued_memory_writes(self.lanlan_name):
+                if not await self._wait_queued_memory_writes(self.lanlan_name) or not still_current():
                     return
 
             # Mirror _start_session_prepare_runtime: hot-swap candidates also pin routing for their
@@ -2932,6 +2941,8 @@ class LifecycleMixin:
                 vision_config = await self._config_manager.aget_model_api_config(
                     'vision', core_config=_fresh_core_config
                 )
+                if not still_current():
+                    return
                 guard_max_length = self._get_text_guard_max_length()
                 self.pending_session = self._create_offline_vlm_client(
                     conversation_config=conversation_config,
@@ -2944,12 +2955,15 @@ class LifecycleMixin:
                         and not core_config_snapshot.get('DISABLE_TTS', False)
                     ),
                 )
+                candidate = self.pending_session
                 logger.info("🔄 热切换准备: 创建文本模式 OmniOfflineClient")
             else:
                 # Audio mode: use OmniRealtimeClient.
                 # As above: do not reuse the initial snapshot.
                 realtime_config = await self._config_manager.aget_model_api_config('realtime')
                 nr_enabled = (await _core_facade.aload_global_conversation_settings()).get('noiseReductionEnabled', True)
+                if not still_current():
+                    return
                 self.pending_session = OmniRealtimeClient(
                     base_url=realtime_config.get('base_url', ''),
                     api_key=realtime_config['api_key'],
@@ -2983,17 +2997,22 @@ class LifecycleMixin:
                     noise_reduction_enabled=nr_enabled,
                     turn_admission_lock=self._voice_proactive_inject_lock,
                 )
+                candidate = self.pending_session
                 self._queue_music_record_for_voice()
                 # Apply user's noise reduction preference to the AudioProcessor
                 if hasattr(self.pending_session, '_audio_processor') and self.pending_session._audio_processor:
                     await self.pending_session.set_audio_noise_reduction_enabled(nr_enabled)
                 logger.info("🔄 热切换准备: 创建语音模式 OmniRealtimeClient")
             
-            self.pending_session.on_tool_call = self._make_tool_call_handler(
-                self.pending_session
-            )
-
+            candidate.on_tool_call = self._make_tool_call_handler(candidate)
             prompt_parts = await self._build_initial_prompt_parts()
+            # Never use a later renewal's boundary or cache. No await between
+            # checking this preparation and building the request parameters.
+            if self.pending_session is not candidate:
+                return
+            if not still_current():
+                await self._cleanup_pending_session_resources()
+                return
             next_session_context_messages = list(getattr(self, "next_session_context_messages", []) or [])
             self.initial_next_session_context_snapshot_len = len(next_session_context_messages)
             self.initial_cache_snapshot_len = len(self.message_cache_for_new_session)
@@ -3004,7 +3023,6 @@ class LifecycleMixin:
             # (``initial_cache_snapshot_len:`` below), so rendering the live
             # cache here primes those entries twice.
             initial_cache_snapshot = list(self.message_cache_for_new_session)
-            candidate = self.pending_session
             from utils.internal_http_client import get_internal_http_client
             _hs_client = get_internal_http_client()
             try:
@@ -3016,16 +3034,12 @@ class LifecycleMixin:
                 raise ConnectionError(f"❌ 记忆服务未启动！请先启动记忆服务 (端口 {self.memory_server_port})")
             except httpx.TimeoutException:
                 raise ConnectionError(f"❌ 记忆服务响应超时！请检查记忆服务是否正常运行 (端口 {self.memory_server_port})")
-            if not resp.is_success and self._summary_boundary_lost(resp, boundary_id):
-                if self.pending_session is not candidate:
-                    return
+            if self.pending_session is not candidate:
+                return
+            lost = not resp.is_success and self._summary_boundary_lost(resp, boundary_id)
+            if lost or not still_current():
                 await self._cleanup_pending_session_resources()
-                if (
-                    self.session is live_session
-                    and self._memory_summary_boundary_id == boundary_id
-                    and self.pending_session is None
-                    and self.background_preparation_task in (None, asyncio.current_task())
-                ):
+                if lost and self.pending_session is None and still_current():
                     # Keep serving the live session. The next turn can
                     # settle a fresh prefix instead of retrying this ID.
                     await self._reset_preparation_state(clear_main_cache=True)
@@ -3058,12 +3072,13 @@ class LifecycleMixin:
             except Exception as _sync_err:
                 logger.warning("⚠️ pending_session post-connect tool sync failed: %s", _sync_err)
 
-            if self.pending_session_warmed_up_event:
+            if self.pending_session is candidate and still_current() and self.pending_session_warmed_up_event:
                 self.pending_session_warmed_up_event.set()
 
         except asyncio.CancelledError:
             logger.error("💥 BG Prep Stage 1: Task cancelled.")
-            await self._cleanup_pending_session_resources()
+            if self.pending_session is candidate:
+                await self._cleanup_pending_session_resources()
             # Do not set warmed_up_event here if cancelled.
         except Exception as e:
             # Record detailed HTTP errors, such as 503.
@@ -3073,7 +3088,8 @@ class LifecycleMixin:
             if hasattr(e, 'body'):
                 error_detail += f" | Body: {e.body}"
             logger.error(f"💥 BG Prep Stage 1: Error: {error_detail}", exc_info=True)
-            await self._cleanup_pending_session_resources()
+            if self.pending_session is candidate:
+                await self._cleanup_pending_session_resources()
             # Do not set warmed_up_event on error.
         finally:
             # Ensure this task variable is cleared so it's known to be done
