@@ -954,6 +954,8 @@ def test_manager_persistent_expression_shows_decoded_name_and_dedupes_raw_spelli
     expression = {'Type': 'Live2D Expression', 'Parameters': [{'Id': 'ParamCheek', 'Value': 0.66, 'Blend': 'Add'}]}
     raw_name = 'expressions/开心.exp3.json'
     (model_dir / raw_name).write_text(json.dumps(expression))
+    for name in ('smile wide', 'smile%20wide'):
+        (model_dir / 'expressions' / (name + '.exp3.json')).write_text(json.dumps(expression))
     (item / entry).write_text(json.dumps(config))
     monkeypatch.setattr(frontend_utils, '_resolve_workshop_search_dir', lambda: str(root))
     monkeypatch.setattr(cfg, 'workshop_dir', root)
@@ -972,6 +974,10 @@ def test_manager_persistent_expression_shows_decoded_name_and_dedupes_raw_spelli
             skip = page.locator('#neko-page-tutorial-skip-btn')
             if skip.is_visible():
                 skip.click()
+            labels = page.evaluate("""() => [...document.querySelectorAll('#persistent-expression-select option')]
+                .map(option => option.textContent).filter(Boolean)""")
+            assert labels.count('smile wide') == 1
+            assert labels.count('smile%20wide') == 1
             encoded_name = 'expressions/' + quote('开心.exp3.json')
             with page.expect_response(lambda r: r.request.method == 'POST' and '/api/live2d/emotion_mapping/' in r.url) as added:
                 page.locator('#persistent-expression-select').select_option(encoded_name, force=True)
@@ -1001,6 +1007,51 @@ def test_manager_persistent_expression_shows_decoded_name_and_dedupes_raw_spelli
                 "document.querySelector('#status-text')?.textContent === window.t('live2d.persistentExpressionExists')"
             )
             assert json.loads((item / entry).read_text())['EmotionMapping']['expressions']['常驻'] == [raw_name]
+        finally:
+            browser.close()
+
+
+def test_manager_mode_switch_keeps_saved_workshop_entry(full_manager_app, tmp_path, monkeypatch):
+    from playwright.sync_api import sync_playwright
+    from utils import frontend_utils
+
+    url, cfg, _ = full_manager_app
+    root = tmp_path / '4099310'
+    item = root / '200'
+    saved_entry = 'A.model3.json'
+    declared_entry = 'B/B.model3.json'
+    shutil.copytree(ROOT / 'static/mao_pro', item)
+    shutil.copytree(ROOT / 'static/mao_pro', item / 'B')
+    (item / saved_entry).write_text((item / 'mao_pro.model3.json').read_text())
+    (item / declared_entry).write_text((item / 'B/mao_pro.model3.json').read_text())
+    (item / 'role.chara.json').write_text(json.dumps({'live2d': declared_entry}))
+    monkeypatch.setattr(frontend_utils, '_resolve_workshop_search_dir', lambda: str(root))
+    monkeypatch.setattr(cfg, 'workshop_dir', root)
+    roles = cfg.load_characters()
+    avatar = roles['猫娘'][NAME]['_reserved']['avatar']
+    avatar.update(asset_source='steam_workshop', asset_source_id=item.name)
+    avatar['live2d']['model_path'] = saved_entry
+    cfg.save_characters(roles)
+
+    with sync_playwright() as pw:
+        browser = pw.chromium.launch(channel='chromium')
+        try:
+            page = browser.new_page(viewport={'width': 1280, 'height': 900})
+            page.goto(url + '/model_manager?lanlan_name=' + quote(NAME))
+            page.wait_for_function(MODEL_READY, arg={'kind': 'live2d', 'url': '/workshop/200/' + saved_entry}, timeout=60000)
+            skip = page.locator('#neko-page-tutorial-skip-btn')
+            if skip.is_visible():
+                skip.click()
+            page.locator('[data-model-type-tab="pngtuber"]').click()
+            page.wait_for_function("() => document.getElementById('sidebar').classList.contains('mode-pngtuber')", timeout=15000)
+            page.locator('[data-model-type-tab="live2d"]').click()
+            page.wait_for_function(MODEL_READY, arg={'kind': 'live2d', 'url': '/workshop/200/' + saved_entry}, timeout=60000)
+            assert page.evaluate('window.live2dManager._lastLoadedModelPath') == '/workshop/200/' + saved_entry
+            with page.expect_response(lambda r: r.request.method == 'PUT' and '/api/characters/catgirl/l2d/' in r.url) as write:
+                page.locator('#save-position-btn').click()
+            assert write.value.ok and write.value.json()['success'], write.value.text()
+            saved = cfg.load_characters()['猫娘'][NAME]['_reserved']['avatar']
+            assert saved['live2d']['model_path'] == saved_entry
         finally:
             browser.close()
 

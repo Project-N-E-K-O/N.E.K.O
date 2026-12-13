@@ -574,7 +574,16 @@ def test_live2d_preview_ignores_stale_load_upload_and_persistent_list():
     select = source.split("async function updatePersistentExpressionSelect() {", 1)[1]
     select = select.split("// Keep each edit's read and write", 1)[0]
     assert "Live2DManager.workshopExpressionFile(file)" in select
-    assert "persistentExpressionDisplayName(file, workshop)" in select
+    assert "persistentExpressionDisplayName(" in select
+    assert "Live2DManager.workshopExpressionFile(file)" in select.split("persistentExpressionDisplayName(", 1)[1]
+    restore = source.split("modelSelect.addEventListener('change', async (e) => {", 1)[1]
+    restore = restore.split("async function loadModel(modelName, modelInfo, steam_id, options = {}) {", 1)[0]
+    assert "restoringExactEntry" in restore
+    assert "modelSteamId = '';" in restore
+    assert "keepEmptyItemId: restoringExactEntry" in restore
+    leave = source.split("if (previousModelType === 'live2d' && type !== 'live2d'", 1)[1]
+    leave = leave.split("currentModelType = type;", 1)[0]
+    assert "keepEmptyItemId: true" in leave
     persistent_list = source.split("async function loadPersistentExpressions() {", 1)[1]
     persistent_list = persistent_list.split("// 添加常驻表情", 1)[0]
     assert "persistentExpressionDisplayName(file, workshop)" in persistent_list

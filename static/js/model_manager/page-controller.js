@@ -1455,7 +1455,7 @@ document.addEventListener('DOMContentLoaded', async () => {
         return lastLive2DModelSelection;
     }
 
-    function rememberLive2DSelection(selection, characterName = '') {
+    function rememberLive2DSelection(selection, characterName = '', options = {}) {
         if (!selection) return;
         const normalized = {
             item_id: String(selection.item_id || '').trim(),
@@ -1468,7 +1468,11 @@ document.addEventListener('DOMContentLoaded', async () => {
 
         const previous = readRememberedLive2DSelection();
         if (previous && normalized.path && normalizeLive2DSelectionPath(previous.path) === normalized.path) {
-            normalized.item_id = normalized.item_id || String(previous.item_id || '').trim();
+            // An exact Workshop entry is restored with an empty item_id. Do not
+            // refill the catalog row's item ID, or a later mode switch reloads the item default.
+            if (!options.keepEmptyItemId) {
+                normalized.item_id = normalized.item_id || String(previous.item_id || '').trim();
+            }
             normalized.source = normalized.source || normalizeLive2DSelectionSource(previous.source, previous.path);
             normalized.name = normalized.name || String(previous.name || '').trim();
             normalized.character_name = normalized.character_name || String(previous.character_name || '').trim();
@@ -2439,7 +2443,14 @@ document.addEventListener('DOMContentLoaded', async () => {
             unfinalizedPNGTuberCommit = null;
         }
         if (previousModelType === 'live2d' && type !== 'live2d' && currentModelInfo && currentModelInfo.type !== 'pngtuber') {
-            rememberSelectedLive2DModel(modelSelect?.selectedOptions?.[0]);
+            const loaded = getLive2DModelSelection(currentModelInfo);
+            const optionSelection = getLive2DOptionSelection(modelSelect?.selectedOptions?.[0]);
+            if (loaded && !loaded.item_id && optionSelection
+                && loaded.path && loaded.path === optionSelection.path) {
+                rememberLive2DSelection(loaded, '', { keepEmptyItemId: true });
+            } else {
+                rememberSelectedLive2DModel(modelSelect?.selectedOptions?.[0]);
+            }
         }
         currentModelType = type;
         const optionalPanel = document.getElementById('pngtuber-optional-models');
@@ -7754,14 +7765,25 @@ document.addEventListener('DOMContentLoaded', async () => {
         }
 
         // 获取选中的option元素，从中获取item_id
-        const modelSteamId = selectedOption ? selectedOption.dataset.itemId : currentModelInfo.item_id;
-
-        // 更新currentModelInfo的item_id（如果从option获取到了）
-        if (modelSteamId && modelSteamId !== 'undefined') {
+        let modelSteamId = selectedOption ? selectedOption.dataset.itemId : currentModelInfo.item_id;
+        const rememberedSelection = readRememberedLive2DSelection();
+        const restoringExactEntry = isSuppressedModelManagerChangeEvent(e)
+            && rememberedSelection
+            && !String(rememberedSelection.item_id || '').trim()
+            && selectedOption
+            && normalizeLive2DSelectionPath(rememberedSelection.path)
+                === normalizeLive2DSelectionPath(selectedOption.dataset.modelPath || '');
+        if (restoringExactEntry) {
+            // Mode restore must reload the saved entry, not the catalog row's item default.
+            modelSteamId = '';
+            currentModelInfo.item_id = '';
+        } else if (modelSteamId && modelSteamId !== 'undefined') {
             currentModelInfo.item_id = modelSteamId;
         }
 
-        rememberLive2DSelection(getLive2DModelSelection(currentModelInfo));
+        rememberLive2DSelection(getLive2DModelSelection(currentModelInfo), '', {
+            keepEmptyItemId: restoringExactEntry,
+        });
         await loadModel(currentModelInfo.name || modelName, currentModelInfo, modelSteamId);
         if (currentModelType !== 'live2d') return;
 
@@ -10276,7 +10298,10 @@ document.addEventListener('DOMContentLoaded', async () => {
             const option = document.createElement('option');
             // Scanned names keep a literal percent; the Workshop mapping must store the URL spelling.
             option.value = workshop ? Live2DManager.workshopExpressionFile(file) : file;
-            option.textContent = persistentExpressionDisplayName(file, workshop);
+            option.textContent = persistentExpressionDisplayName(
+                workshop ? Live2DManager.workshopExpressionFile(file) : file,
+                workshop,
+            );
             persistentSelect.appendChild(option);
         });
 
