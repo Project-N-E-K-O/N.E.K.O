@@ -4873,9 +4873,12 @@ document.addEventListener('DOMContentLoaded', async () => {
         }
     }
 
+    let stopMmdModelFloat = null;
     function hideMMDModelDropdown({ restoreFocus = false } = {}) {
         if (!mmdModelDropdown) return;
         const wasOpen = mmdModelDropdown.style.display === 'block';
+        stopMmdModelFloat?.();
+        stopMmdModelFloat = null;
         mmdModelDropdown.style.display = 'none';
         mmdModelSelectBtn?.parentElement?.classList.remove('is-open');
         mmdModelSelectBtn?.setAttribute('aria-expanded', 'false');
@@ -5988,6 +5991,10 @@ document.addEventListener('DOMContentLoaded', async () => {
             mmdModelDropdown.style.display = 'block';
             mmdModelSelectBtn.parentElement?.classList.add('is-open');
             mmdModelSelectBtn.setAttribute('aria-expanded', 'true');
+            stopMmdModelFloat = window.NekoUI?.floatMenu?.(mmdModelDropdown, mmdModelSelectBtn, {
+                maxHeight: 228,
+                onLost: () => hideMMDModelDropdown({ restoreFocus: false })
+            }) || null;
             const items = Array.from(mmdModelDropdown.querySelectorAll('.dropdown-item[role="option"]'));
             if (items.length) {
                 let idx = 0;

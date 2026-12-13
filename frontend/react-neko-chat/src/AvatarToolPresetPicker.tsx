@@ -1,4 +1,4 @@
-import type { RefObject } from 'react';
+import { useLayoutEffect, useRef, type RefObject } from 'react';
 import { i18n } from './i18n';
 import {
   getAvatarToolRegistration,
@@ -174,6 +174,23 @@ export function AvatarToolPresetPicker({
   onClose,
   onApply,
 }: AvatarToolPresetPickerProps) {
+  const menuRef = useRef<HTMLDivElement>(null);
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
+  // 画布会裁切：菜单画到最上层，按按钮上下剩的高度封顶（样式库的 NekoUI.floatMenu；没加载时走样式表里的摆法）
+  useLayoutEffect(() => {
+    if (!open || !menuRef.current || !triggerRef.current) return undefined;
+    const ui = (window as Window & {
+      NekoUI?: { floatMenu?: (menu: HTMLElement, anchor: HTMLElement, options: object) => () => void };
+    }).NekoUI;
+    return ui?.floatMenu?.(menuRef.current, triggerRef.current, {
+      maxHeight: 520,
+      gap: 8,
+      width: 'own',
+      onLost: () => onCloseRef.current(),
+    });
+  }, [open, triggerRef]);
+
   return (
     <div
       ref={pickerRef}
@@ -201,6 +218,7 @@ export function AvatarToolPresetPicker({
       </button>
       {open ? (
         <div
+          ref={menuRef}
           id="avatar-tool-preset-menu"
           className={`avatar-tool-preset-menu is-${align}`}
           role="group"

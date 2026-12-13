@@ -1419,6 +1419,7 @@
     entering = entering && entering.entering;
     var oldScroller = panel.querySelector('.neko-social-hub-friend-scroller');
     var oldScrollTop = oldScroller ? oldScroller.scrollTop : 0;
+    var oldPanelTop = panel.scrollTop;   // 窗口矮时是整个面板在滚
     var active = document.activeElement;
     var activeKey = hubContains(active) ? active.getAttribute('data-neko-focus-key') : '';
     if (dismissedRecommendationFocusKey) {
@@ -1476,6 +1477,9 @@
     if (state.toast) panel.appendChild(el('div', 'neko-social-hub-toast' + (state.toastError ? ' is-error' : ''), state.toast));
     renderPresenceMenu();
     friendScroller.scrollTop = oldScrollTop;
+    panel.scrollTop = oldPanelTop;
+    // 内容每次整份重建；提示头自己会挪回最后，挂一次就够
+    if (!panel._nekoScrollHint && window.NekoUI && typeof window.NekoUI.attachScrollHint === 'function') window.NekoUI.attachScrollHint(panel);
     var restoredFocus = false;
     if (activeKey) {
       var focusNodes = Array.from(panel.querySelectorAll('[data-neko-focus-key]'));

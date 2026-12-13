@@ -110,6 +110,13 @@ function closeSilenceModal() {
     _silenceState.opToken = null;
 }
 
+document.addEventListener('keydown', (event) => {
+    const modal = document.getElementById('silenceModal');
+    if (event.key !== 'Escape' || !modal || modal.style.display !== 'flex') return;
+    event.preventDefault();
+    closeSilenceModal();
+});
+
 // ==================== 操作处理 ====================
 
 /**

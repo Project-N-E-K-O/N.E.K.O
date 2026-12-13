@@ -212,7 +212,8 @@ button:focus-visible, select:focus-visible, .theme-file:focus-within,
 .theme-import-head { padding-block: 16px; }
 .theme-file { position: relative; }
 .theme-file input { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; cursor: inherit; }
-.theme-preview { display: grid; gap: 14px; border-top: 1px solid var(--line); padding: 15px 18px 16px; }
+/* 滚进来时让开粘在顶上的标题栏 */
+.theme-preview { scroll-margin: 76px 0 12px; display: grid; gap: 14px; border-top: 1px solid var(--line); padding: 15px 18px 16px; }
 .theme-preview h3 { font-size: 15px; overflow-wrap: anywhere; }
 .theme-preview h3:focus { outline: none; }
 .theme-preview-modes { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 172px), 1fr)); gap: 12px; }

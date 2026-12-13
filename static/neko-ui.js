@@ -26,6 +26,7 @@
  *   NekoUI.createChip({ label })                          小胶囊标签（「一般不用改」），只用来看
  *   NekoUI.attachMarquee(text, row)                       一行放不下的文字：省略号，鼠标移上去滚动着看全
  *   NekoUI.attachScrollHint(scroller)                     没滚到底时，底部出渐隐和小三角
+ *   NekoUI.floatMenu(menu, anchor, { maxHeight, gap, width, onLost })  把页面自己的下拉贴着按钮画到最上层，返回收起
  *   NekoUI.updateScrollbars()                             浮动滚动条马上重量一次（范围用 data-nk-scrollbar="float" 标，平时不用调）
  *   NekoUI.playLeave(element, done, options)              收起动效播完再做 done，返回可取消句柄 { cancel, done }
  *   NekoUI.leaveGhost(element)                            元素马上要被旧代码摘掉：原地留一个替身淡出
@@ -700,6 +701,73 @@
         host.addEventListener('focusin', start);
         host.addEventListener('focusout', stop);
         return text;
+    }
+
+    // ── 贴着按钮开的浮层 ────────────────────────────────────
+    // 页面自己写的下拉、菜单（不是 createSelect 建的那种）挂在会裁切、会滚的面板里时用它：
+    // 元素留在原来的位置（样式、读屏关系、点外面收起都照旧），只是用 popover 画到最上层，不再被面板裁掉。
+    // 开在下面；下面放不下而上面更宽裕就开在上面。高度不超过那一边剩下的，超出的自己滚。
+    // 先让 menu 显示出来（display / 类名），再调；收起时调返回的函数。
+    // options：maxHeight 平时最高多少（默认 240）；gap 离按钮多远（默认 6）；width 'anchor'（默认，和按钮一样宽）或 'own'；
+    //          onLost() 按钮滚出视野、被别的东西盖住时调，这时该把它收起。
+    // 浏览器没有 popover 时什么都不做，走原来的样式。
+    const FLOAT_PROPS = ['position', 'inset', 'margin', 'color', 'transition', 'box-sizing', 'width', 'max-height', 'left', 'top'];
+    function floatMenu(menu, anchor, options) {
+        const opts = options || {};
+        if (!menu || !anchor || typeof menu.showPopover !== 'function') return () => {};
+        const limit = opts.maxHeight || 240;
+        const gap = opts.gap === undefined ? 6 : opts.gap;
+        const edge = 8;
+        const saved = FLOAT_PROPS.map((name) => [name, menu.style.getPropertyValue(name), menu.style.getPropertyPriority(name)]);
+        menu.setAttribute('popover', 'manual');
+        // 浏览器给 popover 的默认样式：居中、系统字色
+        menu.style.position = 'fixed';
+        menu.style.inset = 'auto';
+        menu.style.margin = '0';
+        menu.style.color = 'inherit';
+        menu.style.transition = 'none';   // 位置和宽度一次到位，别从居中那一版滑过来
+        menu.style.boxSizing = 'border-box';   // 下面按整个框算高度
+        if (opts.width !== 'own') menu.style.width = anchor.getBoundingClientRect().width + 'px';
+        menu.showPopover();
+
+        const place = () => {
+            const rect = anchor.getBoundingClientRect();
+            const below = window.innerHeight - rect.bottom - gap - edge;
+            const above = rect.top - gap - edge;
+            if (opts.width !== 'own') menu.style.width = rect.width + 'px';
+            menu.style.maxHeight = limit + 'px';
+            const wanted = menu.offsetHeight;
+            const up = below < wanted && above > below;
+            menu.style.maxHeight = Math.max(0, Math.min(limit, up ? above : below)) + 'px';
+            menu.style.left = Math.max(edge, Math.min(rect.left, window.innerWidth - menu.offsetWidth - edge)) + 'px';
+            menu.style.top = (up ? rect.top - gap - menu.offsetHeight : rect.bottom + gap) + 'px';
+        };
+        const anchorInSight = () => {
+            const rect = anchor.getBoundingClientRect();
+            return anchor.contains(document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2));
+        };
+        const onMove = (event) => {
+            if (event.type === 'scroll' && event.target instanceof Node && menu.contains(event.target)) return;
+            // 先跟过去再看按钮还露着没有：它可能正好滚到菜单原来的位置底下
+            if (menu.isConnected) place();
+            if ((!menu.isConnected || !anchorInSight()) && typeof opts.onLost === 'function') opts.onLost();
+        };
+        place();
+        window.addEventListener('scroll', onMove, true);
+        window.addEventListener('resize', onMove);
+        let stopped = false;
+        return () => {
+            if (stopped) return;
+            stopped = true;
+            window.removeEventListener('scroll', onMove, true);
+            window.removeEventListener('resize', onMove);
+            if (menu.isConnected && menu.matches(':popover-open')) menu.hidePopover();
+            menu.removeAttribute('popover');
+            saved.forEach(([name, value, priority]) => {
+                if (value) menu.style.setProperty(name, value, priority);
+                else menu.style.removeProperty(name);
+            });
+        };
     }
 
     // ── 下拉单选 ────────────────────────────────────────────
@@ -3273,6 +3341,7 @@
         createChip,
         attachMarquee,
         attachScrollHint,
+        floatMenu,
         updateScrollbars: floatbarKick,
         highlightActionRefs,
         flash,

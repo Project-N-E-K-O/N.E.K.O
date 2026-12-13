@@ -1865,13 +1865,17 @@ function openCustomTouchAreaWindow(options = {}) {
     animationFrameId = requestAnimationFrame(drawPreviewFrame)
 }
 
+function closeMultiSelect(ms) {
+    ms.classList.remove('active')
+    ms._stopFloat?.()
+    ms._stopFloat = null
+    const h = ms.querySelector('.multiselect-header')
+    if (h) h.setAttribute('aria-expanded', 'false')
+}
+
 function closeAllMultiselects(e){
     if (!e.target.closest('.custom-multiselect')) {
-        document.querySelectorAll('.custom-multiselect.active').forEach(ms => {
-            ms.classList.remove('active')
-            const h = ms.querySelector('.multiselect-header')
-            if (h) h.setAttribute('aria-expanded', 'false')
-        })
+        document.querySelectorAll('.custom-multiselect.active').forEach(closeMultiSelect)
     }
 }
 
@@ -1953,14 +1957,18 @@ function createMultiSelect(type, options, selectedValues = [], hitAreaId){
         const isActive = multiselect.classList.contains("active")
 
         document.querySelectorAll('.custom-multiselect.active').forEach(other => {
-            if (other !== multiselect) {
-                other.classList.remove('active')
-                const h = other.querySelector('.multiselect-header')
-                if (h) h.setAttribute('aria-expanded', 'false')
-            }
+            if (other !== multiselect) closeMultiSelect(other)
         })
-        
-        if (!isActive) {
+
+        if (isActive) {
+            closeMultiSelect(multiselect)
+            return
+        }
+
+        const floats = typeof window.NekoUI?.floatMenu === 'function' && typeof optionsDiv.showPopover === 'function'
+        if (floats) {
+            multiselect.classList.remove("open-up")
+        } else {
             const headerRect = header.getBoundingClientRect()
             const spaceBelow = window.innerHeight - headerRect.bottom
             const optionsHeight = 250
@@ -1972,18 +1980,23 @@ function createMultiSelect(type, options, selectedValues = [], hitAreaId){
             }
         }
         
-        multiselect.classList.toggle("active")
-        header.setAttribute("aria-expanded", String(!isActive))
-        
-        if (!isActive) {
-            requestAnimationFrame(() => {
-                if (optionsDiv.scrollHeight > optionsDiv.clientHeight) {
-                    optionsDiv.classList.add('has-scrollbar')
-                } else {
-                    optionsDiv.classList.remove('has-scrollbar')
-                }
+        multiselect.classList.add("active")
+        header.setAttribute("aria-expanded", "true")
+        // 表格那一块会裁切、会滚：选项画到最上层，按这一格上下剩的高度封顶
+        if (floats) {
+            multiselect._stopFloat = window.NekoUI.floatMenu(optionsDiv, header, {
+                maxHeight: 210,
+                onLost: () => closeMultiSelect(multiselect)
             })
         }
+
+        requestAnimationFrame(() => {
+            if (optionsDiv.scrollHeight > optionsDiv.clientHeight) {
+                optionsDiv.classList.add('has-scrollbar')
+            } else {
+                optionsDiv.classList.remove('has-scrollbar')
+            }
+        })
     }
     
     header.onclick = toggleDropdown
@@ -1992,8 +2005,7 @@ function createMultiSelect(type, options, selectedValues = [], hitAreaId){
             e.preventDefault()
             toggleDropdown(e)
         } else if (e.key === 'Escape' && multiselect.classList.contains('active')) {
-            multiselect.classList.remove('active')
-            header.setAttribute('aria-expanded', 'false')
+            closeMultiSelect(multiselect)
         }
     }
     
