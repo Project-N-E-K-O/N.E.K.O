@@ -469,10 +469,17 @@ test('target geometry registry is exported from a standalone module and re-expor
     assert.match(registrySource, /function createTutorialTargetGeometryRegistry\(options\)/);
     assert.match(registrySource, /DEFAULT_TARGET_GEOMETRY_ENTRIES/);
     assert.match(registrySource, /'chat-capsule-input'/);
-    assert.match(chatAvatarToolsRegistryBlock, /\.compact-input-tool-item-avatar > \.composer-emoji-btn/);
+    // 道具直接挂在聊天条外面：先指台词第一个说到的猫爪
+    assert.match(chatAvatarToolsRegistryBlock, /\.compact-input-tool-item-avatar\[data-avatar-tool-id="fist"\]/);
     assert.doesNotMatch(chatAvatarToolsRegistryBlock, /\.composer-icon-button\[data-avatar-tool-id\]/);
-    assert.match(chatAvatarToolItemsRegistryBlock, /#composer-tool-popover-compact \.composer-icon-button\[data-avatar-tool-id\]/);
-    assert.match(chatAvatarToolItemsRegistryBlock, /#composer-avatar-tool-quickbar \.composer-icon-button\[data-avatar-tool-id\]/);
+    // 挨个指的三个按名字找、跟着台词的先后；后面那条是完整聊天窗的道具弹层
+    const itemOrder = ['fist', 'lollipop', 'hammer']
+        .map(id => chatAvatarToolItemsRegistryBlock.indexOf('.compact-input-tool-item-avatar[data-avatar-tool-id="' + id + '"]'));
+    assert.ok(itemOrder.every(index => index >= 0), 'each prop the line talks about needs its own selector');
+    assert.deepEqual(itemOrder, [...itemOrder].sort((left, right) => left - right));
+    assert.match(chatAvatarToolItemsRegistryBlock, /\.composer-icon-button\[data-avatar-tool-id\]/);
+    // 抽屉那一版的弹层、道具页都没了：再指它们就是指空
+    assert.doesNotMatch(registrySource, /composer-tool-popover-compact|composer-avatar-tool-quickbar/);
     assert.match(commonSource, /require\('\.\.\/core\/target-geometry-registry\.js'\)/);
     assert.match(commonSource, /tutorialTargetGeometryRegistryApi\.createTutorialTargetGeometryRegistry\(options\)/);
     assert.doesNotMatch(commonSource, /DEFAULT_TARGET_GEOMETRY_ENTRIES/);
@@ -2168,7 +2175,7 @@ test('day2 Galgame guide moves straight to the drawer tool and holds the target 
     assert.doesNotMatch(appInterpageSource, /yui_guide_arc_chat_cursor|applyYuiGuideChatCursorArc|buildYuiGuideChatCursorArcMotion|getYuiGuideCompactToolWheelCenterPoint|yuiGuideChatCursorArcRequestToken/);
     assert.doesNotMatch(sceneOrchestratorSource, /rotate-galgame-tool-into-center|shouldSkipExternalizedSceneCursor/);
     assert.doesNotMatch(day2GuideSource, /day2_tool_wheel_rotation|toolWheelRotation|rotate-galgame-tool-into-center/);
-    // 「选项模式」在抽屉里：光标从道具直接挪过去，场景准备时先把抽屉打开
+    // 「灵感」和道具挂在同一串里：光标从道具直接挪过去，场景准备时先把那一串打开
     assert.match(day2EntryBlock, /target:\s*'chat-galgame'/);
     assert.match(day2EntryBlock, /cursorTarget:\s*'chat-galgame'/);
     assert.match(day2EntryBlock, /cursorAction:\s*'move'/);
@@ -2179,8 +2186,11 @@ test('day2 Galgame guide moves straight to the drawer tool and holds the target 
     assert.doesNotMatch(externalizedSetCursorBlock, /cancelYuiGuideChatCursorArcForCommand/);
     assert.doesNotMatch(appInterpageSource, /function isStaleYuiGuideChatCursorCommandForActiveArc/);
     assert.doesNotMatch(appInterpageSource, /function cancelYuiGuideChatCursorArcForCommand/);
-    assert.match(appInterpageSource, /function getYuiGuideChatSpotlightItemTargets\(kind\) \{[\s\S]*document\.getElementById\('composer-tool-popover-compact'\)/);
-    assert.match(appInterpageSource, /function getYuiGuideChatSpotlightItemTargets\(kind\) \{[\s\S]*document\.getElementById\('composer-avatar-tool-quickbar'\)/);
+    const spotlightItemsBlock = appInterpageSource.split('function getYuiGuideChatSpotlightItemTargets(kind) {')[1].split('\n    }\n', 1)[0];
+    assert.match(spotlightItemsBlock, /kind === 'avatar-tools'[\s\S]*\.compact-input-tool-item-avatar\[data-avatar-tool-id="fist"\]/);
+    assert.match(spotlightItemsBlock, /kind === 'avatar-tool-items'[\s\S]*\.compact-input-tool-item-avatar\[data-avatar-tool-id\]/);
+    assert.match(spotlightItemsBlock, /kind === 'galgame'[\s\S]*\.compact-input-tool-item-galgame/);
+    assert.doesNotMatch(appInterpageSource, /composer-tool-popover-compact|composer-avatar-tool-quickbar/);
     assert.doesNotMatch(appInterpageSource, /compact-input-tool-item-history/);
     assert.match(appInterpageSource, /function getYuiGuideChatCursorTarget\(kind, options\) \{[\s\S]*normalizedOptions\.targetIndex/);
     assert.match(appInterpageSource, /targets\[Math\.min\(targetIndex, targets\.length - 1\)\]/);
@@ -2248,9 +2258,8 @@ test('day2 avatar tool props cleanup waits for the real narration promise after 
     assert.match(sceneOrchestratorSource, /director\.runAvatarFloatingSceneOperation\(\s*scene,\s*primaryTarget,\s*narrationStartedAt,\s*narrationPromise\s*\)/);
     assert.match(sceneOrchestratorSource, /playback\.narrationStartedAt,\s*playback\.narrationPromise/);
     assert.match(avatarToolsBlock, /await waitForNarrationPromise\(\);/);
-    // 道具页收起后等工具页滑回、「选项模式」那一格停稳，下一幕的光标才去读它的位置
-    assert.match(avatarToolsBlock, /setChatAvatarToolMenuOpen\(false[\s\S]*await director\.waitForStableElementRect\(galgameTarget, 900\);/);
-    assert.doesNotMatch(avatarToolsBlock, /getAvatarFloatingNarrationDurationMs/);
+    // 光标按台词的长短在三个道具上各停一会儿，但收尾等的是真的念完，不是估出来的时长
+    assert.match(avatarToolsBlock, /await tourProps\(\);\s*\}?\s*await waitForNarrationPromise\(\);[\s\S]*setChatAvatarToolMenuOpen\(false/);
     assert.doesNotMatch(avatarToolsBlock, /durationMs - elapsedMs/);
     assert.match(avatarToolsPropsBlock, /afterSceneDelayMs:\s*0/);
     assert.match(sceneOrchestratorSource, /scene\.afterSceneDelayMs/);
@@ -3500,30 +3509,70 @@ test('day6 chat cursor handoff clears external ownership without hiding the PC c
     assert.match(chatCursorClearBlock, /isYuiGuidePcCursorOnlyMode\(\) && normalizedOptions\.preservePcOverlayCursor !== true/);
 });
 
-test('day2 props page close only waits for the tools page when it is really sliding back', async () => {
-    // 道具页收起以后：工具页在动才等「选项模式」停稳；已经停稳、或关了动效（没有在跑的过渡）就直接往下走
+test('day2 props tour never picks a prop up for the player, and points at three by name in the order of the line', async () => {
+    // 道具就挂在聊天条外面，点一下是「拿起来」：引导只让聊天窗把它们摆出来，光标指过去，不替用户点。
+    // 完整聊天窗还是老样子：点开弹层、讲完再点一下收起
     const { OperationRegistry } = require('./tutorial/core/operation-registry.js');
-    for (const moving of [false, true]) {
-        const waited = [];
-        const page = { getAnimations: () => (moving ? [{ playState: 'running' }] : []) };
-        const galgame = { closest: () => page };
-        const avatarButton = { click() {} };
+    for (const hanging of [true, false]) {
+        const calls = [];
+        const button = {
+            classList: { contains: name => hanging && name === 'compact-input-tool-item-avatar' },
+            click() { calls.push('click'); },
+        };
         const director = {
             isHomeChatExternalized: () => false,
-            resolveAvatarFloatingSelector: key => (key === 'chat-galgame' ? galgame : (key === 'chat-avatar-tools' ? avatarButton : null)),
-            getVisibleChatAvatarToolMenuPopover: () => true,
-            setChatAvatarToolMenuOpen: () => {},
+            resolveAvatarFloatingSelector: key => (key === 'chat-avatar-tools' ? button : null),
+            getVisibleChatAvatarToolMenuPopover: () => !hanging,
+            setChatAvatarToolMenuOpen: open => calls.push(open ? 'open' : 'close'),
             waitForAvatarToolMenuTargets: async () => [1, 2, 3],
-            keepAvatarToolButtonHighlightedAfterMenuOpen: () => {},
-            waitForSceneDelay: async () => {},
-            waitForStableElementRect: async (element, timeoutMs) => {
-                waited.push(timeoutMs);
-                return element;
+            keepAvatarToolButtonHighlightedAfterMenuOpen: () => calls.push('highlight'),
+            getAvatarFloatingNarrationDurationMs: () => 8000,
+            tourAvatarToolMenuItems: async (dwellMs) => {
+                assert.ok(dwellMs >= 180 && dwellMs <= 2600, `dwell ${dwellMs}`);
+                calls.push('tour');
             },
+            clearSceneExtraSpotlights: () => calls.push('clear'),
+            waitForSceneDelay: async () => {},
         };
         const registry = new OperationRegistry(director);
-        const ok = await registry.runShowAvatarToolsThenHideAfterNarration({}, null, Date.now(), Promise.resolve());
+        const narration = Promise.resolve().then(() => { calls.push('narration-done'); });
+        const ok = await registry.runShowAvatarToolsThenHideAfterNarration({}, null, Date.now(), narration);
         assert.strictEqual(ok, true);
-        assert.deepStrictEqual(waited, moving ? [900] : []);
+        const actions = calls.filter(name => name !== 'narration-done');
+        assert.deepStrictEqual(actions, hanging
+            ? ['open', 'highlight', 'tour', 'close', 'clear']
+            : ['click', 'highlight', 'click', 'close']);
     }
+});
+
+test('day2 props tour does not start once the guide has been stopped', async () => {
+    const { OperationRegistry } = require('./tutorial/core/operation-registry.js');
+    for (const finished of [true, false]) {
+        const calls = [];
+        const registry = new OperationRegistry({
+            isHomeChatExternalized: () => true,
+            setChatAvatarToolMenuOpen: open => calls.push(open ? 'open' : 'close'),
+            getAvatarFloatingNarrationDurationMs: () => 8000,
+            tourAvatarToolMenuItems: async () => { calls.push('tour'); },
+            waitForSceneDelay: async () => finished,
+        });
+        await registry.runShowAvatarToolsThenHideAfterNarration({}, null, Date.now(), Promise.resolve());
+        assert.strictEqual(calls.includes('tour'), finished);
+    }
+    // 巡览自己也先看一眼：点亮、藏首页光标都在这之后
+    const source = fs.readFileSync(path.join(repoRoot, 'static', 'tutorial/yui-guide/director/avatar-rounds.js'), 'utf8');
+    const block = source.split('        async tourExternalizedChatTargets(kind, count, options) {')[1].split('\n        },', 1)[0];
+    assert.ok(block.indexOf('if (this.isStopping())') < block.indexOf('this.clearHomeSpotlightsForExternalizedChat()'));
+});
+
+test('the hanging props are looked up by name, not by their place on the bar', () => {
+    // 那一串里道具和工具混在一起、先后由用户定，按位置取前三个会指到别的东西上
+    const source = fs.readFileSync(path.join(repoRoot, 'static', 'tutorial/yui-guide/director/avatar-rounds.js'), 'utf8');
+    const block = source.split('        getHangingChatPropTargets() {')[1].split('\n        },', 1)[0];
+    assert.match(block, /\['fist', 'lollipop', 'hammer'\]/);
+    const targetsBlock = source.split('        getChatAvatarToolMenuTargets(limit) {')[1].split('\n        },', 1)[0];
+    assert.ok(
+        targetsBlock.indexOf('this.getHangingChatPropTargets()') < targetsBlock.indexOf('this.getVisibleChatAvatarToolMenuPopover()'),
+        'the hanging props come before the popover of the full chat'
+    );
 });

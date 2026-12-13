@@ -1025,10 +1025,11 @@ test('each highlighted chat tool advances without executing its action', async (
     const actions = Object.fromEntries(ids.map(id => [id, 0]));
     const wheelIndexCalls = [];
     const drawerOpens = [];
+    const openReasons = [];
     dom.window.reactChatWindowHost = {
         getChatSurfaceMode: () => 'compact', setCompactHistoryOpen() {},
         setAvatarToolMenuOpen() {}, deactivateAvatarTool() {},
-        setCompactToolFanOpen(open) { drawerOpens.push(open); },
+        setCompactToolFanOpen(open, reason) { drawerOpens.push(open); openReasons.push(reason); },
         setCompactToolWheelIndex(index) { wheelIndexCalls.push(index); }, getState: () => ({ composerAttachments: [] })
     };
     const fan = doc.createElement('div');
@@ -1063,8 +1064,12 @@ test('each highlighted chat tool advances without executing its action', async (
         doc.querySelector('.compact-input-tool-item-screenshot button').click();
         assert.equal(actions.screenshot, 1, 'the original action works after the guide ends');
         assert.ok(drawerOpens.length >= ids.length && drawerOpens.every(open => open === true),
-            'every tool lesson opens the drawer');
-        assert.deepEqual(wheelIndexCalls, [], 'all seven tools sit in the drawer; no lesson turns a wheel');
+            'every tool lesson lets the buttons out');
+        // 摆哪几个由用户定：讲的那个可能没摆着，理由里写着讲的是谁，聊天窗才知道要临时补上哪个
+        for (const id of ids) {
+            assert.ok(openReasons.includes(`click-guide:${id}`), `the ${id} lesson names the button it is about`);
+        }
+        assert.deepEqual(wheelIndexCalls, [], 'the buttons all hang there; no lesson turns a wheel');
     } finally { await guide.stop(); dom.window.close(); }
 });
 

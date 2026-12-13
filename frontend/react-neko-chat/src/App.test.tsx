@@ -10,6 +10,7 @@ import {
 } from './CompactExportHistoryPanel';
 import MessageList from './MessageList';
 import { ACTIVE_AVATAR_TOOLS_STORAGE_KEY, ACTIVE_AVATAR_TOOLS_STORAGE_KEYS } from './avatarTools';
+import { COMPACT_TOOLBAR_STORAGE_KEY } from './compactToolbarItems';
 import { getChatCompanionEmptyStateFallback, getChatEmptyStateFallback } from './chat-copy';
 import { parseChatMessage, parseChatWindowProps, type CompactChatState } from './message-schema';
 import compactChatStyles from './styles.css?raw';
@@ -51,6 +52,7 @@ describe('App', () => {
   const DEFAULT_CHAT_EMPTY_STATE_FALLBACK = getChatEmptyStateFallback('en');
   const DEFAULT_CHAT_COMPANION_EMPTY_STATE_FALLBACK = getChatCompanionEmptyStateFallback('en');
   const LOCAL_STORAGE_KEYS_TO_RESET = [
+  COMPACT_TOOLBAR_STORAGE_KEY,
     COMPACT_EXPORT_HISTORY_OPEN_STORAGE_KEY,
     COMPACT_HISTORY_HEIGHT_STORAGE_KEY,
     COMPACT_INPUT_TOOL_WHEEL_INDEX_STORAGE_KEY,
@@ -77,6 +79,18 @@ describe('App', () => {
   });
 
   const getCompactToolDrawer = () => document.body.querySelector<HTMLElement>('.compact-input-tool-drawer');
+  // 用户自己摆过的那一串
+  const seedToolbar = (ids: string[]) => {
+    window.localStorage.setItem(COMPACT_TOOLBAR_STORAGE_KEY, JSON.stringify(ids));
+  };
+  const readToolbar = () => JSON.parse(window.localStorage.getItem(COMPACT_TOOLBAR_STORAGE_KEY) || 'null');
+  const shownToolIds = () => Array.from(getCompactToolDrawer()!.querySelectorAll('[data-compact-tool-id]'))
+    .map(button => button.getAttribute('data-compact-tool-id'));
+  // 那一串开着时：进「整理」，返回候选面板里「管理、自制道具」那颗
+  const enterArrange = () => {
+    fireEvent.click(screen.getByRole('button', { name: 'Arrange' }));
+    return screen.getByRole('button', { name: 'Manage, make props' }) as HTMLButtonElement;
+  };
 
   // jsdom 没有布局：给她那一行的单行层、可视区量出来的宽度打桩（App 每次渲染后按它们算往左挪多少）
   const stubCompactSpeechOverflow = (root: ParentNode, lineWidth: number, viewWidth: number) => {
@@ -95,7 +109,7 @@ describe('App', () => {
     expect(view.style.getPropertyValue('--compact-speech-fade-r')).toBe('0px');
   };
 
-  // 打开工具抽屉：点右边圆钮（平时是加号），等抽屉浮上来（刚打开的那一小段不接点击）
+  // 放出那一串圆钮：点右边圆钮（平时是加号），等它们挂好
   const openCompactInputTools = async () => {
     try {
       vi.useFakeTimers();
@@ -1555,6 +1569,7 @@ describe('App', () => {
   });
 
   it('defaults compact history open and preserves history controls through visibility toggles', async () => {
+    seedToolbar(['screenshot', 'export']);
     const onExportConversationClick = vi.fn();
     const message = parseChatMessage({
       id: 'assistant-history-1',
@@ -1840,6 +1855,7 @@ describe('App', () => {
   });
 
   it('restores compact inline history from persisted open state after remount', () => {
+    seedToolbar(['screenshot', 'export']);
     const message = parseChatMessage({
       id: 'assistant-history-persisted',
       role: 'assistant',
@@ -1858,6 +1874,7 @@ describe('App', () => {
     expect(container.querySelector('.compact-export-history-anchor')).not.toBeNull();
     expect(container.querySelector('.compact-export-history-controls')).toBeNull();
     expect(container.querySelector('.compact-history-visibility-handle')).toHaveAttribute('aria-expanded', 'true');
+    fireEvent.click(screen.getByRole('button', { name: '更多工具' }));
     expect(container.querySelector('.compact-input-tool-item-export')).toHaveAttribute('aria-pressed', 'false');
   });
 
@@ -1942,6 +1959,7 @@ describe('App', () => {
   });
 
   it('keeps compact export history message actions read-only', async () => {
+    seedToolbar(['screenshot', 'export']);
     const onMessageAction = vi.fn();
     const message = parseChatMessage({
       id: 'assistant-history-action-readonly',
@@ -2054,6 +2072,7 @@ describe('App', () => {
   });
 
   it('keeps compact inline history open without an empty state when there are no messages', async () => {
+    seedToolbar(['screenshot', 'export']);
     const { container } = render(<App chatSurfaceMode="compact" compactChatState="input" messages={[]} />);
 
     await clickCompactExportTool();
@@ -2064,6 +2083,7 @@ describe('App', () => {
   });
 
   it('applies stable casual spacing tokens to compact inline history messages', async () => {
+    seedToolbar(['screenshot', 'export']);
     const firstAssistant = parseChatMessage({
       id: 'assistant-history-casual-1',
       role: 'assistant',
@@ -2182,6 +2202,7 @@ describe('App', () => {
   });
 
   it('opens compact inline preview with disabled final actions when nothing is selected', async () => {
+    seedToolbar(['screenshot', 'export']);
     const message = parseChatMessage({
       id: 'assistant-history-empty-preview',
       role: 'assistant',
@@ -2206,6 +2227,7 @@ describe('App', () => {
   });
 
   it('marks compact history as controls-collapsed so the scroll region receives the freed height', async () => {
+    seedToolbar(['screenshot', 'export']);
     const message = parseChatMessage({
       id: 'assistant-history-controls',
       role: 'assistant',
@@ -2231,6 +2253,7 @@ describe('App', () => {
   });
 
   it('select all after clear selects only newly visible messages', async () => {
+    seedToolbar(['screenshot', 'export']);
     localStorage.setItem('neko.reactChatWindow.compactExportHistoryOpen', 'true');
     const old = parseChatMessage({id:'hidden-export',role:'assistant',author:'Neko',time:'',blocks:[{type:'text',text:'Hidden'}]});
     const fresh = parseChatMessage({id:'new-export',role:'assistant',author:'Neko',time:'',blocks:[{type:'text',text:'Visible'}]});
@@ -2245,6 +2268,7 @@ describe('App', () => {
   });
 
   it('selects compact history bubbles and reuses the same selection in inline preview', async () => {
+    seedToolbar(['screenshot', 'export']);
     const assistantMessage = parseChatMessage({
       id: 'assistant-history-select',
       role: 'assistant',
@@ -2320,6 +2344,7 @@ describe('App', () => {
   });
 
   it('keeps compact history bubbles selectable by click while leaving text selectable', async () => {
+    seedToolbar(['screenshot', 'export']);
     const textMessage = parseChatMessage({
       id: 'assistant-history-selectable-text',
       role: 'assistant',
@@ -2352,6 +2377,7 @@ describe('App', () => {
   });
 
   it('rebuilds compact inline preview when a selected message updates without changing id', async () => {
+    seedToolbar(['screenshot', 'export']);
     const buildCompactInlinePreview = vi.fn().mockResolvedValue({
       previewKind: 'document',
       previewDocument: '<!doctype html><html><body>Preview</body></html>',
@@ -2401,6 +2427,7 @@ describe('App', () => {
   });
 
   it('runs compact inline export actions through the windowless export bridge', async () => {
+    seedToolbar(['screenshot', 'export']);
     const assistantMessage = parseChatMessage({
       id: 'assistant-history-export-action',
       role: 'assistant',
@@ -2488,6 +2515,7 @@ describe('App', () => {
   });
 
   it('does not select sending compact history messages', async () => {
+    seedToolbar(['screenshot', 'export']);
     const sendingMessage = parseChatMessage({
       id: 'user-history-sending',
       role: 'user',
@@ -2734,6 +2762,7 @@ describe('App', () => {
   });
 
   it('hides compact inline history outside compact mode and restores it when compact returns', async () => {
+    seedToolbar(['screenshot', 'export']);
     const message = parseChatMessage({
       id: 'assistant-history-close',
       role: 'assistant',
@@ -5712,34 +5741,45 @@ describe('App', () => {
     );
 
     const actionButton = screen.getByRole('button', { name: '更多工具' });
-    // 抽屉是聊天条里的一截，不是弹出层：圆钮没有 aria-haspopup（桌面壳只对带它的圆钮做悬停打开）
+    // 这一串是聊天条的一部分，不是弹出层：圆钮没有 aria-haspopup（桌面壳只对带它的圆钮做悬停打开）
     expect(actionButton).not.toHaveAttribute('aria-haspopup');
     expect(actionButton).toHaveAttribute('aria-expanded', 'false');
     expect(actionButton).toHaveAttribute('data-face', 'plus');
     fireEvent.click(actionButton);
 
-    const drawer = container.querySelector('.compact-input-tool-drawer');
-    const shell = container.querySelector('.compact-chat-surface-shell');
+    const drawer = container.querySelector('.compact-input-tool-drawer') as HTMLElement;
+    const shell = container.querySelector('.compact-chat-surface-shell') as HTMLElement;
     const frame = container.querySelector('.compact-chat-surface-frame');
     const appShell = container.querySelector('.app-shell');
     expect(onComposerSubmit).not.toHaveBeenCalled();
     expect(drawer).not.toBeNull();
     expect(drawer).toHaveAttribute('data-compact-input-tool-drawer-open', 'true');
-    // 同一块玻璃往下长出来：抽屉在玻璃里，不单独上报几何、不是轮盘那块圆形命中层
-    expect(frame?.contains(drawer)).toBe(true);
-    expect(drawer).not.toHaveAttribute('data-compact-geometry-owner');
+    // 圆钮的 aria-controls 指得到这一串
+    expect(drawer.id).toBe(actionButton.getAttribute('aria-controls'));
+    // 挂在玻璃外面、外框里面：跟着条一起走，玻璃不长高
+    expect(frame?.contains(drawer)).toBe(false);
+    expect(shell.contains(drawer)).toBe(true);
+    expect(shell.style.getPropertyValue('--compact-frame-h')).toBe('54px');
+    expect(shell).not.toHaveAttribute('data-compact-tall');
+    // 自己报一组几何：外面那个框只撑桌面窗口的大小，能点的是里面每颗圆钮。
+    // 不能带 data-compact-geometry-item：壳给触屏画输入区域时会把带它的元素整块算进去，空隙就点不穿了
+    expect(drawer).toHaveAttribute('data-compact-geometry-owner', 'surface');
+    expect(drawer).toHaveAttribute('data-compact-geometry-group', 'toolHangers');
+    expect(drawer).toHaveAttribute('data-compact-geometry-hit-scope', 'children');
     expect(drawer).not.toHaveAttribute('data-compact-geometry-item');
+    expect(drawer).not.toHaveAttribute('data-compact-hit-region');
     expect(container.querySelector('.compact-input-tool-fan')).toBeNull();
     expect(shell).toHaveAttribute('data-compact-tool-layer-open', 'true');
     expect(appShell).toHaveAttribute('data-compact-tool-layer-open', 'true');
     expect(actionButton).toHaveAttribute('data-face', 'close');
     expect(actionButton).toHaveAttribute('aria-expanded', 'true');
-    expect(drawer?.querySelectorAll('.compact-input-tool-cell[tabindex="0"]')).toHaveLength(7);
-    expect(drawer?.querySelectorAll('[data-compact-tool-wheel-slot]')).toHaveLength(0);
+    expect(drawer.querySelectorAll('.compact-input-tool-cell[tabindex="0"]')).toHaveLength(6);
+    expect(drawer.querySelectorAll('[data-compact-tool-wheel-slot]')).toHaveLength(0);
     expect(container.querySelectorAll('.send-button-circle')).toHaveLength(1);
   });
 
-  it('renders visible drawer names with aria labels instead of native browser titles', () => {
+  it('gives every hanging button a line icon, a short name tag and the full accessible name', () => {
+    seedToolbar(['screenshot', 'import', 'jukebox', 'galgame', 'translate', 'export', 'lollipop', 'fist', 'hammer', 'rps']);
     const { container } = render(
       <App
         chatSurfaceMode="compact"
@@ -5755,53 +5795,35 @@ describe('App', () => {
 
     const drawer = container.querySelector('.compact-input-tool-drawer');
     expect(drawer).toHaveAttribute('data-compact-input-tool-drawer-open', 'true');
-    // 抽屉里每格一个短名（chat.toolDrawer* 文案），相邻的名字不首尾相接；
-    // 完整的名字（和 full 形态里同一个功能的名字是同一个）在悬停提示里，读屏用宿主给的完整说明
+    // 名字牌用短名（chat.toolDrawer* 文案），鼠标停上去、焦点走到才出；读屏用宿主给的完整说明
     const expected = [
-      ['screenshot', 'Screenshot', 'Screenshot test label', 'Screenshot test label'],
-      ['avatar', 'Props', 'Avatar tools', 'Avatar tools'],
-      ['translate', 'Translate', 'Translate test label', 'Translate test label'],
-      ['jukebox', 'Music', 'Jukebox', 'Jukebox'],
-      ['import', 'Image', 'Import test label', 'Import test label'],
-      ['export', 'Export', 'Export conversation history', 'Export conversation history'],
-      ['galgame', 'Ideas', 'Galgame test label', 'Galgame test label'],
+      ['screenshot', 'Screenshot', 'Screenshot test label', 'screenshot'],
+      ['import', 'Image', 'Import test label', 'image-add'],
+      ['jukebox', 'Music', 'Jukebox', 'music'],
+      ['galgame', 'Ideas', 'Galgame test label', 'choices'],
+      ['translate', 'Translate', 'Translate test label', 'translate'],
+      ['export', 'Export', 'Export conversation history', 'export'],
+      ['lollipop', '棒棒糖', '棒棒糖', 'lollipop'],
+      ['fist', '猫爪', '猫爪', 'paw'],
+      ['hammer', '锤子', '锤子', 'hammer'],
+      ['rps', '猜拳', '猜拳', 'rps'],
     ];
-    expected.forEach(([toolId, visible, ariaLabel, fullName]) => {
-      const cell = drawer?.querySelector(`.compact-input-tool-cell[data-compact-tool-id="${toolId}"]`);
+    expected.forEach(([toolId, visible, ariaLabel, icon]) => {
+      const cell = drawer?.querySelector(`.compact-input-tool-cell[data-compact-tool-id="${toolId}"]`) as HTMLElement;
       expect(cell).not.toBeNull();
       expect(cell).not.toHaveAttribute('title');
       expect(cell).toHaveAttribute('aria-label', ariaLabel);
-      expect(cell?.querySelector('.compact-input-tool-label')).toHaveTextContent(visible);
-      expect(cell?.querySelector('svg.nk-icon')).not.toBeNull();
-      // 完整名字和短名不一样：悬停就提示（不用等短名被截断）
-      expect(cell).toHaveAttribute('data-neko-tooltip', fullName);
-      expect(cell).not.toHaveAttribute('data-neko-tooltip-only-truncated');
+      expect(cell.querySelector('svg.nk-icon')).toHaveAttribute('data-nk-icon', icon);
+      expect(cell.querySelector('img')).toBeNull();
+      fireEvent.pointerOver(cell, { pointerType: 'mouse' });
+      expect(container.querySelector('.compact-tool-tag')).toHaveTextContent(visible);
+      fireEvent.pointerOut(cell, { pointerType: 'mouse', relatedTarget: document.body });
+      expect(container.querySelector('.compact-tool-tag')).toBeNull();
     });
   });
 
-  it('only hints a drawer tool whose full name is the same as its short name when the short name is cut off', () => {
-    const { container } = render(
-      <App chatSurfaceMode="compact" compactChatState="input" screenshotButtonLabel="Screenshot" />,
-    );
-    fireEvent.click(screen.getByRole('button', { name: '更多工具' }));
-    const cell = container.querySelector('.compact-input-tool-cell[data-compact-tool-id="screenshot"]');
-    expect(cell).toHaveAttribute('data-neko-tooltip', 'Screenshot');
-    expect(cell).toHaveAttribute('data-neko-tooltip-only-truncated', '.compact-input-tool-label');
-  });
-
-  it('keeps the row-side corners of the glass at the one-row radius while the drawer is open, and the star on the round button inside the outline', () => {
+  it('keeps the star of the round button inside the outline of the bar', () => {
     const css = compactChatStyles.replace(/\/\*[\s\S]*?\*\//g, '');
-    // 抽屉开着、文字那一侧只有一行：这一侧的圆角（--compact-radius-row）是一行时的圆角；不止一行时没有这个变量，
-    // 四个角都退回外框自己的圆角（开着抽屉一定是高的，卡片圆角）
-    const rowSide = css.match(/\.compact-chat-surface-shell\[data-compact-tool-layer-open="true"\]\[data-compact-row-single="true"\]\s*\{([^}]*)\}/)?.[1] ?? '';
-    expect(rowSide).toMatch(/--compact-radius-row:\s*calc\(var\(--compact-row\) \/ 2\);/);
-    // 抽屉往下开：上面两个角是文字那一侧，下面两个是抽屉那一侧；往上开反过来
-    const row = 'var\\(--compact-radius-row, var\\(--compact-radius\\)\\)';
-    const card = 'var\\(--compact-radius\\)';
-    const down = css.match(/\.compact-chat-surface-shell\[data-compact-tool-layer-open="true"\]\[data-compact-grow-direction="down"\] > \.compact-chat-surface-frame\s*\{([^}]*)\}/)?.[1] ?? '';
-    expect(down).toMatch(new RegExp(`border-radius:\\s*${row} ${row} ${card} ${card};`));
-    const up = css.match(/\.compact-chat-surface-shell\[data-compact-tool-layer-open="true"\]\[data-compact-grow-direction="up"\] > \.compact-chat-surface-frame\s*\{([^}]*)\}/)?.[1] ?? '';
-    expect(up).toMatch(new RegExp(`border-radius:\\s*${card} ${card} ${row} ${row};`));
     // 圆钮离外框 6px、和圆角同心：星放在圆钮的盒子里面（不是往外伸 5px），两个尖才不会戳出外框
     const star = css.match(/\n\.compact-orb-star\s*\{([^}]*)\}/)?.[1] ?? '';
     const offset = (name: string) => Number(new RegExp(`\\b${name}:\\s*(-?[\\d.]+)px;`).exec(star)?.[1] ?? NaN);
@@ -5830,13 +5852,11 @@ describe('App', () => {
     expect(rule('.compact-chat-surface-shell > .compact-chat-surface-frame .composer-input')).toContain('var(--compact-mask-t-fade, 10px)');
   });
 
-  it('keeps the placeholder and the props page buttons on the font sizes of the bar, not on fractions of a pixel', () => {
+  it('keeps the placeholder on the font size of the bar, not on fractions of a pixel', () => {
     const css = compactChatStyles.replace(/\/\*[\s\S]*?\*\//g, '');
     const rule = (selector: string) => css.match(new RegExp(`\\n${selector.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\s*\\{([^}]*)\\}`))?.[1] ?? '';
-    // 占位字（这里是透明的）跟打的字一个字号；道具页的按钮跟聊天条走。别处给它们的 0.85em、1.28rem 算出来都不是整数
+    // 占位字（这里是透明的）跟打的字一个字号。别处给它的 0.85em 算出来不是整数
     expect(rule('.compact-chat-surface-shell > .compact-chat-surface-frame .composer-input::placeholder')).toMatch(/font-size:\s*1em !important;/);
-    const propsButton = css.match(/\.compact-input-tool-drawer \.avatar-tool-quickbar \.composer-icon-button,\s*\.compact-input-tool-drawer \.avatar-tool-quickbar-edit\s*\{([^}]*)\}/)?.[1] ?? '';
-    expect(propsButton).toMatch(/font-size:\s*inherit;/);
   });
 
   it('opens compact avatar tool manager near the edit button and supports header dragging', async () => {
@@ -5846,18 +5866,10 @@ describe('App', () => {
     Object.defineProperty(window, 'innerHeight', { configurable: true, value: 768 });
 
     try {
-      const { container } = render(<App chatSurfaceMode="compact" compactChatState="input" />);
+      render(<App chatSurfaceMode="compact" compactChatState="input" />);
 
       await openCompactInputTools();
-      fireEvent.click(screen.getByRole('button', { name: 'Avatar tools' }));
-
-      const editButton = container.querySelector('.avatar-tool-quickbar-edit') as HTMLButtonElement;
-      expect(editButton).not.toBeNull();
-      expect(editButton.querySelectorAll('img')).toHaveLength(1);
-      expect(editButton.querySelector('img')).toHaveAttribute(
-        'src',
-        '/static/assets/avatar-tools/ui/edit.png',
-      );
+      const editButton = enterArrange();
       Object.defineProperty(editButton, 'getBoundingClientRect', {
         configurable: true,
         value: () => ({
@@ -5881,12 +5893,11 @@ describe('App', () => {
         '--avatar-tool-manager-left': '286px',
         '--avatar-tool-manager-top': '12px',
       });
-      expect(dialog.querySelectorAll('.avatar-tool-manager-slot')).toHaveLength(3);
-      const hammerImage = dialog.querySelector('[data-avatar-tool-id="hammer"] .avatar-tool-manager-tool-image');
-      expect(hammerImage).toHaveStyle({
-        transform: 'scale(1.38) translate(-14%, 10%)',
-        transformOrigin: 'center center',
-      });
+      // 摆哪几个在条上直接整理：这里没有槽位、不列内置道具、没有「保存」，只剩改自己做的和新做一个
+      expect(dialog.querySelectorAll('.avatar-tool-manager-slot')).toHaveLength(0);
+      expect(dialog.querySelector('[data-avatar-tool-library-id]')).toBeNull();
+      expect(screen.queryByRole('button', { name: 'Save changes' })).toBeNull();
+      expect(dialog.querySelector('[data-avatar-tool-create]')).not.toBeNull();
 
       const header = dialog.querySelector('.avatar-tool-manager-header') as HTMLElement;
       expect(header).not.toBeNull();
@@ -6067,7 +6078,44 @@ describe('App', () => {
     },
   );
 
-  it('lets Compact equip and select rps while preserving the three-slot limit', async () => {
+  it('hangs up translate for people who left it on, and keeps it there after it is switched off', async () => {
+    const { rerender } = renderInputApp({ chatSurfaceMode: 'compact', translateEnabled: true });
+    await openCompactInputTools();
+    expect(shownToolIds()).toEqual(['screenshot', 'import', 'jukebox', 'galgame', 'lollipop', 'fist', 'translate']);
+    rerender(<App chatSurfaceMode="compact" compactChatState="input" translateEnabled={false} />);
+    // 在手底下关掉的：那一颗不跟着没了，还能再打开
+    expect(shownToolIds()).toContain('translate');
+    // 没动过手就不写盘：以后默认换了，没摆过的人跟着换
+    expect(readToolbar()).toBeNull();
+  });
+
+  it('does not push translate back on people who arranged their own buttons without it', async () => {
+    seedToolbar(['screenshot', 'fist']);
+    renderInputApp({ chatSurfaceMode: 'compact', translateEnabled: true });
+    await openCompactInputTools();
+    expect(shownToolIds()).toEqual(['screenshot', 'fist']);
+  });
+
+  it('switches a tool off when it is taken off the bar while on', async () => {
+    seedToolbar(['screenshot', 'translate', 'galgame', 'fist']);
+    const onTranslateToggle = vi.fn();
+    const onGalgameModeToggle = vi.fn();
+    const { container } = renderInputApp({
+      chatSurfaceMode: 'compact', translateEnabled: true, galgameModeEnabled: false, onTranslateToggle, onGalgameModeToggle,
+    });
+    await openCompactInputTools();
+    enterArrange();
+    const translate = container.querySelector('.compact-input-tool-drawer [data-compact-tool-id="translate"]') as HTMLButtonElement;
+    fireEvent.keyDown(translate, { key: 'Delete' });
+    expect(onTranslateToggle).toHaveBeenCalledTimes(1);
+    const galgame = container.querySelector('.compact-input-tool-drawer [data-compact-tool-id="galgame"]') as HTMLButtonElement;
+    fireEvent.keyDown(galgame, { key: 'Delete' });
+    // 本来就关着的不去碰
+    expect(onGalgameModeToggle).not.toHaveBeenCalled();
+    expect(readToolbar()).toEqual(['screenshot', 'fist']);
+  });
+
+  it('lets Compact put up rps from the tray and pick it up', async () => {
     const onAvatarToolStateChange = vi.fn();
     const { container } = render(
       <App
@@ -6078,33 +6126,21 @@ describe('App', () => {
     );
 
     await openCompactInputTools();
-    fireEvent.click(screen.getByRole('button', { name: 'Avatar tools' }));
-    fireEvent.click(container.querySelector('.avatar-tool-quickbar-edit') as HTMLButtonElement);
+    expect(shownToolIds()).toEqual(['screenshot', 'import', 'jukebox', 'galgame', 'lollipop', 'fist']);
+    enterArrange();
+    fireEvent.click(screen.getByRole('button', { name: 'Put up 猜拳' }));
+    expect(shownToolIds()).toEqual(['screenshot', 'import', 'jukebox', 'galgame', 'lollipop', 'fist', 'rps']);
+    expect(readToolbar()).toEqual(['screenshot', 'import', 'jukebox', 'galgame', 'lollipop', 'fist', 'rps']);
 
-    const dialog = screen.getByRole('dialog', { name: 'Manage tools' });
-    expect(dialog.querySelector('[data-avatar-tool-library-id="rps"]')).not.toBeNull();
-    fireEvent.click(dialog.querySelector('.avatar-tool-manager-remove') as HTMLButtonElement);
-    fireEvent.click(dialog.querySelector('[data-avatar-tool-library-id="rps"]') as HTMLButtonElement);
-    fireEvent.click(dialog.querySelector('.avatar-tool-manager-action.primary') as HTMLButtonElement);
-
-    const quickbarButtons = container.querySelectorAll('.avatar-tool-quickbar-button');
-    expect(quickbarButtons).toHaveLength(3);
-    const rpsButton = container.querySelector('[data-avatar-tool-id="rps"]') as HTMLButtonElement;
-    expect(rpsButton).not.toBeNull();
+    // 整理时点一下是拿掉，不会拿起来；退出整理以后才是拿起来
+    expect(onAvatarToolStateChange).not.toHaveBeenCalledWith(expect.objectContaining({ active: true }));
+    fireEvent.click(screen.getByRole('button', { name: 'Done' }));
     fireEvent.click(container.querySelector('[data-avatar-tool-id="rps"]') as HTMLButtonElement);
     await waitFor(() => expect(onAvatarToolStateChange).toHaveBeenLastCalledWith(expect.objectContaining({
       active: true,
       toolId: 'rps',
     })));
-    expect(JSON.parse(window.localStorage.getItem(ACTIVE_AVATAR_TOOLS_STORAGE_KEY) || '[]')).toContain('rps');
-
-    // 取消道具：道具那一格角上的小叉（点「道具」本身是翻到道具那一排）
-    await openCompactInputTools();
-    fireEvent.click(screen.getByRole('button', { name: '取消道具' }));
-    await waitFor(() => expect(onAvatarToolStateChange).toHaveBeenLastCalledWith(expect.objectContaining({
-      active: false,
-      toolId: null,
-    })));
+    expect(container.querySelector('[data-avatar-tool-id="rps"]')).toHaveAttribute('aria-pressed', 'true');
   });
 
   it('keeps a temporarily unavailable local slot when the user saves without touching it', async () => {
@@ -6151,10 +6187,10 @@ describe('App', () => {
     }
   });
 
-  it('never rewrites Compact local slots from the best-effort catalog list', async () => {
+  it('never rewrites the hanging buttons from the best-effort catalog list', async () => {
     const localToolId = 'local-12345678-1234-4123-8123-123456789abc';
     const stored = JSON.stringify([localToolId, 'fist']);
-    window.localStorage.setItem(ACTIVE_AVATAR_TOOLS_STORAGE_KEY, stored);
+    window.localStorage.setItem(COMPACT_TOOLBAR_STORAGE_KEY, stored);
     let listCount = 0;
     const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
       if (String(input).endsWith(`/api/avatar-tools/${localToolId}`)) {
@@ -6190,7 +6226,7 @@ describe('App', () => {
     try {
       const { container } = render(<App chatSurfaceMode="compact" compactChatState="input" />);
       await waitFor(() => expect(listCount).toBe(1));
-      expect(window.localStorage.getItem(ACTIVE_AVATAR_TOOLS_STORAGE_KEY)).toBe(stored);
+      expect(window.localStorage.getItem(COMPACT_TOOLBAR_STORAGE_KEY)).toBe(stored);
 
       act(() => window.dispatchEvent(new Event('focus')));
       await waitFor(() => expect(listCount).toBe(2));
@@ -6198,26 +6234,25 @@ describe('App', () => {
         String(input).endsWith(`/api/avatar-tools/${localToolId}`)
       ))).toBe(true));
 
-      // 加载成功后内存里不再渲染这个槽位……
+      // 加载成功后不再画这一颗……
       await openCompactInputTools();
-      fireEvent.click(screen.getByRole('button', { name: 'Avatar tools' }));
       await waitFor(() => expect(
         container.querySelector(`[data-avatar-tool-id="${localToolId}"]`),
       ).toBeNull());
-      // ……对照：内置道具照常渲染，否则上面那条只是「快捷栏根本没画」的假绿。
+      // ……对照：内置道具照常渲染，否则上面那条只是「那一串根本没画」的假绿。
       expect(Array.from(container.querySelectorAll<HTMLElement>('[data-avatar-tool-id]'))
         .map(button => button.dataset.avatarToolId)).toEqual(['fist']);
 
       // localStorage 不回写：list_items 会跳过校验失败的道具，「不在列表里」
       // ≠「道具不存在」。详情明确是 record_invalid 而非 tool_not_found，不能
-      // 永久抹掉用户的槽位。
-      expect(window.localStorage.getItem(ACTIVE_AVATAR_TOOLS_STORAGE_KEY)).toBe(stored);
+      // 永久抹掉用户摆上去的。
+      expect(window.localStorage.getItem(COMPACT_TOOLBAR_STORAGE_KEY)).toBe(stored);
     } finally {
       vi.unstubAllGlobals();
     }
   });
 
-  it('clears a restored Compact slot only after detail proves the tool was deleted', async () => {
+  it('forgets a hanging local tool only after detail proves the tool was deleted', async () => {
     const localToolId = 'local-12345678-1234-4123-8123-123456789abc';
     const stored = JSON.stringify([localToolId, 'fist']);
     const limits = {
@@ -6248,15 +6283,16 @@ describe('App', () => {
         headers: { 'Content-Type': 'application/json' },
       });
     });
+    window.localStorage.setItem(COMPACT_TOOLBAR_STORAGE_KEY, stored);
+    // 没摆过之前它是从以前的快捷道具来的：那边也摘掉，免得每次打开都去核对一遍
     window.localStorage.setItem(ACTIVE_AVATAR_TOOLS_STORAGE_KEY, stored);
     vi.stubGlobal('fetch', fetchMock);
 
     try {
       render(<App chatSurfaceMode="compact" compactChatState="input" />);
 
-      await waitFor(() => expect(
-        JSON.parse(window.localStorage.getItem(ACTIVE_AVATAR_TOOLS_STORAGE_KEY) || '[]'),
-      ).toEqual(['fist']));
+      await waitFor(() => expect(readToolbar()).toEqual(['fist']));
+      expect(JSON.parse(window.localStorage.getItem(ACTIVE_AVATAR_TOOLS_STORAGE_KEY) || '[]')).toEqual(['fist']);
       expect(fetchMock.mock.calls.some(([input]) => (
         String(input).endsWith(`/api/avatar-tools/${localToolId}`)
       ))).toBe(true);
@@ -6265,7 +6301,7 @@ describe('App', () => {
     }
   });
 
-  it('deletes an equipped local tool from Compact and clears its saved slot', async () => {
+  it('deletes a hanging local tool from Compact and takes it off the bar', async () => {
     const localToolId = 'local-12345678-1234-4123-8123-123456789abc';
     const localItem = {
       id: localToolId,
@@ -6334,7 +6370,7 @@ describe('App', () => {
     vi.stubGlobal('fetch', fetchMock);
 
     try {
-      const { container } = render(
+      render(
         <App
           chatSurfaceMode="compact"
           compactChatState="input"
@@ -6343,31 +6379,33 @@ describe('App', () => {
       );
       await waitFor(() => expect(fetchMock).toHaveBeenCalled());
       await openCompactInputTools();
-      fireEvent.click(screen.getByRole('button', { name: 'Avatar tools' }));
-      fireEvent.click(await screen.findByRole('button', { name: 'Feather' }));
+      // 以前自己挑过快捷道具的人：他挑的那一个换掉默认的两个
+      const feather = await screen.findByRole('button', { name: 'Feather' });
+      expect(shownToolIds()).toEqual(['screenshot', 'import', 'jukebox', 'galgame', localToolId]);
+      // 自己做的道具没有线描图标，用它自己的图
+      expect(feather.querySelector('.compact-tool-photo img')).toHaveAttribute('src', expect.stringContaining(localItem.defaultUrl));
+      fireEvent.click(feather);
       await waitFor(() => expect(onAvatarToolStateChange).toHaveBeenLastCalledWith(expect.objectContaining({
         active: true,
         toolId: localToolId,
       })));
 
-      // 先用道具那一格角上的小叉退出正在用的道具，再翻到道具那一排打开管理
-      await openCompactInputTools();
-      fireEvent.click(screen.getByRole('button', { name: '取消道具' }));
+      // 进整理就放下手上的道具
+      const manage = enterArrange();
       await waitFor(() => expect(onAvatarToolStateChange).toHaveBeenLastCalledWith(expect.objectContaining({
         active: false,
         toolId: null,
       })));
-      await openCompactInputTools();
-      fireEvent.click(screen.getByRole('button', { name: 'Avatar tools' }));
-      fireEvent.click(container.querySelector('.avatar-tool-quickbar-edit') as HTMLButtonElement);
+      fireEvent.click(manage);
       await screen.findByRole('dialog', { name: 'Manage tools' });
       fireEvent.click(screen.getByRole('button', { name: 'Edit Feather' }));
       await screen.findByRole('dialog', { name: 'Edit custom tool' });
       fireEvent.click(screen.getByRole('button', { name: 'Delete tool' }));
 
       await screen.findByRole('dialog', { name: 'Manage tools' });
-      await waitFor(() => expect(document.querySelector(`[data-avatar-tool-library-id="${localToolId}"]`)).toBeNull());
+      await waitFor(() => expect(document.querySelector(`[data-avatar-tool-edit-id="${localToolId}"]`)).toBeNull());
       await waitFor(() => expect(window.localStorage.getItem(ACTIVE_AVATAR_TOOLS_STORAGE_KEY)).toBe('[]'));
+      expect(shownToolIds()).toEqual(['screenshot', 'import', 'jukebox', 'galgame']);
       expect(fetchMock.mock.calls.some(([, init]) => init?.method === 'DELETE')).toBe(true);
       expect(confirm).toHaveBeenCalledTimes(1);
     } finally {
@@ -6400,13 +6438,10 @@ describe('App', () => {
     };
 
     try {
-      const { container } = render(<App chatSurfaceMode="compact" compactChatState="input" />);
+      render(<App chatSurfaceMode="compact" compactChatState="input" />);
 
       await openCompactInputTools();
-      fireEvent.click(screen.getByRole('button', { name: 'Avatar tools' }));
-
-      const editButton = container.querySelector('.avatar-tool-quickbar-edit') as HTMLButtonElement;
-      expect(editButton).not.toBeNull();
+      const editButton = enterArrange();
       Object.defineProperty(editButton, 'getBoundingClientRect', {
         configurable: true,
         value: () => ({
@@ -6468,27 +6503,14 @@ describe('App', () => {
     }
   });
 
-  it('adds the React chat asset version to compact avatar tool images when provided by the host template', async () => {
+  it('adds the React chat asset version to avatar tool images when provided by the host template', async () => {
     window.__NEKO_REACT_CHAT_ASSET_VERSION__ = 'asset 1';
-    const { container } = render(<App chatSurfaceMode="compact" compactChatState="input" />);
+    const { container } = render(<App chatSurfaceMode="full" />);
 
-    await openCompactInputTools();
-    fireEvent.click(screen.getByRole('button', { name: 'Avatar tools' }));
-
-    const editButton = container.querySelector('.avatar-tool-quickbar-edit') as HTMLButtonElement;
-    const editImage = editButton?.querySelector('img');
-    const quickbarImage = container.querySelector('.avatar-tool-quickbar-image') as HTMLImageElement;
-    expect(editButton).not.toBeNull();
-    expect(editImage).toHaveAttribute(
-      'src',
-      '/static/assets/avatar-tools/ui/edit.png?v=asset%201',
-    );
-    expect(quickbarImage).toHaveAttribute(
-      'src',
-      '/static/assets/avatar-tools/lollipop/primary-icon.png?v=asset%201',
-    );
-
-    fireEvent.click(editButton);
+    fireEvent.click(screen.getByRole('button', { name: 'Emoji' }));
+    const quickImage = container.querySelector('#composer-tool-popover [data-avatar-tool-id="lollipop"] img') as HTMLImageElement;
+    expect(quickImage).toHaveAttribute('src', '/static/assets/avatar-tools/lollipop/primary-icon.png?v=asset%201');
+    fireEvent.click(screen.getByRole('button', { name: 'Edit quick tools' }));
     const dialog = await screen.findByRole('dialog', { name: 'Manage tools' });
     const managerImage = dialog.querySelector('.avatar-tool-manager-tool-image') as HTMLImageElement;
     expect(managerImage).toHaveAttribute(
@@ -6499,13 +6521,10 @@ describe('App', () => {
 
   it('temporarily restores body pointer events while the avatar tool manager is open', async () => {
     document.body.style.pointerEvents = 'none';
-    const { container } = render(<App chatSurfaceMode="compact" compactChatState="input" />);
+    render(<App chatSurfaceMode="compact" compactChatState="input" />);
 
     await openCompactInputTools();
-    fireEvent.click(screen.getByRole('button', { name: 'Avatar tools' }));
-
-    const editButton = container.querySelector('.avatar-tool-quickbar-edit') as HTMLButtonElement;
-    expect(editButton).not.toBeNull();
+    const editButton = enterArrange();
     fireEvent.click(editButton);
 
     expect(await screen.findByRole('dialog', { name: 'Manage tools' })).toBeInTheDocument();
@@ -6519,27 +6538,25 @@ describe('App', () => {
   });
 
   it('keeps avatar tool manager focus trapped and restores focus to the edit button on close', async () => {
-    const { container } = render(<App chatSurfaceMode="compact" compactChatState="input" />);
+    render(<App chatSurfaceMode="compact" compactChatState="input" />);
 
     await openCompactInputTools();
-    fireEvent.click(screen.getByRole('button', { name: 'Avatar tools' }));
-
-    const editButton = container.querySelector('.avatar-tool-quickbar-edit') as HTMLButtonElement;
-    expect(editButton).not.toBeNull();
+    const editButton = enterArrange();
     act(() => editButton.focus());
     expect(editButton).toHaveFocus();
     fireEvent.click(editButton);
 
     const dialog = await screen.findByRole('dialog', { name: 'Manage tools' });
     const closeButton = screen.getByRole('button', { name: 'Close' });
-    const saveButton = screen.getByRole('button', { name: 'Save changes' });
+    // 这里的道具列表读不到（fetch 没有桩），「新做一个」点不了，能走到的只有关闭：焦点留在弹窗里，不跑到条上去
+    expect(dialog.querySelector('[data-avatar-tool-create]')).toBeDisabled();
 
     await waitFor(() => {
       expect(closeButton).toHaveFocus();
     });
 
     fireEvent.keyDown(dialog, { key: 'Tab', shiftKey: true });
-    expect(saveButton).toHaveFocus();
+    expect(closeButton).toHaveFocus();
 
     fireEvent.keyDown(dialog, { key: 'Tab' });
     expect(closeButton).toHaveFocus();
@@ -6553,13 +6570,10 @@ describe('App', () => {
   });
 
   it('clears avatar tool manager state when compact surface closes', async () => {
-    const { container, rerender } = render(<App chatSurfaceMode="compact" compactChatState="input" />);
+    const { rerender } = render(<App chatSurfaceMode="compact" compactChatState="input" />);
 
     await openCompactInputTools();
-    fireEvent.click(screen.getByRole('button', { name: 'Avatar tools' }));
-
-    const editButton = container.querySelector('.avatar-tool-quickbar-edit') as HTMLButtonElement;
-    expect(editButton).not.toBeNull();
+    const editButton = enterArrange();
     fireEvent.click(editButton);
     expect(await screen.findByRole('dialog', { name: 'Manage tools' })).toBeInTheDocument();
 
@@ -6572,24 +6586,21 @@ describe('App', () => {
     expect(screen.queryByRole('dialog', { name: 'Manage tools' })).toBeNull();
   });
 
-  it('keeps the compact props page open after the pointer leaves the tool toggle', async () => {
+  it('keeps the hanging buttons out after the pointer leaves the toggle and through presses elsewhere on the bar', async () => {
     const { container } = render(<App chatSurfaceMode="compact" compactChatState="input" />);
 
     const actionButton = container.querySelector('.compact-input-tool-toggle') as HTMLButtonElement;
     expect(actionButton).not.toBeNull();
     await openCompactInputTools();
-    fireEvent.click(screen.getByRole('button', { name: 'Avatar tools' }));
 
     const drawer = container.querySelector('.compact-input-tool-drawer');
     expect(drawer).toHaveAttribute('data-compact-input-tool-drawer-open', 'true');
-    expect(drawer).toHaveAttribute('data-compact-input-tool-drawer-page', 'props');
-    expect(container.querySelector('#composer-avatar-tool-quickbar')).not.toBeNull();
+    expect(shownToolIds()).toContain('lollipop');
 
     fireEvent.pointerLeave(actionButton, { clientX: 96, clientY: 96, pointerType: 'mouse' });
     expect(drawer).toHaveAttribute('data-compact-input-tool-drawer-open', 'true');
-    expect(drawer).toHaveAttribute('data-compact-input-tool-drawer-page', 'props');
 
-    // 抽屉是聊天条的一部分：在条里别处按下不收；返回的小箭头翻回工具那一排
+    // 这一串是聊天条的一部分：在条里别处按下不收
     fireEvent.pointerDown(screen.getByPlaceholderText('Type a message...'), {
       pointerId: 13,
       button: 0,
@@ -6597,66 +6608,120 @@ describe('App', () => {
       pointerType: 'mouse',
     });
     expect(drawer).toHaveAttribute('data-compact-input-tool-drawer-open', 'true');
-    fireEvent.click(screen.getByRole('button', { name: 'Back to tools' }));
-    expect(drawer).toHaveAttribute('data-compact-input-tool-drawer-page', 'tools');
-    expect(drawer).toHaveAttribute('data-compact-input-tool-drawer-open', 'true');
   });
 
-  it('opens compact drawer when an external avatar tool menu request arrives during tutorial lock', async () => {
-    const { container, rerender } = render(
-      <App
-        chatSurfaceMode="compact"
-        compactChatState="input"
-        composerDisabled
-      />,
+  it('hangs up what the daily guide points at, even while the tutorial locks the input, and never saves it', async () => {
+    // 用户把引导要指的几个都拿掉了
+    seedToolbar(['translate', 'export', 'rps']);
+    const daily = (props: Partial<Parameters<typeof App>[0]>) => (
+      <App chatSurfaceMode="compact" compactChatState="input" composerDisabled {...props} />
     );
+    const { container, rerender } = render(daily({}));
+    const drawer = container.querySelector('.compact-input-tool-drawer') as HTMLElement;
+    expect(drawer).toHaveAttribute('data-compact-input-tool-drawer-open', 'false');
 
-    expect(container.querySelector('.compact-input-tool-drawer')).toHaveAttribute(
-      'data-compact-input-tool-drawer-open',
-      'false',
-    );
-    expect(container.querySelector('.compact-input-tool-drawer')).toHaveAttribute(
-      'data-compact-input-tool-drawer-page',
-      'tools',
-    );
-
-    rerender(
-      <App
-        chatSurfaceMode="compact"
-        compactChatState="input"
-        composerDisabled
-        avatarToolMenuOpenRequest={{
-          id: 'avatar-tools-open-1',
-          open: true,
-          reason: 'avatar-floating-guide-open-avatar-tool-menu',
-        }}
-      />,
-    );
-
-    await waitFor(() => {
-      const drawer = container.querySelector('.compact-input-tool-drawer');
-      expect(drawer).toHaveAttribute('data-compact-input-tool-drawer-open', 'true');
-      expect(drawer).toHaveAttribute('data-compact-input-tool-drawer-page', 'props');
-      expect(
-        container.querySelectorAll('#composer-tool-popover-compact .composer-icon-button[data-avatar-tool-id]'),
-      ).toHaveLength(3);
-    });
-
-    // 收起道具页的请求：翻回工具那一排，抽屉还开着（引导第二天从道具讲到选项模式靠这个）
-    rerender(
-      <App
-        chatSurfaceMode="compact"
-        compactChatState="input"
-        avatarToolMenuOpenRequest={{
-          id: 'avatar-tools-close-1',
-          open: false,
-          reason: 'avatar-floating-guide-close-avatar-tool-menu',
-        }}
-      />,
-    );
-    const drawer = container.querySelector('.compact-input-tool-drawer');
-    expect(drawer).toHaveAttribute('data-compact-input-tool-drawer-page', 'tools');
+    rerender(daily({
+      compactToolFanOpenRequest: { id: 'fan-open-1', open: true, reason: 'avatar-floating-guide-open-tool-fan' },
+    }));
     expect(drawer).toHaveAttribute('data-compact-input-tool-drawer-open', 'true');
+    expect(shownToolIds()).toEqual(['translate', 'export', 'rps', 'galgame', 'lollipop', 'fist', 'hammer']);
+    // 引导按这几个名字找
+    for (const id of ['lollipop', 'fist', 'hammer']) {
+      expect(drawer.querySelector(`.compact-input-tool-item-avatar[data-avatar-tool-id="${id}"]`)).not.toBeNull();
+    }
+    expect(drawer.querySelector('.compact-input-tool-item-galgame')).not.toBeNull();
+
+    // 「打开道具」「收起道具」：这一串一直开着，引导从道具接着讲到灵感
+    rerender(daily({
+      avatarToolMenuOpenRequest: { id: 'props-open-1', open: true, reason: 'avatar-floating-guide-open-avatar-tool-menu' },
+    }));
+    rerender(daily({
+      avatarToolMenuOpenRequest: { id: 'props-close-1', open: false, reason: 'avatar-floating-guide-close-avatar-tool-menu' },
+    }));
+    expect(drawer).toHaveAttribute('data-compact-input-tool-drawer-open', 'true');
+    expect(shownToolIds()).toContain('galgame');
+    // 引导期间不给整理
+    expect(screen.getByRole('button', { name: 'Arrange' })).toBeDisabled();
+
+    // 引导收起来：用户存的那一串没动过，再打开就是他自己的
+    rerender(daily({
+      composerDisabled: false,
+      compactToolFanOpenRequest: { id: 'fan-close-1', open: false, reason: 'avatar-floating-guide-close-tool-fan' },
+    }));
+    expect(drawer).toHaveAttribute('data-compact-input-tool-drawer-open', 'false');
+    expect(readToolbar()).toEqual(['translate', 'export', 'rps']);
+    // 不用等收起的动画播完
+    expect(container.querySelector('.compact-tool-hang')).toHaveAttribute('data-hang-phase', 'closing');
+    expect(shownToolIds()).toContain('galgame');
+    fireEvent.click(screen.getByRole('button', { name: '更多工具' }));
+    expect(shownToolIds()).toEqual(['translate', 'export', 'rps']);
+    expect(screen.getByRole('button', { name: 'Arrange' })).toBeEnabled();
+  });
+
+  it('stops arranging when a guide opens the props, so nothing the guide put up can be saved', () => {
+    seedToolbar(['translate', 'export', 'rps']);
+    const { container, rerender } = render(<App chatSurfaceMode="compact" compactChatState="input" />);
+    fireEvent.click(screen.getByRole('button', { name: '更多工具' }));
+    enterArrange();
+    const shell = container.querySelector('.compact-chat-surface-shell')!;
+    expect(shell).toHaveAttribute('data-compact-tool-editing', 'true');
+    rerender(
+      <App
+        chatSurfaceMode="compact"
+        compactChatState="input"
+        avatarToolMenuOpenRequest={{ id: 'props-open-2', open: true, reason: 'avatar-floating-guide-open-avatar-tool-menu' }}
+      />,
+    );
+    expect(shownToolIds()).toContain('hammer');
+    expect(shell).not.toHaveAttribute('data-compact-tool-editing');
+    fireEvent.keyDown(getCompactToolDrawer()!.querySelector('[data-compact-tool-id="translate"]')!, { key: 'Delete' });
+    expect(readToolbar()).toEqual(['translate', 'export', 'rps']);
+  });
+
+  it('takes the hidden text box out of the tab order while arranging', () => {
+    const { container } = render(<App chatSurfaceMode="compact" compactChatState="input" />);
+    const input = container.querySelector('.composer-input')!;
+    fireEvent.click(screen.getByRole('button', { name: '更多工具' }));
+    expect(input).not.toHaveAttribute('inert');
+    enterArrange();
+    expect(input).toHaveAttribute('inert');
+    expect(container.querySelector('.compact-chat-speech')).toHaveAttribute('inert');
+    // 「完成」和附件那一层照常能用
+    const done = screen.getByRole('button', { name: 'Done' });
+    expect(done.closest('[inert]')).toBeNull();
+    expect(container.querySelector('.compact-chat-surface-clip')).not.toHaveAttribute('inert');
+    fireEvent.click(done);
+    expect(input).not.toHaveAttribute('inert');
+    expect(container.querySelector('.compact-chat-speech')).not.toHaveAttribute('inert');
+  });
+
+  it('hangs up the one the click guide is teaching and gives the own buttons back when it ends', async () => {
+    seedToolbar(['rps']);
+    const guide = (reason: string, open = true) => (
+      <App
+        chatSurfaceMode="compact"
+        compactChatState="input"
+        compactToolFanOpenRequest={{ id: `fan-${reason}-${open}`, open, reason }}
+      />
+    );
+    const { container, rerender } = render(<App chatSurfaceMode="compact" compactChatState="input" />);
+    for (const tool of ['screenshot', 'avatar', 'translate', 'jukebox', 'import', 'export', 'galgame']) {
+      rerender(guide(`click-guide:${tool}`));
+      expect(container.querySelector(`.compact-input-tool-drawer .compact-input-tool-item-${tool}`)).not.toBeNull();
+    }
+    // 引导结束、它来之前这一串本来就开着：留着开，换回用户自己的
+    rerender(guide('click-guide-end'));
+    expect(container.querySelector('.compact-input-tool-drawer')).toHaveAttribute('data-compact-input-tool-drawer-open', 'true');
+    expect(shownToolIds()).toEqual(['rps']);
+    expect(readToolbar()).toEqual(['rps']);
+
+    // 引导讲到一半就收起来（跳过、关掉）：自己再点开，看到的是自己的那一串
+    rerender(guide('click-guide:translate'));
+    expect(shownToolIds()).toContain('translate');
+    rerender(guide('click-guide', false));
+    await waitFor(() => expect(shownToolIds()).toEqual([]));
+    fireEvent.click(screen.getByRole('button', { name: '更多工具' }));
+    expect(shownToolIds()).toEqual(['rps']);
   });
 
   it('does not open the compact tool drawer on hover (click only)', () => {
@@ -6695,41 +6760,16 @@ describe('App', () => {
     expect(drawer).toHaveAttribute('data-compact-input-tool-drawer-open', 'true');
   });
 
-  it('keeps the compact tool drawer settling (no pointer clicks) until it finishes opening', async () => {
-    vi.useFakeTimers();
-    try {
-      render(<App chatSurfaceMode="compact" compactChatState="input" />);
-
-      const toggle = screen.getByRole('button', { name: '更多工具' });
-      fireEvent.pointerDown(toggle, { pointerId: 9, button: 0, buttons: 1, pointerType: 'mouse' });
-      fireEvent.pointerUp(toggle, { pointerId: 9, button: 0, pointerType: 'mouse' });
-      fireEvent.click(toggle);
-      const drawer = getCompactToolDrawer() as HTMLDivElement;
-
-      // 出来的路上不接点击：抽屉带 settling 标记，样式里这一段 pointer-events: none
-      expect(drawer).toHaveAttribute('data-compact-input-tool-drawer-open', 'true');
-      expect(drawer).toHaveAttribute('data-compact-input-tool-drawer-settling', 'true');
-      // 圆钮的 aria-controls 指得到抽屉
-      expect(drawer.id).toBe(toggle.getAttribute('aria-controls'));
-      expect(compactChatStyles).toMatch(
-        /\.compact-input-tool-drawer\[data-compact-input-tool-drawer-settling="true"\] \.compact-input-tool-slot[\s\S]*?\{\s*pointer-events: none !important;/,
-      );
-      // 宿主直接打开道具页时，道具那一页（返回、快捷栏）出来的路上也一样不接点击
-      expect(compactChatStyles).toMatch(
-        /\.compact-input-tool-drawer\[data-compact-input-tool-drawer-settling="true"\] \.compact-input-tool-drawer-page-props \*,[\s\S]*?\{\s*pointer-events: none !important;/,
-      );
-      // 格子里的按钮也压住：宿主给聊天条里所有元素写了 pointer-events: auto，只压格子的话按钮照样能点
-      expect(compactChatStyles).toMatch(
-        /\.compact-input-tool-drawer\[data-compact-input-tool-drawer-settling="true"\] \.compact-input-tool-slot \*,[\s\S]*?\{\s*pointer-events: none !important;/,
-      );
-
-      await act(async () => {
-        await vi.advanceTimersByTimeAsync(400);
-      });
-      expect(drawer).not.toHaveAttribute('data-compact-input-tool-drawer-settling');
-    } finally {
-      vi.useRealTimers();
-    }
+  it('lets the gaps between the hanging buttons be clicked through', () => {
+    // 首页宿主给上报区域里的所有元素写了 pointer-events: auto：外面那一层和里面的包装都要压回 none，只放开圆钮
+    const css = compactChatStyles.replace(/\/\*[\s\S]*?\*\//g, '');
+    const offRule = css.match(/\n\.compact-tool-hang \.compact-tool-hangers,[^{]*\{([^}]*)\}/);
+    expect(offRule?.[0]).toContain('.compact-tool-hang .compact-tool-hangers *,');
+    expect(offRule?.[1]).toMatch(/pointer-events: none !important;/);
+    const onRule = css.match(/\n\.compact-tool-hang:is\(\[data-hang-phase="opening"\], \[data-hang-phase="open"\]\) \.compact-tool-hangers \.compact-tool-orb,[^{]*\{([^}]*)\}/);
+    expect(onRule?.[1]).toMatch(/pointer-events: auto !important;/);
+    // 正在收起的那一段不在放开的名单里：手快再点不会点到正在退场的按钮
+    expect(onRule?.[0]).not.toContain('closing');
   });
 
   it('does not open compact input tools from focus alone', () => {
@@ -6747,6 +6787,7 @@ describe('App', () => {
   it('closes the drawer after a one-shot tool and keeps it open after a toggle tool', async () => {
     const onComposerImportImage = vi.fn();
     const onTranslateToggle = vi.fn();
+    seedToolbar(['translate', 'import']);
     render(
       <App
         chatSurfaceMode="compact"
@@ -6765,7 +6806,7 @@ describe('App', () => {
 
     fireEvent.click(document.body.querySelector('.compact-input-tool-item-import') as HTMLButtonElement);
     expect(onComposerImportImage).toHaveBeenCalledTimes(1);
-    // 一次性的工具点完抽屉收回
+    // 一次性的工具点完收回
     expect(drawer).toHaveAttribute('data-compact-input-tool-drawer-open', 'false');
   });
 
@@ -6781,6 +6822,7 @@ describe('App', () => {
       blocks: [{ type: 'text', text: 'Edge tools should be reachable.' }],
       status: 'sent',
     });
+    seedToolbar(['screenshot', 'import', 'jukebox', 'galgame', 'translate', 'export', 'lollipop']);
     const { container } = render(
       <App
         chatSurfaceMode="compact"
@@ -6793,10 +6835,10 @@ describe('App', () => {
 
     await openCompactInputTools();
     const drawer = getCompactToolDrawer() as HTMLDivElement;
-    // 七样工具一直全部摆着：没有槽位、没有藏起来要转出来的
+    // 摆着的一直全部露着，先后就是用户摆的先后，Tab 顺着走
     const cells = Array.from(drawer.querySelectorAll<HTMLButtonElement>('.compact-input-tool-cell'));
     expect(cells.map(cell => cell.getAttribute('data-compact-tool-id'))).toEqual([
-      'screenshot', 'avatar', 'translate', 'jukebox', 'import', 'export', 'galgame',
+      'screenshot', 'import', 'jukebox', 'galgame', 'translate', 'export', 'lollipop',
     ]);
     cells.forEach((cell) => {
       expect(cell).toHaveAttribute('tabindex', '0');
@@ -6859,13 +6901,15 @@ describe('App', () => {
     );
   });
 
-  it('keeps the drawer and attachments still relative to the anchor line while the glass grows', () => {
-    // 它们的 bottom 跟着正在过渡的 --compact-down 每帧算；bottom 自己再加过渡就会追着目标跑，抽屉落在玻璃外面晚三百多毫秒才出来
-    const drawerRule = compactChatStyles.match(/\n\.compact-input-tool-drawer\s*\{[\s\S]*?\n\}/)?.[0] ?? '';
+  it('keeps the hanging buttons and attachments still relative to the anchor line while the glass grows', () => {
+    // 它们的 bottom 跟着正在过渡的 --compact-down 每帧算；bottom 自己再加过渡就会追着目标跑，晚三百多毫秒才到位
+    const hangRule = compactChatStyles.match(/\n\.compact-tool-hang\s*\{[\s\S]*?\n\}/)?.[0] ?? '';
+    expect(hangRule).toContain('bottom: calc(var(--compact-down) - var(--compact-shell-down));');
+    expect(hangRule).not.toMatch(/transition/);
     const attachmentRule = compactChatStyles.match(
       /\n\.compact-chat-surface-frame \.composer-attachment-viewport\.composer-attachment-viewport-compact\s*\{[\s\S]*?\n\}/,
     )?.[0] ?? '';
-    for (const rule of [drawerRule, attachmentRule]) {
+    for (const rule of [attachmentRule]) {
       expect(rule).toContain('bottom: calc(var(--compact-down) + ');
       expect(rule).not.toMatch(/transition:[^;]*\bbottom\b/);
     }
@@ -7051,7 +7095,7 @@ describe('App', () => {
     const drawer = document.body.querySelector('.compact-input-tool-drawer') as HTMLDivElement;
     expect(drawer).toHaveAttribute('data-compact-input-tool-drawer-open', 'false');
 
-    // 「转几格」是轮盘时代让人看到某个工具的请求：抽屉里工具都摆着，当成「打开抽屉」
+    // 「转几格」是轮盘时代让人看到某个工具的请求：现在圆钮都摆着，当成「打开」
     rerender(
       <App
         chatSurfaceMode="compact"
@@ -7096,7 +7140,7 @@ describe('App', () => {
       <App chatSurfaceMode="compact" compactChatState="input" compactToolFanOpenRequest={compactToolFanOpenRequest} />,
     );
 
-    // 桌面壳（Niri）在鼠标移到圆钮上时发的「打开」：抽屉只能点开，这些不理
+    // 桌面壳（Niri）在鼠标移到圆钮上时发的「打开」：只能点开，这些不理
     for (const [index, reason] of [
       'desktop-compact-tool-toggle-pointerover',
       'desktop-compact-tool-toggle-pointermove',
@@ -7144,7 +7188,7 @@ describe('App', () => {
       act(() => {
         vi.advanceTimersByTime(400);
       });
-      // 抽屉开着时壳的点击请求：收起来（壳认不出抽屉开着，每次点击都报「打开」）
+      // 开着时壳的点击请求：收起来（壳认不出已经开着，每次点击都报「打开」）
       click('click-close');
       expect(drawer).toHaveAttribute('data-compact-input-tool-drawer-open', 'false');
     } finally {
@@ -7168,11 +7212,13 @@ describe('App', () => {
       } as DOMRect);
       fireEvent.click(screen.getByRole('button', { name: '更多工具' }));
       const drawer = getCompactToolDrawer() as HTMLElement;
-      // 窗口底边在屏幕 1054：工作区到 1080 时下方只剩 18px，放不下一行抽屉，整体往上长
+      // 窗口底边在屏幕 1054：工作区到 1080 时下方只剩 18px，放不下一排圆钮，往上挂
       expect(drawer).toHaveAttribute('data-compact-input-tool-drawer-direction', direction);
       expect(container.querySelector('.compact-chat-surface-shell')).toHaveAttribute('data-compact-grow-direction', direction);
+      // 圆钮挂在条外面：往哪边挂，玻璃都不跟着长
       const shellStyle = (container.querySelector('.compact-chat-surface-shell') as HTMLElement).style;
-      expect(shellStyle.getPropertyValue('--compact-down')).toBe(direction === 'down' ? `${56 + 12}px` : '0px');
+      expect(shellStyle.getPropertyValue('--compact-down')).toBe('0px');
+      expect(shellStyle.getPropertyValue('--compact-frame-h')).toBe('54px');
     } finally {
       desktop.restore();
     }
@@ -7261,7 +7307,6 @@ describe('App', () => {
     );
 
     await openCompactInputTools();
-    fireEvent.click(screen.getByRole('button', { name: 'Avatar tools' }));
     fireEvent.click(screen.getByRole('button', { name: '猫爪' }));
 
     await waitFor(() => {
@@ -7279,7 +7324,6 @@ describe('App', () => {
     const { container } = render(<App chatSurfaceMode="compact" compactChatState="input" />);
 
     await openCompactInputTools();
-    fireEvent.click(screen.getByRole('button', { name: 'Avatar tools' }));
     fireEvent.click(screen.getByRole('button', { name: '猫爪' }));
     await waitFor(() => expect(queryAvatarToolVisualOverlay()).not.toBeNull());
 
@@ -7744,7 +7788,7 @@ describe('App', () => {
       });
       expect(grabs).toHaveLength(1);
       expect(grabs[0]).toMatchObject({ clientX: 10, clientY: 10, screenX: 210, screenY: 210 });
-      // 拖动是移动整条：抽屉是条的一部分，跟着走，不收
+      // 拖动是移动整条：圆钮是条的一部分，跟着走，不收
       expect(drawer).toHaveAttribute('data-compact-input-tool-drawer-open', 'true');
       fireEvent.pointerUp(toggle, { pointerId: 9, clientX: 32, clientY: 16, pointerType: 'mouse' });
       // 拖完松手补发的 click 不算点了圆钮
@@ -7781,7 +7825,7 @@ describe('App', () => {
     expect(activeGalgameButton).toHaveAttribute('data-compact-tool-active', 'true');
     expect(activeGalgameButton).toHaveAttribute('aria-pressed', 'true');
 
-    // 收起抽屉以后，开关还开着：加号角上一个小圆点
+    // 收起来以后，开关还开着：加号角上一个小圆点
     fireEvent.click(screen.getByRole('button', { name: 'Hide tools' }));
     expect(drawer).toHaveAttribute('data-compact-input-tool-drawer-open', 'false');
     expect(document.body.querySelector('.compact-input-tool-plus')).toHaveAttribute('data-held', 'true');
@@ -7848,7 +7892,7 @@ describe('App', () => {
       fireEvent.pointerLeave(actionButton, { clientX: 96, clientY: 96, pointerType: 'mouse' });
       expect(drawer).toHaveAttribute('data-compact-input-tool-drawer-open', 'true');
 
-      // 抽屉是聊天条的一部分：点外面不收
+      // 圆钮是聊天条的一部分：点外面不收
       fireEvent.pointerDown(document.body, { pointerId: 13, button: 0, buttons: 1, pointerType: 'mouse' });
       expect(drawer).toHaveAttribute('data-compact-input-tool-drawer-open', 'true');
 
@@ -7873,7 +7917,7 @@ describe('App', () => {
     fireEvent.click(screen.getByRole('button', { name: '更多工具' }));
     fireEvent(window, new CustomEvent('neko:desktop-compact-pointer-outside'));
 
-    // 空着的输入态照旧收回（界面真的回到字幕态）；抽屉是聊天条的一部分，点外面不收
+    // 空着的输入态照旧收回（界面真的回到字幕态）；圆钮是聊天条的一部分，点外面不收
     expect(onCompactChatStateChange).toHaveBeenCalledWith('default');
     expect(container.querySelector('.app-shell')).toHaveAttribute('data-compact-chat-state', 'default');
     expect(document.body.querySelector('.compact-input-tool-drawer')).toHaveAttribute('data-compact-input-tool-drawer-open', 'true');
@@ -7912,7 +7956,7 @@ describe('App', () => {
     const input = screen.getByPlaceholderText('Type a message...');
     fireEvent.change(input, { target: { value: 'Test compact send' } });
 
-    // 打了字抽屉照样开着（先打字再加图也行）
+    // 打了字圆钮照样开着（先打字再加图也行）
     expect(document.body.querySelector('.compact-input-tool-drawer')).toHaveAttribute('data-compact-input-tool-drawer-open', 'true');
     const sendButton = screen.getByRole('button', { name: 'Send' });
     expect(sendButton).toBe(toolToggle);
@@ -7921,7 +7965,7 @@ describe('App', () => {
     expect(sendButton.querySelector('.compact-orb-paw')).not.toBeNull();
     // 「回车发送，Shift+回车换行」挪到了圆钮的悬停提示里
     expect(sendButton).toHaveAttribute('data-neko-tooltip', 'Type a message...');
-    // 加号没有消失：缩小挪到圆钮左边成为一颗小钮，抽屉开着时它是叉
+    // 加号没有消失：缩小挪到圆钮左边成为一颗小钮，圆钮放出来时它是叉
     const plus = document.body.querySelector('.compact-input-tool-plus') as HTMLButtonElement;
     expect(plus).toHaveAttribute('data-out', 'true');
     expect(plus).toHaveAttribute('data-open', 'true');
@@ -8052,7 +8096,7 @@ describe('App', () => {
       await act(async () => { await vi.advanceTimersByTimeAsync(800); });
       expect(onCompactChatStateChange).toHaveBeenCalledWith('default');
       expect(container.querySelector('.app-shell')).toHaveAttribute('data-compact-chat-state', 'default');
-      // 抽屉是聊天条的一部分：点外面不收（输入态照旧收回）
+      // 圆钮是聊天条的一部分：点外面不收（输入态照旧收回）
       expect(document.body.querySelector('.compact-input-tool-drawer')).toHaveAttribute('data-compact-input-tool-drawer-open', String(drawerOpen));
     } finally {
       layer.remove();
@@ -8587,8 +8631,7 @@ describe('App', () => {
       const { container } = renderInputApp({ onAvatarInteraction });
 
       await openCompactInputTools();
-      fireEvent.click(screen.getByRole('button', { name: 'Avatar tools' }));
-      fireEvent.click(screen.getByRole('button', { name: '猫爪' }));
+        fireEvent.click(screen.getByRole('button', { name: '猫爪' }));
 
       tapAvatarTool(190, 190);
 
@@ -8639,8 +8682,7 @@ describe('App', () => {
       renderInputApp({ onAvatarInteraction });
 
       await openCompactInputTools();
-      fireEvent.click(screen.getByRole('button', { name: 'Avatar tools' }));
-      fireEvent.click(screen.getByRole('button', { name: '棒棒糖' }));
+        fireEvent.click(screen.getByRole('button', { name: '棒棒糖' }));
 
       for (let index = 0; index < 6; index += 1) {
         tapAvatarTool(150, 150);
@@ -8708,8 +8750,7 @@ describe('App', () => {
       await act(async () => {
         await vi.advanceTimersByTimeAsync(240);
       });
-      fireEvent.click(screen.getByRole('button', { name: 'Avatar tools' }));
-      fireEvent.click(screen.getByRole('button', { name: '棒棒糖' }));
+        fireEvent.click(screen.getByRole('button', { name: '棒棒糖' }));
       fireEvent.pointerMove(window, { clientX: 150, clientY: 150 });
 
       await act(async () => {
@@ -8765,8 +8806,7 @@ describe('App', () => {
     try {
       renderInputApp({ onAvatarToolStateChange });
       await openCompactInputTools();
-      fireEvent.click(screen.getByRole('button', { name: 'Avatar tools' }));
-      fireEvent.click(screen.getByRole('button', { name: '棒棒糖' }));
+        fireEvent.click(screen.getByRole('button', { name: '棒棒糖' }));
       fireEvent.pointerMove(window, { clientX: 150, clientY: 150 });
 
       await waitFor(() => {
@@ -8838,8 +8878,7 @@ describe('App', () => {
       renderInputApp({ onAvatarInteraction });
 
       await openCompactInputTools();
-      fireEvent.click(screen.getByRole('button', { name: 'Avatar tools' }));
-      fireEvent.click(screen.getByRole('button', { name: '棒棒糖' }));
+        fireEvent.click(screen.getByRole('button', { name: '棒棒糖' }));
       tapAvatarTool(150, 150);
 
       expect(onAvatarInteraction).not.toHaveBeenCalled();
@@ -8854,146 +8893,95 @@ describe('App', () => {
     }
   });
 
-  it('selects and clears an avatar tool from the quickbar', async () => {
+  it('picks up a prop with one click, puts it down with the next, and holds only one at a time', async () => {
     renderInputApp();
 
     await openCompactInputTools();
-    fireEvent.click(screen.getByRole('button', { name: 'Avatar tools' }));
-
-    expect(screen.getByRole('group', { name: 'Avatar quick tools' })).toBeInTheDocument();
-
-    const lollipopButton = document.body.querySelector<HTMLButtonElement>('[data-avatar-tool-id="lollipop"]');
+    const lollipopButton = document.body.querySelector<HTMLButtonElement>('[data-avatar-tool-id="lollipop"]')!;
+    const fistButton = document.body.querySelector<HTMLButtonElement>('[data-avatar-tool-id="fist"]')!;
     expect(lollipopButton).not.toBeNull();
     expect(lollipopButton).toHaveAttribute('aria-pressed', 'false');
 
-    fireEvent.click(lollipopButton!);
-
+    fireEvent.click(lollipopButton);
     expect(queryAvatarToolVisualOverlay()).not.toBeNull();
-    // 选好了：道具那一排滑回工具那一排（道具页对读屏藏起来）
-    await waitFor(() => expect(screen.queryByRole('group', { name: 'Avatar quick tools' })).toBeNull());
-    expect(document.body.querySelector('.compact-input-tool-item-avatar')).toHaveAttribute('data-compact-tool-active', 'true');
+    expect(lollipopButton).toHaveAttribute('aria-pressed', 'true');
+    // 拿着道具时这一串不收（道具的效果在她身上，换一样、放下都还要用它）
+    expect(getCompactToolDrawer()).toHaveAttribute('data-compact-input-tool-drawer-open', 'true');
+    expect(document.body.querySelector('.compact-tool-hint')).toHaveTextContent('棒棒糖');
 
-    // 道具那一格角上的小叉：取消道具
-    fireEvent.click(screen.getByRole('button', { name: '取消道具' }));
+    // 点另一样就是换
+    fireEvent.click(fistButton);
+    expect(lollipopButton).toHaveAttribute('aria-pressed', 'false');
+    expect(fistButton).toHaveAttribute('aria-pressed', 'true');
 
+    fireEvent.click(fistButton);
     expect(queryAvatarToolVisualOverlay()).toBeNull();
-    expect(document.body.querySelector('.compact-input-tool-item-avatar')).toHaveAttribute('data-compact-tool-active', 'false');
+    expect(fistButton).toHaveAttribute('aria-pressed', 'false');
   });
 
-  it('keeps the edit button on the props page row when no quick tool is selected', () => {
-    // 抽屉高度按道具数 + 1（编辑）格算行数；空提示横跨整行会把「编辑」挤到算不进高度的第二行
-    const emptyRule = compactChatStyles.match(/\n\.compact-input-tool-drawer \.avatar-tool-quickbar-empty\s*\{[\s\S]*?\n\}/)?.[0] ?? '';
-    expect(emptyRule).toContain('grid-column: 1 / -2;');
-    expect(emptyRule).not.toContain('grid-column: 1 / -1;');
-  });
-
-  it('reports the props page buttons as hit regions so the desktop shell lets them be clicked', async () => {
+  it('puts the prop down on Esc first, then folds the buttons', async () => {
     renderInputApp();
     await openCompactInputTools();
-    fireEvent.click(screen.getByRole('button', { name: 'Avatar tools' }));
-    // 桌面端哪里能点靠上报的矩形：道具和「编辑」按钮都要带命中区域标记（返回钮本来就有）
-    const lollipop = document.body.querySelector<HTMLElement>('.compact-input-tool-drawer [data-avatar-tool-id="lollipop"]');
-    const edit = document.body.querySelector<HTMLElement>('.compact-input-tool-drawer .avatar-tool-quickbar-edit');
-    expect(lollipop).toHaveAttribute('data-compact-hit-region', 'true');
-    expect(lollipop).toHaveAttribute('data-compact-hit-region-id', 'input:prop:lollipop');
-    expect(edit).toHaveAttribute('data-compact-hit-region', 'true');
-    expect(edit).toHaveAttribute('data-compact-hit-region-id', 'input:prop:edit');
-  });
-
-  it('slides the drawer back to the tools page after selecting an avatar tool', async () => {
-    renderInputApp();
-
-    await openCompactInputTools();
-    fireEvent.click(screen.getByRole('button', { name: 'Avatar tools' }));
-    const drawer = document.body.querySelector<HTMLElement>('.compact-input-tool-drawer');
-    expect(drawer).toHaveAttribute('data-compact-input-tool-drawer-page', 'props');
-    fireEvent.click(screen.getByRole('button', { name: '棒棒糖' }));
-
-    expect(queryAvatarToolVisualOverlay()).not.toBeNull();
-    // 选一个，道具那一排滑回工具那一排；抽屉本身不收（道具的效果在她身上，不用先关抽屉）
-    await waitFor(() => expect(drawer).toHaveAttribute('data-compact-input-tool-drawer-page', 'tools'));
-    expect(drawer).toHaveAttribute('data-compact-input-tool-drawer-open', 'true');
-  });
-
-  it('does not let an old selection timer flip a re-opened props page back to tools', async () => {
-    renderInputApp();
-    await openCompactInputTools();
-    fireEvent.click(screen.getByRole('button', { name: 'Avatar tools' }));
-    const drawer = document.body.querySelector<HTMLElement>('.compact-input-tool-drawer');
-    const toggle = document.body.querySelector<HTMLElement>('.compact-input-tool-toggle') as HTMLElement;
-    vi.useFakeTimers();
-    try {
-      fireEvent.click(screen.getByRole('button', { name: '棒棒糖' }));
-      // 选好以后、回跳之前：收起抽屉，马上再打开、再进道具页
-      fireEvent.click(toggle);
-      await act(async () => { await vi.advanceTimersByTimeAsync(20); });
-      fireEvent.click(toggle);
-      await act(async () => { await vi.advanceTimersByTimeAsync(20); });
-      fireEvent.click(screen.getByRole('button', { name: 'Avatar tools' }));
-      expect(drawer).toHaveAttribute('data-compact-input-tool-drawer-page', 'props');
-      // 上一次那个回跳定时器到点了：新打开的道具页不能被翻回去
-      await act(async () => { await vi.advanceTimersByTimeAsync(400); });
-      expect(drawer).toHaveAttribute('data-compact-input-tool-drawer-open', 'true');
-      expect(drawer).toHaveAttribute('data-compact-input-tool-drawer-page', 'props');
-    } finally {
-      vi.useRealTimers();
-    }
-  });
-
-  it('does not let an old selection timer flip the props page back after leaving it with Escape and coming back', async () => {
-    renderInputApp();
-    await openCompactInputTools();
-    fireEvent.click(screen.getByRole('button', { name: 'Avatar tools' }));
-    const drawer = document.body.querySelector<HTMLElement>('.compact-input-tool-drawer');
-    vi.useFakeTimers();
-    try {
-      fireEvent.click(screen.getByRole('button', { name: '棒棒糖' }));
-      // 回跳之前按 Esc 回到工具页，马上又进道具页
-      fireEvent.keyDown(document, { key: 'Escape' });
-      await act(async () => { await vi.advanceTimersByTimeAsync(20); });
-      expect(drawer).toHaveAttribute('data-compact-input-tool-drawer-page', 'tools');
-      fireEvent.click(screen.getByRole('button', { name: 'Avatar tools' }));
-      expect(drawer).toHaveAttribute('data-compact-input-tool-drawer-page', 'props');
-      await act(async () => { await vi.advanceTimersByTimeAsync(400); });
-      expect(drawer).toHaveAttribute('data-compact-input-tool-drawer-page', 'props');
-    } finally {
-      vi.useRealTimers();
-    }
-  });
-
-  it('opens the props page from the props cell even while a tool is active, and clears it from the corner button', async () => {
-    renderInputApp();
-
-    await openCompactInputTools();
-    fireEvent.click(screen.getByRole('button', { name: 'Avatar tools' }));
-    const lollipopButton = document.body.querySelector<HTMLButtonElement>('[data-avatar-tool-id="lollipop"]');
-    expect(lollipopButton).not.toBeNull();
-    fireEvent.click(lollipopButton!);
+    fireEvent.click(document.body.querySelector('[data-avatar-tool-id="lollipop"]') as HTMLButtonElement);
     expect(queryAvatarToolVisualOverlay()).not.toBeNull();
 
-    const drawer = document.body.querySelector<HTMLElement>('.compact-input-tool-drawer');
-    await waitFor(() => expect(drawer).toHaveAttribute('data-compact-input-tool-drawer-page', 'tools'));
-    const avatarTool = drawer?.querySelector<HTMLElement>('.compact-input-tool-item-avatar');
-    expect(avatarTool).toHaveAttribute('data-compact-tool-active', 'true');
-    expect(avatarTool?.querySelector('.compact-input-tool-cell')).toHaveAttribute('aria-pressed', 'true');
-
-    // 点「道具」是翻页，不会把正在用的道具悄悄取消
-    fireEvent.click(screen.getByRole('button', { name: 'Avatar tools' }));
-    expect(drawer).toHaveAttribute('data-compact-input-tool-drawer-page', 'props');
-    expect(queryAvatarToolVisualOverlay()).not.toBeNull();
-
-    fireEvent.click(screen.getByRole('button', { name: 'Back to tools' }));
-    fireEvent.click(screen.getByRole('button', { name: '取消道具' }));
+    fireEvent.keyDown(document, { key: 'Escape' });
     expect(queryAvatarToolVisualOverlay()).toBeNull();
-    expect(avatarTool).toHaveAttribute('data-compact-tool-active', 'false');
-    expect(drawer).toHaveAttribute('data-compact-input-tool-drawer-open', 'true');
+    expect(getCompactToolDrawer()).toHaveAttribute('data-compact-input-tool-drawer-open', 'true');
+
+    fireEvent.keyDown(document, { key: 'Escape' });
+    expect(getCompactToolDrawer()).toHaveAttribute('data-compact-input-tool-drawer-open', 'false');
+  });
+
+  it('reports every button, the arrange button and the tray as hit regions so the desktop shell lets them be clicked', async () => {
+    renderInputApp();
+    const drawer = getCompactToolDrawer()!;
+    // 收着的时候什么都不报
+    expect(drawer).not.toHaveAttribute('data-compact-geometry-owner');
+    await openCompactInputTools();
+    const regions = () => Array.from(document.body.querySelectorAll('.compact-tool-hang [data-compact-hit-region="true"]'))
+      .map(element => element.getAttribute('data-compact-hit-region-id'));
+    expect(regions()).toEqual([
+      'input:tool:screenshot', 'input:tool:import', 'input:tool:jukebox', 'input:tool:galgame',
+      'input:tool:lollipop', 'input:tool:fist', 'input:tool-arrange',
+    ]);
+
+    enterArrange();
+    expect(regions()).toContain('input:tool-tray');
+    // 候选面板整块是一个区域，里面的格子不另报（自制道具最多 64 个，壳那边总数有上限）
+    const tray = document.body.querySelector('.compact-tool-tray')!;
+    expect(tray.querySelectorAll('[data-compact-hit-region]')).toHaveLength(0);
+    // 外面那一层只撑桌面窗口的大小
+    const float = tray.closest('.compact-tool-float')!;
+    expect(float).toHaveAttribute('data-compact-geometry-owner', 'surface');
+    expect(float).toHaveAttribute('data-compact-geometry-hit-scope', 'children');
+    expect(float).not.toHaveAttribute('data-compact-geometry-item');
+  });
+
+  it('keeps the prop in hand while the buttons are folded, shows a dot on the plus, and lights it again when reopened', async () => {
+    const { container } = renderInputApp();
+
+    await openCompactInputTools();
+    fireEvent.click(document.body.querySelector('[data-avatar-tool-id="lollipop"]') as HTMLButtonElement);
+    expect(queryAvatarToolVisualOverlay()).not.toBeNull();
+
+    fireEvent.click(container.querySelector('.compact-input-tool-toggle') as HTMLElement);
+    expect(getCompactToolDrawer()).toHaveAttribute('data-compact-input-tool-drawer-open', 'false');
+    expect(queryAvatarToolVisualOverlay()).not.toBeNull();
+    expect(container.querySelector('.compact-input-tool-plus')).toHaveAttribute('data-held', 'true');
+
+    await openCompactInputTools();
+    const lollipop = document.body.querySelector('[data-avatar-tool-id="lollipop"]') as HTMLButtonElement;
+    expect(lollipop).toHaveAttribute('aria-pressed', 'true');
+    expect(container.querySelector('.compact-input-tool-plus')).not.toHaveAttribute('data-held');
+    // 重新打开时是亮着的，但不重播「刚刚拿起来」那一下
+    expect(lollipop).not.toHaveClass('is-just-lit');
   });
 
   it('clears an active avatar tool when the tutorial interaction shield takes control', async () => {
     renderInputApp();
 
     await openCompactInputTools();
-    fireEvent.click(screen.getByRole('button', { name: 'Avatar tools' }));
     const fistButton = document.body.querySelector<HTMLButtonElement>('[data-avatar-tool-id="fist"]');
     expect(fistButton).not.toBeNull();
     fireEvent.click(fistButton!);
@@ -9007,6 +8995,7 @@ describe('App', () => {
   });
 
   it('emits avatar tool state changes for desktop hosts', async () => {
+    seedToolbar(['screenshot', 'hammer']);
     const onAvatarToolStateChange = vi.fn();
     const { rerender } = renderInputApp({ onAvatarToolStateChange });
 
@@ -9022,7 +9011,6 @@ describe('App', () => {
 
     onAvatarToolStateChange.mockClear();
     await openCompactInputTools();
-    fireEvent.click(screen.getByRole('button', { name: 'Avatar tools' }));
     fireEvent.click(screen.getByRole('button', { name: '锤子' }), {
       clientX: 240,
       clientY: 320,
@@ -9056,7 +9044,6 @@ describe('App', () => {
     renderInputApp();
 
     await openCompactInputTools();
-    fireEvent.click(screen.getByRole('button', { name: 'Avatar tools' }));
     fireEvent.click(screen.getByRole('button', { name: '猫爪' }), {
       clientX: 240,
       clientY: 320,
@@ -9085,8 +9072,7 @@ describe('App', () => {
       renderInputApp({ onAvatarToolStateChange });
 
       await openCompactInputTools();
-      fireEvent.click(screen.getByRole('button', { name: 'Avatar tools' }));
-      fireEvent.click(screen.getByRole('button', { name: '猫爪' }), {
+        fireEvent.click(screen.getByRole('button', { name: '猫爪' }), {
         clientX: 20,
         clientY: 20,
       });
@@ -9121,6 +9107,7 @@ describe('App', () => {
   });
 
   it('expands the desktop hammer overlay on avatar range hover before clicking', async () => {
+    seedToolbar(['screenshot', 'hammer']);
     window.localStorage.setItem(COMPACT_EXPORT_HISTORY_OPEN_STORAGE_KEY, 'false');
     const onAvatarToolStateChange = vi.fn();
     const live2dContainer = document.createElement('div');
@@ -9136,8 +9123,7 @@ describe('App', () => {
       renderInputApp({ onAvatarToolStateChange });
 
       await openCompactInputTools();
-      fireEvent.click(screen.getByRole('button', { name: 'Avatar tools' }));
-      fireEvent.click(screen.getByRole('button', { name: '锤子' }), {
+        fireEvent.click(screen.getByRole('button', { name: '锤子' }), {
         clientX: 20,
         clientY: 20,
       });
@@ -9194,7 +9180,6 @@ describe('App', () => {
     const { rerender } = renderInputApp();
 
     await openCompactInputTools();
-    fireEvent.click(screen.getByRole('button', { name: 'Avatar tools' }));
     fireEvent.click(screen.getByRole('button', { name: '猫爪' }));
 
     expect(queryAvatarToolVisualOverlay()).not.toBeNull();
@@ -9208,7 +9193,6 @@ describe('App', () => {
     const { rerender } = renderInputApp();
 
     await openCompactInputTools();
-    fireEvent.click(screen.getByRole('button', { name: 'Avatar tools' }));
     fireEvent.click(screen.getByRole('button', { name: '猫爪' }));
 
     expect(queryAvatarToolVisualOverlay()).not.toBeNull();
@@ -9223,7 +9207,6 @@ describe('App', () => {
     const { rerender } = renderInputApp({ onAvatarToolStateChange });
 
     await openCompactInputTools();
-    fireEvent.click(screen.getByRole('button', { name: 'Avatar tools' }));
     fireEvent.click(screen.getByRole('button', { name: '猫爪' }));
 
     onAvatarToolStateChange.mockClear();
@@ -9249,14 +9232,13 @@ describe('App', () => {
     renderInputApp({ onAvatarToolStateChange });
 
     await openCompactInputTools();
-    fireEvent.click(screen.getByRole('button', { name: 'Avatar tools' }));
     fireEvent.click(screen.getByRole('button', { name: '猫爪' }));
     expect(queryAvatarToolVisualOverlay()).not.toBeNull();
 
     fireEvent.blur(window);
 
     onAvatarToolStateChange.mockClear();
-    fireEvent.click(screen.getByRole('button', { name: '取消道具' }));
+    fireEvent.click(screen.getByRole('button', { name: '猫爪' }));
 
     expect(onAvatarToolStateChange).toHaveBeenCalledWith(expect.objectContaining({
       active: false,
@@ -9273,7 +9255,6 @@ describe('App', () => {
     renderInputApp();
 
     await openCompactInputTools();
-    fireEvent.click(screen.getByRole('button', { name: 'Avatar tools' }));
     fireEvent.click(screen.getByRole('button', { name: '猫爪' }));
 
     expect(queryAvatarToolVisualOverlay()).not.toBeNull();
@@ -9304,8 +9285,7 @@ describe('App', () => {
       renderInputApp();
 
       await openCompactInputTools();
-      fireEvent.click(screen.getByRole('button', { name: 'Avatar tools' }));
-      fireEvent.click(screen.getByRole('button', { name: '猫爪' }));
+        fireEvent.click(screen.getByRole('button', { name: '猫爪' }));
 
       expect(queryAvatarToolVisualOverlay()).toBeNull();
       expect(document.documentElement.style.getPropertyValue('cursor')).toBe('text');
@@ -9327,6 +9307,7 @@ describe('App', () => {
   });
 
   it('keeps the hammer outside-click feedback active for 220ms after the latest click', async () => {
+    seedToolbar(['screenshot', 'hammer']);
     const live2dContainer = document.createElement('div');
     live2dContainer.id = 'live2d-container';
     Object.defineProperty(live2dContainer, 'getClientRects', {
@@ -9339,8 +9320,7 @@ describe('App', () => {
     try {
       renderInputApp();
       await openCompactInputTools();
-      fireEvent.click(screen.getByRole('button', { name: 'Avatar tools' }));
-      fireEvent.click(screen.getByRole('button', { name: '锤子' }));
+        fireEvent.click(screen.getByRole('button', { name: '锤子' }));
       vi.useFakeTimers();
 
       fireEvent.pointerDown(window, { button: 0, clientX: 20, clientY: 20 });
@@ -9411,6 +9391,7 @@ describe('compact composer behaviors kept from the design review', () => {
 
   afterEach(() => {
     vi.restoreAllMocks();
+    window.localStorage.removeItem(COMPACT_TOOLBAR_STORAGE_KEY);
     // 有的用例换了全局的 ResizeObserver，restoreAllMocks 管不到
     vi.unstubAllGlobals();
     vi.useRealTimers();
@@ -9418,33 +9399,54 @@ describe('compact composer behaviors kept from the design review', () => {
   });
 
   it.each([
-    [430, 1],
-    [260, 2],
-    [180, 4],
-  ])('wraps the seven drawer tools at %ipx into %i row(s), every cell inside the bar', (width, rows) => {
+    // 条宽、摆了几个、露着几个、几排
+    [430, 6, 6, 1],
+    [430, 7, 7, 1],
+    [430, 8, 8, 2],
+    [430, 12, 12, 2],
+    [720, 12, 12, 1],
+    [408, 6, 6, 1],
+    [300, 12, 10, 2],
+    [180, 12, 4, 2],
+  ])('hangs at most two rows at %ipx with %i buttons (%i shown, %i row(s)), every one inside the bar', (width, total, shown, rows) => {
+    const all = ['screenshot', 'import', 'jukebox', 'galgame', 'translate', 'export', 'lollipop', 'fist', 'hammer', 'rps',
+      'local-12345678-1234-4123-8123-123456789abc', 'local-12345678-1234-4123-8123-123456789abd'];
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({
+      ok: true,
+      items: all.slice(10).map(id => ({
+        id, recordVersion: 2, revision: '2-1', name: id.slice(-3), changeMode: 'press-swap',
+        defaultUrl: `/user_avatar_tools/${id}/default.png?v=1`, changeUrls: [`/user_avatar_tools/${id}/change-000.png?v=1`],
+      })),
+      limits: {
+        maxTools: 64, maxNameChars: 20, maxMeaningChars: 100, maxChangeImages: 16, maxImages: 17, maxInteractions: 16, maxLinks: 32,
+        maxDelayMs: 600000, maxImageBytes: 8_388_608, maxImagePixels: 16_000_000, maxAudioBytes: 5_242_880,
+        maxAudioDurationMs: 10_000, maxTotalBytes: 268_435_456,
+      },
+    }), { status: 200, headers: { 'Content-Type': 'application/json' } })));
+    window.localStorage.setItem(COMPACT_TOOLBAR_STORAGE_KEY, JSON.stringify(all.slice(0, total)));
     stubRectsByClass({ 'compact-chat-surface-shell': { left: 0, top: 100, width, height: 54 } });
     const { container } = render(<App chatSurfaceMode="compact" compactChatState="input" />);
     fireEvent.click(screen.getByRole('button', { name: '更多工具' }));
-
-    const drawer = getDrawer();
-    const slots = Array.from(drawer.querySelectorAll<HTMLElement>('.compact-input-tool-drawer-page-tools .compact-input-tool-slot'));
-    expect(slots).toHaveLength(7);
-    const tops = new Set(slots.map(slot => slot.style.getPropertyValue('--compact-drawer-cell-top')));
-    expect(tops.size).toBe(rows);
-    slots.forEach((slot) => {
-      const x = Number.parseFloat(slot.style.getPropertyValue('--compact-drawer-cell-x'));
-      const cellWidth = Number.parseFloat(slot.style.getPropertyValue('--compact-drawer-cell-width'));
-      expect(x).toBeGreaterThanOrEqual(10);
-      expect(x + cellWidth).toBeLessThanOrEqual(width - 10 + 0.1);
+    return waitFor(() => {
+      const hangers = Array.from(getDrawer().querySelectorAll<HTMLElement>('.compact-tool-hanger:not(.compact-tool-hanger-tail)'));
+      expect(hangers).toHaveLength(shown);
+      expect(new Set(hangers.map(hanger => hanger.dataset.row)).size).toBe(rows);
+      [...hangers, getDrawer().querySelector<HTMLElement>('.compact-tool-hanger-tail')!].forEach((hanger) => {
+        const x = Number.parseFloat(hanger.style.translate.split(' ')[0]);
+        const size = hanger.classList.contains('compact-tool-hanger-tail') ? 28 : 42;
+        expect(x).toBeGreaterThanOrEqual(0);
+        expect(x + size).toBeLessThanOrEqual(width);
+      });
+      // 放不下的收在加号里，旁边写还有几个
+      expect(container.querySelector('.compact-tool-stowed-count')?.textContent).toBe(total > shown ? `+${total - shown}` : '');
+      // 玻璃不跟着长高
+      expect(getDrawer()).toHaveAttribute('data-compact-input-tool-drawer-direction', 'down');
+      expect((container.querySelector('.compact-chat-surface-shell') as HTMLElement).style.getPropertyValue('--compact-frame-h')).toBe('54px');
     });
-    // 玻璃往下长出整数行的高度（上 2 下 10）
-    const shell = container.querySelector('.compact-chat-surface-shell') as HTMLElement;
-    expect(drawer).toHaveAttribute('data-compact-input-tool-drawer-direction', 'down');
-    expect(shell.style.getPropertyValue('--compact-drawer-h')).toBe(`${(rows * 56) + 12}px`);
   });
 
-  it('marks the text side as one row only while it is one row, also with the drawer open', () => {
-    // 抽屉开着时文字那一侧的圆角看这个标记：只有一行时球和圆钮在角上（一行的圆角），草稿折成多行后不在角上（卡片圆角）
+  it('keeps the glass one row high with the buttons out, and grows it only for the draft', () => {
+    // 按钮挂在玻璃外面：一行时两头还是胶囊圆角（球、圆钮和它同心），草稿折成多行才换卡片圆角（data-compact-tall）
     const originalGetComputedStyle = window.getComputedStyle.bind(window);
     vi.spyOn(window, 'getComputedStyle').mockImplementation((element: Element, pseudo?: string | null) => {
       const style = originalGetComputedStyle(element, pseudo);
@@ -9463,18 +9465,17 @@ describe('compact composer behaviors kept from the design review', () => {
     const input = screen.getByPlaceholderText('Type a message...') as HTMLTextAreaElement;
     Object.defineProperty(input, 'scrollHeight', { configurable: true, get: () => rows * 22 + 32 });
     const shell = container.querySelector('.compact-chat-surface-shell') as HTMLElement;
-    expect(shell).toHaveAttribute('data-compact-row-single', 'true');
+    expect(shell).not.toHaveAttribute('data-compact-tall');
 
     fireEvent.click(screen.getByRole('button', { name: '更多工具' }));
     expect(shell).toHaveAttribute('data-compact-tool-layer-open', 'true');
-    expect(shell).toHaveAttribute('data-compact-tall', 'true');
-    expect(shell).toHaveAttribute('data-compact-row-single', 'true');
+    expect(shell).not.toHaveAttribute('data-compact-tall');
 
     rows = 3;
     fireEvent.change(input, { target: { value: '折成三行的草稿' } });
     expect(shell.style.getPropertyValue('--compact-text-h')).toBe('98px');
     expect(shell).toHaveAttribute('data-compact-tool-layer-open', 'true');
-    expect(shell).not.toHaveAttribute('data-compact-row-single');
+    expect(shell).toHaveAttribute('data-compact-tall', 'true');
   });
 
   it('re-measures the input rows when only the text area inside the input narrows (padding transition)', () => {
@@ -9636,7 +9637,7 @@ describe('compact composer behaviors kept from the design review', () => {
   });
 
   it('opens the drawer upward when an attachment row is already there and both do not fit below', () => {
-    // 条底边离窗口下沿只剩 100px：一行附件（70）放得下，附件 + 抽屉（68）放不下
+    // 条底边离窗口下沿只剩 100px：一行附件（70）放得下，附件加上挂着的一排（约 130）放不下
     const bottom = window.innerHeight - 8 - 100;
     stubRectsByClass({ 'compact-chat-surface-shell': { left: 0, top: bottom - 54, width: 430, height: 54 } });
     render(
@@ -9673,9 +9674,7 @@ describe('compact composer behaviors kept from the design review', () => {
   });
 
   describe('keyboard focus around the tool drawer', () => {
-    const firstEnabledTool = () => getDrawer().querySelector<HTMLButtonElement>(
-      '.compact-input-tool-drawer-page-tools button:not(:disabled)',
-    );
+    const firstEnabledTool = () => getDrawer().querySelector<HTMLButtonElement>('button:not(:disabled)');
 
     it('moves focus into the drawer when opened from the keyboard, and back to the toggle on Esc', () => {
       render(<App chatSurfaceMode="compact" compactChatState="input" />);
@@ -9717,33 +9716,58 @@ describe('compact composer behaviors kept from the design review', () => {
       expect(document.activeElement).toBe(input);
     });
 
-    it('follows the page when the keyboard flips between tools and props', () => {
-      render(<App chatSurfaceMode="compact" compactChatState="input" />);
+    it('arranges from the keyboard: arrows move, Delete takes off, Esc leaves step by step', () => {
+      const { container } = render(<App chatSurfaceMode="compact" compactChatState="input" />);
+      const ids = () => Array.from(getDrawer().querySelectorAll('[data-compact-tool-id]')).map(node => node.getAttribute('data-compact-tool-id'));
+      const focusedId = () => document.activeElement?.getAttribute('data-compact-tool-id');
       const toggle = screen.getByRole('button', { name: '更多工具' });
       toggle.focus();
       fireEvent.keyDown(toggle, { key: 'Enter' });
       fireEvent.click(toggle, { detail: 0 });
-      const avatar = getDrawer().querySelector<HTMLButtonElement>('.compact-input-tool-item-avatar > .composer-emoji-btn');
-      expect(avatar).not.toBeNull();
-      avatar!.focus();
-      fireEvent.click(avatar!, { detail: 0 });
-      expect(getDrawer()).toHaveAttribute('data-compact-input-tool-drawer-page', 'props');
-      expect(document.activeElement).toBe(getDrawer().querySelector('.compact-input-tool-drawer-back'));
-      // Esc 翻回工具页：焦点落在「道具」上
+      const arrange = screen.getByRole('button', { name: 'Arrange' });
+      arrange.focus();
+      fireEvent.click(arrange, { detail: 0 });
+      expect(screen.getByRole('button', { name: 'Done' })).toBe(document.activeElement);
+
+      (getDrawer().querySelector('[data-compact-tool-id="import"]') as HTMLElement).focus();
+      fireEvent.keyDown(document.activeElement!, { key: 'ArrowRight' });
+      expect(ids()).toEqual(['screenshot', 'jukebox', 'import', 'galgame', 'lollipop', 'fist']);
+      expect(focusedId()).toBe('import');
+      fireEvent.keyDown(document.activeElement!, { key: 'ArrowLeft' });
+      fireEvent.keyDown(document.activeElement!, { key: 'ArrowLeft' });
+      // 已经在最前面了：再往前不动
+      fireEvent.keyDown(document.activeElement!, { key: 'ArrowLeft' });
+      expect(ids()).toEqual(['import', 'screenshot', 'jukebox', 'galgame', 'lollipop', 'fist']);
+
+      fireEvent.keyDown(document.activeElement!, { key: 'Delete' });
+      expect(ids()).toEqual(['screenshot', 'jukebox', 'galgame', 'lollipop', 'fist']);
+      // 焦点落到补上来的那颗，接着还能按
+      expect(focusedId()).toBe('screenshot');
+      // 候选格子是普通按钮，键盘能加回来
+      const back = screen.getByRole('button', { name: 'Put up Image' });
+      back.focus();
+      fireEvent.click(back, { detail: 0 });
+      expect(ids()).toEqual(['screenshot', 'jukebox', 'galgame', 'lollipop', 'fist', 'import']);
+      // 那一格没了：焦点落到刚挂上去的那颗，接着能用方向键挪
+      expect(focusedId()).toBe('import');
+
       fireEvent.keyDown(document, { key: 'Escape' });
-      expect(getDrawer()).toHaveAttribute('data-compact-input-tool-drawer-page', 'tools');
-      expect(document.activeElement).toBe(avatar);
+      expect(getDrawer()).toHaveAttribute('data-compact-input-tool-drawer-open', 'true');
+      expect(container.querySelector('.compact-tool-edit-hint')).toBeNull();
+      fireEvent.keyDown(document, { key: 'Escape' });
+      expect(getDrawer()).toHaveAttribute('data-compact-input-tool-drawer-open', 'false');
     });
 
-    it('keeps focus in the input when the mouse flips to the props page', () => {
+    it('keeps focus in the input when a hanging button is clicked with the mouse', () => {
       render(<App chatSurfaceMode="compact" compactChatState="input" />);
       const input = screen.getByPlaceholderText('Type a message...');
       input.focus();
       fireEvent.click(screen.getByRole('button', { name: '更多工具' }), { detail: 1 });
-      const avatar = getDrawer().querySelector<HTMLButtonElement>('.compact-input-tool-item-avatar > .composer-emoji-btn')!;
-      fireEvent.mouseDown(avatar);
-      fireEvent.click(avatar, { detail: 1 });
-      expect(getDrawer()).toHaveAttribute('data-compact-input-tool-drawer-page', 'props');
+      const lollipop = getDrawer().querySelector<HTMLButtonElement>('[data-avatar-tool-id="lollipop"]')!;
+      // 鼠标按下不拿焦点：光标留在输入框
+      expect(fireEvent.mouseDown(lollipop)).toBe(false);
+      fireEvent.click(lollipop, { detail: 1 });
+      expect(lollipop).toHaveAttribute('aria-pressed', 'true');
       expect(document.activeElement).toBe(input);
     });
 
@@ -9823,7 +9847,7 @@ describe('compact composer behaviors kept from the design review', () => {
         callback => window.setTimeout(() => callback(Date.now()), 16) as unknown as number,
       );
       vi.spyOn(window, 'cancelAnimationFrame').mockImplementation(handle => window.clearTimeout(handle));
-      // 条底边离窗口下沿 400px：一行工具（68）往下放得下
+      // 条底边离窗口下沿 400px：一排（约 105）往下放得下
       const shellRect: RectInit = { left: 0, top: window.innerHeight - 8 - 400 - 54, width: 430, height: 54 };
       stubRectsByClass({ 'compact-chat-surface-shell': shellRect });
       render(<App chatSurfaceMode="compact" compactChatState="input" />);
@@ -9863,7 +9887,7 @@ describe('compact composer behaviors kept from the design review', () => {
     });
 
     it('measures the room below from the anchor line, not from a frame that already wraps the glass', () => {
-      // 桌面端外框包着整块玻璃（往下长的附件、抽屉都在里面）：外框底边贴着窗口下沿，但打字框底边（锚线）下面还有 400px
+      // 桌面端外框包着整块玻璃（往下长的附件在里面）：外框底边贴着窗口下沿，但打字框底边（锚线）下面还有 400px
       const anchorTop = window.innerHeight - 8 - 400 - 54;
       stubRectsByClass({
         'compact-chat-surface-shell': { left: 0, top: anchorTop, width: 430, height: 400 + 54 },
@@ -9890,11 +9914,66 @@ describe('compact composer behaviors kept from the design review', () => {
       fireEvent.click(screen.getByRole('button', { name: '更多工具' }), { detail: 1 });
       expect(getDrawer()).toHaveAttribute('data-compact-input-tool-drawer-open', 'true');
       expect(getDrawer()).toHaveAttribute('data-compact-input-tool-drawer-direction', 'down');
-      // 开着时再量一次（条被挪了一下）：也不把抽屉自己算进去
+      // 开着时再量一次（条被挪了一下）：也不把往下长的那一截自己算进去
       fireEvent(window, new Event('neko:compact-surface-layout-change'));
       await advance(50);
       expect(getDrawer()).toHaveAttribute('data-compact-input-tool-drawer-direction', 'down');
     });
+  });
+
+  it('hangs beside the column of buttons next to her when it has to go up, not on top of them', async () => {
+    const column = document.createElement('div');
+    column.id = 'live2d-floating-buttons';
+    column.innerHTML = '<div id="live2d-btn-social" class="stub-side-button"></div>';
+    document.body.appendChild(column);
+    try {
+      // 条底边离窗口下沿只有 40px：只能往上；她身边那列圆钮正好压在条的左端上面
+      const bottom = window.innerHeight - 8 - 40;
+      stubRectsByClass({
+        'compact-chat-surface-shell': { left: 100, top: bottom - 54, width: 430, height: 54 },
+        'stub-side-button': { left: 88, top: bottom - 54 - 80, width: 48, height: 48 },
+      });
+      render(<App chatSurfaceMode="compact" compactChatState="input" />);
+      fireEvent.click(screen.getByRole('button', { name: '更多工具' }));
+      expect(getDrawer()).toHaveAttribute('data-compact-input-tool-drawer-direction', 'up');
+      const lefts = Array.from(getDrawer().querySelectorAll<HTMLElement>('.compact-tool-hanger:not(.compact-tool-hanger-tail)'))
+        .map(node => 100 + Number.parseFloat(node.style.translate.split(' ')[0]));
+      expect(lefts).toHaveLength(6);
+      expect(Math.min(...lefts)).toBeGreaterThan(88 + 48);
+    } finally {
+      column.remove();
+    }
+  });
+
+  it('shows everything the daily guide points at even on the narrowest bar beside her buttons', () => {
+    const column = document.createElement('div');
+    column.id = 'live2d-floating-buttons';
+    column.innerHTML = '<div id="live2d-btn-social" class="stub-side-button"></div>';
+    document.body.appendChild(column);
+    try {
+      const bottom = window.innerHeight - 8 - 40;
+      stubRectsByClass({
+        'compact-chat-surface-shell': { left: 100, top: bottom - 54, width: 180, height: 54 },
+        'stub-side-button': { left: 88, top: bottom - 54 - 80, width: 48, height: 48 },
+      });
+      window.localStorage.setItem(COMPACT_TOOLBAR_STORAGE_KEY, JSON.stringify(['fist', 'lollipop', 'hammer', 'galgame']));
+      const shownIds = () => Array.from(getDrawer().querySelectorAll('[data-compact-tool-id]')).map(node => node.getAttribute('data-compact-tool-id'));
+      const { rerender } = render(<App chatSurfaceMode="compact" compactChatState="input" />);
+      fireEvent.click(screen.getByRole('button', { name: '更多工具' }));
+      expect(getDrawer()).toHaveAttribute('data-compact-input-tool-drawer-direction', 'up');
+      // 平时让开她身边那列，只剩得下两颗
+      expect(shownIds()).toEqual(['fist', 'lollipop']);
+      rerender(
+        <App
+          chatSurfaceMode="compact"
+          compactChatState="input"
+          compactToolFanOpenRequest={{ id: 'fan-narrow', open: true, reason: 'avatar-floating-guide-open-tool-fan' }}
+        />,
+      );
+      expect(shownIds().sort()).toEqual(['fist', 'galgame', 'hammer', 'lollipop']);
+    } finally {
+      column.remove();
+    }
   });
 
   describe('narrowing the bar while the drawer is open', () => {
@@ -9917,7 +9996,9 @@ describe('compact composer behaviors kept from the design review', () => {
       const { container } = render(<App chatSurfaceMode="compact" compactChatState="input" />);
       fireEvent.click(screen.getByRole('button', { name: '更多工具' }));
       expect(getDrawer()).toHaveAttribute('data-compact-input-tool-drawer-direction', 'down');
-      // 开着把条拖到 180 宽：工具折成好几行
+      const rows = () => new Set(Array.from(getDrawer().querySelectorAll<HTMLElement>('.compact-tool-hanger:not(.compact-tool-hanger-tail)')).map(node => node.dataset.row)).size;
+      expect(rows()).toBe(1);
+      // 开着把条拖到 180 宽：一排放不下六颗，折成两排
       const shell = container.querySelector('.compact-chat-surface-shell') as HTMLElement;
       shellRect.width = 180;
       act(() => {
@@ -9928,13 +10009,12 @@ describe('compact composer behaviors kept from the design review', () => {
           );
         }
       });
-      // 一行是 68px（上 2、下 10），多折出几行就更高
-      expect(parseFloat(shell.style.getPropertyValue('--compact-drawer-h'))).toBeGreaterThan(68);
+      expect(rows()).toBe(2);
     };
 
     it('flips the drawer up once the extra rows no longer fit below', () => {
-      // 条底边离窗口下沿 100px：430 宽时一行（68）往下放得下，折成几行以后放不下
-      openThenNarrow(100);
+      // 条底边离窗口下沿 140px：430 宽时一排（约 105）往下放得下，折成两排（约 150）以后放不下
+      openThenNarrow(140);
       expect(getDrawer()).toHaveAttribute('data-compact-input-tool-drawer-direction', 'up');
     });
 
@@ -10528,7 +10608,7 @@ describe('compact composer behaviors kept from the design review', () => {
     // 不盖整页的挡板（挡板会连手指的那一下也截走）
     expect(document.body.querySelector('.compact-pointer-shield')).toBeNull();
 
-    // 鼠标没动，原地再点：抽屉收走以后鼠标底下多半已经是页面本身了。这一下被吞掉，
+    // 鼠标没动，原地再点：圆钮收走以后鼠标底下多半已经是页面本身了。这一下被吞掉，
     // 也不算点在条外面（输入态不收回）
     onCompactChatStateChange.mockClear();
     expect(fireEvent.pointerDown(document.body, { button: 0, buttons: 1, pointerType: 'mouse' })).toBe(false);
@@ -10564,7 +10644,7 @@ describe('compact composer behaviors kept from the design review', () => {
     expect(fireEvent.click(screen.getByRole('button', { name: '更多工具' }))).toBe(false);
     expect(getDrawer()).toHaveAttribute('data-compact-input-tool-drawer-open', 'false');
 
-    // 换成手指点圆钮：第一下就打开抽屉（按下、抬起、点击都落到圆钮上）
+    // 换成手指点圆钮：第一下就放出圆钮（按下、抬起、点击都落到圆钮上）
     const orb = screen.getByRole('button', { name: '更多工具' });
     expect(fireEvent.pointerDown(orb, { button: 0, buttons: 1, pointerType: 'touch' })).toBe(true);
     expect(shell).not.toHaveAttribute('data-compact-guarded');
