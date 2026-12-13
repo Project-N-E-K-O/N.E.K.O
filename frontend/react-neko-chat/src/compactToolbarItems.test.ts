@@ -87,10 +87,18 @@ describe('people who already picked quick props', () => {
 describe('changing the list', () => {
   it('keeps the self-made props that cannot be read right now behind the visible ones', () => {
     const previous: CompactToolbarItemId[] = [LOCAL_A, 'screenshot', LOCAL_B, 'fist'];
-    const available = (id: CompactToolbarItemId) => id !== LOCAL_A;
     // 用户拿掉的是看得见的 LOCAL_B：它真的走了；看不见的 LOCAL_A 还留着
-    expect(mergeHiddenCompactToolbarIds(['fist', 'screenshot'], previous, available)).toEqual(['fist', 'screenshot', LOCAL_A]);
-    expect(mergeHiddenCompactToolbarIds(['fist'], previous, () => true)).toEqual(['fist']);
+    expect(mergeHiddenCompactToolbarIds(['fist', 'screenshot'], previous, ['screenshot', LOCAL_B, 'fist'])).toEqual(['fist', 'screenshot', LOCAL_A]);
+    expect(mergeHiddenCompactToolbarIds(['fist'], previous, previous)).toEqual(['fist']);
+  });
+
+  it('keeps one that came back but sits past the twelfth place: the user never got to take it off', () => {
+    const twelve: CompactToolbarItemId[] = [
+      'screenshot', 'import', 'jukebox', 'galgame', 'translate', 'export', 'lollipop', 'fist', 'hammer', 'rps', LOCAL_B,
+      'local-12345678-1234-4123-8123-1234567890ff',
+    ];
+    const swapped = [twelve[1], twelve[0], ...twelve.slice(2)];
+    expect(mergeHiddenCompactToolbarIds(swapped, [...twelve, LOCAL_A], twelve)).toEqual([...swapped, LOCAL_A]);
   });
 
   it('lists what is left in a fixed order: tools, built-in props, then self-made ones', () => {

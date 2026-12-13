@@ -69,10 +69,10 @@ export function useCompactToolbar({
   ].filter(id => !ownIds.includes(id))), [ownIds, registry]);
 
   const change = useCallback((nextVisible: ReadonlyArray<CompactToolbarItemId>) => {
-    const next = mergeHiddenCompactToolbarIds(nextVisible, ids, isAvailable);
+    const next = mergeHiddenCompactToolbarIds(nextVisible, ids, ownIds);
     setStored(next);
     persistCompactToolbarIds(next);
-  }, [ids, isAvailable]);
+  }, [ids, ownIds]);
 
   // 自制道具确定删掉了：从清单里摘掉这一个。没摆过的人那几个是从以前的快捷道具来的，那边也摘掉，免得每次都去核对
   const forget = useCallback((toolIds: ReadonlyArray<AvatarToolId>) => {

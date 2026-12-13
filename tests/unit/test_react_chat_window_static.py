@@ -1144,7 +1144,9 @@ def test_compact_tool_hangers_live_outside_the_glass_and_report_through_their_hi
     )[1].split("]);", 1)[0]
     for dependency in ("compactToolDrawerOpen", "activeAvatarToolId", "effectiveCompactChatState"):
         assert dependency in geometry_effect
-    assert "new CustomEvent('neko:compact-interaction-geometry-change')" in hangers_source
+    # 宿主只在收到 refresh 时重新采集；change 是它采完往外发的
+    assert "new CustomEvent('neko:compact-interaction-geometry-refresh')" in hangers_source
+    assert "neko:compact-interaction-geometry-change" not in hangers_source
 
     # 左边收成小球、右边圆钮都在玻璃里，按 --compact-down 跟着玻璃往下长的那一截走
     ball_block = css_block(styles, ".compact-chat-minimize-ball {", "\n}")

@@ -670,7 +670,7 @@
                 // 台词前一半说摸头和棒棒糖，后一半说小锤子：前两个各停约四分之一
                 const dwellMs = Math.min(2600, Math.max(180, (narrationMs - elapsedMs) / 4 - 420));
                 // 等点的那一下演完再挪
-                await director.waitForSceneDelay(460);
+                if (await director.waitForSceneDelay(460) === false) return;
                 await director.tourAvatarToolMenuItems(dwellMs);
             };
             if (director.isHomeChatExternalized()) {

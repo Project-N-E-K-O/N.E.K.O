@@ -7,7 +7,6 @@ import {
   ACTIVE_AVATAR_TOOLS_STORAGE_KEYS,
   DEFAULT_ACTIVE_AVATAR_TOOL_IDS,
   isAvatarToolId,
-  isLocalAvatarToolId,
   type AvatarToolId,
 } from './avatarTools';
 
@@ -84,7 +83,8 @@ export function persistCompactToolbarIds(ids: ReadonlyArray<CompactToolbarItemId
 }
 
 // 没自己摆过的人看到的：默认六个。以前改过快捷道具的，用他自己选的那几个换掉默认的两个道具。
-// 以前那把钥匙（快捷道具，最多 3 个）compact 只读不写也不删：full 第一次打开时还要从它继承一次
+// 以前那把钥匙（快捷道具，最多 3 个）不再往里存、也不删：full 第一次打开时还要从它继承一次。
+// 只有自制道具确定删掉了时从里面摘掉那一个（useCompactToolbar 的 forget），和以前一样
 export function getInitialCompactToolbarIds(): CompactToolbarItemId[] {
   if (typeof window === 'undefined') return [...DEFAULT_COMPACT_TOOLBAR_IDS];
   const legacy = readStoredJson(ACTIVE_AVATAR_TOOLS_STORAGE_KEYS.compact);
@@ -97,13 +97,14 @@ export function getInitialCompactToolbarIds(): CompactToolbarItemId[] {
   return [...DEFAULT_TOOL_IDS, ...props];
 }
 
-// 用户改完的是「此刻看得见的那几个」。暂时读不出来的自制道具不在里面，接在后面存着，等它读得到了还在
+// 用户改的是「交给他整理的那几个」（shown）。存着、但没交给他的（自制道具暂时读不出来；读出来了又排在 12 个以外）
+// 不是他拿掉的，接在后面存着
 export function mergeHiddenCompactToolbarIds(
   nextVisible: ReadonlyArray<CompactToolbarItemId>,
   previous: ReadonlyArray<CompactToolbarItemId>,
-  isAvailable: (id: CompactToolbarItemId) => boolean,
+  shown: ReadonlyArray<CompactToolbarItemId>,
 ): CompactToolbarItemId[] {
-  const hidden = previous.filter(id => isLocalAvatarToolId(id) && !isAvailable(id) && !nextVisible.includes(id));
+  const hidden = previous.filter(id => !shown.includes(id) && !nextVisible.includes(id));
   return [...nextVisible, ...hidden].slice(0, COMPACT_TOOLBAR_STORED_MAX_ITEMS);
 }
 

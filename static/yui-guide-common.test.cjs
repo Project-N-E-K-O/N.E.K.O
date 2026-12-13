@@ -3545,6 +3545,26 @@ test('day2 props tour never picks a prop up for the player, and points at three 
     }
 });
 
+test('day2 props tour does not start once the guide has been stopped', async () => {
+    const { OperationRegistry } = require('./tutorial/core/operation-registry.js');
+    for (const finished of [true, false]) {
+        const calls = [];
+        const registry = new OperationRegistry({
+            isHomeChatExternalized: () => true,
+            setChatAvatarToolMenuOpen: open => calls.push(open ? 'open' : 'close'),
+            getAvatarFloatingNarrationDurationMs: () => 8000,
+            tourAvatarToolMenuItems: async () => { calls.push('tour'); },
+            waitForSceneDelay: async () => finished,
+        });
+        await registry.runShowAvatarToolsThenHideAfterNarration({}, null, Date.now(), Promise.resolve());
+        assert.strictEqual(calls.includes('tour'), finished);
+    }
+    // 巡览自己也先看一眼：点亮、藏首页光标都在这之后
+    const source = fs.readFileSync(path.join(repoRoot, 'static', 'tutorial/yui-guide/director/avatar-rounds.js'), 'utf8');
+    const block = source.split('        async tourExternalizedChatTargets(kind, count, options) {')[1].split('\n        },', 1)[0];
+    assert.ok(block.indexOf('if (this.isStopping())') < block.indexOf('this.clearHomeSpotlightsForExternalizedChat()'));
+});
+
 test('the hanging props are looked up by name, not by their place on the bar', () => {
     // 那一串里道具和工具混在一起、先后由用户定，按位置取前三个会指到别的东西上
     const source = fs.readFileSync(path.join(repoRoot, 'static', 'tutorial/yui-guide/director/avatar-rounds.js'), 'utf8');

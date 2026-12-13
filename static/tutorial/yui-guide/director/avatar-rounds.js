@@ -1258,6 +1258,10 @@
             const spotlightVariant = typeof normalizedOptions.spotlightVariant === 'string'
                 ? normalizedOptions.spotlightVariant.trim()
                 : '';
+            // 引导已经在收场：别再点亮、别再藏首页光标，收场那边刚还原过
+            if (this.isStopping()) {
+                return false;
+            }
             this.clearHomeSpotlightsForExternalizedChat();
             this.interactionTakeover.setExternalizedChatSpotlight(normalizedKind, {
                 variant: spotlightVariant

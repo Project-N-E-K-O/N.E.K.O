@@ -6650,9 +6650,49 @@ describe('App', () => {
     }));
     expect(drawer).toHaveAttribute('data-compact-input-tool-drawer-open', 'false');
     expect(readToolbar()).toEqual(['translate', 'export', 'rps']);
-    await waitFor(() => expect(container.querySelector('.compact-tool-hang')).toHaveAttribute('data-hang-phase', 'closed'));
+    // 不用等收起的动画播完
+    expect(container.querySelector('.compact-tool-hang')).toHaveAttribute('data-hang-phase', 'closing');
+    expect(shownToolIds()).toContain('galgame');
     fireEvent.click(screen.getByRole('button', { name: '更多工具' }));
     expect(shownToolIds()).toEqual(['translate', 'export', 'rps']);
+    expect(screen.getByRole('button', { name: 'Arrange' })).toBeEnabled();
+  });
+
+  it('stops arranging when a guide opens the props, so nothing the guide put up can be saved', () => {
+    seedToolbar(['translate', 'export', 'rps']);
+    const { container, rerender } = render(<App chatSurfaceMode="compact" compactChatState="input" />);
+    fireEvent.click(screen.getByRole('button', { name: '更多工具' }));
+    enterArrange();
+    const shell = container.querySelector('.compact-chat-surface-shell')!;
+    expect(shell).toHaveAttribute('data-compact-tool-editing', 'true');
+    rerender(
+      <App
+        chatSurfaceMode="compact"
+        compactChatState="input"
+        avatarToolMenuOpenRequest={{ id: 'props-open-2', open: true, reason: 'avatar-floating-guide-open-avatar-tool-menu' }}
+      />,
+    );
+    expect(shownToolIds()).toContain('hammer');
+    expect(shell).not.toHaveAttribute('data-compact-tool-editing');
+    fireEvent.keyDown(getCompactToolDrawer()!.querySelector('[data-compact-tool-id="translate"]')!, { key: 'Delete' });
+    expect(readToolbar()).toEqual(['translate', 'export', 'rps']);
+  });
+
+  it('takes the hidden text box out of the tab order while arranging', () => {
+    const { container } = render(<App chatSurfaceMode="compact" compactChatState="input" />);
+    const input = container.querySelector('.composer-input')!;
+    fireEvent.click(screen.getByRole('button', { name: '更多工具' }));
+    expect(input).not.toHaveAttribute('inert');
+    enterArrange();
+    expect(input).toHaveAttribute('inert');
+    expect(container.querySelector('.compact-chat-speech')).toHaveAttribute('inert');
+    // 「完成」和附件那一层照常能用
+    const done = screen.getByRole('button', { name: 'Done' });
+    expect(done.closest('[inert]')).toBeNull();
+    expect(container.querySelector('.compact-chat-surface-clip')).not.toHaveAttribute('inert');
+    fireEvent.click(done);
+    expect(input).not.toHaveAttribute('inert');
+    expect(container.querySelector('.compact-chat-speech')).not.toHaveAttribute('inert');
   });
 
   it('hangs up the one the click guide is teaching and gives the own buttons back when it ends', async () => {
@@ -9900,6 +9940,37 @@ describe('compact composer behaviors kept from the design review', () => {
         .map(node => 100 + Number.parseFloat(node.style.translate.split(' ')[0]));
       expect(lefts).toHaveLength(6);
       expect(Math.min(...lefts)).toBeGreaterThan(88 + 48);
+    } finally {
+      column.remove();
+    }
+  });
+
+  it('shows everything the daily guide points at even on the narrowest bar beside her buttons', () => {
+    const column = document.createElement('div');
+    column.id = 'live2d-floating-buttons';
+    column.innerHTML = '<div id="live2d-btn-social" class="stub-side-button"></div>';
+    document.body.appendChild(column);
+    try {
+      const bottom = window.innerHeight - 8 - 40;
+      stubRectsByClass({
+        'compact-chat-surface-shell': { left: 100, top: bottom - 54, width: 180, height: 54 },
+        'stub-side-button': { left: 88, top: bottom - 54 - 80, width: 48, height: 48 },
+      });
+      window.localStorage.setItem(COMPACT_TOOLBAR_STORAGE_KEY, JSON.stringify(['fist', 'lollipop', 'hammer', 'galgame']));
+      const shownIds = () => Array.from(getDrawer().querySelectorAll('[data-compact-tool-id]')).map(node => node.getAttribute('data-compact-tool-id'));
+      const { rerender } = render(<App chatSurfaceMode="compact" compactChatState="input" />);
+      fireEvent.click(screen.getByRole('button', { name: '更多工具' }));
+      expect(getDrawer()).toHaveAttribute('data-compact-input-tool-drawer-direction', 'up');
+      // 平时让开她身边那列，只剩得下两颗
+      expect(shownIds()).toEqual(['fist', 'lollipop']);
+      rerender(
+        <App
+          chatSurfaceMode="compact"
+          compactChatState="input"
+          compactToolFanOpenRequest={{ id: 'fan-narrow', open: true, reason: 'avatar-floating-guide-open-tool-fan' }}
+        />,
+      );
+      expect(shownIds().sort()).toEqual(['fist', 'galgame', 'hammer', 'lollipop']);
     } finally {
       column.remove();
     }

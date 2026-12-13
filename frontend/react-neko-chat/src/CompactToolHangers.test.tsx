@@ -12,6 +12,7 @@ const LOCALS: CompactToolbarItemId[] = Array.from({ length: 5 }, (_unused, index
 
 const changes: CompactToolbarItemId[][] = [];
 const activated: string[] = [];
+const managed: boolean[] = [];
 
 function Bar({
   initial,
@@ -60,8 +61,7 @@ function Bar({
         setIds(next);
       }}
       onEditingChange={setEditing}
-      onManageProps={() => {}}
-      onClosed={() => {}}
+      onManageProps={() => managed.push(true)}
     />
   );
 }
@@ -91,6 +91,7 @@ const drop = (type: 'pointerUp' | 'pointerCancel' = 'pointerUp') => {
 beforeEach(() => {
   changes.length = 0;
   activated.length = 0;
+  managed.length = 0;
   vi.stubGlobal('DOMRect', globalThis.DOMRect ?? class {
     x: number; y: number; width: number; height: number;
     constructor(x = 0, y = 0, width = 0, height = 0) { this.x = x; this.y = y; this.width = width; this.height = height; }
@@ -255,6 +256,61 @@ describe('taking off and putting up', () => {
       // 只在真的被截断时才出：选择器得指得到那行字
       expect(cell.querySelector(cell.getAttribute('data-neko-tooltip-only-truncated')!)).toHaveTextContent(cell.getAttribute('data-tray-id')!);
     });
+  });
+
+  it('moves the focus along when one added by keyboard goes straight into the stowed ones', () => {
+    // 180 宽只露四颗，摆了五颗：再加一颗，它直接收着
+    render(<Bar initial={ALL.slice(0, 5)} width={180} editing />);
+    const cell = screen.getByRole('button', { name: 'Put up fist' });
+    cell.focus();
+    fireEvent.click(cell, { detail: 0 });
+    expect(changes[0]).toEqual([...ALL.slice(0, 5), 'fist']);
+    expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Bring back fist' }));
+  });
+
+  it('gives the focus back to the arrange button when the tray goes away, and takes nothing from the tray on its way out', () => {
+    vi.useFakeTimers();
+    const ids = ALL.slice(0, 6);
+    const { rerender } = render(<Bar initial={ids} editing open />);
+    const cell = screen.getByRole('button', { name: 'Put up fist' });
+    const manage = screen.getByRole('button', { name: 'Manage, make props' });
+    cell.focus();
+    fireEvent.click(document.querySelector('.compact-tool-arrange')!);
+    // 面板还在退场
+    expect(document.querySelector('.compact-tool-tray')).toHaveClass('is-leaving');
+    expect(document.activeElement).toBe(document.querySelector('.compact-tool-arrange'));
+    fireEvent.click(cell, { detail: 0 });
+    fireEvent.click(manage, { detail: 0 });
+    expect(changes).toEqual([]);
+    expect(managed).toEqual([]);
+    rerender(<Bar initial={ids} editing open />);
+    act(() => vi.advanceTimersByTime(400));
+    expect(document.querySelector('.compact-tool-tray')).toBeNull();
+  });
+
+  it('asks the host to measure again after the last button of a rewrap has landed', () => {
+    vi.useFakeTimers();
+    const at: number[] = [];
+    const note = () => at.push(Date.now());
+    const { rerender } = render(<Bar initial={ALL} width={720} />);
+    act(() => vi.advanceTimersByTime(3000));
+    window.addEventListener('neko:compact-interaction-geometry-refresh', note);
+    try {
+      const start = Date.now();
+      rerender(<Bar initial={ALL} width={347} />);
+      const moved = ALL.filter(id => hanger(id).dataset.row === '1').length;
+      expect(moved).toBe(4);
+      act(() => vi.advanceTimersByTime(3000));
+      // 最后一颗晚 (moved - 1) 拍出发、滑 560ms
+      expect(Math.max(...at) - start).toBeGreaterThan((moved - 1) * 45 + 560);
+      // 摆满时最多换 11 颗：也等得到
+      expect(Math.max(...at) - start).toBeGreaterThan(10 * 45 + 560);
+      const count = at.length;
+      act(() => vi.advanceTimersByTime(5000));
+      expect(at).toHaveLength(count);
+    } finally {
+      window.removeEventListener('neko:compact-interaction-geometry-refresh', note);
+    }
   });
 
   it('cannot be arranged while a guide owns the bar', () => {

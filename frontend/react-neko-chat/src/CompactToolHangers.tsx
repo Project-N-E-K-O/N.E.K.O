@@ -74,7 +74,6 @@ type CompactToolHangersProps = {
   onIdsChange: (ids: CompactToolbarItemId[]) => void;
   onEditingChange: (editing: boolean) => void;
   onManageProps: (anchor: DOMRect) => void;
-  onClosed: () => void;
 };
 
 const TAIL = '__tail';
@@ -196,7 +195,6 @@ export default function CompactToolHangers({
   onIdsChange,
   onEditingChange,
   onManageProps,
-  onClosed,
 }: CompactToolHangersProps) {
   // ── 展开、收起 ──
   const [phase, setPhase] = useState<CompactToolHangerPhase>(open ? 'open' : 'closed');
@@ -225,11 +223,6 @@ export default function CompactToolHangers({
     return undefined;
     // 展开途中加减一颗不重新计时
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [phase]);
-  const onClosedRef = useRef(onClosed);
-  onClosedRef.current = onClosed;
-  useEffect(() => {
-    if (phase === 'closed') onClosedRef.current();
   }, [phase]);
 
   // 收起的路上停在收起那一刻的样子：附件冒出来、条变了都不跟着挪
@@ -532,7 +525,10 @@ export default function CompactToolHangers({
     const focusKey = pendingFocusRef.current;
     if (focusKey) {
       pendingFocusRef.current = null;
-      nodesRef.current.get(focusKey)?.querySelector('button')?.focus({ preventScroll: true });
+      // 条太窄、新加的这颗直接收着了：焦点跟到候选面板里它的那一格
+      const target = nodesRef.current.get(focusKey)?.querySelector('button')
+        ?? trayRef.current?.querySelector<HTMLElement>(`[data-tray-id="${focusKey}"]`);
+      target?.focus({ preventScroll: true });
     }
   });
 
@@ -554,12 +550,14 @@ export default function CompactToolHangers({
     onIdsChange(next);
   };
   const addItem = (id: CompactToolbarItemId, cell: HTMLElement, byKeyboard: boolean) => {
+    // 面板正在退下去：看着还在，但已经不在整理了
+    if (!trayOpen) return;
     const from = cell.querySelector('.compact-tool-tray-orb')?.getBoundingClientRect();
     if (from) pendingFlyInRef.current = { id, from };
     const limit = layout.capacity * 2;
     const index = order.indexOf(id);
     // 键盘摆上去的：这一格就没了，焦点落到刚挂上的那颗，接着能用方向键挪
-    if (byKeyboard && (index >= 0 || order.length < Math.min(limit, COMPACT_TOOLBAR_MAX_ITEMS))) pendingFocusRef.current = id;
+    if (byKeyboard && (index >= 0 || order.length < COMPACT_TOOLBAR_MAX_ITEMS)) pendingFocusRef.current = id;
     if (index >= 0) {
       // 收着的：摆回看得见的最后一个位置，原来在那儿的往后让
       const next = order.filter(candidate => candidate !== id);
@@ -722,6 +720,11 @@ export default function CompactToolHangers({
     const timer = window.setTimeout(() => setTrayMounted(false), readCompactMotionMs('--nk-t-fast', 200));
     return () => window.clearTimeout(timer);
   }, [trayMounted, trayOpen]);
+  // 退出整理时焦点还在面板里（按了 Esc）：面板一会儿就没了，焦点交回末尾那颗。整串一起收的由 App 交回开关
+  useLayoutEffect(() => {
+    if (trayOpen || !open || !trayRef.current?.contains(document.activeElement)) return;
+    nodesRef.current.get(TAIL)?.querySelector('button')?.focus({ preventScroll: true });
+  }, [open, trayOpen]);
   // 贴在最上面那一样东西的上面：往上挂时是那一串，往下挂时是玻璃顶边
   const floatEdge = layout.direction === 'up' ? layout.highest : (open ? glassTop : lastOpenRef.current.glassTop);
   useLayoutEffect(() => {
@@ -770,18 +773,20 @@ export default function CompactToolHangers({
     trayRectsRef.current = next;
   }, [candidates, ids, trayOpen]);
 
-  // ── 让宿主重新收集上报的矩形：现在一次，动画播完再一次（滑动途中量到的是半路的位置） ──
+  // ── 让宿主重新收集上报的矩形：现在一次；平常的滑动播完一次；换排的一颗比一颗晚出发，最晚的那颗也落了位再一次 ──
+  // （滑动途中量到的是半路的位置）。宿主比对过快照，没变就什么都不做
   const geometryKey = [
     phase, trayOpen, trayMounted, hintKey, order.join(), candidates.length,
     layout.direction, layout.cols, layout.box.left, layout.box.top, layout.box.width, layout.box.height,
   ].join('|');
   useEffect(() => {
-    const notify = () => window.dispatchEvent(new CustomEvent('neko:compact-interaction-geometry-change'));
+    const notify = () => window.dispatchEvent(new CustomEvent('neko:compact-interaction-geometry-refresh'));
     const frame = window.requestAnimationFrame(notify);
-    const timer = window.setTimeout(notify, readCompactMotionMs('--nk-t-slow', 560) + 3 * REHANG_STEP_MS + 60);
+    const settled = readCompactMotionMs('--nk-t-slow', 560) + 60;
+    const timers = [settled, settled + COMPACT_TOOLBAR_MAX_ITEMS * REHANG_STEP_MS].map(delay => window.setTimeout(notify, delay));
     return () => {
       window.cancelAnimationFrame(frame);
-      window.clearTimeout(timer);
+      timers.forEach(timer => window.clearTimeout(timer));
     };
   }, [geometryKey]);
 
@@ -1064,7 +1069,9 @@ export default function CompactToolHangers({
                   type="button"
                   tabIndex={trayOpen ? 0 : -1}
                   onMouseDown={event => event.preventDefault()}
-                  onClick={event => onManageProps(event.currentTarget.getBoundingClientRect())}
+                  onClick={(event) => {
+                    if (trayOpen) onManageProps(event.currentTarget.getBoundingClientRect());
+                  }}
                 >
                   {i18n('chat.toolbarManageProps', 'Manage, make props')}
                 </button>
