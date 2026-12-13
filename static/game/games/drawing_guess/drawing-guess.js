@@ -476,7 +476,9 @@
         normalizeSideSplitRatio,
         function () { return normalizeSideSplitRatio(state.sideSplitRatio); },
         function (value, stale) {
-          if (!stale) applySideSplitRatio(value, false);
+          if (stale) return;
+          state.sideSplitRatio = normalizeSideSplitRatio(value);
+          loadSideSplitRatio();
         }
       ),
       colorHistory: createSdkPreferenceChannel(

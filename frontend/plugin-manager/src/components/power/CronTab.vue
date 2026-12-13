@@ -443,6 +443,8 @@ onMounted(load)
   .rows td { display: block; padding: 0; border-top: 0; }
   .rows td:first-child { grid-column: 1 / 3; grid-row: 1; }
   .rows .toggle { grid-column: 3; grid-row: 1; }
+  /* A one-shot job says its time in full (2026-12-20T09:00:00+00:00): wider than its column here. */
+  .rows .mono { white-space: normal; overflow-wrap: anywhere; }
   .rows td[data-label]::before { content: attr(data-label); display: block; color: var(--nk-ink-3); font: var(--nk-type-note); letter-spacing: var(--nk-type-note-track); }
   .rows td[data-label]:nth-child(4) { grid-column: 1 / -1; }
   .rows .act { grid-column: 1 / -1; text-align: start; white-space: normal; }
