@@ -2796,6 +2796,7 @@
         "saveSuccess": "Save successful",
         "clearedChatKeptMemo": "Chat messages cleared; memo kept",
         "recoveryBackupCleanupFailed": "Chat cleared, but some recovery backups may remain.",
+        "recoveryBackupCleanupIncomplete": "Some recovery backups could not be removed.",
         "recentMemoTitle": "Conversation memo",
         "recentMemoEmpty": "Nothing to note yet, let's chat a little more",
         "recentEditMemo": "Edit memo",

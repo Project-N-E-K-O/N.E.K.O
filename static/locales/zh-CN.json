@@ -2796,6 +2796,7 @@
         "saveSuccess": "保存成功",
         "clearedChatKeptMemo": "已清空对话记录，备忘录已保留",
         "recoveryBackupCleanupFailed": "对话已清空，但恢复副本未能全部清理。",
+        "recoveryBackupCleanupIncomplete": "恢复副本未能全部清理。",
         "recentMemoTitle": "先前的备忘录",
         "recentMemoEmpty": "还没有要记的，等我们多聊几句",
         "recentEditMemo": "修改备忘录",

@@ -2796,6 +2796,7 @@
         "saveSuccess": "Guardado correctamente",
         "clearedChatKeptMemo": "Mensajes del chat eliminados; la nota se conservó",
         "recoveryBackupCleanupFailed": "Se borró la conversación, pero es posible que queden copias de recuperación.",
+        "recoveryBackupCleanupIncomplete": "No se pudieron eliminar todas las copias de recuperación.",
         "recentMemoTitle": "Notas anteriores",
         "recentMemoEmpty": "Aún no hay nada que anotar, charlemos un poco más",
         "recentEditMemo": "Editar las notas",

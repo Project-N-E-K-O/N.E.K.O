@@ -764,7 +764,7 @@ def test_character_manager_mutation_security_and_language_save_fences(node_path)
           current = state();
           outcomes = [response(200, {
             success: false, partial_success: true, language: 'ja',
-            recovery_backup_cleanup_failed: true
+            recovery_backup_cleanup_failed: true, recent_history_cleared: true
           })];
           await save(current);
           assert.equal(current.select.dataset.previousValue, 'ja');

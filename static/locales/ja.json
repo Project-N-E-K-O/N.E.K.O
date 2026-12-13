@@ -2796,6 +2796,7 @@
         "saveSuccess": "保存成功",
         "clearedChatKeptMemo": "会話履歴をクリアしました。メモは保持されています",
         "recoveryBackupCleanupFailed": "会話を消去しましたが、復元用のバックアップが一部残っている可能性があります。",
+        "recoveryBackupCleanupIncomplete": "復元用のバックアップをすべて削除できませんでした。",
         "recentMemoTitle": "これまでのメモ",
         "recentMemoEmpty": "まだ書くことがないの、もう少しお話ししたらね",
         "recentEditMemo": "メモを直す",

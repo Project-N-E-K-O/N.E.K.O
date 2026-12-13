@@ -2796,6 +2796,7 @@
         "saveSuccess": "저장 성공",
         "clearedChatKeptMemo": "대화 기록을 지웠습니다. 메모는 유지됩니다.",
         "recoveryBackupCleanupFailed": "대화를 지웠지만 일부 복구용 백업이 남아 있을 수 있습니다.",
+        "recoveryBackupCleanupIncomplete": "일부 복구용 백업을 삭제하지 못했습니다.",
         "recentMemoTitle": "지난 대화 메모",
         "recentMemoEmpty": "아직 적을 게 없어요, 조금 더 이야기해요",
         "recentEditMemo": "메모 고치기",

@@ -283,9 +283,9 @@ async function _saveCharacterLanguagePreference(name, select, selectUi) {
         }
         if (partialSave) {
             if (payload.recovery_backup_cleanup_failed && typeof showAlert === 'function') {
-                await showAlert(_characterLanguageT(
-                    'memory.recoveryBackupCleanupFailed', '对话已清空，但恢复副本未能全部清理。'
-                ));
+                await showAlert(payload.recent_history_cleared === true
+                    ? _characterLanguageT('memory.recoveryBackupCleanupFailed', '对话已清空，但恢复副本未能全部清理。')
+                    : _characterLanguageT('memory.recoveryBackupCleanupIncomplete', '恢复副本未能全部清理。'));
                 return;
             }
             showMessage(

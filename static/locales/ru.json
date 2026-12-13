@@ -2796,6 +2796,7 @@
         "saveSuccess": "Сохранено успешно",
         "clearedChatKeptMemo": "Реплики удалены, заметка сохранена",
         "recoveryBackupCleanupFailed": "История чата очищена, но некоторые резервные копии могли сохраниться.",
+        "recoveryBackupCleanupIncomplete": "Не удалось удалить все резервные копии для восстановления.",
         "recentMemoTitle": "Прежние заметки",
         "recentMemoEmpty": "Пока нечего записать, давай ещё поболтаем",
         "recentEditMemo": "Изменить заметки",

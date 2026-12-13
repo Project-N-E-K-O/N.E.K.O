@@ -2796,6 +2796,7 @@
         "saveSuccess": "Salvamento bem-sucedido",
         "clearedChatKeptMemo": "Mensagens do chat apagadas; o memorando foi mantido",
         "recoveryBackupCleanupFailed": "A conversa foi apagada, mas algumas cópias de recuperação podem ter ficado salvas.",
+        "recoveryBackupCleanupIncomplete": "Não foi possível excluir todas as cópias de recuperação.",
         "recentMemoTitle": "Notas anteriores",
         "recentMemoEmpty": "Ainda não há nada para anotar, vamos conversar mais um pouco",
         "recentEditMemo": "Editar as notas",
