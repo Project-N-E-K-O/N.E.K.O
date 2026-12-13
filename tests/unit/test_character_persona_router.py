@@ -796,6 +796,18 @@ async def test_update_catgirl_voice_id_ends_active_session_without_reload_page()
         assert saved_characters["猫娘"][current_name]["_reserved"]["voice_id"] == "new-voice"
 
 
+def _seed_recent_recovery_copy(recent_path: Path) -> Path:
+    from utils import recent_file
+
+    recent_path.parent.mkdir(parents=True, exist_ok=True)
+    damaged = b'{"incomplete"'
+    recent_path.write_bytes(damaged)
+    with recent_file.recent_file_access(recent_path) as locked:
+        assert recent_file.backup_corrupt_recent_unlocked(locked, damaged)
+    [backup] = recent_path.parent.glob("recent.json.corrupt.*.bak")
+    return backup
+
+
 @pytest.mark.unit
 @pytest.mark.asyncio
 @pytest.mark.parametrize("backup_busy", [False, True])
@@ -811,12 +823,7 @@ async def test_update_catgirl_profile_fields_refreshes_active_context(backup_bus
 
         current_name = config_manager.load_characters()["当前猫娘"]
         recent_path = Path(config_manager.memory_dir) / current_name / "recent.json"
-        recent_path.parent.mkdir(parents=True, exist_ok=True)
-        damaged = b'{"incomplete"'
-        recent_path.write_bytes(damaged)
-        with recent_file.recent_file_access(recent_path) as locked:
-            assert recent_file.backup_corrupt_recent_unlocked(locked, damaged)
-        [backup] = recent_path.parent.glob("recent.json.corrupt.*.bak")
+        backup = _seed_recent_recovery_copy(recent_path)
         unlink = recent_file.os.unlink
 
         def unlink_backup(path, *args, **kwargs):
@@ -1505,6 +1512,7 @@ async def test_persona_selection_real_change_still_clears_recent(second_preset, 
                 name,
                 _DummyRequest({"preset_id": "frail_younger_sister", "source": "settings", "i18n_language": "zh-CN"}),
             )
+            backup = _seed_recent_recovery_copy(recent_path)
             _seed_recent(recent_path)
             init_one_catgirl.reset_mock()
 
@@ -1516,6 +1524,7 @@ async def test_persona_selection_real_change_still_clears_recent(second_preset, 
             assert result["success"] is True
             assert result["selection"]["preset_id"] == second_preset
             assert json.loads(recent_path.read_text(encoding="utf-8")) == []
+            assert backup.exists()
             init_one_catgirl.assert_awaited_once_with(name, is_new=False)
 
 
@@ -2161,6 +2170,7 @@ async def test_failed_persona_change_after_recent_clear_restores_recent_history(
                     },
                 },
             ]
+            backup = _seed_recent_recovery_copy(recent_path)
             atomic_write_json(recent_path, seeded_recent, ensure_ascii=False, indent=2)
             init_one_catgirl.reset_mock()
             recent_seen_on_init = []
@@ -2201,6 +2211,7 @@ async def test_failed_persona_change_after_recent_clear_restores_recent_history(
             assert recent_seen_on_init == [[], seeded_recent]
             assert json.loads(recent_path.read_text(encoding="utf-8")) == seeded_recent
             assert keyed_id not in read_retired_keys(recent_path)
+            assert backup.exists()
             override = config_manager.load_characters()["猫娘"][name]["_reserved"]["persona_override"]
             assert override["preset_id"] == "frail_younger_sister"
 

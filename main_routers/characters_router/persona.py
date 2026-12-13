@@ -533,6 +533,9 @@ async def _clear_character_recent_history_with_snapshot(
                             "retired_before": retired_before,
                             "retractions_before": retractions_before,
                         }
+            # This provisional reset switches the live context only. Session
+            # refresh or onboarding can still roll the persona change back,
+            # and the snapshot cannot restore deleted recovery copies.
             write_recent_payload_unlocked(resolved_path, [])
             set_recent_pending_unlocked(resolved_path, [])
             if snapshot is not None:
