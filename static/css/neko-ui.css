@@ -254,7 +254,7 @@
   --nk-yarn-shade: rgb(70 120 170 / .16);
   --nk-hang-plus-ink: #4f93cf;  --nk-hang-plus-edge: #86c1ea;  --nk-hang-plus-bg: rgb(255 255 255 / .72);
   --nk-hang-tag-ink: var(--nk-ink-ice);  --nk-hang-tag-bg: rgb(255 255 255 / .92);
-  --nk-hang-label-ink: var(--nk-ink-ice);   /* 候选面板里按钮的名字：只有 12px，晴空玻璃上用次要字色看不清 */
+  --nk-hang-label-ink: var(--nk-ink-ice);   /* 候选面板里按钮的名字、提示：只有 12px，晴空玻璃上用次要字色看不清 */
   --nk-hang-hover-ink: var(--nk-primary-ink-base);
 
   /* 字：冰晶玻璃和卡片上（也是默认值）。晴空玻璃上的字是 --nk-ink-sky 这一组，玻璃的类会自己换 */
