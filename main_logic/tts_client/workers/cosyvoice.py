@@ -18,6 +18,7 @@ import threading
 import time
 
 from utils.config_manager import get_config_manager
+from utils.core_config_secrets import normalize_usable_tts_api_key
 from utils.dashscope_region import (
     DASHSCOPE_GLOBAL_LOCK,
     configure_dashscope_sdk_urls,
@@ -43,7 +44,7 @@ def _get_enrolled_model(voice_meta):
     return voice_meta.get('design_model') or voice_meta.get('clone_model')
 
 
-def cosyvoice_vc_tts_worker(request_queue, response_queue, audio_api_key, voice_id):
+def cosyvoice_vc_tts_worker(request_queue, response_queue, audio_api_key, voice_id, base_url=None):
     """
     TTS multiprocess worker function for Aliyun CosyVoice TTS
     
@@ -52,6 +53,7 @@ def cosyvoice_vc_tts_worker(request_queue, response_queue, audio_api_key, voice_
         response_queue: multiprocess response queue sending audio data (also used for the ready signal)
         audio_api_key: API key
         voice_id: voice ID
+        base_url: optional DashScope base URL override bound at dispatch time
     """
     import dashscope
     from dashscope.audio.tts_v2 import ResultCallback, SpeechSynthesizer, AudioFormat
@@ -73,8 +75,10 @@ def cosyvoice_vc_tts_worker(request_queue, response_queue, audio_api_key, voice_
     # usage mixes. Resolve region URLs at startup and capture in closures; each
     # _create_synthesizer restores module globals.
     try:
-        _tts_api_config = get_config_manager().get_model_api_config('tts_custom')
-        _dashscope_base_url = (_voice_meta or {}).get('dashscope_base_url') or _tts_api_config.get('base_url', '')
+        _dashscope_base_url = (_voice_meta or {}).get('dashscope_base_url') or (base_url or '').strip()
+        if not _dashscope_base_url:
+            _tts_api_config = get_config_manager().get_model_api_config('tts_custom')
+            _dashscope_base_url = _tts_api_config.get('base_url', '')
     except Exception as e:
         logger.warning("DashScope TTS 地域 URL 读取失败，回退到默认地域: %s", e, exc_info=True)
         _dashscope_base_url = ""
@@ -760,9 +764,7 @@ def _cosyvoice_clone_resolve(ctx):
     vm = ctx.voice_meta or {}
     provider = vm.get('provider') or 'cosyvoice'
     runtime = ctx.cm.get_cosyvoice_clone_runtime(provider)
-    runtime_key = (runtime.get('api_key') or '').strip()
-    if isinstance(runtime_key, str) and '***' in runtime_key:
-        runtime_key = ''
+    runtime_key = normalize_usable_tts_api_key(runtime.get('api_key') if hasattr(runtime, 'get') else None)
     # Both domestic cosyvoice and cosyvoice_intl require their own DashScope key.
     # Fail closed to dummy_tts_worker when unset (matching doubao_tts, glm_tts, and minimax)
     # so another provider's credentials are never sent to DashScope endpoints.

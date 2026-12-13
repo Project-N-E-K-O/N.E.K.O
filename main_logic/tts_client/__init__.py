@@ -26,10 +26,13 @@ registration block, and the shared globals it looks up (``get_config_manager``,
 ``monkeypatch.setattr(tts_client, ...)`` in tests keeps hitting the names the
 dispatcher actually resolves.
 """
+from functools import partial
 import re
 import websockets
 
 from utils.config_manager import _as_bool, get_config_manager
+from utils.core_config_secrets import normalize_usable_tts_api_key
+from utils.dashscope_region import dashscope_region_from_base
 from utils.gptsovits_config import is_gsv_disabled_voice_id
 from utils.tts.native_voice_registry import get_native_tts_worker
 from utils.tts.providers.deepseek import DEEPSEEK_PRESET_CATALOG, DEEPSEEK_TTS_URL
@@ -455,29 +458,58 @@ def get_tts_worker(
             grok_api_key = (cm.get_core_config() or {}).get('CORE_API_KEY', '')
             return grok_streaming_tts_worker, grok_api_key, 'grok'
         else:
-            # Resolve the domestic DashScope key explicitly because cosyvoice sets
+            # Resolve the DashScope key explicitly because cosyvoice sets
             # allows_default_key_fallback=False; remote/legacy voice_ids without local
-            # voice_meta still receive the Qwen key when configured, and fail closed to
-            # dummy_tts_worker instead of borrowing another provider's key when unset.
+            # voice_meta still receive the matching-region Qwen key (domestic or intl)
+            # when configured, and fail closed to dummy_tts_worker when unset or when
+            # the config manager cannot resolve a DashScope runtime.
             runtime_getter = getattr(dispatch_manager, 'get_cosyvoice_clone_runtime', None)
-            if callable(runtime_getter):
-                runtime = runtime_getter('cosyvoice') or {}
-                runtime_key = (
-                    (runtime.get('api_key') or '').strip()
-                    if hasattr(runtime, 'get')
-                    else ''
+            if not callable(runtime_getter):
+                logger.warning(
+                    "CosyVoice 自定义音色 %s 选中，但配置管理器无法解析阿里百炼运行时，"
+                    "改用 dummy TTS worker 避免用错凭证打 DashScope 端点",
+                    voice_id,
                 )
-                if isinstance(runtime_key, str) and '***' in runtime_key:
-                    runtime_key = ''
+                return dummy_tts_worker, None, None
+            tts_custom_url = ''
+            try:
+                tts_custom_cfg = dispatch_manager.get_model_api_config('tts_custom') or {}
+                if isinstance(tts_custom_cfg, dict):
+                    tts_custom_url = str(tts_custom_cfg.get('base_url') or '').strip()
+            except Exception:
+                tts_custom_url = ''
+            tts_custom_region = dashscope_region_from_base(tts_custom_url)
+            provider_order = (
+                ('cosyvoice_intl', 'cosyvoice')
+                if tts_custom_region == 'intl'
+                else ('cosyvoice', 'cosyvoice_intl')
+            )
+            for cosy_provider in provider_order:
+                runtime = runtime_getter(cosy_provider) or {}
+                if not hasattr(runtime, 'get'):
+                    continue
+                runtime_key = normalize_usable_tts_api_key(runtime.get('api_key'))
                 if not runtime_key:
-                    logger.warning(
-                        "CosyVoice 自定义音色 %s 选中，但阿里百炼 API Key 缺失，"
-                        "改用 dummy TTS worker 避免用错凭证打 DashScope 端点",
-                        voice_id,
-                    )
-                    return dummy_tts_worker, None, None
-                return cosyvoice_vc_tts_worker, runtime_key, 'cosyvoice'
-            return cosyvoice_vc_tts_worker, None, 'cosyvoice'
+                    continue
+                runtime_url = str(runtime.get('base_url') or '').strip()
+                selected_region = 'intl' if cosy_provider == 'cosyvoice_intl' else 'domestic'
+                # Bind base_url explicitly whenever the selected runtime is intl or
+                # differs from tts_custom's region so worker endpoint and key region
+                # can never disagree (prevents domestic-key + intl-url 401 and vice versa).
+                if runtime_url and (
+                    selected_region == 'intl'
+                    or (tts_custom_region and tts_custom_region != selected_region)
+                ):
+                    worker = partial(cosyvoice_vc_tts_worker, base_url=runtime_url)
+                else:
+                    worker = cosyvoice_vc_tts_worker
+                return worker, runtime_key, 'cosyvoice'
+            logger.warning(
+                "CosyVoice 自定义音色 %s 选中，但阿里百炼国内/国际 API Key 均缺失，"
+                "改用 dummy TTS worker 避免用错凭证打 DashScope 端点",
+                voice_id,
+            )
+            return dummy_tts_worker, None, None
 
     # Without custom voice, use default TTS matching core_api.
     if core_api_type in ('qwen', 'qwen_intl'):

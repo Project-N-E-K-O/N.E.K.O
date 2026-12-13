@@ -32,15 +32,23 @@ from utils.asyncio_retirement import await_retirement
 from utils.character_memory import character_config_mutation_lock
 from utils.file_utils import read_json_async
 from utils.cloudsave_runtime import MaintenanceModeError
-from utils.config_manager import ensure_default_yui_voice_for_free_api, get_reserved, set_reserved
+from utils.config_manager import (
+    _as_bool,
+    ensure_default_yui_voice_for_free_api,
+    get_reserved,
+    set_reserved,
+)
 from utils.config_manager.core_config import custom_asr_slot_key
 from utils.config_manager.tier_renames import migrate_renamed_tier_fields
 from utils.config_manager.api_protocol_migration import migrate_custom_slot_protocols, normalize_migration_notices
 from utils.config_manager.gptsovits_migration import migrate_legacy_gptsovits_provider
-from utils.dashscope_region import (
-    DASHSCOPE_DEFAULT_HTTP_API_URL,
-    dashscope_http_url_from_base,
+from utils.core_config_secrets import (
+    CORE_CONFIG_SECRET_SENTINEL,
+    _is_display_mask_shape,
+    is_core_config_secret_placeholder,
+    normalize_usable_tts_api_key,
 )
+from utils.dashscope_region import dashscope_region_from_base
 from utils.decision_client.workspace import (
     InvalidWorkspaceHostError,
     normalize_workspace_host,
@@ -54,8 +62,6 @@ from config.providers import API_PROTOCOL_SLOT_PREFIXES, normalize_api_protocol
 
 # Absent-field marker (a stored value may be None).
 _MISSING = object()
-
-CORE_CONFIG_SECRET_SENTINEL = "__NEKO_SECRET_MASKED__"
 
 CORE_CONFIG_MODEL_TYPES = (
     'conversation', 'memory', 'gameMain', 'gameSummary', 'recognition',
@@ -141,48 +147,6 @@ CORE_CONFIG_SECRET_FIELDS = (
 )
 
 
-def is_core_config_secret_placeholder(value) -> bool:
-    """Return whether *value* means "keep the stored secret".
-
-    New clients use one exact sentinel.  The narrowly-shaped star checks keep
-    round-trips from older clients working without treating every real key
-    containing ``***`` as a placeholder.
-    """
-    if not isinstance(value, str):
-        return False
-
-    stripped = value.strip()
-    if stripped == CORE_CONFIG_SECRET_SENTINEL:
-        return True
-    if len(stripped) >= 3 and set(stripped) == {'*'}:
-        return True
-    # The all-dot display (short or un-disclosable secrets) must round-trip as
-    # "keep existing" too, never be persisted as a literal bullet credential.
-    if stripped and set(stripped) == {'•'}:
-        return True
-
-    # Display masks keep a visible prefix/suffix and star out the middle.  Both
-    # the current 3+3 shape and the legacy 6+6 shape mean "keep existing".
-    return _is_display_mask_shape(stripped, 3) or _is_display_mask_shape(stripped, 6)
-
-
-def _is_display_mask_shape(stripped: str, edge: int) -> bool:
-    """Whether *stripped* is ``edge`` visible chars + >=3 stars + ``edge`` chars."""
-    if len(stripped) < edge * 2 + 3:
-        return False
-    prefix, masked, suffix = (
-        stripped[:edge],
-        stripped[edge:-edge],
-        stripped[-edge:],
-    )
-    return (
-        '*' not in prefix
-        and '*' not in suffix
-        and len(masked) >= 3
-        and set(masked) == {'*'}
-    )
-
-
 def redact_core_config_secret(value, *, preserve_free_access: bool = False) -> str:
     """Replace a non-empty config secret with the public response sentinel."""
     if value is None or value == '':
@@ -235,31 +199,36 @@ def get_core_config_provider_api_key_field(provider, api_key_registry):
     return field
 
 
-def _legacy_cosyvoice_qwen_key_from_config(cfg: dict) -> str:
-    """Return a verified domestic DashScope key stored only in a legacy cosyvoice TTS slot."""
+_LEGACY_COSYVOICE_QWEN_SPEC = (
+    ('domestic', 'qwen', 'assistApiKeyQwen'),
+    ('intl', 'qwen_intl', 'assistApiKeyQwenIntl'),
+)
+
+
+def _legacy_cosyvoice_dashscope_key(cfg: dict, *, region: str = 'domestic') -> str:
+    """Return a verified domestic or intl DashScope key stored only in an active legacy cosyvoice slot."""
     if not isinstance(cfg, dict):
+        return ''
+    if not _as_bool(cfg.get('enableCustomApi', False)):
         return ''
     slot_provider = str(cfg.get('ttsModelProvider') or '').strip().lower()
     if slot_provider != 'cosyvoice':
         return ''
     slot_url = str(cfg.get('ttsModelUrl') or '').strip()
-    if dashscope_http_url_from_base(slot_url) != DASHSCOPE_DEFAULT_HTTP_API_URL:
+    if not slot_url or dashscope_region_from_base(slot_url, require_https=True) != region:
         return ''
-    slot_key = str(cfg.get('ttsModelApiKey') or '').strip()
-    if not slot_key or is_core_config_secret_placeholder(slot_key) or '***' in slot_key:
-        return ''
-    return slot_key
+    return normalize_usable_tts_api_key(cfg.get('ttsModelApiKey'))
 
 
-def _qwen_has_effective_core_fallback(cfg: dict) -> bool:
-    """Whether ``cfg`` already resolves Qwen's key via coreApi/assistApi -> coreApiKey."""
+def _provider_has_effective_core_fallback(cfg: dict, provider_key: str) -> bool:
+    """Whether ``cfg`` already resolves ``provider_key`` via coreApi/assistApi -> coreApiKey."""
     if not isinstance(cfg, dict):
         return False
     core_api = str(cfg.get('coreApi') or 'free').strip().lower()
     assist_api = str(cfg.get('assistApi') or '').strip().lower()
     if not assist_api:
         assist_api = 'free' if core_api == 'free' else 'qwen'
-    if 'qwen' not in (core_api, assist_api):
+    if provider_key not in (core_api, assist_api):
         return False
     core_key = str(cfg.get('coreApiKey') or '').strip()
     return bool(
@@ -384,9 +353,13 @@ async def get_core_config_api():
             "assistApiKeyQwen": (
                 core_cfg.get('assistApiKeyQwen', '')
                 or _fb('qwen')
-                or _legacy_cosyvoice_qwen_key_from_config(core_cfg)
+                or _legacy_cosyvoice_dashscope_key(core_cfg, region='domestic')
             ),
-            "assistApiKeyQwenIntl": core_cfg.get('assistApiKeyQwenIntl', '') or _fb('qwen_intl'),
+            "assistApiKeyQwenIntl": (
+                core_cfg.get('assistApiKeyQwenIntl', '')
+                or _fb('qwen_intl')
+                or _legacy_cosyvoice_dashscope_key(core_cfg, region='intl')
+            ),
             "assistApiKeyOpenai": core_cfg.get('assistApiKeyOpenai', '') or _fb('openai'),
             "assistApiKeyGlm": core_cfg.get('assistApiKeyGlm', '') or _fb('glm'),
             "assistApiKeyStep": core_cfg.get('assistApiKeyStep', '') or _fb('step'),
@@ -783,15 +756,19 @@ async def update_core_config(request: Request):
                             target_key = submitted_target_key
                         else:
                             target_key = core_cfg.get(target_provider_field, '')
-                            if (
-                                target_provider_field == 'assistApiKeyQwen'
-                                and not _usable_provider_api_key(target_key)
-                            ):
-                                # GET /api/config/core_api hydrates assistApiKeyQwen from a
-                                # verified legacy domestic DashScope cosyvoice slot; resolve the
-                                # same fallback here so switching coreApi to 'qwen' with a
-                                # masked sentinel promotes that key instead of rejecting as empty.
-                                target_key = _legacy_cosyvoice_qwen_key_from_config(existing_core_cfg)
+                            if not _usable_provider_api_key(target_key):
+                                legacy_region = {
+                                    'assistApiKeyQwen': 'domestic',
+                                    'assistApiKeyQwenIntl': 'intl',
+                                }.get(target_provider_field, '')
+                                if legacy_region:
+                                    # GET /api/config/core_api hydrates assistApiKeyQwen[_Intl]
+                                    # from an active legacy DashScope cosyvoice slot; resolve
+                                    # the same fallback here so switching coreApi to qwen or
+                                    # qwen_intl with a masked sentinel promotes that key.
+                                    target_key = _legacy_cosyvoice_dashscope_key(
+                                        existing_core_cfg, region=legacy_region,
+                                    )
                         promoted_core_api_key = _usable_provider_api_key(target_key)
 
                     if promoted_core_api_key is None:
@@ -941,8 +918,7 @@ async def update_core_config(request: Request):
         stored_tts_model_provider = str(
             core_cfg.get('ttsModelProvider') or ''
         ).strip().lower()
-        # The slot URL and key as stored, before the submitted model fields overwrite them.
-        stored_tts_slot_url = str(core_cfg.get('ttsModelUrl') or '').strip()
+        # The slot key as stored, before the submitted model fields overwrite it.
         stored_tts_slot_key = str(core_cfg.get('ttsModelApiKey') or '').strip()
         _incoming_tts_provider = str(data.get('ttsModelProvider', '') or '').strip()
         # A partial update that omits ttsModelProvider keeps the stored provider.
@@ -1153,36 +1129,38 @@ async def update_core_config(request: Request):
                 and not previous_book_explicitly_updated
             ):
                 core_cfg[previous_book_field] = slot_key
-        elif (
-            stored_tts_model_provider == 'cosyvoice'
-            and _effective_tts_provider != 'cosyvoice'
-            and dashscope_http_url_from_base(stored_tts_slot_url) == DASHSCOPE_DEFAULT_HTTP_API_URL
-        ):
-            # Leaving a legacy domestic DashScope CosyVoice slot: older configs could keep
-            # the only Alibaba key in ttsModelApiKey while assistApiKeyQwen was empty.
-            # Preserve that verified domestic DashScope key in assistApiKeyQwen before the
-            # shared slot is cleared or replaced, unless Qwen already has an effective
-            # core fallback credential, assistApiKeyQwen already has a key, or assistApiKeyQwen
-            # was explicitly edited/cleared in this save.
-            qwen_book_explicitly_updated = (
-                'assistApiKeyQwen' in data
-                and not is_core_config_secret_placeholder(data['assistApiKeyQwen'])
-            )
-            qwen_already_used_core_fallback = _qwen_has_effective_core_fallback(existing_core_cfg)
-            qwen_is_now_core_with_key = (
-                str(core_cfg.get('coreApi') or '').strip().lower() == 'qwen'
-                and bool(_usable_provider_api_key(core_cfg.get('coreApiKey', '')))
-            )
-            if (
-                stored_tts_slot_key
-                and not is_core_config_secret_placeholder(stored_tts_slot_key)
-                and '***' not in stored_tts_slot_key
-                and not str(core_cfg.get('assistApiKeyQwen') or '').strip()
-                and not qwen_book_explicitly_updated
-                and not qwen_already_used_core_fallback
-                and not qwen_is_now_core_with_key
-            ):
-                core_cfg['assistApiKeyQwen'] = stored_tts_slot_key
+        elif stored_tts_model_provider == 'cosyvoice' and _effective_tts_provider != 'cosyvoice':
+            # Leaving an active legacy DashScope CosyVoice slot (domestic or international):
+            # older configs could keep the only Alibaba key in ttsModelApiKey while
+            # assistApiKeyQwen[_Intl] was empty. Preserve that verified DashScope key in
+            # the matching Key Book field before the shared slot is cleared or replaced,
+            # unless that provider already has an effective core fallback credential, its
+            # Key Book field already has a key, or it was explicitly edited/cleared here.
+            for legacy_region, provider_key, book_field in _LEGACY_COSYVOICE_QWEN_SPEC:
+                migrated_key = _legacy_cosyvoice_dashscope_key(
+                    existing_core_cfg, region=legacy_region,
+                )
+                if not migrated_key:
+                    continue
+                book_explicitly_updated = (
+                    book_field in data
+                    and not is_core_config_secret_placeholder(data[book_field])
+                )
+                already_used_core_fallback = _provider_has_effective_core_fallback(
+                    existing_core_cfg, provider_key,
+                )
+                now_core_with_key = (
+                    str(core_cfg.get('coreApi') or '').strip().lower() == provider_key
+                    and bool(_usable_provider_api_key(core_cfg.get('coreApiKey', '')))
+                )
+                if (
+                    not str(core_cfg.get(book_field) or '').strip()
+                    and not book_explicitly_updated
+                    and not already_used_core_fallback
+                    and not now_core_with_key
+                ):
+                    core_cfg[book_field] = migrated_key
+                break
         if _tts_book_field:
             book_key = str(core_cfg.get(_tts_book_field) or '').strip()
             if tts_book_key_was_explicitly_updated:

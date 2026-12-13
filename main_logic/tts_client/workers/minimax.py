@@ -25,6 +25,7 @@ from .._http_pool import make_tts_http_client
 from .._infra import _resample_audio, _enqueue_error, _run_sentence_tts_worker
 from .._telemetry import _record_tts_telemetry
 from .dummy import dummy_tts_worker
+from utils.core_config_secrets import normalize_usable_tts_api_key
 from utils.logger_config import get_module_logger
 
 logger = get_module_logger(__name__, "Main")
@@ -284,9 +285,7 @@ def _minimax_clone_is_selected(ctx) -> bool:
 def _minimax_clone_resolve(ctx):
     vm = ctx.voice_meta or {}
     provider = vm.get('provider') or 'minimax'
-    api_key = (ctx.cm.get_tts_api_key(provider) or '').strip()
-    if isinstance(api_key, str) and '***' in api_key:
-        api_key = ''
+    api_key = normalize_usable_tts_api_key(ctx.cm.get_tts_api_key(provider))
     if not api_key:
         logger.warning(
             "MiniMax 克隆音色 %s (provider=%s) 已选中但 API Key 缺失，"

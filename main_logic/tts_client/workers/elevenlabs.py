@@ -43,6 +43,7 @@ from .._preconnect import (
 )
 from .._telemetry import _record_tts_telemetry
 from .dummy import dummy_tts_worker
+from utils.core_config_secrets import normalize_usable_tts_api_key
 from utils.logger_config import get_module_logger
 
 logger = get_module_logger(__name__, "Main")
@@ -636,9 +637,7 @@ def _elevenlabs_clone_is_selected(ctx) -> bool:
 
 def _elevenlabs_clone_resolve(ctx):
     vm = ctx.voice_meta or {}
-    api_key = _resolve_elevenlabs_api_key(ctx.cm)
-    if isinstance(api_key, str) and '***' in api_key:
-        api_key = ''
+    api_key = normalize_usable_tts_api_key(_resolve_elevenlabs_api_key(ctx.cm))
     if not api_key:
         logger.warning(
             "ElevenLabs 克隆音色 %s 已选中但 API Key 缺失，"

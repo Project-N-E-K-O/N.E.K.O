@@ -38,10 +38,14 @@ DASHSCOPE_GLOBAL_LOCK = threading.Lock()
 DASHSCOPE_WEBSOCKET_DNS_LOCK = threading.RLock()
 
 
-DASHSCOPE_ALLOWED_HOSTS = {
-    "dashscope.aliyuncs.com",
+DASHSCOPE_DOMESTIC_HOST = "dashscope.aliyuncs.com"
+DASHSCOPE_INTL_HOSTS = frozenset({
     "dashscope-intl.aliyuncs.com",
     "dashscope-us.aliyuncs.com",
+})
+DASHSCOPE_ALLOWED_HOSTS = {
+    DASHSCOPE_DOMESTIC_HOST,
+    *DASHSCOPE_INTL_HOSTS,
 }
 DASHSCOPE_DEFAULT_HTTP_API_URL = "https://dashscope.aliyuncs.com/api/v1"
 
@@ -116,6 +120,23 @@ def _extract_dashscope_scheme_and_host(base_url: str) -> tuple[str, str]:
             return "", ""
         return "http", host
     return "", ""
+
+
+def dashscope_region_from_base(base_url: str, *, require_https: bool = False) -> str:
+    """Return ``'domestic'`` or ``'intl'`` for a recognized DashScope URL, else ``''``.
+
+    When ``require_https=True``, plaintext ``http://`` / ``ws://`` URLs return ``''``.
+    """
+    http_scheme, host = _extract_dashscope_scheme_and_host(base_url)
+    if not host:
+        return ""
+    if require_https and http_scheme != "https":
+        return ""
+    if host == DASHSCOPE_DOMESTIC_HOST:
+        return "domestic"
+    if host in DASHSCOPE_INTL_HOSTS:
+        return "intl"
+    return ""
 
 
 def dashscope_ws_url_from_base(base_url: str, path_tail: str, default_url: str = "") -> str:

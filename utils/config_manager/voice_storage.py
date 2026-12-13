@@ -283,9 +283,9 @@ class VoiceStorageMixin(ImportedVoiceStorageMixin):
                 legacy_key = (legacy_tts_config.get('api_key') or '').strip()
                 legacy_url = (legacy_tts_config.get('base_url') or '').strip()
                 # Only accept a legacy tts_custom slot when its URL resolves to domestic
-                # DashScope (dashscope.aliyuncs.com). Otherwise tts_custom may have fallen
-                # back to a non-DashScope assist/custom provider (e.g. DeepSeek/OpenAI)
-                # whose key must never be sent to Alibaba DashScope.
+                # DashScope over HTTPS/WSS (dashscope.aliyuncs.com); rejecting plaintext
+                # http:// and ws:// domestic URLs is intentional so credentials never fall
+                # back over cleartext or to a non-DashScope assist/custom provider.
                 if (
                     legacy_key
                     and dashscope_http_url_from_base(legacy_url) == DASHSCOPE_DEFAULT_HTTP_API_URL
