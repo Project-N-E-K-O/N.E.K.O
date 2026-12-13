@@ -332,6 +332,18 @@ def test_watch_together_dual_theme_shell_typography_and_no_off_theme_colors(
     assert shadow_contract["avatarFilter"] == "none"
     assert "linear-gradient" in shadow_contract["avatarMask"]
 
+    # Verify speed selector mounts its dropdown inside #stage (so fullscreen top-layer keeps it visible).
+    page.locator("#rate-mount .nk-select").click()
+    menu_in_stage = page.evaluate(
+        """() => {
+            const stage = document.getElementById('stage');
+            const menu = document.querySelector('.nk-select__menu');
+            return Boolean(stage && menu && stage.contains(menu));
+        }"""
+    )
+    assert menu_in_stage, "Speed selector menu must mount inside #stage for fullscreen support"
+    page.keyboard.press("Escape")
+
     # Verify zero horizontal overflow and zero console/asset errors.
     assert page.evaluate("document.documentElement.scrollWidth <= document.documentElement.clientWidth")
     assert not ctx["failed_requests"], f"Failed static assets: {ctx['failed_requests']}"
@@ -340,6 +352,8 @@ def test_watch_together_dual_theme_shell_typography_and_no_off_theme_colors(
 
 @pytest.mark.frontend
 def test_watch_together_warm_loading_mystique_unified_finder_and_deep_dev_console(page: Page) -> None:
+    # Match real backend polling payloads: engine.py provides title/duration/progress during
+    # preparation and only exposes local cover after ready/load.
     prep_stages = [
         {
             "status": "running",
@@ -347,7 +361,6 @@ def test_watch_together_warm_loading_mystique_unified_finder_and_deep_dev_consol
             "progress": 32,
             "title": "橘猫半夜偷开零食柜现场被抓包，全程理直气壮！",
             "duration": 154,
-            "cover": SVG_COVER,
         },
         {
             "status": "running",
@@ -355,7 +368,6 @@ def test_watch_together_warm_loading_mystique_unified_finder_and_deep_dev_consol
             "progress": 64,
             "title": "橘猫半夜偷开零食柜现场被抓包，全程理直气壮！",
             "duration": 154,
-            "cover": SVG_COVER,
         },
         {
             "status": "running",
@@ -363,7 +375,13 @@ def test_watch_together_warm_loading_mystique_unified_finder_and_deep_dev_consol
             "progress": 88,
             "title": "橘猫半夜偷开零食柜现场被抓包，全程理直气壮！",
             "duration": 154,
-            "cover": SVG_COVER,
+        },
+        {
+            "status": "running",
+            "stage_key": "ready",
+            "progress": 100,
+            "title": "橘猫半夜偷开零食柜现场被抓包，全程理直气壮！",
+            "duration": 154,
         },
         {"status": "ready", "persistence_complete": True},
     ]
@@ -374,7 +392,7 @@ def test_watch_together_warm_loading_mystique_unified_finder_and_deep_dev_consol
         discover_result={"video": None},
     )
 
-    # 1. Unified finder input: topic vs Bilibili URL detection.
+    # 1. Unified finder input: topic vs Bilibili URL detection (wait for response before reading payload).
     url_input = page.locator("#url")
     prepare_btn = page.locator("#prepare-button")
     expect(prepare_btn).to_be_disabled()
@@ -382,10 +400,11 @@ def test_watch_together_warm_loading_mystique_unified_finder_and_deep_dev_consol
     url_input.fill("搞笑猫咪")
     expect(prepare_btn).to_be_disabled()
     expect(page.locator("#wt-finder-detect")).to_contain_text("搞笑猫咪")
-    page.locator("#discover-button").click()
+    with page.expect_response("**/api/watch-together/discover"):
+        page.locator("#discover-button").click()
     assert ctx["discover_payloads"][-1] == {"topic": "搞笑猫咪", "exclude": []}
 
-    url_input.fill("b23.tv/abc123")
+    url_input.fill("https://www.bilibili.com:443/video/BV1GJ411x7h7")
     expect(prepare_btn).to_be_enabled()
     expect(prepare_btn).to_have_class(re.compile(r"\bnk-btn--primary\b"))
 
@@ -393,6 +412,7 @@ def test_watch_together_warm_loading_mystique_unified_finder_and_deep_dev_consol
     prepare_btn.click()
     expect(page.locator("#prep-card")).to_be_visible()
     expect(page.locator("#prep-steps .wt-step")).to_have_count(4)
+    expect(page.locator("#prep-thumb-wrap")).not_to_be_visible()
     expect(page.locator("#bubble")).not_to_be_empty()
 
     # Check visible main-page text during warm-up contains zero engineering jargon.

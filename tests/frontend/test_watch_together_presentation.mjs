@@ -13,12 +13,20 @@ assert.deepEqual(
   {kind: 'url', url: 'https://www.bilibili.com/video/BV1GJ411x7h7?p=2'},
 );
 assert.deepEqual(
+  parseWatchTogetherInput('https://www.bilibili.com:443/video/BV1GJ411x7h7'),
+  {kind: 'url', url: 'https://www.bilibili.com:443/video/BV1GJ411x7h7'},
+);
+assert.deepEqual(
   parseWatchTogetherInput('m.bilibili.com/video/BV1GJ411x7h7'),
   {kind: 'url', url: 'https://m.bilibili.com/video/BV1GJ411x7h7'},
 );
 assert.deepEqual(
   parseWatchTogetherInput('b23.tv/abc123'),
   {kind: 'url', url: 'https://b23.tv/abc123'},
+);
+assert.deepEqual(
+  parseWatchTogetherInput('https://www.bilibili.com/video/BV1GJ411x7h7 cats'),
+  {kind: 'topic', topic: 'https://www.bilibili.com/video/BV1GJ411x7h7 cats'},
 );
 assert.deepEqual(
   parseWatchTogetherInput('cat videos'),
@@ -38,6 +46,7 @@ assert.equal(mapStageToStep('extractingFrames'), 2);
 assert.equal(mapStageToStep('extractingHotspots'), 2);
 assert.equal(mapStageToStep('analyzing'), 2);
 assert.equal(mapStageToStep('synthesizing'), 3);
+assert.equal(mapStageToStep('ready'), 4);
 assert.equal(mapStageToStep('unknown_future_stage'), 0);
 
 console.log('watch-together presentation: input parser and milestone mapping passed');

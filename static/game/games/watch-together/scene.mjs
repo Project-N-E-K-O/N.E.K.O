@@ -529,22 +529,20 @@ export async function run(game, character, ui = {}) {
     userStartedAction=true;
     event.preventDefault(); return prepareVideo($('url').value);
   };
-  async function runManualDiscovery() {
+  async function runManualDiscovery(explicitTopic = null) {
     if(nextQueue.busy || preparing)return;
     const generation=selectionGeneration;
     preparing=true;updatePrepareButtons();
     try {
       status(t('searching'));
       ui.preparation?.({stage_key:'searching'});
-      const topic = discoveryTopic();
+      const topic = typeof explicitTopic === 'string' ? explicitTopic : discoveryTopic();
       const result = await game.media.request('discover',{topic,exclude:[...seenVideos].slice(-128)});
       if(generation!==selectionGeneration || game.disposed)return;
       if (!result.video) {status(t('noCandidates'));return;}
       const info = result.video;
-      $('url').value=info.url;
-      ui.syncInput?.(info.url);
       $('discovery-result').textContent=[info.title,clock(info.duration),`${Math.round(Number(info.danmaku_per_minute) || 0)} ${t('density')}`].filter(Boolean).join(' · ');
-      ui.preparation?.({stage_key:'checking',title:info.title,duration:info.duration,cover:info.cover || ''});
+      ui.preparation?.({stage_key:'checking',title:info.title,duration:info.duration});
       await prepareVideo(info.url,'discovery');
     } catch(error) {if(generation===selectionGeneration && !game.disposed)status(error.message);}
     finally {preparing=false;updatePrepareButtons();ui.preparation?.(null);}
@@ -719,9 +717,9 @@ export async function run(game, character, ui = {}) {
       } else if (pendingLaunchIntent.mode === 'discover') {
         if (pendingLaunchIntent.topic) {
           $('topic').value = pendingLaunchIntent.topic;
-          ui.syncInput?.(pendingLaunchIntent.topic);
+          ui.syncInput?.(pendingLaunchIntent.topic, {kind: 'topic'});
         }
-        await runManualDiscovery();
+        await runManualDiscovery(pendingLaunchIntent.topic || '');
       }
     } catch(error) { status(error.message); }
   }

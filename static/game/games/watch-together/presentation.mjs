@@ -4,7 +4,11 @@
 import {clock} from './format.mjs';
 
 const BVID_RE = /^BV[0-9A-Za-z]{10}$/;
-const BILIBILI_URL_RE = /^(?:https?:\/\/)?(?:www\.|m\.)?(?:bilibili\.com\/|b23\.tv\/)\S+$/i;
+const BILIBILI_HOSTS = new Set(['www.bilibili.com', 'bilibili.com', 'm.bilibili.com']);
+const BILIBILI_VIDEO_PATH_RE = /\/video\/BV[0-9A-Za-z]{10}(?:\/|$)/;
+const TOPIC_MAX_LENGTH = 200;
+
+const sliceTopic = text => Array.from(String(text || '').trim()).slice(0, TOPIC_MAX_LENGTH).join('');
 
 const STEP_HEADING_KEYS = [
   'prepHeadingFind',
@@ -26,9 +30,22 @@ export function parseWatchTogetherInput(raw) {
   const trimmed = String(raw || '').trim();
   if (!trimmed) return {kind: 'empty'};
   if (BVID_RE.test(trimmed)) return {kind: 'url', url: trimmed};
-  if (BILIBILI_URL_RE.test(trimmed)) {
-    const url = /^https?:\/\//i.test(trimmed) ? trimmed : `https://${trimmed}`;
-    return {kind: 'url', url};
+  if (!/\s/.test(trimmed)) {
+    const candidate = /^https?:\/\//i.test(trimmed) ? trimmed : `https://${trimmed}`;
+    try {
+      const parsed = new URL(candidate);
+      const host = parsed.hostname.toLowerCase();
+      if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+        if (host === 'b23.tv' && parsed.pathname.length > 1) {
+          return {kind: 'url', url: candidate};
+        }
+        if (BILIBILI_HOSTS.has(host) && BILIBILI_VIDEO_PATH_RE.test(parsed.pathname)) {
+          return {kind: 'url', url: candidate};
+        }
+      }
+    } catch (_) {
+      // Non-URL input falls through to topic search.
+    }
   }
   return {kind: 'topic', topic: trimmed};
 }
@@ -47,6 +64,8 @@ export function mapStageToStep(stageKey) {
       return 2;
     case 'synthesizing':
       return 3;
+    case 'ready':
+      return 4;
     default:
       return 0;
   }
@@ -84,11 +103,13 @@ export function createPresentation({companion = '', restore = async () => {}} = 
   let activePrepStageKey = '';
   let nextReadyTitle = '';
   let bubbleOwner = 'none';
+  let lastWarmupText = '';
   let warmupTimer = null;
   let warmupLineIdx = 0;
   let warmupStepRendered = -1;
   let pokeIdx = 0;
   let rateSelectController = null;
+  let forcedInputKind = null;
 
   const stage = $('stage');
   const video = $('video');
@@ -127,6 +148,7 @@ export function createPresentation({companion = '', restore = async () => {}} = 
   function setWarmupBubble(text) {
     if (!bubble || isPlaybackActive()) return;
     bubbleOwner = 'warmup';
+    lastWarmupText = text;
     if (bubble.textContent === text) return;
     bubble.textContent = text;
     bubble.style.animation = 'none';
@@ -135,10 +157,11 @@ export function createPresentation({companion = '', restore = async () => {}} = 
   }
 
   function startWarmupRotation(step) {
-    const keys = STEP_WARMUP_KEYS[step] || STEP_WARMUP_KEYS[0];
-    if (warmupTimer && warmupStepRendered === step) return;
+    const clamped = Math.max(0, Math.min(step, STEP_WARMUP_KEYS.length - 1));
+    const keys = STEP_WARMUP_KEYS[clamped] || STEP_WARMUP_KEYS[0];
+    if (warmupTimer && warmupStepRendered === clamped) return;
     clearWarmupTimer();
-    warmupStepRendered = step;
+    warmupStepRendered = clamped;
     warmupLineIdx = 0;
     setWarmupBubble(tr(keys[0]));
     warmupTimer = setInterval(() => {
@@ -200,9 +223,13 @@ export function createPresentation({companion = '', restore = async () => {}} = 
 
     if (playing) {
       clearWarmupTimer();
-      if (bubbleOwner === 'warmup' && bubble) bubble.textContent = '';
+      // Only clear if the bubble still holds our own warm-up text; never clobber an opening cue (at: 0).
+      if (bubbleOwner === 'warmup' && bubble && bubble.textContent === lastWarmupText) {
+        bubble.textContent = '';
+      }
+      lastWarmupText = '';
       bubbleOwner = 'playback';
-    } else if (state === 'discovering' || state === 'preparing') {
+    } else if (activePrep) {
       startWarmupRotation(activePrepStep);
     } else {
       clearWarmupTimer();
@@ -268,11 +295,20 @@ export function createPresentation({companion = '', restore = async () => {}} = 
   const prepareForm = $('prepare');
   const detectHint = $('wt-finder-detect');
 
+  function resolveFinderInput() {
+    const raw = urlInput?.value || '';
+    const trimmed = raw.trim();
+    if (!trimmed) return {kind: 'empty'};
+    if (forcedInputKind === 'topic') return {kind: 'topic', topic: trimmed};
+    return parseWatchTogetherInput(raw);
+  }
+
   function syncFinder() {
     if (!urlInput) return;
-    const parsed = parseWatchTogetherInput(urlInput.value);
+    const parsed = resolveFinderInput();
+    const effectiveTopic = parsed.kind === 'topic' ? sliceTopic(parsed.topic) : '';
     if (topicInput) {
-      topicInput.value = parsed.kind === 'topic' ? parsed.topic.slice(0, 200) : '';
+      topicInput.value = effectiveTopic;
     }
     if (detectHint) {
       if (parsed.kind === 'empty') {
@@ -283,7 +319,7 @@ export function createPresentation({companion = '', restore = async () => {}} = 
         detectHint.textContent = tr('finderDetectedUrl');
       } else {
         detectHint.hidden = false;
-        detectHint.textContent = tr('finderDetectedTopic', {topic: parsed.topic});
+        detectHint.textContent = tr('finderDetectedTopic', {topic: effectiveTopic});
       }
     }
     if (prepareBtn) {
@@ -297,11 +333,14 @@ export function createPresentation({companion = '', restore = async () => {}} = 
   }
 
   if (urlInput) {
-    urlInput.addEventListener('input', syncFinder);
+    urlInput.addEventListener('input', () => {
+      forcedInputKind = null;
+      syncFinder();
+    });
     urlInput.addEventListener('keydown', event => {
       if (event.key !== 'Enter' || event.isComposing) return;
       event.preventDefault();
-      const parsed = parseWatchTogetherInput(urlInput.value);
+      const parsed = resolveFinderInput();
       if (parsed.kind === 'url') {
         urlInput.value = parsed.url;
         syncFinder();
@@ -317,7 +356,7 @@ export function createPresentation({companion = '', restore = async () => {}} = 
 
   if (prepareForm) {
     prepareForm.addEventListener('submit', event => {
-      const parsed = parseWatchTogetherInput(urlInput?.value);
+      const parsed = resolveFinderInput();
       if (parsed.kind !== 'url') {
         event.preventDefault();
         event.stopImmediatePropagation();
@@ -499,10 +538,11 @@ export function createPresentation({companion = '', restore = async () => {}} = 
     updateLibraryCount();
     syncFinder();
     if (activePrep) {
+      const clampedStep = Math.max(0, Math.min(activePrepStep, STEP_HEADING_KEYS.length - 1));
       const headingEl = $('prep-heading');
-      if (headingEl) headingEl.textContent = tr(STEP_HEADING_KEYS[activePrepStep] || 'preparingTitle');
+      if (headingEl) headingEl.textContent = tr(STEP_HEADING_KEYS[clampedStep] || 'preparingTitle');
       if (activePrepStageKey) $('prep-stage').textContent = tr(activePrepStageKey);
-      const keys = STEP_WARMUP_KEYS[activePrepStep] || STEP_WARMUP_KEYS[0];
+      const keys = STEP_WARMUP_KEYS[clampedStep] || STEP_WARMUP_KEYS[0];
       if (!isPlaybackActive()) setWarmupBubble(tr(keys[warmupLineIdx % keys.length]));
     }
     syncStageChrome();
@@ -559,7 +599,8 @@ export function createPresentation({companion = '', restore = async () => {}} = 
     if (state.cover) preparingCover = state.cover;
 
     const headingEl = $('prep-heading');
-    if (headingEl) headingEl.textContent = tr(STEP_HEADING_KEYS[activePrepStep] || 'preparingTitle');
+    const clampedStep = Math.max(0, Math.min(activePrepStep, STEP_HEADING_KEYS.length - 1));
+    if (headingEl) headingEl.textContent = tr(STEP_HEADING_KEYS[clampedStep] || 'preparingTitle');
 
     const previewEl = $('prep-preview');
     const thumbWrap = $('prep-thumb-wrap');
@@ -639,8 +680,9 @@ export function createPresentation({companion = '', restore = async () => {}} = 
     if (!$('automatic-enabled').checked) reveal($('stage'));
   }
 
-  function syncInput(value) {
+  function syncInput(value, {kind = null} = {}) {
     if (!urlInput) return;
+    forcedInputKind = kind === 'topic' ? 'topic' : null;
     urlInput.value = String(value || '');
     syncFinder();
   }
