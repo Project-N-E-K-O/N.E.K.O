@@ -8,6 +8,7 @@ import {
   COMPACT_SURFACE_LINE_HEIGHT,
   COMPACT_SURFACE_ROW_HEIGHT,
   chooseCompactChoicePlacement,
+  chooseCompactStackSide,
   chooseCompactDrawerGrowDirection,
   chooseCompactGrowDirection,
   getCompactDrawerCellPlacement,
@@ -189,6 +190,25 @@ describe('compact choice placement', () => {
   it('stays below while below still fits', () => {
     expect(chooseCompactChoicePlacement({ ...base, current: 'below', availableBelow: 120, availableAbove: 900 })).toBe('below');
     expect(chooseCompactChoicePlacement({ ...base, current: 'below', availableBelow: 119, availableAbove: 900 })).toBe('above');
+  });
+});
+
+describe('side of the bar for the history, the export preview and the cards', () => {
+  it('stays above while there is room for a card, even when below is roomier', () => {
+    expect(chooseCompactStackSide({ current: 'above', availableAbove: 220, availableBelow: 900 })).toBe('above');
+  });
+
+  it('goes below only when above is too low and below is clearly roomier', () => {
+    expect(chooseCompactStackSide({ current: 'above', availableAbove: 219, availableBelow: 400 })).toBe('below');
+    expect(chooseCompactStackSide({ current: 'above', availableAbove: 150, availableBelow: 160 })).toBe('above');
+    expect(chooseCompactStackSide({ current: 'above', availableAbove: 150, availableBelow: 60 })).toBe('above');
+  });
+
+  it('does not flip back and forth on the edge while the bar is dragged', () => {
+    expect(chooseCompactStackSide({ current: 'below', availableAbove: 230, availableBelow: 400 })).toBe('below');
+    expect(chooseCompactStackSide({ current: 'below', availableAbove: 244, availableBelow: 400 })).toBe('above');
+    expect(chooseCompactStackSide({ current: 'below', availableAbove: 160, availableBelow: 150 })).toBe('below');
+    expect(chooseCompactStackSide({ current: 'below', availableAbove: 174, availableBelow: 150 })).toBe('above');
   });
 });
 

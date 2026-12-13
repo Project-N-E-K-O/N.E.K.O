@@ -6241,6 +6241,9 @@ body:has(.compact-chat-surface-shell[data-compact-guarded="true"]) > .compact-ch
   }
 }
 
+/* 登记成长度：脚本（getCompactHistoryVisibleCap）读到的就是算好的像素，拖高度时的上限和这里用的是同一个数 */
+@property --compact-stack-cap { syntax: "<length>"; inherits: true; initial-value: 9999px; }
+
 .compact-export-history-anchor {
   position: fixed;
   --compact-export-surface-width: var(--compact-surface-resize-width, var(--desktop-compact-surface-width, var(--compact-surface-width, 430px)));
@@ -6250,10 +6253,13 @@ body:has(.compact-chat-surface-shell[data-compact-guarded="true"]) > .compact-ch
   );
   --compact-export-layout-inline-size: 100vw;
   --compact-export-history-edge-gutter: 12px;
-  bottom: calc(
-    100vh - var(--desktop-compact-surface-top, var(--compact-surface-top, 68vh))
-      + 2px + var(--compact-visit-layer-reserved-block-size, 0px) + var(--compact-speech-ticker-lift, 0px) + var(--compact-choice-above-reserve, 0px)
+  /* 离条有多远（中间隔着串门条、她那行小字、选项），和扣掉这一段以后还能有多高。
+     --compact-stack-room 由 useCompactStackPlacement 写，只在网页版有；桌面壳里没有，等于不限 */
+  --compact-stack-offset: calc(
+    2px + var(--compact-visit-layer-reserved-block-size, 0px) + var(--compact-speech-ticker-lift, 0px) + var(--compact-choice-above-reserve, 0px)
   );
+  --compact-stack-cap: max(0px, calc(var(--compact-stack-room, 9999px) - var(--compact-stack-offset)));
+  bottom: calc(100vh - var(--desktop-compact-surface-top, var(--compact-surface-top, 68vh)) + var(--compact-stack-offset));
   /* Geometry-critical: derive collapse compensation from control metrics; do not animate layout properties here. */
   --compact-export-controls-padding-y: clamp(4px, calc(var(--compact-export-surface-width) * 0.0116), 6px);
   --compact-export-controls-border-width: 1px;
@@ -6268,9 +6274,10 @@ body:has(.compact-chat-surface-shell[data-compact-guarded="true"]) > .compact-ch
     var(--compact-export-controls-collapsed-toggle-height) + (var(--compact-export-controls-border-width) * 2)
   );
   --compact-export-controls-collapse-delta: 0px;
-  --compact-export-history-region-height: var(
-    --compact-history-slot-height,
-    min(calc(var(--compact-export-surface-width) * 1.18), 63vh)
+  /* 72px：记录区上面的调整条、下面那排按钮和间距，和 App.tsx 的 COMPACT_HISTORY_SLOT_CHROME_RESERVE 一致 */
+  --compact-export-history-region-height: min(
+    var(--compact-history-slot-height, min(calc(var(--compact-export-surface-width) * 1.18), 63vh)),
+    max(0px, calc(var(--compact-stack-cap) - 72px))
   );
   --compact-export-history-viewport-gutter: 24px;
   --compact-export-history-width-ratio: 1;
@@ -6306,7 +6313,7 @@ body:has(.compact-chat-surface-shell[data-compact-guarded="true"]) > .compact-ch
   --compact-export-preview-bubble-max-ratio: 90%;
   --compact-export-preview-system-bubble-max-ratio: 95%;
   --compact-export-preview-min-height: 360px;
-  --compact-export-preview-max-height: 78vh;
+  --compact-export-preview-max-height: min(78vh, var(--compact-stack-cap));
   --compact-export-preview-region-height: min(
     max(var(--compact-export-history-region-height), var(--compact-export-preview-min-height)),
     var(--compact-export-preview-max-height)
@@ -6939,6 +6946,45 @@ body.electron-chat-window.subtitle-web-host .compact-export-history-anchor.is-th
     + var(--compact-music-player-reserved-block-size, 88px)
     + var(--compact-music-player-history-gap, 14px) + var(--compact-speech-ticker-lift, 0px) + var(--compact-choice-above-reserve, 0px)
   );
+  --compact-stack-offset: calc(
+    var(--compact-music-player-offset-y, 12px) + var(--compact-music-player-reserved-block-size, 88px)
+    + var(--compact-music-player-history-gap, 14px) + var(--compact-speech-ticker-lift, 0px) + var(--compact-choice-above-reserve, 0px)
+  );
+}
+
+/* ---------- 条停得太靠上时，条上方的东西一起到条下方 ----------
+   只在网页版：useCompactStackPlacement 量过以后在根节点上写 data-compact-stack-side。
+   选项也在条下方时，排在选项下面。 */
+:root[data-compact-stack-side="below"] .app-shell .compact-export-history-anchor.compact-export-history-anchor,
+:root[data-compact-stack-side="below"] .compact-music-recommendation-prompt {
+  --compact-stack-offset: var(--compact-choice-below-reserve, 0px);
+  top: calc(
+    var(--compact-surface-top, 0px) + var(--compact-surface-height, 58px) + var(--compact-stack-glass-extra, 0px) + 12px
+      + var(--compact-stack-offset)
+  );
+  bottom: auto;
+}
+
+/* 上沿贴着条：第一条消息从上面排起，不再压到最底下；拖上沿改高度在这里是反的，先收起 */
+:root[data-compact-stack-side="below"] .compact-export-history-scroll-content > .compact-export-history-message:first-child {
+  margin-top: 0;
+}
+
+:root[data-compact-stack-side="below"] .compact-export-history-resize-bar {
+  display: none;
+}
+
+/* 尖角跟着换到上面，指着条 */
+:root:root[data-compact-stack-side="below"] .compact-music-recommendation-prompt.compact-music-recommendation-prompt {
+  border-radius: var(--nk-r-mark) var(--nk-r-card) var(--nk-r-card) var(--nk-r-card);
+}
+
+/* 剧场记录比普通记录多一行标题和「结束」 */
+:root[data-compact-stack-side] .compact-export-history-anchor.is-theater-history {
+  --compact-export-history-region-height: min(
+    var(--compact-history-slot-height, calc(var(--compact-export-surface-width) * 1.18)),
+    max(0px, calc(var(--compact-stack-cap) - 84px))
+  );
 }
 
 /* 紧凑独立播放器：覆盖独立播放器的深色样式，贴合聊天记录的玻璃质感。 */
@@ -7277,6 +7323,16 @@ body.electron-chat-window.subtitle-web-host .compact-export-history-anchor.is-th
   overflow: hidden;
 }
 
+.compact-export-preview-body {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  gap: inherit;
+  min-height: 0;
+  overflow: hidden auto;
+  overscroll-behavior: contain;
+}
+
 .compact-export-preview-header {
   display: grid;
   grid-template-columns: auto 1fr;
@@ -7415,7 +7471,8 @@ body.electron-chat-window.subtitle-web-host .compact-export-history-anchor.is-th
 .compact-export-preview-stage {
   display: flex;
   flex: 1 1 auto;
-  min-height: 0;
+  /* 再矮就看不出预览的是什么了：留住这么高，装不下时 .compact-export-preview-body 自己滚 */
+  min-height: 120px;
   overflow: hidden;
   border-radius: 12px;
   background: rgba(255, 255, 255, 0.34);
@@ -11741,9 +11798,11 @@ body.avatar-tool-editor-page .avatar-tool-workspace-settings {
 .compact-music-recommendation-prompt {
   position: fixed;
   left: clamp(12px, var(--desktop-compact-surface-left, var(--compact-surface-left, 12px)), calc(100vw - min(300px, calc(100vw - 24px)) - 12px));
-  bottom: calc(100vh - var(--desktop-compact-surface-top, var(--compact-surface-top, 68vh)) + 16px + var(--compact-speech-ticker-lift, 0px) + var(--compact-choice-above-reserve, 0px));
+  --compact-stack-offset: calc(16px + var(--compact-speech-ticker-lift, 0px) + var(--compact-choice-above-reserve, 0px));
+  bottom: calc(100vh - var(--desktop-compact-surface-top, var(--compact-surface-top, 68vh)) + var(--compact-stack-offset));
   width: min(300px, calc(100vw - 24px));
-  max-height: min(60vh, 360px);
+  /* 条上方（或下方）剩多少就最多多高，放不下自己滚：见 useCompactStackPlacement */
+  max-height: min(60vh, 360px, max(0px, calc(var(--compact-stack-room, 9999px) - var(--compact-stack-offset))));
   overflow: auto;
   padding: 10px 13px;
   border: 1px solid rgba(100, 184, 255, .2);

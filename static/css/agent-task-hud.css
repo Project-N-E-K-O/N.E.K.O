@@ -395,6 +395,14 @@
   clip-path: inset(calc(var(--bclip) - 4px * (1 - var(--nkm-bub-cut))) -4px -4px -4px);
 }
 .nkm-bub[data-place="below"] .nkm-bub__page { clip-path: inset(-4px -4px calc(var(--bclip) - 4px * (1 - var(--nkm-bub-cut))) -4px); }
+/* 猫的上面和下面都放不下：这一页收短到剩下的高度，自己滚（脚本 bCap）；下面还有的时候往下淡出，加样式库的小三角 */
+.nkm-bub__page.is-tight { overflow: hidden auto; overscroll-behavior: contain; border-radius: var(--nk-r-card); scrollbar-width: none; }
+.nkm-bub__page.is-tight[data-nk-scroll-more="true"] {
+  -webkit-mask: linear-gradient(to bottom, #000 calc(100% - 40px), transparent calc(100% - 6px));
+          mask: linear-gradient(to bottom, #000 calc(100% - 40px), transparent calc(100% - 6px));
+}
+.nkm-bub__page .nk-scrollhint__fade { background: none; }
+.nkm-bub__page .nkh-ask__diffs { max-height: var(--nkh-diffs, 150px); }
 .nkm-bub__page > .nkh-bubble__title { opacity: calc(1 - var(--bcard)); }
 .nkh-bubble__title { font: var(--nk-type-note); letter-spacing: var(--nk-type-note-track); color: var(--nk-ink-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; margin-bottom: var(--nk-s-1); }
 .nkh-bubble__title b { font-weight: 500; color: var(--nk-ink); }
