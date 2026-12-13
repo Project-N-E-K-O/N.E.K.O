@@ -2263,7 +2263,7 @@ async def test_same_locale_retries_only_failed_backup_cleanup(monkeypatch, tmp_p
     scandir = os.scandir
 
     def fail_scandir(directory):
-        if directory == str(path.parent):
+        if not isinstance(directory, int) and os.path.normcase(directory) == os.path.normcase(path.parent):
             raise PermissionError("directory unavailable")
         return scandir(directory)
 
