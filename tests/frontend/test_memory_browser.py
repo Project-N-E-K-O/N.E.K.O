@@ -14333,6 +14333,23 @@ def test_memory_browser_lineage_forgets_one_source_at_a_time(
     mock_page.evaluate("() => new Promise(done => setTimeout(done, 150))")
     expect(drawer).to_be_hidden()
 
+    # What comes of it is not said in the drawer of another memory, where it would read as if it were about that one.
+    open_story = lambda row: row.get_by_role("button", name="为什么这么记？").click()  # noqa: E731
+    open_story(_expand_profile_row(mock_page, "最近改喝燕麦拿铁"))
+    expect(drawer.locator(".lineage-fact")).to_have_count(1)
+    parked = len(hold["parked"])
+    forget(second)
+    _wait_until_parked(mock_page, hold, parked + 1)
+    mock_page.locator("#memory-lineage-drawer-close").click()
+    _open_profile_list(mock_page, "relationship")
+    open_story(_expand_profile_row(mock_page, "约定每周五晚上一起看电影"))
+    expect(drawer.locator(".lineage-fact")).to_have_count(1)
+    with mock_page.expect_response("**/api/memory/overview/**"):
+        hold["parked"].pop()()
+    expect(mock_page.locator("#memory-profile-toast-slot .memory-profile-toast")).to_have_text("已忘掉源头事件，避免再次总结出相同误解")
+    expect(drawer).to_be_visible()
+    expect(drawer.locator(".memory-profile-toast")).to_have_count(0)
+
 
 @pytest.mark.frontend
 def test_memory_browser_phase3_vault_snapshots_and_keepsake_export(

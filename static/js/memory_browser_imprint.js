@@ -307,7 +307,11 @@
             'memory-side-toast-slot',
             'memory-lineage-toast-slot',
         ].map(function (id) { return document.getElementById(id); }).filter(Boolean);
-        const host = hosts.slice().reverse().find(function (node) { return !node.closest('[hidden]'); });
+        // 抽屉里只说它正看着的那一条：别的记忆的结果、后面那一页自己的事（「没刷新成」），不混进来
+        const inDrawer = Boolean(activeToast && activeToast.about) && activeToast.about === lineageTargetKey;
+        const host = hosts.slice().reverse().find(function (node) {
+            return !node.closest('[hidden]') && (inDrawer || node.id !== 'memory-lineage-toast-slot');
+        });
         // 同一条已经摆在该在的地方：别的页签重画也会走到这里，不拆了重来（焦点可能正停在它的按钮上）
         if (host && activeToast && shownToast.toast === activeToast && shownToast.node.parentNode === host) return;
         hosts.forEach(function (node) { node.textContent = ''; });
@@ -326,12 +330,15 @@
     }
 
     // action（{ id, label, onClick }）：带一颗按钮的提示条，不自己消失，等那件事有了着落再拿走（standingToast）。
-    function showToast(message, isError, action) {
+    // about：在抽屉里做的事，说的是哪一条记忆（entryKeyOf）。
+    function showToast(message, isError, action, about) {
         // 键盘正停在它的按钮上就被别的提示顶掉了：记着，它回来时放回去
         if (standingToast && shownToast.toast === standingToast && shownToast.node.contains(document.activeElement)) {
             standingToast.hadFocus = true;
         }
-        activeToast = message ? { message: String(message), isError: Boolean(isError), action: action || null } : null;
+        activeToast = message
+            ? { message: String(message), isError: Boolean(isError), action: action || null, about: about || '' }
+            : null;
         if (activeToast && activeToast.action) standingToast = activeToast;
         renderActiveToastIntoHost();
         window.clearTimeout(showToast._timer);
@@ -931,6 +938,7 @@
         if (drawer.hidden) lineageOpener = document.activeElement;
         window.nekoMemorySurface.show(backdrop);
         window.nekoMemorySurface.show(drawer);
+        renderActiveToastIntoHost();
         // 里面的东西整个换掉：焦点原来在里面（或者跟着没了），就落到抽屉自己身上
         const fill = function (node) {
             const active = document.activeElement;
@@ -1101,7 +1109,7 @@
             const ok = await postMutation('/api/memory/fact/archive', {
                 character_name: targetChar,
                 fact_id: fact.id,
-            }, tr('memory.lineageRootForgottenToast', '已忘掉源头事件'));
+            }, tr('memory.lineageRootForgottenToast', '已忘掉源头事件'), null, lineageTargetKey);
             // 锁已经不是这一次的了：人关了抽屉、看了别的一条、换了角色。忘掉已经成了，但不把抽屉再打开、不抢焦点
             if (lineageForgetting !== mine) return;
             lineageForgetting = null;
@@ -1213,7 +1221,8 @@
     }
 
     // onAccepted：这一次写入成了、重取数据以前叫一声（重取回来的那次重画就要用到「它成了」）。
-    async function postMutation(url, payload, successToast, onAccepted) {
+    // about：同 showToast。
+    async function postMutation(url, payload, successToast, onAccepted, about) {
         const targetChar = (payload && payload.character_name) || activeCharacter;
         try {
             const resp = await postJsonWithCsrf(url, payload);
@@ -1225,14 +1234,14 @@
                 return Boolean(resp.ok && data.success);
             }
             if (!resp.ok || !data.success) {
-                showToast(data.error || tr('memory.operationFailed', '操作失败'), true);
+                showToast(data.error || tr('memory.operationFailed', '操作失败'), true, null, about);
                 if (resp.status === 409) {
                     await fetchOverview(targetChar);
                 }
                 return false;
             }
             if (successToast) {
-                showToast(successToast, false);
+                showToast(successToast, false, null, about);
             }
             dataVersion += 1;
             dagData = null;
@@ -1243,7 +1252,7 @@
             return true;
         } catch (err) {
             if (targetChar === activeCharacter) {
-                showToast(err && err.message ? err.message : tr('memory.operationFailed', '操作失败'), true);
+                showToast(err && err.message ? err.message : tr('memory.operationFailed', '操作失败'), true, null, about);
             }
             return false;
         }
