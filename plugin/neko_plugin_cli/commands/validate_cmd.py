@@ -55,6 +55,7 @@ from ..core.build_rules import BuildRuleSet, load_build_rules, reraise_walk_erro
 from ..core.fs_links import is_link
 from ..core.plugin_source import load_plugin_source
 from ..core.toml_utils import load_toml
+from ..core.uv_lock_install import LOCK_FILE_NAME
 from . import _permission_messages as permission_messages
 
 _PLUGIN_RUNTIME_TIMEOUT_MAX = 300.0
@@ -151,11 +152,13 @@ def validate_plugin_dir(
     plugin_dir: Path,
     *,
     strict: bool = False,
+    release: bool = False,
     require_matching_directory_name: bool = False,
     ignored_paths: Collection[str] = (),
 ) -> list[tuple[str, str]]:
     """``ignored_paths``: plugin-relative paths git ignores (see
-    repo_state.ignored_untracked_paths); the link scan skips them."""
+    repo_state.ignored_untracked_paths). Release checks reject ignored links
+    unless the build excludes them."""
     issues: list[tuple[str, str]] = []
     config_example_path = plugin_dir / "config.example.toml"
     config_example: dict[str, object] | None = None
@@ -250,6 +253,7 @@ def validate_plugin_dir(
         plugin_dir,
         issues,
         ignored_paths=ignored_paths,
+        release=release,
         build_rules=_build_rules_or_defaults(source.pyproject_toml) if ignored_paths else None,
     )
 
@@ -1964,6 +1968,11 @@ def _check_gitignore(path: Path, issues: list[tuple[str, str]], *, strict: bool)
 
 # Start of the error for links in the plugin source (other commands match it).
 SYMLINK_ERROR = "plugin source must not contain symbolic links"
+# Root files the build copies even when its rules exclude them.
+_FORCED_BUILD_FILES = frozenset({LOCK_FILE_NAME, "pyproject.toml"})
+# Root files the build always reads and writes into the package's profile
+# (load_plugin_source / write_default_profile), whatever its rules say.
+_READ_BUILD_FILES = frozenset({"plugin.toml", "config.example.toml"})
 
 
 def _build_rules_or_defaults(pyproject_toml: dict[str, object] | None) -> BuildRuleSet:
@@ -1980,6 +1989,7 @@ def _check_symlink_tree(
     issues: list[tuple[str, str]],
     *,
     ignored_paths: Collection[str] = (),
+    release: bool = False,
     build_rules: BuildRuleSet | None = None,
 ) -> None:
     # Market CI rejects any symlink in the mounted source; report the same
@@ -1987,11 +1997,8 @@ def _check_symlink_tree(
     # the checkout before dependency sync, so vendor/ (which pip may populate
     # with link wrappers) and .git/ are out of scope here too, and so is
     # anything git ignores (e.g. node_modules/): a checkout never holds it.
-    # Those links are still counted into one warning when a local
-    # ``neko-plugin build`` would package them (it ignores .gitignore and
-    # copies a link's target); links the build excludes anyway (.venv/ and
-    # the like, ``build_rules``) are not. Symlinks and Windows junctions
-    # follow the same rule.
+    # A local build ignores .gitignore. Warn about ignored links it would
+    # follow, and block release for any ignored link the build includes.
     ignored = {plugin_dir / path.rstrip("/") for path in ignored_paths}
     rules = build_rules or BuildRuleSet()
     # Without "exclude" (which matches a path, not its subtree), a skipped
@@ -2038,7 +2045,7 @@ def _check_symlink_tree(
                             # link whatever the rules say, and keep scanning.
                             ignored_links.append(path)
                             continue
-                        if link_is_dir and path.is_symlink():
+                        if not release and link_is_dir and path.is_symlink():
                             # The build's walk does not follow a directory
                             # symlink: it makes an empty directory and copies
                             # nothing from the target.
@@ -2046,13 +2053,34 @@ def _check_symlink_tree(
                         # The build walks into a junction, so it is judged as
                         # a subtree like the pruning above.
                         link_rules = tree_rules if link_is_dir else rules
-                        if not should_skip_path(path.relative_to(plugin_dir), is_dir=link_is_dir, rules=link_rules):
+                        # The build copies uv.lock and pyproject.toml beside
+                        # it whatever its rules say, when uv.lock is a file
+                        # (copy_plugin_runtime_files), and always reads
+                        # plugin.toml and config.example.toml into the
+                        # package's profile. Each only when it is a file (a
+                        # dangling link is neither read nor copied).
+                        forced = (
+                            base == plugin_dir
+                            and path.is_file()
+                            and (
+                                name in _READ_BUILD_FILES
+                                or (
+                                    name in _FORCED_BUILD_FILES
+                                    and (plugin_dir / LOCK_FILE_NAME).is_file()
+                                )
+                            )
+                        )
+                        if forced or not should_skip_path(
+                            path.relative_to(plugin_dir), is_dir=link_is_dir, rules=link_rules
+                        ):
                             ignored_links.append(path)
             directories[:] = [name for name in directories if name not in linked]
     except OSError as exc:
         # Still report the links found before the failure.
         issues.append(("warning", f"plugin source tree could not be scanned for links: {exc}"))
-    if ignored_links:
+    if release:
+        links.extend(ignored_links)
+    elif ignored_links:
         issues.append(
             (
                 "warning",

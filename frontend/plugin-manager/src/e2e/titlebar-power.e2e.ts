@@ -126,9 +126,20 @@ test('keeps the keyboard where it is: when it does not take, and through the car
   await isolateAppearanceApis(page)
   await serveSwitch(page, false)
   let refuse = true
+  // The read after a switch that did not take is slow, as it is on a busy machine: what is said then must not be pressed on in vain.
+  let slowRead = false
+  await page.route('**/console/switches', async (route) => {
+    if (slowRead) {
+      slowRead = false
+      // Longer than the gaps between the polls of what is waited for, so that one falls in it.
+      await new Promise((done) => setTimeout(done, 800))
+    }
+    return route.fallback()
+  })
   await page.route('**/console/switch', async (route) => {
     // Long enough for the browser to take the focus from what was disabled meanwhile.
     await new Promise((done) => setTimeout(done, 300))
+    if (refuse) slowRead = true
     return refuse ? route.fulfill({ status: 502, json: { detail: { code: 'switch_failed' } } }) : route.fallback()
   })
   await page.goto(`${PREVIEW_ORIGIN}/ui/`)
@@ -136,6 +147,8 @@ test('keeps the keyboard where it is: when it does not take, and through the car
   await star(page).focus()
   await page.keyboard.press('Enter')
   await expect(page.getByTestId('power-error')).toBeVisible()
+  // Read once, not waited for: free from the moment it is said.
+  expect(await star(page).getAttribute('aria-busy')).toBe('false')
   await expect(star(page)).toBeFocused()
   refuse = false
   await page.keyboard.press('Enter')

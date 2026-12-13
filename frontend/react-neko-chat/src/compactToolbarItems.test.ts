@@ -30,9 +30,11 @@ describe('compact toolbar list', () => {
     expect(readStoredCompactToolbarIds()).toBeNull();
   });
 
-  it('never offers entries this bar does not carry', () => {
-    // 喵能力、插件、一起玩、一起看、表情包这一版都不做：候选里也不能出现
-    expect([...COMPACT_TOOLBAR_TOOL_IDS]).toEqual(['screenshot', 'import', 'jukebox', 'galgame', 'translate', 'export']);
+  it('offers the expected tools in candidate order and never adds theater or defaults', () => {
+    expect([...COMPACT_TOOLBAR_TOOL_IDS]).toEqual([
+      'screenshot', 'import', 'jukebox', 'galgame', 'translate', 'export', 'play', 'watch',
+    ]);
+    expect(DEFAULT_COMPACT_TOOLBAR_IDS).toEqual(['screenshot', 'import', 'jukebox', 'galgame', 'lollipop', 'fist']);
   });
 
   it.each([

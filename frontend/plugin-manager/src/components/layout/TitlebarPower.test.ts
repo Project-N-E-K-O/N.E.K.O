@@ -292,6 +292,35 @@ describe('the switch for all of it, in the titlebar', () => {
     expect(byTest('power-error')?.textContent).toBe(power.errors.switch_failed)
   })
 
+  it('says that a switch did not take only once it was read again, and takes a press at that very moment', async () => {
+    api.getSwitches.mockResolvedValueOnce(switches(false))
+    await mount()
+    api.setPower.mockRejectedValueOnce(Object.assign(new Error('x'), { code: 'switch_failed', response: { status: 502 } }))
+    let finishRead: (value: unknown) => void = () => {}
+    api.getSwitches.mockReturnValueOnce(new Promise((resolve) => { finishRead = resolve }))
+    star().click()
+    await flush()
+    // Still reading where the service stands: nothing is said yet, and a second press is not sent.
+    expect(star().getAttribute('aria-busy')).toBe('true')
+    expect(byTest('power-error')).toBeNull()
+    expect(powerWarning.value).toBe('')
+    star().click()
+    expect(api.setPower).toHaveBeenCalledTimes(1)
+    api.setPower.mockResolvedValueOnce({ success: true })
+    api.getSwitches.mockResolvedValueOnce(switches(true))
+    finishRead(switches(false))
+    // The moment it is said, it is free: a press right then is sent.
+    await vi.waitFor(() => expect(byTest('power-error')?.textContent).toBe(power.errors.switch_failed))
+    expect(star().getAttribute('aria-busy')).toBe('false')
+    expect(powerWarning.value).toBe(power.errors.switch_failed)
+    star().click()
+    expect(api.setPower).toHaveBeenCalledTimes(2)
+    await flush()
+    expect(star().getAttribute('aria-checked')).toBe('true')
+    expect(powerEnabled.value).toBe(true)
+    expect(byTest('power-error')).toBeNull()
+  })
+
   it('says why it is on and not ready', async () => {
     api.getSwitches.mockResolvedValue(switches(true, { ready: false, reasons: ['AGENT_ENDPOINT_NOT_CONFIGURED'] }))
     await mount()

@@ -426,6 +426,9 @@ body.nk-standalone-page.character-card-manager-page {
           mask: var(--nk-star-mask) center / contain no-repeat;
 }
 
+/* 旧样式的装饰：新样式里不用了。底纹没有规则时会按原图比例撑成半屏高的空块 */
+.card-info-bg-hexagons,
+.card-info-bg-stars,
 .card-info-paw,
 .description-paw,
 .tags-paw,
@@ -3017,21 +3020,20 @@ body.nk-standalone-page.character-card-manager-page {
   color: var(--nk-ink-3);
 }
 
-/* 环形预览占位文字 */
-.preview-ring-perspective {
-  perspective: 600px;
-}
-
-.preview-ring-tilt {
-  transform: rotateX(18deg);
-}
-
-.preview-ring-container {
+/* 还没有预览时，预览区中间的一句提示。显示、隐藏由脚本改行内的 display（显示时清空），所以排法写在这里 */
+.preview-placeholder {
   position: relative;
-  width: 160px;
-  height: 160px;
+  z-index: 1;
+  display: grid;
+  place-items: center;
+  justify-content: center;
+  height: 100%;
+  padding: var(--nk-s-4);
+  box-sizing: border-box;
+  text-align: center;
   color: var(--nk-ink-3);
-  font-size: var(--nk-fs-sm);
+  font: var(--nk-type-hint);
+  letter-spacing: var(--nk-type-hint-track);
 }
 
 .tags-container {

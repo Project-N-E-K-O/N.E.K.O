@@ -75,3 +75,20 @@ def test_the_chat_row_stays_in_the_window_wherever_the_divider_is(page: Page, si
         for _ in range(20):
             page.keyboard.press(key)
         assert page.evaluate(IN_REACH, CHAT_ROW) == [], key
+
+
+@pytest.mark.frontend
+def test_the_divider_goes_back_where_it_was_once_the_window_is_tall_again(page: Page):
+    _open(page, (1280, 900))
+    page.evaluate("() => { document.getElementById('tutorial-overlay').hidden = true; }")
+    page.focus("#side-resizer")
+    for _ in range(3):
+        page.keyboard.press("ArrowUp")
+    where = "() => Number(document.getElementById('side-resizer').getAttribute('aria-valuenow'))"
+    chosen = page.evaluate(where)
+    page.set_viewport_size({"width": 1280, "height": 400})
+    page.wait_for_timeout(150)
+    assert page.evaluate(where) != chosen
+    page.set_viewport_size({"width": 1280, "height": 900})
+    page.wait_for_timeout(150)
+    assert page.evaluate(where) == chosen

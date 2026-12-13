@@ -22,7 +22,7 @@ const VIRTUAL_NEKO_BLACKGOLD_ID = 'virtual:neko-ui-blackgold.css'
 const RESOLVED_VIRTUAL_NEKO_BLACKGOLD_ID = `\0${VIRTUAL_NEKO_BLACKGOLD_ID}`
 const VIRTUAL_NEKO_PAW_ID = 'virtual:neko-ui-paw.css'
 const RESOLVED_VIRTUAL_NEKO_PAW_ID = `\0${VIRTUAL_NEKO_PAW_ID}`
-// 浮动滚动条的脚本：从 static/neko-ui.js 切出「浮动滚动条」那一节，和主程序跑同一份代码（样子在 virtual:neko-ui-core.css 里）
+// 浮动滚动条的脚本：从 static/neko-ui.js 切出「浮动滚动条」「悬停滚动」两节，和主程序跑同一份代码（样子在 virtual:neko-ui-core.css 里）
 const VIRTUAL_NEKO_FLOATBAR_ID = 'virtual:neko-floatbar.js'
 const RESOLVED_VIRTUAL_NEKO_FLOATBAR_ID = `\0${VIRTUAL_NEKO_FLOATBAR_ID}`
 

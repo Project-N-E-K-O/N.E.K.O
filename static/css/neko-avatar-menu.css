@@ -949,6 +949,9 @@
   border-bottom: 1px solid var(--nk-line); border-radius: 0 !important;
   background: none !important; outline: none !important; white-space: normal !important;
 }
+/* 右边有两颗以上按钮的行：名字至少留这么宽，按钮放不下就折行，别把旁边的字挤到一起 */
+.nk-setrow:has(> .nk-setrow__ctl > .nk-btn ~ .nk-btn) { grid-template-columns: minmax(96px, 1fr) auto; }
+.nk-setrow__ctl:has(> .nk-btn ~ .nk-btn) { flex-wrap: wrap; justify-content: flex-end; }
 .nk-setrow--legacy { cursor: pointer; }
 .nk-setrow > label, .nk-setrow__title { transition: color var(--nk-t-base) ease; }
 .nk-setrow--legacy:hover:not([aria-disabled="true"]) > label, .nk-setrow--legacy:hover:not([aria-disabled="true"]) > .nk-setrow__title { color: var(--nk-hover-ink, var(--nk-primary-ink)) !important; }

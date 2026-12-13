@@ -1275,6 +1275,194 @@ def test_marquee_keeps_long_text_on_one_line_and_scrolls_it_only_while_its_row_i
 
 
 @pytest.mark.frontend
+def test_any_text_cut_off_by_an_ellipsis_scrolls_while_its_row_is_hovered(page: Page) -> None:
+    # Nothing is attached to these rows: loading neko-ui.js is enough. However a page lays out a name
+    # (a block, a flex item sharing the row, an inline-block, a clip box), nothing may move when it scrolls.
+    _install(page)
+    page.evaluate(
+        """() => {
+            const name = 'A character with quite a long name that does not fit';
+            const cut = 'overflow:hidden;text-overflow:ellipsis;white-space:nowrap;';
+            document.getElementById('host').innerHTML = `
+                <ul style="width:160px;margin:0;padding:0;list-style:none;font:13px/1.35 sans-serif">
+                    <li id="block"><div class="name" title="${name}" style="${cut}">${name}</div></li>
+                    <li id="flex" title="Press to open" style="display:flex"><span class="name" style="${cut}">${name}</span><b>on</b></li>
+                    <li id="inline"><span class="name" style="${cut}display:inline-block;max-width:120px">${name}</span><b>on</b></li>
+                    <li id="clip" style="display:flex"><span class="name" style="${cut}overflow-x:clip;overflow-y:visible;flex:0 1 auto;min-width:0">${name}</span><b style="flex:0 1 auto;min-width:0;overflow:hidden">on and on</b></li>
+                    <li id="short"><div class="name" style="${cut}">Short</div></li>
+                </ul>
+                <div id="card" style="width:160px;height:200px"><div class="name" style="${cut}">${name}</div></div>`;
+            window.__scrolls = 0;
+            window.addEventListener('scroll', () => { window.__scrolls += 1; }, true);
+        }"""
+    )
+    layout = """() => JSON.stringify([...document.querySelectorAll('#host *')].map((el) => {
+        const box = el.getBoundingClientRect();
+        return [box.left, box.top, box.width, box.height].map((value) => Math.round(value * 10) / 10);
+    }))"""
+    read = """(id) => {
+        const text = document.querySelector(`#${id} .name`);
+        const style = getComputedStyle(text);
+        return { moved: text.scrollLeft - parseFloat(style.textIndent), ellipsis: style.textOverflow, title: text.getAttribute('title'), row: text.parentElement.getAttribute('title'), inline: Object.fromEntries([...text.style].map((key) => [key, text.style.getPropertyValue(key)])) };
+    }"""
+    before = page.evaluate(layout)
+    inline = {name: page.evaluate(read, name)["inline"] for name in ("block", "flex", "inline", "clip")}
+    for name in ("block", "flex", "inline", "clip"):
+        page.hover(f"#{name}")
+        page.wait_for_timeout(500)
+        hovered = page.evaluate(read, name)
+        assert hovered["moved"] > 10 and hovered["ellipsis"] == "clip", name
+        assert page.evaluate(layout) == before, name
+        # The native box would say the same words on top of the moving text; one that says something else stays.
+        assert hovered["title"] is None
+        assert hovered["row"] == ("Press to open" if name == "flex" else None)
+    page.hover("#short")
+    page.wait_for_timeout(400)
+    assert page.evaluate(read, "short")["moved"] == 0
+    assert page.evaluate(read, "block")["title"] == "A character with quite a long name that does not fit"
+    for name in ("block", "flex", "inline", "clip"):
+        left = page.evaluate(read, name)
+        assert left["moved"] == 0 and left["ellipsis"] == "ellipsis", name
+        assert left["inline"] == inline[name], name
+    # A card is not a row: its empty part does nothing, the name itself does.
+    page.mouse.move(60, page.evaluate("() => document.getElementById('card').getBoundingClientRect().bottom - 20"))
+    page.wait_for_timeout(400)
+    assert page.evaluate(read, "card")["moved"] == 0
+    page.hover("#card .name")
+    page.wait_for_timeout(400)
+    assert page.evaluate(read, "card")["moved"] > 5
+    # The text is replaced by one that fits while the pointer rests on it: it must not stay scrolled out of sight.
+    page.evaluate("() => { document.querySelector('#card .name').textContent = 'Done'; }")
+    page.wait_for_timeout(100)
+    assert page.evaluate(read, "card")["moved"] == 0
+    # ... and a long one that comes after it scrolls again, though the pointer has not moved.
+    page.evaluate("() => { document.querySelector('#card .name').textContent = 'Now it is busy with another rather long task'; }")
+    page.wait_for_timeout(500)
+    assert page.evaluate(read, "card")["moved"] > 5
+    # Lists that close on any scroll must not be told that something scrolled.
+    assert page.evaluate("() => window.__scrolls") == 0
+
+
+@pytest.mark.frontend
+def test_hover_scroll_follows_the_text_and_lets_go_of_the_element_afterwards(page: Page) -> None:
+    _install(page)
+    page.evaluate(
+        """() => {
+            const cut = 'width:160px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font:13px/1.35 sans-serif;';
+            document.getElementById('host').innerHTML = `
+                <div id="path" style="${cut}direction:rtl">C:/projects/a-rather-long-folder/plugin</div>
+                <div id="grow" style="${cut}">A name that is clearly too long for this box</div>`;
+            window.__scrolls = 0;
+            window.addEventListener('scroll', () => { window.__scrolls += 1; }, true);
+        }"""
+    )
+    at = "(id) => { const el = document.getElementById(id); return [el.scrollLeft, el.scrollWidth - el.clientWidth]; }"
+    # A path laid out right to left keeps its end in view: what is hidden is on the left.
+    page.hover("#path")
+    page.wait_for_timeout(500)
+    assert page.evaluate(at, "path")[0] < -10
+    # The text grows a little after the scroll has come to rest: the new end comes into view too.
+    page.hover("#grow")
+    page.wait_for_timeout(2200)
+    rested, overflow = page.evaluate(at, "grow")
+    assert overflow > 30 and abs(rested - overflow) <= 1
+    page.evaluate("() => { document.getElementById('grow').textContent += ' ...'; }")
+    page.wait_for_timeout(600)
+    grown, overflow_after = page.evaluate(at, "grow")
+    assert overflow + 3 < overflow_after < overflow + 28
+    assert abs(grown - overflow_after) <= 1
+    # Once the pointer has left, the same element may become a real scroller: the page hears about it again.
+    page.mouse.move(2, 2)
+    page.wait_for_timeout(200)
+    assert page.evaluate("() => window.__scrolls") == 0
+    page.evaluate(
+        """() => {
+            const el = document.getElementById('grow');
+            el.style.cssText = 'width:60px;height:20px;overflow-y:auto';
+            el.scrollTop = 20;
+        }"""
+    )
+    page.wait_for_timeout(100)
+    assert page.evaluate("() => window.__scrolls") > 0
+
+
+@pytest.mark.frontend
+def test_hover_scroll_survives_a_blur_elsewhere_and_a_ticking_number(page: Page) -> None:
+    _install(page)
+    page.evaluate(
+        """() => {
+            const cut = 'width:160px;text-overflow:ellipsis;white-space:nowrap;font:13px/1.35 sans-serif;';
+            document.getElementById('host').innerHTML = `
+                <input id="field">
+                <button id="row" style="display:block;width:180px"><div class="name" style="${cut}overflow:hidden">A name that is clearly too long for this box</div></button>
+                <button id="other">Other</button>
+                <div id="clip" class="name" style="${cut}overflow-x:clip;overflow-y:visible">Copying the model files, 10% done, please wait</div>`;
+            window.__row = document.getElementById('row').outerHTML;
+        }"""
+    )
+    row = "() => document.querySelector('#row .name').scrollLeft"
+    # The pointer rests on a row while something else loses focus (clicking the row does just that).
+    page.focus("#field")
+    page.hover("#row")
+    page.wait_for_timeout(500)
+    before = page.evaluate(row)
+    page.evaluate("() => document.getElementById('field').blur()")
+    page.wait_for_timeout(200)
+    assert page.evaluate(row) > before > 0
+    # The page renders the row anew under a pointer that does not move: the new one scrolls.
+    page.evaluate("() => { document.getElementById('row').outerHTML = window.__row; }")
+    page.wait_for_timeout(600)
+    assert page.evaluate(row) > 0
+    # Dragged off the row with the button down: it goes back to its start, and the rows passed over stay still.
+    page.mouse.down()
+    page.hover("#clip")
+    page.wait_for_timeout(400)
+    assert page.evaluate(row) == 0
+    assert page.evaluate("() => parseFloat(getComputedStyle(document.getElementById('clip')).textIndent)") == 0
+    page.mouse.up()
+    # A row scrolled by the keyboard stops when the focus moves on.
+    page.mouse.move(2, 2)
+    page.focus("#field")
+    page.keyboard.press("Tab")
+    page.wait_for_timeout(500)
+    assert page.evaluate(row) > 0
+    page.keyboard.press("Tab")
+    page.wait_for_timeout(50)
+    assert page.evaluate(row) == 0
+    # A clip box scrolls by its indent, which hides part of its width: a percentage ticking over
+    # is not a different text, and the end still comes into view.
+    overflow = page.evaluate("() => { const el = document.getElementById('clip'); return el.scrollWidth - el.clientWidth; }")
+    assert overflow > 60
+    page.hover("#clip")
+    for percent in range(11, 20):
+        page.wait_for_timeout(300)
+        page.evaluate("(value) => { document.getElementById('clip').textContent = `Copying the model files, ${value}% done, please wait`; }", percent)
+    indent = page.evaluate("() => -parseFloat(getComputedStyle(document.getElementById('clip')).textIndent)")
+    assert overflow <= indent <= overflow + 40
+    # Cut off by only a little, then short enough to fit: it goes back to its start, not left hanging
+    # out of the box. A long one after that scrolls again.
+    page.mouse.move(2, 2)
+    page.evaluate(
+        """() => {
+            const el = document.getElementById('clip');
+            el.style.width = 'max-content';
+            el.textContent = 'Nearly fits in here';
+            el.style.width = el.getBoundingClientRect().width - 12 + 'px';
+        }"""
+    )
+    moved = "() => -parseFloat(getComputedStyle(document.getElementById('clip')).textIndent)"
+    page.hover("#clip")
+    page.wait_for_timeout(1900)
+    assert page.evaluate(moved) > 12
+    page.evaluate("() => { document.getElementById('clip').textContent = 'Fits'; }")
+    page.wait_for_timeout(400)
+    assert page.evaluate(moved) == 0
+    page.evaluate("() => { document.getElementById('clip').textContent = 'Now something rather long again'; }")
+    page.wait_for_timeout(600)
+    assert page.evaluate(moved) > 5
+
+
+@pytest.mark.frontend
 def test_marquee_text_is_never_a_scroll_container_even_when_the_caller_sets_overflow_hidden(page: Page) -> None:
     # The voice panel builds its sub-label with an inline overflow: hidden. A scroll container whose
     # text only changes text-indent is not repainted by Chrome until its scrollable range changes, so

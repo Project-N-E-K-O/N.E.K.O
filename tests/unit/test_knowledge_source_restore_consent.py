@@ -1,7 +1,6 @@
 """Restoring retained source history cannot bypass disclosure confirmation."""
 
 import asyncio
-import json
 
 import httpx
 import pytest
@@ -9,7 +8,7 @@ from fastapi import FastAPI
 
 from app.memory_server import knowledge_routes
 from services.knowledge.service import KnowledgeService
-from tests.knowledge_fixtures import _finished
+from tests.knowledge_fixtures import _finished, _saved_job
 
 
 pytestmark = pytest.mark.unit_fast
@@ -67,7 +66,7 @@ async def test_never_activated_history_requires_confirmation_before_retrieval(re
         "failed", "source_confirmation_required", "miss",
     )
     assert service._registry.packs[pack_id] == before
-    frozen = json.loads((service.root / "jobs" / (queued["job_id"] + ".json")).read_text())["frozen_input"]
+    frozen = (await _saved_job(service, queued["job_id"]))["frozen_input"]
     assert frozen["source_confirmation_required"] and frozen["enabled_confirmed"] is False
     assert all(path.read_bytes() == raw for path, raw in retained.items())
     # The same rejected history can be restored after a fresh, explicit
