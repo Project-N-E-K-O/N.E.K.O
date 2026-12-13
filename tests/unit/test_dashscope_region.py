@@ -5,6 +5,7 @@ from types import SimpleNamespace
 
 from utils.dashscope_region import (
     configure_dashscope_sdk_urls,
+    dashscope_compatible_url_from_base,
     dashscope_http_url_from_base,
     dashscope_region_from_base,
     dashscope_ws_url_from_base,
@@ -98,3 +99,31 @@ def test_dashscope_region_from_base_classifies_domestic_intl_and_enforces_https(
     assert dashscope_region_from_base("ws://dashscope-intl.aliyuncs.com/api-ws/v1/inference", require_https=True) == ""
     assert dashscope_region_from_base("https://dashscope-intl.aliyuncs.com:8443/v1", require_https=True) == ""
     assert dashscope_region_from_base("https://api.deepseek.com/v1", require_https=True) == ""
+
+
+def test_dashscope_compatible_url_from_base_normalizes_intl_and_enforces_https():
+    """dashscope_compatible_url_from_base maps verified DashScope HTTP/WS endpoints to canonical /compatible-mode/v1."""
+    assert (
+        dashscope_compatible_url_from_base("https://dashscope-us.aliyuncs.com/api/v1", require_https=True)
+        == "https://dashscope-us.aliyuncs.com/compatible-mode/v1"
+    )
+    assert (
+        dashscope_compatible_url_from_base("wss://dashscope-us.aliyuncs.com:443/api-ws/v1/inference", require_https=True)
+        == "https://dashscope-us.aliyuncs.com/compatible-mode/v1"
+    )
+    assert (
+        dashscope_compatible_url_from_base("https://dashscope-intl.aliyuncs.com/api/v1", require_https=True)
+        == "https://dashscope-intl.aliyuncs.com/compatible-mode/v1"
+    )
+    assert (
+        dashscope_compatible_url_from_base("http://dashscope-us.aliyuncs.com/api/v1", require_https=True)
+        == ""
+    )
+    assert (
+        dashscope_compatible_url_from_base("ws://dashscope-us.aliyuncs.com/api-ws/v1/inference", require_https=True)
+        == ""
+    )
+    assert (
+        dashscope_compatible_url_from_base("https://dashscope-us.aliyuncs.com.evil.example/api/v1", require_https=True)
+        == ""
+    )

@@ -2114,3 +2114,255 @@ def test_cosyvoice_clone_runtime_concurrent_save_never_leaks_foreign_core_key(
     runtime = cm.get_cosyvoice_clone_runtime(clone_provider)
     assert runtime["api_key"] == "sk-new-dedicated-qwen-C"
     assert runtime["api_key"] != "sk-grok-foreign-A"
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    ("book_field", "slot_url", "clone_provider"),
+    [
+        ("assistApiKeyQwen", "https://dashscope.aliyuncs.com/compatible-mode/v1", "cosyvoice"),
+        ("assistApiKeyQwenIntl", "https://dashscope-intl.aliyuncs.com/compatible-mode/v1", "cosyvoice_intl"),
+    ],
+)
+@pytest.mark.parametrize(
+    "stale_placeholder",
+    ["••••••••••••", "********", "sk-***masked", "__NEKO_SECRET_MASKED__"],
+)
+async def test_legacy_cosyvoice_migration_replaces_stale_masked_placeholder_in_key_book(
+    clean_user_data_dir,
+    monkeypatch,
+    book_field: str,
+    slot_url: str,
+    clone_provider: str,
+    stale_placeholder: str,
+) -> None:
+    """A masked placeholder lingering in assistApiKeyQwen[_Intl] must not block migrating a verified legacy CosyVoice slot key, while an explicit empty clear is still respected."""
+    cm = get_config_manager("N.E.K.O")
+    core_config_router = _neutralize_core_config_save_side_effects(monkeypatch)
+    base_cfg = {
+        "coreApi": "grok",
+        "coreApiKey": "sk-grok-secret",
+        "assistApi": "deepseek",
+        "assistApiKeyDeepseek": "sk-deepseek-secret",
+        "assistApiKeyQwen": "",
+        "assistApiKeyQwenIntl": "",
+        book_field: stale_placeholder,
+        "enableCustomApi": True,
+        "ttsModelProvider": "cosyvoice",
+        "ttsModelUrl": slot_url,
+        "ttsModelId": "cosyvoice-v3-plus",
+        "ttsModelApiKey": "sk-real-legacy-slot-key",
+    }
+
+    # 1. Masked/omitted book submission: stale placeholder must be replaced by real legacy slot key.
+    _write_core_config(cm, dict(base_cfg))
+    shown = await core_config_router.get_core_config_api()
+    assert shown[book_field] == core_config_router.CORE_CONFIG_SECRET_SENTINEL
+
+    migrated = await core_config_router.update_core_config(_make_core_config_post_request({
+        "coreApi": "grok",
+        "coreApiKey": core_config_router.CORE_CONFIG_SECRET_SENTINEL,
+        "assistApi": "deepseek",
+        book_field: core_config_router.CORE_CONFIG_SECRET_SENTINEL,
+        "enableCustomApi": True,
+        "ttsModelProvider": "follow_assist",
+        "ttsModelApiKey": "",
+    }))
+    assert migrated["success"] is True, migrated
+    saved = cm.load_json_config("core_config.json", {})
+    assert saved[book_field] == "sk-real-legacy-slot-key"
+    assert saved["ttsModelApiKey"] == ""
+    assert cm.get_cosyvoice_clone_runtime(clone_provider)["api_key"] == "sk-real-legacy-slot-key"
+
+    # 2. Explicit empty string clear: still honored and must not migrate the legacy slot key.
+    _write_core_config(cm, dict(base_cfg))
+    cleared = await core_config_router.update_core_config(_make_core_config_post_request({
+        "coreApi": "grok",
+        "coreApiKey": core_config_router.CORE_CONFIG_SECRET_SENTINEL,
+        "assistApi": "deepseek",
+        book_field: "",
+        "enableCustomApi": True,
+        "ttsModelProvider": "follow_assist",
+        "ttsModelApiKey": "",
+    }))
+    assert cleared["success"] is True, cleared
+    saved_cleared = cm.load_json_config("core_config.json", {})
+    assert saved_cleared[book_field] == ""
+    assert saved_cleared["ttsModelApiKey"] == ""
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    "legacy_us_url",
+    [
+        "https://dashscope-us.aliyuncs.com/api/v1",
+        "wss://dashscope-us.aliyuncs.com/api-ws/v1/inference",
+    ],
+)
+async def test_migrating_legacy_us_intl_cosyvoice_slot_preserves_endpoint_and_voice_scope(
+    clean_user_data_dir, monkeypatch, legacy_us_url: str,
+) -> None:
+    """Migrating a legacy US DashScope CosyVoice slot preserves dashscope-us.aliyuncs.com in resolvedProviderUrls['assist:qwen_intl'] (canonical /compatible-mode/v1), keeping clone runtime base_url and voice-management scope_id identical without overwriting an already-resolved endpoint."""
+    from utils.voice_management.providers import get_adapter
+
+    cm = get_config_manager("N.E.K.O")
+    core_config_router = _neutralize_core_config_save_side_effects(monkeypatch)
+    adapter = get_adapter("cosyvoice_intl")
+
+    # 1. No resolvedProviderUrls['assist:qwen_intl'] yet: migration preserves US endpoint & scope_id.
+    _write_core_config(cm, {
+        "coreApi": "grok",
+        "coreApiKey": "sk-grok-secret",
+        "assistApi": "deepseek",
+        "assistApiKeyDeepseek": "sk-deepseek-secret",
+        "assistApiKeyQwen": "",
+        "assistApiKeyQwenIntl": "",
+        "resolvedProviderUrls": {},
+        "enableCustomApi": True,
+        "ttsModelProvider": "cosyvoice",
+        "ttsModelUrl": legacy_us_url,
+        "ttsModelId": "cosyvoice-v3-plus",
+        "ttsModelApiKey": "sk-us-legacy-slot",
+    })
+    before_clone = cm.get_cosyvoice_clone_runtime("cosyvoice_intl")
+    before_mgmt = adapter.resolve_runtime(cm)
+    assert before_clone["api_key"] == "sk-us-legacy-slot"
+    assert "dashscope-us.aliyuncs.com" in before_clone["base_url"]
+    assert before_mgmt.base_url == "https://dashscope-us.aliyuncs.com/api/v1"
+
+    migrated = await core_config_router.update_core_config(_make_core_config_post_request({
+        "coreApi": "grok",
+        "coreApiKey": core_config_router.CORE_CONFIG_SECRET_SENTINEL,
+        "assistApi": "deepseek",
+        "assistApiKeyQwenIntl": core_config_router.CORE_CONFIG_SECRET_SENTINEL,
+        "resolvedProviderUrls": {},
+        "enableCustomApi": True,
+        "ttsModelProvider": "follow_assist",
+        "ttsModelApiKey": "",
+    }))
+    assert migrated["success"] is True, migrated
+    saved = cm.load_json_config("core_config.json", {})
+    assert saved["assistApiKeyQwenIntl"] == "sk-us-legacy-slot"
+    assert saved["resolvedProviderUrls"]["assist:qwen_intl"] == (
+        "https://dashscope-us.aliyuncs.com/compatible-mode/v1"
+    )
+
+    after_clone = cm.get_cosyvoice_clone_runtime("cosyvoice_intl")
+    after_mgmt = adapter.resolve_runtime(cm)
+    assert after_clone["api_key"] == "sk-us-legacy-slot"
+    assert after_clone["base_url"] == "https://dashscope-us.aliyuncs.com/compatible-mode/v1"
+    assert after_mgmt.base_url == before_mgmt.base_url == "https://dashscope-us.aliyuncs.com/api/v1"
+    assert after_mgmt.scope_id == before_mgmt.scope_id
+
+    # Verify qwen_intl LLM config gets the valid OpenAI-compatible URL (never /api/v1).
+    saved["assistApi"] = "qwen_intl"
+    _write_core_config(cm, saved)
+    conv_cfg = cm.get_model_api_config("conversation")
+    assert conv_cfg["base_url"] == "https://dashscope-us.aliyuncs.com/compatible-mode/v1"
+    assert conv_cfg["api_key"] == "sk-us-legacy-slot"
+
+    # 2. Existing valid resolvedProviderUrls['assist:qwen_intl'] must NOT be overwritten by legacy slot.
+    existing_sg_url = "https://dashscope-intl.aliyuncs.com/compatible-mode/v1"
+    _write_core_config(cm, {
+        "coreApi": "grok",
+        "coreApiKey": "sk-grok-secret",
+        "assistApi": "deepseek",
+        "assistApiKeyDeepseek": "sk-deepseek-secret",
+        "assistApiKeyQwen": "",
+        "assistApiKeyQwenIntl": "",
+        "resolvedProviderUrls": {"assist:qwen_intl": existing_sg_url},
+        "enableCustomApi": True,
+        "ttsModelProvider": "cosyvoice",
+        "ttsModelUrl": legacy_us_url,
+        "ttsModelId": "cosyvoice-v3-plus",
+        "ttsModelApiKey": "sk-us-legacy-slot",
+    })
+    kept = await core_config_router.update_core_config(_make_core_config_post_request({
+        "coreApi": "grok",
+        "coreApiKey": core_config_router.CORE_CONFIG_SECRET_SENTINEL,
+        "assistApi": "deepseek",
+        "assistApiKeyQwenIntl": core_config_router.CORE_CONFIG_SECRET_SENTINEL,
+        "resolvedProviderUrls": {"assist:qwen_intl": existing_sg_url},
+        "enableCustomApi": True,
+        "ttsModelProvider": "follow_assist",
+        "ttsModelApiKey": "",
+    }))
+    assert kept["success"] is True, kept
+    saved_kept = cm.load_json_config("core_config.json", {})
+    assert saved_kept["assistApiKeyQwenIntl"] == "sk-us-legacy-slot"
+    assert saved_kept["resolvedProviderUrls"]["assist:qwen_intl"] == existing_sg_url
+
+    # 3. Switching coreApi -> qwen_intl (direct promotion) also preserves the US endpoint when unset.
+    _write_core_config(cm, {
+        "coreApi": "grok",
+        "coreApiKey": "sk-grok-secret",
+        "assistApi": "deepseek",
+        "assistApiKeyDeepseek": "sk-deepseek-secret",
+        "assistApiKeyQwen": "",
+        "assistApiKeyQwenIntl": "",
+        "resolvedProviderUrls": {},
+        "enableCustomApi": True,
+        "ttsModelProvider": "cosyvoice",
+        "ttsModelUrl": legacy_us_url,
+        "ttsModelId": "cosyvoice-v3-plus",
+        "ttsModelApiKey": "sk-us-legacy-slot",
+    })
+    promoted = await core_config_router.update_core_config(_make_core_config_post_request({
+        "coreApi": "qwen_intl",
+        "coreApiKey": core_config_router.CORE_CONFIG_SECRET_SENTINEL,
+        "assistApi": "deepseek",
+        "assistApiKeyQwenIntl": core_config_router.CORE_CONFIG_SECRET_SENTINEL,
+        "resolvedProviderUrls": {},
+        "enableCustomApi": False,
+        "ttsModelProvider": "follow_assist",
+        "ttsModelApiKey": "",
+    }))
+    assert promoted["success"] is True, promoted
+    saved_promoted = cm.load_json_config("core_config.json", {})
+    assert saved_promoted["coreApi"] == "qwen_intl"
+    assert saved_promoted["coreApiKey"] == "sk-us-legacy-slot"
+    assert saved_promoted["resolvedProviderUrls"]["assist:qwen_intl"] == (
+        "https://dashscope-us.aliyuncs.com/compatible-mode/v1"
+    )
+    assert adapter.resolve_runtime(cm).scope_id == before_mgmt.scope_id
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    ("clone_provider", "upper_key_field", "raw_key_field"),
+    [
+        ("cosyvoice", "ASSIST_API_KEY_QWEN", "assistApiKeyQwen"),
+        ("cosyvoice_intl", "ASSIST_API_KEY_QWEN_INTL", "assistApiKeyQwenIntl"),
+    ],
+)
+@pytest.mark.parametrize("mocked_key", ["sk-monkeypatched-dedicated", ""])
+def test_cosyvoice_clone_runtime_does_not_override_get_core_config_with_unrelated_disk_key(
+    clean_user_data_dir,
+    monkeypatch,
+    clone_provider: str,
+    upper_key_field: str,
+    raw_key_field: str,
+    mocked_key: str,
+) -> None:
+    """When get_core_config() returns a non-foreign dedicated key (or empty string), an unrelated assistApiKeyQwen[_Intl] left on disk must not override it."""
+    cm = get_config_manager("N.E.K.O")
+    _write_core_config(cm, {
+        "coreApi": "grok",
+        "coreApiKey": "sk-disk-grok-key",
+        "assistApi": "deepseek",
+        "assistApiKeyQwen": "",
+        "assistApiKeyQwenIntl": "",
+        raw_key_field: "sk-unrelated-disk-key",
+        "enableCustomApi": False,
+    })
+    monkeypatch.setattr(cm, "get_core_config", lambda: {
+        "CORE_API_TYPE": "openai",
+        "AUDIO_API_KEY": "sk-main-audio",
+        "ASSIST_API_KEY_QWEN": "",
+        "ASSIST_API_KEY_QWEN_INTL": "",
+        upper_key_field: mocked_key,
+        "ENABLE_CUSTOM_API": False,
+    })
+
+    runtime = cm.get_cosyvoice_clone_runtime(clone_provider)
+    assert runtime["api_key"] == mocked_key

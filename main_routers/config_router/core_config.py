@@ -47,7 +47,10 @@ from utils.core_config_secrets import (
     is_core_config_secret_placeholder,
     normalize_usable_tts_api_key,
 )
-from utils.dashscope_region import dashscope_region_from_base
+from utils.dashscope_region import (
+    dashscope_compatible_url_from_base,
+    dashscope_region_from_base,
+)
 from utils.decision_client.workspace import (
     InvalidWorkspaceHostError,
     normalize_workspace_host,
@@ -223,6 +226,32 @@ def _legacy_cosyvoice_dashscope_key(cfg: dict, *, region: str = 'domestic') -> s
     return normalize_usable_tts_api_key(cfg.get('ttsModelApiKey'))
 
 
+def _preserve_legacy_intl_cosyvoice_endpoint(core_cfg: dict, existing_core_cfg: dict) -> None:
+    """Preserve a verified intl DashScope slot host in resolvedProviderUrls['assist:qwen_intl'] when unset."""
+    resolved_urls = core_cfg.get('resolvedProviderUrls')
+    existing_intl_url = (
+        str(resolved_urls.get('assist:qwen_intl') or '').strip()
+        if isinstance(resolved_urls, dict)
+        else ''
+    )
+    if (
+        existing_intl_url
+        and dashscope_region_from_base(existing_intl_url, require_https=True) == 'intl'
+    ):
+        return
+    compatible_url = dashscope_compatible_url_from_base(
+        str(existing_core_cfg.get('ttsModelUrl') or ''),
+        require_https=True,
+    )
+    if (
+        compatible_url
+        and dashscope_region_from_base(compatible_url, require_https=True) == 'intl'
+    ):
+        updated_resolved = dict(resolved_urls) if isinstance(resolved_urls, dict) else {}
+        updated_resolved['assist:qwen_intl'] = compatible_url
+        core_cfg['resolvedProviderUrls'] = updated_resolved
+
+
 def _provider_has_effective_core_fallback(cfg: dict, provider_key: str) -> bool:
     """Whether ``cfg`` already resolves ``provider_key`` via coreApi/assistApi -> coreApiKey."""
     if not isinstance(cfg, dict):
@@ -354,12 +383,12 @@ async def get_core_config_api():
             "asrSlotAvailability": _asr_slot.availability.value if _asr_slot is not None else None,
             "assistApi": _assist_api_provider,
             "assistApiKeyQwen": (
-                core_cfg.get('assistApiKeyQwen', '')
+                normalize_usable_tts_api_key(core_cfg.get('assistApiKeyQwen', ''))
                 or _fb('qwen')
                 or _legacy_cosyvoice_dashscope_key(core_cfg, region='domestic')
             ),
             "assistApiKeyQwenIntl": (
-                core_cfg.get('assistApiKeyQwenIntl', '')
+                normalize_usable_tts_api_key(core_cfg.get('assistApiKeyQwenIntl', ''))
                 or _fb('qwen_intl')
                 or _legacy_cosyvoice_dashscope_key(core_cfg, region='intl')
             ),
@@ -681,6 +710,7 @@ async def update_core_config(request: Request):
             and (provider_changed or not stored_core_api_key)
         )
         promoted_core_api_key = None
+        promoted_legacy_cosyvoice_region = ''
 
         if provider_changed or needs_provider_key_promotion:
             from utils.api_config_loader import get_config
@@ -761,26 +791,28 @@ async def update_core_config(request: Request):
                             target_key = submitted_target_key
                         else:
                             target_key = core_cfg.get(target_provider_field, '')
-                            if not _usable_provider_api_key(target_key):
-                                legacy_target = _LEGACY_COSYVOICE_BY_BOOK_FIELD.get(
-                                    target_provider_field
+                            legacy_target = _LEGACY_COSYVOICE_BY_BOOK_FIELD.get(
+                                target_provider_field
+                            )
+                            if (
+                                legacy_target
+                                and not normalize_usable_tts_api_key(target_key)
+                                and not _provider_has_effective_core_fallback(
+                                    existing_core_cfg, legacy_target[1],
                                 )
-                                if (
-                                    legacy_target
-                                    and not _provider_has_effective_core_fallback(
-                                        existing_core_cfg, legacy_target[1],
-                                    )
-                                ):
-                                    # GET /api/config/core_api only hydrates
-                                    # assistApiKeyQwen[_Intl] from an active legacy
-                                    # DashScope cosyvoice slot when no core fallback
-                                    # shadows that provider. Match that guard so
-                                    # switching coreApi with a masked sentinel never
-                                    # silently promotes an unshown slot key (nor
-                                    # cross-promotes the old core provider's key).
-                                    target_key = _legacy_cosyvoice_dashscope_key(
-                                        existing_core_cfg, region=legacy_target[0],
-                                    )
+                            ):
+                                # GET /api/config/core_api only hydrates
+                                # assistApiKeyQwen[_Intl] from an active legacy
+                                # DashScope cosyvoice slot when no core fallback
+                                # shadows that provider. Match that guard so
+                                # switching coreApi with a masked sentinel never
+                                # silently promotes an unshown slot key (nor
+                                # cross-promotes the old core provider's key).
+                                target_key = _legacy_cosyvoice_dashscope_key(
+                                    existing_core_cfg, region=legacy_target[0],
+                                )
+                                if target_key:
+                                    promoted_legacy_cosyvoice_region = legacy_target[0]
                         promoted_core_api_key = _usable_provider_api_key(target_key)
 
                     if promoted_core_api_key is None:
@@ -1129,26 +1161,25 @@ async def update_core_config(request: Request):
             # the shared slot. Move it to that provider's own Key Book field before
             # the slot is cleared or replaced, so switching back still works.
             previous_book_field = TTS_KEY_BOOK_FIELDS[stored_tts_model_provider]
-            slot_key = stored_tts_slot_key
+            usable_slot_key = normalize_usable_tts_api_key(stored_tts_slot_key)
             previous_book_explicitly_updated = (
                 previous_book_field in data
                 and not is_core_config_secret_placeholder(data[previous_book_field])
             )
             if (
-                slot_key
-                and not is_core_config_secret_placeholder(slot_key)
-                and not str(core_cfg.get(previous_book_field) or '').strip()
+                usable_slot_key
+                and not normalize_usable_tts_api_key(core_cfg.get(previous_book_field))
                 and not previous_book_explicitly_updated
             ):
-                core_cfg[previous_book_field] = slot_key
+                core_cfg[previous_book_field] = usable_slot_key
         elif stored_tts_model_provider == 'cosyvoice' and _effective_tts_provider != 'cosyvoice':
             # Leaving an active legacy DashScope CosyVoice slot (domestic or international):
             # older configs could keep the only Alibaba key in ttsModelApiKey while
             # assistApiKeyQwen[_Intl] was empty. Preserve that verified DashScope key in
             # the matching Key Book field before the shared slot is cleared or replaced,
             # unless the same-provider Qwen/Qwen-Intl coreApiKey is active, its Key Book
-            # field already has a key (including a backfilled old Qwen coreApiKey), or
-            # it was explicitly edited/cleared here. A cross-provider assist fallback
+            # field already has a usable key (including a backfilled old Qwen coreApiKey),
+            # or it was explicitly edited/cleared here. A cross-provider assist fallback
             # (e.g. coreApi='grok', assistApi='qwen') is not a DashScope clone credential
             # and must never block preserving the verified DashScope slot key.
             for legacy_region, provider_key, book_field in _LEGACY_COSYVOICE_QWEN_SPEC:
@@ -1167,12 +1198,16 @@ async def update_core_config(request: Request):
                     and bool(_usable_provider_api_key(core_cfg.get('coreApiKey', '')))
                 )
                 if (
-                    not str(core_cfg.get(book_field) or '').strip()
+                    not normalize_usable_tts_api_key(core_cfg.get(book_field))
                     and not book_explicitly_updated
                     and not now_core_with_key
                 ):
                     core_cfg[book_field] = migrated_key
+                    if legacy_region == 'intl':
+                        _preserve_legacy_intl_cosyvoice_endpoint(core_cfg, existing_core_cfg)
                 break
+        if promoted_legacy_cosyvoice_region == 'intl':
+            _preserve_legacy_intl_cosyvoice_endpoint(core_cfg, existing_core_cfg)
         if _tts_book_field:
             book_key = str(core_cfg.get(_tts_book_field) or '').strip()
             if tts_book_key_was_explicitly_updated:

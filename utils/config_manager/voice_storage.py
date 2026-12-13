@@ -262,18 +262,21 @@ class VoiceStorageMixin(ImportedVoiceStorageMixin):
         except Exception:
             pass
 
-        # Preserve DashScope key provenance without double-read TOCTOU:
-        # 1. If the raw dedicated region Key Book field holds a usable key, return it
-        #    directly so a concurrent save populating assistApiKeyQwen[_Intl] can
-        #    never cause a stale cross-provider coreApiKey from an earlier snapshot
-        #    to slip through.
-        # 2. Otherwise accept resolved_key only when it does not echo a foreign core
-        #    provider's CORE_API_KEY (preserving same-provider coreApi == qwen[_intl]
-        #    and direct get_core_config() monkeypatches in tests).
-        # 3. Otherwise fall back to an enabled legacy tts_custom DashScope slot over
-        #    HTTPS/WSS matching expected_region (symmetric for domestic and intl).
-        # All candidate keys pass normalize_usable_tts_api_key so redacted placeholders
-        # or masks never reach the DashScope SDK or voice preview.
+        # Preserve DashScope key provenance without double-read TOCTOU or
+        # overriding an explicit get_core_config() value with unrelated disk state:
+        # 1. Evaluate whether resolved_key echoes a foreign core provider's
+        #    CORE_API_KEY (from either snapshot). Only when it does, substitute
+        #    raw_dedicated_key — returning a newly saved dedicated key during a
+        #    concurrent save, respecting an explicitly identical Key Book entry,
+        #    and returning '' when no dedicated key exists (never leaking a
+        #    foreign coreApiKey).
+        # 2. Otherwise keep resolved_key directly (preserving same-provider
+        #    coreApi == qwen[_intl], dedicated keys, and get_core_config()
+        #    monkeypatches even when another file/key sits on disk).
+        # 3. If still empty, fall back to an enabled legacy tts_custom DashScope
+        #    slot over HTTPS/WSS matching expected_region (domestic & intl).
+        # All candidate keys pass normalize_usable_tts_api_key so redacted
+        # placeholders or masks never reach the DashScope SDK or voice preview.
         raw_dedicated_key = normalize_usable_tts_api_key(raw_core_cfg.get(raw_key_field))
         resolved_key = normalize_usable_tts_api_key(core_config.get(key_field))
         core_api_type = str(
@@ -282,26 +285,23 @@ class VoiceStorageMixin(ImportedVoiceStorageMixin):
         core_api_key = normalize_usable_tts_api_key(core_config.get('CORE_API_KEY'))
         raw_core_api_type = str(raw_core_cfg.get('coreApi') or '').strip().lower()
         raw_core_api_key = normalize_usable_tts_api_key(raw_core_cfg.get('coreApiKey'))
-        if raw_dedicated_key:
-            api_key = raw_dedicated_key
-        else:
-            is_cross_provider_core_fallback = (
-                bool(resolved_key)
-                and (
-                    (
-                        core_api_type != qwen_provider
-                        and bool(core_api_key)
-                        and resolved_key == core_api_key
-                    )
-                    or (
-                        bool(raw_core_api_type)
-                        and raw_core_api_type != qwen_provider
-                        and bool(raw_core_api_key)
-                        and resolved_key == raw_core_api_key
-                    )
+        is_foreign_core_echo = bool(
+            resolved_key
+            and (
+                (
+                    core_api_type != qwen_provider
+                    and bool(core_api_key)
+                    and resolved_key == core_api_key
+                )
+                or (
+                    bool(raw_core_api_type)
+                    and raw_core_api_type != qwen_provider
+                    and bool(raw_core_api_key)
+                    and resolved_key == raw_core_api_key
                 )
             )
-            api_key = '' if is_cross_provider_core_fallback else resolved_key
+        )
+        api_key = raw_dedicated_key if is_foreign_core_echo else resolved_key
 
         base_url = self._get_saved_provider_url(
             raw_core_cfg,

@@ -156,6 +156,21 @@ def dashscope_http_url_from_base(base_url: str, default_url: str = "") -> str:
     return urlunparse((http_scheme, host, "/api/v1", "", "", ""))
 
 
+def dashscope_compatible_url_from_base(
+    base_url: str,
+    default_url: str = "",
+    *,
+    require_https: bool = False,
+) -> str:
+    """Derive the canonical DashScope OpenAI-compatible REST URL from a DashScope URL."""
+    http_scheme, host = _extract_dashscope_scheme_and_host(base_url)
+    if not host:
+        return default_url
+    if require_https and http_scheme != "https":
+        return default_url
+    return urlunparse((http_scheme, host, "/compatible-mode/v1", "", "", ""))
+
+
 def configure_dashscope_sdk_urls(
     dashscope_module,
     base_url: str,
