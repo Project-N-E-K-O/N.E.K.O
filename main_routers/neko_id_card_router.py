@@ -27,8 +27,8 @@ router = APIRouter(
 
 _MAX_TEXT = 64
 _MAX_AGE = 999
-_CARD_NO_RE = re.compile(r"^\d{17}[\dX]$")
-_ISSUE_DATE_RE = re.compile(r"^\d{4}\.\d{2}\.\d{2}$")
+_CARD_NO_RE = re.compile(r"^[0-9]{17}[0-9X]$")
+_ISSUE_DATE_RE = re.compile(r"^[0-9]{4}\.[0-9]{2}\.[0-9]{2}$")
 
 
 def _clean(value: str, fallback: str = "") -> str:
@@ -119,10 +119,14 @@ async def get_id_card_image(
         return _bad_request("age must be a number")
 
     clean_card_no = (card_no or "").strip().upper()
+    if not clean_card_no.isascii():
+        return _bad_request("card_no must be ASCII digits")
     if clean_card_no and not _CARD_NO_RE.match(clean_card_no):
         return _bad_request("card_no must be 18 digits")
 
     clean_issue_date = (issue_date or "").strip()
+    if not clean_issue_date.isascii():
+        return _bad_request("issue_date must be ASCII")
     if clean_issue_date and not _valid_issue_date(clean_issue_date):
         return _bad_request("issue_date must be YYYY.MM.DD")
 
