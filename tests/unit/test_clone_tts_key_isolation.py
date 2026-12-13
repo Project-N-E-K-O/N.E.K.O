@@ -1266,7 +1266,7 @@ async def test_core_switch_from_free_promotes_legacy_cosyvoice_slot_even_when_as
         ("qwen_intl", "assistApiKeyQwenIntl", "https://dashscope-intl.aliyuncs.com/compatible-mode/v1", "cosyvoice_intl"),
     ],
 )
-async def test_leaving_legacy_cosyvoice_migrates_slot_key_when_assist_fallback_removed_but_skips_if_retained(
+async def test_leaving_legacy_cosyvoice_migrates_slot_key_even_when_foreign_core_assist_retained(
     clean_user_data_dir,
     monkeypatch,
     provider_key: str,
@@ -1274,7 +1274,7 @@ async def test_leaving_legacy_cosyvoice_migrates_slot_key_when_assist_fallback_r
     slot_url: str,
     clone_provider: str,
 ) -> None:
-    """Leaving legacy cosyvoice preserves the DashScope slot key if assistApi switches away from qwen[_intl], while keeping active fallback unshadowed if assistApi stays."""
+    """Leaving legacy cosyvoice migrates the verified DashScope slot key whether assistApi switches away or stays on qwen[_intl] under a foreign coreApi, while leaving same-provider qwen[_intl] core keys intact."""
     cm = get_config_manager("N.E.K.O")
     core_config_router = _neutralize_core_config_save_side_effects(monkeypatch)
     base_cfg = {
@@ -1291,8 +1291,7 @@ async def test_leaving_legacy_cosyvoice_migrates_slot_key_when_assist_fallback_r
         "ttsModelApiKey": "sk-slot-dashscope-B",
     }
 
-    # 1. Switching assistApi away (qwen[_intl] -> deepseek) removes the old fallback:
-    #    preserve the verified DashScope slot key B in assistApiKeyQwen[_Intl].
+    # 1. Switching assistApi away (qwen[_intl] -> deepseek) migrates slot B.
     _write_core_config(cm, dict(base_cfg))
     switched = await core_config_router.update_core_config(_make_core_config_post_request({
         "coreApi": "grok",
@@ -1310,8 +1309,9 @@ async def test_leaving_legacy_cosyvoice_migrates_slot_key_when_assist_fallback_r
     assert saved_switched["ttsModelApiKey"] == ""
     assert cm.get_cosyvoice_clone_runtime(clone_provider)["api_key"] == "sk-slot-dashscope-B"
 
-    # 2. Keeping assistApi on qwen[_intl] keeps the existing fallback active post-save:
-    #    skip migration so slot B does not silently shadow fallback A.
+    # 2. Keeping coreApi='grok' + assistApi=qwen[_intl] unchanged still migrates slot B
+    #    because Grok's cross-provider coreApiKey is not a valid DashScope clone credential;
+    #    skipping migration would silently delete the only usable DashScope key.
     _write_core_config(cm, dict(base_cfg))
     retained = await core_config_router.update_core_config(_make_core_config_post_request({
         "coreApi": "grok",
@@ -1325,12 +1325,41 @@ async def test_leaving_legacy_cosyvoice_migrates_slot_key_when_assist_fallback_r
     assert retained["success"] is True, retained
     saved_retained = cm.load_json_config("core_config.json", {})
     assert saved_retained["assistApi"] == provider_key
-    assert saved_retained.get(book_field, "") == ""
+    assert saved_retained[book_field] == "sk-slot-dashscope-B"
     assert saved_retained["ttsModelApiKey"] == ""
-    upper_key_field = "ASSIST_API_KEY_QWEN_INTL" if provider_key == "qwen_intl" else "ASSIST_API_KEY_QWEN"
-    assert cm.get_core_config()[upper_key_field] == "sk-grok-fallback-A"
-    # Clone runtime still refuses to treat Grok's cross-provider coreApiKey as a DashScope credential.
-    assert cm.get_cosyvoice_clone_runtime(clone_provider)["api_key"] == ""
+    assert cm.get_cosyvoice_clone_runtime(clone_provider)["api_key"] == "sk-slot-dashscope-B"
+
+    # 3. Switching away from a same-provider qwen[_intl] core preserves its original
+    #    coreApiKey A in the Key Book and never overwrites A with legacy slot B.
+    _write_core_config(cm, {
+        "coreApi": provider_key,
+        "coreApiKey": "sk-same-vendor-core-A",
+        "assistApi": "deepseek",
+        "assistApiKeyDeepseek": "sk-deepseek-secret",
+        "assistApiKeyQwen": "",
+        "assistApiKeyQwenIntl": "",
+        "enableCustomApi": True,
+        "ttsModelProvider": "cosyvoice",
+        "ttsModelUrl": slot_url,
+        "ttsModelId": "cosyvoice-v3-plus",
+        "ttsModelApiKey": "sk-slot-dashscope-B",
+    })
+    left_qwen_core = await core_config_router.update_core_config(_make_core_config_post_request({
+        "coreApi": "grok",
+        "coreApiKey": "sk-grok-new-G",
+        "assistApi": "deepseek",
+        book_field: core_config_router.CORE_CONFIG_SECRET_SENTINEL,
+        "enableCustomApi": True,
+        "ttsModelProvider": "follow_assist",
+        "ttsModelApiKey": "",
+    }))
+    assert left_qwen_core["success"] is True, left_qwen_core
+    saved_left = cm.load_json_config("core_config.json", {})
+    assert saved_left["coreApi"] == "grok"
+    assert saved_left["coreApiKey"] == "sk-grok-new-G"
+    assert saved_left[book_field] == "sk-same-vendor-core-A"
+    assert saved_left["ttsModelApiKey"] == ""
+    assert cm.get_cosyvoice_clone_runtime(clone_provider)["api_key"] == "sk-same-vendor-core-A"
 
 
 @pytest.mark.unit
@@ -1881,3 +1910,207 @@ async def test_core_switch_with_custom_api_enabled_preserves_clone_credential_co
     after_runtime = cm.get_cosyvoice_clone_runtime(clone_provider)
     assert after_runtime["api_key"] == before_runtime["api_key"] == "sk-slot-dashscope-B"
     assert after_runtime["storage_key"] == before_runtime["storage_key"]
+
+
+@pytest.mark.unit
+def test_cosyvoice_intl_unmetadated_fallback_binds_intl_provider_and_model(
+    clean_user_data_dir, monkeypatch,
+) -> None:
+    """Unmetadated CosyVoice fallback to cosyvoice_intl must pass voice_provider='cosyvoice_intl' so DashScope SDK receives the intl default model (cosyvoice-v3-plus) while preserving enrolled model priority."""
+    import queue
+    import sys
+    import threading
+    import types
+
+    from main_logic.tts_client._infra import TTS_SHUTDOWN_SENTINEL
+    from main_logic.tts_client.workers import cosyvoice as cosy_mod
+
+    cm = get_config_manager("N.E.K.O")
+    monkeypatch.setattr(tts_client, "get_config_manager", lambda: cm)
+    monkeypatch.setattr(cosy_mod, "get_config_manager", lambda: cm)
+    _write_core_config(cm, {
+        "coreApi": "grok",
+        "coreApiKey": "sk-grok-secret",
+        "assistApi": "deepseek",
+        "assistApiKeyDeepseek": "sk-deepseek-secret",
+        "assistApiKeyQwen": "",
+        "assistApiKeyQwenIntl": "sk-qwen-intl-only",
+    })
+
+    def _run_dispatched_worker(voice_meta: dict | None, voice_id: str) -> tuple[str, str]:
+        monkeypatch.setattr(tts_client, "_get_voice_meta", lambda _vid: voice_meta)
+        worker, api_key, provider_key = tts_client.get_tts_worker(
+            core_api_type="grok",
+            has_custom_voice=True,
+            voice_id=voice_id,
+        )
+        assert isinstance(worker, partial)
+        assert worker.func is tts_client.cosyvoice_vc_tts_worker
+        assert worker.keywords["voice_provider"] == "cosyvoice_intl"
+        assert api_key == "sk-qwen-intl-only"
+        assert provider_key == "cosyvoice"
+
+        observed: list[tuple[str, str]] = []
+
+        class _FakeCallback:
+            pass
+
+        class _FakeAudioFormat:
+            OGG_OPUS_24KHZ_MONO_32KBPS = "ogg"
+            OGG_OPUS_48KHZ_MONO_64KBPS = "ogg"
+
+        root = types.ModuleType("dashscope")
+        root.api_key = ""
+        root.base_websocket_api_url = ""
+        root.base_http_api_url = ""
+
+        class _FakeSynthesizer:
+            def __init__(self, **kwargs):
+                observed.append((kwargs["model"], root.base_websocket_api_url))
+
+            def streaming_call(self, _text):
+                return None
+
+            def streaming_complete(self):
+                return None
+
+            def close(self):
+                return None
+
+        audio = types.ModuleType("dashscope.audio")
+        tts_v2 = types.ModuleType("dashscope.audio.tts_v2")
+        tts_v2.ResultCallback = _FakeCallback
+        tts_v2.SpeechSynthesizer = _FakeSynthesizer
+        tts_v2.AudioFormat = _FakeAudioFormat
+        audio.tts_v2 = tts_v2
+        root.audio = audio
+
+        monkeypatch.setitem(sys.modules, "dashscope", root)
+        monkeypatch.setitem(sys.modules, "dashscope.audio", audio)
+        monkeypatch.setitem(sys.modules, "dashscope.audio.tts_v2", tts_v2)
+
+        request_q: queue.Queue = queue.Queue()
+        response_q: queue.Queue = queue.Queue()
+        thread = threading.Thread(
+            target=worker,
+            args=(request_q, response_q, api_key, voice_id),
+            daemon=True,
+        )
+        thread.start()
+        try:
+            assert response_q.get(timeout=5) == ("__ready__", True)
+            request_q.put(("speech-1", "Hello there, verifying intl CosyVoice model selection."))
+            request_q.put((None, None))
+            waiter = threading.Event()
+            for _ in range(100):
+                if observed:
+                    break
+                waiter.wait(0.02)
+        finally:
+            request_q.put((TTS_SHUTDOWN_SENTINEL, None))
+            thread.join(timeout=5)
+        assert observed, "expected SpeechSynthesizer to be constructed"
+        return observed[0]
+
+    # 1. Unmetadated voice -> uses intl default model cosyvoice-v3-plus (never domestic v3.5-plus).
+    unmetadated_model, unmetadated_ws = _run_dispatched_worker(None, "cosyvoice-v3-plus-intl-orphan")
+    assert unmetadated_model == "cosyvoice-v3-plus"
+    assert unmetadated_ws == "wss://dashscope-intl.aliyuncs.com/api-ws/v1/inference"
+
+    # 2. Enrolled voice with explicit clone_model retains its enrolled model priority.
+    enrolled_model, enrolled_ws = _run_dispatched_worker(
+        {"provider": "cosyvoice_intl", "clone_model": "cosyvoice-v3-flash"},
+        "cosyvoice-v3-flash-intl-enrolled",
+    )
+    assert enrolled_model == "cosyvoice-v3-flash"
+    assert enrolled_ws == "wss://dashscope-intl.aliyuncs.com/api-ws/v1/inference"
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    ("clone_provider", "slot_url"),
+    [
+        ("cosyvoice", "https://dashscope.aliyuncs.com/compatible-mode/v1"),
+        ("cosyvoice_intl", "https://dashscope-intl.aliyuncs.com/compatible-mode/v1"),
+    ],
+)
+@pytest.mark.parametrize(
+    "masked_key",
+    ["••••••••••••", "********", "sk-***masked", "__NEKO_SECRET_MASKED__"],
+)
+def test_cosyvoice_clone_runtime_rejects_masked_placeholders_in_legacy_slot(
+    clean_user_data_dir, monkeypatch, clone_provider: str, slot_url: str, masked_key: str,
+) -> None:
+    """Masked placeholders stored in a legacy CosyVoice slot must never be returned as usable API keys."""
+    cm = get_config_manager("N.E.K.O")
+    monkeypatch.setattr(tts_client, "get_config_manager", lambda: cm)
+    monkeypatch.setattr(tts_client, "_get_voice_meta", lambda _vid: None)
+    _write_core_config(cm, {
+        "coreApi": "grok",
+        "coreApiKey": "sk-grok-secret",
+        "assistApi": "deepseek",
+        "assistApiKeyDeepseek": "sk-deepseek-secret",
+        "assistApiKeyQwen": "",
+        "assistApiKeyQwenIntl": "",
+        "enableCustomApi": True,
+        "ttsModelProvider": "cosyvoice",
+        "ttsModelUrl": slot_url,
+        "ttsModelId": "cosyvoice-v3-plus",
+        "ttsModelApiKey": masked_key,
+    })
+
+    runtime = cm.get_cosyvoice_clone_runtime(clone_provider)
+    assert runtime["api_key"] == ""
+    assert runtime["storage_key"] == ""
+
+    worker, api_key, provider_key = tts_client.get_tts_worker(
+        core_api_type="grok",
+        has_custom_voice=True,
+        voice_id="cosyvoice-v3-plus-masked-slot",
+    )
+    assert worker is tts_client.dummy_tts_worker
+    assert api_key is None
+    assert provider_key is None
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    ("clone_provider", "upper_key_field", "raw_key_field"),
+    [
+        ("cosyvoice", "ASSIST_API_KEY_QWEN", "assistApiKeyQwen"),
+        ("cosyvoice_intl", "ASSIST_API_KEY_QWEN_INTL", "assistApiKeyQwenIntl"),
+    ],
+)
+def test_cosyvoice_clone_runtime_concurrent_save_never_leaks_foreign_core_key(
+    clean_user_data_dir,
+    monkeypatch,
+    clone_provider: str,
+    upper_key_field: str,
+    raw_key_field: str,
+) -> None:
+    """If a concurrent save writes a new dedicated Qwen key between get_core_config() and reading core_config.json, get_cosyvoice_clone_runtime must return the new dedicated key and never leak the stale foreign coreApiKey."""
+    cm = get_config_manager("N.E.K.O")
+    # Disk already holds the newly saved dedicated key (Read #2).
+    _write_core_config(cm, {
+        "coreApi": "grok",
+        "coreApiKey": "sk-grok-foreign-A",
+        "assistApi": "qwen_intl" if clone_provider == "cosyvoice_intl" else "qwen",
+        "assistApiKeyQwen": "",
+        "assistApiKeyQwenIntl": "",
+        raw_key_field: "sk-new-dedicated-qwen-C",
+        "enableCustomApi": False,
+    })
+    # Stale Read #1 from get_core_config() still echoed Grok's coreApiKey as fallback.
+    stale_snapshot = {
+        "CORE_API_TYPE": "grok",
+        "CORE_API_KEY": "sk-grok-foreign-A",
+        "ASSIST_API_KEY_QWEN": "",
+        "ASSIST_API_KEY_QWEN_INTL": "",
+        upper_key_field: "sk-grok-foreign-A",
+        "ENABLE_CUSTOM_API": False,
+    }
+    monkeypatch.setattr(cm, "get_core_config", lambda: dict(stale_snapshot))
+
+    runtime = cm.get_cosyvoice_clone_runtime(clone_provider)
+    assert runtime["api_key"] == "sk-new-dedicated-qwen-C"
+    assert runtime["api_key"] != "sk-grok-foreign-A"

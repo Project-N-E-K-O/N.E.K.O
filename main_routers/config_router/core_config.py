@@ -223,29 +223,22 @@ def _legacy_cosyvoice_dashscope_key(cfg: dict, *, region: str = 'domestic') -> s
     return normalize_usable_tts_api_key(cfg.get('ttsModelApiKey'))
 
 
-def _provider_effective_core_fallback_key(cfg: dict, provider_key: str) -> str:
-    """Return the effective coreApiKey fallback for ``provider_key`` via coreApi/assistApi, else ``''``."""
+def _provider_has_effective_core_fallback(cfg: dict, provider_key: str) -> bool:
+    """Whether ``cfg`` already resolves ``provider_key`` via coreApi/assistApi -> coreApiKey."""
     if not isinstance(cfg, dict):
-        return ''
+        return False
     core_api = str(cfg.get('coreApi') or 'qwen').strip().lower()
     assist_api = str(cfg.get('assistApi') or '').strip().lower()
     if not assist_api:
         assist_api = 'free' if core_api == 'free' else 'qwen'
     if provider_key not in (core_api, assist_api):
-        return ''
+        return False
     core_key = str(cfg.get('coreApiKey') or '').strip()
-    if (
-        not core_key
-        or core_key == 'free-access'
-        or is_core_config_secret_placeholder(core_key)
-    ):
-        return ''
-    return core_key
-
-
-def _provider_has_effective_core_fallback(cfg: dict, provider_key: str) -> bool:
-    """Whether ``cfg`` already resolves ``provider_key`` via coreApi/assistApi -> coreApiKey."""
-    return bool(_provider_effective_core_fallback_key(cfg, provider_key))
+    return bool(
+        core_key
+        and core_key != 'free-access'
+        and not is_core_config_secret_placeholder(core_key)
+    )
 
 
 @router.get("/core_api")
@@ -1153,8 +1146,11 @@ async def update_core_config(request: Request):
             # older configs could keep the only Alibaba key in ttsModelApiKey while
             # assistApiKeyQwen[_Intl] was empty. Preserve that verified DashScope key in
             # the matching Key Book field before the shared slot is cleared or replaced,
-            # unless that provider already has an effective core fallback credential, its
-            # Key Book field already has a key, or it was explicitly edited/cleared here.
+            # unless the same-provider Qwen/Qwen-Intl coreApiKey is active, its Key Book
+            # field already has a key (including a backfilled old Qwen coreApiKey), or
+            # it was explicitly edited/cleared here. A cross-provider assist fallback
+            # (e.g. coreApi='grok', assistApi='qwen') is not a DashScope clone credential
+            # and must never block preserving the verified DashScope slot key.
             for legacy_region, provider_key, book_field in _LEGACY_COSYVOICE_QWEN_SPEC:
                 migrated_key = _legacy_cosyvoice_dashscope_key(
                     existing_core_cfg, region=legacy_region,
@@ -1165,21 +1161,6 @@ async def update_core_config(request: Request):
                     book_field in data
                     and not is_core_config_secret_placeholder(data[book_field])
                 )
-                # Only skip migration for an existing core fallback when the exact
-                # same fallback credential remains active after this save; if the
-                # save switches assistApi away, switches coreApi to another vendor
-                # with a new key, switches core to free, or clears coreApiKey,
-                # preserve the verified DashScope slot key before the slot clears.
-                existing_fallback_key = _provider_effective_core_fallback_key(
-                    existing_core_cfg, provider_key,
-                )
-                post_save_fallback_key = _provider_effective_core_fallback_key(
-                    core_cfg, provider_key,
-                )
-                still_uses_existing_core_fallback = bool(
-                    existing_fallback_key
-                    and post_save_fallback_key == existing_fallback_key
-                )
                 post_save_core_api = str(core_cfg.get('coreApi') or 'qwen').strip().lower()
                 now_core_with_key = (
                     post_save_core_api == provider_key
@@ -1188,7 +1169,6 @@ async def update_core_config(request: Request):
                 if (
                     not str(core_cfg.get(book_field) or '').strip()
                     and not book_explicitly_updated
-                    and not still_uses_existing_core_fallback
                     and not now_core_with_key
                 ):
                     core_cfg[book_field] = migrated_key

@@ -494,14 +494,16 @@ def get_tts_worker(
                     continue
                 runtime_url = str(runtime.get('base_url') or '').strip()
                 selected_region = 'intl' if cosy_provider == 'cosyvoice_intl' else 'domestic'
-                # Bind the verified TLS runtime_url whenever the selected runtime is intl,
-                # differs from tts_custom's region, or tts_custom holds a plaintext
-                # http:// / ws:// DashScope URL so key region and TLS transport stay enforced.
+                # Bind the verified TLS runtime_url (and regional voice_provider)
+                # whenever the selected runtime is intl, differs from tts_custom's
+                # region, or tts_custom holds a plaintext http:// / ws:// DashScope
+                # URL so key region, default clone model, and TLS stay aligned.
                 worker = select_cosyvoice_worker(
                     selected_region,
                     runtime_url,
                     tts_custom_url,
                     worker_fn=cosyvoice_vc_tts_worker,
+                    voice_provider=cosy_provider,
                 )
                 return worker, runtime_key, 'cosyvoice'
             logger.warning(
