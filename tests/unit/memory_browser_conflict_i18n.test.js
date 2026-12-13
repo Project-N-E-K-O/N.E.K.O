@@ -113,10 +113,11 @@ function buildSaveHarness(responsePayload) {
   return { context, statuses, enLocale };
 }
 
-test('R1111-P2-31: saveCurrentMemory maps 409 conflict/theater codes via i18n instead of raw Chinese data.error', async () => {
+test('R1111-P2-31: saveCurrentMemory maps 409 codes via i18n instead of raw Chinese data.error', async () => {
   for (const [code, rawError, localeKey] of [
     ['RECENT_FILE_CONFLICT', '近期记忆已在其他任务中更新，请重新加载并合并后再保存', 'recentFileConflict'],
     ['RECENT_FILE_THEATER_READONLY', '小剧场记忆不能在记忆浏览器中编辑，请重新加载后再保存', 'recentFileTheaterReadonly'],
+    ['RECENT_FILE_CLEAR_INVALID', '清空对话时请移除全部对话，保留所有备忘录。', 'recentClearInvalid'],
   ]) {
     const { context, statuses, enLocale } = buildSaveHarness({
       success: false,

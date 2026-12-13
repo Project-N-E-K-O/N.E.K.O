@@ -7407,6 +7407,11 @@
                         'memory.recentFileConflict',
                         data.error || '近期记忆已在其他任务中更新，请重新加载并合并后再保存'
                     );
+                } else if (code === 'RECENT_FILE_CLEAR_INVALID') {
+                    errorMsg = translate(
+                        'memory.recentClearInvalid',
+                        data.error || '清空对话时请移除全部对话，保留所有备忘录。'
+                    );
                 } else if (code === 'RECENT_FILE_THEATER_READONLY') {
                     errorMsg = translate(
                         'memory.recentFileTheaterReadonly',

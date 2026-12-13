@@ -2792,6 +2792,7 @@
         "pleaseSelectFile": "請先選擇文件",
         "saveFailed": "保存失敗：{{error}}",
         "recentFileConflict": "近期記憶已在其他任務中更新，請重新載入並合併後再保存",
+        "recentClearInvalid": "清空對話時，請移除所有對話訊息並保留所有備忘錄。",
         "recentFileTheaterReadonly": "小劇場記憶不能在記憶瀏覽器中編輯，請重新載入後再保存",
         "saveFailedGeneral": "保存失敗",
         "saveSuccess": "儲存成功",

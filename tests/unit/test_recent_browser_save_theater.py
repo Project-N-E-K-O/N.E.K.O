@@ -160,15 +160,16 @@ async def test_browser_only_removes_recovery_on_explicit_clear(tmp_path, monkeyp
 
 @pytest.mark.unit
 @pytest.mark.asyncio
-@pytest.mark.parametrize(("fields", "roles", "status"), [
-    ({"fingerprint": "stale"}, {"system"}, 409),
-    ({"identity_token": "stale"}, {"system"}, 409),
-    ({"clear_dialogue": "true"}, {"system"}, 400),
-    ({"clear_dialogue": 1}, {"system"}, 400),
-    ({}, {"human", "system"}, 409),
-    ({}, set(), 409),
+@pytest.mark.parametrize(("fields", "roles", "status", "code"), [
+    ({"fingerprint": "stale"}, {"system"}, 409, "RECENT_FILE_CONFLICT"),
+    ({"identity_token": "stale"}, {"system"}, 409, "RECENT_FILE_CONFLICT"),
+    ({"fingerprint": "stale"}, set(), 409, "RECENT_FILE_CONFLICT"),
+    ({"clear_dialogue": "true"}, {"system"}, 400, None),
+    ({"clear_dialogue": 1}, {"system"}, 400, None),
+    ({}, {"human", "system"}, 409, "RECENT_FILE_CLEAR_INVALID"),
+    ({}, set(), 409, "RECENT_FILE_CLEAR_INVALID"),
 ])
-async def test_rejected_browser_clear_keeps_recovery_and_history(tmp_path, monkeypatch, fields, roles, status):
+async def test_rejected_browser_clear_keeps_recovery_and_history(tmp_path, monkeypatch, fields, roles, status, code):
     def _build(items):
         _make_recovery_backup(tmp_path)
         return [msg for msg in _browser_chat(items) if msg["role"] in roles]
@@ -176,6 +177,7 @@ async def test_rejected_browser_clear_keeps_recovery_and_history(tmp_path, monke
     body = {"clear_dialogue": True, **fields}
     response, saved = await _save_through_route(tmp_path, monkeypatch, _build, **body)
     assert response.status_code == status
+    assert json.loads(response.body).get("code") == code
     assert messages_to_dict(saved) == messages_to_dict(_original_history())
     assert len(list((tmp_path / "Role").glob("*.bak"))) == 1
 

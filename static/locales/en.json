@@ -2792,6 +2792,7 @@
         "pleaseSelectFile": "Please select a file first",
         "saveFailed": "Save failed: {{error}}",
         "recentFileConflict": "Recent memory was updated by another task. Reload and merge before saving.",
+        "recentClearInvalid": "To clear the chat, remove all chat messages and keep every memo.",
         "recentFileTheaterReadonly": "Theater memories cannot be edited in the memory browser. Reload before saving.",
         "saveFailedGeneral": "Save failed",
         "saveSuccess": "Save successful",

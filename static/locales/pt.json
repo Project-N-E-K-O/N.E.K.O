@@ -2792,6 +2792,7 @@
         "pleaseSelectFile": "Selecione um arquivo primeiro",
         "saveFailed": "Falha ao salvar: {{error}}",
         "recentFileConflict": "A memória recente foi atualizada em outra tarefa. Recarregue e mescle antes de salvar.",
+        "recentClearInvalid": "Para apagar a conversa, remova todas as mensagens e mantenha todas as notas.",
         "recentFileTheaterReadonly": "Memórias de teatro não podem ser editadas no navegador de memória. Recarregue antes de salvar.",
         "saveFailedGeneral": "Falha ao salvar",
         "saveSuccess": "Salvamento bem-sucedido",

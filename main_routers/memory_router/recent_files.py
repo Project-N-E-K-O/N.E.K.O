@@ -116,6 +116,10 @@ class _RecentBrowserTheaterEditRejected(Exception):
     """A browser save may carry an edited theater capsule as ordinary text."""
 
 
+class _RecentBrowserClearRejected(Exception):
+    """The submitted clear retains dialogue or drops a memo from a current snapshot."""
+
+
 def _recent_payload_type_and_content(item: object) -> tuple[object, object]:
     """Return the ``(type, content)`` pair of one on-disk or role-style message."""
     if not isinstance(item, dict):
@@ -278,7 +282,7 @@ def _write_recent_browser_payload(
 
             # A clear may edit memo text, but cannot drop memos or leave dialogue.
             if not all(map(retained, payload)) or len(payload) < sum(map(retained, current_rows)):
-                return _BrowserSaveResult(False, current_fingerprint, current_identity_token)
+                raise _RecentBrowserClearRejected()
         write_recent_payload_unlocked(resolved_path, payload)
         set_recent_pending_unlocked(resolved_path, [])
         cleanup_failed = False
@@ -471,6 +475,15 @@ async def save_recent_file(request: Request):
                 expected_generation=admission_generation,
                 browser_chat=chat,
                 clear_dialogue=clear_dialogue,
+            )
+        except _RecentBrowserClearRejected:
+            return JSONResponse(
+                {
+                    "success": False,
+                    "code": "RECENT_FILE_CLEAR_INVALID",
+                    "error": "To clear the chat, remove all chat messages and keep every memo.",
+                },
+                status_code=409,
             )
         except _RecentBrowserTheaterEditRejected:
             return JSONResponse(
