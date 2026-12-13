@@ -7336,10 +7336,11 @@ body.electron-chat-window.subtitle-web-host .compact-export-history-anchor.is-th
 
 /* 音乐条矮，上面放得下就不动；条贴到最顶上、连它也放不下时才到下方，聊天记录和询问卡再排在它下面 */
 :root[data-compact-music-side="below"] #music-player-mount.compact-music-player-mount {
-  top: calc(
+  --compact-music-top: calc(
     var(--compact-surface-top, 0px) + var(--compact-surface-height, 58px) + var(--compact-stack-glass-extra, 0px) + 12px
       + var(--compact-tool-hang-below-reserve, 0px) + var(--compact-choice-below-reserve, 0px)
   );
+  top: var(--compact-music-top);
   bottom: auto;
 }
 
@@ -7351,10 +7352,12 @@ body.electron-chat-window.subtitle-web-host .compact-export-history-anchor.is-th
   );
 }
 
-/* 音量滑块平时往上弹；音乐条在下方时改成往下弹，不然压住聊天条 */
+/* 音量滑块平时往上弹；音乐条在下方时改成往下弹，不然压住聊天条。窗口矮、下面不够 100px 时跟着缩短，不伸出底边
+   （74px：滑块上沿离音乐条顶边最多 66px，再留 8px 边） */
 :root[data-compact-music-side="below"] #music-player-mount.compact-music-player-mount .music-bar-volume-slider-wrapper {
   top: 36px;
   bottom: auto;
+  height: clamp(44px, calc(100vh - var(--compact-music-top) - 74px), 100px);
 }
 
 :root[data-compact-music-side="below"] #music-player-mount.compact-music-player-mount .music-bar-volume-container:not(.expanded) .music-bar-volume-slider-wrapper {
