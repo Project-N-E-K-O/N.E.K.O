@@ -206,96 +206,124 @@
                     </div>
                     </div>
                 </section>
-                <section id="memory-insights-panel" class="memory-aux-panel" role="dialog" aria-modal="true" aria-labelledby="memory-insights-panel-title" tabindex="-1" hidden>
-                    <div class="memory-aux-panel-header">
-                        <h3 id="memory-insights-panel-title" data-i18n="memory.repetitionInsightsTitle">重复表达洞察</h3>
-                        <button type="button" class="memory-aux-panel-close nk-winbtn nk-winbtn--close" data-memory-panel-close data-i18n-aria="memory.closePanel" aria-label="关闭面板">
-                            <svg class="nk-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"></path></svg>
-                        </button>
-                    </div>
-                    <div class="memory-aux-panel-body memory-insights-body">
-                        <p class="memory-insights-description" data-i18n="memory.repetitionInsightsDescription">检查已发送回复中的重复说法及防复读效果。</p>
-                        <label class="memory-insights-target" for="memory-insights-character-select">
-                            <span data-i18n="memory.repetitionInsightsCharacter">分析角色</span>
-                            <select id="memory-insights-character-select"></select>
-                            <strong id="memory-insights-character" data-i18n="memory.repetitionInsightsNoCharacter" hidden>尚未选择角色</strong>
-                        </label>
-                        <section id="memory-habitual" class="memory-habitual" aria-labelledby="memory-habitual-title">
-                            <div class="memory-habitual-header">
-                                <h4 id="memory-habitual-title" data-i18n="memory.habitualTitle">口癖压制</h4>
-                                <button type="button" id="memory-habitual-recompute" data-i18n="memory.habitualRecompute" disabled>立即重新计算</button>
-                            </div>
-                            <p class="memory-insights-description" data-i18n="memory.habitualDescription">她在好几次聊天里反复用到的说法，会在每次聊天开头提醒她换个说法表达。你可以逐条放行，或强制压制模型没压制的说法。</p>
-                            <details class="memory-habitual-logic">
-                                <summary data-i18n="memory.habitualLogicSummary">压制规则说明</summary>
+                <!-- 重复表达：居中的大窗。左边是目录，右边是舞台；藏着的原生下拉只是存值的地方，界面上的是样式库的下拉 -->
+                <section id="memory-insights-panel" class="memory-aux-panel memory-sheet" role="dialog" aria-modal="true" aria-labelledby="memory-insights-panel-title" tabindex="-1" hidden>
+                    <div class="memory-sheet-rail nk-glass--sky">
+                        <h3 id="memory-insights-panel-title" class="memory-sheet-title" data-i18n="memory.repetitionInsightsTitle">重复表达</h3>
+                        <span class="memory-insights-who" data-insights-select="memory-insights-character-select">
+                            <select id="memory-insights-character-select" hidden aria-hidden="true" tabindex="-1"></select>
+                        </span>
+                        <div class="memory-sheet-toc" role="group" aria-labelledby="memory-insights-panel-title">
+                            <button type="button" class="memory-sheet-toc-item" data-sheet-toc="habits" aria-current="true"><span class="memory-sheet-toc-name" data-i18n="memory.habitualTitle">口癖压制</span><span id="memory-habitual-count" class="memory-sheet-toc-count"></span></button>
+                            <button type="button" class="memory-sheet-toc-item" data-sheet-toc="check"><span class="memory-sheet-toc-name" data-i18n="memory.repetitionInsightsCheckTitle">检查重复说法</span><span id="memory-insights-count" class="memory-sheet-toc-count"></span></button>
+                            <button type="button" class="memory-sheet-toc-item" data-sheet-toc="allowed"><span class="memory-sheet-toc-name" data-i18n="memory.habitualAllowedTitle">已放行</span><span id="memory-habitual-allowed-count" class="memory-sheet-toc-count"></span></button>
+                        </div>
+                        <div class="memory-sheet-foot">
+                            <div id="memory-habitual-logic" class="memory-sheet-pop" role="group" aria-labelledby="memory-habitual-logic-title" hidden>
+                                <h4 id="memory-habitual-logic-title" data-i18n="memory.habitualLogicSummary">压制规则说明</h4>
                                 <ul id="memory-habitual-logic-list"></ul>
-                            </details>
-                            <div id="memory-habitual-status" class="memory-habitual-status" role="status" aria-live="polite"></div>
-                            <ul id="memory-habitual-list" class="memory-habitual-list"></ul>
-                            <div id="memory-habitual-allowed" class="memory-habitual-allowed" hidden>
-                                <h5 data-i18n="memory.habitualAllowedTitle">已放行的说法（它们和包含它们的说法都不会被压制）</h5>
-                                <ul id="memory-habitual-allowed-list"></ul>
+                            </div>
+                            <button type="button" class="memory-sheet-link" data-sheet-pop="memory-habitual-logic" aria-controls="memory-habitual-logic" aria-expanded="false"><svg class="nk-icon nk-icon--sm" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8.5"></circle><path d="M12 11.2v5.3M12 7.7v.1"></path></svg><span data-i18n="memory.habitualLogicSummary">压制规则说明</span></button>
+                        </div>
+                    </div>
+                    <div class="memory-sheet-stage nk-glass--ice">
+                        <section id="memory-habitual" class="memory-sheet-page" data-sheet-page="habits" aria-labelledby="memory-habitual-title">
+                            <header class="memory-sheet-head"><h4 id="memory-habitual-title" data-i18n="memory.habitualTitle">口癖压制</h4></header>
+                            <div class="memory-sheet-scroll" data-sheet-scroll tabindex="-1">
+                                <div class="memory-habitual-now">
+                                    <div id="memory-habitual-status" class="memory-habitual-status" role="status" aria-live="polite"></div>
+                                    <button type="button" id="memory-habitual-retry" class="nk-btn nk-btn--secondary nk-btn--sm" hidden><span data-i18n="common.retry">重试</span></button>
+                                    <button type="button" id="memory-habitual-recompute" class="nk-btn nk-btn--secondary nk-btn--sm" disabled><span data-i18n="memory.habitualRecompute">立即重新计算</span></button>
+                                </div>
+                                <h5 id="memory-habitual-held-title" class="memory-sheet-group" data-i18n="memory.habitualGroupHeld" hidden>压制中</h5>
+                                <ul id="memory-habitual-list" class="memory-sheet-list" aria-labelledby="memory-habitual-held-title"></ul>
+                                <h5 id="memory-habitual-kept-title" class="memory-sheet-group" data-i18n="memory.habitualGroupKept" hidden>未压制</h5>
+                                <ul id="memory-habitual-kept-list" class="memory-sheet-list" aria-labelledby="memory-habitual-kept-title"></ul>
                             </div>
                         </section>
-                        <div class="memory-insights-fields">
-                            <label for="memory-insights-language">
-                                <span data-i18n="memory.repetitionInsightsLanguage">回复内容语言</span>
-                                <select id="memory-insights-language">
-                                    <option value="en">English</option>
-                                    <option value="es">Español</option>
-                                    <option value="pt">Português</option>
-                                    <option value="ru">Русский</option>
-                                    <option value="ja">日本語</option>
-                                    <option value="ko">한국어</option>
-                                    <option value="zh-CN">简体中文</option>
-                                    <option value="zh-TW">繁體中文</option>
-                                </select>
-                                <small class="memory-insights-field-help" data-i18n="memory.repetitionInsightsLanguageHelp">请选择回复实际使用的语言（不会自动识别）。</small>
-                            </label>
-                            <label for="memory-insights-limit">
-                                <span data-i18n="memory.repetitionInsightsRange">检查最近多少条回复</span>
-                                <select id="memory-insights-limit">
-                                    <option value="25">25</option>
-                                    <option value="50">50</option>
-                                    <option value="100" selected>100</option>
-                                </select>
-                            </label>
-                        </div>
-                        <p class="memory-insights-note" data-i18n="memory.repetitionInsightsPrivacy">仅分析本机已保存的助手回复；用户消息不会进入分析结果，不调用模型、不修改规则。</p>
-                        <div class="memory-insights-actions">
-                            <button type="button" id="memory-insights-analyze" class="memory-insights-primary" data-i18n="memory.repetitionInsightsAnalyze">开始分析</button>
-                            <button type="button" id="memory-insights-clear" data-i18n="memory.repetitionInsightsClear">清空结果</button>
-                            <button type="button" id="memory-insights-export" data-i18n="memory.repetitionInsightsExport">导出待检查项</button>
-                            <button type="button" id="memory-insights-reset-effects" class="memory-insights-danger" data-i18n="memory.repetitionInsightsResetEffects">清空防复读统计</button>
-                        </div>
-                        <p class="memory-insights-feedback-note" data-i18n="memory.repetitionInsightsFeedbackNote">导出只保存待检查说法，不会改变后续回复。</p>
-                        <div id="memory-insights-status" class="memory-insights-status" role="status" aria-live="polite" aria-atomic="true"></div>
-                        <div id="memory-insights-effectiveness" class="memory-insights-effectiveness"></div>
-                        <div id="memory-insights-filters" class="memory-insights-filters">
-                            <label for="memory-insights-query">
-                                <span data-i18n="memory.repetitionInsightsSearch">搜索重复说法</span>
-                                <input type="search" id="memory-insights-query" autocomplete="off" data-i18n-placeholder="memory.repetitionInsightsSearchPlaceholder" placeholder="搜索说法或规则编号">
-                            </label>
-                            <label for="memory-insights-coverage-filter">
-                                <span data-i18n="memory.repetitionInsightsCoverageFilter">规则覆盖</span>
-                                <select id="memory-insights-coverage-filter">
-                                    <option value="all" data-i18n="memory.repetitionInsightsFilterAll">全部</option>
-                                    <option value="covered" data-i18n="memory.repetitionInsightsFilterCovered">已覆盖</option>
-                                    <option value="uncovered" data-i18n="memory.repetitionInsightsFilterUncovered">未覆盖</option>
-                                </select>
-                            </label>
-                            <label for="memory-insights-effect-filter">
-                                <span data-i18n="memory.repetitionInsightsEffectFilter">是否有处理记录</span>
-                                <select id="memory-insights-effect-filter">
-                                    <option value="all" data-i18n="memory.repetitionInsightsFilterAll">全部</option>
-                                    <option value="processed" data-i18n="memory.repetitionInsightsFilterProcessed">有处理记录</option>
-                                    <option value="residual" data-i18n="memory.repetitionInsightsFilterResidual">没有处理记录</option>
-                                </select>
-                            </label>
-                        </div>
-                        <div id="memory-insights-visible-count" class="memory-insights-visible-count" aria-live="polite"></div>
-                        <div id="memory-insights-results" class="memory-insights-results"></div>
+                        <section class="memory-sheet-page" data-sheet-page="check" aria-labelledby="memory-insights-check-title" hidden>
+                            <header class="memory-sheet-head">
+                                <h4 id="memory-insights-check-title" data-i18n="memory.repetitionInsightsCheckTitle">检查重复说法</h4>
+                                <div class="memory-sheet-note">
+                                    <span class="memory-insights-privacy" data-i18n="memory.repetitionInsightsPrivacy">只看这台电脑上存下的回复，不调用模型</span>
+                                    <span id="memory-insights-status" class="memory-insights-status" role="status" aria-live="polite" aria-atomic="true"></span>
+                                </div>
+                            </header>
+                            <div class="memory-sheet-scroll" data-sheet-scroll tabindex="-1">
+                                <div class="memory-insights-form">
+                                    <span class="memory-sheet-field" data-insights-select="memory-insights-language">
+                                        <span data-i18n="memory.repetitionInsightsLanguage">语言</span>
+                                        <select id="memory-insights-language" hidden aria-hidden="true" tabindex="-1">
+                                            <option value="en">English</option>
+                                            <option value="es">Español</option>
+                                            <option value="pt">Português</option>
+                                            <option value="ru">Русский</option>
+                                            <option value="ja">日本語</option>
+                                            <option value="ko">한국어</option>
+                                            <option value="zh-CN">简体中文</option>
+                                            <option value="zh-TW">繁體中文</option>
+                                        </select>
+                                    </span>
+                                    <span class="memory-sheet-field" data-insights-select="memory-insights-limit">
+                                        <span data-i18n="memory.repetitionInsightsRange">回复范围</span>
+                                        <select id="memory-insights-limit" hidden aria-hidden="true" tabindex="-1">
+                                            <option value="25" data-i18n="memory.repetitionInsightsRangeOption" data-i18n-params='{"count":25}'>最近 25 条</option>
+                                            <option value="50" data-i18n="memory.repetitionInsightsRangeOption" data-i18n-params='{"count":50}'>最近 50 条</option>
+                                            <option value="100" data-i18n="memory.repetitionInsightsRangeOption" data-i18n-params='{"count":100}' selected>最近 100 条</option>
+                                        </select>
+                                    </span>
+                                    <button type="button" id="memory-insights-analyze" class="nk-btn nk-btn--primary"><span data-i18n="memory.repetitionInsightsAnalyze">检查</span></button>
+                                    <p id="memory-insights-language-help" class="memory-insights-help" data-i18n="memory.repetitionInsightsLanguageHelp">语言选她回复时实际用的那种，不会自动识别</p>
+                                </div>
+                                <div id="memory-insights-invite" class="memory-sheet-blank"></div>
+                                <div id="memory-insights-report" class="memory-insights-report" hidden>
+                                    <div id="memory-insights-effectiveness" class="memory-insights-effectiveness"></div>
+                                    <div id="memory-insights-filters" class="memory-insights-filters">
+                                        <label class="nk-field nk-field--row memory-insights-search">
+                                            <svg class="nk-icon nk-icon--sm" viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6"></circle><path d="M15 15l5 5"></path></svg>
+                                            <input type="text" id="memory-insights-query" autocomplete="off" spellcheck="false" data-i18n-aria="memory.repetitionInsightsSearch" aria-label="搜索" data-i18n-placeholder="memory.repetitionInsightsSearchPlaceholder" placeholder="搜索说法或规则编号">
+                                        </label>
+                                        <span class="memory-sheet-field" data-insights-select="memory-insights-coverage-filter">
+                                            <span data-i18n="memory.repetitionInsightsCoverageFilter">规则</span>
+                                            <select id="memory-insights-coverage-filter" hidden aria-hidden="true" tabindex="-1">
+                                                <option value="all" data-i18n="memory.repetitionInsightsFilterAll">全部</option>
+                                                <option value="covered" data-i18n="memory.repetitionInsightsFilterCovered">已覆盖</option>
+                                                <option value="uncovered" data-i18n="memory.repetitionInsightsFilterUncovered">未覆盖</option>
+                                            </select>
+                                        </span>
+                                        <span class="memory-sheet-field" data-insights-select="memory-insights-effect-filter">
+                                            <span data-i18n="memory.repetitionInsightsEffectFilter">处理记录</span>
+                                            <select id="memory-insights-effect-filter" hidden aria-hidden="true" tabindex="-1">
+                                                <option value="all" data-i18n="memory.repetitionInsightsFilterAll">全部</option>
+                                                <option value="processed" data-i18n="memory.repetitionInsightsFilterProcessed">已处理</option>
+                                                <option value="residual" data-i18n="memory.repetitionInsightsFilterResidual">未处理</option>
+                                            </select>
+                                        </span>
+                                        <span id="memory-insights-visible-count" class="memory-insights-visible-count" aria-live="polite"></span>
+                                    </div>
+                                    <div id="memory-insights-results" class="memory-insights-results"></div>
+                                </div>
+                            </div>
+                            <footer class="memory-sheet-acts memory-insights-foot">
+                                <button type="button" id="memory-insights-export" class="nk-btn nk-btn--secondary nk-btn--sm"><span data-i18n="memory.repetitionInsightsExport">导出</span></button>
+                                <button type="button" id="memory-insights-clear" class="nk-btn nk-btn--secondary nk-btn--sm"><span data-i18n="memory.repetitionInsightsClear">清空结果</span></button>
+                                <button type="button" id="memory-insights-reset-effects" class="nk-btn nk-btn--danger nk-btn--sm memory-sheet-acts-end"><span data-i18n="memory.repetitionInsightsResetEffects">清空统计</span></button>
+                            </footer>
+                        </section>
+                        <section class="memory-sheet-page" data-sheet-page="allowed" aria-labelledby="memory-habitual-allowed-title" hidden>
+                            <header class="memory-sheet-head">
+                                <h4 id="memory-habitual-allowed-title" data-i18n="memory.habitualAllowedTitle">已放行</h4>
+                                <div class="memory-sheet-note"><span data-i18n="memory.habitualAllowedNote">它们和包含它们的说法都不会被压制</span></div>
+                            </header>
+                            <div class="memory-sheet-scroll" data-sheet-scroll tabindex="-1">
+                                <ul id="memory-habitual-allowed-list" class="memory-sheet-list" aria-labelledby="memory-habitual-allowed-title"></ul>
+                                <p id="memory-habitual-allowed-hint" class="memory-sheet-hint" hidden></p>
+                            </div>
+                        </section>
                     </div>
+                    <button type="button" class="memory-sheet-close nk-winbtn nk-winbtn--close" data-memory-panel-close data-i18n-title="memory.closePanel" data-i18n-aria="memory.closePanel" title="关闭面板" aria-label="关闭面板">
+                        <svg class="nk-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"></path></svg>
+                    </button>
                 </section>
                 <section id="memory-import-panel" class="memory-aux-panel" role="dialog" aria-modal="true" aria-labelledby="memory-import-panel-title" tabindex="-1" hidden>
                     <div class="memory-aux-panel-header">
@@ -349,75 +377,93 @@
                     </div>
                     </div>
                 </section>
-                <section id="memory-visit-panel" class="memory-aux-panel" role="dialog" aria-modal="true" aria-labelledby="memory-visit-panel-title" tabindex="-1" hidden>
-                    <div class="memory-aux-panel-header">
-                        <h3 id="memory-visit-panel-title" data-i18n="memory.visit.panelTitle">串门记忆</h3>
-                        <button type="button" class="memory-aux-panel-close nk-winbtn nk-winbtn--close" data-memory-panel-close data-i18n-aria="memory.closePanel" aria-label="关闭面板">
-                            <svg class="nk-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"></path></svg>
-                        </button>
-                    </div>
-                    <div class="memory-aux-panel-body memory-visit-body">
-                        <div id="memory-visit-main" class="memory-visit-main">
-                            <p class="memory-visit-description" data-i18n="memory.visit.intro">串门记忆区与私聊记忆分开存放；这里只管理串门记忆，不提供查看或编辑记忆内容。记成日记的串门还会留下一条共同经历，她以后聊天时可能会想起；清除这个人或清除全部串门记忆时，这条也会一并清除。</p>
-                            <ul class="memory-visit-facts">
-                                <li data-i18n="memory.visit.factLocalOnly">所有清除只作用于这台电脑；对方机器上的副本无法远程清除。</li>
-                                <li data-i18n="memory.visit.factLinkable">同一个社区账号在所有对方机器上是同一个 id，两位对方可以对照确认是同一个人（跨对可关联是设计如此）。</li>
-                                <li data-i18n="memory.visit.factNoCloudSave">串门的本机临时记录不会进入 Steam 云存档。</li>
-                            </ul>
-                            <div id="memory-visit-status" class="memory-visit-status" role="status" aria-live="polite" aria-atomic="true"></div>
-                            <button type="button" id="memory-visit-discard-unreadable" class="memory-visit-button memory-visit-danger" data-i18n="memory.visit.discardUnreadable" hidden>丢弃损坏的清除记录</button>
-                            <div id="memory-visit-confirm" class="memory-visit-confirm" role="group" aria-labelledby="memory-visit-confirm-message" hidden>
-                                <p id="memory-visit-confirm-message"></p>
-                                <label id="memory-visit-confirm-scope" class="memory-visit-confirm-scope" for="memory-visit-confirm-scope-checkbox" hidden>
-                                    <input type="checkbox" id="memory-visit-confirm-scope-checkbox" checked>
-                                    <span id="memory-visit-confirm-scope-label"></span>
-                                </label>
-                                <div class="memory-visit-confirm-actions">
-                                    <button type="button" id="memory-visit-confirm-cancel" class="memory-visit-button" data-i18n="memory.visit.cancel">取消</button>
-                                    <button type="button" id="memory-visit-confirm-ok" class="memory-visit-button memory-visit-danger"></button>
-                                </div>
-                            </div>
-                            <section class="memory-visit-section" aria-labelledby="memory-visit-peers-title">
-                                <div class="memory-visit-section-header">
-                                    <h4 id="memory-visit-peers-title">串过门的人</h4>
-                                    <button type="button" id="memory-visit-refresh" class="memory-visit-link" data-i18n="memory.visit.refresh">刷新</button>
-                                </div>
-                                <ul id="memory-visit-peers" class="memory-visit-list"></ul>
-                                <p id="memory-visit-peers-empty" class="memory-visit-empty" hidden></p>
-                            </section>
-                            <details id="memory-visit-blocklist" class="memory-visit-section memory-visit-blocklist">
-                                <summary data-i18n="memory.visit.blocklistTitle">黑名单</summary>
-                                <p class="memory-visit-note" data-i18n="memory.visit.blocklistNote">拉黑不是记忆：清除串门记忆不会解除拉黑，拉黑也不会清除记忆。黑名单对这台电脑上的所有社区账号都生效。这里只列出与当前角色串过门、仍在名册里的人。</p>
-                                <ul id="memory-visit-blocklist-list" class="memory-visit-list"></ul>
-                                <p id="memory-visit-blocklist-empty" class="memory-visit-empty" hidden></p>
-                            </details>
-                            <section class="memory-visit-section" aria-labelledby="memory-visit-history-title">
-                                <h4 id="memory-visit-history-title" data-i18n="memory.visit.historyTitle">每场记录</h4>
-                                <p class="memory-visit-note" data-i18n="memory.visit.historyNote">列表来自串门服务器，只含当前社区账号参与过、仍在保留期内的场次。</p>
-                                <ul id="memory-visit-history" class="memory-visit-list"></ul>
-                                <p id="memory-visit-history-empty" class="memory-visit-empty" hidden></p>
-                                <button type="button" id="memory-visit-history-more" class="memory-visit-button" data-i18n="memory.visit.historyMore" hidden>加载更多</button>
-                            </section>
-                            <div class="memory-visit-footer">
-                                <button type="button" id="memory-visit-forget-all" class="memory-visit-button memory-visit-danger memory-visit-mutation" data-i18n="memory.visit.forgetAll">清除全部串门记忆</button>
-                            </div>
+                <!-- 串门记忆：居中的大窗。左边是目录，右边是舞台；「说明」和「清除全部」在左栏底下，窗口窄时由脚本挪到第一页的末尾 -->
+                <section id="memory-visit-panel" class="memory-aux-panel memory-sheet" role="dialog" aria-modal="true" aria-labelledby="memory-visit-panel-title" tabindex="-1" hidden>
+                    <div class="memory-sheet-rail nk-glass--sky">
+                        <h3 id="memory-visit-panel-title" class="memory-sheet-title" data-i18n="memory.visit.panelTitle">串门记忆</h3>
+                        <p class="memory-sheet-sub" data-i18n="memory.visit.subtitle">和你们的私聊分开放</p>
+                        <div class="memory-sheet-toc" role="group" aria-labelledby="memory-visit-panel-title">
+                            <button type="button" class="memory-sheet-toc-item" data-sheet-toc="people" aria-current="true"><span class="memory-sheet-toc-name" data-i18n="memory.visit.peersTitle">串过门的人</span><span id="memory-visit-peers-count" class="memory-sheet-toc-count"></span></button>
+                            <button type="button" class="memory-sheet-toc-item" data-sheet-toc="sessions"><span class="memory-sheet-toc-name" data-i18n="memory.visit.historyTitle">每场记录</span><span id="memory-visit-history-count" class="memory-sheet-toc-count"></span></button>
+                            <button type="button" class="memory-sheet-toc-item" data-sheet-toc="blocked"><span class="memory-sheet-toc-name" data-i18n="memory.visit.blocklistTitle">黑名单</span><span id="memory-visit-blocklist-count" class="memory-sheet-toc-count"></span></button>
                         </div>
-                        <div id="memory-visit-details" class="memory-visit-details" hidden>
-                            <div class="memory-visit-section-header">
-                                <h4 id="memory-visit-details-title" data-i18n="memory.visit.detailsTitle">串门详情</h4>
-                                <button type="button" id="memory-visit-details-back" class="memory-visit-link" data-i18n="memory.visit.back">返回</button>
+                        <div class="memory-sheet-foot">
+                            <div id="memory-visit-notes" class="memory-sheet-pop memory-visit-notes" role="group" aria-labelledby="memory-visit-notes-title" hidden>
+                                <h4 id="memory-visit-notes-title" data-i18n="memory.visit.notesTitle">关于串门记忆</h4>
+                                <ul>
+                                    <li data-i18n="memory.visit.factDiary">记成日记的串门会多留一条共同经历，她以后聊天时可能会想起；清除时这一条也一起清掉</li>
+                                    <li data-i18n="memory.visit.factLocalOnly">这里只能清除，看不到记下的内容；清除只管这台电脑，对方那边留着的没法远程清除</li>
+                                    <li data-i18n="memory.visit.factLinkable">同一个社区账号在谁那里都是同一个身份，两边一对就知道是同一个人</li>
+                                    <li data-i18n="memory.visit.factBlocklist">拉黑不分社区账号，清除串门记忆也不会解除拉黑；黑名单里只列和当前角色串过门的人</li>
+                                    <li data-i18n="memory.visit.factHistory">每场记录来自串门服务器，只有当前社区账号参与过的场次</li>
+                                    <li data-i18n="memory.visit.factNoCloudSave">串门的临时记录不进 Steam 云存档</li>
+                                </ul>
                             </div>
-                            <div id="memory-visit-details-status" class="memory-visit-status" role="status" aria-live="polite" aria-atomic="true"></div>
-                            <dl id="memory-visit-details-summary" class="memory-visit-details-summary"></dl>
-                            <h5 class="memory-visit-details-subtitle" data-i18n="memory.visit.detailsTranscript">转录</h5>
-                            <ol id="memory-visit-details-lines" class="memory-visit-transcript"></ol>
-                            <div class="memory-visit-details-pager">
-                                <button type="button" id="memory-visit-details-prev" class="memory-visit-button" data-i18n="memory.visit.detailsPrev" hidden>上一页</button>
-                                <span id="memory-visit-details-page" class="memory-visit-note"></span>
-                                <button type="button" id="memory-visit-details-next" class="memory-visit-button" data-i18n="memory.visit.detailsNext" hidden>下一页</button>
-                            </div>
+                            <div id="memory-visit-forget-all-confirm" class="memory-sheet-pop" hidden></div>
+                            <button type="button" class="memory-sheet-link" data-sheet-pop="memory-visit-notes" aria-controls="memory-visit-notes" aria-expanded="false"><svg class="nk-icon nk-icon--sm" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8.5"></circle><path d="M12 11.2v5.3M12 7.7v.1"></path></svg><span data-i18n="memory.visit.notes">说明</span></button>
+                            <button type="button" id="memory-visit-forget-all" class="nk-btn nk-btn--danger nk-btn--sm memory-visit-mutation" data-sheet-focus="forget-all" aria-controls="memory-visit-forget-all-confirm" aria-expanded="false"><span data-i18n="memory.visit.forgetAll">清除全部串门记忆</span></button>
                         </div>
                     </div>
+                    <div class="memory-sheet-stage nk-glass--ice">
+                        <header class="memory-sheet-head" data-sheet-page="people">
+                            <h4 id="memory-visit-peers-title" data-i18n="memory.visit.peersTitle">串过门的人</h4>
+                            <div class="memory-sheet-note">
+                                <span id="memory-visit-peers-note" role="status"></span>
+                                <button type="button" id="memory-visit-refresh" class="memory-sheet-link" data-visit-refresh data-i18n="memory.visit.refresh">刷新</button>
+                            </div>
+                        </header>
+                        <header class="memory-sheet-head" data-sheet-page="sessions" hidden>
+                            <h4 id="memory-visit-history-title" data-i18n="memory.visit.historyTitle">每场记录</h4>
+                            <div class="memory-sheet-note">
+                                <span id="memory-visit-history-note" role="status"></span>
+                                <button type="button" class="memory-sheet-link" data-visit-refresh data-i18n="memory.visit.refresh">刷新</button>
+                            </div>
+                        </header>
+                        <header class="memory-sheet-head" data-sheet-page="blocked" hidden>
+                            <h4 id="memory-visit-blocklist-title" data-i18n="memory.visit.blocklistTitle">黑名单</h4>
+                            <div class="memory-sheet-note"><span data-i18n="memory.visit.blocklistNote">拉黑以后，不能再和这台电脑上的猫娘串门</span></div>
+                        </header>
+                        <header class="memory-sheet-head memory-visit-session-head" data-sheet-page="session" hidden>
+                            <button type="button" id="memory-visit-details-back" class="memory-sheet-link is-back"><span data-i18n="memory.visit.historyTitle">每场记录</span></button>
+                            <h4 id="memory-visit-details-title"></h4>
+                            <div id="memory-visit-details-report" class="memory-sheet-note"></div>
+                            <p id="memory-visit-details-summary" class="memory-visit-facts"></p>
+                        </header>
+                        <div class="memory-visit-notice">
+                            <div id="memory-visit-status" class="memory-sheet-status" role="status" aria-live="polite" aria-atomic="true"></div>
+                            <button type="button" id="memory-visit-discard-unreadable" class="nk-btn nk-btn--secondary nk-btn--sm memory-visit-mutation" data-sheet-focus="discard" hidden><span data-i18n="memory.visit.discardUnreadable">丢弃损坏的清除记录</span></button>
+                            <div id="memory-visit-discard-confirm" class="memory-visit-discard-confirm" hidden></div>
+                        </div>
+                        <div class="memory-sheet-scroll" data-sheet-page="people" data-sheet-scroll tabindex="-1">
+                            <ul id="memory-visit-peers" class="memory-sheet-list" aria-labelledby="memory-visit-peers-title"></ul>
+                            <div id="memory-visit-peers-empty" class="memory-sheet-blank" hidden></div>
+                        </div>
+                        <div class="memory-sheet-scroll" data-sheet-page="sessions" data-sheet-scroll tabindex="-1" hidden>
+                            <ul id="memory-visit-history" class="memory-visit-months" aria-labelledby="memory-visit-history-title"></ul>
+                            <div id="memory-visit-history-empty" class="memory-sheet-blank" hidden></div>
+                            <div class="memory-visit-more"><button type="button" id="memory-visit-history-more" class="nk-btn nk-btn--secondary nk-btn--sm" data-sheet-focus="more" hidden><span data-i18n="memory.visit.historyMore">加载更多</span></button></div>
+                        </div>
+                        <div class="memory-sheet-scroll" data-sheet-page="blocked" data-sheet-scroll tabindex="-1" hidden>
+                            <ul id="memory-visit-blocklist-list" class="memory-sheet-list" aria-labelledby="memory-visit-blocklist-title"></ul>
+                            <div id="memory-visit-blocklist-empty" class="memory-sheet-blank" hidden></div>
+                        </div>
+                        <div class="memory-sheet-scroll" data-sheet-page="session" data-sheet-scroll tabindex="-1" hidden>
+                            <div id="memory-visit-details-notice" class="memory-visit-details-notice">
+                                <div id="memory-visit-details-status" class="memory-sheet-status" role="status" aria-live="polite" aria-atomic="true"></div>
+                                <button type="button" id="memory-visit-details-retry" class="nk-btn nk-btn--secondary nk-btn--sm" hidden><span data-i18n="common.retry">重试</span></button>
+                            </div>
+                            <div id="memory-visit-details-form" class="memory-visit-details-form"></div>
+                            <ol id="memory-visit-details-lines" class="memory-visit-lines" aria-labelledby="memory-visit-details-title"></ol>
+                            <div id="memory-visit-details-pager" class="memory-visit-pager" hidden>
+                                <button type="button" id="memory-visit-details-prev" class="nk-btn nk-btn--secondary nk-btn--sm" hidden><span data-i18n="memory.visit.detailsPrev">上一页</span></button>
+                                <span id="memory-visit-details-page"></span>
+                                <button type="button" id="memory-visit-details-next" class="nk-btn nk-btn--secondary nk-btn--sm" hidden><span data-i18n="memory.visit.detailsNext">下一页</span></button>
+                            </div>
+                        </div>
+                    </div>
+                    <button type="button" class="memory-sheet-close nk-winbtn nk-winbtn--close" data-memory-panel-close data-i18n-title="memory.closePanel" data-i18n-aria="memory.closePanel" title="关闭面板" aria-label="关闭面板">
+                        <svg class="nk-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"></path></svg>
+                    </button>
                 </section>
                 <section id="memory-settings-panel" class="memory-aux-panel" role="dialog" aria-modal="true" aria-labelledby="memory-settings-panel-title" tabindex="-1" hidden>
                     <div class="memory-aux-panel-header">

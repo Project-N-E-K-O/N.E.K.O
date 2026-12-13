@@ -1,1 +1,1678 @@
-/* 两个大窗（串门记忆、重复表达）：左边目录，右边舞台 */
+/* 记忆浏览页 · 两个大窗：串门记忆（#memory-visit-panel）、重复表达（#memory-insights-panel）
+ * 它们是五个浮动面板里的两个，开关、遮罩、层级归面板共用的那一套；加上 .memory-sheet 就从右边的小窗变成居中的大窗：
+ * 左边一条窄栏是目录（晴空），右边是舞台（冰晶）。窗口宽不到 1080 时占满，目录收成顶上一行。
+ * 颜色、字、间距、圆角、时长全部用样式库的变量（--nk-*），晴窗、星辉只靠变量换；滚动条是样式库的浮动滚动条。
+ * 排在 memory_browser.css 后面：定位那几条要压得过面板共用的规则。
+ */
+
+/* 对话、例句、说明里的字可以选中去复制；界面上别的字照全站的规矩不能拖选 */
+.memory-visit-line-body,
+.memory-visit-facts,
+.memory-visit-notes li,
+.memory-habitual-excerpt,
+.memory-habitual-why dd {
+    -webkit-user-select: text;
+    user-select: text;
+}
+
+/* ── 窗 ── */
+#memory-insights-panel.memory-sheet,
+#memory-visit-panel.memory-sheet {
+    --memory-sheet-inline: var(--nk-s-10);
+    inset: 60px 0 clamp(var(--nk-s-2), calc((100vh - 640px) / 5), 60px);
+    grid-template-rows: minmax(0, 1fr);
+    grid-template-columns: 248px minmax(0, 1fr);
+    box-sizing: border-box;
+    width: min(1000px, calc(100vw - 2 * var(--nk-s-10)));
+    height: auto;
+    max-height: 980px;
+    margin: auto;
+    overflow: hidden;
+    border-radius: var(--nk-r-panel);
+    -webkit-app-region: no-drag;   /* 窗口窄时盖着页头，页头那一条是拖窗口用的：盖住的地方要能点 */
+}
+
+/* 大窗开着时别的都点不动，窗口按钮照旧：遮罩在页头右端那几颗的位置上让开一块，往左淡出去。
+   遮罩自己不画也不接点击，分成两块伪元素来画、来接（点伪元素就是点遮罩）：页头那一条一块，下面一块。
+   不用 clip-path 挖洞：它和背景模糊、蒙版叠在一起时蒙版不起作用，洞边上是一道硬边。
+   窗口窄时大窗自己占满，这几颗在它底下。收起的那一下大窗已经标了 hidden，遮罩按原来的样子淡出 */
+body.memory-browser-page {
+    --memory-window-buttons: calc(3 * 30px + 2 * 6px);
+}
+
+body.memory-browser-page:has([data-neko-window-control="pin"]:not([hidden])) {
+    --memory-window-buttons: calc(4 * 30px + 3 * 6px);
+}
+
+@media (min-width: 1080px) {
+    .memory-aux-panel-backdrop.nk-scrim:has(~ .memory-sheet:not([hidden])) {
+        -webkit-backdrop-filter: none;
+        backdrop-filter: none;
+        background: none;
+        animation: none;
+        pointer-events: none;
+    }
+
+    .memory-aux-panel-backdrop:has(~ .memory-sheet:not([hidden]))::before,
+    .memory-aux-panel-backdrop:has(~ .memory-sheet:not([hidden]))::after {
+        --memory-header-block: 58px;
+        content: '';
+        position: absolute;
+        -webkit-backdrop-filter: blur(6px);
+        backdrop-filter: blur(6px);
+        background: var(--nk-scrim);
+        pointer-events: auto;
+        animation: memory-sheet-scrim-in var(--nk-t-base) var(--nk-ease) backwards;
+    }
+
+    .memory-aux-panel-backdrop:has(~ .memory-sheet:not([hidden]))::before {
+        inset: var(--memory-header-block) 0 0;
+    }
+
+    .memory-aux-panel-backdrop:has(~ .memory-sheet:not([hidden]))::after {
+        inset: 0 calc(24px + var(--memory-window-buttons) + 4px) auto 0;
+        height: var(--memory-header-block);
+        -webkit-mask-image: linear-gradient(to left, transparent, #000 24px);   /* 旁边那颗文字按钮离这里 24，它得糊住 */
+        mask-image: linear-gradient(to left, transparent, #000 24px);
+    }
+}
+
+@keyframes memory-sheet-scrim-in {
+    from { opacity: 0; }
+}
+
+/* 窗口窄时目录是横着的一行，放不下就自己横着滚：还有东西的那一头淡出去，滚到头就不淡。放得下时两头都是 0 */
+@property --memory-toc-before {
+    syntax: '<length>';
+    inherits: false;
+    initial-value: 0px;
+}
+
+@property --memory-toc-after {
+    syntax: '<length>';
+    inherits: false;
+    initial-value: 0px;
+}
+
+@keyframes memory-toc-more {
+    from { --memory-toc-before: 0px; --memory-toc-after: 40px; }
+    12%, 88% { --memory-toc-before: 40px; --memory-toc-after: 40px; }
+    to { --memory-toc-before: 40px; --memory-toc-after: 0px; }
+}
+
+/* ── 左栏 ── */
+.memory-sheet-rail {
+    z-index: 2;   /* 「说明」和清除的确认从这里浮出来，盖在舞台上 */
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+    min-height: 0;
+    padding: var(--nk-s-8) var(--nk-s-6) var(--nk-s-6) var(--nk-s-8);
+    border-inline-end: 1px solid var(--nk-line);
+}
+
+.memory-sheet-title {
+    margin: 0;
+    color: var(--nk-ink);
+    font: var(--nk-type-title);
+    letter-spacing: var(--nk-type-title-track);
+}
+
+.memory-sheet-sub {
+    margin: var(--nk-s-2) 0 0;
+    color: var(--nk-ink-2);
+    font: var(--nk-type-hint);
+    letter-spacing: var(--nk-type-hint-track);
+    text-wrap: pretty;
+}
+
+.memory-sheet-toc {
+    flex: 0 1 auto;
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+    margin-top: var(--nk-s-8);
+    overflow-y: auto;
+    box-shadow: inset 1px 0 var(--nk-line);
+    scrollbar-width: none;
+}
+
+.memory-sheet-toc-item {
+    flex: none;
+    min-height: 44px;
+    padding: var(--nk-s-2) 0 var(--nk-s-2) var(--nk-s-4);
+    box-shadow: inset var(--nk-lit-stroke) 0 transparent;
+    color: var(--nk-ink-2);
+    text-align: start;
+    text-wrap: balance;
+    transition: color var(--nk-t-base) var(--nk-ease), box-shadow var(--nk-t-base) var(--nk-ease);
+}
+
+.memory-sheet-toc-item:hover {
+    color: var(--nk-hover-ink, var(--nk-primary-ink));
+}
+
+.memory-sheet-toc-item:active {
+    opacity: .7;
+}
+
+.memory-sheet-toc-item:focus-visible {
+    outline-offset: -2px;
+}
+
+.memory-sheet-toc-item[aria-current="true"] {
+    box-shadow: inset var(--nk-lit-stroke) 0 var(--nk-primary);
+    color: var(--nk-ink);
+}
+
+/* 名字长的语言在这里折行。名字和数字都是行内的字，数字跟在最后一个词后面 */
+.memory-sheet-toc-name {
+    font: var(--nk-type-card);
+    letter-spacing: calc(var(--nk-ls, 1) * .08em);
+}
+
+.memory-sheet-toc-count {
+    display: inline-block;
+    margin-inline-start: var(--nk-s-3);
+    vertical-align: 2px;
+    font: var(--nk-type-value);
+    line-height: 1;
+    letter-spacing: 0;
+}
+
+.memory-sheet-toc-count:empty {
+    display: none;
+}
+
+.memory-sheet-foot {
+    position: relative;
+    flex: none;
+    display: grid;
+    justify-items: start;
+    gap: var(--nk-s-3);
+    margin-top: auto;
+    padding-top: var(--nk-s-4);
+}
+
+/* 样式库的小号按钮是一行字、定高；清除全部那一句在有的语言里放不下，折行、按钮跟着长高 */
+.memory-sheet-foot > .nk-btn {
+    height: auto;
+    min-height: 32px;
+    max-width: 100%;
+    padding-block: 10px;   /* 按钮里的字上下是裁到字身的 */
+    line-height: 1.35;
+    text-wrap: balance;
+    white-space: normal;
+    text-align: start;
+}
+
+/* 只有字的入口：说明、刷新、回到清单 */
+.memory-sheet-link {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--nk-s-2);
+    min-height: 32px;
+    color: var(--nk-ink-2);
+    font: var(--nk-type-hint);
+    letter-spacing: var(--nk-type-hint-track);
+    text-align: start;
+    transition: color var(--nk-t-base) var(--nk-ease);
+}
+
+.memory-sheet-link:hover,
+.memory-sheet-link[aria-expanded="true"] {
+    color: var(--nk-hover-ink, var(--nk-primary-ink));
+}
+
+.memory-sheet-link:active {
+    opacity: .7;
+}
+
+/* ── 从左栏底下浮起来的小张：说明、清除全部的确认 ── */
+.memory-sheet-pop {
+    --nk-ink: var(--nk-ink-ice);
+    --nk-ink-2: var(--nk-ink-ice-2);
+    --nk-ink-3: var(--nk-ink-ice-3);
+    --nk-primary-ink: var(--nk-primary-ink-base);
+    position: absolute;
+    z-index: 3;
+    inset-block-end: calc(100% - var(--nk-s-2));
+    inset-inline-start: 0;
+    box-sizing: border-box;
+    display: grid;
+    gap: var(--nk-s-3);
+    width: 400px;
+    max-height: calc(100vh - 220px);
+    padding: var(--nk-s-5);
+    overflow-y: auto;
+    border: 1px solid var(--nk-line-strong);
+    border-radius: var(--nk-r-card);
+    background: var(--nk-surface-solid);
+    box-shadow: var(--nk-shadow-2);
+    color: var(--nk-ink);
+    animation: nk-rise var(--nk-t-base) var(--nk-ease) backwards;
+}
+
+.memory-sheet-pop[hidden] {
+    display: none;
+}
+
+.memory-sheet-pop > h4 {
+    margin: 0;
+    font: var(--nk-type-card);
+    letter-spacing: calc(var(--nk-ls, 1) * .08em);
+}
+
+.memory-sheet-pop > ul {
+    display: grid;
+    gap: var(--nk-s-3);
+    margin: 0;
+    padding: 0;
+    list-style: none;
+}
+
+.memory-sheet-pop > ul > li {
+    position: relative;
+    padding-inline-start: calc(12px + var(--nk-s-2));
+    color: var(--nk-ink-2);
+    font: var(--nk-type-hint);
+    letter-spacing: var(--nk-type-hint-track);
+    text-wrap: pretty;
+}
+
+.memory-sheet-pop > ul > li::before {
+    content: '';
+    position: absolute;
+    inset-block-start: calc((1lh - 8px) / 2);
+    inset-inline-start: 0;
+    width: 8px;
+    height: 8px;
+    background: var(--nk-primary-ink);
+    -webkit-mask: var(--nk-star-mask) center / contain no-repeat;
+    mask: var(--nk-star-mask) center / contain no-repeat;
+}
+
+/* ── 舞台 ── */
+.memory-sheet-stage {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+    min-height: 0;
+    padding-top: var(--nk-s-10);
+}
+
+.memory-sheet-close {
+    position: absolute;
+    z-index: 3;
+    inset-block-start: var(--nk-s-5);
+    inset-inline-end: var(--nk-s-5);
+}
+
+.memory-sheet-close > .nk-icon {
+    width: 18px;
+    height: 18px;
+}
+
+/* 一页：标题那一行、滚动的内容、（有的话）底下一行退后的动作 */
+.memory-sheet-page {
+    flex: 1 1 0;
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+}
+
+/* 换一页只动不透明度 */
+.memory-sheet [data-sheet-page] {
+    transition: opacity var(--nk-t-fast) var(--nk-ease);
+}
+
+.memory-sheet [data-sheet-page].is-arriving {
+    opacity: 0;
+    transition: none;
+}
+
+.memory-sheet [data-sheet-page][hidden] {
+    display: none;
+}
+
+.memory-sheet-head {
+    flex: none;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: var(--nk-s-1) var(--nk-s-4);
+    margin-inline: var(--memory-sheet-inline);
+    padding-bottom: var(--nk-s-3);
+    border-bottom: 1px solid var(--nk-line);
+}
+
+/* 空着时大字就在舞台中间，这一行收起来 */
+.memory-sheet-head.is-blank {
+    display: none;
+}
+
+.memory-sheet-head > h4 {
+    min-width: 0;
+    margin: 0;
+    overflow: hidden;
+    color: var(--nk-ink);
+    font: var(--nk-fw-thin) var(--nk-fs-2xl)/1.3 var(--nk-font-display);
+    letter-spacing: calc(var(--nk-ls, 1) * .1em);
+    text-overflow: ellipsis;
+}
+
+.memory-sheet-note {
+    display: inline-flex;
+    align-items: baseline;
+    gap: var(--nk-s-4);
+    color: var(--nk-ink-2);
+    font: var(--nk-type-note);
+    letter-spacing: var(--nk-type-note-track);
+}
+
+.memory-sheet-note .memory-sheet-link {
+    min-height: 0;
+    font: var(--nk-type-note);
+    white-space: nowrap;
+}
+
+.memory-sheet-note .is-error,
+.memory-sheet-hint.is-error {
+    color: var(--nk-danger);
+}
+
+/* 长内容在底边淡出，说明下面还有；滚到底时底部的留白正好落在淡出的那一截里 */
+.memory-sheet-scroll {
+    flex: 1 1 0;
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+    padding: 0 var(--memory-sheet-inline) var(--nk-s-10);
+    overflow-y: auto;
+    scroll-padding-block: var(--nk-s-2) var(--nk-s-10);
+    -webkit-mask-image: linear-gradient(to top, transparent, #000 var(--nk-s-10));
+    mask-image: linear-gradient(to top, transparent, #000 var(--nk-s-10));
+}
+
+.memory-sheet-scroll > * {
+    flex: none;
+}
+
+/* 原来停着的那样东西没了，焦点才落在这一块自己身上：不给整块画框 */
+html body.memory-browser-page .memory-sheet .memory-sheet-scroll:focus-visible,
+html body.memory-browser-page .memory-aux-panel.memory-sheet:focus-visible {
+    outline: 0;
+    box-shadow: none;
+}
+
+/* ── 清单：一条一行，行间一条细线，不套盒子 ── */
+.memory-sheet-list {
+    margin: 0;
+    padding: 0;
+    list-style: none;
+}
+
+.memory-sheet-item {
+    border-top: 1px solid var(--nk-line);
+}
+
+.memory-sheet-item:first-child {
+    border-top: 0;
+}
+
+/* 展开的那一条：左边一条主色的线 */
+.memory-sheet-item.is-current {
+    box-shadow: inset var(--nk-lit-stroke) 0 var(--nk-primary);
+}
+
+.memory-sheet-meta {
+    margin: 0;
+    color: var(--nk-ink-2);
+    font: var(--nk-type-note);
+    letter-spacing: var(--nk-type-note-track);
+    white-space: nowrap;
+}
+
+.memory-sheet-caret {
+    display: block;
+    align-self: center;
+    width: 16px;
+    height: 16px;
+    background: var(--nk-ink-3);
+    -webkit-mask: var(--nk-caret-mask) center / contain no-repeat;
+    mask: var(--nk-caret-mask) center / contain no-repeat;
+}
+
+[aria-expanded="true"] > .memory-sheet-caret {
+    rotate: 180deg;
+}
+
+/* 她说的话：她的字体，放不下省略，指到这一行时滚动着露出来 */
+.memory-sheet-phrase {
+    min-width: 0;
+    color: var(--nk-ink);
+    font-size: var(--nk-fs-lg);
+    line-height: 1.5;
+    letter-spacing: calc(var(--nk-ls, 1) * .04em);
+    transition: color var(--nk-t-base) var(--nk-ease);
+}
+
+/* 刚点开的那一下：从这一行下面轻轻落下来。重取数据引起的重画不重播 */
+.memory-sheet-open.is-entering {
+    animation: nk-dropdown-in var(--nk-t-base) var(--nk-ease) backwards;
+}
+
+.memory-sheet-acts {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--nk-s-2);
+}
+
+.memory-sheet-acts-end {
+    margin-inline-start: auto;
+}
+
+/* 就地确认：一句要紧的、两句补充，两颗按钮是一对，靠右 */
+.memory-sheet-confirm {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    align-items: end;
+    gap: var(--nk-s-3) var(--nk-s-5);
+    color: var(--nk-ink);
+}
+
+.memory-sheet-confirm h5 {
+    margin: 0 0 var(--nk-s-2);
+    font: var(--nk-type-row);
+    letter-spacing: var(--nk-type-hint-track);
+    overflow-wrap: anywhere;
+}
+
+.memory-sheet-confirm p {
+    margin: 0;
+    color: var(--nk-ink-2);
+    font: var(--nk-type-hint);
+    letter-spacing: var(--nk-type-hint-track);
+    text-wrap: pretty;
+}
+
+.memory-sheet-confirm > .memory-sheet-acts {
+    flex-wrap: nowrap;
+}
+
+.memory-sheet-pop > .memory-sheet-confirm {
+    grid-template-columns: minmax(0, 1fr);
+}
+
+.memory-sheet-pop > .memory-sheet-confirm h5 {
+    font: var(--nk-type-card);
+    letter-spacing: calc(var(--nk-ls, 1) * .08em);
+}
+
+.memory-sheet-pop > .memory-sheet-confirm > .nk-check {
+    margin-inline: calc(var(--nk-s-2) * -1);
+}
+
+.memory-sheet-pop > .memory-sheet-confirm > .memory-sheet-acts {
+    justify-content: flex-end;
+}
+
+/* 一行状态：前面一个小圆点，成了是绿的、没成是红的 */
+.memory-sheet-status {
+    display: flex;
+    align-items: baseline;
+    gap: var(--nk-s-2);
+    margin: 0;
+    color: var(--nk-ink);
+    font: var(--nk-type-hint);
+    letter-spacing: var(--nk-type-hint-track);
+}
+
+.memory-sheet-status:not(:empty)::before {
+    content: '';
+    flex: none;
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: var(--nk-ink-3);
+    translate: 0 -2px;
+}
+
+.memory-sheet-status.is-success:not(:empty)::before {
+    background: var(--nk-ok);
+}
+
+.memory-sheet-status.is-error:not(:empty)::before {
+    background: var(--nk-danger);
+}
+
+.memory-sheet-hint {
+    margin: 0;
+    padding: var(--nk-s-5) 0 0;
+    color: var(--nk-ink-2);
+    font: var(--nk-type-hint);
+    letter-spacing: var(--nk-type-hint-track);
+    list-style: none;
+    text-wrap: pretty;
+}
+
+/* ── 空着时：大字、她的一句话、一句小字，摆在舞台中间；只有一句话的（加载中、没取到）贴着上面 ── */
+.memory-sheet-blank {
+    flex: 1 0 auto;
+    display: grid;
+    align-content: center;
+    justify-items: start;
+    gap: var(--nk-s-5);
+}
+
+.memory-sheet-blank[hidden] {
+    display: none;
+}
+
+.memory-sheet-blank.is-line {
+    flex: none;
+    gap: var(--nk-s-3);
+}
+
+.memory-sheet-blank > h5 {
+    margin: 0;
+    color: var(--nk-ink);
+    font: var(--nk-fw-thin) var(--nk-fs-2xl)/1.3 var(--nk-font-display);
+    letter-spacing: calc(var(--nk-ls, 1) * .1em);
+    text-wrap: balance;
+}
+
+.memory-sheet-blank:not(.is-line) > .memory-sheet-hint {
+    padding: 0;
+    font: var(--nk-type-note);
+}
+
+.memory-sheet-say {
+    display: flex;
+    align-items: flex-end;
+    gap: var(--nk-s-3);
+    max-width: 100%;
+}
+
+.memory-sheet-say > .nk-bubble {
+    font-size: var(--nk-fs-lg);
+    letter-spacing: calc(var(--nk-ls, 1) * .04em);
+}
+
+.memory-sheet-face {
+    position: relative;
+    flex: none;
+    display: grid;
+    place-items: center;
+    width: 44px;
+    height: 44px;
+    overflow: hidden;
+    border: var(--nk-stroke) solid var(--nk-orb-edge);
+    border-radius: 50%;
+    background: var(--nk-card);
+    color: var(--nk-ink-3);
+    font-size: var(--nk-fs-md);
+}
+
+.memory-sheet-face > .nk-star {
+    opacity: .6;
+}
+
+.memory-sheet-face.has-image > .nk-star {
+    opacity: 0;
+}
+
+.memory-sheet-face > img {
+    position: absolute;
+    inset: 0;
+    display: block;
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    object-position: 50% 28%;
+    opacity: 0;
+}
+
+.memory-sheet-face.has-image > img {
+    opacity: 1;
+}
+
+/* ══ 串门记忆 ══ */
+
+/* 一件事做完以后的那一句，在舞台标题下面；被损坏的清除记录挡住时，「丢弃」就在旁边 */
+.memory-visit-notice {
+    flex: none;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--nk-s-2) var(--nk-s-4);
+    margin-inline: var(--memory-sheet-inline);
+}
+
+.memory-visit-notice:has(> .memory-sheet-status:not(:empty)) {
+    padding-block: var(--nk-s-3);
+    border-bottom: 1px solid var(--nk-line);
+}
+
+.memory-visit-notice > .memory-sheet-status {
+    flex: 1 1 320px;
+}
+
+.memory-visit-discard-confirm {
+    flex: 1 0 100%;
+    padding-top: var(--nk-s-3);
+}
+
+/* 一个人一行：名字、短码，几只猫娘，最近哪天。几行共用一张网格，后面几列对得齐 */
+#memory-visit-peers {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(72px, auto) minmax(92px, auto) 16px;
+    column-gap: var(--nk-s-4);
+}
+
+#memory-visit-blocklist-list {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto auto;
+    column-gap: var(--nk-s-4);
+}
+
+:is(#memory-visit-peers, #memory-visit-blocklist-list) > .memory-sheet-item {
+    display: grid;
+    grid-template-columns: subgrid;
+    grid-column: 1 / -1;
+}
+
+.memory-visit-person {
+    display: grid;
+    grid-template-columns: subgrid;
+    grid-column: 1 / -1;
+    align-items: baseline;
+    padding: var(--nk-s-4) var(--nk-s-1) var(--nk-s-4) var(--nk-s-2);
+    color: var(--nk-ink);
+    text-align: start;
+}
+
+button.memory-visit-person:hover .memory-visit-name,
+button.memory-visit-session-open:hover .memory-visit-name,
+button.memory-habitual-row:hover .memory-sheet-phrase {
+    color: var(--nk-hover-ink, var(--nk-primary-ink));
+}
+
+:is(button.memory-visit-person, button.memory-visit-session-open, button.memory-habitual-row):active {
+    opacity: .7;
+}
+
+:is(.memory-visit-person, .memory-visit-session-open, .memory-habitual-row):focus-visible {
+    outline-offset: -2px;
+    border-radius: var(--nk-r-row);
+}
+
+.memory-visit-person.is-flat {
+    align-items: center;
+    padding-block: var(--nk-s-3);
+}
+
+.memory-visit-who {
+    display: flex;
+    align-items: baseline;
+    gap: var(--nk-s-3);
+    min-width: 0;
+}
+
+.memory-visit-who > .nk-chip {
+    flex: none;
+}
+
+.memory-visit-name {
+    min-width: 0;
+    font: var(--nk-type-card);
+    letter-spacing: calc(var(--nk-ls, 1) * .08em);
+    transition: color var(--nk-t-base) var(--nk-ease);
+}
+
+.memory-visit-code {
+    flex: none;
+    color: var(--nk-ink-3);
+    font: var(--nk-fw-text) var(--nk-fs-xs)/1.5 var(--nk-font-mono);
+    letter-spacing: 0;
+}
+
+.memory-sheet-item.is-quiet .memory-visit-name {
+    color: var(--nk-ink-2);
+}
+
+.memory-sheet-item.is-current > .memory-visit-person {
+    padding: var(--nk-s-5) var(--nk-s-1) var(--nk-s-3) var(--nk-s-5);
+}
+
+.memory-sheet-item.is-current .memory-visit-name {
+    font: var(--nk-fw-title) var(--nk-fs-xl)/1.3 var(--nk-font-display);
+}
+
+.memory-visit-open {
+    grid-column: 1 / -1;
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr);
+    gap: var(--nk-s-5) var(--nk-s-10);
+    padding: var(--nk-s-2) var(--nk-s-1) var(--nk-s-5) var(--nk-s-5);
+}
+
+.memory-visit-open > :not(.memory-visit-figures, .memory-visit-first) {
+    grid-column: 1 / -1;
+}
+
+.memory-visit-open > .memory-sheet-hint {
+    padding: 0;
+}
+
+.memory-visit-open > .memory-sheet-confirm {
+    padding-top: var(--nk-s-4);
+    border-top: 1px solid var(--nk-line);
+}
+
+.memory-visit-figures {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--nk-s-3) var(--nk-s-10);
+    margin: 0;
+}
+
+.memory-visit-figures > div {
+    display: flex;
+    align-items: baseline;
+    gap: var(--nk-s-2);
+}
+
+.memory-visit-figures dt {
+    order: 2;
+    color: var(--nk-ink-2);
+    font: var(--nk-type-note);
+    letter-spacing: var(--nk-type-note-track);
+}
+
+.memory-visit-figures dd {
+    margin: 0;
+    color: var(--nk-ink);
+    font: var(--nk-fw-text) var(--nk-fs-xl)/1 var(--nk-font-num);
+    letter-spacing: 0;
+}
+
+.memory-visit-first {
+    align-self: end;
+}
+
+.memory-visit-cats {
+    display: grid;
+    grid-template-columns: auto auto auto minmax(0, 1fr);
+    gap: var(--nk-s-3) var(--nk-s-6);
+    align-items: baseline;
+    margin: 0;
+}
+
+.memory-visit-cats > dt {
+    color: var(--nk-ink-3);
+    font: var(--nk-type-note);
+    letter-spacing: var(--nk-type-note-track);
+}
+
+.memory-visit-cats > dd {
+    display: grid;
+    grid-column: 2 / -1;
+    grid-template-columns: subgrid;
+    align-items: baseline;
+    margin: 0;
+}
+
+.memory-visit-cats b {
+    color: var(--nk-ink);
+    font: var(--nk-type-row);
+    letter-spacing: var(--nk-type-row-track);
+    overflow-wrap: anywhere;
+}
+
+/* ── 每场记录：月份在左边，一场一行。几个月共用一张网格，后面几列对得齐 ── */
+.memory-visit-months {
+    display: grid;
+    grid-template-columns: minmax(72px, auto) max-content minmax(0, 1fr) auto auto 16px;
+    column-gap: var(--nk-s-4);
+    margin: 0;
+    padding: 0;
+    list-style: none;
+}
+
+.memory-visit-month {
+    display: grid;
+    grid-template-columns: subgrid;
+    grid-column: 1 / -1;
+    border-top: 1px solid var(--nk-line);
+}
+
+.memory-visit-month:first-child {
+    border-top: 0;
+}
+
+.memory-visit-month > h5 {
+    margin: 0;
+    padding: var(--nk-s-4) 0 0 var(--nk-s-2);
+    color: var(--nk-ink-2);
+    font: var(--nk-type-card);
+    letter-spacing: calc(var(--nk-ls, 1) * .08em);
+}
+
+.memory-visit-sessions {
+    display: grid;
+    grid-template-columns: subgrid;
+    grid-column: 2 / -1;
+}
+
+/* 整行是一颗按钮（点了看这一场），「举报」叠在它留出来的那一格上 */
+.memory-visit-session {
+    display: grid;
+    grid-template-columns: subgrid;
+    grid-column: 1 / -1;
+    align-items: baseline;
+}
+
+.memory-visit-session-open {
+    display: grid;
+    grid-template-columns: subgrid;
+    grid-row: 1;
+    grid-column: 1 / -1;
+    align-items: baseline;
+    padding: var(--nk-s-4) var(--nk-s-1) var(--nk-s-4) var(--nk-s-4);
+    color: var(--nk-ink);
+    text-align: start;
+}
+
+.memory-visit-session-open > .nk-icon {
+    grid-column: 5;
+    align-self: center;
+    color: var(--nk-ink-3);
+}
+
+.memory-visit-time {
+    min-width: 72px;
+    color: var(--nk-ink-2);
+    font: var(--nk-type-value);
+    letter-spacing: 0;
+    white-space: nowrap;
+}
+
+.memory-visit-role {
+    color: var(--nk-ink-2);
+    font: var(--nk-type-hint);
+    letter-spacing: var(--nk-type-hint-track);
+    white-space: nowrap;
+}
+
+.memory-visit-flag {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--nk-s-1);
+    padding: 5px 0;   /* 点得到的高度；不用 min-height：字要认基线，高度得刚好是这一行字撑出来的，小旗才和字对得齐 */
+    color: var(--nk-ink-3);
+    font: var(--nk-type-note);
+    letter-spacing: var(--nk-type-note-track);
+    white-space: nowrap;
+    transition: color var(--nk-t-base) var(--nk-ease), opacity var(--nk-t-fast) var(--nk-ease);
+}
+
+/* 和同一行的字对齐要认字的基线，不认前面那面小旗的 */
+.memory-visit-flag > span {
+    align-self: baseline;
+}
+
+.memory-visit-flag:hover:not(:disabled),
+.memory-visit-flag[aria-expanded="true"] {
+    color: var(--nk-danger);
+}
+
+.memory-visit-flag:active:not(:disabled) {
+    opacity: .7;
+}
+
+.memory-visit-flag:disabled {
+    cursor: default;
+}
+
+.memory-visit-session > .memory-visit-flag {
+    z-index: 1;
+    grid-row: 1;
+    grid-column: 4;
+}
+
+/* 平时不露；指到这一行、键盘走到这一行、正填着的时候才出。举报过的一直写着结果；没有悬停的屏幕上一直在 */
+@media (hover: hover) {
+    .memory-visit-session:not(:hover, :focus-within, .is-current) > .memory-visit-flag:not(:disabled) {
+        opacity: 0;
+    }
+}
+
+.memory-visit-session.is-current > .memory-visit-session-open {
+    padding-top: var(--nk-s-5);
+}
+
+.memory-visit-session > :is(.memory-visit-report, .memory-visit-report-result) {
+    grid-column: 1 / -1;
+}
+
+.memory-visit-report-result {
+    padding: 0 var(--nk-s-1) var(--nk-s-4) var(--nk-s-4);
+}
+
+.memory-visit-more:has(> :not([hidden])) {
+    display: flex;
+    justify-content: center;
+    padding-top: var(--nk-s-5);
+    border-top: 1px solid var(--nk-line);
+}
+
+/* 举报的小表单：在这一场的下面展开 */
+.memory-visit-report {
+    display: grid;
+    grid-template-columns: max-content minmax(0, 1fr);
+    align-items: center;
+    gap: var(--nk-s-4);
+    padding: var(--nk-s-1) var(--nk-s-1) var(--nk-s-5) var(--nk-s-4);
+}
+
+.memory-visit-report-label {
+    max-width: 160px;
+    color: var(--nk-ink-2);
+    font: var(--nk-type-hint);
+    letter-spacing: var(--nk-type-hint-track);
+}
+
+.memory-visit-report-label.is-top {
+    align-self: start;
+    padding-top: var(--nk-s-3);
+}
+
+:root .memory-visit-report textarea.nk-textarea {
+    min-height: calc(2lh + 24px + 2 * var(--nk-stroke));
+}
+
+.memory-visit-report > :is(.nk-check, .memory-sheet-acts) {
+    grid-column: 2;
+}
+
+.memory-visit-report > .nk-check {
+    margin-inline: calc(var(--nk-s-2) * -1);
+}
+
+.memory-visit-report > .memory-sheet-acts {
+    justify-content: flex-end;
+}
+
+/* ── 看一场的对话（「回想」）：左边窄列是谁说的，右边是话 ── */
+.memory-visit-session-head {
+    margin-top: calc(var(--nk-s-4) * -1);
+}
+
+.memory-sheet-link.is-back {
+    flex: 1 0 100%;
+}
+
+.memory-sheet-link.is-back::before {
+    content: '‹';
+    font: var(--nk-fw-text) var(--nk-fs-lg)/1 var(--nk-font);
+}
+
+.memory-visit-session-head > h4 {
+    flex: 1 1 0;
+    white-space: nowrap;
+}
+
+.memory-visit-facts {
+    display: flex;
+    flex: 1 0 100%;
+    flex-wrap: wrap;
+    gap: var(--nk-s-1) var(--nk-s-5);
+    margin: 0;
+    color: var(--nk-ink-2);
+    font: var(--nk-type-note);
+    letter-spacing: var(--nk-type-note-track);
+}
+
+.memory-visit-details-notice {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--nk-s-3) var(--nk-s-4);
+}
+
+.memory-visit-details-notice:has(> .memory-sheet-status:not(:empty)) {
+    padding-top: var(--nk-s-5);
+}
+
+.memory-visit-details-form:not(:empty) {
+    padding-top: var(--nk-s-5);
+    border-bottom: 1px solid var(--nk-line);
+}
+
+.memory-visit-details-form > * {
+    padding-inline: 0;
+}
+
+.memory-visit-lines {
+    display: grid;
+    grid-template-columns: fit-content(184px) minmax(0, 1fr);   /* 名字最宽 184，再长省略，指到这一句时滚动着露出来 */
+    gap: var(--nk-s-4) var(--nk-s-10);
+    margin: 0;
+    padding: var(--nk-s-5) 0 var(--nk-s-6);
+    list-style: none;
+}
+
+.memory-visit-lines:empty {
+    display: none;
+}
+
+.memory-visit-line {
+    display: grid;
+    grid-template-columns: subgrid;
+    grid-column: 1 / -1;
+    align-items: baseline;
+}
+
+.memory-visit-lines > .memory-sheet-hint {
+    grid-column: 1 / -1;
+    padding: 0;
+}
+
+.memory-visit-line-speaker {
+    color: var(--nk-ink-2);
+    font: var(--nk-fw-title-strong) var(--nk-fs-md)/1.5 var(--nk-font-display);
+    letter-spacing: calc(var(--nk-ls, 1) * .08em);
+}
+
+.memory-visit-line.is-ours .memory-visit-line-speaker {
+    color: var(--nk-primary-ink);
+}
+
+.memory-visit-line p {
+    margin: 0;
+    color: var(--nk-ink);
+    font-size: var(--nk-fs-md);
+    line-height: 1.65;
+    letter-spacing: calc(var(--nk-ls, 1) * .04em);
+    overflow-wrap: anywhere;
+    text-wrap: pretty;
+}
+
+.memory-visit-line p.nk-voice {
+    font-size: var(--nk-fs-lg);
+}
+
+/* 话下面的小字：两边记的不一样、只有一边有记录、被截断 */
+.memory-visit-line p.memory-visit-mark {
+    display: flex;
+    align-items: baseline;
+    gap: var(--nk-s-2);
+    margin-top: var(--nk-s-1);
+    color: var(--nk-ink-2);
+    font: var(--nk-type-note);
+    letter-spacing: var(--nk-type-note-track);
+}
+
+.memory-visit-mark::before {
+    content: '';
+    flex: none;
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: var(--nk-ink-3);
+    translate: 0 -2px;
+}
+
+.memory-visit-mark.is-differ::before {
+    background: var(--nk-warn);
+}
+
+.memory-visit-mark b {
+    margin-inline-end: var(--nk-s-2);
+    color: var(--nk-ink);
+    font-weight: 500;
+}
+
+.memory-visit-mark q {
+    margin-inline: var(--nk-s-1);
+}
+
+.memory-visit-pager {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: var(--nk-s-4);
+    padding-top: var(--nk-s-4);
+    border-top: 1px solid var(--nk-line);
+    color: var(--nk-ink-2);
+    font: var(--nk-type-note);
+    letter-spacing: var(--nk-type-note-track);
+}
+
+.memory-visit-pager[hidden] {
+    display: none;
+}
+
+/* ══ 重复表达 ══ */
+
+.memory-insights-who {
+    display: block;
+    margin-top: var(--nk-s-4);
+}
+
+.memory-insights-who > .nk-select {
+    --nk-select-width: 100%;
+}
+
+.memory-insights-who ~ .memory-sheet-toc {
+    margin-top: var(--nk-s-6);
+}
+
+.memory-sheet-field {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--nk-s-3);
+    color: var(--nk-ink-2);
+    font: var(--nk-type-hint);
+    letter-spacing: var(--nk-type-hint-track);
+}
+
+/* ── 口癖压制：顶上一句现在怎么样，下面一条一行 ── */
+.memory-habitual-now {
+    display: flex;
+    align-items: flex-start;
+    gap: var(--nk-s-3) var(--nk-s-5);
+    padding: var(--nk-s-5) 0 var(--nk-s-3);
+}
+
+.memory-habitual-status {
+    flex: 1 1 0;
+    display: grid;
+    gap: var(--nk-s-1);
+    min-width: 0;
+}
+
+.memory-habitual-status > p {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0 var(--nk-s-4);
+    margin: 0;
+    color: var(--nk-ink-2);
+    font: var(--nk-type-note);
+    letter-spacing: var(--nk-type-note-track);
+    text-wrap: pretty;
+}
+
+.memory-habitual-status > p.is-lead {
+    color: var(--nk-ink);
+    font: var(--nk-fw-text) var(--nk-fs-lg)/1.5 var(--nk-font);
+    letter-spacing: var(--nk-type-hint-track);
+}
+
+.memory-habitual-status > p.is-warning:not(.is-lead) {
+    color: var(--nk-warn);
+}
+
+.memory-habitual-status > p.is-error {
+    color: var(--nk-danger);
+}
+
+.memory-habitual-now > .nk-btn {
+    flex: none;
+    margin-top: var(--nk-s-1);
+}
+
+.memory-sheet-group {
+    margin: var(--nk-s-6) 0 0;
+    padding-bottom: var(--nk-s-2);
+    border-bottom: 1px solid var(--nk-line);
+    color: var(--nk-ink-2);
+    font: var(--nk-type-group);
+    letter-spacing: var(--nk-type-group-track);
+}
+
+.memory-habitual-now + .memory-sheet-group {
+    margin-top: var(--nk-s-3);
+}
+
+.memory-habitual-row {
+    display: grid;
+    grid-template-columns: 16px minmax(0, 1fr) minmax(64px, auto) minmax(84px, auto) 16px;
+    align-items: baseline;
+    column-gap: var(--nk-s-4);
+    width: 100%;
+    padding: var(--nk-s-3) var(--nk-s-1) var(--nk-s-3) var(--nk-s-2);
+    color: var(--nk-ink);
+    text-align: start;
+}
+
+/* 压制中：一枚猫爪（「开着」的记号） */
+.memory-habitual-paw {
+    align-self: center;
+    width: 14px;
+    height: 14px;
+    background: var(--nk-pink);
+    -webkit-mask: var(--nk-paw-mask) center / contain no-repeat;
+    mask: var(--nk-paw-mask) center / contain no-repeat;
+}
+
+.memory-habitual-what {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 0 var(--nk-s-4);
+    min-width: 0;
+}
+
+.memory-habitual-what > .memory-sheet-phrase {
+    font-size: var(--nk-fs-xl);
+    line-height: 1.4;
+}
+
+.memory-habitual-entry.is-quiet .memory-sheet-phrase {
+    color: var(--nk-ink-2);
+    font-size: var(--nk-fs-lg);
+}
+
+.memory-habitual-entry.is-current > .memory-habitual-row {
+    padding-block: var(--nk-s-5) var(--nk-s-2);
+    padding-inline-start: var(--nk-s-4);
+}
+
+.memory-habitual-entry.is-current .memory-sheet-phrase {
+    font-size: var(--nk-fs-2xl);
+    line-height: 1.3;
+}
+
+.memory-habitual-open {
+    display: grid;
+    gap: var(--nk-s-4);
+    padding: 0 var(--nk-s-1) var(--nk-s-5) calc(var(--nk-s-4) + 16px + var(--nk-s-4));
+}
+
+.memory-habitual-open > .memory-sheet-meta {
+    white-space: normal;
+}
+
+.memory-habitual-why {
+    display: grid;
+    grid-template-columns: max-content minmax(0, 1fr);
+    gap: var(--nk-s-3) var(--nk-s-5);
+    align-items: baseline;
+    margin: 0;
+}
+
+.memory-habitual-why > dt {
+    color: var(--nk-ink-3);
+    font: var(--nk-type-note);
+    letter-spacing: var(--nk-type-note-track);
+}
+
+.memory-habitual-why > dd {
+    display: grid;
+    gap: var(--nk-s-2);
+    margin: 0;
+    color: var(--nk-ink);
+    font: var(--nk-type-hint);
+    letter-spacing: var(--nk-type-hint-track);
+}
+
+.memory-habitual-excerpt {
+    font-size: var(--nk-fs-lg);
+    line-height: 1.5;
+}
+
+/* 例句里说重了的那几个字：底下一道主色 */
+.memory-habitual-excerpt > mark {
+    background: none;
+    box-shadow: inset 0 calc(var(--nk-lit-stroke) * -1) var(--nk-primary);
+    color: inherit;
+}
+
+/* ── 已放行 ── */
+#memory-habitual-allowed-list {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto auto;
+    column-gap: var(--nk-s-4);
+}
+
+.memory-habitual-allowed-item {
+    display: grid;
+    grid-template-columns: subgrid;
+    grid-column: 1 / -1;
+    align-items: center;
+    min-height: 56px;
+    padding: var(--nk-s-2) var(--nk-s-1) var(--nk-s-2) var(--nk-s-2);
+}
+
+.memory-habitual-allowed-item > .memory-sheet-phrase {
+    font-size: var(--nk-fs-xl);
+    line-height: 1.4;
+}
+
+/* ── 检查重复说法 ── */
+.memory-sheet-note:has(> .memory-insights-status) {
+    gap: 0;
+}
+
+.memory-sheet-note:has(> .memory-insights-status:not(:empty)) > .memory-insights-privacy {
+    display: none;
+}
+
+.memory-insights-form {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--nk-s-3) var(--nk-s-6);
+    padding-top: var(--nk-s-5);
+}
+
+/* 检查前后按钮换了大小，这一行还是一样高，下面的东西不挪 */
+.memory-insights-form > .memory-sheet-field {
+    min-height: 40px;
+}
+
+.memory-insights-form .nk-select {
+    --nk-select-width: 148px;
+}
+
+.memory-insights-help {
+    flex: 1 0 100%;
+    margin: 0;
+    color: var(--nk-ink-2);
+    font: var(--nk-type-note);
+    letter-spacing: var(--nk-type-note-track);
+}
+
+.memory-insights-effectiveness {
+    margin-top: var(--nk-s-5);
+    padding: var(--nk-s-4) 0;
+    border-block: 1px solid var(--nk-line);
+}
+
+.memory-insights-section-title {
+    margin: 0;
+    color: var(--nk-ink-3);
+    font: var(--nk-type-note);
+    letter-spacing: var(--nk-type-note-track);
+}
+
+.memory-insights-effectiveness > .memory-sheet-hint {
+    padding-top: var(--nk-s-2);
+}
+
+.memory-insights-effect-summary {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: var(--nk-s-4) var(--nk-s-5);
+    margin: var(--nk-s-3) 0 0;
+}
+
+.memory-insights-effect-metric {
+    display: grid;
+    align-content: start;
+    gap: var(--nk-s-2);
+}
+
+.memory-insights-effect-metric > dt {
+    order: 2;
+    color: var(--nk-ink-2);
+    font: var(--nk-type-note);
+    letter-spacing: var(--nk-type-note-track);
+}
+
+.memory-insights-effect-metric > dd {
+    margin: 0;
+    color: var(--nk-ink);
+    font: var(--nk-fw-thin) var(--nk-fs-2xl)/1 var(--nk-font-num);
+    letter-spacing: 0;
+}
+
+.memory-insights-effect-metric.is-highlight > dd {
+    color: var(--nk-primary-ink);
+}
+
+.memory-insights-effect-metric.is-warning > dd {
+    color: var(--nk-warn);
+}
+
+.memory-insights-filters {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--nk-s-3) var(--nk-s-4);
+    padding: var(--nk-s-5) 0 var(--nk-s-2);
+}
+
+.memory-insights-search {
+    --nk-field-width: 200px;
+    flex: 1 1 180px;
+}
+
+.memory-insights-filters .nk-select {
+    --nk-select-width: 104px;
+}
+
+.memory-insights-visible-count {
+    color: var(--nk-ink-2);
+    font: var(--nk-type-note);
+    letter-spacing: var(--nk-type-note-track);
+}
+
+.memory-insights-visible-count:empty {
+    display: none;
+}
+
+.memory-insights-results > .memory-sheet-hint {
+    padding-block: var(--nk-s-3);
+}
+
+.memory-insights-found {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto auto auto auto;
+    column-gap: var(--nk-s-5);
+}
+
+.memory-insights-item {
+    display: grid;
+    grid-template-columns: subgrid;
+    grid-column: 1 / -1;
+    align-items: baseline;
+    min-height: 48px;
+    padding: var(--nk-s-2) var(--nk-s-1) var(--nk-s-2) var(--nk-s-2);
+}
+
+.memory-insights-item > .memory-insights-ignore {
+    align-self: center;
+}
+
+/* 「隐藏」平时不露；没有悬停的屏幕上一直在 */
+@media (hover: hover) {
+    .memory-insights-item:not(:hover, :focus-within) > .memory-insights-ignore {
+        opacity: 0;
+    }
+}
+
+/* 舞台底下的一行：都是退后的动作。清空统计动的是存着的数，靠到行尾 */
+.memory-insights-foot {
+    flex: none;
+    margin: 0 var(--memory-sheet-inline);
+    padding: var(--nk-s-4) 0 var(--nk-s-5);
+    border-top: 1px solid var(--nk-line);
+}
+
+.memory-insights-foot > [hidden] {
+    display: none;
+}
+
+.memory-sheet-scroll:has(+ .memory-insights-foot) {
+    padding-bottom: var(--nk-s-4);
+    scroll-padding-block-end: var(--nk-s-4);
+    -webkit-mask-image: linear-gradient(to top, transparent, #000 var(--nk-s-4));
+    mask-image: linear-gradient(to top, transparent, #000 var(--nk-s-4));
+}
+
+/* ── 窗口宽不到 1080：大窗占满，目录收成标题旁边的一行 ── */
+@media (max-width: 1079px) {
+    #memory-insights-panel.memory-sheet,
+    #memory-visit-panel.memory-sheet {
+        --memory-sheet-inline: var(--nk-s-6);
+        inset: var(--nk-s-2);
+        grid-template-rows: auto minmax(0, 1fr);
+        grid-template-columns: minmax(0, 1fr);
+        width: auto;
+        max-height: none;
+        margin: 0;
+        border-radius: var(--nk-r-card);
+    }
+
+    .memory-sheet-rail {
+        flex-direction: row;
+        align-items: center;
+        gap: var(--nk-s-5);
+        padding: 0 calc(var(--nk-s-5) + 30px) 0 var(--nk-s-6);
+        border-inline-end: 0;
+        border-bottom: 1px solid var(--nk-line);
+    }
+
+    .memory-sheet-title {
+        flex: none;
+        font: var(--nk-type-card);
+        white-space: nowrap;
+    }
+
+    .memory-sheet-sub {
+        display: none;
+    }
+
+    /* 放不下时这一行自己横着滚，当前那一项由脚本带进来 */
+    .memory-sheet-toc,
+    .memory-insights-who ~ .memory-sheet-toc {
+        flex: 0 1 auto;
+        flex-direction: row;
+        min-width: 0;
+        margin-top: 0;
+        overflow: auto hidden;
+        scroll-padding-inline: var(--nk-s-8);
+        box-shadow: none;
+        -webkit-mask-image: linear-gradient(to right, transparent, #000 var(--memory-toc-before), #000 calc(100% - var(--memory-toc-after)), transparent);
+        mask-image: linear-gradient(to right, transparent, #000 var(--memory-toc-before), #000 calc(100% - var(--memory-toc-after)), transparent);
+        animation: memory-toc-more linear both;
+        animation-timeline: scroll(self inline);
+    }
+
+    .memory-sheet-toc-item {
+        min-height: 52px;
+        padding: 0 var(--nk-s-3);
+        white-space: nowrap;
+        box-shadow: inset 0 calc(var(--nk-lit-stroke) * -1) transparent;
+    }
+
+    .memory-sheet-toc-item[aria-current="true"] {
+        box-shadow: inset 0 calc(var(--nk-lit-stroke) * -1) var(--nk-primary);
+    }
+
+    .memory-sheet-toc-name {
+        font: var(--nk-type-row);
+        letter-spacing: var(--nk-type-hint-track);
+    }
+
+    .memory-sheet-toc-count {
+        margin-inline-start: var(--nk-s-2);
+    }
+
+    .memory-insights-who {
+        flex: none;
+        order: 3;
+        margin: 0 0 0 auto;
+    }
+
+    .memory-insights-who > .nk-select {
+        --nk-select-width: 104px;
+    }
+
+    .memory-sheet-close {
+        inset-block-start: var(--nk-s-3);
+        inset-inline-end: var(--nk-s-3);
+    }
+
+    .memory-sheet-stage {
+        padding-top: var(--nk-s-5);
+    }
+
+    /* 目录就在上面，这一页叫什么不再写一遍（读屏还听得到）：只留右边那一行小字 */
+    .memory-sheet-head:not(.memory-visit-session-head) {
+        justify-content: flex-start;
+        padding-bottom: var(--nk-s-2);
+    }
+
+    .memory-sheet-head:not(.memory-visit-session-head) > h4 {
+        position: absolute;
+        width: 1px;
+        height: 1px;
+        clip-path: inset(50%);
+        white-space: nowrap;
+    }
+
+    .memory-sheet-head:not(:has(> .memory-sheet-note)) {
+        padding: 0;
+        border: 0;
+    }
+
+    .memory-visit-session-head {
+        margin-top: calc(var(--nk-s-2) * -1);
+    }
+
+    .memory-visit-session-head > h4 {
+        font: var(--nk-fw-title) var(--nk-fs-xl)/1.3 var(--nk-font-display);
+    }
+
+    .memory-habitual-now {
+        padding-top: 0;
+    }
+
+    /* 「说明」「清除全部」挪到了第一页的末尾：小张不浮着，在这里展开 */
+    .memory-sheet-scroll > .memory-sheet-foot {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        justify-content: space-between;
+        margin-top: var(--nk-s-5);
+        border-top: 1px solid var(--nk-line);
+    }
+
+    .memory-sheet-scroll > .memory-sheet-foot > .memory-sheet-pop {
+        position: static;
+        flex: 1 0 100%;
+        order: 1;
+        max-height: none;
+    }
+
+    .memory-sheet-scroll > .memory-sheet-foot > .nk-btn {
+        max-width: 70%;
+    }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .memory-sheet-pop,
+    .memory-sheet-open.is-entering {
+        animation: none;
+    }
+
+    .memory-aux-panel-backdrop::before,
+    .memory-aux-panel-backdrop::after {
+        animation: none !important;
+    }
+
+    .memory-sheet [data-sheet-page],
+    .memory-sheet-toc-item,
+    .memory-sheet-link,
+    .memory-sheet-phrase,
+    .memory-visit-name,
+    .memory-visit-flag {
+        transition: none;
+    }
+}

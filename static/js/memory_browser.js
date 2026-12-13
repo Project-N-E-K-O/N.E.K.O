@@ -102,6 +102,17 @@
     let repetitionInsightsStatus = null;
     let repetitionInsightsLanguageTouched = false;
     const repetitionInsightsIgnored = new Set();
+    // 检查的时候控件全禁用，原来停在上面的焦点先记着，做完放回去
+    let repetitionInsightsHeldFocus = null;
+    // 藏着的原生下拉（存值的地方）→ 界面上的那一个
+    const repetitionInsightsSelects = new Map();
+    const REPETITION_INSIGHTS_SELECT_LABELS = {
+        'memory-insights-character-select': 'memory.repetitionInsightsCharacter',
+        'memory-insights-language': 'memory.repetitionInsightsLanguage',
+        'memory-insights-limit': 'memory.repetitionInsightsRange',
+        'memory-insights-coverage-filter': 'memory.repetitionInsightsCoverageFilter',
+        'memory-insights-effect-filter': 'memory.repetitionInsightsEffectFilter'
+    };
     let memoryExportLogsBusy = false;
     let memoryExportLogsStatusTimer = 0;
     const MEMORY_EXPORT_LOGS_SUCCESS_MS = 2600;
@@ -130,6 +141,259 @@
         'recovery_required'
     ]);
 
+    // ── 两个大窗（串门记忆、重复表达）共用的小零件 ──────────────────────────────────────
+    // 大窗就是五个浮动面板里的两个：开关、遮罩、关闭键、Tab 循环和焦点归还都归面板共用的那一套。
+    // 这里只管窗里面：左栏目录换页、重画时留住焦点、左栏底下浮起来的小张、她的小圆像、空着时的样子。
+    // 「口癖压制」「已放行」两页的内容在 memory_habitual_phrases.js，经 window.nekoMemorySheet 用同一套。
+    const MEMORY_SHEET_NARROW_QUERY = '(max-width: 1079px)';
+    const MEMORY_SHEET_ICONS = {
+        flag: ['M7 20.5V3.8', 'M7 4.6l10.2 3.9L7 12.4'],
+        next: ['m9 6 6 6-6 6']
+    };
+
+    function memorySheetElement(tag, className, text) {
+        const el = document.createElement(tag);
+        if (className) el.className = className;
+        if (text !== undefined && text !== null) el.textContent = String(text);
+        return el;
+    }
+
+    function memorySheetIcon(name) {
+        const ns = 'http://www.w3.org/2000/svg';
+        const svg = document.createElementNS(ns, 'svg');
+        svg.setAttribute('viewBox', '0 0 24 24');
+        svg.setAttribute('class', 'nk-icon nk-icon--sm');
+        svg.setAttribute('aria-hidden', 'true');
+        MEMORY_SHEET_ICONS[name].forEach(function (d) {
+            const path = document.createElementNS(ns, 'path');
+            path.setAttribute('d', d);
+            svg.appendChild(path);
+        });
+        return svg;
+    }
+
+    function memorySheetButton(variant, label, focusKey, onClick) {
+        const button = window.NekoUI.createButton({ variant: variant, size: 'sm', label: label, onClick: onClick });
+        button.dataset.sheetFocus = focusKey;
+        return button;
+    }
+
+    // 秒数写成这个语言里的日子、时刻。fields 是要写哪几样（toLocaleString 的那些键）；今年的不写年份。
+    function formatMemorySheetTime(seconds, fields) {
+        if (typeof seconds !== 'number' || !Number.isFinite(seconds) || seconds <= 0) return '';
+        const date = new Date(seconds > 1e12 ? seconds : seconds * 1000);
+        if (Number.isNaN(date.getTime())) return '';
+        const shown = Object.assign({}, fields);
+        if (shown.month && date.getFullYear() !== new Date().getFullYear()) shown.year = 'numeric';
+        try {
+            return date.toLocaleString((window.i18n && window.i18n.language) || undefined, shown);
+        } catch (_) {
+            return date.toISOString().slice(0, shown.hour ? 16 : 10).replace('T', ' ');
+        }
+    }
+
+    // 按 data-sheet-focus 找一样现在能停的东西。正在淡出的小张还画着，里面的不算
+    function findMemorySheetFocus(root, key) {
+        return Array.from(root.querySelectorAll('[data-sheet-focus]')).find(function (node) {
+            return (!key || node.dataset.sheetFocus === key) && !node.disabled && !node.closest('[inert]')
+                && node.getClientRects().length > 0;
+        }) || null;
+    }
+
+    function focusMemorySheet(root, key) {
+        const target = findMemorySheetFocus(root, key);
+        if (target) target.focus({ preventScroll: true });
+        return Boolean(target);
+    }
+
+    // 重画一块（block 是那一页滚动的那一层）：里面有焦点就放回同一样东西上，滚到的地方、光标的位置也留着。
+    // 原来那样东西没了：先给展开着的那一行，再给第一样能停的，都没有就落在这一块自己身上，不掉回页面顶上。
+    function repaintMemorySheet(block, paint) {
+        const active = document.activeElement;
+        const inside = Boolean(active && active !== document.body && block.contains(active));
+        const holder = inside ? active.closest('[data-sheet-focus]') : null;
+        const key = holder && block.contains(holder) ? holder.dataset.sheetFocus : '';
+        const caret = inside && active.matches('textarea') ? [active.selectionStart, active.selectionEnd] : null;
+        const top = block.scrollTop;
+        paint();
+        block.scrollTop = top;
+        if (!inside || block.contains(document.activeElement)) return;
+        const current = block.querySelector('.is-current');
+        const target = (key && findMemorySheetFocus(block, key))
+            || (current && findMemorySheetFocus(current))
+            || findMemorySheetFocus(block)
+            || block;
+        target.focus({ preventScroll: true });
+        if (caret && target.matches('textarea')) target.setSelectionRange(caret[0], caret[1]);
+    }
+
+    // 她的小圆像加一句话。图和页头下面那一条的小圆像问的是同一处；没有图是一颗星
+    function renderMemorySheetSay(name, text) {
+        const row = memorySheetElement('div', 'memory-sheet-say');
+        const face = memorySheetElement('span', 'memory-sheet-face');
+        face.setAttribute('aria-hidden', 'true');
+        face.appendChild(memorySheetElement('i', 'nk-star'));
+        Promise.resolve(name ? window.nekoMemoryHer.image(name) : null).then(function (url) {
+            if (!url) return;
+            const img = new Image();
+            img.alt = '';
+            img.draggable = false;
+            img.addEventListener('load', function () { face.classList.add('has-image'); });
+            img.src = url;
+            face.appendChild(img);
+        }).catch(function () {
+            // 取不到图就留着那颗星
+        });
+        row.appendChild(face);
+        row.appendChild(memorySheetElement('span', 'nk-bubble', text));
+        return row;
+    }
+
+    // 清单空着时这一块写什么。给了 title 或 say 是一整屏（大字、她的一句话、一句小字），只有 note 是一行字。
+    // options 为空就收起来。action：{ label, onClick }，后面跟一颗「重试」这样的按钮。
+    function fillMemorySheetBlank(host, options) {
+        host.textContent = '';
+        host.hidden = !options;
+        if (!options) return;
+        host.classList.toggle('is-line', !options.title && !options.say);
+        if (options.title) host.appendChild(memorySheetElement('h5', '', options.title));
+        if (options.say) host.appendChild(renderMemorySheetSay(options.name, options.say));
+        if (options.note) {
+            const note = memorySheetElement('p', 'memory-sheet-hint', options.note);
+            if (options.tone) note.classList.add('is-' + options.tone);
+            host.appendChild(note);
+        }
+        if (options.action) {
+            host.appendChild(memorySheetButton('secondary', options.action.label, 'blank-action', options.action.onClick));
+        }
+    }
+
+    // 一个大窗里面的开关。options.onToc(页名)：点了目录里的一项（不给就直接换过去）；
+    // options.onEscape()：按 Esc 时窗里自己先收一层，收了就返回 true，没得收再轮到关窗。
+    function initMemorySheet(name, options) {
+        const settings = options || {};
+        const panel = getMemoryAuxiliaryPanel(name);
+        const pages = Array.from(panel.querySelectorAll('[data-sheet-page]'));
+        const tocs = Array.from(panel.querySelectorAll('[data-sheet-toc]'));
+        const first = tocs[0].dataset.sheetToc;
+        const offsets = new Map();
+        let current = first;
+        let openPop = null;
+
+        const scrollerOf = function (page) {
+            return panel.querySelector('[data-sheet-page="' + page + '"][data-sheet-scroll], [data-sheet-page="'
+                + page + '"] [data-sheet-scroll]');
+        };
+
+        // 换一页：每一页都一直在，只换露哪一页，滚到哪、展开了谁都还在。新的一页只动不透明度地进来
+        const show = function (page, toc) {
+            if (page !== current) {
+                offsets.set(current, scrollerOf(current).scrollTop);
+                current = page;
+                pages.forEach(function (node) { node.hidden = node.dataset.sheetPage !== page; });
+                scrollerOf(page).scrollTop = offsets.get(page) || 0;
+                const arriving = pages.filter(function (node) { return !node.hidden; });
+                arriving.forEach(function (node) { node.classList.add('is-arriving'); });
+                void panel.offsetWidth;
+                arriving.forEach(function (node) { node.classList.remove('is-arriving'); });
+            }
+            tocs.forEach(function (node) {
+                if (node.dataset.sheetToc === (toc || page)) {
+                    node.setAttribute('aria-current', 'true');
+                    // 窗口窄时目录是一行，长的语言放不下会横着滚
+                    node.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+                } else {
+                    node.removeAttribute('aria-current');
+                }
+            });
+        };
+
+        const closePop = function (returnFocus) {
+            if (!openPop) return;
+            const closing = openPop;
+            openPop = null;
+            closing.trigger.setAttribute('aria-expanded', 'false');
+            closing.pop.inert = true;
+            window.NekoUI.playLeave(closing.pop, function () {
+                closing.pop.hidden = true;
+                closing.pop.classList.remove('nk-surface-leave');
+            });
+            if (returnFocus) closing.trigger.focus({ preventScroll: true });
+            if (closing.onClose) closing.onClose();
+        };
+
+        // 从左栏底下浮起来的小张：说明、清除全部的确认。一次只开一张，点外面、按 Esc 收起
+        const showPop = function (trigger, pop, onClose) {
+            closePop(false);
+            if (typeof pop._nekoLeaveCancel === 'function') pop._nekoLeaveCancel();
+            pop.inert = false;
+            pop.hidden = false;
+            trigger.setAttribute('aria-expanded', 'true');
+            openPop = { trigger: trigger, pop: pop, onClose: onClose || null };
+            pop.scrollIntoView({ block: 'nearest' });
+        };
+
+        tocs.forEach(function (node) {
+            node.addEventListener('click', function () {
+                const page = node.dataset.sheetToc;
+                if (settings.onToc) settings.onToc(page);
+                else show(page);
+            });
+        });
+        panel.querySelectorAll('[data-sheet-pop]').forEach(function (trigger) {
+            const pop = document.getElementById(trigger.dataset.sheetPop);
+            trigger.addEventListener('click', function () {
+                if (openPop && openPop.pop === pop) closePop(false);
+                else showPop(trigger, pop);
+            });
+        });
+        document.addEventListener('pointerdown', function (event) {
+            if (openPop && !openPop.pop.contains(event.target) && !openPop.trigger.contains(event.target)) closePop(false);
+        }, true);
+        panel.addEventListener('keydown', function (event) {
+            if (event.key !== 'Escape' || event.defaultPrevented) return;
+            if (openPop) closePop(true);
+            else if (!settings.onEscape || !settings.onEscape()) return;
+            event.preventDefault();
+            event.stopPropagation();
+        });
+
+        // 窗口窄时左栏收成一行，底下那几样挪到第一页的末尾
+        const foot = panel.querySelector('.memory-sheet-foot');
+        const narrow = window.matchMedia(MEMORY_SHEET_NARROW_QUERY);
+        const placeFoot = function () {
+            const home = narrow.matches ? scrollerOf(first) : panel.querySelector('.memory-sheet-rail');
+            if (foot.parentElement !== home) home.appendChild(foot);
+        };
+        narrow.addEventListener('change', placeFoot);
+        placeFoot();
+
+        return {
+            panel: panel,
+            page: function () { return current; },
+            scroller: scrollerOf,
+            show: show,
+            // 重新打开这个窗：回到第一页的顶上，浮着的小张收掉
+            reset: function () {
+                closePop(false);
+                offsets.clear();
+                show(first);
+                scrollerOf(first).scrollTop = 0;
+            },
+            showPop: showPop,
+            closePop: closePop,
+            popOpen: function (pop) { return Boolean(openPop && openPop.pop === pop); }
+        };
+    }
+
+    window.nekoMemorySheet = {
+        element: memorySheetElement,
+        button: memorySheetButton,
+        time: formatMemorySheetTime,
+        repaint: repaintMemorySheet,
+        focus: focusMemorySheet
+    };
+
     // ── 串门记忆面板（docs/design/visit-infrastructure.md §5 PR-15、§3.7.5~3.7.7）──────────
     // 界面只显示 display_name 与 6 位短码（short_id / peer_short_code）。完整 peer_uid 只留在内存里
     // 的行对象上，作为「清除这个人 / 拉黑」请求体的参数，不写进任何可见文本、title、aria-* 或 data-*。
@@ -144,13 +408,20 @@
     const VISIT_REPORT_URL = '/api/visit/report';
     const VISIT_REPORT_REASONS = ['harassment', 'sexual', 'privacy', 'spam', 'other'];
     const VISIT_REPORT_NOTE_MAX_CHARS = 500;
+    let visitSheet = null;
     const visitMemoryState = {
         catgirl: '',
         peers: [],
         peersPhase: 'idle',
         peersError: '',
         peersRequestId: 0,
+        // 「串过门的人」里展开着的那一位（就是 peers 里的那个对象）
+        openPeer: null,
+        // 这一次重画是刚点开的：展开的那一块落下来一次。重取数据引起的重画不重播
+        entering: false,
         busy: false,
+        // 处理中按钮全禁用，原来停在上面的焦点先记着，做完放回去。null 是没记着
+        heldFocus: null,
         pendingAction: null,
         history: [],
         historyCursor: '',
@@ -173,36 +444,14 @@
         return translate('memory.visit.' + key, fallback, options);
     }
 
-    function visitLocale() {
-        return (window.i18n && window.i18n.language) || undefined;
-    }
-
-    function visitDateFromSeconds(ts) {
-        if (typeof ts !== 'number' || !Number.isFinite(ts) || ts <= 0) return null;
-        const date = new Date(ts > 1e12 ? ts : ts * 1000);
-        return Number.isNaN(date.getTime()) ? null : date;
-    }
-
-    function formatVisitDate(ts) {
-        const date = visitDateFromSeconds(ts);
-        if (!date) return '';
-        try {
-            return date.toLocaleDateString(visitLocale(), { year: 'numeric', month: 'numeric', day: 'numeric' });
-        } catch (_) {
-            return date.toISOString().slice(0, 10);
-        }
+    function formatVisitDay(ts) {
+        return formatMemorySheetTime(ts, { month: 'short', day: 'numeric' });
     }
 
     function formatVisitDateTime(ts) {
-        const date = visitDateFromSeconds(ts);
-        if (!date) return '';
-        try {
-            return date.toLocaleString(visitLocale(), {
-                year: 'numeric', month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit'
-            });
-        } catch (_) {
-            return date.toISOString().slice(0, 16).replace('T', ' ');
-        }
+        return formatMemorySheetTime(ts, {
+            month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit', hourCycle: 'h23'
+        });
     }
 
     function visitCount(value) {
@@ -285,7 +534,7 @@
 
     function visitErrorText(result) {
         if (!result) {
-            return visitText('errorNetwork', '连接本机服务失败，请稍后重试。');
+            return visitText('errorNetwork', '连接本机服务失败，请稍后重试');
         }
         const code = visitResultCode(result);
         if (isVisitForgetRecordUnreadable(result)) {
@@ -294,37 +543,37 @@
                 '有一份损坏的清除记录挡住了清除，重试也不会成功。可以先丢弃这份损坏记录，再重新清除。');
         }
         if (code === 'visit_active') {
-            return visitText('errorVisitActive', '正在串门中，请先结束这场串门再操作。');
+            return visitText('errorVisitActive', '正在串门中，请先结束这场串门再操作');
         }
         if (code === 'VISIT_LOGIN_REQUIRED') {
-            return visitText('errorLoginRequired', '请先登录社区账号。');
+            return visitText('errorLoginRequired', '请先登录社区账号');
         }
         if (code === 'forget_pending') {
-            return visitText('errorForgetPending', '清除已经开始但还没全部完成，稍后会自动补完；也可以稍后再试一次。');
+            return visitText('errorForgetPending', '清除已经开始但还没全部完成，稍后会自动补完；也可以稍后再试一次');
         }
         if (code === 'blocklist_unavailable') {
-            return visitText('errorBlocklistUnavailable', '黑名单暂时读写不了，请稍后重试。');
+            return visitText('errorBlocklistUnavailable', '黑名单暂时读写不了，请稍后重试');
         }
         if (code === 'servers_unreachable') {
-            return visitText('errorServersUnreachable', '暂时连不上串门服务器，请稍后重试。');
+            return visitText('errorServersUnreachable', '暂时连不上串门服务器，请稍后重试');
         }
         if (code === 'unknown_catgirl') {
-            return visitText('errorUnknownCatgirl', '找不到这个角色，请刷新后重试。');
+            return visitText('errorUnknownCatgirl', '找不到这个角色，请刷新后重试');
         }
         if (code === 'not_participant') {
-            return visitText('errorNotParticipant', '当前社区账号不是这一场的参与者，无法查看。');
+            return visitText('errorNotParticipant', '当前社区账号不是这一场的参与者，无法查看');
         }
         if (code === 'unknown_visit') {
-            return visitText('errorUnknownVisit', '服务器上找不到这一场（可能已过保留期）。');
+            return visitText('errorUnknownVisit', '服务器上找不到这一场（可能已过保留期）');
         }
         if (result.status === 503) {
             // 503 {retry:true}：记忆服务 / 信赖池还没加载好（fail closed）
-            return visitText('errorRetryLater', '记忆服务暂时不可用（可能还在加载），请稍后重试。');
+            return visitText('errorRetryLater', '记忆服务暂时不可用（可能还在加载），请稍后重试');
         }
         if (result.status === 403) {
             return visitText('errorForbidden', '请求没有通过本机校验：串门记忆只能在这台电脑上打开的页面里管理。请刷新页面后重试。');
         }
-        return visitText('errorGeneric', '操作失败，请稍后重试。');
+        return visitText('errorGeneric', '操作失败，请稍后重试');
     }
 
     function isVisitForgetRecordUnreadable(result) {
@@ -372,11 +621,29 @@
         visitMemoryState.busy = !!busy;
         const panel = document.getElementById('memory-visit-panel');
         if (!panel) return;
+        const active = document.activeElement;
+        // 停着焦点的按钮一禁用，焦点就掉到页面上了：先挪到面板自己身上，做完再放回原来那一颗
+        if (visitMemoryState.busy && visitMemoryState.heldFocus === null
+            && panel.contains(active) && active.classList.contains('memory-visit-mutation')) {
+            visitMemoryState.heldFocus = active.dataset.sheetFocus || '';
+            panel.focus({ preventScroll: true });
+        }
         panel.querySelectorAll('.memory-visit-mutation').forEach(function (button) {
             button.disabled = visitMemoryState.busy;
         });
-        const ok = document.getElementById('memory-visit-confirm-ok');
-        if (ok) ok.disabled = visitMemoryState.busy;
+        if (!visitMemoryState.busy && visitMemoryState.heldFocus !== null) {
+            const key = visitMemoryState.heldFocus;
+            visitMemoryState.heldFocus = null;
+            if (document.activeElement === panel || document.activeElement === document.body) {
+                if (!focusMemorySheet(panel, key)) focusVisitToc();
+            }
+        }
+    }
+
+    // 没有更近的去处时，焦点给目录里当前那一项
+    function focusVisitToc() {
+        const toc = document.querySelector('#memory-visit-panel [data-sheet-toc][aria-current="true"]');
+        if (toc) toc.focus({ preventScroll: true });
     }
 
     // ── 串过门的人 / 黑名单 ──
@@ -384,8 +651,12 @@
     async function loadVisitPeers() {
         const catgirl = currentCatName || '';
         const requestId = ++visitMemoryState.peersRequestId;
+        // 还是这一位：手上的名单留着，等新的到了再换，不整块消失再回来。换了人才清空
+        if (catgirl !== visitMemoryState.catgirl) {
+            visitMemoryState.peers = [];
+            visitMemoryState.openPeer = null;
+        }
         visitMemoryState.catgirl = catgirl;
-        visitMemoryState.peers = [];
         visitMemoryState.peersError = '';
         visitMemoryState.peersPhase = catgirl ? 'loading' : 'idle';
         renderVisitPeers();
@@ -399,9 +670,19 @@
         if (requestId !== visitMemoryState.peersRequestId) return;
         if (result && result.status === 200 && Array.isArray(result.payload.peers)) {
             // 按社区账号分区由后端做：未登录社区账号时后端返回空列表
-            visitMemoryState.peers = result.payload.peers.filter(function (peer) {
+            const peers = result.payload.peers.filter(function (peer) {
                 return peer && typeof peer === 'object' && typeof peer.peer_uid === 'string' && peer.peer_uid;
             });
+            // 展开着的、正等确认的那一位换成新名单里的同一个人；名单里没有他了就收起来
+            const renewed = function (peer) {
+                return (peer && peers.find(function (next) { return next.peer_uid === peer.peer_uid; })) || null;
+            };
+            visitMemoryState.openPeer = renewed(visitMemoryState.openPeer);
+            if (visitMemoryState.pendingAction && visitMemoryState.pendingAction.peer) {
+                visitMemoryState.pendingAction.peer = renewed(visitMemoryState.pendingAction.peer);
+                if (!visitMemoryState.pendingAction.peer) visitMemoryState.pendingAction = null;
+            }
+            visitMemoryState.peers = peers;
             visitMemoryState.peersPhase = 'ready';
         } else {
             visitMemoryState.peersPhase = 'error';
@@ -410,193 +691,327 @@
         renderVisitPeers();
     }
 
+    // 清单还没有东西可列时写什么；有东西列就返回 null
+    function visitBlankFor(phase, error, retry) {
+        if (!visitMemoryState.catgirl) {
+            return { note: visitText('noCharacter', '先在左上角选一位角色') };
+        }
+        if (phase === 'loading' || phase === 'idle') {
+            return { note: visitText('loading', '加载中…') };
+        }
+        if (phase === 'error') {
+            return { note: error, tone: 'error', action: { label: translate('common.retry', '重试'), onClick: retry } };
+        }
+        return null;
+    }
+
+    // 标题右边那一行小字：平时是 text；有旧名单时，正在重取、没取回来也写在这里
+    function setVisitNote(id, phase, error, text) {
+        const note = document.getElementById(id);
+        if (!note) return;
+        note.textContent = phase === 'loading' ? visitText('loading', '加载中…') : phase === 'error' ? error : text;
+        note.classList.toggle('is-error', phase === 'error');
+    }
+
     function renderVisitPeers() {
-        const title = document.getElementById('memory-visit-peers-title');
         const list = document.getElementById('memory-visit-peers');
         const empty = document.getElementById('memory-visit-peers-empty');
         const blockList = document.getElementById('memory-visit-blocklist-list');
         const blockEmpty = document.getElementById('memory-visit-blocklist-empty');
         if (!list || !empty || !blockList || !blockEmpty) return;
         const catgirl = visitMemoryState.catgirl;
-        if (title) {
-            title.textContent = catgirl
-                ? visitText('peersTitleFor', '「{{name}}」串过门的人', { name: catgirl })
-                : visitText('peersTitle', '串过门的人');
-        }
-        list.textContent = '';
-        blockList.textContent = '';
         const phase = visitMemoryState.peersPhase;
-        let emptyText = '';
-        if (!catgirl) {
-            emptyText = visitText('noCharacter', '请先在左侧选择一个角色。');
-        } else if (phase === 'loading') {
-            emptyText = visitText('loading', '加载中…');
-        } else if (phase === 'error') {
-            emptyText = visitMemoryState.peersError;
-        } else if (!visitMemoryState.peers.length) {
-            emptyText = visitText('peersEmpty', '她还没有和别人串过门。未登录社区账号时这里也是空的。');
-        }
-        [empty, blockEmpty].forEach(function (el) {
-            el.hidden = !emptyText;
-            el.textContent = emptyText;
-            el.classList.toggle('is-error', phase === 'error');
-        });
-        if (!emptyText) {
-            visitMemoryState.peers.forEach(function (peer, index) {
+        const peers = catgirl ? visitMemoryState.peers : [];
+        const blocked = peers.filter(function (peer) { return peer.blocked === true; });
+        const nobody = !peers.length && phase === 'ready' && !!catgirl;
+
+        repaintMemorySheet(list.parentElement, function () {
+            list.textContent = '';
+            peers.forEach(function (peer, index) {
                 list.appendChild(renderVisitPeerRow(peer, index));
-                blockList.appendChild(renderVisitBlockRow(peer));
             });
-        }
+            fillMemorySheetBlank(empty, peers.length ? null : visitBlankFor(phase, visitMemoryState.peersError, loadVisitPeers) || {
+                title: visitText('peersEmptyTitle', '还没有和别人串过门'),
+                name: catgirl,
+                say: visitText('peersEmptySay', '等有人来敲门，我就把他们一个个记在这里'),
+                note: visitText('peersEmptyNote', '没登录社区账号的时候，这里也是空的'),
+                action: { label: visitText('refresh', '刷新'), onClick: refreshVisitMemory }
+            });
+        });
+        repaintMemorySheet(blockList.parentElement, function () {
+            blockList.textContent = '';
+            blocked.forEach(function (peer, index) {
+                blockList.appendChild(renderVisitBlockRow(peer, index));
+            });
+            const waiting = peers.length || nobody ? null : visitBlankFor(phase, visitMemoryState.peersError, loadVisitPeers);
+            fillMemorySheetBlank(blockEmpty, blocked.length ? null : waiting || {
+                title: visitText('blocklistEmptyTitle', '没有拉黑谁'),
+                note: peers.length
+                    ? visitText('blocklistEmptyNote', '要拉黑谁，在「串过门的人」里点开 TA')
+                    : visitText('peersEmptyNote', '没登录社区账号的时候，这里也是空的')
+            });
+        });
+        visitMemoryState.entering = false;
+
+        // 空着时大字就是这一页的标题，上面那一行标题和「认识了几位」收起来
+        document.getElementById('memory-visit-peers-title').closest('.memory-sheet-head').classList.toggle('is-blank', nobody);
+        document.getElementById('memory-visit-blocklist-title').closest('.memory-sheet-head')
+            .classList.toggle('is-blank', !blocked.length && (nobody || peers.length > 0));
+        setVisitNote('memory-visit-peers-note', peers.length ? phase : '', visitMemoryState.peersError, peers.length
+            ? visitText('peopleCount', '{{name}}认识了 {{count}} 位', { name: catgirl, count: peers.length })
+            : '');
+        setElementText('memory-visit-peers-count', peers.length || '');
+        setElementText('memory-visit-blocklist-count', blocked.length || '');
         const forgetAll = document.getElementById('memory-visit-forget-all');
         if (forgetAll) forgetAll.hidden = !catgirl;
         setVisitBusy(visitMemoryState.busy);
     }
 
+    function createVisitNameBlock(name, code, row) {
+        const who = createVisitElement('span', 'memory-visit-who');
+        const text = createVisitElement('span', 'memory-visit-name', name);
+        window.NekoUI.attachMarquee(text, row);
+        who.appendChild(text);
+        if (code) who.appendChild(createVisitElement('span', 'memory-visit-code', code));
+        return who;
+    }
+
     function renderVisitPeerRow(peer, index) {
         const label = visitPeerLabel(peer);
-        const item = createVisitElement('li', 'memory-visit-item');
-        const row = createVisitElement('div', 'memory-visit-row');
-        const toggle = createVisitElement('button', 'memory-visit-peer-toggle');
+        const open = visitMemoryState.openPeer === peer;
+        const item = createVisitElement('li', 'memory-sheet-item');
+        item.classList.toggle('is-current', open);
+        item.classList.toggle('is-quiet', peer.blocked === true);
+        const toggle = createVisitElement('button', 'memory-visit-person');
         toggle.type = 'button';
-        const detailsId = 'memory-visit-peer-details-' + index;
-        toggle.setAttribute('aria-expanded', 'false');
-        toggle.setAttribute('aria-controls', detailsId);
-        toggle.appendChild(createVisitElement('span', 'memory-visit-name', label.name));
-        const metaParts = [label.code];
-        metaParts.push(visitText('catCount', '{{count}} 只猫娘', { count: visitPeerCatCount(peer) }));
-        const lastSeen = formatVisitDate(peer.last_seen);
-        if (lastSeen) metaParts.push(visitText('lastSeen', '最近 {{date}}', { date: lastSeen }));
-        toggle.appendChild(createVisitElement('span', 'memory-visit-meta', metaParts.filter(Boolean).join(' · ')));
-        if (peer.blocked === true) {
-            toggle.appendChild(createVisitElement('span', 'memory-visit-badge', visitText('blockedBadge', '已拉黑')));
-        }
-        const forget = createVisitElement('button', 'memory-visit-link memory-visit-link-danger memory-visit-mutation',
-            visitText('forgetPerson', '清除这个人'));
-        forget.type = 'button';
-        forget.addEventListener('click', function () {
-            requestVisitForgetPerson(peer);
-        });
-        row.appendChild(toggle);
-        row.appendChild(forget);
-        item.appendChild(row);
-
-        const details = createVisitElement('div', 'memory-visit-peer-details');
-        details.id = detailsId;
-        details.hidden = true;
-        const summaryParts = [visitText('visitCount', '串门 {{count}} 次', { count: visitCount(peer.visits) })];
-        const firstSeen = formatVisitDate(peer.first_seen);
-        if (firstSeen) summaryParts.push(visitText('firstSeen', '首次 {{date}}', { date: firstSeen }));
-        summaryParts.push(visitText('factCount', '{{count}} 条记忆', { count: visitCount(peer.fact_count) }));
-        details.appendChild(createVisitElement('p', 'memory-visit-note', summaryParts.join(' · ')));
-        const groups = visitPeerCatGroups(peer);
-        if (!groups.length) {
-            details.appendChild(createVisitElement('p', 'memory-visit-note', visitText('charsEmpty', '还没有记下对方的猫娘。')));
-        }
-        groups.forEach(function (group, groupIndex) {
-            if (groups.length > 1) {
-                details.appendChild(createVisitElement('p', 'memory-visit-pair-title',
-                    visitText('pairTitle', '第 {{index}} 组串门关系', { index: groupIndex + 1 })));
-            }
-            const cats = createVisitElement('ul', 'memory-visit-cats');
-            group.cats.forEach(function (cat) {
-                const catName = typeof cat.display_name === 'string' && cat.display_name.trim()
-                    ? cat.display_name.trim()
-                    : visitText('unnamed', '未命名');
-                const parts = [catName];
-                const catLast = formatVisitDate(cat.last_visit_at);
-                if (catLast) parts.push(visitText('lastSeen', '最近 {{date}}', { date: catLast }));
-                parts.push(visitText('factCount', '{{count}} 条记忆', { count: visitCount(cat.fact_count) }));
-                cats.appendChild(createVisitElement('li', '', parts.join(' · ')));
-            });
-            details.appendChild(cats);
-        });
-        item.appendChild(details);
+        toggle.dataset.sheetFocus = 'peer:' + index;
+        toggle.setAttribute('aria-expanded', open ? 'true' : 'false');
+        const who = createVisitNameBlock(label.name, label.code, toggle);
+        if (peer.blocked === true) who.appendChild(createVisitElement('span', 'nk-chip', visitText('blockedBadge', '已拉黑')));
+        toggle.appendChild(who);
+        const cats = visitPeerCatCount(peer);
+        toggle.appendChild(createVisitElement('span', 'memory-sheet-meta',
+            cats ? visitText('catCount', '{{count}} 只猫娘', { count: cats }) : ''));
+        const lastSeen = formatVisitDay(peer.last_seen);
+        toggle.appendChild(createVisitElement('span', 'memory-sheet-meta',
+            lastSeen ? visitText('lastSeen', '最近 {{date}}', { date: lastSeen }) : ''));
+        const caret = createVisitElement('i', 'memory-sheet-caret');
+        caret.setAttribute('aria-hidden', 'true');
+        toggle.appendChild(caret);
         toggle.addEventListener('click', function () {
-            details.hidden = !details.hidden;
-            toggle.setAttribute('aria-expanded', details.hidden ? 'false' : 'true');
+            toggleVisitPeer(peer);
         });
+        item.appendChild(toggle);
+        if (open) item.appendChild(renderVisitPeerDetails(peer, index));
         return item;
     }
 
-    function renderVisitBlockRow(peer) {
-        const label = visitPeerLabel(peer);
-        const item = createVisitElement('li', 'memory-visit-item');
-        const row = createVisitElement('div', 'memory-visit-row');
-        const text = createVisitElement('span', 'memory-visit-row-label');
-        text.appendChild(createVisitElement('span', 'memory-visit-name', label.name));
-        text.appendChild(createVisitElement('span', 'memory-visit-meta', label.code));
-        if (peer.blocked === true) {
-            text.appendChild(createVisitElement('span', 'memory-visit-badge', visitText('blockedBadge', '已拉黑')));
-        }
-        const button = createVisitElement('button', 'memory-visit-link memory-visit-mutation',
-            peer.blocked === true ? visitText('unblock', '解除拉黑') : visitText('block', '拉黑'));
-        button.type = 'button';
-        if (peer.blocked !== true) button.classList.add('memory-visit-link-danger');
-        button.addEventListener('click', function () {
-            if (peer.blocked === true) {
-                submitVisitBlock(peer, false);
-            } else {
-                requestVisitBlock(peer);
-            }
+    function toggleVisitPeer(peer) {
+        visitMemoryState.openPeer = visitMemoryState.openPeer === peer ? null : peer;
+        visitMemoryState.entering = true;
+        // 正等确认的是那一行里的事，行收起来就当没点过
+        if (visitMemoryState.pendingAction && visitMemoryState.pendingAction.peer) visitMemoryState.pendingAction = null;
+        renderVisitPeers();
+        const current = document.querySelector('#memory-visit-peers > .is-current');
+        if (current) current.scrollIntoView({ block: 'nearest' });
+    }
+
+    function renderVisitPeerDetails(peer, index) {
+        const details = createVisitElement('div', 'memory-sheet-open memory-visit-open');
+        details.classList.toggle('is-entering', visitMemoryState.entering);
+        const figures = createVisitElement('dl', 'memory-visit-figures');
+        [
+            [visitText('visitsLabel', '次串门'), visitCount(peer.visits)],
+            [visitText('factsLabel', '条记忆'), visitCount(peer.fact_count)]
+        ].forEach(function (figure) {
+            const pair = createVisitElement('div');
+            pair.appendChild(createVisitElement('dt', '', figure[0]));
+            pair.appendChild(createVisitElement('dd', '', figure[1]));
+            figures.appendChild(pair);
         });
-        row.appendChild(text);
+        details.appendChild(figures);
+        const firstSeen = formatVisitDay(peer.first_seen);
+        if (firstSeen) {
+            details.appendChild(createVisitElement('p', 'memory-sheet-meta memory-visit-first',
+                visitText('firstSeen', '首次 {{date}}', { date: firstSeen })));
+        }
+        const groups = visitPeerCatGroups(peer);
+        if (!groups.length) {
+            details.appendChild(createVisitElement('p', 'memory-sheet-hint', visitText('charsEmpty', '还没有记下对方的猫娘')));
+        }
+        groups.forEach(function (group, groupIndex) {
+            const cats = createVisitElement('dl', 'memory-visit-cats');
+            cats.appendChild(createVisitElement('dt', '', groups.length > 1
+                ? visitText('pairTitle', '第 {{index}} 组串门关系', { index: groupIndex + 1 })
+                : visitText('theirCats', 'TA 家的')));
+            group.cats.forEach(function (cat) {
+                const row = createVisitElement('dd');
+                row.appendChild(createVisitElement('b', '', typeof cat.display_name === 'string' && cat.display_name.trim()
+                    ? cat.display_name.trim()
+                    : visitText('unnamed', '未命名')));
+                row.appendChild(createVisitElement('span', 'memory-sheet-meta',
+                    visitText('factCount', '{{count}} 条记忆', { count: visitCount(cat.fact_count) })));
+                const catLast = formatVisitDay(cat.last_visit_at);
+                row.appendChild(createVisitElement('span', 'memory-sheet-meta',
+                    catLast ? visitText('lastSeen', '最近 {{date}}', { date: catLast }) : ''));
+                cats.appendChild(row);
+            });
+            details.appendChild(cats);
+        });
+        const action = visitMemoryState.pendingAction;
+        details.appendChild(action && action.peer === peer
+            ? renderVisitConfirm(action)
+            : renderVisitPeerActions(peer, index));
+        return details;
+    }
+
+    function renderVisitPeerActions(peer, index) {
+        const acts = createVisitElement('div', 'memory-sheet-acts');
+        const blocked = peer.blocked === true;
+        const block = memorySheetButton('secondary',
+            blocked ? visitText('unblock', '解除拉黑') : visitText('block', '拉黑'),
+            'peer:' + index + ':block',
+            function () {
+                if (blocked) submitVisitBlock(peer, false);
+                else requestVisitBlock(peer);
+            });
+        const forget = memorySheetButton('danger', visitText('forgetPerson', '清除这个人'), 'peer:' + index + ':forget',
+            function () {
+                requestVisitForgetPerson(peer);
+            });
+        block.classList.add('memory-visit-mutation');
+        forget.classList.add('memory-visit-mutation', 'memory-sheet-acts-end');
+        acts.appendChild(block);
+        acts.appendChild(forget);
+        return acts;
+    }
+
+    function renderVisitBlockRow(peer, index) {
+        const label = visitPeerLabel(peer);
+        const item = createVisitElement('li', 'memory-sheet-item');
+        const row = createVisitElement('div', 'memory-visit-person is-flat');
+        row.appendChild(createVisitNameBlock(label.name, label.code, row));
+        const lastSeen = formatVisitDay(peer.last_seen);
+        row.appendChild(createVisitElement('span', 'memory-sheet-meta',
+            lastSeen ? visitText('lastSeen', '最近 {{date}}', { date: lastSeen }) : ''));
+        const button = memorySheetButton('secondary', visitText('unblock', '解除拉黑'), 'blocked:' + index, function () {
+            submitVisitBlock(peer, false);
+        });
+        button.classList.add('memory-visit-mutation');
         row.appendChild(button);
         item.appendChild(row);
         return item;
     }
 
-    // ── 二次确认（清除这个人 / 清除全部 / 拉黑）：确认之前不发任何请求 ──
+    // ── 就地确认（清除这个人 / 拉黑在那一行里，清除全部浮在左栏底下，丢弃损坏记录在那次失败的提示旁边）：
+    //    确认之前不发任何请求 ──
 
     function openVisitConfirm(action) {
+        // 取消以后焦点回到刚才点的那一颗
+        const active = document.activeElement;
+        action.returnTo = (active && active.dataset && active.dataset.sheetFocus) || '';
+        closeVisitConfirm();
         visitMemoryState.pendingAction = action;
-        renderVisitConfirm();
-        const box = document.getElementById('memory-visit-confirm');
-        const cancel = document.getElementById('memory-visit-confirm-cancel');
-        if (box && typeof box.scrollIntoView === 'function') box.scrollIntoView({ block: 'nearest' });
-        if (cancel) cancel.focus({ preventScroll: true });
+        renderVisitConfirmPlaces();
+        const panel = document.getElementById('memory-visit-panel');
+        const box = panel.querySelector('.memory-sheet-confirm');
+        if (box) box.scrollIntoView({ block: 'nearest' });
+        focusMemorySheet(panel, 'confirm-cancel');
     }
 
-    function closeVisitConfirm() {
-        visitMemoryState.pendingAction = null;
-        renderVisitConfirm();
-    }
-
-    function renderVisitConfirm() {
-        const box = document.getElementById('memory-visit-confirm');
-        const message = document.getElementById('memory-visit-confirm-message');
-        const scope = document.getElementById('memory-visit-confirm-scope');
-        const scopeLabel = document.getElementById('memory-visit-confirm-scope-label');
-        const ok = document.getElementById('memory-visit-confirm-ok');
-        if (!box || !message || !scope || !scopeLabel || !ok) return;
+    function closeVisitConfirm(returnFocus) {
         const action = visitMemoryState.pendingAction;
-        box.hidden = !action;
+        visitMemoryState.pendingAction = null;
         if (!action) return;
-        scope.hidden = true;
+        renderVisitConfirmPlaces();
+        if (returnFocus && !focusMemorySheet(document.getElementById('memory-visit-panel'), action.returnTo)) focusVisitToc();
+    }
+
+    // 把等着确认的那一件画到它该在的地方，别的地方收掉
+    function renderVisitConfirmPlaces() {
+        const action = visitMemoryState.pendingAction;
+        const kind = action ? action.kind : '';
+        const pop = document.getElementById('memory-visit-forget-all-confirm');
+        const discard = document.getElementById('memory-visit-discard-confirm');
+        if (visitSheet && pop) {
+            if (kind === 'forget_all') {
+                pop.textContent = '';
+                pop.appendChild(renderVisitConfirm(action));
+                if (!visitSheet.popOpen(pop)) {
+                    visitSheet.showPop(document.getElementById('memory-visit-forget-all'), pop, function () { closeVisitConfirm(); });
+                }
+            } else if (visitSheet.popOpen(pop)) {
+                visitSheet.closePop(false);
+            }
+        }
+        if (discard) {
+            discard.textContent = '';
+            discard.hidden = kind !== 'discard_unreadable';
+            if (!discard.hidden) discard.appendChild(renderVisitConfirm(action));
+        }
+        renderVisitPeers();
+    }
+
+    function renderVisitConfirm(action) {
+        let ask = '';
+        let lines = [];
+        let okText = visitText('confirmForget', '确认清除');
+        let only = null;
         if (action.kind === 'forget') {
             const label = visitPeerLabel(action.peer);
-            message.textContent = visitText('forgetPersonConfirm',
-                '只清她（当前角色「{{catgirl}}」）对「{{name}} · {{code}}」的串门记忆，并连带清掉本机这边与这个人的串门史（名册条目、上次串门摘要、记成日记时留下的共同经历）；其他角色对这个人的串门记忆不受影响。只清本机：对方机器上的副本无法远程清除。本机已保存的串门转录正文不会被删除，黑名单也不受影响。',
-                { catgirl: action.catgirl, name: label.name, code: label.code });
-            ok.textContent = visitText('confirmForget', '确认清除');
+            ask = visitText('forgetPersonAsk', '让{{catgirl}}忘掉和{{name}}串过门的事？', { catgirl: action.catgirl, name: label.name });
+            lines = [
+                visitText('forgetPersonWhat', '名册、上次串门摘要、留下的共同经历一起清掉'),
+                visitText('forgetPersonKeeps', '其他角色记得的、{{name}}那边留着的、已存的对话和黑名单不动', { name: label.name })
+            ];
         } else if (action.kind === 'forget_all') {
-            message.textContent = visitText('forgetAllConfirm',
-                '将清除本机的串门记忆（串门记忆区、名册、上次串门摘要、记成日记时留下的共同经历），并连带清掉本机这边的串门史。只清本机：对方机器上的副本无法远程清除。本机已保存的串门转录正文不会被删除，黑名单也不受影响。');
-            scope.hidden = !action.catgirl;
-            scopeLabel.textContent = visitText('forgetAllOnlyCurrent', '只清当前角色「{{name}}」（不勾选则清除这台电脑上所有角色的串门记忆）',
-                { name: action.catgirl });
-            ok.textContent = visitText('confirmForget', '确认清除');
+            ask = visitText('forgetAllAsk', '清除全部串门记忆？');
+            lines = [visitText('forgetAllWhat',
+                '串过门的人、上次串门摘要、留下的共同经历都会清掉。对方那边留着的、已存的对话和黑名单不动')];
+            if (action.catgirl) {
+                only = window.NekoUI.createCheck({
+                    id: 'memory-visit-confirm-scope-checkbox',
+                    title: visitText('forgetAllOnlyCurrent', '只清{{name}}的', { name: action.catgirl }),
+                    hint: visitText('forgetAllOnlyCurrentHint', '不勾就清掉这台电脑上所有角色的'),
+                    checked: action.onlyCurrent,
+                    onChange: function (checked) { action.onlyCurrent = checked; }
+                });
+            }
         } else if (action.kind === 'discard_unreadable') {
-            message.textContent = visitText('discardUnreadableConfirm',
-                '这会把读不出的清除记录挪进隔离目录（不删除文件）。损坏记录里那次清除可能没做完；需要的话，丢弃后请重新清除。');
-            ok.textContent = visitText('confirmDiscard', '确认丢弃');
+            ask = visitText('discardAsk', '丢弃损坏的清除记录？');
+            lines = [
+                visitText('discardWhat', '读不出的清除记录会挪进隔离目录，文件不删'),
+                visitText('discardKeeps', '那次清除可能没做完，需要的话丢弃后再清一次')
+            ];
+            okText = visitText('confirmDiscard', '确认丢弃');
         } else if (action.kind === 'block') {
-            const label = visitPeerLabel(action.peer);
-            message.textContent = visitText('blockConfirm',
-                '拉黑「{{name}} · {{code}}」后，对方不能再和这台电脑上的猫娘串门，正在进行的串门会立刻结束。拉黑不会清除串门记忆。',
-                { name: label.name, code: label.code });
-            ok.textContent = visitText('confirmBlock', '确认拉黑');
+            ask = visitText('blockAsk', '拉黑{{name}}？', { name: visitPeerLabel(action.peer).name });
+            lines = [
+                visitText('blockWhat', '对方不能再和这台电脑上的猫娘串门，正在进行的串门会立刻结束'),
+                visitText('blockKeeps', '串门记忆还留着')
+            ];
+            okText = visitText('confirmBlock', '确认拉黑');
         }
+        const box = createVisitElement('div', 'memory-sheet-confirm');
+        box.setAttribute('role', 'group');
+        box.setAttribute('aria-label', ask);
+        const text = createVisitElement('div');
+        text.appendChild(createVisitElement('h5', '', ask));
+        lines.forEach(function (line) {
+            text.appendChild(createVisitElement('p', '', line));
+        });
+        box.appendChild(text);
+        if (only) box.appendChild(only.element);
+        const acts = createVisitElement('div', 'memory-sheet-acts');
+        acts.appendChild(memorySheetButton('ghost', visitText('cancel', '取消'), 'confirm-cancel', function () {
+            closeVisitConfirm(true);
+        }));
+        const ok = memorySheetButton('danger', okText, 'confirm-ok', confirmVisitAction);
+        ok.classList.add('memory-visit-mutation');
         ok.disabled = visitMemoryState.busy;
+        acts.appendChild(ok);
+        box.appendChild(acts);
+        return box;
     }
 
     function requestVisitForgetPerson(peer) {
@@ -606,9 +1021,12 @@
 
     function requestVisitForgetAll() {
         if (visitMemoryState.busy) return;
-        const scopeCheckbox = document.getElementById('memory-visit-confirm-scope-checkbox');
-        if (scopeCheckbox) scopeCheckbox.checked = true;
-        openVisitConfirm({ kind: 'forget_all', catgirl: visitMemoryState.catgirl });
+        const action = visitMemoryState.pendingAction;
+        if (action && action.kind === 'forget_all') {
+            closeVisitConfirm(true);
+            return;
+        }
+        openVisitConfirm({ kind: 'forget_all', catgirl: visitMemoryState.catgirl, onlyCurrent: true });
     }
 
     function requestVisitDiscardUnreadable() {
@@ -624,13 +1042,11 @@
     async function confirmVisitAction() {
         const action = visitMemoryState.pendingAction;
         if (!action || visitMemoryState.busy) return;
-        const scopeCheckbox = document.getElementById('memory-visit-confirm-scope-checkbox');
-        const onlyCurrent = !!(scopeCheckbox && scopeCheckbox.checked);
-        closeVisitConfirm();
+        closeVisitConfirm(true);
         if (action.kind === 'forget') {
             await submitVisitForget(action);
         } else if (action.kind === 'forget_all') {
-            await submitVisitForgetAll(onlyCurrent ? action.catgirl : '');
+            await submitVisitForgetAll(action.onlyCurrent ? action.catgirl : '');
         } else if (action.kind === 'block') {
             await submitVisitBlock(action.peer, true);
         } else if (action.kind === 'discard_unreadable') {
@@ -655,7 +1071,9 @@
         setVisitBusy(false);
         showVisitDiscardEntry(isVisitForgetRecordUnreadable(result));
         if (result && result.status === 200 && result.payload.ok === true) {
-            setVisitStatus('memory-visit-status', visitText('forgetPersonDone', '已清除她对这个人的串门记忆（只清本机）。'), 'success');
+            setVisitStatus('memory-visit-status', visitText('forgetPersonDone', '已清除她对这个人的串门记忆（只清本机）'), 'success');
+            // 已经清掉的人先从手上的名单里拿走：重取没成时也不能还列着他
+            dropVisitPeers(function (listed) { return listed.peer_uid === peer.peer_uid; });
         } else {
             setVisitStatus('memory-visit-status', visitErrorText(result), 'error');
         }
@@ -677,12 +1095,18 @@
         setVisitBusy(false);
         showVisitDiscardEntry(isVisitForgetRecordUnreadable(result));
         if (result && result.status === 200 && result.payload.ok === true) {
-            setVisitStatus('memory-visit-status', visitText('forgetAllDone', '已清除 {{count}} 人的串门记忆（只清本机）。',
+            setVisitStatus('memory-visit-status', visitText('forgetAllDone', '已清除 {{count}} 人的串门记忆（只清本机）',
                 { count: visitCount(result.payload.forgotten) }), 'success');
+            dropVisitPeers(function () { return true; });
         } else {
             setVisitStatus('memory-visit-status', visitErrorText(result), 'error');
         }
         await loadVisitPeers();
+    }
+
+    function dropVisitPeers(gone) {
+        visitMemoryState.peers = visitMemoryState.peers.filter(function (peer) { return !gone(peer); });
+        if (visitMemoryState.openPeer && gone(visitMemoryState.openPeer)) visitMemoryState.openPeer = null;
     }
 
     async function submitVisitDiscardUnreadable() {
@@ -698,13 +1122,14 @@
         } catch (error) {
             console.warn('[MemoryBrowser] visit discard_unreadable request failed:', error);
         }
+        const discarded = result && result.status === 200 && result.payload.ok === true;
+        if (discarded) showVisitDiscardEntry(false);
         setVisitBusy(false);
-        if (result && result.status === 200 && result.payload.ok === true) {
-            showVisitDiscardEntry(false);
-            setVisitStatus('memory-visit-status', visitText('discardDone', '已丢弃 {{count}} 份损坏的清除记录，可以重新清除了。',
+        if (discarded) {
+            setVisitStatus('memory-visit-status', visitText('discardDone', '已丢弃 {{count}} 份损坏的清除记录，可以重新清除了',
                 { count: visitCount(result.payload.discarded) }), 'success');
         } else if (result && visitResultCode(result) === 'discard_failed') {
-            setVisitStatus('memory-visit-status', visitText('errorDiscardFailed', '有损坏记录没能挪走（已挪走 {{count}} 份），请稍后再试。',
+            setVisitStatus('memory-visit-status', visitText('errorDiscardFailed', '有损坏记录没能挪走（已挪走 {{count}} 份），请稍后再试',
                 { count: visitCount(result.payload.discarded) }), 'error');
         } else {
             setVisitStatus('memory-visit-status', visitErrorText(result), 'error');
@@ -727,11 +1152,14 @@
         }
         setVisitBusy(false);
         if (result && result.status === 200 && result.payload.ok === true) {
-            let message = blocked ? visitText('blockDone', '已拉黑。') : visitText('unblockDone', '已解除拉黑。');
+            let message = blocked ? visitText('blockDone', '已拉黑') : visitText('unblockDone', '已解除拉黑');
             if (blocked && result.payload.ended === false) {
-                message = visitText('blockEndFailed', '已拉黑，但正在进行的串门没能自动结束，请手动结束。');
+                message = visitText('blockEndFailed', '已拉黑，但正在进行的串门没能自动结束，请手动结束');
             }
             setVisitStatus('memory-visit-status', message, 'success');
+            visitMemoryState.peers.forEach(function (listed) {
+                if (listed.peer_uid === peer.peer_uid) listed.blocked = blocked;
+            });
         } else {
             setVisitStatus('memory-visit-status', visitErrorText(result), 'error');
         }
@@ -743,11 +1171,7 @@
     async function loadVisitHistory(append) {
         const requestId = ++visitMemoryState.historyRequestId;
         const cursor = append ? visitMemoryState.historyCursor : '';
-        if (!append) {
-            visitMemoryState.history = [];
-            visitMemoryState.historyCursor = '';
-            visitMemoryState.reportOpenFor = '';
-        }
+        if (!append) visitMemoryState.reportOpenFor = '';
         visitMemoryState.historyPhase = 'loading';
         visitMemoryState.historyError = '';
         renderVisitHistory();
@@ -762,11 +1186,14 @@
             const items = result.payload.items.filter(function (item) {
                 return item && typeof item === 'object' && typeof item.visit_id === 'string' && item.visit_id;
             });
-            visitMemoryState.history = visitMemoryState.history.concat(items);
+            visitMemoryState.history = append ? visitMemoryState.history.concat(items) : items;
             const next = result.payload.next_cursor;
             visitMemoryState.historyCursor = typeof next === 'string' && next ? next : '';
             visitMemoryState.historyPhase = 'ready';
         } else if (visitResultCode(result) === 'VISIT_LOGIN_REQUIRED') {
+            // 登录没了：手上的是上一个账号的场次，不留
+            visitMemoryState.history = [];
+            visitMemoryState.historyCursor = '';
             visitMemoryState.historyPhase = 'login';
         } else {
             visitMemoryState.historyPhase = 'error';
@@ -781,154 +1208,215 @@
         return '';
     }
 
+    function visitHistoryName(item) {
+        const rawName = typeof item.peer_display_name === 'string' ? item.peer_display_name.trim() : '';
+        const shortCode = typeof item.peer_short_code === 'string' ? item.peer_short_code : '';
+        return rawName
+            || (shortCode
+                ? visitText('speakerPeerCat', '对方猫娘') + ' ' + shortCode
+                : visitText('unnamed', '未命名'));
+    }
+
     function renderVisitHistory() {
         const list = document.getElementById('memory-visit-history');
         const empty = document.getElementById('memory-visit-history-empty');
         const more = document.getElementById('memory-visit-history-more');
         if (!list || !empty || !more) return;
-        list.textContent = '';
-        visitMemoryState.history.forEach(function (item) {
-            list.appendChild(renderVisitHistoryRow(item));
-        });
         const phase = visitMemoryState.historyPhase;
-        let emptyText = '';
-        if (phase === 'loading') {
-            emptyText = visitText('loading', '加载中…');
-        } else if (phase === 'login') {
-            emptyText = visitText('historyLoginRequired', '登录社区账号后可以查看每场记录。');
-        } else if (phase === 'error') {
-            emptyText = visitMemoryState.historyError;
-        } else if (phase === 'ready' && !visitMemoryState.history.length) {
-            emptyText = visitText('historyEmpty', '还没有串门记录。');
-        }
-        empty.hidden = !emptyText;
-        empty.textContent = emptyText;
-        empty.classList.toggle('is-error', phase === 'error');
-        more.hidden = !visitMemoryState.historyCursor || phase === 'login';
-        more.disabled = phase === 'loading';
+        const listed = visitMemoryState.history.length > 0;
+        const settled = !listed && (phase === 'ready' || phase === 'login');
+        repaintMemorySheet(list.parentElement, function () {
+            list.textContent = '';
+            // 一个月一段：月份在左边，这个月的场次在右边，一场一行
+            let month = null;
+            let rows = null;
+            visitMemoryState.history.forEach(function (item) {
+                const label = formatMemorySheetTime(item.started_at, { month: 'long' });
+                if (!rows || label !== month) {
+                    month = label;
+                    const block = createVisitElement('li', 'memory-visit-month');
+                    block.appendChild(createVisitElement('h5', '', label));
+                    rows = createVisitElement('ul', 'memory-sheet-list memory-visit-sessions');
+                    block.appendChild(rows);
+                    list.appendChild(block);
+                }
+                rows.appendChild(renderVisitHistoryRow(item));
+            });
+            let blank = null;
+            if (settled) {
+                blank = {
+                    title: phase === 'login'
+                        ? visitText('historyLoginRequired', '登录社区账号，就能看每场记录')
+                        : visitText('historyEmpty', '还没有串门记录'),
+                    note: phase === 'login' ? '' : visitText('historyNote', '只留保留期内的场次'),
+                    action: { label: visitText('refresh', '刷新'), onClick: refreshVisitMemory }
+                };
+            } else if (!listed) {
+                blank = phase === 'error'
+                    ? {
+                        note: visitMemoryState.historyError,
+                        tone: 'error',
+                        action: { label: translate('common.retry', '重试'), onClick: function () { loadVisitHistory(false); } }
+                    }
+                    : { note: visitText('loading', '加载中…') };
+            }
+            fillMemorySheetBlank(empty, blank);
+            more.hidden = !visitMemoryState.historyCursor || phase === 'login' || !listed;
+            more.disabled = phase === 'loading';
+        });
+        visitMemoryState.entering = false;
+        document.getElementById('memory-visit-history-title').closest('.memory-sheet-head').classList.toggle('is-blank', settled);
+        setVisitNote('memory-visit-history-note', listed ? phase : '', visitMemoryState.historyError,
+            visitText('historyNote', '只留保留期内的场次'));
+        setElementText('memory-visit-history-count',
+            listed ? visitMemoryState.history.length + (visitMemoryState.historyCursor ? '+' : '') : '');
     }
 
     function renderVisitHistoryRow(item) {
         const visitId = item.visit_id;
-        const li = createVisitElement('li', 'memory-visit-item');
-        const row = createVisitElement('div', 'memory-visit-row');
-        const label = createVisitElement('span', 'memory-visit-row-label');
+        const reporting = visitMemoryState.reportOpenFor === visitId && !visitMemoryState.reportStates.get(visitId);
+        const li = createVisitElement('li', 'memory-sheet-item memory-visit-session');
+        li.classList.toggle('is-current', reporting);
         const rawName = typeof item.peer_display_name === 'string' ? item.peer_display_name.trim() : '';
         const shortCode = typeof item.peer_short_code === 'string' ? item.peer_short_code : '';
-        const name = rawName
-            || (shortCode
-                ? visitText('speakerPeerCat', '对方猫娘') + ' ' + shortCode
-                : visitText('unnamed', '未命名'));
-        label.appendChild(createVisitElement('span', 'memory-visit-name', name));
-        const metaParts = [
-            rawName ? shortCode : '',
-            visitRoleLabel(item.role),
-            formatVisitDateTime(item.started_at)
-        ];
-        label.appendChild(createVisitElement('span', 'memory-visit-meta', metaParts.filter(Boolean).join(' · ')));
-        const actions = createVisitElement('span', 'memory-visit-row-actions');
-        const detailsButton = createVisitElement('button', 'memory-visit-link memory-visit-link-quiet',
-            visitText('viewDetails', '查看详情'));
+        const detailsButton = createVisitElement('button', 'memory-visit-session-open');
         detailsButton.type = 'button';
+        detailsButton.dataset.sheetFocus = 'visit:' + visitId;
+        const time = createVisitElement('span', 'memory-visit-time', formatMemorySheetTime(item.started_at, {
+            day: 'numeric', hour: '2-digit', minute: '2-digit', hourCycle: 'h23'
+        }));
+        time.title = formatVisitDateTime(item.started_at);
+        detailsButton.appendChild(time);
+        // 没有名字的和「串过门的人」里一样写：「对方猫娘」后面跟短码，短码不跟着名字一起被省略
+        const name = rawName || (shortCode ? visitText('speakerPeerCat', '对方猫娘') : visitText('unnamed', '未命名'));
+        detailsButton.appendChild(createVisitNameBlock(name, shortCode, detailsButton));
+        detailsButton.appendChild(createVisitElement('span', 'memory-visit-role', visitRoleLabel(item.role)));
+        detailsButton.appendChild(memorySheetIcon('next'));
         detailsButton.addEventListener('click', function () {
             openVisitDetails(visitId);
         });
+        li.appendChild(detailsButton);
+        li.appendChild(renderVisitReportButton(visitId, 'visit:' + visitId + ':report'));
+        // 看着这一场的对话时，表单画在那一页上，这里不再画一份
+        if (!visitMemoryState.details) appendVisitReport(li, visitId);
+        return li;
+    }
+
+    // ── 举报 ──
+
+    // 行尾的「举报」平时不露（样式表管，指到那一行或键盘走到才出）；举报过的一直写着结果，不能再点
+    function renderVisitReportButton(visitId, focusKey) {
         const reportState = visitMemoryState.reportStates.get(visitId) || '';
         let reportText = visitText('report', '举报');
         if (reportState === 'queued') reportText = visitText('reportQueuedButton', '已排队');
         if (reportState === 'sent') reportText = visitText('reportSentButton', '已举报');
-        const reportButton = createVisitElement('button', 'memory-visit-link memory-visit-link-quiet', reportText);
+        const reportButton = createVisitElement('button', 'memory-visit-flag');
         reportButton.type = 'button';
+        reportButton.dataset.sheetFocus = focusKey;
+        reportButton.appendChild(memorySheetIcon('flag'));
+        reportButton.appendChild(createVisitElement('span', '', reportText));
         reportButton.disabled = !!reportState;
-        reportButton.setAttribute('aria-expanded', visitMemoryState.reportOpenFor === visitId ? 'true' : 'false');
+        if (!reportState) {
+            reportButton.setAttribute('aria-expanded', visitMemoryState.reportOpenFor === visitId ? 'true' : 'false');
+        }
         reportButton.addEventListener('click', function () {
             visitMemoryState.reportOpenFor = visitMemoryState.reportOpenFor === visitId ? '' : visitId;
-            renderVisitHistory();
+            visitMemoryState.entering = true;
+            renderVisitReports();
         });
-        actions.appendChild(detailsButton);
-        actions.appendChild(reportButton);
-        row.appendChild(label);
-        row.appendChild(actions);
-        li.appendChild(row);
+        return reportButton;
+    }
+
+    // 上一次举报的结果，和正填着的表单
+    function appendVisitReport(host, visitId) {
         const message = visitMemoryState.reportMessages.get(visitId);
         if (message) {
-            const status = createVisitElement('p', 'memory-visit-status', message.text);
+            const status = createVisitElement('p', 'memory-sheet-status memory-visit-report-result', message.text);
             status.classList.toggle('is-error', message.tone === 'error');
             status.classList.toggle('is-success', message.tone === 'success');
-            li.appendChild(status);
+            status.setAttribute('role', message.tone === 'error' ? 'alert' : 'status');
+            host.appendChild(status);
         }
-        if (visitMemoryState.reportOpenFor === visitId && !reportState) {
-            li.appendChild(renderVisitReportForm(visitId));
+        if (visitMemoryState.reportOpenFor === visitId && !visitMemoryState.reportStates.get(visitId)) {
+            host.appendChild(renderVisitReportForm(visitId));
         }
-        return li;
+    }
+
+    // 清单和「看一场」里都有举报：两处一起重画
+    function renderVisitReports() {
+        const entering = visitMemoryState.entering;
+        renderVisitHistory();
+        visitMemoryState.entering = entering;
+        renderVisitDetails();
+        visitMemoryState.entering = false;
+        const form = document.querySelector('#memory-visit-panel .memory-visit-report');
+        if (entering && form) form.scrollIntoView({ block: 'nearest' });
+    }
+
+    function closeVisitReport(visitId) {
+        visitMemoryState.reportOpenFor = '';
+        renderVisitReports();
+        focusMemorySheet(document.getElementById('memory-visit-panel'), 'visit:' + visitId + ':report');
     }
 
     function renderVisitReportForm(visitId) {
-        const form = createVisitElement('form', 'memory-visit-report-form');
-        const reasonLabel = createVisitElement('label', 'memory-visit-field');
-        reasonLabel.appendChild(createVisitElement('span', '', visitText('reportReason', '举报原因')));
-        const reason = document.createElement('select');
-        VISIT_REPORT_REASONS.forEach(function (value) {
-            const option = createVisitElement('option', '', visitText('reportReasons.' + value, value));
-            option.value = value;
-            reason.appendChild(option);
-        });
-        reasonLabel.appendChild(reason);
-        const noteLabel = createVisitElement('label', 'memory-visit-field');
-        noteLabel.appendChild(createVisitElement('span', '', visitText('reportNote', '补充说明（可选）')));
-        const note = document.createElement('textarea');
-        note.maxLength = VISIT_REPORT_NOTE_MAX_CHARS;
-        note.rows = 3;
-        noteLabel.appendChild(note);
-        const includeLabel = createVisitElement('label', 'memory-visit-check');
-        const include = document.createElement('input');
-        include.type = 'checkbox';
-        include.checked = true;
-        includeLabel.appendChild(include);
-        includeLabel.appendChild(createVisitElement('span', '',
-            visitText('reportIncludeTranscript', '请服务器参考这一场已保存的双方转录')));
+        const form = createVisitElement('form', 'memory-sheet-open memory-visit-report');
+        form.classList.toggle('is-entering', visitMemoryState.entering);
         const draft = visitMemoryState.reportDrafts.get(visitId);
-        if (draft) {
-            if (VISIT_REPORT_REASONS.indexOf(draft.reason) !== -1) reason.value = draft.reason;
-            note.value = draft.note;
-            include.checked = draft.include_transcript;
-        }
         const saveDraft = function () {
             visitMemoryState.reportDrafts.set(visitId, {
-                reason: reason.value,
+                reason: reason.getValue(),
                 note: note.value,
-                include_transcript: include.checked
+                include_transcript: include.input.checked
             });
         };
-        reason.addEventListener('change', saveDraft);
-        note.addEventListener('input', saveDraft);
-        include.addEventListener('change', saveDraft);
-        const actions = createVisitElement('div', 'memory-visit-confirm-actions');
-        const cancel = createVisitElement('button', 'memory-visit-button', visitText('cancel', '取消'));
-        cancel.type = 'button';
-        cancel.addEventListener('click', function () {
-            visitMemoryState.reportOpenFor = '';
-            visitMemoryState.reportDrafts.delete(visitId);
-            renderVisitHistory();
+        const reasonText = visitText('reportReason', '举报原因');
+        const reason = window.NekoUI.createSelect({
+            options: VISIT_REPORT_REASONS.map(function (value) {
+                return { value: value, label: visitText('reportReasons.' + value, value) };
+            }),
+            value: draft && VISIT_REPORT_REASONS.indexOf(draft.reason) !== -1 ? draft.reason : VISIT_REPORT_REASONS[0],
+            ariaLabel: reasonText,
+            onChange: saveDraft
         });
-        const submit = createVisitElement('button', 'memory-visit-button memory-visit-danger', visitText('reportSubmit', '提交举报'));
+        reason.element.dataset.sheetFocus = 'report-reason';
+        form.appendChild(createVisitElement('span', 'memory-visit-report-label', reasonText));
+        form.appendChild(reason.element);
+        const noteText = visitText('reportNote', '补充说明（可选）');
+        const note = window.NekoUI.createTextArea({
+            rows: 2,
+            maxLength: VISIT_REPORT_NOTE_MAX_CHARS,
+            value: draft ? draft.note : '',
+            ariaLabel: noteText,
+            onInput: saveDraft
+        }).input;
+        note.dataset.sheetFocus = 'report-note';
+        form.appendChild(createVisitElement('span', 'memory-visit-report-label is-top', noteText));
+        form.appendChild(note);
+        const include = window.NekoUI.createCheck({
+            title: visitText('reportIncludeTranscript', '把这一场双方存下的对话交给服务器参考'),
+            checked: draft ? draft.include_transcript : true,
+            onChange: saveDraft
+        });
+        include.input.dataset.sheetFocus = 'report-include';
+        form.appendChild(include.element);
+        const actions = createVisitElement('div', 'memory-sheet-acts');
+        const cancel = memorySheetButton('ghost', visitText('cancel', '取消'), 'report-cancel', function () {
+            visitMemoryState.reportDrafts.delete(visitId);
+            closeVisitReport(visitId);
+        });
+        const submit = memorySheetButton('primary', visitText('reportSubmit', '提交举报'), 'report-submit');
         submit.type = 'submit';
-        submit.disabled = visitMemoryState.reportInFlight.has(visitId);
+        // 正在提交：不用 disabled，焦点还停在这一颗上；再点一下由 submitVisitReport 挡住
+        submit.setAttribute('aria-busy', visitMemoryState.reportInFlight.has(visitId) ? 'true' : 'false');
         actions.appendChild(cancel);
         actions.appendChild(submit);
-        form.appendChild(reasonLabel);
-        form.appendChild(noteLabel);
-        form.appendChild(includeLabel);
         form.appendChild(actions);
         form.addEventListener('submit', function (event) {
             event.preventDefault();
-            submit.disabled = true;
+            submit.setAttribute('aria-busy', 'true');
             saveDraft();
-            submitVisitReport(visitId, {
-                reason: reason.value,
-                note: note.value,
-                include_transcript: include.checked
-            });
+            submitVisitReport(visitId, visitMemoryState.reportDrafts.get(visitId));
         });
         return form;
     }
@@ -952,71 +1440,85 @@
         } finally {
             visitMemoryState.reportInFlight.delete(visitId);
         }
+        // 等结果的时候又点开了别的一场：那一场的表单不动
+        const closeForm = function () {
+            if (visitMemoryState.reportOpenFor === visitId) visitMemoryState.reportOpenFor = '';
+        };
         const code = visitResultCode(result);
         if (result && result.status === 202 && result.payload.queued === true) {
             // 202 {queued:true} 不是错误：举报已进本机待提交队列，后台与下次启动会重试
             visitMemoryState.reportStates.set(visitId, 'queued');
             visitMemoryState.reportMessages.set(visitId, {
-                text: visitText('reportQueued', '举报已记录，网络恢复后自动提交。'),
+                text: visitText('reportQueued', '举报已记录，网络恢复后自动提交'),
                 tone: 'success'
             });
-            visitMemoryState.reportOpenFor = '';
+            closeForm();
             visitMemoryState.reportDrafts.delete(visitId);
         } else if (result && result.status === 200 && result.payload.ok === true) {
             visitMemoryState.reportStates.set(visitId, 'sent');
-            visitMemoryState.reportMessages.set(visitId, { text: visitText('reportSent', '举报已提交。'), tone: 'success' });
-            visitMemoryState.reportOpenFor = '';
+            visitMemoryState.reportMessages.set(visitId, { text: visitText('reportSent', '举报已提交'), tone: 'success' });
+            closeForm();
             visitMemoryState.reportDrafts.delete(visitId);
         } else if (code === 'VISIT_LOGIN_REQUIRED' && result.payload.queued === true) {
             // 举报已进本机队列，只是登录失效传不上去：按已排队显示，原账号登录后由后台接着提交
             visitMemoryState.reportStates.set(visitId, 'queued');
             visitMemoryState.reportMessages.set(visitId, {
-                text: visitText('reportQueuedLogin', '举报已记录；重新登录社区账号后会自动提交。'),
+                text: visitText('reportQueuedLogin', '举报已记录；重新登录社区账号后会自动提交'),
                 tone: 'success'
             });
-            visitMemoryState.reportOpenFor = '';
+            closeForm();
             visitMemoryState.reportDrafts.delete(visitId);
         } else if (code === 'already_queued') {
             visitMemoryState.reportStates.set(visitId, 'queued');
             visitMemoryState.reportMessages.set(visitId, {
-                text: visitText('reportAlreadyQueued', '这一场的举报已经在排队，网络恢复后自动提交。'),
+                text: visitText('reportAlreadyQueued', '这一场的举报已经在排队，网络恢复后自动提交'),
                 tone: 'success'
             });
-            visitMemoryState.reportOpenFor = '';
+            closeForm();
             visitMemoryState.reportDrafts.delete(visitId);
         } else if (code === 'report_persist_failed') {
             visitMemoryState.reportMessages.set(visitId, {
-                text: visitText('reportPersistFailed', '举报没能保存到本机，请重试。'),
+                text: visitText('reportPersistFailed', '举报没能保存到本机，请重试'),
                 tone: 'error'
             });
         } else {
             visitMemoryState.reportMessages.set(visitId, { text: visitErrorText(result), tone: 'error' });
         }
-        renderVisitHistory();
+        const active = document.activeElement;
+        const filling = Boolean(active && active.closest('.memory-visit-report'));
+        renderVisitReports();
+        // 表单收起来了：焦点给这一场的那一行；正看着这一场时给「回到清单」
+        if (filling && !document.querySelector('#memory-visit-panel .memory-visit-report')
+            && !focusMemorySheet(document.getElementById('memory-visit-panel'), 'visit:' + visitId)) {
+            document.getElementById('memory-visit-details-back').focus({ preventScroll: true });
+        }
     }
 
-    // ── 查看详情：点开某一场才调 GET /api/visit/details/{visit_id}，转录按 next_cursor 翻页 ──
+    // ── 看一场的对话：点开某一场才调 GET /api/visit/details/{visit_id}，按 next_cursor 翻页 ──
 
     function openVisitDetails(visitId) {
-        const main = document.getElementById('memory-visit-main');
-        const view = document.getElementById('memory-visit-details');
-        if (!main || !view) return;
-        visitMemoryState.details = { visitId: visitId, cursors: [''], page: 0, nextCursor: '', data: null, phase: 'loading', error: '' };
-        main.hidden = true;
-        view.hidden = false;
-        renderVisitDetails();
+        if (!visitSheet) return;
+        const item = visitMemoryState.history.find(function (listed) { return listed.visit_id === visitId; }) || {};
+        visitMemoryState.details = {
+            visitId: visitId, item: item, cursors: [''], page: 0, nextCursor: '', data: null, phase: 'loading', error: ''
+        };
+        visitSheet.show('session', 'sessions');
+        visitSheet.scroller('session').scrollTop = 0;
+        renderVisitHistory();
         const back = document.getElementById('memory-visit-details-back');
         if (back) back.focus({ preventScroll: true });
         loadVisitDetailsPage();
     }
 
-    function closeVisitDetails() {
+    // 回到清单：滚到的地方还在，焦点回到刚才点开的那一场
+    function closeVisitDetails(returnFocus) {
+        const details = visitMemoryState.details;
         visitMemoryState.details = null;
         visitMemoryState.detailsRequestId++;
-        const main = document.getElementById('memory-visit-main');
-        const view = document.getElementById('memory-visit-details');
-        if (main) main.hidden = false;
-        if (view) view.hidden = true;
+        if (!details || !visitSheet) return;
+        if (visitSheet.page() === 'session') visitSheet.show('sessions');
+        renderVisitHistory();
+        if (returnFocus) focusMemorySheet(visitSheet.scroller('sessions'), 'visit:' + details.visitId);
     }
 
     async function loadVisitDetailsPage() {
@@ -1047,6 +1549,7 @@
             details.error = visitErrorText(result);
         }
         renderVisitDetails();
+        if (visitSheet && visitSheet.page() === 'session') visitSheet.scroller('session').scrollTop = 0;
     }
 
     function stepVisitDetailsPage(delta) {
@@ -1060,10 +1563,12 @@
             if (details.page <= 0) return;
             details.page -= 1;
         }
-        loadVisitDetailsPage();
+        return loadVisitDetailsPage();
     }
 
-    function visitSpeakerLabel(uploaderRole, from, requesterRole) {
+    // 谁说的。本机这边是哪一位猫娘，接口没有给（场次是按社区账号记的，不分角色），只能写「我方猫娘」；
+    // 对方那边的人写接口给的名字
+    function visitSpeaker(uploaderRole, from, requesterRole, peerName) {
         const otherRole = uploaderRole === 'host' ? 'guest' : 'host';
         let side = '';
         let kind = '';
@@ -1071,111 +1576,151 @@
         if (from === 'own_human') { side = uploaderRole; kind = 'human'; }
         if (from === 'peer_cat') { side = otherRole; kind = 'cat'; }
         if (from === 'peer_human') { side = otherRole; kind = 'human'; }
-        if (!side) return visitText('speakerUnknown', '未知');
+        if (!side) return { label: visitText('speakerUnknown', '未知'), mine: false, cat: false };
         const mine = side === requesterRole;
         if (kind === 'cat') {
-            return mine ? visitText('speakerOwnCat', '我方猫娘') : visitText('speakerPeerCat', '对方猫娘');
+            return { label: mine ? visitText('speakerOwnCat', '我方猫娘') : visitText('speakerPeerCat', '对方猫娘'), mine: mine, cat: true };
         }
-        return mine ? visitText('speakerOwnHuman', '我') : visitText('speakerPeerHuman', '对方');
+        return {
+            label: mine ? visitText('speakerOwnHuman', '我') : peerName || visitText('speakerPeerHuman', '对方'),
+            mine: mine,
+            cat: false
+        };
     }
 
-    function renderVisitTranscriptHalf(half, uploaderRole, requesterRole, versionLabel) {
-        const row = createVisitElement('div', 'memory-visit-line-text');
-        if (versionLabel) row.appendChild(createVisitElement('span', 'memory-visit-line-version', versionLabel));
-        row.appendChild(createVisitElement('span', 'memory-visit-line-speaker',
-            visitSpeakerLabel(uploaderRole, half.from, requesterRole)));
-        row.appendChild(createVisitElement('span', 'memory-visit-line-body', typeof half.text === 'string' ? half.text : ''));
-        if (half.truncated === true) {
-            row.appendChild(createVisitElement('span', 'memory-visit-line-flag', visitText('truncated', '（被截断）')));
-        }
-        return row;
+    function renderVisitTranscriptHalf(half, tag, className) {
+        const body = createVisitElement(tag, className);
+        body.appendChild(createVisitElement('span', 'memory-visit-line-body', typeof half.text === 'string' ? half.text : ''));
+        return body;
     }
 
-    function renderVisitTranscriptLine(line, requesterRole) {
-        const li = createVisitElement('li', 'memory-visit-line');
+    // 一句一行：左边是谁说的，右边是话，猫娘的话用手写体。两边记的不一样、只有一边有记录、被截断，写在话下面
+    function renderVisitTranscriptLine(line, requesterRole, peerName) {
         const peerRole = requesterRole === 'host' ? 'guest' : 'host';
         const mine = line[requesterRole] && typeof line[requesterRole] === 'object' ? line[requesterRole] : null;
         const theirs = line[peerRole] && typeof line[peerRole] === 'object' ? line[peerRole] : null;
-        if (line.status === 'differ' && mine && theirs) {
-            li.classList.add('is-differ');
-            li.appendChild(createVisitElement('span', 'memory-visit-line-flag', visitText('statusDiffer', '双方记录不一致')));
-            li.appendChild(renderVisitTranscriptHalf(mine, requesterRole, requesterRole, visitText('versionMine', '我方记录')));
-            li.appendChild(renderVisitTranscriptHalf(theirs, peerRole, requesterRole, visitText('versionPeer', '对方记录')));
-            return li;
-        }
         const half = mine || theirs;
         if (!half) return null;
-        li.appendChild(renderVisitTranscriptHalf(half, mine ? requesterRole : peerRole, requesterRole, ''));
+        const speaker = visitSpeaker(mine ? requesterRole : peerRole, half.from, requesterRole, peerName);
+        const li = createVisitElement('li', 'memory-visit-line');
+        li.classList.toggle('is-ours', speaker.mine);
+        const who = createVisitElement('span', 'memory-visit-line-speaker', speaker.label);
+        window.NekoUI.attachMarquee(who, li);
+        li.appendChild(who);
+        const said = createVisitElement('div');
+        said.appendChild(renderVisitTranscriptHalf(half, 'p', speaker.cat ? 'nk-voice' : ''));
+        const marks = [];
         if (line.status === 'only_host' || line.status === 'only_guest') {
-            li.appendChild(createVisitElement('span', 'memory-visit-line-flag', line.status === 'only_' + requesterRole
+            marks.push(line.status === 'only_' + requesterRole
                 ? visitText('statusOnlyMine', '仅我方有记录')
-                : visitText('statusOnlyPeer', '仅对方有记录')));
+                : visitText('statusOnlyPeer', '仅对方有记录'));
         }
+        if (half.truncated === true) marks.push(visitText('truncated', '被截断'));
+        if (marks.length) {
+            const mark = createVisitElement('p', 'memory-visit-mark');
+            mark.appendChild(createVisitElement('span', 'memory-visit-line-flag', marks.join(' · ')));
+            said.appendChild(mark);
+        }
+        if (line.status === 'differ' && mine && theirs) {
+            const other = visitSpeaker(peerRole, theirs.from, requesterRole, peerName);
+            const mark = createVisitElement('p', 'memory-visit-mark is-differ');
+            const text = createVisitElement('span');
+            text.appendChild(createVisitElement('b', 'memory-visit-line-flag', visitText('statusDiffer', '双方记录不一致')));
+            // 两边连是谁说的都对不上时，把对方那边记的说话人也写出来
+            text.appendChild(createVisitElement('span', 'memory-visit-line-version',
+                [visitText('versionPeer', '对方那边记的是'), other.label === speaker.label ? '' : other.label].filter(Boolean).join(' · ')));
+            text.appendChild(renderVisitTranscriptHalf(theirs, 'q', ''));
+            if (theirs.truncated === true) {
+                text.appendChild(createVisitElement('span', 'memory-visit-line-version', visitText('truncated', '被截断')));
+            }
+            mark.appendChild(text);
+            said.appendChild(mark);
+        }
+        li.appendChild(said);
         return li;
     }
 
-    function appendVisitSummaryRow(list, term, value) {
-        list.appendChild(createVisitElement('dt', '', term));
-        list.appendChild(createVisitElement('dd', '', value));
+    function renderVisitDetailsHead(details) {
+        const name = visitHistoryName(details.item);
+        const role = details.item.role || (details.data && details.data.requester_role);
+        setElementText('memory-visit-details-title', role === 'guest'
+            ? visitText('sessionVisited', '去{{name}}家做客', { name: name })
+            : visitText('sessionHosted', '{{name}}来做客', { name: name }));
+        const report = document.getElementById('memory-visit-details-report');
+        report.textContent = '';
+        report.appendChild(renderVisitReportButton(details.visitId, 'visit:' + details.visitId + ':report'));
+        const summary = document.getElementById('memory-visit-details-summary');
+        summary.textContent = '';
+        const data = details.data;
+        const started = formatVisitDateTime(data ? data.started_at : details.item.started_at);
+        if (started) summary.appendChild(createVisitElement('span', '', started));
+        if (!data) return;
+        const duration = visitCount(data.duration_s);
+        summary.appendChild(createVisitElement('span', '', visitText('detailsDurationValue', '聊了 {{minutes}} 分 {{seconds}} 秒',
+            { minutes: Math.floor(duration / 60), seconds: duration % 60 })));
+        summary.appendChild(createVisitElement('span', '', visitText('detailsFreeMinutes', '扣掉 {{count}} 分钟免费时长',
+            { count: visitCount(data.free_minutes_deducted) })));
+        const usage = data.usage && typeof data.usage === 'object' ? data.usage : null;
+        if (!usage) {
+            summary.appendChild(createVisitElement('span', '', visitText('detailsUsagePending', '用量等本机记录上传后才看得到')));
+            return;
+        }
+        // 语音次数写出来，文字的读入、写出这些细数收进提示
+        const voice = createVisitElement('span', '', visitText('detailsVoice', '语音 {{count}} 次', { count: visitCount(usage.tts_requests) }));
+        voice.title = visitText('detailsUsageValue', '文字读入 {{input}}、写出 {{output}}，语音 {{tts}} 次（{{chars}} 字）', {
+            input: visitCount(usage.llm_input_tokens),
+            output: visitCount(usage.llm_output_tokens),
+            tts: visitCount(usage.tts_requests),
+            chars: visitCount(usage.tts_chars)
+        });
+        summary.appendChild(voice);
     }
 
     function renderVisitDetails() {
         const details = visitMemoryState.details;
-        const summary = document.getElementById('memory-visit-details-summary');
         const lines = document.getElementById('memory-visit-details-lines');
+        const form = document.getElementById('memory-visit-details-form');
         const prev = document.getElementById('memory-visit-details-prev');
         const next = document.getElementById('memory-visit-details-next');
         const page = document.getElementById('memory-visit-details-page');
-        if (!details || !summary || !lines || !prev || !next || !page) return;
-        summary.textContent = '';
-        lines.textContent = '';
-        if (details.phase === 'loading') {
-            setVisitStatus('memory-visit-details-status', visitText('loading', '加载中…'));
-        } else if (details.phase === 'error') {
-            setVisitStatus('memory-visit-details-status', details.error, 'error');
-        } else {
-            setVisitStatus('memory-visit-details-status', '');
-        }
-        const data = details.data;
-        if (data) {
-            const started = formatVisitDateTime(data.started_at);
-            if (started) appendVisitSummaryRow(summary, visitText('detailsStarted', '开始时间'), started);
-            const duration = visitCount(data.duration_s);
-            appendVisitSummaryRow(summary, visitText('detailsDuration', '时长'),
-                visitText('detailsDurationValue', '{{minutes}} 分 {{seconds}} 秒',
-                    { minutes: Math.floor(duration / 60), seconds: duration % 60 }));
-            appendVisitSummaryRow(summary, visitText('detailsFreeMinutes', '扣减的免费分钟'),
-                String(visitCount(data.free_minutes_deducted)));
-            const usage = data.usage && typeof data.usage === 'object' ? data.usage : null;
-            appendVisitSummaryRow(summary, visitText('detailsUsage', '用量'), usage
-                ? visitText('detailsUsageValue', '输入 {{input}} / 输出 {{output}} tokens，语音 {{tts}} 次（{{chars}} 字）', {
-                    input: visitCount(usage.llm_input_tokens),
-                    output: visitCount(usage.llm_output_tokens),
-                    tts: visitCount(usage.tts_requests),
-                    chars: visitCount(usage.tts_chars)
-                })
-                : visitText('detailsUsagePending', '用量待本机记录上传后可见。'));
-            const requesterRole = data.requester_role === 'guest' ? 'guest' : 'host';
-            let rendered = 0;
-            (Array.isArray(data.lines) ? data.lines : []).forEach(function (line) {
-                if (!line || typeof line !== 'object') return;
-                const li = renderVisitTranscriptLine(line, requesterRole);
-                if (li) {
-                    lines.appendChild(li);
-                    rendered += 1;
-                }
-            });
-            if (!rendered) {
-                lines.appendChild(createVisitElement('li', 'memory-visit-empty', visitText('detailsTranscriptEmpty', '这一页没有转录。')));
+        if (!details || !lines || !form || !prev || !next || !page) return;
+        repaintMemorySheet(document.getElementById('memory-visit-details-title').closest('.memory-sheet-head'), function () {
+            renderVisitDetailsHead(details);
+        });
+        repaintMemorySheet(lines.parentElement, function () {
+            if (details.phase === 'loading') {
+                setVisitStatus('memory-visit-details-status', visitText('loading', '加载中…'));
+            } else if (details.phase === 'error') {
+                setVisitStatus('memory-visit-details-status', details.error, 'error');
+            } else {
+                setVisitStatus('memory-visit-details-status', '');
             }
-        }
-        prev.hidden = details.page <= 0;
-        next.hidden = !details.nextCursor;
-        prev.disabled = details.phase === 'loading';
-        next.disabled = details.phase === 'loading';
-        page.textContent = (details.page > 0 || details.nextCursor)
-            ? visitText('detailsPage', '第 {{page}} 页', { page: details.page + 1 })
-            : '';
+            document.getElementById('memory-visit-details-retry').hidden = details.phase !== 'error';
+            form.textContent = '';
+            appendVisitReport(form, details.visitId);
+            lines.textContent = '';
+            const data = details.data;
+            if (data) {
+                const requesterRole = data.requester_role === 'guest' ? 'guest' : 'host';
+                const peerName = typeof details.item.peer_display_name === 'string' ? details.item.peer_display_name.trim() : '';
+                (Array.isArray(data.lines) ? data.lines : []).forEach(function (line) {
+                    if (!line || typeof line !== 'object') return;
+                    const li = renderVisitTranscriptLine(line, requesterRole, peerName);
+                    if (li) lines.appendChild(li);
+                });
+                if (!lines.childElementCount) {
+                    lines.appendChild(createVisitElement('li', 'memory-sheet-hint',
+                        visitText('detailsTranscriptEmpty', '这一页没有对话')));
+                }
+            }
+            const paged = details.page > 0 || Boolean(details.nextCursor);
+            document.getElementById('memory-visit-details-pager').hidden = !paged;
+            prev.hidden = details.page <= 0;
+            next.hidden = !details.nextCursor;
+            prev.disabled = details.phase === 'loading';
+            next.disabled = details.phase === 'loading';
+            page.textContent = paged ? visitText('detailsPage', '第 {{page}} 页', { page: details.page + 1 }) : '';
+        });
     }
 
     // ── 面板生命周期 ──
@@ -1189,49 +1734,84 @@
         }
     }
 
+    function refreshVisitMemory() {
+        loadVisitPeers();
+        loadVisitHistory(false);
+    }
+
     function openVisitMemoryPanel() {
         closeVisitDetails();
         closeVisitConfirm();
+        visitMemoryState.openPeer = null;
+        if (visitSheet) visitSheet.reset();
+        showVisitDiscardEntry(false);
         setVisitStatus('memory-visit-status', '');
         loadVisitPeers();
         loadVisitHistory(false);
     }
 
     function renderVisitMemoryPanel() {
-        renderVisitPeers();
+        renderVisitConfirmPlaces();
         renderVisitHistory();
-        renderVisitConfirm();
         if (visitMemoryState.details) renderVisitDetails();
     }
 
     function initVisitMemoryPanel() {
+        const panel = document.getElementById('memory-visit-panel');
+        if (!panel || !window.NekoUI) return;
         const bind = function (id, handler) {
             const el = document.getElementById(id);
             if (el) el.addEventListener('click', handler);
         };
-        bind('memory-visit-refresh', function () {
-            loadVisitPeers();
-            loadVisitHistory(false);
+        visitSheet = initMemorySheet('visit', {
+            onToc: function (page) {
+                // 「每场记录」记得自己正看着哪一场：从别的页回来还是那一场，已经在看的时候再点才回到清单
+                if (page === 'sessions' && visitMemoryState.details) {
+                    if (visitSheet.page() === 'session') closeVisitDetails();
+                    else visitSheet.show('session', 'sessions');
+                    return;
+                }
+                visitSheet.show(page);
+            },
+            // 一次只收一层：正等确认的、正填着的举报（写了的字还留着），都没有才轮到关窗
+            onEscape: function () {
+                if (visitMemoryState.pendingAction) {
+                    closeVisitConfirm(true);
+                    return true;
+                }
+                if (visitMemoryState.reportOpenFor && /^sessions?$/.test(visitSheet.page())) {
+                    closeVisitReport(visitMemoryState.reportOpenFor);
+                    return true;
+                }
+                return false;
+            }
+        });
+        panel.querySelectorAll('[data-visit-refresh]').forEach(function (button) {
+            button.addEventListener('click', refreshVisitMemory);
         });
         bind('memory-visit-forget-all', requestVisitForgetAll);
         bind('memory-visit-discard-unreadable', requestVisitDiscardUnreadable);
-        bind('memory-visit-confirm-cancel', closeVisitConfirm);
-        bind('memory-visit-confirm-ok', function () {
-            confirmVisitAction();
-        });
-        bind('memory-visit-history-more', function () {
-            loadVisitHistory(true);
+        bind('memory-visit-history-more', async function () {
+            const before = visitMemoryState.history.length;
+            await loadVisitHistory(true);
+            // 这一颗在加载时不能点，焦点掉了：接到新出来的第一场上
+            const added = visitMemoryState.history[before];
+            if (added && document.activeElement === document.body) focusMemorySheet(panel, 'visit:' + added.visit_id);
         });
         bind('memory-visit-details-back', function () {
-            closeVisitDetails();
-            const panel = document.getElementById('memory-visit-panel');
-            if (panel) panel.focus({ preventScroll: true });
+            closeVisitDetails(true);
         });
+        bind('memory-visit-details-retry', loadVisitDetailsPage);
+        const turnPage = async function (delta) {
+            await stepVisitDetailsPage(delta);
+            // 翻页的两颗在加载时不能点，焦点掉了：落到这一页的开头，接着往下读
+            if (document.activeElement === document.body) visitSheet.scroller('session').focus({ preventScroll: true });
+        };
         bind('memory-visit-details-prev', function () {
-            stepVisitDetailsPage(-1);
+            turnPage(-1);
         });
         bind('memory-visit-details-next', function () {
-            stepVisitDetailsPage(1);
+            turnPage(1);
         });
         syncVisitMemoryTrigger();
     }
@@ -1999,19 +2579,42 @@
         select.value = target;
         select.disabled = repetitionInsightsBusy || memoryStorageLimited
             || !!window._memoryImportInProgress || !entries.length;
+        syncRepetitionInsightsSelects();
+    }
+
+    // 读值、改值、能不能点都还认藏着的原生下拉；界面上的是样式库的下拉，在那里选了就改原生的值、发 change
+    function wearRepetitionInsightsSelect(host) {
+        const native = document.getElementById(host.dataset.insightsSelect);
+        const worn = window.NekoUI.createSelect({
+            options: [],
+            value: native.value,
+            ariaLabelKey: REPETITION_INSIGHTS_SELECT_LABELS[native.id],
+            onChange: function (value) {
+                native.value = value;
+                native.dispatchEvent(new Event('change', { bubbles: true }));
+            }
+        });
+        host.appendChild(worn.element);
+        repetitionInsightsSelects.set(native, { worn: worn, signature: '' });
+    }
+
+    // 原生的变了（选项、文字、值、能不能点），抄给界面上的那一个
+    function syncRepetitionInsightsSelects() {
+        repetitionInsightsSelects.forEach(function (entry, native) {
+            const options = Array.from(native.options).map(function (option) {
+                return { value: option.value, label: option.textContent };
+            });
+            const signature = JSON.stringify(options);
+            if (signature !== entry.signature) {
+                entry.signature = signature;
+                entry.worn.setOptions(options);
+            }
+            if (entry.worn.getValue() !== native.value) entry.worn.setValue(native.value);
+            entry.worn.setDisabled(native.disabled);
+        });
     }
 
     function syncRepetitionInsightsControls() {
-        const character = document.getElementById('memory-insights-character');
-        if (character) {
-            const target = repetitionInsightsTarget();
-            character.textContent = target || translate(
-                'memory.repetitionInsightsNoCharacter',
-                'No character selected'
-            );
-            character.title = target;
-        }
-        syncRepetitionInsightsCharacterSelect();
         loadRepetitionInsightCharacters();
         const analyze = document.getElementById('memory-insights-analyze');
         const clear = document.getElementById('memory-insights-clear');
@@ -2031,9 +2634,24 @@
         // run while an import is replacing the very files they touch.
         const ready = !memoryStorageLimited && !window._memoryImportInProgress
             && !!repetitionInsightsTarget();
-        if (analyze) analyze.disabled = repetitionInsightsBusy || !ready;
+        const asked = Boolean(repetitionInsightsReport);
+        if (analyze) {
+            // 检查过一次就不再是这一屏最要紧的那一颗：换成次按钮「重新检查」
+            const label = analyze.querySelector('span');
+            const key = asked ? 'memory.repetitionInsightsAnalyzeAgain' : 'memory.repetitionInsightsAnalyze';
+            label.setAttribute('data-i18n', key);
+            label.textContent = translate(key, asked ? 'Check again' : 'Check');
+            analyze.classList.toggle('nk-btn--primary', !asked);
+            analyze.classList.toggle('nk-btn--secondary', asked);
+            analyze.classList.toggle('nk-btn--sm', asked);
+            analyze.setAttribute('aria-busy', repetitionInsightsBusy ? 'true' : 'false');
+            analyze.disabled = repetitionInsightsBusy || !ready;
+        }
         if (clear) clear.disabled = repetitionInsightsBusy || !repetitionInsightsReport;
         if (exportButton) exportButton.disabled = repetitionInsightsBusy || !repetitionInsightsReport;
+        [clear, exportButton].forEach(function (button) {
+            if (button) button.hidden = !asked;
+        });
         if (resetEffects) {
             resetEffects.disabled = repetitionInsightsBusy || !ready;
         }
@@ -2048,6 +2666,13 @@
             // everything around it is disabled.
             if (control) control.disabled = repetitionInsightsBusy || !ready;
         });
+        // 没挑过语言、也还没有结果时跟着界面语言。首次打开时 localechange 可能比监听挂上得早，这里再对一次
+        const language = document.getElementById('memory-insights-language');
+        if (language && !repetitionInsightsLanguageTouched && !asked && !repetitionInsightsBusy) {
+            language.value = repetitionInsightLanguageFromLocale();
+        }
+        syncRepetitionInsightsCharacterSelect();
+        renderRepetitionInsightsInvite();
         notifyHabitualPhrasePanel(false);
     }
 
@@ -2065,15 +2690,26 @@
     }
 
     function setRepetitionInsightsBusy(busy) {
+        const panel = document.getElementById('memory-insights-panel');
+        const active = document.activeElement;
+        if (busy && !repetitionInsightsBusy && panel && active !== panel && panel.contains(active)) {
+            repetitionInsightsHeldFocus = active;
+        }
         repetitionInsightsBusy = !!busy;
         syncRepetitionInsightsControls();
+        const held = repetitionInsightsHeldFocus;
+        if (!held) return;
+        if (busy) {
+            // 停着焦点的那一样禁用了：先挪到面板自己身上，Esc 和 Tab 还归这个窗
+            if (held.disabled) panel.focus({ preventScroll: true });
+            return;
+        }
+        repetitionInsightsHeldFocus = null;
+        if (document.activeElement === panel && !held.disabled) held.focus({ preventScroll: true });
     }
 
     function appendRepetitionInsightsEmptyState(container, key, fallback) {
-        const empty = document.createElement('p');
-        empty.className = 'memory-insights-description';
-        empty.textContent = translate(key, fallback);
-        container.appendChild(empty);
+        container.appendChild(memorySheetElement('p', 'memory-sheet-hint', translate(key, fallback)));
     }
 
     function exportableRepetitionInsightCandidates() {
@@ -2113,17 +2749,13 @@
 
     function appendRepetitionEffectMetric(container, value, key, fallback, options) {
         const settings = options || {};
-        const metric = document.createElement('div');
-        metric.className = 'memory-insights-effect-metric';
+        const metric = memorySheetElement('div', 'memory-insights-effect-metric');
         if (settings.highlight) metric.classList.add('is-highlight');
         if (settings.warning) metric.classList.add('is-warning');
-        const number = document.createElement('strong');
-        number.textContent = settings.displayValue === undefined
+        metric.appendChild(memorySheetElement('dt', '', translate(key, fallback, settings.translationOptions || {})));
+        metric.appendChild(memorySheetElement('dd', '', settings.displayValue === undefined
             ? String(Number(value || 0))
-            : String(settings.displayValue);
-        const label = document.createElement('span');
-        label.textContent = translate(key, fallback, settings.translationOptions || {});
-        metric.append(number, label);
+            : settings.displayValue));
         container.appendChild(metric);
         return metric;
     }
@@ -2140,8 +2772,7 @@
         // backend answers with the day-scoped aggregate, which must not be
         // labelled "the latest N replies".
         const messageScoped = effects.scope_type === 'assistant_messages';
-        const title = document.createElement('h4');
-        title.className = 'memory-insights-section-title';
+        const title = memorySheetElement('h5', 'memory-insights-section-title');
         if (messageScoped) {
             const scopeLimit = Number(
                 effects.assistant_message_limit
@@ -2195,8 +2826,7 @@
             ? null
             : Math.round(reductionRatio * 100);
         const repetitionIncreased = reductionRatio !== null && reductionRatio < 0;
-        const summary = document.createElement('div');
-        summary.className = 'memory-insights-effect-summary';
+        const summary = memorySheetElement('dl', 'memory-insights-effect-summary');
         appendRepetitionEffectMetric(
             summary,
             reportSummary.candidate_count,
@@ -2237,9 +2867,32 @@
     }
 
     function renderRepetitionInsightsResults() {
+        const report = document.getElementById('memory-insights-report');
+        if (!report) return;
+        // 检查之前是她的一句话，检查之后换成结果
+        const asked = Boolean(repetitionInsightsReport);
+        report.hidden = !asked;
+        document.getElementById('memory-insights-language-help').hidden = asked;
+        renderRepetitionInsightsInvite();
+        setElementText('memory-insights-count', asked ? exportableRepetitionInsightCandidates().length || '' : '');
+        repaintMemorySheet(report.parentElement, renderRepetitionInsightsReport);
+    }
+
+    // 检查之前她说的那一句。打开窗、换角色、换语言都会走到这里：人和话都没变就不重画，小圆像不闪
+    function renderRepetitionInsightsInvite() {
+        const invite = document.getElementById('memory-insights-invite');
+        if (!invite) return;
+        const name = repetitionInsightsTarget();
+        const say = translate('memory.repetitionInsightsInvite', 'Press "Check" and see which lines I repeat too much');
+        const signature = repetitionInsightsReport ? '' : JSON.stringify([name, say]);
+        if (invite.dataset.said === signature) return;
+        invite.dataset.said = signature;
+        fillMemorySheetBlank(invite, signature ? { name: name, say: say } : null);
+    }
+
+    function renderRepetitionInsightsReport() {
         const results = document.getElementById('memory-insights-results');
         const visibleCount = document.getElementById('memory-insights-visible-count');
-        if (!results) return;
         results.textContent = '';
         if (visibleCount) visibleCount.textContent = '';
         renderRepetitionInsightsEffectiveness();
@@ -2255,13 +2908,11 @@
             return;
         }
         if (summary.content_truncated === true) {
-            const clipped = document.createElement('p');
-            clipped.className = 'memory-insights-scope-note';
-            clipped.textContent = translate(
+            appendRepetitionInsightsEmptyState(
+                results,
                 'memory.repetitionInsightsReplyClipped',
                 'One reply was too long to analyze in full; only its beginning was checked.'
             );
-            results.appendChild(clipped);
         }
         if (summary.messages_truncated === true) {
             // The local budget narrowed the window instead of failing; say so,
@@ -2271,17 +2922,14 @@
             // message that is itself over budget, which can be an interior
             // one, so four replies can analyze source lines [1, 3, 4]. The
             // count is honest; the ordering claim was not.
-            const trimmed = document.createElement('p');
-            trimmed.className = 'memory-insights-scope-note';
-            trimmed.textContent = translate(
+            results.appendChild(memorySheetElement('p', 'memory-sheet-hint', translate(
                 'memory.repetitionInsightsScopeTrimmed',
                 'These replies were long, so only {{analyzed}} of {{total}} fit the local analysis budget.',
                 {
                     analyzed: Number(summary.analyzed_message_count || 0),
                     total: Number(summary.assistant_message_count || 0)
                 }
-            );
-            results.appendChild(trimmed);
+            )));
         }
 
         // After the truncation note, so a narrowed window explains itself
@@ -2330,112 +2978,60 @@
             return;
         }
 
-        visibleCandidates.forEach(function (candidate) {
-            const card = document.createElement('article');
-            card.className = 'memory-insights-card';
-            const phrase = document.createElement('h4');
-            const phraseText = String(candidate.phrase || '');
-            phrase.textContent = phraseText;
+        const list = memorySheetElement('ul', 'memory-sheet-list memory-insights-found');
+        visibleCandidates.forEach(function (candidate, index) {
+            list.appendChild(renderRepetitionInsightRow(candidate, index));
+        });
+        results.appendChild(list);
+    }
 
-            const header = document.createElement('div');
-            header.className = 'memory-insights-card-header';
-            const badges = document.createElement('div');
-            badges.className = 'memory-insights-card-badges';
-
-            const meta = document.createElement('div');
-            meta.className = 'memory-insights-card-meta';
-            const occurrences = document.createElement('span');
-            occurrences.className = 'memory-insights-card-meta-item is-occurrences';
-            occurrences.textContent = translate(
-                'memory.repetitionInsightsOccurrences',
-                '{{count}} occurrences',
-                { count: Number(candidate.occurrence_count || 0) }
+    // 一条一行：说法（她的字体）、有没有规则管着、出现了多少、以前处理过几次、行尾的「隐藏」
+    function renderRepetitionInsightRow(candidate, index) {
+        const row = memorySheetElement('li', 'memory-sheet-item memory-insights-item');
+        const phrase = memorySheetElement('span', 'memory-sheet-phrase nk-voice', candidate.phrase || '');
+        window.NekoUI.attachMarquee(phrase, row);
+        row.appendChild(phrase);
+        const coveredBy = Array.isArray(candidate.covered_by_rule_ids)
+            ? candidate.covered_by_rule_ids.filter(Boolean)
+            : [];
+        const rules = memorySheetElement('span', 'memory-sheet-meta memory-insights-rules', coveredBy.length
+            ? translate('memory.repetitionInsightsFilterCovered', 'Covered')
+            : '');
+        if (coveredBy.length) {
+            rules.title = translate(
+                'memory.repetitionInsightsCoveredBy',
+                'Covered by rules: {{rules}}',
+                { rules: coveredBy.join(', ') }
             );
-            const messages = document.createElement('span');
-            messages.className = 'memory-insights-card-meta-item is-messages';
-            messages.textContent = translate(
-                'memory.repetitionInsightsMessages',
-                '{{count}} messages',
-                { count: Number(candidate.message_count || 0) }
-            );
-            const associations = repetitionInsightAssociations(candidate);
-            header.append(phrase, badges);
-            meta.append(occurrences, messages);
-
-            const coveredBy = Array.isArray(candidate.covered_by_rule_ids)
-                ? candidate.covered_by_rule_ids.filter(Boolean)
-                : [];
-            const rules = document.createElement('div');
-            rules.className = 'memory-insights-card-rules';
-            if (coveredBy.length) {
-                rules.textContent = translate(
-                    'memory.repetitionInsightsCoveredBy',
-                    'Covered by rules: {{rules}}',
-                    { rules: coveredBy.join(', ') }
-                );
-            }
-
-            let effectSummary = null;
-            if (associations.length) {
-                const totals = associations.reduce(function (accumulator, association) {
-                    accumulator.detected += Number(association.detected_count || 0);
-                    accumulator.regenerated += Number(association.regen_triggered_count || 0);
-                    accumulator.passed += Number(association.regen_guard_passed_count || 0);
-                    accumulator.blocked += Number(association.blocked_count || 0);
-                    return accumulator;
-                }, { detected: 0, regenerated: 0, passed: 0, blocked: 0 });
-                effectSummary = document.createElement('div');
-                effectSummary.className = 'memory-insights-card-effect';
-                const detectedMarker = '__NEKO_DETECTED__';
-                const passedMarker = '__NEKO_PASSED__';
-                const localizedEffect = translate(
-                    'memory.repetitionInsightsResidualEffect',
-                    'Past handling: detected {{detected}} · rewrites passed {{passed}}',
-                    Object.assign({}, totals, {
-                        detected: detectedMarker,
-                        passed: passedMarker
-                    })
-                );
-                localizedEffect.split(/(__NEKO_DETECTED__|__NEKO_PASSED__)/).forEach(function (part) {
-                    if (!part) return;
-                    if (part === detectedMarker || part === passedMarker) {
-                        const value = document.createElement('strong');
-                        value.className = part === detectedMarker
-                            ? 'memory-insights-card-effect-value is-detected'
-                            : 'memory-insights-card-effect-value is-passed';
-                        value.textContent = String(
-                            part === detectedMarker ? totals.detected : totals.passed
-                        );
-                        effectSummary.appendChild(value);
-                        return;
-                    }
-                    effectSummary.appendChild(document.createTextNode(part));
-                });
-            }
-
-            const ignore = document.createElement('button');
-            ignore.type = 'button';
-            ignore.className = 'memory-insights-card-ignore';
-            ignore.textContent = translate(
-                'memory.repetitionInsightsIgnore',
-                'Hide from this result'
-            );
-            ignore.addEventListener('click', function () {
+        }
+        row.appendChild(rules);
+        row.appendChild(memorySheetElement('span', 'memory-sheet-meta', [
+            translate('memory.repetitionInsightsOccurrences', '{{count}} occurrences',
+                { count: Number(candidate.occurrence_count || 0) }),
+            translate('memory.repetitionInsightsMessages', '{{count}} messages',
+                { count: Number(candidate.message_count || 0) })
+        ].join(' · ')));
+        const associations = repetitionInsightAssociations(candidate);
+        const handled = associations.reduce(function (sum, association) {
+            sum.detected += Number(association.detected_count || 0);
+            sum.passed += Number(association.regen_guard_passed_count || 0);
+            return sum;
+        }, { detected: 0, passed: 0 });
+        row.appendChild(memorySheetElement('span', 'memory-sheet-meta memory-insights-handled', associations.length
+            ? translate('memory.repetitionInsightsResidualEffect', 'Past handling: detected {{detected}} · rewrites passed {{passed}}', handled)
+            : ''));
+        const ignore = memorySheetButton(
+            'secondary',
+            translate('memory.repetitionInsightsIgnore', 'Hide from this result'),
+            'found:' + index,
+            function () {
                 repetitionInsightsIgnored.add(repetitionInsightCandidateKey(candidate));
                 renderRepetitionInsightsResults();
-            });
-            badges.appendChild(ignore);
-            const footer = document.createElement('div');
-            footer.className = 'memory-insights-card-footer';
-            footer.hidden = coveredBy.length === 0;
-            footer.appendChild(rules);
-
-            card.appendChild(header);
-            card.appendChild(meta);
-            if (effectSummary) card.appendChild(effectSummary);
-            card.appendChild(footer);
-            results.appendChild(card);
-        });
+            }
+        );
+        ignore.classList.add('memory-insights-ignore');
+        row.appendChild(ignore);
+        return row;
     }
 
     function resetRepetitionInsightsState() {
@@ -2586,11 +3182,18 @@
         // still be moving the very directory this would clear.
         if (memoryStorageLimited) return;
         if (!repetitionInsightsTarget() || repetitionInsightsBusy) return;
-        if (!window.confirm(translate(
-            'memory.repetitionInsightsResetConfirm',
-            'Clear this character\'s local anti-repeat effect statistics? Saved chat history and repetition candidates will not be deleted.'
-        ))) return;
         const targetCharacter = repetitionInsightsTarget();
+        const confirmed = await window.showConfirm(
+            translate(
+                'memory.repetitionInsightsResetConfirm',
+                'This character\'s anti-repeat statistics will be cleared. Saved replies and the expressions found this time are not deleted.'
+            ),
+            translate('memory.repetitionInsightsResetAsk', 'Clear the anti-repeat statistics?'),
+            { okText: translate('memory.repetitionInsightsResetEffects', 'Clear statistics'), danger: true }
+        );
+        // 问的这一会儿里角色、存储位置都可能变了：点头的是当时的那一位，变了就不清
+        if (!confirmed || memoryStorageLimited || window._memoryImportInProgress || repetitionInsightsBusy
+            || repetitionInsightsTarget() !== targetCharacter) return;
         const requestId = ++repetitionInsightsRequestId;
         setRepetitionInsightsBusy(true);
         try {
@@ -2658,7 +3261,8 @@
         }, {});
     }
 
-    function exportRepetitionInsights() {
+    async function exportRepetitionInsights() {
+        const report = repetitionInsightsReport;
         const candidates = exportableRepetitionInsightCandidates();
         if (!repetitionInsightsReport || !candidates.length) {
             setRepetitionInsightsStatus(
@@ -2667,10 +3271,16 @@
             );
             return;
         }
-        if (!window.confirm(translate(
-            'memory.repetitionInsightsExportWarning',
-            'This optional feedback file may contain private wording. Exporting it will not change future replies. Review it before sharing.'
-        ))) return;
+        const confirmed = await window.showConfirm(
+            translate(
+                'memory.repetitionInsightsExportWarning',
+                'This optional feedback file may contain private wording. Exporting it will not change future replies. Review it before sharing.'
+            ),
+            translate('memory.repetitionInsightsExportAsk', 'Export these results?'),
+            { okText: translate('memory.repetitionInsightsExport', 'Export') }
+        );
+        // 问的这一会儿里结果换了（换了角色、重新检查过）：点头的不是这一份，不导出
+        if (!confirmed || repetitionInsightsReport !== report) return;
 
         const summary = Object.assign({}, repetitionInsightsReport.summary || {}, {
             exported_candidate_count: candidates.length
@@ -2709,6 +3319,10 @@
     }
 
     function initRepetitionInsights() {
+        const panel = document.getElementById('memory-insights-panel');
+        if (!panel || !window.NekoUI) return;
+        initMemorySheet('insights');
+        panel.querySelectorAll('[data-insights-select]').forEach(wearRepetitionInsightsSelect);
         const character = document.getElementById('memory-insights-character-select');
         const language = document.getElementById('memory-insights-language');
         const limit = document.getElementById('memory-insights-limit');
@@ -2767,13 +3381,18 @@
         analyze.addEventListener('click', function () {
             analyzeRepetitionInsights();
         });
-        clear.addEventListener('click', resetRepetitionInsightsState);
+        clear.addEventListener('click', function () {
+            resetRepetitionInsightsState();
+            // 这一颗跟着结果一起收走了：焦点给「检查」
+            analyze.focus({ preventScroll: true });
+        });
         exportButton.addEventListener('click', exportRepetitionInsights);
         resetEffects.addEventListener('click', resetRepetitionEffectRecords);
         query.addEventListener('input', renderRepetitionInsightsResults);
         coverage.addEventListener('change', renderRepetitionInsightsResults);
         effectFilter.addEventListener('change', renderRepetitionInsightsResults);
         syncRepetitionInsightsControls();
+        renderRepetitionInsightsResults();
     }
 
     function getMemoryAuxiliaryTrigger(name) {

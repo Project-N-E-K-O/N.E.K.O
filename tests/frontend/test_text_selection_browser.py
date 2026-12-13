@@ -24,6 +24,7 @@ MEMORY_CSS = ROOT / "static" / "css" / "memory_browser.css"
 MEMORY_HISTORY_CSS = ROOT / "static" / "css" / "memory_browser_history.css"
 MEMORY_IMPRINT_CSS = ROOT / "static" / "css" / "memory_browser_imprint.css"
 MEMORY_PROFILE_CSS = ROOT / "static" / "css" / "memory_browser_profile.css"
+MEMORY_SHEET_CSS = ROOT / "static" / "css" / "memory_browser_sheet.css"
 STORAGE_CSS = ROOT / "static" / "css" / "storage-location.css"
 TOAST_CSS = ROOT / "static" / "css" / "toast_window.css"
 EMOTE_CSS = ROOT / "static" / "css" / "emote_maker.css"
@@ -389,10 +390,17 @@ def test_legacy_memory_storage_and_license_selection_contract(page: Page) -> Non
                 </div>
               </div>
             </div>
-            <h5 id="visit-sub" class="memory-visit-details-subtitle">Transcript</h5>
-            <p id="visit-facts" class="memory-visit-facts">Shared visit fact</p>
-            <dl class="memory-visit-details-summary"><dt id="visit-dt">Peer</dt><dd id="visit-dd">NekoPeer</dd></dl>
-            <div id="visit-line" class="memory-visit-line-text">Visit transcript text</div>
+            <!-- the two large sheets: only their computed styles are read, and they must not squeeze the chat above -->
+            <section style="flex: none; height: 0; overflow: hidden">
+              <ul class="memory-visit-notes"><li id="visit-note">A note about visit memories</li></ul>
+              <header class="memory-sheet-head"><p id="visit-facts" class="memory-visit-facts"><span>How long the visit was</span></p></header>
+              <ol><li class="memory-visit-line">
+                <span id="visit-speaker" class="memory-visit-line-speaker">NekoPeer</span>
+                <p class="nk-voice"><span id="visit-line" class="memory-visit-line-body">Visit transcript text</span></p>
+              </li></ol>
+              <button type="button" class="memory-habitual-row"><span id="habit-phrase" class="memory-sheet-phrase nk-voice">A phrase she repeats</span></button>
+              <q id="habit-quote" class="nk-voice memory-habitual-excerpt">A line she said with it</q>
+            </section>
             <div id="archive-id" class="chat-archive-row-id">msg_12345</div>
             <p id="archive-text" class="chat-archive-text">Archived conversation body</p>
             <div id="archive-err" class="chat-archive-status-error">Failed to load archive</div>
@@ -417,6 +425,7 @@ def test_legacy_memory_storage_and_license_selection_contract(page: Page) -> Non
     page.add_style_tag(path=str(MEMORY_HISTORY_CSS))
     page.add_style_tag(path=str(MEMORY_IMPRINT_CSS))
     page.add_style_tag(path=str(MEMORY_PROFILE_CSS))
+    page.add_style_tag(path=str(MEMORY_SHEET_CSS))
     page.add_style_tag(path=str(STORAGE_CSS))
     page.add_style_tag(path=str(EMOTE_CSS))
 
@@ -426,14 +435,15 @@ def test_legacy_memory_storage_and_license_selection_contract(page: Page) -> Non
             "mem_title": "#mem-title",
             "chat_speaker": "#chat-speaker",
             "theater_memo_label": "#theater-memo-label",
-            "visit_sub": "#visit-sub",
-            "visit_dt": "#visit-dt",
+            "visit_speaker": "#visit-speaker",
+            "habit_phrase": "#habit-phrase",
             "mem_ai_bubble": "#mem-ai-bubble",
             "mem_human_bubble": "#mem-human-bubble",
             "mem_theater_bubble": "#mem-theater-bubble",
+            "visit_note": "#visit-note",
             "visit_facts": "#visit-facts",
-            "visit_dd": "#visit-dd",
             "visit_line": "#visit-line",
+            "habit_quote": "#habit-quote",
             "archive_id": "#archive-id",
             "archive_text": "#archive-text",
             "archive_err": "#archive-err",
@@ -451,16 +461,17 @@ def test_legacy_memory_storage_and_license_selection_contract(page: Page) -> Non
         },
     )
 
-    for key in ("mem_title", "chat_speaker", "theater_memo_label", "visit_sub", "visit_dt", "profile_toc_name"):
+    for key in ("mem_title", "chat_speaker", "theater_memo_label", "visit_speaker", "habit_phrase", "profile_toc_name"):
         assert styles[key] == "none", f"{key} should be non-selectable, got {styles[key]!r}"
 
     for key in (
         "mem_ai_bubble",
         "mem_human_bubble",
         "mem_theater_bubble",
+        "visit_note",
         "visit_facts",
-        "visit_dd",
         "visit_line",
+        "habit_quote",
         "archive_id",
         "archive_text",
         "archive_err",
