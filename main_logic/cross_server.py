@@ -1035,6 +1035,15 @@ class _DeferredMemoryWrite(NamedTuple):
     on_failure: Callable[[str], None] | None = None
 
 
+class _DeferredAvatarCache(NamedTuple):
+    messages: list
+    language: str | None
+    render_language: str | None
+    dedupe_key: str
+    written_entry: dict | None
+    prior_entry: dict | None
+
+
 def _memory_write_failure_code(result: dict | Exception) -> str:
     # Request validation and routing refusals precede the append. A generic
     # error (including a late 409 or an index failure) can follow it.
@@ -1400,7 +1409,7 @@ async def run_sync_connector(
     memory_lane: asyncio.Queue = asyncio.Queue()
     # Undelivered caches, refused settlements and the turns held behind them
     # drain in delivery order with their original language and boundary.
-    deferred_writes: deque[_DeferredMemoryWrite] = deque()
+    deferred_writes: deque[_DeferredMemoryWrite | _DeferredAvatarCache] = deque()
     # Avatar dedupe entries whose /cache failed while a later interaction already held the slot,
     # keyed by id (the tuple keeps the entry alive): {id(entry): (entry, its prior entry)}.
     avatar_unsaved_dedupe_entries: dict[int, tuple] = {}
@@ -1444,7 +1453,9 @@ async def run_sync_connector(
     def _discard_unsent_writes() -> None:
         while deferred_writes:
             write = deferred_writes.popleft()
-            if write.on_failure:
+            if isinstance(write, _DeferredAvatarCache):
+                _finish_avatar_cache(write, failed=True)
+            elif write.on_failure:
                 write.on_failure("MEMORY_WRITE_FAILED")
 
     async def _finish_memory_barrier(message) -> None:
@@ -1460,7 +1471,8 @@ async def run_sync_connector(
         if deferred_writes:
             previous = deferred_writes[-1]
             if (
-                previous.endpoint == "cache"
+                isinstance(previous, _DeferredMemoryWrite)
+                and previous.endpoint == "cache"
                 and previous.options["language"] == language
                 and previous.options["render_language"] == render_language
             ):
@@ -1472,7 +1484,14 @@ async def run_sync_connector(
         # Only the ordered memory lane calls this. Stop at the first refusal
         # instead of spinning while recent.json is still unavailable.
         while deferred_writes:
-            endpoint, payload, options, on_failure = deferred_writes[0]
+            write = deferred_writes[0]
+            if isinstance(write, _DeferredAvatarCache):
+                # Keep avatar writes isolated and single-shot. A failed attempt
+                # releases its dedupe slot instead of replaying the messages.
+                deferred_writes.popleft()
+                await _send_avatar_cache(write)
+                continue
+            endpoint, payload, options, on_failure = write
             if endpoint == "cache":
                 retry = await _send_turn_cache(payload, **options)
                 if retry:
@@ -1534,19 +1553,26 @@ async def run_sync_connector(
                     return ok, detail, result
         # An empty /settle still carries the session's language and summary check.
         deferred_writes.append(_DeferredMemoryWrite(endpoint, payload, options, on_failure))
-        steps = ["recent"] if any(write.payload for write in deferred_writes) else ["settle"]
+        has_dialogue = any(isinstance(write, _DeferredMemoryWrite) and write.payload for write in deferred_writes)
+        steps = ["recent"] if has_dialogue else ["settle"]
         return True, "", {"status": "pending", "pending_steps": steps}
 
     async def _cache_avatar_turn(messages, language, render_language, dedupe_key, written_entry, prior_entry):
-        cache_persist_failed = False
+        deferred_writes.append(_DeferredAvatarCache(
+            messages, language, render_language, dedupe_key, written_entry, prior_entry,
+        ))
+        await _drain_memory_writes()
+
+    async def _send_avatar_cache(write: _DeferredAvatarCache):
+        ok = False
         try:
             ok, err_detail, _ = await _post_memory_server(
                 "cache",
                 lanlan_name,
-                messages,
+                write.messages,
                 timeout_s=10.0,
-                language=language,
-                render_language=render_language,
+                language=write.language,
+                render_language=write.render_language,
             )
             if ok:
                 _mark_memory_cache_success(
@@ -1555,7 +1581,6 @@ async def run_sync_connector(
                     memory_cache_health_state,
                 )
             else:
-                cache_persist_failed = True
                 _mark_memory_cache_business_failure(
                     lanlan_name,
                     MEMORY_CACHE_SCOPE_AVATAR,
@@ -1563,18 +1588,22 @@ async def run_sync_connector(
                     memory_cache_health_state,
                 )
         except Exception as e:
-            cache_persist_failed = True
             _mark_memory_cache_exception(
                 lanlan_name,
                 MEMORY_CACHE_SCOPE_AVATAR,
                 e,
                 memory_cache_health_state,
             )
+        finally:
+            _finish_avatar_cache(write, failed=not ok)
+
+    def _finish_avatar_cache(write: _DeferredAvatarCache, *, failed: bool):
+        dedupe_key, written_entry, prior_entry = write.dedupe_key, write.written_entry, write.prior_entry
         if not dedupe_key or written_entry is None:
             return
         # The next interaction on this key captured written_entry as its prior; once this
         # write is final, nothing else can restore prior_entry through it.
-        if not cache_persist_failed:
+        if not failed:
             avatar_unsaved_dedupe_entries.pop(id(prior_entry), None)
             return
         if avatar_interaction_memory_cache.get(dedupe_key) is not written_entry:
@@ -1681,14 +1710,35 @@ async def run_sync_connector(
         if is_context_reset_barrier:
             # This is the last permitted write of the old context. Never
             # resurrect a refused turn after the isolation callback.
-            if deferred_writes:
-                payload = [m for write in deferred_writes for m in write.payload] + payload
-                deferred_writes.clear()
+            if payload:
+                # Let shutdown report this tail as unsent if an earlier batch
+                # is cancelled. Once dequeued, the HTTP call owns its status.
+                deferred_writes.append(_DeferredMemoryWrite("cache", payload, {
+                    "language": language, "render_language": render_language,
+                }, _notify_session_write))
+            held = []
+            while deferred_writes:
+                write = deferred_writes[0]
+                if isinstance(write, _DeferredAvatarCache):
+                    # Avatars must keep their own cache and rollback semantics
+                    # even when all earlier settlements become terminal writes.
+                    if held:
+                        await _send_session_end("cache", held, language, render_language)
+                        held = []
+                    deferred_writes.popleft()
+                    await _send_avatar_cache(write)
+                else:
+                    deferred_writes.popleft()
+                    held.extend(write.payload)
+            payload = held
             endpoint = "cache" if payload else None
         else:
             endpoint = "process" if payload else "settle"
         if endpoint is None:
             return
+        await _send_session_end(endpoint, payload, language, render_language)
+
+    async def _send_session_end(endpoint, payload, language, render_language):
         # Decide after folding in undelivered turns. An empty settlement
         # cannot fail to save text already accepted by a previous /cache.
         on_failure = _notify_session_write if payload else None
@@ -1699,7 +1749,7 @@ async def run_sync_connector(
                 timeout_s=10.0,
                 language=language,
                 render_language=render_language,
-                summary_in_background=not is_context_reset_barrier,
+                summary_in_background=endpoint != "cache",
                 on_failure=on_failure,
             )
         except Exception as e:

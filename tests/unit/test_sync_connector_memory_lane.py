@@ -29,7 +29,7 @@ def _turn(user_text, reply_text):
 
 
 def _texts(payload):
-    return [m["content"][0]["text"].split("] ")[-1] for m in payload]
+    return [m["content"][0]["text"].split("]", 1)[-1].lstrip() for m in payload]
 
 
 async def _until(predicate, timeout=1.0):
@@ -639,6 +639,112 @@ async def test_avatar_action_survives_the_live_cache_boundary(connector):
     action, answer = convert_to_messages(memory.posts[0][1])
     before = HumanMessage("earlier", metadata={RECENT_SUMMARY_BOUNDARY_META_KEY: "hot"})
     assert _recent_history_until([before, action, answer], "hot", "Neko") == [before, action]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("refusals", [2, 4])
+async def test_avatar_waits_for_an_earlier_settlement_without_joining_a_renewal(connector, refusals):
+    offline = httpx.ConnectError("offline")
+    memory = _Memory(results={"process": [offline] * refusals + [(True, "", {})]})
+    language = "en"
+    queue, _ = connector(memory, user_language_provider=lambda: language)
+    queue.put_nowait(_user("A"))
+    queue.put_nowait({"type": "system", "data": "session end"})
+    assert not await _flush_memory(queue)
+
+    language = "ja"
+    for item in _avatar_turn(1):
+        queue.put_nowait(item)
+    await _until(lambda: len(memory.posts) >= 3)
+    language = "es"
+    queue.put_nowait(_user("C"))
+    queue.put_nowait({"type": "system", "data": "renew session", "boundary_id": "after-C"})
+    assert await _flush_memory(queue)
+    assert await _flush_memory(queue)
+    assert memory.endpoints() == ["process"] * (refusals + 1) + ["cache", "renew"]
+    assert [_texts(payload) for _, payload in memory.posts] == [["A"]] * (refusals + 1) + [["摸头", "喵"], ["C"]]
+    assert memory.languages == [("en", None)] * (refusals + 1) + [("ja", None), ("es", None)]
+    assert memory.options[-1] == (10.0, True, "after-C")
+
+
+@pytest.mark.asyncio
+async def test_held_avatar_cache_rolls_back_dedupe_without_replaying_an_ambiguous_write(connector):
+    refused = (False, "full", {"error_code": "recent_pending_full"})
+    memory = _Memory(results={
+        "process": [refused, refused, (True, "", {})],
+        "cache": [httpx.ReadTimeout("lost reply"), (True, "", {})],
+    })
+    queue, _ = connector(memory)
+    queue.put_nowait(_user("A"))
+    queue.put_nowait({"type": "system", "data": "session end"})
+    for item in _avatar_turn(1):
+        queue.put_nowait(item)
+    assert await _flush_memory(queue)
+    assert await _flush_memory(queue)
+    assert memory.endpoints() == ["process"] * 3 + ["cache"]
+    for item in _avatar_turn(1):
+        queue.put_nowait(item)
+    assert await _flush_memory(queue)
+    for item in _avatar_turn(1):
+        queue.put_nowait(item)
+    assert await _flush_memory(queue)
+    assert memory.endpoints() == ["process"] * 3 + ["cache"] * 2
+
+
+@pytest.mark.asyncio
+async def test_held_avatar_stays_separate_and_cannot_replay_after_language_reset(connector):
+    memory = _Memory(results={"process": httpx.ConnectError("offline")})
+    queue, _ = connector(memory)
+    queue.put_nowait(_user("A"))
+    queue.put_nowait({"type": "system", "data": "session end"})
+    for item in _avatar_turn(1):
+        queue.put_nowait(item)
+    queue.put_nowait(_user("C"))
+    reset = asyncio.Event()
+    queue.put_nowait({"type": "system", "data": "session end", "_after_memory_settlement": reset.set})
+    await asyncio.wait_for(reset.wait(), 1)
+    assert await _flush_memory(queue)
+    assert memory.endpoints() == ["process"] * 2 + ["cache"] * 3
+    assert [_texts(payload) for _, payload in memory.posts[2:]] == [["A"], ["摸头", "喵"], ["C"]]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("blocked_batch", "expected"), [
+    (1, ["MEMORY_WRITE_UNKNOWN", "MEMORY_WRITE_FAILED"]),
+    (2, ["MEMORY_WRITE_FAILED"]),
+    (3, ["MEMORY_WRITE_UNKNOWN"]),
+])
+async def test_cancelled_language_reset_reports_the_held_tail_once(monkeypatch, blocked_batch, expected):
+    from main_logic import cross_server
+
+    memory = _Memory(results={"process": httpx.ConnectError("offline")})
+
+    async def post(endpoint, *args, **kwargs):
+        if endpoint == "cache" and memory.endpoints().count("cache") + 1 == blocked_batch:
+            memory.blocked.add("cache")
+        return await memory(endpoint, *args, **kwargs)
+
+    monkeypatch.setattr(cross_server, "_post_memory_server", post)
+    monkeypatch.setattr(cross_server, "_publish_turn_check_with_fallback", AsyncMock(return_value=True))
+    monkeypatch.setattr(cross_server, "MEMORY_LANE_DRAIN_TIMEOUT_S", 0.1)
+    queue = asyncio.Queue()
+    statuses = []
+    task = asyncio.create_task(cross_server.run_sync_connector(
+        queue, "Lan", config={"bullet": False}, status_callback=statuses.append,
+    ))
+    try:
+        queue.put_nowait(_user("A"))
+        queue.put_nowait({"type": "system", "data": "session end"})
+        for item in [*_avatar_turn(1), *_turn("C", "c"), _user("tail")]:
+            queue.put_nowait(item)
+        queue.put_nowait({"type": "system", "data": "session end", "_after_memory_settlement": lambda: None})
+        await _until(lambda: "cache" in memory.blocked)
+    finally:
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(task, 3)
+    assert memory.endpoints() == ["process"] * 3 + ["cache"] * blocked_batch
+    assert [json.loads(message)["code"] for message in statuses] == ["MEMORY_WRITE_PENDING", *expected]
 
 
 @pytest.mark.asyncio
