@@ -29,10 +29,11 @@ _MAX_TEXT = 64
 _MAX_AGE = 999
 _CARD_NO_RE = re.compile(r"^[0-9]{17}[0-9X]$")
 _ISSUE_DATE_RE = re.compile(r"^[0-9]{4}\.[0-9]{2}\.[0-9]{2}$")
+_CONTROL_RE = re.compile(r"[\x00-\x1f\x7f]")
 
 
 def _clean(value: str, fallback: str = "") -> str:
-    text = (value or "").strip()
+    text = _CONTROL_RE.sub("", value or "").strip()
     if not text:
         return fallback
     return text[:_MAX_TEXT]
