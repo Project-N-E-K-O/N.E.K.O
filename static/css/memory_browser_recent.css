@@ -1,1 +1,1002 @@
-/* 近期对话：左边是她的备忘录，右边是聊天 */
+/* 记忆浏览页 ·「近期对话」页签
+ * 左边是她的备忘录：一张便签，下面是管对话的两样（刷新、清空）。右边是聊天：她在左带小圆像，你在右。
+ * 底下那一条只在有没保存的改动时浮出来。
+ * 尺寸和「TA 眼中的你」是一套：左栏 320、栏距 40、页边 --memory-page-inline。
+ * 颜色、字、间距、圆角、时长全部用样式库的变量（--nk-*）；晴窗、星辉只靠变量换。滚动条是样式库的浮动滚动条。
+ */
+
+body.memory-browser-page #memory-panel-recent {
+    position: relative;
+    gap: 0;
+    padding: 0;
+    overflow: hidden;
+}
+
+/* 她说的、你说的、她记下的，都可以选中去复制；界面上别的字照全站的规矩不能拖选。 */
+.chat-bubble,
+.recent-note-text {
+    -webkit-user-select: text;
+    user-select: text;
+}
+
+/* 别的面板借这里说话（保险箱、导入……）：浮在舞台顶上正中，不占高度 */
+#memory-recent-toast-slot {
+    position: absolute;
+    z-index: 6;
+    inset-block-start: var(--nk-s-5);
+    inset-inline: calc(var(--memory-page-inline) + 320px + var(--nk-s-10)) var(--nk-s-8);
+    display: flex;
+    justify-content: center;
+    pointer-events: none;
+}
+
+#memory-recent-toast-slot > .memory-profile-toast,
+#save-status {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--nk-s-2);
+    box-sizing: border-box;
+    max-width: min(560px, 100%);
+    min-height: 36px;
+    padding: var(--nk-s-2) var(--nk-s-4);
+    border: 1px solid var(--nk-line-strong);
+    border-radius: var(--nk-r-popup);
+    background: var(--nk-surface-solid);
+    box-shadow: var(--nk-shadow-1);
+    color: var(--nk-ink);
+    font: var(--nk-type-hint);
+    letter-spacing: var(--nk-type-hint-track);
+    overflow-wrap: anywhere;
+}
+
+#memory-recent-toast-slot > .memory-profile-toast::before,
+#save-status::before {
+    content: "";
+    flex: none;
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: var(--nk-ok);
+}
+
+#memory-recent-toast-slot > .memory-profile-toast.is-error::before,
+#save-status.is-error::before {
+    background: var(--nk-danger);
+}
+
+#save-status.is-info::before {
+    background: var(--nk-primary);
+}
+
+/* ── 骨架：左栏 320，右边是舞台 ── */
+.recent-shell {
+    position: relative;
+    flex: 1 1 0;
+    min-height: 0;
+    display: grid;
+    grid-template-columns: 320px minmax(0, 1fr);
+    grid-template-rows: minmax(0, 1fr);
+    column-gap: var(--nk-s-10);
+    padding-inline-start: var(--memory-page-inline);
+}
+
+/* 还没有对话可看（读着、没读出来、存储位置没就绪、还没选是哪一位）：只有舞台正中那一句话 */
+.recent-shell:not([data-recent-state="ready"]) {
+    grid-template-columns: minmax(0, 1fr);
+    padding-inline-start: 0;
+}
+
+.recent-shell:not([data-recent-state="ready"]) > .recent-side {
+    display: none;
+}
+
+.recent-shell :where(p, h2, h3) {
+    margin: 0;
+}
+
+.recent-caret {
+    flex: none;
+    width: 14px;
+    height: 14px;
+    background: currentColor;
+    -webkit-mask: var(--nk-caret-mask) center / contain no-repeat;
+    mask: var(--nk-caret-mask) center / contain no-repeat;
+    transition: rotate var(--nk-t-base) var(--nk-ease);
+}
+
+[aria-expanded="true"] > .recent-caret {
+    rotate: 180deg;
+}
+
+/* 她的小圆像：和页头下面那一条的是同一张图。没有图是一颗星。 */
+.recent-face {
+    position: relative;
+    flex: none;
+    align-self: flex-start;
+    display: grid;
+    place-items: center;
+    box-sizing: border-box;
+    width: 36px;
+    height: 36px;
+    margin-inline-end: var(--nk-s-1);
+    overflow: hidden;
+    border: var(--nk-stroke) solid var(--nk-orb-edge);
+    border-radius: 50%;
+    background: var(--nk-card);
+    color: var(--nk-ink-3);
+    font-size: var(--nk-fs-sm);
+}
+
+.recent-face.is-large {
+    align-self: flex-end;
+    width: 44px;
+    height: 44px;
+    margin: 0;
+}
+
+.recent-face > .nk-star {
+    opacity: .6;
+}
+
+.recent-face.has-image > .nk-star {
+    opacity: 0;
+}
+
+.recent-face > img {
+    position: absolute;
+    inset: 0;
+    display: block;
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    object-position: 50% 28%;
+    opacity: 0;
+}
+
+.recent-face.has-image > img {
+    opacity: 1;
+}
+
+/* ── 左栏：她的便签 ── */
+.recent-side {
+    display: flex;
+    flex-direction: column;
+    gap: var(--nk-s-5);
+    min-width: 0;
+    min-height: 0;
+    padding-block: var(--nk-s-6);
+}
+
+.recent-note {
+    flex: 0 1 auto;
+    display: flex;
+    min-height: 0;
+    filter: drop-shadow(var(--nk-shadow-1));
+}
+
+/* 一张纸，右下角折起来一块：物件感只取这一样。折角画在不滚的外层上，纸上的字滚它不动 */
+.recent-note::after {
+    --recent-fold: 30px;
+    content: "";
+    position: absolute;
+    inset: auto 0 0 auto;
+    width: var(--recent-fold);
+    height: var(--recent-fold);
+    border-start-start-radius: var(--nk-r-mark);
+    background: linear-gradient(135deg, color-mix(in srgb, var(--nk-line-strong) 52%, var(--nk-surface-solid)), color-mix(in srgb, var(--nk-line-strong) 22%, var(--nk-surface-solid)) 50%, transparent 50%);
+    pointer-events: none;
+}
+
+.recent-note {
+    position: relative;
+}
+
+.recent-note-sheet {
+    --recent-fold: 30px;
+    flex: 1 1 auto;
+    box-sizing: border-box;
+    min-width: 0;
+    overflow-y: auto;
+    padding: var(--nk-s-5) var(--nk-s-5) var(--nk-s-8);
+    border-radius: var(--nk-r-mark);
+    background: var(--nk-surface-solid);
+    color: var(--nk-ink);
+    clip-path: polygon(0 0, 100% 0, 100% calc(100% - var(--recent-fold)), calc(100% - var(--recent-fold)) 100%, 0 100%);
+}
+
+.recent-note-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--nk-s-3);
+    min-height: 32px;
+    margin-bottom: var(--nk-s-2);
+}
+
+.recent-note-edit + .recent-note-head,
+.recent-note-text + .recent-note-head {
+    margin-top: var(--nk-s-5);
+}
+
+.recent-note-title {
+    font: var(--nk-type-card);
+    letter-spacing: calc(var(--nk-ls, 1) * .08em);
+}
+
+.recent-note-pen {
+    flex: none;
+    display: grid;
+    place-items: center;
+    width: 32px;
+    height: 32px;
+    margin-inline-end: calc(var(--nk-s-2) * -1);
+    border-radius: 50%;
+    color: var(--nk-primary-ink);
+    transition: background-color var(--nk-t-base) var(--nk-ease);
+}
+
+.recent-note-pen:hover {
+    background: var(--nk-primary-soft);
+}
+
+.recent-note-pen:active {
+    opacity: .7;
+}
+
+.recent-note-text {
+    border-radius: var(--nk-r-mark);
+    cursor: text;
+    font-size: var(--nk-fs-lg);
+    line-height: 1.8;
+    letter-spacing: calc(var(--nk-ls, 1) * .04em);
+    overflow-wrap: anywhere;
+    white-space: pre-wrap;
+    transition: background-color var(--nk-t-base) var(--nk-ease), box-shadow var(--nk-t-base) var(--nk-ease);
+}
+
+/* 点一下就能改：指上去纸面染一点，像手放在了这一段上 */
+.recent-note-text:not(.is-empty):hover {
+    background: var(--nk-primary-soft);
+    box-shadow: 0 0 0 var(--nk-s-1) var(--nk-primary-soft);
+}
+
+.recent-note-text:is(.is-older, .is-empty) {
+    color: var(--nk-ink-2);
+    font-size: var(--nk-fs-md);
+}
+
+.recent-note-text.is-empty {
+    cursor: default;
+}
+
+.recent-note-older {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--nk-s-2);
+    margin-top: var(--nk-s-4);
+    margin-bottom: var(--nk-s-1);
+    padding-top: var(--nk-s-2);
+    border-top: 1px solid var(--nk-line);
+}
+
+.recent-note-fold {
+    flex: 1 1 auto;
+    display: flex;
+    align-items: center;
+    gap: var(--nk-s-2);
+    min-height: 32px;
+    color: var(--nk-ink-3);
+    font: var(--nk-type-group);
+    letter-spacing: var(--nk-type-group-track);
+    text-align: start;
+    transition: color var(--nk-t-base) var(--nk-ease);
+}
+
+.recent-note-fold:hover {
+    color: var(--nk-ink);
+}
+
+.recent-note-strip {
+    display: none;
+}
+
+/* 管对话的两样，贴着左栏的底。上面一条线把它和便签隔开，前面写明是对话、有几句 */
+.recent-tools {
+    flex: none;
+    display: flex;
+    align-items: center;
+    gap: var(--nk-s-3);
+    margin-top: auto;
+    padding-top: var(--nk-s-4);
+    border-top: 1px solid var(--nk-line);
+}
+
+.recent-tools-name {
+    flex: 1 1 auto;
+    min-width: 0;
+    color: var(--nk-ink-2);
+    font: var(--nk-type-hint);
+    letter-spacing: var(--nk-type-hint-track);
+}
+
+#memory-recent-refresh.is-turning > .nk-icon {
+    animation: recent-turn var(--nk-t-glow) var(--nk-ease);
+}
+
+@keyframes recent-turn {
+    to { rotate: 1turn; }
+}
+
+/* ── 右边：聊天 ── */
+.recent-stage {
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+    min-height: 0;
+}
+
+.recent-scroll {
+    flex: 1 1 0;
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+    overflow-y: auto;
+    padding-inline-end: var(--nk-s-8);
+    -webkit-mask-image: linear-gradient(to bottom, transparent, #000 var(--nk-s-6), #000 calc(100% - var(--nk-s-6)), transparent);
+    mask-image: linear-gradient(to bottom, transparent, #000 var(--nk-s-6), #000 calc(100% - var(--nk-s-6)), transparent);
+}
+
+/* 滚到底了下面没有更多：不再淡出，最后一句清清楚楚 */
+.recent-scroll:is(.is-scrolled-to-end, .is-not-scrollable) {
+    -webkit-mask-image: linear-gradient(to bottom, transparent, #000 var(--nk-s-6));
+    mask-image: linear-gradient(to bottom, transparent, #000 var(--nk-s-6));
+}
+
+/* 焦点原来落着的那一句没了、旁边也没有能接的，才落在聊天自己身上：框画在里侧，不被窗口边切掉 */
+.recent-scroll:focus-visible {
+    outline-offset: -2px;
+}
+
+.recent-shell:not([data-recent-state="ready"]) .recent-scroll {
+    padding-inline: var(--memory-page-inline);
+}
+
+.recent-chat {
+    flex: none;
+    box-sizing: border-box;
+    width: 100%;
+    max-width: 740px;
+    margin-inline: auto;
+    padding-block: var(--nk-s-6);
+}
+
+.recent-day {
+    display: flex;
+    align-items: center;
+    gap: var(--nk-s-4);
+    padding-block: var(--nk-s-6) var(--nk-s-2);
+    color: var(--nk-ink-2);
+    font: var(--nk-fw-title) var(--nk-fs-md)/1.3 var(--nk-font-display);
+    letter-spacing: calc(var(--nk-ls, 1) * .1em);
+    white-space: nowrap;
+}
+
+.recent-day:first-child {
+    padding-top: 0;
+}
+
+.recent-day::before,
+.recent-day::after {
+    content: "";
+    flex: 1;
+    height: 1px;
+    background: var(--nk-line);
+}
+
+.chat-item {
+    position: relative;
+    display: flex;
+    align-items: flex-end;
+    gap: var(--nk-s-2);
+    margin-top: var(--nk-s-4);
+}
+
+.chat-item.is-follow {
+    margin-top: var(--nk-s-2);
+}
+
+.chat-item:first-child {
+    margin-top: 0;
+}
+
+/* 你的话在右：顺序反过来排，从右往左是气泡、小字、动作。键盘还是先到气泡，再到动作 */
+.chat-item.is-you {
+    flex-direction: row-reverse;
+}
+
+.recent-face-gap {
+    flex: none;
+    width: 36px;
+    margin-inline-end: var(--nk-s-1);
+}
+
+/* 谁说的只念给读屏 */
+.chat-speaker {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+}
+
+.chat-item > .chat-bubble {
+    max-width: 470px;
+    padding: var(--nk-s-2) var(--nk-s-4);
+    border: 1px solid var(--nk-card-edge);
+    border-radius: var(--nk-r-card);
+    color: var(--nk-ink);
+    overflow-wrap: anywhere;
+    white-space: pre-wrap;
+    transition: border-color var(--nk-t-base) var(--nk-ease);
+}
+
+.chat-item.is-her > .chat-bubble {
+    border-start-start-radius: var(--nk-r-mark);
+    background: var(--nk-surface-solid);
+    box-shadow: var(--nk-card-shadow);
+    font-size: var(--nk-fs-lg);
+    line-height: 1.55;
+    letter-spacing: calc(var(--nk-ls, 1) * .04em);
+}
+
+.chat-item.is-her.is-follow > .chat-bubble {
+    border-start-start-radius: var(--nk-r-card);
+}
+
+/* 你的话：她窗外那块天（晴空的上端）薄薄一层，两个主题都是样式库的变量调出来的 */
+.chat-item.is-you > .chat-bubble {
+    --recent-veil: color-mix(in srgb, var(--nk-highlight) 35%, transparent);
+    --recent-tint: color-mix(in srgb, var(--nk-line-strong) 16%, transparent);
+    border-end-end-radius: var(--nk-r-mark);
+    background: linear-gradient(var(--recent-veil), var(--recent-veil)), linear-gradient(var(--recent-tint), var(--recent-tint)), var(--nk-sky-a);
+    font: var(--nk-fw-text) var(--nk-fs-md)/1.7 var(--nk-font);
+    letter-spacing: calc(var(--nk-ls, 1) * .04em);
+}
+
+.chat-item:is(.is-her, .is-you):hover > .chat-bubble {
+    border-color: var(--nk-primary);
+}
+
+.recent-meta {
+    flex: none;
+    display: inline-flex;
+    align-items: center;
+    gap: var(--nk-s-2);
+    padding-bottom: var(--nk-s-2);
+    color: var(--nk-ink-3);
+    font: var(--nk-type-note);
+    letter-spacing: var(--nk-type-note-track);
+}
+
+.recent-changed {
+    display: none;
+    align-items: center;
+    gap: var(--nk-s-1);
+    color: var(--nk-primary-ink);
+}
+
+.chat-item.is-changed .recent-changed {
+    display: inline-flex;
+}
+
+.recent-changed::before,
+.recent-dot {
+    content: "";
+    flex: none;
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: var(--nk-primary);
+}
+
+/* 一句话的动作：平时看不见，指到那一句、键盘走到那一句才露出来。看不见的时候也点不到，
+   触摸屏上点空白处不会误删；触摸屏没有「指到」，点一下那一句就露出来 */
+.recent-acts {
+    flex: none;
+    display: inline-flex;
+    gap: var(--nk-s-2);
+    margin-inline: var(--nk-s-1);
+    visibility: hidden;
+    opacity: 0;
+    transition: opacity var(--nk-t-fast) var(--nk-ease), visibility var(--nk-t-fast) step-end;
+}
+
+.chat-item:is(:hover, :has(:focus-visible)) > .recent-acts {
+    visibility: visible;
+    opacity: 1;
+    transition: opacity var(--nk-t-fast) var(--nk-ease), visibility 0s;
+}
+
+@media (hover: none) {
+    .chat-item:focus-within > .recent-acts {
+        visibility: visible;
+        opacity: 1;
+    }
+}
+
+:root .recent-acts > .delete-btn {
+    color: var(--nk-danger);
+}
+
+/* 动作放不下的长句子：让的是气泡，不是动作 */
+.chat-item > .chat-bubble {
+    flex: 0 1 auto;
+    min-width: 0;
+}
+
+/* 删掉的一句朝说它的那一侧收起来，下面的补上来 */
+.chat-item.is-her {
+    transform-origin: 0 0;
+}
+
+.chat-item.is-you {
+    transform-origin: 100% 100%;
+}
+
+.chat-item.is-exit-ready {
+    pointer-events: none;
+    will-change: opacity, transform;
+}
+
+:is(.chat-item, .recent-day).is-reflowing {
+    z-index: 1;
+    will-change: transform;
+}
+
+/* ── 原地改：一句话、备忘录的一段 ── */
+.recent-edit {
+    flex: 1 1 auto;
+    display: grid;
+    gap: var(--nk-s-2);
+    min-width: 0;
+    max-width: 560px;
+    scroll-margin-block: var(--nk-s-6);
+}
+
+.recent-note-edit {
+    display: grid;
+    gap: var(--nk-s-3);
+    scroll-margin-block: var(--nk-s-5);
+}
+
+.recent-edit-acts {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--nk-s-2);
+}
+
+.chat-item.is-you .recent-edit-acts {
+    justify-content: flex-end;
+}
+
+:root textarea.nk-textarea.chat-bubble-inline-input {
+    min-height: calc(2lh + 24px + 2 * var(--nk-stroke));
+    line-height: 1.65;
+    letter-spacing: calc(var(--nk-ls, 1) * .04em);
+}
+
+:root textarea.nk-textarea.recent-hand {
+    font-family: var(--nk-font-voice-hand);
+    font-size: var(--nk-fs-lg);
+}
+
+:root textarea.nk-textarea.recent-note-input {
+    /* 窗口矮时让出上面的名字、下面两颗按钮和左栏底下那一行（加起来 372px），不用滚就按得到「改好了」 */
+    --nk-textarea-max: min(52vh, 100vh - 372px);
+    min-height: calc(3lh + 24px + 2 * var(--nk-stroke));
+    line-height: 1.8;
+    letter-spacing: calc(var(--nk-ls, 1) * .04em);
+}
+
+:root textarea.nk-textarea.memo-textarea--older {
+    color: var(--nk-ink-2);
+    font-size: var(--nk-fs-md);
+}
+
+/* 小剧场：演过的一场。不是谁说的一句话，所以不进气泡：居中的一张票根，虚线边，没有动作 */
+.recent-theater {
+    display: block;
+    box-sizing: border-box;
+    width: 100%;
+    max-width: 560px;
+    margin: var(--nk-s-5) auto 0;
+    padding: var(--nk-s-3) var(--nk-s-5) var(--nk-s-4);
+    border: 1px dashed var(--nk-line-strong);
+    border-radius: var(--nk-r-ctl);
+    background: var(--nk-card);
+    color: var(--nk-ink-2);
+}
+
+.recent-theater-cap {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--nk-s-1) var(--nk-s-2);
+    font: var(--nk-type-note);
+    letter-spacing: var(--nk-type-note-track);
+}
+
+.recent-theater-cap > .nk-icon {
+    color: var(--nk-primary-ink);
+}
+
+.recent-theater-cap > b {
+    color: var(--nk-ink);
+    font: var(--nk-fw-title-strong) var(--nk-fs-md)/1.4 var(--nk-font-display);
+    letter-spacing: calc(var(--nk-ls, 1) * .08em);
+}
+
+.recent-theater-cap > em {
+    margin-inline-start: auto;
+    color: var(--nk-ink-3);
+    font-style: normal;
+}
+
+.chat-item > .recent-theater-text {
+    max-width: none;
+    padding: var(--nk-s-1) 0 0;
+    border: 0;
+    border-radius: 0;
+    color: inherit;
+    font: var(--nk-fw-text) var(--nk-fs-sm)/1.8 var(--nk-font);
+    letter-spacing: calc(var(--nk-ls, 1) * .04em);
+}
+
+/* ── 舞台的底边 ── */
+.recent-dock {
+    position: relative;
+    flex: none;
+    flex-direction: column;
+    align-items: center;
+    box-sizing: border-box;
+    min-height: var(--nk-s-1);
+    padding-inline-end: var(--nk-s-8);
+}
+
+/* 有没保存的改动时才从底下浮上来；对话在它上沿以前淡掉，不从它后面穿过去。
+   它占的那一截高度慢慢让出来，正看着的最近一句跟着平平地往上挪 */
+.recent-savebar {
+    flex: none;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: center;
+    gap: var(--nk-s-2) var(--nk-s-3);
+    box-sizing: border-box;
+    max-width: 100%;
+    margin-block: var(--nk-s-2) var(--nk-s-5);
+    padding: var(--nk-s-3) var(--nk-s-5);
+    border: 1px solid var(--nk-line-strong);
+    border-radius: var(--nk-r-card);
+    background: var(--nk-surface-solid);
+    box-shadow: var(--nk-shadow-2);
+    color: var(--nk-ink);
+    interpolate-size: allow-keywords;
+    transition: height var(--nk-t-base) var(--nk-ease), margin-block var(--nk-t-base) var(--nk-ease),
+        padding-block var(--nk-t-base) var(--nk-ease), opacity var(--nk-t-base) var(--nk-ease), display var(--nk-t-base) allow-discrete;
+}
+
+body.memory-browser-page .recent-savebar[hidden] {
+    display: none;
+    height: 0;
+    margin-block: 0;
+    padding-block: 0;
+    overflow: clip;
+    opacity: 0;
+}
+
+@starting-style {
+    .recent-savebar:not([hidden]) {
+        height: 0;
+        margin-block: 0;
+        padding-block: 0;
+        opacity: 0;
+    }
+}
+
+.recent-savebar-text {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--nk-s-2);
+    padding-inline-end: var(--nk-s-6);
+    font: var(--nk-type-hint);
+    letter-spacing: var(--nk-type-hint-track);
+}
+
+/* 保存的结果，站在那一条的位置上（那一条还在就在它上面），不盖住聊天的最近一句。
+   存成了、清空了：一会儿就走；没存成：留到再存一次或者放弃 */
+#save-status {
+    flex: none;
+    margin-block: var(--nk-s-2);
+    interpolate-size: allow-keywords;
+    transition: height var(--nk-t-base) var(--nk-ease), min-height var(--nk-t-base) var(--nk-ease), margin-block var(--nk-t-base) var(--nk-ease),
+        padding-block var(--nk-t-base) var(--nk-ease), opacity var(--nk-t-fast) var(--nk-ease), display var(--nk-t-base) allow-discrete;
+}
+
+#save-status.is-error {
+    -webkit-user-select: text;
+    user-select: text;
+}
+
+#save-status:has(+ .recent-savebar:not([hidden])) {
+    margin-bottom: 0;
+}
+
+#save-status.is-leaving {
+    opacity: 0;
+}
+
+body.memory-browser-page #save-status[hidden] {
+    display: none;
+    height: 0;
+    min-height: 0;
+    margin-block: 0;
+    padding-block: 0;
+    overflow: clip;
+    opacity: 0;
+}
+
+@starting-style {
+    #save-status:not([hidden]) {
+        height: 0;
+        min-height: 0;
+        margin-block: 0;
+        padding-block: 0;
+        opacity: 0;
+    }
+}
+
+/* ── 没有对话 ── */
+.recent-empty {
+    display: grid;
+    justify-items: start;
+    align-content: start;
+    gap: var(--nk-s-5);
+    box-sizing: border-box;
+    width: 100%;
+    max-width: 740px;
+    margin-inline: auto;
+    padding-block: clamp(var(--nk-s-6), 18vh, 170px) var(--nk-s-6);
+}
+
+.recent-empty-title {
+    color: var(--nk-ink);
+    font: var(--nk-fw-thin) var(--nk-fs-2xl)/1.3 var(--nk-font-display);
+    letter-spacing: calc(var(--nk-ls, 1) * .1em);
+}
+
+.recent-empty-hint {
+    color: var(--nk-ink-2);
+    font: var(--nk-type-hint);
+    letter-spacing: var(--nk-type-hint-track);
+}
+
+.recent-empty-say {
+    display: flex;
+    align-items: flex-end;
+    gap: var(--nk-s-3);
+}
+
+.recent-empty-say > .nk-bubble {
+    font-size: var(--nk-fs-lg);
+    letter-spacing: calc(var(--nk-ls, 1) * .04em);
+}
+
+/* 换到另一位要现读文件，一般一闪就好：稍等一下还没好，才把「加载中」拿出来 */
+.recent-scroll > .memory-stage-note {
+    max-width: 560px;
+    animation: recent-note-in var(--nk-t-base) var(--nk-ease) 180ms backwards;
+}
+
+.recent-scroll > .memory-stage-note:is(.is-limited, .is-none) > .memory-stage-note-text {
+    color: var(--nk-ink);
+    font: var(--nk-type-row);
+    letter-spacing: var(--nk-type-row-track);
+    line-height: 1.8;
+}
+
+@keyframes recent-note-in {
+    from { opacity: 0; }
+}
+
+/* ── 窗口宽不到 1080（最小 720x560）：左栏收成舞台上面的一行 ──
+   便签折成一行：一枚小纸片、名字、她写的头几个字；点了整张从这一行下面落下来，盖在对话上面。 */
+.recent-note-mini {
+    flex: none;
+    width: 16px;
+    height: 18px;
+    border-radius: 2px;
+    background: linear-gradient(135deg, var(--nk-primary), color-mix(in srgb, var(--nk-primary) 45%, var(--nk-surface-solid)));
+    clip-path: polygon(0 0, 100% 0, 100% 62%, 58% 100%, 0 100%);
+}
+
+@media (max-width: 1079px) {
+    #memory-recent-toast-slot {
+        inset-block-start: calc(48px + var(--nk-s-2));
+        inset-inline: var(--memory-page-inline);
+    }
+
+    .recent-shell,
+    .recent-shell:not([data-recent-state="ready"]) {
+        grid-template-columns: minmax(0, 1fr);
+        grid-template-rows: auto minmax(0, 1fr);
+    }
+
+    .recent-shell:not([data-recent-state="ready"]) {
+        grid-template-rows: minmax(0, 1fr);
+    }
+
+    .recent-side {
+        flex-direction: row;
+        align-items: center;
+        gap: var(--nk-s-4);
+        min-height: 48px;
+        margin-inline-end: var(--memory-page-inline);
+        padding-block: 0;
+        border-bottom: 1px solid var(--nk-line);
+    }
+
+    .recent-note {
+        position: static;
+        flex: 1 1 auto;
+        min-width: 0;
+        filter: none;
+    }
+
+    .recent-note::after {
+        content: none;
+    }
+
+    .recent-note-strip {
+        display: flex;
+        align-items: center;
+        gap: var(--nk-s-3);
+        width: 100%;
+        min-width: 0;
+        min-height: 48px;
+        color: var(--nk-ink-2);
+        text-align: start;
+        transition: color var(--nk-t-base) var(--nk-ease);
+    }
+
+    .recent-note-strip:hover {
+        color: var(--nk-ink);
+    }
+
+    .recent-note-strip-name {
+        flex: none;
+        color: var(--nk-ink);
+        font: var(--nk-type-row);
+        letter-spacing: var(--nk-type-row-track);
+    }
+
+    .recent-note-strip-text {
+        flex: 1 1 auto;
+        min-width: 0;
+        overflow: hidden;
+        font-size: var(--nk-fs-md);
+        text-overflow: ellipsis;
+        white-space: nowrap;
+    }
+
+    .recent-note-sheet {
+        display: none;
+    }
+
+    /* 落下来的那一张压着对话：折角不画（压着东西的是浮层，不是贴着的纸），用浮层的描边和重一档的影子 */
+    .recent-note.is-open > .recent-note-sheet {
+        position: absolute;
+        z-index: 5;
+        inset-block-start: calc(48px + var(--nk-s-2));
+        inset-inline-start: var(--memory-page-inline);
+        display: block;
+        width: min(480px, calc(100% - 2 * var(--memory-page-inline)));
+        max-height: calc(100% - 48px - var(--nk-s-6));
+        padding-bottom: var(--nk-s-5);
+        border: var(--nk-stroke) solid var(--nk-line-strong);
+        border-radius: var(--nk-r-card);
+        box-shadow: var(--nk-shadow-2);
+        clip-path: none;
+        animation: nk-dropdown-in var(--nk-t-base) var(--nk-ease) backwards;
+    }
+
+    /* 上面两行页头、折成的那一行、下面两颗按钮加起来 316px */
+    :root textarea.nk-textarea.recent-note-input {
+        --nk-textarea-max: min(52vh, 100vh - 316px);
+    }
+
+    .recent-note-edit {
+        scroll-margin-block: var(--nk-s-1);
+    }
+
+    /* 正改着的那一段上面只有名字：折成的那一行里已经写着了，让给输入框 */
+    .recent-note-head:not(:has(> .recent-note-pen)) {
+        display: none;
+    }
+
+    .recent-tools {
+        margin-top: 0;
+        padding-top: 0;
+        border-top: 0;
+    }
+
+    .recent-tools-name {
+        display: none;
+    }
+
+    .recent-scroll {
+        padding-inline-end: var(--memory-page-inline);
+    }
+
+    .recent-chat,
+    .recent-empty {
+        max-width: none;
+    }
+
+    .recent-empty {
+        padding-top: 10vh;
+    }
+
+    .chat-item > .chat-bubble {
+        max-width: 480px;
+    }
+
+    .recent-dock {
+        padding-inline-end: var(--memory-page-inline);
+    }
+
+    .recent-savebar {
+        margin-block: var(--nk-s-1) var(--nk-s-4);
+        padding-block: var(--nk-s-2);
+    }
+}
+
+/* 矮窗口：左栏里只摆得下输入框和它的两颗按钮，名字先让开 */
+@media (max-height: 560px) {
+    .recent-note-head:not(:has(> .recent-note-pen)) {
+        display: none;
+    }
+
+    :root textarea.nk-textarea.recent-note-input {
+        min-height: calc(2lh + 24px + 2 * var(--nk-stroke));
+    }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .recent-caret,
+    .recent-note-text,
+    .recent-note-pen,
+    .recent-note-fold,
+    .recent-note-strip,
+    .chat-item > .chat-bubble,
+    .chat-item > .recent-acts,
+    .recent-savebar,
+    #save-status {
+        transition: none;
+    }
+
+    #memory-recent-refresh.is-turning > .nk-icon,
+    .recent-note.is-open > .recent-note-sheet,
+    .recent-scroll > .memory-stage-note {
+        animation: none;
+    }
+
+    .chat-item,
+    .chat-item.is-exit-ready {
+        transform: none;
+    }
+}

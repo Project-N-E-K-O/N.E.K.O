@@ -515,28 +515,31 @@
                     <div id="memory-panel-imprint" class="memory-tab-panel" role="tabpanel" aria-labelledby="memory-tab-imprint"></div>
                     <div id="memory-panel-profile" class="memory-tab-panel" role="tabpanel" aria-labelledby="memory-tab-profile" hidden></div>
                     <div id="memory-panel-recent" class="memory-tab-panel memory-panel-recent-shell" role="tabpanel" aria-labelledby="memory-tab-recent" hidden>
-                        <div class="memory-recent-hints">
-                            <p data-i18n="memory.tip1">刚结束的对话要稍等片刻才会载入，在角色列表里再选一次 TA 就能刷新</p>
-                        </div>
                         <div id="memory-recent-toast-slot"></div>
-                        <div id="memory-chat-edit"></div>
-                        <div class="editor-actions" id="save-row" style="display:none;">
-                            <div id="save-status" role="status" aria-live="polite" aria-atomic="true" hidden>
-                                <span class="memory-save-toast-icon" aria-hidden="true"></span>
-                                <span class="memory-save-toast-message"></span>
-                            </div>
-                            <div class="actions-right">
-                                <span id="memory-unsaved-status" class="memory-unsaved-status" aria-live="polite" hidden>
-                                    <span class="memory-unsaved-dot" aria-hidden="true"></span>
-                                    <span data-i18n="memory.unsavedChanges">未保存</span>
-                                </span>
-                                <button class="clear-btn nk-btn nk-btn--danger" id="clear-memory-btn" data-i18n="memory.clear">
-                                    <span>清空</span>
-                                </button>
-                                <button class="save-btn nk-btn nk-btn--primary" id="save-memory-btn" data-i18n="memory.save">
-                                    <span>保存</span>
-                                </button>
-                            </div>
+                        <!-- 左边是她的备忘录（一张便签）和管对话的两样，右边是聊天；便签和聊天由主脚本画 -->
+                        <div id="memory-recent-shell" class="recent-shell" data-recent-state="loading">
+                            <aside class="recent-side">
+                                <section id="memory-recent-note" class="recent-note" aria-labelledby="memory-recent-note-title"></section>
+                                <div id="memory-recent-tools" class="recent-tools" role="group" aria-labelledby="memory-recent-count" hidden>
+                                    <span id="memory-recent-count" class="recent-tools-name"></span>
+                                    <button type="button" id="memory-recent-refresh" class="nk-iconbtn nk-iconbtn--sm" title="刚结束的对话要稍等片刻才会载入，点这里再看一次" data-i18n-title="memory.recentRefreshHint" aria-label="再看一次" data-i18n-aria="memory.recentLookAgain"></button>
+                                    <button type="button" id="clear-memory-btn" class="nk-btn nk-btn--secondary nk-btn--sm" title="只清对话，备忘录和小剧场会留着" data-i18n-title="memory.recentClearHint"><span data-i18n="memory.recentClear">清空对话</span></button>
+                                </div>
+                            </aside>
+                            <section class="recent-stage" aria-label="近期对话" data-i18n-aria="memory.tabRecent">
+                                <div id="memory-chat-edit" class="recent-scroll" tabindex="-1"></div>
+                                <!-- 舞台的底边。平时是空的；有没保存的改动时那一条从这里浮上来，保存的结果也写在这里 -->
+                                <div id="save-row" class="recent-dock" style="display:none;">
+                                    <div id="save-status" role="status" aria-live="polite" aria-atomic="true" hidden>
+                                        <span class="memory-save-toast-message"></span>
+                                    </div>
+                                    <div id="memory-save-bar" class="recent-savebar" hidden>
+                                        <span id="memory-unsaved-status" class="recent-savebar-text" role="status"><i class="recent-dot" aria-hidden="true"></i><span id="memory-unsaved-count"></span></span>
+                                        <button type="button" id="discard-memory-btn" class="nk-btn nk-btn--ghost nk-btn--sm" data-nk-ghost-exit><span data-i18n="memory.recentDiscard">放弃</span></button>
+                                        <button type="button" id="save-memory-btn" class="nk-btn nk-btn--primary"><span data-i18n="memory.save">保存</span></button>
+                                    </div>
+                                </div>
+                            </section>
                         </div>
                     </div>
                     <div id="memory-panel-history" class="memory-tab-panel memory-panel-history-shell" role="tabpanel" aria-labelledby="memory-tab-history" hidden></div>

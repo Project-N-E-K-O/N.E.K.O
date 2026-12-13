@@ -35,7 +35,9 @@
                 if (data && data.action === 'recent_memory_changed' && data.catgirl_name === currentCatName
                         && !memoryHasUnsavedChanges && !memorySaveInFlight && !memoryRowExitInProgress
                         && !window._memoryImportInProgress) {
-                    refreshImportedMemoryView(currentCatName).catch(function () {});
+                    // 正开着一处在改、还没敲字：等他收了手再读，不把输入框换没
+                    if (recentEdit || recentMemoEdit) recentRefreshDue = true;
+                    else refreshImportedMemoryView(currentCatName).catch(function () {});
                 }
             };
             window.addEventListener('pagehide', function (event) {
@@ -47,6 +49,7 @@
     }
     let pendingMemorySelection = null;
     let pendingMemoryClose = false;
+    let pendingMemoryRefresh = false;
     let memoryUnsavedSwitchRestoreFocus = null;
     let memoryUnsavedSwitchPositionFrame = 0;
     let memoryUnsavedSwitchBusy = false;
@@ -3431,7 +3434,7 @@
 
     function openStorageLocationFromHash() {
         if (window.location.hash !== '#change-storage-location') return;
-        if (pendingMemorySelection || pendingMemoryClose) return;
+        if (isMemoryUnsavedSwitchPending()) return;
         if (activeMemoryAuxiliaryPanel !== 'settings') openMemoryAuxiliaryPanel('settings');
         if (activeMemoryAuxiliaryPanel !== 'settings') return;
         window.history.replaceState(window.history.state, '', window.location.pathname + window.location.search);
@@ -3799,14 +3802,11 @@
 
         const editDiv = document.getElementById('memory-chat-edit');
         if (editDiv) {
-            editDiv.textContent = '';
-            const placeholder = document.createElement('div');
-            placeholder.className = 'memory-limited-state';
-            placeholder.textContent = translate(
-                'memory.storageMemoryLimitedState',
-                '当前存储位置还未就绪。请先完成存储位置选择、恢复或等待迁移完成，然后再查看记忆。'
-            );
-            editDiv.appendChild(placeholder);
+            dropRecentEdits();
+            recentReloading = false;
+            recentBaseline = new Map();
+            setRecentState('limited');
+            syncRecentDirty();
             window.__nekoMemoryStorageReady = false;
             window.__nekoMemoryLimitedMode = true;
             if (window.nekoMemoryImprint && typeof window.nekoMemoryImprint.setActiveTab === 'function') {
@@ -3911,24 +3911,80 @@
         return !!metadata && typeof metadata === 'object' && metadata.source === THEATER_MEMORY_SOURCE;
     }
 
-    function formatRecentMemoryTime(item) {
-        let metadata = item.metadata;
-        if (!metadata || typeof metadata !== 'object') {
-            metadata = item.data && typeof item.data === 'object' ? item.data.metadata : null;
-        }
-        const raw = metadata && metadata.recent_memory_time;
-        if (typeof raw !== 'string' || !/^[0-9]{1,16}$/.test(raw)) return '';
-        const millis = Number(raw);
-        if (!Number.isSafeInteger(millis)) return '';
-        const date = new Date(millis);
-        if (!Number.isFinite(date.getTime())) return '';
-        const pad = value => String(value).padStart(2, '0');
-        const weekday = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'][date.getDay()];
-        return `[${date.getFullYear()}${pad(date.getMonth() + 1)}${pad(date.getDate())} ${weekday} ${pad(date.getHours())}:${pad(date.getMinutes())}]`;
+    // ── 近期对话：时间 ──
+    // 角色的话开头有 [20261210 Thu 08:35] 这样一段。方括号里没有钟点的不是时间，是那句话本身。
+    const RECENT_TIME_PREFIX_RE = /^\[([^\]]*\d{1,2}:\d{2}[^\]]*)\]/;
+
+    function recentItemMetadata(item) {
+        if (item.metadata && typeof item.metadata === 'object') return item.metadata;
+        const nested = item.data && typeof item.data === 'object' ? item.data.metadata : null;
+        return nested && typeof nested === 'object' ? nested : {};
     }
 
+    // 同步来的对话把时间放在元数据里（毫秒数，写成一串数字）。只拿来看，保存时不写回去。
+    function readRecentMemoryTime(item) {
+        const raw = recentItemMetadata(item).recent_memory_time;
+        if (typeof raw !== 'string' || !/^[0-9]{1,16}$/.test(raw)) return null;
+        const millis = Number(raw);
+        if (!Number.isSafeInteger(millis)) return null;
+        return Number.isFinite(new Date(millis).getTime()) ? millis : null;
+    }
+
+    // 一句话拆成：开头那段时间（原样）、正文、哪一天（不知道就是 null）、几点几分（不知道就是空的）。
+    function recentLineParts(msg) {
+        const text = String(msg.text || '');
+        const hers = msg.role === 'ai';
+        const head = hers ? text.match(RECENT_TIME_PREFIX_RE) : null;
+        const rest = head ? text.slice(head[0].length).trim() : '';
+        if (rest) {
+            const stamp = head[1].match(/(\d{4})\D?(\d{2})\D?(\d{2})\D.*?(\d{1,2}):(\d{2})/);
+            const date = stamp
+                ? new Date(Number(stamp[1]), Number(stamp[2]) - 1, Number(stamp[3]), Number(stamp[4]), Number(stamp[5]))
+                : null;
+            return {
+                prefix: head[0],
+                body: rest,
+                date: date && Number.isFinite(date.getTime()) ? date : null,
+                clock: head[1].match(/\d{1,2}:\d{2}/)[0].padStart(5, '0'),
+            };
+        }
+        const known = Number.isFinite(msg.at) ? new Date(msg.at) : null;
+        const pad = value => String(value).padStart(2, '0');
+        return {
+            prefix: '',
+            body: hers ? text.trim() : text,
+            date: known,
+            // 用户说的话不写时间，知道的话只用来认日子
+            clock: known && hers ? pad(known.getHours()) + ':' + pad(known.getMinutes()) : '',
+        };
+    }
+
+    // 日子的写法，近期对话和历史对话用同一套：「12月10日 周四」，不是今年的带上年份，各语言照自己的习惯排。
+    function formatMemoryDay(date, fields) {
+        const language = (window.i18next && window.i18next.language) || document.documentElement.lang || 'zh-CN';
+        let parts;
+        try {
+            parts = new Intl.DateTimeFormat(language, fields).formatToParts(date);
+        } catch (_error) {
+            parts = new Intl.DateTimeFormat(undefined, fields).formatToParts(date);
+        }
+        // 中文会连成「12月10日周四」，星期前面空一格
+        return parts.map(function (part, index) {
+            const before = index > 0 ? parts[index - 1].value : '';
+            return part.type === 'weekday' && before.endsWith('日') ? ' ' + part.value : part.value;
+        }).join('');
+    }
+
+    function memoryDayLabel(date) {
+        const fields = { month: 'long', day: 'numeric', weekday: 'short' };
+        if (date.getFullYear() !== new Date().getFullYear()) fields.year = 'numeric';
+        return formatMemoryDay(date, fields);
+    }
+
+    window.nekoMemoryDay = { format: formatMemoryDay, label: memoryDayLabel };
+
     function setMemoryRowDeleteButtonsEnabled(enabled) {
-        document.querySelectorAll('#memory-chat-edit .delete-btn').forEach(btn => {
+        document.querySelectorAll('#memory-chat-edit .recent-act').forEach(btn => {
             btn.disabled = !enabled;
         });
     }
@@ -3976,10 +4032,9 @@
     function captureMemoryRowPositions(excludedItems) {
         const excluded = new Set(excludedItems || []);
         const positions = new Map();
-        document.querySelectorAll('#memory-chat-edit .chat-item').forEach(item => {
+        document.querySelectorAll('#memory-chat-edit [data-chat-row-key]').forEach(item => {
             if (excluded.has(item)) return;
-            const key = item.getAttribute('data-chat-row-key');
-            if (key) positions.set(key, item.getBoundingClientRect().top);
+            positions.set(item.getAttribute('data-chat-row-key'), item.getBoundingClientRect().top);
         });
         return positions;
     }
@@ -3987,9 +4042,9 @@
     function animateMemoryRowReflow(previousPositions) {
         if (!previousPositions || !previousPositions.size || !Element.prototype.animate) return [];
         const animations = [];
-        document.querySelectorAll('#memory-chat-edit .chat-item').forEach(item => {
+        document.querySelectorAll('#memory-chat-edit [data-chat-row-key]').forEach(item => {
             const key = item.getAttribute('data-chat-row-key');
-            if (!key || !previousPositions.has(key)) return;
+            if (!previousPositions.has(key)) return;
             const deltaY = previousPositions.get(key) - item.getBoundingClientRect().top;
             if (Math.abs(deltaY) < 0.5) return;
             item.classList.add('is-reflowing');
@@ -4074,19 +4129,12 @@
             const delay = batchExit
                 ? (index / Math.max(1, targets.length - 1)) * batchStaggerSpan
                 : 0;
-            const keyframes = batchExit
-                ? [
-                    { opacity: 1, transform: 'translateY(0)' },
-                    { offset: 0.55, opacity: 0.48, transform: 'translateY(-4px)' },
-                    { opacity: 0, transform: 'translateY(-10px)' }
-                ]
-                : [
-                    { opacity: 1, transform: 'translateX(0) scale(1)' },
-                    { offset: 0.55, opacity: 0.42, transform: 'translateX(4px) scale(0.995)' },
-                    { opacity: 0, transform: 'translateX(10px) scale(0.985)' }
-                ];
             item.classList.add('is-exit-ready', 'is-leaving');
-            return trackMemoryRowAnimation(item.animate(keyframes, {
+            // 气泡朝说它的那一侧收起来（从哪个角收由样式表定）
+            return trackMemoryRowAnimation(item.animate([
+                { opacity: 1, transform: 'scale(1)' },
+                { opacity: 0, transform: 'scale(0.86)' }
+            ], {
                 duration: MEMORY_ROW_EXIT_MS,
                 delay,
                 easing: 'cubic-bezier(0.4, 0, 1, 1)',
@@ -4734,350 +4782,234 @@
         }
     }
 
-    // 让备忘录 textarea 随内容撑高，把滚动权交还给外层列表。CSS 侧用 max-height
-    // 封顶，超过封顶才由 textarea 自己滚——常规长度不会再出现两条并排的滚动条。
-    function autoGrowMemoTextarea(textarea) {
-        if (!textarea) return;
-        // 必须先归零：否则内容变短时 scrollHeight 仍是旧高度，高度只涨不落。
-        textarea.style.height = 'auto';
-        const contentHeight = textarea.scrollHeight;
-        if (contentHeight > 0) {
-            textarea.style.height = contentHeight + 'px';
-        }
-    }
+    // ── 近期对话：界面 ──
+    // 左边是她的备忘录（一张便签），右边是聊天，底下那一条只在有没保存的改动时出现。
+    // 改的都是页面里的这一份 chatData，点了「保存」才写盘。
+    const RECENT_NARROW_QUERY = '(max-width: 1079px)';
+    const RECENT_SVG_NS = 'http://www.w3.org/2000/svg';
+    const RECENT_ICONS = {
+        pencil: ['M4.5 19.5l.9-4.2L16.2 4.5a1.6 1.6 0 0 1 2.3 0l1 1a1.6 1.6 0 0 1 0 2.3L8.7 18.6l-4.2.9z', 'M14.5 6.2l3.3 3.3'],
+        trash: ['M5 7.2h14M9.4 7.2V5.5A1.5 1.5 0 0 1 10.9 4h2.2a1.5 1.5 0 0 1 1.5 1.5v1.7', 'M6.7 7.2l.8 11a1.9 1.9 0 0 0 1.9 1.8h5.2a1.9 1.9 0 0 0 1.9-1.8l.8-11M10.3 11v5.2M13.7 11v5.2'],
+        refresh: ['M19.2 12a7.2 7.2 0 1 1-2.1-5.1L19.2 9', 'M19.2 4.6V9h-4.4'],
+        theater: ['M4.5 6.2c3 1 6.3 1 9.3 0v5.3a4.65 4.65 0 0 1-9.3 0V6.2Z', 'M7.3 9.3v.1M11 9.3v.1M7.4 12.3c1 .9 2.5.9 3.5 0', 'M16.3 9.3c1.1 0 2.2-.2 3.2-.5v5.3a4.65 4.65 0 0 1-8.3 2.9'],
+    };
+    // loading、ready、error、limited（存储位置没就绪）、none（还没选是哪一位）
+    let recentState = 'loading';
+    // 正在重新读文件：读完整份换掉，这一会儿不让改，免得刚改的字被换没
+    let recentReloading = false;
+    // 正改着一处时主窗口说有新的对话：先记下，等这一处收了手再去读
+    let recentRefreshDue = false;
+    // 停在最近一句上：新的一份换上来、底下那一条浮出来、窗口变大变小，都还停在最近一句
+    let recentStickToEnd = true;
+    let recentLastTop = 0;
+    let recentEndWatch = null;
+    let recentPointerDown = false;
+    // 每一条在文件里的原文。「有几处改动」对着它数，改回原样就不算
+    let recentBaseline = new Map();
+    let recentEdit = null;
+    let recentMemoEdit = null;
+    let recentOlderFolded = false;
+    let recentNoteOpen = false;
+    const recentFace = { name: '', url: '', loaded: false };
 
-    // 空态复用已有的 i18n key（noChatContent + tip1），不新增 8 份语言包条目。
-    function renderMemoryEmptyState(container) {
-        if (!container) return;
-        while (container.firstChild) container.removeChild(container.firstChild);
-
-        const wrapper = document.createElement('div');
-        wrapper.className = 'memory-empty-state';
-
-        const icon = document.createElement('img');
-        icon.className = 'memory-empty-state-icon';
-        icon.src = '/static/icons/exclamation.png';
-        icon.alt = '';
-        icon.draggable = false;
-        icon.setAttribute('aria-hidden', 'true');
-        wrapper.appendChild(icon);
-
-        const title = document.createElement('div');
-        title.className = 'memory-empty-state-title';
-        title.textContent = translate('memory.noChatContent', '无聊天内容');
-        wrapper.appendChild(title);
-
-        const hint = document.createElement('div');
-        hint.className = 'memory-empty-state-hint';
-        hint.textContent = translate(
-            'memory.tip1',
-            '刚结束的对话要稍等片刻才会载入，在角色列表里再选一次 TA 就能刷新'
-        );
-        wrapper.appendChild(hint);
-
-        container.appendChild(wrapper);
-    }
-
-    // 滚到底时撤掉底部渐隐，否则最后一条气泡会一直半透明，看起来像没渲染完。
-    function syncMemoryChatScrollMask() {
-        const editor = document.getElementById('memory-chat-edit');
-        if (!editor) return;
-        const scrollable = editor.scrollHeight - editor.clientHeight > 1;
-        const atEnd = editor.scrollTop + editor.clientHeight >= editor.scrollHeight - 1;
-        editor.classList.toggle('is-not-scrollable', !scrollable);
-        editor.classList.toggle('is-scrolled-to-end', scrollable && atEnd);
-    }
-
-    function createDeleteButton(index, speaker, position) {
-        const speakerLabel = String(speaker || 'AI').trim().replace(/[：:]\s*$/, '');
-        const label = translate(
-            'memory.deleteEntryAria',
-            '删除 {{speaker}} 的第 {{position}} 条记忆',
-            { speaker: speakerLabel, position: position }
-        );
-        const button = document.createElement('button');
-        button.className = 'delete-btn';
-        button.type = 'button';
-        button.setAttribute('aria-label', label);
-        const icon = document.createElement('img');
-        icon.src = '/static/icons/delete.png';
-        icon.alt = '';
-        icon.draggable = false;
-        icon.setAttribute('aria-hidden', 'true');
-        button.appendChild(icon);
-        button.addEventListener('click', function () { deleteChat(index); });
-        return button;
-    }
-
-    function renderChatEdit() {
-        const div = document.getElementById('memory-chat-edit');
-        // 清空并使用 DOM API 渲染每一条消息，避免将未转义的用户数据插入到 HTML 中
-        while (div.firstChild) div.removeChild(div.firstChild);
-        if (!chatData.length) {
-            renderMemoryEmptyState(div);
-            syncMemoryChatScrollMask();
-            return;
-        }
-        let conversationPosition = 0;
-        chatData.forEach((msg, i) => {
-            const container = document.createElement('div');
-            container.className = 'chat-item';
-            container.setAttribute('data-chat-index', String(i));
-            container.setAttribute('data-chat-row-key', getMemoryChatRowKey(msg));
-            container.setAttribute('data-role', msg.theater ? 'theater' : (msg.role || ''));
-
-            if (msg.theater) {
-                // 剧场胶囊只读：不可编辑、不可删除，清空对话时也保留。
-                const contentWrapper = document.createElement('div');
-                contentWrapper.className = 'chat-item-content';
-                container.appendChild(contentWrapper);
-
-                const label = document.createElement('span');
-                label.className = 'memo-label';
-                label.textContent = window.t ? window.t('theater.title', '小剧场') : '小剧场';
-                contentWrapper.appendChild(label);
-
-                const bubble = document.createElement('div');
-                bubble.className = 'chat-bubble';
-                bubble.textContent = typeof msg.text === 'string'
-                    ? msg.text
-                    : extractDataContent({ content: msg.text });
-                contentWrapper.appendChild(bubble);
-            } else if (msg.role === 'system') {
-                let text = msg.text;
-                if (typeof text !== 'string') {
-                    text = extractDataContent({ content: text });
-                } else {
-                    text = text || '';
-                }
-                // 去掉任何现有的前缀（支持多语言切换时的旧前缀）
-                // 定义已知的备忘录前缀列表
-                const knownPrefixes = [
-                    '先前对话的备忘录: ',
-                    'Previous conversation memo: ',
-                    '前回の会話のメモ: ',
-                    '先前對話的備忘錄: '
-                ];
-                // 尝试移除已知前缀
-                for (const prefix of knownPrefixes) {
-                    if (text.startsWith(prefix)) {
-                        text = text.slice(prefix.length);
-                        break;
-                    }
-                }
-
-                const contentWrapper = document.createElement('div');
-                contentWrapper.className = 'chat-item-content';
-                container.appendChild(contentWrapper);
-
-                const memoPrefix = window.t ? window.t('memory.previousMemo') : '先前对话的备忘录: ';
-                const label = document.createElement('span');
-                label.className = 'memo-label';
-                label.textContent = memoPrefix;
-                contentWrapper.appendChild(label);
-
-                // LLM 在压缩时按 SUMMARY_STALE_HINT 要求，把"较久前"段用单独
-                // 一行 `---` 与主体分隔。这里识别该分隔符并拆成两块独立 textarea
-                // 渲染，让阅读 / 编辑时能清楚区分"当前进行中"和"已归档"。
-                // 保存时再用 composeMemo 拼回 `\n\n---\n\n` 单一规范形式。
-                let bodyValue;
-                let olderValue;
-                ({ body: bodyValue, older: olderValue } = splitMemoOnDivider(text));
-                const commitMemo = function () {
-                    updateSystemContent(i, composeMemo(bodyValue, olderValue));
-                };
-
-                const ta = document.createElement('textarea');
-                ta.className = 'memo-textarea';
-                ta.value = bodyValue;
-                ta.addEventListener('input', function () {
-                    bodyValue = this.value;
-                    commitMemo();
-                    setMemoryDirty(true);
-                    autoGrowMemoTextarea(this);
-                });
-                contentWrapper.appendChild(ta);
-                autoGrowMemoTextarea(ta);
-
-                if (olderValue) {
-                    const olderLabel = document.createElement('span');
-                    olderLabel.className = 'memo-older-label';
-                    olderLabel.textContent = window.t
-                        ? window.t('memory.olderSection', '较久前')
-                        : '较久前';
-                    contentWrapper.appendChild(olderLabel);
-
-                    const olderTa = document.createElement('textarea');
-                    olderTa.className = 'memo-textarea memo-textarea--older';
-                    olderTa.value = olderValue;
-                    olderTa.addEventListener('input', function () {
-                        olderValue = this.value;
-                        commitMemo();
-                        setMemoryDirty(true);
-                        autoGrowMemoTextarea(this);
-                    });
-                    contentWrapper.appendChild(olderTa);
-                    autoGrowMemoTextarea(olderTa);
-                }
-            } else if (msg.role === 'ai') {
-                conversationPosition += 1;
-                // 提取时间戳和正文，健壮处理
-                const m = msg.text.match(/^(\[[^\]]+\])([\s\S]*)$/);
-                const timeStr = m ? m[1] : msg.displayTime || '';
-                const content = (m && m[2]) ? (m[2] || '').trim() : msg.text;
-
-                const contentWrapper = document.createElement('div');
-                contentWrapper.className = 'chat-item-content';
-                container.appendChild(contentWrapper);
-
-                const catLabel = currentCatName ? currentCatName : 'AI';
-                const speaker = document.createElement('div');
-                speaker.className = 'chat-speaker';
-                speaker.textContent = catLabel;
-                contentWrapper.appendChild(speaker);
-
-                const bubble = document.createElement('div');
-                bubble.className = 'chat-bubble';
-                bubble.textContent = content;
-                bubble.tabIndex = 0;
-                bubble.title = translate('memory.doubleClickToEditBubble', '双击可编辑本条内容');
-                bubble.addEventListener('dblclick', function () {
-                    beginBubbleInlineEdit(bubble, msg, 'ai');
-                });
-                bubble.addEventListener('keydown', function (ev) {
-                    if (ev.target !== bubble) return;
-                    if ((ev.key === 'Enter' || ev.key === 'F2') && !bubble.classList.contains('is-inline-editing')) {
-                        ev.preventDefault();
-                        beginBubbleInlineEdit(bubble, msg, 'ai');
-                    }
-                });
-                contentWrapper.appendChild(bubble);
-
-                if (timeStr) {
-                    const timeDiv = document.createElement('div');
-                    timeDiv.className = 'chat-time';
-                    timeDiv.textContent = timeStr;
-                    contentWrapper.appendChild(timeDiv);
-                }
-
-                const deleteWrapper = document.createElement('div');
-                deleteWrapper.className = 'delete-btn-wrapper';
-                deleteWrapper.appendChild(createDeleteButton(i, catLabel, conversationPosition));
-                container.appendChild(deleteWrapper);
-            } else {
-                conversationPosition += 1;
-                const contentWrapper = document.createElement('div');
-                contentWrapper.className = 'chat-item-content';
-                container.appendChild(contentWrapper);
-
-                const speaker = document.createElement('div');
-                speaker.className = 'chat-speaker';
-                const meLabel = window.t ? window.t('memory.me') : '我：';
-                speaker.textContent = meLabel;
-                contentWrapper.appendChild(speaker);
-
-                const bubble = document.createElement('div');
-                bubble.className = 'chat-bubble';
-                bubble.textContent = msg.text;
-                bubble.tabIndex = 0;
-                bubble.title = translate('memory.doubleClickToEditBubble', '双击可编辑本条内容');
-                bubble.addEventListener('dblclick', function () {
-                    beginBubbleInlineEdit(bubble, msg, 'human');
-                });
-                bubble.addEventListener('keydown', function (ev) {
-                    if (ev.target !== bubble) return;
-                    if ((ev.key === 'Enter' || ev.key === 'F2') && !bubble.classList.contains('is-inline-editing')) {
-                        ev.preventDefault();
-                        beginBubbleInlineEdit(bubble, msg, 'human');
-                    }
-                });
-                contentWrapper.appendChild(bubble);
-
-                const deleteWrapper = document.createElement('div');
-                deleteWrapper.className = 'delete-btn-wrapper';
-                deleteWrapper.appendChild(createDeleteButton(i, meLabel, conversationPosition));
-                container.appendChild(deleteWrapper);
-            }
-
-            div.appendChild(container);
+    function recentNode(tag, attrs, children) {
+        const node = document.createElement(tag);
+        Object.keys(attrs || {}).forEach(function (key) {
+            const value = attrs[key];
+            if (value === null || value === undefined || value === false) return;
+            if (key === 'className') node.className = value;
+            else if (key === 'textContent') node.textContent = value;
+            else if (key.startsWith('on')) node.addEventListener(key.slice(2).toLowerCase(), value);
+            else node.setAttribute(key, value === true ? '' : String(value));
         });
-        syncMemoryChatScrollMask();
+        (children || []).forEach(function (child) { if (child) node.append(child); });
+        return node;
     }
 
-    function deleteChat(idx) {
-        if (memoryRowExitInProgress) return;
-        const item = document.querySelector(`#memory-chat-edit .chat-item[data-chat-index="${idx}"]`);
-        if (!item || idx < 0 || idx >= chatData.length) return;
-        chatData.splice(idx, 1);
-        setMemoryDirty(true);
-        exitChatItems([item], renderChatEdit);
-    }
-    // 新增：AI输入框内容变更时，自动拼接时间戳
-    function updateAIContent(idx, value) {
-        const msg = chatData[idx];
-        const m = msg.text.match(/^(\[[^\]]+\])/);
-        if (m) {
-            chatData[idx].text = m[1] + value;
-        } else {
-            chatData[idx].text = value;
-        }
+    function recentIcon(name) {
+        const svg = document.createElementNS(RECENT_SVG_NS, 'svg');
+        svg.setAttribute('viewBox', '0 0 24 24');
+        svg.setAttribute('class', 'nk-icon nk-icon--sm');
+        svg.setAttribute('aria-hidden', 'true');
+        RECENT_ICONS[name].forEach(function (d) {
+            const path = document.createElementNS(RECENT_SVG_NS, 'path');
+            path.setAttribute('d', d);
+            svg.appendChild(path);
+        });
+        return svg;
     }
 
-    function beginBubbleInlineEdit(bubbleEl, msgRef, role) {
-        if (!bubbleEl || bubbleEl.classList.contains('is-inline-editing')) return;
-        const rowEl = bubbleEl.closest('.chat-item');
-        if (rowEl && rowEl.classList.contains('is-leaving')) return;
-        const currentIdx = chatData.indexOf(msgRef);
-        if (currentIdx < 0) return;
-        const msg = chatData[currentIdx];
-        if (!msg) return;
-        const originalText = role === 'ai'
-            ? (function () {
-                const m = String(msg.text || '').match(/^(\[[^\]]+\])([\s\S]*)$/);
-                return (m && m[2]) ? m[2].trim() : String(msg.text || '');
-            })()
-            : String(msg.text || '');
+    // 输入框下面的「改好了」「取消」
+    function recentEditButton(kind, label, focusKey, onClick) {
+        return recentNode('button', {
+            type: 'button',
+            className: 'nk-btn nk-btn--' + kind + ' nk-btn--sm',
+            'data-recent-focus': focusKey,
+            // 按下去时光标还留在输入框里：不然输入框先失焦收起来，这一下就点空了
+            onMousedown: function (event) { event.preventDefault(); },
+            onClick: onClick,
+        }, [recentNode('span', { textContent: label })]);
+    }
 
-        bubbleEl.classList.add('is-inline-editing');
-        bubbleEl.textContent = '';
-        const textarea = document.createElement('textarea');
-        textarea.className = 'chat-bubble-inline-input';
-        textarea.value = originalText;
-        bubbleEl.appendChild(textarea);
-        textarea.focus();
-        textarea.select();
+    function isRecentNarrow() {
+        return window.matchMedia(RECENT_NARROW_QUERY).matches;
+    }
 
-        let committed = false;
-        function finish(commit) {
-            if (committed) return;
-            committed = true;
-            const nextVal = textarea.value.trim();
-            bubbleEl.classList.remove('is-inline-editing');
-            const liveIdx = chatData.indexOf(msgRef);
-            if (commit && nextVal && nextVal !== originalText && liveIdx >= 0) {
-                if (role === 'ai') {
-                    updateAIContent(liveIdx, ' ' + nextVal);
-                } else {
-                    chatData[liveIdx].text = nextVal;
-                }
-                setMemoryDirty(true);
-                bubbleEl.textContent = nextVal;
-            } else {
-                bubbleEl.textContent = originalText;
-            }
-        }
+    function focusRecent(key) {
+        const panel = document.getElementById('memory-panel-recent');
+        const target = panel && Array.from(panel.querySelectorAll('[data-recent-focus]')).find(function (node) {
+            return node.getAttribute('data-recent-focus') === key && !node.disabled;
+        });
+        if (target) target.focus({ preventScroll: true });
+        return target || null;
+    }
 
-        textarea.addEventListener('blur', function () { finish(true); });
-        textarea.addEventListener('keydown', function (ev) {
-            if (ev.key === 'Escape') {
-                ev.preventDefault();
-                finish(false);
-            } else if (ev.key === 'Enter' && (ev.ctrlKey || ev.metaKey)) {
-                ev.preventDefault();
-                finish(true);
+    // 重画一块：焦点放回同一样东西上（按 data-recent-focus 认），输入框里的光标位置也放回去。
+    // 那样东西没了就落在这一块自己身上（它能接焦点的话），不掉回页面顶上。
+    function keepRecentFocus(container, paint) {
+        const active = document.activeElement;
+        const holder = active && container.contains(active) ? active.closest('[data-recent-focus]') : null;
+        const caret = holder && holder === active && active.tagName === 'TEXTAREA'
+            ? [active.selectionStart, active.selectionEnd]
+            : null;
+        paint();
+        if (!holder) return;
+        const again = focusRecent(holder.getAttribute('data-recent-focus'));
+        if (again && caret) again.setSelectionRange(caret[0], caret[1]);
+        if (!again && container.hasAttribute('tabindex')) container.focus({ preventScroll: true });
+    }
+
+    // 光标放在末尾：来改的多半是补一句或换几个字，不是整段重写
+    function focusRecentInput(key) {
+        const input = focusRecent(key);
+        if (!input) return;
+        input.setSelectionRange(input.value.length, input.value.length);
+        input.parentNode.scrollIntoView({ block: 'nearest' });
+    }
+
+    // ── 有几处改动 ──
+
+    function isRecentMemo(msg) {
+        return msg.role === 'system' && !msg.theater;
+    }
+
+    function recentMemos() {
+        return chatData.filter(isRecentMemo);
+    }
+
+    // 聊天里的每一条：你说的、她说的、小剧场
+    function recentConversation() {
+        return chatData.filter(function (msg) { return !isRecentMemo(msg); });
+    }
+
+    function isRecentChanged(msg) {
+        const text = recentBaseline.get(msg);
+        return text !== undefined && msg.text !== text;
+    }
+
+    function countMemoChanges(before, after) {
+        return Number(trimMemoBody(before.body) !== trimMemoBody(after.body))
+            + Number(trimMemoOlder(before.older) !== trimMemoOlder(after.older));
+    }
+
+    // 改过的一句、删掉的一句、备忘录的两段，各算一处。
+    function countRecentChanges() {
+        const current = new Set(chatData);
+        let count = 0;
+        recentBaseline.forEach(function (text, msg) {
+            if (!current.has(msg)) {
+                count += 1;
+            } else if (msg.text !== text) {
+                count += isRecentMemo(msg) ? countMemoChanges(recentMemoParts(text), recentMemoParts(msg.text)) : 1;
             }
         });
+        // 原来没有备忘录、这次新写的
+        chatData.forEach(function (msg) {
+            if (recentBaseline.has(msg)) return;
+            count += countMemoChanges({ body: '', older: '' }, recentMemoParts(msg.text));
+        });
+        return count;
     }
+
+    function noteRecentChange() {
+        memoryEditRevision += 1;
+        syncRecentDirty();
+    }
+
+    function syncRecentDirty() {
+        const count = countRecentChanges();
+        memoryHasUnsavedChanges = count > 0;
+        const bar = document.getElementById('memory-save-bar');
+        const save = document.getElementById('save-memory-btn');
+        if (bar && save) {
+            // 这一条要收走了，焦点还在它的按钮上：交给聊天，不掉到页面上
+            if (!count && bar.contains(document.activeElement)) {
+                document.getElementById('memory-chat-edit').focus({ preventScroll: true });
+            }
+            bar.hidden = !count;
+            if (count) save.setAttribute('aria-describedby', 'memory-unsaved-status');
+            else save.removeAttribute('aria-describedby');
+        }
+        paintRecentChangeText(count);
+        const rows = new Map();
+        document.querySelectorAll('#memory-chat-edit .chat-item').forEach(function (row) {
+            rows.set(row.getAttribute('data-chat-row-key'), row);
+        });
+        chatData.forEach(function (msg) {
+            const row = rows.get(getMemoryChatRowKey(msg));
+            if (row) row.classList.toggle('is-changed', isRecentChanged(msg));
+        });
+        syncRecentTools();
+    }
+
+    function isRecentSaving() {
+        return Boolean(memorySaveInFlight) && memorySaveInFlight.selectionId === memoryFileRequestId;
+    }
+
+    function paintRecentChangeText(count) {
+        const text = document.getElementById('memory-unsaved-count');
+        // 收走的那一下还看得见上面的字，不改成「有 0 处」
+        if (!text || !count) return;
+        text.textContent = isRecentSaving()
+            ? translate('memory.recentSaving', '正在保存…')
+            : translate('memory.recentChanges', '有 {{count}} 处改动还没保存', { count: count });
+    }
+
+    function paintRecentSaving() {
+        const bar = document.getElementById('memory-save-bar');
+        if (bar) bar.setAttribute('aria-busy', isRecentSaving() ? 'true' : 'false');
+        paintRecentChangeText(countRecentChanges());
+    }
+
+    // ── 她的备忘录 ──
+
+    // 备忘录在文件里带着一句开头（「先前对话的备忘录: 」），按写它时的语言来：这一页写的、后端收拢对话时写的，各语言都有。
+    // 看和改的时候都不带它，保存时换成现在这门语言的。
+    const RECENT_MEMO_PREFIXES = [
+        '先前对话的备忘录: ',
+        'Previous conversation memo: ',
+        '前回の会話のメモ: ',
+        '先前對話的備忘錄: ',
+        '前回の会話メモ: ',
+        '이전 대화 메모:',
+        'Заметка из предыдущего разговора: ',
+        'Nota de conversación anterior:',
+        'Memorando de conversa anterior:',
+        'Memo from prior conversations: ',
+        '以前の会話のメモ: ',
+        '이전 대화의 메모: ',
+        'Заметки из предыдущих разговоров: ',
+        'Notas de conversaciones previas: ',
+        'Notas de conversas anteriores: ',
+    ];
+    // 没有备忘录时文件里写的是「无。」，不是她记下的话
+    const RECENT_MEMO_NONE = ['无。', '無。', 'None.', 'なし。', '없음.', 'Нет.', 'нет.', 'Ninguno.', 'ninguna.', 'Nenhum.', 'nenhuma.'];
+
+    function stripMemoPrefix(text) {
+        const prefix = RECENT_MEMO_PREFIXES.find(function (known) { return text.startsWith(known); });
+        return prefix ? text.slice(prefix.length) : text;
+    }
+
     // 备忘录正文里 LLM 按 SUMMARY_STALE_HINT 约定，用 `---` 单独占行的分隔符
     // 把"较久前"尾段从主体切开。这里识别"`---` 单独成行（前后都换行了）"——
     // 前后空行数量都不强求，吃下 LLM 漏空行 / 多空行 / 多输几个连字符的常见漂移；
@@ -5095,43 +5027,882 @@
         };
     }
 
+    // body 的尾部 / older 的首部都只去掉"整行空白"——也就是 trailing blank
+    // lines / leading blank lines——保留段内有意义的前导缩进（用户在 older
+    // 那一段里手写嵌套列表 / 代码片段时不被吃）。
+    function trimMemoBody(body) {
+        return String(body == null ? '' : body).replace(/(?:[ \t]*\r?\n)+$/, '');
+    }
+
+    function trimMemoOlder(older) {
+        return String(older == null ? '' : older).replace(/^(?:[ \t]*\r?\n)+/, '');
+    }
+
     function composeMemo(body, older) {
-        // body 的尾部 / older 的首部都只去掉"整行空白"——也就是 trailing blank
-        // lines / leading blank lines——保留段内有意义的前导缩进（用户在 older
-        // textarea 里手写嵌套列表 / 代码片段时不被吃）。
-        // 拼回时再用规范 `\n\n---\n\n` 形式，splitter 端会容忍换行漂移。
-        const cleanBody = String(body == null ? '' : body).replace(/(?:[ \t]*\r?\n)+$/, '');
-        const cleanOlder = String(older == null ? '' : older).replace(/^(?:[ \t]*\r?\n)+/, '');
+        // 拼回时用规范 `\n\n---\n\n` 形式，splitter 端会容忍换行漂移。
+        const cleanBody = trimMemoBody(body);
+        const cleanOlder = trimMemoOlder(older);
         if (!cleanOlder) return cleanBody;
         return cleanBody + '\n\n---\n\n' + cleanOlder;
     }
 
-    function updateSystemContent(idx, value) {
-        // 存储时先移除任何现有的前缀，然后加上当前语言的前缀
-        // 定义已知的备忘录前缀列表
-        const knownPrefixes = [
-            '先前对话的备忘录: ',
-            'Previous conversation memo: ',
-            '前回の会話のメモ: ',
-            '先前對話的備忘錄: '
-        ];
-        // 尝试移除已知前缀
-        for (const prefix of knownPrefixes) {
-            if (value.startsWith(prefix)) {
-                value = value.slice(prefix.length);
-                break;
-            }
-        }
+    function recentMemoParts(text) {
+        const parts = splitMemoOnDivider(stripMemoPrefix(String(text || '')));
+        if (!parts.older && RECENT_MEMO_NONE.includes(parts.body.trim())) return { body: '', older: '' };
+        return parts;
+    }
+
+    // 存储时先去掉任何现有的开头，再加上当前语言的
+    function updateSystemContent(msg, value) {
         const memoPrefix = window.t ? window.t('memory.previousMemo') : '先前对话的备忘录: ';
-        chatData[idx].text = memoPrefix + value;
+        msg.text = memoPrefix + stripMemoPrefix(value);
+    }
+
+    // 正在改的那一段，每敲一个字就写进 chatData：关窗口、换角色的提醒随时都算数。
+    function writeMemoEdit(edit) {
+        if (!edit.msg) {
+            // 原来没有备忘录：写了第一个字才真的多出这一条
+            if (!edit.parts.body.trim()) return;
+            edit.msg = { role: 'system', text: '', theater: false };
+            chatData.unshift(edit.msg);
+        } else if (edit.before === null && !edit.parts.body.trim()) {
+            chatData.splice(chatData.indexOf(edit.msg), 1);
+            edit.msg = null;
+            return;
+        }
+        const original = recentBaseline.get(edit.msg);
+        if (original !== undefined && !countMemoChanges(recentMemoParts(original), edit.parts)) {
+            edit.msg.text = original;
+        } else {
+            updateSystemContent(edit.msg, composeMemo(edit.parts.body, edit.parts.older));
+        }
+    }
+
+    function beginMemoEdit(msg, part) {
+        if (recentReloading) return;
+        finishMemoEdit(true, false);
+        recentMemoEdit = {
+            msg: msg,
+            part: part,
+            before: msg ? msg.text : null,
+            parts: msg ? recentMemoParts(msg.text) : { body: '', older: '' },
+        };
+        if (isRecentNarrow()) recentNoteOpen = true;
+        renderRecentNote();
+        focusRecentInput('memo:input');
+    }
+
+    // commit：true 是「改好了」（字已经写进去了），false 是「取消」，回到打开这一格之前的样子。
+    function finishMemoEdit(commit, moveFocus) {
+        const edit = recentMemoEdit;
+        if (!edit) return;
+        recentMemoEdit = null;
+        if (!commit && edit.msg) {
+            if (edit.before === null) chatData.splice(chatData.indexOf(edit.msg), 1);
+            else edit.msg.text = edit.before;
+            noteRecentChange();
+        }
+        renderRecentNote();
+        if (moveFocus) focusRecent('memo:' + Math.max(0, recentMemos().indexOf(edit.msg)) + ':' + edit.part);
+        window.setTimeout(flushRecentRefresh, 0);
+    }
+
+    function renderMemoInput(label) {
+        const edit = recentMemoEdit;
+        const input = recentNode('textarea', {
+            className: 'nk-textarea recent-hand recent-note-input memo-textarea'
+                + (edit.part === 'older' ? ' memo-textarea--older' : ''),
+            rows: '3',
+            'aria-label': label,
+            'data-recent-focus': 'memo:input',
+            onInput: function () {
+                edit.parts[edit.part] = input.value;
+                writeMemoEdit(edit);
+                noteRecentChange();
+            },
+            onKeydown: function (event) {
+                if (event.isComposing) return;
+                const done = event.key === 'Enter' && (event.ctrlKey || event.metaKey);
+                if (!done && event.key !== 'Escape') return;
+                event.preventDefault();
+                event.stopPropagation();
+                finishMemoEdit(done, true);
+            },
+        });
+        input.value = edit.parts[edit.part];
+        return recentNode('div', { className: 'recent-note-edit' }, [
+            input,
+            recentNode('div', { className: 'recent-edit-acts' }, [
+                recentEditButton('tonal', translate('memory.recentEditDone', '改好了'), 'memo:done', function () { finishMemoEdit(true, true); }),
+                recentEditButton('ghost', translate('memory.cancel', '取消'), 'memo:cancel', function () { finishMemoEdit(false, true); }),
+            ]),
+        ]);
+    }
+
+    function renderMemoPen(msg, index, part, label) {
+        return recentNode('button', {
+            type: 'button',
+            className: 'recent-note-pen',
+            title: label,
+            'aria-label': label,
+            'data-recent-focus': 'memo:' + index + ':' + part,
+            onClick: function () { beginMemoEdit(msg, part); },
+        }, [recentIcon('pencil')]);
+    }
+
+    function renderMemoText(msg, part, text) {
+        return recentNode('p', {
+            className: 'recent-note-text nk-voice' + (part === 'older' ? ' is-older' : ''),
+            textContent: text,
+            onClick: function () {
+                // 拖选了一段字是要复制，不是要改
+                const selection = window.getSelection();
+                if (selection && !selection.isCollapsed) return;
+                beginMemoEdit(msg, part);
+            },
+        });
+    }
+
+    // 一条备忘录：主要的一段，下面是更早的一段（能收起来）。平时是读的样子，点铅笔或者点正文原地变成输入框。
+    function renderMemoSection(msg, index) {
+        const editing = recentMemoEdit && (recentMemoEdit.msg === msg || !msg) ? recentMemoEdit : null;
+        const parts = editing ? editing.parts : msg ? recentMemoParts(msg.text) : { body: '', older: '' };
+        const title = translate('memory.recentMemoTitle', '先前的备忘录');
+        const editLabel = translate('memory.recentEditMemo', '修改备忘录');
+        const editingBody = Boolean(editing) && editing.part === 'body';
+        const editingOlder = Boolean(editing) && editing.part === 'older';
+        const section = [
+            recentNode('header', { className: 'recent-note-head' }, [
+                recentNode('h3', { id: index ? null : 'memory-recent-note-title', className: 'recent-note-title', textContent: title }),
+                editingBody ? null : renderMemoPen(msg, index, 'body', editLabel),
+            ]),
+        ];
+        if (editingBody) {
+            section.push(renderMemoInput(title));
+        } else if (parts.body.trim()) {
+            section.push(renderMemoText(msg, 'body', parts.body));
+        } else {
+            section.push(recentNode('p', {
+                className: 'recent-note-text is-empty nk-voice',
+                textContent: translate('memory.recentMemoEmpty', '还没有要记的，等我们多聊几句'),
+            }));
+        }
+        if (!editingOlder && !parts.older.trim()) return section;
+        const olderLabel = translate('memory.olderSection', '较久前');
+        const open = editingOlder || !recentOlderFolded;
+        section.push(recentNode('div', { className: 'recent-note-older' }, [
+            recentNode('button', {
+                type: 'button',
+                className: 'recent-note-fold',
+                'aria-expanded': open ? 'true' : 'false',
+                'data-recent-focus': 'memo:' + index + ':fold',
+                onClick: function () {
+                    if (editingOlder) return;
+                    recentOlderFolded = !recentOlderFolded;
+                    renderRecentNote();
+                },
+            }, [
+                recentNode('span', { className: 'memo-older-label', textContent: olderLabel }),
+                recentNode('i', { className: 'recent-caret', 'aria-hidden': 'true' }),
+            ]),
+            open && !editingOlder ? renderMemoPen(msg, index, 'older', editLabel + ' · ' + olderLabel) : null,
+        ]));
+        if (editingOlder) section.push(renderMemoInput(olderLabel));
+        else if (open) section.push(renderMemoText(msg, 'older', parts.older));
+        return section;
+    }
+
+    // 便签在宽窗口里一直摊开；窗口窄时折成一行，点了整张从这一行下面落下来，盖在对话上面。
+    function renderRecentNote() {
+        const host = document.getElementById('memory-recent-note');
+        if (!host) return;
+        const memos = recentMemos();
+        const empty = translate('memory.recentMemoEmpty', '还没有要记的，等我们多聊几句');
+        const sheet = recentNode('div', { className: 'recent-note-sheet' });
+        (memos.length ? memos : [null]).forEach(function (msg, index) {
+            sheet.append(...renderMemoSection(msg, index));
+        });
+        const strip = recentNode('button', {
+            type: 'button',
+            className: 'recent-note-strip',
+            'aria-expanded': recentNoteOpen ? 'true' : 'false',
+            'data-recent-focus': 'memo:strip',
+            onClick: function () { setRecentNoteOpen(!recentNoteOpen); },
+        }, [
+            recentNode('i', { className: 'recent-note-mini', 'aria-hidden': 'true' }),
+            recentNode('span', { className: 'recent-note-strip-name', textContent: translate('memory.recentMemoTitle', '先前的备忘录') }),
+            recentNode('span', {
+                className: 'recent-note-strip-text nk-voice',
+                textContent: (memos.length && recentMemoParts(memos[0].text).body.trim()) || empty,
+            }),
+            recentNode('i', { className: 'recent-caret', 'aria-hidden': 'true' }),
+        ]);
+        const before = host.querySelector('.recent-note-sheet');
+        const top = before ? before.scrollTop : 0;
+        keepRecentFocus(host, function () { host.replaceChildren(strip, sheet); });
+        sheet.scrollTop = top;
+        host.classList.toggle('is-open', recentNoteOpen);
+    }
+
+    function setRecentNoteOpen(open) {
+        if (recentNoteOpen === open) return;
+        recentNoteOpen = open;
+        // 收起来时正改着的那一段算改好了（字本来就写进去了）
+        if (!open && recentMemoEdit) finishMemoEdit(true, false);
+        else renderRecentNote();
+    }
+
+    // ── 聊天 ──
+
+    // 哪一条前面要放日子、谁说的第几句、是不是接着上一句。
+    function layoutRecentLines() {
+        const entries = recentConversation().map(function (msg) {
+            return { msg: msg, parts: recentLineParts(msg), day: null, follow: false, position: 0 };
+        });
+        let day = '';
+        let waiting = null;
+        entries.forEach(function (entry) {
+            if (entry.msg.theater) return;
+            const date = entry.parts.date;
+            if (!date) {
+                // 用户说的话没有时间。紧接着她就回了的，和她回的那一句是同一天：日子放到它前面去，
+                // 不然每天先开口的那一句都会落在前一天底下
+                if (entry.msg.role !== 'human') waiting = null;
+                else if (!waiting) waiting = entry;
+                return;
+            }
+            if (date.toDateString() !== day) {
+                day = date.toDateString();
+                (waiting || entry).day = date;
+            }
+            waiting = null;
+        });
+        let position = 0;
+        entries.forEach(function (entry, index) {
+            if (entry.msg.theater) return;
+            position += 1;
+            entry.position = position;
+            const previous = index > 0 ? entries[index - 1].msg : null;
+            entry.follow = Boolean(previous) && !entry.day && !previous.theater && previous.role === entry.msg.role;
+        });
+        return entries;
+    }
+
+    function recentSpeakerName(msg) {
+        const name = msg.role === 'ai'
+            ? currentCatName || 'AI'
+            : window.t ? window.t('memory.me') : '我：';
+        return String(name).trim().replace(/[：:]\s*$/, '');
+    }
+
+    function renderRecentFace(large) {
+        const node = recentNode('span', { className: 'recent-face' + (large ? ' is-large' : ''), 'aria-hidden': 'true' }, [
+            recentNode('i', { className: 'nk-star' }),
+        ]);
+        showRecentFace(node);
+        return node;
+    }
+
+    function showRecentFace(node) {
+        if (!recentFace.url || recentFace.name !== currentCatName || node.querySelector('img')) return;
+        const img = recentNode('img', { alt: '', draggable: 'false' });
+        // 已经加载过一次的图直接露出来，重画时不闪一下星
+        if (recentFace.loaded) node.classList.add('has-image');
+        img.addEventListener('load', function () {
+            if (img.getAttribute('src') === recentFace.url) recentFace.loaded = true;
+            node.classList.add('has-image');
+        });
+        img.src = recentFace.url;
+        node.append(img);
+    }
+
+    // 她的小圆像：和页头下面那一条的是同一张图。没有图是一颗星。
+    function loadRecentFace(name) {
+        if (!name || recentFace.name === name) return;
+        recentFace.name = name;
+        recentFace.url = '';
+        recentFace.loaded = false;
+        Promise.resolve(window.nekoMemoryHer.image(name)).then(function (url) {
+            if (recentFace.name !== name || !url) return;
+            recentFace.url = String(url);
+            document.querySelectorAll('#memory-panel-recent .recent-face').forEach(showRecentFace);
+        }).catch(function () {
+            // 名单没取到就留着那颗星，下一次换到这一位时再问
+            if (recentFace.name === name) recentFace.name = '';
+        });
+    }
+
+    // 剧场胶囊只读：不可编辑、不可删除，清空对话时也保留。
+    function renderRecentTheater(entry, key) {
+        return recentNode('article', {
+            className: 'chat-item recent-theater',
+            'data-role': 'theater',
+            'data-chat-row-key': key,
+        }, [
+            recentNode('p', { className: 'recent-theater-cap' }, [
+                recentIcon('theater'),
+                recentNode('span', { textContent: window.t ? window.t('theater.title', '小剧场') : '小剧场' }),
+                entry.msg.title ? recentNode('b', { textContent: '《' + entry.msg.title + '》' }) : null,
+                recentNode('em', { textContent: translate('memory.recentReadOnly', '只能看') }),
+            ]),
+            recentNode('p', { className: 'chat-bubble recent-theater-text', textContent: entry.msg.text }),
+        ]);
+    }
+
+    function renderRecentAct(key, name, icon, title, label, onClick) {
+        return recentNode('button', {
+            type: 'button',
+            className: 'nk-iconbtn nk-iconbtn--sm recent-act ' + name,
+            title: title,
+            'aria-label': label,
+            'data-recent-focus': 'line:' + key + ':' + name,
+            onClick: onClick,
+        }, [recentIcon(icon)]);
+    }
+
+    function renderRecentRow(entry) {
+        const msg = entry.msg;
+        const key = getMemoryChatRowKey(msg);
+        if (msg.theater) return renderRecentTheater(entry, key);
+        const hers = msg.role === 'ai';
+        const editing = Boolean(recentEdit) && recentEdit.msg === msg;
+        const speaker = recentSpeakerName(msg);
+        const row = recentNode('article', {
+            className: 'chat-item ' + (hers ? 'is-her' : 'is-you')
+                + (entry.follow ? ' is-follow' : '')
+                + (editing ? ' is-editing' : '')
+                + (isRecentChanged(msg) ? ' is-changed' : ''),
+            'data-role': msg.role,
+            'data-chat-row-key': key,
+        }, [
+            !hers ? null : entry.follow
+                ? recentNode('span', { className: 'recent-face-gap', 'aria-hidden': 'true' })
+                : renderRecentFace(),
+            // 谁说的，看左右和小圆像就知道；这几个字只给读屏
+            entry.follow ? null : recentNode('span', { className: 'chat-speaker', textContent: speaker }),
+        ]);
+        if (editing) {
+            row.append(renderRecentInput(entry, key));
+            return row;
+        }
+        const aria = { speaker: speaker, position: entry.position };
+        row.append(
+            recentNode('p', {
+                className: 'chat-bubble' + (hers ? ' nk-voice' : ''),
+                textContent: entry.parts.body,
+                tabindex: '0',
+                title: translate('memory.doubleClickToEditBubble', '双击可编辑本条内容'),
+                'data-recent-focus': 'line:' + key + ':text',
+                onDblclick: function () { beginLineEdit(msg); },
+                onKeydown: function (event) {
+                    if (event.key !== 'Enter' && event.key !== 'F2') return;
+                    event.preventDefault();
+                    beginLineEdit(msg);
+                },
+            }),
+            recentNode('span', { className: 'recent-meta' }, [
+                recentNode('span', { className: 'recent-changed', textContent: translate('memory.recentChanged', '改过') }),
+                entry.parts.clock ? recentNode('time', { className: 'chat-time', textContent: entry.parts.clock }) : null,
+            ]),
+            // 平时看不见，指到这一句、键盘走到这一句才露出来（样式表管）
+            recentNode('span', { className: 'recent-acts' }, [
+                renderRecentAct(key, 'edit-btn', 'pencil', translate('memory.recentEditLine', '修改'),
+                    translate('memory.recentEditLineAria', '修改 {{speaker}} 的第 {{position}} 条', aria),
+                    function () { beginLineEdit(msg); }),
+                renderRecentAct(key, 'delete-btn', 'trash', translate('common.delete', '删除'),
+                    translate('memory.deleteEntryAria', '删除 {{speaker}} 的第 {{position}} 条记忆', aria),
+                    function () { deleteRecentLine(msg); }),
+            ])
+        );
+        return row;
+    }
+
+    function renderRecentInput(entry, key) {
+        const edit = recentEdit;
+        const input = recentNode('textarea', {
+            className: 'nk-textarea chat-bubble-inline-input' + (entry.msg.role === 'ai' ? ' recent-hand' : ''),
+            rows: '2',
+            'aria-label': translate('memory.recentEditLine', '修改'),
+            'data-recent-focus': 'line:' + key + ':input',
+            onInput: function () {
+                edit.value = input.value;
+                writeLineEdit(edit);
+                noteRecentChange();
+            },
+            onKeydown: function (event) {
+                if (event.isComposing) return;
+                const done = event.key === 'Enter' && (event.ctrlKey || event.metaKey);
+                if (!done && event.key !== 'Escape') return;
+                event.preventDefault();
+                event.stopPropagation();
+                finishLineEdit(done, true);
+            },
+        });
+        input.value = edit.value;
+        const box = recentNode('div', {
+            className: 'recent-edit',
+            onFocusout: function (event) {
+                if (recentEdit !== edit || box.contains(event.relatedTarget)) return;
+                // 切到别的窗口去看一眼：光标还算在这一格里，回来接着改
+                if (box.contains(document.activeElement)) return;
+                const settle = function () {
+                    if (recentEdit === edit) finishLineEdit(true, false);
+                };
+                // 点了别处才失焦的：等这一下点完再收起输入框，不然下面的东西挪了位置，这一下就点空了
+                if (recentPointerDown) window.addEventListener('pointerup', function () { window.setTimeout(settle, 0); }, { once: true });
+                else settle();
+            },
+        }, [
+            input,
+            recentNode('div', { className: 'recent-edit-acts' }, [
+                recentEditButton('tonal', translate('memory.recentEditDone', '改好了'), 'line:' + key + ':done', function () { finishLineEdit(true, true); }),
+                recentEditButton('ghost', translate('memory.cancel', '取消'), 'line:' + key + ':cancel', function () { finishLineEdit(false, true); }),
+            ]),
+        ]);
+        return box;
+    }
+
+    function findRecentRow(msg) {
+        const key = getMemoryChatRowKey(msg);
+        return Array.from(document.querySelectorAll('#memory-chat-edit .chat-item')).find(function (row) {
+            return row.getAttribute('data-chat-row-key') === key;
+        }) || null;
+    }
+
+    // 只换这一句，别的不动
+    function repaintRecentRow(msg) {
+        const row = findRecentRow(msg);
+        const entry = row && layoutRecentLines().find(function (item) { return item.msg === msg; });
+        if (entry) keepRecentFocus(document.getElementById('memory-chat-edit'), function () { row.replaceWith(renderRecentRow(entry)); });
+    }
+
+    function beginLineEdit(msg) {
+        if (recentReloading || chatData.indexOf(msg) < 0) return;
+        if (recentEdit && recentEdit.msg === msg) return;
+        finishLineEdit(true, false);
+        recentEdit = { msg: msg, before: msg.text, value: recentLineParts(msg).body };
+        repaintRecentRow(msg);
+        focusRecentInput('line:' + getMemoryChatRowKey(msg) + ':input');
+    }
+
+    // 和备忘录一样，敲一个字就写进 chatData。改成空的、和原来一样的，都算没改。
+    function writeLineEdit(edit) {
+        const role = edit.msg.role;
+        const next = edit.value.trim();
+        const before = recentLineParts({ role: role, text: edit.before });
+        const original = recentBaseline.get(edit.msg);
+        if (!next || next === before.body.trim()) {
+            edit.msg.text = edit.before;
+        } else if (original !== undefined && next === recentLineParts({ role: role, text: original }).body.trim()) {
+            edit.msg.text = original;
+        } else {
+            // 她的话：开头那段时间原样接回去
+            edit.msg.text = role === 'ai' ? before.prefix + ' ' + next : next;
+        }
+    }
+
+    function finishLineEdit(commit, moveFocus) {
+        const edit = recentEdit;
+        if (!edit) return;
+        recentEdit = null;
+        if (!commit && edit.msg.text !== edit.before) {
+            edit.msg.text = edit.before;
+            noteRecentChange();
+        }
+        repaintRecentRow(edit.msg);
+        if (moveFocus) focusRecent('line:' + getMemoryChatRowKey(edit.msg) + ':text');
+        window.setTimeout(flushRecentRefresh, 0);
+    }
+
+    // 正改着的都收起来，字留着：保存之前、重新读之前
+    function commitRecentEdits() {
+        finishLineEdit(true, false);
+        finishMemoEdit(true, false);
+    }
+
+    function deleteRecentLine(msg) {
+        if (recentReloading || memoryRowExitInProgress) return;
+        const row = findRecentRow(msg);
+        if (!row || chatData.indexOf(msg) < 0) return;
+        finishLineEdit(true, false);
+        const lines = recentConversation().filter(function (item) { return !item.theater; });
+        const at = lines.indexOf(msg);
+        const next = lines[at + 1] || lines[at - 1];
+        const hadFocus = row.contains(document.activeElement);
+        chatData.splice(chatData.indexOf(msg), 1);
+        noteRecentChange();
+        exitChatItems([row], function () {
+            renderChatEdit();
+            // 按钮跟着这一句没了：焦点交给顶上来的那一句，再没有就交给聊天这一块
+            if (!hadFocus) return;
+            if (next) focusRecent('line:' + getMemoryChatRowKey(next) + ':text');
+            else document.getElementById('memory-chat-edit').focus({ preventScroll: true });
+        });
+    }
+
+    function clearRecentLines() {
+        if (recentReloading || memoryRowExitInProgress) return;
+        commitRecentEdits();
+        const sayCleared = function () {
+            showSaveStatus(translate('memory.clearedChatKeptMemo', '已清空对话记录，备忘录已保留'), 'info', 3200);
+        };
+        const rows = Array.from(
+            document.querySelectorAll('#memory-chat-edit .chat-item[data-role="human"], #memory-chat-edit .chat-item[data-role="ai"]')
+        );
+        if (!rows.length) {
+            sayCleared();
+            return;
+        }
+        // 只清空对话轮次（用户 / AI）；备忘录和小剧场一律保留
+        chatData = chatData.filter(function (msg) { return msg.theater || isRecentMemo(msg); });
+        noteRecentChange();
+        exitChatItems(rows, function () {
+            renderChatEdit();
+            sayCleared();
+        }, { batch: true });
+    }
+
+    // ── 舞台的几种样子 ──
+
+    function renderRecentStageNote(kind, message, action) {
+        return recentNode('div', {
+            className: 'memory-stage-note is-' + kind + (kind === 'limited' ? ' memory-limited-state' : ''),
+            role: kind === 'error' ? 'alert' : 'status',
+        }, [
+            kind !== 'loading' ? null : recentNode('span', { className: 'memory-stage-note-stars', 'aria-hidden': 'true' }, [
+                recentNode('i', { className: 'nk-star' }),
+                recentNode('i', { className: 'nk-star' }),
+                recentNode('i', { className: 'nk-star' }),
+            ]),
+            recentNode('p', { className: 'memory-stage-note-text', textContent: message }),
+            action || null,
+        ]);
+    }
+
+    function renderRecentStageButton(label, onClick, icon) {
+        return recentNode('button', {
+            type: 'button',
+            className: 'nk-btn nk-btn--secondary',
+            'data-recent-focus': 'stage:action',
+            onClick: onClick,
+        }, [icon ? recentIcon(icon) : null, recentNode('span', { textContent: label })]);
+    }
+
+    function renderRecentEmpty() {
+        const removed = Array.from(recentBaseline.keys()).some(function (msg) { return !isRecentMemo(msg); });
+        if (removed) {
+            return recentNode('div', { className: 'recent-empty' }, [
+                recentNode('h2', { className: 'recent-empty-title', textContent: translate('memory.recentClearedTitle', '对话都清掉了') }),
+                recentNode('p', { className: 'recent-empty-hint', textContent: translate('memory.recentClearedHint', '还没保存，点「放弃」就都回来') }),
+            ]);
+        }
+        return recentNode('div', { className: 'recent-empty' }, [
+            recentNode('h2', { className: 'recent-empty-title', textContent: translate('memory.recentEmptyTitle', '最近还没有聊过') }),
+            recentNode('div', { className: 'recent-empty-say' }, [
+                renderRecentFace(true),
+                recentNode('p', { className: 'nk-bubble', textContent: translate('memory.recentEmptySay', '要是刚刚才聊完，等我一小会儿就记好了') }),
+            ]),
+            renderRecentStageButton(translate('memory.recentLookAgain', '再看一次'), requestRecentRefresh, 'refresh'),
+        ]);
+    }
+
+    function renderRecentStage() {
+        if (recentState === 'error') {
+            return renderRecentStageNote('error', translate('memory.recentLoadError', '近期对话没读出来'),
+                renderRecentStageButton(translate('memory.retry', '重试'), function () { reloadRecentFile(true); }));
+        }
+        if (recentState === 'limited') {
+            return renderRecentStageNote('limited', translate(
+                'memory.storageMemoryLimitedState',
+                '当前存储位置还未就绪。请先完成存储位置选择、恢复或等待迁移完成，然后再查看记忆。'
+            ), renderRecentStageButton(translate('memory.memorySettings', '记忆设置'), function (event) {
+                openMemoryAuxiliaryPanel('settings', event.currentTarget);
+            }));
+        }
+        if (recentState === 'none') {
+            return renderRecentStageNote('none', translate('memory.recentPickCharacter', '点左上角的名字，选一位来看'));
+        }
+        return renderRecentStageNote('loading', translate('memory.loading', '加载中...'));
+    }
+
+    function renderChatEdit() {
+        const host = document.getElementById('memory-chat-edit');
+        if (!host) return;
+        const top = host.scrollTop;
+        let content;
+        if (recentState !== 'ready') {
+            content = renderRecentStage();
+        } else {
+            const entries = layoutRecentLines();
+            content = entries.length ? recentNode('div', { className: 'recent-chat' }) : renderRecentEmpty();
+            entries.forEach(function (entry) {
+                if (entry.day) {
+                    content.append(recentNode('h3', {
+                        className: 'recent-day',
+                        'data-chat-row-key': 'day-' + entry.day.toDateString(),
+                    }, [recentNode('span', { textContent: memoryDayLabel(entry.day) })]));
+                }
+                content.append(renderRecentRow(entry));
+            });
+        }
+        keepRecentFocus(host, function () { host.replaceChildren(content); });
+        if (recentStickToEnd) scrollRecentToEnd();
+        else host.scrollTop = top;
+        syncRecentTools();
+        syncMemoryChatScrollMask();
+        if (recentEndWatch) {
+            recentEndWatch.disconnect();
+            recentEndWatch.observe(host);
+            recentEndWatch.observe(content);
+        }
+    }
+
+    function setRecentState(state) {
+        recentState = state;
+        const shell = document.getElementById('memory-recent-shell');
+        if (shell) shell.setAttribute('data-recent-state', state);
+        if (state === 'ready') renderRecentNote();
+        renderChatEdit();
+    }
+
+    // 左栏底下那两样是管对话的：前面写明是对话、有几句，「清空」就不会看成是清备忘录。
+    function syncRecentTools() {
+        const tools = document.getElementById('memory-recent-tools');
+        const label = document.getElementById('memory-recent-count');
+        if (!tools || !label) return;
+        const count = recentConversation().filter(function (msg) { return !msg.theater; }).length;
+        label.textContent = translate('memory.recentLineCount', '对话 {{count}} 句', { count: count });
+        tools.hidden = recentState !== 'ready' || (!count && !memoryHasUnsavedChanges);
+    }
+
+    // ── 滚动 ──
+
+    function isRecentAtEnd(host) {
+        return host.scrollTop + host.clientHeight >= host.scrollHeight - 2;
+    }
+
+    function scrollRecentToEnd() {
+        const host = document.getElementById('memory-chat-edit');
+        if (host) host.scrollTop = host.scrollHeight;
+    }
+
+    // 滚到底时撤掉底部渐隐，否则最后一条气泡会一直半透明，看起来像没渲染完。
+    function syncMemoryChatScrollMask() {
+        const editor = document.getElementById('memory-chat-edit');
+        if (!editor) return;
+        const scrollable = editor.scrollHeight - editor.clientHeight > 1;
+        editor.classList.toggle('is-not-scrollable', !scrollable);
+        editor.classList.toggle('is-scrolled-to-end', scrollable && isRecentAtEnd(editor));
+    }
+
+    // 往上滚了才算离开最近一句。底下那一条浮出来时这一块变矮，滚动位置没动、却也不在底了：那不是人滚的
+    function onRecentScroll() {
+        const host = document.getElementById('memory-chat-edit');
+        if (host.clientHeight) {
+            if (isRecentAtEnd(host)) recentStickToEnd = true;
+            else if (host.scrollTop < recentLastTop - 1) recentStickToEnd = false;
+            recentLastTop = host.scrollTop;
+        }
+        syncMemoryChatScrollMask();
+    }
+
+    // 换上新读到的一份，眼前的那一句不挪地方。最上面的旧对话可能被收进备忘录、少掉几句，
+    // 所以认着眼前第一句的内容，不认滚了多少。
+    function keepRecentPlace(paint) {
+        const host = document.getElementById('memory-chat-edit');
+        if (!host || recentStickToEnd) {
+            paint();
+            return;
+        }
+        const rowsOf = function () { return Array.from(host.querySelectorAll('.chat-item')); };
+        const textOf = function (row) {
+            const bubble = row.querySelector('.chat-bubble');
+            return row.getAttribute('data-role') + ':' + (bubble ? bubble.textContent : '');
+        };
+        const edge = host.getBoundingClientRect().top;
+        const first = rowsOf().find(function (row) { return row.getBoundingClientRect().bottom > edge + 24; });
+        const mark = first ? { text: textOf(first), top: first.getBoundingClientRect().top } : null;
+        paint();
+        const again = mark && rowsOf().reverse().find(function (row) { return textOf(row) === mark.text; });
+        if (again) host.scrollTop += again.getBoundingClientRect().top - mark.top;
+    }
+
+    // ── 读文件 ──
+
+    function parseRecentFile(content) {
+        let items = [];
+        if (content) {
+            try { items = JSON.parse(content); } catch (_error) { items = []; }
+        }
+        if (!Array.isArray(items)) items = [];
+        const toChatItem = function (item) {
+            if (!item || typeof item !== 'object') return null;
+            if (item.type === 'system' || item.type === 'ai' || item.type === 'human') {
+                return { role: item.type, text: extractDataContent(item.data) };
+            }
+            const role = { system: 'system', user: 'human', assistant: 'ai' }[item.role];
+            return role ? { role: role, text: extractDataContent({ content: item.content }) } : null;
+        };
+        return items.map(function (item, index) {
+            const chatItem = toChatItem(item);
+            if (!chatItem) return null;
+            // source_index 指向本次快照里的原始条目，服务端据此原样保留剧场胶囊。
+            chatItem.source_index = index;
+            chatItem.theater = isTheaterMemoryItem(item);
+            // 下面两样只拿来看，保存时不带
+            if (chatItem.theater) {
+                chatItem.title = String(recentItemMetadata(item).story_title || '').trim();
+            } else if (chatItem.role !== 'system') {
+                const at = readRecentMemoryTime(item);
+                if (at !== null) chatItem.at = at;
+            }
+            return chatItem;
+        }).filter(Boolean);
+    }
+
+    // 读这一位的近期对话文件。keep：新的一份到之前，屏上的照旧摆着；dropChanges：屏上的改动用户说了不要，
+    // 这时读不出来就不能再把它们摆回去。
+    async function loadRecentFile(filename, requestId, options) {
+        const keep = Boolean(options && options.keep);
+        const dropChanges = Boolean(options && options.dropChanges);
+        recentReloading = true;
+        if (!keep) setRecentState('loading');
+        let rows = null;
+        let data = null;
+        try {
+            const resp = await fetch('/api/memory/recent_file?filename=' + encodeURIComponent(filename));
+            data = await resp.json();
+            if (!resp.ok) throw new Error('recent_file_http_' + resp.status);
+            rows = parseRecentFile(data.content);
+        } catch (_error) {
+            rows = null;
+        }
+        if (requestId !== memoryFileRequestId) return;
+        recentReloading = false;
+        if (!rows && keep && !dropChanges) {
+            showSaveStatus(translate('memory.recentLoadError', '近期对话没读出来'), 'error', 5000);
+            return;
+        }
+        currentMemoryFingerprint = rows && typeof data.fingerprint === 'string' ? data.fingerprint : null;
+        currentMemoryIdentityToken = rows && typeof data.identity_token === 'string' ? data.identity_token : null;
+        keepRecentPlace(function () {
+            chatData = rows || [];
+            recentBaseline = new Map(chatData.map(function (msg) { return [msg, msg.text]; }));
+            setRecentState(rows ? 'ready' : 'error');
+        });
+        syncRecentDirty();
+    }
+
+    function dropRecentEdits() {
+        recentEdit = null;
+        recentMemoEdit = null;
+        recentRefreshDue = false;
+    }
+
+    // 只重读对话这一份，别的页签不跟着动
+    function reloadRecentFile(dropChanges) {
+        if (!currentMemoryFile) return Promise.resolve();
+        const requestId = ++memoryFileRequestId;
+        dropRecentEdits();
+        return loadRecentFile(currentMemoryFile, requestId, {
+            keep: recentState === 'ready',
+            dropChanges: dropChanges,
+        });
+    }
+
+    function flushRecentRefresh() {
+        if (!recentRefreshDue || recentEdit || recentMemoEdit) return;
+        recentRefreshDue = false;
+        if (memoryHasUnsavedChanges || memorySaveInFlight || memoryRowExitInProgress || window._memoryImportInProgress) return;
+        refreshImportedMemoryView(currentCatName).catch(function () {});
+    }
+
+    // 「刷新」「再看一次」。有没保存的改动就先问，和换角色、关窗口是同一个问法
+    function requestRecentRefresh() {
+        if (recentReloading || isRecentSaving() || memoryUnsavedSwitchBusy || window._memoryImportInProgress) return;
+        commitRecentEdits();
+        if (memoryHasUnsavedChanges) {
+            openMemoryUnsavedRefreshDialog();
+            return;
+        }
+        document.getElementById('memory-recent-refresh').classList.add('is-turning');
+        reloadRecentFile(false);
+    }
+
+    async function discardRecentChanges() {
+        if (!memoryHasUnsavedChanges || isRecentSaving() || recentReloading) return;
+        const selection = memoryFileRequestId;
+        const confirmed = await window.showConfirm(
+            translate('memory.recentDiscardMessage', '{{count}} 处改动都不要了，回到上次保存时的样子。', { count: countRecentChanges() }),
+            translate('memory.recentDiscardTitle', '放弃这些改动？'),
+            {
+                danger: true,
+                okText: translate('memory.discardAndSwitch', '放弃修改'),
+                cancelText: translate('memory.recentKeepEditing', '接着改'),
+            }
+        );
+        if (!confirmed || selection !== memoryFileRequestId || isRecentSaving()) return;
+        dismissSaveStatus(true);
+        await reloadRecentFile(true);
+    }
+
+    function initRecentPanel() {
+        const host = document.getElementById('memory-chat-edit');
+        const note = document.getElementById('memory-recent-note');
+        const refresh = document.getElementById('memory-recent-refresh');
+        if (!host || !note || !refresh) return;
+        host.addEventListener('scroll', onRecentScroll, { passive: true });
+        // 换到这一页签、窗口变大变小、底下那一条浮出来，都会改这一块的高度
+        recentEndWatch = new ResizeObserver(function () {
+            if (recentStickToEnd) scrollRecentToEnd();
+            syncMemoryChatScrollMask();
+        });
+        refresh.append(recentIcon('refresh'));
+        refresh.addEventListener('click', requestRecentRefresh);
+        refresh.addEventListener('animationend', function () { refresh.classList.remove('is-turning'); });
+        document.getElementById('discard-memory-btn').addEventListener('click', discardRecentChanges);
+        document.addEventListener('pointerdown', function (event) {
+            recentPointerDown = true;
+            // 窄窗口里落下来的便签盖在对话上：点了别处就收回去。正改着就不收，免得以为字没了
+            if (recentNoteOpen && !recentMemoEdit && isRecentNarrow() && !note.contains(event.target)) setRecentNoteOpen(false);
+        }, true);
+        ['pointerup', 'pointercancel'].forEach(function (name) {
+            document.addEventListener(name, function () { recentPointerDown = false; }, true);
+        });
+        note.addEventListener('keydown', function (event) {
+            if (event.key !== 'Escape' || !recentNoteOpen || !isRecentNarrow()) return;
+            event.preventDefault();
+            event.stopPropagation();
+            setRecentNoteOpen(false);
+            focusRecent('memo:strip');
+        });
+        window.matchMedia(RECENT_NARROW_QUERY).addEventListener('change', function () {
+            // 正改着的那一段跟着窗口换地方，不收起来
+            recentNoteOpen = Boolean(recentMemoEdit) && isRecentNarrow();
+            if (recentState === 'ready') renderRecentNote();
+        });
+        window.addEventListener('localechange', function () {
+            if (recentState === 'ready') renderRecentNote();
+            renderChatEdit();
+            paintRecentChangeText(countRecentChanges());
+        });
+        renderChatEdit();
     }
 
     function getMemoryUnsavedSwitchTargetButton() {
         if (pendingMemoryClose) {
             return document.querySelector('.close-page-btn');
         }
+        if (pendingMemoryRefresh) {
+            return document.getElementById('memory-recent-refresh');
+        }
         if (!pendingMemorySelection) return null;
         return findMemoryRoleButton(pendingMemorySelection.filename);
+    }
+
+    // 正问着：换角色、关窗口、重新读一遍，三样里的一样
+    function isMemoryUnsavedSwitchPending() {
+        return Boolean(pendingMemorySelection) || pendingMemoryClose || pendingMemoryRefresh;
     }
 
     function findMemoryRoleButton(filename) {
@@ -5149,12 +5920,14 @@
 
     function updateMemoryUnsavedSwitchCopy() {
         const dialog = document.getElementById('memory-unsaved-switch-dialog');
-        if (!dialog || dialog.hidden || (!pendingMemorySelection && !pendingMemoryClose)) return;
+        if (!dialog || dialog.hidden || !isMemoryUnsavedSwitchPending()) return;
         setElementText(
             'memory-unsaved-switch-title',
             pendingMemoryClose
                 ? translate('memory.closeUnsavedConfirmTitle', '关闭记忆整理？')
-                : translate('memory.switchCharacterConfirmTitle', '切换角色？')
+                : pendingMemoryRefresh
+                    ? translate('memory.refreshUnsavedConfirmTitle', '重新读一遍？')
+                    : translate('memory.switchCharacterConfirmTitle', '切换角色？')
         );
         const message = memoryUnsavedSwitchSaveError || translate(
             'memory.switchCharacterUnsaved',
@@ -5179,7 +5952,9 @@
             'memory-unsaved-switch-save',
             pendingMemoryClose
                 ? translate('memory.saveAndClose', '保存并关闭')
-                : translate('memory.saveAndSwitch', '保存并切换')
+                : pendingMemoryRefresh
+                    ? translate('memory.saveAndRefresh', '保存并刷新')
+                    : translate('memory.saveAndSwitch', '保存并切换')
         );
     }
 
@@ -5219,7 +5994,7 @@
     }
 
     function scheduleMemoryUnsavedSwitchPosition() {
-        if ((!pendingMemorySelection && !pendingMemoryClose) || memoryUnsavedSwitchPositionFrame) return;
+        if (!isMemoryUnsavedSwitchPending() || memoryUnsavedSwitchPositionFrame) return;
         memoryUnsavedSwitchPositionFrame = window.requestAnimationFrame(syncMemoryUnsavedSwitchPosition);
     }
 
@@ -5257,6 +6032,7 @@
         memoryUnsavedSwitchSaveError = '';
         pendingMemorySelection = null;
         pendingMemoryClose = false;
+        pendingMemoryRefresh = false;
         const focusTarget = memoryUnsavedSwitchRestoreFocus;
         memoryUnsavedSwitchRestoreFocus = null;
         if (restoreFocus && focusTarget && focusTarget.isConnected) {
@@ -5291,13 +6067,29 @@
     }
 
     function openMemoryUnsavedCloseDialog() {
+        return openMemoryUnsavedQuestion(function () { pendingMemoryClose = true; });
+    }
+
+    function openMemoryUnsavedRefreshDialog() {
+        return openMemoryUnsavedQuestion(function () { pendingMemoryRefresh = true; });
+    }
+
+    // 关窗口、重新读一遍：同一个问法，贴着触发它的那颗按钮（markPending 写明问的是哪一样）
+    function openMemoryUnsavedQuestion(markPending) {
         const dialog = document.getElementById('memory-unsaved-switch-dialog');
         const blocker = document.getElementById('memory-unsaved-switch-blocker');
-        const target = document.querySelector('.close-page-btn');
-        if (!dialog || !blocker || !target) return false;
+        if (!dialog || !blocker) return false;
 
         pendingMemorySelection = null;
-        pendingMemoryClose = true;
+        pendingMemoryClose = false;
+        pendingMemoryRefresh = false;
+        markPending();
+        const target = getMemoryUnsavedSwitchTargetButton();
+        if (!target) {
+            pendingMemoryClose = false;
+            pendingMemoryRefresh = false;
+            return false;
+        }
         memoryUnsavedSwitchSaveError = '';
         memoryUnsavedSwitchRestoreFocus = document.activeElement && document.activeElement.isConnected
             ? document.activeElement
@@ -5337,6 +6129,12 @@
     }
 
     function finishMemoryUnsavedSwitch(selection, closeRequested, suppressUnsavedPrompt) {
+        if (pendingMemoryRefresh) {
+            closeMemoryUnsavedSwitchDialog(true);
+            reloadRecentFile(true);
+            openStorageLocationFromHash();
+            return;
+        }
         // 换角色：焦点先还给列表里要换过去的那一行，和没弹过这一问、直接选它时一样；
         // 下面收起列表时，键盘走过来的焦点会由 setMemoryRolePanelOpen 交回名字那颗按钮
         closeMemoryUnsavedSwitchDialog(!closeRequested);
@@ -5357,16 +6155,17 @@
 
         cancel.addEventListener('click', cancelMemoryUnsavedSwitch);
         discard.addEventListener('click', function () {
-            if (memoryUnsavedSwitchBusy || (!pendingMemorySelection && !pendingMemoryClose)) return;
+            if (memoryUnsavedSwitchBusy || !isMemoryUnsavedSwitchPending()) return;
             finishMemoryUnsavedSwitch(pendingMemorySelection, pendingMemoryClose, true);
         });
         save.addEventListener('click', async function () {
-            if (memoryUnsavedSwitchBusy || (!pendingMemorySelection && !pendingMemoryClose)) return;
+            if (memoryUnsavedSwitchBusy || !isMemoryUnsavedSwitchPending()) return;
             const selection = pendingMemorySelection;
             const closeRequested = pendingMemoryClose;
             memoryUnsavedSwitchSaveError = '';
             updateMemoryUnsavedSwitchCopy();
             setMemoryUnsavedSwitchBusy(true);
+            commitRecentEdits();
             const saved = await saveCurrentMemory();
             if (!saved) {
                 const statusMessage = document.querySelector('#save-status .memory-save-toast-message');
@@ -5420,13 +6219,24 @@
         // 放行切换只会让侧栏与正在导入的选择不一致（Codex P2）。
         const allowDuringImport = !!(options && options.allowDuringImport);
         if (window._memoryImportInProgress && !allowDuringImport) return;
-        const repeatsCurrentSelection = currentMemoryFile === filename
+        const sameFile = currentMemoryFile === filename;
+        const hadChanges = memoryHasUnsavedChanges;
+        const repeatsCurrentSelection = sameFile
             && !!li
             && li.classList.contains('selected');
         const requestId = ++memoryFileRequestId;
         currentMemoryFile = filename;
-        currentMemoryFingerprint = null;
-        currentMemoryIdentityToken = null;
+        dropRecentEdits();
+        if (!sameFile) {
+            currentMemoryFingerprint = null;
+            currentMemoryIdentityToken = null;
+            chatData = [];
+            recentBaseline = new Map();
+            recentStickToEnd = true;
+            recentNoteOpen = false;
+            setRecentState('loading');
+            syncRecentDirty();
+        }
         const previousTarget = repetitionInsightsTarget();
         currentCatName = catName || (li ? li.getAttribute('data-catname') : '');
         // Opening a file re-couples the panel to the editor: an override set by
@@ -5440,8 +6250,7 @@
         } else {
             syncRepetitionInsightsControls();
         }
-        setMemoryDirty(false);
-        dismissSaveStatus(true);
+        if (!sameFile || hadChanges) dismissSaveStatus(true);
         updateExternalImportButton();
         if (!repeatsCurrentSelection) {
             Array.from(document.getElementById('memory-file-list').children).forEach(function (item) {
@@ -5461,84 +6270,18 @@
                 autoSelect: Boolean(options && options.keepInsightsTarget),
             },
         }));
-        const editDiv = document.getElementById('memory-chat-edit');
-
-        // 清空并使用 textContent 设置加载中状态
-        editDiv.textContent = '';
-        const loadingDiv = document.createElement('div');
-        loadingDiv.style.cssText = 'color: var(--memory-text-tertiary); padding: 20px; text-align: center;';
-        loadingDiv.textContent = window.t ? window.t('memory.loading') : '加载中...';
-        editDiv.appendChild(loadingDiv);
-
         const saveRow = document.getElementById('save-row');
         if (saveRow) {
             saveRow.style.display = 'flex';
         }
-        try {
-            // 直接获取原始JSON内容
-            const resp = await fetch('/api/memory/recent_file?filename=' + encodeURIComponent(filename));
-            const data = await resp.json();
-            if (requestId !== memoryFileRequestId) {
-                return;
-            }
-            currentMemoryFingerprint = typeof data.fingerprint === 'string'
-                ? data.fingerprint
-                : null;
-            currentMemoryIdentityToken = typeof data.identity_token === 'string'
-                ? data.identity_token
-                : null;
-            if (data.content) {
-                let arr = [];
-                try { arr = JSON.parse(data.content); } catch (e) { arr = []; }
-                if (requestId !== memoryFileRequestId) {
-                    return;
-                }
-                const toChatItem = item => {
-                    if (!item || typeof item !== 'object') {
-                        return null;
-                    }
-                    if (item.type === 'system') {
-                        return { role: 'system', text: extractDataContent(item.data) };
-                    }
-                    if (item.type === 'ai' || item.type === 'human') {
-                        return { role: item.type, text: extractDataContent(item.data) };
-                    }
-                    if (item.role === 'system') {
-                        return { role: 'system', text: extractDataContent({ content: item.content }) };
-                    }
-                    if (item.role === 'user' || item.role === 'assistant') {
-                        const role = item.role === 'assistant' ? 'ai' : 'human';
-                        return { role, text: extractDataContent({ content: item.content }) };
-                    }
-                    return null;
-                };
-                chatData = arr.map((item, index) => {
-                    const chatItem = toChatItem(item);
-                    if (!chatItem) return null;
-                    // source_index 指向本次快照里的原始条目，服务端据此原样保留剧场胶囊。
-                    chatItem.source_index = index;
-                    chatItem.theater = isTheaterMemoryItem(item);
-                    if (chatItem.role === 'ai' && !chatItem.theater) {
-                        chatItem.displayTime = formatRecentMemoryTime(item);
-                    }
-                    return chatItem;
-                }).filter(Boolean);
-                renderChatEdit();
-            } else {
-                if (requestId !== memoryFileRequestId) {
-                    return;
-                }
-                chatData = [];
-                renderMemoryEmptyState(editDiv);
-            }
-        } catch (e) {
-            if (requestId !== memoryFileRequestId) {
-                return;
-            }
-            chatData = [];
-            editDiv.innerHTML = '<div style="color: var(--memory-danger); padding: 20px; text-align: center;">' + (window.t ? window.t('memory.loadFailed') : '加载失败') + '</div>';
-        }
+        loadRecentFace(currentCatName);
+        // 再选一次同一位是刷新：新的一份到之前照旧摆着；改动已经问过、不要了的，读不出来也不摆回去
+        await loadRecentFile(filename, requestId, {
+            keep: sameFile && recentState === 'ready',
+            dropChanges: hadChanges,
+        });
     }
+
     async function saveCurrentMemory() {
         const requestedFile = currentMemoryFile;
         const requestedSelectionId = memoryFileRequestId;
@@ -5571,12 +6314,14 @@
             promise
         };
         memorySaveInFlight = activeSave;
+        paintRecentSaving();
         try {
             return await promise;
         } finally {
             if (memorySaveInFlight === activeSave) {
                 memorySaveInFlight = null;
             }
+            paintRecentSaving();
         }
     }
 
@@ -5586,17 +6331,12 @@
             return false;
         }
         if (!currentMemoryFingerprint || !currentMemoryIdentityToken) {
-            const loadFailed = window.t ? window.t('memory.loadFailed') : '加载失败';
-            const refreshTip = window.t
-                ? window.t('memory.tip1')
-                : '请重新点击角色名加载后再保存';
-            showSaveStatus(loadFailed + '。' + refreshTip, false);
+            showSaveStatus(translate('memory.recentNotRead', '这份对话没读全，先刷新再保存'), false);
             return false;
         }
         const saveFile = currentMemoryFile;
         const saveSelectionId = memoryFileRequestId;
         const saveRequestId = ++memorySaveRequestId;
-        const saveContentRevision = memoryEditRevision;
         const saveFingerprint = currentMemoryFingerprint;
         const saveIdentityToken = currentMemoryIdentityToken;
         const stillTargetsSavedSelection = () => (
@@ -5604,14 +6344,14 @@
             && memoryFileRequestId === saveSelectionId
             && memorySaveRequestId === saveRequestId
         );
-        const stillMatchesSavedRevision = () => (
-            stillTargetsSavedSelection()
-            && memoryEditRevision === saveContentRevision
-        );
         const savedRows = chatData.slice();
+        // 这一次交出去的每一条是什么字：存成了以后，「有几处改动」就对着它数
+        const savedTexts = new Map(chatData.map(msg => [msg, msg.text]));
         const saveChat = chatData.map(msg => {
             const saved = { ...msg };
-            delete saved.displayTime;
+            // 时间和剧目名只拿来看，不写回文件
+            delete saved.at;
+            delete saved.title;
             return saved;
         });
         // 处理备忘录为空的情况
@@ -5653,10 +6393,13 @@
                     currentMemoryIdentityToken = typeof data.identity_token === 'string'
                         ? data.identity_token
                         : null;
-                }
-                if (stillMatchesSavedRevision()) {
-                    setMemoryDirty(false);
-                    showSaveStatus(window.t ? window.t('memory.saveSuccess') : '保存成功', 'success', 3000);
+                    recentBaseline = savedTexts;
+                    syncRecentDirty();
+                    // 存的这一会儿又改了别的：还有没保存的，先不说「保存成功」
+                    if (!memoryHasUnsavedChanges) {
+                        if (!recentConversation().length) renderChatEdit();
+                        showSaveStatus(window.t ? window.t('memory.saveSuccess') : '保存成功', 'success', 3000);
+                    }
                 }
 
                 // 通知父窗口刷新对话上下文
@@ -5721,51 +6464,13 @@
             return false;
         }
     }
-    document.getElementById('save-memory-btn').onclick = saveCurrentMemory;
-    document.getElementById('clear-memory-btn').onclick = function () {
-        if (memoryRowExitInProgress) return;
-        const itemsToDissolve = Array.from(
-            document.querySelectorAll('#memory-chat-edit .chat-item[data-role="human"], #memory-chat-edit .chat-item[data-role="ai"]')
-        );
-        if (!itemsToDissolve.length) {
-            showSaveStatus(
-                window.t ? window.t('memory.clearedChatKeptMemo') : '已清空对话记录，备忘录已保留',
-                'info',
-                3200
-            );
-            return;
-        }
-        // 只清空对话轮次（用户 / AI）；system＝先前对话的备忘录，一律保留
-        chatData = chatData.filter(msg => msg && (msg.theater || (msg.role !== 'human' && msg.role !== 'ai')));
-        setMemoryDirty(true);
-        exitChatItems(itemsToDissolve, function () {
-            renderChatEdit();
-            showSaveStatus(
-                window.t ? window.t('memory.clearedChatKeptMemo') : '已清空对话记录，备忘录已保留',
-                'info',
-                3200
-            );
-        }, { batch: true });
+    document.getElementById('save-memory-btn').onclick = function () {
+        // 正在重新读文件：屏上的改动是刚说了不要的那些
+        if (recentReloading) return false;
+        commitRecentEdits();
+        return saveCurrentMemory();
     };
-    function setMemoryDirty(dirty) {
-        if (dirty) memoryEditRevision++;
-        memoryHasUnsavedChanges = Boolean(dirty);
-        const indicator = document.getElementById('memory-unsaved-status');
-        const saveButton = document.getElementById('save-memory-btn');
-        if (!indicator || !saveButton) return;
-        const indicatorText = indicator.querySelector('[data-i18n="memory.unsavedChanges"]');
-        if (indicatorText) {
-            indicatorText.textContent = translate('memory.unsavedChanges', '未保存');
-        }
-        indicator.hidden = !memoryHasUnsavedChanges;
-        indicator.classList.toggle('is-visible', memoryHasUnsavedChanges);
-        saveButton.classList.toggle('is-dirty', memoryHasUnsavedChanges);
-        if (memoryHasUnsavedChanges) {
-            saveButton.setAttribute('aria-describedby', 'memory-unsaved-status');
-        } else {
-            saveButton.removeAttribute('aria-describedby');
-        }
-    }
+    document.getElementById('clear-memory-btn').onclick = clearRecentLines;
     function clearSaveStatusTimers() {
         if (memorySaveStatusTimer) {
             window.clearTimeout(memorySaveStatusTimer);
@@ -5934,11 +6639,7 @@
         initVisitMemoryPanel();
         initMemoryAuxiliaryPanels();
         initStorageLocationControls();
-        const chatEditor = document.getElementById('memory-chat-edit');
-        if (chatEditor) {
-            chatEditor.addEventListener('scroll', syncMemoryChatScrollMask, { passive: true });
-            window.addEventListener('resize', syncMemoryChatScrollMask);
-        }
+        initRecentPanel();
         const storagePanelState = await initStorageLocationPanel();
         window.addEventListener('hashchange', openStorageLocationFromHash);
         openStorageLocationFromHash();
@@ -5975,6 +6676,11 @@
             }));
         }
         document.getElementById('save-row').style.display = 'none';
+        // 当前这位没有对话文件、或者一份文件都没有：不会自动选中谁，别一直停在「加载中」
+        if (!document.querySelector('#memory-file-list .cat-btn[data-catname="' + CSS.escape(currentCatName) + '"]')
+                && recentState === 'loading' && !currentMemoryFile) {
+            setRecentState('none');
+        }
 
         // 监听i18n语言变化
         if (window.i18n) {

@@ -10,7 +10,7 @@
  */
 
 /* ---------- 1. 桥：--memory-* 从样式库取值 ----------
- * 变量名先都留着：印记、历史两份样式表（memory_browser_imprint.css、memory_browser_history.css）还在用。
+ * 变量名先都留着：印记那份样式表（memory_browser_imprint.css）还在用。
  * 两套主题只靠样式库的变量换，这里不再另写夜间的那一组。
  * 等三份样式表都按新样子重写完，这座桥整段拆掉。
  */
@@ -524,17 +524,6 @@ svg.memory-role-source-icon {
     display: none;
 }
 
-.memory-limited-state {
-    color: var(--memory-accent-foreground);
-    padding: 28px 18px;
-    text-align: center;
-    line-height: 1.7;
-    background: var(--memory-accent-soft);
-    border: 1px dashed var(--memory-accent-border);
-    border-radius: var(--memory-radius-panel);
-    overflow-wrap: anywhere;
-}
-
 body.storage-location-memory-modal-open {
     overflow: hidden;
 }
@@ -630,407 +619,6 @@ body.memory-browser-page .storage-location-target-input {
 /* 已经请求重启以后没有可点的了，按钮那一栏整条收起 */
 body.memory-browser-page .storage-location-modal-actions:not(:has(> button:not([hidden]))) {
     display: none;
-}
-
-/* 聊天记录样式 */
-#memory-chat-edit {
-    flex: 1;
-    min-height: 0;
-    overflow-y: auto;
-    margin-right: -14px;
-    padding-right: 8px;
-}
-
-.chat-item {
-    max-height: none;
-    /* 组间距 16px 对组内 4px（说话人 / 气泡 / 时间），4:1 的对比让眼睛自动把
-     * 一条消息的三个部件归为一组，而不是把时间戳读成下一条的开头。 */
-    margin-bottom: var(--memory-space-4);
-    display: flex;
-    align-items: flex-start;
-    gap: var(--memory-space-2);
-    position: relative;
-    opacity: 1;
-}
-
-.chat-item.is-exit-ready {
-    pointer-events: none;
-    will-change: opacity, transform;
-}
-
-.chat-item.is-reflowing {
-    z-index: 1;
-    will-change: transform;
-}
-
-.chat-item + .chat-item::before {
-    content: none;
-}
-
-html.neko-window-maximized .chat-item + .chat-item::before {
-    content: none;
-}
-
-.chat-item-content {
-    flex: 1;
-    min-width: 0;
-}
-
-.chat-item[data-role="ai"] .chat-item-content,
-.chat-item[data-role="human"] .chat-item-content {
-    flex: 0 1 auto;
-    max-width: calc(85% - 44px);
-}
-
-.memo-label {
-    font-weight: var(--memory-font-weight-strong);
-    color: var(--memory-text);
-    margin-bottom: var(--memory-space-2);
-    display: block;
-    font-size: var(--memory-font-title);
-    line-height: 24px;
-}
-
-/* 备忘录是页面里唯一可编辑的区域，却嵌在滚动列表内部——再给它自己一条滚动条
- * 就会出现两条并排的滚动条，滚轮停在 textarea 上时会被吃掉。改成随内容撑高，
- * 40vh 封顶后才允许内部滚动，常规长度的备忘录不会再出现第二条滚动条。 */
-.memo-textarea {
-    width: 100%;
-    max-width: 100%;
-    min-height: 120px;
-    max-height: 40vh;
-    overflow-y: auto;
-    padding: 12px;
-    border-radius: var(--memory-radius-control);
-    border: 1px solid var(--memory-border);
-    background: var(--memory-surface);
-    color: var(--memory-text);
-    caret-color: var(--memory-focus);
-    font-size: var(--memory-font-body);
-    resize: none;
-    box-sizing: border-box;
-    font-family: inherit;
-    transition: border-color var(--memory-motion-instant) ease, box-shadow var(--memory-motion-instant) ease, background-color var(--memory-motion-instant) ease;
-}
-
-.memo-textarea:focus-visible {
-    outline: none;
-    outline-offset: 0;
-    border-color: var(--memory-border);
-    background-color: var(--memory-surface-hover);
-    box-shadow: none;
-}
-
-/* "较久前"尾段：视觉上比主体降一档，让阅读时第一眼就能看出这是 LLM 已归档的旧
- * 事件。前置 label + 缩小字号 + 轻量背景；编辑功能保持完整。 */
-.memo-older-label {
-    display: block;
-    margin-top: var(--memory-space-4);
-    margin-bottom: var(--memory-space-1);
-    font-size: var(--memory-font-caption);
-    line-height: 18px;
-    color: var(--memory-text-tertiary);
-    letter-spacing: 0.02em;
-}
-
-.memo-textarea--older {
-    min-height: 80px;
-    font-size: var(--memory-font-body);
-    color: var(--memory-text-secondary);
-    background: var(--memory-surface-subtle);
-    border-color: var(--memory-divider);
-}
-
-.chat-bubble {
-    background: transparent;
-    color: var(--memory-text);
-    padding: 8px 11px;
-    border-radius: var(--memory-radius-control);
-    border: 1px solid var(--memory-divider);
-    margin: 0;
-    display: inline-block;
-    max-width: 100%;
-    box-sizing: border-box;
-    overflow-wrap: break-word;
-    line-height: 22px;
-    font-size: var(--memory-font-body);
-    -webkit-user-select: text;
-    user-select: text;
-}
-
-/* 「根部」收一个小圆角，让气泡朝说话人一侧有归属感——比做左右分栏成本低，
- * 又不改变现有的全左对齐布局。 */
-.chat-item[data-role="ai"] .chat-bubble,
-.chat-item[data-role="human"] .chat-bubble {
-    border-top-left-radius: var(--memory-space-1);
-}
-
-.chat-item[data-role="ai"] .chat-bubble {
-    border-color: var(--memory-border);
-    background: var(--memory-accent-soft);
-}
-
-.chat-item[data-role="human"] .chat-bubble {
-    background: var(--memory-surface);
-}
-
-/* 可编辑消息样式 */
-.chat-bubble.editable-message {
-    width: 100%;
-    max-width: 100%;
-    min-height: 60px;
-    resize: vertical;
-    box-sizing: border-box;
-    font-family: inherit;
-    transition: border-color var(--memory-motion-instant) ease, box-shadow var(--memory-motion-instant) ease, background-color var(--memory-motion-instant) ease;
-    display: block;
-}
-
-.chat-bubble.editable-message:focus-visible {
-    outline: 2px solid var(--memory-focus);
-    outline-offset: 2px;
-    padding: 10px;
-    border-color: var(--memory-focus);
-    background: var(--memory-surface-subtle);
-    box-shadow: none;
-}
-
-.chat-speaker {
-    color: var(--memory-accent-foreground);
-    font-weight: var(--memory-font-weight-strong);
-    margin-bottom: var(--memory-space-1);
-    font-size: var(--memory-font-control);
-    line-height: 18px;
-}
-
-.chat-item[data-role="human"] .chat-speaker {
-    color: var(--memory-text-secondary);
-}
-
-.chat-time {
-    color: var(--memory-text-tertiary);
-    font-size: var(--memory-font-caption);
-    line-height: 16px;
-    margin-top: var(--memory-space-1);
-    font-variant-numeric: tabular-nums;
-}
-
-.chat-actions {
-    display: flex;
-    align-items: center;
-    gap: 10px;
-    margin-top: 10px;
-}
-
-.delete-btn-wrapper {
-    flex-shrink: 0;
-    display: flex;
-    align-items: center;
-    margin-left: auto;
-}
-
-.chat-item[data-role="ai"] .delete-btn-wrapper,
-.chat-item[data-role="human"] .delete-btn-wrapper {
-    align-self: center;
-}
-
-.delete-btn {
-    width: 32px;
-    height: 28px;
-    padding: 0;
-    justify-content: center;
-    position: relative;
-    background: var(--memory-danger-soft);
-    color: var(--memory-danger);
-    border: 1px solid var(--memory-clear-border);
-    border-radius: 999px;
-    cursor: pointer;
-    display: flex;
-    align-items: center;
-    transition: background-color var(--memory-motion-instant) ease, box-shadow var(--memory-motion-instant) ease, transform var(--memory-motion-instant) ease;
-    font-weight: 500;
-}
-
-/* 和样式库的危险按钮一样：悬停时浅底深一档，不位移 */
-.delete-btn:hover,
-.delete-btn:focus-visible {
-    background: var(--nk-danger-hover-bg);
-    color: var(--nk-danger-hover-ink, var(--nk-danger));
-    filter: var(--nk-danger-hover-filter, var(--nk-hover));
-}
-
-.delete-btn:focus-visible {
-    outline: 2px solid var(--memory-focus);
-    outline-offset: 2px;
-}
-
-.delete-btn:active {
-    background: var(--nk-danger-active-bg);
-    transform: scale(var(--nk-press-sm));
-}
-
-.delete-btn img {
-    width: 15px;
-    height: 15px;
-    object-fit: contain;
-    opacity: 0;
-}
-
-.delete-btn::before {
-    content: "";
-    position: absolute;
-    width: 15px;
-    height: 15px;
-    background-color: currentColor;
-    -webkit-mask: url('/static/icons/delete.png') center / contain no-repeat;
-    mask: url('/static/icons/delete.png') center / contain no-repeat;
-}
-
-/* 底部按钮 */
-.editor-actions {
-    position: relative;
-    margin-top: 20px;
-    display: flex;
-    align-items: center;
-    gap: 16px;
-}
-
-.actions-right {
-    position: relative;
-    margin-left: auto;
-    display: flex;
-    gap: 12px;
-    align-items: center;
-}
-
-/* 「清空」「保存」是样式库的按钮，这里只定最窄多宽 */
-.save-btn,
-.clear-btn {
-    min-width: 88px;
-}
-
-#save-status {
-    position: absolute;
-    z-index: 20;
-    right: 0;
-    bottom: calc(100% + 10px);
-    display: flex;
-    align-items: center;
-    gap: 9px;
-    width: max-content;
-    max-width: min(360px, calc(100vw - 48px));
-    padding: 10px 12px;
-    box-sizing: border-box;
-    border: 1px solid var(--memory-border);
-    border-radius: 10px;
-    background: var(--memory-surface);
-    box-shadow: var(--memory-shadow-float);
-    color: var(--memory-text);
-    font-size: var(--memory-font-control);
-    font-weight: var(--memory-font-weight-strong);
-    line-height: 19px;
-    pointer-events: none;
-    transform-origin: bottom right;
-    will-change: opacity, transform;
-}
-
-#save-status[hidden] {
-    display: none;
-}
-
-#save-status.is-visible {
-    animation: memory-save-toast-in var(--memory-motion-fast) var(--memory-ease-out) both;
-}
-
-#save-status.is-leaving {
-    animation: memory-save-toast-out 120ms var(--memory-ease-standard) both;
-}
-
-.memory-save-toast-icon {
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    width: 20px;
-    height: 20px;
-    flex: 0 0 20px;
-    border-radius: 50%;
-    font-size: var(--memory-font-caption);
-    font-weight: var(--memory-font-weight-strong);
-    line-height: 1;
-}
-
-.memory-save-toast-message {
-    min-width: 0;
-    overflow-wrap: anywhere;
-}
-
-#save-status.is-success {
-    border-color: var(--memory-success-border);
-}
-
-#save-status.is-success .memory-save-toast-icon {
-    background: var(--memory-success-soft);
-    color: var(--memory-success);
-}
-
-#save-status.is-success .memory-save-toast-icon::before,
-#save-status.is-info .memory-save-toast-icon::before {
-    content: '\2713';
-}
-
-#save-status.is-error {
-    border-color: color-mix(in srgb, var(--memory-danger) 42%, transparent);
-}
-
-#save-status.is-error .memory-save-toast-icon {
-    background: var(--memory-danger-soft);
-    color: var(--memory-danger);
-}
-
-#save-status.is-error .memory-save-toast-icon::before {
-    content: '!';
-}
-
-#save-status.is-info {
-    border-color: var(--memory-border);
-}
-
-#save-status.is-info .memory-save-toast-icon {
-    background: var(--memory-accent-soft);
-    color: var(--memory-accent-foreground);
-}
-
-.memory-unsaved-status {
-    position: absolute;
-    top: 50%;
-    right: calc(100% + 12px);
-    display: inline-flex;
-    align-items: center;
-    gap: 6px;
-    max-width: 170px;
-    color: var(--memory-text-secondary);
-    font-size: var(--memory-font-caption);
-    font-weight: var(--memory-font-weight-strong);
-    line-height: 18px;
-    white-space: nowrap;
-    transform: translateY(-50%);
-}
-
-.memory-unsaved-status[hidden] {
-    display: none;
-}
-
-.memory-unsaved-status.is-visible {
-    animation: memory-unsaved-status-in var(--memory-motion-fast) var(--memory-ease-out) both;
-}
-
-.memory-unsaved-dot {
-    width: 7px;
-    height: 7px;
-    flex: 0 0 7px;
-    border-radius: 50%;
-    background: var(--memory-accent-brand);
-    box-shadow: 0 0 0 3px var(--memory-accent-soft);
 }
 
 .external-memory-import-card {
@@ -2592,26 +2180,6 @@ body.is-memory-switch-confirming .editor::after {
     animation: memory-unsaved-editor-scrim-in var(--memory-motion-fast) var(--memory-ease-out);
 }
 
-#memory-chat-edit {
-    min-width: 0;
-    min-height: 0;
-    margin-right: 0;
-    padding-right: 8px;
-    overflow-y: auto;
-    /* 底部 16px 渐隐，告诉用户「下面还有」，而不是让最后一条气泡看起来被切断。
-     * 用 mask 而不是伪元素遮罩，滚动条不会被盖住。 */
-    -webkit-mask-image: linear-gradient(to bottom, #000 calc(100% - 16px), transparent 100%);
-    mask-image: linear-gradient(to bottom, #000 calc(100% - 16px), transparent 100%);
-}
-
-/* 滚到底之后没有更多内容，渐隐就该撤掉——否则最后一条会一直半透明。 */
-#memory-chat-edit.is-scrolled-to-end,
-#memory-chat-edit.is-not-scrollable {
-    -webkit-mask-image: none;
-    mask-image: none;
-}
-
-/* 空态：没有对话记录时给一个居中的说明，而不是一行贴在左上角的灰字。 */
 .memory-empty-state {
     display: flex;
     flex-direction: column;
@@ -2621,33 +2189,6 @@ body.is-memory-switch-confirming .editor::after {
     min-height: 220px;
     padding: var(--memory-space-6);
     text-align: center;
-}
-
-.memory-empty-state-icon {
-    width: 44px;
-    height: 44px;
-    opacity: 0.5;
-}
-
-.memory-empty-state-title {
-    color: var(--memory-text-secondary);
-    font-size: var(--memory-font-body);
-    font-weight: var(--memory-font-weight-strong);
-    line-height: 20px;
-}
-
-.memory-empty-state-hint {
-    max-width: 30ch;
-    color: var(--memory-text-tertiary);
-    font-size: var(--memory-font-caption);
-    line-height: 18px;
-}
-
-.editor-actions {
-    min-height: 48px;
-    margin-top: 12px;
-    padding-top: var(--nk-s-4);   /* 「保存」角上的星探出按钮，离上面那条线留够，不骑在线上 */
-    border-top: 1px solid var(--memory-divider);
 }
 
 @media (max-width: 839px) {
@@ -2687,50 +2228,6 @@ body.is-memory-switch-confirming .editor::after {
         font-size: var(--memory-font-title);
         line-height: 24px;
     }
-
-    .editor-actions {
-        min-height: 48px;
-        margin-top: 8px;
-    }
-}
-
-@media (max-height: 620px) {
-
-    .chat-item {
-        margin-bottom: 12px;
-    }}
-
-@keyframes memory-save-toast-in {
-    from {
-        opacity: 0;
-        transform: translateY(6px) scale(0.98);
-    }
-    to {
-        opacity: 1;
-        transform: translateY(0) scale(1);
-    }
-}
-
-@keyframes memory-save-toast-out {
-    from {
-        opacity: 1;
-        transform: translateY(0) scale(1);
-    }
-    to {
-        opacity: 0;
-        transform: translateY(4px) scale(0.99);
-    }
-}
-
-@keyframes memory-unsaved-status-in {
-    from {
-        opacity: 0;
-        transform: translate(-4px, -50%);
-    }
-    to {
-        opacity: 1;
-        transform: translate(0, -50%);
-    }
 }
 
 @keyframes memory-unsaved-editor-scrim-in {
@@ -2742,18 +2239,13 @@ body.is-memory-switch-confirming .editor::after {
 
     #memory-role-panel:not([hidden]),
     .memory-aux-panel,
-    #save-status,
-    .memory-unsaved-status,
     body.is-memory-switch-confirming .editor::after {
         animation: none;
     }
 
     .cat-btn,
     .cat-btn[aria-current="true"],
-    .cat-btn.is-switch-target,
-    .chat-item.is-exit-ready,
-    .chat-item.is-leaving,
-    .delete-btn {
+    .cat-btn.is-switch-target {
         transform: none;
         transition-duration: 0ms;
     }
@@ -2778,8 +2270,8 @@ body.is-memory-switch-confirming .editor::after {
  *   左端是她（小圆像、名字、小箭头，整颗是换角色的按钮），中间四个页签，右端「记忆管理」。
  * 这一条下面整块是面板区（.main > .editor），占满剩下的高度。
  *   「我们的印记」面板不留内边距、不套框、自己不滚，铺到窗口左右两边（里面的两页各管各的，归印记那份样式表）；
- *   「TA 眼中的你」面板同样自己不滚，里面的目录和舞台各管各的（归 memory_browser_profile.css）；
- *   另外两个面板照页边留白、自己滚。
+ *   另外三个面板同样自己不滚，里面的左栏和舞台各管各的
+ *   （归 memory_browser_profile.css、memory_browser_recent.css、memory_browser_history.css）。
  * 窗口宽不到 1080 时这一条折成两行：第一行她和「记忆管理」，第二行四个页签。
  * 小圆像里的图、「记忆管理」的菜单、角色浮层的开合和定位都归主脚本（memory_browser.js）。
  * 选择器都带 body.memory-browser-page：印记那份样式表排在这份后面，壳的规则要压得过它。
@@ -3214,45 +2706,6 @@ body.memory-browser-page #memory-panel-imprint {
     box-shadow: none;
 }
 
-/* 近期对话：顶上一行说明，下面的对话清单自己滚（同样在说明下面淡出），底下是保存那一行 */
-body.memory-browser-page .memory-panel-recent-shell {
-    padding-block: var(--nk-s-5) var(--nk-s-6);
-}
-
-body.memory-browser-page .memory-recent-hints {
-    display: grid;
-    flex: none;
-    gap: 2px;
-}
-
-body.memory-browser-page .memory-recent-hints p {
-    margin: 0;
-    color: var(--nk-ink-2);
-    font: var(--nk-type-hint);
-    letter-spacing: var(--nk-type-hint-track);
-}
-
-body.memory-browser-page #memory-chat-edit {
-    padding-top: var(--nk-s-5);
-    -webkit-mask-image: linear-gradient(to bottom, transparent, #000 var(--nk-s-5), #000 calc(100% - 16px), transparent);
-    mask-image: linear-gradient(to bottom, transparent, #000 var(--nk-s-5), #000 calc(100% - 16px), transparent);
-}
-
-body.memory-browser-page #memory-chat-edit.is-scrolled-to-end,
-body.memory-browser-page #memory-chat-edit.is-not-scrollable {
-    -webkit-mask-image: linear-gradient(to bottom, transparent, #000 var(--nk-s-5));
-    mask-image: linear-gradient(to bottom, transparent, #000 var(--nk-s-5));
-}
-
-/* 历史对话：筛选条、清单、页脚是一整块，落在一张卡上（这一页的样子后面再重写） */
-body.memory-browser-page .memory-panel-history-shell {
-    margin: var(--nk-s-5) var(--memory-page-inline) var(--nk-s-6);
-    padding: 0;
-    border-radius: var(--nk-r-card);
-    background: var(--nk-card);
-    box-shadow: 0 0 0 .75px var(--nk-card-edge), var(--nk-card-shadow);
-}
-
 /* 边窗（记忆保险箱、角色初始设定）：从「记忆管理」里的行打开，浮在面板区的右侧，不挤动页面。
    它从那一条的下面起，不盖住「记忆管理」：边窗开着的时候还能再点开菜单，换另一样或把它收起来 */
 body.memory-browser-page .memory-side {
@@ -3335,14 +2788,6 @@ body.memory-browser-page .memory-side-body {
     /* 第一个页签往左探出一格内边距，它的字和上一行小圆像的左边对齐 */
     body.memory-browser-page .memory-view-tab:first-child {
         margin-inline-start: calc(var(--nk-s-4) * -1);
-    }
-
-    body.memory-browser-page .memory-panel-recent-shell {
-        padding-block: var(--nk-s-3) var(--nk-s-4);
-    }
-
-    body.memory-browser-page .memory-panel-history-shell {
-        margin-block: var(--nk-s-3) var(--nk-s-4);
     }
 }
 
