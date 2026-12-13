@@ -487,7 +487,9 @@ def _characters_losing_voice(config_manager, old_core_cfg: dict, new_core_cfg: d
 async def _clear_lost_voices(config_manager, lost_voices: dict[str, str]) -> None:
     """Clear the given characters' voices, skipping any that changed since they were judged."""
     async with character_config_mutation_lock:
-        characters = await config_manager.aload_characters()
+        # Written back whole below, so it has to be what is on disk: an unreadable file must
+        # fail here instead of being replaced by an older cached copy.
+        characters = await config_manager.aload_characters(require_authoritative=True)
         cleared = 0
         for name, voice_id in lost_voices.items():
             character = (characters.get('猫娘') or {}).get(name)

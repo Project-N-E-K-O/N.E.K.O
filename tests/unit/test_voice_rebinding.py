@@ -161,7 +161,9 @@ def test_the_default_yui_card_is_not_warned_about_a_voice_it_gets_back_by_itself
     assert characters_losing_voice(manager, free, {**free, **GSV}) == {"Other": FREE_VOICE}
 
 
-def test_an_imported_voice_is_lost_with_its_account_but_not_reported_twice(manager, monkeypatch):
+@pytest.fixture
+def imported_voice(manager, monkeypatch):
+    """A character speaking a voice imported from the MiniMax account in ``CONFIG``."""
     from utils.voice_management import providers
 
     def adapter(_provider):
@@ -175,6 +177,11 @@ def test_an_imported_voice_is_lost_with_its_account_but_not_reported_twice(manag
         "scope-mm-key-00000001", "minimax", "remote-id", {"prefix": "Voice"},
     )
     _set_voices(manager, {"Imported": ref})
+    return ref
+
+
+def test_an_imported_voice_is_lost_with_its_account_but_not_reported_twice(manager, imported_voice):
+    ref = imported_voice
     moved = {**CONFIG, "assistApiKeyMinimax": "another-account"}
 
     assert characters_losing_voice(manager, CONFIG, {**CONFIG, "disableTts": True}) == {}
@@ -664,6 +671,21 @@ async def test_a_voice_changed_after_it_was_judged_is_left_alone(manager):
     await core_config_router._clear_lost_voices(manager, {"Mini": "minimax-mine", "Deleted": "x"})
 
     assert _voices(manager) == {"Mini": "eleven:mine"}
+
+
+@pytest.mark.asyncio
+async def test_an_unreadable_character_file_is_not_replaced_by_the_cached_one(manager, save, imported_voice):
+    """It may hold edits that can still be rescued by hand."""
+    path = manager.get_config_path("characters.json")
+    assert _voices(manager) == {"Imported": imported_voice}  # Now cached.
+    path.write_bytes(path.read_bytes() + b"}")
+    damaged = path.read_bytes()
+
+    saved = await save(assistApiKeyMinimax="another-account")
+
+    assert saved["success"] is True
+    assert manager.load_json_config("core_config.json")["assistApiKeyMinimax"] == "another-account"
+    assert path.read_bytes() == damaged
 
 
 @pytest.mark.asyncio
