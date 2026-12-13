@@ -15598,6 +15598,51 @@ def test_recent_backup_clear_remains_available_after_late_startup(
 
 
 @pytest.mark.frontend
+def test_recent_backup_clear_survives_refresh_and_discard_without_granting_permission(
+    mock_page: Page, running_server: str, seed_memory_file: Path,
+):
+    _open_recent_talk(mock_page, running_server, seed_memory_file, RECENT_TALK[:2])
+    saves = []
+
+    def save(route):
+        saves.append(_request_json(route))
+        route.fulfill(json={
+            "success": True, "recovery_backup_cleanup_failed": len(saves) == 1,
+            "fingerprint": "saved", "identity_token": saves[-1]["identity_token"],
+        })
+
+    mock_page.route("**/api/memory/recent_file/save", save)
+    clear = mock_page.locator("#clear-memory-btn")
+    submit = mock_page.locator("#save-memory-btn")
+    clear.click()
+    expect(mock_page.locator(RECENT_LINES)).to_have_count(0)
+    submit.click()
+    expect(clear).to_have_text("清理恢复副本")
+
+    seed_memory_file.write_text(json.dumps([{"type": "system", "data": {"content": "重读后的备忘录"}}]), encoding="utf-8")
+    mock_page.locator("#memory-recent-refresh").click()
+    expect(mock_page.locator(f"{RECENT_NOTE} .recent-note-text").first).to_have_text("重读后的备忘录")
+    expect(clear).to_have_text("清理恢复副本")
+    clear.click()
+    _unsaved(mock_page, 1)
+    mock_page.locator("#discard-memory-btn").click()
+    mock_page.locator(".modal-overlay").get_by_role("button", name="放弃修改").click()
+    _unsaved(mock_page, 0)
+    expect(clear).to_be_enabled()
+    expect(clear).to_have_text("清理恢复副本")
+
+    _edit_memo(mock_page).fill("只改备忘录")
+    submit.click()
+    _unsaved(mock_page, 0)
+    assert len(saves) == 2 and "clear_dialogue" not in saves[1]
+    clear.click()
+    submit.click()
+    _unsaved(mock_page, 0)
+    assert len(saves) == 3 and saves[2]["clear_dialogue"] is True
+    expect(clear).to_be_hidden()
+
+
+@pytest.mark.frontend
 def test_recent_clear_warns_before_switching_away_after_save(
     mock_page: Page, running_server: str, seed_memory_file: Path,
 ):

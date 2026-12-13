@@ -68,6 +68,7 @@ function buildSaveHarness(responsePayload) {
   const translateFn = extractFunction(source, 'translate');
   const saveOnceFn = extractFunction(source, 'saveCurrentMemoryOnce');
   const saveFn = extractFunction(source, 'saveCurrentMemory');
+  const bindBackupFn = extractFunction(source, 'bindRecentBackupClear');
 
   const statuses = [];
   const context = {
@@ -81,6 +82,7 @@ function buildSaveHarness(responsePayload) {
     recentSubmitted: null,
     recentClearSelection: null,
     recentBackupClearSelection: null,
+    recentBackupClearIdentityToken: null,
     chatData: [{ role: 'human', text: 'hi' }],
     PARENT_ORIGIN: 'http://127.0.0.1:48911',
     window: {
@@ -110,7 +112,7 @@ function buildSaveHarness(responsePayload) {
   };
 
   vm.createContext(context);
-  vm.runInContext(`${interpolateFn}\n${translateFn}\n${saveOnceFn}\n${saveFn}`, context);
+  vm.runInContext(`${interpolateFn}\n${translateFn}\n${bindBackupFn}\n${saveOnceFn}\n${saveFn}`, context);
   return { context, statuses, enLocale };
 }
 
@@ -158,6 +160,7 @@ test('a failed clear can be retried, but a committed clear only warns about left
 
 function backupClearHarness() {
   const response = { success: true, fingerprint: 'fp-2', identity_token: 'id-2', recovery_backup_cleanup_failed: true };
+  const read = { content: JSON.stringify([{ type: 'system', data: { content: 'memo' } }]), fingerprint: 'fp-read', identity_token: 'id-2' };
   const { context, statuses, enLocale } = buildSaveHarness(response);
   const source = fs.readFileSync(MEMORY_BROWSER_PATH, 'utf8');
   const requests = [];
@@ -165,7 +168,7 @@ function backupClearHarness() {
   const clear = { dataset: {}, querySelector: () => label };
   Object.assign(context, {
     document: {
-      getElementById: id => id === 'clear-memory-btn' ? clear : {},
+      getElementById: id => id === 'clear-memory-btn' ? clear : { classList: { contains: () => false } },
       querySelectorAll: () => [],
     },
     recentState: 'ready',
@@ -175,20 +178,28 @@ function backupClearHarness() {
     recentClearSelection: context.memoryFileRequestId,
     chatData: [{ role: 'system', text: 'memo' }, { role: 'system', text: 'story', theater: true }],
     commitRecentEdits() {},
+    keepRecentPlace: paint => paint(),
+    setRecentState: state => { context.recentState = state; },
+    renderChatEdit() {},
+    dismissSaveStatus() {},
     syncRecentDirty() {
       context.memoryHasUnsavedChanges = context.countRecentChanges() > 0;
       context.syncRecentTools();
     },
     fetch: async (_, options) => {
+      if (!options) return { ok: true, json: async () => read };
       requests.push(JSON.parse(options.body));
       return { json: async () => response };
     },
   });
+  context.window.showConfirm = async () => true;
   for (const name of ['isRecentMemo', 'recentConversation', 'countChangesSince', 'countRecentChanges',
+    'parseRecentFile', 'extractDataContent', 'isTheaterMemoryItem', 'readRecentMemoryTime', 'recentItemMetadata',
+    'loadRecentFile', 'reloadRecentFile', 'discardRecentChanges', 'isRecentSaving',
     'noteRecentChange', 'clearRecentLines', 'syncRecentTools', 'dropRecentEdits']) {
     vm.runInContext(extractFunction(source, name), context);
   }
-  return { context, enLocale, clear, label, requests, response, statuses };
+  return { context, enLocale, clear, label, requests, response, read, statuses };
 }
 
 test('leftover backups need another explicit clear and Save, even with no dialogue left', async () => {
@@ -201,7 +212,7 @@ test('leftover backups need another explicit clear and Save, even with no dialog
 
   // An ordinary memo save must not clean up recovery copies.
   context.chatData[0].text = 'updated memo';
-  Object.assign(response, { fingerprint: 'fp-3', identity_token: 'id-3', recovery_backup_cleanup_failed: false });
+  Object.assign(response, { fingerprint: 'fp-3', recovery_backup_cleanup_failed: false });
   assert.equal(await context.saveCurrentMemory(), true);
   assert.ok(!('clear_dialogue' in requests[1]));
   assert.equal(clear.disabled, false);
@@ -214,7 +225,7 @@ test('leftover backups need another explicit clear and Save, even with no dialog
   assert.equal(await context.saveCurrentMemory(), true);
   assert.equal(requests[2].clear_dialogue, true);
   assert.equal(requests[2].fingerprint, 'fp-3');
-  assert.equal(requests[2].identity_token, 'id-3');
+  assert.equal(requests[2].identity_token, 'id-2');
   assert.deepEqual(requests[2].chat.map(row => row.text), ['updated memo', 'story']);
   assert.equal(context.memoryHasUnsavedChanges, false);
   assert.equal(clear.hidden, true);
@@ -232,4 +243,96 @@ test('a backup clear cannot follow a new file selection', async () => {
   assert.equal(context.memoryHasUnsavedChanges, false);
   assert.equal(await context.saveCurrentMemory(), true);
   assert.ok(!('clear_dialogue' in requests[1]));
+});
+
+for (const action of ['refresh', 'discard']) {
+  test(`${action} preserves a same-identity backup warning without granting permission to clear`, async () => {
+    const { context, clear, label, enLocale, requests, response, read } = backupClearHarness();
+    assert.equal(await context.saveCurrentMemory(), true);
+    if (action === 'discard') {
+      context.clearRecentLines();
+      assert.equal(context.memoryHasUnsavedChanges, true);
+      await context.discardRecentChanges();
+    } else {
+      await context.reloadRecentFile(false);
+    }
+    assert.equal(context.currentMemoryFingerprint, read.fingerprint);
+    assert.equal(context.memoryHasUnsavedChanges, false);
+    assert.equal(context.recentClearSelection, null);
+    assert.equal(clear.hidden, false);
+    assert.equal(clear.disabled, false);
+    assert.equal(label.textContent, enLocale.memory.recentClearBackups);
+    assert.equal(requests.length, 1);
+
+    context.chatData[0].text = 'updated memo';
+    response.recovery_backup_cleanup_failed = false;
+    assert.equal(await context.saveCurrentMemory(), true);
+    assert.ok(!('clear_dialogue' in requests[1]));
+    context.clearRecentLines();
+    assert.equal(context.countRecentChanges(), 1);
+    assert.equal(await context.saveCurrentMemory(), true);
+    assert.equal(requests[2].clear_dialogue, true);
+    assert.equal(clear.hidden, true);
+  });
+}
+
+test('a changed or missing identity retires the backup warning even if the old token returns', async () => {
+  for (const token of ['replacement', null, '']) {
+    const { context, clear, read } = backupClearHarness();
+    assert.equal(await context.saveCurrentMemory(), true);
+    read.identity_token = token;
+    await context.reloadRecentFile(false);
+    assert.equal(clear.hidden, true);
+    read.identity_token = 'id-2';
+    await context.reloadRecentFile(false);
+    assert.equal(clear.hidden, true);
+  }
+});
+
+test('a memo save cannot transfer the backup warning to a different identity', async () => {
+  const { context, clear, requests, response } = backupClearHarness();
+  assert.equal(await context.saveCurrentMemory(), true);
+  context.chatData[0].text = 'updated memo';
+  Object.assign(response, { identity_token: 'id-3', recovery_backup_cleanup_failed: false });
+  assert.equal(await context.saveCurrentMemory(), true);
+  assert.ok(!('clear_dialogue' in requests[1]));
+  assert.equal(clear.hidden, true);
+});
+
+test('new dialogue takes precedence over a backup retry and counts only the deleted lines', async () => {
+  const { context, label, enLocale, read } = backupClearHarness();
+  assert.equal(await context.saveCurrentMemory(), true);
+  read.content = JSON.stringify([{ type: 'human', data: { content: 'new line' } }]);
+  await context.reloadRecentFile(false);
+  assert.equal(label.textContent, enLocale.memory.recentClear);
+  context.document.querySelectorAll = () => [{}];
+  context.exitChatItems = (_, done) => done();
+  context.clearRecentLines();
+  assert.equal(context.chatData.length, 0);
+  assert.equal(context.countRecentChanges(), 1);
+});
+
+test('failed reads retain the warning for a verified retry and stale responses cannot remove it', async () => {
+  const { context, clear, read } = backupClearHarness();
+  assert.equal(await context.saveCurrentMemory(), true);
+  const fetch = context.fetch;
+  context.fetch = async () => { throw Error('offline'); };
+  await context.reloadRecentFile(false);
+  assert.equal(clear.hidden, false);
+  context.clearRecentLines();
+  await context.discardRecentChanges();
+  assert.equal(context.recentState, 'error');
+  assert.equal(context.recentClearSelection, null);
+  assert.equal(clear.hidden, true);
+  let finish;
+  context.fetch = () => new Promise(resolve => { finish = resolve; });
+  const stale = context.reloadRecentFile(true);
+  context.fetch = fetch;
+  await context.reloadRecentFile(true);
+  finish({ ok: true, json: async () => ({ ...read, identity_token: 'stale' }) });
+  await stale;
+  assert.equal(context.recentState, 'ready');
+  assert.equal(clear.hidden, false);
+  assert.equal(clear.disabled, false);
+  assert.equal(context.memoryHasUnsavedChanges, false);
 });

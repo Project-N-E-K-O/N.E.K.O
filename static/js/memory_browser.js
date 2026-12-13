@@ -5719,6 +5719,7 @@
     let recentClearSelection = null;
     // 对话已经存空，副本没删完。这里只开放再次清理的入口，不让下一次普通保存替用户决定。
     let recentBackupClearSelection = null;
+    let recentBackupClearIdentityToken = null;
     let recentEdit = null;
     let recentMemoEdit = null;
     let recentOlderFolded = false;
@@ -6724,6 +6725,14 @@
         }).filter(Boolean);
     }
 
+    // 同名文件可能已换了身份。只有仍是原来那份，才把待清理提示交给新选择。
+    // 有了新对话时照常按句计数，逐句删空也不算请求清理副本。
+    function bindRecentBackupClear(rows) {
+        if (recentBackupClearIdentityToken !== currentMemoryIdentityToken) recentBackupClearIdentityToken = null;
+        recentBackupClearSelection = recentBackupClearIdentityToken && !rows.some(msg => !isRecentMemo(msg) && !msg.theater)
+            ? memoryFileRequestId : null;
+    }
+
     // 读这一位的近期对话文件。keep：新的一份到之前，屏上的照旧摆着；dropChanges：屏上的改动用户说了不要，
     // 这时读不出来就不能再把它们摆回去。
     async function loadRecentFile(filename, requestId, options) {
@@ -6744,6 +6753,7 @@
         if (requestId !== memoryFileRequestId) return;
         recentReloading = false;
         if (!rows && keep && !dropChanges) {
+            bindRecentBackupClear(chatData);
             showSaveStatus(translate('memory.recentLoadError', '近期对话没读出来'), 'error', 5000);
             return;
         }
@@ -6751,6 +6761,7 @@
         currentMemoryIdentityToken = rows && typeof data.identity_token === 'string' ? data.identity_token : null;
         keepRecentPlace(function () {
             chatData = rows || [];
+            if (rows) bindRecentBackupClear(rows);
             recentBaseline = new Map(chatData.map(function (msg) { return [msg, msg.text]; }));
             setRecentState(rows ? 'ready' : 'error');
         });
@@ -6759,11 +6770,12 @@
         syncRecentDirty();
     }
 
-    function dropRecentEdits() {
+    function dropRecentEdits(sameFile) {
         recentEdit = null;
         recentMemoEdit = null;
         recentClearSelection = null;
         recentBackupClearSelection = null;
+        if (!sameFile) recentBackupClearIdentityToken = null;
         recentRefreshDue = false;
     }
 
@@ -6771,7 +6783,7 @@
     function reloadRecentFile(dropChanges) {
         if (!currentMemoryFile) return Promise.resolve();
         const requestId = ++memoryFileRequestId;
-        dropRecentEdits();
+        dropRecentEdits(true);
         return loadRecentFile(currentMemoryFile, requestId, {
             keep: recentState === 'ready',
             dropChanges: dropChanges,
@@ -7194,7 +7206,7 @@
             && li.classList.contains('selected');
         const requestId = ++memoryFileRequestId;
         currentMemoryFile = filename;
-        dropRecentEdits();
+        dropRecentEdits(sameFile);
         if (!sameFile) {
             currentMemoryFingerprint = null;
             currentMemoryIdentityToken = null;
@@ -7372,8 +7384,9 @@
                     // 旧的保存请求可能在点「清空」后才完成，只消费本次交出去的清空请求。
                     if (clearDialogue) {
                         recentClearSelection = null;
-                        recentBackupClearSelection = cleanupFailed ? saveSelectionId : null;
+                        recentBackupClearIdentityToken = cleanupFailed ? currentMemoryIdentityToken : null;
                     }
+                    bindRecentBackupClear(savedRows);
                     syncRecentDirty();
                     // 存的这一会儿又改了别的：还有没保存的，先不说「保存成功」
                     if (!memoryHasUnsavedChanges) {
