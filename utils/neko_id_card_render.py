@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""猫娘身份证卡片渲染器（N.E.K.O. 插件 neko_id_card 的绘图核心）。
+"""Neko ID card renderer.
 
-可独立运行预览：
-    python3 card.py --name YUI --race 猫娘 --age 15 --out demo.png
+Draws the front and back of a catgirl ID card with Pillow only: no model call,
+no network. Also runnable standalone for previews.
 """
 from __future__ import annotations
 
@@ -67,7 +67,7 @@ _FONT_CACHE: dict[tuple[str, int], ImageFont.FreeTypeFont] = {}
 
 
 def _font(weight: str, size: int) -> ImageFont.FreeTypeFont:
-    """取一个能显示中文的字体。全都没有就报错，不静默输出缺字图片。"""
+    """Return a font that can render CJK text, or fail loudly if none exists."""
     key = (weight, size)
     cached = _FONT_CACHE.get(key)
     if cached is not None:
@@ -100,7 +100,7 @@ def _fit_font(
     max_width: int,
     min_size: int = 12,
 ) -> ImageFont.FreeTypeFont:
-    """按可用宽度缩字号，短字段保持原样。"""
+    """Shrink the font size until the text fits, keeping short values untouched."""
     while size > min_size:
         font = _font(weight, size)
         if draw.textlength(text, font=font) <= max_width:
@@ -115,7 +115,7 @@ def _split_for_width(
     font: ImageFont.FreeTypeFont,
     max_width: int,
 ) -> list[str]:
-    """把超宽文本切成两行，第二行放不下就加省略号。"""
+    """Split over-wide text into two lines, ellipsizing the tail if needed."""
     limit = int(max_width * 0.88)
     first = ""
     cut = 0
@@ -169,7 +169,7 @@ def _gradient(size, top, bottom):
 
 
 def _draw_avatar(draw: ImageDraw.ImageDraw, box, seed: str):
-    """没有照片时画一只猫娘剪影头像。"""
+    """Draw a catgirl silhouette avatar when no photo is supplied."""
     x0, y0, x1, y1 = box
     cx = (x0 + x1) / 2
     cy = (y0 + y1) / 2
@@ -219,10 +219,12 @@ def _draw_avatar(draw: ImageDraw.ImageDraw, box, seed: str):
 
 
 def _id_number(name: str, age: str = "15", issue_date: str = "", nonce: str | None = None) -> str:
-    """生成 18 位证件号：6 位虚拟地区码 + 8 位生日 + 3 位顺序码 + 1 位校验码。
+    """Build an 18-digit ID number.
 
-    生日由姓名和年龄决定（同一只猫娘固定），顺序码每次随机，
-    所以每张卡号码都不同。校验位按 ISO 7064 MOD 11-2 计算，末位可能是 X。
+    Layout: 6-digit virtual region code, 8-digit birthday, 3-digit sequence and
+    a checksum. The birthday is derived from name and age, so it stays stable
+    for one catgirl; the sequence is random, so each card differs. The checksum
+    follows ISO 7064 MOD 11-2 and may end with X.
     """
     today = _dt.date.today()
     issue = today
@@ -257,7 +259,7 @@ def _id_number(name: str, age: str = "15", issue_date: str = "", nonce: str | No
 
 
 def _serial(seed: str) -> str:
-    """兼容旧调用：按 seed 生成 18 位证件号。"""
+    """Legacy helper: build an 18-digit number from a seed string."""
     name, _, age = seed.partition("|")
     return _id_number(name or seed, age or "15", "")
 
@@ -265,7 +267,7 @@ def _serial(seed: str) -> str:
 def generate_card_no(
     name: str, age: str = "15", issue_date: Optional[str] = None
 ) -> tuple[str, str]:
-    """一次生成证件号和签发日期，正反面共用。"""
+    """Generate one card number and issue date so both sides can share them."""
     issue = issue_date or _dt.date.today().strftime("%Y.%m.%d")
     return _id_number(name, age, issue), issue
 
@@ -402,7 +404,7 @@ def render_back(
     authority: str = "猫娘计划 · Project N.E.K.O.",
     out_path: str = "neko_id_card_back.png",
 ) -> str:
-    """身份证反面：签发机关、有效期限、注意事项、印章。"""
+    """Card back: issuing authority, validity, notes and stamp."""
     issue_date = issue_date or _dt.date.today().strftime("%Y.%m.%d")
     card_no = card_no or _id_number(name, age, issue_date)
 
@@ -470,7 +472,7 @@ def render_back(
 
 
 def _back_path(out_path: str) -> str:
-    """反面路径：换后缀不靠字符串替换，避免 .PNG / 无后缀时覆盖正面。"""
+    """Back-side path: swap the suffix without clobbering the front image."""
     stem, ext = os.path.splitext(out_path)
     return f"{stem}_back{ext or '.png'}"
 
