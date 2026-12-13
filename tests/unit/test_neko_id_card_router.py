@@ -55,6 +55,14 @@ def test_both_sides_share_identity(client):
     assert back.headers["x-neko-issue-date"] == issue_date
 
 
+def test_control_characters_are_stripped(client):
+    response = client.get(
+        "/api/neko-id-card/image", params={"name": "YU\x00I\x07", "age": "15"}
+    )
+    assert response.status_code == 200
+    assert response.content[:8] == b"\x89PNG\r\n\x1a\n"
+
+
 def test_missing_name_is_rejected(client):
     response = client.get("/api/neko-id-card/image", params={"age": "15"})
     assert response.status_code == 422
