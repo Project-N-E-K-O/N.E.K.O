@@ -1,131 +1,30 @@
-/* 记忆浏览页（/memory_browser）。
+/* 记忆浏览页（/memory_browser）：页头下面那一条、角色列表、几块浮层共用的壳。
  *
  * 这一页走独立页路线：整窗的底、页头、窗口按钮、焦点环、浮动滚动条都来自样式库
  * （static/css/neko-ui.css、static/css/neko-page.css、static/neko-ui.js）。
- * 这份样式表分三段：
- *   1. 一座桥：这一页原来的 --memory-* 变量改成从样式库的 --nk-* 变量取值；
- *   2. 面板里面的内容样式（近期对话、重复表达、串门、导入、设置……）：这次没有重写，靠桥跟着晴窗、星辉走；
- *   3. 新骨架（文件末尾「新骨架」一段）：页头右边的入口、页头下面那一条（她、四个页签、「记忆管理」）、角色浮层、面板区、边窗。
+ * 每一块里面的样子各有一份：印记 _imprint、TA 眼中的你 _profile、近期对话 _recent、历史对话 _history、
+ * 两个大窗 _sheet、右边的小窗和抽屉 _panels。颜色、间距、字号都用样式库的变量，晴窗和星辉靠变量自己换。
  * 不写自带滚动条的样式，不给 html、body、.container 画底色。
  */
 
-/* ---------- 1. 桥：--memory-* 从样式库取值 ----------
- * 变量名先都留着：印记那份样式表（memory_browser_imprint.css）还在用。
- * 两套主题只靠样式库的变量换，这里不再另写夜间的那一组。
- * 等三份样式表都按新样子重写完，这座桥整段拆掉。
- */
 :root {
     --memory-page-min-width: 720px;
-
-    /* 面 */
-    --memory-canvas: transparent;                       /* 整窗的底由 neko-page.css 画 */
-    --memory-sidebar: var(--nk-card);
-    --memory-surface: var(--nk-surface-solid);          /* 浮层、弹窗、输入框：不透明的纸面 */
-    --memory-surface-subtle: var(--nk-surface-2);
-    --memory-surface-hover: var(--nk-primary-soft);
-    --memory-editor-scrim: var(--nk-scrim);
-
-    /* 字 */
-    --memory-text: var(--nk-ink);
-    --memory-text-secondary: var(--nk-ink-2);
-    --memory-text-tertiary: var(--nk-ink-3);
-
-    /* 线和边 */
-    --memory-divider: var(--nk-line);
-    --memory-border: var(--nk-line);
-    --memory-scrollbar-thumb: color-mix(in srgb, var(--nk-ink-2) 26%, transparent);
-    --memory-scrollbar-thumb-hover: var(--nk-hover-ink, var(--nk-primary-ink));
-
-    /* 主色。实心的主色块上面的字用 --memory-on-accent / --memory-on-brand */
-    --memory-accent: var(--nk-primary-ink);
-    --memory-accent-brand: var(--nk-primary);
-    --memory-accent-foreground: var(--nk-primary-ink);
-    --memory-accent-border: var(--nk-primary);
-    --memory-accent-hover: var(--nk-hover-ink, var(--nk-primary-ink));
-    --memory-accent-soft: var(--nk-primary-soft);
-    --memory-accent-soft-hover: var(--nk-tonal-hover-bg);
-    --memory-on-accent: var(--nk-on-lit);
-    --memory-on-brand: var(--nk-on-lit);
-    --memory-primary-gradient: var(--nk-lit);
-    --memory-primary-gradient-hover: var(--nk-lit);
-    --memory-primary-shadow: var(--nk-lit-shadow), var(--nk-lit-glow);
-    --memory-primary-shadow-hover: var(--nk-lit-shadow), var(--nk-lit-glow);
-    --memory-focus: var(--nk-primary-ink);
-    --memory-focus-ring: 0 0 0 4px var(--nk-primary-soft);
-
-    /* 状态色 */
-    --memory-success: var(--nk-ok);
-    --memory-success-soft: var(--nk-ok-soft);
-    --memory-success-border: color-mix(in srgb, var(--nk-ok) 34%, transparent);
-    --memory-warning: var(--nk-warn);
-    --memory-danger: var(--nk-danger);
-    --memory-danger-hover: var(--nk-danger-hover-ink, var(--nk-danger));
-    --memory-danger-soft: var(--nk-danger-soft);
-    --memory-danger-gradient: var(--nk-danger-soft);
-    --memory-danger-shadow: 0 0 0 0 transparent;
-    --memory-danger-shadow-hover: 0 0 0 0 transparent;
-    --memory-clear-surface: var(--nk-danger-soft);
-    --memory-clear-surface-hover: var(--nk-danger-hover-bg);
-    --memory-clear-surface-pressed: var(--nk-danger-active-bg);
-    --memory-clear-border: transparent;
-    --memory-clear-border-hover: transparent;
-    --memory-clear-shadow: 0 0 0 0 transparent;
-
-    /* 间距 */
-    --memory-space-1: var(--nk-s-1);
-    --memory-space-2: var(--nk-s-2);
-    --memory-space-3: var(--nk-s-3);
-    --memory-space-4: var(--nk-s-4);
-    --memory-space-5: var(--nk-s-5);
-    --memory-space-6: var(--nk-s-6);
-    --memory-space-8: var(--nk-s-8);
-
-    /* 圆角 */
-    --memory-radius-control: var(--nk-r-ctl);
-    --memory-radius-row: var(--nk-r-row);
-    --memory-radius-panel: var(--nk-r-card);
-    --memory-radius-dialog: var(--nk-r-popup);
-    --memory-radius-pill: var(--nk-r-pill);
-    --memory-action-radius: var(--nk-r-pill);
-
-    /* 影子 */
-    --memory-shadow-panel: var(--nk-card-shadow);
-    --memory-shadow-selected: var(--nk-lit-shadow);
-    --memory-shadow-float: var(--nk-shadow-2);
-
-    /* 时长和缓动 */
-    --memory-motion-instant: var(--nk-t-fast);
-    --memory-motion-fast: var(--nk-t-fast);
-    --memory-motion-panel: var(--nk-t-base);
-    --memory-ease-out: var(--nk-ease);
-    --memory-ease-standard: var(--nk-ease);
-
-    /* 字号五档对到样式库的档：12、13、15、17、22。字重只有常规和强调（500）。 */
-    --memory-font-caption: var(--nk-fs-xs);
-    --memory-font-control: var(--nk-fs-sm);
-    --memory-font-body: var(--nk-fs-md);
-    --memory-font-title: var(--nk-fs-lg);
-    --memory-font-dialog: var(--nk-fs-xl);
-    --memory-font-weight-regular: 400;
-    --memory-font-weight-strong: 500;
 }
 
-/* ---------- 2. 面板里面的内容（这次没有重写） ---------- */
-
 .file-list {
-    border: 1px solid var(--memory-divider);
-    border-radius: var(--memory-radius-panel);
-    padding: var(--memory-space-3);
-    background: var(--memory-sidebar);
+    border: 1px solid var(--nk-line);
+    border-radius: var(--nk-r-card);
+    padding: var(--nk-s-3);
+    background: var(--nk-card);
     box-sizing: border-box;
 }
 
 .file-list-title,
 .editor-title {
-    font-weight: var(--memory-font-weight-strong);
-    margin-bottom: var(--memory-space-3);
-    color: var(--memory-text);
-    font-size: var(--memory-font-title);
+    font-weight: 500;
+    margin-bottom: var(--nk-s-3);
+    color: var(--nk-ink);
+    font-size: var(--nk-fs-lg);
     line-height: 24px;
 }
 
@@ -135,7 +34,7 @@
     margin: 0;
     display: flex;
     flex-direction: column;
-    gap: var(--memory-space-2);
+    gap: var(--nk-s-2);
 }
 
 #memory-file-list {
@@ -160,13 +59,13 @@
     overflow: visible;
     background: transparent;
     border: 1px solid transparent;
-    border-radius: var(--memory-radius-row);
-    color: var(--memory-text);
-    font-size: var(--memory-font-control);
+    border-radius: var(--nk-r-row);
+    color: var(--nk-ink);
+    font-size: var(--nk-fs-sm);
     cursor: pointer;
-    transition: background-color var(--memory-motion-fast) var(--memory-ease-standard), border-color var(--memory-motion-fast) var(--memory-ease-standard), box-shadow var(--memory-motion-fast) var(--memory-ease-standard), transform var(--memory-motion-fast) var(--memory-ease-standard);
+    transition: background-color var(--nk-t-fast) var(--nk-ease), border-color var(--nk-t-fast) var(--nk-ease), box-shadow var(--nk-t-fast) var(--nk-ease), transform var(--nk-t-fast) var(--nk-ease);
     text-align: left;
-    font-weight: var(--memory-font-weight-strong);
+    font-weight: 500;
     white-space: normal;
     word-break: break-word;
     line-height: 1.2;
@@ -182,26 +81,26 @@
 }
 
 .cat-btn:hover {
-    border-color: var(--memory-divider);
-    background: var(--memory-surface-hover);
+    border-color: var(--nk-line);
+    background: var(--nk-primary-soft);
 }
 
 .cat-btn[aria-current="true"] {
     border-color: color-mix(
         in srgb,
-        var(--memory-accent-border) 58%,
-        var(--memory-divider)
+        var(--nk-primary) 58%,
+        var(--nk-line)
     );
-    background: var(--memory-accent-soft);
-    color: var(--memory-text);
+    background: var(--nk-primary-soft);
+    color: var(--nk-ink);
     box-shadow: none;
     transform: none;
 }
 
 .cat-btn.is-switch-target {
-    border-color: var(--memory-accent-border);
-    background: var(--memory-accent-soft);
-    box-shadow: 0 0 0 1px color-mix(in srgb, var(--memory-accent-border) 18%, transparent);
+    border-color: var(--nk-primary);
+    background: var(--nk-primary-soft);
+    box-shadow: 0 0 0 1px color-mix(in srgb, var(--nk-primary) 18%, transparent);
 }
 
 .cat-btn[aria-current="true"]::before {
@@ -211,8 +110,8 @@
     inset-block: 8px;
     inset-inline-start: 4px;
     width: 3px;
-    border-radius: var(--memory-radius-pill);
-    background: var(--memory-accent-brand);
+    border-radius: var(--nk-r-pill);
+    background: var(--nk-primary);
 }
 
 .memory-role-name {
@@ -265,9 +164,9 @@
     justify-content: center;
     width: 22px;
     height: 22px;
-    color: var(--memory-accent-brand);
+    color: var(--nk-primary);
     opacity: 0.76;
-    transition: opacity var(--memory-motion-fast) var(--memory-ease-standard);
+    transition: opacity var(--nk-t-fast) var(--nk-ease);
 }
 
 .cat-btn:hover .memory-role-source,
@@ -281,7 +180,7 @@
     width: 17px;
     height: 17px;
     opacity: 0.72;
-    transition: opacity var(--memory-motion-fast) var(--memory-ease-standard);
+    transition: opacity var(--nk-t-fast) var(--nk-ease);
 }
 
 .memory-role-source-icon.is-steam {
@@ -312,13 +211,13 @@ svg.memory-role-source-icon {
     width: max-content;
     max-width: 180px;
     padding: 6px 8px;
-    border: 1px solid var(--memory-border);
-    border-radius: var(--memory-radius-control);
-    background: var(--memory-surface);
-    color: var(--memory-text-secondary);
-    box-shadow: var(--memory-shadow-float);
-    font-size: var(--memory-font-caption);
-    font-weight: var(--memory-font-weight-regular);
+    border: 1px solid var(--nk-line);
+    border-radius: var(--nk-r-ctl);
+    background: var(--nk-surface-solid);
+    color: var(--nk-ink-2);
+    box-shadow: var(--nk-shadow-2);
+    font-size: var(--nk-fs-xs);
+    font-weight: 400;
     line-height: 16px;
     white-space: normal;
     opacity: 0;
@@ -361,9 +260,9 @@ body.storage-location-memory-modal-open {
 }
 
 #memory-export-logs-trigger[data-export-state="pending"] {
-    border-color: var(--memory-accent-border);
-    background: var(--memory-accent-soft);
-    color: var(--memory-accent-foreground);
+    border-color: var(--nk-primary);
+    background: var(--nk-primary-soft);
+    color: var(--nk-primary-ink);
     opacity: 1;
 }
 
@@ -379,23 +278,23 @@ body.storage-location-memory-modal-open {
 }
 
 #memory-export-logs-trigger[data-export-state="success"] {
-    border-color: var(--memory-success-border);
-    background: var(--memory-success-soft);
-    color: var(--memory-success);
+    border-color: color-mix(in srgb, var(--nk-ok) 34%, transparent);
+    background: var(--nk-ok-soft);
+    color: var(--nk-ok);
 }
 
 #memory-export-logs-trigger[data-export-state="success"]::before {
     content: '\2713';
     display: block;
-    font-size: var(--memory-font-control);
-    font-weight: var(--memory-font-weight-strong);
+    font-size: var(--nk-fs-sm);
+    font-weight: 500;
     line-height: 1;
 }
 
 #memory-export-logs-trigger[data-export-state="error"] {
-    border-color: var(--memory-danger);
-    background: var(--memory-danger-soft);
-    color: var(--memory-danger);
+    border-color: var(--nk-danger);
+    background: var(--nk-danger-soft);
+    color: var(--nk-danger);
 }
 
 #memory-export-logs-trigger[data-export-state="error"]::before {
@@ -406,14 +305,14 @@ body.storage-location-memory-modal-open {
     place-items: center;
     border: 1px solid currentColor;
     border-radius: 50%;
-    font-size: var(--memory-font-caption);
-    font-weight: var(--memory-font-weight-strong);
+    font-size: var(--nk-fs-xs);
+    font-weight: 500;
     line-height: 1;
 }
 
 #memory-export-logs-trigger[data-export-state="success"]:hover,
 #memory-export-logs-trigger[data-export-state="error"]:hover {
-    background: var(--memory-surface-hover);
+    background: var(--nk-primary-soft);
 }
 
 .memory-export-logs-status {
@@ -464,7 +363,7 @@ body.storage-location-memory-modal-open {
     justify-content: space-between;
     gap: 12px;
     padding: 14px 16px;
-    border-bottom: 1px solid var(--memory-divider);
+    border-bottom: 1px solid var(--nk-line);
 }
 
 /* 面板的标题和共用弹窗的标题是同一种字 */
@@ -527,20 +426,9 @@ body.is-memory-switch-confirming .editor::after {
     z-index: 30;
     inset: 0;
     border-radius: inherit;
-    background: var(--memory-editor-scrim);
+    background: var(--nk-scrim);
     pointer-events: none;
-    animation: memory-unsaved-editor-scrim-in var(--memory-motion-fast) var(--memory-ease-out);
-}
-
-.memory-empty-state {
-    display: flex;
-    flex-direction: column;
-    align-items: center;
-    justify-content: center;
-    gap: var(--memory-space-2);
-    min-height: 220px;
-    padding: var(--memory-space-6);
-    text-align: center;
+    animation: memory-unsaved-editor-scrim-in var(--nk-t-fast) var(--nk-ease);
 }
 
 @media (max-width: 839px) {
@@ -552,7 +440,7 @@ body.is-memory-switch-confirming .editor::after {
 
     .editor-title {
         margin-bottom: 8px;
-        font-size: var(--memory-font-title);
+        font-size: var(--nk-fs-lg);
         line-height: 24px;
     }
 }
@@ -581,7 +469,7 @@ body.is-memory-switch-confirming .editor::after {
     }
 }
 
-/* ---------- 3. 新骨架 ----------
+/* ---------- 骨架 ----------
  * 页头（标题、四个只有字的入口、窗口按钮）下面是一条（#memory-bar）：
  *   左端是她（小圆像、名字、小箭头，整颗是换角色的按钮），中间四个页签，右端「记忆管理」。
  * 这一条下面整块是面板区（.main > .editor），占满剩下的高度。
@@ -1051,7 +939,7 @@ body.memory-browser-page .memory-side-header {
     justify-content: space-between;
     gap: var(--nk-s-3);
     padding: 14px var(--nk-s-4);
-    border-bottom: 1px solid var(--memory-divider);
+    border-bottom: 1px solid var(--nk-line);
 }
 
 body.memory-browser-page .memory-side-title {

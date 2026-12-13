@@ -14459,6 +14459,8 @@ def test_memory_browser_phase3_developer_mode_unlocks_dag_and_deep_conflicts(
     expect(mock_page.locator("#memory-dag-host svg.memory-dag-svg")).to_be_visible(timeout=5_000)
     expect(mock_page.locator("#memory-dag-toggle-btn")).to_have_text("收起 5 泳道因果图")
     expect(mock_page.locator("#memory-dag-host .memory-dag-node")).to_have_count(4)
+    # whose a node is reads as "you" and her name, never as the words the data uses for them
+    expect(mock_page.locator("#memory-dag-host .memory-dag-node-meta")).to_have_text(["你", "你 · absorbed", "你 · promoted", "你 · pinned"])
     # The graph is wider than the column: it scrolls sideways in its own box, the page does not.
     sizes = mock_page.evaluate(
         """() => { const box = document.querySelector('#memory-dag-host .memory-dag-scroll');

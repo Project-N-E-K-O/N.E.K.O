@@ -101,6 +101,20 @@
             return;
         }
 
+        // 数据里用内部的叫法写「谁的」，画出来写「你」和她的名字；别的照原样
+        const you = tr('memory.history.speakerUser', '你');
+        const whoLabels = { master: you, user: you, human: you };
+        const her = String((graphData && graphData.character_name) || '').trim();
+        if (her) ['neko', 'ai', 'assistant'].forEach(function (name) { whoLabels[name] = her; });
+
+        // 小字那一行：谁的 · 什么状态。原始对话的状态就是谁说的，不重复写
+        function nodeMeta(node) {
+            const entity = String(node.entity || '');
+            const status = node.status === entity ? '' : String(node.status || '');
+            const who = Object.hasOwn(whoLabels, entity) ? whoLabels[entity] : entity;
+            return [who && truncateLabel(who, 10), status].filter(Boolean).join(' · ');
+        }
+
         const laneLabels = {
             message: tr('memory.dagLane_message', '原始对话'),
             recent_memo: tr('memory.dagLane_recent_memo', '近期摘要'),
@@ -251,7 +265,7 @@
                     x: pos.x + 12,
                     y: pos.y + 34,
                     class: 'memory-dag-node-meta',
-                }, (n.entity || '') + (n.status ? ' · ' + n.status : '')));
+                }, nodeMeta(n)));
 
                 function onSelect(restoreFocus) {
                     const targetId = n.id;

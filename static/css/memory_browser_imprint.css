@@ -1,16 +1,4 @@
-/* Memory Browser Phase 1: Imprint, Profile Correction & 6-Axis Health Diagnostics */
-/* Strictly inherits --memory-* design tokens from memory_browser.css (light + dark). */
-
-.memory-editor-header {
-    flex-wrap: wrap;
-}
-
-.memory-editor-context {
-    display: flex;
-    align-items: center;
-    gap: 12px;
-    flex-wrap: wrap;
-}
+/* 记忆浏览页「我们的印记」：星图和手账两页，以及四个页签共用的几样 */
 
 .memory-view-tabs {
     display: inline-flex;
@@ -18,8 +6,8 @@
     gap: 4px;
     padding: 3px;
     border-radius: 999px;
-    background: var(--memory-surface-subtle);
-    border: 1px solid var(--memory-border);
+    background: var(--nk-surface-2);
+    border: 1px solid var(--nk-line);
     max-width: 100%;
     overflow-x: auto;
 }
@@ -33,27 +21,27 @@
     border: 0;
     border-radius: 999px;
     background: transparent;
-    color: var(--memory-text-secondary);
+    color: var(--nk-ink-2);
     font-size: 13px;
     font-weight: 650;
     line-height: 1.25;
     white-space: nowrap;
     cursor: pointer;
-    transition: background-color var(--memory-motion-fast) ease, color var(--memory-motion-fast) ease;
+    transition: background-color var(--nk-t-fast) ease, color var(--nk-t-fast) ease;
 }
 
 .memory-view-tab:hover {
-    color: var(--memory-text);
-    background: var(--memory-surface-hover);
+    color: var(--nk-ink);
+    background: var(--nk-primary-soft);
 }
 
 .memory-view-tab[aria-selected="true"] {
-    background: var(--memory-accent-brand);
-    color: var(--memory-on-brand);
+    background: var(--nk-primary);
+    color: var(--nk-on-lit);
 }
 
 .memory-view-tab:focus-visible {
-    outline: 2px solid var(--memory-focus);
+    outline: 2px solid var(--nk-primary-ink);
     outline-offset: 1px;
 }
 
@@ -1182,121 +1170,31 @@
     }
 }
 
-/* ── Shared Capsule Buttons & Controls ──────────────────────────── */
-
-.memory-pill-btn {
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    gap: 6px;
-    padding: 6px 13px;
-    border-radius: 999px;
-    border: 1px solid var(--memory-border);
-    background: var(--memory-surface);
-    color: var(--memory-text);
-    font-size: 13px;
-    font-weight: 650;
-    line-height: 1.2;
-    cursor: pointer;
-    transition: background-color var(--memory-motion-fast) ease, border-color var(--memory-motion-fast) ease, transform var(--memory-motion-instant) ease;
-}
-
-.memory-pill-btn:hover:not(:disabled) {
-    background: var(--memory-accent-soft);
-    border-color: var(--memory-accent-brand);
-    transform: translateY(-1px);
-}
-
-.memory-pill-btn:active:not(:disabled) {
-    transform: translateY(1px);
-}
-
-.memory-pill-btn:disabled {
-    opacity: 0.55;
-    cursor: not-allowed;
-}
-
-.memory-pill-btn.is-primary {
-    background: var(--memory-accent-brand);
-    border-color: var(--memory-accent-brand);
-    color: var(--memory-on-brand);
-}
-
-.memory-pill-btn.is-primary:hover:not(:disabled) {
-    background: var(--memory-accent-hover);
-    border-color: var(--memory-accent-hover);
-}
-
-.memory-pill-btn.is-sm {
-    padding: 4px 10px;
-    font-size: 12px;
-}
-
-.memory-pill-btn:focus-visible {
-    outline: 2px solid var(--memory-focus);
-    outline-offset: 2px;
-}
-
-/* ── Profile & Correction Center ────────────────────────────────── */
-
-.memory-search-input {
-    flex: 1 1 auto;
-    min-width: 0;
-    height: 36px;
-    padding: 0 14px;
-    border-radius: 999px;
-    border: 1px solid var(--memory-border);
-    background: var(--memory-surface);
-    color: var(--memory-text);
-    font-size: 14px;
-}
-
-.memory-search-input:focus {
-    outline: 2px solid var(--memory-focus);
-    outline-offset: 1px;
-    border-color: var(--memory-accent-brand);
-}
-
 /* ── Empty / Status / Toast Feedback ────────────────────────────── */
-
-.memory-empty-state {
-    padding: 20px 16px;
-    border-radius: 12px;
-    background: var(--memory-surface-subtle);
-    border: 1px dashed var(--memory-border);
-    text-align: center;
-    color: var(--memory-text-secondary);
-    font-size: 14px;
-}
 
 .memory-profile-toast {
     padding: 8px 14px;
     border-radius: 10px;
     font-size: 13px;
     font-weight: 650;
-    background: var(--memory-accent-soft);
-    color: var(--memory-accent);
-    border: 1px solid var(--memory-border);
+    background: var(--nk-primary-soft);
+    color: var(--nk-primary-ink);
+    border: 1px solid var(--nk-line);
 }
 
 .memory-profile-toast.is-error {
-    background: var(--memory-danger-soft);
-    color: var(--memory-danger);
-    border-color: var(--memory-danger);
+    background: var(--nk-danger-soft);
+    color: var(--nk-danger);
+    border-color: var(--nk-danger);
 }
 
 /* ── Responsive Collapse ────────────────────────────────────────── */
 
 @media (prefers-reduced-motion: reduce) {
-    .memory-view-tab,
-    .memory-pill-btn {
+    .memory-view-tab {
         transition: none;
     }
 
-    .memory-pill-btn:hover:not(:disabled),
-    .memory-pill-btn:active:not(:disabled) {
-        transform: none;
-    }
 }
 
 /* ── Phase 2: Memory Star Map ───────────────────────────────────── */
