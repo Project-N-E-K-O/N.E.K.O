@@ -307,12 +307,25 @@ def test_sync_prompts_share_the_served_skin_and_keep_keyboard_and_consent(theme,
                 window.writes=[];
                 window.fetch=async(path,init)=>{
                     if(init?.method==='POST')window.writes.push({path,body:JSON.parse(init.body)});
+                    if(path==='/api/chat-sync/status')return {ok:true,json:async()=>({characters:[{displayName:'Local',binding:null}]})};
                     return {ok:!path.endsWith('/cloud/characters'),json:async()=>({detail:'chat_sync_unavailable'})};
                 };
             }""", labels)
             page.add_script_tag(path=str(SCRIPT))
+            # The Pet and Chat preloads collect .neko-dialog and [role="dialog"] respectively.
+            # A browser click alone bypasses Windows' native input region.
+            desktop_panel = '.neko-dialog[role="dialog"]:not(.neko-dialog-overlay)'
+            page.evaluate("()=>{window.saved=window.nekoCharacterProfileSync.afterSave('Local');}")
+            prompt = page.locator('#character-profile-sync-prompt')
+            prompt.wait_for(state='visible')
+            assert prompt.evaluate('(node,selector)=>node.matches(selector)', desktop_panel)
+            prompt.get_by_role('button', name=labels['common']['cancel'], exact=True).click()
+            page.evaluate('window.saved')
+            assert page.locator(desktop_panel).count() == 0
+            assert page.evaluate('window.writes') == []
             page.evaluate('window.nekoCharacterProfileSync.cloudImport()')
             modal = page.locator('#character-profile-sync-dialog')
+            assert modal.evaluate('(node,selector)=>node.matches(selector)', desktop_panel)
             assert modal.get_by_role('status').inner_text() == labels['chatSync']['profileSaveFailed']
             assert modal.evaluate('(node)=>getComputedStyle(node).borderRadius') == '22px'
             bounds = modal.bounding_box()
@@ -326,7 +339,6 @@ def test_sync_prompts_share_the_served_skin_and_keep_keyboard_and_consent(theme,
                     local_hash:'b'.repeat(64),head_revision:2,conflict:true,renameRequired:true});
             }""")
             modal.locator('[data-profile-choice="remote"]').click()
-            prompt = page.locator('#character-profile-sync-prompt')
             assert prompt.is_visible()
             assert page.evaluate('window.writes') == []
             prompt.press('Escape')

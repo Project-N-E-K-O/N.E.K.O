@@ -32,6 +32,9 @@
     }
     function createPanel(titleKey, id) {
         var panel = document.createElement('dialog'); panel.id = id;
+        // Pet and Chat use these selectors to route desktop input to the panel only.
+        panel.className = 'neko-dialog';
+        panel.setAttribute('role', 'dialog');
         panel.setAttribute('aria-labelledby', id + '-title');
         var header = document.createElement('div'); header.className = 'chat-sync-dialog-header';
         var icon = document.createElement('img'); icon.src = '/static/icons/set_on.png'; icon.alt = '';
@@ -75,7 +78,6 @@
     function openDialog(titleKey) {
         // One profile dialog owns its listeners and is removed on normal close.
         dialog = createPanel(titleKey, 'character-profile-sync-dialog'); var owned = dialog;
-        // A dedicated selector opts this modal into the transparent chat page's pointer input.
         owned.addEventListener('close', function () { owned.remove(); if (dialog === owned) dialog = null; });
         document.body.appendChild(dialog); dialog.showModal();
         return dialog;
