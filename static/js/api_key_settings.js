@@ -164,6 +164,9 @@ let _ttsConfigDirty = false;
 let _customTtsDraft = null;
 // 看图档已从设置页隐藏：老用户存的看图配置保存时原样保留，只有「清空」时才一并清掉。
 let _clearLegacyVisionOnSave = false;
+// Legacy hidden/incapable TTS provider auto-migrated to follow_assist on load:
+// clear the stale shared-slot secret on save unless the user explicitly switches provider.
+let _clearMigratedTtsSlotKeyOnSave = false;
 function markTtsConfigDirty() {
     if (_isLoadingSavedConfig) return;
     _ttsConfigDirty = true;
@@ -1364,7 +1367,73 @@ function toggleKeyBook() {
     }
 }
 
-let _pendingKeyBookFocus = { requested: false, providerKey: '' };
+let _pendingKeyBookFocus = { requested: false, providerKey: '', requestId: '' };
+let _pendingKeyBookFocusTimer = null;
+let _keyBookFocusHandledSinceLoad = false;
+const _completedKeyBookFocusRequestIds = new Set();
+const MAX_COMPLETED_KEY_BOOK_FOCUS_IDS = 64;
+
+function rememberCompletedKeyBookFocusRequestId(requestId) {
+    if (!requestId) return;
+    if (_completedKeyBookFocusRequestIds.size >= MAX_COMPLETED_KEY_BOOK_FOCUS_IDS) {
+        const oldest = _completedKeyBookFocusRequestIds.values().next().value;
+        if (oldest !== undefined) _completedKeyBookFocusRequestIds.delete(oldest);
+    }
+    _completedKeyBookFocusRequestIds.add(requestId);
+}
+
+function clearPendingKeyBookFocus() {
+    _pendingKeyBookFocus = { requested: false, providerKey: '', requestId: '' };
+    if (_pendingKeyBookFocusTimer !== null) {
+        clearTimeout(_pendingKeyBookFocusTimer);
+        _pendingKeyBookFocusTimer = null;
+    }
+}
+
+function getKeyBookFocusRequestIdFromPayload(payload) {
+    if (!payload || typeof payload !== 'object') return '';
+    const raw = payload.requestId || payload.request_id || '';
+    return typeof raw === 'string' ? raw.trim() : '';
+}
+
+function executeKeyBookFocusRequest({ providerKey = '', requestId = '' } = {}) {
+    if (requestId && _completedKeyBookFocusRequestIds.has(requestId)) {
+        return false;
+    }
+    const expandFn = typeof window.expandAndScrollToKeyBook === 'function'
+        ? window.expandAndScrollToKeyBook
+        : (typeof expandAndScrollToKeyBook === 'function' ? expandAndScrollToKeyBook : null);
+    if (!expandFn) return false;
+
+    clearPendingKeyBookFocus();
+    _keyBookFocusHandledSinceLoad = true;
+    if (requestId) {
+        rememberCompletedKeyBookFocusRequestId(requestId);
+    }
+    expandFn(providerKey ? { providerKey } : {});
+    return true;
+}
+
+function scheduleInitialKeyBookFocus() {
+    if (_pendingKeyBookFocus.requested) {
+        const focusProviderKey = _pendingKeyBookFocus.providerKey;
+        const focusRequestId = _pendingKeyBookFocus.requestId;
+        clearPendingKeyBookFocus();
+        if (focusRequestId && _completedKeyBookFocusRequestIds.has(focusRequestId)) return;
+        _pendingKeyBookFocusTimer = setTimeout(() => {
+            _pendingKeyBookFocusTimer = null;
+            executeKeyBookFocusRequest({ providerKey: focusProviderKey, requestId: focusRequestId });
+        }, 80);
+        return;
+    }
+    if (_keyBookFocusHandledSinceLoad || !shouldFocusKeyBookFromLocation()) return;
+    const focusProviderKey = getKeyBookFocusProviderFromLocation();
+    clearPendingKeyBookFocus();
+    _pendingKeyBookFocusTimer = setTimeout(() => {
+        _pendingKeyBookFocusTimer = null;
+        executeKeyBookFocusRequest({ providerKey: focusProviderKey });
+    }, 80);
+}
 
 function expandAndScrollToKeyBook(options = {}) {
     const keyBookOptions = document.getElementById('key-book-options');
@@ -1438,6 +1507,10 @@ function getKeyBookFocusProviderFromPayload(payload) {
 
 function handleFocusApiKeyBookMessage(payload) {
     const providerKey = getKeyBookFocusProviderFromPayload(payload);
+    const requestId = getKeyBookFocusRequestIdFromPayload(payload);
+    if (requestId && _completedKeyBookFocusRequestIds.has(requestId)) {
+        return;
+    }
     const expandFn = typeof window.expandAndScrollToKeyBook === 'function'
         ? window.expandAndScrollToKeyBook
         : (typeof expandAndScrollToKeyBook === 'function' ? expandAndScrollToKeyBook : null);
@@ -1448,10 +1521,11 @@ function handleFocusApiKeyBookMessage(payload) {
         : (providerKey ? `keyBookInput_${providerKey}` : '');
     const targetReady = !targetInputId || !!document.getElementById(targetInputId);
     if (!window.apiKeySettingsInitialized && !targetReady) {
-        _pendingKeyBookFocus = { requested: true, providerKey };
+        clearPendingKeyBookFocus();
+        _pendingKeyBookFocus = { requested: true, providerKey, requestId };
         return;
     }
-    expandFn(providerKey ? { providerKey } : {});
+    executeKeyBookFocusRequest({ providerKey, requestId });
 }
 
 /**
@@ -2099,6 +2173,9 @@ function onCustomModelProviderChange(modelType, userInitiated = false) {
         && modelType !== 'omni' && modelType !== 'tts'
         && previousProvider !== provider) {
         modelIdInput.value = '';
+    }
+    if (modelType === 'tts' && userInitiated && !_isLoadingSavedConfig) {
+        _clearMigratedTtsSlotKeyOnSave = false;
     }
     if (modelType === 'tts' && previousProvider === 'custom' && provider !== 'custom'
         && userInitiated && !_isLoadingSavedConfig) {
@@ -3387,6 +3464,7 @@ async function loadCurrentApiKey() {
     const assistApiKeyInput = document.getElementById('assistApiKeyInput');
     _ttsConfigDirty = false;
     _customTtsDraft = null;
+    _clearMigratedTtsSlotKeyOnSave = false;
 
     if (apiKeyInput) {
         setMaskedInput(apiKeyInput, '');
@@ -3687,6 +3765,7 @@ async function loadCurrentApiKey() {
                     // LLM/克隆端点坐实成用户自配的 TTS/实时端点，反而让原本只是空转的配置
                     // 真的被拿去请求。落回 follow_* 后 onCustomModelProviderChange 会用
                     // 被跟随方的值重写 URL/Key，残留污染一并清掉。
+                    if (mt === 'tts') _clearMigratedTtsSlotKeyOnSave = true;
                     sel.value = getDefaultProviderForModelType(mt);
                     onCustomModelProviderChange(mt);
                     return;
@@ -4623,6 +4702,14 @@ async function save_button_down(e) {
             visionModelUrl: '', visionModelId: '', visionModelApiKey: '',
         });
     }
+    if (_clearMigratedTtsSlotKeyOnSave && selectedTtsProvider === getDefaultProviderForModelType('tts')) {
+        // Legacy hidden/incapable TTS provider auto-migrated to follow_assist on load:
+        // submit empty string so the backend clears the stale shared-slot secret instead of
+        // keeping it when the masked follow_assist preview placeholder is posted back.
+        // Legacy doubao_tts keys are still copied to assistApiKeyDoubaoTts first via
+        // stored_tts_slot_key in main_routers/config_router/core_config.py.
+        payload.ttsModelApiKey = '';
+    }
     if (gptsovitsEnabled) {
         payload.ttsProvider = 'gptsovits';
     } else if (selectedTtsProvider === 'mimo' || selectedTtsProvider === 'deepseek') {
@@ -4905,6 +4992,7 @@ async function saveApiKey(params) {
             const result = await response.json();
             if (result.success) {
                 _clearLegacyVisionOnSave = false;
+                _clearMigratedTtsSlotKeyOnSave = false;
                 invalidateModelLists();
                 // 后端的 GET 响应不会回传密钥明文。先保留当前页面已有值，供下面
                 // loadCurrentApiKey() 在收到哨兵时显示为“前后部分可见”的遮蔽形式；
@@ -7542,16 +7630,7 @@ async function initializePage() {
             toggleCustomApi(true);
         }, 0);
 
-        if (shouldFocusKeyBookFromLocation() || _pendingKeyBookFocus.requested) {
-            const focusProviderKey = _pendingKeyBookFocus.providerKey || getKeyBookFocusProviderFromLocation();
-            _pendingKeyBookFocus = { requested: false, providerKey: '' };
-            setTimeout(() => {
-                const expandFn = typeof window.expandAndScrollToKeyBook === 'function'
-                    ? window.expandAndScrollToKeyBook
-                    : expandAndScrollToKeyBook;
-                expandFn(focusProviderKey ? { providerKey: focusProviderKey } : {});
-            }, 80);
-        }
+        scheduleInitialKeyBookFocus();
 
         // Task 6.3: Auto-test removed per maintainer feedback (Wehos).
         // Manual test buttons are sufficient; auto-test on page load could

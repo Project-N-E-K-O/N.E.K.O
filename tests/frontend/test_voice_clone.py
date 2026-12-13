@@ -1208,8 +1208,10 @@ def test_voice_clone_api_settings_entries_deeplink_keybook_provider(
             timeout=3000,
         )
         posted = mock_page.evaluate("() => window.__postedApiSettingsMessages.map(m => m.payload)")
-        assert {"type": "focus_api_key_book", "providerKey": "elevenlabs"} in posted
-        assert {"type": "focus_api_key_book"} in posted
+        eleven_payloads = [p for p in posted if p.get("type") == "focus_api_key_book" and p.get("providerKey") == "elevenlabs"]
+        vllm_payloads = [p for p in posted if p.get("type") == "focus_api_key_book" and "providerKey" not in p]
+        assert eleven_payloads and all(isinstance(p.get("requestId"), str) and p["requestId"] for p in eleven_payloads)
+        assert vllm_payloads and all(isinstance(p.get("requestId"), str) and p["requestId"] for p in vllm_payloads)
     finally:
         mock_page.unroute("**/api/config/steam_language")
         mock_page.unroute("**/api/config/api_providers")

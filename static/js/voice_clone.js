@@ -117,12 +117,20 @@ function buildApiKeySettingsUrl(focusKeyBook, providerKey = '') {
     return `/api_key?focus=key_book&provider=${encodeURIComponent(normalizedProvider)}`;
 }
 
+let apiKeyBookFocusRequestSeq = 0;
+
+function createApiKeyBookFocusRequestId() {
+    apiKeyBookFocusRequestSeq += 1;
+    return `kb-focus-${Date.now().toString(36)}-${apiKeyBookFocusRequestSeq}-${Math.random().toString(36).slice(2, 8)}`;
+}
+
 function notifyApiSettingsKeyBookFocus(win, providerKey = '') {
     if (!win) return;
     const normalizedProvider = typeof providerKey === 'string' ? providerKey.trim() : '';
+    const requestId = createApiKeyBookFocusRequestId();
     const payload = normalizedProvider
-        ? { type: 'focus_api_key_book', providerKey: normalizedProvider }
-        : { type: 'focus_api_key_book' };
+        ? { type: 'focus_api_key_book', providerKey: normalizedProvider, requestId }
+        : { type: 'focus_api_key_book', requestId };
     [250, 800, 1500].forEach(delay => {
         setTimeout(() => {
             try {

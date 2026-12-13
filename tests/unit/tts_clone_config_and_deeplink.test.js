@@ -205,6 +205,9 @@ function buildApiSettingsHarness({
         _isLoadingSavedConfig: false,
         _loadedGptSovitsState: 'none',
         _customTtsDraft: null,
+        _clearMigratedTtsSlotKeyOnSave: false,
+        setTimeout: null,
+        clearTimeout: null,
         _apiKeyRegistry: defaultRegistry,
         _coreApiProviders: {},
         _assistApiProviders: defaultAssist,
@@ -233,6 +236,22 @@ function buildApiSettingsHarness({
         onCustomModelProviderChangeCalls: [],
         addEventListener() {},
     });
+
+    const timers = new Map();
+    let nextTimerId = 1;
+    context.setTimeout = (fn, delay) => {
+        const id = nextTimerId++;
+        timers.set(id, { fn, delay });
+        return id;
+    };
+    context.clearTimeout = (id) => {
+        timers.delete(id);
+    };
+    const flushTimers = () => {
+        const pending = Array.from(timers.entries());
+        timers.clear();
+        pending.forEach(([, item]) => item.fn());
+    };
 
     const snippets = [
         sliceBetween(API_SETTINGS_JS, 'function isProviderRestricted(', 'const statusHideTimers'),
@@ -268,7 +287,7 @@ function buildApiSettingsHarness({
         `, context);
     };
 
-    return { context, doc, windowObj, elements, addKeyBookInput, runSavedProviderLoad };
+    return { context, doc, windowObj, elements, addKeyBookInput, runSavedProviderLoad, timers, flushTimers };
 }
 
 test('populateModelProviderDropdowns hides clone-only TTS providers (including minimax_intl alias) and restricted registry-only TTS providers', () => {
@@ -320,6 +339,12 @@ test('saved hidden clone-only TTS providers fall back to follow_assist (never cu
         assert.equal(ttsSel.value, 'follow_assist', `${hiddenProvider} must fall back to follow_assist, not custom`);
         assert.equal(ttsUrl.value, 'https://dashscope.aliyuncs.com/compatible-mode/v1');
         assert.equal(ttsKey.dataset.realKey, 'sk-qwen-from-book');
+        assert.equal(vm.runInContext('_clearMigratedTtsSlotKeyOnSave', h.context), true);
+
+        // User explicitly switching TTS provider afterwards clears the migration-clear flag.
+        ttsSel.value = 'custom';
+        h.context.onCustomModelProviderChange('tts', true);
+        assert.equal(vm.runInContext('_clearMigratedTtsSlotKeyOnSave', h.context), false);
     }
 
     // Regression guard: _ttsProviders.custom has tts_config_visible=false to avoid duplicate <option>;
@@ -335,6 +360,16 @@ test('saved hidden clone-only TTS providers fall back to follow_assist (never cu
     assert.equal(customH.doc.getElementById('ttsModelProvider').value, 'custom');
     assert.equal(customH.doc.getElementById('ttsModelUrl').value, 'http://127.0.0.1:8880/v1/audio/speech');
     assert.equal(customH.doc.getElementById('ttsModelApiKey').dataset.realKey, 'sk-my-custom-tts');
+    assert.equal(vm.runInContext('_clearMigratedTtsSlotKeyOnSave', customH.context), false);
+
+    // Save-payload contract: save_button_down clears payload.ttsModelApiKey only while still on
+    // the auto-migrated default provider.
+    const saveSnippet = sliceBetween(
+        API_SETTINGS_JS,
+        '    if (_clearMigratedTtsSlotKeyOnSave && selectedTtsProvider === getDefaultProviderForModelType(\'tts\')) {',
+        '    if (gptsovitsEnabled) {'
+    );
+    assert.ok(saveSnippet.includes("payload.ttsModelApiKey = '';"));
 });
 
 test('TTS panel clone-provider hint adapts by region and wires Key Book shortcut cleanly', () => {
@@ -401,17 +436,84 @@ test('api_key_settings.js deep-link parsing, restricted fallback, and message de
     assert.equal(hiddenInput.focusedCount, 0);
     assert.equal(cnH.doc.getElementById('key-book-section').scrollCalls.length, 1);
 
-    // postMessage arriving before initialization defers until target renders, and accepts both providerKey and provider.
-    const deferH = buildApiSettingsHarness({ isMainlandChinaUser: false });
-    const expandCalls = [];
-    deferH.windowObj.expandAndScrollToKeyBook = opts => expandCalls.push(opts);
-    deferH.context.handleFocusApiKeyBookMessage({ type: 'focus_api_key_book', provider: 'qwen' });
-    assert.equal(expandCalls.length, 0);
-    assert.deepEqual({ ...vm.runInContext('_pendingKeyBookFocus', deferH.context) }, { requested: true, providerKey: 'qwen' });
+    // Thread 1: pre-init pending A ('qwen') superseded by B ('elevenlabs') after inputs render must
+    // clear pending A AND prevent post-init scheduleInitialKeyBookFocus (even with ?focus=key_book&provider=qwen)
+    // from reverting focus back to A.
+    const raceH = buildApiSettingsHarness({
+        isMainlandChinaUser: false,
+        search: '?focus=key_book&provider=qwen',
+    });
+    const raceCalls = [];
+    raceH.windowObj.expandAndScrollToKeyBook = opts => raceCalls.push({ ...opts });
+    raceH.context.handleFocusApiKeyBookMessage({ type: 'focus_api_key_book', provider: 'qwen', requestId: 'req-A' });
+    assert.equal(raceCalls.length, 0);
+    assert.deepEqual(
+        { ...vm.runInContext('_pendingKeyBookFocus', raceH.context) },
+        { requested: true, providerKey: 'qwen', requestId: 'req-A' }
+    );
+    // Key Book renders before initializePage finishes; newer request B arrives and executes immediately.
+    raceH.addKeyBookInput('elevenlabs');
+    raceH.context.handleFocusApiKeyBookMessage({ type: 'focus_api_key_book', providerKey: 'elevenlabs', requestId: 'req-B' });
+    assert.deepEqual(raceCalls, [{ providerKey: 'elevenlabs' }]);
+    assert.deepEqual(
+        { ...vm.runInContext('_pendingKeyBookFocus', raceH.context) },
+        { requested: false, providerKey: '', requestId: '' }
+    );
+    // Post-init replay must NOT overwrite B back to A or URL's qwen.
+    raceH.windowObj.apiKeySettingsInitialized = true;
+    raceH.context.scheduleInitialKeyBookFocus();
+    raceH.flushTimers();
+    assert.deepEqual(raceCalls, [{ providerKey: 'elevenlabs' }]);
 
-    deferH.windowObj.apiKeySettingsInitialized = true;
-    deferH.context.handleFocusApiKeyBookMessage({ type: 'focus_api_key_book', providerKey: 'elevenlabs' });
-    assert.deepEqual(expandCalls.map(item => ({ ...item })), [{ providerKey: 'elevenlabs' }]);
+    // Thread 1 (timer cancellation): if scheduleInitialKeyBookFocus already queued an 80ms timer for A,
+    // a newer request B arriving before 80ms cancels that timer so A never fires later.
+    const timerRaceH = buildApiSettingsHarness({
+        isMainlandChinaUser: false,
+        search: '?focus=key_book&provider=qwen',
+    });
+    const timerRaceCalls = [];
+    timerRaceH.windowObj.expandAndScrollToKeyBook = opts => timerRaceCalls.push({ ...opts });
+    timerRaceH.windowObj.apiKeySettingsInitialized = true;
+    timerRaceH.context.scheduleInitialKeyBookFocus();
+    assert.equal(timerRaceH.timers.size, 1);
+    timerRaceH.context.handleFocusApiKeyBookMessage({ type: 'focus_api_key_book', providerKey: 'elevenlabs', requestId: 'req-cancel' });
+    assert.equal(timerRaceH.timers.size, 0, 'stale initial focus timer must be cancelled');
+    timerRaceH.flushTimers();
+    assert.deepEqual(timerRaceCalls, [{ providerKey: 'elevenlabs' }]);
+
+    // Thread 3: staggered retries carrying the same requestId are ignored after completion so they never
+    // steal focus after the user clicks another input; a new click with a fresh requestId executes normally.
+    const dedupH = buildApiSettingsHarness({ isMainlandChinaUser: false });
+    const { input: elField } = dedupH.addKeyBookInput('elevenlabs');
+    const { input: qwenField } = dedupH.addKeyBookInput('qwen');
+    dedupH.windowObj.apiKeySettingsInitialized = true;
+    dedupH.context.handleFocusApiKeyBookMessage({ type: 'focus_api_key_book', providerKey: 'elevenlabs', requestId: 'click-1' });
+    assert.equal(dedupH.doc.activeElement, elField);
+    assert.equal(elField.focusedCount, 1);
+    // User moves focus to another input before the 800ms / 1500ms retries arrive.
+    qwenField.focus();
+    assert.equal(dedupH.doc.activeElement, qwenField);
+    dedupH.context.handleFocusApiKeyBookMessage({ type: 'focus_api_key_book', providerKey: 'elevenlabs', requestId: 'click-1' });
+    dedupH.context.handleFocusApiKeyBookMessage({ type: 'focus_api_key_book', providerKey: 'elevenlabs', requestId: 'click-1' });
+    assert.equal(dedupH.doc.activeElement, qwenField, 'duplicate retries must not steal focus');
+    assert.equal(elField.focusedCount, 1);
+    // A brand-new click has a fresh requestId and DOES refocus elevenlabs.
+    dedupH.context.handleFocusApiKeyBookMessage({ type: 'focus_api_key_book', providerKey: 'elevenlabs', requestId: 'click-2' });
+    assert.equal(dedupH.doc.activeElement, elField);
+    assert.equal(elField.focusedCount, 2);
+
+    // Pre-init deferral preserves slow-load delivery once Key Book finishes rendering, then deduplicates later retries.
+    const slowH = buildApiSettingsHarness({ isMainlandChinaUser: false });
+    slowH.context.handleFocusApiKeyBookMessage({ type: 'focus_api_key_book', providerKey: 'elevenlabs', requestId: 'slow-1' });
+    const { input: slowEl } = slowH.addKeyBookInput('elevenlabs');
+    const { input: slowQwen } = slowH.addKeyBookInput('qwen');
+    slowH.windowObj.apiKeySettingsInitialized = true;
+    slowH.context.scheduleInitialKeyBookFocus();
+    slowH.flushTimers();
+    assert.equal(slowH.doc.activeElement, slowEl);
+    slowQwen.focus();
+    slowH.context.handleFocusApiKeyBookMessage({ type: 'focus_api_key_book', providerKey: 'elevenlabs', requestId: 'slow-1' });
+    assert.equal(slowH.doc.activeElement, slowQwen, 'post-replay retry with same requestId must be ignored');
 });
 
 test('voice_clone.js maps every provider to Key Book, avoids bogus vllm_omni keybook link, and excludes vllm_omni from local WS detection', () => {
@@ -449,6 +551,8 @@ test('voice_clone.js maps every provider to Key Book, avoids bogus vllm_omni key
         Set,
         Object,
         String,
+        Date,
+        Math,
         encodeURIComponent,
     });
 
@@ -471,6 +575,7 @@ test('voice_clone.js maps every provider to Key Book, avoids bogus vllm_omni key
         vllm_omni: '',
     };
 
+    const seenRequestIds = new Set();
     for (const [provider, expectedKey] of Object.entries(expectedMapping)) {
         opened.length = 0;
         posted.length = 0;
@@ -486,9 +591,19 @@ test('voice_clone.js maps every provider to Key Book, avoids bogus vllm_omni key
         );
         scheduled.forEach(item => item.fn());
         assert.equal(posted.length, 3);
+        const firstPayload = { ...posted[0].payload };
+        assert.equal(typeof firstPayload.requestId, 'string');
+        assert.ok(firstPayload.requestId.length > 0);
+        assert.ok(!seenRequestIds.has(firstPayload.requestId), 'each click must mint a unique requestId');
+        seenRequestIds.add(firstPayload.requestId);
+        // All 3 staggered retries for a single click share the same requestId.
+        assert.equal(posted[1].payload.requestId, firstPayload.requestId);
+        assert.equal(posted[2].payload.requestId, firstPayload.requestId);
         assert.deepEqual(
-            { ...posted[0].payload },
-            expectedKey ? { type: 'focus_api_key_book', providerKey: expectedKey } : { type: 'focus_api_key_book' }
+            firstPayload,
+            expectedKey
+                ? { type: 'focus_api_key_book', providerKey: expectedKey, requestId: firstPayload.requestId }
+                : { type: 'focus_api_key_book', requestId: firstPayload.requestId }
         );
     }
 

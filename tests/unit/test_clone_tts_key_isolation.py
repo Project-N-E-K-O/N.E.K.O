@@ -82,8 +82,62 @@ def test_cosyvoice_clone_runtime_does_not_leak_deepseek_or_grok_key(clean_user_d
                 "ttsModelApiKey": "sk-spoofed-host",
             },
         ),
+        (
+            {
+                "enableCustomApi": True,
+                "ttsModelProvider": "custom",
+                "ttsModelUrl": "https://dashscope.aliyuncs.com:8443/compatible-mode/v1",
+                "ttsModelId": "cosyvoice-v3-plus",
+                "ttsModelApiKey": "sk-nonstandard-port",
+            },
+        ),
+        (
+            {
+                "enableCustomApi": True,
+                "ttsModelProvider": "custom",
+                "ttsModelUrl": "http://dashscope.aliyuncs.com/api/v1",
+                "ttsModelId": "cosyvoice-v3-plus",
+                "ttsModelApiKey": "sk-plaintext-http",
+            },
+        ),
+        (
+            {
+                "enableCustomApi": True,
+                "ttsModelProvider": "custom",
+                "ttsModelUrl": "http://dashscope.aliyuncs.com:443/api/v1",
+                "ttsModelId": "cosyvoice-v3-plus",
+                "ttsModelApiKey": "sk-plaintext-443",
+            },
+        ),
+        (
+            {
+                "enableCustomApi": True,
+                "ttsModelProvider": "custom",
+                "ttsModelUrl": "https://dashscope-intl.aliyuncs.com:443/compatible-mode/v1",
+                "ttsModelId": "cosyvoice-v3-plus",
+                "ttsModelApiKey": "sk-intl-443",
+            },
+        ),
+        (
+            {
+                "enableCustomApi": True,
+                "ttsModelProvider": "custom",
+                "ttsModelUrl": "https://user:pass@dashscope.aliyuncs.com:443/api/v1",
+                "ttsModelId": "cosyvoice-v3-plus",
+                "ttsModelApiKey": "sk-userinfo-443",
+            },
+        ),
     ],
-    ids=["custom-openai-tts", "qwen-intl-assist", "spoofed-dashscope-host"],
+    ids=[
+        "custom-openai-tts",
+        "qwen-intl-assist",
+        "spoofed-dashscope-host",
+        "nonstandard-port-8443",
+        "plaintext-http",
+        "plaintext-http-443",
+        "intl-explicit-443",
+        "userinfo-explicit-443",
+    ],
 )
 def test_cosyvoice_clone_runtime_rejects_non_domestic_dashscope_fallback(
     clean_user_data_dir, extra_config: dict,
@@ -110,7 +164,10 @@ def test_cosyvoice_clone_runtime_rejects_non_domestic_dashscope_fallback(
     "legacy_url",
     [
         "https://dashscope.aliyuncs.com/compatible-mode/v1",
+        "https://dashscope.aliyuncs.com:443/compatible-mode/v1",
+        "https://dashscope.aliyuncs.com:443/api/v1",
         "wss://dashscope.aliyuncs.com/api-ws/v1/inference",
+        "wss://dashscope.aliyuncs.com:443/api-ws/v1/inference",
     ],
 )
 def test_cosyvoice_clone_runtime_preserves_legacy_domestic_dashscope_slot(

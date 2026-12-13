@@ -770,7 +770,8 @@ def test_voice_clone_api_settings_uses_shared_named_window():
     assert "window.open(url, windowName, features)" in open_api_settings
     assert "win.focus()" in open_api_settings
     assert "function notifyApiSettingsKeyBookFocus(win, providerKey = '')" in source
-    assert "type: 'focus_api_key_book', providerKey: normalizedProvider" in source
+    assert "const requestId = createApiKeyBookFocusRequestId();" in source
+    assert "type: 'focus_api_key_book', providerKey: normalizedProvider, requestId" in source
     assert "win.postMessage(payload, window.location.origin);" in source
     assert "notifyApiSettingsKeyBookFocus(win, providerKey);" in open_api_settings
     assert "focusKeyBook: true," in open_api_settings_key_book

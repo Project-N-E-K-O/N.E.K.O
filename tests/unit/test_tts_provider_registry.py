@@ -16,11 +16,15 @@
 
 from __future__ import annotations
 
+import importlib
+
 import pytest
 
-import main_logic.tts_client  # noqa: F401 - populates the TTS provider registry
 from main_routers.config_router import core_config as core_config_router
 from utils.tts import provider_registry
+
+# Trigger worker-side TTSProvider registrations before querying ui_metadata().
+importlib.import_module("main_logic.tts_client")
 
 CLONE_ONLY_HOSTED_PROVIDERS = (
     "minimax",
