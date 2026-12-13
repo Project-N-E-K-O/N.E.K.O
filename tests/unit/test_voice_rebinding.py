@@ -16,7 +16,7 @@ from main_routers.config_router import core_config as core_config_router
 from utils.api_config_loader import get_free_voices
 from utils.character_memory import character_config_mutation_lock
 from utils.config_manager import ConfigManager, get_config_manager, get_reserved, set_reserved
-from utils.config_manager.voice_rebinding import characters_losing_voice
+from utils.config_manager.voice_rebinding import _NOBODY, _Speakers, characters_losing_voice
 from utils.voice_config import read_legacy_voice_id
 
 pytestmark = pytest.mark.unit
@@ -201,6 +201,18 @@ def test_vllm_speaks_the_voice_in_the_settings_so_saved_ones_are_only_set_aside(
     for change in ({"ttsVoiceId": "bob"}, {"ttsModelUrl": "http://192.0.2.1:9000/v1"}, {"ttsModelId": "other"}):
         assert characters_losing_voice(manager, vllm, {**vllm, **change}) == {}
     assert characters_losing_voice(manager, vllm, CONFIG) == {"Same": "anna"}
+    # GPT-SoVITS would be handed the saved names: whoever could be heard so far must be warned.
+    assert characters_losing_voice(manager, vllm, {**CONFIG, **GSV}) == voices
+
+
+def test_sharing_its_name_with_the_voice_in_the_settings_costs_a_voice_nothing(manager):
+    _set_voices(manager, {"Native": "Puck"})
+    gemini = {**CONFIG, "coreApi": "gemini", "coreApiKey": "gm-key"}
+    vllm = {**gemini, **VLLM, "ttsVoiceId": "Puck"}
+
+    assert characters_losing_voice(manager, gemini, vllm) == {}
+    assert characters_losing_voice(manager, vllm, gemini) == {}
+    assert characters_losing_voice(manager, vllm, CONFIG) == {"Native": "Puck"}
 
 
 def test_a_gptsovits_voice_lives_on_its_server(manager):
@@ -481,6 +493,30 @@ async def test_cancelling_the_request_does_not_leave_the_clearing_half_done(mana
         await saving
     assert _voices(manager) == {**CLONE_VOICES, "Mini": ""}
     assert not core_config_router._core_api_save_lock.locked()
+
+
+@pytest.mark.parametrize("before,change", [
+    (GSV, {**VLLM, "ttsProvider": "", "ttsVoiceId": "anna"}),
+    (GSV, {"enableCustomApi": False, "ttsModelProvider": "follow_assist", "ttsProvider": ""}),
+    (VLLM, GSV),
+    (VLLM, {"enableCustomApi": False, "ttsModelProvider": "follow_assist"}),
+    ({}, {"assistApiKeyMinimax": "another-account", "assistApiKeyElevenlabs": ""}),
+    ({}, {"coreApi": "openai", "coreApiKey": "sk-openai-00000001"}),
+], ids=["gptsovits-vllm", "gptsovits-off", "vllm-gptsovits", "vllm-off", "keys", "core"])
+@pytest.mark.asyncio
+async def test_exactly_the_characters_warned_about_end_up_without_a_voice(manager, save, before, change):
+    """The regular cleanup runs on the reload too: it must not take one nobody was told about."""
+    voices = {"Gsv": "gsv:anna"} if before is GSV else CLONE_VOICES
+    _set_voices(manager, voices)
+    manager.save_json_config("core_config.json", {**CONFIG, **before})
+
+    warned = (await save(**change, previewVoiceChanges=True))["voices_affected"]
+    assert (await save(**change))["success"] is True
+
+    left = _voices(manager)
+    assert [name for name, voice in left.items() if not voice] == warned
+    speakers = _Speakers(manager, manager.load_json_config("core_config.json"))
+    assert [name for name, voice in left.items() if voice and speakers.speaker_of(voice) == _NOBODY] == []
 
 
 @pytest.mark.asyncio

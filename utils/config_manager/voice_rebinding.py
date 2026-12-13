@@ -25,6 +25,8 @@ _CORE_CONFIG_FILE = "core_config.json"
 
 # The voice does not work under this config: nobody configured here knows it.
 _NOBODY = ("nobody",)
+# The saved voice is also the one entered in the settings, which is what the service is asked for.
+_BY_SETTINGS = ("settings",)
 
 
 def _manager_reading(manager: "ConfigManager", document: dict) -> "ConfigManager":
@@ -126,7 +128,7 @@ class _Speakers:
             # It speaks the one voice entered in the settings whatever the character has saved,
             # so any other voice is only set aside: nobody falls silent, and it is back as soon
             # as another service is picked.
-            return (provider.key, "") if listed else None
+            return _BY_SETTINGS if listed else None
         if free_preset or voice_id.startswith(GSV_VOICE_PREFIX) != (provider.key == "gptsovits"):
             return _NOBODY
         if provider.key == "gptsovits":
@@ -146,8 +148,8 @@ def characters_losing_voice(
     Both arguments are raw ``core_config.json`` documents. Two kinds are never reported:
     a voice that did not work before either (this change did not break it, and the regular
     ``cleanup_invalid_voice_ids`` pass judges it on its own), and a voice sessions merely
-    set aside for another one and pick up again later: a free preset off the free service,
-    or any voice while a service speaks the one entered in the settings.
+    set aside for another one under the new settings and pick up again later: a free preset
+    off the free service, or any voice while a service speaks the one entered in the settings.
     """
     from utils.config_manager import _is_default_yui_character, get_reserved
     from utils.tts.native_voice_registry import is_free_preset_voice_id
@@ -183,6 +185,12 @@ def characters_losing_voice(
     lost: dict[str, str] = {}
     for name, voice_id in voices.items():
         before, after = old.speaker_of(voice_id), new.speaker_of(voice_id)
-        if before not in (None, _NOBODY) and after not in (None, before):
+        if before == _NOBODY or after in (None, before):
+            continue
+        # Nobody knows it any more: also for a voice that was only set aside so far, because
+        # the character could be heard until now. Otherwise somebody still speaks it, which is
+        # a loss only when it used to be somebody else's. A voice that was set aside, or that
+        # merely shares its name with the one entered in the settings, belonged to nobody else.
+        if after == _NOBODY or (before is not None and _BY_SETTINGS not in (before, after)):
             lost[name] = voice_id
     return lost
