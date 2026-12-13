@@ -282,7 +282,8 @@ async function _saveCharacterLanguagePreference(name, select, selectUi) {
             warnings.push(payload.recent_history_cleared === true
                 ? _characterLanguageT('memory.recoveryBackupCleanupFailed', '对话已清空，但恢复副本未能全部清理。')
                 : _characterLanguageT('memory.recoveryBackupCleanupIncomplete', '恢复副本未能全部清理。'));
-        } else if (partialSave && !warnings.length) {
+        }
+        if (partialSave && (payload.session_sync_failed === true || !warnings.length)) {
             warnings.push(_characterLanguageT(
                 'character.languagePreferencePartiallySaved',
                 '语言偏好已保存，但当前会话同步未完全完成'

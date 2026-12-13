@@ -887,6 +887,51 @@ def test_personality_locale_refresh_keeps_the_opened_character_scope():
 
 @pytest.mark.unit
 @pytest.mark.asyncio
+@pytest.mark.parametrize("failure", ["set", "notify", "end", None])
+async def test_locale_backup_warning_preserves_independent_session_failure(monkeypatch, tmp_path, failure):
+    _fresh_character_config_lock(monkeypatch, preference_router)
+    config = SimpleNamespace(memory_dir=tmp_path)
+
+    async def load_character(name):
+        return config, {"猫娘": {name: {}}}
+
+    async def persist(method, name, *, language=None):
+        return {"language": "ja", "order": 2, "changed": method == "PUT"}
+
+    async def clear_recent(*args, **kwargs):
+        raise preference_router.RecentBackupCleanupError("busy")
+
+    class Manager:
+        user_language = "en"
+        is_active = True
+        session = object()
+
+        def set_user_language(self, language):
+            if failure == "set":
+                raise RuntimeError("set failed")
+
+        async def send_session_ended_by_server(self):
+            if failure == "notify":
+                raise RuntimeError("notify failed")
+
+        async def end_session(self, *, after_memory_settlement, **kwargs):
+            await after_memory_settlement()
+            if failure == "end":
+                raise RuntimeError("end failed")
+
+    monkeypatch.setattr(preference_router, "_load_existing_character", load_character)
+    monkeypatch.setattr(preference_router, "_request_memory_prompt_locale", persist)
+    monkeypatch.setattr(preference_router, "_pending_backup_cleanups", {})
+    monkeypatch.setattr(preference_router, "_clear_character_recent_history", clear_recent)
+    monkeypatch.setattr(preference_router, "get_session_manager", lambda: {"Mimi": Manager()})
+    result = await preference_router.apply_character_language_preference("Mimi", "ja")
+    assert result["partial_success"] and result["recent_history_cleared"]
+    assert result["recovery_backup_cleanup_failed"]
+    assert result.get("session_sync_failed", False) is (failure is not None)
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
 @pytest.mark.parametrize("lifecycle_state", ["active", "idle", "starting"])
 async def test_character_language_change_respects_session_lifecycle_owner(
     monkeypatch,

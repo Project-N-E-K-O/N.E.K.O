@@ -332,6 +332,7 @@ async def _reconcile_after_language_change(
             result.update({
                 "success": False,
                 "partial_success": True,
+                "session_sync_failed": True,
                 "error": "语言偏好已保存，但当前会话语言刷新失败",
             })
 
@@ -436,6 +437,7 @@ async def _reconcile_after_language_change(
                     result.update({
                         "success": False,
                         "partial_success": True,
+                        "session_sync_failed": True,
                         "error": "语言偏好已保存，但前端会话状态可能未完整重置",
                     })
         try:
@@ -467,6 +469,7 @@ async def _reconcile_after_language_change(
             result.update({
                 "success": False,
                 "partial_success": True,
+                "session_sync_failed": True,
                 "error": "语言偏好已保存，但当前会话未能完整重置",
             })
         reset_circuit = getattr(manager, "reset_session_start_circuit", None)
