@@ -387,7 +387,13 @@
             snapshot = document.createElement('canvas');
             snapshot.width = sprite.width;
             snapshot.height = sprite.height;
-            snapshot.getContext('2d').drawImage(currentSprite, 0, 0, sprite.width, sprite.height);
+            // Fit a replacement pose into the existing grip without stretching it.
+            const fit = Math.min(snapshot.width / currentSprite.width, snapshot.height / currentSprite.height);
+            const width = currentSprite.width * fit;
+            const height = currentSprite.height * fit;
+            const left = (snapshot.width - width) * crown.x / snapshot.width;
+            const top = (snapshot.height - height) * crown.y / snapshot.height;
+            snapshot.getContext('2d').drawImage(currentSprite, left, top, width, height);
             startStage('lifting');
             container.setAttribute(lifting, '');
             draw();

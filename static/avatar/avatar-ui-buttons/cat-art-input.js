@@ -455,7 +455,9 @@
         function syncMask(geometryChanged = false) {
             const usable = images.length > 0 && images.every(art => {
                 const frame = frames.get(art);
-                return !art.complete || (frame?.revision && art.src === frame.url);
+                // A retained frame can fail independently of the replacement request.
+                if (!art.complete) return !frame || frame.revision > 0;
+                return frame?.revision > 0 && art.src === frame.url;
             });
             const loading = images.some(art => !art.complete);
             const pending = usable && loading && overlay.hasMask === true;

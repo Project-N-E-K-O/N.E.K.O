@@ -506,10 +506,10 @@ def test_freshly_docked_cat_can_be_grabbed_again_before_hover_is_required(page: 
     assert page.evaluate("[catAt(112, 150), nativeCatAt(112, 150), dragBlocked()]") == [False, False, True]
 
 
-@pytest.mark.parametrize("replacement", ["cached", "loading", "failure", "transparent"])
+@pytest.mark.parametrize("replacement", ["cached", "loading", "failure", "transparent", "wide"])
 def test_screen_edge_hover_tracks_cat_art_replacement(page: Page, replacement: str) -> None:
     before = Image.new("RGBA", (100, 100))
-    after = Image.new("RGBA", (100, 100))
+    after = Image.new("RGBA", (160 if replacement == "wide" else 100, 100))
     ImageDraw.Draw(before).rectangle((10, 10, 60, 80), fill="red")
     left = 45 if replacement == "transparent" else 15
     ImageDraw.Draw(after).rectangle((left, 10, 80, 80), fill="blue")
@@ -576,9 +576,56 @@ def test_screen_edge_hover_tracks_cat_art_replacement(page: Page, replacement: s
     page.clock.run_for(124)
     page.evaluate("sampleCat()")
     assert page.evaluate("!catIsLifting() && catIsPassingInputThrough()")
+    if replacement == "wide":
+        page.evaluate("""() => {
+            const drawImage = CanvasRenderingContext2D.prototype.drawImage;
+            CanvasRenderingContext2D.prototype.drawImage = function (source, ...args) {
+                if (source.matches?.('.neko-cat-art-frame > canvas') && args.length === 4) {
+                    window.grabbedAspectRatio = args[2] / args[3];
+                }
+                return drawImage.call(this, source, ...args);
+            };
+        }""")
     page.clock.run_for(1)
     page.evaluate("sampleCat()")
     assert page.evaluate("catIsLifting() && approachingHand.isConnected") is (replacement != "transparent")
+    if replacement == "wide":
+        assert page.evaluate("grabbedAspectRatio") == pytest.approx(1.6)
+
+
+def test_old_sprite_decoder_failure_restores_clicks_while_new_sprite_is_loading(page: Page) -> None:
+    before = Image.new("RGBA", (100, 100))
+    ImageDraw.Draw(before).rectangle((10, 10, 60, 80), fill="red")
+    png = BytesIO()
+    before.save(png, format="PNG")
+    before_url = "http://localhost/previous-cat.png"
+    page.route(before_url, lambda route: route.fulfill(content_type="image/png", body=png.getvalue()))
+    page.add_init_script("""(() => {
+        const fetchImage = window.fetch.bind(window);
+        window.fetch = (url, options) => url === 'http://localhost/previous-cat.png'
+            ? new Promise(resolve => { window.failOldSprite = () => resolve(new Response(null, {status: 503})); })
+            : fetchImage(url, options);
+    })()""")
+    _mount(page, before_url)
+    assert not page.evaluate("catAt(180, 150)")
+    after_url = "http://localhost/next-cat.png"
+    pending = []
+    page.route(after_url, lambda route: pending.append(route))
+    art = page.locator(".neko-idle-return-art")
+    with page.expect_request(after_url):
+        art.evaluate("""(art, url) => {
+            // Exercise the browser state that keeps showing the previous image until the next is ready.
+            const previous = art.currentSrc;
+            const currentSrc = Object.getOwnPropertyDescriptor(HTMLImageElement.prototype, 'currentSrc').get;
+            Object.defineProperty(art, 'currentSrc', {get: () => art.complete ? currentSrc.call(art) : previous});
+            art.src = url;
+        }""", after_url)
+    page.evaluate("() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))")
+    assert art.evaluate("art => [art.complete, art.currentSrc]") == [False, before_url]
+    page.evaluate("failOldSprite()")
+    page.wait_for_function("document.querySelector('.neko-cat-art-frame canvas')?.style.visibility === 'hidden'")
+    assert page.evaluate("catAt(180, 150) && !document.querySelector('#cat[data-neko-cat-art-mask]')")
+    pending[0].abort()
 
 
 @pytest.mark.parametrize("format", ["GIF", "WEBP"])
