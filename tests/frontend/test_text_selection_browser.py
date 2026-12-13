@@ -21,6 +21,7 @@ BASE_CSS = ROOT / "static" / "css" / "base.css"
 INDEX_CSS = ROOT / "static" / "css" / "index.css"
 CHAT_STYLES_CSS = ROOT / "frontend" / "react-neko-chat" / "src" / "styles.css"
 MEMORY_CSS = ROOT / "static" / "css" / "memory_browser.css"
+MEMORY_RECENT_CSS = ROOT / "static" / "css" / "memory_browser_recent.css"
 MEMORY_HISTORY_CSS = ROOT / "static" / "css" / "memory_browser_history.css"
 MEMORY_IMPRINT_CSS = ROOT / "static" / "css" / "memory_browser_imprint.css"
 MEMORY_PROFILE_CSS = ROOT / "static" / "css" / "memory_browser_profile.css"
@@ -372,23 +373,18 @@ def test_legacy_memory_storage_and_license_selection_contract(page: Page) -> Non
           <body class="memory-browser-page">
             <h1 id="mem-title">Memory Browser</h1>
             <div id="memory-chat-edit">
-              <div class="chat-item" data-role="ai">
-                <div class="chat-item-content">
-                  <div id="chat-speaker" class="chat-speaker">Neko</div>
-                  <div id="mem-ai-bubble" class="chat-bubble">Current AI conversation reply</div>
-                </div>
-              </div>
-              <div class="chat-item" data-role="human">
-                <div class="chat-item-content">
-                  <div id="mem-human-bubble" class="chat-bubble">Current user message</div>
-                </div>
-              </div>
-              <div class="chat-item" data-role="theater">
-                <div class="chat-item-content">
-                  <span id="theater-memo-label" class="memo-label">Theater</span>
-                  <div id="mem-theater-bubble" class="chat-bubble">Read-only theater transcript line</div>
-                </div>
-              </div>
+              <article class="chat-item is-her" data-role="ai">
+                <span id="chat-speaker" class="chat-speaker">Neko</span>
+                <p id="mem-ai-bubble" class="chat-bubble">Current AI conversation reply</p>
+                <span class="recent-meta"><time id="chat-time" class="chat-time">08:35</time></span>
+              </article>
+              <article class="chat-item is-you" data-role="human">
+                <p id="mem-human-bubble" class="chat-bubble">Current user message</p>
+              </article>
+              <article class="chat-item recent-theater" data-role="theater">
+                <p id="theater-cap" class="recent-theater-cap">Theater</p>
+                <p id="mem-theater-bubble" class="chat-bubble recent-theater-text">Read-only theater transcript line</p>
+              </article>
             </div>
             <!-- the two large sheets: only their computed styles are read, and they must not squeeze the chat above -->
             <section style="flex: none; height: 0; overflow: hidden">
@@ -401,9 +397,15 @@ def test_legacy_memory_storage_and_license_selection_contract(page: Page) -> Non
               <button type="button" class="memory-habitual-row"><span id="habit-phrase" class="memory-sheet-phrase nk-voice">A phrase she repeats</span></button>
               <q id="habit-quote" class="nk-voice memory-habitual-excerpt">A line she said with it</q>
             </section>
-            <div id="archive-id" class="chat-archive-row-id">msg_12345</div>
-            <p id="archive-text" class="chat-archive-text">Archived conversation body</p>
-            <div id="archive-err" class="chat-archive-status-error">Failed to load archive</div>
+            <section class="recent-note">
+              <h3 id="note-title" class="recent-note-title">Earlier memo</h3>
+              <p id="note-text" class="recent-note-text">What she noted down</p>
+            </section>
+            <article class="history-row">
+              <span id="history-name" class="history-name">Neko</span>
+              <p id="history-text" class="history-text">Archived conversation body</p>
+            </article>
+            <div id="history-err" class="history-status-error">Failed to load archive</div>
             <div id="imprint-letter" class="imprint-letter-text"><p>Her letter paragraph</p></div>
             <span id="imprint-timeline" class="imprint-timeline-text">Timeline entry text</span>
             <p id="memory-entry" class="memory-entry-text">Long-term memory entry text</p>
@@ -422,6 +424,7 @@ def test_legacy_memory_storage_and_license_selection_contract(page: Page) -> Non
     )
     page.add_style_tag(path=str(BASE_CSS))
     page.add_style_tag(path=str(MEMORY_CSS))
+    page.add_style_tag(path=str(MEMORY_RECENT_CSS))
     page.add_style_tag(path=str(MEMORY_HISTORY_CSS))
     page.add_style_tag(path=str(MEMORY_IMPRINT_CSS))
     page.add_style_tag(path=str(MEMORY_PROFILE_CSS))
@@ -434,9 +437,13 @@ def test_legacy_memory_storage_and_license_selection_contract(page: Page) -> Non
         {
             "mem_title": "#mem-title",
             "chat_speaker": "#chat-speaker",
-            "theater_memo_label": "#theater-memo-label",
             "visit_speaker": "#visit-speaker",
             "habit_phrase": "#habit-phrase",
+            "chat_time": "#chat-time",
+            "theater_cap": "#theater-cap",
+            "note_title": "#note-title",
+            "note_text": "#note-text",
+            "history_name": "#history-name",
             "mem_ai_bubble": "#mem-ai-bubble",
             "mem_human_bubble": "#mem-human-bubble",
             "mem_theater_bubble": "#mem-theater-bubble",
@@ -444,9 +451,8 @@ def test_legacy_memory_storage_and_license_selection_contract(page: Page) -> Non
             "visit_facts": "#visit-facts",
             "visit_line": "#visit-line",
             "habit_quote": "#habit-quote",
-            "archive_id": "#archive-id",
-            "archive_text": "#archive-text",
-            "archive_err": "#archive-err",
+            "history_text": "#history-text",
+            "history_err": "#history-err",
             "imprint_letter": "#imprint-letter",
             "imprint_timeline": "#imprint-timeline",
             "memory_entry": "#memory-entry",
@@ -461,7 +467,10 @@ def test_legacy_memory_storage_and_license_selection_contract(page: Page) -> Non
         },
     )
 
-    for key in ("mem_title", "chat_speaker", "theater_memo_label", "visit_speaker", "habit_phrase", "profile_toc_name"):
+    for key in (
+        "mem_title", "chat_speaker", "chat_time", "theater_cap", "note_title", "history_name",
+        "visit_speaker", "habit_phrase", "profile_toc_name",
+    ):
         assert styles[key] == "none", f"{key} should be non-selectable, got {styles[key]!r}"
 
     for key in (
@@ -472,9 +481,9 @@ def test_legacy_memory_storage_and_license_selection_contract(page: Page) -> Non
         "visit_facts",
         "visit_line",
         "habit_quote",
-        "archive_id",
-        "archive_text",
-        "archive_err",
+        "note_text",
+        "history_text",
+        "history_err",
         "imprint_letter",
         "imprint_timeline",
         "memory_entry",

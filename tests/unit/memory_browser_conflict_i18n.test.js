@@ -94,7 +94,7 @@ function buildSaveHarness(responsePayload) {
       status: 409,
       json: async () => responsePayload,
     }),
-    setMemoryDirty() {},
+    paintRecentSaving() {},
     showSaveStatus(msg, ok) {
       statuses.push({ msg, ok });
     },

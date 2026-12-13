@@ -87,11 +87,6 @@
     gap: 0;
 }
 
-#memory-recent-toast-slot:not(:empty) {
-    flex-shrink: 0;
-    margin: 12px 16px 0;
-}
-
 /* ── 「我们的印记」的两页 ────────────────────────────────────────── */
 /* 这一段是新做的：颜色、字、间距直接用样式库的变量（--nk-*）。面板里是两页：星图那一页（对开，不滚）
    和她写给你的话那一页（会滚）。面板上的 data-imprint-page 决定露哪一页；面板自己不滚、不带内边距
@@ -1463,28 +1458,6 @@
     background: var(--memory-danger-soft);
     color: var(--memory-danger);
     border-color: var(--memory-danger);
-}
-
-/* ── Recent bubble inline edit support ──────────────────────────── */
-
-.chat-bubble.is-inline-editing {
-    padding: 4px 6px;
-}
-
-.chat-bubble-inline-input {
-    width: 100%;
-    min-width: 220px;
-    min-height: 44px;
-    box-sizing: border-box;
-    border: 1px solid var(--memory-accent-brand);
-    border-radius: 8px;
-    padding: 6px 8px;
-    background: var(--memory-surface);
-    color: var(--memory-text);
-    font-family: inherit;
-    font-size: 14px;
-    line-height: 1.5;
-    resize: vertical;
 }
 
 /* ── Responsive Collapse ────────────────────────────────────────── */
