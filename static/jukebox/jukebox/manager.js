@@ -2250,10 +2250,16 @@ Object.assign(window.Jukebox, {
       const onOutside = (e) => {
         if (!inputWrapper.isConnected || !inputWrapper.contains(e.target)) closeDropdown();
       };
-      // 外面一滚，输入框就挪了地方：跟着挪；列表自己滚不管
+      // 输入框还露着没有：滚出外面的列表、被标题栏盖住都算没露着
+      const inputInSight = () => {
+        const rect = input.getBoundingClientRect();
+        return inputWrapper.contains(document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2));
+      };
+      // 外面一滚，输入框就挪了地方：跟着挪；输入框看不见了就收起，别浮在别的按钮上面。列表自己滚不管
       const onScroll = (e) => {
-        if (!inputWrapper.isConnected) { closeDropdown(); return; }
-        if (e.type === 'resize' || !dropdown.contains(e.target)) placeDropdown();
+        if (e.type !== 'resize' && dropdown.contains(e.target)) return;
+        if (inputWrapper.isConnected && inputInSight()) placeDropdown();
+        else closeDropdown();
       };
       const openDropdown = () => {
         if (dropdown.style.display === 'block' || !filteredItems.length) return;
@@ -2349,21 +2355,24 @@ Object.assign(window.Jukebox, {
       // 输入时过滤下拉列表
       input.oninput = () => {
         const query = input.value.trim().toLowerCase();
+        let matched = 0;
         dropdown.querySelectorAll('.sam-add-binding-option').forEach(option => {
           const index = option.querySelector('.sam-add-binding-option-index').textContent;
           const name = option.querySelector('.sam-add-binding-option-name').textContent.toLowerCase();
           if (index === query || name.includes(query)) {
             option.style.display = 'flex';
+            matched++;
           } else {
             option.style.display = 'none';
           }
         });
+        if (!matched) { closeDropdown(); return; }   // 一个都对不上：不留一条空框
         openDropdown();
         placeDropdown();
       };
 
       // 点击输入框显示下拉列表
-      input.onclick = openDropdown;
+      input.onclick = () => input.oninput();
 
       confirmBtn.onclick = doBind;
       cancelBtn.onclick = () => this.hideAddBindingInput(btn, inputWrapper);

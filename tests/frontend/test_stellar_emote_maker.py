@@ -1035,3 +1035,26 @@ def test_emote_maker_a_long_group_name_wraps_in_the_card_menu(page: Page) -> Non
         }"""
     )
     assert box["right"] <= box["window"] and box["cut"] <= 0, box
+
+
+@pytest.mark.parametrize("height", [560, 360])
+def test_emote_maker_a_short_picker_list_shows_whole_without_a_scrollbar(page: Page, height: int) -> None:
+    _mount_emote_maker(page, viewport={"width": 900, "height": height})
+    page.evaluate(
+        """() => {
+            const box = document.createElement('div');
+            box.id = 'probe';
+            box.style.cssText = `position:fixed;left:300px;width:200px;z-index:1;top:${Math.round(innerHeight * 0.3)}px`;
+            const select = document.createElement('select');
+            for (let n = 0; n < 5; n++) select.add(new Option('动作 ' + n, String(n)));
+            box.append(select);
+            document.body.append(box);
+        }"""
+    )
+    page.locator("#probe .emote-select-trigger").click()
+    page.wait_for_timeout(120)
+    seen = page.evaluate(
+        """() => { const m = document.querySelector('.emote-select-menu.is-open');
+                   return { content: m.scrollHeight, shown: m.clientHeight, bar: m.offsetWidth - m.clientWidth }; }"""
+    )
+    assert seen["content"] <= seen["shown"] and seen["bar"] <= 2, seen

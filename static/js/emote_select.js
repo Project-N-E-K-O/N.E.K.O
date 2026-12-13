@@ -200,13 +200,14 @@
         const left = Math.max(8, Math.min(rect.left, window.innerWidth - width - 8));
         entry.menu.style.width = width + 'px';
         entry.menu.style.left = left + 'px';
-        // 高度封到那一边剩下的空间（样式表里最高 240），选项多时自己滚
+        // 放得下就照样式表来（最高 240）；放不下才封到那一边剩下的空间，自己滚
         entry.menu.style.maxHeight = '';
-        const wanted = Math.min(entry.menu.scrollHeight, 240);
+        const wanted = Math.min(entry.menu.scrollHeight + entry.menu.offsetHeight - entry.menu.clientHeight, 240);
         const spaceBelow = window.innerHeight - rect.bottom;
         const openUp = spaceBelow < wanted + 12 && rect.top > spaceBelow;
-        const menuHeight = Math.min(wanted, Math.max(0, (openUp ? rect.top : spaceBelow) - 14));
-        entry.menu.style.maxHeight = menuHeight + 'px';
+        const room = Math.max(0, (openUp ? rect.top : spaceBelow) - 14);
+        const menuHeight = Math.min(wanted, room);
+        if (wanted > room) entry.menu.style.maxHeight = room + 'px';
         const top = openUp
             ? Math.max(8, rect.top - menuHeight - 6)
             : rect.bottom + 6;

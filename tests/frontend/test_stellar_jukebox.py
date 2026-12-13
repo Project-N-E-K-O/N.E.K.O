@@ -1319,6 +1319,49 @@ def test_jukebox_manager_candidates_close_on_a_press_outside(page: Page):
 
 
 @pytest.mark.frontend
+@pytest.mark.parametrize("viewport", [(480, 600), (420, 360)])
+def test_jukebox_manager_candidates_leave_with_the_row_they_belong_to(page: Page, viewport):
+    """Scrolled out of its list, the field takes its candidates with it: left floating, a stray press would bind."""
+    _mount_jukebox_manager(page, viewport=viewport)
+    page.evaluate(
+        """() => {
+            const SAM = Jukebox.SongActionManager;
+            for (let i = 0; i < 14; i++) SAM.data.songs['more-' + i] = { name: '歌 ' + i, artist: '', visible: true };
+            SAM.renderTab('bindings');
+        }"""
+    )
+    page.locator('.sam-tab[data-tab="bindings"]').click()
+    page.wait_for_timeout(350)
+    scroll = """async (by) => {
+        const list = document.querySelector('.songs-for-drop .sam-bindings-list') || document.querySelector('.songs-for-drop');
+        list.scrollTop += by;
+        await new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)));
+        const input = document.querySelector('.sam-add-binding-input').getBoundingClientRect(), drop = document.querySelector('.sam-add-binding-dropdown');
+        return { moved: list.scrollTop, shown: drop.matches(':popover-open'), input: input.top, drop: drop.getBoundingClientRect().top };
+    }"""
+    page.locator(".songs-for-drop .sam-add-binding-btn").nth(1).click()
+    near = page.evaluate(scroll, 6)
+    assert near["moved"] >= 5 and near["shown"] is True, near
+    gone = page.evaluate(scroll, 400)
+    assert gone["moved"] > 200 and gone["shown"] is False, gone
+
+
+@pytest.mark.frontend
+def test_jukebox_manager_candidates_close_when_nothing_matches(page: Page):
+    _mount_jukebox_manager(page, viewport=(480, 600))
+    page.locator('.sam-tab[data-tab="bindings"]').click()
+    page.wait_for_timeout(350)
+    page.locator(".songs-for-drop .sam-add-binding-btn").first.click()
+    field, dropdown = page.locator(".sam-add-binding-input"), page.locator(".sam-add-binding-dropdown")
+    field.fill("没有这一首")
+    assert not dropdown.is_visible()
+    field.click()
+    assert not dropdown.is_visible()
+    field.fill("")
+    assert dropdown.is_visible()
+
+
+@pytest.mark.frontend
 @pytest.mark.parametrize("viewport", [(480, 470), (420, 360)])
 def test_jukebox_manager_lists_keep_a_row_in_a_low_window(page: Page, viewport):
     """Both lists keep a title and a whole row, even when the buttons below fold into four lines."""
