@@ -59,7 +59,7 @@ import sys
 import time
 from concurrent.futures import Future
 from contextlib import suppress
-from typing import Literal
+from typing import Literal, NamedTuple
 
 from config.prompts.prompts_memory import (
     get_recent_history_manager_prompt, get_detailed_recent_history_manager_prompt,
@@ -118,10 +118,23 @@ def _safe_print(*args, **kwargs):
         print(safe, **kwargs)
 
 
+class SummaryRetry(NamedTuple):
+    """Identify a persisted settlement without retaining a second copy of its messages."""
+
+    generation: tuple[str, int]
+    length: int
+    fingerprint: str
+    cutoff: int | None  # None when the original operation only needed a hard-cap trim.
+
+    def matches(self, history) -> bool:
+        return len(history) >= self.length and span_fingerprint(history[:self.length]) == self.fingerprint
+
+
 class CompressionSnapshot(list):
     """Keep the five-argument callback's list API and report the actual foreground splice."""
 
     merged_prefix: list | None = None
+    retry_scope: SummaryRetry | None = None
 
 
 class CompressionResult(tuple):
@@ -1353,6 +1366,10 @@ def summary_boundary_index(history, boundary_id: str) -> int:
 
 class RecentSummaryPendingError(OSError):
     """The append is durable but its deferred summary could not be registered."""
+
+    def __init__(self, retry: SummaryRetry):
+        super().__init__("Deferred summary registration failed")
+        self.retry = retry
 
 
 class RecentHistoryCapacityError(OSError):
@@ -2721,6 +2738,7 @@ class CompressedRecentHistoryManager:
             raise RecentHistoryWriteFencedError(exc.mode, operation=exc.operation, target=exc.target) from exc
 
         persisted = False
+        retry_cutoff = None
         try:
             # CS-1: read disk + merge pending batches + append + persist in one critical section.
             # Persist uncompressed state before expensive compress_history: LLM takes seconds to
@@ -2799,6 +2817,7 @@ class CompressedRecentHistoryManager:
                         raise OSError("Could not persist the recent history trim")
                     return
                 if defer_summary:
+                    retry_cutoff = cutoff
                     await self._notify_compress_done(
                         on_compress_done, lanlan_name, snapshot, False, detailed, admission_generation,
                         require_registration=True,
@@ -2865,7 +2884,9 @@ class CompressedRecentHistoryManager:
             # A late maintenance fence or failed handoff cannot undo the
             # append. Let the caller finish indexing and signaling this turn.
             if defer_summary and persisted:
-                raise RecentSummaryPendingError("Deferred summary registration failed") from e
+                raise RecentSummaryPendingError(SummaryRetry(
+                    admission_generation, len(history), span_fingerprint(history), retry_cutoff,
+                )) from e
             if isinstance(e, (MaintenanceModeError, RecentHistoryCapacityError)):
                 raise
             logger.error(f"[RecentHistory] 更新历史记录时出错: {e}", exc_info=True)
@@ -3474,11 +3495,20 @@ class CompressedRecentHistoryManager:
                 total += count_tokens(c)
             return total
 
+        scope = expected_prefix.retry_scope if isinstance(expected_prefix, CompressionSnapshot) else None
+
         def _trim(history):
             # The generation survives a foreground splice. Verify the failed
             # prefix on every read, including a retry after a lost commit race.
             if expected_prefix is not None and not history_has_prefix(history, expected_prefix):
                 return None
+            # Never spend the old settlement's budget on a later turn. Keep
+            # the full disk snapshot for the compare-and-swap below.
+            later = []
+            if scope is not None:
+                if not scope.matches(history):
+                    return None
+                history, later = history[:scope.length], history[scope.length:]
             # Theater eviction belongs to /cache's locked recent/index commit.
             # Background chat trimming cannot remove capsules without updating
             # their time index. Prompt rendering independently bounds old data.
@@ -3527,7 +3557,7 @@ class CompressedRecentHistoryManager:
                 message
                 for index, message in enumerate(history)
                 if index in kept_indices
-            ]
+            ] + later
 
         # Tokenize always outside lock; commit uses full disk snapshot CAS. If new batches arrive, reread
         # and recalculate at most once, never overwriting concurrent append with stale results.
@@ -3538,6 +3568,7 @@ class CompressedRecentHistoryManager:
                     file_path,
                     lanlan_name,
                     admission_generation,
+                    require_readable=scope is not None,
                 )
             except recent_file.RecentFileDeletedError:
                 return 'skipped'

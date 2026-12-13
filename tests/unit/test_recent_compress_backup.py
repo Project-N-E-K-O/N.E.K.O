@@ -2093,6 +2093,119 @@ async def test_failed_trim_after_settle_retries_at_saved_boundary(
 
 @pytest.mark.unit
 @pytest.mark.asyncio
+@pytest.mark.parametrize("mode", [
+    "dead-letter", "direct", "registration", "settle", "read-error", "edited", "reused", "republished",
+])
+async def test_ordinary_summary_repair_keeps_the_accepted_range(deferred_history, tmp_path, monkeypatch, mode):
+    from app.memory_server import outbox_infra, review, routes
+    from utils import recent_file
+    from utils.language_utils import get_global_language_full, language_context
+    from utils.llm_client import messages_to_dict
+
+    monkeypatch.delenv("NEKO_LANGUAGE", raising=False)
+    name, manager, _ = deferred_history
+    path = tmp_path / "recent.json"
+    monkeypatch.setattr(outbox_infra, "_volatile_cache_repairs", {})
+    monkeypatch.setattr(routes, "_published_locale_identities", {})
+    monkeypatch.setattr(routes, "_pending_hot_summaries", {})
+    monkeypatch.setattr(routes, "_index_accepted_turn", AsyncMock(return_value=True))
+    monkeypatch.setattr(routes, "_queue_accepted_post_turn_signals", AsyncMock(return_value=False))
+    monkeypatch.setattr("config.MEMORY_LIVENESS_MAX_ATTEMPTS", 1)
+    monkeypatch.setattr("memory.recent.RECENT_HARD_CAP_TOKENS", 1)
+    monkeypatch.setattr("utils.tokenize.count_tokens", lambda _: 1)
+    manager.acommit_compression_experiences = AsyncMock()
+    if mode == "direct":
+        manager.max_history_length = 1
+    cached = mode == "settle"
+    await manager.update_history(_history(8 if cached else 7), name, compress=False, boundary_id="existing")
+    if mode == "dead-letter":
+        generation = recent_file.capture_recent_generation(path)
+        assert await review._record_compress_backup_failure(name, _history(6), generation) == 1
+
+    calls = []
+
+    async def compress(messages, _, detailed):
+        calls.append(([m.content for m in messages], detailed, get_global_language_full()))
+        return SystemMessage("memo"), "memo"
+
+    manager.compress_history = compress
+    request = routes.HistoryRequest(input_history="[]", summary_in_background=True)
+    write = recent_file.write_recent_payload_unlocked
+
+    def fail_trim(target, rows):
+        if len(rows) == manager.max_history_length:
+            raise OSError("recent file busy")
+        write(target, rows)
+
+    resume = asyncio.Event()
+    retry = routes._retry_cache_repair
+
+    async def delayed_retry(*args):
+        await resume.wait()
+        await retry(*args)
+
+    monkeypatch.setattr(routes, "_retry_cache_repair", delayed_retry)
+    repair = None
+    try:
+        # Hold the repair until another turn has arrived. A regular /process
+        # appends without a marker and must not displace the active hot one.
+        with language_context("en"):
+            with monkeypatch.context() as fault, language_context("ja"):
+                if mode in {"dead-letter", "direct"}:
+                    fault.setattr(recent_file, "write_recent_payload_unlocked", fail_trim)
+                else:
+                    fault.setattr(review, "_on_compress_done", AsyncMock(side_effect=OSError("busy")))
+                result = await routes._record_settlement(
+                    request, name, "uid", [] if cached else [AIMessage("a7")],
+                    endpoint="settle" if cached else "process", locale_admission_order=None,
+                )
+            assert result == {"status": "pending", "pending_steps": ["summary"]}
+            saved = messages_from_dict(json.loads(path.read_text(encoding="utf-8")))
+            assert saved[-1 if cached else -2].metadata[recent_file.RECENT_SUMMARY_BOUNDARY_META_KEY] == "existing"
+            assert [m.content for m in saved] == [m.content for m in _history(8)]
+            [work] = outbox_infra._volatile_cache_repairs.values()
+            repair = work.task
+            await manager.update_history([HumanMessage("live")], name, compress=False)
+            if mode == "edited":
+                saved[0] = HumanMessage("replacement")
+                with recent_file.recent_file_access(path) as locked:
+                    write(locked, messages_to_dict([*saved, HumanMessage("live")]))
+            if mode == "reused":
+                recent_file.activate_recent_paths([path])
+            if mode == "republished":
+                routes._replace_locale_identity(name)
+            if mode == "read-error":
+                manager.aget_recent_history = AsyncMock(
+                    wraps=manager.aget_recent_history, side_effect=[OSError("busy"), DEFAULT],
+                )
+
+        resume.set()
+        await asyncio.wait_for(asyncio.wait({repair}), 2)
+        if not repair.cancelled():
+            repair.result()
+        await asyncio.wait_for(review.wait_for_background_summary(name), 2)
+        assert not outbox_infra._volatile_cache_repairs
+        saved = messages_from_dict(json.loads(path.read_text(encoding="utf-8")))
+        expected = [m.content for m in _history(8)]
+        if mode in {"dead-letter", "direct"}:
+            expected = expected[-manager.max_history_length:]
+        elif mode == "edited":
+            expected[0] = "replacement"
+        elif mode in {"registration", "settle", "read-error"}:
+            assert calls == [(expected[:6], cached, "ja")]
+            expected = ["memo", "u6", "a7"]
+        if mode not in {"registration", "settle", "read-error"}:
+            assert not calls
+        assert [m.content for m in saved] == [*expected, "live"]
+        assert routes._index_accepted_turn.await_count == int(not cached)
+        assert routes._queue_accepted_post_turn_signals.await_count == int(not cached)
+    finally:
+        await _cleanup_task(repair)
+        await _cleanup_task(review.compress_backup_tasks.get(name))
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
 @pytest.mark.parametrize("arrival", ["release", "commit", "newer", "trim-error", "replaced", "foreground"])
 async def test_dead_letter_trim_allows_release_and_new_settlements(
     deferred_history, tmp_path, monkeypatch, arrival,

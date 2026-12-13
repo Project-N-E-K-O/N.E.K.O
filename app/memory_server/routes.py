@@ -99,6 +99,7 @@ from ._shared import logger, validate_lanlan_name
 from utils.character_name import PROFILE_NAME_MAX_UNITS, validate_character_name
 from .rows import _extract_ai_response, _has_human_messages
 from memory.recent import (
+    CompressionSnapshot,
     RecentHistoryCapacityError,
     RecentHistoryPendingError,
     RecentHistoryWriteFencedError,
@@ -1030,6 +1031,35 @@ async def _repair_cache_index(name: str, payload: dict) -> None:
 outbox_infra.register_outbox_handler(OP_REPAIR_CACHE_INDEX, _repair_cache_index)
 
 
+# Like hot-summary recovery, the character identity is local to this process.
+# Use the release-aware repair queue, never a durable outbox operation.
+_REPAIR_SUMMARY = "repair_summary"
+
+
+async def _repair_summary(name: str, payload: dict) -> None:
+    retry = payload["retry"]
+    async with runtime._get_settle_lock(name):
+        manager = runtime.recent_history_manager
+        history, generation = await manager.aget_recent_history(
+            name, include_admission=True, require_readable=True,
+        )
+        if generation != retry.generation or not retry.matches(history):
+            return  # Replaced, already summarized or removed. Never capture a new prefix.
+        if not review.is_character_periodic_write_admitted(name):
+            raise outbox_infra.OutboxDeferred
+        end = retry.length if retry.cutoff is None else retry.cutoff
+        snapshot = CompressionSnapshot(history[:end])
+        snapshot.retry_scope = retry
+        if retry.cutoff is None:
+            if await manager.enforce_hard_cap(name, generation, expected_prefix=snapshot) == "failed":
+                raise outbox_infra.OutboxDeferred
+        else:
+            with language_context(payload["language"]):
+                await review._on_compress_done(
+                    name, snapshot, False, payload["detailed"], generation, deferred=True,
+                )
+
+
 async def _retry_cache_repair(
     key: tuple[str, str, str], work: outbox_infra._VolatileCacheRepair, release_fence: asyncio.Event | None,
 ) -> None:
@@ -1041,7 +1071,7 @@ async def _retry_cache_repair(
     signal_id = uid if op_type == OP_POST_TURN_SIGNALS else None
     repairs = outbox_infra._volatile_cache_repairs
     delay = 0.25
-    handler = outbox_infra._OUTBOX_HANDLERS[op_type]
+    handler = _repair_summary if op_type == _REPAIR_SUMMARY else outbox_infra._OUTBOX_HANDLERS[op_type]
     while repairs.get(key) is work:
         if release_fence is None:
             admitted = review.is_character_periodic_write_admitted(name)
@@ -1590,6 +1620,7 @@ async def _record_settlement(
     cached = endpoint == "settle"
     index_turn = bool(messages) or not cached
     pending_steps = []
+    identity = _locale_identity(lanlan_name) if request.summary_in_background else None
     async with AsyncExitStack() as stack:
         # Keep /process summary preemptible outside the lock. All three
         # endpoints serialize the index insert and any repair registration.
@@ -1616,6 +1647,11 @@ async def _record_settlement(
         except RecentSummaryPendingError as exc:
             logger.warning("[MemoryServer] %s 已保存对话，摘要登记失败: %s", lanlan_name, type(exc.__cause__).__name__)
             pending_steps.append("summary")
+            if request.summary_in_background and not request.boundary_id and identity == _locale_identity(lanlan_name):
+                await _queue_cache_repair(lanlan_name, _REPAIR_SUMMARY, {
+                    "uid": uid, "retry": exc.retry, "detailed": endpoint != "process",
+                    "language": get_global_language_full(),
+                }, append=False)
         if request.summary_in_background and request.boundary_id:
             if pending_steps:
                 _pending_hot_summaries[lanlan_name] = _PendingHotSummary(

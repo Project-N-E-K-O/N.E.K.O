@@ -30,6 +30,7 @@ before the mutator is handed over.
 """
 
 import asyncio
+import copy
 import functools
 import os
 from collections import OrderedDict
@@ -1168,9 +1169,9 @@ async def _on_compress_done(
         return
     if lanlan_name in _retired_derived_task_names:
         return
-    if ok:
-        from memory.recent import CompressionSnapshot
+    from memory.recent import CompressionSnapshot
 
+    if ok:
         merged_prefix = None
         if isinstance(snapshot, CompressionSnapshot):
             merged_prefix = snapshot.merged_prefix
@@ -1192,6 +1193,10 @@ async def _on_compress_done(
         existing = compress_backup_tasks.get(lanlan_name)
         if existing is None or existing.done():
             return False
+        if isinstance(snapshot, CompressionSnapshot) and snapshot.retry_scope is not None:
+            # An old repair must not replace a live settlement's options.
+            # Revalidate its scope after the active worker has finished.
+            raise OSError("Summary worker busy")
         if compress_backup_task_generations.get(lanlan_name) != admission_generation:
             existing.cancel()
             return False
@@ -1241,7 +1246,7 @@ async def _on_compress_done(
         # Register even a trim-only worker so release can cancel tokenization
         # and drain an already claimed file write without waiting for this lock.
         trim_done = asyncio.get_running_loop().create_future() if decision == 'dead_letter' else None
-        snapshot = list(snapshot)
+        snapshot = copy.copy(snapshot) if isinstance(snapshot, CompressionSnapshot) else list(snapshot)
         task = runtime._spawn_background_task(
             _run_backup_compress(
                 lanlan_name,
