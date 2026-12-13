@@ -66,6 +66,53 @@ def test_hung_init_times_out_then_fails_fast_then_recovers():
 
 
 @pytest.mark.unit
+def test_startup_attempt_waits_for_a_pending_call_within_its_own_timeout(monkeypatch):
+    """The launcher gave up shortly before Steam answered; main's startup init must still connect."""
+    release = threading.Event()
+    running = []
+    overlaps = []
+
+    def _steam_init():
+        overlaps.append(len(running))
+        running.append(1)
+        release.wait(10)
+        running.pop()
+        return 0
+
+    with pytest.raises(SteamConnectionException, match="did not respond"):
+        _unloaded_steamworks(_steam_init).initialize()
+
+    # Still stuck: the wait ends within the timeout and starts no second native call.
+    started = time.monotonic()
+    with pytest.raises(SteamConnectionException, match="still waiting"):
+        _unloaded_steamworks(_steam_init).initialize(wait_for_pending=True)
+    assert 0.15 < time.monotonic() - started < 2
+    assert overlaps == [0]
+
+    monkeypatch.setattr(steamworks, "STEAM_INIT_TIMEOUT_SECONDS", 10)
+    threading.Timer(0.1, release.set).start()
+    assert _unloaded_steamworks(_steam_init).initialize(wait_for_pending=True) is True
+    assert overlaps == [0, 0]
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("quiet", [False, True])
+def test_only_the_startup_attempt_waits_for_a_pending_call(monkeypatch, quiet):
+    from app import main_server
+
+    waits = []
+
+    class _FakeSteamworks:
+        def initialize(self, *, wait_for_pending=False):
+            waits.append(wait_for_pending)
+            raise SteamConnectionException("still waiting")
+
+    monkeypatch.setattr(steamworks, "STEAMWORKS", _FakeSteamworks)
+    assert main_server.initialize_steamworks(quiet=quiet) is None
+    assert waits == [not quiet]
+
+
+@pytest.mark.unit
 def test_native_result_and_error_still_reach_the_caller():
     with pytest.raises(SteamConnectionException, match="Not logged on"):
         _unloaded_steamworks(lambda: 3).initialize()
@@ -89,7 +136,7 @@ def test_stale_steam_pid_never_reaches_the_native_init(monkeypatch):
 
 @pytest.mark.unit
 @pytest.mark.skipif(sys.platform != "win32", reason="reads the Windows registry")
-@pytest.mark.parametrize(("name", "stale"), [("steam.exe", False), ("Steam.exe", False), ("svchost.exe", True)])
+@pytest.mark.parametrize(("name", "stale"), [("steam.exe", False), ("Steam.exe", False), ("SteamChina.exe", False), ("svchost.exe", True)])
 def test_stale_check_compares_the_registered_process_name(monkeypatch, name, stale):
     import winreg
 

@@ -350,6 +350,44 @@ def test_upload_never_replaces_a_newer_remote_snapshot(remote_exported_at, expec
         assert kept is (expected == "skipped")
 
 
+@pytest.mark.unit
+@pytest.mark.parametrize("already_synced", [False, True])
+def test_edit_based_on_the_downloaded_snapshot_uploads_despite_a_fast_remote_clock(already_synced):
+    """Device A's clock runs ahead: B's later edit has the earlier export time, but is its successor."""
+    with TemporaryDirectory() as td:
+        device_a = _make_config_manager(Path(td) / "device_a")
+        device_b = _make_config_manager(Path(td) / "device_b")
+        remote_storage: dict[str, bytes] = {}
+        for device in (device_a, device_b):
+            bootstrap_local_cloudsave_environment(device)
+        _write_runtime_state(device_a, character_name="跨端角色", recent_message="来自设备A")
+        export_cloudsave_character_unit(device_a, "跨端角色", overwrite=True)
+        manifest_a = json.loads(device_a.cloudsave_manifest_path.read_text(encoding="utf-8"))
+        manifest_a["exported_at_utc"] = "2999-01-01T00:00:00Z"
+        device_a.cloudsave_manifest_path.write_text(json.dumps(manifest_a, ensure_ascii=False), encoding="utf-8")
+
+        with patch("utils.steam_cloud_bundle.is_source_launch", return_value=True), patch(
+            "utils.steam_cloud_bundle.sys.platform",
+            "win32",
+        ), patch(
+            "utils.steam_cloud_bundle.steam_cloud_bundle_bridge", _build_in_memory_steam_bridge(remote_storage)
+        ), patch.dict("utils.steam_cloud_bundle._reconciled_remote_fingerprints", clear=True) as reconciled:
+            assert upload_cloudsave_bundle_to_steam(device_a)["action"] == "uploaded"
+            assert download_cloudsave_bundle_from_steam(device_b)["action"] == "downloaded"
+            if already_synced:
+                # A later run finds the same snapshot in place and downloads nothing.
+                reconciled.clear()
+                assert download_cloudsave_bundle_from_steam(device_b)["reason"] == "already_synced"
+            _write_runtime_state(device_b, character_name="跨端角色", recent_message="设备B的新修改")
+            export_cloudsave_character_unit(device_b, "跨端角色", overwrite=True)
+            result = upload_cloudsave_bundle_to_steam(device_b)
+
+        assert result["action"] == "uploaded"
+        manifest_b = json.loads(device_b.cloudsave_manifest_path.read_text(encoding="utf-8"))
+        assert json.loads(remote_storage[REMOTE_META_FILENAME])["manifest_fingerprint"] == manifest_b["fingerprint"]
+        assert manifest_b["fingerprint"] != manifest_a["fingerprint"]
+
+
 @contextlib.contextmanager
 def _isolate_main_limited_mode(main_server):
     """Restore main_server's limited-mode globals after a test drives on_startup().

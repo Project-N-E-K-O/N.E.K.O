@@ -165,9 +165,18 @@ def _local_cloudsave_snapshot_is_newer_or_equal(config_manager, remote_manifest_
     return local_exported_at >= remote_exported_at
 
 
-def _remote_snapshot_is_newer(previous_meta_bytes: bytes | None, local_meta: dict[str, Any]) -> bool:
-    """Whether the remote bundle was exported after the snapshot about to replace it.
+# Remote snapshot each local cloudsave directory was last reconciled with by a
+# completed download check in this process.
+_reconciled_remote_fingerprints: dict[str, str] = {}
 
+
+def _remote_snapshot_is_unseen_and_newer(
+    config_manager, previous_meta_bytes: bytes | None, local_meta: dict[str, Any]
+) -> bool:
+    """Whether uploading would replace a newer remote bundle this run never looked at.
+
+    Export times come from each device's own clock, so they only decide when the
+    remote changed since, or was never part of, this run's download check.
     Unreadable or undated metadata answers no, so it never blocks uploads for good.
     """
     try:
@@ -176,7 +185,11 @@ def _remote_snapshot_is_newer(previous_meta_bytes: bytes | None, local_meta: dic
         return False
     if not isinstance(remote_meta, dict):
         return False
-    if str(remote_meta.get("manifest_fingerprint") or "") == local_meta["manifest_fingerprint"]:
+    remote_fingerprint = str(remote_meta.get("manifest_fingerprint") or "")
+    if remote_fingerprint and remote_fingerprint in (
+        local_meta["manifest_fingerprint"],
+        _reconciled_remote_fingerprints.get(str(config_manager.cloudsave_dir)),
+    ):
         return False
     remote_exported_at = _parse_manifest_export_time(remote_meta.get("exported_at_utc"))
     local_exported_at = _parse_manifest_export_time(local_meta["exported_at_utc"])
@@ -610,6 +623,7 @@ def download_cloudsave_bundle_from_steam(
             logger.warning("steam_cloud_bundle: failed to parse remote meta payload, skip fingerprint pre-check: %s", exc)
 
         if remote_fingerprint and _cloudsave_manifest_matches_local_files(config_manager, remote_fingerprint):
+            _reconciled_remote_fingerprints[str(config_manager.cloudsave_dir)] = remote_fingerprint
             return {
                 "success": True,
                 "action": "skipped",
@@ -637,6 +651,7 @@ def download_cloudsave_bundle_from_steam(
             deadline_monotonic=deadline_monotonic,
             preserve_newer_local=True,
         )
+        _reconciled_remote_fingerprints[str(config_manager.cloudsave_dir)] = remote_fingerprint
         if apply_result.get("skipped"):
             return {
                 "success": True,
@@ -716,8 +731,8 @@ def upload_cloudsave_bundle_to_steam(
                 previous_meta_bytes = bridge.read_file(REMOTE_META_FILENAME)
             # When Steam only became available after startup, the startup download
             # never ran. Keep the newer remote snapshot for the next download.
-            if previous_bundle_bytes is not None and _remote_snapshot_is_newer(
-                previous_meta_bytes, bundle_payload["meta"]
+            if previous_bundle_bytes is not None and _remote_snapshot_is_unseen_and_newer(
+                config_manager, previous_meta_bytes, bundle_payload["meta"]
             ):
                 return {
                     "success": True,

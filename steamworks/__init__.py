@@ -68,16 +68,20 @@ STEAM_INIT_TIMEOUT_SECONDS = 8.0
 _native_init_guard = threading.Lock()
 
 
-def _run_native_init(call, *, timeout: float | None = None) -> int:
+def _run_native_init(call, *, timeout: float | None = None, wait_for_pending: bool = False) -> int:
     """Run the native init on a daemon thread and stop waiting after ``timeout``.
 
     A native call cannot be interrupted, so a timed-out one is left behind.
-    Until it returns, further attempts fail at once instead of waiting again;
-    afterwards the next attempt succeeds normally.
+    Until it returns, further attempts fail at once, because lazy reconnects may
+    run on an event loop; afterwards the next attempt succeeds normally. With
+    ``wait_for_pending``, the attempt spends its own timeout waiting for the
+    abandoned call first.
     """
     if timeout is None:
         timeout = STEAM_INIT_TIMEOUT_SECONDS
-    if not _native_init_guard.acquire(blocking=False):
+    deadline = time.monotonic() + timeout
+    if not (_native_init_guard.acquire(timeout=timeout) if wait_for_pending
+            else _native_init_guard.acquire(blocking=False)):
         raise SteamConnectionException('A previous Steam initialization is still waiting for the Steam client')
 
     outcome: dict = {}
@@ -96,7 +100,7 @@ def _run_native_init(call, *, timeout: float | None = None) -> int:
     except BaseException:
         _native_init_guard.release()
         raise
-    worker.join(timeout)
+    worker.join(max(0.0, deadline - time.monotonic()))
     if worker.is_alive():
         raise SteamConnectionException(f'Steam client did not respond within {timeout:g}s')
     if 'error' in outcome:
@@ -105,11 +109,12 @@ def _run_native_init(call, *, timeout: float | None = None) -> int:
 
 
 def _registered_steam_process_is_stale() -> bool:
-    """Whether the pid Steam left in the registry now belongs to another program.
+    """Whether the pid Steam left in the registry now belongs to an unrelated program.
 
-    A Windows shutdown can end Steam before it clears its pid. After the reboot
-    the number may be reused, and the SDK, which looks at the pid, would wait for
-    a client that is not there. Anything uncertain counts as not stale.
+    A Windows shutdown can end Steam before it clears its pid, and the number may
+    be reused after the reboot. A wrong yes turns every Steam feature off, while a
+    wrong no only costs the init timeout, so any name with "steam" in it (renamed
+    or regional clients) and anything uncertain count as not stale.
     """
     if sys.platform != 'win32':
         return False
@@ -120,7 +125,7 @@ def _registered_steam_process_is_stale() -> bool:
 
         with winreg.OpenKey(winreg.HKEY_CURRENT_USER, r'Software\Valve\Steam\ActiveProcess') as key:
             pid = int(winreg.QueryValueEx(key, 'pid')[0])
-        return pid > 0 and psutil.Process(pid).name().lower() != 'steam.exe'
+        return pid > 0 and 'steam' not in psutil.Process(pid).name().lower()
     except Exception:
         return False
 
@@ -342,9 +347,11 @@ class STEAMWORKS(object):
         self.Input          = SteamInput(self)
 
 
-    def initialize(self) -> bool:
+    def initialize(self, *, wait_for_pending: bool = False) -> bool:
         """Initialize Steam API connection
 
+        :param wait_for_pending: wait (within the init timeout) for an earlier
+            attempt that is still running; never set this on an event loop
         :return: bool
         """
         if not self.loaded():
@@ -364,9 +371,9 @@ class STEAMWORKS(object):
                 "SteamAPI_Init",
             )
             init_safe.restype = c_bool
-            result = 0 if _run_native_init(init_safe) else 3
+            result = 0 if _run_native_init(init_safe, wait_for_pending=wait_for_pending) else 3
         else:
-            result = _run_native_init(self._cdll.SteamInit)
+            result = _run_native_init(self._cdll.SteamInit, wait_for_pending=wait_for_pending)
         if result == 2:
             raise SteamNotRunningException('Steam is not running')
 

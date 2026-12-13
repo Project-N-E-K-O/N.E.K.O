@@ -251,7 +251,10 @@ def initialize_steamworks(*, quiet: bool = False):
         steamworks = STEAMWORKS()
         # Show detailed Steamworks initialization logs.
         _trace("正在初始化Steamworks...")
-        steamworks.initialize()
+        # In merged mode the launcher's cloud import may have given up on a call
+        # that is about to succeed. Only the startup attempt (off the loop) waits
+        # for it; quiet lazy retries can run on the event loop.
+        steamworks.initialize(wait_for_pending=not quiet)
         steamworks.UserStats.RequestCurrentStats()
         # Retrieve app ID again after initialization to confirm.
         actual_app_id = steamworks.app_id
