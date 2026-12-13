@@ -151,11 +151,13 @@ def validate_plugin_dir(
     plugin_dir: Path,
     *,
     strict: bool = False,
+    release: bool = False,
     require_matching_directory_name: bool = False,
     ignored_paths: Collection[str] = (),
 ) -> list[tuple[str, str]]:
     """``ignored_paths``: plugin-relative paths git ignores (see
-    repo_state.ignored_untracked_paths); the link scan skips them."""
+    repo_state.ignored_untracked_paths). Release checks reject ignored links
+    unless the build excludes them."""
     issues: list[tuple[str, str]] = []
     config_example_path = plugin_dir / "config.example.toml"
     config_example: dict[str, object] | None = None
@@ -250,6 +252,7 @@ def validate_plugin_dir(
         plugin_dir,
         issues,
         ignored_paths=ignored_paths,
+        release=release,
         build_rules=_build_rules_or_defaults(source.pyproject_toml) if ignored_paths else None,
     )
 
@@ -1980,6 +1983,7 @@ def _check_symlink_tree(
     issues: list[tuple[str, str]],
     *,
     ignored_paths: Collection[str] = (),
+    release: bool = False,
     build_rules: BuildRuleSet | None = None,
 ) -> None:
     # Market CI rejects any symlink in the mounted source; report the same
@@ -1987,11 +1991,8 @@ def _check_symlink_tree(
     # the checkout before dependency sync, so vendor/ (which pip may populate
     # with link wrappers) and .git/ are out of scope here too, and so is
     # anything git ignores (e.g. node_modules/): a checkout never holds it.
-    # Those links are still counted into one warning when a local
-    # ``neko-plugin build`` would package them (it ignores .gitignore and
-    # copies a link's target); links the build excludes anyway (.venv/ and
-    # the like, ``build_rules``) are not. Symlinks and Windows junctions
-    # follow the same rule.
+    # A local build ignores .gitignore. Warn about ignored links it would
+    # follow, and block release for any ignored link the build includes.
     ignored = {plugin_dir / path.rstrip("/") for path in ignored_paths}
     rules = build_rules or BuildRuleSet()
     # Without "exclude" (which matches a path, not its subtree), a skipped
@@ -2038,7 +2039,7 @@ def _check_symlink_tree(
                             # link whatever the rules say, and keep scanning.
                             ignored_links.append(path)
                             continue
-                        if link_is_dir and path.is_symlink():
+                        if not release and link_is_dir and path.is_symlink():
                             # The build's walk does not follow a directory
                             # symlink: it makes an empty directory and copies
                             # nothing from the target.
@@ -2052,7 +2053,9 @@ def _check_symlink_tree(
     except OSError as exc:
         # Still report the links found before the failure.
         issues.append(("warning", f"plugin source tree could not be scanned for links: {exc}"))
-    if ignored_links:
+    if release:
+        links.extend(ignored_links)
+    elif ignored_links:
         issues.append(
             (
                 "warning",
