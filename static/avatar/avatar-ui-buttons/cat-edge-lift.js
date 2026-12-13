@@ -7,6 +7,8 @@
     let hand;
     let preparation;
     let heldExpression;
+    let expressionPreparation;
+    let retryHandAt = 0;
 
     async function loadHeldExpression() {
         if (!window.ImageDecoder) return null;
@@ -40,11 +42,17 @@
     }
 
     function prepare() {
-        if (!preparation) {
-            hand = new Image();
-            hand.src = '/static/assets/neko-idle/cat-grab-hand.png';
-            preparation = Promise.all([hand.decode().catch(() => {}), loadHeldExpression()])
-                .then(([, expression]) => { heldExpression = expression; });
+        if (!preparation && Date.now() >= retryHandAt) {
+            const image = new Image();
+            image.src = '/static/assets/neko-idle/cat-grab-hand.png';
+            expressionPreparation ??= loadHeldExpression().then(expression => { heldExpression = expression; });
+            preparation = image.decode().then(() => {
+                hand = image;
+                return expressionPreparation;
+            }, () => {
+                retryHandAt = Date.now() + 1000;
+                preparation = undefined;
+            });
         }
         return preparation;
     }
@@ -159,7 +167,11 @@
     }
 
     function play({ container, raster, mode, edge, reachMs }, onFinish, onStop) {
-        if (!hand?.naturalWidth || !container.isConnected) return null;
+        if (!container.isConnected) return null;
+        if (!hand) {
+            prepare();
+            return null;
+        }
         const { frame: liveFrame, matrix, clip } = raster;
         const sprite = liveFrame.canvas;
         const crown = { x: sprite.width * 0.5, y: sprite.height * 0.22 };

@@ -24,7 +24,7 @@ def _image_url(images: list[Image.Image], format: str, **options) -> str:
     return f"data:image/{format.lower()};base64," + base64.b64encode(buffer.getvalue()).decode("ascii")
 
 
-def _mount(page: Page, url: str, *, dwell: bool = False) -> None:
+def _mount(page: Page, url: str, *, dwell: bool = False, wait_for_mask: bool = True) -> None:
     page.route(f"http://localhost/{HAND_ASSET.relative_to(ROOT).as_posix()}",
                lambda route: route.fulfill(path=str(HAND_ASSET)))
     page.route(f"http://localhost/{EXPRESSION_ASSET.relative_to(ROOT).as_posix()}",
@@ -65,9 +65,103 @@ def _mount(page: Page, url: str, *, dwell: bool = False) -> None:
         window.nativeCatAt = (x, y) => window.NekoCatArtInput.nativeRects(layer)
             .some(r => x >= r.x && y >= r.y && x < r.x + r.width && y < r.y + r.height);
     }""", dwell)
-    page.wait_for_function("document.querySelector('.neko-cat-art-frame path[d]')")
+    if wait_for_mask:
+        page.wait_for_function("document.querySelector('#cat[data-neko-cat-art-mask]')")
     if dwell:
         page.evaluate("() => window.NekoCatEdgeLift.prepare()")
+
+@pytest.mark.parametrize("failure", ["unloaded", "no_decoder", "fetch"])
+def test_cat_falls_back_to_the_return_button_without_a_current_mask(page: Page, failure: str) -> None:
+    image = Image.new("RGBA", (20, 20))
+    ImageDraw.Draw(image).rectangle((1, 2, 9, 17), fill="red")
+    if failure == "no_decoder":
+        page.add_init_script("window.ImageDecoder = undefined")
+    if failure == "fetch":
+        page.add_init_script("window.fetch = async () => new Response(null, {status: 503})")
+    url = _image_url([image], "GIF")
+    if failure == "unloaded":
+        url = "http://localhost/unavailable-cat.gif"
+        page.route(url, lambda route: route.abort())
+    _mount(page, url, wait_for_mask=False)
+    if failure != "unloaded":
+        page.wait_for_function("document.querySelector('.neko-cat-art-frame canvas')?.style.visibility === 'hidden'")
+    assert page.evaluate("""() => !document.querySelector('#cat[data-neko-cat-art-mask], .neko-cat-art-frame path[d]')
+        && !window.NekoCatArtInput.hasMask(document.querySelector('.neko-idle-return-hit-area'))""")
+    page.mouse.click(170, 150)
+    assert page.evaluate("window.received") == [["cat", "pointerdown"], ["cat", "click"]]
+
+
+def test_cat_collision_transform_moves_the_drawing_and_both_hit_regions(page: Page) -> None:
+    image = Image.new("RGBA", (100, 100))
+    ImageDraw.Draw(image).rectangle((20, 20, 40, 60), fill="red")
+    _mount(page, _image_url([image], "PNG"))
+    assert page.evaluate("[catAt(135, 140), nativeCatAt(135, 140)]") == [True, True]
+    page.locator(".neko-idle-return-btn").evaluate("""button => {
+        button.classList.add('is-neko-collision-deforming');
+        button.style.setProperty('--neko-collision-shift-x', '30px');
+        button.style.setProperty('--neko-collision-scale-x', '0.8');
+        button.style.setProperty('--neko-collision-scale-y', '1.2');
+    }""")
+    page.wait_for_function("""() => {
+        const frame = getComputedStyle(document.querySelector('.neko-cat-art-frame'));
+        return frame.scale === '0.8 1.2' && frame.translate.startsWith('30px');
+    }""")
+    assert page.evaluate("[catAt(135, 140), nativeCatAt(135, 140), catAt(165, 140), nativeCatAt(165, 140)]") == [
+        False, False, True, True,
+    ]
+
+
+def test_touch_keeps_bubbling_to_document_after_the_cat_sprite_changes(page: Page) -> None:
+    before = Image.new("RGBA", (20, 20))
+    after = Image.new("RGBA", (20, 20))
+    ImageDraw.Draw(before).rectangle((1, 2, 9, 17), fill="red")
+    ImageDraw.Draw(after).rectangle((10, 2, 18, 17), fill="blue")
+    _mount(page, _image_url([before], "PNG"))
+    page.evaluate("""url => {
+        window.originalPath = document.querySelector('.neko-cat-art-frame path');
+        window.touchesReceived = [];
+        for (const name of ['touchstart', 'touchmove', 'touchend']) {
+            document.addEventListener(name, event => {
+                touchesReceived.push([name, event.target === originalPath]);
+                if (name === 'touchmove') document.querySelector('.neko-idle-return-art').src = url;
+                event.preventDefault();
+            }, { passive: false });
+        }
+    }""", _image_url([after], "PNG"))
+    session = page.context.new_cdp_session(page)
+    session.send("Emulation.setTouchEmulationEnabled", {"enabled": True})
+    session.send("Input.dispatchTouchEvent", {"type": "touchStart", "touchPoints": [{"x": 130, "y": 150}]})
+    session.send("Input.dispatchTouchEvent", {"type": "touchMove", "touchPoints": [{"x": 148, "y": 150}]})
+    page.wait_for_function("originalPath.closest('.neko-cat-art-frame')?.hidden && nativeCatAt(175, 150)")
+    session.send("Input.dispatchTouchEvent", {"type": "touchMove", "touchPoints": [{"x": 175, "y": 150}]})
+    session.send("Input.dispatchTouchEvent", {"type": "touchEnd", "touchPoints": []})
+    assert page.evaluate("touchesReceived") == [
+        ["touchstart", True], ["touchmove", True], ["touchmove", True], ["touchend", True],
+    ]
+    page.wait_for_function("!originalPath.isConnected")
+
+
+def test_lift_hand_can_retry_after_a_loading_failure(page: Page) -> None:
+    page.add_init_script("""(() => {
+        const decode = HTMLImageElement.prototype.decode;
+        window.handAttempts = 0;
+        window.handClock = Date.now();
+        Date.now = () => window.handClock;
+        HTMLImageElement.prototype.decode = function () {
+            if (this.src.endsWith('/cat-grab-hand.png') && ++handAttempts === 1) return Promise.reject(new Error('offline'));
+            return decode.call(this);
+        };
+    })()""")
+    image = Image.new("RGBA", (20, 20), "red")
+    _mount(page, _image_url([image], "PNG"), dwell=True)
+    assert page.evaluate("""async () => {
+        await window.NekoCatEdgeLift.prepare();
+        const duringBackoff = handAttempts;
+        window.handClock += 1001;
+        await window.NekoCatEdgeLift.prepare();
+        await window.NekoCatEdgeLift.prepare();
+        return [duringBackoff, handAttempts];
+    }""") == [1, 2]
 
 
 def test_cat_hit_testing_uses_alpha_and_follows_the_art_transform(page: Page) -> None:
@@ -122,6 +216,7 @@ def test_edge_lift_draws_the_grip_and_cat_in_the_same_frame(
         const realNow = performance.now.bind(performance);
         let now = realNow();
         performance.now = () => now;
+        window.edgePeekLockEnabled = false;
         Object.assign(container.style, {left: left + 'px', top: top + 'px'});
         button.classList.add(edgeClass);
         controller.begin({button, container, mode, phase: 'peeking', edge,

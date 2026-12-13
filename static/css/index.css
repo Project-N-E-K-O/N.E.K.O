@@ -868,8 +868,8 @@ body.neko-game-active [id$="-lock-icon"] {
     display: none;
 }
 
-.neko-idle-return-button-container[data-neko-cat-art-input][data-neko-goodbye-idle-appearance="cat"],
-.neko-idle-return-button-container[data-neko-cat-art-input][data-neko-goodbye-idle-appearance="cat"] > .neko-idle-return-btn {
+.neko-idle-return-button-container[data-neko-cat-art-mask][data-neko-goodbye-idle-appearance="cat"],
+.neko-idle-return-button-container[data-neko-cat-art-mask][data-neko-goodbye-idle-appearance="cat"] > .neko-idle-return-btn {
     pointer-events: none !important;
 }
 
@@ -888,6 +888,10 @@ body.neko-game-active [id$="-lock-icon"] {
 
 .neko-cat-art-frame path {
     fill: transparent;
+    pointer-events: none;
+}
+
+[data-neko-cat-art-mask] .neko-cat-art-frame path {
     pointer-events: visibleFill;
 }
 

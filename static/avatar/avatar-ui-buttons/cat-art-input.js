@@ -10,6 +10,7 @@
     const hoverRequired = 'data-neko-cat-hover-required';
     const hoverReady = 'data-neko-cat-hover-ready';
     const edgeEntryReady = 'data-neko-cat-edge-entry-ready';
+    const maskReady = 'data-neko-cat-art-mask';
     const changed = () => window.dispatchEvent(new Event('neko:cat-hit-area-change'));
     let hover = null;
     let previousPointer = null;
@@ -33,7 +34,7 @@
             ?.querySelector('.neko-idle-return-hit-area');
         if (overlays.get(layer)?.cancelLift) return false;
         if (target?.closest?.('.neko-idle-thought-bubble')) return true;
-        return !layer?.hasAttribute(hoverRequired) || layer.hasAttribute(hoverReady);
+        return !hasMask(layer) || !layer.hasAttribute(hoverRequired) || layer.hasAttribute(hoverReady);
     }
 
     function isLifting(button) {
@@ -242,7 +243,7 @@
         return rects;
     }
 
-    function createFrame(art, layer) {
+    function createFrame(art, layer, syncMask) {
         const surface = document.createElement('div');
         surface.className = 'neko-cat-art-frame';
         const canvas = document.createElement('canvas');
@@ -263,10 +264,25 @@
         const frame = { art, canvas, svg, surface, anchors, revision: 0, url: art.src };
         let decoder;
         let timer;
+        let touchActive = false;
+        let disposed = false;
+
+        shape.addEventListener('touchstart', () => { touchActive = true; }, { passive: true });
+        const finishTouch = event => {
+            if (event.targetTouches.length) return;
+            touchActive = false;
+            if (disposed) requestAnimationFrame(() => surface.remove());
+        };
+        shape.addEventListener('touchend', finishTouch, { passive: true });
+        shape.addEventListener('touchcancel', finishTouch, { passive: true });
 
         function restoreImage() {
             canvas.style.visibility = 'hidden';
+            shape.removeAttribute('d');
+            frame.revision = 0;
             art.removeAttribute('data-neko-cat-frame-rendered');
+            syncMask();
+            changed();
         }
 
         function paint(source, width, height) {
@@ -286,6 +302,7 @@
             if (shape.getAttribute('d') !== path) {
                 shape.setAttribute('d', path);
                 frame.revision++;
+                syncMask();
                 changed();
             }
             art.setAttribute('data-neko-cat-frame-rendered', '');
@@ -300,12 +317,14 @@
                     return;
                 }
                 const response = await fetch(frame.url, { signal: abort.signal });
+                if (abort.signal.aborted) return;
                 if (!response.ok) {
                     restoreImage();
                     return;
                 }
                 const type = response.headers.get('content-type')?.split(';')[0];
                 if (!type || !await ImageDecoder.isTypeSupported(type)) {
+                    if (abort.signal.aborted) return;
                     restoreImage();
                     return;
                 }
@@ -362,13 +381,16 @@
             }
         })();
         frame.dispose = () => {
+            if (disposed) return;
+            disposed = true;
             abort.abort();
             clearTimeout(timer);
             decoder?.close();
             decoder = null;
-            art.removeAttribute('data-neko-cat-frame-rendered');
-            surface.remove();
-            changed();
+            restoreImage();
+            // Touch events keep their original target until the gesture ends.
+            if (touchActive) surface.hidden = true;
+            else surface.remove();
         };
         return frame;
     }
@@ -385,6 +407,7 @@
         const placements = {
             left: `${art.offsetLeft}px`, top: `${art.offsetTop}px`, width: `${width}px`, height: `${height}px`,
             transform: style.transform, transformOrigin: style.transformOrigin, zIndex: style.zIndex,
+            translate: style.translate, rotate: style.rotate, scale: style.scale,
             opacity: style.opacity, filter: style.filter, visibility: style.visibility,
         };
         const fit = {
@@ -403,6 +426,10 @@
         }
     }
 
+    function hasMask(layer) {
+        return overlays.get(layer)?.hasMask === true;
+    }
+
     function attach(button, layer) {
         const container = button.parentElement;
         if (!container) return;
@@ -410,6 +437,19 @@
         const dwellSupported = window.__NEKO_DESKTOP_RUNTIME__?.catArtPointerDwell
             && matchMedia('(any-pointer: fine)').matches;
         const overlay = { frames, raster: null, dwellSupported };
+        let images = [];
+        function syncMask() {
+            const ready = images.length > 0 && images.every(art => {
+                const frame = frames.get(art);
+                return frame?.revision && art.src === frame.url;
+            });
+            if (overlay.hasMask === ready) return;
+            overlay.hasMask = ready;
+            overlay.raster = null;
+            container.toggleAttribute(maskReady, ready);
+            if (!ready && hover?.layer === layer && !hover.edgeEntry) endHover();
+            changed();
+        }
         overlays.set(layer, overlay);
         container.setAttribute('data-neko-cat-art-input', '');
         if (dwellSupported) {
@@ -444,7 +484,7 @@
                 changed();
             }
             if (active) beginEdgeEntryGrace(layer, overlay);
-            const images = active ? [...button.querySelectorAll('img.neko-idle-return-art')] : [];
+            images = active ? [...button.querySelectorAll('img.neko-idle-return-art')] : [];
             for (const [art, frame] of frames) {
                 if (!images.includes(art) || frame.url !== art.src || !art.complete) {
                     frame.dispose();
@@ -455,11 +495,12 @@
             for (const art of images) {
                 if (!art.complete || !art.naturalWidth) continue;
                 if (!frames.has(art)) {
-                    frames.set(art, createFrame(art, layer));
+                    frames.set(art, createFrame(art, layer, syncMask));
                     resize.observe(art);
                 }
                 syncPlacement(frames.get(art));
             }
+            syncMask();
             if (!button.isConnected) {
                 observer.disconnect();
                 resize.disconnect();
@@ -499,7 +540,7 @@
 
     function pixelRaster(layer, point) {
         const overlay = overlays.get(layer);
-        if (!overlay || !layer.isConnected || getComputedStyle(layer).display === 'none') return null;
+        if (!overlay?.hasMask || !layer.isConnected || getComputedStyle(layer).display === 'none') return null;
         const frames = [...overlay.frames.values()].filter(frame =>
             frame.revision && getComputedStyle(frame.surface).visibility === 'visible'
             && Number(frame.surface.style.opacity) > 0);
@@ -567,6 +608,6 @@
     }
 
     window.NekoCatArtInput = Object.freeze({
-        attach, nativeRects, sampleDesktopPointer, allowsPointerInput, canRedragDuringEdgeEntry, setScreenEdgeAttached, isLifting,
+        attach, hasMask, nativeRects, sampleDesktopPointer, allowsPointerInput, canRedragDuringEdgeEntry, setScreenEdgeAttached, isLifting,
     });
 })();
