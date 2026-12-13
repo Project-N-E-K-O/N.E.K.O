@@ -177,3 +177,53 @@ for (const fromStatus of [false, true]) {
     assert.strictEqual((await startup).canContinue, true);
   });
 }
+
+for (const action of ['timer', 'double click', 'external restart']) {
+  test(`a transient root read during maintenance keeps a single blocked poll after ${action}`, async () => {
+    const status = '/api/storage/location/status';
+    const responses = {
+      '/api/system/status': { ok: true, ready: false, status: 'migration_required' },
+      '/api/storage/location/bootstrap': { migration_pending: true },
+      [status]: { ok: true, ready: false, error_code: 'storage_state_unreadable', poll_interval_ms: 1300 },
+    };
+    const env = loadStorageLocation(null, responses);
+    const timers = new Map();
+    env.window.setTimeout = (fn, ms) => { timers.set(fn, ms); return fn; };
+    env.window.clearTimeout = (fn) => timers.delete(fn);
+    let reloads = 0;
+    let started = false;
+    env.window.location.reload = () => reloads++;
+    env.window.appStorageLocation.init().then(() => { started = true; });
+    const tick = () => new Promise(setImmediate);
+    await tick();
+    const retry = env.created.find((element) => element.textContent === messages.common.retry);
+    const click = retry.listeners.click[0];
+    const nextPoll = () => {
+      const [fn] = timers.keys();
+      timers.delete(fn);
+      fn();
+    };
+    assert.strictEqual(started, false);
+    assert.deepStrictEqual([...timers.values()], [1300]);
+    if (action === 'external restart') {
+      env.window.appStorageLocation.enterExternalMaintenanceMode({ target_root: '/new/N.E.K.O' });
+    } else if (action === 'double click') {
+      click();
+      click();
+    } else {
+      nextPoll();
+    }
+    await tick();
+    assert.strictEqual(env.requests.filter((url) => url === status).length, 2);
+    assert.strictEqual(env.requests.filter((url) => url === '/api/system/status').length, 1);
+    assert.deepStrictEqual([...timers.values()], [1300]);
+    assert.strictEqual(started, false);
+    assert.strictEqual(reloads, 0);
+    responses[status] = { ok: true, ready: true };
+    nextPoll();
+    await tick();
+    assert.strictEqual(reloads, 1);
+    assert.strictEqual(started, false);
+    assert.strictEqual(timers.size, 0);
+  });
+}

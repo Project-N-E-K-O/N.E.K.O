@@ -880,6 +880,42 @@ def test_storage_location_restart_confirmation_enters_maintenance_page_and_recov
 
 
 @pytest.mark.frontend
+def test_maintenance_read_retry_keeps_startup_blocked_across_network_errors(mock_page: Page):
+    page = mock_page
+    page.evaluate("""
+        () => {
+            window.systemReads = 0;
+            window.storageReads = 0;
+            window.fetch = async url => {
+                const reply = data => ({ok: true, json: async () => ({ok: true, ...data})});
+                if (url === '/api/system/status') {
+                    return reply(++window.systemReads === 1
+                        ? {ready: false, status: 'migration_required'}
+                        : {ready: true, status: 'ready'});
+                }
+                if (url === '/api/storage/location/bootstrap') return reply({migration_pending: true});
+                if (url !== '/api/storage/location/status') throw new Error(url);
+                if (++window.storageReads === 2) throw new Error('offline');
+                if (!window.restored) {
+                    return reply({ready: false, error_code: 'storage_state_unreadable', poll_interval_ms: 80});
+                }
+                return reply({ready: false, status: 'maintenance', migration_stage: 'copying'});
+            };
+        }
+    """)
+    page.add_script_tag(path=str(Path(__file__).resolve().parents[2] / "static/app/app-storage-location.js"))
+    page.evaluate("() => { window.appStorageLocation.init().then(() => {window.started = true;}); }")
+    page.wait_for_function("() => window.storageReads >= 3", timeout=5_000)
+    expect(page.locator(".storage-location-error-text")).to_be_visible()
+    assert page.evaluate("window.systemReads") == 1
+    assert not page.evaluate("window.started")
+    page.evaluate("window.restored = true")
+    expect(page.locator(".storage-location-progress")).to_be_visible()
+    expect(page.locator(".storage-location-error-text")).to_be_hidden()
+    assert not page.evaluate("window.started")
+
+
+@pytest.mark.frontend
 def test_external_maintenance_does_not_revive_a_pending_completion_poll(mock_page: Page):
     page = mock_page
     page.evaluate("""

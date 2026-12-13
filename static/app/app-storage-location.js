@@ -48,6 +48,7 @@
         errorTextI18nKey: '',
         errorTextI18nFallback: '',
         maintenancePollPromise: null,
+        retryMaintenanceRead: null,
         completionPollTimer: null,
         completionPollGeneration: 0,
         completionNotice: null,
@@ -1716,24 +1717,51 @@
         }
     }
 
+    function waitForMaintenanceRetry(intervalMs) {
+        return new Promise(function (resolve) {
+            function retry() {
+                if (state.retryMaintenanceRead !== retry) return;
+                window.clearTimeout(timer);
+                state.retryMaintenanceRead = null;
+                resolve();
+            }
+            var timer = window.setTimeout(retry, Number.isFinite(intervalMs) && intervalMs > 0 ? intervalMs : 1200);
+            state.retryMaintenanceRead = retry;
+        });
+    }
+
     async function startMaintenancePolling() {
         if (state.maintenancePollPromise) {
             return state.maintenancePollPromise;
         }
 
-        state.maintenancePollPromise = (async function () {
+        var poll = (async function () {
             var failureCount = 0;
+            var readRetryMs = null;
 
-            while (state.phase === 'maintenance') {
+            while (state.phase === 'maintenance' || (readRetryMs !== null && state.phase === 'error')) {
+                if (readRetryMs !== null) {
+                    await waitForMaintenanceRetry(readRetryMs);
+                    if (state.maintenancePollPromise !== poll || state.phase !== 'error') return;
+                }
                 var pollIntervalMs = 0;
                 try {
                     var statusPayload = await fetchStorageLocationStatus();
+                    if (state.maintenancePollPromise !== poll) return;
                     failureCount = 0;
                     pollIntervalMs = Number(statusPayload.poll_interval_ms || 0);
 
                     if (showRootStateError(statusPayload)) {
+                        if (statusPayload.error_code === 'storage_state_unreadable') {
+                            readRetryMs = pollIntervalMs;
+                            continue;
+                        }
                         state.maintenancePollPromise = null;
                         return;
+                    }
+                    if (readRetryMs !== null) {
+                        readRetryMs = null;
+                        setPhase('maintenance');
                     }
                     if (statusPayload.ready === true) {
                         setMaintenanceCopy(
@@ -1758,8 +1786,12 @@
                     );
                     applyMaintenanceProgress(statusPayload);
                 } catch (_) {
+                    if (state.maintenancePollPromise !== poll) return;
+                    // Only a fresh storage read may clear the error, even if the system reports ready.
+                    if (readRetryMs !== null) continue;
                     try {
                         var fallbackStatusPayload = await fetchSystemStatus();
+                        if (state.maintenancePollPromise !== poll) return;
                         failureCount = 0;
                         if (!shouldBlockMainUi(fallbackStatusPayload)) {
                             setMaintenanceCopy(
@@ -1784,6 +1816,7 @@
                         );
                         applyMaintenanceProgress(fallbackStatusPayload);
                     } catch (error) {
+                        if (state.maintenancePollPromise !== poll) return;
                         failureCount += 1;
                         setMaintenanceCopy(
                             translate('storage.maintenanceTitle', '正在优化存储布局...'),
@@ -1804,9 +1837,11 @@
                     pollIntervalMs = failureCount > 0 ? 1200 : 900;
                 }
                 await sleep(pollIntervalMs);
+                if (state.maintenancePollPromise !== poll) return;
             }
         })();
 
+        state.maintenancePollPromise = poll;
         return state.maintenancePollPromise;
     }
 
@@ -1844,6 +1879,7 @@
         buildModalDom();
         clearCompletionNoticePolling();
         state.externalMaintenanceNoticeKey = noticeKey;
+        if (state.retryMaintenanceRead) state.retryMaintenanceRead();
         state.maintenancePollPromise = null;
         state.pendingSelection.path = targetRoot;
         state.pendingSelection.source = String(normalizedPayload.selection_source || 'custom').trim();
@@ -2317,6 +2353,10 @@
         var retryButton = createElement('button', 'storage-location-btn storage-location-btn--primary nk-btn nk-btn--primary', translate('common.retry', '重试'));
         retryButton.type = 'button';
         retryButton.addEventListener('click', function () {
+            if (state.maintenancePollPromise) {
+                if (state.retryMaintenanceRead) state.retryMaintenanceRead();
+                return;
+            }
             beginSentinelFlow();
         });
         actions.appendChild(retryButton);
