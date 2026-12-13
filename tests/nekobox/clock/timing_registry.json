@@ -133,8 +133,8 @@
         "handling": "Lock acquisition with a deadline, in a worker thread. The deadline arithmetic uses time.monotonic (simulated) while the waits are real; a clock jump while a thread waits for the lock can end the wait early, and fast-forward does not jump while executor work is in flight."
       },
       "file_mtime": {
-        "count": 2,
-        "handling": "A recovery backup's mtime is compared before and after verification to detect a concurrent change. Neither value is compared with the simulated clock."
+        "count": 7,
+        "handling": "Recovery backups use file times as revision signatures. Reuse preserves atime and advances mtime past the previous revision even if the simulated clock moves backwards. No expiry depends on file age."
       }
     },
     "utils/token_tracker/_shared.py": {
