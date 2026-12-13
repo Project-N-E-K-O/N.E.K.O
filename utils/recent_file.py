@@ -85,6 +85,7 @@ __all__ = [
     "recent_file_locks",
     "read_recent_text",
     "read_recent_text_unlocked",
+    "backup_corrupt_recent_unlocked",
     "read_recent_write_receipt_unlocked",
     "release_recent_file_locks",
     "restore_recent_deletions",
@@ -472,6 +473,10 @@ class RecentPending(list[Any]):
         super().__init__(messages)
         self.disk_boundary_id: str | None = getattr(messages, "disk_boundary_id", None)
         self.disk_boundary_anchor: str | None = getattr(messages, "disk_boundary_anchor", None)
+        # Count ordinary append attempts against one confirmed malformed revision.
+        # This follows the pending batch and is discarded on flush or replacement.
+        self.corrupt_revision: tuple[str, str] | None = getattr(messages, "corrupt_revision", None)
+        self.corrupt_appends: int = getattr(messages, "corrupt_appends", 0)
 
     def after_flush(self, history) -> RecentPending:
         """Consume persisted text even if the original disk turn could not be confirmed."""
@@ -899,6 +904,32 @@ def read_recent_text_unlocked(path: Any, *, encoding: str = "utf-8") -> str:
     """Read the raw file text. The caller MUST already hold ``recent_file_lock(path)``."""
     with open(path, "r", encoding=encoding) as handle:
         return handle.read()
+
+
+def backup_corrupt_recent_unlocked(path: Any, invalid_text: str) -> bool:
+    """Preserve the exact bytes under the recent lock, without moving the original."""
+    from utils.file_utils import atomic_write_bytes
+
+    path = os.fspath(path)
+    if os.path.islink(path) or os.path.basename(path) != "recent.json":
+        return False
+    with open(path, "rb") as source:
+        raw = source.read()
+    # Universal newlines in the original text read must not change the backup.
+    if raw.decode("utf-8").replace("\r\n", "\n").replace("\r", "\n") != invalid_text:
+        return False
+    backup = f"{path}.corrupt.{hashlib.sha256(raw).hexdigest()[:16]}.bak"
+    if os.path.islink(backup):
+        return False
+    if os.path.exists(backup):
+        if not os.path.isfile(backup):
+            return False
+        with open(backup, "rb") as previous:
+            if previous.read() != raw:
+                return False
+    # A previous directory sync may have failed even if the file exists.
+    atomic_write_bytes(backup, raw, strict_dir_sync=True)
+    return True
 
 
 def read_recent_text(path: Any, *, encoding: str = "utf-8") -> str:

@@ -1046,12 +1046,15 @@ from utils import recent_file
 from utils.logger_config import setup_logging
 logger, log_config = setup_logging(service_name="Memory", log_level=logging.INFO)
 
-# ── Three recent.json read states ──────────────────────────────────────────────
+# ── recent.json read states ────────────────────────────────────────────────────
 # Crucial distinction: unreadable does not mean empty on disk. Previously both became [], so one
 # transient read failure let next persistence overwrite all history with new messages.
 RECENT_READ_OK = 'ok'
 RECENT_READ_MISSING = 'missing'
 RECENT_READ_UNREADABLE = 'unreadable'
+# Only an ordinary append can recover, and only after saving the original bytes.
+_RECENT_READ_BACKED_UP = 'backed_up'
+_CORRUPT_APPEND_LIMIT = 3
 
 # Refuse an overflowing batch before replacing any previously accepted messages.
 RECENT_PENDING_MAX_ITEMS = 64
@@ -1829,7 +1832,35 @@ class CompressedRecentHistoryManager:
         except Exception as reset_error:
             logger.error(f"[RecentHistory] 重置 {lanlan_name} 的历史记录文件失败: {reset_error}", exc_info=True)
 
-    def _load_history_unlocked(self, file_path, lanlan_name, *, require_readable=False) -> tuple[str, list]:
+    def _backup_corrupt_append_unlocked(self, file_path, lanlan_name, pending, invalid_text) -> bool:
+        """Allow a stalled boundary to flush only after preserving this exact revision."""
+        from utils.character_memory import is_character_write_fenced
+
+        revision = _disk_revision(file_path)
+        if not revision:
+            pending.corrupt_appends = 0
+            return False
+        identity = revision, hashlib.sha256(invalid_text.encode()).hexdigest()
+        if identity != pending.corrupt_revision:
+            pending.corrupt_revision = identity
+            pending.corrupt_appends = 0
+        pending.corrupt_appends += 1
+        if pending.corrupt_appends < _CORRUPT_APPEND_LIMIT or is_character_write_fenced(lanlan_name):
+            return False
+        target = f"memory/{lanlan_name}/recent.json"
+        try:
+            assert_cloudsave_writable(self._config_manager, operation="save", target=target)
+            if not recent_file.backup_corrupt_recent_unlocked(file_path, invalid_text):
+                return False
+            assert_cloudsave_writable(self._config_manager, operation="save", target=target)
+            return _disk_revision(file_path) == revision and not is_character_write_fenced(lanlan_name)
+        except (OSError, UnicodeError, MaintenanceModeError) as exc:
+            logger.warning("[RecentHistory] %s 历史备份未完成，保留待写消息: %s", lanlan_name, type(exc).__name__)
+            return False
+
+    def _load_history_unlocked(
+        self, file_path, lanlan_name, *, require_readable=False, pending_append=None,
+    ) -> tuple[str, list]:
         """Read and parse the recent file. The caller MUST already hold the file lock.
 
         Returns ``(status, history)``:
@@ -1839,11 +1870,18 @@ class CompressedRecentHistoryManager:
           ``(RECENT_READ_UNREADABLE, [])``  the bytes could not be read or
               decoded. This is NOT an empty history; callers must not persist
               anything on top of it.
+          ``(_RECENT_READ_BACKED_UP, [])``  an ordinary append may now flush its
+              pending batch in one atomic write, without an intermediate reset.
         """
         def invalid(reason):
-            # A later cache read or append must also preserve the original
-            # bytes while a settlement is waiting to persist its marker.
-            if require_readable or recent_file.get_recent_pending_unlocked(file_path).replaces_boundary:
+            if require_readable:
+                return (RECENT_READ_UNREADABLE, [])
+            pending = pending_append if pending_append is not None else recent_file.get_recent_pending_unlocked(file_path)
+            if pending.replaces_boundary:
+                if pending_append is not None and self._backup_corrupt_append_unlocked(
+                    file_path, lanlan_name, pending, raw_content,
+                ):
+                    return (_RECENT_READ_BACKED_UP, [])
                 return (RECENT_READ_UNREADABLE, [])
             self._reset_history_file_unlocked(file_path, lanlan_name, reason)
             return (RECENT_READ_MISSING, [])
@@ -1867,6 +1905,8 @@ class CompressedRecentHistoryManager:
             # propagates directly (except Exception below is a sibling branch and cannot catch it).
             return invalid(f"JSON 解析失败: {e}")
         except Exception as e:
+            if pending_append is not None:
+                pending_append.corrupt_appends = 0
             logger.warning(f"读取 {lanlan_name} 的历史记录文件失败: {e}，本轮视为读不到（不覆盖）")
             return (RECENT_READ_UNREADABLE, [])
 
@@ -2126,10 +2166,11 @@ class CompressedRecentHistoryManager:
         with recent_file.recent_file_access(
             file_path, expected_generation=expected_generation,
         ) as file_path:
+            pending = recent_file.get_recent_pending_unlocked(file_path)
             status, history = self._load_history_unlocked(
                 file_path, lanlan_name, require_readable=bool(boundary_id or resume_boundary_id),
+                pending_append=pending if new_messages else None,
             )
-            pending = recent_file.get_recent_pending_unlocked(file_path)
             pending.extend(new_messages)
             if boundary_id and boundary_id != pending.disk_boundary_id:
                 target = _last_dialogue_index(pending)
@@ -2169,7 +2210,10 @@ class CompressedRecentHistoryManager:
                     False,
                 )
 
-            merged = _history_with_pending(history, pending, file_path)
+            recovered = status == _RECENT_READ_BACKED_UP
+            # Never transfer an unverified disk marker to a later message.
+            # Keep its intent on write failure, retire it only after replacement.
+            merged = list(pending) if recovered else _history_with_pending(history, pending, file_path)
             try:
                 recent_file.write_recent_payload_unlocked(
                     file_path, messages_to_dict(merged),
@@ -2183,7 +2227,7 @@ class CompressedRecentHistoryManager:
                 logger.error(f"[RecentHistory] 保存历史记录失败: {e}", exc_info=True)
                 return (merged, False)
 
-            remaining = pending.after_flush(merged)
+            remaining = recent_file.RecentPending() if recovered else pending.after_flush(merged)
             if resume_boundary_id and remaining.disk_boundary_id == resume_boundary_id:
                 # The original row is gone. Retire its intent under the same
                 # lock so a later identical turn cannot inherit the lost ID.
