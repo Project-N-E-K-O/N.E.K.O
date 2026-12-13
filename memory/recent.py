@@ -1841,8 +1841,9 @@ class CompressedRecentHistoryManager:
               anything on top of it.
         """
         def invalid(reason):
-            # A reset, even a successful one, cannot prove that a marker was absent.
-            if require_readable:
+            # A later cache read or append must also preserve the original
+            # bytes while a settlement is waiting to persist its marker.
+            if require_readable or recent_file.get_recent_pending_unlocked(file_path).replaces_boundary:
                 return (RECENT_READ_UNREADABLE, [])
             self._reset_history_file_unlocked(file_path, lanlan_name, reason)
             return (RECENT_READ_MISSING, [])
@@ -2126,7 +2127,7 @@ class CompressedRecentHistoryManager:
             file_path, expected_generation=expected_generation,
         ) as file_path:
             status, history = self._load_history_unlocked(
-                file_path, lanlan_name, require_readable=bool(resume_boundary_id),
+                file_path, lanlan_name, require_readable=bool(boundary_id or resume_boundary_id),
             )
             pending = recent_file.get_recent_pending_unlocked(file_path)
             pending.extend(new_messages)

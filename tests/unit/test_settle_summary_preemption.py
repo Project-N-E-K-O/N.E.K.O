@@ -1645,6 +1645,60 @@ async def test_hot_summary_loses_only_the_retired_boundary(tmp_path, runtime, mo
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("endpoint, restored", [
+    pytest.param("settle", [], id="empty"),
+    pytest.param("settle", ["replacement"], id="replacement"),
+    pytest.param("renew", ["prior"], id="pending-turn"),
+])
+async def test_initial_boundary_preserves_malformed_history(tmp_path, runtime, monkeypatch, endpoint, restored):
+    from app import memory_server
+    from app.memory_server import routes
+    from utils.recent_file import RECENT_SUMMARY_BOUNDARY_META_KEY
+
+    name = "测试角色"
+    manager = _make_manager(tmp_path, name)
+    path = tmp_path / "recent.json"
+    path.write_text("{broken", encoding="utf-8")
+    monkeypatch.setattr(routes, "_pending_hot_summaries", {})
+    monkeypatch.setattr(routes, "_new_dialog", AsyncMock(return_value="ready"))
+    monkeypatch.setattr(runtime, "_memory_runtime_init_completed", True)
+    monkeypatch.setattr(runtime, "_memory_storage_blocked_after_init", False)
+    tail = [] if endpoint == "settle" else [{"role": "user", "content": "accepted"}]
+    payload = {"input_history": json.dumps(tail), "summary_in_background": True, "boundary_id": "saved"}
+    params = {"wait_summary": "true", "until": "saved"}
+    async with AsyncExitStack() as stack:
+        for p in _route_patches(memory_server, manager.update_history):
+            stack.enter_context(p)
+        runtime.recent_history_manager = manager
+        client = await stack.enter_async_context(httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=runtime.app), base_url="http://127.0.0.1",
+        ))
+        result = await client.post(f"/{endpoint}/{name}", json=payload)
+        assert result.json() == {"status": "pending", "pending_steps": ["recent"]}
+        assert path.read_text(encoding="utf-8") == "{broken"
+        # Ordinary readers and later cache appends must leave a pending boundary intact.
+        await manager.aget_recent_history(name)
+        await manager.update_history([HumanMessage("later")], name, compress=False)
+        blocked = await client.get(f"/new_dialog/{name}", params=params)
+        assert blocked.status_code == 503
+        assert path.read_text(encoding="utf-8") == "{broken"
+        routes._new_dialog.assert_not_awaited()
+
+        path.write_text(json.dumps(messages_to_dict([HumanMessage(text) for text in restored])), encoding="utf-8")
+        response = await client.get(f"/new_dialog/{name}", params=params)
+        saved = _read_recent(manager, name)
+        marked = [m.content for m in saved if m.metadata.get(RECENT_SUMMARY_BOUNDARY_META_KEY) == "saved"]
+        if endpoint == "renew":
+            assert response.json() == "ready"
+            assert marked == ["accepted"]
+            runtime.time_manager.astore_conversation_strict.assert_awaited_once()
+        else:
+            assert response.status_code == 410
+            assert not marked
+        assert [m.content for m in saved] == restored + marked + ["later"]
+
+
+@pytest.mark.asyncio
 async def test_hot_dialog_needs_readable_history_to_confirm_boundary_loss(tmp_path, runtime, monkeypatch):
     from app.memory_server import long_term_sync, routes
 
@@ -1663,6 +1717,7 @@ async def test_hot_dialog_needs_readable_history_to_confirm_boundary_loss(tmp_pa
     assert response.status_code == 503
     assert path.read_text(encoding="utf-8") == "{broken"
     path.write_text("[]", encoding="utf-8")
+    await manager.update_history([], "Neko", defer_summary=True, boundary_id="saved")
     response = await routes.new_dialog("Neko", wait_summary=True, until="saved")
     assert response.status_code == 410
     assert json.loads(response.body) == {"error_code": "summary_boundary_lost", "boundary_id": "saved"}
