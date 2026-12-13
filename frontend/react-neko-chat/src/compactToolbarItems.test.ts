@@ -128,12 +128,13 @@ describe('what the guides need on the bar', () => {
       .toEqual(['translate', 'fist', 'galgame', 'lollipop', 'hammer']);
   });
 
-  it('makes room from the back when the bar is full, never dropping what the guide points at', () => {
+  it('makes room from the back when the bar is full, putting the rest away instead of making it vanish', () => {
     const full: CompactToolbarItemId[] = ['hammer', 'screenshot', 'import', 'jukebox', 'translate', 'export', 'rps', LOCAL_A, LOCAL_B, 'fist'];
     const next = applyCompactToolbarGuide(full, { required: DAILY_GUIDE_TOOLBAR_IDS }, 6);
-    expect(next).toHaveLength(6);
-    for (const id of DAILY_GUIDE_TOOLBAR_IDS) expect(next).toContain(id);
+    for (const id of DAILY_GUIDE_TOOLBAR_IDS) expect(next.slice(0, 6)).toContain(id);
     expect(next.slice(0, 3)).toEqual(['hammer', 'screenshot', 'import']);
+    // 放不下的按原来的先后排在后面：收在小加号里，一个都不少
+    expect(next.slice(6)).toEqual(['jukebox', 'translate', 'export', 'rps', LOCAL_A, LOCAL_B]);
   });
 
   it('keeps the one being taught inside the part that shows when the bar holds fewer than the guide lists', () => {

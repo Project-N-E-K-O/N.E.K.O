@@ -525,10 +525,7 @@ export default function CompactToolHangers({
     const focusKey = pendingFocusRef.current;
     if (focusKey) {
       pendingFocusRef.current = null;
-      // 条太窄、新加的这颗直接收着了：焦点跟到候选面板里它的那一格
-      const target = nodesRef.current.get(focusKey)?.querySelector('button')
-        ?? trayRef.current?.querySelector<HTMLElement>(`[data-tray-id="${focusKey}"]`);
-      target?.focus({ preventScroll: true });
+      nodesRef.current.get(focusKey)?.querySelector('button')?.focus({ preventScroll: true });
     }
   });
 
@@ -554,23 +551,17 @@ export default function CompactToolHangers({
     if (!trayOpen) return;
     const from = cell.querySelector('.compact-tool-tray-orb')?.getBoundingClientRect();
     if (from) pendingFlyInRef.current = { id, from };
-    const limit = layout.capacity * 2;
-    const index = order.indexOf(id);
-    // 键盘摆上去的：这一格就没了，焦点落到刚挂上的那颗，接着能用方向键挪
-    if (byKeyboard && (index >= 0 || order.length < COMPACT_TOOLBAR_MAX_ITEMS)) pendingFocusRef.current = id;
-    if (index >= 0) {
-      // 收着的：摆回看得见的最后一个位置，原来在那儿的往后让
-      const next = order.filter(candidate => candidate !== id);
-      next.splice(limit - 1, 0, id);
-      onIdsChange(next);
-      return;
-    }
-    if (order.length >= COMPACT_TOOLBAR_MAX_ITEMS) {
+    const next = order.filter(candidate => candidate !== id);
+    if (next.length >= COMPACT_TOOLBAR_MAX_ITEMS) {
       pendingFlyInRef.current = null;
       showHint(i18n('chat.toolbarFull', 'Up to {{count}}. Take one off first', { count: String(COMPACT_TOOLBAR_MAX_ITEMS) }), true);
       return;
     }
-    onIdsChange([...order, id]);
+    // 点了就要露出来：接在后面；条太窄、后面已经露不出来的，摆在看得见的最后一个位置，原来在那儿的往后让（收进小加号）
+    next.splice(layout.capacity * 2 - 1, 0, id);
+    // 键盘摆上去的：这一格就没了，焦点落到刚挂上的那颗，接着能用方向键挪
+    if (byKeyboard) pendingFocusRef.current = id;
+    onIdsChange(next);
   };
   const moveItem = (id: CompactToolbarItemId, target: number) => {
     const index = order.indexOf(id);

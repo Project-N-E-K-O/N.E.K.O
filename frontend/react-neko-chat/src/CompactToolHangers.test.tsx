@@ -258,14 +258,17 @@ describe('taking off and putting up', () => {
     });
   });
 
-  it('moves the focus along when one added by keyboard goes straight into the stowed ones', () => {
-    // 180 宽只露四颗，摆了五颗：再加一颗，它直接收着
+  it('always shows the one just put up, even when the rows are full: the last one makes way for it', () => {
+    // 180 宽只露四颗，摆了五颗
     render(<Bar initial={ALL.slice(0, 5)} width={180} editing />);
     const cell = screen.getByRole('button', { name: 'Put up fist' });
     cell.focus();
     fireEvent.click(cell, { detail: 0 });
-    expect(changes[0]).toEqual([...ALL.slice(0, 5), 'fist']);
-    expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Bring back fist' }));
+    expect(shown()).toEqual(['screenshot', 'import', 'jukebox', 'fist']);
+    // 让出来的那颗收着，一颗都没丢
+    expect(changes[0]).toEqual(['screenshot', 'import', 'jukebox', 'fist', 'galgame', 'translate']);
+    // 键盘加的：焦点跟过去
+    expect(document.activeElement).toBe(orb('fist'));
   });
 
   it('gives the focus back to the arrange button when the tray goes away, and takes nothing from the tray on its way out', () => {

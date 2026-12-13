@@ -152,7 +152,8 @@ export function resolveCompactToolbarGuide(reason: string): CompactToolbarGuide 
   return null;
 }
 
-// 用户的那一串 + 引导要的。先后尽量不动：缺的接在后面；超过上限就从后往前拿掉引导不要的。
+// 用户的那一串 + 引导要的。先后尽量不动：缺的接在后面；超过上限就从后往前把引导不要的挪到最后，
+// 它们和平时条太窄一样收在小加号里，不会凭空不见，手上正拿着的也不会因此被放下。
 // visibleLimit 是条现在放得下几个：引导要的排到放得下的那一段里
 export function applyCompactToolbarGuide(
   ids: ReadonlyArray<CompactToolbarItemId>,
@@ -162,13 +163,14 @@ export function applyCompactToolbarGuide(
   const limit = Math.max(1, Math.min(COMPACT_TOOLBAR_MAX_ITEMS, Math.floor(visibleLimit)));
   const required = new Set<CompactToolbarItemId>(guide.required);
   const next = [...ids, ...guide.required.filter(id => !ids.includes(id))];
+  const stowed: CompactToolbarItemId[] = [];
   for (let index = next.length - 1; index >= 0 && next.length > limit; index -= 1) {
-    if (!required.has(next[index])) next.splice(index, 1);
+    if (!required.has(next[index])) stowed.unshift(...next.splice(index, 1));
   }
   const focusIndex = guide.focus ? next.indexOf(guide.focus) : -1;
   if (guide.focus && focusIndex >= limit) {
     next.splice(focusIndex, 1);
     next.splice(limit - 1, 0, guide.focus);
   }
-  return next;
+  return [...next, ...stowed];
 }

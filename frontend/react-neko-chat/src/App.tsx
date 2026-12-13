@@ -4689,11 +4689,13 @@ function CompactChatApp({
   const compactToolbarExtraGap = compactGrowDirection === 'up' && compactTickerLift > 0
     ? Math.round(compactTickerLift) - 22
     : 0;
-  compactToolbarCountRef.current = compactToolbarIds.length;
+  // 引导临时补上以后可能超过 12 个：多出来的收着，不往外挂
+  const compactToolbarHungCount = Math.min(compactToolbarIds.length, COMPACT_TOOLBAR_MAX_ITEMS);
+  compactToolbarCountRef.current = compactToolbarHungCount;
   const compactToolbarLayoutInsets = compactToolbarGuideActive && compactToolbarTooNarrowForGuide ? NO_TOOLBAR_INSETS : compactToolbarInsets;
   const compactToolbarLayout = useMemo(() => getCompactToolbarLayout({
     width: compactSurfaceMeasuredWidth,
-    count: compactToolbarIds.length,
+    count: compactToolbarHungCount,
     direction: compactGrowDirection,
     glassEdge: compactToolbarGlassEdge,
     extraGap: compactToolbarExtraGap,
@@ -4705,7 +4707,7 @@ function CompactChatApp({
     compactSurfaceMeasuredWidth,
     compactToolbarExtraGap,
     compactToolbarGlassEdge,
-    compactToolbarIds.length,
+    compactToolbarHungCount,
     compactToolbarLayoutInsets,
   ]);
   const compactToolbarNextFootprint = compactDrawerShown
