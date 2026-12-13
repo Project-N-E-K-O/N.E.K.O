@@ -1339,6 +1339,18 @@ class RecentSummaryBoundaryLostError(OSError):
     """A readable, persisted history no longer identifies the accepted prefix."""
 
 
+def summary_boundary_index(history, boundary_id: str) -> int:
+    """Resolve the unique dialogue marker in the snapshot being summarized or rendered."""
+    matches = [
+        i for i, message in enumerate(history)
+        if message_metadata(message).get(recent_file.RECENT_SUMMARY_BOUNDARY_META_KEY) == boundary_id
+        and is_summary_boundary_dialogue(message)
+    ]
+    if len(matches) != 1:
+        raise RecentSummaryBoundaryLostError("Cannot identify the accepted summary prefix")
+    return matches[0]
+
+
 class RecentSummaryPendingError(OSError):
     """The append is durable but its deferred summary could not be registered."""
 
@@ -1844,7 +1856,7 @@ class CompressedRecentHistoryManager:
         return self._cached_disk_history(lanlan_name)
 
     def _read_history_locked(
-        self, file_path, lanlan_name, expected_generation=None, lock_timeout=None,
+        self, file_path, lanlan_name, expected_generation=None, lock_timeout=None, *, require_readable=False,
     ) -> list:
         """Read one character's history under the file lock. Run me in a worker thread.
 
@@ -1857,6 +1869,9 @@ class CompressedRecentHistoryManager:
             status, history = self._load_history_unlocked(file_path, lanlan_name)
             pending = recent_file.get_recent_pending_unlocked(file_path)
             if status == RECENT_READ_UNREADABLE:
+                if require_readable:
+                    # A cached view cannot prove the presence or loss of a settlement marker.
+                    raise OSError("Cannot verify recent history on disk")
                 # Read failure must never mean empty history; once stored in user_histories, next
                 # persistence overwrites all unreadable history with new messages. Retain cached disk baseline,
                 # while process-wide pending still represents accepted messages prompts must see.
@@ -2734,14 +2749,7 @@ class CompressedRecentHistoryManager:
             if resume_boundary_id:
                 # A later cache write may already have flushed the pending turn.
                 # Never recapture the new tail as part of the old settlement.
-                matches = [
-                    i for i, message in enumerate(history)
-                    if message_metadata(message).get(recent_file.RECENT_SUMMARY_BOUNDARY_META_KEY) == resume_boundary_id
-                    and is_summary_boundary_dialogue(message)
-                ]
-                if len(matches) != 1:
-                    raise RecentSummaryBoundaryLostError("Cannot identify the accepted summary prefix")
-                history = history[:matches[0] + 1]
+                history = history[:summary_boundary_index(history, resume_boundary_id) + 1]
 
             # Preserve theater capsules unchanged through compression; exclude from trigger count and retained-tail count,
             # or many capsules keep compressed history above threshold, re-compressing and summarizing memo every settle.
@@ -3720,7 +3728,7 @@ class CompressedRecentHistoryManager:
             return []
 
     async def aget_recent_history(
-        self, lanlan_name, *, include_admission=False, lock_timeout=None,
+        self, lanlan_name, *, include_admission=False, lock_timeout=None, require_readable=False,
     ):
         file_path, admission_generation = self._capture_recent_operation_admission(
             lanlan_name,
@@ -3732,7 +3740,7 @@ class CompressedRecentHistoryManager:
             # the config first does not get a fresh full lock budget and outlive the caller.
             remaining = None if deadline is None else max(0.0, deadline - time.monotonic())
             return self._read_history_locked(
-                file_path, lanlan_name, admission_generation, remaining,
+                file_path, lanlan_name, admission_generation, remaining, require_readable=require_readable,
             )
 
         try:

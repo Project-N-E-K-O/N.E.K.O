@@ -110,10 +110,11 @@ from memory.recent import (
     is_retracted_theater_episode,
     is_summary_boundary_dialogue,
     restored_theater_history,
+    summary_boundary_index,
 )
 from .runtime import app
 from utils.recent_file import KEYED_CACHE_KEY_RE as _KEYED_CACHE_KEY_RE  # noqa: E402
-from utils.recent_file import RECENT_SUMMARY_BOUNDARY_META_KEY, RECENT_SYNC_ARRIVAL_META_KEY
+from utils.recent_file import RECENT_SYNC_ARRIVAL_META_KEY
 from contextlib import AsyncExitStack, contextmanager
 
 
@@ -1781,14 +1782,11 @@ async def settle_conversation(request: HistoryRequest, lanlan_name: str):
 
 
 def _recent_history_until(history, boundary_id: str, lanlan_name: str):
-    boundary = next((
-        index for index, message in enumerate(history)
-        if message_metadata(message).get(RECENT_SUMMARY_BOUNDARY_META_KEY) == boundary_id
-        and is_summary_boundary_dialogue(message)
-    ), None)
-    if boundary is None:
-        logger.info("[MemoryServer] %s: recent summary boundary no longer present", lanlan_name)
-        return history
+    try:
+        boundary = summary_boundary_index(history, boundary_id)
+    except RecentSummaryBoundaryLostError:
+        logger.info("[MemoryServer] %s: recent summary boundary missing or ambiguous", lanlan_name)
+        raise
     return history[:boundary + 1] + [
         message for message in history[boundary + 1:]
         if not is_summary_boundary_dialogue(message)
@@ -2607,6 +2605,14 @@ async def _resume_hot_summary(name: str, boundary_id: str) -> Literal["ready", "
         return "ready"
 
 
+def _summary_boundary_lost(boundary_id: str) -> JSONResponse:
+    return JSONResponse({"error_code": "summary_boundary_lost", "boundary_id": boundary_id}, status_code=410)
+
+
+def _summary_pending() -> JSONResponse:
+    return JSONResponse({"status": "pending", "pending_steps": ["summary"]}, status_code=503)
+
+
 @app.get("/new_dialog/{lanlan_name}")
 async def new_dialog(
     lanlan_name: str,
@@ -2642,9 +2648,9 @@ async def new_dialog(
                 if until:
                     outcome = await _resume_hot_summary(lanlan_name, until)
                     if outcome == "lost":
-                        return JSONResponse({"error_code": "summary_boundary_lost", "boundary_id": until}, status_code=410)
+                        return _summary_boundary_lost(until)
                     if outcome == "pending":
-                        return JSONResponse({"status": "pending", "pending_steps": ["summary"]}, status_code=503)
+                        return _summary_pending()
                 await review.wait_for_background_summary(lanlan_name)
             return await _new_dialog(
                 lanlan_name,
@@ -3067,9 +3073,20 @@ async def _new_dialog(
             time=get_timestamp(),
         )
 
-        recent_history = await runtime.recent_history_manager.aget_recent_history(lanlan_name)
         if until:
-            recent_history = _recent_history_until(recent_history, until, lanlan_name)
+            # A worker may have trimmed the boundary while this caller waited.
+            # Validate the exact view we render, never a stale cache or a second read.
+            try:
+                recent_history = await runtime.recent_history_manager.aget_recent_history(
+                    lanlan_name, require_readable=True,
+                )
+                recent_history = _recent_history_until(recent_history, until, lanlan_name)
+            except RecentSummaryBoundaryLostError:
+                return _summary_boundary_lost(until)
+            except (OSError, MaintenanceModeError):
+                return _summary_pending()
+        else:
+            recent_history = await runtime.recent_history_manager.aget_recent_history(lanlan_name)
         recent_history = _screen_guarded_recent_history(recent_history)
         rendered_history = await asyncio.to_thread(lambda: list(_iter_theater_rendered_history(
             recent_history, lang=_lang, name=lanlan_name, master=master_name,

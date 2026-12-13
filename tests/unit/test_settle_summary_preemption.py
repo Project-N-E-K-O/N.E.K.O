@@ -295,12 +295,13 @@ async def test_summary_endpoints_are_preemptible(runtime, endpoint, under_settle
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("endpoint, status", [
-    ("renew", "processed"),
-    ("settle", "settled"),
-    ("process", "processed"),
+@pytest.mark.parametrize("endpoint, status, trim", [
+    ("renew", "processed", False),
+    ("settle", "settled", False),
+    ("process", "processed", False),
+    ("renew", "processed", True),
 ])
-async def test_background_settlement_releases_next_cache_write(tmp_path, runtime, monkeypatch, endpoint, status):
+async def test_background_settlement_releases_next_cache_write(tmp_path, runtime, monkeypatch, endpoint, status, trim):
     from app import memory_server
     from app.memory_server import long_term_sync, routes
     from main_logic import cross_server
@@ -314,8 +315,14 @@ async def test_background_settlement_releases_next_cache_write(tmp_path, runtime
     async def compress(*_args):
         started.set()
         await finish_summary.wait()
+        if trim:
+            return None
         return SystemMessage(content="the summary"), "the summary"
 
+    if trim:
+        monkeypatch.setattr(memory_server.review, "_record_compress_backup_failure", AsyncMock(return_value=1))
+        monkeypatch.setattr("memory.recent.RECENT_HARD_CAP_TOKENS", 1)
+        monkeypatch.setattr("utils.tokenize.count_tokens", lambda _: 1)
     manager.compress_history = compress
     manager.acommit_compression_experiences = AsyncMock()
     monkeypatch.setattr(memory_server.review, "compress_backup_tasks", {})
@@ -381,10 +388,19 @@ async def test_background_settlement_releases_next_cache_write(tmp_path, runtime
             assert result == {"status": "cached", "count": 1}
             assert _read_recent(manager, name)[-1].content == "the next turn"
             assert time_writes == ["the settled turn", "the next turn"]
+            if trim:
+                # The worker will remove the successfully registered boundary
+                # while /new_dialog is waiting, leaving only live turns.
+                await manager.update_history([HumanMessage("live")] * manager.max_history_length, name, compress=False)
             finish_summary.set()
             response = await asyncio.wait_for(
                 client.get(f"/new_dialog/{name}", params={"wait_summary": "true", "until": "renew-1"}), 1,
             )
+            if trim:
+                assert all(m.content == "live" for m in _read_recent(manager, name))
+                assert response.status_code == 410, response.text
+                assert response.json() == {"error_code": "summary_boundary_lost", "boundary_id": "renew-1"}
+                return
             assert response.status_code == 200, response.text
             assert backup.done()
             assert "the summary" in response.text
@@ -394,6 +410,12 @@ async def test_background_settlement_releases_next_cache_write(tmp_path, runtime
             assert history[0].content == "the summary"
             assert history[-2].metadata[RECENT_SUMMARY_BOUNDARY_META_KEY] == "renew-1"
             assert history[-1].content == "the next turn"
+
+            # Even a populated cache cannot prove the on-disk boundary still exists.
+            with patch("utils.recent_file.read_recent_text_unlocked", side_effect=OSError("busy")):
+                blocked = await client.get(f"/new_dialog/{name}", params={"wait_summary": "true", "until": "renew-1"})
+                assert blocked.status_code == 503
+                assert blocked.json() == {"status": "pending", "pending_steps": ["summary"]}
 
             ok, error, _ = await cross_server._post_memory_server(
                 "cache", name, [
@@ -1425,7 +1447,11 @@ async def test_recent_boundary_replaces_prior_marker_and_preserves_non_dialogue(
     assert [m.content for m in history if boundary_key in m.metadata] == ["boundary turn"]
     result = _recent_history_until(history, "current", "Neko")
     assert [m.content for m in result[-4:]] == ["boundary turn", "theater note", "game note", "visit note"]
-    assert _recent_history_until(history, "old", "Neko") == history
+    from memory.recent import RecentSummaryBoundaryLostError
+    with pytest.raises(RecentSummaryBoundaryLostError):
+        _recent_history_until(history, "old", "Neko")
+    with pytest.raises(RecentSummaryBoundaryLostError):
+        _recent_history_until(history + history, "current", "Neko")
 
 
 @pytest.mark.asyncio
