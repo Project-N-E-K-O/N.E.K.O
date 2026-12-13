@@ -569,6 +569,18 @@ async def test_exactly_the_characters_warned_about_end_up_without_a_voice(manage
 
 
 @pytest.mark.asyncio
+async def test_a_gptsovits_voice_survives_a_detour_through_vllm(manager, save):
+    _set_voices(manager, {"Gsv": "gsv:anna"})
+    manager.save_json_config("core_config.json", {**CONFIG, **GSV})
+
+    for engine in ({**VLLM, "ttsProvider": "", "ttsVoiceId": "bob"}, {**GSV, "ttsVoiceId": ""}):
+        assert (await save(**engine, previewVoiceChanges=True))["voices_affected"] == []
+        assert (await save(**engine))["success"] is True
+        assert manager.load_json_config("core_config.json")["ttsModelProvider"] == engine["ttsModelProvider"]
+        assert _voices(manager) == {"Gsv": "gsv:anna"}
+
+
+@pytest.mark.asyncio
 async def test_preview_names_the_characters_and_saves_nothing(manager, save):
     _set_voices(manager, CLONE_VOICES)
     before = manager.load_json_config("core_config.json")
