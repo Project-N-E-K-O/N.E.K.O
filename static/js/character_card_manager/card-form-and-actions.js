@@ -285,8 +285,11 @@ async function _saveCharacterLanguagePreference(name, select, selectUi) {
             payload.success === true || payload.partial_success === true
         );
         const cleanupFailed = durableSave && payload.recovery_backup_cleanup_failed === true;
-        if (cleanupFailed) select.dataset.cleanupRetryLanguage = language;
-        else if (durableSave) delete select.dataset.cleanupRetryLanguage;
+        if (cleanupFailed && payload.recovery_backup_cleanup_pending === true) {
+            select.dataset.cleanupRetryLanguage = language;
+        } else if (durableSave) {
+            delete select.dataset.cleanupRetryLanguage;
+        }
         const warnings = [];
         if (durableSave && payload.freshness_unverified === true) {
             // The write landed, but the server could not confirm it is still the

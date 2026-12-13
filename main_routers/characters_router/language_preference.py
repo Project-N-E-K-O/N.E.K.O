@@ -70,8 +70,11 @@ class _PendingBackupCleanup:
 _pending_backup_cleanups: dict[str, _PendingBackupCleanup] = {}
 
 
-def _report_cleanup_warning(result: dict) -> None:
-    result.update(success=False, partial_success=True, recovery_backup_cleanup_failed=True)
+def _report_cleanup_warning(result: dict, *, retryable: bool) -> None:
+    result.update(
+        success=False, partial_success=True, recovery_backup_cleanup_failed=True,
+        recovery_backup_cleanup_pending=retryable,
+    )
     result.setdefault("error", "语言偏好已保存，但恢复副本未能全部清理")
 
 
@@ -364,7 +367,7 @@ async def _reconcile_after_language_change(
     # as ``partial_success``. A cleanup retry only touches pre-switch backups.
     if not result["changed"]:
         if cleanup_retry_succeeded is False:
-            _report_cleanup_warning(result)
+            _report_cleanup_warning(result, retryable=True)
         if live_locale_changed or cleanup_retry_succeeded is not None:
             # After live realignment or cleanup, the response still has to
             # prove this language is the durable one: a session start can
@@ -412,10 +415,17 @@ async def _reconcile_after_language_change(
                     expected_generation=admission_generation,
                 )
             except RecentBackupCleanupError as exc:
-                _pending_backup_cleanups[admission_generation[0]] = _PendingBackupCleanup(
-                    admission_generation, character_uid, normalized, exc.scope,
-                )
-                _report_cleanup_warning(result)
+                key = admission_generation[0]
+                if exc.scope is None:
+                    # A later scan could include backups created after this clear.
+                    # Warn once and retire any selection from an earlier switch.
+                    _pending_backup_cleanups.pop(key, None)
+                else:
+                    # Even an empty snapshot may need a directory sync retry.
+                    _pending_backup_cleanups[key] = _PendingBackupCleanup(
+                        admission_generation, character_uid, normalized, exc.scope,
+                    )
+                _report_cleanup_warning(result, retryable=exc.scope is not None)
             except RecentFileDeletedError:
                 # The name was renamed/deleted/reused after this PUT was
                 # admitted.  A late old-session callback must not recreate

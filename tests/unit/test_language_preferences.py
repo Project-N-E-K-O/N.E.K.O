@@ -764,7 +764,8 @@ def test_character_manager_mutation_security_and_language_save_fences(node_path)
           current = state();
           outcomes = [response(200, {
             success: false, partial_success: true, language: 'ja',
-            recovery_backup_cleanup_failed: true, recent_history_cleared: true
+            recovery_backup_cleanup_failed: true, recent_history_cleared: true,
+            recovery_backup_cleanup_pending: true
           })];
           await save(current);
           assert.equal(current.select.dataset.previousValue, 'ja');
@@ -781,6 +782,17 @@ def test_character_manager_mutation_security_and_language_save_fences(node_path)
           assert.equal(current.select.dataset.cleanupRetryLanguage, undefined);
           assert.equal(current.select.dataset.previousValue, 'ja');
           assert.deepEqual([cached.length, messages.length], beforeRetry);
+
+          current = state();
+          outcomes = [response(200, {
+            success: false, partial_success: true, language: 'ja',
+            recovery_backup_cleanup_failed: true, recent_history_cleared: true,
+            recovery_backup_cleanup_pending: false
+          })];
+          await save(current);
+          assert.equal(alerts.at(-1), 'memory.recoveryBackupCleanupFailed');
+          assert.equal(current.select.dataset.cleanupRetryLanguage, undefined);
+          assert.equal(current.select.dataset.durableLanguagePreference, 'ja');
         }
 
         function focusScenario() {
@@ -2343,9 +2355,16 @@ async def test_same_locale_retries_only_failed_backup_cleanup(monkeypatch, tmp_p
             recent_file.set_recent_pending_unlocked(locked, [HumanMessage(content="pending")])
         again = await save()
         assert not again["changed"] and not again["recent_history_cleared"]
-        assert again.get("partial_success") and again["recovery_backup_cleanup_failed"]
+        if scenario == "scan":
+            # There was no complete snapshot, so no same-language retry is safe.
+            assert not preference_router._pending_backup_cleanups
+            assert again["success"] and not again.get("recovery_backup_cleanup_failed")
+        else:
+            assert again.get("partial_success") and again["recovery_backup_cleanup_failed"]
+            assert again["recovery_backup_cleanup_pending"]
         assert first["partial_success"] and first["recent_history_cleared"]
         assert first["recovery_backup_cleanup_failed"] and not first["success"]
+        assert first["recovery_backup_cleanup_pending"] is (scenario != "scan")
 
     if scenario == "replacement":
         replacement = path.with_name("replacement")
@@ -2363,7 +2382,7 @@ async def test_same_locale_retries_only_failed_backup_cleanup(monkeypatch, tmp_p
             fence.setattr(preference_router, "assert_cloudsave_writable", reject_write)
             assert (await save())["recovery_backup_cleanup_failed"]
             assert original.exists()
-    if scenario in {"uid", "generation"}:
+    if scenario in {"uid", "generation", "scan"}:
         order = durable["order"]
         stale_retry = await preference_router.apply_character_language_preference(
             name, "ja", retry_cleanup_only=True,
@@ -2405,10 +2424,7 @@ async def test_same_locale_retries_only_failed_backup_cleanup(monkeypatch, tmp_p
     else:
         final = await save()
     assert not final["changed"] and not final["recent_history_cleared"]
-    if scenario == "scan":
-        assert not final["success"] and final["recovery_backup_cleanup_failed"]
-    else:
-        assert final["success"]
+    assert final["success"]
     assert original.exists() == (scenario in {"replacement", "uid", "generation", "scan"})
     assert new_backup.read_bytes() == b"after"
     assert json.loads(path.read_text(encoding="utf-8")) == new_history
