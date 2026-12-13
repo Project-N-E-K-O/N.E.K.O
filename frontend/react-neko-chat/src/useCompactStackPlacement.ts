@@ -20,13 +20,14 @@ function clearStackPlacement(root: HTMLElement) {
 }
 
 /**
- * 聊天记录整块此刻最多能有多高：直接读样式表算好的上限，音乐条、小字、选项占掉的都已经扣过，不在这里再算一遍。
+ * 聊天记录整块此刻按剩下的空间最多能有多高：直接读样式表算好的 --compact-stack-cap，音乐条、小字、选项占掉的
+ * 都已经扣过，不在这里再算一遍。不含「最多 78% 窗高」那条，那条由 App.tsx 的槽高上限管。
  * 没量过（桌面壳里、条没显示）时不限。
  */
 export function getCompactHistoryVisibleCap(): number {
   if (!document.documentElement.hasAttribute(SIDE_ATTR)) return Number.POSITIVE_INFINITY;
   const anchor = document.querySelector('.compact-export-history-anchor');
-  const cap = anchor ? Number.parseFloat(window.getComputedStyle(anchor).maxHeight) : Number.NaN;
+  const cap = anchor ? Number.parseFloat(window.getComputedStyle(anchor).getPropertyValue('--compact-stack-cap')) : Number.NaN;
   return Number.isFinite(cap) ? cap : Number.POSITIVE_INFINITY;
 }
 

@@ -6241,6 +6241,9 @@ body:has(.compact-chat-surface-shell[data-compact-guarded="true"]) > .compact-ch
   }
 }
 
+/* 登记成长度：脚本（getCompactHistoryVisibleCap）读到的就是算好的像素，拖高度时的上限和这里用的是同一个数 */
+@property --compact-stack-cap { syntax: "<length>"; inherits: true; initial-value: 9999px; }
+
 .compact-export-history-anchor {
   position: fixed;
   --compact-export-surface-width: var(--compact-surface-resize-width, var(--desktop-compact-surface-width, var(--compact-surface-width, 430px)));

@@ -1,5 +1,5 @@
 import { act, render } from '@testing-library/react';
-import { useRef } from 'react';
+import { useRef, type CSSProperties } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { getCompactHistoryVisibleCap, useCompactStackPlacement } from './useCompactStackPlacement';
 
@@ -100,8 +100,8 @@ describe('useCompactStackPlacement', () => {
     window.removeEventListener('neko:compact-interaction-geometry-refresh', told);
   });
 
-  it('reads the height the history may take off its own style, with everything in between taken out', () => {
-    render(<><Bar /><section className="compact-export-history-anchor" style={{ maxHeight: '274px' }} /></>);
+  it('reads the height left for the history off the stylesheet instead of working it out again', () => {
+    render(<><Bar /><section className="compact-export-history-anchor" style={{ '--compact-stack-cap': '274px' } as CSSProperties} /></>);
     nextFrame();
     expect(getCompactHistoryVisibleCap()).toBe(274);
   });
