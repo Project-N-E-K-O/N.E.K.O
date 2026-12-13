@@ -136,7 +136,7 @@ async def get_id_card_image(
     elif clean_card_no or clean_issue_date:
         return _bad_request("card_no and issue_date must be given together")
     else:
-        used_card_no, used_issue_date = generate_card_no(clean_name, clean_age, clean_issue_date or None)
+        used_card_no, used_issue_date = generate_card_no(clean_name, str(age_value), clean_issue_date or None)
 
     try:
         payload = await asyncio.to_thread(
@@ -144,7 +144,7 @@ async def get_id_card_image(
             side=side,
             name=clean_name,
             race=_clean(race, "猫娘"),
-            age=clean_age,
+            age=str(age_value),
             self_call=_clean(self_call, "本喵"),
             card_no=used_card_no,
             issue_date=used_issue_date,
