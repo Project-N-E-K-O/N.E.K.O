@@ -711,7 +711,10 @@
     // options：maxHeight 平时最高多少（默认 240）；gap 离按钮多远（默认 6）；width 'anchor'（默认，和按钮一样宽）或 'own'；
     //          onLost() 按钮滚出视野、被别的东西盖住时调，这时该把它收起。
     // 浏览器没有 popover 时什么都不做，走原来的样式。
-    const FLOAT_PROPS = ['position', 'inset', 'margin', 'color', 'transition', 'box-sizing', 'width', 'max-height', 'left', 'top'];
+    // 记长属性，不记 inset、margin 这些简写：页面只写了 margin-left 时，简写读出来是空的，收起后就还不回去
+    const FLOAT_PROPS = ['position', 'top', 'right', 'bottom', 'left', 'margin-top', 'margin-right', 'margin-bottom', 'margin-left',
+        'color', 'box-sizing', 'width', 'max-height',
+        'transition-property', 'transition-duration', 'transition-timing-function', 'transition-delay', 'transition-behavior'];
     function floatMenu(menu, anchor, options) {
         const opts = options || {};
         if (!menu || !anchor || typeof menu.showPopover !== 'function') return () => {};

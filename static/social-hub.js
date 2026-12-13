@@ -1665,6 +1665,14 @@
     panel.setAttribute('role', 'dialog');
     panel.setAttribute('aria-label', tr('visit.socialHub.windowTitle', '喵宇宙串门'));
     panel.addEventListener('animationend', positionPresenceMenu);
+    // 窗口矮时整个面板在滚：状态菜单挂在面板外面，跟着那颗按钮挪；按钮滚出面板就收起
+    panel.addEventListener('scroll', function () {
+      if (!presenceMenu) return;
+      var picker = panel.querySelector('.neko-social-hub-presence-picker');
+      var view = panel.getBoundingClientRect(), anchor = picker && picker.getBoundingClientRect();
+      if (anchor && anchor.bottom > view.top && anchor.top < view.bottom) positionPresenceMenu();
+      else closePresenceMenu(false);
+    }, { passive: true });
     if (standalone) (document.getElementById('neko-social-hub-root') || document.body).appendChild(panel);
     else {
       layer = el('div', 'neko-social-hub-layer');

@@ -191,7 +191,8 @@ html.card-maker-embed #model-viewport #pngtuber-container {
   left: var(--nk-s-4);
   z-index: var(--nk-z-dock);
   width: 184px;
-  max-height: min(340px, calc(100% - 100px));   /* 下面是「重置构图」那一条，给它留位置 */
+  /* 下面是「重置构图」那一条，给它留位置；舞台矮到连标题、一行图层和底下的按钮都放不下时，先保住这些 */
+  max-height: min(340px, max(calc(100% - 100px), min(132px, calc(100% - 32px))));
   padding: 0;
   display: none;
   flex-direction: column;

@@ -3316,7 +3316,7 @@ def test_a_page_menu_floats_out_of_the_panel_that_clips_it_and_leaves_no_trace(p
             const frame = () => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)));
             document.body.innerHTML = `<div id="panel" style="position:fixed;left:20px;top:20px;width:200px;height:300px;overflow:auto">
                 <div style="height:900px;position:relative"><button id="open" style="position:absolute;top:150px;left:10px;width:160px;height:30px">open</button>
-                <div id="menu" style="position:absolute;width:90px;overflow:auto;transition:width .3s">${'<p style="margin:0;height:30px">item</p>'.repeat(12)}</div></div></div>`;
+                <div id="menu" style="position:absolute;right:3px;margin-left:7px;width:90px;overflow:auto;transition:width .3s">${'<p style="margin:0;height:30px">item</p>'.repeat(12)}</div></div></div>`;
             const panel = document.getElementById('panel'), button = document.getElementById('open'), menu = document.getElementById('menu');
             const own = () => [...menu.style].sort().map((name) => name + ':' + menu.style.getPropertyValue(name)).join(';');
             const before = own();

@@ -112,7 +112,9 @@ function closeSilenceModal() {
 
 document.addEventListener('keydown', (event) => {
     const modal = document.getElementById('silenceModal');
-    if (event.key !== 'Escape' || !modal || modal.style.display !== 'flex') return;
+    if (event.key !== 'Escape' || event.defaultPrevented || !modal || modal.style.display !== 'flex') return;
+    // 上面还开着教程这类原生弹窗：这一下 Esc 是关它的
+    if (document.querySelector('dialog[open]')) return;
     event.preventDefault();
     closeSilenceModal();
 });

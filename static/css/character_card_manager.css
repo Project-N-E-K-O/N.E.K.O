@@ -4160,7 +4160,12 @@ body.nk-standalone-page.character-card-manager-page {
     align-items: center;
   }
 
+  /* 悬停时封面上要放下「模型设置」「编辑卡面」两颗按钮，不能再窄 */
   .catgirl-panel-card-image {
-    width: 64px;
+    width: 96px;
+  }
+
+  .catgirl-panel-card-action.nk-btn {
+    padding-inline: 6px;
   }
 }
