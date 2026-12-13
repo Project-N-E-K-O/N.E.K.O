@@ -57,7 +57,7 @@ from config.prompts.prompts_memory import (
     _normalize_memory_prompt_lang,
 )
 from utils.frontend_utils import get_timestamp
-from utils.recent_file import RecentFileLockTimeout
+from utils.recent_file import RecentFileLockTimeout, RecentLockDirectoryError
 from utils.llm_tool_leak_filter import (
     strip_tool_call_leaks,
     strip_tool_call_leaks_from_parts,
@@ -1184,6 +1184,11 @@ def _recent_write_fenced(exc: MaintenanceModeError) -> dict[str, str]:
     return {"status": "error", "error_code": "recent_write_fenced", "message": str(exc)}
 
 
+def _recent_lock_unavailable() -> dict[str, str]:
+    # Do not forward the lock path or the OS account in the exception.
+    return {"status": "error", "error_code": "recent_lock_unavailable", "message": "Recent history lock unavailable"}
+
+
 @app.post("/cache/{lanlan_name}")
 async def cache_conversation(request: HistoryRequest, lanlan_name: str):
     """The "lightweight persistence" endpoint at every turn end: writes recent.json +
@@ -1318,6 +1323,10 @@ async def cache_conversation(request: HistoryRequest, lanlan_name: str):
                         await runtime.recent_history_manager.update_history(
                             input_history, lanlan_name, compress=False, defer_summary=True,
                         )
+                    except RecentLockDirectoryError:
+                        # The append lock precedes both the pending ledger and
+                        # the disk write. Later index/signal errors cannot replay.
+                        return _recent_lock_unavailable()
                     except MaintenanceModeError as exc:
                         # With compression disabled the fence runs before admission.
                         # The same error from indexing or signals is too late to replay.
@@ -1589,6 +1598,10 @@ async def _record_settlement(
             await _write_settlement_history(
                 request, lanlan_name, [] if cached else messages, detailed=endpoint != "process",
             )
+        except RecentLockDirectoryError:
+            # Once persisted, deferred summary errors are wrapped as
+            # RecentSummaryPendingError and only the summary is retried.
+            return _recent_lock_unavailable()
         except RecentHistoryWriteFencedError as exc:
             # Summary work may raise MaintenanceModeError after the append.
             # Only the initial write fence proves the caller still owns the batch.

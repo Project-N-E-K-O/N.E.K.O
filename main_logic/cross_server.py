@@ -56,7 +56,9 @@ MEMORY_CACHE_SCOPE_AVATAR = "avatar interaction cache"
 MEMORY_CACHE_SCOPE_TURN_END = "turn end cache"
 _MEMORY_PRE_SEND_ERRORS = (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout, ConnectionRefusedError)
 _MEMORY_GUARD_CODES = ("character_publication_fenced", "storage_startup_blocked")
-_MEMORY_PRE_ADMISSION_CODES = ("recent_pending_full", "recent_write_fenced", *_MEMORY_GUARD_CODES)
+_MEMORY_PRE_ADMISSION_CODES = (
+    "recent_pending_full", "recent_write_fenced", "recent_lock_unavailable", *_MEMORY_GUARD_CODES,
+)
 emoji_pattern = re.compile(r'[^\w\u4e00-\u9fff\s>][^\w\u4e00-\u9fff\s]{2,}[^\w\u4e00-\u9fff\s<]', flags=re.UNICODE)
 emoji_pattern2 = re.compile("["
         u"\U0001F600-\U0001F64F"  # emoticons

@@ -10,7 +10,7 @@ from __future__ import annotations
 import asyncio
 import json
 from contextlib import AsyncExitStack, asynccontextmanager
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, patch
 
 import httpx
 import pytest
@@ -198,7 +198,61 @@ async def _flush_memory(queue):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("failure", ["fence", "after_append", "read_timeout"])
+@pytest.mark.parametrize("endpoint", ["cache", "process", "renew", "settle"])
+async def test_recent_lock_refusal_replays_once_after_recovery(tmp_path, monkeypatch, connector, endpoint):
+    from app import memory_server
+    from app.memory_server import runtime
+    from main_logic import cross_server
+    from tests.unit.test_settle_summary_preemption import _read_recent
+    from utils import recent_file
+    from utils.cloudsave_runtime import fence
+
+    monkeypatch.setattr(fence, "get_root_mode", lambda _: fence.ROOT_MODE_NORMAL)
+    requests, replies = [], []
+
+    async def capture(response):
+        await response.aread()
+        requests.append((response.request.url.path, response.request.content))
+        replies.append(response.json())
+
+    async with _memory_routes(tmp_path, monkeypatch, response=[capture]) as manager:
+        original = _read_recent(manager, "Lan")
+        path = manager.log_file_path["Lan"]
+        lock = recent_file.recent_file_lock(path)
+        queue, _ = connector(cross_server._post_memory_server, user_language_provider=lambda: "ja")
+        with patch.object(lock, "_acquire_file", side_effect=PermissionError("lock unavailable")):
+            if endpoint == "cache":
+                for item in _turn("question", "answer"):
+                    queue.put_nowait(item)
+            else:
+                if endpoint != "settle":
+                    queue.put_nowait(_user("tail"))
+                action = "session end" if endpoint == "process" else "renew session"
+                queue.put_nowait({"type": "system", "data": action, "boundary_id": "old"})
+            # The first attempt and the queued retry are both refused.
+            assert not await _flush_memory(queue)
+            assert [r.get("error_code") for r in replies] == ["recent_lock_unavailable"] * 2
+            assert _read_recent(manager, "Lan") == original
+            runtime.time_manager.astore_conversation.assert_not_awaited()
+            runtime.time_manager.astore_conversation_strict.assert_not_awaited()
+            memory_server.post_turn._spawn_outbox_post_turn_signals.assert_not_awaited()
+
+        assert not recent_file.get_recent_pending(path)
+        assert await _flush_memory(queue)
+        assert await _flush_memory(queue)
+        assert requests == [(f"/{endpoint}/Lan", requests[0][1])] * 3
+        assert replies[-1]["status"] == {"cache": "cached", "settle": "settled"}.get(endpoint, "processed")
+        saved = _read_recent(manager, "Lan")
+        assert len(saved) == len(original) + {"settle": 0, "cache": 2}.get(endpoint, 1)
+        if endpoint in {"renew", "settle"}:
+            assert saved[-1].metadata[recent_file.RECENT_SUMMARY_BOUNDARY_META_KEY] == "old"
+        assert runtime.time_manager.astore_conversation.await_count == int(endpoint == "cache")
+        assert runtime.time_manager.astore_conversation_strict.await_count == int(endpoint in {"process", "renew"})
+        memory_server.post_turn._spawn_outbox_post_turn_signals.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failure", ["fence", "after_append", "late_lock", "read_timeout"])
 async def test_cache_maintenance_retries_only_before_admission(tmp_path, monkeypatch, connector, failure):
     from app import memory_server
     from app.memory_server import routes, runtime
@@ -208,10 +262,14 @@ async def test_cache_maintenance_retries_only_before_admission(tmp_path, monkeyp
 
     mode = fence.ROOT_MODE_MAINTENANCE_READONLY if failure == "fence" else fence.ROOT_MODE_NORMAL
     monkeypatch.setattr(fence, "get_root_mode", lambda _: mode)
-    if failure == "after_append":
-        monkeypatch.setattr(routes, "_queue_accepted_post_turn_signals", AsyncMock(
-            side_effect=fence.MaintenanceModeError(fence.ROOT_MODE_MAINTENANCE_READONLY, operation="save"),
-        ))
+    if failure in {"after_append", "late_lock"}:
+        from utils.recent_file import RecentLockDirectoryError
+
+        error = (
+            RecentLockDirectoryError("late lock failure") if failure == "late_lock"
+            else fence.MaintenanceModeError(fence.ROOT_MODE_MAINTENANCE_READONLY, operation="save")
+        )
+        monkeypatch.setattr(routes, "_queue_accepted_post_turn_signals", AsyncMock(side_effect=error))
     replies = []
 
     async def capture(response):
@@ -241,7 +299,7 @@ async def test_cache_maintenance_retries_only_before_admission(tmp_path, monkeyp
             assert replies[1][2] == replies[0][2]
         else:
             assert len(replies) == 1
-            assert replies[0][1]["status"] == ("error" if failure == "after_append" else "cached")
+            assert replies[0][1]["status"] == ("cached" if failure == "read_timeout" else "error")
             assert "error_code" not in replies[0][1]
         runtime.time_manager.astore_conversation.assert_awaited_once()
         rows = _read_recent(manager, "Lan")[original:]
