@@ -208,6 +208,30 @@ def test_keys_that_only_share_their_ending_are_different_accounts(manager):
     assert characters_losing_voice(manager, CONFIG, changed) == {"Mini": "minimax-mine"}
 
 
+def test_a_cosyvoice_clone_belongs_to_the_key_it_is_spoken_with(manager, monkeypatch):
+    """That is the Alibaba key whenever there is one, even if the speech slot has a key of its own."""
+    from main_logic import tts_client
+
+    monkeypatch.setattr(tts_client, "get_config_manager", lambda: manager)
+    _set_voices(manager, {"Cosy": "cosyvoice-mine"})
+    before = {
+        **CONFIG, "coreApi": "gemini", "coreApiKey": "gm-key", "enableCustomApi": True,
+        "ttsModelProvider": "cosyvoice", "ttsModelApiKey": "sk-slot-00000001",
+        "ttsModelUrl": "https://dashscope.aliyuncs.com/api/v1", "ttsModelId": "cosyvoice-v3-plus",
+    }
+    manager.save_json_config("core_config.json", before)
+    _, spoken_with, provider = tts_client.get_tts_worker("gemini", True, "cosyvoice-mine")
+    assert (provider, spoken_with) == ("cosyvoice", QWEN_KEY)
+    assert manager.get_tts_api_key("cosyvoice") == "sk-slot-00000001"
+
+    assert characters_losing_voice(manager, before, {**before, "ttsModelApiKey": "sk-slot-00000002"}) == {}
+    # Filed under the slot's key it stays listed, but a different account would speak it.
+    manager.save_voice_storage({"sk-slot-00000001": {"cosyvoice-mine": {"provider": "cosyvoice"}}})
+    assert characters_losing_voice(
+        manager, before, {**before, "assistApiKeyQwen": "sk-other-00000001"},
+    ) == {"Cosy": "cosyvoice-mine"}
+
+
 def test_a_probed_regional_address_is_not_a_change_of_account(manager):
     """Every save probes it again; an imported voice must not be unbound because a line flipped."""
     from utils.voice_management.providers import get_adapter
