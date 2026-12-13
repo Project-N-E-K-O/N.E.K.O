@@ -243,7 +243,7 @@ it('uses the resident plus for native opening and file drop without an exit swit
   const native = fakeNativeDesk([]), api = native.api('right'); window.nekoCanvasDesk = api;
   const open = vi.fn(async () => { await api.create({ name: 'opened.txt', bytes: new Uint8Array(textBytes('opened')) }, { point: { x: 1080, y: 72 } });
     return { status: 'success' as const, id: 'created-1', name: 'opened.txt', bytes: textBytes('opened') }; });
-  const importFiles = vi.fn(async () => { native.add(sampleMaterial({ id: 'dropped', name: 'dropped.txt' })); return { status: 'success' }; });
+  const importFiles = vi.fn(async () => { native.add(sampleMaterial({ id: 'dropped', name: 'dropped.txt' })); return { status: 'success' as const }; });
   window.nekoCanvasFiles = { open, importFiles, exportCopy: async () => ({ status: 'cancelled' }) };
   const setActive = vi.fn(); window.nekoCanvasHost = { getState: async () => state(), subscribe: () => () => {}, setActive };
   const view = render(<CanvasSurface state={state(1000)} />), plus = within(view.container).getByRole('button', { name: 'Add material' });
@@ -1024,4 +1024,41 @@ it('camera zoom converts resize distances and file placement without rewriting m
   fireEvent.click(within(rendered.container).getByRole('button', { name: 'Add material' }));
   await waitFor(() => expect(open).toHaveBeenCalledWith({ point: { x: 160, y: 144 } }));
   rendered.unmount();
+});
+
+it('lists both committed and failed drop entries and only asks to retry failures', async () => {
+  const native = fakeNativeDesk([]); window.nekoCanvasDesk = native.api('import');
+  const importFiles = vi.fn(async () => {
+    native.add(sampleMaterial({ id: 'first', name: 'same.txt' }));
+    return { status: 'failed' as const, error: 'import_failed', results: [
+      { index: 0, name: 'same.txt', status: 'success' as const, id: 'first' },
+      { index: 1, name: 'same.txt', status: 'failed' as const, error: 'canvas_material_too_large', maxBytes: 64 * 1024 * 1024 },
+    ] };
+  });
+  window.nekoCanvasFiles = { open: vi.fn(), importFiles, exportCopy: vi.fn() };
+  const view = render(<CanvasSurface state={state()} />), plus = view.getByRole('button', { name: 'Add material' });
+  await waitFor(() => expect(plus).not.toBeDisabled());
+  fireEvent.drop(plus, { dataTransfer: { files: [new File(['fit'], 'same.txt'), new File(['fixture'], 'same.txt')] } });
+  await waitFor(() => expect(view.getByRole('status')).toHaveTextContent('Imported 1 of 2 files.'));
+  const status = within(view.getByRole('status'));
+  const rows = status.getAllByRole('listitem');
+  expect(rows[0]).toHaveTextContent('same.txt: Imported');
+  expect(rows[1]).toHaveTextContent('same.txt: File exceeds the 64 MiB limit.');
+  expect(status.getByText('To retry, drop only the files that failed.')).toBeInTheDocument();
+  expect(importFiles).toHaveBeenCalledTimes(1);
+  expect(native.state().materials.map(item => item.id)).toEqual(['first']);
+});
+
+it('explains the host size limit on native open and keeps the fallback for an older host', async () => {
+  const native = fakeNativeDesk([]); window.nekoCanvasDesk = native.api('open');
+  const open = vi.fn()
+    .mockResolvedValueOnce({ status: 'failed', error: 'canvas_material_too_large', maxBytes: 64 * 1024 * 1024 })
+    .mockResolvedValueOnce({ status: 'failed', error: 'open_failed' });
+  window.nekoCanvasFiles = { open, exportCopy: vi.fn() };
+  const view = render(<CanvasSurface state={state()} />), plus = view.getByRole('button', { name: 'Add material' });
+  await waitFor(() => expect(plus).not.toBeDisabled());
+  fireEvent.click(plus);
+  await waitFor(() => expect(view.getByRole('status')).toHaveTextContent('File exceeds the 64 MiB limit.'));
+  fireEvent.click(plus);
+  await waitFor(() => expect(view.getByRole('status')).toHaveTextContent('The file could not be opened.'));
 });

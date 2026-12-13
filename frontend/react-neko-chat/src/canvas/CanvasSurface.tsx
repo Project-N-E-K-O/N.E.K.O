@@ -1,13 +1,37 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import { ReactFlow, type Node, type NodeProps, type NodeChange } from '@xyflow/react';
 import { i18n } from '../i18n';
-import { MATERIAL_HEADER_HEIGHT, type CanvasHostState } from './contracts';
+import { MATERIAL_HEADER_HEIGHT, type CanvasFileFailure, type CanvasHostState, type CanvasImportResult } from './contracts';
 import { MaterialContent, contentTraits, canResizeContent, type MaterialContentData } from './material-content';
 import { dispatchCanvasGesture, isReleasedMouseCapture } from './material-input';
 import { WorkdeskClient } from './workdesk-client';
 import './canvas.css';
 import { canvasBounds, screenToCanvas } from './canvas-view';
 const t = (key: string, fallback: string, vars?: Record<string, string>) => i18n('canvas.' + key, fallback, vars);
+const openFailed = () => t('openFailed', 'The file could not be opened.');
+function fileFailure(result: CanvasFileFailure) {
+  const maxBytes = result.maxBytes;
+  if (result.error === 'canvas_material_too_large' && typeof maxBytes === 'number' && Number.isFinite(maxBytes) && maxBytes > 0) {
+    return t('fileTooLarge', 'File exceeds the {{limit}} MiB limit.', { limit: String(maxBytes / (1024 * 1024)) });
+  }
+  if (result.error === 'canvas_material_changed') return t('fileChanged', 'The file changed while being read. Try it again when it is no longer changing.');
+  return openFailed();
+}
+function describeImport(result: CanvasImportResult): ReactNode {
+  if (result?.status === 'success') return '';
+  if (!result?.results?.length) return result ? fileFailure(result) : openFailed();
+  const imported = result.results.filter(item => item.status === 'success').length;
+  return <>
+    <div>{t('importSummary', 'Imported {{imported}} of {{total}} files.', { imported: String(imported), total: String(result.results.length) })}</div>
+    <ol>
+      {result.results.map(item => <li key={item.index} value={item.index + 1}>
+        <bdi>{item.name}</bdi>{': '}{item.status === 'success' ? t('importDone', 'Imported') : fileFailure(item)}
+      </li>)}
+    </ol>
+    <div>{t('importRetryFailed', 'To retry, drop only the files that failed.')}</div>
+  </>;
+}
+
 
 type MaterialData = MaterialContentData & { exportCopy(id: string): void; resize(id: string, edge: string, event: React.PointerEvent): void };
 type MaterialNode = Node<MaterialData, 'material'>;
@@ -34,17 +58,20 @@ function MaterialCard({ data }: NodeProps<MaterialNode>) {
 const nodeTypes = { material: MaterialCard };
 
 export default function CanvasSurface({ state, onReady }: { state: CanvasHostState; onReady?: (error?: unknown) => void }) {
-  const [message, setMessage] = useState(''), [busy, setBusy] = useState(false), [dragOver, setDragOver] = useState(false);
+  const [message, setMessage] = useState<ReactNode>(''), [busy, setBusy] = useState(false), [dragOver, setDragOver] = useState(false);
   const [, redraw] = useState(0), alive = useRef(true), busyRef = useRef(false), resizeState = useRef<ResizeState | null>(null);
   const messageOwner = useRef<object>();
-  const report = useCallback((value: string) => {
+  const report = useCallback((value: ReactNode) => {
     const owner = {}; messageOwner.current = owner;
     if (alive.current) setMessage(value);
     return () => { if (alive.current && messageOwner.current === owner) setMessage(''); };
   }, []);
-  const reportFailure = useCallback((error: unknown) => report(error instanceof Error && error.message === 'draft_conflict'
-    ? t('draftConflict', 'Another view has taken over this material. Export a copy to keep your local unsaved draft; the other view will not be overwritten.')
-    : t('retainFailed', 'Your draft could not be retained. Please retry.')), [report]);
+  const reportFailure = useCallback((error: unknown) => {
+    const code = error instanceof Error ? error.message : '';
+    if (code === 'draft_conflict') return report(t('draftConflict', 'Another view has taken over this material. Export a copy to keep your local unsaved draft; the other view will not be overwritten.'));
+    if (code === 'canvas_material_too_large') return report(t('draftTooLarge', 'This draft is too large to retain on the canvas. Export a copy to keep your changes.'));
+    return report(t('retainFailed', 'Your draft could not be retained. Please retry.'));
+  }, [report]);
   const [client] = useState(() => new WorkdeskClient(reportFailure));
   const view = client.state.view, zoom = view?.zoom || 1;
   const logicalBounds = canvasBounds(state.bounds, view);
@@ -121,8 +148,8 @@ export default function CanvasSurface({ state, onReady }: { state: CanvasHostSta
     try {
       const result = await window.nekoCanvasFiles.open({ point: addPoint() });
       if (result.status === 'cancelled') report(t('cancelled', 'Cancelled'));
-      else if (result.status !== 'success') report(t('openFailed', 'The file could not be opened.'));
-    } catch { report(t('openFailed', 'The file could not be opened.')); }
+      else if (result.status === 'failed') report(fileFailure(result));
+    } catch { report(openFailed()); }
     finally { busyRef.current = false; if (alive.current) setBusy(false); }
   }, [client, report, state.bounds]);
   const exportCopy = useCallback(async (id: string) => {
@@ -172,11 +199,11 @@ export default function CanvasSurface({ state, onReady }: { state: CanvasHostSta
           if (!event.dataTransfer.files.length || !window.nekoCanvasFiles?.importFiles || busyRef.current || !client.initialized || client.error) return;
           busyRef.current = true; setBusy(true); report('');
           void window.nekoCanvasFiles.importFiles(event.dataTransfer.files, { point: addPoint() })
-            .then(result => { if ((result as { status?: string })?.status === 'failed') report(t('openFailed', 'The file could not be opened.')); })
-            .catch(() => report(t('openFailed', 'The file could not be opened.')))
+            .then(result => report(describeImport(result)))
+            .catch(() => report(openFailed()))
             .finally(() => { busyRef.current = false; if (alive.current) setBusy(false); });
         }}><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" /></svg></button>
-      <span role="status" aria-live="polite">{busy ? t('working', 'Working…') : message}</span>
+      <div role="status" aria-live="polite">{busy ? t('working', 'Working…') : message}</div>
       {!!client.error && <button type="button" onClick={() => { report(''); void client.start(); }}>{t('retry', 'Retry')}</button>}
     </div>
   </div>;

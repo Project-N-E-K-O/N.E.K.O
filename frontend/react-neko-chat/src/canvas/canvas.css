@@ -34,7 +34,8 @@
 .nk-canvas-tools { position: absolute; left: 20px; bottom: 20px; display: flex; align-items: center; gap: 7px; max-width: calc(100% - 40px);
   padding: 7px; border: 1px solid var(--neko-popup-border-color, #cbd0dc); border-radius: 12px; background: var(--neko-popup-bg, #f5f6faf2); box-shadow: 0 2px 12px #18233820; color: var(--neko-popup-text, #242938); pointer-events: auto; }
 .nk-canvas-tools button:disabled { opacity: .5; cursor: default; }
-.nk-canvas-tools [role="status"] { font: 12px/1.5 system-ui, sans-serif; max-width: 360px; overflow-wrap: anywhere; }
+.nk-canvas-tools [role="status"] { font: 12px/1.5 system-ui, sans-serif; max-width: 360px; max-height: 35vh; overflow: auto; overflow-wrap: anywhere; }
+.nk-canvas-tools [role="status"] ol { margin: 4px 0; padding-inline-start: 1.6em; }
 .nk-canvas-tools [role="status"]:empty { display: none; }
 .nk-canvas-edit-gate { position: absolute; inset: 0; z-index: 4; pointer-events: auto; background: transparent; }
 .nk-canvas-word-region { pointer-events: none; }

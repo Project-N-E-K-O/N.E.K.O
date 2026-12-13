@@ -19,11 +19,15 @@ export interface CanvasHost {
   ready?(result: { ready: true; documentEpoch?: number } | { ready: false; error: string; documentEpoch?: number }): Promise<unknown>;
 }
 
+export type CanvasFileFailure = { status: 'failed'; error: string; maxBytes?: number };
 export type CanvasFileResult = { status: 'success'; id: string; name: string; bytes: ArrayBuffer }
-  | { status: 'cancelled' } | { status: 'failed'; error: string };
+  | { status: 'cancelled' } | CanvasFileFailure;
+export type CanvasImportItem = { index: number; name: string } &
+  ({ status: 'success'; id: string } | CanvasFileFailure);
+export type CanvasImportResult = ({ status: 'success' } | CanvasFileFailure) & { results?: CanvasImportItem[] };
 export interface CanvasFiles {
   open(options?: { point?: { x: number; y: number } }): Promise<CanvasFileResult>;
-  importFiles?(files: FileList | File[], options?: { point?: { x: number; y: number } }): Promise<unknown>;
+  importFiles?(files: FileList | File[], options?: { point?: { x: number; y: number } }): Promise<CanvasImportResult>;
   exportCopy(file: { id?: string; name: string; bytes: ArrayBuffer | Uint8Array; mime?: string }): Promise<
     { status: 'success'; id: string; name: string; byteLength: number }
     | { status: 'cancelled' } | { status: 'failed'; error: string }>;
