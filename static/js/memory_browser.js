@@ -7599,7 +7599,7 @@
     });
     window.addEventListener('pagehide', teardownMemoryRolePanelPositionSync);
     window.addEventListener('beforeunload', teardownMemoryRolePanelPositionSync);
-    // 页面加载时隐藏保存按钮
+    // 保存区初始由模板隐藏。自动选中文件后，异步初始化不能再把保存按钮和清理警告藏起来。
     document.addEventListener('DOMContentLoaded', async function () {
         document.addEventListener('focusin', () => {
             // A user who moved elsewhere must not be pulled back when a request finishes.
@@ -7668,7 +7668,6 @@
                 detail: { currentCatName: currentCatName || '' },
             }));
         }
-        document.getElementById('save-row').style.display = 'none';
         // 当前这位没有对话文件、或者一份文件都没有：不会自动选中谁，别一直停在「加载中」
         if (!document.querySelector('#memory-file-list .cat-btn[data-catname="' + CSS.escape(currentCatName) + '"]')
                 && recentState === 'loading' && !currentMemoryFile) {

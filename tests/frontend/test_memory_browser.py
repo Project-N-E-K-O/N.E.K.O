@@ -15543,6 +15543,61 @@ def test_recent_clear_survives_pending_save_and_warns_on_partial_cleanup(
 
 
 @pytest.mark.frontend
+def test_recent_backup_clear_remains_available_after_late_startup(
+    mock_page: Page, running_server: str, seed_memory_file: Path,
+):
+    # Hold the fallback lookup after the role list has scheduled its auto-selection.
+    mock_page.add_init_script("""
+        (() => {
+            const nativeFetch = window.fetch.bind(window);
+            const resume = new Promise(resolve => { window.__resumeMemoryStartup = resolve; });
+            window.fetch = async (input, init) => {
+                if (String(input).includes('/api/characters/current_catgirl')
+                        && document.querySelector('#memory-file-list .cat-btn')) {
+                    await resume;
+                }
+                return nativeFetch(input, init);
+            };
+            window.addEventListener('neko:memory-storage-ready', () => {
+                window.__memoryStartupFinished = true;
+            }, { once: true });
+        })();
+    """)
+    _open_recent_talk(mock_page, running_server, seed_memory_file, RECENT_TALK[:2])
+    saves = []
+
+    def save(route):
+        saves.append(_request_json(route))
+        route.fulfill(json={
+            "success": True, "recovery_backup_cleanup_failed": len(saves) == 1,
+            "fingerprint": "after-clear", "identity_token": "same-file",
+        })
+
+    mock_page.route("**/api/memory/recent_file/save", save)
+    clear = mock_page.locator("#clear-memory-btn")
+    submit = mock_page.locator("#save-memory-btn")
+    status = mock_page.locator("#save-status")
+    clear.click()
+    expect(mock_page.locator(RECENT_LINES)).to_have_count(0)
+    submit.click()
+    expect(status).to_have_text("对话已清空，但恢复副本未能全部清理。")
+    assert not mock_page.evaluate("Boolean(window.__memoryStartupFinished)")
+    mock_page.evaluate("window.__resumeMemoryStartup()")
+    mock_page.wait_for_function("window.__memoryStartupFinished")
+    expect(status).to_be_visible()
+    expect(clear).to_have_text("清理恢复副本")
+    clear.click()
+    _unsaved(mock_page, 1)
+    expect(status).to_have_text("点「保存」后，清理该角色当前的所有对话恢复副本。")
+    assert len(saves) == 1
+    submit.click()
+    _unsaved(mock_page, 0)
+    assert len(saves) == 2 and saves[1]["clear_dialogue"] is True
+    assert (saves[1]["fingerprint"], saves[1]["identity_token"]) == ("after-clear", "same-file")
+    expect(clear).to_be_hidden()
+
+
+@pytest.mark.frontend
 def test_recent_clear_warns_before_switching_away_after_save(
     mock_page: Page, running_server: str, seed_memory_file: Path,
 ):
