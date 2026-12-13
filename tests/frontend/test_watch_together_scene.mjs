@@ -1052,7 +1052,7 @@ console.log('watch-together scene: presentation hooks, asynchronous confirmation
 }
 console.log('watch-together scene: stop hides preparation, failed library offers retry, character failure keeps library');
 
-async function launchFixture({search,confirm=false,discoverResult=null,storedLaunch=null,framed=false,referrer='http://localhost/',failHistory=false,interactDuringHistory=false}) {
+async function launchFixture({search,confirm=false,discoverResult=null,storedLaunch=null,framed=false,referrer='http://localhost/',failHistory=false,interactDuringHistory=false,slowAvatarMs=0}) {
   const elements = new Map();
   globalThis.document = {
     referrer,
@@ -1091,9 +1091,10 @@ async function launchFixture({search,confirm=false,discoverResult=null,storedLau
   const game = {
     runtime:{state:'idle',configure(){},reset(){this.state='idle';},async end(){},async start(){this.state='running';return {ok:true};}},
     speech:{onState(){}},voice:{onState(){},onTranscript(){}},events:{on(){}},
+    avatar:{async mount(){if(slowAvatarMs>0)await new Promise(resolve=>setTimeout(resolve,slowAvatarMs));return {setEmotion(){}}; }},
     media:{async mount(){return {async play(){},dispose(){}};},async request(action,payload) {
       calls.push({action,payload});
-      if(action==='character')return {lanlan_name:'cat'};
+      if(action==='character')return slowAvatarMs>0 ? {lanlan_name:'cat',model_type:'vrm',vrm_path:'/m.vrm'} : {lanlan_name:'cat'};
       if(action==='history') {
         if (failHistory) throw Error('history failed');
         if (interactDuringHistory) {
@@ -1234,5 +1235,16 @@ async function launchFixture({search,confirm=false,discoverResult=null,storedLau
   assert.equal(userInteracted.replaced.length,1,'launch_token is cleaned from URL even on early return');
   assert.doesNotMatch(userInteracted.replaced[0],/launch_token=/);
   assert.equal(userInteracted.storageMap.size,0,'launch token is consumed even on early return');
+
+  // Slow avatar mount extending past the token's remaining TTL does not lose a token that was valid at boot.
+  const slowAvatar = await launchFixture({
+    search:'?lanlan_name=cat&session_id=s11&launch_token=tok-slow-vrm',
+    slowAvatarMs:60,
+    storedLaunch:{token:'tok-slow-vrm',session_id:'s11',lanlan_name:'cat',mode:'discover',topic:'慢加载测试',expires_at:Date.now()+20},
+  });
+  const slowDisc = slowAvatar.calls.find(c=>c.action==='discover');
+  assert.ok(slowDisc,'token verified before avatar mount survives slow avatar loading');
+  assert.equal(slowDisc.payload.topic,'慢加载测试');
+  assert.equal(slowAvatar.storageMap.size,0);
 }
 console.log('watch-together scene: verified launch tokens and security rejections passed');

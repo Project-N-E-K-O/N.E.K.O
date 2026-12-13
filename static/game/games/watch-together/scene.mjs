@@ -5,7 +5,7 @@ import {clock, when} from './format.mjs';
 const LAUNCH_TOKEN_PREFIX = 'neko.watchTogether.launch.';
 const LAUNCH_TOKEN_MAX_TTL_MS = 120000;
 
-function consumeVerifiedLaunchIntent(search, requestedCharacter, resolvedCharacter) {
+function consumeVerifiedLaunchIntent(search, requestedCharacter) {
   const launchToken = (search.get('launch_token') || '').trim();
   const hasLegacyParams = Boolean(
     (search.get('prepare_url') || '').trim()
@@ -80,7 +80,7 @@ function consumeVerifiedLaunchIntent(search, requestedCharacter, resolvedCharact
     return null;
   }
   const boundCharacter = typeof entry.lanlan_name === 'string' ? entry.lanlan_name.trim() : '';
-  if (boundCharacter && boundCharacter !== requestedCharacter && boundCharacter !== resolvedCharacter) {
+  if (boundCharacter && boundCharacter !== requestedCharacter) {
     return null;
   }
 
@@ -682,6 +682,13 @@ export async function run(game, character, ui = {}) {
     throw error;
   });
   firstPage.catch(() => { /* Awaited below. */ });
+  // Consume and clear one-shot launch tokens/params immediately on boot — before awaiting
+  // character lookup, VRM/Live2D avatar mount, or initial history — so slow avatar loading
+  // cannot expire the 60s token and reloads never re-trigger.
+  const bootSearch = new URLSearchParams(location.search);
+  const pendingLaunchIntent = consumeVerifiedLaunchIntent(bootSearch, requestedCharacter);
+  const bootJob = bootSearch.get('job');
+  const bootVersion = bootSearch.get('version');
   try {
     const info = await game.media.request('character',{name:character});
     character = info.lanlan_name || character;
@@ -692,12 +699,6 @@ export async function run(game, character, ui = {}) {
       catch(error) { $('avatar').textContent = error.message; }
     }
   } catch(error) { status(error.message); }
-  // Consume and clear one-shot launch tokens/params before awaiting history or early-return,
-  // so reload never re-triggers even if the user interacts during boot or the first history load fails.
-  const bootSearch = new URLSearchParams(location.search);
-  const pendingLaunchIntent = consumeVerifiedLaunchIntent(bootSearch, requestedCharacter, character);
-  const bootJob = bootSearch.get('job');
-  const bootVersion = bootSearch.get('version');
   let loadedFromQuery = false;
   try {
     const data = await firstPage;
