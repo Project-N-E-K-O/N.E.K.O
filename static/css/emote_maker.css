@@ -4374,3 +4374,8 @@ dialog.emote-confirm-card::backdrop {
     -webkit-backdrop-filter: none;
   }
 }
+
+/* 竖排里放不下时，按钮不跟着被压扁 */
+.wardrobe-button.nk-btn--sm {
+  min-height: 32px;
+}

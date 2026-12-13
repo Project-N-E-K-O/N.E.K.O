@@ -1480,6 +1480,8 @@ body.nk-standalone-page.character-card-manager-page {
 }
 
 .card-panel-action-btn.export-btn > span {
+  /* 样式库把按钮里的字裁到大写字高，这里又要省略号（overflow: hidden）：留出上下，别把字削掉一半 */
+  padding-block: 4px;
   white-space: nowrap;
   line-height: 1.2;
   text-align: center;
@@ -3462,6 +3464,8 @@ body.nk-standalone-page.character-card-manager-page {
 
 .ccm-snapshot-diff {
   position: relative;
+  white-space: normal;   /* 弹窗正文是 pre-line，模板里的换行会在这里变成大片空白 */
+  flex: none;   /* 正文放不下时由正文自己滚；它带 overflow: hidden，允许收缩会先被压没 */
   overflow: hidden;
   padding: var(--nk-s-3) var(--nk-s-4) var(--nk-s-3) calc(var(--nk-s-4) + 3px);
   border: 1px solid var(--nk-line);
@@ -3990,6 +3994,11 @@ body.nk-standalone-page.character-card-manager-page {
     flex-direction: column;
   }
 
+  /* 几条入口并成一行，别各占一整行 */
+  .menu-section {
+    width: auto;
+  }
+
   #sidebar {
     flex: 0 0 auto;
     width: 100%;
@@ -4141,5 +4150,22 @@ body.nk-standalone-page.character-card-manager-page {
   .card-companion-panel.card-companion-collapsing,
   .card-companion-panel.card-companion-expanding {
     transition: none !important;
+  }
+}
+
+/* 窗口又窄又矮：详情顶上那条封面缩小，高度让给下面的表单 */
+@media (max-width: 960px) and (max-height: 640px) {
+  .catgirl-panel-left {
+    padding-block: var(--nk-s-2);
+    align-items: center;
+  }
+
+  /* 悬停时封面上要放下「模型设置」「编辑卡面」两颗按钮，不能再窄 */
+  .catgirl-panel-card-image {
+    width: 96px;
+  }
+
+  .catgirl-panel-card-action.nk-btn {
+    padding-inline: 6px;
   }
 }

@@ -170,7 +170,8 @@
         const hasDark = updateSample('dark', data.preview[1]);
         byId('preview-modes').hidden = !hasLight && !hasDark;
         preview.hidden = false;
-        preview.scrollIntoView({ block: 'nearest' });
+        // 比窗口还高时从头看起，名字别藏到标题栏后面
+        preview.scrollIntoView({ block: preview.offsetHeight > window.innerHeight - 88 ? 'start' : 'nearest' });
         name.focus({ preventScroll: true });
     }, importStatus));
     cancel.addEventListener('click', () => {

@@ -3304,3 +3304,47 @@ def test_select_list_stays_inside_the_area_that_clips_it(page: Page, value: str,
         assert page.evaluate(FOCUSED_OPTION_IN_SIGHT) == {"focused": label, "inSight": True}
     state = page.evaluate(CLIPPED_SELECT_STATE)
     assert state == {"inside": True, "areaMoved": 0, "focused": "Language 11", "first": True, "last": True}
+
+
+@pytest.mark.frontend
+def test_a_page_menu_floats_out_of_the_panel_that_clips_it_and_leaves_no_trace(page: Page) -> None:
+    """floatMenu: whole in a low window wherever its button stands, gone with the button, its own styles back after."""
+    page.set_viewport_size({"width": 500, "height": 360})
+    _install(page)
+    seen = page.evaluate(
+        """async () => {
+            const frame = () => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)));
+            document.body.innerHTML = `<div id="panel" style="position:fixed;left:20px;top:20px;width:200px;height:300px;overflow:auto">
+                <div style="height:900px;position:relative"><button id="open" style="position:absolute;top:150px;left:10px;width:160px;height:30px">open</button>
+                <div id="menu" style="position:absolute;right:3px;margin-left:7px;width:90px;overflow:auto;transition:width .3s">${'<p style="margin:0;height:30px">item</p>'.repeat(12)}</div></div></div>`;
+            const panel = document.getElementById('panel'), button = document.getElementById('open'), menu = document.getElementById('menu');
+            const own = () => [...menu.style].sort().map((name) => name + ':' + menu.style.getPropertyValue(name)).join(';');
+            const before = own();
+            let lost = 0;
+            const stop = NekoUI.floatMenu(menu, button, { maxHeight: 228, onLost: () => { lost++; } });
+            const read = () => { const b = menu.getBoundingClientRect(), a = button.getBoundingClientRect();
+                return { inside: b.top >= 0 && b.bottom <= innerHeight, width: b.width === a.width, clear: b.bottom <= a.top || b.top >= a.bottom }; };
+            const places = [read()];
+            for (const top of [100, 40]) { panel.scrollTop = top; await frame(); places.push(read()); }
+            panel.scrollTop = 120; await frame();
+            button.style.height = '70px'; await frame(); places.push(read());   // the chosen tags wrap onto more lines
+            button.style.height = '30px'; await frame();
+            const items = menu.innerHTML;   // rebuilt while it stands above its button: shorter, then taller again
+            menu.innerHTML = '<p style="margin:0;height:30px">item</p>'; await frame();
+            menu.innerHTML = items; await frame(); places.push(read());
+            menu.scrollTop = 1e6; await frame();
+            const last = menu.lastElementChild.getBoundingClientRect();
+            const reached = menu.contains(document.elementFromPoint(last.left + 20, last.top + 15)) && lost === 0;
+            panel.scrollTop = 500; await frame();
+            stop(); stop();
+            const restored = own() === before, popover = menu.hasAttribute('popover');
+            panel.scrollTop = 0; await frame();
+            let gone = 0;
+            NekoUI.floatMenu(menu, button, { onLost: () => { gone++; } });
+            await frame(); panel.remove(); await frame();
+            window.dispatchEvent(new Event('resize'));   // nothing is left listening
+            return { places, reached, lost: lost > 0, restored, popover, gone };
+        }"""
+    )
+    fine = {"inside": True, "width": True, "clear": True}
+    assert seen == {"places": [fine] * 5, "reached": True, "lost": True, "restored": True, "popover": False, "gone": 1}
