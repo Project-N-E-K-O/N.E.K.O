@@ -2051,8 +2051,14 @@ def _check_symlink_tree(
                         # a subtree like the pruning above.
                         link_rules = tree_rules if link_is_dir else rules
                         # The build copies uv.lock and pyproject.toml beside
-                        # it whatever its rules say (copy_plugin_runtime_files).
-                        forced = base == plugin_dir and name in _FORCED_BUILD_FILES and not link_is_dir
+                        # it whatever its rules say, when uv.lock is a file
+                        # (copy_plugin_runtime_files).
+                        forced = (
+                            base == plugin_dir
+                            and name in _FORCED_BUILD_FILES
+                            and not link_is_dir
+                            and (plugin_dir / LOCK_FILE_NAME).is_file()
+                        )
                         if forced or not should_skip_path(
                             path.relative_to(plugin_dir), is_dir=link_is_dir, rules=link_rules
                         ):
