@@ -981,6 +981,32 @@ def test_compression_splice_keeps_messages_appended_during_compression(tmp_path)
 # ─────────────── T4: an unreadable file is never overwritten ───────────────
 
 
+@pytest.mark.parametrize("invalid", ["{broken", "  ", "{}"])
+def test_strict_history_preserves_invalid_disk_for_boundary_retry(tmp_path, monkeypatch, invalid):
+    mgr, name, path = _make_manager(tmp_path)
+    Path(path).write_text(invalid, encoding="utf-8")
+    resets = []
+
+    def denied(*args, **kwargs):
+        resets.append(args)
+        raise PermissionError("cannot replace recent history")
+
+    with monkeypatch.context() as fault:
+        fault.setattr(recent_file, "write_recent_payload_unlocked", denied)
+        with pytest.raises(OSError, match="Cannot verify recent history"):
+            asyncio.run(mgr.aget_recent_history(name, require_readable=True))
+    # A retry must not reset the malformed file even if the write would now succeed.
+    with pytest.raises(OSError, match="could not be read for settlement"):
+        asyncio.run(mgr.update_history([], name, defer_summary=True, resume_boundary_id="saved"))
+    assert not resets and name not in mgr.user_histories
+    assert Path(path).read_text(encoding="utf-8") == invalid
+
+    # Ordinary reads retain their recovery policy. A readable empty list is conclusive.
+    assert asyncio.run(mgr.aget_recent_history(name)) == []
+    assert json.loads(Path(path).read_text(encoding="utf-8")) == []
+    assert asyncio.run(mgr.aget_recent_history(name, require_readable=True)) == []
+
+
 def test_unreadable_file_never_writes_and_never_wipes(tmp_path, monkeypatch):
     """A transient read failure must not be laundered into "history is empty"."""
     mgr, name, path = _make_manager(tmp_path)

@@ -1645,6 +1645,30 @@ async def test_hot_summary_loses_only_the_retired_boundary(tmp_path, runtime, mo
 
 
 @pytest.mark.asyncio
+async def test_hot_dialog_needs_readable_history_to_confirm_boundary_loss(tmp_path, runtime, monkeypatch):
+    from app.memory_server import long_term_sync, routes
+
+    manager = _make_manager(tmp_path)
+    monkeypatch.setattr(runtime, "recent_history_manager", manager)
+    monkeypatch.setattr(runtime._config_manager, "aload_characters", AsyncMock(return_value={"猫娘": {"Neko": {}}}))
+    monkeypatch.setattr(runtime._config_manager, "aget_character_data", manager._config_manager.aget_character_data)
+    monkeypatch.setattr(long_term_sync, "consume_for_name", AsyncMock())
+    monkeypatch.setattr(
+        "memory.introspection.arender_injected_memory",
+        AsyncMock(return_value=SimpleNamespace(pinned_prefix="", persona="profile")),
+    )
+    path = tmp_path / "recent.json"
+    path.write_text("{broken", encoding="utf-8")
+    response = await routes.new_dialog("Neko", wait_summary=True, until="saved")
+    assert response.status_code == 503
+    assert path.read_text(encoding="utf-8") == "{broken"
+    path.write_text("[]", encoding="utf-8")
+    response = await routes.new_dialog("Neko", wait_summary=True, until="saved")
+    assert response.status_code == 410
+    assert json.loads(response.body) == {"error_code": "summary_boundary_lost", "boundary_id": "saved"}
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("content", [None, "seed-only", "{", "[]", "{}", '{"猫娘": null}'])
 async def test_hot_dialog_cannot_treat_unavailable_roster_as_empty_context(runtime, monkeypatch, tmp_path, content):
     from copy import copy

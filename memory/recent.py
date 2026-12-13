@@ -1801,37 +1801,42 @@ class CompressedRecentHistoryManager:
         except Exception as reset_error:
             logger.error(f"[RecentHistory] 重置 {lanlan_name} 的历史记录文件失败: {reset_error}", exc_info=True)
 
-    def _load_history_unlocked(self, file_path, lanlan_name) -> tuple[str, list]:
+    def _load_history_unlocked(self, file_path, lanlan_name, *, require_readable=False) -> tuple[str, list]:
         """Read and parse the recent file. The caller MUST already hold the file lock.
 
         Returns ``(status, history)``:
           ``(RECENT_READ_OK, [...])``       parsed successfully;
-          ``(RECENT_READ_MISSING, [])``     the file is absent, or it was empty /
-              corrupt and has been reset — empty is the truth here;
+          ``(RECENT_READ_MISSING, [])``     the file is absent, or an ordinary
+              read attempted recovery of empty / corrupt content;
           ``(RECENT_READ_UNREADABLE, [])``  the bytes could not be read or
               decoded. This is NOT an empty history; callers must not persist
               anything on top of it.
         """
-        if not os.path.exists(file_path):
+        def invalid(reason):
+            # A reset, even a successful one, cannot prove that a marker was absent.
+            if require_readable:
+                return (RECENT_READ_UNREADABLE, [])
+            self._reset_history_file_unlocked(file_path, lanlan_name, reason)
             return (RECENT_READ_MISSING, [])
+
         try:
-            raw_content = recent_file.read_recent_text_unlocked(file_path)
+            try:
+                raw_content = recent_file.read_recent_text_unlocked(file_path)
+            except FileNotFoundError:
+                return (RECENT_READ_MISSING, [])
 
             if not raw_content.strip():
-                self._reset_history_file_unlocked(file_path, lanlan_name, "文件为空")
-                return (RECENT_READ_MISSING, [])
+                return invalid("文件为空")
 
             file_content = json.loads(raw_content)
             if not isinstance(file_content, list):
-                self._reset_history_file_unlocked(file_path, lanlan_name, "JSON 根节点不是列表")
-                return (RECENT_READ_MISSING, [])
+                return invalid("JSON 根节点不是列表")
 
             return (RECENT_READ_OK, messages_from_dict(file_content))
         except json.JSONDecodeError as e:
             # Same as before refactor: MaintenanceModeError raised by reset in this handler
             # propagates directly (except Exception below is a sibling branch and cannot catch it).
-            self._reset_history_file_unlocked(file_path, lanlan_name, f"JSON 解析失败: {e}")
-            return (RECENT_READ_MISSING, [])
+            return invalid(f"JSON 解析失败: {e}")
         except Exception as e:
             logger.warning(f"读取 {lanlan_name} 的历史记录文件失败: {e}，本轮视为读不到（不覆盖）")
             return (RECENT_READ_UNREADABLE, [])
@@ -1883,7 +1888,9 @@ class CompressedRecentHistoryManager:
         with recent_file.recent_file_access(
             file_path, expected_generation=expected_generation, timeout=lock_timeout,
         ) as file_path:
-            status, history = self._load_history_unlocked(file_path, lanlan_name)
+            status, history = self._load_history_unlocked(
+                file_path, lanlan_name, require_readable=require_readable,
+            )
             pending = recent_file.get_recent_pending_unlocked(file_path)
             if status == RECENT_READ_UNREADABLE:
                 if require_readable:
@@ -1913,7 +1920,7 @@ class CompressedRecentHistoryManager:
         with recent_file.recent_file_access(
             file_path, expected_generation=expected_generation,
         ) as file_path:
-            status, current = self._load_history_unlocked(file_path, lanlan_name)
+            status, current = self._load_history_unlocked(file_path, lanlan_name, require_readable=True)
             if status == RECENT_READ_UNREADABLE:
                 return 'failed'
             pending = recent_file.get_recent_pending_unlocked(file_path)
@@ -2090,7 +2097,9 @@ class CompressedRecentHistoryManager:
         with recent_file.recent_file_access(
             file_path, expected_generation=expected_generation,
         ) as file_path:
-            status, history = self._load_history_unlocked(file_path, lanlan_name)
+            status, history = self._load_history_unlocked(
+                file_path, lanlan_name, require_readable=bool(resume_boundary_id),
+            )
             pending = recent_file.get_recent_pending_unlocked(file_path)
             pending.extend(new_messages)
             if boundary_id and boundary_id != pending.disk_boundary_id:
