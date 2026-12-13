@@ -568,7 +568,8 @@
 }
 
 .cluster-page-pager > .nk-btn > span {
-    overflow: hidden;
+    overflow-x: clip;
+    overflow-y: visible;
     text-overflow: ellipsis;
 }
 

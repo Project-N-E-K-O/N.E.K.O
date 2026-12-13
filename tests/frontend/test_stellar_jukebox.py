@@ -1304,6 +1304,15 @@ def test_jukebox_manager_candidates_can_be_seen_and_picked(page: Page, viewport,
 
 
 @pytest.mark.frontend
+def test_jukebox_manager_says_what_a_bulk_delete_takes_inside_the_window(page: Page):
+    """Its button stands at the right edge, and what it says used to run out of the window."""
+    _mount_jukebox_manager(page, viewport=(480, 600))
+    page.locator(".sam-btn-song-danger").hover()
+    box = page.locator(".sam-danger-tooltip:visible").first.bounding_box()
+    assert box and box["x"] >= 0 and box["x"] + box["width"] <= 480, box
+
+
+@pytest.mark.frontend
 def test_jukebox_manager_candidates_close_on_a_press_outside(page: Page):
     _mount_jukebox_manager(page, viewport=(480, 600))
     page.locator('.sam-tab[data-tab="bindings"]').click()

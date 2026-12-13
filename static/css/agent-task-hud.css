@@ -257,7 +257,8 @@
 .nkh-ask__sub[data-clamp] { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 1; overflow: hidden; }
 .nkh-ask__acts { display: flex; flex-wrap: wrap; gap: var(--nk-s-2); margin-top: var(--nk-s-3); }
 .nkh .nkh-ask__acts .nk-btn, .nkh .nkh-ask__reply .nk-btn { letter-spacing: calc(var(--nk-ls, 1) * .06em); padding: 0 12px; max-width: 100%; }
-.nkh .nkh-ask__acts .nk-btn > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* 字裁到了大写字高，竖着不能再裁，不然汉字上下各少一截 */
+.nkh .nkh-ask__acts .nk-btn > span { overflow-x: clip; overflow-y: visible; text-overflow: ellipsis; white-space: nowrap; }
 /* 拒绝（和「不要」）：只有字，退到这一排的最右边 */
 .nkh-ask__acts .nkh-deny { margin-left: auto; }
 .nkh-ask__reply { display: flex; gap: var(--nk-s-2); align-items: center; margin-top: var(--nk-s-3); }

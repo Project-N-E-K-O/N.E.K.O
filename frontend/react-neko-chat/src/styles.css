@@ -7334,6 +7334,22 @@ body.electron-chat-window.subtitle-web-host .compact-export-history-anchor.is-th
   bottom: auto;
 }
 
+/* 音乐条矮，上面放得下就不动；条贴到最顶上、连它也放不下时才到下方，聊天记录再排在它下面 */
+:root[data-compact-music-side="below"] #music-player-mount.compact-music-player-mount {
+  top: calc(
+    var(--compact-surface-top, 0px) + var(--compact-surface-height, 58px) + var(--compact-stack-glass-extra, 0px) + 12px
+      + var(--compact-tool-hang-below-reserve, 0px) + var(--compact-choice-below-reserve, 0px)
+  );
+  bottom: auto;
+}
+
+:root[data-compact-music-side="below"] .app-shell:has(> .compact-music-player-mount:not(:empty)) .compact-export-history-anchor.compact-export-history-anchor {
+  --compact-stack-offset: calc(
+    var(--compact-tool-hang-below-reserve, 0px) + var(--compact-choice-below-reserve, 0px)
+      + var(--compact-music-player-reserved-block-size, 88px) + var(--compact-music-player-history-gap, 14px)
+  );
+}
+
 /* 上沿贴着条：第一条消息从上面排起，不再压到最底下；拖上沿改高度在这里是反的，先收起 */
 :root[data-compact-stack-side="below"] .compact-export-history-scroll-content > .compact-export-history-message:first-child {
   margin-top: 0;

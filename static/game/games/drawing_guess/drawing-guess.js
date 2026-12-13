@@ -234,6 +234,7 @@
     modelViewSettings: [],
     modelDrag: null,
     sideSplitRatio: 0.64,
+    sideSplitShown: 0,
     sideResize: null,
     avatarController: null,
     avatarMountPromise: null,
@@ -697,7 +698,8 @@
     return { model: SIDE_MODEL_LOW_MIN_HEIGHT, chat: SIDE_CHAT_LOW_MIN_HEIGHT };
   }
 
-  function applySideSplitRatio(ratio, shouldSave) {
+  // keepWanted：窗口变矮被夹住时只改显示，记着的还是用户要的比例，窗口变高就恢复
+  function applySideSplitRatio(ratio, shouldSave, keepWanted) {
     if (!els.sidePane) return;
     var rect = els.sidePane.getBoundingClientRect();
     var divider = els.sideResizer ? Math.max(8, Math.round(els.sideResizer.getBoundingClientRect().height || SIDE_RESIZER_HEIGHT)) : SIDE_RESIZER_HEIGHT;
@@ -706,7 +708,8 @@
     var minModelRatio = Math.min(1, mins.model / available);
     var maxModelRatio = Math.max(minModelRatio, (available - mins.chat) / available);
     var normalized = clampNumber(ratio, minModelRatio, maxModelRatio, SIDE_SPLIT_DEFAULT_RATIO);
-    state.sideSplitRatio = normalized;
+    if (!keepWanted) state.sideSplitRatio = normalized;
+    state.sideSplitShown = normalized;
     var minModelHeight = Math.min(mins.model, available);
     var maxModelHeight = Math.max(minModelHeight, available - mins.chat);
     var modelHeight = Math.round(available * normalized);
@@ -724,7 +727,7 @@
   }
 
   function loadSideSplitRatio() {
-    applySideSplitRatio(state.sideSplitRatio, false);
+    applySideSplitRatio(state.sideSplitRatio, false, true);
   }
 
   function beginSideResize(event) {
@@ -745,6 +748,7 @@
   function moveSideResize(event) {
     if (!state.sideResize || state.sideResize.pointerId !== event.pointerId) return;
     event.preventDefault();
+    state.sideResize.moved = true;
     var modelHeight = event.clientY - state.sideResize.top;
     applySideSplitRatio(modelHeight / state.sideResize.available, false);
   }
@@ -752,10 +756,11 @@
   function endSideResize(event) {
     if (!state.sideResize || state.sideResize.pointerId !== event.pointerId) return;
     event.preventDefault();
+    var moved = state.sideResize.moved === true;
     state.sideResize = null;
     if (els.sidePane) els.sidePane.classList.remove('is-resizing');
     try { els.sideResizer.releasePointerCapture(event.pointerId); } catch (_) {}
-    applySideSplitRatio(state.sideSplitRatio, true);
+    applySideSplitRatio(state.sideSplitRatio, moved, !moved);
   }
 
   function handleSideResizeKey(event) {
@@ -764,7 +769,7 @@
     if (event.key === 'ArrowDown') delta = 0.03;
     if (!delta) return;
     event.preventDefault();
-    applySideSplitRatio(state.sideSplitRatio + delta, true);
+    applySideSplitRatio((state.sideSplitShown || state.sideSplitRatio) + delta, true);
   }
 
   function handleModelWheel(event) {
@@ -5457,7 +5462,7 @@
     });
     window.addEventListener('resize', function () {
       requestAnimationFrame(function () {
-        applySideSplitRatio(state.sideSplitRatio, false);
+        applySideSplitRatio(state.sideSplitRatio, false, true);
       });
     });
     window.addEventListener('pageshow', function (event) {

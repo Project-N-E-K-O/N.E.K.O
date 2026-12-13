@@ -1,9 +1,11 @@
 import { useCallback, useEffect, useRef, type RefObject } from 'react';
-import { chooseCompactStackSide } from './compactSurfaceLayout';
+import { chooseCompactStackSide, COMPACT_STACK_HYSTERESIS } from './compactSurfaceLayout';
 
 const EDGE_MARGIN = 12; // 离窗口边至少留多少
 const BELOW_GAP = 12; // 放在下方时离玻璃多远，和 styles.css 里那一节的 12px 一致（放在上方时的间隔在样式表的 --compact-stack-offset 里）
 const SIDE_ATTR = 'data-compact-stack-side';
+const MUSIC_SIDE_ATTR = 'data-compact-music-side';
+const MUSIC_ROOM = 100; // 音乐条在上方要占多高：离条 12 加它自己 88（styles.css 里的默认值）
 const VARS = ['--compact-stack-room', '--compact-stack-glass-extra'];
 
 // 样式表里夹在条和这些东西之间的那几样，各占多高（都写在根节点上）
@@ -18,6 +20,7 @@ function sumRootPx(root: HTMLElement, names: string[]): number {
 
 function clearStackPlacement(root: HTMLElement) {
   root.removeAttribute(SIDE_ATTR);
+  root.removeAttribute(MUSIC_SIDE_ATTR);
   VARS.forEach(name => root.style.removeProperty(name));
 }
 
@@ -37,6 +40,7 @@ export function getCompactHistoryVisibleCap(): number {
  * 贴着聊天条长出来的东西（聊天记录、导出预览、剧场记录、询问卡、推荐卡）放在条的上方还是下方、最多多高。
  * 写在根节点上，样式表照着摆（styles.css 的「条上方的东西」一节）：
  *   data-compact-stack-side        above / below
+ *   data-compact-music-side        音乐条矮，上面还放得下就留在上面；连它也放不下时才跟着到下方
  *   --compact-stack-room           那一侧还剩多高
  *   --compact-stack-glass-extra    玻璃往下多伸了多少（附件），放在下方时要让开
  * 只管网页版。桌面壳里聊天条是单独一个窗口，位置和大小由壳按屏幕算，这里什么都不写，样式走原来的。
@@ -71,12 +75,15 @@ export function useCompactStackPlacement(options: {
       });
       const next = [side === 'above' ? availableAbove : availableBelow, Math.max(0, Math.ceil(glassBottom - shellRect.bottom))];
       if (root.getAttribute(SIDE_ATTR) !== side) root.setAttribute(SIDE_ATTR, side);
+      const musicNeeds = MUSIC_ROOM + (root.getAttribute(MUSIC_SIDE_ATTR) === 'below' ? COMPACT_STACK_HYSTERESIS : 0);
+      const musicSide = side === 'below' && availableAbove - aboveReserve < musicNeeds ? 'below' : 'above';
+      if (root.getAttribute(MUSIC_SIDE_ATTR) !== musicSide) root.setAttribute(MUSIC_SIDE_ATTR, musicSide);
       VARS.forEach((name, index) => {
         const value = `${next[index]}px`;
         if (root.style.getPropertyValue(name) !== value) root.style.setProperty(name, value);
       });
       // 能用的高度变了：聊天记录要重新钉到最新一条（不然变矮时最新那条的下半截被裁掉），宿主要重算点得到的区域
-      const signature = [side, ...next, side === 'above' ? aboveReserve : belowReserve].join(' ');
+      const signature = [side, musicSide, ...next, side === 'above' ? aboveReserve : belowReserve].join(' ');
       if (signature === last) return;
       last = signature;
       window.dispatchEvent(new CustomEvent('neko:compact-interaction-geometry-refresh'));
