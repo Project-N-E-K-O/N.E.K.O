@@ -584,6 +584,14 @@ def test_live2d_preview_ignores_stale_load_upload_and_persistent_list():
     leave = source.split("if (previousModelType === 'live2d' && type !== 'live2d'", 1)[1]
     leave = leave.split("currentModelType = type;", 1)[0]
     assert "keepEmptyItemId: true" in leave
+    assert "loaded.path" in leave
+    reload = source.split("async function reloadSelectedLive2DModelAfterModeSwitch() {", 1)[1]
+    reload = reload.split("// PNGTuber 预览世代号", 1)[0]
+    assert "ensureLive2DOptionForModel(rememberedSelection)" in reload
+    ensure = source.split("function ensureLive2DOptionForModel(model) {", 1)[1]
+    ensure = ensure.split("function createLive2DModelOption(model) {", 1)[0]
+    assert "availableModels.push" in ensure
+    assert "findLive2DModelBySelection(selection)" in ensure
     persistent_list = source.split("async function loadPersistentExpressions() {", 1)[1]
     persistent_list = persistent_list.split("// 添加常驻表情", 1)[0]
     assert "persistentExpressionDisplayName(file, workshop)" in persistent_list

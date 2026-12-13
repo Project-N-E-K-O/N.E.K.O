@@ -1543,6 +1543,35 @@ document.addEventListener('DOMContentLoaded', async () => {
         return result?.error || t('modelWorkshop.importFailed', 'Model import failed');
     }
 
+    function ensureLive2DOptionForModel(model) {
+        const selection = getLive2DModelSelection(model);
+        if (!selection || !selection.path || !modelSelect) return null;
+        // Change handling looks up availableModels. A catalog-omitted saved entry
+        // must be registered there as well as in the dropdown, or restore returns early.
+        if (!findLive2DModelBySelection(selection)) {
+            availableModels.push({
+                name: selection.name || model.name || selection.path.split('/').pop(),
+                display_name: model.display_name || selection.name,
+                path: selection.path,
+                source: selection.source || model.source,
+                item_id: selection.item_id,
+                model_workshop: model.model_workshop,
+            });
+        }
+        const existing = findLive2DOptionBySelection(selection);
+        if (existing) return existing;
+        const option = createLive2DModelOption({
+            name: selection.name || model.name || selection.path.split('/').pop(),
+            display_name: model.display_name || selection.name,
+            path: selection.path,
+            source: selection.source || model.source,
+            item_id: selection.item_id,
+            model_workshop: model.model_workshop,
+        });
+        modelSelect.appendChild(option);
+        return option;
+    }
+
     function createLive2DModelOption(model) {
         const option = document.createElement('option');
         const selection = getLive2DModelSelection(model);
@@ -1601,8 +1630,15 @@ document.addEventListener('DOMContentLoaded', async () => {
         if (currentModelType !== 'live2d' || !modelSelect) return;
 
         const rememberedSelection = readRememberedLive2DSelection();
-        const selectedOption = findLive2DOptionBySelection(rememberedSelection)
-            || Array.from(modelSelect.options).find(option => option.dataset.modelType === 'live2d');
+        let selectedOption = findLive2DOptionBySelection(rememberedSelection);
+        // Catalog listing can omit a nested saved entry when a root model exists.
+        // Restore that exact path instead of falling back to the first catalog row.
+        if (!selectedOption && rememberedSelection && rememberedSelection.path) {
+            selectedOption = ensureLive2DOptionForModel(rememberedSelection);
+        }
+        if (!selectedOption) {
+            selectedOption = Array.from(modelSelect.options).find(option => option.dataset.modelType === 'live2d');
+        }
         if (!selectedOption) return;
         selectLive2DOption(selectedOption);
 
@@ -2444,9 +2480,7 @@ document.addEventListener('DOMContentLoaded', async () => {
         }
         if (previousModelType === 'live2d' && type !== 'live2d' && currentModelInfo && currentModelInfo.type !== 'pngtuber') {
             const loaded = getLive2DModelSelection(currentModelInfo);
-            const optionSelection = getLive2DOptionSelection(modelSelect?.selectedOptions?.[0]);
-            if (loaded && !loaded.item_id && optionSelection
-                && loaded.path && loaded.path === optionSelection.path) {
+            if (loaded && !loaded.item_id && loaded.path) {
                 rememberLive2DSelection(loaded, '', { keepEmptyItemId: true });
             } else {
                 rememberSelectedLive2DModel(modelSelect?.selectedOptions?.[0]);
@@ -10976,13 +11010,16 @@ document.addEventListener('DOMContentLoaded', async () => {
                     // 设置模型选择器
                     currentModelInfo = model_info;
                     window._modelManagerLoadedFallbackModel = model_info.is_fallback === true;
-                    const selectedOption = findLive2DOptionBySelection(getLive2DModelSelection(model_info));
+                    const loadedSelection = getLive2DModelSelection(model_info);
+                    const selectedOption = ensureLive2DOptionForModel(model_info);
                     if (selectedOption) {
                         selectLive2DOption(selectedOption);
                     } else {
                         modelSelect.value = model_name;
                     }
-                    rememberLive2DSelection(getLive2DModelSelection(model_info), catgirl_name);
+                    rememberLive2DSelection(loadedSelection, catgirl_name, {
+                        keepEmptyItemId: !loadedSelection.item_id,
+                    });
 
                     // 更新按钮文字
                     if (typeof updateLive2DModelSelectButtonText === 'function') {
