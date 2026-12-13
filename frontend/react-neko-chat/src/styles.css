@@ -7351,6 +7351,16 @@ body.electron-chat-window.subtitle-web-host .compact-export-history-anchor.is-th
   );
 }
 
+/* 音量滑块平时往上弹；音乐条在下方时改成往下弹，不然压住聊天条 */
+:root[data-compact-music-side="below"] #music-player-mount.compact-music-player-mount .music-bar-volume-slider-wrapper {
+  top: 36px;
+  bottom: auto;
+}
+
+:root[data-compact-music-side="below"] #music-player-mount.compact-music-player-mount .music-bar-volume-container:not(.expanded) .music-bar-volume-slider-wrapper {
+  transform: translateX(-50%) translateY(-8px);
+}
+
 /* 上沿贴着条：第一条消息从上面排起，不再压到最底下；拖上沿改高度在这里是反的，先收起 */
 :root[data-compact-stack-side="below"] .compact-export-history-scroll-content > .compact-export-history-message:first-child {
   margin-top: 0;
