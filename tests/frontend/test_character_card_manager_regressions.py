@@ -605,17 +605,18 @@ def test_character_card_manager_open_voice_dropdown_stays_above_adjacent_rows(
 
 
 @pytest.mark.frontend
-@pytest.mark.parametrize("cleanup_warning", [False, True])
+@pytest.mark.parametrize(("cleanup_warning", "retryable"), [(False, False), (True, True), (True, False)])
 def test_character_language_reselect_pins_a_fallback_or_retries_cleanup(
     mock_page: Page,
     running_server: str,
     cleanup_warning: bool,
+    retryable: bool,
 ):
     _open_character_card_manager(mock_page, running_server)
 
     state = mock_page.evaluate(
         """
-        async cleanupWarning => {
+        async ({cleanupWarning, retryable}) => {
             const originalFetch = window.fetch.bind(window);
             const saves = [];
             const alerts = [];
@@ -638,6 +639,7 @@ def test_character_language_reselect_pins_a_fallback_or_retries_cleanup(
                             success: !failed,
                             partial_success: failed,
                             recovery_backup_cleanup_failed: failed,
+                            recovery_backup_cleanup_pending: failed && retryable,
                             recent_history_cleared: failed,
                             language: 'ja'
                         }), {
@@ -698,7 +700,7 @@ def test_character_language_reselect_pins_a_fallback_or_retries_cleanup(
                 await new Promise(resolve => setTimeout(resolve, 10));
             }
 
-            // Only a failed cleanup should enable reselecting an already saved preference.
+            // A failed scan warns too, but has no selection to retry.
             if (cleanupWarning) {
                 customSelect.querySelector('.voice-select-header').click();
                 customSelect.querySelector('.voice-select-option.selected').click();
@@ -723,7 +725,7 @@ def test_character_language_reselect_pins_a_fallback_or_retries_cleanup(
             };
         }
         """,
-        cleanup_warning,
+        {"cleanupWarning": cleanup_warning, "retryable": retryable},
     )
 
     assert state["optionValues"] == [
@@ -735,7 +737,7 @@ def test_character_language_reselect_pins_a_fallback_or_retries_cleanup(
         "saves": 0, "disabled": False,
     }
     expected = [{"language": "ja"}]
-    if cleanup_warning:
+    if retryable:
         expected.append({"language": "ja", "retry_cleanup_only": True})
     assert state["after"] == {
         "value": "ja",
