@@ -185,6 +185,35 @@ def test_a_self_hosted_voice_lives_on_its_endpoint(manager, engine, voice):
     assert characters_losing_voice(manager, before, CONFIG) == {"Local": voice}
 
 
+def test_keys_that_only_share_their_ending_are_different_accounts(manager):
+    """Voices are filed under the last eight characters of the key, so both keys list them."""
+    _set_voices(manager, CLONE_VOICES)
+    changed = {**CONFIG, "assistApiKeyMinimax": "someone-else-00000001"}
+
+    assert characters_losing_voice(manager, CONFIG, changed) == {"Mini": "minimax-mine"}
+
+
+def test_a_probed_regional_address_is_not_a_change_of_account(manager):
+    """Every save probes it again; an imported voice must not be unbound because a line flipped."""
+    from utils.voice_management.providers import get_adapter
+
+    before = {**CONFIG, "assistApiKeyQwenIntl": "intl-key-00000001"}
+    manager.save_json_config("core_config.json", before)
+    scope = get_adapter("cosyvoice_intl").resolve_runtime(manager).scope_id
+    ref, _, _ = manager.import_remote_voice(scope, "cosyvoice_intl", "remote-id", {"prefix": "Voice"})
+    _set_voices(manager, {"Imported": ref})
+    flipped = {**before, "resolvedProviderUrls": {
+        "assist:qwen_intl": "https://dashscope-us.aliyuncs.com/compatible-mode/v1",
+    }}
+    manager.save_json_config("core_config.json", flipped)
+    assert manager.get_imported_voice(ref) is None, "the flip has to matter for this test to mean anything"
+
+    assert characters_losing_voice(manager, before, flipped) == {}
+    assert characters_losing_voice(
+        manager, before, {**flipped, "assistApiKeyQwenIntl": "another-account"},
+    ) == {"Imported": ref}
+
+
 @pytest.mark.parametrize("engine,voice,moved", [
     ({"ttsModelProvider": "qwen_token_plan", "assistApiKeyQwenTokenPlan": "tp-key"}, "Cherry", {}),
     ({"enableCustomApi": True, "ttsModelProvider": "custom", "ttsModelId": "tts-1", "ttsVoiceId": "alloy",

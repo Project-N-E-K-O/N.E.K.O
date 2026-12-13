@@ -63,6 +63,16 @@ class _Speakers:
         self._realtime_url = realtime.get("base_url") or ""
         self._voices = self._view.get_voices_for_current_api()
 
+    def _account_key(self, provider: str) -> str:
+        """The key a cloned voice of ``provider`` is spoken with.
+
+        Being listed is not enough to tell accounts apart: most voice libraries are
+        filed under the last eight characters of the key only.
+        """
+        if provider.startswith("cosyvoice"):
+            return self._view.get_cosyvoice_clone_runtime(provider).get("api_key") or ""
+        return self._view.get_tts_api_key(provider) or ""
+
     def speaker_of(self, voice_id: str) -> tuple | None:
         """Comparable identity of the speaker; None when the session sets this voice aside."""
         from utils.tts import provider_registry
@@ -93,12 +103,10 @@ class _Speakers:
             has_custom_voice=not native and not free_preset,
             voice_meta_loader=lambda: metadata,
         ))
-        # A cloned voice is only listed while the key it was registered with is configured,
-        # so its presence already stands for the account.
         clone_of = str(metadata.get("provider") or "") if isinstance(metadata, dict) else ""
         owner = provider.key if provider is not None else "core"
         if clone_of:
-            return (owner, clone_of)
+            return (owner, clone_of, self._account_key(clone_of))
         if provider is None:
             return (owner, "", self._core_api_type)
         if provider.kind != "local":
@@ -145,7 +153,12 @@ def characters_losing_voice(
         return {}
 
     old = _Speakers(manager, old_document)
-    new = _Speakers(manager, new_document)
+    # Which regional address answers is probed again on every save, after the page has asked
+    # this. It is not something the user changed, and it may flip back on the next save, so
+    # both sides are judged on the address in use now.
+    new = _Speakers(manager, {
+        **new_document, "resolvedProviderUrls": old_document.get("resolvedProviderUrls") or {},
+    })
     lost: dict[str, str] = {}
     for name, voice_id in voices.items():
         before, after = old.speaker_of(voice_id), new.speaker_of(voice_id)
