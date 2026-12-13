@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 from contextlib import AsyncExitStack, asynccontextmanager
 from unittest.mock import AsyncMock, patch
 
@@ -28,8 +29,28 @@ def _turn(user_text, reply_text):
     return [_user(user_text), _reply(reply_text), {"type": "system", "data": "turn end"}]
 
 
+# replace_blank can remove spaces next to a localized weekday or reply.
+_REPLY_STAMP = re.compile(r"^\[\d{8} ?[^\[\]\s\d]+ ?(?:[01]\d|2[0-3]):[0-5]\d\] ?")
+
+
 def _texts(payload):
-    return [m["content"][0]["text"].split("]", 1)[-1].lstrip() for m in payload]
+    texts = []
+    for message in payload:
+        text = message["content"][0]["text"]
+        texts.append(_REPLY_STAMP.sub("", text) if message["role"] == "assistant" else text)
+    return texts
+
+
+def test_payload_texts_only_strip_leading_assistant_timestamps():
+    stamp = "[20261213 Sun 09:13] "
+    payload = [
+        {"role": "user", "content": [{"text": "hello]world"}]},
+        {"role": "assistant", "content": [{"text": stamp + "[note]answer"}]},
+        {"role": "user", "metadata": {"source": "avatar_interaction"}, "content": [{"text": stamp + "摸头"}]},
+        {"role": "assistant", "content": [{"text": "[20261213周日09:13]喵"}]},
+        {"role": "assistant", "content": [{"text": "[note]  unstamped"}]},
+    ]
+    assert _texts(payload) == ["hello]world", "[note]answer", stamp + "摸头", "喵", "[note]  unstamped"]
 
 
 async def _until(predicate, timeout=1.0):
