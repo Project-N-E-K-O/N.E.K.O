@@ -6292,6 +6292,12 @@
         const count = recentConversation().filter(function (msg) { return !msg.theater; }).length;
         label.textContent = translate('memory.recentLineCount', '对话 {{count}} 句', { count: count });
         tools.hidden = recentState !== 'ready' || (!count && !memoryHasUnsavedChanges);
+        const clear = document.getElementById('clear-memory-btn');
+        // 一句都没有了就没得清。刚点完它焦点还在上面：交给聊天，不掉到页面上
+        if (!count && document.activeElement === clear) {
+            document.getElementById('memory-chat-edit').focus({ preventScroll: true });
+        }
+        clear.disabled = !count;
     }
 
     // ── 滚动 ──

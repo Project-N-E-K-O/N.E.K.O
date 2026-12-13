@@ -7036,7 +7036,7 @@ def test_memory_browser_pagehide_commits_pending_row_exit_for_bfcache_restore(
         "rowCount": 0,
         "pendingRows": 0,
         "pointerBlockedRows": 0,
-        "clearDisabled": False,
+        "clearDisabled": True,  # nothing is left to clear
     }
 
 
@@ -8905,6 +8905,9 @@ def test_memory_browser_keeps_theater_capsule_read_only_on_save(
     mock_page.locator("#clear-memory-btn").click()
     expect(mock_page.locator("#memory-chat-edit .chat-item")).to_have_count(1, timeout=3000)
     expect(theater_row).to_have_count(1)
+    # no line left to clear: the button goes out, and the focus it had goes to the chat
+    expect(mock_page.locator("#clear-memory-btn")).to_be_disabled()
+    expect(mock_page.locator("#memory-chat-edit")).to_be_focused()
     mock_page.locator("#save-memory-btn").click()
 
     deadline = time.monotonic() + 10.0
