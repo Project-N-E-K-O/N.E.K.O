@@ -1340,6 +1340,49 @@ def test_any_text_cut_off_by_an_ellipsis_scrolls_while_its_row_is_hovered(page: 
 
 
 @pytest.mark.frontend
+def test_hover_scroll_follows_the_text_and_lets_go_of_the_element_afterwards(page: Page) -> None:
+    _install(page)
+    page.evaluate(
+        """() => {
+            const cut = 'width:160px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font:13px/1.35 sans-serif;';
+            document.getElementById('host').innerHTML = `
+                <div id="path" style="${cut}direction:rtl">C:/projects/a-rather-long-folder/plugin</div>
+                <div id="grow" style="${cut}">A name that is clearly too long for this box</div>`;
+            window.__scrolls = 0;
+            window.addEventListener('scroll', () => { window.__scrolls += 1; }, true);
+        }"""
+    )
+    at = "(id) => { const el = document.getElementById(id); return [el.scrollLeft, el.scrollWidth - el.clientWidth]; }"
+    # A path laid out right to left keeps its end in view: what is hidden is on the left.
+    page.hover("#path")
+    page.wait_for_timeout(500)
+    assert page.evaluate(at, "path")[0] < -10
+    # The text grows a little after the scroll has come to rest: the new end comes into view too.
+    page.hover("#grow")
+    page.wait_for_timeout(2200)
+    rested, overflow = page.evaluate(at, "grow")
+    assert overflow > 30 and abs(rested - overflow) <= 1
+    page.evaluate("() => { document.getElementById('grow').textContent += ' ...'; }")
+    page.wait_for_timeout(600)
+    grown, overflow_after = page.evaluate(at, "grow")
+    assert overflow + 3 < overflow_after < overflow + 28
+    assert abs(grown - overflow_after) <= 1
+    # Once the pointer has left, the same element may become a real scroller: the page hears about it again.
+    page.mouse.move(2, 2)
+    page.wait_for_timeout(200)
+    assert page.evaluate("() => window.__scrolls") == 0
+    page.evaluate(
+        """() => {
+            const el = document.getElementById('grow');
+            el.style.cssText = 'width:60px;height:20px;overflow-y:auto';
+            el.scrollTop = 20;
+        }"""
+    )
+    page.wait_for_timeout(100)
+    assert page.evaluate("() => window.__scrolls") > 0
+
+
+@pytest.mark.frontend
 def test_marquee_text_is_never_a_scroll_container_even_when_the_caller_sets_overflow_hidden(page: Page) -> None:
     # The voice panel builds its sub-label with an inline overflow: hidden. A scroll container whose
     # text only changes text-indent is not repainted by Chrome until its scrollable range changes, so

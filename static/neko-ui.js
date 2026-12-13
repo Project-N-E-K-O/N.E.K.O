@@ -2151,7 +2151,7 @@
     const HOVER_SCROLL_SKIP = 'input, textarea, select, [contenteditable="true"], .nk-marquee, [data-neko-marquee], .is-marquee, '
         + '.composer-galgame-option, .el-tooltip';
     const hoverScroll = { host: null, timer: 0, items: [], watch: null };
-    const hoverScrollOurs = typeof WeakSet === 'function' ? new WeakSet() : null;   // 我们挪过滚动位置的那些
+    const hoverScrollOurs = new WeakMap();   // 正在被我们挪滚动位置的元素 → 哪一次；它们的 scroll 事件不往外传
 
     function marqueeDuration(distance) {
         const ms = Math.ceil((distance / MARQUEE_PIXELS_PER_SECOND) * 1000);
@@ -2201,16 +2201,28 @@
     // 它会发 scroll 事件，而有的下拉一收到滚动就自己收起，所以在最外层拦掉（installHoverScroll）。
     function hoverScrollSlide(item) {
         const el = item.el;
-        const from = performance.now();
+        const sign = getComputedStyle(el).direction === 'rtl' ? -1 : 1;   // 从右往左排的（想露出末尾的路径），藏着的在左边，滚动位置是负的
+        const speed = item.distance / item.duration;
+        let at = 0;
+        let last = 0;
         let frame = 0;
         const step = (now) => {
-            const part = Math.min(Math.max((now - from) / item.duration, 0), 1);
-            el.scrollLeft = item.distance * part;
-            if (part < 1) frame = requestAnimationFrame(step);
+            at = Math.min(at + Math.max(now - last, 0) * speed, item.distance);
+            last = now;
+            el.scrollLeft = sign * at;
+            frame = at < item.distance ? requestAnimationFrame(step) : 0;
         };
-        hoverScrollOurs.add(el);
-        frame = requestAnimationFrame(step);
-        item.undo.push(() => { cancelAnimationFrame(frame); el.scrollLeft = 0; });
+        const go = () => { last = performance.now(); frame = requestAnimationFrame(step); };
+        hoverScrollOurs.set(el, item);
+        go();
+        // 字长了一点：接着往后滚，已经停住的再动起来
+        item.retarget = (distance) => { item.distance = distance; if (!frame) go(); };
+        item.undo.push(() => {
+            cancelAnimationFrame(frame);
+            el.scrollLeft = 0;
+            // 回到开头的这一下也会发事件，要等下一帧才发，等它过去再放开：这个元素以后可能真的要滚（状态文字报错时变成多行）
+            requestAnimationFrame(() => requestAnimationFrame(() => { if (hoverScrollOurs.get(el) === item) hoverScrollOurs.delete(el); }));
+        });
     }
 
     // overflow-x: clip 的不是滚动容器，只能和 attachMarquee 一样动 text-indent。缩进会让这段字的固有宽度变小，
@@ -2233,6 +2245,7 @@
 
     function hoverScrollRun(item) {
         const clip = getComputedStyle(item.el).overflowX === 'clip';
+        item.distance = item.el.scrollWidth - item.el.clientWidth;   // 停着等的那一会儿字可能变过
         hoverScrollStyle(item, item.el, { 'text-overflow': 'clip' });
         if (clip) hoverScrollIndent(item); else hoverScrollSlide(item);
     }
@@ -2274,9 +2287,10 @@
         // 滚着的时候字换了（状态、进度）：按新的重来，不然短下来的字会停在框外面。只是跳个秒数、长短没怎么变的接着滚
         if (typeof MutationObserver === 'function') {
             hoverScroll.watch = new MutationObserver(() => {
-                const same = hoverScroll.items.every((item) => item.el.isConnected
-                    && Math.abs(item.el.scrollWidth - item.el.clientWidth - item.distance) < MARQUEE_END_PADDING);
+                const now = hoverScroll.items.map((item) => (item.el.isConnected ? item.el.scrollWidth - item.el.clientWidth : NaN));
+                const same = hoverScroll.items.every((item, index) => Math.abs(now[index] - item.distance) < MARQUEE_END_PADDING);
                 if (!same) hoverScrollEnter(host.isConnected ? host : null);
+                else hoverScroll.items.forEach((item, index) => { if (item.retarget) item.retarget(now[index]); });
             });
             hoverScroll.items.forEach((item) => hoverScroll.watch.observe(item.el, { childList: true, characterData: true, subtree: true }));
         }
@@ -2285,7 +2299,7 @@
 
     function installHoverScroll() {
         if (typeof document === 'undefined' || typeof document.addEventListener !== 'function' || typeof window.addEventListener !== 'function') return;
-        if (!hoverScrollOurs || typeof Element !== 'function' || typeof Element.prototype.animate !== 'function') return;
+        if (typeof Element !== 'function' || typeof Element.prototype.animate !== 'function') return;
         ['scroll', 'scrollend'].forEach((type) => window.addEventListener(type, (event) => {
             if (hoverScrollOurs.has(event.target)) event.stopImmediatePropagation();
         }, true));
