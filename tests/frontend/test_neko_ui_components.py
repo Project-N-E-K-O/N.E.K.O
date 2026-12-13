@@ -1397,6 +1397,7 @@ def test_hover_scroll_survives_a_blur_elsewhere_and_a_ticking_number(page: Page)
                 <button id="row" style="display:block;width:180px"><div class="name" style="${cut}overflow:hidden">A name that is clearly too long for this box</div></button>
                 <button id="other">Other</button>
                 <div id="clip" class="name" style="${cut}overflow-x:clip;overflow-y:visible">Copying the model files, 10% done, please wait</div>`;
+            window.__row = document.getElementById('row').outerHTML;
         }"""
     )
     row = "() => document.querySelector('#row .name').scrollLeft"
@@ -1408,6 +1409,17 @@ def test_hover_scroll_survives_a_blur_elsewhere_and_a_ticking_number(page: Page)
     page.evaluate("() => document.getElementById('field').blur()")
     page.wait_for_timeout(200)
     assert page.evaluate(row) > before > 0
+    # The page renders the row anew under a pointer that does not move: the new one scrolls.
+    page.evaluate("() => { document.getElementById('row').outerHTML = window.__row; }")
+    page.wait_for_timeout(600)
+    assert page.evaluate(row) > 0
+    # Dragged off the row with the button down: it goes back to its start, and the rows passed over stay still.
+    page.mouse.down()
+    page.hover("#clip")
+    page.wait_for_timeout(400)
+    assert page.evaluate(row) == 0
+    assert page.evaluate("() => parseFloat(getComputedStyle(document.getElementById('clip')).textIndent)") == 0
+    page.mouse.up()
     # A row scrolled by the keyboard stops when the focus moves on.
     page.mouse.move(2, 2)
     page.focus("#field")

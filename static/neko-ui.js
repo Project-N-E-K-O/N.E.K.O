@@ -2132,7 +2132,7 @@
     // ── 悬停滚动 ────────────────────────────────────────────
     // 一行放不下、被省略号截断的字：鼠标移到它所在的那一行上（或者用键盘聚焦到那一行），就滚动着把后半截露出来，移开回到开头。
     // 加载了样式库的页面自动生效，不用每处各接一遍：整页只在文档上听一次指针，凡是写了
-    // text-overflow: ellipsis、又真的放不下的字都算。自己已经会滚、或者另有提示框的不管（HOVER_SCROLL_SKIP）。
+    // text-overflow: ellipsis、又真的放不下的字都算。自己已经会滚的、表格里带 show-overflow-tooltip 的不管（HOVER_SCROLL_SKIP）。
     // 喵能力控制台也跑这一段（和浮动滚动条一起切过去的），所以这里只用浏览器自己的东西和本节、上一节的函数。
     // attachMarquee 的速度也用下面这组数。
     const MARQUEE_MIN_DISTANCE = 6;
@@ -2192,7 +2192,10 @@
         Object.keys(values).forEach((name) => {
             const value = el.style.getPropertyValue(name);
             const priority = el.style.getPropertyPriority(name);
-            item.undo.push(() => { if (value) el.style.setProperty(name, value, priority); else el.style.removeProperty(name); });
+            item.undo.push(() => {
+                if (el.style.getPropertyPriority(name) !== 'important') return;   // 我们写的都带 important；不带了就是页面自己改过，别拿旧的盖掉
+                if (value) el.style.setProperty(name, value, priority); else el.style.removeProperty(name);
+            });
             el.style.setProperty(name, values[name], 'important');
         });
     }
@@ -2329,7 +2332,9 @@
             else if (!byFocus) hoverScroll.byFocus = false;   // 键盘聚焦的那行，指针也移上来了：以后按指针算
         };
         document.addEventListener('pointerover', (event) => {
-            if (event.pointerType !== 'touch' && !event.buttons) follow(event.target, false);   // 按着键是在拖东西
+            if (event.pointerType === 'touch') return;
+            if (!event.buttons) follow(event.target, false);
+            else if (hoverScroll.host && !hoverScroll.host.contains(event.target)) hoverScrollLeave();   // 按着键是在拖东西：拖出这一行就停，路过的不滚
         }, listen);
         document.addEventListener('pointerout', (event) => {
             if (!event.relatedTarget) hoverScrollLeave();   // 指针离开了页面
