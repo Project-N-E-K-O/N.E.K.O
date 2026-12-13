@@ -709,6 +709,7 @@
     // 开在下面；下面放不下而上面更宽裕就开在上面。高度不超过那一边剩下的，超出的自己滚。
     // 先让 menu 显示出来（display / 类名），再调；收起时调返回的函数。
     // options：maxHeight 平时最高多少（默认 240）；gap 离按钮多远（默认 6）；width 'anchor'（默认，和按钮一样宽）或 'own'；
+    //          align 'start'（默认，左边对齐按钮）或 'end'（右边对齐）；
     //          onLost() 按钮滚出视野、被别的东西盖住时调，这时该把它收起。
     // 浏览器没有 popover 时什么都不做，走原来的样式。
     // 记长属性，不记 inset、margin 这些简写：页面只写了 margin-left 时，简写读出来是空的，收起后就还不回去
@@ -744,12 +745,16 @@
             const up = below < wanted && above > below;
             menu.style.maxHeight = Math.max(0, Math.min(limit, up ? above : below)) + 'px';
             menu.scrollTop = scrolled;
-            menu.style.left = Math.max(edge, Math.min(rect.left, window.innerWidth - menu.offsetWidth - edge)) + 'px';
+            const left = opts.align === 'end' ? rect.right - menu.offsetWidth : rect.left;
+            menu.style.left = Math.max(edge, Math.min(left, window.innerWidth - menu.offsetWidth - edge)) + 'px';
             menu.style.top = (up ? rect.top - gap - menu.offsetHeight : rect.bottom + gap) + 'px';
         };
         const anchorInSight = () => {
             const rect = anchor.getBoundingClientRect();
-            return anchor.contains(document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2));
+            const x = rect.left + rect.width / 2, y = rect.top + rect.height / 2;
+            // 按钮暂时不接鼠标（新手引导会禁点）时按点找不到它：只看还在不在窗口里
+            if (getComputedStyle(anchor).pointerEvents === 'none') return x > 0 && y > 0 && x < window.innerWidth && y < window.innerHeight;
+            return anchor.contains(document.elementFromPoint(x, y));
         };
         const onMove = (event) => {
             if (event.type === 'scroll' && event.target instanceof Node && menu.contains(event.target)) return;
@@ -757,7 +762,7 @@
             if (menu.isConnected) place();
             if ((!menu.isConnected || !anchorInSight()) && typeof opts.onLost === 'function') opts.onLost();
         };
-        // 按钮自己变高（多选选中的标签折行）也跟着挪；整块被页面拿掉了就自己收干净，不留监听
+        // 按钮自己变高（多选选中的标签折行）、菜单的内容重建后高度变了，都重新摆；整块被页面拿掉了就自己收干净，不留监听
         const watcher = typeof ResizeObserver !== 'function' ? null : new ResizeObserver(() => {
             if (menu.isConnected && anchor.isConnected) { place(); return; }
             stop();
@@ -780,7 +785,7 @@
         place();
         window.addEventListener('scroll', onMove, true);
         window.addEventListener('resize', onMove);
-        if (watcher) watcher.observe(anchor);
+        if (watcher) { watcher.observe(anchor); watcher.observe(menu); }
         return stop;
     }
 

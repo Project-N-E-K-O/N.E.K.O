@@ -3329,6 +3329,9 @@ def test_a_page_menu_floats_out_of_the_panel_that_clips_it_and_leaves_no_trace(p
             panel.scrollTop = 120; await frame();
             button.style.height = '70px'; await frame(); places.push(read());   // the chosen tags wrap onto more lines
             button.style.height = '30px'; await frame();
+            const items = menu.innerHTML;   // rebuilt while it stands above its button: shorter, then taller again
+            menu.innerHTML = '<p style="margin:0;height:30px">item</p>'; await frame();
+            menu.innerHTML = items; await frame(); places.push(read());
             menu.scrollTop = 1e6; await frame();
             const last = menu.lastElementChild.getBoundingClientRect();
             const reached = menu.contains(document.elementFromPoint(last.left + 20, last.top + 15)) && lost === 0;
@@ -3344,4 +3347,4 @@ def test_a_page_menu_floats_out_of_the_panel_that_clips_it_and_leaves_no_trace(p
         }"""
     )
     fine = {"inside": True, "width": True, "clear": True}
-    assert seen == {"places": [fine] * 4, "reached": True, "lost": True, "restored": True, "popover": False, "gone": 1}
+    assert seen == {"places": [fine] * 5, "reached": True, "lost": True, "restored": True, "popover": False, "gone": 1}

@@ -175,8 +175,9 @@ export function AvatarToolPresetPicker({
   onApply,
 }: AvatarToolPresetPickerProps) {
   const menuRef = useRef<HTMLDivElement>(null);
-  const onCloseRef = useRef(onClose);
-  onCloseRef.current = onClose;
+  // 按钮滚没了只收菜单，不还焦点：还了焦点浏览器会把页面滚回按钮那里，用户刚滚的就白滚了
+  const onLostRef = useRef(onBlurAway);
+  onLostRef.current = onBlurAway;
   // 画布会裁切：菜单画到最上层，按按钮上下剩的高度封顶（样式库的 NekoUI.floatMenu；没加载时走样式表里的摆法）
   useLayoutEffect(() => {
     if (!open || !menuRef.current || !triggerRef.current) return undefined;
@@ -187,9 +188,10 @@ export function AvatarToolPresetPicker({
       maxHeight: 520,
       gap: 8,
       width: 'own',
-      onLost: () => onCloseRef.current(),
+      align,
+      onLost: () => onLostRef.current(),
     });
-  }, [open, triggerRef]);
+  }, [align, open, triggerRef]);
 
   return (
     <div
