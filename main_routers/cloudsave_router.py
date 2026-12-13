@@ -58,6 +58,7 @@ from utils.cloudsave_runtime import (
     restore_cloudsave_operation_backup,
     rollback_cloudsave_character_import_registry,
 )
+from utils.steam_cloud_bundle import catch_up_remote_snapshot
 
 
 logger = logging.getLogger(__name__)
@@ -465,6 +466,22 @@ async def get_cloudsave_character_detail(name: str):
     return await _enrich_cloudsave_payload_with_workshop_status(detail)
 
 
+def _export_character_onto_latest_snapshot(
+    config_manager, name: str, *, overwrite: bool, allow_bulk_delete: bool
+) -> dict:
+    """Stage one character for upload (blocking; may wait for Steam)."""
+    if catch_up_remote_snapshot(config_manager, steamworks=ensure_steamworks()):
+        # The user confirmed overwriting what the old snapshot showed. If the
+        # fresh one has this character too, let them look at it first.
+        overwrite = False
+    return export_cloudsave_character_unit(
+        config_manager,
+        name,
+        overwrite=overwrite,
+        allow_bulk_delete=allow_bulk_delete,
+    )
+
+
 @router.post("/character/{name}/upload")
 async def post_cloudsave_character_upload(name: str, request: Request):
     config_manager = get_config_manager()
@@ -509,7 +526,7 @@ async def post_cloudsave_character_upload(name: str, request: Request):
 
     try:
         result, export_cancelled = await _await_thread_call_to_completion(
-            export_cloudsave_character_unit,
+            _export_character_onto_latest_snapshot,
             config_manager,
             name,
             overwrite=overwrite,

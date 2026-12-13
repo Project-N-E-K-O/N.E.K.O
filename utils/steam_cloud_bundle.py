@@ -33,9 +33,12 @@ from uuid import uuid4
 
 from utils.cloudsave_runtime import (
     CloudsaveDeadlineExceeded,
+    ROOT_MODE_BOOTSTRAP_IMPORTING,
     assert_deadline_not_exceeded,
     atomic_copy_file,
+    cloud_apply_fence,
     create_staging_workspace,
+    is_cloudsave_disabled,
     load_cloudsave_manifest,
     load_json_if_exists,
 )
@@ -165,8 +168,8 @@ def _local_cloudsave_snapshot_is_newer_or_equal(config_manager, remote_manifest_
     return local_exported_at >= remote_exported_at
 
 
-# Remote snapshot each local cloudsave directory was last reconciled with by a
-# completed download check in this process.
+# Remote snapshot each local cloudsave directory was last reconciled with in this
+# process, by a completed download check or by its own upload.
 _reconciled_remote_fingerprints: dict[str, str] = {}
 
 
@@ -630,6 +633,16 @@ def download_cloudsave_bundle_from_steam(
                 "reason": "already_synced",
                 "meta": meta_payload,
             }
+        if remote_fingerprint and remote_fingerprint == _reconciled_remote_fingerprints.get(
+            str(config_manager.cloudsave_dir)
+        ):
+            # Local changes since then build on this remote, whatever the clocks say.
+            return {
+                "success": True,
+                "action": "skipped",
+                "reason": "already_reconciled",
+                "meta": meta_payload,
+            }
         if isinstance(meta_payload, dict) and _local_cloudsave_snapshot_is_newer_or_equal(config_manager, meta_payload):
             _reconciled_remote_fingerprints[str(config_manager.cloudsave_dir)] = remote_fingerprint
             return {
@@ -667,6 +680,29 @@ def download_cloudsave_bundle_from_steam(
             "meta": meta_payload,
             "result": apply_result,
         }
+
+
+def catch_up_remote_snapshot(config_manager, *, steamworks) -> bool:
+    """Run the download check before staging a local export; return whether it replaced the snapshot.
+
+    An export stamps the whole snapshot with the current time. If Steam was not
+    ready for the startup download, that would make a stale snapshot look newer
+    than a remote one nobody has seen, and the next upload would replace it.
+    Without Steam, or if the check fails, the export goes ahead as before.
+    """
+    if steamworks is None or is_cloudsave_disabled():
+        return False
+    with cloud_apply_fence(
+        config_manager,
+        mode=ROOT_MODE_BOOTSTRAP_IMPORTING,
+        reason="remote_snapshot_catch_up",
+    ):
+        try:
+            result = download_cloudsave_bundle_from_steam(config_manager, steamworks=steamworks)
+        except Exception as exc:
+            logger.warning("steam_cloud_bundle: remote check before a local export failed: %s", exc)
+            return False
+    return result.get("action") == "downloaded"
 
 
 def upload_cloudsave_bundle_to_steam(
@@ -783,6 +819,9 @@ def upload_cloudsave_bundle_to_steam(
                         end_batch()
                     except Exception as exc:
                         logger.warning("steam_cloud_bundle: failed to end remote write batch: %s", exc)
+            _reconciled_remote_fingerprints[str(config_manager.cloudsave_dir)] = bundle_payload["meta"][
+                "manifest_fingerprint"
+            ]
             return {
                 "success": True,
                 "action": "uploaded",

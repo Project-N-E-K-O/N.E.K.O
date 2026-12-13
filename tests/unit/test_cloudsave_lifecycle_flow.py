@@ -389,6 +389,110 @@ def test_edit_based_on_the_downloaded_snapshot_uploads_despite_a_fast_remote_clo
 
 
 @contextlib.contextmanager
+def _steam_remote(storage):
+    """The in-memory Steam remote, with no download check done yet in this run."""
+    with patch("utils.steam_cloud_bundle.is_source_launch", return_value=True), patch(
+        "utils.steam_cloud_bundle.sys.platform",
+        "win32",
+    ), patch("utils.steam_cloud_bundle.steam_cloud_bundle_bridge", _build_in_memory_steam_bridge(storage)), patch.dict(
+        "utils.steam_cloud_bundle._reconciled_remote_fingerprints", clear=True
+    ) as reconciled:
+        yield reconciled
+
+
+def _snapshot_character_names(config_manager) -> set[str]:
+    profiles = json.loads((config_manager.cloudsave_profiles_dir / "character_collection.json").read_text(encoding="utf-8"))
+    return set(profiles["猫娘"])
+
+
+@pytest.mark.unit
+def test_manual_upload_after_a_missed_startup_download_keeps_the_other_devices_characters():
+    """Steam answered only after startup; then the user uploads one character and quits."""
+    from main_routers import cloudsave_router
+
+    with TemporaryDirectory() as td:
+        device_a = _make_config_manager(Path(td) / "device_a")
+        device_b = _make_config_manager(Path(td) / "device_b")
+        remote_storage: dict[str, bytes] = {}
+        for device in (device_a, device_b):
+            bootstrap_local_cloudsave_environment(device)
+        with _steam_remote(remote_storage) as reconciled:
+            _write_runtime_state(device_b, character_name="设备B角色", recent_message="B 的旧快照")
+            export_cloudsave_character_unit(device_b, "设备B角色")
+            _write_runtime_state(device_a, character_name="设备A角色", recent_message="A 的新存档")
+            export_cloudsave_character_unit(device_a, "设备A角色")
+            assert upload_cloudsave_bundle_to_steam(device_a)["action"] == "uploaded"
+            reconciled.clear()
+
+            with patch.object(cloudsave_router, "ensure_steamworks", return_value=object()):
+                _write_runtime_state(device_b, character_name="设备B新角色", recent_message="B 的新内容")
+                cloudsave_router._export_character_onto_latest_snapshot(
+                    device_b, "设备B新角色", overwrite=False, allow_bulk_delete=False
+                )
+            assert upload_cloudsave_bundle_to_steam(device_b)["action"] == "uploaded"
+
+            # What a third device would receive.
+            device_c = _make_config_manager(Path(td) / "device_c")
+            bootstrap_local_cloudsave_environment(device_c)
+            assert download_cloudsave_bundle_from_steam(device_c)["action"] == "downloaded"
+        assert _snapshot_character_names(device_c) == {"设备A角色", "设备B新角色"}
+
+
+@pytest.mark.unit
+def test_manual_overwrite_needs_a_new_confirmation_when_the_snapshot_was_just_replaced():
+    from main_routers import cloudsave_router
+    from utils.cloudsave_runtime import CloudsaveOperationError
+
+    def _upload(device):
+        return cloudsave_router._export_character_onto_latest_snapshot(
+            device, "共享角色", overwrite=True, allow_bulk_delete=False
+        )
+
+    with TemporaryDirectory() as td:
+        device_a = _make_config_manager(Path(td) / "device_a")
+        device_b = _make_config_manager(Path(td) / "device_b")
+        for device in (device_a, device_b):
+            bootstrap_local_cloudsave_environment(device)
+        with _steam_remote({}) as reconciled, patch.object(
+            cloudsave_router, "ensure_steamworks", return_value=object()
+        ):
+            _write_runtime_state(device_b, character_name="共享角色", recent_message="B 的内容")
+            export_cloudsave_character_unit(device_b, "共享角色")
+            _write_runtime_state(device_a, character_name="共享角色", recent_message="A 的新内容")
+            export_cloudsave_character_unit(device_a, "共享角色")
+            upload_cloudsave_bundle_to_steam(device_a)
+            reconciled.clear()
+
+            with pytest.raises(CloudsaveOperationError) as exc_info:
+                _upload(device_b)
+            assert exc_info.value.code == "CLOUD_CHARACTER_EXISTS"
+            # The user now saw the fresh snapshot and confirms again.
+            assert _upload(device_b)["character_name"] == "共享角色"
+            assert upload_cloudsave_bundle_to_steam(device_b)["action"] == "uploaded"
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("steam", ["absent", "failing"])
+def test_manual_upload_still_works_when_the_remote_cannot_be_checked(steam):
+    from main_routers import cloudsave_router
+
+    with TemporaryDirectory() as td:
+        device = _make_config_manager(Path(td) / "device")
+        bootstrap_local_cloudsave_environment(device)
+        _write_runtime_state(device, character_name="本地角色", recent_message="内容")
+        with patch.object(
+            cloudsave_router, "ensure_steamworks", return_value=None if steam == "absent" else object()
+        ), patch(
+            "utils.steam_cloud_bundle.download_cloudsave_bundle_from_steam", side_effect=RuntimeError("steam failed")
+        ) as check:
+            result = cloudsave_router._export_character_onto_latest_snapshot(
+                device, "本地角色", overwrite=False, allow_bulk_delete=False
+            )
+        assert result["character_name"] == "本地角色"
+        assert check.called is (steam == "failing")
+
+
+@contextlib.contextmanager
 def _isolate_main_limited_mode(main_server):
     """Restore main_server's limited-mode globals after a test drives on_startup().
 
