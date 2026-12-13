@@ -542,8 +542,9 @@ export async function run(game, character, ui = {}) {
       if (!result.video) {status(t('noCandidates'));return;}
       const info = result.video;
       $('url').value=info.url;
+      ui.syncInput?.(info.url);
       $('discovery-result').textContent=[info.title,clock(info.duration),`${Math.round(Number(info.danmaku_per_minute) || 0)} ${t('density')}`].filter(Boolean).join(' · ');
-      ui.preparation?.({stage_key:'checking',title:info.title});
+      ui.preparation?.({stage_key:'checking',title:info.title,duration:info.duration,cover:info.cover || ''});
       await prepareVideo(info.url,'discovery');
     } catch(error) {if(generation===selectionGeneration && !game.disposed)status(error.message);}
     finally {preparing=false;updatePrepareButtons();ui.preparation?.(null);}
@@ -713,9 +714,13 @@ export async function run(game, character, ui = {}) {
     try {
       if (pendingLaunchIntent.mode === 'prepare') {
         $('url').value = pendingLaunchIntent.prepareUrl;
+        ui.syncInput?.(pendingLaunchIntent.prepareUrl);
         await prepareVideo(pendingLaunchIntent.prepareUrl, 'manual');
       } else if (pendingLaunchIntent.mode === 'discover') {
-        if (pendingLaunchIntent.topic) $('topic').value = pendingLaunchIntent.topic;
+        if (pendingLaunchIntent.topic) {
+          $('topic').value = pendingLaunchIntent.topic;
+          ui.syncInput?.(pendingLaunchIntent.topic);
+        }
         await runManualDiscovery();
       }
     } catch(error) { status(error.message); }
