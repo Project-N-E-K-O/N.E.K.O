@@ -67,7 +67,6 @@
     const LOOSE_MAX = 50;      // 晴窗收起时，猫先按这个间距冒出来，再挤一挤
     const TAG_TOP = 58;        // 收起态头顶记号的上沿离窗台多高（记号底边 42 + 16），气泡要让开它
     const SILL_H = 6;          // 窗台条多高（收起时的壳）
-    const BUB_MIN = 96;        // 气泡再收短也留这么高（两三行加一排按钮）
     const DIFFS_MAX = 150, DIFFS_MIN = 56;   // 问话里「改前改后」那一块平时最多多高（和样式表第 7 节一致）、气泡收短时最少留多少
     const GRIP = 6;            // 改宽度的那一条伸出面板多少
 
@@ -1017,10 +1016,13 @@
             const el = pg.el, cap = room < pg.h - .5 ? room : 0;
             if (!cap && !pg.cap) return;
             pg.cap = cap;
+            const diffs = cap ? el.querySelector('.nkh-ask__diffs') : null, at = diffs ? diffs.scrollTop : 0;
             el.style.removeProperty('--nkh-diffs');
-            const diffs = cap ? el.querySelector('.nkh-ask__diffs') : null;
-            if (diffs && diffs.offsetHeight) el.style.setProperty('--nkh-diffs', Math.max(DIFFS_MIN, diffs.offsetHeight - (pg.h - cap)) + 'px');
             el.style.maxHeight = cap ? cap + 'px' : '';
+            if (diffs && diffs.offsetHeight) {
+                el.style.setProperty('--nkh-diffs', Math.max(DIFFS_MIN, diffs.offsetHeight - (pg.h - cap)) + 'px');
+                diffs.scrollTop = at;
+            }
             el.classList.toggle('is-tight', !!cap);
             if (cap && window.NekoUI && typeof window.NekoUI.attachScrollHint === 'function') window.NekoUI.attachScrollHint(el);   // 「下面还有」
         }
@@ -1054,7 +1056,7 @@
             const drop = SILL_H / 2 + 16;
             const over = st.y - tip - MARGIN, under = d.H - MARGIN - st.y - drop;
             const place = pg.h > over && under > over ? 'below' : 'above';
-            const bh = Math.min(pg.h, Math.max(BUB_MIN, Math.floor(place === 'above' ? over : under)));
+            const bh = Math.min(pg.h, Math.max(1, Math.floor(place === 'above' ? over : under)));
             return { '--bx': left, '--by': place === 'above' ? -tip - bh : drop, '--bw': pg.w, '--bh': bh, '--tx': clamp(cx - left, 22, pg.w - 22), place };
         }
         const geom = (o) => ({ '--bx': o['--bx'], '--by': o['--by'], '--bw': o['--bw'], '--bh': o['--bh'], '--tx': o['--tx'] });
@@ -1150,7 +1152,8 @@
                 }
                 const tg = bTarget(pg, want.seat);
                 const moved = B_LEN.some((k) => Math.abs((parseFloat(bub.style.getPropertyValue(k)) || 0) - tg[k]) > .5) || bub.dataset.place !== tg.place;
-                if (!moved) return;
+                // 框不用动，里面也可能变了（没答成的那行字出来、收走）：「改前改后」那一块按新的高度重新收
+                if (!moved) { bCap(pg, tg['--bh']); return; }
             }
             bGo(want, quick);
         }

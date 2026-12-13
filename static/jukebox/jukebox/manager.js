@@ -2242,7 +2242,7 @@ Object.assign(window.Jukebox, {
         dropdown.style.maxHeight = '';
         const wanted = Math.min(dropdown.scrollHeight + 2, 200);
         const up = below < wanted && above > below;
-        dropdown.style.maxHeight = Math.max(72, Math.min(200, up ? above : below)) + 'px';
+        dropdown.style.maxHeight = Math.max(0, Math.min(200, up ? above : below)) + 'px';
         const left = Math.max(8, Math.min(rect.left, window.innerWidth - dropdown.offsetWidth - 8));
         dropdown.style.left = left + 'px';
         dropdown.style.top = (up ? rect.top - dropdown.offsetHeight - 6 : rect.bottom + 6) + 'px';

@@ -1499,9 +1499,15 @@ html body.nk-jukebox-window .jukebox-resize-handle:hover {
 }
 
 @media (max-height: 520px) {
-  /* 四列一看就懂，表头先收起来 */
-  html body.nk-jukebox-window .jukebox-table thead {
-    display: none;
+  /* 四列一看就懂，表头先收成零高。不用 display: none：读屏还要靠它知道每一列是什么 */
+  html body.nk-jukebox-window .jukebox-table thead :is(tr, th, .jukebox-sequence-header, span) {
+    height: 0;
+    min-height: 0;
+    padding-block: 0;
+    border-block: 0;
+    font-size: 0;
+    line-height: 0;
+    overflow: hidden;
   }
 }
 

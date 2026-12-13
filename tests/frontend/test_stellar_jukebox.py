@@ -1222,7 +1222,7 @@ SONG_LIST_ROOM = """() => {
 @pytest.mark.frontend
 @pytest.mark.parametrize("viewport", [(640, 560), (560, 480), (640, 470)])
 def test_jukebox_song_list_keeps_two_songs_with_every_panel_open(page: Page, viewport):
-    """At its default size and down to a small laptop: calibrating and reading the notice leave the songs in sight."""
+    """At its default size and down to a small laptop: calibrating and reading the notice leave the song list its room."""
     _mount_jukebox(page, viewport=viewport)
     page.evaluate(
         """() => {
@@ -1238,6 +1238,16 @@ def test_jukebox_song_list_keeps_two_songs_with_every_panel_open(page: Page, vie
 
 
 @pytest.mark.frontend
+def test_jukebox_column_names_stay_for_a_screen_reader_when_the_header_is_folded(page: Page):
+    _mount_jukebox(page, viewport=(640, 470))
+    assert page.evaluate("() => document.querySelector('.jukebox-table thead').getBoundingClientRect().height") <= 1
+    cdp = page.context.new_cdp_session(page)
+    nodes = cdp.send("Accessibility.getFullAXTree")["nodes"]
+    names = [n["name"]["value"] for n in nodes if not n["ignored"] and n["role"]["value"] == "columnheader"]
+    assert len(names) == 4 and all(names), names
+
+
+@pytest.mark.frontend
 def test_jukebox_calibration_button_hands_the_focus_to_the_panel_and_back(page: Page):
     """In a low window the open panel takes the place of the button that opened it."""
     _mount_jukebox(page, viewport=(640, 560))
@@ -1250,7 +1260,7 @@ def test_jukebox_calibration_button_hands_the_focus_to_the_panel_and_back(page: 
 
 
 @pytest.mark.frontend
-@pytest.mark.parametrize("viewport", [(1100, 800), (480, 600), (420, 360)])
+@pytest.mark.parametrize("viewport", [(1100, 800), (480, 600), (420, 360), (420, 160)])
 @pytest.mark.parametrize("row", ["first", "last"])
 def test_jukebox_manager_candidates_can_be_seen_and_picked(page: Page, viewport, row):
     """The list that "+" opens used to be cut off whole by the row it sits in, at any window size."""

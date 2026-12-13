@@ -990,8 +990,9 @@ def test_emote_maker_every_part_can_be_reached_in_a_small_window(page: Page, wid
     assert seen["pageMoved"] == 0, seen
 
 
-@pytest.mark.parametrize("height", [560, 470, 360])
-@pytest.mark.parametrize("top", [0.2, 0.45, 0.85])
+@pytest.mark.parametrize(
+    ("height", "top"), [(h, t) for h in (560, 470, 360) for t in (0.2, 0.45, 0.85)] + [(150, 0.38)]
+)
 def test_emote_maker_a_long_picker_list_stays_in_the_window(page: Page, height: int, top: float) -> None:
     _mount_emote_maker(page, viewport={"width": 900, "height": height})
     page.evaluate(
@@ -1019,3 +1020,18 @@ def test_emote_maker_a_long_picker_list_stays_in_the_window(page: Page, height: 
         }"""
     )
     assert seen["top"] >= 0 and seen["bottom"] <= seen["height"] and seen["last"] is True, seen
+
+
+def test_emote_maker_a_long_group_name_wraps_in_the_card_menu(page: Page) -> None:
+    _mount_emote_maker(page, viewport={"width": 320, "height": 560})
+    box = page.evaluate(
+        """() => {
+            const menu = document.getElementById('group-context-menu');
+            document.getElementById('context-group-name').textContent = 'W'.repeat(40);
+            menu.hidden = false;
+            menu.style.left = '8px';
+            const r = menu.getBoundingClientRect();
+            return { right: r.right, cut: menu.scrollWidth - menu.clientWidth, window: innerWidth };
+        }"""
+    )
+    assert box["right"] <= box["window"] and box["cut"] <= 0, box

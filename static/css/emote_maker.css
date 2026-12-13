@@ -2519,6 +2519,8 @@ body.emote-maker-body .export-actions-row > .nk-btn > span {
   position: fixed;
   z-index: calc(var(--nk-z-dialog) + 30);
   min-width: 176px;
+  max-width: calc(100vw - 16px);
+  overflow-wrap: anywhere;
   padding: 6px;
   border-radius: var(--nk-r-ctl);
   border: 1px solid var(--nk-edge);

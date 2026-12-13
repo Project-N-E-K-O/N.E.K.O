@@ -655,7 +655,7 @@ BUBBLE_REACH = """async () => {
 
 @pytest.mark.frontend
 @pytest.mark.parametrize("ask", [ASK_LONG, ASK_SETTING], ids=["options", "setting"])
-@pytest.mark.parametrize("size", [(1280, 680), (911, 470), (911, 360)])
+@pytest.mark.parametrize("size", [(1280, 680), (911, 470), (911, 360), (911, 250)])
 def test_a_question_in_the_bubble_stays_in_a_low_window_with_every_answer_in_reach(page: Page, size, ask):
     # Wherever the HUD is parked: above the cat, below it, or capped to the roomier side and scrolling.
     _open_harness(page, size=size)
@@ -667,6 +667,30 @@ def test_a_question_in_the_bubble_stays_in_a_low_window_with_every_answer_in_rea
         assert seen["top"] >= 0 and seen["bottom"] <= seen["win"], (part, seen)
         assert seen["buttons"] >= 2 and seen["missed"] == [], (part, seen)
         assert abs(seen["height"] - seen["page"]) <= 1.5, (part, seen)
+
+
+@pytest.mark.frontend
+def test_a_capped_bubble_fills_its_glass_again_once_an_error_line_is_gone(page: Page):
+    # The glass keeps its size when the line goes; the changes inside have to take the room it leaves.
+    _open_harness(page, size=(911, 560))
+    _feed(page, [ASK_SETTING, RUN_A])
+    page.evaluate("() => window.AgentHUD._view.place(400, 280)")
+    _settle(page, 500)
+    heights = """() => { const p = document.querySelector('.nkm-bub__page:not(.is-leaving)');
+        return { page: p.offsetHeight, tight: p.classList.contains('is-tight'), diffs: p.querySelector('.nkh-ask__diffs').offsetHeight,
+                 glass: document.querySelector('.nkm-bub__glass').offsetHeight }; }"""
+    before = page.evaluate(heights)
+    assert before["tight"] is True and 60 < before["diffs"] < 150, before
+    say = "(text) => { document.querySelector('.nkm-bub__page:not(.is-leaving) .nkh-ask__status').textContent = text; }"
+    page.evaluate(say, "没有送到，再试一次")
+    _settle(page, 300)
+    page.evaluate("() => window.AgentHUD._view.place(400, 281)")
+    _settle(page, 300)
+    assert page.evaluate(heights)["diffs"] < before["diffs"]
+    page.evaluate(say, "")
+    _settle(page, 300)
+    after = page.evaluate(heights)
+    assert abs(after["page"] - after["glass"]) <= 1 and abs(after["diffs"] - before["diffs"]) <= 2, (before, after)
 
 
 @pytest.mark.frontend
