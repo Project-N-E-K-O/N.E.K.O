@@ -2183,7 +2183,7 @@
         }
         if (host) return host;
         for (let el = target, up = 0; el && up < 4; el = el.parentElement, up += 1) {
-            if (hoverScrollClipped(el)) return el;
+            if (el === hoverScroll.host || hoverScrollClipped(el)) return el;   // 正盯着的那段：字暂时变短了也不丢，过一会儿可能又变长
         }
         return null;
     }
@@ -2258,18 +2258,37 @@
         hoverScroll.host = null;
     }
 
-    function hoverScrollEnter(host) {
-        hoverScrollLeave();
-        hoverScroll.host = host;
-        if (!host) return;
+    // 这一行里要滚的是哪几段
+    function hoverScrollFind(host) {
         const box = host.getBoundingClientRect();
-        const slower = typeof window.matchMedia === 'function' && window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 1.6 : 1;   // 只有滚起来才读得全，所以照滚，放慢
-        hoverScroll.items = [host].concat(Array.from(host.querySelectorAll('*')).slice(0, HOVER_SCROLL.maxNodes)).filter((el) => {
+        return [host].concat(Array.from(host.querySelectorAll('*')).slice(0, HOVER_SCROLL.maxNodes)).filter((el) => {
             if (!hoverScrollClipped(el)) return false;
             const rect = el.getBoundingClientRect();
             const middle = (rect.top + rect.bottom) / 2;
             return middle >= box.top && middle <= box.bottom;
-        }).map((el) => {
+        });
+    }
+
+    function hoverScrollEnter(host) {
+        hoverScrollLeave();
+        hoverScroll.host = host;
+        if (!host) return;
+        // 字换了（状态、进度）：要滚的换了几段、或者长短差得多，就按新的重来，不然短下来的字会停在框外面。
+        // 只是跳个秒数、长短没怎么变的接着滚。眼下没有要滚的也看着：过一会儿可能又变长
+        if (typeof MutationObserver === 'function') {
+            hoverScroll.watch = new MutationObserver(() => {
+                const items = hoverScroll.items;
+                const found = host.isConnected ? hoverScrollFind(host) : null;
+                const now = found && found.map((el) => el.scrollWidth - el.clientWidth);
+                const same = found && found.length === items.length
+                    && items.every((item, index) => item.el === found[index] && Math.abs(now[index] - item.distance) < MARQUEE_END_PADDING);
+                if (!same) hoverScrollEnter(found ? host : null);
+                else items.forEach((item, index) => { if (item.retarget) item.retarget(now[index]); });
+            });
+            hoverScroll.watch.observe(host, { childList: true, characterData: true, subtree: true });
+        }
+        const slower = typeof window.matchMedia === 'function' && window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 1.6 : 1;   // 只有滚起来才读得全，所以照滚，放慢
+        hoverScroll.items = hoverScrollFind(host).map((el) => {
             const distance = el.scrollWidth - el.clientWidth;
             return { el, distance, duration: marqueeDuration(distance) * slower, undo: [] };
         });
@@ -2284,16 +2303,6 @@
                 item.undo.push(() => { if (!el.hasAttribute('title')) el.setAttribute('title', title); });
             }
         });
-        // 滚着的时候字换了（状态、进度）：按新的重来，不然短下来的字会停在框外面。只是跳个秒数、长短没怎么变的接着滚
-        if (typeof MutationObserver === 'function') {
-            hoverScroll.watch = new MutationObserver(() => {
-                const now = hoverScroll.items.map((item) => (item.el.isConnected ? item.el.scrollWidth - item.el.clientWidth : NaN));
-                const same = hoverScroll.items.every((item, index) => Math.abs(now[index] - item.distance) < MARQUEE_END_PADDING);
-                if (!same) hoverScrollEnter(host.isConnected ? host : null);
-                else hoverScroll.items.forEach((item, index) => { if (item.retarget) item.retarget(now[index]); });
-            });
-            hoverScroll.items.forEach((item) => hoverScroll.watch.observe(item.el, { childList: true, characterData: true, subtree: true }));
-        }
         hoverScroll.timer = setTimeout(() => hoverScroll.items.forEach(hoverScrollRun), HOVER_SCROLL.delayMs);
     }
 

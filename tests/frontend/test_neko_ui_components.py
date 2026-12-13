@@ -1335,6 +1335,10 @@ def test_any_text_cut_off_by_an_ellipsis_scrolls_while_its_row_is_hovered(page: 
     page.evaluate("() => { document.querySelector('#card .name').textContent = 'Done'; }")
     page.wait_for_timeout(100)
     assert page.evaluate(read, "card")["moved"] == 0
+    # ... and a long one that comes after it scrolls again, though the pointer has not moved.
+    page.evaluate("() => { document.querySelector('#card .name').textContent = 'Now it is busy with another rather long task'; }")
+    page.wait_for_timeout(500)
+    assert page.evaluate(read, "card")["moved"] > 5
     # Lists that close on any scroll must not be told that something scrolled.
     assert page.evaluate("() => window.__scrolls") == 0
 
