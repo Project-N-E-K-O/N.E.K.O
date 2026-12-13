@@ -1047,13 +1047,22 @@ outbox_infra.register_outbox_handler(OP_REPAIR_CACHE_INDEX, _repair_cache_index)
 _REPAIR_SUMMARY = "repair_summary"
 
 
+class _SummaryHistoryReadError(OSError):
+    """A strict read failed before the accepted prefix could be verified."""
+
+
 async def _repair_summary(name: str, payload: dict) -> None:
     retry = payload["retry"]
     async with runtime._get_settle_lock(name):
         manager = runtime.recent_history_manager
-        history, generation = await manager.aget_recent_history(
-            name, include_admission=True, require_readable=True,
-        )
+        try:
+            history, generation = await manager.aget_recent_history(
+                name, include_admission=True, require_readable=True,
+            )
+        except OSError as exc:
+            # A busy summary worker can also raise OSError later. Only
+            # failures to read the original history consume this budget.
+            raise _SummaryHistoryReadError from exc
         if generation != retry.generation or not retry.matches(history):
             return  # Replaced, already summarized or removed. Never capture a new prefix.
         if not review.is_character_periodic_write_admitted(name):
@@ -1105,9 +1114,9 @@ async def _retry_cache_repair(
             except outbox_infra.OutboxDeferred:
                 pass
             except Exception as exc:
-                # Bound repeated model calls and known-invalid index writes.
+                # Bound repeated model calls, strict reads and known-invalid index writes.
                 # Keep the budget on the work across publication holds.
-                if signal_id or is_structural_index_error(exc):
+                if signal_id or isinstance(exc, _SummaryHistoryReadError) or is_structural_index_error(exc):
                     work.attempts += 1
                     if work.attempts >= MEMORY_LIVENESS_MAX_ATTEMPTS:
                         logger.warning(

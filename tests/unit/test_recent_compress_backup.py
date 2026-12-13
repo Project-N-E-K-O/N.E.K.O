@@ -2094,7 +2094,7 @@ async def test_failed_trim_after_settle_retries_at_saved_boundary(
 @pytest.mark.unit
 @pytest.mark.asyncio
 @pytest.mark.parametrize("mode", [
-    "dead-letter", "direct", "registration", "settle", "read-error", "edited", "reused", "republished",
+    "dead-letter", "direct", "registration", "settle", "read-error", "unreadable", "edited", "reused", "republished",
 ])
 async def test_ordinary_summary_repair_keeps_the_accepted_range(deferred_history, tmp_path, monkeypatch, mode):
     from app.memory_server import outbox_infra, review, routes
@@ -2110,7 +2110,7 @@ async def test_ordinary_summary_repair_keeps_the_accepted_range(deferred_history
     monkeypatch.setattr(routes, "_pending_hot_summaries", {})
     monkeypatch.setattr(routes, "_index_accepted_turn", AsyncMock(return_value=True))
     monkeypatch.setattr(routes, "_queue_accepted_post_turn_signals", AsyncMock(return_value=False))
-    monkeypatch.setattr("config.MEMORY_LIVENESS_MAX_ATTEMPTS", 1)
+    monkeypatch.setattr("config.MEMORY_LIVENESS_MAX_ATTEMPTS", 2 if mode in {"read-error", "unreadable"} else 1)
     monkeypatch.setattr("memory.recent.RECENT_HARD_CAP_TOKENS", 1)
     monkeypatch.setattr("utils.tokenize.count_tokens", lambda _: 1)
     manager.acommit_compression_experiences = AsyncMock()
@@ -2178,6 +2178,9 @@ async def test_ordinary_summary_repair_keeps_the_accepted_range(deferred_history
                 manager.aget_recent_history = AsyncMock(
                     wraps=manager.aget_recent_history, side_effect=[OSError("busy"), DEFAULT],
                 )
+            if mode == "unreadable":
+                path.write_bytes(b"{broken")
+                manager.aget_recent_history = AsyncMock(wraps=manager.aget_recent_history)
 
         resume.set()
         await asyncio.wait_for(asyncio.wait({repair}), 2)
@@ -2185,6 +2188,11 @@ async def test_ordinary_summary_repair_keeps_the_accepted_range(deferred_history
             repair.result()
         await asyncio.wait_for(review.wait_for_background_summary(name), 2)
         assert not outbox_infra._volatile_cache_repairs
+        if mode == "unreadable":
+            assert manager.aget_recent_history.await_count == work.attempts == 2
+            assert not calls
+            assert path.read_bytes() == b"{broken"
+            return
         saved = messages_from_dict(json.loads(path.read_text(encoding="utf-8")))
         expected = [m.content for m in _history(8)]
         if mode in {"dead-letter", "direct"}:
