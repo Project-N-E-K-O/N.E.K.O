@@ -1173,19 +1173,24 @@ async def update_core_config(request: Request):
             fresh_cfg.update(deepcopy(changed_fields))
             return deepcopy(fresh_cfg)
 
-        core_cfg = await config_manager.aupdate_json_config(
-            'core_config.json', _apply_core_config_changes
-        )
-        # Still inside the save lock: a later save must not bring an account back and then
-        # have its voices cleared by what this one decided. Also before any session restarts
-        # and before the default YUI voice is bound below.
-        if lost_voices:
-            try:
-                # A cancelled request must not let go of the locks while the write is under way.
-                await await_retirement(_clear_lost_voices(config_manager, lost_voices))
-            except Exception as exc:
-                # The settings are already on disk: the sessions below must still restart on them.
-                logger.warning("配置已保存，但清空失效音色失败: %s", type(exc).__name__)
+        async def _persist():
+            saved_cfg = await config_manager.aupdate_json_config(
+                'core_config.json', _apply_core_config_changes
+            )
+            if lost_voices:
+                try:
+                    await _clear_lost_voices(config_manager, lost_voices)
+                except Exception as exc:
+                    # The settings are already on disk: the sessions below must still restart on them.
+                    logger.warning("配置已保存，但清空失效音色失败: %s", type(exc).__name__)
+            return saved_cfg
+
+        # One step, finished even if the request is cancelled meanwhile: a retry would compare
+        # the new settings with themselves and never clear what this save took the speaker from.
+        # Inside the save lock, so a later save cannot bring an account back and then have its
+        # voices cleared by what this one decided; and before any session restarts and the
+        # default YUI voice is bound below.
+        core_cfg = await await_retirement(_persist())
         _core_api_save_lock.release()
         save_lock_held = False
 

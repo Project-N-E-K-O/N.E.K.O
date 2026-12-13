@@ -29,7 +29,7 @@ _NOBODY = ("nobody",)
 _BY_SETTINGS = ("settings",)
 
 
-def _manager_reading(manager: "ConfigManager", document: dict) -> "ConfigManager":
+def _manager_reading(manager: "ConfigManager", document: dict, overseas: bool) -> "ConfigManager":
     """A read-only stand-in for ``manager`` whose core_config.json is ``document``."""
     from utils.config_manager import ConfigManager
 
@@ -49,16 +49,16 @@ def _manager_reading(manager: "ConfigManager", document: dict) -> "ConfigManager
     # probe the region. Repeating the recorded answer keeps both from happening for
     # a document that is not (or not yet) the real one.
     view._config_needs_region = lambda config, hosts=None: ConfigManager._free_route_selected
-    view._check_non_mainland = lambda: bool(ConfigManager._region_cache)
+    view._check_non_mainland = lambda: overseas
     return view
 
 
 class _Speakers:
     """Who speaks each voice under one config document."""
 
-    def __init__(self, manager: "ConfigManager", document: dict):
+    def __init__(self, manager: "ConfigManager", document: dict, overseas: bool):
         self._document = document
-        self._view = _manager_reading(manager, document)
+        self._view = _manager_reading(manager, document, overseas)
         self._core_config = self._view.get_core_config()
         realtime = self._view.get_model_api_config("realtime", _core_config=self._core_config)
         self._core_api_type = realtime.get("api_type") or self._core_config.get("CORE_API_TYPE") or ""
@@ -151,7 +151,7 @@ def characters_losing_voice(
     set aside for another one under the new settings and pick up again later: a free preset
     off the free service, or any voice while a service speaks the one entered in the settings.
     """
-    from utils.config_manager import _is_default_yui_character, get_reserved
+    from utils.config_manager import ConfigManager, _is_default_yui_character, get_reserved
     from utils.tts.native_voice_registry import is_free_preset_voice_id
 
     characters = manager.load_characters()
@@ -175,13 +175,15 @@ def characters_losing_voice(
     if not voices:
         return {}
 
-    old = _Speakers(manager, old_document)
+    # The region verdict may land or be withdrawn at any time; read it once for both sides.
+    overseas = bool(ConfigManager._region_cache)
+    old = _Speakers(manager, old_document, overseas)
     # Which regional address answers is probed again on every save, after the page has asked
     # this. It is not something the user changed, and it may flip back on the next save, so
     # both sides are judged on the address in use now.
     new = _Speakers(manager, {
         **new_document, "resolvedProviderUrls": old_document.get("resolvedProviderUrls") or {},
-    })
+    }, overseas)
     lost: dict[str, str] = {}
     for name, voice_id in voices.items():
         before, after = old.speaker_of(voice_id), new.speaker_of(voice_id)

@@ -6,6 +6,7 @@ character, whatever had been changed.
 from __future__ import annotations
 
 import asyncio
+import threading
 from copy import deepcopy
 from types import SimpleNamespace
 
@@ -16,6 +17,7 @@ from main_routers.config_router import core_config as core_config_router
 from utils.api_config_loader import get_free_voices
 from utils.character_memory import character_config_mutation_lock
 from utils.config_manager import ConfigManager, get_config_manager, get_reserved, set_reserved
+from utils.config_manager import voice_rebinding
 from utils.config_manager.voice_rebinding import _NOBODY, _Speakers, characters_losing_voice
 from utils.voice_config import read_legacy_voice_id
 
@@ -368,6 +370,27 @@ def test_asking_neither_probes_the_region_nor_touches_shared_state(manager, monk
     assert before == {p.name: p.read_bytes() for p in manager.config_dir.iterdir() if p.is_file()}
 
 
+def test_a_region_verdict_changing_meanwhile_is_the_same_for_both_sides(manager, monkeypatch):
+    """``Puck`` only exists on the overseas free route."""
+    free = {"coreApi": "free", "assistApi": "free", "coreApiKey": "free-access"}
+    _set_voices(manager, {"Overseas": "Puck"})
+    monkeypatch.setattr(ConfigManager, "_region_cache", True)
+    monkeypatch.setattr(ConfigManager, "_free_route_selected", True)
+    build = voice_rebinding._manager_reading
+
+    def withdrawn_afterwards(*args):
+        view = build(*args)
+        ConfigManager._region_cache = None
+        return view
+
+    monkeypatch.setattr(voice_rebinding, "_manager_reading", withdrawn_afterwards)
+
+    assert _Speakers(manager, free, overseas=True).speaker_of("Puck") != _NOBODY
+    assert _Speakers(manager, free, overseas=False).speaker_of("Puck") == _NOBODY
+    ConfigManager._region_cache = True
+    assert characters_losing_voice(manager, free, {**free, "disableTts": True}) == {}
+
+
 # ---------------------------------------------------------------------------
 # The save route
 # ---------------------------------------------------------------------------
@@ -474,6 +497,32 @@ async def test_a_later_save_waits_until_the_voices_of_this_one_are_cleared(manag
 
 
 @pytest.mark.asyncio
+async def test_cancelling_while_the_settings_are_written_still_clears_the_voices(manager, save, monkeypatch):
+    """Saving again would compare the new settings with themselves and find nothing to clear."""
+    _set_voices(manager, CLONE_VOICES)
+    writing, finish = threading.Event(), threading.Event()
+    write = manager.save_json_config
+
+    def slow_write(filename, *args, **kwargs):
+        if filename == "core_config.json":
+            writing.set()
+            assert finish.wait(10)
+        return write(filename, *args, **kwargs)
+
+    monkeypatch.setattr(manager, "save_json_config", slow_write)
+    saving = asyncio.create_task(save(assistApiKeyMinimax="another-account"))
+    assert await asyncio.to_thread(writing.wait, 10)
+    saving.cancel()
+    await asyncio.sleep(0.05)
+    finish.set()
+
+    with pytest.raises(asyncio.CancelledError):
+        await saving
+    assert manager.load_json_config("core_config.json")["assistApiKeyMinimax"] == "another-account"
+    assert _voices(manager) == {**CLONE_VOICES, "Mini": ""}
+
+
+@pytest.mark.asyncio
 async def test_cancelling_the_request_does_not_leave_the_clearing_half_done(manager, save):
     """A write that outlives the locks could overwrite a voice picked afterwards."""
     _set_voices(manager, CLONE_VOICES)
@@ -515,7 +564,7 @@ async def test_exactly_the_characters_warned_about_end_up_without_a_voice(manage
 
     left = _voices(manager)
     assert [name for name, voice in left.items() if not voice] == warned
-    speakers = _Speakers(manager, manager.load_json_config("core_config.json"))
+    speakers = _Speakers(manager, manager.load_json_config("core_config.json"), overseas=False)
     assert [name for name, voice in left.items() if voice and speakers.speaker_of(voice) == _NOBODY] == []
 
 
