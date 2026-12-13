@@ -55,6 +55,13 @@ def test_both_sides_share_identity(client):
     assert back.headers["x-neko-issue-date"] == issue_date
 
 
+def test_age_padding_uses_canonical_value(client):
+    padded = client.get("/api/neko-id-card/image", params={"name": "YUI", "age": "015"})
+    plain = client.get("/api/neko-id-card/image", params={"name": "YUI", "age": "15"})
+    assert padded.status_code == 200 and plain.status_code == 200
+    assert padded.headers["x-neko-card-no"][6:14] == plain.headers["x-neko-card-no"][6:14]
+
+
 def test_control_characters_are_stripped(client):
     response = client.get(
         "/api/neko-id-card/image", params={"name": "YU\x00I\x07", "age": "15"}
