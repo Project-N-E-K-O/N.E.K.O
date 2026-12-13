@@ -28,7 +28,11 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 # (_get_text_guard_max_length / _start_tts_thread etc.) belong to later batches, outside this gate.
 GUARDED_DIRS = ("app", "main_logic", "main_routers", "memory", "utils")
 
-SYNC_CONFIG_READERS = frozenset({"get_core_config", "get_model_api_config"})
+SYNC_CONFIG_READERS = frozenset({
+    "get_core_config", "get_model_api_config",
+    # Read the same files indirectly, by asking the TTS registry which service is usable.
+    "chosen_settings_tts_voice_id", "settings_voice_over_default",
+})
 
 # The async counterpart itself: aget_model_api_config parses synchronously when given a snapshot (no I/O),
 # which is its intended implementation, not a violation.

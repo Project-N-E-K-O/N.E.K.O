@@ -2206,6 +2206,8 @@ class TtsRuntimeMixin:
         on the card by itself does not: a TTS service picked in the settings comes first.
         GPT-SoVITS would otherwise be asked for a voice it does not have and stay silent.
         The card is left as it is, so the free voice is back once no service is picked.
+
+        Reads config files; async callers use ``asettings_voice_over_default``.
         """
         if not is_default_free_voice_id(voice_id):
             return ""
@@ -2213,7 +2215,13 @@ class TtsRuntimeMixin:
             core_config = self._config_manager.get_core_config()
         return _core_facade.chosen_settings_tts_voice_id(core_config, self._config_manager)
 
-    def _apply_voice_id_for_route(self, core_config: dict | None = None) -> None:
+    async def asettings_voice_over_default(self, voice_id: str, core_config: dict | None = None) -> str:
+        """Async dual of ``settings_voice_over_default``: the files are read in a thread."""
+        if not is_default_free_voice_id(voice_id):
+            return ""
+        return await asyncio.to_thread(self.settings_voice_over_default, voice_id, core_config)
+
+    def _apply_voice_id_for_route(self, settings_voice_id: str) -> None:
         """Resolve the character card's voice_id into self.voice_id /
         self._is_free_preset_voice according to the current route.
 
@@ -2228,15 +2236,15 @@ class TtsRuntimeMixin:
         voices won't hit the free_intl catalog under the overseas route and
         naturally fall through, no pre-clearing needed.
 
-        A default free voice gives way to the settings page's voice (see
-        settings_voice_over_default).
+        ``settings_voice_id`` is the settings page's voice when it outranks the
+        card's (settings_voice_over_default), else "". The caller asks for it,
+        because that reads config files and most callers are on the event loop.
 
         An empty voice_id stays empty: under overseas free, the "empty → default
         voice" mapping is left to the server (www.lanlan.app); the client no
         longer injects a fallback voice.
         """
         raw_voice_id = self._get_voice_id()
-        settings_voice_id = self.settings_voice_over_default(raw_voice_id, core_config)
         if settings_voice_id:
             logger.info("🔊 默认免费音色让位于设置里选的音色: '%s'", settings_voice_id)
             raw_voice_id = settings_voice_id

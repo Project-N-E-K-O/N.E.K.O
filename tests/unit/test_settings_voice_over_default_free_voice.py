@@ -9,6 +9,7 @@ with its default voice.
 from __future__ import annotations
 
 import asyncio
+import threading
 from copy import deepcopy
 from types import SimpleNamespace
 
@@ -89,7 +90,7 @@ def _session(cm, name):
     session.lanlan_name = name
     session.lanlan_basic_config = cm.load_characters()["猫娘"]
     session.core_api_type = cm.get_model_api_config("realtime")["api_type"]
-    session._apply_voice_id_for_route()
+    session._apply_voice_id_for_route(session.settings_voice_over_default(session._get_voice_id()))
     return session
 
 
@@ -170,6 +171,30 @@ def test_saving_the_choice_keeps_the_free_voice_on_the_cards(manager):
         assert _characters_losing_voice(manager, chosen, FREE) == {}
         # Without a voice in the settings nobody is left to speak for the character.
         assert set(_characters_losing_voice(manager, chosen, {**chosen, "ttsVoiceId": ""})) == {"New"}
+
+
+def test_asking_for_the_settings_voice_leaves_the_event_loop_free(manager, monkeypatch):
+    """The backend servers share one loop; a slow disk must not stall them all."""
+    _save(manager, GSV)
+    session = _session(manager, "New")
+    readers = []
+    read = manager.load_json_config
+
+    def recording_read(*args, **kwargs):
+        readers.append(threading.get_ident())
+        return read(*args, **kwargs)
+
+    monkeypatch.setattr(manager, "load_json_config", recording_read)
+    get_core_config = manager.get_core_config
+    monkeypatch.setattr(
+        manager, "get_core_config",
+        lambda *args, **kwargs: readers.append(threading.get_ident()) or get_core_config(*args, **kwargs),
+    )
+
+    voice = asyncio.run(session.asettings_voice_over_default(session._get_voice_id()))
+
+    assert voice == GSV["ttsVoiceId"]
+    assert readers and threading.get_ident() not in readers
 
 
 def test_reloading_the_characters_during_a_chat_keeps_the_settings_voice(manager, monkeypatch):
