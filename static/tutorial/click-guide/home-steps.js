@@ -197,8 +197,8 @@
                     if (find(history)?.getAttribute('aria-expanded') === 'true') {
                         host().setCompactHistoryOpen(false, 'click-guide-tools');
                     }
-                    // 七个工具一直全部摆在抽屉里，打开就能看到，不用转；开抽屉不动草稿。
-                    host().setCompactToolFanOpen(true, 'click-guide');
+                    // 打开就能看到，不用转；不动草稿。用户可能把这一个拿掉了：把讲的是哪个写在理由里，聊天窗临时补上它
+                    host().setCompactToolFanOpen(true, 'click-guide:' + tool);
                 }
             }));
         });

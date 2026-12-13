@@ -25,28 +25,31 @@ import AvatarToolItemManager, {
   type AvatarToolEditorResultMessage,
   type AvatarToolManagerAnchorRect,
 } from './AvatarToolItemManager';
-import AvatarToolQuickbar from './AvatarToolQuickbar';
 import FullChatSurface from './FullChatSurface';
 import AudioMessageComposer, { useAudioMessageComposer } from './AudioMessageComposer';
 import NekoTooltipLayer from './NekoTooltipLayer';
 import AvatarToolVisuals from './avatar-tools/presentation';
 import { useAvatarToolRuntime } from './avatar-tools/runtime';
 import { useLocalAvatarToolCatalog } from './avatar-tools/useLocalAvatarToolCatalog';
-import { useAvatarToolSurfaceSlots } from './avatar-tools/useAvatarToolSurfaceSlots';
-import CompactToolDrawer, { type CompactDrawerTool } from './CompactToolDrawer';
+import CompactToolHangers, { type CompactToolbarEntry } from './CompactToolHangers';
+import { readCompactMotionMs } from './compactMotion';
+import { getCompactToolbarDepth, getCompactToolbarLayout, getCompactToolbarVisibleLimit } from './compactToolbarGeometry';
+import { useCompactToolbarInsets } from './useCompactToolbarInsets';
+import {
+  COMPACT_TOOLBAR_MAX_ITEMS,
+  resolveCompactToolbarGuide,
+  type CompactToolbarItemId,
+} from './compactToolbarItems';
+import { useCompactToolbar } from './useCompactToolbar';
 import { CompactYarnFold } from './compactYarnFold';
-import { NekoIcon } from './NekoIcon';
+import { NekoIcon, type NekoIconName } from './NekoIcon';
 import { createCompactPointerGuard, type CompactPointerGuard } from './compactPointerGuard';
 import {
   COMPACT_ATTACHMENT_ROW_HEIGHT,
-  COMPACT_DRAWER_PROPS_LEAD,
   COMPACT_SPEECH_MAX_ROWS,
   COMPACT_SURFACE_LINE_HEIGHT,
   chooseCompactChoicePlacement,
-  chooseCompactDrawerGrowDirection,
   chooseCompactGrowDirection,
-  getCompactDrawerGrid,
-  getCompactDrawerHeight,
   getCompactSurfaceGeometry,
   getNextCompactSpeechPosition,
   type CompactGrowDirection,
@@ -82,6 +85,7 @@ import {
   getAvatarToolItemLabel,
   type AvatarToolId,
   type AvatarToolItem,
+  withAvatarToolAssetVersion,
 } from './avatarTools';
 
 export type ChatWindowProps = ChatWindowSchemaProps & {
@@ -168,18 +172,16 @@ export const COMPACT_EXPORT_HISTORY_VISIBILITY_ANIMATION_MS = 560;
 // 在毛线球、右边圆钮或玻璃空白处按下后，指针移动超过此像素阈值即视为「拖动聊天条」，
 // 而不是「点一下」。与宿主 surface 拖拽的 CLICK_THRESHOLD(5px) 量级一致。
 const COMPACT_INPUT_TOOL_ORIGIN_DRAG_THRESHOLD = 6;
-// 工具抽屉里的顺序（新手引导、宿主的「转到第几个工具」请求都按这个顺序数）
-const COMPACT_DRAWER_TOOL_ORDER = [
-  'screenshot',
-  'avatar',
-  'translate',
-  'jukebox',
-  'import',
-  'export',
-  'galgame',
-] as const;
-// 一次性的工具：点完抽屉收回。开关型（字幕翻译、选项模式）点了不收；「道具」翻到道具那一排。
-const COMPACT_DRAWER_ONE_SHOT_TOOLS = new Set<string>(['screenshot', 'import', 'export', 'jukebox']);
+// 一次性的工具：点完那一串收回。开关型（翻译、灵感）和道具点了不收
+const COMPACT_ONE_SHOT_TOOLS = new Set<string>(['screenshot', 'import', 'export', 'jukebox']);
+// 内置的四个道具是线描图标，和工具一个画法；用户自己做的用它自己的图
+const COMPACT_PROP_ICONS: Partial<Record<string, NekoIconName>> = {
+  lollipop: 'lollipop',
+  fist: 'paw',
+  hammer: 'hammer',
+  rps: 'rps',
+};
+const COMPACT_MANAGER_NO_SLOTS: AvatarToolId[] = [];
 // 玻璃离屏幕（桌面端是工作区）底边至少留这么多，往下长才算放得下
 const COMPACT_GROW_EDGE_GAP = 8;
 const COMPACT_GEOMETRY_REFRESH_THROTTLE_MS = 90;
@@ -201,7 +203,6 @@ function getCompactPreviewTurnKey(preview: { turnId?: string; turnStartId?: stri
   return preview?.turnId || preview?.turnStartId || '';
 }
 
-// 读样式库的时长变量（晴窗、星辉各一套），读不到用兜底值
 // 紧凑打字框里字多到在里面滚、光标在最末尾（正在往后打，或者刚粘贴完）：滚到最底。
 // 浏览器自己跟光标只滚到「光标那一行刚好露出来」，那样正在打的那一行贴着下沿（被下沿的渐隐吃掉一半），
 // 各行也不落在整行的位置上。滚到最底时最后一行落在球和圆钮那一行上，最上面露出来的是一整行。
@@ -213,15 +214,6 @@ function pinCompactInputToEnd(input: HTMLTextAreaElement) {
   if (bottom > 1 && input.selectionStart === end && input.selectionEnd === end) input.scrollTop = bottom;
 }
 
-function readCompactMotionMs(name: string, fallback: number): number {
-  if (typeof window === 'undefined' || typeof window.getComputedStyle !== 'function') return fallback;
-  if (window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) return 0;
-  const raw = window.getComputedStyle(document.documentElement).getPropertyValue(name).trim();
-  if (!raw) return fallback;
-  const value = Number.parseFloat(raw);
-  if (!Number.isFinite(value)) return fallback;
-  return raw.endsWith('ms') ? value : raw.endsWith('s') ? value * 1000 : value;
-}
 const COMPACT_SURFACE_RESIZE_MIN_WIDTH = 180;
 // compact 对话条默认/初始宽度（无法从 rect/CSS 量到时的回退值）。与 resize 下限解耦：
 // 减小最短宽度只动 RESIZE_MIN_WIDTH，默认仍是这个值，保证「默认宽度不变」。
@@ -725,8 +717,8 @@ function CompactChatApp({
   screenshotButtonAriaLabel,
   removeAttachmentButtonAriaLabel = i18n('chat.removePendingImage', 'Remove image'),
   failedStatusLabel = i18n('chat.messageFailed', 'Failed'),
-  // 抽屉格子里点歌的名字用更短的 chat.toolDrawerJukebox；这个是完整的名字，给悬停提示
-  jukeboxButtonLabel = i18n('chat.jukeboxLabel', 'Jukebox'),
+  // 只有完整聊天窗用；聊天条上点歌的名字牌用更短的 chat.toolDrawerJukebox
+  jukeboxButtonLabel: _jukeboxButtonLabel,
   jukeboxButtonAriaLabel = i18n('chat.jukebox', 'Jukebox'),
   translateEnabled = false,
   translateButtonLabel = i18n('subtitle.enable', 'Subtitle Translation'),
@@ -797,13 +789,12 @@ function CompactChatApp({
     && !(theaterPresentation.suggestedInputs ?? []).length
     ? i18n('theater.freeInputHint', 'No suggested options this time~')
     : '';
-  const [toolMenuOpen, setToolMenuOpen] = useState(false);
   const [avatarToolManagerOpen, setAvatarToolManagerOpen] = useState(false);
   const [avatarToolManagerAnchorRect, setAvatarToolManagerAnchorRect] = useState<AvatarToolManagerAnchorRect | null>(null);
   const appShellRef = useRef<HTMLElement | null>(null);
   const compactInputShellRef = useRef<HTMLDivElement | null>(null);
   const compactInputToolToggleRef = useRef<HTMLButtonElement | null>(null);
-  // 键盘打开抽屉：等格子能点了把焦点放到第一个工具上
+  // 键盘打开的：把焦点放到第一颗圆钮上
   const compactDrawerFocusFirstToolRef = useRef(false);
   const compactToggleKeyActivationRef = useRef(false);
   // compact surface 控件（毛线球、右边圆钮、玻璃空白处）的「按住拖动对话框」手势追踪。
@@ -891,18 +882,18 @@ function CompactChatApp({
     turnEnded: boolean;
   } | null>(null);
   const [compactChoiceLayerPlacement, setCompactChoiceLayerPlacement] = useState<'above' | 'below'>('above');
-  // 工具抽屉（取代原来的工具轮盘）。道具那一页沿用 toolMenuOpen：toolMenuOpen=true 就是抽屉翻到了道具那一排。
+  // 挂在条外面的那一串按钮开着没有
   const [compactToolDrawerOpen, setCompactToolDrawerOpen] = useState(false);
   const compactToolDrawerOpenRef = useRef(false);
-  // 刚打开的那一小段不接点击：手快点下去会点到正在浮上来的工具
-  const [compactToolDrawerSettling, setCompactToolDrawerSettling] = useState(false);
-  const compactToolDrawerSettleTimerRef = useRef<number | null>(null);
-  const compactToolDrawerPageResetTimerRef = useRef<number | null>(null);
-  // 道具页选好以后滑回工具页的那个定时器：只属于这一次的道具页，收抽屉、重新打开、离开道具页时都取消
-  const compactPropsReturnTimerRef = useRef<number | null>(null);
+  // 正在整理（增减、换位置）
+  const [compactToolbarEditing, setCompactToolbarEditing] = useState(false);
   const lastCompactToolDrawerToggleAtRef = useRef(0);
-  // 附件、抽屉往哪边长：从无到有的那一刻定，开着的时候不翻
+  // 挂着的按钮占了哪一块（开合、排数、往哪边）：选项跟着它让
+  const [compactToolbarFootprint, setCompactToolbarFootprint] = useState('');
+  // 附件、挂着的按钮往哪边长：从无到有的那一刻定，开着的时候不翻
   const [compactGrowDirection, setCompactGrowDirection] = useState<CompactGrowDirection>('down');
+  // 锚线下面还有多少地方（按钮挂着的时候量）
+  const [compactRoomBelow, setCompactRoomBelow] = useState(Infinity);
   const compactFrameRef = useRef<HTMLDivElement | null>(null);
   const compactPointerGuardRef = useRef<CompactPointerGuard | null>(null);
   const [compactPointerGuarded, setCompactPointerGuarded] = useState(false);
@@ -1089,32 +1080,37 @@ function CompactChatApp({
     onStateChange: onAvatarToolStateChange,
     getToolLabel: getToolItemLabel,
     avatarName: assistantName,
-    onDeactivate: () => setToolMenuOpen(false),
     registry: localAvatarToolCatalog.registry,
   });
   const activeAvatarToolId = avatarToolRuntime.activeToolId;
   const activeToolItem = avatarToolRuntime.activeTool;
-  const effectiveAvatarToolVariant = avatarToolRuntime.effectiveVariant;
   const clearActiveAvatarToolSelection = avatarToolRuntime.clearTool;
-  const handleAvatarQuickbarToolClick = avatarToolRuntime.selectTool;
+  const selectAvatarTool = avatarToolRuntime.selectTool;
+  // 条有多宽（量它的 effect 在下面）：一排放得下几颗按它算
+  const [compactSurfaceMeasuredWidth, setCompactSurfaceMeasuredWidth] = useState(COMPACT_SURFACE_DEFAULT_WIDTH);
+  const compactToolbarInsets = useCompactToolbarInsets(
+    compactInputShellRef,
+    compactToolDrawerOpen && compactGrowDirection === 'up',
+    compactSurfaceMeasuredWidth,
+  );
   const {
-    activeToolIds: activeAvatarToolIds,
-    saveSlots,
-    restoreDefaultsInMemory,
+    ids: compactToolbarIds,
+    candidateIds: compactToolbarCandidateIds,
+    guideActive: compactToolbarGuideActive,
+    setGuide: setCompactToolbarGuide,
+    change: changeCompactToolbar,
     applyEditorResult,
     deleteLocalTool,
-  } = useAvatarToolSurfaceSlots({
+  } = useCompactToolbar({
     catalog: localAvatarToolCatalog,
+    translateEnabled,
     activeToolId: activeAvatarToolId,
     clearActiveTool: clearActiveAvatarToolSelection,
     managerOpen: avatarToolManagerOpen,
-    surface: 'compact',
+    visibleLimit: getCompactToolbarVisibleLimit(
+      compactSurfaceMeasuredWidth - (compactGrowDirection === 'up' ? compactToolbarInsets.left + compactToolbarInsets.right : 0),
+    ),
   });
-
-  const handleAvatarToolManagerSave = useCallback((toolIds: AvatarToolId[]) => {
-    saveSlots(toolIds);
-    setAvatarToolManagerOpen(false);
-  }, [saveSlots]);
 
   const handleAvatarToolEditorResult = useCallback((result: AvatarToolEditorResultMessage) => {
     applyEditorResult(result);
@@ -1939,7 +1935,6 @@ function CompactChatApp({
     compactPreviewIsStreaming,
   ]);
   const overflowMenuAriaLabel = i18n('chat.composerOverflowMenu', '更多工具');
-  const clearAvatarToolAriaLabel = i18n('chat.clearAvatarToolAriaLabel', '取消道具');
 
   useEffect(() => {
     draftRef.current = visibleDraft;
@@ -2696,7 +2691,8 @@ function CompactChatApp({
       };
     };
 
-    // 选项贴着玻璃：玻璃往下长了（附件、抽屉）就贴着玻璃的底边；在上方时要让开上沿那行小字
+    // 选项贴着玻璃：玻璃往下长了（附件）就贴着玻璃的底边；在上方时要让开上沿那行小字。
+    // 挂着的按钮和选项抢同一侧时，按钮贴着条（它们连在毛线球上），选项排在按钮外面
     const unionWithGlass = (rect: { left: number; top: number; width: number; height: number }) => {
       let top = rect.top;
       let bottom = rect.top + rect.height;
@@ -2705,6 +2701,15 @@ function CompactChatApp({
         top = Math.min(top, frameRect.top);
         bottom = Math.max(bottom, frameRect.bottom);
       }
+      const hangers = compactInputShellRef.current
+        ?.querySelector<HTMLElement>('.compact-input-tool-drawer[data-compact-input-tool-drawer-open="true"]');
+      const hangersRect = hangers?.getBoundingClientRect();
+      const hangDown = hangers?.getAttribute('data-compact-input-tool-drawer-direction') === 'down';
+      if (hangersRect && hangersRect.height > 0) {
+        if (hangDown) bottom = Math.max(bottom, hangersRect.bottom);
+        else top = Math.min(top, hangersRect.top);
+      }
+      compactChoiceLayerRef.current?.toggleAttribute('data-compact-choice-beside-buttons', hangDown);
       const speechNode = compactSpeechRef.current;
       if (speechNode?.getAttribute('data-speech-position') === 'ticker') {
         const labelRect = speechNode.querySelector('.compact-chat-speech-label')?.getBoundingClientRect();
@@ -2814,7 +2819,7 @@ function CompactChatApp({
       });
       observer.observe(shellNode);
       observer.observe(layerNode);
-      // 玻璃往下长（附件、抽屉）时外框不变高，要看玻璃本身
+      // 玻璃往下长（附件）时外框不变高，要看玻璃本身
       if (compactFrameRef.current) observer.observe(compactFrameRef.current);
       // 她那一行在条外面（上沿小字）展开、收起时，外框和玻璃都不变：要看那一行自己，选项在上方时跟着让开
       const speechNode = compactSpeechRef.current;
@@ -2841,7 +2846,8 @@ function CompactChatApp({
       document.documentElement.style.removeProperty('--compact-choice-below-reserve');
       refreshCompactStackPlacement();
     };
-  }, [compactChoiceLayerOpen, galgameOptions.length, galgameOptionsLoading, isCompactSurface, choicePrompt, refreshCompactStackPlacement, visitBarVisible]);
+    // 挂着的按钮开合、多一排少一排、换了边：选项跟着让
+  }, [compactChoiceLayerOpen, compactToolbarFootprint, galgameOptions.length, galgameOptionsLoading, isCompactSurface, choicePrompt, refreshCompactStackPlacement, visitBarVisible]);
 
   const requestCompactChatState = useCallback((nextState: CompactChatState) => {
     if (!isCompactSurface) return;
@@ -3360,7 +3366,6 @@ function CompactChatApp({
     compactToolDrawerOpen,
     effectiveCompactChatState,
     isCompactSurface,
-    toolMenuOpen,
   ]);
 
   // 玻璃往上、往下长高的整段过渡里，可点的范围跟着变：节流着让宿主重新收集上报的矩形（桌面端靠它判断哪里能点）。
@@ -3395,11 +3400,11 @@ function CompactChatApp({
     };
   }, [isCompactSurface]);
 
-  // ── 工具抽屉（取代原来的工具轮盘） ──────────────────────────────────────
-  // 点右边的加号（打了字以后是圆钮左边那颗小加号），同一块玻璃往下（下方放不下就往上）长出一行；只能点开，悬停不展开。
-  // 抽屉是聊天条的一部分：点外面不收；Esc、再点一次加号、一次性的工具用完才收。
+  // ── 挂在条外面的按钮（CompactToolHangers） ──────────────────────────────
+  // 点右边的加号（打了字以后是圆钮左边那颗小加号）展开，下面放得下往下挂，放不下往上；只能点开，悬停不展开。
+  // 它们是聊天条的一部分：点外面不收；Esc、再点一次加号、一次性的工具用完才收。
   // 从锚线量起：打字框（输入态）、「点进去打字」的透明按钮（字幕态）底边都钉在锚线上，不跟着玻璃往下长。
-  // 外框在网页上不含往下长的那一截、桌面端含，量外框的话抽屉（或附件）开着时会把它们自己也算成占掉的地方
+  // 外框在网页上不含往下长的那一截、桌面端含，量外框的话附件开着时会把它自己也算成占掉的地方
   const measureCompactSpaceBelow = useCallback(() => {
     const anchorRect = compactFrameRef.current
       ?.querySelector<HTMLElement>('.composer-input, .compact-chat-capsule-button')
@@ -3419,74 +3424,43 @@ function CompactChatApp({
     return viewportHeight - rect.bottom - COMPACT_GROW_EDGE_GAP;
   }, []);
 
-  const clearCompactToolDrawerTimers = useCallback(() => {
-    if (compactToolDrawerSettleTimerRef.current !== null) {
-      window.clearTimeout(compactToolDrawerSettleTimerRef.current);
-      compactToolDrawerSettleTimerRef.current = null;
-    }
-    if (compactToolDrawerPageResetTimerRef.current !== null) {
-      window.clearTimeout(compactToolDrawerPageResetTimerRef.current);
-      compactToolDrawerPageResetTimerRef.current = null;
-    }
-    if (compactPropsReturnTimerRef.current !== null) {
-      window.clearTimeout(compactPropsReturnTimerRef.current);
-      compactPropsReturnTimerRef.current = null;
-    }
-  }, []);
-
   const closeCompactToolDrawer = useCallback(() => {
-    if (!compactToolDrawerOpenRef.current) {
-      setToolMenuOpen(false);
-      return;
-    }
-    clearCompactToolDrawerTimers();
+    setCompactToolbarEditing(false);
+    if (!compactToolDrawerOpenRef.current) return;
     compactDrawerFocusFirstToolRef.current = false;
-    // 焦点还在抽屉里（键盘在里面走）：收起后那些格子都点不了，焦点交回现在露着的开关
-    const drawer = document.getElementById('compact-input-tool-drawer');
+    // 焦点还在那一串里（键盘在里面走）：收起后那些按钮都点不了，焦点交回现在露着的开关
+    const hangers = compactInputShellRef.current?.querySelector('.compact-tool-hang');
     const focused = document.activeElement;
-    if (drawer && focused instanceof HTMLElement && drawer.contains(focused)) {
+    if (hangers && focused instanceof HTMLElement && hangers.contains(focused)) {
       const plusOut = compactInputShellRef.current?.querySelector<HTMLButtonElement>('.compact-input-tool-plus[data-out="true"]');
       (plusOut ?? compactInputToolToggleRef.current)?.focus();
     }
     compactToolDrawerOpenRef.current = false;
     setCompactToolDrawerOpen(false);
-    setCompactToolDrawerSettling(false);
-    // 道具那一页等抽屉收完再翻回工具，收的路上不横着滑
-    compactToolDrawerPageResetTimerRef.current = window.setTimeout(() => {
-      compactToolDrawerPageResetTimerRef.current = null;
-      if (!compactToolDrawerOpenRef.current) setToolMenuOpen(false);
-    }, readCompactMotionMs('--nk-t-base', 360));
-  }, [clearCompactToolDrawerTimers]);
+  }, []);
 
-  // 道具页有几格（渲染时更新）：打开抽屉时要按工具页、道具页里较高的那个定方向
-  const compactDrawerPropsCountRef = useRef(2);
+  // 挂几颗（渲染时更新）：打开的那一刻按它要多少地方定往哪边长
+  const compactToolbarCountRef = useRef(0);
   const openCompactToolDrawer = useCallback((options?: { ignoreDisabled?: boolean }) => {
     if (!isCompactSurface || composerHidden || catLocalTextOnly || theaterActive) return false;
     if (!options?.ignoreDisabled && composerDisabled) return false;
     if (compactToolDrawerOpenRef.current) return true;
-    clearCompactToolDrawerTimers();
-    setToolMenuOpen(false);
-    // 往哪边长在点开的那一刻定：已经有附件的话附件和抽屉一起算，放不下就整块往上（附件跟着翻）；
-    // 工具页、道具页取较高的那个，开着时翻页不用再换方向
+    // 往哪边长在点开的那一刻定：已经有附件的话一起算，放不下就整块往上（附件跟着翻）
     const width = compactInputShellRef.current?.getBoundingClientRect().width || COMPACT_SURFACE_DEFAULT_WIDTH;
-    setCompactGrowDirection(chooseCompactDrawerGrowDirection(measureCompactSpaceBelow(), {
-      attachmentsVisible: composerAttachments.length > 0,
-      drawerGrids: [
-        getCompactDrawerGrid(width, COMPACT_DRAWER_TOOL_ORDER.length),
-        getCompactDrawerGrid(width, compactDrawerPropsCountRef.current, COMPACT_DRAWER_PROPS_LEAD),
-      ],
+    const needed = getCompactToolbarDepth(getCompactToolbarLayout({
+      width,
+      count: compactToolbarCountRef.current,
+      direction: 'down',
+      glassEdge: composerAttachments.length > 0 ? COMPACT_ATTACHMENT_ROW_HEIGHT : 0,
     }));
+    const room = Math.floor(measureCompactSpaceBelow());
+    setCompactRoomBelow(room);
+    setCompactGrowDirection(chooseCompactGrowDirection(room, needed));
     compactToolDrawerOpenRef.current = true;
     setCompactToolDrawerOpen(true);
-    setCompactToolDrawerSettling(true);
-    compactToolDrawerSettleTimerRef.current = window.setTimeout(() => {
-      compactToolDrawerSettleTimerRef.current = null;
-      setCompactToolDrawerSettling(false);
-    }, readCompactMotionMs('--nk-t-base', 360));
     return true;
   }, [
     catLocalTextOnly,
-    clearCompactToolDrawerTimers,
     composerAttachments.length,
     composerDisabled,
     composerHidden,
@@ -3501,11 +3475,11 @@ function CompactChatApp({
       closeCompactToolDrawer();
       return;
     }
-    // 键盘（Enter / 空格）打开：抽屉在页面顺序上排在开关前面，往后 Tab 走不进去，焦点直接放进去；鼠标点开不动焦点
+    // 键盘（Enter / 空格）打开：焦点直接放到第一颗上；鼠标点开不动焦点
     if (openCompactToolDrawer() && options?.keyboard) compactDrawerFocusFirstToolRef.current = true;
   }, [closeCompactToolDrawer, openCompactToolDrawer]);
 
-  // 附件从无到有的那一刻定往哪边长（抽屉开着时跟着抽屉，不翻）。从 0 算起：从完整模式切过来时紧凑条是带着附件新挂上的，挂上那一下也要量
+  // 附件从无到有的那一刻定往哪边长（按钮挂着时跟着按钮，不翻）。从 0 算起：从完整模式切过来时紧凑条是带着附件新挂上的，挂上那一下也要量
   const previousCompactAttachmentCountRef = useRef(0);
   useLayoutEffect(() => {
     const previous = previousCompactAttachmentCountRef.current;
@@ -3513,14 +3487,6 @@ function CompactChatApp({
     if (previous > 0 || composerAttachments.length === 0 || compactToolDrawerOpenRef.current) return;
     setCompactGrowDirection(chooseCompactGrowDirection(measureCompactSpaceBelow(), COMPACT_ATTACHMENT_ROW_HEIGHT));
   }, [composerAttachments.length, measureCompactSpaceBelow]);
-
-  useEffect(() => () => clearCompactToolDrawerTimers(), [clearCompactToolDrawerTimers]);
-  // 道具页不管从哪条路离开（返回钮、Esc、宿主请求、收抽屉），上一次选好以后的回跳定时器都作废
-  useEffect(() => {
-    if (toolMenuOpen || compactPropsReturnTimerRef.current === null) return;
-    window.clearTimeout(compactPropsReturnTimerRef.current);
-    compactPropsReturnTimerRef.current = null;
-  }, [toolMenuOpen]);
 
   // ── compact surface 控件「按住拖动对话框」手势 ────────────────────────────
   // 在 toggle / fan 中心 / 毛球 / 胶囊按下后移动超阈值 → 把 surface
@@ -3594,8 +3560,8 @@ function CompactChatApp({
     state.lastForwardedScreenX = event.screenX;
     state.lastForwardedScreenY = event.screenY;
     // 吞掉本次指针序列随后补发的 click，避免拖完误触发 toggle 展开 / 工具按钮。
-    // 一直 armed 到那次 click 被消费（或下次原点/轮盘按下清零）——不能用定时器，慢速拖拽
-    // 往往远超任何固定时长，定时器会在 release click 之前清掉、导致拖完轮盘被误开关。
+    // 一直 armed 到那次 click 被消费（或下次按下清零）——不能用定时器，慢速拖拽
+    // 往往远超任何固定时长，定时器会在 release click 之前清掉、导致拖完圆钮被误开关。
     compactToolOriginSuppressClickRef.current = true;
     // 把 surface 拖拽交给宿主，锚点用按下点（而非当前点），同时带上当前点。
     // Wayland 下宿主优先用 renderer client delta，避免 screenX/screenY 在合成器下不可靠。
@@ -3850,7 +3816,7 @@ function CompactChatApp({
 
     const handleKeyDown = (event: KeyboardEvent) => {
       if (event.key !== 'Escape') return;
-      // 抽屉开着：这一下先收抽屉（见抽屉那段），不同时把输入态收回
+      // 圆钮放出来了：这一下归它们（见它们自己那段 Esc），不同时把输入态收回
       if (compactToolDrawerOpenRef.current) return;
       scheduleForcedCompactInputCollapse();
     };
@@ -3884,10 +3850,10 @@ function CompactChatApp({
     };
   }, [collapseCompactInputIfEmpty, effectiveCompactChatState, isCompactSurface, scheduleForcedCompactInputCollapse]);
 
-  // 抽屉用不了的时候收起来（打了字照样能开，不因为有字就收）
+  // 按钮用不了的时候收起来（打了字照样能开，不因为有字就收）。新手引导锁着输入区、又要指着按钮说话时不收
   useEffect(() => {
     if (!compactToolDrawerOpen) return;
-    const shouldCloseForDisabled = composerDisabled && !toolMenuOpen;
+    const shouldCloseForDisabled = composerDisabled && !compactToolbarGuideActive;
     if (!isCompactSurface || composerHidden || catLocalTextOnly || theaterActive || audioMessageActive || shouldCloseForDisabled) {
       closeCompactToolDrawer();
     }
@@ -3896,32 +3862,44 @@ function CompactChatApp({
     catLocalTextOnly,
     closeCompactToolDrawer,
     compactToolDrawerOpen,
+    compactToolbarGuideActive,
     composerDisabled,
     composerHidden,
     isCompactSurface,
     theaterActive,
-    toolMenuOpen,
   ]);
 
   useEffect(() => {
     if (!compactToolDrawerOpen) return undefined;
     const handleKeyDown = (event: KeyboardEvent) => {
       if (event.key !== 'Escape') return;
-      // 道具那一页先翻回工具，再按一次才收
-      if (toolMenuOpen) {
-        setToolMenuOpen(false);
+      // 管理道具的弹窗开着：这一下归弹窗
+      if (avatarToolManagerOpen) return;
+      // 一层一层退：先退出整理，再放下手上的道具，再收起
+      if (compactToolbarEditing) {
+        setCompactToolbarEditing(false);
+        return;
+      }
+      if (activeAvatarToolId) {
+        clearActiveAvatarToolSelection({ insideHostWindow: true });
         return;
       }
       closeCompactToolDrawer();
     };
     document.addEventListener('keydown', handleKeyDown);
     return () => document.removeEventListener('keydown', handleKeyDown);
-  }, [closeCompactToolDrawer, compactToolDrawerOpen, toolMenuOpen]);
+  }, [
+    activeAvatarToolId,
+    avatarToolManagerOpen,
+    clearActiveAvatarToolSelection,
+    closeCompactToolDrawer,
+    compactToolDrawerOpen,
+    compactToolbarEditing,
+  ]);
 
   useEffect(() => {
     if (!catLocalTextOnly) return;
     closeCompactToolDrawer();
-    setToolMenuOpen(false);
     setAvatarToolManagerOpen(false);
     setCompactExportControlsOpen(false);
     setCompactExportPreviewOpen(false);
@@ -3937,7 +3915,7 @@ function CompactChatApp({
 
     const handleDesktopCompactPointerOutside = () => {
       if (document.querySelector('.click-guide-layer.click-guide-native')) return;
-      // 抽屉是聊天条的一部分，点外面不收；空着的输入态照旧收回
+      // 圆钮是聊天条的一部分，点外面不收；空着的输入态照旧收回
       collapseCompactInputIfEmpty({ ignoreFocusedShell: true });
     };
 
@@ -4016,20 +3994,16 @@ function CompactChatApp({
     if (!request || !request.id || request.id === lastAvatarToolMenuOpenRequestIdRef.current) return;
     const requestId = request.id;
     lastAvatarToolMenuOpenRequestIdRef.current = requestId;
-    if (request.open) {
-      const opened = openCompactToolDrawer({ ignoreDisabled: true });
-      if (!opened) return;
-      if (activeAvatarToolIds.length === 0) {
-        restoreDefaultsInMemory();
-      }
-      clearActiveAvatarToolSelection();
-      setToolMenuOpen(true);
-      return;
-    }
-    setToolMenuOpen(false);
-  }, [activeAvatarToolIds.length, avatarToolMenuOpenRequest, clearActiveAvatarToolSelection, openCompactToolDrawer, restoreDefaultsInMemory]);
+    // 以前这个请求把抽屉翻到「道具」那一页；现在道具直接挂在外面，打开那一串、把引导要指的补上就是了。
+    // 「关」不做事：引导讲完道具接着讲别的，这一串还要开着，收不收听下面那个请求的
+    if (!request.open) return;
+    if (!openCompactToolDrawer({ ignoreDisabled: true })) return;
+    clearActiveAvatarToolSelection();
+    const guide = resolveCompactToolbarGuide(typeof request.reason === 'string' ? request.reason : '');
+    if (guide) setCompactToolbarGuide(guide);
+  }, [avatarToolMenuOpenRequest, clearActiveAvatarToolSelection, openCompactToolDrawer, setCompactToolbarGuide]);
 
-  // 宿主、新手引导、桌面壳发来的「打开工具」请求。抽屉只能点开：
+  // 宿主、新手引导、桌面壳发来的「打开工具」请求。只能点开：
   //   桌面壳围着圆钮发的请求（desktop-compact-tool-toggle 开头）只认点击（-click），其余一律不理——
   //   壳的悬停那条路没带原因时默认就叫 desktop-compact-tool-toggle，后缀也不止 pointerover / pointermove / mousemove / hover 几种；
   //   壳在 Niri 下把圆钮的点击转成请求（desktop-compact-tool-toggle-click），当成点了一下：开着就收、收着就开；
@@ -4051,11 +4025,15 @@ function CompactChatApp({
       toggleCompactToolDrawer();
       return;
     }
-    openCompactToolDrawer({ ignoreDisabled: true });
-  }, [closeCompactToolDrawer, compactToolFanOpenRequest, openCompactToolDrawer, toggleCompactToolDrawer]);
+    // 引导打开的：把它要指的那几个临时补上（收起来就恢复，不动用户存的）
+    if (openCompactToolDrawer({ ignoreDisabled: true })) {
+      setCompactToolbarEditing(false);
+      setCompactToolbarGuide(resolveCompactToolbarGuide(reason));
+    }
+  }, [closeCompactToolDrawer, compactToolFanOpenRequest, openCompactToolDrawer, setCompactToolbarGuide, toggleCompactToolDrawer]);
 
-  // 「转到第几个工具」「转几格」是轮盘时代的请求，抽屉里所有工具都摆着：
-  //   「转到第几个」只是恢复轮盘的位置（引导结束时会发），不做事；「转几格」是要让人看到某个工具，当成「打开抽屉」。
+  // 「转到第几个工具」「转几格」是轮盘时代的请求，现在按钮都摆着：
+  //   「转到第几个」只是恢复轮盘的位置（引导结束时会发），不做事；「转几格」是要让人看到某个工具，当成「打开」。
   useEffect(() => {
     const request = compactToolWheelIndexRequest;
     if (!request || !request.id) return;
@@ -4167,6 +4145,8 @@ function CompactChatApp({
         compactFrameRef.current,
         compactChoiceLayerRef.current,
         compactSpeechRef.current,
+        // 一次性的按钮点完那一串就收了：同一个地方紧跟着的第二下不能落到她身上
+        document.querySelector('.compact-input-tool-drawer'),
         document.querySelector('.compact-export-history-anchor'),
         document.querySelector('.compact-history-visibility-handle'),
       ].some(element => inRect(element, x, y)),
@@ -4257,8 +4237,7 @@ function CompactChatApp({
   const [compactInputFocused, setCompactInputFocused] = useState(false);
   const [compactFocusWithin, setCompactFocusWithin] = useState(false);
 
-  // 条有多宽（抽屉按宽度折行）
-  const [compactSurfaceMeasuredWidth, setCompactSurfaceMeasuredWidth] = useState(COMPACT_SURFACE_DEFAULT_WIDTH);
+  // 条有多宽（挂着的按钮按宽度定一排几颗）
   useLayoutEffect(() => {
     const shell = compactInputShellRef.current;
     if (!isCompactSurface || !shell) return undefined;
@@ -4445,6 +4424,8 @@ function CompactChatApp({
     && !compactSpeechBlocked
     && !compactSpeechDots
     && !compactSpeechShowsEmptyState
+    // 正在整理按钮：这一行换成了整理的提示
+    && !compactToolbarEditing
     && compactSpeechOverflowing
     && (
       (compactSpeechPosition === 'inline' && !compactUserTyping && !compactAfterSend)
@@ -4619,89 +4600,16 @@ function CompactChatApp({
     && !audioMessageActive
     && composerAttachments.length > 0;
   const compactToolDrawerBlocked = composerHidden || audioMessageActive || catLocalTextOnly || theaterActive;
-  const compactDrawerToolGrid = getCompactDrawerGrid(compactSurfaceMeasuredWidth, COMPACT_DRAWER_TOOL_ORDER.length);
-  const compactQuickToolCount = activeAvatarToolIds.filter(toolId => toolIconItems.some(tool => tool.id === toolId)).length;
-  compactDrawerPropsCountRef.current = Math.max(1, compactQuickToolCount) + 1;
-  const compactDrawerPropsGrid = getCompactDrawerGrid(
-    compactSurfaceMeasuredWidth,
-    Math.max(1, compactQuickToolCount) + 1,
-    COMPACT_DRAWER_PROPS_LEAD,
-  );
-  const compactDrawerGrid = toolMenuOpen ? compactDrawerPropsGrid : compactDrawerToolGrid;
-  const compactDrawerOpenHeight = getCompactDrawerHeight(compactDrawerGrid, compactGrowDirection);
-  // 抽屉往下开着时，条被拖窄（或道具变多、加了附件）格子多折出几行，或者条被挪动、窗口变小：
-  // 往下已经放不下就整块翻到上面；还放得下就不动
-  useLayoutEffect(() => {
-    if (!compactToolDrawerOpen || compactGrowDirection !== 'down') return undefined;
-    const fitsBelow = () => chooseCompactDrawerGrowDirection(measureCompactSpaceBelow(), {
-      attachmentsVisible: composerAttachments.length > 0,
-      drawerGrids: [compactDrawerToolGrid, compactDrawerPropsGrid],
-    }) === 'down';
-    if (!fitsBelow()) {
-      setCompactGrowDirection('up');
-      return undefined;
-    }
-    let frameId = 0;
-    const scheduleRecheck = () => {
-      if (frameId) return;
-      frameId = window.requestAnimationFrame(() => {
-        frameId = 0;
-        if (!fitsBelow()) setCompactGrowDirection('up');
-      });
-    };
-    const visualViewport = window.visualViewport;
-    window.addEventListener('resize', scheduleRecheck);
-    window.addEventListener('neko:compact-surface-layout-change', scheduleRecheck);
-    window.addEventListener('neko:desktop-compact-layout-change', scheduleRecheck);
-    visualViewport?.addEventListener('resize', scheduleRecheck);
-    return () => {
-      if (frameId) window.cancelAnimationFrame(frameId);
-      window.removeEventListener('resize', scheduleRecheck);
-      window.removeEventListener('neko:compact-surface-layout-change', scheduleRecheck);
-      window.removeEventListener('neko:desktop-compact-layout-change', scheduleRecheck);
-      visualViewport?.removeEventListener('resize', scheduleRecheck);
-    };
-    // 只在行数、附件、开合、方向变了时重新挂；格子对象每次渲染都是新的
-  }, [
-    compactDrawerPropsGrid.rows,
-    compactDrawerToolGrid.rows,
-    compactGrowDirection,
-    compactToolDrawerOpen,
-    composerAttachments.length,
-    measureCompactSpaceBelow,
-  ]);
   const compactDrawerShown = compactToolDrawerOpen && !compactToolDrawerBlocked;
-  // 键盘在抽屉里翻页（道具 ↔ 工具）：离开的那一页都点不了了，焦点跟到新的一页上——进道具页落在「返回工具」，
-  // 回工具页落在「道具」。焦点不在抽屉里（鼠标点的，焦点还在输入框）就不动
-  const previousCompactToolMenuOpenRef = useRef(toolMenuOpen);
-  useLayoutEffect(() => {
-    const previous = previousCompactToolMenuOpenRef.current;
-    previousCompactToolMenuOpenRef.current = toolMenuOpen;
-    if (previous === toolMenuOpen || !compactDrawerShown) return;
-    const drawer = document.getElementById('compact-input-tool-drawer');
-    const focused = document.activeElement;
-    if (!drawer || !(focused instanceof HTMLElement) || !drawer.contains(focused)) return;
-    const target = toolMenuOpen
-      ? drawer.querySelector<HTMLButtonElement>('.compact-input-tool-drawer-back')
-      : drawer.querySelector<HTMLButtonElement>('.compact-input-tool-item-avatar > .composer-emoji-btn');
-    target?.focus();
-  }, [compactDrawerShown, toolMenuOpen]);
-  useEffect(() => {
-    if (!compactDrawerShown || !compactDrawerFocusFirstToolRef.current) return;
+  const focusFirstCompactToolOnOpen = useCallback(() => {
+    const wanted = compactDrawerFocusFirstToolRef.current;
     compactDrawerFocusFirstToolRef.current = false;
-    document.getElementById('compact-input-tool-drawer')
-      ?.querySelector<HTMLButtonElement>('.compact-input-tool-drawer-page-tools button:not(:disabled)')
-      ?.focus();
-  }, [compactDrawerShown]);
-  // 收起时抽屉不挪，只是被玻璃盖掉：位置按它最后开着时的高度算
-  const lastCompactDrawerHeightRef = useRef(compactDrawerOpenHeight);
-  if (compactDrawerShown) lastCompactDrawerHeightRef.current = compactDrawerOpenHeight;
-  const compactDrawerLayoutHeight = lastCompactDrawerHeightRef.current;
+    return wanted;
+  }, []);
   const compactGeometry = getCompactSurfaceGeometry({
     inputRows: compactTextInputVisible ? compactInputRows : 1,
     speechExpandedRows: compactSpeechExpanded && compactSpeechPosition === 'inline' ? compactSpeechShownRows : 0,
     attachmentsVisible: compactAttachmentsInGlass,
-    drawerHeight: compactDrawerShown ? compactDrawerOpenHeight : 0,
     direction: compactGrowDirection,
   });
   const compactNarrow = compactSurfaceMeasuredWidth < 300;
@@ -4743,9 +4651,6 @@ function CompactChatApp({
   const compactTickerLift = compactSpeechPosition === 'ticker'
     ? (compactSpeechShownRows * COMPACT_SURFACE_LINE_HEIGHT * 13 / 17) + 17
     : 0;
-  const compactDrawerOffset = compactGrowDirection === 'down'
-    ? -compactGeometry.attachmentHeight - compactDrawerLayoutHeight
-    : compactGeometry.sectionHeight + compactGeometry.attachmentHeight;
   const compactSurfaceGeometryStyle = {
     '--compact-frame-h': `${compactGeometry.frameHeight}px`,
     '--compact-down': `${compactGeometry.down}px`,
@@ -4753,12 +4658,95 @@ function CompactChatApp({
     '--compact-sec-h': `${compactGeometry.sectionHeight}px`,
     '--compact-att-h': `${compactGeometry.attachmentHeight}px`,
     '--compact-att-y': `${compactGeometry.attachmentOffset}px`,
-    '--compact-drawer-h': `${compactDrawerLayoutHeight}px`,
-    '--compact-drawer-y': `${compactDrawerOffset}px`,
     '--compact-text-pr': `${compactTextRightPad}px`,
     '--compact-speech-h': `${compactSpeechShownRows * COMPACT_SURFACE_LINE_HEIGHT}px`,
     '--compact-ticker-lift': `${compactTickerLift.toFixed(1)}px`,
   } as CSSProperties;
+  // ── 挂着的按钮摆在哪（compactToolbarGeometry.ts）：坐标以文字那一行的底边为零 ──
+  const compactGlassTop = -(compactGeometry.sectionHeight
+    + (compactGrowDirection === 'up' ? compactGeometry.attachmentHeight : 0));
+  const compactToolbarGlassEdge = compactGrowDirection === 'up' ? compactGlassTop : compactGeometry.attachmentHeight;
+  // 往上挂、上沿外面又有她那行小字：让到小字上面
+  const compactToolbarExtraGap = compactGrowDirection === 'up' && compactTickerLift > 0
+    ? Math.round(compactTickerLift) - 22
+    : 0;
+  compactToolbarCountRef.current = compactToolbarIds.length;
+  const compactToolbarLayout = useMemo(() => getCompactToolbarLayout({
+    width: compactSurfaceMeasuredWidth,
+    count: compactToolbarIds.length,
+    direction: compactGrowDirection,
+    glassEdge: compactToolbarGlassEdge,
+    extraGap: compactToolbarExtraGap,
+    insets: compactToolbarInsets,
+    roomBelow: compactRoomBelow,
+  }), [
+    compactGrowDirection,
+    compactRoomBelow,
+    compactSurfaceMeasuredWidth,
+    compactToolbarExtraGap,
+    compactToolbarGlassEdge,
+    compactToolbarIds.length,
+    compactToolbarInsets,
+  ]);
+  const compactToolbarNextFootprint = compactDrawerShown
+    ? `${compactGrowDirection}:${compactToolbarLayout.box.top}:${compactToolbarLayout.box.height}:${compactToolbarLayout.width}`
+    : '';
+  if (compactToolbarNextFootprint !== compactToolbarFootprint) setCompactToolbarFootprint(compactToolbarNextFootprint);
+  // 往下挂着时，多出一排、加了附件，或者条被挪动、窗口变小：往下已经放不下就整块翻到上面；还放得下就不动
+  useLayoutEffect(() => {
+    if (!compactToolDrawerOpen || compactGrowDirection !== 'down') return undefined;
+    const needed = getCompactToolbarDepth(compactToolbarLayout);
+    const fitsBelow = () => {
+      const room = Math.floor(measureCompactSpaceBelow());
+      setCompactRoomBelow(room);
+      return room >= needed;
+    };
+    if (!fitsBelow()) {
+      setCompactGrowDirection('up');
+      return undefined;
+    }
+    let frameId = 0;
+    const scheduleRecheck = () => {
+      if (frameId) return;
+      frameId = window.requestAnimationFrame(() => {
+        frameId = 0;
+        if (!fitsBelow()) setCompactGrowDirection('up');
+      });
+    };
+    const visualViewport = window.visualViewport;
+    window.addEventListener('resize', scheduleRecheck);
+    window.addEventListener('neko:compact-surface-layout-change', scheduleRecheck);
+    window.addEventListener('neko:desktop-compact-layout-change', scheduleRecheck);
+    visualViewport?.addEventListener('resize', scheduleRecheck);
+    return () => {
+      if (frameId) window.cancelAnimationFrame(frameId);
+      window.removeEventListener('resize', scheduleRecheck);
+      window.removeEventListener('neko:compact-surface-layout-change', scheduleRecheck);
+      window.removeEventListener('neko:desktop-compact-layout-change', scheduleRecheck);
+      visualViewport?.removeEventListener('resize', scheduleRecheck);
+    };
+  }, [compactGrowDirection, compactToolDrawerOpen, compactToolbarLayout, measureCompactSpaceBelow]);
+  // 往上挂着时，条上方的东西（历史、音乐条、串门条、推荐卡）整体让到按钮上面
+  const compactToolbarReserve = compactDrawerShown && compactGrowDirection === 'up'
+    ? Math.ceil(compactGlassTop - compactToolbarLayout.highest) + 12
+    : 0;
+  // 往下挂着时它们吊在玻璃外面：条停得太靠上、那些东西到了条下方，要排在按钮下面
+  const compactToolbarBelowReserve = compactDrawerShown && compactGrowDirection === 'down'
+    ? Math.ceil(compactToolbarLayout.box.height)
+    : 0;
+  useEffect(() => {
+    if (!isCompactSurface || (compactToolbarReserve === 0 && compactToolbarBelowReserve === 0)) return undefined;
+    const root = document.documentElement;
+    root.style.setProperty('--compact-tool-hang-reserve', `${compactToolbarReserve}px`);
+    root.style.setProperty('--compact-tool-hang-below-reserve', `${compactToolbarBelowReserve}px`);
+    refreshCompactStackPlacement();
+    return () => {
+      root.style.removeProperty('--compact-tool-hang-reserve');
+      root.style.removeProperty('--compact-tool-hang-below-reserve');
+      refreshCompactStackPlacement();
+    };
+  }, [compactToolbarBelowReserve, compactToolbarReserve, isCompactSurface, refreshCompactStackPlacement]);
+
   // 上方的东西（历史、音乐条、选项在上方时）要让开上沿的小字
   useEffect(() => {
     if (!isCompactSurface) return undefined;
@@ -4827,16 +4815,12 @@ function CompactChatApp({
     updateCompactInputScrollMask();
   }, [compactInputRows, compactTextInputVisible, updateCompactInputScrollMask, visibleDraft]);
 
-  // ── 工具抽屉里的七样工具 ───────────────────────────────────────────────
-  // 一次性的工具点完抽屉收回（鼠标底下换成了附件或文字区：动过之前不收第二下）；开关型的不收；「道具」翻到道具那一排
-  const runCompactDrawerTool = (toolId: string, action: (() => void) | undefined) => () => {
-    if (compactToolOriginSuppressClickRef.current) {
-      compactToolOriginSuppressClickRef.current = false;
-      return;
-    }
+  // ── 挂着的那些按钮各是什么 ─────────────────────────────────────────────
+  // 一次性的点完收回（鼠标底下换成了附件或文字区：动过之前不收第二下）；开关型的、道具不收
+  const runCompactTool = (toolId: string, action: (() => void) | undefined) => () => {
     const inputWasFocused = document.activeElement === compactInputRef.current;
     action?.();
-    if (!COMPACT_DRAWER_ONE_SHOT_TOOLS.has(toolId)) return;
+    if (!COMPACT_ONE_SHOT_TOOLS.has(toolId)) return;
     closeCompactToolDrawer();
     guardCompactPointerHard();
     if (inputWasFocused || toolId === 'import' || toolId === 'screenshot') {
@@ -4846,117 +4830,104 @@ function CompactChatApp({
       });
     }
   };
-  const openCompactDrawerPropsPage = () => {
-    if (compactToolOriginSuppressClickRef.current) {
-      compactToolOriginSuppressClickRef.current = false;
-      return;
-    }
-    setToolMenuOpen(true);
-    // 这一页横着滑走、道具那一排滑进来：鼠标底下换成了另一颗
-    guardCompactPointerHard();
-  };
-  const backToCompactDrawerTools = () => {
-    if (compactPropsReturnTimerRef.current !== null) {
-      window.clearTimeout(compactPropsReturnTimerRef.current);
-      compactPropsReturnTimerRef.current = null;
-    }
-    setToolMenuOpen(false);
-    guardCompactPointerHard();
-  };
-  const compactDrawerTools: CompactDrawerTool[] = [
+  const compactToolbarEntryList: CompactToolbarEntry[] = [
     {
       id: 'screenshot',
       icon: 'screenshot',
       label: i18n('chat.toolDrawerScreenshot', 'Screenshot'),
-      fullName: screenshotButtonLabel,
       ariaLabel: resolvedScreenshotAriaLabel,
+      isProp: false,
       disabled: composerDisabled,
-      onClick: runCompactDrawerTool('screenshot', onComposerScreenshot),
-    },
-    {
-      id: 'avatar',
-      icon: 'props',
-      label: i18n('chat.toolDrawerProps', 'Props'),
-      fullName: i18n('chat.avatarToolsButtonAriaLabel', 'Avatar tools'),
-      ariaLabel: i18n('chat.avatarToolsButtonAriaLabel', 'Avatar tools'),
-      pressed: !!activeToolItem,
-      disabled: composerDisabled,
-      onClick: openCompactDrawerPropsPage,
-      trailing: activeToolItem ? (
-        <button
-          className="composer-tool-clear-btn"
-          type="button"
-          aria-label={clearAvatarToolAriaLabel}
-          data-neko-tooltip={clearAvatarToolAriaLabel}
-          disabled={composerDisabled || !compactDrawerShown}
-          tabIndex={compactDrawerShown && !toolMenuOpen ? 0 : -1}
-          data-compact-hit-region={compactDrawerShown && !toolMenuOpen ? 'true' : undefined}
-          data-compact-hit-region-id="input:tool:avatar-clear"
-          data-compact-hit-region-kind="input-tool"
-          onMouseDown={(event) => event.preventDefault()}
-          onClick={(event) => {
-            event.stopPropagation();
-            clearActiveAvatarToolSelection({ insideHostWindow: true });
-          }}
-        >
-          <span className="composer-tool-clear-icon" aria-hidden="true" />
-        </button>
-      ) : null,
-    },
-    {
-      id: 'translate',
-      icon: 'translate',
-      label: i18n('chat.toolDrawerTranslate', 'Translate'),
-      fullName: translateButtonLabel,
-      ariaLabel: resolvedTranslateAriaLabel,
-      pressed: translateEnabled,
-      disabled: composerDisabled,
-      extraClassName: 'composer-translate-btn',
-      onClick: runCompactDrawerTool('translate', onTranslateToggle),
-    },
-    {
-      id: 'jukebox',
-      icon: 'music',
-      label: i18n('chat.toolDrawerJukebox', 'Music'),
-      fullName: jukeboxButtonLabel,
-      ariaLabel: jukeboxButtonAriaLabel,
-      disabled: composerDisabled,
-      onClick: runCompactDrawerTool('jukebox', onJukeboxClick),
+      onActivate: runCompactTool('screenshot', onComposerScreenshot),
     },
     {
       id: 'import',
       icon: 'image-add',
       label: i18n('chat.toolDrawerImport', 'Image'),
-      fullName: importImageButtonLabel,
       ariaLabel: resolvedImportImageAriaLabel,
+      isProp: false,
       disabled: composerDisabled,
-      onClick: runCompactDrawerTool('import', onComposerImportImage),
+      onActivate: runCompactTool('import', onComposerImportImage),
     },
     {
-      id: 'export',
-      icon: 'export',
-      label: i18n('chat.toolDrawerExport', 'Export'),
-      fullName: compactExportControlsButtonLabel,
-      ariaLabel: compactExportControlsButtonLabel,
-      pressed: compactExportControlsVisible,
+      id: 'jukebox',
+      icon: 'music',
+      label: i18n('chat.toolDrawerJukebox', 'Music'),
+      ariaLabel: jukeboxButtonAriaLabel,
+      isProp: false,
       disabled: composerDisabled,
-      onClick: runCompactDrawerTool('export', handleCompactExportControlsToggle),
+      onActivate: runCompactTool('jukebox', onJukeboxClick),
     },
     {
       id: 'galgame',
       icon: 'choices',
       label: i18n('chat.toolDrawerChoices', 'Ideas'),
-      fullName: galgameToggleButtonLabel,
       ariaLabel: resolvedGalgameAriaLabel,
+      isProp: false,
       pressed: galgameModeEnabled,
       disabled: composerDisabled,
       extraClassName: 'composer-galgame-btn',
-      onClick: runCompactDrawerTool('galgame', onGalgameModeToggle),
+      onActivate: runCompactTool('galgame', onGalgameModeToggle),
     },
+    {
+      id: 'translate',
+      icon: 'translate',
+      label: i18n('chat.toolDrawerTranslate', 'Translate'),
+      ariaLabel: resolvedTranslateAriaLabel,
+      isProp: false,
+      pressed: translateEnabled,
+      disabled: composerDisabled,
+      extraClassName: 'composer-translate-btn',
+      onActivate: runCompactTool('translate', onTranslateToggle),
+    },
+    {
+      id: 'export',
+      icon: 'export',
+      label: i18n('chat.toolDrawerExport', 'Export'),
+      ariaLabel: compactExportControlsButtonLabel,
+      isProp: false,
+      pressed: compactExportControlsVisible,
+      disabled: composerDisabled,
+      onActivate: runCompactTool('export', handleCompactExportControlsToggle),
+    },
+    ...toolIconItems.map((item): CompactToolbarEntry => {
+      const label = getToolItemLabel(item);
+      const icon = COMPACT_PROP_ICONS[item.id];
+      return {
+        id: item.id,
+        ...(icon ? { icon } : { imageUrl: withAvatarToolAssetVersion(item.iconImagePath) }),
+        label,
+        ariaLabel: label,
+        isProp: true,
+        pressed: activeAvatarToolId === item.id,
+        disabled: composerDisabled,
+        // 点一下拿起、再点放下；拿着一样时点另一样就是换
+        onActivate: event => selectAvatarTool(item, event),
+      };
+    }),
   ];
-  // 有开关型的工具开着、抽屉收着：加号角上一个小圆点
+  const compactToolbarEntries = new Map(compactToolbarEntryList.map(entry => [entry.id, entry]));
+  const handleCompactToolbarChange = (nextIds: CompactToolbarItemId[]) => {
+    // 拿掉的是开着的开关：顺手关上，不然没有地方能关它
+    compactToolbarIds.forEach((id) => {
+      if (nextIds.includes(id)) return;
+      if (id === 'translate' && translateEnabled) onTranslateToggle?.();
+      if (id === 'galgame' && galgameModeEnabled) onGalgameModeToggle?.();
+    });
+    changeCompactToolbar(nextIds);
+  };
+  const handleCompactToolbarEditingChange = (nextEditing: boolean) => {
+    setCompactToolbarEditing(nextEditing);
+    if (!nextEditing) return;
+    // 整理时文字那一行换成提示：手上的道具放下，光标离开打字框，展开着的她的全文收回
+    clearActiveAvatarToolSelection({ insideHostWindow: true });
+    setCompactSpeechExpandedState(false, { quiet: true });
+    if (document.activeElement === compactInputRef.current) compactInputRef.current?.blur();
+  };
+  const compactToolbarEditingShown = compactToolbarEditing && compactDrawerShown;
+  // 有开关型的工具开着（或者手上拿着道具）、那一串收着：加号角上一个小圆点
   const compactToolHeldIndicator = !compactDrawerShown && (translateEnabled || galgameModeEnabled || !!activeToolItem);
-  // ── 右边圆钮：同一颗钮在加号、叉（抽屉开着，整颗亮起）、肉垫（能发送，整颗点亮）之间变 ──
+  // ── 右边圆钮：同一颗钮在加号、叉（按钮挂着，整颗亮起）、肉垫（能发送，整颗点亮）之间变 ──
   const compactToolToggleActsAsSubmit = effectiveCompactChatState === 'input' && compactInputHasPayload;
   const compactToolToggleVisible = isCompactSurface
     && !composerHidden
@@ -4980,8 +4951,8 @@ function CompactChatApp({
       ? compactToolDrawerCloseLabel
       : overflowMenuAriaLabel;
   const compactToolToggleSubmits = compactToolToggleFace === 'send' && !compactSendStamping;
-  // 键盘打开抽屉：Enter / 空格按在开关上，接着来的那一下 click 才算。不能只看 click 的 detail 为 0——
-  // 新手引导用脚本 .click() 开抽屉，那一下的 detail 也是 0，焦点不该被挪进抽屉
+  // 键盘打开：Enter / 空格按在开关上，接着来的那一下 click 才算。不能只看 click 的 detail 为 0——
+  // 新手引导用脚本 .click() 打开，那一下的 detail 也是 0，焦点不该被挪走
   const noteCompactToggleKey = (event: { key: string }) => {
     compactToggleKeyActivationRef.current = event.key === 'Enter' || event.key === ' ';
   };
@@ -5034,7 +5005,7 @@ function CompactChatApp({
           event.preventDefault();
         }
       } : (event) => {
-        // 拖动聊天条后补发的 click 已在 origin-drag 里置位抑制，这里消费掉，避免误开关抽屉。
+        // 拖动聊天条后补发的 click 已在 origin-drag 里置位抑制，这里消费掉，避免误开关。
         if (compactToolOriginSuppressClickRef.current) {
           compactToolOriginSuppressClickRef.current = false;
           return;
@@ -5055,8 +5026,8 @@ function CompactChatApp({
       <span className="compact-orb-star" aria-hidden="true" />
     </button>
   ) : null;
-  // 加号是同一个记号：平时坐在圆钮正中（不接鼠标，圆钮接），抽屉开着转 45° 成叉；
-  // 打了字以后连续地缩小、挪到圆钮左边成为一颗小钮，点它一样开关抽屉。
+  // 加号是同一个记号：平时坐在圆钮正中（不接鼠标，圆钮接），圆钮放出来时转 45° 成叉；
+  // 打了字以后连续地缩小、挪到圆钮左边成为一颗小钮，点它一样开关。
   const compactInputToolPlusButton = compactToolToggleVisible && !catLocalTextOnly && !theaterActive ? (
     <button
       key="compact-input-tool-plus"
@@ -5168,52 +5139,32 @@ function CompactChatApp({
     </button>
   );
 
-  const compactToolDrawerNode = isCompactSurface && !catLocalTextOnly && !theaterActive ? (
-    <CompactToolDrawer
+  const compactToolHangersNode = isCompactSurface && !catLocalTextOnly && !theaterActive ? (
+    <CompactToolHangers
       open={compactDrawerShown}
-      page={toolMenuOpen ? 'props' : 'tools'}
-      direction={compactGrowDirection}
-      grid={compactDrawerToolGrid}
-      settling={compactToolDrawerSettling}
-      tools={compactDrawerTools}
-      ariaLabel={i18n('chat.toolDrawerAriaLabel', 'Tools')}
-      backLabel={i18n('chat.toolDrawerBack', 'Back to tools')}
-      propsGridColumns={compactDrawerPropsGrid.cols}
-      onBack={backToCompactDrawerTools}
-      propsContent={(
-        <AvatarToolQuickbar
-          activeToolIds={activeAvatarToolIds}
-          activeAvatarToolId={activeAvatarToolId}
-          availableTools={toolIconItems}
-          disabled={composerDisabled || !compactDrawerShown || !toolMenuOpen}
-          showLabels
-          hitRegionIdPrefix="input:prop"
-          getToolVariant={(toolId) => (
-            activeAvatarToolId === toolId ? effectiveAvatarToolVariant : 'primary'
-          )}
-          onToolClick={(item, event) => {
-            handleAvatarQuickbarToolClick(item, event);
-            // 选好了：道具那一排滑回工具（定时器归这一次的道具页，中途收抽屉、离开道具页就取消）
-            if (compactPropsReturnTimerRef.current !== null) window.clearTimeout(compactPropsReturnTimerRef.current);
-            compactPropsReturnTimerRef.current = window.setTimeout(() => {
-              compactPropsReturnTimerRef.current = null;
-              if (compactToolDrawerOpenRef.current) backToCompactDrawerTools();
-            }, readCompactMotionMs('--nk-t-fast', 200));
-          }}
-          onEditClick={(event) => {
-            const rect = event.currentTarget.getBoundingClientRect();
-            setAvatarToolManagerAnchorRect({
-              left: rect.left,
-              top: rect.top,
-              right: rect.right,
-              bottom: rect.bottom,
-              width: rect.width,
-              height: rect.height,
-            });
-            setAvatarToolManagerOpen(true);
-          }}
-        />
-      )}
+      layout={compactToolbarLayout}
+      glassTop={compactGlassTop}
+      entries={compactToolbarEntries}
+      ids={compactToolbarIds}
+      candidates={compactToolbarCandidateIds}
+      heldId={activeAvatarToolId}
+      editing={compactToolbarEditingShown}
+      editable={!composerDisabled && !compactToolbarGuideActive}
+      focusFirstOnOpen={focusFirstCompactToolOnOpen}
+      onIdsChange={handleCompactToolbarChange}
+      onEditingChange={handleCompactToolbarEditingChange}
+      onManageProps={(rect) => {
+        setAvatarToolManagerAnchorRect({
+          left: rect.left,
+          top: rect.top,
+          right: rect.right,
+          bottom: rect.bottom,
+          width: rect.width,
+          height: rect.height,
+        });
+        setAvatarToolManagerOpen(true);
+      }}
+      onClosed={() => setCompactToolbarGuide(null)}
     />
   ) : null;
 
@@ -5710,11 +5661,13 @@ function CompactChatApp({
       {compactVisitLayerNode}
       <AvatarToolItemManager
         open={isCompactSurface && !catLocalTextOnly && avatarToolManagerOpen}
-        activeToolIds={activeAvatarToolIds}
+        // 摆哪几个在「整理」里直接拖，这里只管自己做的那些：改、删、新做一个
+        mode="library"
+        activeToolIds={COMPACT_MANAGER_NO_SLOTS}
         availableTools={localAvatarToolCatalog.items}
         runnableToolIds={localAvatarToolCatalog.registry.validIds}
         anchorRect={avatarToolManagerAnchorRect}
-        onSave={handleAvatarToolManagerSave}
+        onSave={() => setAvatarToolManagerOpen(false)}
         onCancel={() => setAvatarToolManagerOpen(false)}
         createLimits={localAvatarToolCatalog.limits}
         userName={userName}
@@ -5774,9 +5727,9 @@ function CompactChatApp({
                   ref={compactInputShellRef}
                   data-compact-chat-state={effectiveCompactChatState}
                   data-compact-tool-layer-open={compactDrawerShown ? 'true' : 'false'}
+                  data-compact-tool-editing={compactToolbarEditingShown ? 'true' : undefined}
                   data-compact-grow-direction={compactGrowDirection}
                   data-compact-tall={compactGeometry.tall ? 'true' : undefined}
-                  data-compact-row-single={compactGeometry.singleRow ? 'true' : undefined}
                   data-compact-focused={compactInputFocused ? 'true' : undefined}
                   data-compact-keyboard-focus={compactInputFocused && compactKeyboardModality ? 'true' : undefined}
                   data-compact-has-mic={compactMicShown ? 'true' : undefined}
@@ -5845,7 +5798,7 @@ function CompactChatApp({
                     onPointerCancel={endCompactToolOriginDrag}
                     onClickCapture={suppressCompactToolOriginClickAfterDrag}
                   >
-                    {/* 玻璃里会被圆角裁掉的那一层：附件、抽屉、打字框（往上、往下长时由玻璃把它们露出来） */}
+                    {/* 玻璃里会被圆角裁掉的那一层：附件、打字框（往上、往下长时由玻璃把它们露出来） */}
                     <span className="compact-chat-surface-refract" aria-hidden="true" />
                     {/* 收放时晴窗玻璃鼓开的那一道斜光（星辉里 --nk-sheen-a 是 0，看不见） */}
                     <span className="compact-chat-fold-sheen" aria-hidden="true" />
@@ -5853,7 +5806,6 @@ function CompactChatApp({
                     <svg className="compact-chat-yarn-fold" ref={compactYarnUnderRef} aria-hidden="true" focusable="false" width="1" height="1" />
                     <div className="compact-chat-surface-clip">
                     {composerAttachmentPreviewNode}
-                    {compactToolDrawerNode}
                     {effectiveCompactChatState === 'input' ? (
                       <>
                         <textarea
@@ -6088,8 +6040,22 @@ function CompactChatApp({
                     {composerHidden ? (
                       <span className="compact-voice-listen" aria-hidden="true"><i /><i /><i /></span>
                     ) : null}
+                    {compactToolbarEditingShown ? (
+                      <div className="compact-tool-edit-hint">
+                        {/* 条窄到只剩一两个字的地方时不写提示，只留个数 */}
+                        <span className="compact-tool-edit-hint-text">
+                          {compactSurfaceMeasuredWidth >= 260
+                            ? i18n('chat.toolbarEditHint', 'Drag to move, tap to take off')
+                            : ''}
+                        </span>
+                        <span className="compact-tool-edit-hint-count nk-num">
+                          {compactToolbarIds.length} / {COMPACT_TOOLBAR_MAX_ITEMS}
+                        </span>
+                      </div>
+                    ) : null}
                   </div>
                   {compactSpeechNode}
+                  {compactToolHangersNode}
                 </div>
               ) : null}
             </form>

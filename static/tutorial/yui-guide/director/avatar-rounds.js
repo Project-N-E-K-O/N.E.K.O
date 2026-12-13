@@ -496,11 +496,16 @@
         },
 
         getChatAvatarToolMenuTargets(limit) {
+            const maxItems = Number.isFinite(limit) ? Math.max(1, Math.floor(limit)) : 3;
+            // 聊天条外面挂着的那一串里，道具和工具混在一起、先后由用户定：要指的三个按名字找，跟着台词的先后
+            const hangingTargets = this.getHangingChatPropTargets();
+            if (hangingTargets.length) {
+                return hangingTargets.slice(0, maxItems);
+            }
             const popover = this.getVisibleChatAvatarToolMenuPopover();
             if (!popover || typeof popover.querySelectorAll !== 'function' || !this.isElementVisible(popover)) {
                 return [];
             }
-            const maxItems = Number.isFinite(limit) ? Math.max(1, Math.floor(limit)) : 3;
             const targets = Array.from(popover.querySelectorAll('.composer-icon-button[data-avatar-tool-id]'));
             const fallbackTargets = targets.length
                 ? targets
@@ -510,10 +515,17 @@
                 .slice(0, maxItems);
         },
 
+        getHangingChatPropTargets() {
+            return ['fist', 'lollipop', 'hammer']
+                .map((toolId) => this.getVisibleChatComposerElement(
+                    '.compact-input-tool-item-avatar[data-avatar-tool-id="' + toolId + '"]'
+                ))
+                .filter(Boolean);
+        },
+
         getVisibleChatAvatarToolMenuPopover() {
             const selectors = [
                 '#composer-tool-popover',
-                '#composer-tool-popover-compact',
                 '#react-chat-window-root .composer-icon-popover',
                 '.composer-icon-popover'
             ];
@@ -1155,7 +1167,7 @@
                     || this.getAvatarFloatingBaseTarget('chat-window');
             }
             if (selector === 'chat-avatar-tools') {
-                const button = this.getVisibleChatComposerElement('.compact-input-tool-item-avatar .composer-emoji-btn')
+                const button = this.getVisibleChatComposerElement('.compact-input-tool-item-avatar[data-avatar-tool-id="fist"]')
                     || this.getVisibleChatComposerElement('.compact-input-tool-item-avatar')
                     || this.getVisibleChatComposerElement('.composer-emoji-btn');
                 if (button) {
@@ -1267,19 +1279,21 @@
             return true;
         },
 
-        async tourAvatarToolMenuItems() {
+        // dwellMs：每个道具停多久（台词一句说一样，光标跟着走）
+        async tourAvatarToolMenuItems(dwellMs) {
+            const dwell = Number.isFinite(dwellMs) ? Math.max(180, Math.floor(dwellMs)) : 180;
             if (this.isHomeChatExternalized()) {
                 return this.tourExternalizedChatTargets('avatar-tool-items', 3, {
                     effect: 'move',
-                    firstPauseMs: 560,
-                    pauseMs: 420
+                    firstPauseMs: 380 + dwell,
+                    pauseMs: 240 + dwell
                 });
             }
             return this.tourPlainCircularTargets(this.getChatAvatarToolMenuTargets(3), {
                 padding: 6,
                 firstMoveMs: 560,
                 moveMs: 420,
-                pauseMs: 180
+                pauseMs: dwell
             });
         },
 
@@ -1315,7 +1329,7 @@
                 );
             }
             if (targetKey === 'chat-avatar-tools') {
-                const button = await this.getChatComposerToolButton('.compact-input-tool-item-avatar .composer-emoji-btn')
+                const button = await this.getChatComposerToolButton('.compact-input-tool-item-avatar[data-avatar-tool-id="fist"]')
                     || await this.getChatComposerToolButton('.compact-input-tool-item-avatar')
                     || await this.getChatComposerToolButton('.composer-emoji-btn');
                 if (button) {
@@ -1468,7 +1482,7 @@
                 this.setCompactToolFanOpen(true, 'avatar-floating-guide-prepare-tool-fan');
             }
             if (scene.target === 'chat-galgame' || scene.cursorTarget === 'chat-galgame') {
-                // 「选项模式」在工具抽屉里：抽屉收着时它不在页面上，光标和高亮都找不到它
+                // 「灵感」挂在聊天条外面那一串里：收着时它不在页面上，光标和高亮都找不到它
                 this.setCompactToolFanOpen(true, 'avatar-floating-guide-prepare-galgame');
             }
             if (operation === 'day3-settings-detail') {

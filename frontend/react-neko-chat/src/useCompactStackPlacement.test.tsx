@@ -74,6 +74,28 @@ describe('useCompactStackPlacement', () => {
     expect(side()).toBe('below');
   });
 
+  it('counts the buttons hanging outside the glass, on whichever side they hang', () => {
+    render(<Bar />);
+    nextFrame();
+    // 往上挂：上面剩得少了
+    moveBar(240);
+    expect(side()).toBe('above');
+    root.style.setProperty('--compact-tool-hang-reserve', '150px');
+    refresh();
+    nextFrame();
+    expect(side()).toBe('below');
+    // 往下挂：下面也没多少了，还是留在上面
+    root.style.setProperty('--compact-tool-hang-reserve', '0px');
+    moveBar(300);
+    expect(side()).toBe('above');
+    moveBar(150);
+    expect(side()).toBe('below');
+    moveBar(300);
+    root.style.setProperty('--compact-tool-hang-below-reserve', '130px');
+    moveBar(150);
+    expect(side()).toBe('above');
+  });
+
   it('writes nothing in the desktop chat window, where the shell places the bar', () => {
     document.body.classList.add('electron-chat-window');
     render(<Bar />);
