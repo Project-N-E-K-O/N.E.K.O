@@ -118,6 +118,24 @@ def _safe_print(*args, **kwargs):
         print(safe, **kwargs)
 
 
+def _summary_retry_fingerprint(history, pinned_ids):
+    """Hash the admitted rows independently of later sync enrichment."""
+    from memory.recent_sync import ID_KEY, TIME_KEY, projected_original_time
+
+    digest = hashlib.sha256()
+    for index, message in enumerate(history):
+        metadata = message_metadata(message).copy()
+        metadata.pop(recent_file.RECENT_SUMMARY_BOUNDARY_META_KEY, None)
+        # Sync can mint an ID for a legacy row. Always compare the original
+        # source, arrival marker and any ID that already existed at admission.
+        if index not in pinned_ids:
+            metadata.pop(ID_KEY, None)
+        metadata[TIME_KEY] = projected_original_time(metadata)
+        row = (message.type, message.content, message.additional_kwargs, metadata)
+        digest.update(json.dumps(row, sort_keys=True, separators=(",", ":")).encode())
+    return digest.hexdigest()
+
+
 class SummaryRetry(NamedTuple):
     """Identify a persisted settlement without retaining a second copy of its messages."""
 
@@ -125,9 +143,19 @@ class SummaryRetry(NamedTuple):
     length: int
     fingerprint: str
     cutoff: int | None  # None when the original operation only needed a hard-cap trim.
+    pinned_ids: frozenset[int]
+
+    @classmethod
+    def capture(cls, generation, history, cutoff):
+        from memory.recent_sync import ID_KEY
+
+        pinned = frozenset(i for i, message in enumerate(history) if message_metadata(message).get(ID_KEY))
+        return cls(generation, len(history), _summary_retry_fingerprint(history, pinned), cutoff, pinned)
 
     def matches(self, history) -> bool:
-        return len(history) >= self.length and span_fingerprint(history[:self.length]) == self.fingerprint
+        return len(history) >= self.length and (
+            _summary_retry_fingerprint(history[:self.length], self.pinned_ids) == self.fingerprint
+        )
 
 
 class CompressionSnapshot(list):
@@ -2893,9 +2921,7 @@ class CompressedRecentHistoryManager:
             # A late maintenance fence or failed handoff cannot undo the
             # append. Let the caller finish indexing and signaling this turn.
             if defer_summary and persisted:
-                raise RecentSummaryPendingError(SummaryRetry(
-                    admission_generation, len(history), span_fingerprint(history), retry_cutoff,
-                )) from e
+                raise RecentSummaryPendingError(SummaryRetry.capture(admission_generation, history, retry_cutoff)) from e
             # Foreground settlement also has to distinguish refusal at the
             # append lock from a failed splice after the text was saved.
             if not persisted and isinstance(e, recent_file.RecentLockDirectoryError):

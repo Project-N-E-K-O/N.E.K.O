@@ -614,6 +614,66 @@ def test_review_prompt_requires_source_indices_in_each_locale(locale):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("original", ["1792700000000", "2026-10-01T12:00:00+08:00"])
+async def test_summary_repair_survives_sync_projection_only(devices, tmp_path, monkeypatch, original):
+    from unittest.mock import AsyncMock
+    from app.memory_server import review, routes, runtime
+    from memory.recent import RecentSummaryPendingError
+    from tests.unit.test_recent_file_lock import _make_manager
+    from utils.llm_client import HumanMessage
+    from utils.recent_file import RECENT_SYNC_ARRIVAL_META_KEY
+
+    monkeypatch.setattr("memory.recent.assert_cloudsave_writable", lambda *a, **kw: None)
+    desktop, path, _, _ = devices("desktop", [
+        row("human", "same", chat_original_source={"recordId": "e" * 32, "originalTime": original}),
+        row("ai", "reply"),
+        row("human", "same", recent_memory_id="a" * 32),
+        row("ai", "retained"), row("human", "tail"), row("ai", "last"),
+    ])
+    manager, name, _ = _make_manager(tmp_path, lanlan_name="Role", path=str(path))
+    monkeypatch.setattr(runtime, "recent_history_manager", manager)
+    monkeypatch.setattr(runtime, "_settle_locks", {})
+    register = AsyncMock()
+    monkeypatch.setattr(review, "_on_compress_done", register)
+    with pytest.raises(RecentSummaryPendingError) as error:
+        await manager.update_history([], name, defer_summary=True, on_compress_done=AsyncMock(side_effect=OSError()))
+    retry = error.value.retry
+    assert retry.length == 6 and retry.cutoff == 3
+    await manager.update_history([HumanMessage("live")], name, compress=False)
+    entries = desktop.adapter.read(name)["entries"]
+    saved = json.loads(path.read_text(encoding="utf-8"))
+    assert saved[0]["data"]["metadata"]["recent_memory_time"] == entries[0]["originalTime"] is not None
+    payload = {"retry": retry, "language": "en", "detailed": False}
+    await routes._repair_summary(name, payload)
+    register.assert_awaited_once()
+    assert [m.content for m in register.await_args.args[1]] == ["same", "reply", "same"]
+
+    # Neither an equal-text replacement nor an edit inside the retained tail
+    # may be mistaken for metadata assignment. A later turn cannot fill a gap.
+    for change in ("id", "source", "arrival", "time", "edit", "role", "order", "delete"):
+        rows = deepcopy(saved)
+        if change == "id":
+            rows[2]["data"]["metadata"]["recent_memory_id"] = "c" * 32
+        elif change == "source":
+            rows[0]["data"]["metadata"]["chat_original_source"]["recordId"] = "b" * 32
+        elif change == "arrival":
+            rows[1]["data"]["metadata"][RECENT_SYNC_ARRIVAL_META_KEY] = True
+        elif change == "time":
+            rows[0]["data"]["metadata"]["recent_memory_time"] = "1234567890000"
+        elif change == "edit":
+            rows[4]["data"]["content"] = "changed"
+        elif change == "role":
+            rows[1]["type"] = "human"
+        elif change == "order":
+            rows[0], rows[2] = rows[2], rows[0]
+        else:
+            rows.pop(0)
+        path.write_text(json.dumps(rows), encoding="utf-8")
+        await routes._repair_summary(name, payload)
+        assert register.await_count == 1, change
+
+
+@pytest.mark.asyncio
 async def test_hot_swap_keeps_synced_dialogue_but_not_equal_live_cache_rows(devices, tmp_path, monkeypatch):
     from app.memory_server.routes import _recent_history_until
     from tests.unit.test_recent_file_lock import _make_manager

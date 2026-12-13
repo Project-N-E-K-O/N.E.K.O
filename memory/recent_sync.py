@@ -76,6 +76,20 @@ def _text(data):
     return '' if content is None else str(content)
 
 
+def projected_original_time(metadata):
+    """Return the timestamp that sync stores, including the original-source fallback."""
+    proof = metadata.get("chat_original_source")
+    value = metadata.get(TIME_KEY, proof.get("originalTime") if isinstance(proof, dict) else None)
+    if value is None:
+        return None
+    if (isinstance(value, str) and value.isascii() and value.isdecimal()
+            and len(value) <= 16 and int(value) <= 9_007_199_254_740_991):
+        return value
+    from memory.long_term_sync import original_source_time
+    millis = original_source_time(value)
+    return str(millis) if millis is not None and millis >= 0 else None
+
+
 def _project(rows, *, assign=False):
     result, indexes, seen = [], {}, set()
     for index, row in enumerate(rows):
@@ -103,12 +117,7 @@ def _project(rows, *, assign=False):
             key = uuid4().hex
         if assign and role != "memo":
             _writable_metadata(row)[ID_KEY] = key
-        original_time = metadata.get(TIME_KEY, proof.get("originalTime")) if role != 'memo' else None
-        if (not isinstance(original_time, str) or not original_time.isascii() or not original_time.isdecimal()
-                or len(original_time) > 16 or int(original_time) > 9_007_199_254_740_991):
-            from memory.long_term_sync import original_source_time
-            millis = original_source_time(original_time)
-            original_time = str(millis) if millis is not None and millis >= 0 else None
+        original_time = projected_original_time(metadata) if role != 'memo' else None
         if assign and role != 'memo':
             _writable_metadata(row)[TIME_KEY] = original_time
         result.append({"id": key, "role": role, "text": _text(data), "originalTime": original_time})
