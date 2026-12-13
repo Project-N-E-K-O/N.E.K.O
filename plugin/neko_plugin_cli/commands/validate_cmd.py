@@ -2057,10 +2057,11 @@ def _check_symlink_tree(
                         # it whatever its rules say, when uv.lock is a file
                         # (copy_plugin_runtime_files), and always reads
                         # plugin.toml and config.example.toml into the
-                        # package's profile.
+                        # package's profile. Each only when it is a file (a
+                        # dangling link is neither read nor copied).
                         forced = (
                             base == plugin_dir
-                            and not link_is_dir
+                            and path.is_file()
                             and (
                                 name in _READ_BUILD_FILES
                                 or (

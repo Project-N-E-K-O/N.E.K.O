@@ -3898,6 +3898,8 @@ def test_nested_plugin_still_counts_an_ignored_excluded_link_the_build_reads(
         gitignore.write(f"{name}\n")
     with (plugin_dir / "pyproject.toml").open("a", encoding="utf-8") as pyproject:
         pyproject.write(f'\n[tool.neko.build]\nexclude_files = ["{name}"]\n')
+    # init writes config.example.toml: drop it so git never tracks the path.
+    (plugin_dir / name).unlink(missing_ok=True)
     _commit_all(plugin_dir)
     outside = tmp_path / f"outside-{name}"
     outside.write_text(content, encoding="utf-8")
