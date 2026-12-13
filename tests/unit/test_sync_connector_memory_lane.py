@@ -363,7 +363,10 @@ async def test_settlement_maintenance_retries_only_before_admission(
                 side_effect=fence.MaintenanceModeError(fence.ROOT_MODE_MAINTENANCE_READONLY, operation="save"),
             ))
         language = "ja"
-        queue, _ = connector(cross_server._post_memory_server, user_language_provider=lambda: language)
+        statuses = []
+        queue, _ = connector(
+            cross_server._post_memory_server, status_callback=statuses.append, user_language_provider=lambda: language,
+        )
         if endpoint != "settle":
             queue.put_nowait(_user("tail"))
         if endpoint == "process":
@@ -386,6 +389,15 @@ async def test_settlement_maintenance_retries_only_before_admission(
 
         assert len(replies) == (2 if refused else 1)
         assert requests == [requests[0]] * (len(replies) + int(queued))
+        # Only the ordinary session end reports to the UI. Both the late
+        # conflict and the lost reply here follow a successful append.
+        expected = []
+        if endpoint == "process":
+            if queued or refused:
+                expected.append("MEMORY_WRITE_PENDING")
+            if outcome in {"late_409", "read_timeout"}:
+                expected.append("MEMORY_WRITE_UNKNOWN")
+        assert [json.loads(message)["code"] for message in statuses] == expected
         path, payload = requests[0]
         assert path == f"/{endpoint}/Lan"
         assert payload["language"] == "ja" and payload["summary_in_background"] is True
@@ -695,24 +707,36 @@ async def test_drain_delivers_held_turns_in_order_with_their_original_languages(
 
 
 @pytest.mark.asyncio
-async def test_stopping_connector_retries_a_refused_final_batch_during_drain(monkeypatch):
+@pytest.mark.parametrize("final", ["accepted", "refused", "timeout"])
+async def test_stopping_connector_retries_a_refused_final_batch_during_drain(monkeypatch, final):
     from main_logic import cross_server
 
     refused = (False, "full", {"status": "error", "error_code": "recent_pending_full"})
-    memory = _Memory(results={"process": [refused, (True, "", {"status": "processed"})]})
+    last = refused if final == "refused" else (True, "", {"status": "processed"})
+    memory = _Memory(results={"process": [refused, last]})
     monkeypatch.setattr(cross_server, "_post_memory_server", memory)
     monkeypatch.setattr(cross_server, "_publish_turn_check_with_fallback", AsyncMock(return_value=True))
     queue = asyncio.Queue()
-    task = asyncio.create_task(cross_server.run_sync_connector(queue, "Lan", config={"bullet": False}))
+    statuses = []
+    task = asyncio.create_task(cross_server.run_sync_connector(
+        queue, "Lan", config={"bullet": False}, status_callback=statuses.append,
+    ))
     try:
         queue.put_nowait(_user("last"))
         queue.put_nowait({"type": "system", "data": "session end"})
         await _until(lambda: len(memory.posts) == 1)
+        if final == "timeout":
+            monkeypatch.setattr(cross_server, "MEMORY_LANE_DRAIN_TIMEOUT_S", 0.1)
+            memory.blocked.add("process")
     finally:
         task.cancel()
         await asyncio.wait_for(asyncio.gather(task, return_exceptions=True), 3)
     assert memory.endpoints() == ["process", "process"]
     assert memory.posts[1] == memory.posts[0]
+    expected = ["MEMORY_WRITE_PENDING"]
+    if final != "accepted":
+        expected.append("MEMORY_WRITE_FAILED" if final == "refused" else "MEMORY_WRITE_UNKNOWN")
+    assert [json.loads(message)["code"] for message in statuses] == expected
 
 
 @pytest.mark.asyncio
@@ -807,7 +831,42 @@ async def test_initial_settlement_does_not_retry_ambiguous_or_isolated_writes(co
     await asyncio.wait_for(done, 1)
     assert memory.endpoints() == [endpoint, "cache"]
     assert _texts(memory.posts[1][1]) == ["new", "reply"]
-    assert [json.loads(message)["code"] for message in statuses] == ["MEMORY_WRITE_FAILED"]
+    expected = "MEMORY_WRITE_FAILED" if endpoint == "cache" else "MEMORY_WRITE_UNKNOWN"
+    assert [json.loads(message)["code"] for message in statuses] == [expected]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("failure", "expected"), [
+    ((False, "invalid request", {"http_status": 422}), "MEMORY_WRITE_FAILED"),
+    ((False, "index failed", {"status": "error"}), "MEMORY_WRITE_UNKNOWN"),
+    ((False, "non-JSON response", {}), "MEMORY_WRITE_UNKNOWN"),
+    (httpx.ReadTimeout("lost after append"), "MEMORY_WRITE_UNKNOWN"),
+])
+async def test_deferred_session_end_reports_terminal_result_once_without_replay(connector, failure, expected):
+    memory = _Memory(results={"process": [
+        httpx.ConnectError("offline"),
+        (False, "full", {"error_code": "recent_pending_full"}),
+        failure,
+    ]})
+    statuses = []
+
+    def notify(message):
+        statuses.append(json.loads(message))
+        if len(statuses) > 1:
+            raise RuntimeError("notification failed")
+
+    queue, _ = connector(memory, status_callback=notify)
+    queue.put_nowait(_user("original"))
+    queue.put_nowait({"type": "system", "data": "session end"})
+    assert not await _flush_memory(queue)
+    assert statuses == [{"code": "MEMORY_WRITE_PENDING"}]
+    for item in _turn("later", "reply"):
+        queue.put_nowait(item)
+    assert await _flush_memory(queue)
+    assert await _flush_memory(queue)
+    assert statuses == [{"code": "MEMORY_WRITE_PENDING"}, {"code": expected}]
+    assert memory.endpoints() == ["process"] * 3 + ["cache"]
+    assert [_texts(payload) for _, payload in memory.posts] == [["original"]] * 3 + [["later", "reply"]]
 
 
 @pytest.mark.asyncio
@@ -967,8 +1026,11 @@ async def test_session_end_reports_only_unpersisted_history_without_resending_it
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("endpoint", ["process", "settle"])
-@pytest.mark.parametrize("failure", [(False, "write refused", {}), httpx.ReadTimeout("write timed out")])
-async def test_session_end_status_reports_write_failure(connector, failure, endpoint):
+@pytest.mark.parametrize(("failure", "expected"), [
+    ((False, "invalid character", {"http_status": 400}), "MEMORY_WRITE_FAILED"),
+    (httpx.ReadTimeout("write timed out"), "MEMORY_WRITE_UNKNOWN"),
+])
+async def test_session_end_status_reports_write_failure(connector, failure, expected, endpoint):
     memory = _Memory(results={endpoint: failure})
     statuses = []
     queue, _ = connector(memory, status_callback=statuses.append)
@@ -977,7 +1039,7 @@ async def test_session_end_status_reports_write_failure(connector, failure, endp
     queue.put_nowait({"type": "system", "data": "session end"})
 
     await _until(lambda: len(statuses) == 1)
-    assert json.loads(statuses[0]) == {"code": "MEMORY_WRITE_FAILED"}
+    assert json.loads(statuses[0]) == {"code": expected}
 
 
 @pytest.mark.asyncio

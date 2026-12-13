@@ -754,6 +754,7 @@
         "MEMORY_SERVER_RELEASE_FAILED": "Failed to release character memory handle, please retry later",
         "MEMORY_WRITE_FAILED": "The conversation could not be saved to memory.",
         "MEMORY_WRITE_PENDING": "This conversation is in memory only. It will be saved to disk on the next successful write.",
+        "MEMORY_WRITE_UNKNOWN": "Could not confirm whether the conversation was saved. To avoid duplicates, it will not be sent again.",
         "MINIMAX_API_KEY_MISSING": "MiniMax API Key is not configured. Please add it in settings first.",
         "INVALID_JSON": "Invalid request data.",
         "ELEVENLABS_API_KEY_MISSING": "ElevenLabs API Key is not configured. Please add it in settings first.",
