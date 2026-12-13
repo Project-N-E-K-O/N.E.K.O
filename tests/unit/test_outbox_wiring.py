@@ -1494,8 +1494,12 @@ async def test_cache_signal_repair_snapshots_directives_once(tmp_path, monkeypat
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("language", ["zh-TW", None])
-async def test_accepted_signal_reuses_turn_when_payload_construction_keeps_failing(tmp_path, monkeypatch, language):
+@pytest.mark.parametrize(("language", "render_language", "expected_render"), [
+    ("zh-TW", "ja", None), (None, "ja", "ja"), (None, "ja-JP", "ja"), (None, "tchinese", "zh-TW"),
+])
+async def test_accepted_signal_reuses_turn_when_payload_construction_keeps_failing(
+    tmp_path, monkeypatch, language, render_language, expected_render,
+):
     from app.memory_server import post_turn, routes
 
     name = "小天"
@@ -1511,7 +1515,7 @@ async def test_accepted_signal_reuses_turn_when_payload_construction_keeps_faili
     turn_at = 1750000000.0
     assert await routes._queue_accepted_post_turn_signals(
         name, [HumanMessage(content="accepted")], uid="original", turn_at=turn_at,
-        language=language, render_language="ja", locale_admission_order=314 if language else None,
+        language=language, render_language=render_language, locale_admission_order=314 if language else None,
     )
     await asyncio.gather(*tuple(post_turn._character_post_turn_tasks.get(name, ())))
 
@@ -1527,7 +1531,8 @@ async def test_accepted_signal_reuses_turn_when_payload_construction_keeps_faili
     if language:
         assert kwargs["admission_order"] == 314 and "render_language" not in kwargs
     else:
-        assert kwargs["render_language"] == "ja" and "locale_order_deferred" not in payload
+        assert payload["render_language"] == kwargs["render_language"] == expected_render
+        assert "locale_order_deferred" not in payload
     assert not await ledger.apending_ops(name)
 
 

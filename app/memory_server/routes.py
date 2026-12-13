@@ -1156,7 +1156,7 @@ async def _queue_accepted_post_turn_signals(
                         language=language, locale_order_deferred=True, locale_admission_order=locale_admission_order,
                     )
                 elif is_supported_language_code(render_language):
-                    payload["render_language"] = render_language
+                    payload["render_language"] = normalize_language_code(render_language, format="full")
             append = True
     if append:
         payload.update(uid=uid, turn_at=turn_at)
