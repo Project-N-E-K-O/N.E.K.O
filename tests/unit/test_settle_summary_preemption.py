@@ -217,6 +217,35 @@ async def test_empty_settlement_does_not_write_empty_timeindex_row(runtime, endp
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("endpoint, expected_status", [
+    ("settle_conversation", "settled"),
+    ("process_conversation", "processed"),
+    ("process_conversation_for_renew", "processed"),
+])
+async def test_empty_settlement_with_language_spawns_outbox_signals_without_timeindex(
+    runtime, endpoint, expected_status,
+):
+    from app import memory_server
+
+    update_history = AsyncMock(return_value=None)
+    request = memory_server.HistoryRequest(input_history=json.dumps([]), language="ja")
+    async with AsyncExitStack() as stack:
+        for p in _route_patches(memory_server, update_history):
+            stack.enter_context(p)
+        reply = await getattr(memory_server, endpoint)(request, "测试角色")
+        assert reply == {"status": expected_status}
+        update_history.assert_awaited_once()
+        assert update_history.await_args.args[0] == []
+        runtime.time_manager.astore_conversation.assert_not_awaited()
+        runtime.time_manager.astore_conversation_strict.assert_not_awaited()
+        memory_server.post_turn._spawn_outbox_post_turn_signals.assert_awaited_once()
+        call = memory_server.post_turn._spawn_outbox_post_turn_signals.await_args
+        assert call.args == ("测试角色", [])
+        assert call.kwargs["language"] == "ja"
+        assert call.kwargs["locale_admission_order"] is not None
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("detailed", [False, True])
 async def test_settle_with_non_empty_payload_writes_recent_timeindex_and_signals(
     tmp_path, runtime, monkeypatch, detailed,
@@ -1891,7 +1920,11 @@ async def test_hot_new_dialog_waits_without_cancelling_shared_summary(runtime, m
         ) == "context"
         assert task.done()
         deadline = read.await_args.kwargs["settle_deadline"]
-        assert started <= deadline - review._SUMMARY_READER_TIMEOUT_S <= asyncio.get_running_loop().time()
+        assert (
+            started + review._SUMMARY_READER_TIMEOUT_S
+            <= deadline
+            <= asyncio.get_running_loop().time() + review._SUMMARY_READER_TIMEOUT_S
+        )
         read.assert_awaited_once_with("Neko", None, None, until="renew-1", settle_deadline=deadline)
     finally:
         release.set()
@@ -1906,10 +1939,12 @@ async def test_cold_start_new_dialog_is_not_blocked_by_background_summary_and_pr
     and neither /preempt_summary nor the legacy preemption state machine exists."""
     from app import memory_server
     from app.memory_server import long_term_sync, review, routes
+    from main_logic.core import _shared as core_shared
 
     for removed_attr in (
         "_summary_preemption",
         "_preempting_summaries",
+        "_preemptible_summaries",
         "_summary_preemption_waiters",
         "_summary_preemption_windows",
         "_summary_preemption_active",
@@ -1918,6 +1953,8 @@ async def test_cold_start_new_dialog_is_not_blocked_by_background_summary_and_pr
         assert not hasattr(runtime, removed_attr)
     assert not hasattr(routes, "PREEMPT_SUMMARY_WINDOW_S")
     assert not hasattr(routes, "preempt_summary")
+    assert not hasattr(CompressedRecentHistoryManager, "_compress_unless_preempted")
+    assert not hasattr(core_shared, "_PREEMPT_SUMMARY_TIMEOUT_S")
 
     name = "Neko"
     manager = _make_manager(tmp_path, name)
@@ -1979,3 +2016,84 @@ async def test_cold_start_new_dialog_is_not_blocked_by_background_summary_and_pr
             if backup is not None:
                 backup.cancel()
                 await asyncio.gather(backup, return_exceptions=True)
+
+
+@pytest.mark.asyncio
+async def test_idle_maint_compress_recent_history_queues_extended_prefix_on_inflight_worker(
+    tmp_path, runtime, monkeypatch,
+):
+    """IdleMaint _compress_recent_history passes deferred=True so an extended prefix
+    is queued onto an in-flight background worker rather than silently dropped."""
+    import functools
+
+    from app.memory_server import evidence_loops, gates, locale_state, long_term_sync, review
+
+    name = "Neko"
+    manager = _make_manager(tmp_path, name)
+    manager.compress_threshold = 4
+    first_started = asyncio.Event()
+    release_first = asyncio.Event()
+    calls: list[tuple[list[str], bool]] = []
+
+    async def fake_compress(messages, _character, detailed):
+        calls.append(([m.content for m in messages], bool(detailed)))
+        if len(calls) == 1:
+            first_started.set()
+            await release_first.wait()
+            return SystemMessage(content="first summary"), "first summary"
+        return SystemMessage(content="extended detailed summary"), "extended detailed summary"
+
+    manager.compress_history = fake_compress
+    manager.acommit_compression_experiences = AsyncMock()
+    monkeypatch.setattr(runtime, "recent_history_manager", manager)
+    monkeypatch.setattr(review, "compress_backup_tasks", {})
+    monkeypatch.setattr(review, "compress_backup_task_generations", {})
+    monkeypatch.setattr(review, "_queued_summaries", {})
+    monkeypatch.setattr(review, "_pending_backup_trims", {})
+    monkeypatch.setattr(review, "_clear_compress_backup_failure", AsyncMock())
+    monkeypatch.setattr(gates, "_maint_view", lambda _: {})
+    monkeypatch.setattr(long_term_sync, "queue_capture", MagicMock())
+    locale_path = tmp_path / "prompt_locale.json"
+    monkeypatch.setattr(locale_state, "_locale_path", lambda _name: str(locale_path))
+    locale_state._locale_cache.clear()
+    locale_state.record_character_prompt_locale(name, "zh-CN")
+    locale_state._locale_cache.clear()
+
+    backup = None
+    try:
+        # Start an in-flight non-detailed background compression on the initial 5-message history.
+        await manager.update_history(
+            [], name, detailed=False,
+            on_compress_done=functools.partial(review._on_compress_done, deferred=True),
+        )
+        await asyncio.wait_for(first_started.wait(), 1)
+        backup = review.compress_backup_tasks[name]
+        assert not backup.done()
+        assert review._pending_backup_trims.get(name) is None
+
+        # Append two more turns so the compressible prefix grows beyond what the worker started on.
+        await manager.update_history(
+            [HumanMessage(content="extra user"), AIMessage(content="extra ai")],
+            name,
+            compress=False,
+        )
+
+        # IdleMaint triggers compression while the worker is still running: it must queue the
+        # extended detailed=True snapshot instead of dropping it.
+        await evidence_loops._compress_recent_history(name)
+        queued = review._queued_summaries.get(backup)
+        assert queued is not None
+        assert len(queued[0]) == 4
+        assert queued[1] is True
+
+        release_first.set()
+        await asyncio.wait_for(backup, 2)
+        assert len(calls) == 2
+        assert calls[0] == (["old user 0", "old ai 1"], False)
+        assert calls[1] == (["first summary", "old user 2", "old ai 3"], True)
+        assert _read_recent(manager, name)[0].content == "extended detailed summary"
+    finally:
+        release_first.set()
+        if backup is not None and not backup.done():
+            backup.cancel()
+            await asyncio.gather(backup, return_exceptions=True)

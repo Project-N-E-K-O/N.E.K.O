@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import functools
 import inspect
 import json
 import re
@@ -4075,17 +4076,20 @@ async def test_idle_history_tasks_use_durable_character_locale(
     await evidence_loops._compress_recent_history("Neko")
     await evidence_loops._spawn_review_with_character_language("Neko")
 
-    assert observed == [
-        (
-            "compress",
-            [],
-            "Neko",
-            True,
-            review._on_compress_done,
-            "zh-TW",
-        ),
-        ("review", "Neko", "zh-TW"),
-    ]
+    assert len(observed) == 2
+    compress_tag, compress_messages, compress_name, compress_detailed, compress_cb, compress_lang = observed[0]
+    assert (compress_tag, compress_messages, compress_name, compress_detailed, compress_lang) == (
+        "compress",
+        [],
+        "Neko",
+        True,
+        "zh-TW",
+    )
+    assert isinstance(compress_cb, functools.partial)
+    assert compress_cb.func is review._on_compress_done
+    assert compress_cb.args == ()
+    assert compress_cb.keywords == {"deferred": True}
+    assert observed[1] == ("review", "Neko", "zh-TW")
 
 
 @pytest.mark.asyncio

@@ -125,7 +125,7 @@ async def _compress_recent_history(name: str):
         [],
         name,
         detailed=True,
-        on_compress_done=review._on_compress_done,
+        on_compress_done=functools.partial(review._on_compress_done, deferred=True),
     )
 
 
@@ -684,7 +684,7 @@ async def _periodic_idle_maintenance_loop():
                         try:
                             # Pass an empty message list to trigger compression only.
                             await _compress_recent_history(name)
-                            logger.info(f"[IdleMaint] {name}: 历史记录压缩完成")
+                            logger.info(f"[IdleMaint] {name}: 已提交历史记录后台压缩")
                         except Exception as e:
                             logger.warning(f"[IdleMaint] {name}: 历史记录压缩失败: {e}")
 
