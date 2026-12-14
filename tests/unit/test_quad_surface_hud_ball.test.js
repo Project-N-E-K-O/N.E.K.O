@@ -1821,3 +1821,69 @@ test('same-window preview opens at once when reserving room does not change the 
     assert.deepEqual(calls, ['preview-room', 'preview-open']);
     assert.equal(frame.hasAttribute('data-preview-open'), true);
 });
+
+function openSameWindowPreviewHarness() {
+    const frames = [];
+    const { api, calls } = createSameWindowPreviewApi();
+    const h = loadBallAndPreview({ electron: true, sameWindowApi: api, requestFrame: (fn) => { frames.push(fn); return frames.length; } });
+    h.win.visualViewport.width = 88;
+    h.win.visualViewport.height = 88;
+    h.parts.syncMinimizedChatMessage();
+    h.parts.syncAgentTaskBadge([
+        { id: 'c_wait', type: 'task_agent', status: 'waiting_user', question: { id: 'q', kind: 'confirmation', question: '允许写入？' }, familiar: { title: '小码' } },
+    ]);
+    const viewportCatchesUp = () => {
+        h.win.visualViewport.width = 400;
+        h.win.visualViewport.height = 430;
+        h.win.dispatchEvent({ type: 'resize' });
+    };
+    return { h, api, calls, frames, viewportCatchesUp };
+}
+
+test('same-window preview waiting to open is closed when its content goes away', () => {
+    const { h, calls, viewportCatchesUp } = openSameWindowPreviewHarness();
+    h.header.dispatchEvent({ type: 'pointerenter', pointerType: 'mouse', buttons: 0 });
+    const frame = h.overlay.querySelector('.neko-minimized-message-frame');
+    h.parts.syncAgentTaskBadge([]);
+    assert.ok(calls.includes('preview-closed'), 'the waiting preview is cancelled and the view shrinks back');
+    assert.equal(frame.hidden, true);
+    viewportCatchesUp();
+    assert.equal(frame.hasAttribute('data-preview-open'), false, 'removed tasks are not shown later');
+    assert.ok(!calls.includes('preview-open'));
+});
+
+test('same-window preview updates while waiting join the same wait instead of measuring the stale viewport', () => {
+    const { h, calls, viewportCatchesUp } = openSameWindowPreviewHarness();
+    h.header.dispatchEvent({ type: 'pointerenter', pointerType: 'mouse', buttons: 0 });
+    const frame = h.overlay.querySelector('.neko-minimized-message-frame');
+    h.parts.syncAgentTaskBadge([
+        { id: 'c_wait', type: 'task_agent', status: 'waiting_user', question: { id: 'q', kind: 'confirmation', question: '允许写入？' }, familiar: { title: '小码' } },
+        { id: 'c_run', type: 'task_agent', status: 'running', doing: '检索代码', familiar: { title: '侦察' } },
+    ]);
+    assert.deepEqual(calls.filter((reason) => reason !== 'preview-room'), [], 'nothing is tightened before the viewport catches up');
+    viewportCatchesUp();
+    assert.equal(frame.hasAttribute('data-preview-open'), true);
+    assert.equal(calls.filter((reason) => reason !== 'preview-room').length, 1, 'one settle for the merged wait');
+    assert.equal(frame.style['--message-available-inline-size'], '384px');
+});
+
+test('an old close animation finishing does not hide a same-window preview that is waiting to reopen', async () => {
+    const { h, api, calls, viewportCatchesUp } = openSameWindowPreviewHarness();
+    h.header.dispatchEvent({ type: 'pointerenter', pointerType: 'mouse', buttons: 0 });
+    viewportCatchesUp();
+    const frame = h.overlay.querySelector('.neko-minimized-message-frame');
+    assert.equal(frame.hasAttribute('data-preview-open'), true);
+    // 关掉，关闭动画的回调还没跑（下一个微任务）就又移入球；视图这次要重新撑大。
+    h.win.dispatchEvent({ type: 'pointerdown', target: h.document.body, pointerType: 'mouse', button: 0 });
+    api.bounds = { x: 900, y: 600, width: 88, height: 88 };
+    h.win.visualViewport.width = 88;
+    h.win.visualViewport.height = 88;
+    h.header.dispatchEvent({ type: 'pointerenter', pointerType: 'mouse', buttons: 0 });
+    await Promise.resolve();
+    await Promise.resolve();
+    assert.equal(frame.hidden, false, 'the stale close callback leaves the new preview alone');
+    calls.length = 0;
+    viewportCatchesUp();
+    assert.equal(frame.hasAttribute('data-preview-open'), true);
+    assert.deepEqual(calls, ['preview-open']);
+});

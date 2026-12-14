@@ -14,6 +14,8 @@
     // 先等视口跟上（resize 事件）再量；万一等不到（比如没真变），这么多帧后照样摆。
     const SAME_WINDOW_VIEWPORT_WAIT_FRAMES = 6;
     let sameWindowViewportWait = null;
+    // 每次发起打开加一；关闭动画放完时若已经又发起了打开，旧的关闭回调不再藏面板。
+    let previewOpenGeneration = 0;
     let message = null;
     // Recent read reply keys, so an older reply stays read when a newer one is withdrawn.
     const readKeys = new Set();
@@ -120,6 +122,11 @@
         I.dispatchHostEvent('minimized-message-preview-gesture', { gesture, anchor: rect });
     }
 
+    // 气泡在显示：已经打开，或者同窗时正等视口跟上要打开。
+    function isPreviewShowing() {
+        return Boolean(view?.isOpen() || sameWindowViewportWait?.open);
+    }
+
     function closePreview() {
         window.clearTimeout(dismissTimer);
         if (sameWindowViewportWait) {
@@ -133,8 +140,9 @@
         }
         const wasOpen = Boolean(view?.isOpen() || desktopRequested);
         if (view?.isOpen()) {
+            const closingGeneration = previewOpenGeneration;
             void view.setOpen(false).then(finished => {
-                if (!finished || view.isOpen()) return;
+                if (!finished || view.isOpen() || closingGeneration !== previewOpenGeneration) return;
                 panel.hidden = true;
                 // 同窗：气泡收完，视图缩回只包着球。
                 fitSameWindowView('preview-closed');
@@ -251,7 +259,8 @@
     // 开着的气泡内容变了（新回复更长、多了任务）：同窗时先按最大的样子腾地方再摆，摆好再收紧，
     // 免得按已经收紧的视图把气泡压窄压矮。
     function replaceOpenPreview(reason) {
-        if (reserveSameWindowPreviewRoom()) {
+        // 已经在等视口时一并等：这次尺寸没变不代表视口已经跟上了上一次的变化。
+        if (reserveSameWindowPreviewRoom() || sameWindowViewportWait) {
             waitSameWindowViewport(reason, false);
             return;
         }
@@ -323,7 +332,8 @@
         recordPreviewShownTasks(webPayload.tasks_preview);
         const roomResized = !view.isOpen() && reserveSameWindowPreviewRoom();
         panel.hidden = false;
-        if (roomResized) {
+        previewOpenGeneration += 1;
+        if (roomResized || sameWindowViewportWait) {
             // 视口还是腾地方之前的大小：先不量、不打开，等视口跟上再摆、打开、收紧。
             waitSameWindowViewport('preview-open', true);
         } else {
@@ -433,7 +443,7 @@
         const minimized = isYarnBall();
         if (!minimized) {
             rememberRead(message?.key);
-            if (desktopRequested || view?.isOpen()) closePreview();
+            if (desktopRequested || isPreviewShowing()) closePreview();
             hovering = false;
             clearTouch();
         } else {
@@ -458,7 +468,7 @@
             }
         }
         if (usesPageBall()) {
-            if (view?.isOpen()) {
+            if (isPreviewShowing()) {
                 if (hasContent) {
                     const updatedPayload = buildWebPreviewPayload();
                     view.update(updatedPayload);
@@ -496,8 +506,8 @@
         }
         I.syncMinimizedChatMessage();
         if (!hasPreviewContent()) {
-            if (desktopRequested || view?.isOpen()) closePreview();
-        } else if (view?.isOpen()) {
+            if (desktopRequested || isPreviewShowing()) closePreview();
+        } else if (isPreviewShowing()) {
             replaceOpenPreview('preview-message');
             if (message?.key) markRead(message.key);
         } else if (hovering && !desktopRequested) {
