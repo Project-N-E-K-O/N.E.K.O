@@ -497,20 +497,53 @@ class UserStickerStore:
             return self._default_manifest()
 
         raw_items = raw.get("items")
+        if raw_items is not None and not isinstance(raw_items, dict):
+            if not allow_fallback:
+                raise UserStickerStoreError(
+                    "manifest_corrupted",
+                    "Sticker manifest items section is invalid; refusing destructive update",
+                    status_code=503,
+                )
+            raw_items = {}
         items: dict[str, dict[str, Any]] = {}
         if isinstance(raw_items, dict):
             for sid, rec in raw_items.items():
                 if not is_custom_sticker_id(sid) or not isinstance(rec, dict):
+                    if not allow_fallback:
+                        raise UserStickerStoreError(
+                            "manifest_corrupted",
+                            "Sticker manifest contains an invalid item record; refusing destructive update",
+                            status_code=503,
+                        )
                     continue
                 ext = str(rec.get("ext") or "").lower()
                 if ext not in _EXT_TO_MIME:
+                    if not allow_fallback:
+                        raise UserStickerStoreError(
+                            "manifest_corrupted",
+                            "Sticker manifest contains an unsupported item extension; refusing destructive update",
+                            status_code=503,
+                        )
                     continue
                 file_path = self._files_dir / f"{sid}.{ext}"
-                if not file_path.is_file():
-                    continue
                 try:
-                    actual_size = file_path.stat().st_size
-                except OSError:
+                    is_regular = file_path.is_file()
+                    actual_size = file_path.stat().st_size if is_regular else -1
+                except OSError as exc:
+                    if not allow_fallback:
+                        raise UserStickerStoreError(
+                            "manifest_corrupted",
+                            "Sticker image metadata could not be verified; refusing incomplete manifest write",
+                            status_code=503,
+                        ) from exc
+                    continue
+                if not is_regular or actual_size < 0:
+                    if not allow_fallback:
+                        raise UserStickerStoreError(
+                            "manifest_corrupted",
+                            "Sticker image file could not be verified; refusing incomplete manifest write",
+                            status_code=503,
+                        )
                     continue
                 items[sid] = {
                     "id": sid,
@@ -745,38 +778,47 @@ class UserStickerStore:
                 "createdAt": now_ms,
                 "updatedAt": now_ms,
             }
+            # Write-ahead journal: persist target/temp names in pendingCleanup BEFORE
+            # touching disk so even a double failure (file write + unlink/rollback)
+            # leaves a durable cleanup & quota-accounting record.
+            pending_list = manifest.setdefault("pendingCleanup", [])
+            staged_names = (tmp_path.name, target_path.name)
+            for staged_name in staged_names:
+                if staged_name not in pending_list:
+                    pending_list.append(staged_name)
+            self._write_manifest_locked(manifest)
             try:
                 tmp_path.write_bytes(prepared.data)
                 os.replace(tmp_path, target_path)
                 custom_items[sticker_id] = record
                 # Place newly added custom sticker at the front so the user sees it immediately.
                 manifest["order"] = [sticker_id] + [sid for sid in manifest["order"] if sid != sticker_id]
+                manifest["pendingCleanup"] = [
+                    name for name in manifest.get("pendingCleanup", []) if name not in staged_names
+                ]
                 self._write_manifest_locked(manifest)
             except Exception:
                 custom_items.pop(sticker_id, None)
                 manifest["order"] = [sid for sid in manifest["order"] if sid != sticker_id]
-                stuck_files: list[str] = []
                 for cleanup in (tmp_path, target_path):
                     try:
                         if cleanup.exists():
                             cleanup.unlink()
                     except OSError as cleanup_exc:
-                        stuck_files.append(cleanup.name)
                         logger.debug(
-                            "Best-effort sticker temp cleanup failed for %s: %s",
+                            "Best-effort sticker temp cleanup failed for %s: %s (already journaled in pendingCleanup)",
                             cleanup,
                             type(cleanup_exc).__name__,
                         )
-                if stuck_files:
-                    pending = manifest.setdefault("pendingCleanup", [])
-                    for name in stuck_files:
-                        if name not in pending:
-                            pending.append(name)
+                # Best-effort trim pendingCleanup if both files were unlinked cleanly;
+                # if this write fails, the write-ahead entries stay durable for later sweep.
+                _, swept_changed = self._sweep_pending_cleanup_locked(manifest)
+                if swept_changed:
                     try:
                         self._write_manifest_locked(manifest)
                     except OSError as persist_exc:
                         logger.debug(
-                            "Could not persist pendingCleanup after rollback: %s",
+                            "Could not trim pendingCleanup after rollback: %s",
                             type(persist_exc).__name__,
                         )
                 raise
@@ -843,25 +885,26 @@ class UserStickerStore:
             rec = manifest["items"].pop(sticker_id, None)
             if rec is None:
                 raise UserStickerStoreError("sticker_not_found", "Sticker not found", status_code=404)
-            manifest["order"] = [sid for sid in manifest["order"] if sid != sticker_id]
-            self._write_manifest_locked(manifest)
             ext = str(rec.get("ext") or "png")
             file_path = self._files_dir / f"{sticker_id}.{ext}"
-            unlink_failed = False
-            try:
-                if file_path.exists():
-                    file_path.unlink()
-            except OSError:
-                unlink_failed = True
-                logger.warning("Could not unlink deleted sticker file for %s; queued in pendingCleanup", sticker_id)
+            manifest["order"] = [sid for sid in manifest["order"] if sid != sticker_id]
+            # Write-ahead: remove active item AND record file_path.name in pendingCleanup
+            # in the SAME atomic manifest write before attempting unlink().
+            pending_list = manifest.setdefault("pendingCleanup", [])
+            if file_path.name not in pending_list:
+                pending_list.append(file_path.name)
+            self._write_manifest_locked(manifest)
             _, pending_changed = self._sweep_pending_cleanup_locked(manifest)
-            if unlink_failed:
-                pending = manifest.setdefault("pendingCleanup", [])
-                if file_path.name not in pending:
-                    pending.append(file_path.name)
-                    pending_changed = True
             if pending_changed:
-                self._write_manifest_locked(manifest)
+                try:
+                    self._write_manifest_locked(manifest)
+                except OSError as persist_exc:
+                    # File was already unlinked on disk; next mutation sweep will prune the stale entry.
+                    logger.debug(
+                        "Best-effort pendingCleanup prune after delete failed for %s: %s",
+                        sticker_id,
+                        type(persist_exc).__name__,
+                    )
             return sticker_id
 
     def update_preferences(

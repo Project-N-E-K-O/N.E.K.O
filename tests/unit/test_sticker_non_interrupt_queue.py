@@ -558,6 +558,45 @@ async def test_buffered_tts_pending_chunks_keep_sticker_deferred_until_audio_don
 
 
 @pytest.mark.asyncio
+async def test_dropped_tts_speech_on_fatal_error_releases_queued_stickers(tmp_path, monkeypatch):
+    offline = OmniOfflineClient.__new__(OmniOfflineClient)
+    offline._is_responding = False
+    mgr = _make_manager(tmp_path, session=offline, use_tts=True)
+    mgr._tts_replay_speech_id = None
+    mgr.tts_pending_chunks = [("speech-1", "未能合成的话")]
+    mgr._tts_done_pending_until_ready = True
+    mgr._pending_sticker_items = [{"id": "builtin-cat-happy"}]
+    mgr._pending_sticker_meta = {"request_id": "req-drop-tts"}
+    mgr._game_speech_completion_waiter = None
+    mgr._game_speech_delivery_state = None
+
+    assert mgr._is_speaking_for_sticker() is True
+
+    flushed: list[dict] = []
+    monkeypatch.setattr("utils.theater_activity.is_theater_active", lambda _name: False)
+    monkeypatch.setattr("utils.external_route_registry.get_active_external_route", lambda _name: None)
+
+    async def _capture_flush(msg: dict, **_kw):
+        flushed.append(msg)
+
+    mgr._process_stream_input = _capture_flush
+
+    # Non-retryable / API_QUOTA_TIME TTS failure clears tts_pending_chunks and calls _fail_dropped_tts_speech.
+    dropped = {chunk[0] for chunk in mgr.tts_pending_chunks}
+    mgr.tts_pending_chunks.clear()
+    mgr._fail_dropped_tts_speech(dropped)
+
+    assert mgr._tts_done_pending_until_ready is False
+    assert mgr._is_speaking_for_sticker() is False
+    for _ in range(10):
+        await asyncio.sleep(0)
+        if flushed:
+            break
+    assert len(flushed) == 1
+    assert flushed[0]["sticker_items"] == [{"id": "builtin-cat-happy"}]
+
+
+@pytest.mark.asyncio
 async def test_same_conversation_hot_swap_keeps_ordinary_text_and_absorbed_stickers(tmp_path):
     offline1 = OmniOfflineClient.__new__(OmniOfflineClient)
     offline1._is_responding = False
@@ -598,3 +637,52 @@ async def test_same_conversation_hot_swap_keeps_ordinary_text_and_absorbed_stick
     assert captured[0]["session"] == "offline2"
     assert "热切换时发出的普通文字" in captured[0]["text"]
     assert "粉色小花" in captured[0]["text"]
+
+
+@pytest.mark.asyncio
+async def test_proactive_phase2_defers_stickers_and_flushes_on_proactive_done(tmp_path, monkeypatch):
+    from main_logic.session_state import SessionEvent, SessionStateMachine
+
+    offline = OmniOfflineClient.__new__(OmniOfflineClient)
+    offline._is_responding = False
+    mgr = _make_manager(tmp_path, session=offline, use_tts=False)
+    mgr._ensure_offline_session_for_text_input = AsyncMock(return_value=True)
+    mgr.state = SessionStateMachine(lanlan_name="Yui")
+    mgr.state.subscribe(SessionEvent.PROACTIVE_DONE, mgr._on_proactive_done_for_stickers)
+
+    # Enter proactive Phase 2 generation (offline._is_responding stays False, _open_reply_turn is None).
+    await mgr.state.fire(SessionEvent.PROACTIVE_START, round_id="r-1")
+    await mgr.state.fire(SessionEvent.PROACTIVE_CLAIM, sid="proactive-sid-1", round_id="r-1")
+    await mgr.state.fire(SessionEvent.PROACTIVE_PHASE2, round_id="r-1")
+
+    assert mgr._is_speaking_for_sticker() is True
+    await mgr._process_stream_input(
+        {
+            "action": "stream_data",
+            "input_type": "text",
+            "input_kind": "sticker",
+            "sticker_items": [{"id": "builtin-cat-calm"}],
+            "request_id": "req-proactive",
+        }
+    )
+    # Sticker queued cleanly without preempting proactive generation!
+    assert mgr.state.is_proactive_preempted() is False
+    assert len(mgr._pending_sticker_items) == 1
+
+    # Once proactive round finishes (PROACTIVE_DONE), queued sticker flushes cleanly.
+    flushed: list[dict] = []
+    monkeypatch.setattr("utils.theater_activity.is_theater_active", lambda _name: False)
+    monkeypatch.setattr("utils.external_route_registry.get_active_external_route", lambda _name: None)
+
+    async def _capture_flush(msg: dict, **_kw):
+        flushed.append(msg)
+
+    mgr._process_stream_input = _capture_flush
+    await mgr.state.fire(SessionEvent.PROACTIVE_DONE, round_id="r-1")
+    for _ in range(10):
+        await asyncio.sleep(0)
+        if flushed:
+            break
+
+    assert len(flushed) == 1
+    assert flushed[0]["sticker_items"] == [{"id": "builtin-cat-calm", "label": "", "description": ""}]

@@ -168,12 +168,16 @@ def test_build_sticker_turn_text_large_batch_preserves_tail_stickers():
 
 
 def test_build_sticker_turn_text_monotonic_with_label_prefixed_desc_and_emoji_memory_summary(monkeypatch):
-    import tiktoken
+    from config import PERSONA_RENDER_ENCODING
+    from utils import tokenize as _tok
     from utils.tokenize import count_tokens, truncate_to_tokens
 
-    # Pin real o200k_base encoder deterministically so this test always exercises the BPE path.
-    enc = tiktoken.get_encoding("o200k_base")
-    monkeypatch.setattr("utils.tokenize._get_encoder", lambda _encoding="o200k_base": enc)
+    # Follow tests/unit/test_truncate_at_boundary.py: skip only the BPE test if
+    # the tiktoken table is unavailable offline (heuristic path has its own test).
+    enc = _tok._get_encoder(PERSONA_RENDER_ENCODING)
+    if enc is None:
+        pytest.skip("tiktoken encoding unavailable; heuristic path covered separately")
+    monkeypatch.setattr("utils.tokenize._get_encoder", lambda _encoding=PERSONA_RENDER_ENCODING: enc)
     monkeypatch.setattr("config._runtime._truncate_to_tokens", truncate_to_tokens)
 
     emoji_label = "🦄🦥🪸🪼开心"
@@ -460,6 +464,36 @@ def test_store_manifest_isolates_corrupted_numeric_fields_and_sweeps_orphans(tmp
 
     # Corrupted manifest.json must refuse mutating calls instead of overwriting or deleting existing images!
     assert surviving_file.exists()
+
+    # 1. Malformed `items` section (list instead of dict) must fail strict writable read.
+    bad_items_raw = json.loads(manifest_path.read_text(encoding="utf-8"))
+    bad_items_raw["items"] = []
+    manifest_path.write_text(json.dumps(bad_items_raw), encoding="utf-8")
+    with pytest.raises(UserStickerStoreError) as exc_info:
+        store.create_sticker(prepare_sticker_upload(_make_png()), label="拒绝写", description="保护清单")
+    assert exc_info.value.code == "manifest_corrupted"
+    assert exc_info.value.status_code == 503
+
+    # 2. Restoring valid JSON + simulating transient stat() failure on surviving_file must ALSO refuse writes.
+    manifest_path.write_text(json.dumps(raw).replace("Infinity", "1e999"), encoding="utf-8")
+    # Ensure created2 is removed from raw so only surviving_file is expected.
+    raw_valid = json.loads(manifest_path.read_text(encoding="utf-8"))
+    raw_valid["items"].pop(created2["id"], None)
+    manifest_path.write_text(json.dumps(raw_valid), encoding="utf-8")
+    orig_stat = Path.stat
+
+    def _flaky_stat(self, *args, **kwargs):
+        if self == surviving_file:
+            raise OSError("transient stat failure")
+        return orig_stat(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "stat", _flaky_stat)
+    with pytest.raises(UserStickerStoreError) as exc_info:
+        store.update_preferences(hidden_builtins=["builtin-cat-calm"])
+    assert exc_info.value.code == "manifest_corrupted"
+    monkeypatch.setattr(Path, "stat", orig_stat)
+
+    # 3. Corrupted JSON refuses mutations while read-only list degrades cleanly.
     manifest_path.write_text("{corrupted json", encoding="utf-8")
     # Read-only listing still degrades cleanly to built-ins.
     degraded = store.list_stickers(language="zh-CN")
@@ -470,6 +504,28 @@ def test_store_manifest_isolates_corrupted_numeric_fields_and_sweeps_orphans(tmp
     assert exc_info.value.code == "manifest_corrupted"
     assert exc_info.value.status_code == 503
     assert surviving_file.exists()
+
+
+def test_user_stickers_preserved_in_legacy_runtime_inventory_not_cloudsave(tmp_path):
+    from utils.cloudsave_runtime._shared import LEGACY_RUNTIME_DIR_NAMES, MANAGED_CLOUDSAVE_PREFIXES
+    from utils.cloudsave_runtime.legacy_migration import (
+        _copy_runtime_root_entries,
+        runtime_root_has_user_content,
+    )
+
+    assert "user_stickers" in LEGACY_RUNTIME_DIR_NAMES
+    assert not any(p.startswith("user_stickers") for p in MANAGED_CLOUDSAVE_PREFIXES)
+
+    src = tmp_path / "src_root"
+    dst = tmp_path / "dst_root"
+    (src / "user_stickers" / "files").mkdir(parents=True)
+    (src / "user_stickers" / "manifest.json").write_text('{"version": 1, "items": {}}', encoding="utf-8")
+    (src / "user_stickers" / "files" / "sample.png").write_bytes(b"png")
+
+    assert runtime_root_has_user_content(src) is True
+    _copy_runtime_root_entries(src, dst)
+    assert (dst / "user_stickers" / "manifest.json").is_file()
+    assert (dst / "user_stickers" / "files" / "sample.png").read_bytes() == b"png"
 
 
 # ── Auto-vision tests ───────────────────────────────────────────────────────
@@ -767,7 +823,7 @@ async def test_sticker_multipart_middleware_enforces_limit_preflight_and_multich
     ]
     st_over, recv_over = await _invoke_asgi(over_chunks)
     assert st_over == 413
-    assert recv_over >= 2
+    assert recv_over == len(over_chunks)
     assert handler_called["count"] == 1
 
     # 4b. Multi-chunk valid upload under cap -> 200, handler runs once more.

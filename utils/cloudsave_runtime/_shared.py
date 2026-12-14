@@ -241,6 +241,7 @@ LEGACY_RUNTIME_DIR_NAMES = (
     "character_cards",
     "card_faces",
     "chat_avatars",
+    "user_stickers",
     "avatar_tools",
     "cloudsave",
     "cloudsave_backups",
@@ -303,6 +304,7 @@ RUNTIME_ASSET_DIR_NAMES = (
     "character_cards",
     "card_faces",
     "chat_avatars",
+    "user_stickers",
     "avatar_tools",
 )
 

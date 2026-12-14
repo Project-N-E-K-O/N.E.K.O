@@ -620,6 +620,7 @@ class LLMSessionManager(
         self._focus_indicator_active = False
         self.state.subscribe(SessionEvent.FOCUS_ENTER, self._on_focus_transition)
         self.state.subscribe(SessionEvent.FOCUS_EXIT, self._on_focus_transition)
+        self.state.subscribe(SessionEvent.PROACTIVE_DONE, self._on_proactive_done_for_stickers)
 
         # User language, set by start_session or frontend set_user_language(), initially None.
         self.user_language = None

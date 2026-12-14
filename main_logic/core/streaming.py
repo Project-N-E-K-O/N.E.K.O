@@ -28,7 +28,7 @@ from utils.screenshot_utils import overlay_avatar_annotation
 from main_logic.omni_realtime_client import OmniRealtimeClient
 from main_logic.omni_offline_client import OmniOfflineClient
 from main_logic.music_context import bind_listening_packet, reset_listening_packet
-from main_logic.session_state import SessionEvent, session_reply_in_progress
+from main_logic.session_state import ProactivePhase, SessionEvent, session_reply_in_progress
 from services.chat_sync.source import is_chat_input_source, mark_turn_origin
 from utils.external_route_registry import RouteClaim
 from utils.language_utils import get_global_language_full
@@ -124,6 +124,13 @@ class StreamingMixin:
             return True
         open_reply = getattr(self, "_open_reply_turn", None)
         if open_reply is not None and open_reply is not own_reply_turn:
+            return True
+        state = getattr(self, "state", None)
+        proactive_phase = getattr(state, "phase", ProactivePhase.IDLE)
+        if proactive_phase in (ProactivePhase.PHASE2, ProactivePhase.COMMITTING) or (
+            proactive_phase is ProactivePhase.PHASE1
+            and getattr(state, "proactive_sid", None) is not None
+        ):
             return True
         setup_depth = int(getattr(self, "_reply_setup_depth", 0) or 0)
         if setup_depth > (1 if in_own_setup else 0):
@@ -240,6 +247,11 @@ class StreamingMixin:
             self._tts_audio_done_speech_id = speech_id
         pending = getattr(self, "_pending_sticker_items", None)
         if pending and not self._is_speaking_for_sticker():
+            self._schedule_deferred_sticker_flush()
+
+    def _on_proactive_done_for_stickers(self, _event, _payload) -> None:
+        """Release queued stickers once an active proactive delivery finishes."""
+        if getattr(self, "_pending_sticker_items", None) and not self._is_speaking_for_sticker():
             self._schedule_deferred_sticker_flush()
 
     def _schedule_deferred_sticker_flush(self) -> None:
