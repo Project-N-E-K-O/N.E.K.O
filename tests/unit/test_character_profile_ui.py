@@ -52,30 +52,38 @@ def run_script(assertions):
     assert result.returncode == 0, result.stderr
 
 
-def test_declined_save_records_divergence_without_queueing_upload():
+@pytest.mark.parametrize('binding', [
+    {'bindingId': 'binding', 'generation': 1, 'enabled': True},
+    {'bindingId': None, 'generation': 2, 'enabled': False},
+])
+def test_declined_save_records_divergence_without_queueing_upload(binding):
     run_script(r"""
         (async()=>{
-            response=(path)=>path.endsWith('/status')?{characters:[{displayName:'Synthetic',characterSyncId:uid,binding:{}}]}:
+            response=(path)=>path.endsWith('/status')?{characters:[{displayName:'Synthetic',characterSyncId:uid,binding:BINDING}]}:
                 {...candidate,head:null,conflict:false,renameRequired:false};
             const pending=window.nekoCharacterProfileSync.afterSave('Synthetic');
             await answerPrompt(false);await pending;
             assert.deepEqual(calls.map(x=>x.path),['/api/chat-sync/status','/api/chat-sync/characters/'+uid+'/profile/local']);
             assert.equal(alerts.length,0);
         })().catch(e=>{console.error(e);process.exitCode=1;});
-    """)
+    """.replace('BINDING', json.dumps(binding)))
 
 
-def test_unbound_save_asks_and_explains_manual_binding_without_enabling():
+@pytest.mark.parametrize('binding', [None, {'bindingId': None, 'generation': 1, 'enabled': False}])
+def test_unbound_save_keeps_local_without_prompting_or_enabling_sync(binding):
     run_script(r"""
         (async()=>{
-            response=()=>({characters:[{displayName:'Synthetic',characterSyncId:uid,binding:null}]});
-            const pending=window.nekoCharacterProfileSync.afterSave('Synthetic');await answerPrompt(true);
+            response=path=>path.endsWith('/status')?{characters:[{displayName:'Synthetic',characterSyncId:uid,binding:BINDING}]}:
+                {dirty:true};
+            const pending=window.nekoCharacterProfileSync.afterSave('Synthetic');
             await new Promise(resolve=>setImmediate(resolve));
-            const notice=body.children[0];assert(flatten(notice).some(node=>node.textContent==='chatSync.profileNeedsBinding'));
-            await button(notice,'chatSync.close').events.click();await pending;assert.deepEqual(alerts,[]);
+            assert.equal(body.children.length,0,'unbound local saves must not open a sync dialog');
+            const timeout=setTimeout(()=>assert.fail('afterSave did not complete'),1000);
+            await pending;clearTimeout(timeout);
+            assert.deepEqual(alerts,[]);
             assert.equal(calls.length,1);assert.equal(calls[0].path,'/api/chat-sync/status');
         })().catch(e=>{console.error(e);process.exitCode=1;});
-    """)
+    """.replace('BINDING', json.dumps(binding)))
 
 
 def test_approved_save_pins_saved_hash_and_cloud_revision_only():
