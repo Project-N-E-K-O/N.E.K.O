@@ -1655,22 +1655,23 @@ async def _write_settlement_history(request, lanlan_name, messages, *, detailed=
 
 
 async def _attach_split_process_summary_alert(payload: dict) -> dict:
-    """Attach the active summary alert to settlement responses in split-process mode only."""
+    """Attach pending/active summary alerts to settlement responses in split-process mode only."""
     from utils.memory_summary_alerts import (
         aget_memory_config_signature,
-        get_split_process_summary_alert,
+        get_split_process_summary_alerts,
         has_notice_sink,
-        has_summary_failure_state,
+        has_split_process_summary_alerts,
     )
 
-    if has_notice_sink() or not has_summary_failure_state():
+    if has_notice_sink() or not has_split_process_summary_alerts():
         return payload
     config_sig = await aget_memory_config_signature(
         getattr(runtime, "_config_manager", None),
     )
-    alert = get_split_process_summary_alert(config_signature=config_sig)
-    if alert is not None:
-        payload["summary_alert"] = alert
+    alerts = get_split_process_summary_alerts(config_signature=config_sig)
+    if alerts:
+        payload["summary_alerts"] = alerts
+        payload["summary_alert"] = alerts[-1]
     return payload
 
 

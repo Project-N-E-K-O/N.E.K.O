@@ -2055,9 +2055,13 @@ def _register_legacy_vision_notice(role_state) -> None:
 def _register_memory_summary_alert_notice(role_state) -> None:
     """Broadcast background summary failure alerts, falling back to prominent notice when offline."""
     import json
-    from main_logic.core.notices import enqueue_prominent_notice
+    from main_logic.core.notices import (
+        enqueue_prominent_notice,
+        remove_prominent_notices_by_codes,
+    )
     from utils.memory_summary_alerts import (
         ALERT_FALLBACK_MESSAGES,
+        RECOVERABLE_PROMINENT_NOTICE_CODES,
         register_notice_sink,
     )
 
@@ -2088,4 +2092,7 @@ def _register_memory_summary_alert_notice(role_state) -> None:
                 })
         return delivered
 
-    register_notice_sink(_broadcast)
+    def _clear_stale_notices() -> None:
+        remove_prominent_notices_by_codes(RECOVERABLE_PROMINENT_NOTICE_CODES)
+
+    register_notice_sink(_broadcast, on_clear=_clear_stale_notices)

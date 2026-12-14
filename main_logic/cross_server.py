@@ -1461,31 +1461,93 @@ async def run_sync_connector(
             except Exception:
                 pass  # A failed status push must not disrupt ordered writes.
 
-    last_seen_summary_alert_seq = 0
+    last_seen_summary_alert_seq: dict[str, int] = {}
+    enqueued_recoverable_summary_notice = False
 
     def _forward_summary_alert(result: object) -> None:
-        nonlocal last_seen_summary_alert_seq
+        nonlocal enqueued_recoverable_summary_notice
         if not isinstance(result, dict):
             return
-        alert = result.get("summary_alert")
-        if not isinstance(alert, dict):
-            return
-        seq = alert.get("seq")
-        code = alert.get("code")
-        if not _is_plain_int(seq) or seq <= last_seen_summary_alert_seq:
-            return
-        if not isinstance(code, str) or not code.strip():
-            return
-        last_seen_summary_alert_seq = seq
-        if status_callback:
-            payload: dict[str, Any] = {"code": code.strip()}
-            details = alert.get("details")
-            if isinstance(details, dict) and details:
-                payload["details"] = details
+        raw_alerts = result.get("summary_alerts")
+        if isinstance(raw_alerts, list):
+            alerts = [item for item in raw_alerts if isinstance(item, dict)]
+        else:
+            single = result.get("summary_alert")
+            alerts = [single] if isinstance(single, dict) else []
+
+        if enqueued_recoverable_summary_notice:
             try:
-                status_callback(json.dumps(payload, ensure_ascii=False))
-            except Exception:
-                pass  # A failed status push must not disrupt ordered writes.
+                from utils.memory_summary_alerts import (
+                    RECOVERABLE_ALERT_CODES,
+                    RECOVERABLE_PROMINENT_NOTICE_CODES,
+                )
+
+                has_recoverable = any(
+                    isinstance(a.get("code"), str) and a["code"].strip() in RECOVERABLE_ALERT_CODES
+                    for a in alerts
+                )
+                if not has_recoverable:
+                    from main_logic.core.notices import remove_prominent_notices_by_codes
+
+                    remove_prominent_notices_by_codes(RECOVERABLE_PROMINENT_NOTICE_CODES)
+                    enqueued_recoverable_summary_notice = False
+            except Exception as clear_exc:
+                # Best-effort withdrawal of stale prominent notices must not disrupt ordered writes.
+                logger.debug("summary notice cleanup skipped: %s", clear_exc)
+
+        for alert in alerts:
+            seq = alert.get("seq")
+            code = alert.get("code")
+            if not _is_plain_int(seq) or seq <= 0:
+                continue
+            if not isinstance(code, str) or not code.strip():
+                continue
+            code_str = code.strip()
+            inst_raw = alert.get("instance_id")
+            inst_key = str(inst_raw).strip() if isinstance(inst_raw, str) else ""
+            if seq <= last_seen_summary_alert_seq.get(inst_key, 0):
+                continue
+
+            payload: dict[str, Any] = {"code": code_str}
+            details = alert.get("details")
+            details_dict = dict(details) if isinstance(details, dict) else {}
+            if details_dict:
+                payload["details"] = details_dict
+            payload_str = json.dumps(payload, ensure_ascii=False)
+
+            delivered = False
+            if status_callback:
+                try:
+                    cb_result = status_callback(payload_str)
+                    # A callback returning explicit False signals a disconnected socket / no-op.
+                    delivered = cb_result is not False
+                except Exception:
+                    delivered = False
+
+            if not delivered:
+                try:
+                    from main_logic.core.notices import enqueue_prominent_notice
+                    from utils.memory_summary_alerts import (
+                        ALERT_FALLBACK_MESSAGES,
+                        RECOVERABLE_ALERT_CODES,
+                    )
+
+                    enqueue_prominent_notice({
+                        "code": f"errors.{code_str}",
+                        "message": ALERT_FALLBACK_MESSAGES.get(code_str, ""),
+                        "details": details_dict,
+                    })
+                    if code_str in RECOVERABLE_ALERT_CODES:
+                        enqueued_recoverable_summary_notice = True
+                    delivered = True
+                except Exception:
+                    delivered = False
+
+            if delivered:
+                last_seen_summary_alert_seq[inst_key] = seq
+                while len(last_seen_summary_alert_seq) > 16:
+                    oldest_key = next(iter(last_seen_summary_alert_seq))
+                    del last_seen_summary_alert_seq[oldest_key]
 
     def _discard_unsent_writes() -> None:
         while deferred_writes:

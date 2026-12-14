@@ -720,9 +720,10 @@ async def reload_memory_components(
                     reconcile_config_signature,
                 )
 
-                reconcile_config_signature(
-                    await aget_memory_config_signature(_config_manager),
-                )
+                new_sig = await aget_memory_config_signature(_config_manager)
+                reconcile_config_signature(new_sig)
+                if new_sig:
+                    await review.reset_compress_backup_backoff_for_config_change(new_sig)
             except Exception as alert_exc:
                 logger.debug(
                     "[MemoryServer] reload: summary alert config reconciliation skipped: %s",

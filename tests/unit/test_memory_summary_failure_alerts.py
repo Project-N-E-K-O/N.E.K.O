@@ -49,10 +49,10 @@ class _StubLLM:
 
 
 def _make_recent_manager(tmp_path: Path, name: str = "Lan", *, api_config: dict | None = None):
-    from memory.recent import CompressedRecentHistoryManager
+    import memory.recent as recent_module
 
     recent_path = str(tmp_path / "recent.json")
-    mgr = object.__new__(CompressedRecentHistoryManager)
+    mgr = object.__new__(recent_module.CompressedRecentHistoryManager)
     cfg = MagicMock()
     data = (None, None, None, None, {}, None, None, None, {name: recent_path})
     cfg.get_character_data.return_value = data
@@ -143,6 +143,14 @@ def _history(prefix: str, count: int = 6):
         (RuntimeError("URL has no host"), alerts.REASON_MODEL_OR_ENDPOINT),
         (alerts.SummaryConfigError("missing memory model name"), alerts.REASON_MODEL_OR_ENDPOINT),
         (_StatusError("Rate limit reached", status_code=429), alerts.REASON_RATE_LIMIT_OR_NETWORK),
+        (
+            _StatusError("billing service temporarily unavailable", status_code=503),
+            alerts.REASON_RATE_LIMIT_OR_NETWORK,
+        ),
+        (
+            _StatusError("model_not_found in upstream cache", status_code=500),
+            alerts.REASON_RATE_LIMIT_OR_NETWORK,
+        ),
         (RuntimeError("no host available for upstream request"), alerts.REASON_RATE_LIMIT_OR_NETWORK),
         (httpx.ReadTimeout("timed out"), alerts.REASON_RATE_LIMIT_OR_NETWORK),
         (httpx.ConnectError("connection refused"), alerts.REASON_RATE_LIMIT_OR_NETWORK),
@@ -177,6 +185,7 @@ def test_config_signature_changes_when_api_protocol_changes():
         (_StatusError("Not Found", status_code=404), alerts.REASON_MODEL_OR_ENDPOINT, 1),
         (httpx.ReadTimeout("request timed out"), alerts.REASON_RATE_LIMIT_OR_NETWORK, 3),
         (_StatusError("Too many requests", status_code=429), alerts.REASON_RATE_LIMIT_OR_NETWORK, 3),
+        (_StatusError("billing service temporarily unavailable", status_code=503), alerts.REASON_RATE_LIMIT_OR_NETWORK, 3),
     ],
 )
 async def test_compress_history_classifies_llm_errors_and_keeps_3arg_compat(
@@ -637,6 +646,185 @@ async def test_trim_backup_if_current_emits_single_hard_cap_alert_with_dropped_c
     assert alerts.get_summary_health()["hard_cap_trimmed_at"] is not None
 
 
+@pytest.mark.unit
+@pytest.mark.asyncio
+async def test_enforce_hard_cap_records_alert_when_cancelled_after_commit(tmp_path, monkeypatch):
+    import threading
+    import memory.recent as recent_module
+
+    monkeypatch.setattr(recent_module, "assert_cloudsave_writable", lambda *a, **kw: None)
+    monkeypatch.setattr(recent_module, "RECENT_HARD_CAP_TOKENS", 20)
+
+    name = "CancelTrimChar"
+    mgr, recent_path = _make_recent_manager(tmp_path, name)
+    over_cap = [SystemMessage(content="memo")] + [
+        HumanMessage(content=f"uncompressed message number {i} with enough tokens") for i in range(12)
+    ]
+    Path(recent_path).write_text(json.dumps(messages_to_dict(over_cap)), encoding="utf-8")
+
+    emitted: list[dict] = []
+    alerts.register_notice_sink(lambda msg: emitted.append(json.loads(msg)))
+
+    entered = threading.Event()
+    allow_finish = threading.Event()
+    real_commit = mgr._commit_hard_cap_locked
+
+    def _blocking_commit(*args, **kwargs):
+        entered.set()
+        allow_finish.wait(timeout=3.0)
+        return real_commit(*args, **kwargs)
+
+    monkeypatch.setattr(mgr, "_commit_hard_cap_locked", _blocking_commit)
+
+    task = asyncio.create_task(mgr.enforce_hard_cap(name, notify_alert=True))
+    await asyncio.to_thread(entered.wait, 3.0)
+    assert entered.is_set()
+    task.cancel()
+    await asyncio.sleep(0.02)
+    allow_finish.set()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+
+    assert len(emitted) == 1
+    assert emitted[0]["code"] == alerts.ALERT_HARD_CAP_TRIMMED
+    assert emitted[0]["details"]["dropped_count"] > 0
+    assert alerts.get_summary_health()["hard_cap_trimmed_at"] is not None
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+async def test_stale_inflight_config_a_cannot_blame_or_clear_new_config_b(tmp_path, monkeypatch):
+    from app import memory_server
+
+    name = "ConfigRaceChar"
+    memory_server.gates._maint_state.pop(name, None)
+    cfg_a = {"model": "m-old", "base_url": "https://api.example/v1", "api_key": "sk-old-A"}
+    cfg_b = {"model": "m-new", "base_url": "https://api.example/v1", "api_key": "sk-new-B"}
+    sig_a = alerts.compute_memory_config_signature(cfg_a)
+    sig_b = alerts.compute_memory_config_signature(cfg_b)
+    active_cfg = dict(cfg_a)
+
+    mgr, _ = _make_recent_manager(tmp_path, name, api_config=cfg_a)
+    mgr._config_manager.get_model_api_config.side_effect = lambda _tier: dict(active_cfg)
+    mgr._config_manager.aget_model_api_config = AsyncMock(side_effect=lambda _tier: dict(active_cfg))
+    monkeypatch.setattr("memory.recent.asyncio.sleep", AsyncMock())
+
+    # Race 1: Summary starts with old key A; user saves key B mid-flight; A returns 401.
+    # Key B must remain healthy and unblamed!
+    class _SwitchToBOnFailLLM:
+        async def ainvoke(self, _prompt: str, **_kwargs):
+            active_cfg.clear()
+            active_cfg.update(cfg_b)
+            raise _StatusError("Unauthorized", status_code=401)
+
+        async def aclose(self):
+            return None
+
+    monkeypatch.setattr("memory.recent.create_chat_llm", lambda *_a, **_kw: _SwitchToBOnFailLLM())
+    mgr.enforce_hard_cap = AsyncMock(return_value="skipped")
+
+    with patch.object(memory_server.runtime, "recent_history_manager", mgr), patch.object(
+        memory_server.runtime, "_config_manager", mgr._config_manager,
+    ), patch.object(memory_server.gates, "_persist_maint_state_locked", MagicMock()):
+        await memory_server.review._compress_backup_snapshot(name, _history("race1", 6), (False, "en"), None)
+
+    health_b = alerts.get_summary_health(config_signature=sig_b)
+    assert health_b["healthy"] is True
+    assert health_b["consecutive_failures"] == 0
+
+    # Race 2: Key B is active and has an outage; an in-flight request that started on key A
+    # finishes successfully -> must NOT clear key B's outage!
+    active_cfg.clear()
+    active_cfg.update(cfg_a)
+
+    class _SwitchToBWithOutageAndSucceedLLM:
+        async def ainvoke(self, _prompt: str, **_kwargs):
+            active_cfg.clear()
+            active_cfg.update(cfg_b)
+            alerts.record_summary_failure(
+                "OtherChar", alerts.REASON_AUTH_OR_QUOTA, config_signature=sig_b, current_config_signature=sig_b,
+            )
+            return SimpleNamespace(content=json.dumps({"summary": "old key A summary"}))
+
+        async def aclose(self):
+            return None
+
+    monkeypatch.setattr("memory.recent.create_chat_llm", lambda *_a, **_kw: _SwitchToBWithOutageAndSucceedLLM())
+    mgr.merge_backup_memo = AsyncMock(return_value="moot")
+
+    with patch.object(memory_server.runtime, "recent_history_manager", mgr), patch.object(
+        memory_server.runtime, "_config_manager", mgr._config_manager,
+    ), patch.object(memory_server.gates, "_persist_maint_state_locked", MagicMock()):
+        await memory_server.review._compress_backup_snapshot(name, _history("race2", 6), (False, "en"), None)
+
+    health_after_stale_ok = alerts.get_summary_health(config_signature=sig_b)
+    assert health_after_stale_ok["healthy"] is False
+    assert health_after_stale_ok["consecutive_failures"] == 1
+
+    # Race 3: A genuine success using key B DOES clear key B's outage across characters!
+    assert active_cfg["api_key"] == "sk-new-B"
+    monkeypatch.setattr(
+        "memory.recent.create_chat_llm",
+        lambda *_a, **_kw: _StubLLM([json.dumps({"summary": "new key B summary"})]),
+    )
+    with patch.object(memory_server.runtime, "recent_history_manager", mgr), patch.object(
+        memory_server.runtime, "_config_manager", mgr._config_manager,
+    ), patch.object(memory_server.gates, "_persist_maint_state_locked", MagicMock()):
+        await memory_server.review._compress_backup_snapshot(name, _history("race3", 6), (False, "en"), None)
+
+    health_after_b_ok = alerts.get_summary_health(config_signature=sig_b)
+    assert health_after_b_ok["healthy"] is True
+    assert health_after_b_ok["consecutive_failures"] == 0
+    assert sig_a != sig_b
+    memory_server.gates._maint_state.pop(name, None)
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+async def test_dead_letter_backoff_resets_when_memory_config_changes():
+    from app import memory_server
+    from config import MEMORY_LIVENESS_MAX_ATTEMPTS
+
+    name = "DeadLetterResetChar"
+    memory_server.gates._maint_state.pop(name, None)
+    snap = _history("dl-same", 6)
+    cfg_a = {"model": "m-old", "base_url": "https://api.example/v1", "api_key": "sk-old"}
+    cfg_b = {"model": "m-new", "base_url": "https://api.example/v1", "api_key": "sk-new"}
+    sig_a = alerts.compute_memory_config_signature(cfg_a)
+    sig_b = alerts.compute_memory_config_signature(cfg_b)
+    active_cfg = dict(cfg_a)
+
+    fake_cfg = MagicMock()
+    fake_cfg.aget_model_api_config = AsyncMock(side_effect=lambda _tier: dict(active_cfg))
+
+    with patch.object(memory_server.runtime, "_config_manager", fake_cfg), patch.object(
+        memory_server.gates, "_persist_maint_state_locked", MagicMock(),
+    ):
+        for _ in range(MEMORY_LIVENESS_MAX_ATTEMPTS):
+            await memory_server.review._record_compress_backup_failure(
+                name, snap, None, config_signature=sig_a,
+            )
+
+        # Under same config A, identical fingerprint stays in dead_letter.
+        assert await memory_server.review._compress_backup_gate(name, snap, None) == "dead_letter"
+
+        # Switching to config B grants a fresh retry budget via gate check.
+        active_cfg.clear()
+        active_cfg.update(cfg_b)
+        assert await memory_server.review._compress_backup_gate(name, snap, None) == "proceed"
+
+        # And explicit reload reset clears persisted dead_letter immediately as well.
+        for _ in range(MEMORY_LIVENESS_MAX_ATTEMPTS):
+            await memory_server.review._record_compress_backup_failure(
+                name, snap, None, config_signature=sig_b,
+            )
+        assert await memory_server.review._compress_backup_gate(name, snap, None) == "dead_letter"
+        await memory_server.review.reset_compress_backup_backoff_for_config_change("sig-c")
+        assert memory_server.gates._maint_state[name]["compress_backup_fail_attempts"] == 0
+
+    memory_server.gates._maint_state.pop(name, None)
+
+
 # ---------------------------------------------------------------------------
 # 4. Dual-mode delivery: merged notice sink (+ prominent fallback) vs split-process HTTP
 # ---------------------------------------------------------------------------
@@ -696,7 +884,21 @@ async def test_merged_mode_notice_sink_broadcasts_and_falls_back_to_prominent_no
     assert pending[0]["code"] == f"errors.{alerts.ALERT_CONFIG_ERROR}"
     assert pending[0]["message"]
     assert pending[0]["details"]["reason"] == alerts.REASON_MODEL_OR_ENDPOINT
-    notices.drain_prominent_notices(cursor)
+
+    # 4c. Recovery withdraws stale recoverable failure notices while preserving
+    # historical hard-cap trim and unrelated prominent notices.
+    alerts.record_hard_cap_trimmed("Lan", dropped_count=3, config_signature="sig-m2")
+    await asyncio.sleep(0)
+    notices.enqueue_prominent_notice({"code": "notice.unrelated", "message": "keep me"})
+
+    alerts.record_summary_success(config_signature="sig-m2", current_config_signature="sig-m2")
+    remaining, cursor2 = notices.peek_prominent_notices()
+    remaining_codes = [item["code"] for item in remaining]
+    assert f"errors.{alerts.ALERT_CONFIG_ERROR}" not in remaining_codes
+    assert f"errors.{alerts.ALERT_FAILED_REPEATEDLY}" not in remaining_codes
+    assert f"errors.{alerts.ALERT_HARD_CAP_TRIMMED}" in remaining_codes
+    assert "notice.unrelated" in remaining_codes
+    notices.drain_prominent_notices(cursor2)
 
 
 @pytest.mark.unit
@@ -798,6 +1000,183 @@ async def test_cross_server_forwards_unseen_summary_alert_seq_and_dedups(monkeyp
         {"code": alerts.ALERT_CONFIG_ERROR, "details": {"reason": "auth_or_quota"}},
         {"code": alerts.ALERT_HARD_CAP_TRIMMED, "details": {"dropped_count": 4}},
     ]
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+async def test_split_process_instance_id_restart_and_ordered_multi_alert_delivery(monkeypatch):
+    from app import memory_server
+    from main_logic import cross_server
+
+    # 1. Server side keeps both failure alert (seq=1) and subsequent hard-cap trim (seq=2)
+    # in summary_alerts without overwriting the undelivered failure alert!
+    alerts._reset_for_tests(instance_id="inst-A")
+    sig = alerts.compute_memory_config_signature(
+        {"model": "m1", "base_url": "https://api.example/v1", "api_key": "sk-1"}
+    )
+    for idx in range(3):
+        alerts.record_summary_failure(
+            "Lan", alerts.REASON_RATE_LIMIT_OR_NETWORK, config_signature=sig, now_monotonic=10.0 + idx,
+        )
+    alerts.record_hard_cap_trimmed("Lan", dropped_count=5, config_signature=sig, now_monotonic=20.0)
+
+    fake_cfg = MagicMock()
+    fake_cfg.aget_model_api_config = AsyncMock(
+        return_value={"model": "m1", "base_url": "https://api.example/v1", "api_key": "sk-1"}
+    )
+    with patch.object(memory_server.runtime, "_config_manager", fake_cfg):
+        payload = await memory_server.routes._attach_split_process_summary_alert({"status": "settled"})
+    assert len(payload["summary_alerts"]) == 2
+    assert [a["code"] for a in payload["summary_alerts"]] == [
+        alerts.ALERT_FAILED_REPEATEDLY,
+        alerts.ALERT_HARD_CAP_TRIMMED,
+    ]
+    assert [a["seq"] for a in payload["summary_alerts"]] == [1, 2]
+    assert all(a["instance_id"] == "inst-A" for a in payload["summary_alerts"])
+    assert payload["summary_alert"]["seq"] == 2
+
+    # 2. Surviving connector receives both ordered alerts from inst-A, deduplicates repeated inst-A,
+    # and STILL delivers seq=1 after memory_server restarts with new instance_id "inst-B"!
+    statuses: list[dict] = []
+    responses = [
+        (True, "", payload),
+        # Repeat same inst-A payload -> fully deduplicated.
+        (True, "", payload),
+        # Restarted memory_server with inst-B starts again at seq=1 -> MUST be delivered!
+        (
+            True,
+            "",
+            {
+                "status": "settled",
+                "summary_alerts": [
+                    {
+                        "instance_id": "inst-B",
+                        "seq": 1,
+                        "code": alerts.ALERT_CONFIG_ERROR,
+                        "details": {"reason": "auth_or_quota"},
+                    }
+                ],
+            },
+        ),
+    ]
+
+    async def _fake_post(*_args, **_kwargs):
+        return responses.pop(0)
+
+    monkeypatch.setattr(cross_server, "_post_memory_server", _fake_post)
+    monkeypatch.setattr(cross_server, "_publish_turn_check_with_fallback", AsyncMock(return_value=True))
+
+    queue: asyncio.Queue = asyncio.Queue()
+    task = asyncio.create_task(
+        cross_server.run_sync_connector(
+            queue,
+            "Lan",
+            config={"bullet": False},
+            status_callback=lambda raw: statuses.append(json.loads(raw)),
+        )
+    )
+    try:
+        for _ in range(3):
+            queue.put_nowait({"type": "system", "data": "renew session"})
+        done = asyncio.get_running_loop().create_future()
+        queue.put_nowait({"type": "system", "data": "memory flush", "_memory_flush_done": done})
+        await asyncio.wait_for(done, timeout=2.0)
+    finally:
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+
+    assert [s["code"] for s in statuses] == [
+        alerts.ALERT_FAILED_REPEATEDLY,
+        alerts.ALERT_HARD_CAP_TRIMMED,
+        alerts.ALERT_CONFIG_ERROR,
+    ]
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+async def test_cross_server_offline_ws_falls_back_to_prominent_notice_and_does_not_drop_on_failure(monkeypatch):
+    from main_logic import cross_server
+    from main_logic.core import notices
+
+    _, cur = notices.peek_prominent_notices()
+    if cur:
+        notices.drain_prominent_notices(cur)
+
+    alert_resp = (
+        True,
+        "",
+        {
+            "status": "settled",
+            "summary_alerts": [
+                {
+                    "instance_id": "inst-off",
+                    "seq": 1,
+                    "code": alerts.ALERT_CONFIG_ERROR,
+                    "details": {"reason": "auth_or_quota"},
+                }
+            ],
+        },
+    )
+    healthy_resp = (True, "", {"status": "settled"})
+
+    # 1. If both status_callback returns False AND enqueue fails, watermark must NOT advance,
+    # so the next settlement retries and succeeds!
+    responses = [alert_resp, alert_resp, alert_resp, healthy_resp]
+    enqueue_attempts = 0
+    real_enqueue = notices.enqueue_prominent_notice
+
+    def _flaky_enqueue(item):
+        nonlocal enqueue_attempts
+        enqueue_attempts += 1
+        if enqueue_attempts == 1:
+            raise RuntimeError("transient notice failure")
+        real_enqueue(item)
+
+    monkeypatch.setattr(notices, "enqueue_prominent_notice", _flaky_enqueue)
+    monkeypatch.setattr(cross_server, "_post_memory_server", AsyncMock(side_effect=lambda *a, **kw: responses.pop(0)))
+    monkeypatch.setattr(cross_server, "_publish_turn_check_with_fallback", AsyncMock(return_value=True))
+
+    queue: asyncio.Queue = asyncio.Queue()
+    task = asyncio.create_task(
+        cross_server.run_sync_connector(
+            queue,
+            "Lan",
+            config={"bullet": False},
+            # Explicitly returns False like character_runtime._make_status_cb when WS is closed.
+            status_callback=lambda _raw: False,
+        )
+    )
+    try:
+        # Settlement 1: enqueue fails -> watermark does not advance.
+        # Settlement 2: retried -> enqueue succeeds -> watermark advances to 1.
+        # Settlement 3: same seq=1 -> deduplicated (no duplicate prominent notice!).
+        for _ in range(3):
+            queue.put_nowait({"type": "system", "data": "renew session"})
+        done1 = asyncio.get_running_loop().create_future()
+        queue.put_nowait({"type": "system", "data": "memory flush", "_memory_flush_done": done1})
+        await asyncio.wait_for(done1, timeout=2.0)
+
+        pending, _ = notices.peek_prominent_notices()
+        assert len(pending) == 1
+        assert pending[0]["code"] == f"errors.{alerts.ALERT_CONFIG_ERROR}"
+
+        # Settlement 4: healthy response (no recoverable alert) -> withdraws stale failure notice!
+        queue.put_nowait({"type": "system", "data": "renew session"})
+        done2 = asyncio.get_running_loop().create_future()
+        queue.put_nowait({"type": "system", "data": "memory flush", "_memory_flush_done": done2})
+        await asyncio.wait_for(done2, timeout=2.0)
+
+        after_recovery, cur2 = notices.peek_prominent_notices()
+        assert after_recovery == []
+        if cur2:
+            notices.drain_prominent_notices(cur2)
+    finally:
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+
+    assert enqueue_attempts == 2
 
 
 # ---------------------------------------------------------------------------
@@ -910,8 +1289,26 @@ def test_summary_alert_codes_in_all_8_locales_and_websocket_handler():
     unique_positions = {tuple(pos) for pos in line_positions.values()}
     assert len(unique_positions) == 1, f"locale line drift: {line_positions}"
 
-    # Verify app-websocket.js gives summary alert codes 8000ms important toast handling
-    # without putting them into criticalErrorCodes (which hides voice preparing spinner).
+    # Ensure MEMORY_SUMMARY_FAILED_REPEATEDLY does not promise time-based auto-retry
+    # (dead-letter stays gated until new conversation or memory model settings change).
+    forbidden_auto_retry_phrases = {
+        "en.json": ("will retry later",),
+        "zh-CN.json": ("稍后会自动重试",),
+        "zh-TW.json": ("稍後會自動重試",),
+        "ja.json": ("後ほど自動で再試行",),
+        "ko.json": ("나중에 자동으로 다시 시도",),
+        "ru.json": ("повторно обработаны позже",),
+        "es.json": ("se reintentará más tarde",),
+        "pt.json": ("será feita mais tarde",),
+    }
+    for filename, banned_phrases in forbidden_auto_retry_phrases.items():
+        data = json.loads((LOCALES_DIR / filename).read_text(encoding="utf-8"))
+        msg = data["errors"][alerts.ALERT_FAILED_REPEATEDLY].lower()
+        for phrase in banned_phrases:
+            assert phrase.lower() not in msg, f"unexpected auto-retry promise {phrase!r} in {filename}"
+
+    # Verify app-websocket.js registers summary alert codes outside criticalErrorCodes
+    # (behavioral toast duration & non-blocking priority are tested in tests/unit/memory_summary_alert_toast.test.js).
     ws_source = (ROOT / "static" / "app" / "app-websocket.js").read_text(encoding="utf-8")
     for code in alert_codes:
         assert f"'{code}'" in ws_source

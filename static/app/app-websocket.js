@@ -5130,7 +5130,7 @@
                     if (typeof window.showStatusToast === 'function') window.showStatusToast(
                         translatedMessage,
                         (isPolicyViolation || isStickyInfo || isSummaryAlert) ? 8000 : (isHighPriorityInfo ? 7000 : 4000),
-                        { important: isCriticalError || isSummaryAlert, priority: isStickyInfo ? 50 : (isHighPriorityInfo ? 80 : undefined) }
+                        { important: isCriticalError, priority: isStickyInfo ? 50 : (isHighPriorityInfo ? 80 : undefined) }
                     );
 
                     if (isPolicyViolation && translatedMessage) {

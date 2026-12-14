@@ -85,11 +85,15 @@ from utils.memory_summary_alerts import (
     REASON_INVALID_OUTPUT,
     SummaryConfigError,
     aget_memory_config_signature,
+    capture_summary_config_signature,
     capture_summary_failure,
     classify_summary_config_error,
     classify_summary_exception,
     clear_captured_summary_failure,
+    compute_memory_config_signature,
     extract_http_status,
+    has_summary_failure_state,
+    record_captured_summary_config_signature,
     record_captured_summary_failure,
     record_hard_cap_trimmed,
 )
@@ -176,6 +180,7 @@ class CompressionSnapshot(list):
 
     merged_prefix: list | None = None
     retry_scope: SummaryRetry | None = None
+    config_signature: str = ""
 
 
 class CompressionResult(tuple):
@@ -363,11 +368,13 @@ def _review_prompt_locale_text(messages: list) -> str:
     )
 
 
-async def _await_recent_mutation_to_completion(func, *args, start_gate: Future | None = None):
+async def _await_recent_mutation_to_completion(
+    func, *args, start_gate: Future | None = None, on_result=None,
+):
     """Wait for a submitted recent-file mutation before propagating cancellation."""
     operation = asyncio.create_task(asyncio.to_thread(func, *args))
     try:
-        return await asyncio.shield(operation)
+        result = await asyncio.shield(operation)
     except asyncio.CancelledError:
         # Cancelling to_thread alone cannot stop a worker that has already been dispatched.
         # Only abandon a queued mutation if the worker can no longer enter it.
@@ -377,8 +384,13 @@ async def _await_recent_mutation_to_completion(func, *args, start_gate: Future |
             with suppress(asyncio.CancelledError):
                 await asyncio.wait({operation})
         with suppress(BaseException):
-            operation.result()
+            result = operation.result()
+            if on_result is not None:
+                on_result(result)
         raise
+    if on_result is not None:
+        on_result(result)
+    return result
 
 
 _REVIEW_TRUNCATION_SEPARATOR = "…[省略中段]…"
@@ -2115,6 +2127,7 @@ class CompressedRecentHistoryManager:
         avoiding a 3× blow-up stacked on the business-level retry.
         """
         api_config = self._config_manager.get_model_api_config('memory')
+        record_captured_summary_config_signature(compute_memory_config_signature(api_config))
         config_error = classify_summary_config_error(api_config)
         if config_error is not None:
             raise SummaryConfigError(config_error)
@@ -2988,12 +3001,19 @@ class CompressedRecentHistoryManager:
                     return
                 # Compression LLM runs **outside lock**: seconds to tens of seconds inside critical section would
                 # also block /cache.
-                compressed_result = await self._compress_unless_preempted(
-                    compression_input,
-                    lanlan_name,
-                    detailed,
-                    preempted,
+                pre_call_config_sig = (
+                    await aget_memory_config_signature(getattr(self, "_config_manager", None))
+                    if has_summary_failure_state()
+                    else ""
                 )
+                with capture_summary_config_signature() as sig_box:
+                    compressed_result = await self._compress_unless_preempted(
+                        compression_input,
+                        lanlan_name,
+                        detailed,
+                        preempted,
+                    )
+                snapshot.config_signature = sig_box[0] or pre_call_config_sig
                 if compressed_result is None:
                     logger.warning(
                         f"[RecentHistory] {lanlan_name} 摘要失败，跳过本轮压缩以保留原始历史"
@@ -3855,6 +3875,27 @@ class CompressedRecentHistoryManager:
                 self._config_manager, operation="save",
                 target=f"memory/{lanlan_name}/recent.json",
             )
+            dropped = len(history) - len(new_history)
+            config_sig = ""
+            if notify_alert and dropped > 0:
+                config_sig = await aget_memory_config_signature(
+                    getattr(self, "_config_manager", None),
+                )
+
+            def _on_hard_cap_commit(status: str) -> None:
+                if status != 'committed':
+                    return
+                logger.warning(
+                    f"[RecentHistory] {lanlan_name} 历史超硬上限 {RECENT_HARD_CAP_TOKENS} token，"
+                    f"丢弃最旧 {dropped} 条未压缩原文以保证有界"
+                )
+                if notify_alert and dropped > 0:
+                    record_hard_cap_trimmed(
+                        lanlan_name,
+                        dropped_count=dropped,
+                        config_signature=config_sig,
+                    )
+
             try:
                 commit_status = await _await_recent_mutation_to_completion(
                     self._commit_hard_cap_locked,
@@ -3864,26 +3905,13 @@ class CompressedRecentHistoryManager:
                     new_history,
                     admission_generation,
                     trim_gate,
+                    on_result=_on_hard_cap_commit,
                 )
             except recent_file.RecentFileDeletedError:
                 return 'skipped'
             if commit_status == 'failed':
                 return 'failed'
             if commit_status == 'committed':
-                dropped = len(history) - len(new_history)
-                logger.warning(
-                    f"[RecentHistory] {lanlan_name} 历史超硬上限 {RECENT_HARD_CAP_TOKENS} token，"
-                    f"丢弃最旧 {dropped} 条未压缩原文以保证有界"
-                )
-                if notify_alert and dropped > 0:
-                    config_sig = await aget_memory_config_signature(
-                        getattr(self, "_config_manager", None),
-                    )
-                    record_hard_cap_trimmed(
-                        lanlan_name,
-                        dropped_count=dropped,
-                        config_signature=config_sig,
-                    )
                 return 'committed'
             if commit_status != 'stale':
                 return 'skipped'

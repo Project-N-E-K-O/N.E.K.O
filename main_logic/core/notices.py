@@ -83,6 +83,27 @@ def drain_prominent_notices(up_to_cursor: int) -> list[dict]:
     return drained
 
 
+def remove_prominent_notices_by_codes(codes: "set[str] | frozenset[str] | tuple[str, ...]") -> int:
+    """Remove queued prominent notices matching any code in ``codes``.
+
+    Returns the count of removed entries while leaving unrelated notices and
+    ``_prominent_notice_seq`` untouched.
+    """
+    code_set = set(codes)
+    if not code_set:
+        return 0
+    with _prominent_notice_lock:
+        before = len(_prominent_notice_queue)
+        if not before:
+            return 0
+        remaining = [it for it in _prominent_notice_queue if it.get("code") not in code_set]
+        removed = before - len(remaining)
+        if removed:
+            _prominent_notice_queue.clear()
+            _prominent_notice_queue.extend(remaining)
+        return removed
+
+
 # ---------------------------------------------------------------------------
 # Deduplicate legacy CosyVoice voice notices (module-level, shared by startup and LLMSessionManager)
 # ---------------------------------------------------------------------------

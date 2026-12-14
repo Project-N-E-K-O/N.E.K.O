@@ -38,13 +38,16 @@ violating module layering:
 from __future__ import annotations
 
 import asyncio
+from collections import deque
 import contextlib
 import contextvars
+from dataclasses import dataclass, field
 import hashlib
 import json
 import logging
 import threading
 import time
+import uuid
 from datetime import datetime, timezone
 from typing import Any, Callable, Optional
 
@@ -87,6 +90,14 @@ ALERT_CONFIG_ERROR = "MEMORY_SUMMARY_CONFIG_ERROR"
 ALERT_FAILED_REPEATEDLY = "MEMORY_SUMMARY_FAILED_REPEATEDLY"
 ALERT_HARD_CAP_TRIMMED = "MEMORY_SUMMARY_HARD_CAP_TRIMMED"
 
+# Recoverable outage alerts that should be withdrawn once summary succeeds again.
+# Historical hard-cap trims are intentionally excluded so users still see that
+# older uncompressed messages were dropped.
+RECOVERABLE_ALERT_CODES = frozenset({ALERT_CONFIG_ERROR, ALERT_FAILED_REPEATEDLY})
+RECOVERABLE_PROMINENT_NOTICE_CODES = frozenset(
+    f"errors.{code}" for code in RECOVERABLE_ALERT_CODES
+)
+
 # Single-language English fallbacks for prominent notices when i18n is not ready yet.
 ALERT_FALLBACK_MESSAGES: dict[str, str] = {
     ALERT_CONFIG_ERROR: (
@@ -95,7 +106,8 @@ ALERT_FALLBACK_MESSAGES: dict[str, str] = {
     ),
     ALERT_FAILED_REPEATEDLY: (
         "Background memory summary has failed repeatedly. "
-        "Older chat history is kept uncompressed for now and will retry later."
+        "Older messages are kept uncompressed and summarization will retry on new conversation "
+        "or after updating memory model settings."
     ),
     ALERT_HARD_CAP_TRIMMED: (
         "Background memory summary failed and recent history reached the safety limit, "
@@ -105,16 +117,23 @@ ALERT_FALLBACK_MESSAGES: dict[str, str] = {
 
 REPEATED_FAILURE_THRESHOLD = 3
 DEFAULT_ALERT_COOLDOWN_SECONDS = 600.0
+_MAX_SPLIT_PROCESS_ALERTS = 16
+_PROCESS_INSTANCE_ID: str = uuid.uuid4().hex[:12]
 
 
 class SummaryConfigError(ValueError):
     """Raised when the configured memory model tier is missing required fields."""
 
 
-# Per-call failure capture channel so callers like review.py can observe
-# structured failure reasons without altering compress_history's 3-arg contract.
+# Per-call capture channels so callers like review.py can observe structured
+# failure metadata and the exact config signature used by the summary LLM
+# without altering compress_history's 3-arg contract.
 _SUMMARY_FAILURE_SINK: contextvars.ContextVar[Optional[dict[str, Any]]] = contextvars.ContextVar(
     "_summary_failure_sink",
+    default=None,
+)
+_SUMMARY_CONFIG_SIG_SINK: contextvars.ContextVar[Optional[list[str]]] = contextvars.ContextVar(
+    "_summary_config_sig_sink",
     default=None,
 )
 
@@ -128,6 +147,33 @@ def capture_summary_failure(target: Optional[dict[str, Any]] = None):
         yield bucket
     finally:
         _SUMMARY_FAILURE_SINK.reset(token)
+
+
+@contextlib.contextmanager
+def capture_summary_config_signature():
+    """Capture the memory-tier config signature actually used by summary LLM creation."""
+    box: list[str] = [""]
+    token = _SUMMARY_CONFIG_SIG_SINK.set(box)
+    try:
+        yield box
+    finally:
+        _SUMMARY_CONFIG_SIG_SINK.reset(token)
+
+
+def record_captured_summary_config_signature(config_signature: str) -> None:
+    """Record the config signature used when instantiating a summary LLM client."""
+    sig = str(config_signature or "").strip()
+    if not sig:
+        return
+    box = _SUMMARY_CONFIG_SIG_SINK.get()
+    if box is not None:
+        box[0] = sig
+
+
+def get_captured_summary_config_signature() -> str:
+    """Return the memory-tier config signature captured in the current async task, if any."""
+    box = _SUMMARY_CONFIG_SIG_SINK.get()
+    return box[0] if box else ""
 
 
 def record_captured_summary_failure(
@@ -344,6 +390,11 @@ def classify_summary_exception(exc: BaseException) -> str:
     if any(fragment in text for fragment in _MISSING_CONFIG_FRAGMENTS):
         return REASON_MODEL_OR_ENDPOINT
 
+    # Explicit HTTP 5xx responses (e.g. 503 "billing service temporarily unavailable")
+    # must retain transient retryable semantics instead of matching broad billing/model text.
+    if status is not None and 500 <= status < 600:
+        return REASON_RATE_LIMIT_OR_NETWORK
+
     # Check quota/billing/auth fragments before HTTP 429 because some providers
     # (notably OpenAI and DashScope) report quota/billing exhaustion using status 429 or 400.
     if any(fragment in text for fragment in _AUTH_OR_QUOTA_FRAGMENTS):
@@ -355,7 +406,7 @@ def classify_summary_exception(exc: BaseException) -> str:
     if any(fragment in text for fragment in _MODEL_OR_ENDPOINT_FRAGMENTS):
         return REASON_MODEL_OR_ENDPOINT
 
-    if status is not None and (status in (408, 429) or 500 <= status < 600):
+    if status in (408, 429):
         return REASON_RATE_LIMIT_OR_NETWORK
 
     if isinstance(exc, (TimeoutError, asyncio.TimeoutError, ConnectionError)):
@@ -368,7 +419,8 @@ def classify_summary_exception(exc: BaseException) -> str:
         if retry_types and isinstance(exc, retry_types):
             return REASON_RATE_LIMIT_OR_NETWORK
     except Exception:
-        pass
+        # Optional retry helper unavailable in stripped/test environments; fall back to class/text heuristics.
+        logger.debug("chat_retry_error_types lookup failed while classifying summary error", exc_info=True)
 
     try:
         import httpx
@@ -378,7 +430,8 @@ def classify_summary_exception(exc: BaseException) -> str:
         if isinstance(exc, (httpx.TimeoutException, httpx.TransportError)):
             return REASON_RATE_LIMIT_OR_NETWORK
     except Exception:
-        pass
+        # Optional httpx module unavailable; fall back to class-name and message heuristics.
+        logger.debug("httpx lookup failed while classifying summary error", exc_info=True)
 
     if cls_name in _NETWORK_CLASS_NAMES or any(
         fragment in text for fragment in _RATE_LIMIT_OR_NETWORK_FRAGMENTS
@@ -429,20 +482,32 @@ async def aget_memory_config_signature(config_manager: Any) -> str:
 # ---------------------------------------------------------------------------
 # Process-level model failure tracker & notice sink
 # ---------------------------------------------------------------------------
+
+
+@dataclass
+class _SummaryAlertState:
+    consecutive_failures: int = 0
+    reason: Optional[str] = None
+    last_error_at: Optional[str] = None
+    first_error_at: Optional[str] = None
+    affected_characters: set[str] = field(default_factory=set)
+    dead_letter_characters: set[str] = field(default_factory=set)
+    hard_cap_trimmed_at: Optional[str] = None
+    config_signature: str = ""
+    alert_cooldown_seconds: float = DEFAULT_ALERT_COOLDOWN_SECONDS
+    last_alert_monotonic: dict[tuple[str, str], float] = field(default_factory=dict)
+    alert_seq: int = 0
+    instance_id: str = field(default_factory=lambda: _PROCESS_INSTANCE_ID)
+    active_alert: Optional[dict[str, Any]] = None
+    split_process_alerts: deque[dict[str, Any]] = field(
+        default_factory=lambda: deque(maxlen=_MAX_SPLIT_PROCESS_ALERTS)
+    )
+    notice_sink: Optional[Callable[[str], Any]] = None
+    clear_notice_sink: Optional[Callable[[], Any]] = None
+
+
 _lock = threading.Lock()
-_consecutive_failures: int = 0
-_reason: Optional[str] = None
-_last_error_at: Optional[str] = None
-_first_error_at: Optional[str] = None
-_affected_characters: set[str] = set()
-_dead_letter_characters: set[str] = set()
-_hard_cap_trimmed_at: Optional[str] = None
-_config_signature: str = ""
-_alert_cooldown_seconds: float = DEFAULT_ALERT_COOLDOWN_SECONDS
-_last_alert_monotonic: dict[tuple[str, str], float] = {}
-_alert_seq: int = 0
-_active_alert: Optional[dict[str, Any]] = None
-_notice_sink: Optional[Callable[[str], Any]] = None
+_state = _SummaryAlertState()
 _pending_notice_tasks: set[asyncio.Task[Any]] = set()
 
 
@@ -450,69 +515,78 @@ def _utc_now_iso() -> str:
     return datetime.now(timezone.utc).isoformat()
 
 
-def _clear_failure_state_locked() -> None:
-    global _consecutive_failures, _reason, _last_error_at, _first_error_at
-    global _hard_cap_trimmed_at, _active_alert
-    _consecutive_failures = 0
-    _reason = None
-    _last_error_at = None
-    _first_error_at = None
-    _affected_characters.clear()
-    _dead_letter_characters.clear()
-    _hard_cap_trimmed_at = None
-    _active_alert = None
-    _last_alert_monotonic.clear()
+def _copy_alert(alert: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "instance_id": alert["instance_id"],
+        "seq": alert["seq"],
+        "code": alert["code"],
+        "details": dict(alert.get("details") or {}),
+    }
 
 
-def _reconcile_config_locked(config_signature: str) -> bool:
+def _clear_failure_state_locked(*, keep_historical_trims: bool = True) -> Optional[Callable[[], Any]]:
+    _state.consecutive_failures = 0
+    _state.reason = None
+    _state.last_error_at = None
+    _state.first_error_at = None
+    _state.affected_characters.clear()
+    _state.dead_letter_characters.clear()
+    _state.hard_cap_trimmed_at = None
+    _state.active_alert = None
+    _state.last_alert_monotonic.clear()
+    if keep_historical_trims:
+        preserved = [
+            item for item in _state.split_process_alerts
+            if item.get("code") not in RECOVERABLE_ALERT_CODES
+        ]
+        _state.split_process_alerts.clear()
+        _state.split_process_alerts.extend(preserved)
+    else:
+        _state.split_process_alerts.clear()
+    return _state.clear_notice_sink
+
+
+def _reconcile_config_locked(config_signature: str) -> tuple[bool, Optional[Callable[[], Any]]]:
     """Reset failure state and cooldowns immediately when the memory tier config changes."""
-    global _config_signature
     sig = str(config_signature or "").strip()
     if not sig:
-        return False
-    if _config_signature and sig != _config_signature:
-        _clear_failure_state_locked()
-        _config_signature = sig
-        return True
-    if not _config_signature:
-        _config_signature = sig
-    return False
+        return False, None
+    if _state.config_signature and sig != _state.config_signature:
+        clear_cb = _clear_failure_state_locked()
+        _state.config_signature = sig
+        return True, clear_cb
+    if not _state.config_signature:
+        _state.config_signature = sig
+    return False, None
 
 
-def register_notice_sink(sink: Optional[Callable[[str], Any]]) -> None:
+def register_notice_sink(
+    sink: Optional[Callable[[str], Any]],
+    *,
+    on_clear: Optional[Callable[[], Any]] = None,
+) -> None:
     """Install the in-process callable that delivers summary alerts to the frontend.
 
     Mirrors ``utils.legacy_vision.register_notice_sink``. ``sink`` receives a
     JSON status string ``{"code": ..., "details": ...}`` and may return an
     awaitable; it is scheduled on the running loop and never awaited by callers.
-    When a sink is registered (merged single-process mode), split-process HTTP
-    settlement responses omit ``summary_alert`` to avoid duplicate toasts.
+    Optional ``on_clear`` withdraws queued stale recoverable notices once
+    summarization recovers or config changes. When a sink is registered (merged
+    single-process mode), split-process HTTP settlement responses omit
+    ``summary_alerts`` / ``summary_alert`` to avoid duplicate toasts.
     """
-    global _notice_sink
     with _lock:
-        _notice_sink = sink
+        _state.notice_sink = sink
+        _state.clear_notice_sink = on_clear
 
 
 def has_notice_sink() -> bool:
     """Return whether an in-process frontend notice sink is currently registered."""
     with _lock:
-        return _notice_sink is not None
+        return _state.notice_sink is not None
 
 
-def _dispatch_to_notice_sink(alert: dict[str, Any]) -> None:
-    with _lock:
-        sink = _notice_sink
-    if sink is None:
-        return
-    message = json.dumps(
-        {"code": alert["code"], "details": alert.get("details") or {}},
-        ensure_ascii=False,
-    )
-    try:
-        result = sink(message)
-    except Exception as exc:  # noqa: BLE001 - alert delivery must never break summary flow
-        logger.debug("memory summary alert notice sink failed: %s", exc)
-        return
+def _schedule_sink_result(result: Any, *, label: str) -> None:
     if result is not None and hasattr(result, "__await__"):
         try:
             loop = asyncio.get_running_loop()
@@ -530,9 +604,37 @@ def _dispatch_to_notice_sink(alert: dict[str, Any]) -> None:
                 return
             exc = finished.exception()
             if exc is not None:
-                logger.debug("memory summary alert async sink raised: %s", exc)
+                logger.debug("%s async callback raised: %s", label, exc)
 
         task.add_done_callback(_done)
+
+
+def _dispatch_to_notice_sink(alert: dict[str, Any]) -> None:
+    with _lock:
+        sink = _state.notice_sink
+    if sink is None:
+        return
+    message = json.dumps(
+        {"code": alert["code"], "details": alert.get("details") or {}},
+        ensure_ascii=False,
+    )
+    try:
+        result = sink(message)
+    except Exception as exc:  # noqa: BLE001 - alert delivery must never break summary flow
+        logger.debug("memory summary alert notice sink failed: %s", exc)
+        return
+    _schedule_sink_result(result, label="memory summary alert")
+
+
+def _invoke_clear_notice_sink(clear_cb: Optional[Callable[[], Any]]) -> None:
+    if clear_cb is None:
+        return
+    try:
+        result = clear_cb()
+    except Exception as exc:  # noqa: BLE001 - notice cleanup must never break summary flow
+        logger.debug("memory summary alert clear callback failed: %s", exc)
+        return
+    _schedule_sink_result(result, label="memory summary alert clear")
 
 
 def _maybe_arm_alert_locked(
@@ -542,45 +644,51 @@ def _maybe_arm_alert_locked(
     *,
     now_monotonic: Optional[float] = None,
 ) -> Optional[dict[str, Any]]:
-    global _alert_seq, _active_alert
     mono = time.monotonic() if now_monotonic is None else float(now_monotonic)
     dedupe_key = (alert_code, reason_key)
-    last = _last_alert_monotonic.get(dedupe_key)
-    if last is not None and (mono - last) < _alert_cooldown_seconds:
+    last = _state.last_alert_monotonic.get(dedupe_key)
+    if last is not None and (mono - last) < _state.alert_cooldown_seconds:
         return None
-    _last_alert_monotonic[dedupe_key] = mono
-    _alert_seq += 1
+    _state.last_alert_monotonic[dedupe_key] = mono
+    _state.alert_seq += 1
     alert = {
-        "seq": _alert_seq,
+        "instance_id": _state.instance_id,
+        "seq": _state.alert_seq,
         "code": alert_code,
         "details": dict(details),
     }
-    _active_alert = alert
-    return {
-        "seq": alert["seq"],
-        "code": alert["code"],
-        "details": dict(alert["details"]),
-    }
+    _state.active_alert = alert
+    _state.split_process_alerts.append(_copy_alert(alert))
+    return _copy_alert(alert)
 
 
 def has_summary_failure_state() -> bool:
     """Fast O(1) check used on healthy success paths to avoid unnecessary config reads."""
     with _lock:
         return bool(
-            _consecutive_failures
-            or _reason is not None
-            or _affected_characters
-            or _dead_letter_characters
-            or _hard_cap_trimmed_at is not None
-            or _active_alert is not None
-            or _last_alert_monotonic
+            _state.consecutive_failures
+            or _state.reason is not None
+            or _state.affected_characters
+            or _state.dead_letter_characters
+            or _state.hard_cap_trimmed_at is not None
+            or _state.active_alert is not None
+            or _state.last_alert_monotonic
         )
+
+
+def has_split_process_summary_alerts() -> bool:
+    """Fast O(1) check used by HTTP settlement routes in split-process mode."""
+    with _lock:
+        return _state.notice_sink is None and bool(_state.split_process_alerts)
 
 
 def reconcile_config_signature(config_signature: str) -> bool:
     """Reset failure state immediately if the active memory config signature changed."""
     with _lock:
-        return _reconcile_config_locked(config_signature)
+        changed, clear_cb = _reconcile_config_locked(config_signature)
+    if changed:
+        _invoke_clear_notice_sink(clear_cb)
+    return changed
 
 
 def record_summary_failure(
@@ -589,48 +697,90 @@ def record_summary_failure(
     *,
     entered_dead_letter: bool = False,
     config_signature: str = "",
+    current_config_signature: str = "",
     now_monotonic: Optional[float] = None,
 ) -> Optional[dict[str, Any]]:
-    """Record one background summary failure across fingerprints and emit alert if due."""
-    global _consecutive_failures, _reason, _last_error_at, _first_error_at
+    """Record one background summary failure across fingerprints and emit alert if due.
 
+    When ``current_config_signature`` is provided alongside ``config_signature``
+    (the config actually used by the failed LLM call), a stale failure from an
+    older config is ignored instead of blaming the newly saved config.
+    """
     normalized = reason if reason in VALID_FAILURE_REASONS else REASON_INVALID_OUTPUT
+    req_sig = str(config_signature or "").strip()
+    cur_sig = str(current_config_signature or "").strip()
     now_iso = _utc_now_iso()
     emit_payload: Optional[dict[str, Any]] = None
+    clear_cb: Optional[Callable[[], Any]] = None
+    reconciled_changed = False
 
     with _lock:
-        _reconcile_config_locked(config_signature)
-        _consecutive_failures += 1
-        _reason = normalized
-        if _first_error_at is None:
-            _first_error_at = now_iso
-        _last_error_at = now_iso
-        if lanlan_name:
-            _affected_characters.add(str(lanlan_name))
-        if entered_dead_letter and lanlan_name:
-            _dead_letter_characters.add(str(lanlan_name))
-
-        alert_code: Optional[str] = None
-        if normalized in NON_RETRYABLE_REASONS:
-            if _consecutive_failures >= 1:
-                alert_code = ALERT_CONFIG_ERROR
-        elif _consecutive_failures >= REPEATED_FAILURE_THRESHOLD or entered_dead_letter:
-            alert_code = ALERT_FAILED_REPEATEDLY
-
-        if alert_code is not None:
-            emit_payload = _maybe_arm_alert_locked(
-                alert_code,
+        if cur_sig:
+            reconciled_changed, clear_cb = _reconcile_config_locked(cur_sig)
+            stale_request = bool(
+                req_sig and (req_sig != cur_sig or (_state.config_signature and req_sig != _state.config_signature))
+            )
+            if not stale_request:
+                emit_payload = _record_summary_failure_body_locked(
+                    lanlan_name,
+                    normalized,
+                    entered_dead_letter=entered_dead_letter,
+                    now_iso=now_iso,
+                    now_monotonic=now_monotonic,
+                )
+        else:
+            reconciled_changed, clear_cb = _reconcile_config_locked(req_sig)
+            emit_payload = _record_summary_failure_body_locked(
+                lanlan_name,
                 normalized,
-                {
-                    "reason": normalized,
-                    "consecutive_failures": _consecutive_failures,
-                },
+                entered_dead_letter=entered_dead_letter,
+                now_iso=now_iso,
                 now_monotonic=now_monotonic,
             )
 
+    if reconciled_changed:
+        _invoke_clear_notice_sink(clear_cb)
     if emit_payload is not None:
         _dispatch_to_notice_sink(emit_payload)
     return emit_payload
+
+
+def _record_summary_failure_body_locked(
+    lanlan_name: str,
+    normalized: str,
+    *,
+    entered_dead_letter: bool,
+    now_iso: str,
+    now_monotonic: Optional[float],
+) -> Optional[dict[str, Any]]:
+    _state.consecutive_failures += 1
+    _state.reason = normalized
+    if _state.first_error_at is None:
+        _state.first_error_at = now_iso
+    _state.last_error_at = now_iso
+    if lanlan_name:
+        _state.affected_characters.add(str(lanlan_name))
+    if entered_dead_letter and lanlan_name:
+        _state.dead_letter_characters.add(str(lanlan_name))
+
+    alert_code: Optional[str] = None
+    if normalized in NON_RETRYABLE_REASONS:
+        if _state.consecutive_failures >= 1:
+            alert_code = ALERT_CONFIG_ERROR
+    elif _state.consecutive_failures >= REPEATED_FAILURE_THRESHOLD or entered_dead_letter:
+        alert_code = ALERT_FAILED_REPEATEDLY
+
+    if alert_code is None:
+        return None
+    return _maybe_arm_alert_locked(
+        alert_code,
+        normalized,
+        {
+            "reason": normalized,
+            "consecutive_failures": _state.consecutive_failures,
+        },
+        now_monotonic=now_monotonic,
+    )
 
 
 def record_hard_cap_trimmed(
@@ -641,16 +791,16 @@ def record_hard_cap_trimmed(
     now_monotonic: Optional[float] = None,
 ) -> Optional[dict[str, Any]]:
     """Record that hard-cap fallback dropped uncompressed messages and emit a dedicated alert."""
-    global _hard_cap_trimmed_at
-
     now_iso = _utc_now_iso()
     emit_payload: Optional[dict[str, Any]] = None
+    clear_cb: Optional[Callable[[], Any]] = None
+    reconciled_changed = False
     with _lock:
-        _reconcile_config_locked(config_signature)
-        _hard_cap_trimmed_at = now_iso
+        reconciled_changed, clear_cb = _reconcile_config_locked(config_signature)
+        _state.hard_cap_trimmed_at = now_iso
         if lanlan_name:
-            _affected_characters.add(str(lanlan_name))
-        reason_key = _reason or ""
+            _state.affected_characters.add(str(lanlan_name))
+        reason_key = _state.reason or ""
         details: dict[str, Any] = {}
         if reason_key:
             details["reason"] = reason_key
@@ -663,77 +813,115 @@ def record_hard_cap_trimmed(
             now_monotonic=now_monotonic,
         )
 
+    if reconciled_changed:
+        _invoke_clear_notice_sink(clear_cb)
     if emit_payload is not None:
         _dispatch_to_notice_sink(emit_payload)
     return emit_payload
 
 
-def record_summary_success(*, config_signature: str = "") -> None:
-    """Clear active failure, dead-letter, and cooldown state after any successful summary."""
-    global _config_signature
+def record_summary_success(
+    *,
+    config_signature: str = "",
+    current_config_signature: str = "",
+) -> bool:
+    """Clear active failure, dead-letter, and cooldown state after a matching-config summary succeeds.
+
+    Returns ``True`` when the active failure state was cleared for the current
+    config (or when config changed), and ``False`` when a stale success from an
+    older config was ignored to protect a newer config's active outage state.
+    """
+    req_sig = str(config_signature or "").strip()
+    cur_sig = str(current_config_signature or "").strip()
+    clear_cb: Optional[Callable[[], Any]] = None
+    cleared = False
     with _lock:
-        _clear_failure_state_locked()
-        sig = str(config_signature or "").strip()
-        if sig:
-            _config_signature = sig
+        if cur_sig:
+            reconciled_changed, reconcile_clear_cb = _reconcile_config_locked(cur_sig)
+            stale_success = bool(
+                req_sig and (req_sig != cur_sig or (_state.config_signature and req_sig != _state.config_signature))
+            )
+            if stale_success:
+                clear_cb = reconcile_clear_cb if reconciled_changed else None
+                cleared = False
+            else:
+                clear_cb = _clear_failure_state_locked()
+                _state.config_signature = cur_sig
+                cleared = True
+        else:
+            clear_cb = _clear_failure_state_locked()
+            if req_sig:
+                _state.config_signature = req_sig
+            cleared = True
+
+    _invoke_clear_notice_sink(clear_cb)
+    return cleared
+
+
+def get_split_process_summary_alerts(*, config_signature: str = "") -> list[dict[str, Any]]:
+    """Return ordered pending/active alerts for HTTP settlement replies in split-process mode.
+
+    Returns ``[]`` whenever an in-process notice sink is registered (merged
+    single-process desktop mode) so users never receive duplicate toasts.
+    """
+    with _lock:
+        changed, clear_cb = _reconcile_config_locked(config_signature)
+        alerts = [] if _state.notice_sink is not None else [_copy_alert(item) for item in _state.split_process_alerts]
+    if changed:
+        _invoke_clear_notice_sink(clear_cb)
+    return alerts
 
 
 def get_split_process_summary_alert(*, config_signature: str = "") -> Optional[dict[str, Any]]:
-    """Return the active alert for HTTP settlement replies only in split-process mode.
+    """Return the latest active alert for HTTP settlement replies only in split-process mode.
 
     Returns ``None`` whenever an in-process notice sink is registered (merged
     single-process desktop mode) so users never receive duplicate toasts.
     """
-    with _lock:
-        _reconcile_config_locked(config_signature)
-        if _notice_sink is not None or _active_alert is None:
-            return None
-        return {
-            "seq": _active_alert["seq"],
-            "code": _active_alert["code"],
-            "details": dict(_active_alert.get("details") or {}),
-        }
+    alerts = get_split_process_summary_alerts(config_signature=config_signature)
+    return alerts[-1] if alerts else None
 
 
 def get_summary_health(*, config_signature: str = "") -> dict[str, Any]:
     """Return a read-only, secret-free summary health snapshot."""
     with _lock:
-        _reconcile_config_locked(config_signature)
-        active = (
-            {
-                "seq": _active_alert["seq"],
-                "code": _active_alert["code"],
-                "details": dict(_active_alert.get("details") or {}),
-            }
-            if _active_alert is not None
-            else None
-        )
-        dead_letter_count = len(_dead_letter_characters)
+        changed, clear_cb = _reconcile_config_locked(config_signature)
+        active = _copy_alert(_state.active_alert) if _state.active_alert is not None else None
+        dead_letter_count = len(_state.dead_letter_characters)
         healthy = (
-            _consecutive_failures == 0
+            _state.consecutive_failures == 0
             and dead_letter_count == 0
             and active is None
         )
-        return {
+        snapshot = {
             "healthy": healthy,
-            "consecutive_failures": _consecutive_failures,
-            "reason": _reason,
-            "last_error_at": _last_error_at,
-            "first_error_at": _first_error_at,
+            "consecutive_failures": _state.consecutive_failures,
+            "reason": _state.reason,
+            "last_error_at": _state.last_error_at,
+            "first_error_at": _state.first_error_at,
             "dead_letter_count": dead_letter_count,
-            "affected_characters": sorted(_affected_characters),
-            "hard_cap_trimmed_at": _hard_cap_trimmed_at,
+            "affected_characters": sorted(_state.affected_characters),
+            "hard_cap_trimmed_at": _state.hard_cap_trimmed_at,
             "active_alert": active,
         }
+    if changed:
+        _invoke_clear_notice_sink(clear_cb)
+    return snapshot
 
 
-def _reset_for_tests(*, cooldown_seconds: float = DEFAULT_ALERT_COOLDOWN_SECONDS) -> None:
+def _reset_for_tests(
+    *,
+    cooldown_seconds: float = DEFAULT_ALERT_COOLDOWN_SECONDS,
+    instance_id: Optional[str] = None,
+) -> None:
     """Reset module state for isolated unit tests."""
-    global _config_signature, _alert_cooldown_seconds, _alert_seq, _notice_sink
     with _lock:
-        _clear_failure_state_locked()
-        _config_signature = ""
-        _alert_cooldown_seconds = float(cooldown_seconds)
-        _alert_seq = 0
-        _notice_sink = None
+        _clear_failure_state_locked(keep_historical_trims=False)
+        _state.config_signature = ""
+        _state.alert_cooldown_seconds = float(cooldown_seconds)
+        _state.alert_seq = 0
+        _state.notice_sink = None
+        _state.clear_notice_sink = None
+        if instance_id is not None:
+            _state.instance_id = str(instance_id)
     _pending_notice_tasks.clear()

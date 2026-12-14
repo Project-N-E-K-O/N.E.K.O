@@ -43,6 +43,8 @@ from main_logic.proactive_delivery import (
     approx_base64_decoded_bytes,
 )
 from main_logic.vmc_sender import set_vmc_enabled_callback
+
+_status_cb_tasks: set[asyncio.Task[Any]] = set()
 from plugin.sdk.shared.core.images import (
     MAX_SOURCE_IMAGE_PIXELS,
     normalize_image_to_jpeg,
@@ -2800,10 +2802,10 @@ async def _init_character_resources(
             _char_name = k
 
             def _make_status_cb(char_name):
-                def _cb(msg):
+                def _cb(msg) -> bool:
                     mgr = _get_session_manager(char_name)
                     if not mgr:
-                        return
+                        return False
                     ws = mgr.websocket
                     if (
                         ws
@@ -2824,6 +2826,7 @@ async def _init_character_resources(
                         # return early with task.cancelled() first, or the callback itself produces
                         # another "exception was never retrieved" warning.
                         def _swallow_status_send_exc(_t):
+                            _status_cb_tasks.discard(_t)
                             if _t.cancelled():
                                 return
                             exc = _t.exception()
@@ -2831,10 +2834,33 @@ async def _init_character_resources(
                                 logger.debug(
                                     "status 回调 ws.send_text 失败（已忽略）: %s", exc
                                 )
+                                try:
+                                    parsed = _json.loads(msg) if isinstance(msg, str) else None
+                                    code = (
+                                        str(parsed.get("code") or "").strip()
+                                        if isinstance(parsed, dict)
+                                        else ""
+                                    )
+                                    from utils.memory_summary_alerts import ALERT_FALLBACK_MESSAGES
+
+                                    if code in ALERT_FALLBACK_MESSAGES:
+                                        from main_logic.core.notices import enqueue_prominent_notice
+
+                                        raw_details = parsed.get("details")
+                                        enqueue_prominent_notice({
+                                            "code": f"errors.{code}",
+                                            "message": ALERT_FALLBACK_MESSAGES[code],
+                                            "details": dict(raw_details) if isinstance(raw_details, dict) else {},
+                                        })
+                                except Exception as fallback_exc:
+                                    # Prominent-notice fallback is best-effort and must not fail the ws done callback.
+                                    logger.debug("summary alert offline fallback failed: %s", fallback_exc)
 
                         try:
                             _t = asyncio.create_task(ws.send_text(data))
+                            _status_cb_tasks.add(_t)
                             _t.add_done_callback(_swallow_status_send_exc)
+                            return True
                         except RuntimeError:
                             # Edge case: no running loop (theoretically impossible
                             # on the cross_server path, but handled defensively). Fall back to the old
@@ -2844,6 +2870,8 @@ async def _init_character_resources(
                                 asyncio.run_coroutine_threadsafe(
                                     ws.send_text(data), loop
                                 )
+                                return True
+                    return False
 
                 return _cb
 
