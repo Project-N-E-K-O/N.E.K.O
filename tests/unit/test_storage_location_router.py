@@ -7,7 +7,7 @@ import os
 import shutil
 import threading
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import AsyncMock, Mock, patch
 
 import pytest
 from fastapi import FastAPI, Response
@@ -5917,6 +5917,54 @@ def test_exit_with_live_storage_barrier_needs_no_disk_blocking_reason(tmp_path, 
         result = client.post("/api/storage/location/exit", headers={"X-Neko-Storage-Action": "exit"})
         assert result.status_code == 200, result.json()
         assert shutdown == [True]
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("unreadable", [False, True], ids=["repaired", "denied"])
+def test_failed_storage_release_stays_blocked_but_allows_confirmed_exit(tmp_path, monkeypatch, unreadable):
+    from app import main_server
+    from main_routers.system_router import status as system_status
+
+    # The user has repaired the file, but must still confirm the current root.
+    manager = _DummyConfigManager(tmp_path)
+    save_storage_policy(manager, selected_root=manager.app_docs_dir, selection_source="current")
+    monkeypatch.setattr(main_server, "_main_runtime_limited_mode_enabled", True)
+    monkeypatch.setattr(main_server, "_main_runtime_limited_mode_reason", "recovery_required")
+    monkeypatch.setattr(main_server, "_runtime_startup_init_completed", False)
+    monkeypatch.setattr(main_server, "_request_memory_server_continue_startup", AsyncMock())
+    monkeypatch.setattr(main_server, "_request_memory_server_block_startup", AsyncMock())
+    monkeypatch.setattr(
+        main_server, "_ensure_main_server_runtime_initialized", AsyncMock(side_effect=RuntimeError("init failed")),
+    )
+
+    shutdown = Mock()
+    client = _build_client(
+        manager, request_app_shutdown=shutdown,
+        release_storage_startup_barrier=main_server.release_storage_startup_barrier,
+    )
+    client.app.middleware("http")(main_server.main_storage_limited_mode_guard)
+    client.app.include_router(system_status.router)
+    with client:
+        base = "/api/storage/location"
+        result = client.post(base + "/select", json={
+            "selected_root": str(manager.app_docs_dir), "selection_source": "current",
+        })
+        assert result.status_code == 503
+        assert result.json()["error_code"] == "startup_release_failed"
+        blocked = client.get("/api/config/page_config")
+        assert blocked.status_code == 409
+        assert blocked.json()["blocking_reason"] == "runtime_initialization_failed"
+        assert not storage_location_bootstrap_module.is_storage_startup_blocked(manager)
+        if unreadable:
+            monkeypatch.setattr(manager, "load_root_state_with_raw", Mock(side_effect=PermissionError))
+
+        assert client.get("/api/system/status").json()["ready"] is False
+        assert client.get(base + "/status").json()["ready"] is False
+        assert client.post(base + "/exit").status_code == 403
+        shutdown.assert_not_called()
+        result = client.post(base + "/exit", headers={"X-Neko-Storage-Action": "exit"})
+        assert result.status_code == 200, result.json()
+        shutdown.assert_called_once_with()
 
 
 @pytest.mark.unit

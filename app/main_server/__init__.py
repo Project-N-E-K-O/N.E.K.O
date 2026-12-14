@@ -635,13 +635,14 @@ async def main_storage_limited_mode_guard(request: Request, call_next):
         return await call_next(request)
 
     if _is_main_limited_mode_allowed_path(request.url.path, request.method):
-        # A repaired file cannot initialize the runtime. The storage page must
-        # still offer confirmation until /select releases the startup barrier.
-        request.state.storage_recovery_pending = _main_runtime_limited_mode_reason == "recovery_required"
-        # /exit can rely on any live storage barrier if root_state becomes unreadable.
-        request.state.storage_startup_blocked = (
-            _main_runtime_limited_mode_reason in STORAGE_STARTUP_BLOCKING_REASONS
-        )
+        # A failed release still needs recovery even if root_state was repaired.
+        # Keep confirmation and /exit available without treating ordinary
+        # runtime initialization as a storage barrier.
+        storage_reason = _main_runtime_limited_mode_reason
+        if storage_reason == "runtime_initialization_failed":
+            storage_reason = "recovery_required"
+        request.state.storage_recovery_pending = storage_reason == "recovery_required"
+        request.state.storage_startup_blocked = storage_reason in STORAGE_STARTUP_BLOCKING_REASONS
         return await call_next(request)
 
     blocking_reason = _main_runtime_limited_mode_reason or "runtime_initializing"
