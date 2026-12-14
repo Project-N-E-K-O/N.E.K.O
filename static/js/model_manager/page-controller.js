@@ -1500,8 +1500,29 @@ document.addEventListener('DOMContentLoaded', async () => {
         return findLive2DSelectionMatch(availableModels, selection, getLive2DModelSelection);
     }
 
+    function isWorkshopLive2DPath(path) {
+        const stored = live2DStoredPath(path);
+        return stored.startsWith('/workshop/')
+            || normalizeLive2DSelectionPath(stored).startsWith('/workshop/');
+    }
+
     function isExactLive2DEntrySelection(selection) {
-        return Boolean(selection && String(selection.path || '').trim() && !String(selection.item_id || '').trim());
+        // Only a saved Workshop entry is identified by path alone. Local and
+        // builtin relative saves still need the unique-name fallback.
+        return Boolean(
+            selection
+            && String(selection.path || '').trim()
+            && !String(selection.item_id || '').trim()
+            && isWorkshopLive2DPath(selection.path)
+        );
+    }
+
+    function live2DSelectionForMatch(selection, storedPath = '') {
+        if (!selection) return selection;
+        return {
+            ...selection,
+            path: live2DStoredPath(storedPath || selection.path || ''),
+        };
     }
 
     function findExactLive2DPathMatch(candidates, selection, getSelection) {
@@ -1541,7 +1562,7 @@ document.addEventListener('DOMContentLoaded', async () => {
 
     function rememberSelectedLive2DModel(option, characterName = '') {
         const optionSelection = getLive2DOptionSelection(option);
-        const model = findLive2DModelBySelection(optionSelection);
+        const model = findLive2DModelBySelection(live2DSelectionForMatch(optionSelection, option?.dataset?.modelPath));
         const selection = getLive2DModelSelection(model) || optionSelection;
         if (model && model.path) selection.path = live2DStoredPath(model.path);
         rememberLive2DSelection(selection, characterName);
@@ -1549,15 +1570,16 @@ document.addEventListener('DOMContentLoaded', async () => {
 
     function rememberDormantLive2DModelFromCharacterConfig(catgirlConfig, characterName) {
         const configuredLive2D = catgirlConfig?._reserved?.avatar?.live2d ?? catgirlConfig?.live2d;
-        const configuredPath = normalizeLive2DSelectionPath(
+        const storedPath = live2DStoredPath(
             configuredLive2D && typeof configuredLive2D === 'object'
                 ? configuredLive2D.model_path
                 : configuredLive2D
         );
+        const configuredPath = normalizeLive2DSelectionPath(storedPath);
         if (!configuredPath) return;
 
         // asset_source / asset_source_id 属于当前激活模型，保存 PNGTuber 后已不再代表休眠的 Live2D。
-        const matchedModel = findLive2DModelBySelection({ path: configuredPath });
+        const matchedModel = findLive2DModelBySelection({ path: storedPath });
         if (matchedModel) {
             const selection = getLive2DModelSelection(matchedModel);
             if (matchedModel.path) selection.path = live2DStoredPath(matchedModel.path);
@@ -1566,7 +1588,7 @@ document.addEventListener('DOMContentLoaded', async () => {
         }
         const filename = configuredPath.split('/').pop() || '';
         rememberLive2DSelection({
-            path: configuredPath,
+            path: storedPath,
             name: filename.replace(/\.model3\.json$/i, ''),
         }, characterName);
     }
@@ -1591,11 +1613,12 @@ document.addEventListener('DOMContentLoaded', async () => {
         // Change handling looks up availableModels. A catalog-omitted saved entry
         // must be registered there as well as in the dropdown, or restore returns early.
         const storedPath = live2DStoredPath(model.path || selection.path);
+        const matchSelection = live2DSelectionForMatch(selection, storedPath);
         // Relative dormant paths cannot be loaded as Workshop entries.
-        if (!storedPath.startsWith('/workshop/') && isExactLive2DEntrySelection(selection)) {
-            return findLive2DOptionForSelection(selection);
+        if (!storedPath.startsWith('/workshop/') && isExactLive2DEntrySelection(matchSelection)) {
+            return findLive2DOptionForSelection(matchSelection);
         }
-        if (!findLive2DModelForSelection(selection)) {
+        if (!findLive2DModelForSelection(matchSelection)) {
             availableModels.push({
                 name: selection.name || model.name || storedPath.split('/').pop(),
                 display_name: model.display_name || selection.name,
@@ -1605,7 +1628,7 @@ document.addEventListener('DOMContentLoaded', async () => {
                 model_workshop: model.model_workshop,
             });
         }
-        const existing = findLive2DOptionForSelection(selection);
+        const existing = findLive2DOptionForSelection(matchSelection);
         if (existing) return existing;
         const option = createLive2DModelOption({
             name: selection.name || model.name || storedPath.split('/').pop(),
@@ -7838,7 +7861,9 @@ document.addEventListener('DOMContentLoaded', async () => {
             return;
         }
 
-        currentModelInfo = findLive2DModelBySelection(getLive2DOptionSelection(selectedOption));
+        currentModelInfo = findLive2DModelBySelection(
+            live2DSelectionForMatch(getLive2DOptionSelection(selectedOption), selectedOption?.dataset?.modelPath)
+        );
         if (!currentModelInfo) return;
         // 选择已通过语音检查、且确实匹配到有效的 Live2D 模型，才计为「用户手动
         // 选择」：两条拒绝路径（语音模式挡回、类型切换过渡期下拉里残留的其他类型
@@ -11109,7 +11134,9 @@ document.addEventListener('DOMContentLoaded', async () => {
     // 如果已自动加载了一个模型，确保在下拉框中选中它
     // 这是双重保险：防止 loadCurrentCharacterModel() 内部设置失败
     if (currentModelType === 'live2d' && currentModelInfo && currentModelInfo.name) {
-        const selectedOption = findLive2DOptionForSelection(getLive2DModelSelection(currentModelInfo));
+        const selectedOption = findLive2DOptionForSelection(
+            live2DSelectionForMatch(getLive2DModelSelection(currentModelInfo), currentModelInfo.path)
+        );
         if (selectedOption) selectLive2DOption(selectedOption);
     }
 

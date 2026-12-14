@@ -1284,6 +1284,97 @@ def test_manager_mode_switch_keeps_omitted_entry_when_other_item_shares_folder(f
             browser.close()
 
 
+def test_manager_pngtuber_restores_relative_local_live2d(full_manager_app, tmp_path):
+    from playwright.sync_api import sync_playwright
+
+    url, cfg, _ = full_manager_app
+    custom = cfg.live2d_dir / 'Custom'
+    other = cfg.live2d_dir / 'AaaOther'
+    shutil.copytree(ROOT / 'static/mao_pro', custom)
+    shutil.copytree(ROOT / 'static/mao_pro', other)
+    (custom / 'mao_pro.model3.json').replace(custom / 'Custom.model3.json')
+    (other / 'mao_pro.model3.json').replace(other / 'AaaOther.model3.json')
+    roles = cfg.load_characters()
+    avatar = roles['猫娘'][NAME]['_reserved']['avatar']
+    avatar.update(
+        model_type='pngtuber',
+        asset_source='local_imported',
+        asset_source_id='',
+        pngtuber={'idle_image': '/static/assets/cat-resources/appearance/dev_neko/idle/cat-idle-cat1.webp'},
+    )
+    avatar['live2d']['model_path'] = 'Custom/Custom.model3.json'
+    cfg.save_characters(roles)
+
+    with sync_playwright() as pw:
+        browser = pw.chromium.launch(channel='chromium')
+        try:
+            page = browser.new_page(viewport={'width': 1280, 'height': 900})
+            page.goto(url + '/model_manager?lanlan_name=' + quote(NAME))
+            page.wait_for_function(
+                "() => document.getElementById('sidebar')?.classList.contains('mode-pngtuber')",
+                timeout=60000,
+            )
+            skip = page.locator('#neko-page-tutorial-skip-btn')
+            if skip.is_visible():
+                skip.click()
+            page.locator('[data-model-type-tab="live2d"]').click()
+            page.wait_for_function(
+                MODEL_READY,
+                arg={'kind': 'live2d', 'url': '/user_live2d/Custom/Custom.model3.json'},
+                timeout=60000,
+            )
+            assert page.evaluate('window.live2dManager._lastLoadedModelPath') == '/user_live2d/Custom/Custom.model3.json'
+            selected = page.evaluate('''() => {
+                const select = document.getElementById('model-select');
+                return select?.options[select.selectedIndex]?.dataset?.modelPath || '';
+            }''')
+            assert selected == '/user_live2d/Custom/Custom.model3.json'
+            with page.expect_response(lambda r: r.request.method == 'PUT' and '/api/characters/catgirl/l2d/' in r.url) as write:
+                page.locator('#save-position-btn').click()
+            assert write.value.ok and write.value.json()['success'], write.value.text()
+            saved = cfg.load_characters()['猫娘'][NAME]['_reserved']['avatar']
+            assert saved['live2d']['model_path'] == 'Custom/Custom.model3.json'
+        finally:
+            browser.close()
+
+
+def test_manager_catalog_percent_entry_is_not_duplicated(full_manager_app, tmp_path, monkeypatch):
+    from playwright.sync_api import sync_playwright
+    from utils import frontend_utils
+
+    url, cfg, _ = full_manager_app
+    root = tmp_path / '4099310'
+    item = root / '200'
+    saved_entry = 'Nested/smile%20wide.model3.json'
+    declared_entry = 'B/B.model3.json'
+    shutil.copytree(ROOT / 'static/mao_pro', item / 'Nested')
+    shutil.copytree(ROOT / 'static/mao_pro', item / 'B')
+    (item / 'Nested/mao_pro.model3.json').replace(item / saved_entry)
+    (item / 'B/mao_pro.model3.json').replace(item / declared_entry)
+    (item / 'role.chara.json').write_text(json.dumps({'live2d': declared_entry}))
+    monkeypatch.setattr(frontend_utils, '_resolve_workshop_search_dir', lambda: str(root))
+    monkeypatch.setattr(cfg, 'workshop_dir', root)
+    roles = cfg.load_characters()
+    avatar = roles['猫娘'][NAME]['_reserved']['avatar']
+    avatar.update(asset_source='steam_workshop', asset_source_id=item.name)
+    avatar['live2d']['model_path'] = saved_entry
+    cfg.save_characters(roles)
+    encoded = '/workshop/200/' + quote(saved_entry)
+
+    with sync_playwright() as pw:
+        browser = pw.chromium.launch(channel='chromium')
+        try:
+            page = browser.new_page(viewport={'width': 1280, 'height': 900})
+            page.goto(url + '/model_manager?lanlan_name=' + quote(NAME))
+            page.wait_for_function(MODEL_READY, arg={'kind': 'live2d', 'url': encoded}, timeout=60000)
+            matching = page.evaluate('''(encoded) => [...document.getElementById('model-select').options]
+                .filter(option => option.dataset.modelPath === encoded)
+                .map(option => option.dataset.itemId || '')''', encoded)
+            assert matching == ['200']
+        finally:
+            browser.close()
+
+
 def test_manager_plays_selected_same_name_shared_expression(full_manager_app, tmp_path, monkeypatch):
     from playwright.sync_api import sync_playwright
     from utils import frontend_utils

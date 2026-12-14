@@ -596,8 +596,12 @@ def test_live2d_preview_ignores_stale_load_upload_and_persistent_list():
     ensure = source.split("function ensureLive2DOptionForModel(model) {", 1)[1]
     ensure = ensure.split("function createLive2DModelOption(model) {", 1)[0]
     assert "availableModels.push" in ensure
-    assert "findLive2DModelForSelection(selection)" in ensure
+    assert "findLive2DModelForSelection(matchSelection)" in ensure
+    assert "live2DSelectionForMatch(selection, storedPath)" in ensure
     assert "live2DStoredPath(model.path || selection.path)" in ensure
+    predicate = source.split("function isExactLive2DEntrySelection(selection) {", 1)[1]
+    predicate = predicate.split("function live2DSelectionForMatch(", 1)[0]
+    assert "isWorkshopLive2DPath(selection.path)" in predicate
     remember = source.split("function rememberLive2DSelection(selection, characterName = '', options = {}) {", 1)[1]
     remember = remember.split("function findLive2DOptionBySelection(selection) {", 1)[0]
     assert "path: live2DStoredPath(selection.path || '')" in remember
