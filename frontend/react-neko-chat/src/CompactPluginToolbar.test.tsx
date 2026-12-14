@@ -485,4 +485,37 @@ describe('useCompactToolbarPlugins localechange refresh', () => {
     delete (window as unknown as { getCurrentLocale?: () => string }).getCurrentLocale;
     delete (window as unknown as { nekoLocalMutationSecurity?: unknown }).nekoLocalMutationSecurity;
   });
+
+  it('refreshes plugin statuses when returning focus to the chat window after console changes', async () => {
+    let serverStatus = 'running';
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({
+      success: true,
+      nekopower_enabled: true,
+      plugins: [{ ...LIFEKIT, status: serverStatus }],
+    }), { status: 200 })));
+
+    const nowSpy = vi.spyOn(Date, 'now');
+    nowSpy.mockReturnValue(10_000);
+
+    function Harness() {
+      const state = useCompactToolbarPlugins({
+        enabled: true,
+        drawerOpen: true,
+        editing: false,
+        hasPinnedPlugins: false,
+      });
+      return <div data-testid="status">{state.plugins[0]?.status ?? ''}</div>;
+    }
+
+    render(<Harness />);
+    await waitFor(() => expect(screen.getByTestId('status')).toHaveTextContent('running'));
+
+    // User stops the plugin in the standalone console and returns to the chat window 2s later
+    serverStatus = 'stopped';
+    nowSpy.mockReturnValue(12_000);
+    act(() => {
+      window.dispatchEvent(new Event('focus'));
+    });
+    await waitFor(() => expect(screen.getByTestId('status')).toHaveTextContent('stopped'));
+  });
 });

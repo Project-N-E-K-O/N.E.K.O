@@ -33,6 +33,7 @@ type UseCompactToolbarPluginsOptions = {
 };
 
 const REFRESH_STALE_MS = 5000;
+const FOCUS_REFRESH_COOLDOWN_MS = 1500;
 
 function formatRunFailureFeedback(
   result: Extract<ToolbarQuickActionRunResult, { ok: false }>,
@@ -157,9 +158,10 @@ export function useCompactToolbarPlugins({
   const enablingRef = useRef(enablingNekoPower);
   enablingRef.current = enablingNekoPower;
 
-  const refreshPlugins = useCallback(async (options?: { force?: boolean }) => {
+  const refreshPlugins = useCallback(async (options?: { force?: boolean; staleMs?: number }) => {
     const now = Date.now();
-    if (!options?.force && loadedRef.current && now - lastFetchedAtRef.current < REFRESH_STALE_MS) {
+    const staleThreshold = options?.staleMs ?? REFRESH_STALE_MS;
+    if (!options?.force && loadedRef.current && now - lastFetchedAtRef.current < staleThreshold) {
       return;
     }
     abortRef.current?.abort();
@@ -215,6 +217,7 @@ export function useCompactToolbarPlugins({
   }, [drawerOpen, editing, refreshPlugins, shouldLoad]);
 
   // 即使抽屉收起期间也要记录 localechange / 插件状态变更导致的缓存失效，重新打开时立刻按新语言刷新（关闭期间不发请求）
+  // 切回聊天窗（focus / visibilitychange）时按短冷却重拉一次，及时同步用户在独立插件控制台窗口做的启停变更
   useEffect(() => {
     if (!enabled) return undefined;
     const handleInvalidate = () => {
@@ -223,10 +226,22 @@ export function useCompactToolbarPlugins({
         void refreshPlugins({ force: true });
       }
     };
+    const handleReturnToWindow = () => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+      if (!shouldLoadRef.current) {
+        lastFetchedAtRef.current = 0;
+        return;
+      }
+      void refreshPlugins({ staleMs: FOCUS_REFRESH_COOLDOWN_MS });
+    };
     const events = ['neko:plugin-status-changed', 'localechange'];
     events.forEach(name => window.addEventListener(name, handleInvalidate));
+    window.addEventListener('focus', handleReturnToWindow);
+    document.addEventListener('visibilitychange', handleReturnToWindow);
     return () => {
       events.forEach(name => window.removeEventListener(name, handleInvalidate));
+      window.removeEventListener('focus', handleReturnToWindow);
+      document.removeEventListener('visibilitychange', handleReturnToWindow);
     };
   }, [enabled, refreshPlugins]);
 
