@@ -2280,6 +2280,90 @@ def _install_ui_language_runtime(
 
 @pytest.mark.unit
 @pytest.mark.asyncio
+@pytest.mark.parametrize("retry_only", [False, True])
+@pytest.mark.parametrize("race", ["deleted", "renamed", "new_dialog", "different_locale"])
+async def test_backup_retry_loses_identity_or_write_order(monkeypatch, tmp_path, race, retry_only):
+    import hashlib
+    from utils import recent_file
+
+    _fresh_character_config_lock(monkeypatch, preference_router)
+    name = "Mimi"
+    config = SimpleNamespace(memory_dir=tmp_path)
+    path = tmp_path / name / "recent.json"
+    path.parent.mkdir()
+    path.write_bytes(b'["new history"]')
+    digest = hashlib.sha256(b"before").hexdigest()[:16]
+    backup = path.with_name(f"recent.json.corrupt.{digest}.bak")
+    backup.write_bytes(b"before")
+    generation = recent_file.capture_recent_generation(path)
+    pending = preference_router._PendingBackupCleanup(
+        generation, None, "ja", {backup.name: backup.stat()},
+    )
+    cleanups = {generation[0]: pending}
+    durable = {"language": "ja", "order": 1}
+    requests = []
+
+    async def load_character(_name):
+        return config, {"猫娘": {name: {}}}
+
+    async def load_ui_language():
+        return "en"
+
+    async def persist(method, _name, *, language=None):
+        requests.append(method)
+        response = {**durable, "changed": False}
+        if len(requests) == 1:
+            # The identity or order moves after admission, before the retry takes its lock.
+            if race == "deleted":
+                recent_file.fence_recent_deletions_and_clear_redirects([path])
+            elif race == "renamed":
+                target = tmp_path / "Renamed" / path.name
+                path.parent.rename(target.parent)
+                recent_file.redirect_recent_paths([path], target)
+            else:
+                durable.update(order=2, language="ja" if race == "new_dialog" else "en")
+        return response
+
+    monkeypatch.setattr(recent_file, "_DELETED", set())
+    monkeypatch.setattr(recent_file, "_REDIRECTS", {})
+    monkeypatch.setattr(preference_router, "_pending_backup_cleanups", cleanups)
+    monkeypatch.setattr(preference_router, "_load_existing_character", load_character)
+    monkeypatch.setattr(preference_router, "aload_ui_language_override", load_ui_language)
+    monkeypatch.setattr(preference_router, "_request_memory_prompt_locale", persist)
+    monkeypatch.setattr(preference_router, "get_session_manager", dict)
+    monkeypatch.setattr(preference_router, "assert_cloudsave_writable", lambda *a, **kw: None)
+    retry = preference_router.apply_character_language_preference(name, "ja", retry_cleanup_only=retry_only)
+    if race == "different_locale":
+        with pytest.raises(preference_router.LanguagePreferenceConflictError):
+            await retry
+    else:
+        result = await retry
+        assert not result.get("recovery_backup_cleanup_failed")
+        if retry_only:
+            assert not result["success"]
+            assert result["error_code"] == "recovery_backup_cleanup_unavailable"
+        else:
+            assert result["success"] and not result["recent_history_cleared"]
+        loaded = await preference_router.get_character_language_preference(name)
+        assert loaded["language"] == "ja"
+        assert bool(loaded.get("recovery_backup_cleanup_pending")) is (race == "new_dialog")
+    assert requests.count("PUT") == (0 if retry_only else 1)
+    directory = tmp_path / "Renamed" if race == "renamed" else path.parent
+    assert (directory / backup.name).read_bytes() == b"before"
+    assert (directory / path.name).read_bytes() == b'["new history"]'
+    if race in {"deleted", "renamed"}:
+        assert not cleanups
+    else:
+        assert cleanups[generation[0]] is pending
+        if race == "new_dialog":
+            later = await preference_router.apply_character_language_preference(
+                name, "ja", retry_cleanup_only=True,
+            )
+            assert later["success"] and not cleanups and not backup.exists()
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
 @pytest.mark.parametrize("scenario", ["unlink", "sync", "replacement", "uid", "generation", "maintenance", "scan", "panel"])
 async def test_same_locale_retries_only_failed_backup_cleanup(monkeypatch, tmp_path, scenario):
     import hashlib

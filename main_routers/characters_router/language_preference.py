@@ -19,6 +19,7 @@ import asyncio
 import os
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Literal
 from urllib.parse import quote
 
 from fastapi import Request
@@ -62,12 +63,15 @@ class _PendingBackupCleanup:
             # An incomplete directory listing cannot authorize a broader future clear.
             raise RecentBackupCleanupError("Recovery backup selection unavailable")
         with recent_file_access(self.generation[0], expected_generation=self.generation) as path:
+            if path != self.generation[0]:
+                raise RecentFileDeletedError("Character renamed since language change")
             clear_recovery_backups_unlocked(path, retry_scope=self.scope)
 
 
 # Like recent generations, these identities are valid only in this process.
 # Serialize reads and writes with character_config_mutation_lock.
 _pending_backup_cleanups: dict[str, _PendingBackupCleanup] = {}
+_CleanupRetry = Literal["skipped", "failed", "succeeded"]
 
 
 def _report_cleanup_warning(result: dict, *, retryable: bool) -> None:
@@ -204,7 +208,7 @@ async def apply_character_language_preference(
     # token captured here.
     durable_before: str | None = None
     current_uid: str | None = None
-    cleanup_retry_succeeded: bool | None = None
+    cleanup_retry: _CleanupRetry | None = None
     async with character_config_mutation_lock:
         config_manager, _characters = await _load_existing_character(name)
         char_entry = (_characters.get("猫娘") or {}).get(name)
@@ -258,16 +262,24 @@ async def apply_character_language_preference(
                 _pending_backup_cleanups.pop(key)
             elif not memory_result.get("changed") and pending.language == normalized:
                 # A same-value PUT never resets history or the pending message queue.
-                cleanup_retry_succeeded = False
                 try:
-                    if await _durable_write_still_owned(name, normalized, _write_order(memory_result)):
+                    if not await _durable_write_still_owned(name, normalized, _write_order(memory_result)):
+                        # /new_dialog can advance the order without changing the
+                        # preference. Keep the selection for a later, owned retry.
+                        cleanup_retry = "skipped"
+                    else:
                         assert_cloudsave_writable(
                             config_manager, operation="save", target=f"memory/{name}/recent.json",
                         )
                         await asyncio.to_thread(pending.retry)
                         _pending_backup_cleanups.pop(key)
-                        cleanup_retry_succeeded = True
+                        cleanup_retry = "succeeded"
+                except RecentFileDeletedError:
+                    _pending_backup_cleanups.pop(key, None)
+                except LanguagePreferenceConflictError:
+                    raise
                 except Exception as exc:
+                    cleanup_retry = "failed"
                     logger.warning("Recovery backup cleanup retry incomplete: %s", type(exc).__name__)
 
     return await _reconcile_after_language_change(
@@ -278,7 +290,7 @@ async def apply_character_language_preference(
         admission_generation=admission_generation,
         write_order=_write_order(memory_result),
         character_uid=current_uid,
-        cleanup_retry_succeeded=cleanup_retry_succeeded,
+        cleanup_retry=cleanup_retry,
         retry_cleanup_only=retry_cleanup_only,
     )
 
@@ -292,7 +304,7 @@ async def _reconcile_after_language_change(
     admission_generation: tuple[str, int],
     write_order: int | None,
     character_uid: str | None = None,
-    cleanup_retry_succeeded: bool | None = None,
+    cleanup_retry: _CleanupRetry | None = None,
     retry_cleanup_only: bool = False,
 ) -> dict:
     result = {
@@ -305,11 +317,6 @@ async def _reconcile_after_language_change(
     }
     if character_uid is not None:
         result["character_uid"] = character_uid
-    if retry_cleanup_only and cleanup_retry_succeeded is None:
-        # Restart, identity change or a retry in another window can invalidate
-        # the panel's selection. A same-language read proves nothing about it.
-        result.update(success=False, error_code="recovery_backup_cleanup_unavailable")
-        return result
 
     # A panel retry is scoped to old backups, even if the current session's
     # live locale has drifted since the original request.
@@ -366,14 +373,18 @@ async def _reconcile_after_language_change(
     # matches the unchanged durable locale, and the failure is already surfaced
     # as ``partial_success``. A cleanup retry only touches pre-switch backups.
     if not result["changed"]:
-        if cleanup_retry_succeeded is False:
+        if cleanup_retry == "failed":
             _report_cleanup_warning(result, retryable=True)
-        if live_locale_changed or cleanup_retry_succeeded is not None:
+        if live_locale_changed or cleanup_retry is not None:
             # After live realignment or cleanup, the response still has to
             # prove this language is the durable one: a session start can
             # persist a newer locale while this request is in flight, and that
             # must surface as a conflict rather than a stale success.
             await _finalize_freshness(name, normalized, result)
+        if retry_cleanup_only and cleanup_retry in (None, "skipped") and result["success"]:
+            # A stale panel request cannot claim cleanup on the strength of
+            # a same-language read, even when the preference itself is current.
+            result.update(success=False, error_code="recovery_backup_cleanup_unavailable")
         return result
 
     # This is intentionally a partial reset: recent conversation text can steer
