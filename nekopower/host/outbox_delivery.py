@@ -174,13 +174,16 @@ class OutboxTextDelivery:
 
     async def _park(self, timeout: float | None, *, enabled_recheck: float | None = None) -> None:
         """Sleep until woken; with a timeout or enabled recheck, also return or exit when it runs out."""
+        # Use asyncio.timeout rather than wait_for: in Python 3.11 wait_for can swallow an outer
+        # cancellation if _wake.wait() finishes on the same tick.
         if enabled_recheck is None:
             if timeout is None:
                 await self._wake.wait()
                 return
             try:
-                await asyncio.wait_for(self._wake.wait(), timeout=timeout)
-            except asyncio.TimeoutError:
+                async with asyncio.timeout(timeout):
+                    await self._wake.wait()
+            except TimeoutError:
                 # Expected when a bounded wait or unhooked recheck timer expires.
                 pass
             return
@@ -194,9 +197,10 @@ class OutboxTextDelivery:
                     return
                 wait_for = min(remaining, enabled_recheck)
             try:
-                await asyncio.wait_for(self._wake.wait(), timeout=wait_for)
+                async with asyncio.timeout(wait_for):
+                    await self._wake.wait()
                 return
-            except asyncio.TimeoutError:
+            except TimeoutError:
                 # Recheck enabled() without forcing an unnecessary bridge pull when still parked.
                 if not self.enabled():
                     raise RuntimeError("nekopower_disabled")

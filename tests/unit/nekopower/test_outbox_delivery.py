@@ -1163,7 +1163,7 @@ async def test_cross_thread_wake_wakes_deliver_promptly():
     service._park = tracked_park
     worker = asyncio.create_task(service.deliver(transport))
     gate = threading.Event()
-    thread_errors: list[BaseException] = []
+    thread_errors: list[Exception] = []
 
     def wake_from_other_thread():
         try:
@@ -1171,7 +1171,7 @@ async def test_cross_thread_wake_wakes_deliver_promptly():
             gate.wait(0.05)
             state["on"] = False
             service.wake()
-        except BaseException as exc:  # noqa: BLE001 - capture worker thread errors for assertion
+        except Exception as exc:  # noqa: BLE001 - capture worker thread errors for assertion
             thread_errors.append(exc)
 
     thread = threading.Thread(target=wake_from_other_thread, daemon=True)
@@ -1202,12 +1202,12 @@ def test_cross_thread_wake_ignores_closed_event_loop_and_works_before_deliver():
     closed_loop = asyncio.new_event_loop()
     closed_loop.close()
     service._loop = closed_loop
-    errors: list[BaseException] = []
+    errors: list[Exception] = []
 
     def call_wake():
         try:
             service.wake()
-        except BaseException as exc:  # noqa: BLE001 - capture worker thread errors for assertion
+        except Exception as exc:  # noqa: BLE001 - capture worker thread errors for assertion
             errors.append(exc)
 
     thread = threading.Thread(target=call_wake, daemon=True)
@@ -1215,6 +1215,46 @@ def test_cross_thread_wake_ignores_closed_event_loop_and_works_before_deliver():
     thread.join(timeout=2.0)
     assert not thread.is_alive()
     assert errors == []
+
+
+@pytest.mark.parametrize("mode", ["unhooked_enabled", "unhooked_bridge"])
+@pytest.mark.parametrize("cancel_timing", ["same_tick", "after_wake_step"])
+async def test_simultaneous_wake_and_cancel_still_cancels_deliver(mode, cancel_timing):
+    br, bridge_unsub, transport, transport_unsub = _hooked_bridge_and_transport(connected=True)
+    br.pull_outbound.return_value = {"items": [], "next_due_in": None}
+    if mode == "unhooked_bridge":
+        del br.subscribe_outbound
+        service = OutboxTextDelivery(br, plugin_id=PLUGIN_ID)
+    else:
+        service = OutboxTextDelivery(br, plugin_id=PLUGIN_ID, enabled=lambda: True)
+    parked = asyncio.Event()
+    real_park = service._park
+
+    async def tracked_park(timeout, *, enabled_recheck=None):
+        parked.set()
+        return await real_park(timeout, enabled_recheck=enabled_recheck)
+
+    service._park = tracked_park
+    worker = asyncio.create_task(service.deliver(transport))
+    try:
+        await asyncio.wait_for(parked.wait(), 1.0)
+        # Let _park enter its inner timed wait before racing wake() against cancel().
+        await asyncio.sleep(0)
+        await asyncio.sleep(0)
+        loop = asyncio.get_running_loop()
+        service.wake()
+        if cancel_timing == "same_tick":
+            worker.cancel()
+        else:
+            loop.call_soon(worker.cancel)
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(worker, 1.0)
+    finally:
+        await stop_worker(worker)
+    if mode == "unhooked_enabled":
+        bridge_unsub.assert_called_once()
+    transport_unsub.assert_called_once()
+    assert service._loop is None
 
 
 async def test_pull_reports_when_the_next_row_is_due(tmp_path):
