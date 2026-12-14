@@ -312,8 +312,10 @@ describe('CompactToolHangers plugin integration', () => {
     );
     const gearBtn = container.querySelector('.compact-tool-orb-gear')!;
     expect(gearBtn).toHaveAttribute('data-compact-hit-region', 'true');
-    fireEvent.click(gearBtn);
-    expect(onConfigure).toHaveBeenCalledTimes(1);
+    fireEvent.click(gearBtn, { detail: 1 });
+    expect(onConfigure).toHaveBeenLastCalledWith(false);
+    fireEvent.click(gearBtn, { detail: 0 });
+    expect(onConfigure).toHaveBeenLastCalledWith(true);
 
     // Search filters candidates cleanly
     const searchInput = screen.getByPlaceholderText('Search tools or plugins');
@@ -324,6 +326,52 @@ describe('CompactToolHangers plugin integration', () => {
     expect(container.querySelector('[data-tray-id="plugin:mcp_adapter"]')).toBeInTheDocument();
     expect(container.querySelector('[data-tray-id="plugin:web_search"]')).toBeNull();
     expect(container.querySelector('[data-tray-id="import"]')).toBeNull();
+  });
+
+  it('prevents Enter in tray search from submitting outer composer form and searches stowed plugins', () => {
+    const onSubmit = vi.fn(e => e.preventDefault());
+    const ids: CompactToolbarItemId[] = ['screenshot', 'import', 'jukebox', 'galgame', 'plugin:lifekit'];
+    const candidates: CompactToolbarItemId[] = ['plugin:web_search'];
+    const entries = new Map<CompactToolbarItemId, CompactToolbarEntry>([
+      ['screenshot', { id: 'screenshot', icon: 'screenshot', label: 'Screenshot', ariaLabel: 'Screenshot', isProp: false, onActivate: () => {} }],
+      ['import', { id: 'import', icon: 'image-add', label: 'Image', ariaLabel: 'Image', isProp: false, onActivate: () => {} }],
+      ['jukebox', { id: 'jukebox', icon: 'music', label: 'Music', ariaLabel: 'Music', isProp: false, onActivate: () => {} }],
+      ['galgame', { id: 'galgame', icon: 'choices', label: 'Ideas', ariaLabel: 'Ideas', isProp: false, onActivate: () => {} }],
+      ['plugin:lifekit', { id: 'plugin:lifekit', customArt: <CompactPluginMotif pluginId="lifekit" />, label: 'LifeKit', ariaLabel: 'LifeKit', isProp: false, isPlugin: true, searchText: 'lifekit', onActivate: () => {} }],
+      ['plugin:web_search', { id: 'plugin:web_search', customArt: <CompactPluginMotif pluginId="web_search" />, label: 'Web Search', ariaLabel: 'Web Search', isProp: false, isPlugin: true, searchText: 'web_search', onActivate: () => {} }],
+    ]);
+    // 180px width shows 4 items; 5th item (plugin:lifekit) is stowed
+    const layout = getCompactToolbarLayout({ width: 180, count: 4, direction: 'down', glassEdge: 0 });
+    const { container } = render(
+      <form onSubmit={onSubmit}>
+        <CompactToolHangers
+          open
+          layout={layout}
+          glassTop={-54}
+          entries={entries}
+          ids={ids}
+          candidates={candidates}
+          heldId={null}
+          editing
+          editable
+          focusFirstOnOpen={() => false}
+          onIdsChange={() => {}}
+          onEditingChange={() => {}}
+          onManageProps={() => {}}
+        />
+        <button type="submit">Send</button>
+      </form>,
+    );
+    const searchInput = screen.getByPlaceholderText('Search tools or plugins');
+    fireEvent.change(searchInput, { target: { value: 'lifekit' } });
+    // Stowed plugin stays searchable and keeps its bring-back button
+    expect(screen.getByRole('button', { name: 'Bring back LifeKit' })).toBeInTheDocument();
+    expect(container.querySelector('[data-tray-id="plugin:web_search"]')).toBeNull();
+    // Enter in search input must be defaultPrevented so outer composer form never submits
+    const enterEvent = new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true });
+    searchInput.dispatchEvent(enterEvent);
+    expect(enterEvent.defaultPrevented).toBe(true);
+    expect(onSubmit).not.toHaveBeenCalled();
   });
 });
 
@@ -365,5 +413,76 @@ describe('useCompactToolbarPlugins localechange refresh', () => {
     expect(requestedUrls.some(url => url.includes('locale=en'))).toBe(true);
     expect(requestedUrls.some(url => url.includes('locale=zh-CN'))).toBe(true);
     delete (window as unknown as { getCurrentLocale?: () => string }).getCurrentLocale;
+  });
+
+  it('invalidates locale cache while closed, clears stale status feedback on refresh, and surfaces enable failure', async () => {
+    let activeLocale = 'en';
+    let serverStatus = 'stopped';
+    (window as unknown as { getCurrentLocale?: () => string }).getCurrentLocale = () => activeLocale;
+    (window as unknown as { nekoLocalMutationSecurity?: unknown }).nekoLocalMutationSecurity = {
+      getMutationHeaders: async () => ({ 'X-CSRF-Token': 'tok' }),
+    };
+
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes('/toolbar_plugins')) {
+        const name = activeLocale === 'ja' ? 'ライフキット' : 'LifeKit';
+        return new Response(JSON.stringify({
+          success: true,
+          nekopower_enabled: true,
+          plugins: [{ ...LIFEKIT, name, status: serverStatus }],
+        }), { status: 200 });
+      }
+      if (url.includes('/run/weather')) {
+        return new Response(JSON.stringify({ success: false, code: 'plugin_not_running', error: 'Stopped' }), { status: 409 });
+      }
+      if (url === '/api/agent/flags') {
+        return new Response(JSON.stringify({ success: false, error: 'tool_server unavailable' }), { status: 502 });
+      }
+      return new Response('{}', { status: 404 });
+    }));
+
+    function Harness({ drawerOpen }: { drawerOpen: boolean }) {
+      const state = useCompactToolbarPlugins({
+        enabled: true,
+        drawerOpen,
+        editing: false,
+        hasPinnedPlugins: false,
+      });
+      return (
+        <div>
+          <div data-testid="name">{state.plugins[0]?.name ?? ''}</div>
+          <div data-testid="fb">{state.feedbackByPlugin.lifekit?.message ?? ''}</div>
+          <button type="button" onClick={() => { void state.runQuickAction('lifekit', 'weather'); }}>run</button>
+          <button type="button" onClick={() => { void state.enableNekoPower('lifekit'); }}>enable</button>
+        </div>
+      );
+    }
+
+    const { rerender } = render(<Harness drawerOpen />);
+    await waitFor(() => expect(screen.getByTestId('name')).toHaveTextContent('LifeKit'));
+
+    // Trigger plugin_not_running feedback, then close drawer, change locale + server status while closed, reopen immediately
+    fireEvent.click(screen.getByRole('button', { name: 'run' }));
+    await waitFor(() => expect(screen.getByTestId('fb')).toHaveTextContent('This plugin is currently stopped'));
+
+    rerender(<Harness drawerOpen={false} />);
+    activeLocale = 'ja';
+    serverStatus = 'running';
+    act(() => {
+      window.dispatchEvent(new CustomEvent('localechange'));
+    });
+
+    // Reopening within 5s must still refetch new locale and clear stale plugin_not_running feedback
+    rerender(<Harness drawerOpen />);
+    await waitFor(() => expect(screen.getByTestId('name')).toHaveTextContent('ライフキット'));
+    expect(screen.getByTestId('fb')).toHaveTextContent('');
+
+    // Enable failure must populate visible feedback on the plugin
+    fireEvent.click(screen.getByRole('button', { name: 'enable' }));
+    await waitFor(() => expect(screen.getByTestId('fb')).toHaveTextContent('tool_server unavailable'));
+
+    delete (window as unknown as { getCurrentLocale?: () => string }).getCurrentLocale;
+    delete (window as unknown as { nekoLocalMutationSecurity?: unknown }).nekoLocalMutationSecurity;
   });
 });

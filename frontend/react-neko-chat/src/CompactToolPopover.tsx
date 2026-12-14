@@ -215,22 +215,27 @@ export function CompactToolPopover({
     const maxWidth = Math.max(164, bounds.right - bounds.left - VIEWPORT_PADDING * 2);
     wrap.style.setProperty('--hang-pop-max-w', px(maxWidth));
 
-    const panelWidth = Math.min(panel.offsetWidth || 300, maxWidth);
-    const panelHeight = panel.offsetHeight || 120;
-
     const topEdgeAbs = origin.top + (layout.direction === 'up' ? layout.highest : glassTop);
     const bottomEdgeAbs = origin.top + (layout.direction === 'down' ? Math.max(layout.box.top + layout.box.height, 0) : 0);
     const roomBelow = bounds.bottom - VIEWPORT_PADDING - (bottomEdgeAbs + POPOVER_GAP);
     const roomAbove = topEdgeAbs - POPOVER_GAP - (bounds.top + VIEWPORT_PADDING);
 
+    // 先以两侧最大可用高度解除旧上限再测量自然高度，再写入最终方向上限并重读高度，避免沿用旧上限导致定位偏移
+    const probeMaxHeight = Math.max(150, Math.floor(Math.max(roomBelow, roomAbove)));
+    wrap.style.setProperty('--hang-pop-max-h', px(probeMaxHeight));
+
+    const panelWidth = Math.min(panel.offsetWidth || 300, maxWidth);
+    const naturalHeight = panel.offsetHeight || 120;
+
     const preferBelow = layout.direction === 'down';
     const side: 'above' | 'below' = preferBelow
-      ? (roomBelow >= panelHeight || roomBelow >= roomAbove ? 'below' : 'above')
-      : (roomAbove >= panelHeight || roomAbove >= roomBelow ? 'above' : 'below');
+      ? (roomBelow >= naturalHeight || roomBelow >= roomAbove ? 'below' : 'above')
+      : (roomAbove >= naturalHeight || roomAbove >= roomBelow ? 'above' : 'below');
 
     const availableRoom = Math.max(150, Math.floor(side === 'below' ? roomBelow : roomAbove));
     wrap.style.setProperty('--hang-pop-max-h', px(availableRoom));
-    const effectiveHeight = Math.min(panelHeight, availableRoom);
+    const finalHeight = panel.offsetHeight || naturalHeight;
+    const effectiveHeight = Math.min(finalHeight, availableRoom);
 
     let absTop = side === 'below'
       ? bottomEdgeAbs + POPOVER_GAP
@@ -248,7 +253,7 @@ export function CompactToolPopover({
     let safeRight = bounds.right - VIEWPORT_PADDING;
     const obstacles = Array.from(document.querySelectorAll<HTMLElement>(SIDE_BUTTONS_SELECTOR))
       .map(el => el.getBoundingClientRect())
-      .filter(rect => rect.width > 0 && rect.height > 0 && rect.bottom > absTop - 4 && rect.top < absTop + panelHeight + 4);
+      .filter(rect => rect.width > 0 && rect.height > 0 && rect.bottom > absTop - 4 && rect.top < absTop + effectiveHeight + 4);
     const barCenter = origin.left + layout.width / 2;
     obstacles.forEach((obs) => {
       const obsCenter = obs.left + obs.width / 2;

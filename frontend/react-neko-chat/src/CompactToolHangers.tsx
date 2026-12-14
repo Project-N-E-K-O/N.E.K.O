@@ -68,7 +68,7 @@ export type CompactToolbarEntry = {
   extraClassName?: string;
   onActivate: (event: ReactMouseEvent<HTMLButtonElement>) => void;
   onContextMenu?: (event: ReactMouseEvent<HTMLButtonElement>) => void;
-  onConfigureMode?: () => void;
+  onConfigureMode?: (fromKeyboard: boolean) => void;
 };
 
 export type CompactToolbarHint = { key: number; text: string; warn: boolean };
@@ -893,20 +893,26 @@ export default function CompactToolHangers({
   });
 
   const hasPluginCandidates = useMemo(
-    () => candidates.some(isCompactPluginItemId),
-    [candidates],
+    () => candidates.some(isCompactPluginItemId) || stowedIds.some(isCompactPluginItemId),
+    [candidates, stowedIds],
   );
   const showTraySearch = hasPluginCandidates || candidates.length >= 10;
   const normalizedTrayQuery = trayQuery.trim().toLowerCase();
-  const filteredCandidates = useMemo(() => {
-    if (!normalizedTrayQuery) return candidates;
-    return candidates.filter((id) => {
-      const entry = entries.get(id);
-      if (!entry) return false;
-      const haystack = `${entry.label} ${entry.searchText ?? ''} ${id}`.toLowerCase();
-      return haystack.includes(normalizedTrayQuery);
-    });
-  }, [candidates, entries, normalizedTrayQuery]);
+  const matchesTrayQuery = useCallback((id: CompactToolbarItemId) => {
+    if (!normalizedTrayQuery) return true;
+    const entry = entries.get(id);
+    if (!entry) return false;
+    const haystack = `${entry.label} ${entry.searchText ?? ''} ${id}`.toLowerCase();
+    return haystack.includes(normalizedTrayQuery);
+  }, [entries, normalizedTrayQuery]);
+  const filteredStowedIds = useMemo(
+    () => (normalizedTrayQuery ? stowedIds.filter(matchesTrayQuery) : stowedIds),
+    [matchesTrayQuery, normalizedTrayQuery, stowedIds],
+  );
+  const filteredCandidates = useMemo(
+    () => (normalizedTrayQuery ? candidates.filter(matchesTrayQuery) : candidates),
+    [candidates, matchesTrayQuery, normalizedTrayQuery],
+  );
   const builtinCandidates = useMemo(
     () => filteredCandidates.filter(id => !isCompactPluginItemId(id)),
     [filteredCandidates],
@@ -1070,7 +1076,7 @@ export default function CompactToolHangers({
                         onPointerDown={event => event.stopPropagation()}
                         onClick={(event) => {
                           event.stopPropagation();
-                          entry.onConfigureMode?.();
+                          entry.onConfigureMode?.(event.detail === 0);
                         }}
                       >
                         <NekoIcon name="gear" />
@@ -1189,6 +1195,11 @@ export default function CompactToolHangers({
                     aria-label={i18n('chat.toolbarTraySearchPlaceholder', 'Search tools or plugins')}
                     onChange={event => setTrayQuery(event.target.value)}
                     onKeyDown={(event) => {
+                      if (event.key === 'Enter') {
+                        // 搜索框位于外层 <form className="composer"> 内，阻止 Enter 触发聊天草稿隐式提交
+                        event.preventDefault();
+                        return;
+                      }
                       if (event.key === 'Escape' && trayQuery) {
                         event.stopPropagation();
                         setTrayQuery('');
@@ -1210,10 +1221,10 @@ export default function CompactToolHangers({
                 </div>
               ) : null}
               <div className="compact-tool-tray-scroll">
-                {stowedIds.length > 0 && !normalizedTrayQuery ? (
+                {filteredStowedIds.length > 0 ? (
                   <>
                     <div className="compact-tool-tray-note">{i18n('chat.toolbarTrayStowed', 'The bar is too narrow for these, so they wait here')}</div>
-                    <div className="compact-tool-tray-grid">{stowedIds.map(id => renderTrayCell(id, true))}</div>
+                    <div className="compact-tool-tray-grid">{filteredStowedIds.map(id => renderTrayCell(id, true))}</div>
                   </>
                 ) : null}
                 {builtinCandidates.length > 0 ? (
@@ -1229,7 +1240,7 @@ export default function CompactToolHangers({
                     <div className="compact-tool-tray-grid">{pluginCandidates.map(id => renderTrayCell(id, false))}</div>
                   </>
                 ) : null}
-                {normalizedTrayQuery && filteredCandidates.length === 0 ? (
+                {normalizedTrayQuery && filteredStowedIds.length === 0 && filteredCandidates.length === 0 ? (
                   <div className="compact-tool-tray-note compact-tool-tray-no-match">
                     {i18n('chat.toolbarTrayNoMatch', 'No matching tools or plugins')}
                   </div>

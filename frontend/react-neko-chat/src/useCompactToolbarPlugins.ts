@@ -3,6 +3,8 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   enableNekoPowerMaster,
   fetchToolbarPlugins,
+  isPluginAttentionStatus,
+  isPluginRunningStatus,
   persistToolbarPluginOverrides,
   readStoredToolbarPluginOverrides,
   runToolbarPluginQuickAction,
@@ -175,6 +177,26 @@ export function useCompactToolbarPlugins({
         setNekopowerEnabled(response.nekopowerEnabled);
         setLoaded(true);
         lastFetchedAtRef.current = Date.now();
+        // 按新目录状态协调旧状态型提示（例如在控制台启动/修复后清除过期的未运行/需处理提示），保留有效执行结果
+        const statusById = new Map(response.plugins.map(item => [item.id, item.status]));
+        setFeedbackByPlugin((current) => {
+          let changed = false;
+          const next: Record<string, CompactPluginFeedback> = {};
+          for (const [id, fb] of Object.entries(current)) {
+            const latestStatus = statusById.get(id);
+            const staleNekoPower = fb.code === 'nekopower_disabled' && response.nekopowerEnabled;
+            const staleNotRunning = fb.code === 'plugin_not_running'
+              && latestStatus !== undefined && isPluginRunningStatus(latestStatus);
+            const staleAttention = fb.code === 'plugin_needs_attention'
+              && latestStatus !== undefined && !isPluginAttentionStatus(latestStatus);
+            if (staleNekoPower || staleNotRunning || staleAttention) {
+              changed = true;
+              continue;
+            }
+            next[id] = fb;
+          }
+          return changed ? next : current;
+        });
       }
     } finally {
       if (abortRef.current === controller) {
@@ -185,23 +207,28 @@ export function useCompactToolbarPlugins({
   }, [lanlanName]);
 
   const shouldLoad = enabled && (drawerOpen || hasPinnedPlugins);
+  const shouldLoadRef = useRef(shouldLoad);
+  shouldLoadRef.current = shouldLoad;
   useEffect(() => {
     if (!shouldLoad) return;
     void refreshPlugins({ force: editing });
   }, [drawerOpen, editing, refreshPlugins, shouldLoad]);
 
-  // 插件启停广播或语言切换（static/i18n-i18next.js 派发 localechange）时刷新投影列表
+  // 即使抽屉收起期间也要记录 localechange / 插件状态变更导致的缓存失效，重新打开时立刻按新语言刷新（关闭期间不发请求）
   useEffect(() => {
-    if (!shouldLoad) return undefined;
-    const handleRefresh = () => {
-      void refreshPlugins({ force: true });
+    if (!enabled) return undefined;
+    const handleInvalidate = () => {
+      lastFetchedAtRef.current = 0;
+      if (shouldLoadRef.current) {
+        void refreshPlugins({ force: true });
+      }
     };
     const events = ['neko:plugin-status-changed', 'localechange'];
-    events.forEach(name => window.addEventListener(name, handleRefresh));
+    events.forEach(name => window.addEventListener(name, handleInvalidate));
     return () => {
-      events.forEach(name => window.removeEventListener(name, handleRefresh));
+      events.forEach(name => window.removeEventListener(name, handleInvalidate));
     };
-  }, [refreshPlugins, shouldLoad]);
+  }, [enabled, refreshPlugins]);
 
   useEffect(() => () => {
     abortRef.current?.abort();
@@ -351,7 +378,7 @@ export function useCompactToolbarPlugins({
     }
   }, [lanlanName, refreshPlugins]);
 
-  const enableNekoPower = useCallback(async (): Promise<EnableNekoPowerResult> => {
+  const enableNekoPower = useCallback(async (pluginId?: string): Promise<EnableNekoPowerResult> => {
     if (enablingRef.current) {
       return { ok: false, statusCode: 409, errorCode: 'already_enabling', message: '' };
     }
@@ -368,6 +395,17 @@ export function useCompactToolbarPlugins({
           return next;
         });
         await refreshPlugins({ force: true });
+      } else if (pluginId) {
+        // 写入可见错误反馈，同时保持 nekopowerEnabled 为 false 以便按钮继续支持重试
+        setFeedbackByPlugin(current => ({
+          ...current,
+          [pluginId]: {
+            tone: 'error',
+            code: 'nekopower_disabled',
+            message: result.message || i18n('chat.toolbarPluginToggleFailed', 'Could not switch plugin state'),
+            timestamp: Date.now(),
+          },
+        }));
       }
       return result;
     } finally {

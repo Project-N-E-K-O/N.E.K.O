@@ -919,6 +919,8 @@ function CompactChatApp({
   const [compactToolPopoverId, setCompactToolPopoverId] = useState<'play' | 'watch' | CompactPluginToolbarItemId | null>(null);
   const [compactPluginPopoverView, setCompactPluginPopoverView] = useState<CompactPluginPopoverView>('quick');
   const [compactToolPopoverFromKeyboard, setCompactToolPopoverFromKeyboard] = useState(false);
+  // 界面意图代次：记录每次面板切换或圆钮操作，防止早先异步请求的错误覆盖用户之后新打开的面板
+  const compactPluginIntentSeqRef = useRef(0);
   const [compactExternalHint, setCompactExternalHint] = useState<CompactToolbarHint | null>(null);
   const compactExternalHintSeqRef = useRef(0);
   const pushCompactExternalHint = useCallback((text: string, warn = false) => {
@@ -3483,6 +3485,7 @@ function CompactChatApp({
   }, []);
 
   const closeCompactToolDrawer = useCallback(() => {
+    compactPluginIntentSeqRef.current += 1;
     setCompactToolPopoverId(null);
     setCompactToolbarEditing(false);
     // 引导临时补上的当场还回去：收起的动画照收起那一刻的样子播，马上又点开的看到的就是自己的那一串
@@ -4915,6 +4918,7 @@ function CompactChatApp({
     }
   };
   const openCompactPluginPanel = useCallback((pluginId: string) => {
+    compactPluginIntentSeqRef.current += 1;
     const ref = { page: 'plugin' as const, plugin: pluginId };
     if (onOpenPowerDetail) {
       onOpenPowerDetail(ref);
@@ -4932,6 +4936,7 @@ function CompactChatApp({
     view: CompactPluginPopoverView,
     fromKeyboard: boolean,
   ) => {
+    compactPluginIntentSeqRef.current += 1;
     const itemId = makeCompactPluginItemId(pluginId);
     setCompactToolbarEditing(false);
     setCompactToolPopoverFromKeyboard(fromKeyboard);
@@ -4944,6 +4949,9 @@ function CompactChatApp({
     entryId: string,
     options?: { openPopoverOnActionableError?: boolean },
   ) => {
+    const intentSeq = options?.openPopoverOnActionableError
+      ? ++compactPluginIntentSeqRef.current
+      : compactPluginIntentSeqRef.current;
     const { result, feedback } = await compactToolbarPlugins.runQuickAction(pluginId, entryId);
     if (!result.ok && options?.openPopoverOnActionableError) {
       if (
@@ -4951,8 +4959,10 @@ function CompactChatApp({
         || result.errorCode === 'plugin_not_running'
         || result.errorCode === 'plugin_needs_attention'
       ) {
-        openCompactPluginPopover(pluginId, 'quick', false);
-        return;
+        if (compactPluginIntentSeqRef.current === intentSeq) {
+          openCompactPluginPopover(pluginId, 'quick', false);
+          return;
+        }
       }
     }
     if (options?.openPopoverOnActionableError) {
@@ -4965,14 +4975,19 @@ function CompactChatApp({
     nextEnabled: boolean,
     options?: { openPopoverOnActionableError?: boolean; pluginName?: string },
   ) => {
+    const intentSeq = options?.openPopoverOnActionableError
+      ? ++compactPluginIntentSeqRef.current
+      : compactPluginIntentSeqRef.current;
     const { result, feedback } = await compactToolbarPlugins.togglePlugin(pluginId, nextEnabled);
     if (!result.ok && options?.openPopoverOnActionableError) {
       if (
         result.errorCode === 'nekopower_disabled'
         || result.errorCode === 'plugin_needs_attention'
       ) {
-        openCompactPluginPopover(pluginId, 'quick', false);
-        return;
+        if (compactPluginIntentSeqRef.current === intentSeq) {
+          openCompactPluginPopover(pluginId, 'quick', false);
+          return;
+        }
       }
     }
     if (options?.openPopoverOnActionableError) {
@@ -5056,6 +5071,7 @@ function CompactChatApp({
       disabled: composerDisabled || compactToolbarGuideActive,
       onActivate: (event) => {
         if (composerDisabled || compactToolbarGuideActive) return;
+        compactPluginIntentSeqRef.current += 1;
         setCompactToolbarEditing(false);
         setCompactToolPopoverFromKeyboard(event.detail === 0);
         setCompactToolPopoverId(current => (current === 'play' ? null : 'play'));
@@ -5071,6 +5087,7 @@ function CompactChatApp({
       disabled: composerDisabled || compactToolbarGuideActive,
       onActivate: (event) => {
         if (composerDisabled || compactToolbarGuideActive) return;
+        compactPluginIntentSeqRef.current += 1;
         setCompactToolbarEditing(false);
         setCompactToolPopoverFromKeyboard(event.detail === 0);
         setCompactToolPopoverId(current => (current === 'watch' ? null : 'watch'));
@@ -5115,6 +5132,7 @@ function CompactChatApp({
         onActivate: (event) => {
           if (composerDisabled || compactToolbarGuideActive) return;
           if (resolved.kind === 'quick_actions') {
+            compactPluginIntentSeqRef.current += 1;
             setCompactToolbarEditing(false);
             setCompactToolPopoverFromKeyboard(event.detail === 0);
             if (compactToolPopoverId === itemId && compactPluginPopoverView === 'quick') {
@@ -5148,9 +5166,9 @@ function CompactChatApp({
           event.preventDefault();
           openCompactPluginPopover(plugin.id, 'mode', false);
         },
-        onConfigureMode: () => {
+        onConfigureMode: (fromKeyboard) => {
           if (composerDisabled || compactToolbarGuideActive) return;
-          openCompactPluginPopover(plugin.id, 'mode', false);
+          openCompactPluginPopover(plugin.id, 'mode', fromKeyboard);
         },
       };
     }),
@@ -5167,7 +5185,10 @@ function CompactChatApp({
     changeCompactToolbar(nextIds);
   };
   const handleCompactToolbarEditingChange = (nextEditing: boolean) => {
-    if (nextEditing) setCompactToolPopoverId(null);
+    if (nextEditing) {
+      compactPluginIntentSeqRef.current += 1;
+      setCompactToolPopoverId(null);
+    }
     setCompactToolbarEditing(nextEditing);
     if (!nextEditing) return;
     // 整理时文字那一行换成提示：手上的道具放下，光标离开打字框，展开着的她的全文收回
@@ -5516,7 +5537,7 @@ function CompactChatApp({
             }}
             onOpenPanel={openCompactPluginPanel}
             onEnableNekoPower={() => {
-              void compactToolbarPlugins.enableNekoPower();
+              void compactToolbarPlugins.enableNekoPower(plugin.id);
             }}
             onSelectOverride={compactToolbarPlugins.setOverride}
           />
@@ -5540,7 +5561,10 @@ function CompactChatApp({
       onIdsChange={handleCompactToolbarChange}
       onEditingChange={handleCompactToolbarEditingChange}
       popover={compactToolPopoverSpec}
-      onPopoverClose={() => setCompactToolPopoverId(null)}
+      onPopoverClose={() => {
+        compactPluginIntentSeqRef.current += 1;
+        setCompactToolPopoverId(null);
+      }}
       externalHint={compactExternalHint}
       onManageProps={(rect) => {
         setAvatarToolManagerAnchorRect({
