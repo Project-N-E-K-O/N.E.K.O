@@ -506,6 +506,65 @@ def test_store_manifest_isolates_corrupted_numeric_fields_and_sweeps_orphans(tmp
     assert surviving_file.exists()
 
 
+def test_read_sticker_file_tolerates_unrelated_missing_file_and_rollback_retains_pending_cleanup(
+    tmp_path, monkeypatch
+):
+    import json
+
+    cm = _make_config_manager(tmp_path)
+    store = UserStickerStore(cm)
+    a = store.create_sticker(prepare_sticker_upload(_make_png()), label="贴纸A", description="A")
+    b = store.create_sticker(prepare_sticker_upload(_make_png()), label="贴纸B", description="B")
+
+    # Delete A's image file behind the store's back: read_sticker_file(B) must still succeed!
+    file_a = cm.user_stickers_dir / "files" / f"{a['id']}.png"
+    file_a.unlink()
+    data_b, mime_b, _ = store.read_sticker_file(b["id"])
+    assert mime_b == "image/png"
+    assert len(data_b) > 0
+
+    # Restore clean single-item manifest with an existing locked pendingCleanup entry P.
+    manifest_path = cm.user_stickers_dir / "manifest.json"
+    raw = json.loads(manifest_path.read_text(encoding="utf-8"))
+    raw["items"].pop(a["id"], None)
+    old_p = cm.user_stickers_dir / "files" / "sticker-00000000-0000-4000-8000-000000000001.png"
+    old_p.write_bytes(b"old-p")
+    raw["pendingCleanup"] = [old_p.name]
+    manifest_path.write_text(json.dumps(raw), encoding="utf-8")
+
+    # During create_sticker: initial sweep fails to unlink old_p; write-ahead succeeds;
+    # final commit fails; rollback fails to unlink new target N while old_p CAN now be unlinked.
+    # N MUST remain in pendingCleanup when rollback persists the trimmed list!
+    orig_unlink = Path.unlink
+    orig_write = store._write_manifest_locked
+    state = {"writes": 0, "p_locked": True}
+
+    def _controlled_write(m):
+        state["writes"] += 1
+        if state["writes"] == 2:
+            # Final commit fails; simultaneously unlock old_p so rollback sweep sees swept_changed=True.
+            state["p_locked"] = False
+            raise OSError("simulated final commit failure")
+        return orig_write(m)
+
+    def _controlled_unlink(self, *args, **kwargs):
+        if self == old_p and state["p_locked"]:
+            raise OSError("p locked initially")
+        if self != old_p and self.parent == cm.user_stickers_dir / "files":
+            raise OSError("new target N locked during rollback")
+        return orig_unlink(self, *args, **kwargs)
+
+    monkeypatch.setattr(store, "_write_manifest_locked", _controlled_write)
+    monkeypatch.setattr(Path, "unlink", _controlled_unlink)
+
+    with pytest.raises(OSError, match="simulated final commit failure"):
+        store.create_sticker(prepare_sticker_upload(_make_png()), label="新图N", description="N")
+
+    after = json.loads(manifest_path.read_text(encoding="utf-8"))
+    assert old_p.name not in after["pendingCleanup"]
+    assert any(name.endswith(".png") and name != f"{b['id']}.png" for name in after["pendingCleanup"])
+
+
 def test_user_stickers_preserved_in_legacy_runtime_inventory_not_cloudsave(tmp_path):
     from utils.cloudsave_runtime._shared import LEGACY_RUNTIME_DIR_NAMES, MANAGED_CLOUDSAVE_PREFIXES
     from utils.cloudsave_runtime.legacy_migration import (

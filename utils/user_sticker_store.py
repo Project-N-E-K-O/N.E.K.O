@@ -800,6 +800,12 @@ class UserStickerStore:
             except Exception:
                 custom_items.pop(sticker_id, None)
                 manifest["order"] = [sid for sid in manifest["order"] if sid != sticker_id]
+                # Restore write-ahead staged_names before sweeping so a failed final commit
+                # cannot drop an unlinked-failed file from pendingCleanup when another entry sweeps.
+                rollback_pending = manifest.setdefault("pendingCleanup", [])
+                for staged_name in staged_names:
+                    if staged_name not in rollback_pending:
+                        rollback_pending.append(staged_name)
                 for cleanup in (tmp_path, target_path):
                     try:
                         if cleanup.exists():
@@ -810,7 +816,7 @@ class UserStickerStore:
                             cleanup,
                             type(cleanup_exc).__name__,
                         )
-                # Best-effort trim pendingCleanup if both files were unlinked cleanly;
+                # Best-effort trim pendingCleanup if files were unlinked cleanly;
                 # if this write fails, the write-ahead entries stay durable for later sweep.
                 _, swept_changed = self._sweep_pending_cleanup_locked(manifest)
                 if swept_changed:
@@ -949,7 +955,7 @@ class UserStickerStore:
             raise UserStickerStoreError("sticker_not_found", "Sticker not found", status_code=404)
 
         with _STORE_LOCK:
-            manifest = self._read_manifest_locked(allow_fallback=False)
+            manifest = self._read_manifest_locked()
             rec = manifest["items"].get(sticker_id)
             if rec is None:
                 raise UserStickerStoreError("sticker_not_found", "Sticker not found", status_code=404)
