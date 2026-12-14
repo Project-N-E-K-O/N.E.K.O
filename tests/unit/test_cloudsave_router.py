@@ -1840,7 +1840,7 @@ async def test_cancelled_upload_finishes_worker_before_propagating_cancel():
     with patch.object(
         cloudsave_router_module,
         "get_config_manager",
-        return_value=object(),
+        return_value=SimpleNamespace(cloudsave_dir="cancelled-upload"),
     ), patch.object(
         cloudsave_router_module,
         "is_cloudsave_provider_available",

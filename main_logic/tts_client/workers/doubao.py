@@ -21,6 +21,7 @@ from functools import partial
 import numpy as np
 import soxr
 
+from utils.core_config_secrets import normalize_usable_tts_api_key
 from utils.doubao_tts import (
     DOUBAO_TTS_DEFAULT_BASE_URL,
     DOUBAO_TTS_DEFAULT_CONTEXT_TEXTS,
@@ -150,9 +151,7 @@ def _doubao_resolve(ctx):
     except Exception:
         raw = {}
     vm = ctx.voice_meta or {}
-    api_key = (ctx.cm.get_tts_api_key("doubao_tts") or "").strip()
-    if "***" in api_key:
-        api_key = ""
+    api_key = normalize_usable_tts_api_key(ctx.cm.get_tts_api_key("doubao_tts"))
     if not api_key:
         logger.warning("豆包 TTS 已选中但 API Key 缺失，改用 dummy TTS worker")
         return dummy_tts_worker, None, None

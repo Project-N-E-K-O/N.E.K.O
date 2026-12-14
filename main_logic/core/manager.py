@@ -198,7 +198,7 @@ class LLMSessionManager(
         self.core_api_type = realtime_config.get('api_type', '') or self._config_manager.get_core_config().get('CORE_API_TYPE', '')
         self.memory_server_port = MEMORY_SERVER_PORT
         self.audio_api_key = self._config_manager.get_core_config()['AUDIO_API_KEY']  # For CosyVoice custom voices.
-        self._apply_voice_id_for_route()
+        self._apply_voice_id_for_route(self.settings_voice_over_default(self._get_voice_id()))
         # Note: start_session resets use_tts according to input_mode.
         self.use_tts = False
         self.generation_config = {}  # Currently unused for Qwen.

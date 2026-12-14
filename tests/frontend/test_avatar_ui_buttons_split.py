@@ -1148,6 +1148,28 @@ def _point_at_return_cat(page: Page) -> tuple[float, float]:
     return x, y
 
 
+def test_window_top_cat_can_retry_drag_after_a_cancelled_press(playground_lifecycle_page: Page):
+    page = playground_lifecycle_page
+    page.add_script_tag(path=str(AVATAR_UI_BUTTONS_DIR / "edge-peek-controller.js"))
+    page.evaluate("""() => {
+        window.edgePeekLockEnabled = true;
+        container.setAttribute('data-neko-goodbye-idle-appearance', 'cat');
+        cat.classList.add('is-cat1-desktop-window-top-edge-active');
+        window.NekoEdgePeekController.begin({button: cat, container, mode: 'top-edge', phase: 'peeking', edge: 'top'});
+    }""")
+    x, y = _point_at_return_cat(page)
+    page.mouse.down()
+    assert page.evaluate("container.getAttribute('data-dragging')") == "pending"
+    page.evaluate("window.dispatchEvent(new Event('blur'))")
+    page.mouse.up()
+
+    assert page.evaluate("container.getAttribute('data-dragging')") == "false"
+    page.mouse.down()
+    page.mouse.move(x + 24, y + 14)
+    assert page.evaluate("container.getAttribute('data-dragging')") == "true"
+    page.mouse.up()
+
+
 @pytest.mark.parametrize("tier", ("cat1", "cat2", "cat3"))
 def test_playground_cat_gesture_uses_axis_threshold_and_shared_semantics(
     playground_gesture_page: Page, tier: str

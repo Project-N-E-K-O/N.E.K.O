@@ -56,6 +56,7 @@ def _manager(monkeypatch):
     )
     mgr._enqueue_voice_migration_notice = MagicMock()
     mgr._apply_voice_id_for_route = MagicMock()
+    mgr._get_voice_id = MagicMock(return_value="")
     mgr._resolve_session_use_tts = MagicMock(return_value=False)
     mgr._register_builtin_tools = MagicMock()
     mgr.tool_registry = SimpleNamespace(all=lambda: [])

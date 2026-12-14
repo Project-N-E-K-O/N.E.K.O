@@ -220,7 +220,7 @@
                         <!-- 收着还是开着，api_key_settings.js 看的是这里内联的 display，不要换成 hidden 或类名 -->
                         <div id="key-book-options" style="display: none;">
                             <p class="ai-note">
-                                <span data-i18n="api.keyBookDescription">统一管理所有 API Key。语音模型供应商和通用模型供应商切换服务商时，会自动从这里读取 Key；在这两处输入的 Key 也会自动写回这里。</span>
+                                <span data-i18n="api.keyBookDescription">统一管理所有 API Key。语音模型供应商和通用模型供应商切换服务商时，会自动从这里读取并写回 Key；云端声音克隆与音色导入服务的 API Key 也统一保存在这里。</span>
                             </p>
                             <div id="key-book-inputs">
                                 <!-- 由 JS renderKeyBook() 填充 -->
@@ -513,6 +513,10 @@
                                         <span class="toggle-icon">▼</span>
                                     </button>
                                     <div id="tts-model-content" class="model-content">
+                                        <div id="tts-clone-providers-hint" class="ai-note tts-clone-providers-hint">
+                                            <span id="tts-clone-providers-hint-text" data-i18n="api.ttsCloneProvidersHintMainland">云端声音克隆与音色导入服务商（阿里百炼 CosyVoice、MiniMax、豆包语音、智谱）无需在此处配置，请在「API 管理簿」中填写对应 API Key，并在「音色注册」页面管理音色。</span>
+                                            <button type="button" id="tts-clone-providers-keybook-btn" class="nk-btn nk-btn--secondary nk-btn--sm" onclick="expandAndScrollToKeyBook()" data-i18n="api.ttsCloneProvidersOpenKeyBook">前往 API 管理簿</button>
+                                        </div>
                                         <div class="field-row">
                                             <label for="ttsModelProvider" data-i18n="api.providerLabel">服务商</label>
                                             <select id="ttsModelProvider" class="api-provider-select">

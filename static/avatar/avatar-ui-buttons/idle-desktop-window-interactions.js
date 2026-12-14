@@ -208,6 +208,12 @@
         rearmOnNextFact = true;
     }
 
+    function releaseCat(button) {
+        if (cancel(button, { reason: 'return-ball-edge-pull', restoreArt: false })) {
+            completePresentation(MANUAL_MOVE_COOLDOWN_MS);
+        }
+    }
+
     function handleManualMove(event) {
         const detail = event && event.detail;
         if (!detail) return;
@@ -275,6 +281,7 @@
         cancel: cancel,
         canStart: canStart,
         completePresentation: completePresentation,
+        releaseCat: releaseCat,
         isActive(button) {
             return !!getActiveRunner(button);
         },

@@ -899,6 +899,10 @@ def test_startup_warmup_runs_after_runtime_config_is_finalized():
                     '_sync_memory_server_after_startup_import',
                     '_disable_main_storage_limited_mode'):
             seen.setdefault(name, call.lineno)
+        # asyncio.to_thread(initialize_steamworks) names it as an argument.
+        for arg in call.args:
+            if getattr(arg, 'id', None) == 'initialize_steamworks':
+                seen.setdefault(arg.id, call.lineno)
 
     assert 'awarmup_region_check' in seen, 'GeoIP 预热必须在本函数内执行'
     for anchor, what in (('_sync_memory_server_after_startup_import', 'Cloud Save 导入'),

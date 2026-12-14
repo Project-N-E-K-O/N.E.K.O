@@ -206,6 +206,9 @@ body:is([data-ai-view="home"], [data-ai-view="plans"]):not([data-ai-dirty="true"
 }
 .ai-note strong { font-weight: 500; color: var(--nk-ink); }
 .ai-note--warn { background: var(--nk-warn-soft); }
+.tts-clone-providers-hint { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px 16px; }
+.tts-clone-providers-hint > span { flex: 1 1 260px; min-width: 0; }
+.tts-clone-providers-hint > .nk-btn { flex: none; }
 
 /* 「其余两样」那一块：一行一个 */
 .ai-misc { display: grid; gap: 14px; }

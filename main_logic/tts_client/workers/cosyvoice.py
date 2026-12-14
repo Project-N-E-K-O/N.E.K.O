@@ -14,13 +14,16 @@
 
 """Aliyun CosyVoice (hosted) TTS worker."""
 
+from functools import partial
 import threading
 import time
 
 from utils.config_manager import get_config_manager
+from utils.core_config_secrets import normalize_usable_tts_api_key
 from utils.dashscope_region import (
     DASHSCOPE_GLOBAL_LOCK,
     configure_dashscope_sdk_urls,
+    dashscope_region_from_base,
     prefer_dashscope_websocket_ipv4,
 )
 
@@ -43,15 +46,25 @@ def _get_enrolled_model(voice_meta):
     return voice_meta.get('design_model') or voice_meta.get('clone_model')
 
 
-def cosyvoice_vc_tts_worker(request_queue, response_queue, audio_api_key, voice_id):
+def cosyvoice_vc_tts_worker(
+    request_queue,
+    response_queue,
+    audio_api_key,
+    voice_id,
+    base_url=None,
+    voice_provider=None,
+):
     """
     TTS multiprocess worker function for Aliyun CosyVoice TTS
-    
+
     Args:
         request_queue: multiprocess request queue receiving (speech_id, text) tuples
         response_queue: multiprocess response queue sending audio data (also used for the ready signal)
         audio_api_key: API key
         voice_id: voice ID
+        base_url: optional DashScope base URL override bound at dispatch time
+        voice_provider: optional fallback CosyVoice provider (e.g. ``cosyvoice_intl``)
+            used for default model selection when voice metadata has no explicit provider
     """
     import dashscope
     from dashscope.audio.tts_v2 import ResultCallback, SpeechSynthesizer, AudioFormat
@@ -61,10 +74,11 @@ def cosyvoice_vc_tts_worker(request_queue, response_queue, audio_api_key, voice_
     # imports worker modules.
     from main_logic.tts_client import _get_voice_meta
 
-    # Read registration model/region URL from voice metadata, falling back to global config if missing.
+    # Read registration model/region URL from voice metadata, falling back to dispatch-bound
+    # provider/URL or global config if missing.
     _voice_meta = _get_voice_meta(voice_id)
     _enrolled_model = _get_enrolled_model(_voice_meta)
-    _voice_provider = _voice_meta.get('provider') if _voice_meta else None
+    _voice_provider = (_voice_meta.get('provider') if _voice_meta else None) or voice_provider
 
     # dashscope.api_key and dashscope.base_*_api_url are module globals; /voice_preview
     # (characters_router.py) and cloning (utils/voice_clone.py) also mutate them in-process.
@@ -73,8 +87,22 @@ def cosyvoice_vc_tts_worker(request_queue, response_queue, audio_api_key, voice_
     # usage mixes. Resolve region URLs at startup and capture in closures; each
     # _create_synthesizer restores module globals.
     try:
-        _tts_api_config = get_config_manager().get_model_api_config('tts_custom')
-        _dashscope_base_url = (_voice_meta or {}).get('dashscope_base_url') or _tts_api_config.get('base_url', '')
+        _meta_base_url = str((_voice_meta or {}).get('dashscope_base_url') or '').strip()
+        _bound_base_url = str(base_url or '').strip()
+        if dashscope_region_from_base(_meta_base_url, require_https=True):
+            _dashscope_base_url = _meta_base_url
+        elif dashscope_region_from_base(_bound_base_url, require_https=True):
+            _dashscope_base_url = _bound_base_url
+        else:
+            _tts_api_config = get_config_manager().get_model_api_config('tts_custom') or {}
+            _candidate_url = str(_tts_api_config.get('base_url') or '').strip()
+            # Never inherit a plaintext http:// or ws:// DashScope slot URL, which would
+            # downgrade DashScope SDK WebSockets to cleartext ws:// and leak Key Book keys.
+            _dashscope_base_url = (
+                _candidate_url
+                if dashscope_region_from_base(_candidate_url, require_https=True)
+                else ""
+            )
     except Exception as e:
         logger.warning("DashScope TTS 地域 URL 读取失败，回退到默认地域: %s", e, exc_info=True)
         _dashscope_base_url = ""
@@ -752,23 +780,82 @@ def cosyvoice_vc_tts_worker(request_queue, response_queue, audio_api_key, voice_
             pass
         synthesizer = None
 
+def select_cosyvoice_worker(
+    selected_region: str,
+    runtime_url: str,
+    tts_custom_url: str = "",
+    *,
+    worker_fn=cosyvoice_vc_tts_worker,
+    voice_provider: str | None = None,
+):
+    """Bind a verified TLS runtime_url and regional voice_provider when needed.
+
+    Plaintext ``http://`` / ``ws://`` DashScope URLs in ``tts_custom`` must
+    never let ``cosyvoice_vc_tts_worker`` downgrade to cleartext ``ws://`` and
+    send Key Book credentials over an unencrypted connection. Binding
+    ``voice_provider='cosyvoice_intl'`` for international fallback ensures
+    unmetadated voices select the international default CosyVoice model
+    instead of the domestic default.
+    """
+    normalized_runtime_url = str(runtime_url or "").strip()
+    tts_custom_region = dashscope_region_from_base(tts_custom_url)
+    tts_custom_tls_region = dashscope_region_from_base(
+        tts_custom_url, require_https=True,
+    )
+    bound_kwargs = {}
+    if (
+        normalized_runtime_url
+        and dashscope_region_from_base(normalized_runtime_url, require_https=True) == selected_region
+        and (
+            selected_region == "intl"
+            or (tts_custom_region and tts_custom_tls_region != selected_region)
+        )
+    ):
+        bound_kwargs["base_url"] = normalized_runtime_url
+    if selected_region == "intl":
+        bound_kwargs["voice_provider"] = voice_provider or "cosyvoice_intl"
+    elif bound_kwargs and voice_provider:
+        bound_kwargs["voice_provider"] = voice_provider
+    if bound_kwargs:
+        return partial(worker_fn, **bound_kwargs)
+    return worker_fn
+
+
 def _cosyvoice_clone_is_selected(ctx) -> bool:
     vm = ctx.voice_meta
     return bool(vm and vm.get('provider') in ('cosyvoice', 'cosyvoice_intl'))
+
 
 def _cosyvoice_clone_resolve(ctx):
     vm = ctx.voice_meta or {}
     provider = vm.get('provider') or 'cosyvoice'
     runtime = ctx.cm.get_cosyvoice_clone_runtime(provider)
-    runtime_key = (runtime.get('api_key') or '').strip()
-    # provider=='cosyvoice_intl' requires international keys/endpoints. Returning None here would let
-    # tts_client.resolve_tts_api_key fall back to tts_custom's domestic key (when allows_default_key_fallback
-    # is True), causing 401 on every international utterance, harder to diagnose than dummy silence.
-    if provider == 'cosyvoice_intl' and not runtime_key:
+    runtime_key = normalize_usable_tts_api_key(runtime.get('api_key') if hasattr(runtime, 'get') else None)
+    # Both domestic cosyvoice and cosyvoice_intl require their own DashScope key.
+    # Fail closed to dummy_tts_worker when unset (matching doubao_tts, glm_tts, and minimax)
+    # so another provider's credentials are never sent to DashScope endpoints.
+    if not runtime_key:
         logger.warning(
-            "阿里国际版 CosyVoice 克隆音色 %s 选中，但 intl key 缺失，"
-            "改用 dummy TTS worker 避免用错凭证打 intl 端点", ctx.voice_id)
+            "阿里 CosyVoice 克隆音色 %s (provider=%s) 已选中但 API Key 缺失，"
+            "改用 dummy TTS worker 避免用错凭证打 DashScope 端点",
+            ctx.voice_id, provider,
+        )
         return dummy_tts_worker, None, None
+    runtime_url = str(runtime.get('base_url') or '').strip() if hasattr(runtime, 'get') else ''
+    selected_region = 'intl' if provider == 'cosyvoice_intl' else 'domestic'
+    tts_custom_url = ''
+    try:
+        tts_custom_cfg = ctx.cm.get_model_api_config('tts_custom') or {}
+        if isinstance(tts_custom_cfg, dict):
+            tts_custom_url = str(tts_custom_cfg.get('base_url') or '').strip()
+    except Exception:
+        tts_custom_url = ''
+    worker = select_cosyvoice_worker(
+        selected_region,
+        runtime_url,
+        tts_custom_url,
+        voice_provider=provider,
+    )
     logger.info("检测到阿里 CosyVoice 克隆音色: %s (provider=%s)，使用 CosyVoice TTS Worker",
                 ctx.voice_id, provider)
-    return cosyvoice_vc_tts_worker, (runtime_key or None), 'cosyvoice'
+    return worker, runtime_key, 'cosyvoice'

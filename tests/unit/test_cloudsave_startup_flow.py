@@ -1333,6 +1333,32 @@ def test_wait_for_servers_treats_main_server_exit_as_storage_restart_during_star
 
 
 @pytest.mark.unit
+@pytest.mark.parametrize("alive_polls", [0, 2])
+def test_wait_for_servers_reports_child_exit_even_if_its_port_answers(monkeypatch, alive_polls):
+    """A dead child must not wait out the whole timeout, at any point of the startup."""
+    from launcher_core import runtime as launcher
+
+    polls = iter([True] * alive_polls)
+    process = SimpleNamespace(exitcode=3, is_alive=lambda: next(polls, False))
+    failures = []
+    monkeypatch.setattr(
+        launcher,
+        "SERVERS",
+        [{"name": "Main Server", "module": "main_server", "port": 43111, "process": process,
+          "ready_event": SimpleNamespace(is_set=lambda: False, wait=lambda timeout=None: False)}],
+        raising=False,
+    )
+    monkeypatch.setattr(launcher, "check_port", lambda _port: True)
+    monkeypatch.setattr(launcher, "_refresh_running_descendants", lambda: None)
+    monkeypatch.setattr(launcher, "_is_pending_storage_restart_request", lambda: False)
+    monkeypatch.setattr(launcher, "show_spinner", lambda *_args: None)
+    monkeypatch.setattr(launcher, "report_startup_failure", lambda message, show_dialog=True: failures.append(message))
+
+    assert launcher.wait_for_servers(timeout=10) is False
+    assert failures == ["Startup failed: Main Server exited early (exitcode=3)"]
+
+
+@pytest.mark.unit
 def test_launcher_main_schedules_restart_for_storage_restart_requested_during_startup(monkeypatch):
     from launcher_core import runtime as launcher
 

@@ -2680,18 +2680,11 @@ async def _init_character_resources(
             # Recreating session_manager would disrupt the running session.
             try:
                 old_mgr = rs.session_manager
-                # A live call and its replacement connection share the base version captured at startup.
-                if getattr(old_mgr, "_session_prompt_version", None) == get_reserved(lanlan_basic_config[k], "default_prompt_version"):
-                    old_mgr.lanlan_prompt = (
-                        lanlan_prompt[k]
-                        .replace("{LANLAN_NAME}", k)
-                        .replace("{MASTER_NAME}", master_name)
-                    )
                 # Read module-global lanlan_basic_config directly to avoid repeated load + deepcopy.
                 # read_legacy_voice_id accepts both flat strings and structured voice objects (lazy migration).
                 from utils.voice_config import read_legacy_voice_id
 
-                old_mgr.voice_id = read_legacy_voice_id(
+                card_voice_id = read_legacy_voice_id(
                     get_reserved(
                         lanlan_basic_config[k],
                         "voice_id",
@@ -2699,6 +2692,17 @@ async def _init_character_resources(
                         legacy_keys=("voice_id",),
                     )
                 )
+                # As at session start: a default free voice must not come back over the voice
+                # picked in the settings.
+                voice_id = await old_mgr.asettings_voice_over_default(card_voice_id) or card_voice_id
+                # A live call and its replacement connection share the base version captured at startup.
+                if getattr(old_mgr, "_session_prompt_version", None) == get_reserved(lanlan_basic_config[k], "default_prompt_version"):
+                    old_mgr.lanlan_prompt = (
+                        lanlan_prompt[k]
+                        .replace("{LANLAN_NAME}", k)
+                        .replace("{MASTER_NAME}", master_name)
+                    )
+                old_mgr.voice_id = voice_id
                 logger.info(f"{k} 有活跃session，只更新配置，不重新创建session_manager")
             except Exception as e:
                 logger.error(f"更新 {k} 的活跃session配置失败: {e}", exc_info=True)

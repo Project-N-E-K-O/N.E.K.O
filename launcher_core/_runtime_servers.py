@@ -6,7 +6,10 @@ import signal
 from datetime import datetime
 from multiprocessing.synchronize import Event
 
-MERGED_SERVER_READY_TIMEOUT = 30.0
+# A crashed server is noticed at once, so this only bounds a slow start: right
+# after a Windows boot, disk and network are busy and 30s was not enough. Keep it
+# below the desktop shell's 300s limit for a backend process that is still alive.
+MERGED_SERVER_READY_TIMEOUT = 180.0
 MERGED_SERVER_READY_POLL_INTERVAL = 0.25
 
 

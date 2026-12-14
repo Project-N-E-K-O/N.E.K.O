@@ -242,8 +242,8 @@ def _api_key_page_api(*, own_key: bool = False, custom: bool = False, key_missin
         "assist_model_defaults": {},
         "tts_providers": [
             tts("gptsovits", tts_dropdown_only=True, editable_endpoint=True, default_url="http://127.0.0.1:9881"),
-            tts("custom", editable_endpoint=True),
-            tts("cosyvoice", default_model="cosyvoice-v3-flash", probe_kind="ws_handshake"),
+            tts("custom", editable_endpoint=True, tts_config_visible=False),
+            tts("cosyvoice", default_model="cosyvoice-v3-flash", probe_kind="ws_handshake", tts_config_visible=False),
         ],
         "asr_slot_vendors": [
             {"key": "qwen", "protocol": "openai", "default_url": "https://dashscope.aliyuncs.com/compatible-mode/v1",

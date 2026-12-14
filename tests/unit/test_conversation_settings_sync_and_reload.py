@@ -502,7 +502,8 @@ async def test_active_manager_refresh_preserves_call_persona_after_switch(monkey
                                  {name: {"_reserved": {"default_prompt_version": at_start}}}, None, {name: opening}, None, None, None)))
     manager = MagicMock(is_active=True, is_starting=False, _reload_pending=False, lanlan_prompt=opening, voice_id="old",
                         lanlan_name=name, _config_manager=config, _cleanup_pending_session_resources=AsyncMock(),
-                        _reset_preparation_state=AsyncMock(), send_session_preparing=AsyncMock())
+                        _reset_preparation_state=AsyncMock(), send_session_preparing=AsyncMock(),
+                        asettings_voice_over_default=AsyncMock(return_value=""))
     monkeypatch.setattr(lifecycle, "ensure_default_yui_voice_for_free_api", AsyncMock())
     await lifecycle.LifecycleMixin._start_session_prepare_runtime(manager, None, "audio", False, 0.0)
     # Prewarming a replacement reads the new config before the model settings are saved.
