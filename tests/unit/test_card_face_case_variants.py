@@ -512,3 +512,84 @@ def test_workshop_preview_refresh_renames_case_variant_face(tmp_path):
     assert workshop_router._ensure_workshop_card_face_from_preview(config_mgr, "Yui", str(preview), {}) is True
     assert _files(faces) == ["Yui.json", "Yui.png"]
     assert workshop_router._has_workshop_card_face_marker(faces / "Yui.png")
+
+
+class _FakeUpload:
+    def __init__(self, filename: str, payload: bytes):
+        self.filename = filename
+        self._buf = payload
+        self._pos = 0
+
+    async def read(self, size: int = -1) -> bytes:
+        if size is None or size < 0:
+            size = len(self._buf) - self._pos
+        chunk = self._buf[self._pos:self._pos + size]
+        self._pos += len(chunk)
+        return chunk
+
+
+def _nekocfg(name: str) -> bytes:
+    key = b"NEKOCHARA2024"
+    data = json.dumps({"档案名": name, "昵称": name}, ensure_ascii=False).encode("utf-8")
+    return bytes(data[i] ^ key[i % len(key)] for i in range(len(data)))
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("own_face", [False, True], ids=["case-variant-only", "exact-face-present"])
+def test_import_saves_carrier_png_over_case_variant_but_keeps_exact_face(stage, own_face):
+    from PIL import Image
+
+    cm, cards, faces = stage.cm, stage.cards, stage.faces
+    _only_characters(cm, "Keep")
+    (faces / "YUI.png").write_bytes(b"stale")
+    (faces / "YUI.json").write_text(json.dumps({"author": "stale"}), encoding="utf-8")
+    if own_face:
+        (faces / "Yui.png").write_bytes(b"own")
+    carrier = io.BytesIO()
+    Image.new("RGB", (8, 8), color="blue").save(carrier, format="PNG")
+
+    with (
+        patch.object(cards, "get_initialize_character_data", return_value=None),
+        patch.object(cards, "_mark_new_character_greeting_pending_safe", new=AsyncMock(return_value=(True, None))),
+        patch.object(cards, "notify_memory_server_reload", new=AsyncMock(return_value=True)),
+    ):
+        response = asyncio.run(cards.import_character_card(
+            zip_file=_FakeUpload("card.nekocfg", _nekocfg("Yui")),
+            card_image=_FakeUpload("Yui.png", carrier.getvalue()),
+        ))
+    assert _status(response) == 200 and _body(response)["success"] is True, _body(response)
+
+    assert json.loads((faces / "Yui.json").read_text(encoding="utf-8"))["origin"] == "imported"
+    if own_face:
+        assert (faces / "Yui.png").read_bytes() == b"own"
+        # The case variant is not Yui's file while Yui has its own; it stays untouched.
+        assert _files(faces) == ["YUI.png", "Yui.json", "Yui.png"]
+    else:
+        assert (faces / "Yui.png").read_bytes().startswith(b"\x89PNG")
+        assert _files(faces) == ["Yui.json", "Yui.png"]
+
+
+@pytest.mark.unit
+def test_workshop_meta_check_does_not_rename_when_nothing_is_written(tmp_path):
+    from main_routers import workshop_router
+
+    config_mgr = _WorkshopConfigManager(tmp_path, ["Yui"])
+    faces = config_mgr.card_faces_dir
+    faces.mkdir(parents=True)
+    (faces / "YUI.png").write_bytes(b"not-a-workshop-face")
+
+    assert workshop_router._ensure_workshop_card_face_meta(config_mgr, "Yui", {}) is False
+    assert _files(faces) == ["YUI.png"]
+
+
+@pytest.mark.unit
+def test_hidden_temporary_files_are_not_listed_as_orphans(stage, caplog):
+    cm, cards, faces = stage.cm, stage.cards, stage.faces
+    _only_characters(cm, "Yui")
+    (faces / "Yui.png").write_bytes(b"face")
+    (faces / ".neko_rename_0123_YUI.png").write_bytes(b"tmp")
+
+    with caplog.at_level(logging.INFO):
+        listed = _body(asyncio.run(cards.list_card_faces()))
+    assert listed["names"] == ["Yui"]
+    assert "孤儿卡面文件" not in caplog.text

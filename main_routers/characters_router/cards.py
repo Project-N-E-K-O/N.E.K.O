@@ -1380,8 +1380,9 @@ async def import_character_card(
             # Write card-face metadata sidecar with origin=imported
             try:
                 _config_manager.ensure_card_faces_directory()
-                _, meta_path = await asyncio.to_thread(
-                    normalize_card_face_files, _config_manager, character_name,
+                meta_path = await asyncio.to_thread(
+                    normalize_card_asset_path,
+                    _config_manager.card_face_meta_path(character_name), character_name,
                     list(characters['猫娘'].keys()),
                 )
                 imported_author = ''
@@ -1424,7 +1425,17 @@ async def import_character_card(
             try:
                 if card_image is not None and card_image.filename:
                     face_path = _config_manager.card_faces_dir / f"{character_name}.png"
-                    if not face_path.exists():
+                    # Only a face stored under the exact name counts as local artwork;
+                    # a file differing only in case is replaced by the carrier PNG.
+                    existing_face = await asyncio.to_thread(
+                        card_face_path, _config_manager, character_name,
+                        list(characters['猫娘'].keys()),
+                    )
+                    has_own_face = (
+                        existing_face.name == face_path.name
+                        and await asyncio.to_thread(existing_face.exists)
+                    )
+                    if not has_own_face:
                         try:
                             # Read the carrier PNG with a larger upload limit because it may embed ZIP data
                             face_buffer = await _read_limited_stream(card_image, MAX_UPLOAD_SIZE)
@@ -1448,6 +1459,10 @@ async def import_character_card(
                                     if len(valid_png) > MAX_CARD_FACE_SIZE:
                                         logger.warning(f"[导入角色卡] 重编码后的卡面图 ({len(valid_png)} bytes) 超过最大限制 ({MAX_CARD_FACE_SIZE} bytes)，跳过保存")
                                     else:
+                                        face_path = await asyncio.to_thread(
+                                            normalize_card_asset_path, face_path, character_name,
+                                            list(characters['猫娘'].keys()),
+                                        )
                                         await asyncio.to_thread(face_path.write_bytes, valid_png)
                                         logger.info(f"[导入角色卡] 已将载体 PNG 存为卡面: {face_path}")
                             except Exception as pil_err:
@@ -1536,11 +1551,16 @@ def _detect_card_origin_from_character(catgirl_data: dict) -> str:
 def _list_card_asset_files(faces_dir, suffix: str) -> list[str]:
     """Names of the regular files in ``faces_dir`` ending in ``suffix`` (case-insensitive)."""
     suffix_key = suffix.casefold()
-    return [
-        entry.name
-        for entry in os.scandir(faces_dir)
-        if entry.name.casefold().endswith(suffix_key) and entry.is_file()
-    ]
+    with os.scandir(faces_dir) as entries:
+        # Hidden entries (temporary files of atomic writes and renames) are
+        # skipped, as glob('*.png') did before.
+        return [
+            entry.name
+            for entry in entries
+            if not entry.name.startswith('.')
+            and entry.name.casefold().endswith(suffix_key)
+            and entry.is_file()
+        ]
 
 
 @router.get('/card-faces')
