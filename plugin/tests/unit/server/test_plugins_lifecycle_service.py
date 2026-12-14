@@ -4434,6 +4434,54 @@ async def test_set_plugin_auto_start_leaves_approval_pending_when_preference_wri
 
 @pytest.mark.plugin_unit
 @pytest.mark.asyncio
+@pytest.mark.parametrize("case", ["disabled", "scoped_off", "unreadable", "allowed", "scoped_on"])
+async def test_autostart_rechecks_unreadable_registration_preferences(monkeypatch, tmp_path, case):
+    from plugin.server.application.plugins import registry_service
+
+    root = tmp_path / "plugins"
+    manifest = _demo_config(root)
+    manifest.write_text(
+        "[plugin]\nid='demo_plugin'\nname='Demo'\nversion='0.1.0'\n"
+        "type='plugin'\nentry='demo_plugin.module:Plugin'\n"
+        "[plugin_runtime]\nenabled=true\nauto_start=true\n",
+        encoding="utf-8",
+    )
+    overrides = runtime_overrides_module
+    if case in {"disabled", "scoped_on"}:
+        overrides.set_runtime_override("demo_plugin", False)
+    if case in {"scoped_off", "scoped_on"}:
+        source = overrides.runtime_override_key("demo_plugin", manifest, conflicting=True)
+        overrides.set_runtime_auto_start_override(source, case == "scoped_on")
+    monkeypatch.setattr(registry_service, "PLUGIN_CONFIG_ROOTS", (root,))
+    for field in ("plugins", "plugin_hosts", "event_handlers", "_snapshot_cache"):
+        monkeypatch.setattr(module.state, field, {})
+    monkeypatch.setattr(module, "denied_plugin_ids", lambda _ids: set())
+    monkeypatch.setattr(module, "reconcile_permission_source", lambda _pid: None)
+    monkeypatch.setattr(module, "permission_snapshot", lambda _pid: {})
+    monkeypatch.setattr(module, "create_plugin_host", _FakeProcessHost)
+    monkeypatch.setattr(module, "scan_plugin_metadata_isolated", _metadata_scan_for(_FakeAdapterPlugin))
+    monkeypatch.setattr(module, "emit_lifecycle_event", lambda event: None)
+
+    def unreadable():
+        raise overrides.RuntimeOverrideReadError("temporary read failure")
+
+    registry = registry_service.PluginRegistryService()
+    with monkeypatch.context() as fault:
+        fault.setattr(overrides, "load_runtime_overrides", unreadable)
+        assert (await registry.refresh_registry())["failed"] == []
+        assert module.state.plugins["demo_plugin"]["runtime_override_key"] == ""
+        groups = await registry.list_autostart_plugin_groups()
+    if case == "unreadable":
+        monkeypatch.setattr(overrides, "load_runtime_overrides", unreadable)
+    result = await module.PluginLifecycleService().start_plugins_batch(*groups)
+    expected = ["demo_plugin"] if case in {"allowed", "scoped_on"} else []
+    assert result["started"] == expected
+    assert list(module.state.plugin_hosts) == expected
+    assert module.state.plugins["demo_plugin"]["runtime_override_key"] == ""
+
+
+@pytest.mark.plugin_unit
+@pytest.mark.asyncio
 async def test_start_plugins_batch_with_refresh_registry_uses_borrowed_lock_without_deadlock(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,

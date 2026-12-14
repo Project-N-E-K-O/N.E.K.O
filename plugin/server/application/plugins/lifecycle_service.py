@@ -103,10 +103,12 @@ from plugin.server.application.install_source import (
 from plugin.server.infrastructure.config_resolver import resolve_plugin_config_from_path
 from plugin.server.infrastructure.runtime_overrides import (
     RuntimeOverridePersistenceError,
+    RuntimeOverrideReadError,
     get_runtime_auto_start_override,
     get_runtime_override,
     get_runtime_override_entry,
     migrate_runtime_override,
+    recheck_autostart_preferences,
     restore_runtime_override,
     runtime_override_key,
     set_runtime_auto_start_override,
@@ -1387,6 +1389,7 @@ class PluginLifecycleService:
         persist_user_intent: bool = False,
         start_deadline: float | None = None,
         operation_scope: _HeldPluginOperationLock | None = None,
+        autostart: bool = False,
         _waking_chain: frozenset[str] = frozenset(),
         _attempted_standby_providers: set[str] | None = None,
     ) -> dict[str, object]:
@@ -1608,18 +1611,31 @@ class PluginLifecycleService:
             if startup_timeout_value is not None:
                 _active_startup_timeouts[original_plugin_id] = startup_timeout_value
             preference_key = _preference_key(current_plugin_id, registered_meta)
-            enabled_override = await asyncio.to_thread(
-                get_runtime_override,
-                preference_key,
-            )
-            if enabled_override is not None:
-                enabled_value = enabled_override
-            auto_start_override = await asyncio.to_thread(
-                get_runtime_auto_start_override,
-                preference_key,
-            )
-            if auto_start_override is not None:
-                auto_start_value = auto_start_override
+            if autostart and not preference_key:
+                declared_id = pdata.get("id")
+                try:
+                    allowed = isinstance(declared_id, str) and bool(declared_id) and await asyncio.to_thread(
+                        recheck_autostart_preferences, declared_id, config_path,
+                        enabled=enabled_value, auto_start=auto_start_value,
+                    )
+                except RuntimeOverrideReadError:
+                    allowed = False
+                if not allowed:
+                    raise _to_domain_error(
+                        code="PLUGIN_DISABLED",
+                        message=f"Cannot confirm autostart is enabled for plugin '{current_plugin_id}'",
+                        status_code=400,
+                        plugin_id=current_plugin_id,
+                        error_type="PluginDisabled",
+                    )
+                enabled_value = auto_start_value = True
+            else:
+                enabled_override = await asyncio.to_thread(get_runtime_override, preference_key)
+                if enabled_override is not None:
+                    enabled_value = enabled_override
+                auto_start_override = await asyncio.to_thread(get_runtime_auto_start_override, preference_key)
+                if auto_start_override is not None:
+                    auto_start_value = auto_start_override
             if persist_user_intent:
                 # An explicit start request is the new enabled intent. Apply it
                 # in-memory for this attempt, but do not persist until startup
@@ -2255,7 +2271,7 @@ class PluginLifecycleService:
         async def _start_serial(plugin_id: str) -> bool:
             if await _skip_denied(plugin_id):
                 return False
-            await self._start_plugin_under_lock(plugin_id, refresh_registry=refresh_registry)
+            await self._start_plugin_under_lock(plugin_id, refresh_registry=refresh_registry, autostart=True)
             return True
 
         async def _start_one(
@@ -2272,6 +2288,7 @@ class PluginLifecycleService:
                             plugin_id,
                             refresh_registry=refresh_registry,
                             operation_scope=operation_scope,
+                            autostart=True,
                         )
                     )
                     await await_cancellation_safe(operation)
