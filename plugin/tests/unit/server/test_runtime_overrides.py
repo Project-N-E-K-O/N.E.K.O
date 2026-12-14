@@ -218,6 +218,10 @@ def test_runtime_override_getters_fall_back_when_file_is_unreadable(host_state_p
 
     assert ro.get_runtime_override("demo") is None
     assert ro.get_runtime_auto_start_override("demo") is None
+    # A display default is safe to read but cannot identify a write target.
+    manifest = host_state_path.parent / "demo" / "plugin.toml"
+    with pytest.raises(ro.RuntimeOverrideReadError):
+        ro.runtime_override_key("demo", manifest, conflicting=False)
 
 
 @pytest.mark.plugin_unit

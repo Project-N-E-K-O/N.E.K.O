@@ -59,6 +59,7 @@ from plugin.sdk.shared.permissions.narrowing import (
 )
 from plugin.server.infrastructure.config_resolver import read_plugin_config_from_path, resolve_plugin_config_from_path
 from plugin.server.infrastructure.runtime_overrides import (
+    RuntimeOverrideReadError,
     get_runtime_auto_start_override,
     get_runtime_override,
     runtime_override_key,
@@ -128,7 +129,7 @@ class PluginContext:
     runtime_timeout: Optional[float] = None
     python_requirements: List[str] = field(default_factory=list)
     python_requirement_paths: List[Path] = field(default_factory=list)
-    runtime_override_key: str = ""
+    runtime_override_key: str = ""  # Empty if discovery could not verify the preference source.
 
 
 def _extract_plugin_ui_config(conf: Dict[str, Any], *, plugin_id: str, logger: Any) -> Optional[Dict[str, Any]]:
@@ -1643,7 +1644,14 @@ def _parse_single_plugin_config(
     # manifests can have different settings even before a runtime ID is picked.
     preference_key = str(pid)
     if apply_user_overlays and allow_conflict_rename:
-        preference_key = runtime_override_key(str(pid), toml_path, conflicting=conflicting)
+        try:
+            preference_key = runtime_override_key(str(pid), toml_path, conflicting=conflicting)
+        except RuntimeOverrideReadError:
+            # Keep the manifest visible, but don't publish a guessed write
+            # target that would survive recovery until the next refresh.
+            logger.warning("Plugin {} preference source unreadable; using manifest defaults until refresh", pid)
+            preference_key = ""
+            apply_user_overlays = False
     override = get_runtime_override(preference_key) if apply_user_overlays else None
     if override is not None and override != enabled_val:
         logger.debug(

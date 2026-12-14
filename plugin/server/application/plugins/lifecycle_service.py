@@ -617,8 +617,29 @@ plugin_registry_service = PluginRegistryService()
 
 
 def _preference_key(plugin_id: str, meta: Mapping[str, object] | None) -> str:
-    key = (meta or {}).get("runtime_override_key")
-    return key if isinstance(key, str) and key else plugin_id
+    # Older registrations omit this field. An explicitly empty key means
+    # discovery failed to read the source, so even reads must skip the bare ID.
+    key = (meta or {}).get("runtime_override_key", plugin_id)
+    return key if isinstance(key, str) else ""
+
+
+def _writable_preference_key(
+    plugin_id: str, meta: Mapping[str, object] | None, *, runtime_state_changed: bool = False,
+) -> str:
+    key = _preference_key(plugin_id, meta)
+    if not key:
+        raise ServerDomainError(
+            code="PLUGIN_RUNTIME_PREFERENCE_PERSIST_FAILED",
+            message="PLUGIN_RUNTIME_PREFERENCE_PERSIST_FAILED",
+            status_code=500,
+            details={
+                "plugin_id": plugin_id,
+                "error_type": "RuntimeOverrideReadError",
+                "runtime_state_changed": runtime_state_changed,
+            },
+            log_level="error",
+        )
+    return key
 
 
 def _preference_origin(key: str, meta: Mapping[str, object] | None) -> dict[str, str]:
@@ -646,7 +667,7 @@ def _persist_user_runtime_intent(
     try:
         auto_start = enabled if PLUGIN_SYNC_AUTO_START_ON_TOGGLE else None
         meta = _get_plugin_meta_sync(plugin_id)
-        key = _preference_key(plugin_id, meta)
+        key = _writable_preference_key(plugin_id, meta, runtime_state_changed=runtime_state_changed)
         # An alias can now belong to another manifest. Only the legacy
         # ID-based path should migrate (and clear) old keys.
         if previous_plugin_ids and key == plugin_id:
@@ -2544,7 +2565,7 @@ class PluginLifecycleService:
                 plugin_id=plugin_id,
                 error_type="PluginNotFound",
             )
-        preference_key = _preference_key(plugin_id, meta)
+        preference_key = _writable_preference_key(plugin_id, meta)
         restore_enabled = auto_start and (
             meta.get("runtime_enabled") is False
             or await asyncio.to_thread(get_runtime_override, preference_key) is False

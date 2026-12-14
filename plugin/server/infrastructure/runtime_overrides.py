@@ -54,7 +54,9 @@ def runtime_override_key(declared_id: str, manifest: Path, *, conflicting: bool)
     # A unique install can have any directory name (e.g. my-plugin for
     # my_plugin). Keep its legacy / install-time settings. If a previous
     # conflict went away, keep the surviving copy's explicit preferences.
-    if conflicting or get_runtime_override_entry(scoped) is not None:
+    # A read error cannot establish that a scoped preference is absent.
+    # Unlike display getters, callers selecting a write target must know.
+    if conflicting or scoped in load_runtime_overrides():
         return scoped
     return declared_id
 
@@ -267,7 +269,7 @@ def separate_conflicting_preferences(
     available, never the order of newly discovered duplicates. Approval and
     permissions belong to their original IDs and are deliberately left alone.
     """
-    if get_runtime_override_entry(plugin_id) is None:
+    if plugin_id not in load_runtime_overrides():
         return
     # A canonical install with a differently named sibling commonly keeps
     # the bare ID. Avoid taking a write lock on every such discovery.

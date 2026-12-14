@@ -842,7 +842,52 @@ async def test_toggle_after_partial_discovery_updates_original_source(monkeypatc
 
 
 @pytest.mark.asyncio
-async def test_unwritable_conflict_keeps_old_preferences_and_refreshes_other_plugins(monkeypatch, tmp_path):
+@pytest.mark.parametrize("action", ["autostart", "start"])
+async def test_unreadable_source_preferences_cannot_redirect_writes_to_bare_id(monkeypatch, tmp_path, action):
+    from plugin.server.application.plugins import lifecycle_service
+    from plugin.server.infrastructure.autostart_approvals import is_autostart_approved, mark_autostart_pending
+
+    root = _write_plugin_fixture(tmp_path, "demo")
+    manifest = root / "demo" / "plugin.toml"
+    source = runtime_overrides.runtime_override_key("demo", manifest, conflicting=True)
+    runtime_overrides.set_runtime_auto_start_override(source, False)
+    assert mark_autostart_pending("demo")
+    monkeypatch.setattr(module, "PLUGIN_CONFIG_ROOTS", (root,))
+    monkeypatch.setattr(module.state, "plugins", {})
+    monkeypatch.setattr(module.state, "_snapshot_cache", {})
+    registry = module.PluginRegistryService()
+    lifecycle = lifecycle_service.PluginLifecycleService()
+
+    def unreadable():
+        raise runtime_overrides.RuntimeOverrideReadError("temporary read failure")
+
+    with monkeypatch.context() as fault:
+        fault.setattr(runtime_overrides, "load_runtime_overrides", unreadable)
+        assert (await registry.refresh_registry())["failed"] == []
+    # Storage has recovered, but this registration still has no verified key.
+    with pytest.raises(module.ServerDomainError) as error:
+        if action == "autostart":
+            await lifecycle.set_plugin_auto_start("demo", True)
+        else:
+            lifecycle_service._persist_user_runtime_intent("demo", True)
+    assert error.value.code == "PLUGIN_RUNTIME_PREFERENCE_PERSIST_FAILED"
+    assert runtime_overrides.get_runtime_override_entry("demo") is None
+    assert runtime_overrides.get_runtime_auto_start_override(source) is False
+    assert not is_autostart_approved("demo")
+
+    assert (await registry.refresh_registry())["failed"] == []
+    await lifecycle.set_plugin_auto_start("demo", True)
+    assert (await registry.refresh_registry())["failed"] == []
+    assert runtime_overrides.get_runtime_override_entry("demo") is None
+    assert runtime_overrides.get_runtime_auto_start_override(source) is True
+    assert is_autostart_approved("demo")
+    with module.state.acquire_plugins_read_lock():
+        assert module.state.plugins["demo"]["runtime_auto_start"] is True
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failure", ["read", "write"])
+async def test_unwritable_conflict_keeps_old_preferences_and_refreshes_other_plugins(monkeypatch, tmp_path, failure):
     from plugin.server.application.plugins import lifecycle_service
 
     root = tmp_path / "plugins"
@@ -863,11 +908,17 @@ async def test_unwritable_conflict_keeps_old_preferences_and_refreshes_other_plu
     def unwritable(_apply):
         raise runtime_overrides.RuntimeOverrideWriteError("disk full")
 
+    def unreadable():
+        raise runtime_overrides.RuntimeOverrideReadError("read failed")
+
     with monkeypatch.context() as blocked:
-        blocked.setattr(runtime_overrides, "_mutate_host_state", unwritable)
+        if failure == "read":
+            blocked.setattr(runtime_overrides, "load_runtime_overrides", unreadable)
+        else:
+            blocked.setattr(runtime_overrides, "_mutate_host_state", unwritable)
         result = await registry.refresh_registry()
         assert [failure["plugin_id"] for failure in result["failed"]] == ["demo_x"]
-        assert "disk full" in result["failed"][0]["error"]
+        assert ("read failed" if failure == "read" else "disk full") in result["failed"][0]["error"]
         assert "independent" in module._build_ordered_plugin_ids_sync()
         with pytest.raises(module.ServerDomainError) as exc:
             await registry.refresh_plugin("demo_x")
@@ -878,8 +929,9 @@ async def test_unwritable_conflict_keeps_old_preferences_and_refreshes_other_plu
             old = module.state.plugins["demo_x"]
             assert Path(old["config_path"]).parent == original
             assert old["runtime_enabled"] is False
-        assert runtime_overrides.get_runtime_override("demo_x") is False
+            assert old["runtime_override_key"] == "demo_x"
 
+    assert runtime_overrides.get_runtime_override("demo_x") is False
     assert (await registry.refresh_registry())["failed"] == []
     with module.state.acquire_plugins_read_lock():
         assert {

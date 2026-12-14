@@ -35,7 +35,7 @@ from plugin.server.application.plugin_lock_dependencies import (
 )
 from plugin.server.application.plugins.code_catalog import PluginCodeCatalog
 from plugin.server.infrastructure.runtime_overrides import (
-    RuntimeOverrideWriteError,
+    RuntimeOverridePersistenceError,
     runtime_override_key,
     separate_conflicting_preferences,
 )
@@ -508,7 +508,7 @@ def _prepare_conflicting_preferences(
                 owner = runtime_override_key(pid, prior, conflicting=True)
             try:
                 separate_conflicting_preferences(pid, sources, registered_source=owner)
-            except RuntimeOverrideWriteError as exc:
+            except RuntimeOverridePersistenceError as exc:
                 # Neither copy can safely use the bare preference until it
                 # moves. Leave existing registrations intact and retry later.
                 logger.warning("Plugin {} preference migration failed: {}", pid, exc)
