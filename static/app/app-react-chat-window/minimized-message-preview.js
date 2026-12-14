@@ -10,6 +10,10 @@
     // --message-max-block-size，再加两边影子）；同窗时打开前先按这么大给它腾地方。
     const SAME_WINDOW_PREVIEW_MAX_WIDTH = 328 + 28;
     const SAME_WINDOW_PREVIEW_MAX_HEIGHT = 280 + 28;
+    // 同窗：视图改大小是同步的，可本页的视口要等渲染进程收到新尺寸才跟上（异步）。腾完地方后
+    // 先等视口跟上（resize 事件）再量；万一等不到（比如没真变），这么多帧后照样摆。
+    const SAME_WINDOW_VIEWPORT_WAIT_FRAMES = 6;
+    let sameWindowViewportWait = null;
     let message = null;
     // Recent read reply keys, so an older reply stays read when a newer one is withdrawn.
     const readKeys = new Set();
@@ -118,6 +122,15 @@
 
     function closePreview() {
         window.clearTimeout(dismissTimer);
+        if (sameWindowViewportWait) {
+            // 还在等视口跟上就关了：不再打开，视图缩回只包着球。
+            const waitedToOpen = sameWindowViewportWait.open && !view?.isOpen();
+            sameWindowViewportWait = null;
+            if (waitedToOpen && panel) {
+                panel.hidden = true;
+                fitSameWindowView('preview-closed');
+            }
+        }
         const wasOpen = Boolean(view?.isOpen() || desktopRequested);
         if (view?.isOpen()) {
             void view.setOpen(false).then(finished => {
@@ -176,9 +189,10 @@
         try { api.fitMinimized({ reason, extraRects }); } catch (_) {}
     }
 
+    // 返回视图大小变没变：变了的话本页视口还没跟上，先别量。
     function reserveSameWindowPreviewRoom() {
         const api = typeof I.getSameWindowChatApi === 'function' ? I.getSameWindowChatApi() : null;
-        if (!api || typeof api.fitMinimized !== 'function' || !handle) return;
+        if (!api || typeof api.fitMinimized !== 'function' || !handle) return false;
         const gap = 8;
         const ball = typeof I.getMinimizedBallAnchorRect === 'function'
             ? I.getMinimizedBallAnchorRect(handle)
@@ -198,12 +212,49 @@
             height,
         };
         fitSameWindowView('preview-room', [room]);
+        const after = typeof api.getBounds === 'function' ? api.getBounds() : null;
+        return !!(view && after && (after.width !== view.width || after.height !== view.height));
+    }
+
+    // 视口跟上了（或等够了帧）：按新视口摆气泡，需要的话打开，再把视图收紧到球加气泡。
+    function settleSameWindowViewport() {
+        const wait = sameWindowViewportWait;
+        if (!wait) return false;
+        sameWindowViewportWait = null;
+        if (!panel || panel.hidden || !I.minimized) return true;
+        placePreview();
+        if (wait.open) void view.setOpen(true);
+        fitSameWindowView(wait.reason);
+        return true;
+    }
+
+    function waitSameWindowViewport(reason, open) {
+        if (sameWindowViewportWait) {
+            sameWindowViewportWait.reason = reason;
+            sameWindowViewportWait.open = sameWindowViewportWait.open || open;
+            return;
+        }
+        const wait = { reason, open, frames: 0 };
+        sameWindowViewportWait = wait;
+        const tick = () => {
+            if (sameWindowViewportWait !== wait) return;
+            wait.frames += 1;
+            if (wait.frames >= SAME_WINDOW_VIEWPORT_WAIT_FRAMES) {
+                settleSameWindowViewport();
+                return;
+            }
+            requestAnimationFrame(tick);
+        };
+        requestAnimationFrame(tick);
     }
 
     // 开着的气泡内容变了（新回复更长、多了任务）：同窗时先按最大的样子腾地方再摆，摆好再收紧，
     // 免得按已经收紧的视图把气泡压窄压矮。
     function replaceOpenPreview(reason) {
-        reserveSameWindowPreviewRoom();
+        if (reserveSameWindowPreviewRoom()) {
+            waitSameWindowViewport(reason, false);
+            return;
+        }
         placePreview();
         fitSameWindowView(reason);
     }
@@ -270,11 +321,16 @@
         const webPayload = buildWebPreviewPayload();
         view.update(webPayload);
         recordPreviewShownTasks(webPayload.tasks_preview);
-        if (!view.isOpen()) reserveSameWindowPreviewRoom();
+        const roomResized = !view.isOpen() && reserveSameWindowPreviewRoom();
         panel.hidden = false;
-        placePreview();
-        void view.setOpen(true);
-        fitSameWindowView('preview-open');
+        if (roomResized) {
+            // 视口还是腾地方之前的大小：先不量、不打开，等视口跟上再摆、打开、收紧。
+            waitSameWindowViewport('preview-open', true);
+        } else {
+            placePreview();
+            void view.setOpen(true);
+            fitSameWindowView('preview-open');
+        }
         if (message?.key) markRead(message.key);
         return true;
     }
@@ -343,8 +399,12 @@
     window.addEventListener('keydown', event => {
         if (event.key === 'Escape' && view?.isOpen()) view.escape();
     });
-    window.addEventListener('resize', () => { if (view?.isOpen()) placePreview(); });
-    window.visualViewport?.addEventListener('resize', () => { if (view?.isOpen()) placePreview(); });
+    function onViewportResize() {
+        if (settleSameWindowViewport()) return;
+        if (view?.isOpen()) placePreview();
+    }
+    window.addEventListener('resize', onViewportResize);
+    window.visualViewport?.addEventListener('resize', onViewportResize);
     window.addEventListener('react-chat-window:closed', closePreview);
     window.addEventListener('react-chat-window:minimized-message-preview-read', event => markRead(event.detail?.key));
     window.addEventListener('react-chat-window:messages-replaced', event => {
