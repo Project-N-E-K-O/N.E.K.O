@@ -125,8 +125,31 @@ def clear_plugin_override_in_draft(draft: dict[str, Any], plugin_id: str) -> Non
         del plugins[plugin_id]
 
 
+def registered_preference_source(plugin_id: str, store: HostStateStore) -> str | None:
+    """Snapshot the owner of legacy toggles before entering the write transaction."""
+    runtime = store.get_runtime_record(plugin_id)
+    if runtime.get("preference_source") is not None or (
+        runtime.get("enabled") is None and runtime.get("auto_start") is None
+    ):
+        return None
+
+    from plugin.core.state import state
+
+    try:
+        with state.acquire_plugins_read_lock():
+            meta = state.plugins.get(plugin_id)
+            if not isinstance(meta, dict) or meta.get("runtime_override_key") != plugin_id:
+                return None
+            path = meta.get("config_path")
+    except TimeoutError as exc:
+        raise RuntimeOverrideReadError("Cannot establish runtime preference ownership") from exc
+    if not isinstance(path, (str, Path)) or not path:
+        return None
+    return runtime_override_key(plugin_id, Path(path), conflicting=True)
+
+
 def disable_installed_autostart_in_draft(
-    draft: dict[str, Any], plugin_id: str, source: str | None,
+    draft: dict[str, Any], plugin_id: str, source: str | None, *, registered_source: str | None = None,
 ) -> None:
     """Turn off this installation's switch without touching the ID-based approval gate."""
     plugins = draft["plugins"]
@@ -135,6 +158,10 @@ def disable_installed_autostart_in_draft(
         # Inspect the transaction's draft, not a second (possibly global)
         # store snapshot. Discovery prefers an existing scoped override.
         owner = runtime.get("preference_source")
+        if owner is None and registered_source and _extract_single_override(draft, plugin_id) is not None:
+            # Preserve the old registration's legacy toggles even if the
+            # process restarts before discovery separates the copies.
+            owner = runtime["preference_source"] = registered_source
         if owner not in (None, source) or _extract_single_override(draft, source) is not None:
             runtime = plugins.setdefault(source, make_default_plugin_entry())["runtime"]
         else:
@@ -145,8 +172,11 @@ def disable_installed_autostart_in_draft(
 def persist_first_install_autostart_off(plugin_id: str, manifest: Path | None) -> None:
     """Persist the initial switch for a CLI install outside the managed root."""
     source = runtime_override_key(plugin_id, manifest, conflicting=True) if manifest else None
+    registered_source = registered_preference_source(plugin_id, _store())
     with _cache_lock:
-        _mutate_host_state(lambda draft: disable_installed_autostart_in_draft(draft, plugin_id, source))
+        _mutate_host_state(lambda draft: disable_installed_autostart_in_draft(
+            draft, plugin_id, source, registered_source=registered_source,
+        ))
 
 
 def _mutate_host_state(fn: Any) -> Any:

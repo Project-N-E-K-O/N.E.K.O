@@ -130,7 +130,7 @@ async def test_a_plain_install_marks_the_plugin_pending(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("install", ["generation", "registered", "custom"])
-@pytest.mark.parametrize("initial", ["new", "sibling", "scoped"])
+@pytest.mark.parametrize("initial", ["new", "sibling", "legacy", "scoped"])
 async def test_first_install_disables_only_the_installed_source(tmp_path, monkeypatch, install, initial):
     from plugin.server.application.plugins import registry_service
     from plugin.server.infrastructure import autostart_approvals, host_state_store, runtime_overrides
@@ -145,10 +145,16 @@ async def test_first_install_disables_only_the_installed_source(tmp_path, monkey
     plugin_id = "demo_x"
     key = runtime_overrides.runtime_override_key
     source = key(plugin_id, root / plugin_id / "plugin.toml", conflicting=True)
-    if initial == "sibling":
+    if initial in ("sibling", "legacy"):
         original = _write_test_plugin(other_root, plugin_id).rename(other_root / "demo-x")
         sibling = key(plugin_id, original / "plugin.toml", conflicting=True)
-        runtime_overrides.set_runtime_override(plugin_id, False, auto_start=True, preference_source=sibling)
+        if initial == "legacy":
+            runtime_overrides.set_runtime_override(plugin_id, False)
+            assert (await registry_service.PluginRegistryService().refresh_registry())["failed"] == []
+            with registry_service.state.acquire_plugins_read_lock():
+                assert registry_service.state.plugins[plugin_id]["runtime_override_key"] == plugin_id
+        else:
+            runtime_overrides.set_runtime_override(plugin_id, False, auto_start=True, preference_source=sibling)
     elif initial == "scoped":
         runtime_overrides.set_runtime_override(source, False, auto_start=True)
 
@@ -162,6 +168,10 @@ async def test_first_install_disables_only_the_installed_source(tmp_path, monkey
     assert not autostart_approvals.is_autostart_approved(plugin_id)
     assert autostart_approvals.is_autostart_approved(source)
 
+    if initial == "legacy" and install == "custom":
+        # A restart before the next registry refresh must not lose the owner.
+        with registry_service.state.acquire_plugins_write_lock():
+            registry_service.state.plugins.clear()
     runtime_overrides.reset_cache_for_testing()
     assert (await registry_service.PluginRegistryService().refresh_registry())["failed"] == []
     with registry_service.state.acquire_plugins_read_lock():
@@ -170,7 +180,7 @@ async def test_first_install_disables_only_the_installed_source(tmp_path, monkey
             for meta in registry_service.state.plugins.values()
         }
     expected = {target: (initial != "scoped", False)}
-    if initial == "sibling":
+    if initial in ("sibling", "legacy"):
         expected[original] = (False, True)
     assert preferences == expected
     if initial == "new":
@@ -234,6 +244,10 @@ def test_the_gate_does_not_consult_the_registry_snapshot(
     # Concurrent refresh already registered it; that must not bypass approval.
     monkeypatch.setattr(
         state, "plugins", {"already_seen": {"id": "already_seen"}}, raising=False
+    )
+    monkeypatch.setattr(
+        state, "acquire_plugins_read_lock",
+        lambda: pytest.fail("A fresh ID without legacy toggles must not wait for registry access"),
     )
 
     cli_service._mark_new_install_awaiting_autostart(
@@ -1498,7 +1512,7 @@ async def test_install_rollback_keeps_remnants_gated(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("initial", ["new", "sibling", "scoped"])
+@pytest.mark.parametrize("initial", ["new", "sibling", "legacy", "scoped"])
 async def test_install_rollback_releases_an_id_it_left_clean(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, initial: str
 ) -> None:
@@ -1517,9 +1531,17 @@ async def test_install_rollback_releases_an_id_it_left_clean(
     source = key("demo", env.user / "demo" / "plugin.toml", conflicting=True)
     if initial == "scoped":
         runtime_overrides.set_runtime_override(source, False, auto_start=True)
-    elif initial == "sibling":
-        sibling = key("demo", tmp_path / "other" / "plugin.toml", conflicting=True)
-        runtime_overrides.set_runtime_override("demo", True, auto_start=True, preference_source=sibling)
+    elif initial in ("sibling", "legacy"):
+        from plugin.core.state import state
+
+        manifest = tmp_path / "other" / "plugin.toml"
+        sibling = key("demo", manifest, conflicting=True)
+        monkeypatch.setattr(state, "plugins", {
+            "demo": {"runtime_override_key": "demo", "config_path": str(manifest)},
+        })
+        runtime_overrides.set_runtime_override(
+            "demo", False, auto_start=True, preference_source=sibling if initial == "sibling" else None,
+        )
     before = store.snapshot()["plugins"]
     catalog = PluginCodeCatalog(
         user_exec_root=env.user,
@@ -1544,8 +1566,9 @@ async def test_install_rollback_releases_an_id_it_left_clean(
     autostart_at_commit = []
 
     async def _fail_post_commit(new_dir: Path) -> None:
-        if initial == "sibling":
+        if initial in ("sibling", "legacy"):
             runtime_overrides.separate_conflicting_preferences("demo", {sibling}, registered_source=None)
+            assert runtime_overrides.get_runtime_override_entry(sibling) == {"enabled": False, "auto_start": True}
         effective_key = key("demo", new_dir / "plugin.toml", conflicting=False)
         autostart_at_commit.append(runtime_overrides.get_runtime_auto_start_override(effective_key))
         raise RuntimeError("post-commit validation failed")

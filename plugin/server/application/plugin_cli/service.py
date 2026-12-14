@@ -55,6 +55,7 @@ from plugin.server.infrastructure.runtime_overrides import (
     RuntimeOverridePersistenceError,
     disable_installed_autostart_in_draft,
     persist_first_install_autostart_off as _persist_first_install_autostart_off,
+    registered_preference_source,
     runtime_override_key,
 )
 from plugin.server.application.plugin_cli.paths import PluginCliPathPolicy
@@ -2450,6 +2451,11 @@ class PluginCliService:
             if not registrations:
                 return
 
+            gate_targets = {
+                pid: registered_preference_source(pid, store)
+                for pid, _, _ in registrations
+                if not preserve_all_autostart and preserve_autostart_plugin_id != pid
+            }
             package_id = str(install_result.get("package_id") or "")
             now_iso = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
 
@@ -2486,7 +2492,7 @@ class PluginCliService:
                             new_inst["package_id"] = package_id
                         installs[install_key] = new_inst
 
-                    if not preserve_all_autostart and preserve_autostart_plugin_id != plugin_id:
+                    if plugin_id in gate_targets:
                         entry = plugins.setdefault(
                             plugin_id, make_default_plugin_entry()
                         )
@@ -2494,7 +2500,9 @@ class PluginCliService:
                         source = runtime_override_key(
                             plugin_id, resolved_root / rel_code_path / "plugin.toml", conflicting=True,
                         )
-                        disable_installed_autostart_in_draft(draft, plugin_id, source)
+                        disable_installed_autostart_in_draft(
+                            draft, plugin_id, source, registered_source=gate_targets[plugin_id],
+                        )
 
                     remove_pending_gc_in_draft(draft, rel_code_path)
 
@@ -3620,8 +3628,8 @@ def _mark_new_install_awaiting_autostart(install_result: dict) -> list[str]:
     only says ``"install"`` when nothing is installed under that id, and says
     ``reinstall`` or ``blocked`` otherwise.
 
-    It deliberately does *not* consult ``state.plugins``. That snapshot answers a
-    different question — "has a refresh seen this yet" — and a refresh that
+    Only legacy preference ownership depends on ``state.plugins``. The gate
+    must stay independent of that snapshot because a refresh that
     overlaps the install can register the freshly written directory before this
     runs, at which point the plugin looks pre-existing and skips the gate
     entirely (greptile); a stale registry produces the mirror error (codex).

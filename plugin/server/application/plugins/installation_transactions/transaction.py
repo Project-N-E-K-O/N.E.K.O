@@ -103,6 +103,7 @@ from plugin.server.infrastructure.host_state_store import (
 from plugin.server.infrastructure.runtime_overrides import (
     clear_plugin_override_in_draft,
     disable_installed_autostart_in_draft,
+    registered_preference_source,
     runtime_override_key,
 )
 from plugin.settings import ensure_plugin_exec_state_roots_separated
@@ -690,6 +691,11 @@ class PluginInstallationTransaction:
             now_iso = _utc_now_iso()
             displaced_installs: list[tuple[str, dict[str, Any]]] = []
             previous_entries = {plugin_id: old_entry}
+            disable_autostart = request.disable_autostart_on_install and request.autostart_approved is False
+            registered_source = (
+                await asyncio.to_thread(registered_preference_source, plugin_id, store)
+                if disable_autostart else None
+            )
 
             def _apply_commit_flip(draft: dict[str, Any]) -> None:
                 nonlocal commit_perms_changed
@@ -772,14 +778,17 @@ class PluginInstallationTransaction:
                     entry["runtime"]["autostart_gate"] = (
                         "approved" if request.autostart_approved else "pending"
                     )
-                    if request.disable_autostart_on_install and not request.autostart_approved:
+                    if disable_autostart:
                         source = runtime_override_key(plugin_id, new_manifest_path, conflicting=True)
                         # The install can write a scoped switch, and registry refresh
                         # can move the previous owner's bare switches before rollback.
-                        for key in (source, entry["runtime"].get("preference_source")):
+                        owner = entry["runtime"].get("preference_source") or registered_source
+                        for key in (source, owner):
                             if isinstance(key, str) and key.startswith(f"{plugin_id}:source:"):
                                 previous_entries[key] = copy.deepcopy(draft["plugins"].get(key))
-                        disable_installed_autostart_in_draft(draft, plugin_id, source)
+                        disable_installed_autostart_in_draft(
+                            draft, plugin_id, source, registered_source=registered_source,
+                        )
 
                 if request.reset_permissions_on_channel_change:
                     if not isinstance(prev_install, Mapping):
