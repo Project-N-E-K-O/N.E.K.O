@@ -25,17 +25,28 @@
         if (!dragState || !dragState.minimizedYarn || !shell || typeof window.dispatchEvent !== 'function') return;
         var rect = shell.getBoundingClientRect();
         if (!rect || rect.width <= 0 || rect.height <= 0) return;
+        // 同窗：拖球挪的是整块视图，球在页面里不动；按屏幕坐标报位置，线头才会甩。
+        var offsetX = 0;
+        var offsetY = 0;
+        if (dragState.sameWindowView) {
+            var api = typeof I.getSameWindowChatApi === 'function' ? I.getSameWindowChatApi() : null;
+            var viewBounds = api ? api.getBounds() : null;
+            if (viewBounds) {
+                offsetX = viewBounds.x;
+                offsetY = viewBounds.y;
+            }
+        }
         window.dispatchEvent(new CustomEvent('neko:chat-yarn-user-drag', {
             detail: {
                 phase: phase,
                 sessionId: dragState.yarnSessionId,
                 source: 'react-chat-window',
-                coordinateSpace: 'viewport',
+                coordinateSpace: dragState.sameWindowView ? 'screen' : 'viewport',
                 moved: dragState.moved === true,
                 lifecycleSequence: dragState.yarnLifecycleSequence,
                 screenRect: {
-                    left: rect.left,
-                    top: rect.top,
+                    left: rect.left + offsetX,
+                    top: rect.top + offsetY,
                     width: rect.width,
                     height: rect.height
                 },
@@ -58,14 +69,25 @@
         var opts = options || {};
         var compactSurface = !!(opts.compactSurface && I.getCurrentChatSurfaceMode() === 'compact' && !I.minimized);
         var rect = shell.getBoundingClientRect();
+        // 同窗：收起后的球在视图里不动，拖它就是挪整块视图（按屏幕坐标算，视图在光标底下跟着走）。
+        var sameWindowApi = I.minimized && typeof I.getSameWindowChatApi === 'function' ? I.getSameWindowChatApi() : null;
+        var sameWindowView = sameWindowApi
+            && Number.isFinite(opts.screenX) && Number.isFinite(opts.screenY)
+            ? sameWindowApi.getBounds()
+            : null;
         I.dragState = {
+            sameWindowView: sameWindowView,
+            startScreenX: sameWindowView ? opts.screenX : null,
+            startScreenY: sameWindowView ? opts.screenY : null,
             pointerOffsetX: clientX - rect.left,
             pointerOffsetY: clientY - rect.top,
             startClientX: clientX,
             startClientY: clientY,
             compactSurface: compactSurface,
             moved: false,
-            minimizedYarn: !!(I.minimized && !I.isElectronChatWindow()),
+            minimizedYarn: !!(I.minimized && (typeof I.usesPageMinimizedBall === 'function'
+                ? I.usesPageMinimizedBall()
+                : !(typeof I.isElectronChatWindow === 'function' && I.isElectronChatWindow()))),
             yarnLifecycleSequence: getCurrentIdleChatLifecycleSequence(),
             yarnSessionId: `react-yarn:${Date.now()}:${(I.yarnDragSequence = (I.yarnDragSequence || 0) + 1)}`
         };
@@ -78,11 +100,32 @@
         dispatchMinimizedYarnDragPhase('start', I.dragState, shell);
     }
 
-    function updateDrag(clientX, clientY) {
+    function updateDrag(clientX, clientY, screenX, screenY) {
         if (!I.dragState) return;
         if (I.isYuiGuideDragLocked()) {
             // 教程接管期强制中断拖拽：抑制后续 toggleMinimized，避免最小化球被误展开
             I.stopDrag({ suppressClick: true });
+            return;
+        }
+
+        var sameWindowView = I.dragState.sameWindowView;
+        if (sameWindowView && Number.isFinite(screenX) && Number.isFinite(screenY)) {
+            var sdx = screenX - I.dragState.startScreenX;
+            var sdy = screenY - I.dragState.startScreenY;
+            if (Math.abs(sdx) > CLICK_THRESHOLD || Math.abs(sdy) > CLICK_THRESHOLD) {
+                I.dragState.moved = true;
+            }
+            if (!I.dragState.moved) return;
+            var api = typeof I.getSameWindowChatApi === 'function' ? I.getSameWindowChatApi() : null;
+            if (api) {
+                api.setBounds({
+                    x: Math.round(sameWindowView.x + sdx),
+                    y: Math.round(sameWindowView.y + sdy),
+                    width: sameWindowView.width,
+                    height: sameWindowView.height
+                }, { shift: false, reason: 'ball-drag' });
+            }
+            dispatchMinimizedYarnDragPhase('move', I.dragState, I.getShell());
             return;
         }
 
@@ -171,7 +214,7 @@
             if (minimizeButton && minimizeButton.contains(event.target)) return;
             var avatarHeaderBtn = I.$('avatarPreviewHeaderButton');
             if (avatarHeaderBtn && avatarHeaderBtn.contains(event.target)) return;
-            startDrag(event.clientX, event.clientY);
+            startDrag(event.clientX, event.clientY, { screenX: event.screenX, screenY: event.screenY });
             event.preventDefault();
         });
 
@@ -185,7 +228,10 @@
             var avatarHeaderBtn = I.$('avatarPreviewHeaderButton');
             if (avatarHeaderBtn && avatarHeaderBtn.contains(event.target)) return;
             if (!event.touches || event.touches.length === 0) return;
-            startDrag(event.touches[0].clientX, event.touches[0].clientY);
+            startDrag(event.touches[0].clientX, event.touches[0].clientY, {
+                screenX: event.touches[0].screenX,
+                screenY: event.touches[0].screenY
+            });
         }, { passive: true });
 
         document.addEventListener('mousedown', function (event) {
@@ -213,14 +259,14 @@
 
         document.addEventListener('mousemove', function (event) {
             if (!I.dragState) return;
-            updateDrag(event.clientX, event.clientY);
+            updateDrag(event.clientX, event.clientY, event.screenX, event.screenY);
         });
 
         document.addEventListener('touchmove', function (event) {
             if (!I.dragState || !event.touches || event.touches.length === 0) return;
             // chat.html 不走 mobile 路径，保留原 passive: true 语义，不吞原生滚动。
             if (!I.isElectronChatWindow()) event.preventDefault();
-            updateDrag(event.touches[0].clientX, event.touches[0].clientY);
+            updateDrag(event.touches[0].clientX, event.touches[0].clientY, event.touches[0].screenX, event.touches[0].screenY);
         }, { passive: false });
 
         document.addEventListener('mouseup', I.stopDrag);

@@ -1830,6 +1830,28 @@ body.subtitle-web-host #react-chat-window-shell.is-minimized #react-chat-window-
     touch-action: none;
 }
 
+/* 毛线球和聊天条同窗（桌面版 Windows、macOS）：收起后的球和条里那颗一样大（58 像素框），
+   不再按屏幕缩放。球、线头、小星、记号都画在把手里，按 51 像素的网页尺寸画好后整体放大 58/51。 */
+body.neko-same-window-chat #react-chat-window-shell.is-minimized {
+    width: 58px !important;
+    height: 58px !important;
+}
+
+body.neko-same-window-chat #react-chat-window-shell.is-minimized #react-chat-window-drag-handle {
+    width: 51px;
+    height: 51px;
+    transform: scale(calc(58 / 51));
+    transform-origin: 0 0;
+}
+
+/* 展开时钉在原地的替身球同样按 51 画、放大到 58，和球一模一样 */
+body.neko-same-window-chat .react-chat-minimized-ghost {
+    width: 51px !important;
+    height: 51px !important;
+    transform: scale(calc(58 / 51));
+    transform-origin: 0 0;
+}
+
 /* 最小化悬浮球内图标 */
 body.subtitle-web-host #react-chat-window-shell .react-chat-minimized-icon {
     display: none;

@@ -6,6 +6,10 @@
     const MOVE_TOLERANCE = 8;
     const HOVER_EXIT_MS = 100;
     const READ_KEY_LIMIT = 20;
+    // 气泡最大的外框（static/css/minimized-chat-message.css 的 --message-bubble-max-inline-size 和
+    // --message-max-block-size，再加两边影子）；同窗时打开前先按这么大给它腾地方。
+    const SAME_WINDOW_PREVIEW_MAX_WIDTH = 328 + 28;
+    const SAME_WINDOW_PREVIEW_MAX_HEIGHT = 280 + 28;
     let message = null;
     // Recent read reply keys, so an older reply stays read when a newer one is withdrawn.
     const readKeys = new Set();
@@ -57,6 +61,12 @@
 
     function hasPreviewContent() {
         return Boolean(message) || getTasksPreview().length > 0;
+    }
+
+    // 小球和气泡由本页画：网页，以及同窗的桌面聊天页（老的宿主没有这个判断时按原来的桌面判断）。
+    function usesPageBall() {
+        if (typeof I.usesPageMinimizedBall === 'function') return I.usesPageMinimizedBall();
+        return !(typeof I.isElectronChatWindow === 'function' && I.isElectronChatWindow());
     }
 
     function getPreviewLabels() {
@@ -113,6 +123,8 @@
             void view.setOpen(false).then(finished => {
                 if (!finished || view.isOpen()) return;
                 panel.hidden = true;
+                // 同窗：气泡收完，视图缩回只包着球。
+                fitSameWindowView('preview-closed');
             });
         }
         if (desktopRequested) {
@@ -138,7 +150,7 @@
             }
             return;
         }
-        if (I.isElectronChatWindow()) return;
+        if (!usesPageBall()) return;
         window.clearTimeout(dismissTimer);
         dismissTimer = window.setTimeout(closePreview, HOVER_EXIT_MS);
     }
@@ -154,6 +166,38 @@
         if (message?.key !== key || readKeys.has(key)) return;
         rememberRead(key);
         I.syncMinimizedChatMessage();
+    }
+
+    // 同窗：本页叠在形象窗上，视图只贴着球。气泡打开前先把视图撑到够放（球上方或下方，
+    // 按工作区里哪边放得下），放好、打开以后再收紧到球加气泡；元素在屏幕上的位置不变。
+    function fitSameWindowView(reason, extraRects) {
+        const api = typeof I.getSameWindowChatApi === 'function' ? I.getSameWindowChatApi() : null;
+        if (!api || typeof api.fitMinimized !== 'function' || !I.minimized) return;
+        try { api.fitMinimized({ reason, extraRects }); } catch (_) {}
+    }
+
+    function reserveSameWindowPreviewRoom() {
+        const api = typeof I.getSameWindowChatApi === 'function' ? I.getSameWindowChatApi() : null;
+        if (!api || typeof api.fitMinimized !== 'function' || !handle) return;
+        const gap = 8;
+        const ball = typeof I.getMinimizedBallAnchorRect === 'function'
+            ? I.getMinimizedBallAnchorRect(handle)
+            : handle.getBoundingClientRect();
+        const width = SAME_WINDOW_PREVIEW_MAX_WIDTH + 2 * gap;
+        const height = SAME_WINDOW_PREVIEW_MAX_HEIGHT + 2 * gap;
+        const workArea = typeof api.getWorkArea === 'function' ? api.getWorkArea() : null;
+        const view = typeof api.getBounds === 'function' ? api.getBounds() : null;
+        // 页面坐标里的工作区上沿：放不下就翻到球下方（placePreview 也是按「上方放不下翻下方」摆）。
+        const workTop = workArea && view ? workArea.y - view.y : -Infinity;
+        const showAbove = ball.top - height >= workTop;
+        const ballCenter = (ball.left + ball.right) / 2;
+        const room = {
+            left: ballCenter - width / 2,
+            top: showAbove ? ball.top - height : ball.bottom,
+            width,
+            height,
+        };
+        fitSameWindowView('preview-room', [room]);
     }
 
     function placePreview() {
@@ -186,7 +230,7 @@
 
     function showPreview(gesture) {
         if (!canPreview() || !hasPreviewContent()) return false;
-        if (I.isElectronChatWindow()) {
+        if (!usesPageBall()) {
             if (!desktopRequested || gesture === 'pin') desktopPinned = gesture === 'pin';
             desktopRequested = true;
             recordPreviewShownTasks(getTasksPreview());
@@ -218,9 +262,11 @@
         const webPayload = buildWebPreviewPayload();
         view.update(webPayload);
         recordPreviewShownTasks(webPayload.tasks_preview);
+        if (!view.isOpen()) reserveSameWindowPreviewRoom();
         panel.hidden = false;
         placePreview();
         void view.setOpen(true);
+        fitSameWindowView('preview-open');
         if (message?.key) markRead(message.key);
         return true;
     }
@@ -241,7 +287,7 @@
         handle.addEventListener('pointerleave', event => {
             if (event.pointerType !== 'mouse') return;
             hovering = false;
-            if (I.isElectronChatWindow() || panel?.dataset.pinned !== 'true') scheduleClose();
+            if (!usesPageBall() || panel?.dataset.pinned !== 'true') scheduleClose();
         });
         handle.addEventListener('focus', () => {
             if (handle.matches(':focus-visible')) showPreview('pin');
@@ -343,13 +389,14 @@
                 ['role', 'tabindex', 'aria-label'].forEach(attribute => handle.removeAttribute(attribute));
             }
         }
-        if (!I.isElectronChatWindow()) {
+        if (usesPageBall()) {
             if (view?.isOpen()) {
                 if (hasContent) {
                     const updatedPayload = buildWebPreviewPayload();
                     view.update(updatedPayload);
                     recordPreviewShownTasks(updatedPayload.tasks_preview);
                     placePreview();
+                    fitSameWindowView('preview-update');
                 } else {
                     closePreview();
                 }
