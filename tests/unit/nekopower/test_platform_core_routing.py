@@ -161,7 +161,7 @@ async def test_owner_core_admission_checks_live_host_policy(tmp_path, change):
         assert await adapter.authorize_owner_core(**args) is (None if change == "unavailable" else False)
 
 
-@pytest.mark.parametrize("commit", [False, True])
+@pytest.mark.parametrize("commit", [False, True, "readmit"])
 async def test_signed_admission_round_trip_rejects_console_and_wrong_path(tmp_path, monkeypatch, commit):
     import httpx
     from fastapi import FastAPI
@@ -177,7 +177,10 @@ async def test_signed_admission_round_trip_rejects_console_and_wrong_path(tmp_pa
         app.include_router(routes.build_platform_internal_router(AsyncMock(return_value=host)))
         body = await admission_args(host, source)
         path = "/internal/platform/admit" if commit else "/internal/platform/authorize"
-        check = main_routes._admit if commit else main_routes._authorize
+        if commit == "readmit":
+            body["confirmed_unstarted"] = True
+        check = (main_routes._readmit if commit == "readmit" else
+                 main_routes._admit if commit else main_routes._authorize)
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app),
                                     base_url=f"http://127.0.0.1:{TOOL_SERVER_PORT}") as client:
             monkeypatch.setattr(main_routes, "get_internal_http_client", lambda: client)
@@ -185,7 +188,7 @@ async def test_signed_admission_round_trip_rejects_console_and_wrong_path(tmp_pa
             wrong = internal_service_proof("test-key", "POST", "/other", port=TOOL_SERVER_PORT)
             assert (await client.post(path, json=body,
                                      headers={INTERNAL_SERVICE_HEADER: wrong})).status_code == 403
-            request = OwnerDialogueRequest(**body, text="hello")
+            request = OwnerDialogueRequest(**{k: v for k, v in body.items() if k != "confirmed_unstarted"}, text="hello")
             assert await check(request) is True
             await host.channel_adapter.set_channel_policy(platform=source.platform, external_chat_id="owner",
                 chat_type="dm", authorized=True, lanlan_name="Other")
@@ -857,3 +860,119 @@ async def test_qr_cleanup_fingerprint_requires_current_dm_owner(tmp_path, state)
                 'is_owner_dm': state != 'group_only', 'is_owner': False}]})
         digest = hashlib.sha256(b'qq_official:owner').hexdigest()
         assert await host.channel_adapter.qq_qr_owner_binding_confirmed(digest) is (state == 'bound')
+
+
+@pytest.mark.parametrize("change", ["none", "busy", "new_lease", "retired", "owner_revoked", "channel_revoked", "cache_lost", "cache_lost_timeout"])
+async def test_lost_admission_response_recovers_only_proven_unstarted_turn(tmp_path, monkeypatch, change):
+    import asyncio
+    import httpx
+    from dataclasses import replace
+    from types import SimpleNamespace
+    from fastapi import FastAPI
+    from app.agent_server import api_platform_adapters as host_routes
+    from main_routers import platform_dialogue_router as main_routes
+    from main_logic.platform_gateway import OwnerDialogueGateway, OwnerDialogueRequest
+    from main_logic.platform_turn import current_platform_turn
+    from tests.unit.test_platform_core_gateway import Manager
+    from config import TOOL_SERVER_PORT
+
+    async with setup(tmp_path) as (host, memory, source):
+        adapter = host.channel_adapter
+        args = await admission_args(host, source)
+        monkeypatch.setattr(host_routes, "instance_key", lambda: "test-key")
+        monkeypatch.setattr(main_routes, "instance_key", lambda: "test-key")
+        app = FastAPI()
+        app.include_router(host_routes.build_platform_internal_router(AsyncMock(return_value=host)))
+        manager = Manager()
+        original = manager._process_stream_input
+
+        async def dispatch(message):
+            turn = current_platform_turn(manager)
+            if not await turn.admit_dispatch():
+                turn.output.dispatch_rejected = True
+                return
+            await original(message)
+
+        manager._process_stream_input = dispatch
+        gateway = OwnerDialogueGateway(lambda: {"Neko": manager}, main_routes._authorize,
+                                       admit=main_routes._admit, readmit=main_routes._readmit)
+        admissions = []
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app),
+                                    base_url=f"http://127.0.0.1:{TOOL_SERVER_PORT}") as client:
+            async def post(url, **kwargs):
+                response = await client.post(url, **kwargs)
+                if url.endswith("/admit"):
+                    admissions.append(kwargs["json"])
+                    if len(admissions) == 1 or (change == "cache_lost_timeout" and len(admissions) == 3):
+                        assert response.json() == {"authorized": len(admissions) == 1}
+                        raise httpx.ReadTimeout("response lost after transaction")
+                return response
+
+            monkeypatch.setattr(main_routes, "get_internal_http_client", lambda: SimpleNamespace(post=post))
+            request = OwnerDialogueRequest(**args, text="hello")
+            first = await gateway.submit(request)
+            assert first["reason"] == "session_busy" and not first["started"]
+            assert manager.calls == 0
+            # Receipt alone and collect-only requests must not re-admit anything.
+            assert await main_routes._admit(request) is False
+            assert not (await gateway.submit(replace(request, collect_only=True)))["started"]
+            assert len(admissions) == 2
+            if change == "busy":
+                manager.input_mode = "audio"
+                assert (await gateway.submit(request))["reason"] == "session_busy"
+                manager.input_mode = "text"
+            elif change == "new_lease":
+                await host.ledger.run(lambda c: c.execute(
+                    "UPDATE channel_messages SET lease_token='replacement' WHERE lease_token=?", (args["lease_token"],)))
+                assert not await adapter.authorize_owner_core(**args, commit_admission=True, confirmed_unstarted=True)
+                request = replace(request, lease_token="replacement")
+            elif change == "retired":
+                await adapter.bind_plugin_platform(source.binding_id, source.platform, enabled=False, retire_inbound=True)
+                await adapter.bind_plugin_platform(source.binding_id, source.platform)
+            elif change == "owner_revoked":
+                memory.owner = False
+            elif change == "channel_revoked":
+                await adapter.set_channel_policy(platform=source.platform, external_chat_id="owner",
+                                                 chat_type="dm", authorized=False, lanlan_name="Neko")
+            elif change in {"cache_lost", "cache_lost_timeout"}:
+                gateway.entries.clear()
+                # Even a fresh non-recover_only request cannot reuse the receipt.
+            results = await asyncio.gather(gateway.submit(request), gateway.submit(request))
+            if change in {"none", "busy", "new_lease"}:
+                assert all(r["ok"] for r in results)
+                assert manager.calls == 1
+                assert admissions[-1]["confirmed_unstarted"] is True
+                assert admissions[-1]["admission_token"] == admissions[0]["admission_token"]
+                assert admissions[0]["admission_token"]
+                assert sum(bool(p.get("confirmed_unstarted")) for p in admissions) == 1
+                assert (await gateway.submit(request))["ok"]  # Cached, never a second dispatch.
+                assert manager.calls == 1
+            else:
+                assert all(not r["ok"] for r in results)
+                assert manager.calls == 0
+                for _ in range(3):
+                    assert not (await gateway.submit(request))["ok"]
+                assert manager.calls == 0
+                if change == "cache_lost_timeout":
+                    assert any(p.get("confirmed_unstarted") for p in admissions)
+                    assert admissions[-1]["admission_token"] != admissions[0]["admission_token"]
+                else:
+                    assert not any(p.get("confirmed_unstarted") for p in admissions)
+
+
+async def test_readmission_cannot_override_a_different_receipt(tmp_path):
+    async with setup(tmp_path) as (host, memory, source):
+        args = await admission_args(host, source)
+        await host.ledger.run(lambda c: c.execute(
+            "UPDATE channel_messages SET core_admission_id='other-request' WHERE lease_token=?", (args["lease_token"],)))
+        assert not await host.channel_adapter.authorize_owner_core(
+            **args, commit_admission=True, confirmed_unstarted=True)
+
+
+@pytest.mark.parametrize("token", ["", "wrong", "same"])
+async def test_readmission_requires_original_attempt_token(tmp_path, token):
+    async with setup(tmp_path) as (host, memory, source):
+        args = await admission_args(host, source)
+        assert await host.channel_adapter.authorize_owner_core(**args, commit_admission=True, admission_token="same")
+        assert (await host.channel_adapter.authorize_owner_core(
+            **args, commit_admission=True, confirmed_unstarted=True, admission_token=token)) is (token == "same")

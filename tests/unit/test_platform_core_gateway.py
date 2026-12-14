@@ -222,6 +222,7 @@ async def test_router_requires_signed_internal_proof_even_on_loopback(monkeypatc
     app.state.platform_dialogue_gateway = SimpleNamespace(submit=AsyncMock(return_value={"ok": True}))
     transport = httpx.ASGITransport(app=app, client=("127.0.0.1", 12345))
     body = dict(request().__dict__, lease_token="active-lease")
+    body.pop("admission_token")  # Internal attempt identity is not part of the HTTP model.
     async with httpx.AsyncClient(transport=transport, base_url="http://127.0.0.1:48911") as client:
         assert (await client.post("/internal/platform/dialogue", json=body)).status_code == 403
         proof = internal_service_proof("test-key", "POST", "/internal/platform/dialogue", port=48911)
@@ -1091,8 +1092,44 @@ async def test_real_stream_commits_platform_admission_at_dispatch(monkeypatch, a
         await manager._process_stream_input({'input_type': 'text', 'data': 'private',
             'source': 'platform_owner', 'request_id': 'admission'})
     admit.assert_awaited_once()
+    assert output.admission_retry_safe is (allowed is not False)
     if allowed and not replace_session:
         session.stream_text.assert_awaited_once()
     else:
         session.stream_text.assert_not_awaited()
         assert output.dispatch_rejected
+
+
+@pytest.mark.parametrize("terminal", ["executed", "cancelled", "error"])
+async def test_uncertain_or_executed_task_never_grants_readmission(terminal):
+    from main_logic.platform_gateway import outcome
+    manager = Manager()
+    readmit = AsyncMock(return_value=True)
+    gateway = OwnerDialogueGateway(lambda: {"cat": manager}, AsyncMock(return_value=True), readmit=readmit)
+    async def finish():
+        if terminal == "cancelled":
+            raise asyncio.CancelledError
+        if terminal == "error":
+            raise RuntimeError("unknown execution")
+        return outcome("core_timeout", started=True)
+    gateway._run = lambda req: finish()
+    for _ in range(2):
+        if terminal == "cancelled":
+            with pytest.raises(asyncio.CancelledError):
+                await gateway.submit(request())
+        elif terminal == "error":
+            with pytest.raises(RuntimeError):
+                await gateway.submit(request())
+        else:
+            assert (await gateway.submit(request()))["started"]
+    readmit.assert_not_awaited()
+    assert manager.calls == 0
+
+
+@pytest.mark.parametrize("proof", [{"confirmed_unstarted": True}, {"admission_token": "forged"}])
+async def test_dialogue_wire_cannot_supply_readmission_proof(proof):
+    from pydantic import ValidationError
+    from main_routers.platform_dialogue_router import OwnerTextBody
+    with pytest.raises(ValidationError):
+        OwnerTextBody(character="cat", platform="qq_official", sender_id="owner", chat_id="owner",
+                      request_id="event1", text="hello", lease_token="lease", **proof)

@@ -393,6 +393,7 @@ CREATE TABLE IF NOT EXISTS channel_messages (
     media_batch_json TEXT NOT NULL DEFAULT '{}',
     core_request_json TEXT NOT NULL DEFAULT '{}',
     core_admission_id TEXT NOT NULL DEFAULT '',
+    core_admission_token TEXT NOT NULL DEFAULT '',
     UNIQUE (plugin_id, platform, external_chat_id, external_message_id)
 );
 CREATE INDEX IF NOT EXISTS channel_messages_by_slug ON channel_messages (channel_slug, created_at DESC, id DESC);
@@ -4134,7 +4135,7 @@ class ExternalChannelAdapter:
         except Exception:
             return False
 
-    async def authorize_owner_core(self, *, character, platform, sender_id, chat_id, lease_token="", request_id="", commit_admission=False):
+    async def authorize_owner_core(self, *, character, platform, sender_id, chat_id, lease_token="", request_id="", commit_admission=False, confirmed_unstarted=False, admission_token=""):
         """Check native binding, owner DM policy and character immediately before Core."""
         if not self._owner_core_enabled() or not lease_token or not request_id:
             return False
@@ -4203,11 +4204,18 @@ class ExternalChannelAdapter:
             if commit_admission:
                 # Linearization point shared with account retirement: whichever
                 # transaction wins determines whether Core may accept this input.
-                # Admission is single-use; an ambiguous response cannot replay it.
-                if any(r["core_admission_id"] for r in rows):
+                # A repeated receipt alone never permits replay. Only Main's
+                # retained, completed started=False task proves non-execution;
+                # all live lease/retirement checks above still apply on recovery.
+                receipts = [r["core_admission_id"] for r in rows]
+                if any(receipts) and not (
+                    confirmed_unstarted and admission_token
+                    and all(receipt == request_id for receipt in receipts)
+                    and all(r["core_admission_token"] == admission_token for r in rows)
+                ):
                     return False
-                conn.execute("UPDATE channel_messages SET core_admission_id = ? WHERE lease_token = ?",
-                             (request_id, lease_token))
+                conn.execute("UPDATE channel_messages SET core_admission_id = ?, core_admission_token = ? WHERE lease_token = ?",
+                             (request_id, admission_token, lease_token))
             return True
 
         authorized = await self._ledger.run(work)

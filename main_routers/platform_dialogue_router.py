@@ -33,7 +33,7 @@ class OwnerTextBody(BaseModel):
 
 
 
-async def _authorize(body, *, admission=False):
+async def _authorize(body, *, admission=False, confirmed_unstarted=False):
     try:
         from utils.instance_access import internal_service_proof, INTERNAL_SERVICE_HEADER
         key = await asyncio.to_thread(instance_key)
@@ -43,7 +43,9 @@ async def _authorize(body, *, admission=False):
             f"http://127.0.0.1:{TOOL_SERVER_PORT}{path}",
             json={"character": body.character, "platform": body.platform,
                   "sender_id": body.sender_id, "chat_id": body.chat_id,
-                  "lease_token": body.lease_token, "request_id": body.request_id},
+                  "lease_token": body.lease_token, "request_id": body.request_id,
+                  **({"admission_token": body.admission_token,
+                      "confirmed_unstarted": confirmed_unstarted} if admission else {})},
             headers={INTERNAL_SERVICE_HEADER: proof}, timeout=5.0,
         )
         response.raise_for_status()
@@ -61,6 +63,11 @@ async def _admit(body):
     return await _authorize(body, admission=True)
 
 
+async def _readmit(body):
+    # Only the gateway's retained completed task can prove non-execution.
+    return await _authorize(body, admission=True, confirmed_unstarted=True)
+
+
 @router.post("/dialogue")
 async def owner_dialogue(request: Request, body: OwnerTextBody):
     # Localhost, instance cookies and a user-supplied owner flag are NOT proof.
@@ -71,6 +78,6 @@ async def owner_dialogue(request: Request, body: OwnerTextBody):
         raise HTTPException(status_code=403, detail="internal_service_required")
     gateway = getattr(request.app.state, "platform_dialogue_gateway", None)
     if gateway is None:
-        gateway = OwnerDialogueGateway(get_session_manager, _authorize, admit=_admit)
+        gateway = OwnerDialogueGateway(get_session_manager, _authorize, admit=_admit, readmit=_readmit)
         request.app.state.platform_dialogue_gateway = gateway
     return await gateway.submit(OwnerDialogueRequest(**body.model_dump()))

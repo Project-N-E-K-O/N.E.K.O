@@ -34,6 +34,7 @@ class PlatformTurnOutput:
         self.closed = False
         self.dispatch_rejected = False
         self.dispatch_rejection_reason = "session_busy"
+        self.admission_retry_safe = False
 
     async def send_text(self, message, *, ui_enabled=True, tts_enabled=True, tts_cutover=False):
         if self.closed or message.get("request_id") != self.request_id:
@@ -73,10 +74,12 @@ class PlatformTurn:
         if self.admission is not None and not self.admitted:
             allowed = await self.admission()
             if allowed is not True:
+                self.output.admission_retry_safe = allowed is None
                 self.output.dispatch_rejection_reason = (
                     "session_busy" if allowed is None else "owner_not_authorized")
                 return False
             self.admitted = True
+            self.output.admission_retry_safe = True
         # Session changes during the admission round trip still reject locally.
         return self.can_dispatch()
 

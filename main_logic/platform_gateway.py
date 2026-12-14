@@ -5,7 +5,8 @@ import asyncio
 import hashlib
 import json
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
+from uuid import uuid4
 
 from config import nekopower_settings as settings
 from main_logic.platform_turn import OwnerTurnAccess, PlatformTurnOutput, bind_platform_turn
@@ -25,6 +26,7 @@ class OwnerDialogueRequest:
     recover_only: bool = False
     collect_only: bool = False
     lease_token: str = ""
+    admission_token: str = ""  # Main-generated attempt identity, never accepted from dialogue HTTP.
 
 
 def outcome(reason="", *, text="", started=False):
@@ -32,10 +34,11 @@ def outcome(reason="", *, text="", started=False):
 
 
 class OwnerDialogueGateway:
-    def __init__(self, managers, authorize, *, admit=None):
+    def __init__(self, managers, authorize, *, admit=None, readmit=None):
         self.managers = managers
         self.authorize = authorize
         self.admit = admit or authorize
+        self.readmit = readmit or self.admit
         self.entries = {}
 
     async def submit(self, request: OwnerDialogueRequest):
@@ -62,7 +65,8 @@ class OwnerDialogueGateway:
                 # nothing ran, so accept the updated content and fingerprint.
                 if not self._make_room():
                     return outcome("session_busy")
-                task = asyncio.create_task(self._run(request))
+                task = asyncio.create_task(self._retry_unstarted(
+                    request, admission_token=entry[1].result().get("_readmit_token", "")))
                 self.entries[key] = (fingerprint, task, now)
             elif entry[0] != fingerprint:
                 return outcome("request_conflict")
@@ -73,7 +77,7 @@ class OwnerDialogueGateway:
                 return outcome("core_delivery_unknown", started=True)
             if not self._make_room():
                 return outcome("session_busy")
-            task = asyncio.create_task(self._run(request))
+            task = asyncio.create_task(self._run(replace(request, admission_token=uuid4().hex)))
             self.entries[key] = (fingerprint, task, now)
         # A dropped HTTP connection must not cancel a committed model turn.
         result = await asyncio.shield(task)
@@ -83,7 +87,17 @@ class OwnerDialogueGateway:
                       "core_delivery_unknown" if result["started"] else "session_busy")
             return outcome(reason if authorized is None else "owner_not_authorized",
                            started=result["started"])
-        return dict(result)
+        return {k: v for k, v in result.items() if k != "_readmit_token"}
+
+    async def _retry_unstarted(self, request, *, admission_token):
+        # Only this completed attempt's token can recover its receipt. A cache
+        # miss or a generic denial cannot prove an earlier attempt unexecuted.
+        request = replace(request, admission_token=admission_token or uuid4().hex)
+        result = (await self._run(request, confirmed_unstarted=True) if admission_token
+                  else await self._run(request))
+        if admission_token and not result["started"] and result["reason"] == "session_busy":
+            result["_readmit_token"] = admission_token  # Keep proof through temporary busy states.
+        return result
 
     def _make_room(self):
         # Independently bound in-flight work and completed-result retention.
@@ -122,7 +136,7 @@ class OwnerDialogueGateway:
                 or (session is not None and (
                     not session.is_idle() or getattr(session, "_pending_images", None))))
 
-    async def _run(self, request):
+    async def _run(self, request, *, confirmed_unstarted=False):
         started = False
         completed_result = None
         try:
@@ -174,9 +188,9 @@ class OwnerDialogueGateway:
                     # History contains typed words and speech, never media prompts/JSON.
                     if not memory_text:
                         memory_text = "[attachment]"
+                    admit = self.readmit if confirmed_unstarted else self.admit
                     try:
-                        async with bind_platform_turn(manager, output, access,
-                                                      admission=lambda: self.admit(request)):
+                        async with bind_platform_turn(manager, output, access, admission=lambda: admit(request)):
                             started = True
                             await manager._process_stream_input({
                                 "input_type": "text", "data": turn_text,
@@ -185,7 +199,8 @@ class OwnerDialogueGateway:
                             })
                             if output.dispatch_rejected:
                                 started = False
-                                return outcome(output.dispatch_rejection_reason)
+                                return {**outcome(output.dispatch_rejection_reason),
+                                        "_readmit_token": request.admission_token if output.admission_retry_safe else ""}
                             await asyncio.wait_for(output.ended.wait(), timeout=2.0)
                             text = "".join(output.parts).strip()
                             if (manager.session is not admitted_session

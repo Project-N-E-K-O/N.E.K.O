@@ -642,6 +642,7 @@ async def test_old_ledger_migrates_execution_lane_and_fact_segment_progress(tmp_
         conn.execute("ALTER TABLE channel_messages DROP COLUMN execution_backend")
         conn.execute("ALTER TABLE channel_messages DROP COLUMN core_request_json")
         conn.execute("ALTER TABLE channel_messages DROP COLUMN core_admission_id")
+        conn.execute("ALTER TABLE channel_messages DROP COLUMN core_admission_token")
         conn.execute("ALTER TABLE channel_consolidation_cursors DROP COLUMN owner_extract_progress")
     ledger = Ledger(path)
     await ledger.open()
@@ -649,6 +650,7 @@ async def test_old_ledger_migrates_execution_lane_and_fact_segment_progress(tmp_
         for table, column in (("channel_messages", "execution_backend"),
                               ("channel_messages", "core_request_json"),
                               ("channel_messages", "core_admission_id"),
+                              ("channel_messages", "core_admission_token"),
                               ("channel_consolidation_cursors", "owner_extract_progress")):
             rows = await ledger.run(lambda c: c.execute(f"PRAGMA table_info({table})").fetchall())
             migrated = next(row for row in rows if row[1] == column)

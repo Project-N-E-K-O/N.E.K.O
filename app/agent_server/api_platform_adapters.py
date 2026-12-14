@@ -77,6 +77,8 @@ class PlatformAdmissionBody(BaseModel):
     chat_id: str = Field(min_length=1, max_length=256)
     lease_token: str = Field(min_length=1, max_length=128)
     request_id: str = Field(min_length=1, max_length=256)
+    admission_token: str = Field(default="", max_length=128)
+    confirmed_unstarted: bool = False  # Signed Main-only proof; never accepted on public ingress.
 
 
 
