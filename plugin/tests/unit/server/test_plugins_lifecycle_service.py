@@ -4613,6 +4613,48 @@ async def test_implicit_wake_rechecks_unknown_preferences(monkeypatch, tmp_path,
 
 @pytest.mark.plugin_unit
 @pytest.mark.asyncio
+@pytest.mark.parametrize("case", ["manual", "disabled", "unreadable"])
+async def test_reload_all_rechecks_enabled_without_requiring_autostart(monkeypatch, tmp_path, case):
+    registry = _prepare_autostart_registry(monkeypatch, tmp_path / "plugins")
+    service = module.PluginLifecycleService()
+    overrides = runtime_overrides_module
+    overrides.set_runtime_auto_start_override("demo_plugin", False)
+    assert (await registry.refresh_registry())["failed"] == []
+    assert (await service.start_plugin("demo_plugin", refresh_registry=False))["success"]
+    before = module.state.plugin_hosts["demo_plugin"]
+    if case == "disabled":
+        overrides.set_runtime_override("demo_plugin", False)
+
+    def unreadable():
+        raise overrides.RuntimeOverrideReadError("temporary read failure")
+
+    async def refresh():
+        with monkeypatch.context() as fault:
+            fault.setattr(overrides, "load_runtime_overrides", unreadable)
+            result = await registry.refresh_registry()
+        meta = module.state.plugins["demo_plugin"]
+        assert meta["runtime_override_key"] == ""
+        assert meta["runtime_auto_start"] is True
+        if case == "unreadable":
+            monkeypatch.setattr(overrides, "load_runtime_overrides", unreadable)
+        return result
+
+    monkeypatch.setattr(module.plugin_registry_service, "refresh_registry", refresh)
+    result = await service.reload_all_plugins()
+    assert before.stopped
+    if case == "manual":
+        assert result["reloaded"] == ["demo_plugin"]
+        assert result["failed"] == []
+        assert module.state.plugin_hosts["demo_plugin"] is not before
+        assert overrides.get_runtime_auto_start_override("demo_plugin") is False
+    else:
+        assert result["reloaded"] == []
+        assert [item["plugin_id"] for item in result["failed"]] == ["demo_plugin"]
+        assert "demo_plugin" not in module.state.plugin_hosts
+
+
+@pytest.mark.plugin_unit
+@pytest.mark.asyncio
 async def test_explicit_start_keeps_unverified_preference_key_read_only(monkeypatch, tmp_path):
     await _register_with_unreadable_preferences(monkeypatch, tmp_path, "disabled")
     response = await module.PluginLifecycleService().start_plugin(

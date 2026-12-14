@@ -1355,19 +1355,16 @@ class PluginLifecycleService:
                 error_type="PluginConsentDenied",
             )
         existing_host = await asyncio.to_thread(_get_plugin_host_sync, plugin_id)
-        if isinstance(existing_host, PluginHostContract) and existing_host.is_alive():
-            if not bool(getattr(existing_host, "is_freezing", False)):
-                return await self.start_plugin(
-                    plugin_id,
-                    restore_state,
-                    refresh_registry=refresh_registry,
-                )
-        still_standby = await asyncio.to_thread(
+        already_running = (
+            isinstance(existing_host, PluginHostContract)
+            and existing_host.is_alive()
+            and not bool(getattr(existing_host, "is_freezing", False))
+        )
+        if not already_running and not await asyncio.to_thread(
             lazy_service.is_standby_sync,
             plugin_id,
             allow_freezing_host=True,
-        )
-        if not still_standby:
+        ):
             raise _to_domain_error(
                 code="PLUGIN_NOT_STANDBY",
                 message=f"Plugin '{plugin_id}' is no longer eligible for standby wake",
@@ -1375,10 +1372,11 @@ class PluginLifecycleService:
                 plugin_id=plugin_id,
                 error_type="PluginNotStandby",
             )
-        return await self.start_plugin(
+        return await self._start_plugin_under_lock(
             plugin_id,
             restore_state,
             refresh_registry=refresh_registry,
+            autostart=True,
         )
 
     async def _start_plugin_under_lock(
@@ -1613,12 +1611,9 @@ class PluginLifecycleService:
                 _active_startup_timeouts[original_plugin_id] = startup_timeout_value
             preference_key = _preference_key(current_plugin_id, registered_meta)
             if not persist_user_intent and (autostart or not preference_key):
-                # A toggle between waves also updates the registry. Batch
-                # starts must still require auto_start after that update.
-                # For an unknown key, retain the standby and direct-start checks.
-                selected_for_autostart = autostart or (
-                    (registered_meta or {}).get("runtime_auto_start") is True
-                )
+                # Batch starts and standby wakes need auto_start. Restoring a
+                # running plugin only needs enabled, even if a failed refresh
+                # supplied an auto_start default from the manifest.
                 try:
                     if preference_key:
                         enabled_value, auto_start_value = await asyncio.to_thread(
@@ -1633,7 +1628,7 @@ class PluginLifecycleService:
                         )
                 except RuntimeOverrideReadError:
                     enabled_value = False
-                if not enabled_value or (selected_for_autostart and not auto_start_value):
+                if not enabled_value or (autostart and not auto_start_value):
                     raise _to_domain_error(
                         code="PLUGIN_DISABLED",
                         message=f"Cannot confirm startup is enabled for plugin '{current_plugin_id}'",
@@ -1855,6 +1850,7 @@ class PluginLifecycleService:
                             refresh_registry=False,
                             start_deadline=start_deadline,
                             operation_scope=operation_scope,
+                            autostart=True,
                             _waking_chain=next_waking_chain,
                             _attempted_standby_providers=attempted_providers,
                         )

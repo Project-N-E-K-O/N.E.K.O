@@ -397,7 +397,7 @@ async def test_trigger_coalesces_concurrent_wakes_and_shields_from_single_cancel
         return {"success": True, "plugin_id": plugin_id}
 
     monkeypatch.setattr(
-        "plugin.server.application.plugins.lifecycle_service.PluginLifecycleService.start_plugin",
+        "plugin.server.application.plugins.lifecycle_service.PluginLifecycleService._start_plugin_under_lock",
         _fake_start,
     )
     monkeypatch.setattr(trigger_service, "_enqueue_trigger_event", lambda _ev: None)
@@ -503,7 +503,7 @@ async def test_idle_freeze_veto_allow_and_wake_at_schedule(
         return {"success": True, "plugin_id": plugin_id}
 
     monkeypatch.setattr(
-        "plugin.server.application.plugins.lifecycle_service.PluginLifecycleService.start_plugin",
+        "plugin.server.application.plugins.lifecycle_service.PluginLifecycleService._start_plugin_under_lock",
         _fake_wake,
     )
 
@@ -725,7 +725,7 @@ async def test_trigger_retries_through_standby_wake_when_host_is_freezing(
         return {"success": True, "plugin_id": plugin_id}
 
     monkeypatch.setattr(
-        "plugin.server.application.plugins.lifecycle_service.PluginLifecycleService.start_plugin",
+        "plugin.server.application.plugins.lifecycle_service.PluginLifecycleService._start_plugin_under_lock",
         _fake_start,
     )
     monkeypatch.setattr(trigger_service, "_enqueue_trigger_event", lambda _ev: None)
@@ -808,13 +808,14 @@ async def test_lazy_to_lazy_dependency_wakes_provider_before_consumer_and_breaks
         **_kwargs: Any,
     ) -> dict[str, object]:
         del restore_state, refresh_registry
+        assert _kwargs["autostart"] is True
         start_order.append(plugin_id)
         with state.acquire_plugin_hosts_write_lock():
             state.plugin_hosts[plugin_id] = _FakeHost(plugin_id)
         return {"success": True, "plugin_id": plugin_id}
 
     monkeypatch.setattr(
-        "plugin.server.application.plugins.lifecycle_service.PluginLifecycleService.start_plugin",
+        "plugin.server.application.plugins.lifecycle_service.PluginLifecycleService._start_plugin_under_lock",
         _fake_start,
     )
 
@@ -837,6 +838,7 @@ async def test_lazy_to_lazy_dependency_wakes_provider_before_consumer_and_breaks
         **_kwargs: Any,
     ) -> dict[str, object]:
         del restore_state, refresh_registry
+        assert _kwargs["autostart"] is True
         start_order.append(plugin_id)
         if plugin_id in {"cyc_a", "cyc_b"}:
             raise ServerDomainError(
@@ -849,7 +851,7 @@ async def test_lazy_to_lazy_dependency_wakes_provider_before_consumer_and_breaks
         return {"success": True, "plugin_id": plugin_id}
 
     monkeypatch.setattr(
-        "plugin.server.application.plugins.lifecycle_service.PluginLifecycleService.start_plugin",
+        "plugin.server.application.plugins.lifecycle_service.PluginLifecycleService._start_plugin_under_lock",
         _strict_dep_start,
     )
     start_order.clear()
@@ -962,7 +964,7 @@ async def test_push_only_capabilities_excluded_from_standby_and_idle_freeze(
         return {"success": True, "plugin_id": plugin_id}
 
     monkeypatch.setattr(
-        "plugin.server.application.plugins.lifecycle_service.PluginLifecycleService.start_plugin",
+        "plugin.server.application.plugins.lifecycle_service.PluginLifecycleService._start_plugin_under_lock",
         _wake_custom_host,
     )
     res = await PluginDispatchService().trigger_custom_event(
@@ -995,7 +997,7 @@ async def test_queued_wake_aborts_under_lock_after_concurrent_manual_stop(
         return {"success": True}
 
     monkeypatch.setattr(
-        "plugin.server.application.plugins.lifecycle_service.PluginLifecycleService.start_plugin",
+        "plugin.server.application.plugins.lifecycle_service.PluginLifecycleService._start_plugin_under_lock",
         _should_not_start,
     )
 
@@ -1395,7 +1397,7 @@ async def test_wake_at_transient_failure_retries_with_backoff_and_scan_truncatio
         return {"success": True, "plugin_id": plugin_id}
 
     monkeypatch.setattr(
-        "plugin.server.application.plugins.lifecycle_service.PluginLifecycleService.start_plugin",
+        "plugin.server.application.plugins.lifecycle_service.PluginLifecycleService._start_plugin_under_lock",
         _flaky_start,
     )
     res = await service.run_sweep_once(clock=lambda: clock_now[0])
@@ -1529,7 +1531,7 @@ async def test_wake_at_transient_failure_retries_with_backoff_and_scan_truncatio
         raise RuntimeError("transient_after_cancel")
 
     monkeypatch.setattr(
-        "plugin.server.application.plugins.lifecycle_service.PluginLifecycleService.start_plugin",
+        "plugin.server.application.plugins.lifecycle_service.PluginLifecycleService._start_plugin_under_lock",
         _fail_and_cancel,
     )
     res_cancel = await service.run_sweep_once(now_epoch=1000.0)
@@ -1577,6 +1579,7 @@ async def test_explicit_start_plugin_wakes_standby_dependency_provider(
         **kwargs: Any,
     ) -> dict[str, object]:
         if plugin_id == "standby_provider":
+            assert kwargs["autostart"] is True
             woken_providers.append(plugin_id)
             with state.acquire_plugin_hosts_write_lock():
                 state.plugin_hosts[plugin_id] = _FakeHost(plugin_id)
@@ -2104,7 +2107,7 @@ async def test_unknown_schema_rejects_standby_and_trigger_wakes_before_redacting
         orig_enqueue(event)
 
     monkeypatch.setattr(
-        "plugin.server.application.plugins.lifecycle_service.PluginLifecycleService.start_plugin",
+        "plugin.server.application.plugins.lifecycle_service.PluginLifecycleService._start_plugin_under_lock",
         _wake_and_install_live_schema,
     )
     monkeypatch.setattr(trigger_service, "_enqueue_trigger_event", _spy_enqueue)
