@@ -4432,10 +4432,7 @@ async def test_set_plugin_auto_start_leaves_approval_pending_when_preference_wri
         _restore_lifecycle_state(*backup)
 
 
-@pytest.mark.plugin_unit
-@pytest.mark.asyncio
-@pytest.mark.parametrize("case", ["disabled", "scoped_off", "unreadable", "allowed", "scoped_on"])
-async def test_autostart_rechecks_unreadable_registration_preferences(monkeypatch, tmp_path, case):
+async def _register_with_unreadable_preferences(monkeypatch, tmp_path, case):
     from plugin.server.application.plugins import registry_service
 
     root = tmp_path / "plugins"
@@ -4473,10 +4470,81 @@ async def test_autostart_rechecks_unreadable_registration_preferences(monkeypatc
         groups = await registry.list_autostart_plugin_groups()
     if case == "unreadable":
         monkeypatch.setattr(overrides, "load_runtime_overrides", unreadable)
+    return groups
+
+
+@pytest.mark.plugin_unit
+@pytest.mark.asyncio
+@pytest.mark.parametrize("case", ["disabled", "scoped_off", "unreadable", "allowed", "scoped_on"])
+async def test_autostart_rechecks_unreadable_registration_preferences(monkeypatch, tmp_path, case):
+    groups = await _register_with_unreadable_preferences(monkeypatch, tmp_path, case)
     result = await module.PluginLifecycleService().start_plugins_batch(*groups)
     expected = ["demo_plugin"] if case in {"allowed", "scoped_on"} else []
     assert result["started"] == expected
     assert list(module.state.plugin_hosts) == expected
+    assert module.state.plugins["demo_plugin"]["runtime_override_key"] == ""
+
+
+@pytest.mark.plugin_unit
+@pytest.mark.asyncio
+@pytest.mark.parametrize("case", ["disabled", "scoped_off", "unreadable", "allowed"])
+@pytest.mark.parametrize("wake", ["standby", "dependency"])
+async def test_implicit_wake_rechecks_unknown_preferences(monkeypatch, tmp_path, case, wake):
+    from plugin.server.application.runtime import lazy_activation_service
+
+    lazy = lazy_activation_service.LazyActivationService()
+    monkeypatch.setattr(lazy_activation_service, "get_lazy_activation_service", lambda: lazy)
+    monkeypatch.setattr(lazy, "_schedule_standby_shell_warm", lambda: None)
+    await _register_with_unreadable_preferences(monkeypatch, tmp_path, case)
+    service = module.PluginLifecycleService()
+    with module.state.acquire_plugins_write_lock():
+        module.state.plugins["demo_plugin"].update(
+            runtime_activation="on_demand",
+            entries_preview=[{"id": "ping", "input_schema": {"type": "object", "properties": {}}}],
+        )
+    assert lazy.is_standby_sync("demo_plugin")
+    if wake == "standby":
+        start = service.start_standby_plugin(
+            "demo_plugin", expected_stop_generation=lazy.get_stop_generation("demo_plugin"),
+        )
+        failure = "PLUGIN_DISABLED"
+    else:
+        consumer = tmp_path / "consumer" / "plugin.toml"
+        consumer.parent.mkdir()
+        consumer.write_text(
+            "[plugin]\nid='consumer'\nname='Consumer'\nversion='0.1.0'\n"
+            "type='plugin'\nentry='consumer.module:Plugin'\n"
+            "[[plugin.dependency]]\nentry='demo_plugin:ping'\nuntested='>=0.0.0'\n",
+            encoding="utf-8",
+        )
+        with module.state.acquire_plugins_write_lock():
+            module.state.plugins["consumer"] = {"id": "consumer", "config_path": str(consumer)}
+        monkeypatch.setattr(
+            module, "_check_plugin_dependency", lambda *_: ("demo_plugin" in module.state.plugin_hosts, "asleep"),
+        )
+        start = service.start_plugin("consumer", refresh_registry=False, persist_user_intent=True)
+        failure = "PLUGIN_DEPENDENCY_CHECK_FAILED"
+    if case == "allowed":
+        assert (await start)["success"]
+        assert "demo_plugin" in module.state.plugin_hosts
+    else:
+        with pytest.raises(ServerDomainError) as exc:
+            await start
+        assert exc.value.code == failure
+        assert not module.state.plugin_hosts
+    assert module.state.plugins["demo_plugin"]["runtime_override_key"] == ""
+
+
+@pytest.mark.plugin_unit
+@pytest.mark.asyncio
+async def test_explicit_start_keeps_unverified_preference_key_read_only(monkeypatch, tmp_path):
+    await _register_with_unreadable_preferences(monkeypatch, tmp_path, "disabled")
+    response = await module.PluginLifecycleService().start_plugin(
+        "demo_plugin", refresh_registry=False, persist_user_intent=True,
+    )
+    assert response["success"] and response["preference_persisted"] is False
+    assert module.state.plugin_hosts["demo_plugin"].started
+    assert runtime_overrides_module.get_runtime_override("demo_plugin") is False
     assert module.state.plugins["demo_plugin"]["runtime_override_key"] == ""
 
 

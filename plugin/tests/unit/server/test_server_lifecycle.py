@@ -492,11 +492,10 @@ async def test_startup_reconciles_existing_install_source_after_migration_before
         async def _start_plugin(
             plugin_id: str, restore_state: bool = False, *,
             refresh_registry: bool = True, persist_user_intent: bool = False,
-            start_deadline: float | None = None, autostart: bool = False,
+            start_deadline: float | None = None,
         ) -> dict[str, object]:
             assert restore_state is False
             assert persist_user_intent is False
-            assert autostart is True
             assert start_deadline is None
             calls.append(("start", f"{plugin_id}:{refresh_registry}"))
             return {"success": True, "plugin_id": plugin_id}

@@ -108,7 +108,7 @@ from plugin.server.infrastructure.runtime_overrides import (
     get_runtime_override,
     get_runtime_override_entry,
     migrate_runtime_override,
-    recheck_autostart_preferences,
+    recheck_start_preferences,
     restore_runtime_override,
     runtime_override_key,
     set_runtime_auto_start_override,
@@ -1389,7 +1389,6 @@ class PluginLifecycleService:
         persist_user_intent: bool = False,
         start_deadline: float | None = None,
         operation_scope: _HeldPluginOperationLock | None = None,
-        autostart: bool = False,
         _waking_chain: frozenset[str] = frozenset(),
         _attempted_standby_providers: set[str] | None = None,
     ) -> dict[str, object]:
@@ -1611,24 +1610,28 @@ class PluginLifecycleService:
             if startup_timeout_value is not None:
                 _active_startup_timeouts[original_plugin_id] = startup_timeout_value
             preference_key = _preference_key(current_plugin_id, registered_meta)
-            if autostart and not preference_key:
-                declared_id = pdata.get("id")
+            # Batch startup, lazy wakes and recursively woken providers all
+            # reach this point. Only an explicit user start can override a
+            # disabled or unreadable preference for the current attempt.
+            if not preference_key and not persist_user_intent:
+                # Standby and startup candidates require runtime_auto_start.
+                # A manual-only registration can also be started directly.
+                selected_for_autostart = (registered_meta or {}).get("runtime_auto_start") is True
                 try:
-                    allowed = isinstance(declared_id, str) and bool(declared_id) and await asyncio.to_thread(
-                        recheck_autostart_preferences, declared_id, config_path,
+                    enabled_value, auto_start_value = await asyncio.to_thread(
+                        recheck_start_preferences, pdata.get("id"), config_path,
                         enabled=enabled_value, auto_start=auto_start_value,
                     )
                 except RuntimeOverrideReadError:
-                    allowed = False
-                if not allowed:
+                    enabled_value = False
+                if not enabled_value or (selected_for_autostart and not auto_start_value):
                     raise _to_domain_error(
                         code="PLUGIN_DISABLED",
-                        message=f"Cannot confirm autostart is enabled for plugin '{current_plugin_id}'",
+                        message=f"Cannot confirm startup is enabled for plugin '{current_plugin_id}'",
                         status_code=400,
                         plugin_id=current_plugin_id,
                         error_type="PluginDisabled",
                     )
-                enabled_value = auto_start_value = True
             else:
                 enabled_override = await asyncio.to_thread(get_runtime_override, preference_key)
                 if enabled_override is not None:
@@ -2271,7 +2274,7 @@ class PluginLifecycleService:
         async def _start_serial(plugin_id: str) -> bool:
             if await _skip_denied(plugin_id):
                 return False
-            await self._start_plugin_under_lock(plugin_id, refresh_registry=refresh_registry, autostart=True)
+            await self._start_plugin_under_lock(plugin_id, refresh_registry=refresh_registry)
             return True
 
         async def _start_one(
@@ -2288,7 +2291,6 @@ class PluginLifecycleService:
                             plugin_id,
                             refresh_registry=refresh_registry,
                             operation_scope=operation_scope,
-                            autostart=True,
                         )
                     )
                     await await_cancellation_safe(operation)
