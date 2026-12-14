@@ -65,11 +65,11 @@ Memory Server は、メインサーバー、チャットランタイム、プロ
 
 ### `POST /process/{lanlan_name}`
 
-`/settle/{lanlan_name}` への後方互換転送エイリアスです。`detailed` 省略時は `false` になります。`{"status": "processed"}`（補助ステップが再試行待ちの場合は `{"status": "pending", "pending_steps": [...]}`）を返します。失敗時は `{"status":"error","message":"..."}` です。
+`/settle/{lanlan_name}` への後方互換転送エイリアスです。`detailed` 省略時は `false` になります。`{"status": "processed"}`（または `{"status": "pending", "pending_steps": [...]}`。`pending_steps` の意味は下の `/settle/{lanlan_name}` を参照）を返します。失敗時は `{"status":"error","message":"..."}` です。
 
 ### `POST /renew/{lanlan_name}`
 
-`/settle/{lanlan_name}` への後方互換転送エイリアスです。`detailed` 省略時は `true` になります。`{"status": "processed"}`（補助ステップが再試行待ちの場合は `{"status": "pending", "pending_steps": [...]}`）を返します。失敗時は `{"status":"error","message":"..."}` です。
+`/settle/{lanlan_name}` への後方互換転送エイリアスです。`detailed` 省略時は `true` になります。`{"status": "processed"}`（または `{"status": "pending", "pending_steps": [...]}`。`pending_steps` の意味は下の `/settle/{lanlan_name}` を参照）を返します。失敗時は `{"status":"error","message":"..."}` です。
 
 ### `POST /settle/{lanlan_name}`
 
@@ -79,7 +79,7 @@ Memory Server は、メインサーバー、チャットランタイム、プロ
 { "status": "settled" }
 ```
 
-補助ステップが再試行待ちの場合は `{"status": "pending", "pending_steps": [...]}` を返します。失敗時は `{"status":"error","message":"..."}` です。
+永続化または後続ステップの一部がその場で完了しなかった場合は `{"status": "pending", "pending_steps": [...]}`（`"recent"`、`"summary"`、`"time_index"`、`"post_turn"` を含み得ます）を返します。`"summary"`、`"time_index"`、`"post_turn"` は修復・再試行が登録またはキュー投入されますが、`"recent"` が含まれる場合、会話テキストは**まだ** `recent.json` に書き込まれておらず、プロセス内メモリに保持されたまま次回の `recent` 書き込みを待ちます（独立したバックグラウンド修復タスクは登録されません）。失敗時は `{"status":"error","message":"..."}` です。
 
 ## コンテキストと想起のエンドポイント
 

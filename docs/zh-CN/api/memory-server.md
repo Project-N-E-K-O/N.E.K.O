@@ -65,11 +65,11 @@
 
 ### `POST /process/{lanlan_name}`
 
-`/settle/{lanlan_name}` 的向后兼容转发别名，未显式传入 `detailed` 时默认 `false`。返回 `{"status": "processed"}`（或待补写时返回 `{"status": "pending", "pending_steps": [...]}`）。失败返回 `{"status":"error","message":"..."}`。
+`/settle/{lanlan_name}` 的向后兼容转发别名，未显式传入 `detailed` 时默认 `false`。返回 `{"status": "processed"}`（或返回 `{"status": "pending", "pending_steps": [...]}`，详见下文 `/settle/{lanlan_name}` 对 `pending_steps` 的说明）。失败返回 `{"status":"error","message":"..."}`。
 
 ### `POST /renew/{lanlan_name}`
 
-`/settle/{lanlan_name}` 的向后兼容转发别名，未显式传入 `detailed` 时默认 `true`。返回 `{"status": "processed"}`（或待补写时返回 `{"status": "pending", "pending_steps": [...]}`）。失败返回 `{"status":"error","message":"..."}`。
+`/settle/{lanlan_name}` 的向后兼容转发别名，未显式传入 `detailed` 时默认 `true`。返回 `{"status": "processed"}`（或返回 `{"status": "pending", "pending_steps": [...]}`，详见下文 `/settle/{lanlan_name}` 对 `pending_steps` 的说明）。失败返回 `{"status":"error","message":"..."}`。
 
 ### `POST /settle/{lanlan_name}`
 
@@ -79,7 +79,7 @@
 { "status": "settled" }
 ```
 
-存在待补写步骤时返回 `{"status": "pending", "pending_steps": [...]}`。失败返回 `{"status":"error","message":"..."}`。
+若任一落盘或后续步骤未能当场完成，则返回 `{"status": "pending", "pending_steps": [...]}`（可能包含 `"recent"`、`"summary"`、`"time_index"`、`"post_turn"`）：其中 `"summary"`、`"time_index"`、`"post_turn"` 会登记或排队等待修复/重试；当包含 `"recent"` 时，对话文本**尚未**写入 `recent.json`，而是暂留在进程内存中等待下一次 `recent` 写入时一并落盘，且不会为其登记独立的后台修复任务。失败返回 `{"status":"error","message":"..."}`。
 
 ## 上下文与召回端点
 

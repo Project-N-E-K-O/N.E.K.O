@@ -65,11 +65,11 @@ An empty message list returns `count: 0`. Failure returns `{"status":"error","me
 
 ### `POST /process/{lanlan_name}`
 
-Backward-compatible forwarding alias for `/settle/{lanlan_name}` whose `detailed` option defaults to `false` when omitted. Returns `{"status": "processed"}` (or `{"status": "pending", "pending_steps": [...]}` when auxiliary steps are queued for repair). Failure returns `{"status":"error","message":"..."}`.
+Backward-compatible forwarding alias for `/settle/{lanlan_name}` whose `detailed` option defaults to `false` when omitted. Returns `{"status": "processed"}` (or `{"status": "pending", "pending_steps": [...]}`; see `/settle/{lanlan_name}` below for `pending_steps` semantics). Failure returns `{"status":"error","message":"..."}`.
 
 ### `POST /renew/{lanlan_name}`
 
-Backward-compatible forwarding alias for `/settle/{lanlan_name}` whose `detailed` option defaults to `true` when omitted. Returns `{"status": "processed"}` (or `{"status": "pending", "pending_steps": [...]}`). Failure returns `{"status":"error","message":"..."}`.
+Backward-compatible forwarding alias for `/settle/{lanlan_name}` whose `detailed` option defaults to `true` when omitted. Returns `{"status": "processed"}` (or `{"status": "pending", "pending_steps": [...]}`; see `/settle/{lanlan_name}` below for `pending_steps` semantics). Failure returns `{"status":"error","message":"..."}`.
 
 ### `POST /settle/{lanlan_name}`
 
@@ -79,7 +79,7 @@ Unified settlement endpoint. When `input_history` is empty, it settles turns alr
 { "status": "settled" }
 ```
 
-When auxiliary steps are queued for repair, it returns `{"status": "pending", "pending_steps": [...]}`. Failure returns `{"status":"error","message":"..."}`.
+When any persistence or follow-up step did not complete inline, it returns `{"status": "pending", "pending_steps": [...]}` (steps may include `"recent"`, `"summary"`, `"time_index"`, `"post_turn"`): `"summary"`, `"time_index"`, and `"post_turn"` track or queue repair/retry work; when `"recent"` is present, the dialog text has **not yet** been written to `recent.json`—it remains buffered in-process waiting for the next `recent` write, and no standalone background repair task is registered for it. Failure returns `{"status":"error","message":"..."}`.
 
 ## Context and recall endpoints
 
