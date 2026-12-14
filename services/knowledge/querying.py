@@ -490,7 +490,7 @@ class QueryEngine:
     def _carried_entries(
         self, card_ids: set[str], pack_ids: list[str], registry: Registry,
     ) -> tuple[set[int], set[str]]:
-        """Return enabled entry IDs and missing card IDs only for the titles checked."""
+        """Return existing entry IDs and missing card IDs only for the titles checked."""
         if not card_ids:
             return set(), set()
         eligible = set(pack_ids)
@@ -501,18 +501,20 @@ class QueryEngine:
             if pack_id in eligible and key:
                 titles.setdefault(pack_id, []).append(key)
                 missing.add(card_id)
-        enabled: set[int] = set()
+        existing: set[int] = set()
         store = self._runtime._store
         # An unpublished replacement can roll back between these reads.
         # Only the revision that supplied the titles can prove a removal.
         with store.read_snapshot():
-            for pack_id, key, entry_id in store.entries_by_title(titles, enabled_only=True):
-                enabled.add(entry_id)
+            # The index's disabled bit can roll back before publication.
+            # Only the published disabled_titles policy can revoke a present card.
+            for pack_id, key, entry_id in store.entries_by_title(titles):
+                existing.add(entry_id)
                 missing.discard(f"{pack_id}/{key}")
             if missing:
                 current = self._runtime._current_packs(pack_ids, registry)
                 missing = {card for card in missing if card.partition("/")[0] in current}
-        return enabled, missing
+        return existing, missing
 
     def _passive_lexical_search(
         self,

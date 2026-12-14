@@ -155,6 +155,34 @@ async def test_unchecked_carried_cards_still_follow_policy(tmp_path, monkeypatch
         await service.stop()
 
 
+async def test_carried_card_survives_unpublished_disable_rollback(tmp_path, monkeypatch):
+    from services.knowledge import service as service_module
+
+    service = await _ready(tmp_path, packs=[_knowledge_pack()])
+    try:
+        thread = service._thread
+        carried = ["lore/猫", "lore/removed"]
+        during = {}
+
+        async def fail_save(fn, *args, **kwargs):
+            if fn is service_module.save_registry:
+                # SQL has committed but the published policy still permits the card.
+                during.update(await service.turn_context(text="芙宁娜", exclude_card_ids=carried))
+                raise OSError("registry write failed")
+            return await thread(fn, *args, **kwargs)
+
+        with monkeypatch.context() as fault:
+            fault.setattr(service, "_thread", fail_save)
+            with pytest.raises(OSError, match="registry write failed"):
+                await service.set_entry_disabled("lore", "猫", True)
+        assert during["result"] == "matched"
+        assert during["revoked_card_ids"] == ["lore/removed"]
+        after = await service.turn_context(text="芙宁娜", exclude_card_ids=carried)
+        assert after["revoked_card_ids"] == ["lore/removed"]
+    finally:
+        await service.stop()
+
+
 async def test_carried_cards_revoke_disabled_titles_even_before_checking_rows(tmp_path):
     service = await _ready(tmp_path, packs=[_knowledge_pack()])
     try:
