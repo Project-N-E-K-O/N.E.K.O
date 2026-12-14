@@ -244,7 +244,8 @@ var ALLOWED_POWER_PAGES = {
     'model-api': true,
     knowledge: true,
     commission: true,
-    familiar: true
+    familiar: true,
+    plugin: true
 };
 var ALLOWED_POWER_TABS = {
     overview: true,
@@ -271,6 +272,9 @@ function normalizePowerDetailRef(ref) {
     if (typeof ref.familiar === 'string' && ref.familiar.trim()) {
         normalized.familiar = ref.familiar.trim();
     }
+    if (typeof ref.plugin === 'string' && ref.plugin.trim()) {
+        normalized.plugin = ref.plugin.trim();
+    }
     if (typeof ref.project === 'string' && ref.project.trim()) {
         normalized.project = ref.project.trim();
     }
@@ -290,6 +294,7 @@ function buildPluginDashboardUrl(ref) {
         target.searchParams.set('page', normalized.page);
         if (normalized.commission) target.searchParams.set('commission', normalized.commission);
         if (normalized.familiar) target.searchParams.set('familiar', normalized.familiar);
+        if (normalized.plugin) target.searchParams.set('plugin', normalized.plugin);
         if (normalized.project) target.searchParams.set('project', normalized.project);
         if (normalized.tab) target.searchParams.set('tab', normalized.tab);
     }

@@ -996,6 +996,42 @@ def _remove_scanned_metadata(pid: str) -> None:
         state.invalidate_snapshot_cache("handlers")
 
 
+def _extract_plugin_toolbar_config(pdata: dict) -> Optional[Dict[str, Any]]:
+    """Normalize optional ``[plugin.toolbar]`` recommendations without failing plugin load."""
+    raw = pdata.get("toolbar")
+    if not isinstance(raw, Mapping):
+        return None
+    try:
+        from plugin.config.schema import PluginToolbarSchema
+
+        validated = PluginToolbarSchema.model_validate(dict(raw))
+        dumped = validated.model_dump(exclude_none=True)
+        return dumped or None
+    except Exception:
+        return None
+
+
+def _normalize_quick_action_config(raw: Any) -> Optional[Dict[str, Any]]:
+    """Serialize ``QuickActionConfig`` dataclasses or dicts to a bounded wire mapping."""
+    if raw is None:
+        return None
+    if isinstance(raw, Mapping):
+        icon_raw = raw.get("icon")
+        priority_raw = raw.get("priority", 0)
+    else:
+        icon_raw = getattr(raw, "icon", None)
+        priority_raw = getattr(raw, "priority", 0)
+    icon = icon_raw.strip() if isinstance(icon_raw, str) and icon_raw.strip() else None
+    try:
+        priority = int(priority_raw) if not isinstance(priority_raw, bool) else 0
+    except (TypeError, ValueError, OverflowError):
+        priority = 0
+    result: Dict[str, Any] = {"priority": priority}
+    if icon is not None:
+        result["icon"] = icon
+    return result
+
+
 def _build_plugin_meta(
     pid: str,
     pdata: dict,
@@ -1059,6 +1095,9 @@ def _build_plugin_meta(
     )
     if plugin_ui is not None:
         setattr(meta, "plugin_ui", plugin_ui)
+    toolbar_config = _extract_plugin_toolbar_config(pdata)
+    if toolbar_config is not None:
+        setattr(meta, "toolbar", toolbar_config)
     if service_config is not None:
         setattr(meta, "service", service_config)
     i18n_config = pdata.get("i18n")
@@ -1152,6 +1191,11 @@ def _entry_preview(pid: str, eid: str, event_meta: Any) -> Dict[str, Any]:
     meta_dict = getattr(event_meta, "metadata", None)
     if isinstance(meta_dict, dict) and "llm_result_fields" in meta_dict:
         preview["llm_result_fields"] = meta_dict["llm_result_fields"]
+    if bool(getattr(event_meta, "quick_action", False)):
+        preview["quick_action"] = True
+        qa_cfg = _normalize_quick_action_config(getattr(event_meta, "quick_action_config", None))
+        if qa_cfg is not None:
+            preview["quick_action_config"] = qa_cfg
     for name, value in unhandled_entry_contract_fields(event_meta, ENTRY_PROJECTION_SHAPED_FIELDS).items():
         preview[name] = _entry_mapping(value) if name in ENTRY_CONTRACT_MAPPING_FIELDS else value
     return preview

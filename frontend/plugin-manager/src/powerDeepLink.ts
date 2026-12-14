@@ -4,9 +4,10 @@ export type CommissionDetailTab = 'overview' | 'trace' | 'diff' | 'plan' | 'arti
 export type FamiliarSpaceTab = 'familiars' | 'activity' | 'rules' | 'notes' | 'reviews' | 'preferences'
 
 export interface PowerDetailRef {
-  page: 'commission' | 'familiar'
+  page: 'commission' | 'familiar' | 'plugin'
   commission?: string
   familiar?: string
+  plugin?: string
   project?: string
   tab?: CommissionDetailTab | FamiliarSpaceTab
 }
@@ -99,7 +100,7 @@ export function resolveTrustedOpenerOrigin(search: string = window.location.sear
 function sanitizeSafeId(value: unknown): string {
   if (typeof value !== 'string') return ''
   const trimmed = value.trim()
-  if (trimmed === '.' || trimmed === '..') return ''
+  if (/^\.+$/.test(trimmed)) return ''
   return SAFE_ID_PATTERN.test(trimmed) ? trimmed : ''
 }
 
@@ -136,6 +137,14 @@ export function resolvePowerDeepLinkLocation(rawRef: unknown): RouteLocationRaw 
     if (familiar) query.familiar = familiar
     if (tab) query.tab = tab
     return { path: '/familiars/space', query }
+  }
+
+  if (ref.page === 'plugin') {
+    const pluginId = sanitizeSafeId(ref.plugin)
+    if (!pluginId || pluginId.startsWith('_')) {
+      return { path: '/plugins' }
+    }
+    return { path: `/plugins/${encodeURIComponent(pluginId)}` }
   }
 
   return null
