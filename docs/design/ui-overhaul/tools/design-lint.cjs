@@ -69,6 +69,7 @@ const PAGE_CSS = [
   'static/css/memory_browser_history.css',
   'static/css/memory_browser_sheet.css',
   'static/css/memory_browser_panels.css',
+  'static/game/games/watch-together/watch-together.css',
 ].map((f) => path.join(ROOT, f));
 // 设置窗口的分区分在三个文件里：她的设置在 avatar-ui-menu.js，「桌面」「关于」在 -app.js，「快捷键」在 -hotkeys.js；
 // 快捷面板里「喵能力」那一行在 -power.js
