@@ -921,16 +921,20 @@ class _Recovery:
         attempt(self._rebind_theater)
 
         def migrate_cards() -> None:
+            from utils.card_face_files import card_face_path, card_meta_path, roster_loader
+
             faces_dir = Path(self.config_manager.card_faces_dir)
             meta_path = self.config_manager.card_face_meta_path
             stamp = datetime.now().strftime("%Y%m%d%H%M%S")
+            # Same lookup as the live rename: the source may differ only in case.
+            roster = roster_loader(self.config_manager)
             migrate_renamed_card_file(
-                faces_dir / f"{old_name}.png",
+                card_face_path(self.config_manager, old_name, roster),
                 faces_dir / f"{new_name}.png",
                 faces_dir / f"{new_name}.png.conflict-{stamp}.bak",
             )
             migrate_renamed_card_file(
-                Path(meta_path(old_name)),
+                card_meta_path(self.config_manager, old_name, roster),
                 Path(meta_path(new_name)),
                 Path(meta_path(f"{new_name}.conflict-{stamp}.bak")),
             )

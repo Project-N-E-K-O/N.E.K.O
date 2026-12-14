@@ -36,6 +36,7 @@ from fastapi import Request
 from fastapi.responses import JSONResponse
 from utils.file_utils import atomic_write_bytes, atomic_write_json, extract_unc_share as _extract_unc_share
 from utils.config_manager import get_reserved
+from utils.card_face_files import normalize_card_face_files, roster_loader
 from utils.workshop_utils import get_workshop_path_async
 
 from .content_gate import ContentFolderBusy, claim_partial_writer
@@ -556,8 +557,8 @@ def _ensure_workshop_card_face_from_preview(
     if not config_mgr.ensure_card_faces_directory():
         return False
 
-    face_path = config_mgr.card_faces_dir / f"{chara_name}.png"
-    meta_path = config_mgr.card_face_meta_path(chara_name)
+    # Rename a file differing only in case (YUI.png for Yui) before overwriting it.
+    face_path, meta_path = normalize_card_face_files(config_mgr, chara_name, roster_loader(config_mgr))
     if not _should_refresh_workshop_card_face(face_path, meta_path):
         return False
 
@@ -597,11 +598,10 @@ def _ensure_workshop_card_face_meta(config_mgr, chara_name: str, item: dict) -> 
     if not config_mgr.ensure_card_faces_directory():
         return False
 
-    face_path = config_mgr.card_faces_dir / f"{chara_name}.png"
+    face_path, meta_path = normalize_card_face_files(config_mgr, chara_name, roster_loader(config_mgr))
     if not face_path.exists() or not _has_workshop_card_face_marker(face_path):
         return False
 
-    meta_path = config_mgr.card_face_meta_path(chara_name)
     if meta_path.exists():
         return False
 

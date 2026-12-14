@@ -1,0 +1,231 @@
+# Copyright 2025-2026 Project N.E.K.O. Team
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+"""Locate a character's card-face files when their on-disk name differs only in case.
+
+Card faces live at ``card_faces/{name}.png`` with a ``{name}.json`` sidecar.
+Case-insensitive but case-preserving filesystems (Windows NTFS, default macOS
+APFS) keep an existing ``YUI.png`` named ``YUI.png`` when ``Yui.png`` is
+written, so a lookup that compares names exactly misses the file. Files synced
+from such a machine can show up the same way on Linux.
+
+Matching rules, shared by every reader and writer:
+
+* A file named exactly ``{name}{suffix}`` always belongs to ``name``.
+* Otherwise a file whose name differs only in case (and Unicode normalization
+  form) belongs to ``name`` only when it is the single such file, no
+  registered character carries that exact name, and no other registered
+  character without its own exact file competes for it. Two characters that
+  differ only in case therefore never share a file on case-sensitive systems.
+"""
+from __future__ import annotations
+
+import os
+import unicodedata
+from collections.abc import Callable, Iterable
+from pathlib import Path
+
+from utils.logger_config import get_module_logger
+
+logger = get_module_logger(__name__)
+
+# Either the registered character names, or a zero-argument callable that
+# returns them. The callable is only invoked when an exact file is missing.
+CharacterNames = Iterable[str] | Callable[[], Iterable[str]] | None
+
+
+def card_asset_key(file_name: str) -> str:
+    """Comparison key for names that a case-insensitive filesystem treats as equal."""
+    return unicodedata.normalize("NFC", str(file_name)).casefold()
+
+
+def match_card_asset_files(
+    file_names: Iterable[str],
+    character_names: Iterable[str],
+    suffix: str,
+) -> dict[str, str]:
+    """Map each character name to the on-disk file name that holds its asset.
+
+    ``file_names`` are bare directory entry names; only those ending in
+    ``suffix`` (compared case-insensitively) are considered. Characters
+    without a matching file are left out of the result.
+    """
+    suffix_key = card_asset_key(suffix)
+    files = [
+        str(file_name)
+        for file_name in file_names
+        if card_asset_key(file_name).endswith(suffix_key)
+    ]
+    file_set = set(files)
+    names = list(dict.fromkeys(str(name) for name in character_names if name))
+    exact_owned = {f"{name}{suffix}" for name in names if f"{name}{suffix}" in file_set}
+
+    result: dict[str, str] = {}
+    # key -> unclaimed files / characters still looking for a file
+    loose_files: dict[str, list[str]] = {}
+    seekers: dict[str, list[str]] = {}
+    for file_name in files:
+        if file_name not in exact_owned:
+            loose_files.setdefault(card_asset_key(file_name), []).append(file_name)
+    for name in names:
+        exact = f"{name}{suffix}"
+        if exact in exact_owned:
+            result[name] = exact
+        else:
+            seekers.setdefault(card_asset_key(exact), []).append(name)
+    for key, waiting in seekers.items():
+        candidates = loose_files.get(key, [])
+        if len(waiting) == 1 and len(candidates) == 1:
+            result[waiting[0]] = candidates[0]
+    return result
+
+
+def _split_suffix(canonical: Path, name: str) -> str | None:
+    file_name = canonical.name
+    if not name or not file_name.startswith(name):
+        return None
+    return file_name[len(name):]
+
+
+def _load_names(character_names: CharacterNames) -> list[str] | None:
+    try:
+        names = character_names() if callable(character_names) else character_names
+        if names is None:
+            return []
+        return [str(name) for name in names if isinstance(name, str) and name]
+    except Exception as exc:  # noqa: BLE001 - an unreadable roster only disables the fallback
+        logger.warning("card face lookup could not read the character roster: %s", exc)
+        return None
+
+
+def resolve_card_asset_path(
+    canonical: Path,
+    name: str,
+    character_names: CharacterNames = None,
+) -> Path:
+    """Return the existing file for ``name``'s asset, else ``canonical`` unchanged.
+
+    ``canonical`` is the path built from the exact name (``dir / f"{name}.png"``
+    or ``card_face_meta_path(name)``). When the directory holds that exact
+    entry, or nothing matches, ``canonical`` itself is returned.
+    """
+    canonical = Path(canonical)
+    suffix = _split_suffix(canonical, name)
+    if suffix is None:
+        return canonical
+    try:
+        entries = os.listdir(canonical.parent)
+    except OSError:
+        return canonical
+    if canonical.name in entries:
+        return canonical
+    target_key = card_asset_key(canonical.name)
+    related = [entry for entry in entries if card_asset_key(entry) == target_key]
+    if not related:
+        return canonical
+    names = _load_names(character_names)
+    if names is None:
+        return canonical
+    names = [*names, name]
+    matched = match_card_asset_files(related, names, suffix).get(name)
+    return canonical.parent / matched if matched else canonical
+
+
+def normalize_card_asset_path(
+    canonical: Path,
+    name: str,
+    character_names: CharacterNames = None,
+) -> Path:
+    """Give ``name``'s existing case-variant file the exact name, then return ``canonical``.
+
+    Called before writing so the saved file ends up named after the character.
+    The rename goes through a temporary name, which is required to change only
+    the case on case-insensitive filesystems. A failed rename is logged and the
+    caller still writes to ``canonical`` (on such filesystems that lands in the
+    old-cased file, which the readers above still find).
+    """
+    canonical = Path(canonical)
+    current = resolve_card_asset_path(canonical, name, character_names)
+    if current.name == canonical.name:
+        return canonical
+    from utils.character_memory import two_step_samefile_rename
+
+    try:
+        two_step_samefile_rename(current, canonical)
+        logger.info("card face file renamed to match character name: %s -> %s", current.name, canonical.name)
+    except OSError as exc:
+        logger.warning("could not rename card face file %s -> %s: %s", current, canonical, exc)
+    return canonical
+
+
+def _canonical_face(config_manager, name: str):
+    return config_manager.card_faces_dir / f"{name}.png"
+
+
+def _canonical_meta(config_manager, name: str):
+    return config_manager.card_face_meta_path(name)
+
+
+def _resolve_or_keep(canonical, name: str, character_names: CharacterNames):
+    # Test doubles and exotic managers may hand back non-path objects; leave them alone.
+    if not isinstance(canonical, (str, os.PathLike)):
+        return canonical
+    return resolve_card_asset_path(Path(canonical), name, character_names)
+
+
+def _normalize_or_keep(canonical, name: str, character_names: CharacterNames):
+    if not isinstance(canonical, (str, os.PathLike)):
+        return canonical
+    return normalize_card_asset_path(Path(canonical), name, character_names)
+
+
+def card_face_path(config_manager, name: str, character_names: CharacterNames = None) -> Path:
+    """Existing card-face PNG for ``name`` (see :func:`resolve_card_asset_path`)."""
+    return _resolve_or_keep(_canonical_face(config_manager, name), name, character_names)
+
+
+def card_meta_path(config_manager, name: str, character_names: CharacterNames = None) -> Path:
+    """Existing card-face sidecar JSON for ``name``."""
+    return _resolve_or_keep(_canonical_meta(config_manager, name), name, character_names)
+
+
+def normalize_card_face_files(
+    config_manager,
+    name: str,
+    character_names: CharacterNames = None,
+) -> tuple[Path, Path]:
+    """Normalize both the PNG and the sidecar of ``name``; return their exact paths."""
+    if callable(character_names):
+        # Read the roster lazily, and at most once for both files.
+        loader = character_names
+        cache: list[list[str]] = []
+
+        def character_names() -> list[str]:
+            if not cache:
+                cache.append(list(loader()))
+            return cache[0]
+
+    face = _normalize_or_keep(_canonical_face(config_manager, name), name, character_names)
+    meta = _normalize_or_keep(_canonical_meta(config_manager, name), name, character_names)
+    return face, meta
+
+
+def roster_loader(config_manager) -> Callable[[], list[str]]:
+    """Lazily read the registered character names from ``config_manager`` (sync; call off the event loop)."""
+
+    def _load() -> list[str]:
+        characters = config_manager.load_characters()
+        catgirls = characters.get("猫娘") if isinstance(characters, dict) else None
+        return list(catgirls.keys()) if isinstance(catgirls, dict) else []
+
+    return _load

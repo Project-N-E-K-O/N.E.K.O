@@ -56,6 +56,14 @@ import struct
 import zlib
 from datetime import datetime
 from pathlib import Path
+from utils.card_face_files import (
+    card_face_path,
+    card_meta_path,
+    match_card_asset_files,
+    normalize_card_asset_path,
+    normalize_card_face_files,
+    roster_loader,
+)
 from fastapi import APIRouter, Request, File, UploadFile, Form
 from fastapi.responses import JSONResponse, Response
 from fastapi.routing import APIRoute
@@ -797,7 +805,10 @@ async def export_catgirl_card(name: str):
             model_added, model_type = await to_thread_through_cancellation(_write_card_archive)
 
             # 3. Read card-face metadata sidecar (author / creation time)
-            _sidecar_meta_path = _config_manager.card_face_meta_path(name)
+            _roster_names = list((characters.get('猫娘') or {}).keys())
+            _sidecar_meta_path = await asyncio.to_thread(
+                card_meta_path, _config_manager, name, _roster_names,
+            )
             _sidecar_existed = await asyncio.to_thread(_sidecar_meta_path.exists)
             _sidecar_meta = await asyncio.to_thread(_read_card_meta, _sidecar_meta_path)
             now_iso = datetime.now().isoformat(timespec='seconds')
@@ -809,6 +820,10 @@ async def export_catgirl_card(name: str):
             if not _existing_created_at:
                 try:
                     _config_manager.ensure_card_faces_directory()
+                    _sidecar_meta_path = await asyncio.to_thread(
+                        normalize_card_asset_path,
+                        _config_manager.card_face_meta_path(name), name, _roster_names,
+                    )
                     _new_meta = dict(_sidecar_meta)
                     _new_meta['created_at'] = _created_at
                     if not _new_meta.get('updated_at'):
@@ -841,7 +856,9 @@ async def export_catgirl_card(name: str):
             # 5. Get card artwork: prefer saved card_faces/{name}.png,
             #    falling back to generated artwork only when absent.
             from utils.screenshot_utils import _validate_image_data
-            saved_face_path = _config_manager.card_faces_dir / f"{name}.png"
+            saved_face_path = await asyncio.to_thread(
+                card_face_path, _config_manager, name, _roster_names,
+            )
             png_data = None
             if saved_face_path.exists():
                 try:
@@ -1363,7 +1380,10 @@ async def import_character_card(
             # Write card-face metadata sidecar with origin=imported
             try:
                 _config_manager.ensure_card_faces_directory()
-                meta_path = _config_manager.card_face_meta_path(character_name)
+                _, meta_path = await asyncio.to_thread(
+                    normalize_card_face_files, _config_manager, character_name,
+                    list(characters['猫娘'].keys()),
+                )
                 imported_author = ''
                 imported_created_at = ''
                 if isinstance(metadata, dict):
@@ -1513,6 +1533,16 @@ def _detect_card_origin_from_character(catgirl_data: dict) -> str:
     return 'self'
 
 
+def _list_card_asset_files(faces_dir, suffix: str) -> list[str]:
+    """Names of the regular files in ``faces_dir`` ending in ``suffix`` (case-insensitive)."""
+    suffix_key = suffix.casefold()
+    return [
+        entry.name
+        for entry in os.scandir(faces_dir)
+        if entry.name.casefold().endswith(suffix_key) and entry.is_file()
+    ]
+
+
 @router.get('/card-faces')
 async def list_card_faces():
     """Return the names of all nekos with a custom card face set (lets the frontend avoid pointless 404 requests)."""
@@ -1522,14 +1552,15 @@ async def list_card_faces():
     orphans: list[str] = []
     try:
         characters = await _config_manager.aload_characters()
-        valid_names = set(characters.get('猫娘', {}).keys())
+        valid_names = list(characters.get('猫娘', {}).keys())
         if faces_dir.exists():
-            for p in await asyncio.to_thread(lambda: list(faces_dir.glob('*.png'))):
-                stem = p.stem
-                if stem in valid_names:
-                    names.append(stem)
-                else:
-                    orphans.append(stem)
+            png_files = await asyncio.to_thread(_list_card_asset_files, faces_dir, '.png')
+            owners = match_card_asset_files(png_files, valid_names, '.png')
+            # Report the character's own spelling, so the frontend can request
+            # the face by name even when the file on disk differs in case.
+            names.extend(name for name in valid_names if name in owners)
+            claimed = set(owners.values())
+            orphans.extend(f[:-len('.png')] for f in png_files if f not in claimed)
         if orphans:
             logger.info(f"[list_card_faces] 孤儿卡面文件（无对应角色）: {orphans}")
     except Exception:
@@ -1553,17 +1584,19 @@ async def list_card_metas():
     try:
         # Load characters first and build the valid-name set
         characters = await _config_manager.aload_characters()
-        valid_names = set((characters.get('猫娘', {}) or {}).keys())
+        valid_names = list((characters.get('猫娘', {}) or {}).keys())
         # Read sidecars only for valid characters
         if faces_dir.exists():
-            json_files = await asyncio.to_thread(lambda: list(faces_dir.glob('*.json')))
-            for p in json_files:
-                if p.stem in valid_names:
-                    meta = await asyncio.to_thread(_read_card_meta, p)
-                    if meta.get('origin') is None:
-                        # Treat corrupt sidecars as missing and infer origin again
-                        meta = _default_card_meta(_detect_card_origin_from_character(characters['猫娘'][p.stem]))
-                    metas[p.stem] = meta
+            json_files = await asyncio.to_thread(_list_card_asset_files, faces_dir, '.json')
+            owners = match_card_asset_files(json_files, valid_names, '.json')
+            for cname in valid_names:
+                if cname not in owners:
+                    continue
+                meta = await asyncio.to_thread(_read_card_meta, faces_dir / owners[cname])
+                if meta.get('origin') is None:
+                    # Treat corrupt sidecars as missing and infer origin again
+                    meta = _default_card_meta(_detect_card_origin_from_character(characters['猫娘'][cname]))
+                metas[cname] = meta
         # Fill nekos lacking sidecars: infer origin from configuration and return defaults
         for cname, cdata in (characters.get('猫娘', {}) or {}).items():
             if cname in metas:
@@ -1589,7 +1622,9 @@ async def get_card_meta(name: str):
     if name not in characters.get('猫娘', {}):
         return JSONResponse({'success': False, 'error': '猫娘不存在'}, status_code=404)
 
-    meta_path = _config_manager.card_face_meta_path(name)
+    meta_path = await asyncio.to_thread(
+        card_meta_path, _config_manager, name, list(characters['猫娘'].keys()),
+    )
     meta = await asyncio.to_thread(_read_card_meta, meta_path)
     if not meta_path.exists() or meta.get('origin') is None:
         # Missing/unreadable sidecar: infer origin from neko configuration
@@ -1627,7 +1662,11 @@ async def put_card_meta(name: str, request: Request):
         if len(new_author) > 64:
             return JSONResponse({'success': False, 'error': '作者名称过长（最长64字符）'}, status_code=400)
 
-    meta_path = _config_manager.card_face_meta_path(name)
+    _config_manager.ensure_card_faces_directory()
+    meta_path = await asyncio.to_thread(
+        normalize_card_asset_path,
+        _config_manager.card_face_meta_path(name), name, list(characters['猫娘'].keys()),
+    )
     existing = await asyncio.to_thread(_read_card_meta, meta_path)
     if not meta_path.exists() or existing.get('origin') is None:
         existing['origin'] = _detect_card_origin_from_character(characters['猫娘'][name])
@@ -1705,7 +1744,9 @@ async def get_card_face(name: str):
     if name_error:
         return JSONResponse({'success': False, 'error': f'无效的角色名: {name_error}'}, status_code=400)
 
-    face_path = _config_manager.card_faces_dir / f"{name}.png"
+    face_path = await asyncio.to_thread(
+        card_face_path, _config_manager, name, roster_loader(_config_manager),
+    )
     if not face_path.exists():
         return JSONResponse({'success': False, 'error': '卡面不存在'}, status_code=404)
 
@@ -1764,11 +1805,14 @@ async def put_card_face(name: str, image: UploadFile = File(...)):
     # Ensure the directory exists
     _config_manager.ensure_card_faces_directory()
 
-    face_path = _config_manager.card_faces_dir / f"{name}.png"
+    # On case-insensitive filesystems a file differing only in case (YUI.png
+    # for Yui) would swallow the write and keep its old name; rename it first.
+    face_path, meta_path = await asyncio.to_thread(
+        normalize_card_face_files, _config_manager, name, list(characters['猫娘'].keys()),
+    )
     await asyncio.to_thread(face_path.write_bytes, png_bytes)
 
     # Update sidecar metadata together
-    meta_path = _config_manager.card_face_meta_path(name)
     try:
         meta = await asyncio.to_thread(_read_card_meta, meta_path)
         now_iso = datetime.now().isoformat(timespec='seconds')

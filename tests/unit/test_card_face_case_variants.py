@@ -1,0 +1,452 @@
+"""Card-face files whose on-disk name differs from the character name only in case.
+
+Windows NTFS and default macOS APFS ignore case but preserve it: with
+``YUI.png`` on disk, saving the face of character ``Yui`` writes into
+``YUI.png`` and the file keeps its old name. The list endpoints used to
+compare names exactly and reported such a file as an orphan.
+
+CI runs on case-sensitive Linux, so the case-insensitive filesystem is
+simulated by the ``case_insensitive_faces_dir`` fixture: under the card-face
+directory, a path that does not exist exactly is redirected to its existing
+case variant for ``os.stat`` / ``os.lstat``, ``open`` and the source of
+``os.rename`` / ``os.replace``, which is what NTFS does for lookups,
+overwrites, reads and renames. Tests without the fixture run
+on the real (case-sensitive) filesystem.
+"""
+from __future__ import annotations
+
+import asyncio
+import builtins
+import importlib
+import io
+import json
+import logging
+import os
+import pathlib
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, patch
+
+import pytest
+
+from main_routers.shared_state import init_shared_state
+from utils.card_face_files import (
+    match_card_asset_files,
+    normalize_card_asset_path,
+    resolve_card_asset_path,
+)
+from utils.cloudsave_runtime import bootstrap_local_cloudsave_environment
+from utils.config_manager import ConfigManager, ensure_catgirl_character_id
+
+
+# ---------------------------------------------------------------------------
+# Pure matching rules
+# ---------------------------------------------------------------------------
+
+@pytest.mark.unit
+def test_exact_file_wins_and_unique_case_variant_is_adopted():
+    owners = match_card_asset_files(["YUI.png", "Mio.png", "notes.txt"], ["Yui", "Mio"], ".png")
+    assert owners == {"Yui": "YUI.png", "Mio": "Mio.png"}
+
+
+@pytest.mark.unit
+def test_two_characters_differing_in_case_keep_their_own_files():
+    owners = match_card_asset_files(["YUI.png", "Yui.png"], ["YUI", "Yui"], ".png")
+    assert owners == {"YUI": "YUI.png", "Yui": "Yui.png"}
+
+
+@pytest.mark.unit
+def test_case_variant_owned_exactly_by_another_character_is_not_borrowed():
+    owners = match_card_asset_files(["YUI.png"], ["YUI", "Yui"], ".png")
+    assert owners == {"YUI": "YUI.png"}
+
+
+@pytest.mark.unit
+def test_ambiguous_case_variants_are_not_claimed():
+    # Two candidate files for one character, or two characters for one file.
+    assert match_card_asset_files(["YUI.png", "yui.png"], ["Yui"], ".png") == {}
+    assert match_card_asset_files(["YUI.png"], ["Yui", "yui"], ".png") == {}
+
+
+@pytest.mark.unit
+def test_unicode_normalization_variant_is_matched():
+    nfd = "Café"
+    nfc = "Café"
+    assert match_card_asset_files([f"{nfd}.json"], [nfc], ".json") == {nfc: f"{nfd}.json"}
+
+
+@pytest.mark.unit
+def test_resolve_and_normalize_on_disk(tmp_path):
+    (tmp_path / "YUI.png").write_bytes(b"face")
+    canonical = tmp_path / "Yui.png"
+
+    assert resolve_card_asset_path(canonical, "Yui", ["Yui"]) == tmp_path / "YUI.png"
+    # A registered "YUI" owns the file; "Yui" must not take it.
+    assert resolve_card_asset_path(canonical, "Yui", ["Yui", "YUI"]) == canonical
+    # The roster is only read when an exact file is missing.
+    assert resolve_card_asset_path(tmp_path / "YUI.png", "YUI", _boom) == tmp_path / "YUI.png"
+    # An unreadable roster disables the fallback instead of guessing.
+    assert resolve_card_asset_path(canonical, "Yui", _boom) == canonical
+
+    assert normalize_card_asset_path(canonical, "Yui", ["Yui", "YUI"]) == canonical
+    assert sorted(os.listdir(tmp_path)) == ["YUI.png"]
+    assert normalize_card_asset_path(canonical, "Yui", ["Yui"]) == canonical
+    assert sorted(os.listdir(tmp_path)) == ["Yui.png"]
+    assert canonical.read_bytes() == b"face"
+
+
+def _boom():
+    raise RuntimeError("roster unavailable")
+
+
+# ---------------------------------------------------------------------------
+# Endpoints on a real config manager
+# ---------------------------------------------------------------------------
+
+def _make_config_manager(tmp_root: Path):
+    with patch.object(ConfigManager, "_get_documents_directory", return_value=tmp_root), patch.object(
+        ConfigManager, "_get_standard_data_directory_candidates", return_value=[tmp_root],
+    ), patch.object(
+        ConfigManager, "get_legacy_app_root_candidates", return_value=[],
+    ), patch.object(
+        ConfigManager, "_get_project_root", return_value=tmp_root,
+    ):
+        config_manager = ConfigManager("N.E.K.O")
+    config_manager._get_standard_data_directory_candidates = lambda: [tmp_root]
+    config_manager.get_legacy_app_root_candidates = lambda: []
+    config_manager.project_memory_dir = tmp_root / "memory" / "store"
+    return config_manager
+
+
+async def _noop(*_args, **_kwargs):
+    return None
+
+
+@pytest.fixture
+def stage(tmp_path):
+    cm = _make_config_manager(tmp_path)
+    bootstrap_local_cloudsave_environment(cm)
+    with patch("utils.config_manager._config_manager", cm):
+        init_shared_state(
+            role_state={},
+            steamworks=None,
+            templates=None,
+            config_manager=cm,
+            initialize_character_data=_noop,
+            switch_current_catgirl_fast=_noop,
+            init_one_catgirl=_noop,
+            remove_one_catgirl=_noop,
+        )
+        crud = importlib.reload(importlib.import_module("main_routers.characters_router.crud"))
+        cards = importlib.import_module("main_routers.characters_router.cards")
+        with (
+            patch.object(crud, "release_memory_server_character", AsyncMock(return_value=True)),
+            patch.object(crud, "notify_memory_server_reload", AsyncMock(return_value=True)),
+            patch.object(cards, "get_config_manager", return_value=cm),
+        ):
+            cm.card_faces_dir.mkdir(parents=True, exist_ok=True)
+            yield SimpleNamespace(cm=cm, crud=crud, cards=cards, faces=Path(cm.card_faces_dir))
+
+
+def _add_character(cm, name: str) -> None:
+    characters = cm.load_characters()
+    entry = {"昵称": name}
+    ensure_catgirl_character_id(entry)
+    characters.setdefault("猫娘", {})[name] = entry
+    cm.save_characters(characters, bypass_write_fence=True)
+    memory_dir = Path(cm.memory_dir) / name
+    memory_dir.mkdir(parents=True, exist_ok=True)
+    (memory_dir / "recent.json").write_text("[]", encoding="utf-8")
+
+
+def _only_characters(cm, *names: str) -> None:
+    characters = cm.load_characters()
+    for existing in list((characters.get("猫娘") or {}).keys()):
+        if existing not in names:
+            characters["猫娘"].pop(existing)
+    if characters.get("当前猫娘") not in names:
+        characters["当前猫娘"] = names[0]
+    cm.save_characters(characters, bypass_write_fence=True)
+    for name in names:
+        if name not in characters["猫娘"]:
+            _add_character(cm, name)
+
+
+def _png_upload():
+    from PIL import Image
+    from starlette.datastructures import Headers, UploadFile
+
+    buf = io.BytesIO()
+    Image.new("RGB", (4, 4), color="red").save(buf, format="PNG")
+    buf.seek(0)
+    return UploadFile(file=buf, filename="face.png", headers=Headers({"content-type": "image/png"}))
+
+
+def _body(response) -> dict:
+    if isinstance(response, dict):
+        return response
+    return json.loads(response.body)
+
+
+def _status(response) -> int:
+    return 200 if isinstance(response, dict) else response.status_code
+
+
+def _files(directory: Path) -> list[str]:
+    return sorted(entry for entry in os.listdir(directory) if not entry.startswith("."))
+
+
+@pytest.fixture
+def case_insensitive_faces_dir(stage, monkeypatch):
+    """Make lookups under the card-face directory ignore case like NTFS does."""
+    faces = os.path.normcase(os.fspath(stage.faces))
+    real_stat = os.stat
+    real_open = pathlib.Path.open
+
+    def variant(path):
+        try:
+            raw = os.fspath(path)
+        except TypeError:
+            return path
+        if isinstance(raw, bytes) or os.path.normcase(os.path.dirname(raw)) != faces:
+            return path
+        try:
+            real_stat(raw, follow_symlinks=False)
+            return path
+        except OSError:
+            pass
+        wanted = os.path.basename(raw).casefold()
+        for entry in os.listdir(faces):
+            if entry.casefold() == wanted:
+                return os.path.join(os.path.dirname(raw), entry)
+        return path
+
+    def fake_stat(path, *args, **kwargs):
+        return real_stat(variant(path), *args, **kwargs)
+
+    def fake_lstat(path, *args, **kwargs):
+        return real_stat(variant(path), *args, follow_symlinks=False, **kwargs)
+
+    def fake_open(self, *args, **kwargs):
+        return real_open(Path(variant(self)), *args, **kwargs)
+
+    real_builtin_open = builtins.open
+
+    def fake_builtin_open(file, *args, **kwargs):
+        return real_builtin_open(variant(file), *args, **kwargs)
+
+    real_rename = os.rename
+    real_replace = os.replace
+
+    # Renaming addresses the existing entry by any casing; the new name is kept as given.
+    def fake_rename(src, dst, *args, **kwargs):
+        return real_rename(variant(src), dst, *args, **kwargs)
+
+    def fake_replace(src, dst, *args, **kwargs):
+        src = variant(src)
+        existing = variant(dst)
+        if os.fspath(existing) != os.fspath(dst) and os.fspath(existing) != os.fspath(src):
+            # Overwriting a differently-cased entry: NTFS keeps the old name.
+            dst = existing
+        return real_replace(src, dst, *args, **kwargs)
+
+    monkeypatch.setattr(os, "stat", fake_stat)
+    monkeypatch.setattr(os, "lstat", fake_lstat)
+    monkeypatch.setattr(pathlib.Path, "open", fake_open)
+    monkeypatch.setattr(builtins, "open", fake_builtin_open)
+    monkeypatch.setattr(os, "rename", fake_rename)
+    monkeypatch.setattr(os, "replace", fake_replace)
+    return stage
+
+
+@pytest.mark.unit
+def test_simulation_preserves_existing_case_on_overwrite(case_insensitive_faces_dir):
+    faces = case_insensitive_faces_dir.faces
+    (faces / "YUI.png").write_bytes(b"old")
+    assert (faces / "Yui.png").exists()
+    (faces / "Yui.png").write_bytes(b"new")
+    assert _files(faces) == ["YUI.png"]
+    assert (faces / "yui.png").read_bytes() == b"new"
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("case_insensitive", [False, True], ids=["linux", "ntfs-simulated"])
+def test_save_face_over_case_variant_renames_files_and_lists_character(stage, request, case_insensitive, caplog):
+    if case_insensitive:
+        request.getfixturevalue("case_insensitive_faces_dir")
+    cm, cards, faces = stage.cm, stage.cards, stage.faces
+    _only_characters(cm, "Yui")
+    (faces / "YUI.png").write_bytes(b"old-face")
+    (faces / "YUI.json").write_text(json.dumps({"author": "someone", "origin": "self"}), encoding="utf-8")
+
+    response = asyncio.run(cards.put_card_face("Yui", _png_upload()))
+    assert response.status_code == 200 and _body(response)["success"] is True
+
+    assert _files(faces) == ["Yui.json", "Yui.png"]
+    assert (faces / "Yui.png").read_bytes().startswith(b"\x89PNG")
+    assert json.loads((faces / "Yui.json").read_text(encoding="utf-8"))["author"] == "someone"
+
+    with caplog.at_level(logging.INFO):
+        listed = asyncio.run(cards.list_card_faces())
+    assert _body(listed)["names"] == ["Yui"]
+    assert "孤儿卡面文件" not in caplog.text
+    metas = _body(asyncio.run(cards.list_card_metas()))["metas"]
+    assert metas["Yui"]["author"] == "someone"
+
+
+@pytest.mark.unit
+def test_unsaved_case_variant_is_listed_and_served_under_character_name(stage, caplog):
+    cm, cards, faces = stage.cm, stage.cards, stage.faces
+    _only_characters(cm, "Yui")
+    (faces / "YUI.png").write_bytes(b"old-face")
+    (faces / "YUI.json").write_text(json.dumps({"author": "someone", "origin": "self"}), encoding="utf-8")
+    (faces / "Ghost.png").write_bytes(b"ghost")
+
+    with caplog.at_level(logging.INFO):
+        listed = _body(asyncio.run(cards.list_card_faces()))
+    assert listed["names"] == ["Yui"]
+    assert "['Ghost']" in caplog.text and "'YUI'" not in caplog.text
+
+    metas = _body(asyncio.run(cards.list_card_metas()))["metas"]
+    assert metas["Yui"]["author"] == "someone"
+    meta = _body(asyncio.run(cards.get_card_meta("Yui")))["meta"]
+    assert meta["author"] == "someone"
+
+    face = asyncio.run(cards.get_card_face("Yui"))
+    assert face.status_code == 200 and face.body == b"old-face"
+    # Reading does not rename anything.
+    assert _files(faces) == ["Ghost.png", "YUI.json", "YUI.png"]
+
+
+@pytest.mark.unit
+def test_put_card_meta_normalizes_case_variant_sidecar(stage):
+    cm, cards, faces = stage.cm, stage.cards, stage.faces
+    _only_characters(cm, "Yui")
+    (faces / "YUI.json").write_text(json.dumps({"author": "", "origin": "self"}), encoding="utf-8")
+
+    class _Req:
+        async def json(self):
+            return {"author": "me"}
+
+    response = asyncio.run(cards.put_card_meta("Yui", _Req()))
+    assert response.status_code == 200
+    assert _files(faces) == ["Yui.json"]
+    assert json.loads((faces / "Yui.json").read_text(encoding="utf-8"))["author"] == "me"
+
+
+@pytest.mark.unit
+def test_characters_differing_only_in_case_keep_separate_faces(stage, caplog):
+    """Case-sensitive filesystems: each character keeps its own file, nothing crosses over."""
+    cm, cards, faces = stage.cm, stage.cards, stage.faces
+    _only_characters(cm, "YUI", "Yui")
+    (faces / "YUI.png").write_bytes(b"upper")
+    (faces / "YUI.json").write_text(json.dumps({"author": "upper", "origin": "self"}), encoding="utf-8")
+
+    # Only YUI has files: Yui must not borrow them.
+    assert sorted(_body(asyncio.run(cards.list_card_faces()))["names"]) == ["YUI"]
+    assert asyncio.run(cards.get_card_face("Yui")).status_code == 404
+    metas = _body(asyncio.run(cards.list_card_metas()))["metas"]
+    assert metas["YUI"]["author"] == "upper" and metas["Yui"]["author"] == ""
+
+    # Saving Yui's face creates its own file and leaves YUI's untouched.
+    response = asyncio.run(cards.put_card_face("Yui", _png_upload()))
+    assert response.status_code == 200
+    assert _files(faces) == ["YUI.json", "YUI.png", "Yui.json", "Yui.png"]
+    assert (faces / "YUI.png").read_bytes() == b"upper"
+    assert json.loads((faces / "YUI.json").read_text(encoding="utf-8"))["author"] == "upper"
+
+    with caplog.at_level(logging.INFO):
+        listed = _body(asyncio.run(cards.list_card_faces()))
+    assert sorted(listed["names"]) == ["YUI", "Yui"]
+    assert "孤儿卡面文件" not in caplog.text
+    assert asyncio.run(cards.get_card_face("YUI")).body == b"upper"
+
+
+async def _rename(crud, old: str, new: str):
+    class _Req:
+        async def json(self):
+            return {"new_name": new}
+
+    response = await crud.rename_catgirl(old, _Req())
+    return _status(response), _body(response)
+
+
+@pytest.mark.unit
+def test_case_only_rename_moves_face_without_conflict_backup(stage):
+    cm, crud, faces = stage.cm, stage.crud, stage.faces
+    _only_characters(cm, "YUI")
+    (faces / "YUI.png").write_bytes(b"face")
+    (faces / "YUI.json").write_text(json.dumps({"author": "a"}), encoding="utf-8")
+
+    status, body = asyncio.run(_rename(crud, "YUI", "Yui"))
+    assert status == 200 and body["success"] is True, body
+
+    assert _files(faces) == ["Yui.json", "Yui.png"]
+    assert (faces / "Yui.png").read_bytes() == b"face"
+    assert json.loads((faces / "Yui.json").read_text(encoding="utf-8")) == {"author": "a"}
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    ("character", "new_name"),
+    [("YUI", "Yui"), ("Yui", "YUI"), ("Yui", "yui")],
+    ids=["file-matches-old", "file-already-new-case", "file-third-case"],
+)
+def test_case_only_card_migration_on_case_insensitive_fs(case_insensitive_faces_dir, character, new_name):
+    """The card-file step of a case-only rename: one entry answers to both names."""
+    from services.character_operation_journal import migrate_renamed_card_file
+    from utils.card_face_files import card_face_path
+
+    faces = case_insensitive_faces_dir.faces
+    (faces / "YUI.png").write_bytes(b"face")
+
+    old = card_face_path(case_insensitive_faces_dir.cm, character, [character])
+    outcome = migrate_renamed_card_file(old, faces / f"{new_name}.png", faces / f"{new_name}.png.conflict-x.bak")
+
+    assert outcome in ("samefile", "none")
+    assert _files(faces) == [f"{new_name}.png"]
+    assert (faces / f"{new_name}.png").read_bytes() == b"face"
+
+
+@pytest.mark.unit
+def test_rename_carries_case_variant_face_of_the_source(stage):
+    """Yui's face stored as YUI.png follows the character to its new name."""
+    cm, crud, faces = stage.cm, stage.crud, stage.faces
+    _only_characters(cm, "Yui")
+    (faces / "YUI.png").write_bytes(b"face")
+    (faces / "YUI.json").write_text(json.dumps({"author": "a"}), encoding="utf-8")
+
+    status, body = asyncio.run(_rename(crud, "Yui", "Mio"))
+    assert status == 200 and body["success"] is True, body
+
+    assert _files(faces) == ["Mio.json", "Mio.png"]
+    assert (faces / "Mio.png").read_bytes() == b"face"
+
+
+@pytest.mark.unit
+def test_rename_leaves_face_of_character_differing_only_in_case(stage):
+    cm, crud, faces = stage.cm, stage.crud, stage.faces
+    _only_characters(cm, "YUI", "Yui")
+    (faces / "YUI.png").write_bytes(b"upper")
+
+    status, body = asyncio.run(_rename(crud, "Yui", "Mio"))
+    assert status == 200 and body["success"] is True, body
+    assert _files(faces) == ["YUI.png"]
+
+
+@pytest.mark.unit
+def test_delete_removes_case_variant_face_but_not_another_characters(stage):
+    cm, crud, faces = stage.cm, stage.crud, stage.faces
+    _only_characters(cm, "Keep", "Yui")
+    (faces / "YUI.png").write_bytes(b"face")
+    (faces / "YUI.json").write_text("{}", encoding="utf-8")
+
+    response = asyncio.run(crud.delete_catgirl("Yui"))
+    assert _status(response) == 200, _body(response)
+    assert _files(faces) == []
+
+    _only_characters(cm, "YUI", "Yui")
+    (faces / "YUI.png").write_bytes(b"upper")
+    response = asyncio.run(crud.delete_catgirl("Yui"))
+    assert _status(response) == 200, _body(response)
+    assert _files(faces) == ["YUI.png"]
