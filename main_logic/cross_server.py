@@ -50,6 +50,7 @@ from services.chat_sync.source import LATE_TEXT_GRACE_SECONDS, AssistantOriginal
 
 # Setup logger for this module
 logger = get_module_logger(__name__, "Main")
+_session_close_tasks: set[asyncio.Task[Any]] = set()
 AVATAR_INTERACTION_MEMORY_DEDUPE_WINDOW_MS = AVATAR_INTERACTION_DEDUPE_WINDOW_MS
 MEMORY_CACHE_SCOPE_AVATAR = "avatar interaction cache"
 MEMORY_CACHE_SCOPE_TURN_END = "turn end cache"
@@ -892,7 +893,9 @@ async def _slot_maintainer(
         if old_reader is not None:
             old_reader.cancel()
         if old_session is not None:
-            asyncio.create_task(_safe_close(old_session))
+            close_task = asyncio.create_task(_safe_close(old_session))
+            _session_close_tasks.add(close_task)
+            close_task.add_done_callback(_session_close_tasks.discard)
 
         new_session = aiohttp.ClientSession()
         slot.session = new_session
@@ -906,7 +909,9 @@ async def _slot_maintainer(
             raise
         except Exception as e:
             # Reap failed sessions in the background immediately to prevent lingering.
-            asyncio.create_task(_safe_close(new_session))
+            close_task = asyncio.create_task(_safe_close(new_session))
+            _session_close_tasks.add(close_task)
+            close_task.add_done_callback(_session_close_tasks.discard)
             slot.session = None
             logger.debug(
                 f"[{slot.lanlan_name}] {slot.name} ws_connect 失败: "

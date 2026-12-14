@@ -53,6 +53,8 @@ _TURN_IDLE_POLL_S = 0.2
 _abandoned_interrupts: set[asyncio.Future] = set()
 """Main-turn interruptions that ignored cancellation past their bound (``stop_all`` retires them)."""
 
+_owed_wrap_up_tasks: set[asyncio.Future[Any]] = set()
+
 
 def abandoned_interrupts() -> list[asyncio.Future]:
     """Main-turn interruptions abandoned past their bound and still running."""
@@ -265,7 +267,9 @@ class ManagerHost:
             if callable(fire):
                 fire(settle_owed())
             else:
-                asyncio.ensure_future(settle_owed())
+                settle_task = asyncio.ensure_future(settle_owed())
+                _owed_wrap_up_tasks.add(settle_task)
+                settle_task.add_done_callback(_owed_wrap_up_tasks.discard)
         except Exception as exc:  # noqa: BLE001 - If settlement fails, leave it for the next ordinary input/session idle period.
             logger.warning("visit: owed turn wrap-up not settled: %s", type(exc).__name__)
 

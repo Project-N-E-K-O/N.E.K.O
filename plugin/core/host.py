@@ -53,6 +53,7 @@ from plugin.core.zmq_transport import (
     CH_STS,  # noqa: F401
     ChildTransport,  # noqa: F401
     HostTransport,
+    _ThreadSafeWeakSet,
 )
 from plugin.sdk.shared.core.router import PluginRouter  # noqa: F401
 from plugin.settings import (
@@ -287,21 +288,30 @@ from plugin.core.child_runner import (  # noqa: F401
     resolve_child_plugin_external_vendor_dir,
 )
 
-_PLUGIN_HOSTS: weakref.WeakSet[PluginHost] = weakref.WeakSet()
+_PLUGIN_HOSTS_LOCK = threading.RLock()
+_PLUGIN_HOSTS: weakref.WeakSet[PluginHost] = _ThreadSafeWeakSet(_PLUGIN_HOSTS_LOCK)
 _FORKING_HOST = threading.local()
 
 
 def _scrub_inherited_host_credentials() -> None:
+    global _PLUGIN_HOSTS_LOCK
+    # Reinitialize the lock in the fork child without acquiring a potentially held parent lock.
+    _PLUGIN_HOSTS_LOCK = threading.RLock()
+    reset_lock = getattr(_PLUGIN_HOSTS, "reset_lock_after_fork", None)
+    if callable(reset_lock):
+        reset_lock(_PLUGIN_HOSTS_LOCK)
     current = getattr(_FORKING_HOST, "host", None)
     for host in tuple(_PLUGIN_HOSTS):
         try:
             host.clear_inherited_credentials(keep_launch_options=host is current)
         except Exception:
+            # Best-effort credential scrub; continue scrubbing remaining hosts.
             pass
     _PLUGIN_HOSTS.clear()
     try:
         state.clear_inherited_plugin_references()
     except Exception:
+        # Best-effort reference scrub; never raise from an after_in_child fork hook.
         pass
 
 
@@ -1168,7 +1178,8 @@ class PluginHost(PluginHostBase):
     """
 
     def __init__(self, plugin_id: str, entry_point: str, config_path: Path, *, source_only: bool = False):
-        _PLUGIN_HOSTS.add(self)
+        with _PLUGIN_HOSTS_LOCK:
+            _PLUGIN_HOSTS.add(self)
         self._init_common_host_state(
             plugin_id,
             entry_point,
