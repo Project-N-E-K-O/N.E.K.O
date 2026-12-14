@@ -28,6 +28,10 @@ class _StatusError(Exception):
         self.body = body
 
 
+class AuthenticationError(_StatusError):
+    pass
+
+
 class _StubLLM:
     def __init__(self, responses):
         self._responses = list(responses)
@@ -94,6 +98,8 @@ def _history(prefix: str, count: int = 6):
     ("exc", "expected_reason"),
     [
         (_StatusError("Unauthorized", status_code=401), alerts.REASON_AUTH_OR_QUOTA),
+        (AuthenticationError("Missing API key", status_code=401), alerts.REASON_AUTH_OR_QUOTA),
+        (_StatusError("Missing API key", status_code=401), alerts.REASON_AUTH_OR_QUOTA),
         (_StatusError("Forbidden", status_code=403), alerts.REASON_AUTH_OR_QUOTA),
         (
             _StatusError(
@@ -103,14 +109,41 @@ def _history(prefix: str, count: int = 6):
             ),
             alerts.REASON_AUTH_OR_QUOTA,
         ),
+        (
+            _StatusError(
+                "request rejected",
+                status_code=400,
+                body={"error": {"code": "Arrearage", "message": "account suspended"}},
+            ),
+            alerts.REASON_AUTH_OR_QUOTA,
+        ),
+        (
+            _StatusError(
+                "throttled",
+                status_code=429,
+                body={
+                    "error": {
+                        "code": "Throttling.AllocationQuota",
+                        "message": "Free tier quota has been exhausted.",
+                    }
+                },
+            ),
+            alerts.REASON_AUTH_OR_QUOTA,
+        ),
+        (
+            _StatusError("Free allocated quota exceeded", status_code=429),
+            alerts.REASON_AUTH_OR_QUOTA,
+        ),
         (_StatusError("Insufficient balance on account"), alerts.REASON_AUTH_OR_QUOTA),
         (_StatusError("Model not found", status_code=404), alerts.REASON_MODEL_OR_ENDPOINT),
         (
             RuntimeError("The api_key client option must be set either by passing api_key"),
             alerts.REASON_MODEL_OR_ENDPOINT,
         ),
+        (RuntimeError("URL has no host"), alerts.REASON_MODEL_OR_ENDPOINT),
         (alerts.SummaryConfigError("missing memory model name"), alerts.REASON_MODEL_OR_ENDPOINT),
         (_StatusError("Rate limit reached", status_code=429), alerts.REASON_RATE_LIMIT_OR_NETWORK),
+        (RuntimeError("no host available for upstream request"), alerts.REASON_RATE_LIMIT_OR_NETWORK),
         (httpx.ReadTimeout("timed out"), alerts.REASON_RATE_LIMIT_OR_NETWORK),
         (httpx.ConnectError("connection refused"), alerts.REASON_RATE_LIMIT_OR_NETWORK),
         (TimeoutError("deadline exceeded"), alerts.REASON_RATE_LIMIT_OR_NETWORK),
@@ -119,6 +152,19 @@ def _history(prefix: str, count: int = 6):
 )
 def test_classify_summary_exception_reason_codes(exc, expected_reason):
     assert alerts.classify_summary_exception(exc) == expected_reason
+
+
+@pytest.mark.unit
+def test_config_signature_changes_when_api_protocol_changes():
+    base = {
+        "provider_type": "custom",
+        "api_protocol": "openai_compatible",
+        "model": "claude-sonnet",
+        "base_url": "https://proxy.example/v1",
+        "api_key": "sk-1",
+    }
+    changed = {**base, "api_protocol": "anthropic"}
+    assert alerts.compute_memory_config_signature(base) != alerts.compute_memory_config_signature(changed)
 
 
 @pytest.mark.unit
@@ -246,6 +292,46 @@ async def test_compress_history_classifies_invalid_json_missing_key_and_stage2_f
     assert ok_res is not None
     assert out5 == {}
     assert mgr.get_last_compress_failure("Lan") is None
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+async def test_cancelled_error_propagates_without_recording_summary_failure(tmp_path):
+    from app import memory_server
+
+    mgr, _ = _make_recent_manager(tmp_path)
+    mgr._get_llm = lambda: _StubLLM([asyncio.CancelledError()])
+    failure_out: dict = {}
+
+    with pytest.raises(asyncio.CancelledError):
+        await mgr.compress_history([HumanMessage(content="hi")], "Lan", False, failure_out=failure_out)
+    assert failure_out == {}
+    assert mgr.get_last_compress_failure("Lan") is None
+
+    stage2_out: dict = {}
+    with pytest.raises(asyncio.CancelledError):
+        await mgr.further_compress("long text", failure_out=stage2_out)
+    assert stage2_out == {}
+
+    # Backup snapshot path catches CancelledError at its outer task-cancel boundary
+    # without recording failure backoff, triggering hard-cap trim, or incrementing consecutive_failures.
+    name = "CancelChar"
+    memory_server.gates._maint_state.pop(name, None)
+    fake_mgr = MagicMock()
+    fake_mgr.compress_history = AsyncMock(side_effect=asyncio.CancelledError())
+    fake_mgr.enforce_hard_cap = AsyncMock(return_value="skipped")
+    with patch.object(memory_server.runtime, "recent_history_manager", fake_mgr):
+        outcome = await memory_server.review._compress_backup_snapshot(
+            name, _history("cancel", 6), (False, "en"), None,
+        )
+
+    assert outcome is None
+    fake_mgr.enforce_hard_cap.assert_not_awaited()
+    assert name not in memory_server.gates._maint_state
+    health = alerts.get_summary_health()
+    assert health["healthy"] is True
+    assert health["consecutive_failures"] == 0
+    memory_server.gates._maint_state.pop(name, None)
 
 
 # ---------------------------------------------------------------------------
@@ -403,6 +489,32 @@ def test_alert_cooldown_dedup_recovery_reset_and_config_change_reset():
 
 
 @pytest.mark.unit
+def test_empty_to_resolved_config_signature_preserves_cooldown():
+    emitted: list[dict] = []
+    alerts.register_notice_sink(lambda msg: emitted.append(json.loads(msg)))
+
+    first = alerts.record_summary_failure(
+        "CharA", alerts.REASON_AUTH_OR_QUOTA, config_signature="", now_monotonic=100.0,
+    )
+    assert first is not None and first["seq"] == 1
+
+    # Learning the resolved signature ("") -> ("sig-resolved") must preserve the 600s cooldown.
+    second = alerts.record_summary_failure(
+        "CharA", alerts.REASON_AUTH_OR_QUOTA, config_signature="sig-resolved", now_monotonic=200.0,
+    )
+    assert second is None
+    assert len(emitted) == 1
+    assert alerts.get_summary_health()["consecutive_failures"] == 2
+
+    # A real config change ("sig-resolved" -> "sig-changed") clears cooldown and emits immediately.
+    third = alerts.record_summary_failure(
+        "CharA", alerts.REASON_AUTH_OR_QUOTA, config_signature="sig-changed", now_monotonic=205.0,
+    )
+    assert third is not None and third["seq"] == 2
+    assert len(emitted) == 2
+
+
+@pytest.mark.unit
 @pytest.mark.asyncio
 async def test_other_character_success_resets_model_level_outage():
     """Success on Character B clears model-level outage even if Character B had no local backoff."""
@@ -455,35 +567,74 @@ async def test_enforce_hard_cap_alerts_only_when_committed_and_dropped(tmp_path,
     emitted: list[dict] = []
     alerts.register_notice_sink(lambda msg: emitted.append(json.loads(msg)))
 
-    # Case 1: Under cap -> 'skipped' -> NO alert.
+    # Case 1: Under cap (even with notify_alert=True) -> 'skipped' -> NO alert.
     under_cap = [SystemMessage(content="memo"), HumanMessage(content="short")]
     Path(recent_path).write_text(json.dumps(messages_to_dict(under_cap)), encoding="utf-8")
-    assert await mgr.enforce_hard_cap("TrimChar") == "skipped"
+    assert await mgr.enforce_hard_cap("TrimChar", notify_alert=True) == "skipped"
     assert emitted == []
     assert alerts.get_summary_health()["hard_cap_trimmed_at"] is None
 
-    # Case 2: Over cap, commit fails -> 'failed' -> NO alert.
+    # Case 2: Over cap with default notify_alert=False (e.g. non-failure head guard / direct call) -> NO alert.
     monkeypatch.setattr(recent_module, "RECENT_HARD_CAP_TOKENS", 20)
     over_cap = [SystemMessage(content="memo")] + [
         HumanMessage(content=f"uncompressed message number {i} with enough tokens") for i in range(12)
     ]
     Path(recent_path).write_text(json.dumps(messages_to_dict(over_cap)), encoding="utf-8")
-    with patch.object(mgr, "_commit_hard_cap_locked", return_value="failed"):
-        assert await mgr.enforce_hard_cap("TrimChar") == "failed"
+    assert await mgr.enforce_hard_cap("TrimChar") == "committed"
     assert emitted == []
     assert alerts.get_summary_health()["hard_cap_trimmed_at"] is None
 
-    # Case 3: Over cap, commit succeeds -> 'committed' -> emits MEMORY_SUMMARY_HARD_CAP_TRIMMED!
-    assert await mgr.enforce_hard_cap("TrimChar") == "committed"
+    # Case 3: Over cap with notify_alert=True, commit fails -> 'failed' -> NO alert.
+    Path(recent_path).write_text(json.dumps(messages_to_dict(over_cap)), encoding="utf-8")
+    with patch.object(mgr, "_commit_hard_cap_locked", return_value="failed"):
+        assert await mgr.enforce_hard_cap("TrimChar", notify_alert=True) == "failed"
+    assert emitted == []
+    assert alerts.get_summary_health()["hard_cap_trimmed_at"] is None
+
+    # Case 4: Over cap with notify_alert=True, commit succeeds -> 'committed' -> emits alert!
+    assert await mgr.enforce_hard_cap("TrimChar", notify_alert=True) == "committed"
     assert len(emitted) == 1
     assert emitted[0]["code"] == alerts.ALERT_HARD_CAP_TRIMMED
     assert emitted[0]["details"]["dropped_count"] > 0
     assert alerts.get_summary_health()["hard_cap_trimmed_at"] is not None
 
-    # Case 4: Second trim within cooldown is deduplicated (no spam).
+    # Case 5: Second trim within cooldown is deduplicated (no spam).
     Path(recent_path).write_text(json.dumps(messages_to_dict(over_cap)), encoding="utf-8")
-    assert await mgr.enforce_hard_cap("TrimChar") == "committed"
+    assert await mgr.enforce_hard_cap("TrimChar", notify_alert=True) == "committed"
     assert len(emitted) == 1
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+async def test_trim_backup_if_current_emits_single_hard_cap_alert_with_dropped_count(tmp_path, monkeypatch):
+    from app import memory_server
+    import memory.recent as recent_module
+
+    monkeypatch.setattr(recent_module, "assert_cloudsave_writable", lambda *a, **kw: None)
+    monkeypatch.setattr(recent_module, "RECENT_HARD_CAP_TOKENS", 20)
+
+    name = "BackupTrimChar"
+    mgr, recent_path = _make_recent_manager(tmp_path, name)
+    over_cap = [SystemMessage(content="memo")] + [
+        HumanMessage(content=f"uncompressed message number {i} with enough tokens") for i in range(12)
+    ]
+    Path(recent_path).write_text(json.dumps(messages_to_dict(over_cap)), encoding="utf-8")
+
+    emitted: list[dict] = []
+    alerts.register_notice_sink(lambda msg: emitted.append(json.loads(msg)))
+
+    with patch.object(memory_server.runtime, "recent_history_manager", mgr), patch.object(
+        memory_server.runtime, "_config_manager", mgr._config_manager,
+    ):
+        status = await memory_server.review._trim_backup_if_current(
+            name, over_cap[:6], None, dead_letter=False,
+        )
+
+    assert status == "committed"
+    assert len(emitted) == 1
+    assert emitted[0]["code"] == alerts.ALERT_HARD_CAP_TRIMMED
+    assert emitted[0]["details"]["dropped_count"] > 0
+    assert alerts.get_summary_health()["hard_cap_trimmed_at"] is not None
 
 
 # ---------------------------------------------------------------------------

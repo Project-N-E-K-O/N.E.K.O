@@ -59,7 +59,6 @@ from utils.memory_summary_alerts import (
     capture_summary_failure,
     classify_summary_exception,
     has_summary_failure_state,
-    record_hard_cap_trimmed,
     record_summary_failure,
     record_summary_success,
 )
@@ -1083,16 +1082,10 @@ async def _trim_backup_if_current(
     pending = (snapshot, trim_gate, failed_options)
     _pending_backup_trims[lanlan_name] = pending
     try:
-        trim_status = await runtime.recent_history_manager.enforce_hard_cap(
+        return await runtime.recent_history_manager.enforce_hard_cap(
             lanlan_name, expected_generation=admission_generation, expected_prefix=snapshot,
-            trim_gate=trim_gate,
+            trim_gate=trim_gate, notify_alert=True,
         )
-        if trim_status == 'committed':
-            config_sig = await aget_memory_config_signature(
-                getattr(runtime, "_config_manager", None),
-            )
-            record_hard_cap_trimmed(lanlan_name, config_signature=config_sig)
-        return trim_status
     finally:
         if _pending_backup_trims.get(lanlan_name) is pending:
             del _pending_backup_trims[lanlan_name]

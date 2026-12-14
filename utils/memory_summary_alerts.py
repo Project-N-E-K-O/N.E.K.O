@@ -187,13 +187,16 @@ _MISSING_CONFIG_FRAGMENTS = (
     "invalid url",
     "unsupported protocol",
     "request url is missing",
-    "no host",
+    "url has no host",
 )
 
 _AUTH_OR_QUOTA_FRAGMENTS = (
     "insufficient_quota",
     "insufficient quota",
     "exceeded your current quota",
+    "quota has been exhausted",
+    "free allocated quota exceeded",
+    "allocationquota",
     "insufficient_balance",
     "insufficient balance",
     "balance is insufficient",
@@ -201,6 +204,7 @@ _AUTH_OR_QUOTA_FRAGMENTS = (
     "out of credits",
     "billing",
     "payment required",
+    "arrearage",
     "arrears",
     "account overdue",
     "invalid_api_key",
@@ -334,14 +338,14 @@ def classify_summary_exception(exc: BaseException) -> str:
     status = extract_http_status(exc)
     text = _extract_error_text(exc)
 
-    if any(fragment in text for fragment in _MISSING_CONFIG_FRAGMENTS):
-        return REASON_MODEL_OR_ENDPOINT
-
     if status in (401, 402, 403) or cls_name in _AUTH_CLASS_NAMES:
         return REASON_AUTH_OR_QUOTA
 
+    if any(fragment in text for fragment in _MISSING_CONFIG_FRAGMENTS):
+        return REASON_MODEL_OR_ENDPOINT
+
     # Check quota/billing/auth fragments before HTTP 429 because some providers
-    # (notably OpenAI) report insufficient_quota using status 429.
+    # (notably OpenAI and DashScope) report quota/billing exhaustion using status 429 or 400.
     if any(fragment in text for fragment in _AUTH_OR_QUOTA_FRAGMENTS):
         return REASON_AUTH_OR_QUOTA
 
@@ -392,11 +396,12 @@ def compute_memory_config_signature(api_config: Optional[dict[str, Any]]) -> str
     if not isinstance(api_config, dict):
         return ""
     provider_type = str(api_config.get("provider_type") or "").strip().lower()
+    api_protocol = str(api_config.get("api_protocol") or "").strip().lower()
     model = str(api_config.get("model") or "").strip()
     base_url = endpoint_identity(str(api_config.get("base_url") or ""))
     api_key = str(api_config.get("api_key") or "")
     payload = json.dumps(
-        [provider_type, model, base_url, api_key],
+        [provider_type, api_protocol, model, base_url, api_key],
         ensure_ascii=False,
         separators=(",", ":"),
     )
@@ -434,7 +439,7 @@ _dead_letter_characters: set[str] = set()
 _hard_cap_trimmed_at: Optional[str] = None
 _config_signature: str = ""
 _alert_cooldown_seconds: float = DEFAULT_ALERT_COOLDOWN_SECONDS
-_last_alert_monotonic: dict[tuple[str, str, str], float] = {}
+_last_alert_monotonic: dict[tuple[str, str], float] = {}
 _alert_seq: int = 0
 _active_alert: Optional[dict[str, Any]] = None
 _notice_sink: Optional[Callable[[str], Any]] = None
@@ -539,7 +544,7 @@ def _maybe_arm_alert_locked(
 ) -> Optional[dict[str, Any]]:
     global _alert_seq, _active_alert
     mono = time.monotonic() if now_monotonic is None else float(now_monotonic)
-    dedupe_key = (alert_code, reason_key, _config_signature)
+    dedupe_key = (alert_code, reason_key)
     last = _last_alert_monotonic.get(dedupe_key)
     if last is not None and (mono - last) < _alert_cooldown_seconds:
         return None

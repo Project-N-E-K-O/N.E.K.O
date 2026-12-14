@@ -2975,11 +2975,7 @@ class CompressedRecentHistoryManager:
                     # (the head shrinks to at most one message, e.g. the memo) or
                     # max_history_length == 1 (the
                     # [:-max_history_length+1] slice is [:0], so the head is empty).
-                    trim_status = await self.enforce_hard_cap(
-                        lanlan_name,
-                        admission_generation,
-                        notify_alert=False,
-                    )
+                    trim_status = await self.enforce_hard_cap(lanlan_name, admission_generation)
                     if defer_summary and trim_status == 'failed':
                         raise OSError("Could not persist the recent history trim")
                     return
@@ -3737,7 +3733,7 @@ class CompressedRecentHistoryManager:
 
     async def enforce_hard_cap(
         self, lanlan_name, expected_generation=None, *, expected_prefix=None, trim_gate: Future | None = None,
-        notify_alert: bool = True,
+        notify_alert: bool = False,
     ) -> Literal['committed', 'skipped', 'failed']:
         """Keep recent-history prompt size bounded as a final fallback.
 
