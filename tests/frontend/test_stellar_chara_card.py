@@ -1397,6 +1397,120 @@ def test_character_card_manager_all_eight_locales_zero_overflow(page: Page):
 
 
 @pytest.mark.frontend
+@pytest.mark.parametrize("width", [1360, 1150, 800])
+def test_character_card_panel_tab_switch_keeps_content_in_layout(page: Page, width: int):
+    page.emulate_media(reduced_motion="no-preference")
+    _mount_character_card_manager(page, viewport=(width, 720))
+    page.locator(".chara-card-item").first.click()
+    panel = page.locator(".catgirl-panel-wrapper.phase-expand")
+    panel.wait_for()
+    panel.locator("#character-card-layout").wait_for(state="attached")
+
+    for tab in ("steam", "settings"):
+        result = panel.evaluate(
+            """async (panel, tab) => {
+                const heights = [panel.offsetHeight];
+                const deadline = performance.now() + 5000;
+                const card = panel.querySelector('.catgirl-panel-left');
+                const header = panel.querySelector('.panel-header-bar');
+                const settingsTab = panel.querySelector('.panel-tab-settings');
+                const publishTab = panel.querySelector('.panel-tab-steam');
+                const target = panel.querySelector('.panel-tab-' + tab);
+                panel.querySelector('.panel-tab[data-tab="' + tab + '"]').click();
+                let slide = null;
+                // Inspect a deterministic intermediate frame, even when the panel height stays constant.
+                if (innerWidth < 1280) {
+                    for (const animation of panel.getAnimations({subtree: true})) {
+                        if (animation.effect.getTiming().iterations === Infinity) continue;
+                        animation.currentTime = animation.effect.getTiming().duration * 0.4;
+                    }
+                    const face = card.getBoundingClientRect();
+                    const bar = header.getBoundingClientRect();
+                    const bounds = panel.getBoundingClientRect();
+                    const stacked = innerWidth <= 960;
+                    const edge = stacked ? face.bottom : face.right;
+                    slide = {
+                        visible: edge - (stacked ? bounds.top + panel.clientTop : bounds.left + panel.clientLeft),
+                        size: stacked ? face.height : face.width,
+                        gap: (stacked ? bar.top : bar.left) - edge,
+                        headerOpacity: Number(getComputedStyle(header).opacity),
+                        cardOpacity: Number(getComputedStyle(card).opacity),
+                        pageGap: publishTab.getBoundingClientRect().left - settingsTab.getBoundingClientRect().right,
+                    };
+                }
+                do {
+                    const active = panel.querySelectorAll('.panel-tab-content.active');
+                    if (active.length !== 1 || !active[0].offsetHeight) throw Error('Missing tab content: ' + tab);
+                    if (performance.now() > deadline) throw Error('Tab switch did not finish: ' + tab);
+                    heights.push(panel.offsetHeight);
+                    await new Promise(requestAnimationFrame);
+                } while (!target.classList.contains('active') || panel.getAnimations().length || card.getAnimations().length);
+                return {
+                    slide,
+                    minHeight: Math.min(...heights),
+                    smallerEndpoint: Math.min(heights[0], panel.offsetHeight),
+                    cardVisible: card.offsetWidth > 0,
+                };
+            }""",
+            tab,
+        )
+        assert result["minHeight"] >= result["smallerEndpoint"] - 1, (width, tab, result)
+        assert result["cardVisible"] == (tab == "settings" or width >= 1280)
+        if width < 1280:
+            slide = result["slide"]
+            assert 1 < slide["visible"] < slide["size"] - 1, slide
+            assert abs(slide["gap"]) < 1 and abs(slide["pageGap"]) < 1, slide
+            assert slide["headerOpacity"] == slide["cardOpacity"] == 1, slide
+
+
+@pytest.mark.frontend
+@pytest.mark.parametrize("width", [1150, 1360])
+def test_character_card_panel_can_reverse_a_pending_tab_switch(page: Page, width: int):
+    page.emulate_media(reduced_motion="no-preference")
+    _mount_character_card_manager(page, theme="dark", viewport=(width, 720))
+    page.locator(".chara-card-item").first.click()
+    panel = page.locator(".catgirl-panel-wrapper.phase-expand")
+    panel.wait_for()
+    jump = panel.evaluate(
+        """panel => {
+            const header = panel.querySelector('.panel-header-bar');
+            panel.querySelector('[data-tab="steam"]').click();
+            for (const animation of panel.getAnimations({subtree: true})) {
+                if (animation.effect.getTiming().iterations !== Infinity) animation.currentTime = 45;
+            }
+            const before = header.getBoundingClientRect().left;
+            panel.querySelector('[data-tab="settings"]').click();
+            return Math.abs(header.getBoundingClientRect().left - before);
+        }"""
+    )
+    assert jump < 1
+    page.wait_for_timeout(400)
+    assert panel.locator('[data-tab="settings"].active').is_visible()
+    assert panel.locator(".panel-tab-settings.active:not([inert])").is_visible()
+    assert panel.locator(".catgirl-panel-left").is_visible()
+
+
+@pytest.mark.frontend
+def test_character_card_panel_early_publish_with_reduced_motion(page: Page):
+    page.emulate_media(reduced_motion="reduce")
+    _mount_character_card_manager(page, viewport=(1150, 720))
+    page.evaluate("""() => openCatgirlPanel({name: 'Test', rawData: {'性格': '长文本'.repeat(100)}})""")
+    panel = page.locator(".catgirl-panel-wrapper.phase-expand")
+    panel.wait_for()
+    panel.locator('[data-tab="steam"]').click()
+    description = panel.locator(".panel-tab-steam.active #character-card-description")
+    assert description.is_visible()
+    description.fill("Draft")
+    # Let the deferred panel initialization and textarea measurement run while Settings is hidden.
+    page.wait_for_timeout(550)
+    assert description.input_value() == "Draft"
+    panel.locator('[data-tab="settings"]').click()
+    field = panel.locator('.panel-tab-settings.active textarea[name="性格"]')
+    assert field.is_visible()
+    assert field.evaluate("(field) => getComputedStyle(field).overflowY") == "auto"
+
+
+@pytest.mark.frontend
 def test_character_card_manager_review_regressions_compact_publish_a11y_and_onboarding(page: Page):
     """Verify PR 4747 review fixes: compact API key access, Publish tab vertical stacking, a11y attributes, docked tabindex, and onboarding z-index."""
     _mount_character_card_manager(page, theme="light", viewport=(800, 720))
