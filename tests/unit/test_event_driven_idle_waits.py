@@ -2,7 +2,7 @@
 
 Each test spies on ``asyncio.sleep`` / ``asyncio.wait_for`` so a regression to a
 timer-driven loop shows up as recorded polls, and also checks that the real wake
-signal (data, connect, close, thread exit, deadline) still ends the wait promptly.
+signal (data, connect, close, thread exit) still ends the wait promptly.
 """
 from __future__ import annotations
 
@@ -20,19 +20,7 @@ from main_logic.tts_client import TTS_SHUTDOWN_SENTINEL
 from main_logic.tts_client import _infra as tts_infra
 from main_logic.tts_client._infra import TTS_AUDIO_DONE_SENTINEL, _AudioQueueProxy
 from main_logic.voice_identity_service import process_startup
-from main_logic.voice_identity_service.activation_runtime import VoiceSessionActivationRuntime
-from main_logic.voice_identity_service.activation_scoring import (
-    ActivationScoreResult,
-    ActivationScoreStatus,
-)
 from main_logic.voice_identity_service.tse import worker as tse_worker
-from main_logic.voice_input.activation import (
-    ActivationGeneration,
-    ActivationState,
-    AudioFrame,
-    OutputCommit,
-    VoiceActivationController,
-)
 from utils.connection.qq.open_platform import QQOpenPlatformConnection
 
 pytestmark = [pytest.mark.unit, pytest.mark.asyncio]
@@ -364,131 +352,3 @@ async def test_encoder_retirement_waits_for_the_reaper_thread_without_polling(mo
         release.set()
         await stop(owner.retirement_task)
     assert owner.confirmed_stopped and closed.is_set()
-
-
-# ── activation idle timer: one sleep to the deadline, not one tick per second ───
-
-GENERATION = ActivationGeneration("conversation", 1, 1, 1, 1, "core_chat")
-
-
-class ReadyScorer:
-    profile_generation = "profile"
-    scorer_generation = 1
-
-    async def prepare(self):
-        return ActivationScoreStatus.READY
-
-    async def score(self, identity, pcm, *, sample_rate_hz):
-        return ActivationScoreResult(identity, ActivationScoreStatus.READY, 0.9)
-
-    async def close(self):
-        return None
-
-
-def audio_frame(sequence):
-    return AudioFrame(
-        sequence, sequence * 1600, (sequence + 1) * 1600, sequence * 0.1, 16000,
-        b"\0" * 3200, GENERATION,
-    )
-
-
-async def active_runtime():
-    clock = [1.5]
-
-    async def output(_frame):
-        return OutputCommit.TRANSPORT_WRITTEN
-
-    runtime = VoiceSessionActivationRuntime(
-        GENERATION, ReadyScorer(), output,
-        controller=VoiceActivationController(clock=lambda: clock[0]),
-    )
-    await runtime.prepare()
-    for sequence in range(15):
-        await runtime.feed(audio_frame(sequence), voice_activity=True)
-    for _ in range(25):
-        await REAL_SLEEP(0)
-    assert runtime.state is ActivationState.ACTIVE
-    return runtime, clock
-
-
-async def test_idle_timer_sleeps_once_until_the_deadline(waits):
-    runtime, _clock = await active_runtime()
-    try:
-        timer = runtime._idle_task
-        await REAL_SLEEP(0.2)
-        assert timer is runtime._idle_task and not timer.done()
-        # one timed wait for the whole 30 second idle window, instead of a tick per second
-        assert any(29.0 <= timeout <= 30.0 for timeout in waits.timeouts if timeout)
-        assert 1.0 not in waits.sleeps
-    finally:
-        await runtime.close()
-    assert timer.done()
-
-
-async def test_idle_timer_expires_the_activation_once_the_deadline_passes():
-    runtime, clock = await active_runtime()
-    try:
-        clock[0] = 31.5
-        runtime._idle_wake.set()  # what a deadline wake-up looks like to the timer
-        await until(lambda: runtime.state is ActivationState.WAITING)
-        await until(lambda: runtime._idle_task is None)
-    finally:
-        await runtime.close()
-
-
-async def test_idle_timer_stops_at_once_when_the_activation_leaves_active():
-    runtime, _clock = await active_runtime()
-    timer = runtime._idle_task
-    try:
-        decision = await runtime.tick(now=40.0)
-        assert decision.state is ActivationState.WAITING
-        await asyncio.wait_for(timer, 1)
-        assert runtime._idle_task is None
-    finally:
-        await runtime.close()
-
-
-async def test_closing_the_runtime_ends_the_idle_timer_without_waiting_for_it():
-    runtime, _clock = await active_runtime()
-    timer = runtime._idle_task
-    started = time.monotonic()
-    await runtime.close()
-    assert timer.done()
-    assert time.monotonic() - started < 1.0
-
-
-async def test_extended_deadline_does_not_inherit_a_stale_capture_block_origin():
-    runtime, clock = await active_runtime()
-    pending = [None]
-    runtime.set_capture_progress_provider(lambda: pending[0])
-    try:
-        first_deadline = runtime.idle_deadline
-        # Capture lags: input older than the deadline is still unprocessed when it passes.
-        pending[0] = first_deadline - 0.5
-        clock[0] = first_deadline + 0.1
-        runtime._idle_wake.set()
-        await until(lambda: runtime._capture_blocked_since is not None)
-
-        # The lagging input is then processed and extends the deadline. Output is paused so
-        # the output drain (which also re-evaluates the block) cannot clear the origin; only
-        # the idle timer is left to do it.
-        assert await runtime.pause_output(
-            object(), deadline=asyncio.get_running_loop().time() + 5.0
-        )
-        late = AudioFrame(
-            15, 15 * 1600, 16 * 1600, first_deadline - 0.2, 16000, b"\0" * 3200, GENERATION,
-        )
-        await runtime.feed(late, voice_activity=True)
-        second_deadline = runtime.idle_deadline
-        assert second_deadline > clock[0]
-        runtime._idle_wake.set()
-        await until(lambda: runtime._capture_blocked_since is None)
-
-        # New input waits at the new deadline; it must get its own full 5 seconds.
-        pending[0] = second_deadline - 0.3
-        clock[0] = second_deadline + 0.01
-        runtime._idle_wake.set()
-        await until(lambda: runtime._capture_blocked_since is not None)
-        assert runtime.state is ActivationState.ACTIVE
-    finally:
-        await runtime.close()

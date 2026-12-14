@@ -153,10 +153,6 @@ class VoiceSessionActivationRuntime:
         self._capture_blocked_since: float | None = None
         self._capture_progress_failure: ActivationDecision | None = None
         self._idle_task: asyncio.Task[None] | None = None
-        # Wakes the idle timer when it must look again (state left active, closing, or a
-        # first voice frame gave it a deadline to sleep until).
-        self._idle_wake = asyncio.Event()
-        self._idle_waiting_indefinitely = False
         self._close_completion: asyncio.Future[None] | None = None
         self._close_recovery_task: asyncio.Task[None] | None = None
         self._shutdown_tasks: tuple[asyncio.Task[None], ...] = ()
@@ -512,7 +508,6 @@ class VoiceSessionActivationRuntime:
         async with self._lock:
             if not self._closed:
                 self._closed = True
-                self._idle_wake.set()
                 self._output_pause_owner = None
                 self._output_resumed_owner = None
                 self._publish(self._controller.close())
@@ -1138,63 +1133,28 @@ class VoiceSessionActivationRuntime:
                 self._run_idle_timer(),
                 name="voice-session-activation-idle",
             )
-        elif self._idle_waiting_indefinitely and self._controller.idle_deadline is not None:
-            # The timer had no deadline to sleep until; a voice frame has just given it one.
-            self._idle_wake.set()
 
     async def _run_idle_timer(self) -> None:
-        """Expire the activation after its idle deadline, sleeping exactly until then."""
         current = asyncio.current_task()
-        active_states = {ActivationState.REPLAYING, ActivationState.ACTIVE}
         try:
             while True:
-                wait_seconds: float | None
+                await asyncio.sleep(1.0)
                 async with self._lock:
-                    if self._closed or self._controller.state not in active_states:
+                    if self._closed:
                         return
-                    deadline = self._controller.idle_deadline
-                    if deadline is None:
-                        self._idle_wake.clear()
-                        self._capture_blocked_since = None
-                        self._idle_waiting_indefinitely = True
-                        wait_seconds = None
-                    else:
-                        self._idle_waiting_indefinitely = False
-                        wall_now = self._controller.monotonic_now()
-                        if wall_now < deadline:
-                            self._idle_wake.clear()
-                            # The old per-second tick cleared a stale block origin here; a
-                            # deadline extended in the meantime must not inherit it.
-                            self._capture_blocked_since = None
-                            wait_seconds = deadline - wall_now
-                        else:
-                            current_time = self._qualification_now_locked(wall_now)
-                            decision = self._capture_progress_failure or self._controller.tick(
-                                current_time
-                            )
-                            self._publish(decision)
-                            if decision.state not in active_states:
-                                if decision.state is ActivationState.WAITING:
-                                    self._clear_candidate()
-                                return
-                            # Still active: unprocessed capture input is holding the deadline
-                            # back. Look again soon; the stall fails on its own after 5 seconds.
-                            self._idle_wake.clear()
-                            blocked_since = self._capture_blocked_since
-                            if blocked_since is not None:
-                                wait_seconds = max(0.05, min(1.0, blocked_since + 5.0 - wall_now))
-                            else:
-                                wait_seconds = max(0.05, deadline - current_time)
-                if wait_seconds is None:
-                    await self._idle_wake.wait()
-                else:
-                    try:
-                        await asyncio.wait_for(self._idle_wake.wait(), timeout=wait_seconds)
-                    except asyncio.TimeoutError:
-                        # Timeout is the normal wake-up: look at the deadline again.
-                        pass
+                    current_time = self._qualification_now_locked()
+                    decision = self._capture_progress_failure or self._controller.tick(
+                        current_time
+                    )
+                    self._publish(decision)
+                    if decision.state not in {
+                        ActivationState.REPLAYING,
+                        ActivationState.ACTIVE,
+                    }:
+                        if decision.state is ActivationState.WAITING:
+                            self._clear_candidate()
+                        return
         finally:
-            self._idle_waiting_indefinitely = False
             if self._idle_task is current:
                 self._idle_task = None
 
@@ -1262,9 +1222,6 @@ class VoiceSessionActivationRuntime:
         totals.clear()
 
     def _publish(self, decision: ActivationDecision) -> ActivationDecision:
-        if decision.state not in {ActivationState.REPLAYING, ActivationState.ACTIVE}:
-            # The idle timer has nothing left to wait for.
-            self._idle_wake.set()
         # Every controller transition wakes the sole collector. It rechecks
         # identity/state under the lock before claiming or sending more PCM.
         if self._wake_detector is not None:
