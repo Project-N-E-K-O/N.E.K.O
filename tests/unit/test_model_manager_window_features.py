@@ -587,11 +587,16 @@ def test_live2d_preview_ignores_stale_load_upload_and_persistent_list():
     assert "loaded.path" in leave
     reload = source.split("async function reloadSelectedLive2DModelAfterModeSwitch() {", 1)[1]
     reload = reload.split("// PNGTuber 预览世代号", 1)[0]
+    assert "findLive2DOptionForSelection(rememberedSelection)" in reload
     assert "ensureLive2DOptionForModel(rememberedSelection)" in reload
+    exact = source.split("function findLive2DOptionForSelection(selection) {", 1)[1]
+    exact = exact.split("function findLive2DModelForSelection(selection) {", 1)[0]
+    assert "findExactLive2DPathMatch" in exact
+    assert "isExactLive2DEntrySelection(selection)" in exact
     ensure = source.split("function ensureLive2DOptionForModel(model) {", 1)[1]
     ensure = ensure.split("function createLive2DModelOption(model) {", 1)[0]
     assert "availableModels.push" in ensure
-    assert "findLive2DModelBySelection(selection)" in ensure
+    assert "findLive2DModelForSelection(selection)" in ensure
     assert "live2DStoredPath(model.path || selection.path)" in ensure
     remember = source.split("function rememberLive2DSelection(selection, characterName = '', options = {}) {", 1)[1]
     remember = remember.split("function findLive2DOptionBySelection(selection) {", 1)[0]

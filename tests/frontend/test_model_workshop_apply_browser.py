@@ -1186,8 +1186,8 @@ def test_manager_mode_switch_keeps_catalog_percent_entry(full_manager_app, tmp_p
     declared_entry = 'B/B.model3.json'
     shutil.copytree(ROOT / 'static/mao_pro', item / 'Nested')
     shutil.copytree(ROOT / 'static/mao_pro', item / 'B')
-    (item / saved_entry).write_text((item / 'Nested/mao_pro.model3.json').read_text())
-    (item / declared_entry).write_text((item / 'B/mao_pro.model3.json').read_text())
+    (item / 'Nested/mao_pro.model3.json').replace(item / saved_entry)
+    (item / 'B/mao_pro.model3.json').replace(item / declared_entry)
     (item / 'role.chara.json').write_text(json.dumps({'live2d': declared_entry}))
     monkeypatch.setattr(frontend_utils, '_resolve_workshop_search_dir', lambda: str(root))
     monkeypatch.setattr(cfg, 'workshop_dir', root)
@@ -1220,6 +1220,60 @@ def test_manager_mode_switch_keeps_catalog_percent_entry(full_manager_app, tmp_p
             )
             page.wait_for_function(MODEL_READY, arg={'kind': 'live2d', 'url': encoded}, timeout=60000)
             assert page.evaluate('window.live2dManager._lastLoadedModelPath') == encoded
+            with page.expect_response(lambda r: r.request.method == 'PUT' and '/api/characters/catgirl/l2d/' in r.url) as write:
+                page.locator('#save-position-btn').click()
+            assert write.value.ok and write.value.json()['success'], write.value.text()
+            saved = cfg.load_characters()['猫娘'][NAME]['_reserved']['avatar']
+            assert saved['live2d']['model_path'] == saved_entry
+            assert saved['asset_source_id'] == item.name
+        finally:
+            browser.close()
+
+
+def test_manager_mode_switch_keeps_omitted_entry_when_other_item_shares_folder(full_manager_app, tmp_path, monkeypatch):
+    from playwright.sync_api import sync_playwright
+    from utils import frontend_utils
+
+    url, cfg, _ = full_manager_app
+    root = tmp_path / '4099310'
+    item = root / '200'
+    other = root / '300'
+    saved_entry = 'Nested/A.model3.json'
+    shutil.copytree(ROOT / 'static/mao_pro', item / 'Nested')
+    shutil.copytree(ROOT / 'static/mao_pro', other / 'Nested')
+    (item / 'Nested/mao_pro.model3.json').replace(item / saved_entry)
+    (item / 'mao_pro.model3.json').write_text((item / saved_entry).read_text())
+    monkeypatch.setattr(frontend_utils, '_resolve_workshop_search_dir', lambda: str(root))
+    monkeypatch.setattr(cfg, 'workshop_dir', root)
+    roles = cfg.load_characters()
+    avatar = roles['猫娘'][NAME]['_reserved']['avatar']
+    avatar.update(asset_source='steam_workshop', asset_source_id=item.name)
+    avatar['live2d']['model_path'] = saved_entry
+    cfg.save_characters(roles)
+
+    with sync_playwright() as pw:
+        browser = pw.chromium.launch(channel='chromium')
+        try:
+            page = browser.new_page(viewport={'width': 1280, 'height': 900})
+            page.goto(url + '/model_manager?lanlan_name=' + quote(NAME))
+            page.wait_for_function(MODEL_READY, arg={'kind': 'live2d', 'url': '/workshop/200/' + saved_entry}, timeout=60000)
+            skip = page.locator('#neko-page-tutorial-skip-btn')
+            if skip.is_visible():
+                skip.click()
+            catalog = page.request.get(url + '/api/live2d/models').json()
+            assert not any(str(model.get('path') or '').endswith('/workshop/200/Nested/A.model3.json') for model in catalog)
+            assert any(str(model.get('path') or '').endswith('/workshop/300/Nested/mao_pro.model3.json') for model in catalog)
+            previous_model = page.evaluate_handle('window.live2dManager.currentModel')
+            page.locator('[data-model-type-tab="pngtuber"]').click()
+            page.wait_for_function("() => document.getElementById('sidebar').classList.contains('mode-pngtuber')", timeout=15000)
+            page.locator('[data-model-type-tab="live2d"]').click()
+            page.wait_for_function(
+                'previous => window.live2dManager.currentModel && window.live2dManager.currentModel !== previous',
+                arg=previous_model,
+                timeout=60000,
+            )
+            page.wait_for_function(MODEL_READY, arg={'kind': 'live2d', 'url': '/workshop/200/' + saved_entry}, timeout=60000)
+            assert page.evaluate('window.live2dManager._lastLoadedModelPath') == '/workshop/200/' + saved_entry
             with page.expect_response(lambda r: r.request.method == 'PUT' and '/api/characters/catgirl/l2d/' in r.url) as write:
                 page.locator('#save-position-btn').click()
             assert write.value.ok and write.value.json()['success'], write.value.text()

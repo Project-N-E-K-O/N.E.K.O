@@ -1500,6 +1500,37 @@ document.addEventListener('DOMContentLoaded', async () => {
         return findLive2DSelectionMatch(availableModels, selection, getLive2DModelSelection);
     }
 
+    function isExactLive2DEntrySelection(selection) {
+        return Boolean(selection && String(selection.path || '').trim() && !String(selection.item_id || '').trim());
+    }
+
+    function findExactLive2DPathMatch(candidates, selection, getSelection) {
+        if (!selection) return null;
+        const path = normalizeLive2DSelectionPath(selection.path || '');
+        if (!path) return null;
+        const matches = Array.from(candidates || []).filter(candidate => {
+            const binding = getSelection(candidate);
+            return binding && binding.path === path;
+        });
+        return matches.length === 1 ? matches[0] : null;
+    }
+
+    function findLive2DOptionForSelection(selection) {
+        // A saved Workshop entry with an empty item_id is identified by path.
+        // Folder-name fallback can otherwise select another item's Nested/runtime model.
+        if (isExactLive2DEntrySelection(selection)) {
+            return findExactLive2DPathMatch(modelSelect?.options, selection, getLive2DOptionSelection);
+        }
+        return findLive2DOptionBySelection(selection);
+    }
+
+    function findLive2DModelForSelection(selection) {
+        if (isExactLive2DEntrySelection(selection)) {
+            return findExactLive2DPathMatch(availableModels, selection, getLive2DModelSelection);
+        }
+        return findLive2DModelBySelection(selection);
+    }
+
     function selectLive2DOption(option) {
         if (!option || !modelSelect) return false;
         const index = Array.from(modelSelect.options).indexOf(option);
@@ -1560,7 +1591,11 @@ document.addEventListener('DOMContentLoaded', async () => {
         // Change handling looks up availableModels. A catalog-omitted saved entry
         // must be registered there as well as in the dropdown, or restore returns early.
         const storedPath = live2DStoredPath(model.path || selection.path);
-        if (!findLive2DModelBySelection(selection)) {
+        // Relative dormant paths cannot be loaded as Workshop entries.
+        if (!storedPath.startsWith('/workshop/') && isExactLive2DEntrySelection(selection)) {
+            return findLive2DOptionForSelection(selection);
+        }
+        if (!findLive2DModelForSelection(selection)) {
             availableModels.push({
                 name: selection.name || model.name || storedPath.split('/').pop(),
                 display_name: model.display_name || selection.name,
@@ -1570,7 +1605,7 @@ document.addEventListener('DOMContentLoaded', async () => {
                 model_workshop: model.model_workshop,
             });
         }
-        const existing = findLive2DOptionBySelection(selection);
+        const existing = findLive2DOptionForSelection(selection);
         if (existing) return existing;
         const option = createLive2DModelOption({
             name: selection.name || model.name || storedPath.split('/').pop(),
@@ -1644,7 +1679,7 @@ document.addEventListener('DOMContentLoaded', async () => {
         if (currentModelType !== 'live2d' || !modelSelect) return;
 
         const rememberedSelection = readRememberedLive2DSelection();
-        let selectedOption = findLive2DOptionBySelection(rememberedSelection);
+        let selectedOption = findLive2DOptionForSelection(rememberedSelection);
         // Catalog listing can omit a nested saved entry when a root model exists.
         // Restore that exact path instead of falling back to the first catalog row.
         if (!selectedOption && rememberedSelection && rememberedSelection.path) {
@@ -11074,7 +11109,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     // 如果已自动加载了一个模型，确保在下拉框中选中它
     // 这是双重保险：防止 loadCurrentCharacterModel() 内部设置失败
     if (currentModelType === 'live2d' && currentModelInfo && currentModelInfo.name) {
-        const selectedOption = findLive2DOptionBySelection(getLive2DModelSelection(currentModelInfo));
+        const selectedOption = findLive2DOptionForSelection(getLive2DModelSelection(currentModelInfo));
         if (selectedOption) selectLive2DOption(selectedOption);
     }
 
