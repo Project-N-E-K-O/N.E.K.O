@@ -121,6 +121,106 @@ assert.equal({source.count("ModelPathHelper.findVrmOption(vrmModelSelect.options
 """)
 
 
+def test_live3d_mmd_and_vrm_option_matching_rules():
+    source = Path("static/js/model_manager/page-controller.js").read_text(encoding="utf-8")
+    helpers = Path("static/js/model_manager/path-request-fullscreen.js").read_text(encoding="utf-8").split("const RequestHelper", 1)[0]
+    run_model_manager_node(f"""
+const assert = require('node:assert/strict');
+{helpers}
+const makeOpt = (subType, value, dataPath, filename) => ({{
+    value,
+    getAttribute: key => key === 'data-sub-type' ? subType
+        : key === 'data-path' ? dataPath
+        : key === 'data-filename' ? filename : null,
+}});
+
+// 1. MMD matching: raw paths, legacy encoded URLs, literal %20 vs space, no suffix/cross-item hijacking.
+const mmdOptions = [
+    makeOpt('vrm', '/workshop/200/Avatar.vrm', '/workshop/200/Avatar.vrm', 'Avatar.vrm'),
+    makeOpt('mmd', '/workshop/200/测试 model/Models/Avatar#1.pmx', '/workshop/200/测试 model/Models/Avatar#1.pmx', 'Avatar#1.pmx'),
+    makeOpt('mmd', '/workshop/200/Models/a b.pmx', '/workshop/200/Models/a b.pmx', 'a b.pmx'),
+    makeOpt('mmd', '/workshop/200/Models/a%2520b.pmx', '/workshop/200/Models/a%2520b.pmx', 'a%20b.pmx'),
+    makeOpt('mmd', '/workshop/300/Miku.pmx', '/workshop/300/Miku.pmx', 'Miku.pmx'),
+    makeOpt('mmd', '/user_mmd/Pack/foo_Miku.pmx', '/user_mmd/Pack/foo_Miku.pmx', 'foo_Miku.pmx'),
+    makeOpt('mmd', '/user_mmd/Pack/Miku.pmx', '/user_mmd/Pack/Miku.pmx', 'Miku.pmx'),
+];
+assert.equal(
+    ModelPathHelper.findMmdOption(mmdOptions, '/workshop/200/%E6%B5%8B%E8%AF%95%20model/Models/Avatar%231.pmx')?.value,
+    '/workshop/200/测试 model/Models/Avatar#1.pmx'
+);
+assert.equal(
+    ModelPathHelper.findMmdOption(mmdOptions, '/workshop/200/Models/a%2520b.pmx')?.value,
+    '/workshop/200/Models/a%2520b.pmx'
+);
+assert.equal(
+    ModelPathHelper.findMmdOption(mmdOptions, '/workshop/200/Models/a b.pmx')?.value,
+    '/workshop/200/Models/a b.pmx'
+);
+assert.equal(
+    ModelPathHelper.findMmdOption(mmdOptions, '/workshop/200/Miku.pmx'),
+    null,
+    'missing Workshop MMD must not hijack another Workshop item or local file'
+);
+assert.equal(
+    ModelPathHelper.findMmdOption(mmdOptions, 'Miku.pmx')?.value,
+    '/user_mmd/Pack/Miku.pmx',
+    'non-Workshop filename fallback must match whole filename segments, not foo_Miku.pmx'
+);
+const localRawPercentOptions = [
+    makeOpt('mmd', '/user_mmd/Pack/a%20b.pmx', '/user_mmd/Pack/a%20b.pmx', 'a%20b.pmx'),
+    makeOpt('mmd', '/user_mmd/Pack/Avatar#1.pmx', '/user_mmd/Pack/Avatar#1.pmx', 'Avatar#1.pmx'),
+    makeOpt('mmd', '/user_mmd/Other/a b.pmx', '/user_mmd/Other/a b.pmx', 'a b.pmx'),
+];
+assert.equal(
+    ModelPathHelper.findMmdOption(localRawPercentOptions, '/user_mmd/Pack/a b.pmx')?.value,
+    '/user_mmd/Other/a b.pmx',
+    'moved local raw space path must not alias literal %20 option before filename fallback'
+);
+assert.equal(
+    ModelPathHelper.findMmdOption(localRawPercentOptions, '/user_mmd/Pack/Avatar%231.pmx')?.value,
+    '/user_mmd/Pack/Avatar#1.pmx',
+    'legacy encoded local MMD URL must still match its raw catalog option'
+);
+assert.equal(
+    ModelPathHelper.findMmdOption(localRawPercentOptions, '/user_mmd/Pack/a%2520b.pmx')?.value,
+    '/user_mmd/Pack/a%20b.pmx',
+    'encoded literal %20 local MMD URL must match the literal %20 raw option'
+);
+
+// 2. VRM matching: encoded legacy Workshop URL fallback, literal %20 precedence, and no cross-item hijacking.
+const vrmOptions = [
+    makeOpt('mmd', '/workshop/200/Avatar.pmx', '/workshop/200/Avatar.pmx', 'Avatar.pmx'),
+    makeOpt('vrm', '/workshop/200/My%20Model.vrm', '/workshop/200/My Model.vrm', 'My Model.vrm'),
+    makeOpt('vrm', '/workshop/300/OnlyInOther.vrm', '/workshop/300/OnlyInOther.vrm', 'OnlyInOther.vrm'),
+    makeOpt('vrm', '/user_vrm/OnlyInOther.vrm', '/user_vrm/OnlyInOther.vrm', 'OnlyInOther.vrm'),
+];
+assert.equal(
+    ModelPathHelper.findVrmOption(vrmOptions, '/workshop/200/My%20Model.vrm')?.getAttribute('data-path'),
+    '/workshop/200/My Model.vrm'
+);
+assert.equal(
+    ModelPathHelper.findVrmOption(vrmOptions, '/workshop/200/OnlyInOther.vrm'),
+    null,
+    'missing Workshop VRM must not hijack another Workshop item'
+);
+assert.equal(
+    ModelPathHelper.findVrmOption(vrmOptions, 'OnlyInOther.vrm')?.getAttribute('data-path'),
+    '/user_vrm/OnlyInOther.vrm',
+    'non-Workshop filename fallback must prefer local VRM over Workshop VRM'
+);
+const vrmLiteralAndSpace = [
+    makeOpt('vrm', '/workshop/200/a%20b.vrm', '/workshop/200/a b.vrm', 'a b.vrm'),
+    makeOpt('vrm', '/workshop/200/a%2520b.vrm', '/workshop/200/a%20b.vrm', 'a%20b.vrm'),
+];
+assert.equal(
+    ModelPathHelper.findVrmOption(vrmLiteralAndSpace, '/workshop/200/a%20b.vrm')?.getAttribute('data-filename'),
+    'a%20b.vrm',
+    'raw data-path match for literal %20 must win over encoded space URL'
+);
+assert.equal({source.count("ModelPathHelper.findMmdOption(vrmModelSelect.options,")}, 2, 'both MMD selection and restoration must use the same identity rule');
+""")
+
+
 MODEL_MANAGER_PART_NAMES = (
     "named-window-registration.js",
     "runtime-loaders.js",

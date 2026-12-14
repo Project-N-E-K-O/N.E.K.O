@@ -150,6 +150,15 @@ def full_manager_app(owner, monkeypatch, tmp_path, request):
                     'background-model-drag.js'}
         html = re.sub(r'<script[^>]+src="/static/js/model_manager/([^"?]+)(?:\?[^">]*)?"[^>]*></script>',
                       lambda match: '' if match.group(1) in excluded else match.group(0), html)
+        # Match index.html DOM markers so VRM/MMD cold-boot like the real home page
+        # instead of treating /workshop-host as model_manager.html.
+        html = html.replace('id="vrm-model-select"', 'id="workshop-host-vrm-placeholder"', 1)
+        html = html.replace(
+            '<div id="vrm-container" class="hidden"></div>',
+            '<div id="vrm-container" style="display: none;"><canvas id="vrm-canvas"></canvas></div>',
+            1,
+        )
+        html = html.replace('<div id="mmd-container" class="hidden">', '<div id="mmd-container" style="display: none;">', 1)
         bootstrap = ('<script src="/static/app/app-state.js"></script>'
                      '<script src="/static/js/index.js"></script>'
                      '<script>window.showStatusToast=()=>{};window.startPageConfigLoad();</script>')
@@ -1462,5 +1471,225 @@ def test_imported_preview_obeys_existing_audio_mode_lock(full_manager_app, tmp_p
             assert cfg.load_characters()['猫娘'][NAME]['_reserved']['avatar']['asset_source'] == 'builtin'
             assert applied == []
             page.screenshot(path=str(tmp_path / ('audio-locked-' + kind + '.png')), timeout=10000)
+        finally:
+            browser.close()
+
+
+def test_steam_nested_vrm_apply_reopen_save_and_home_render(full_manager_app, tmp_path, monkeypatch):
+    """A deeply nested Steam VRM with special characters loads in manager, saves, maps emotions, and renders at home."""
+    from playwright.sync_api import sync_playwright
+    from services.model_workshop import steam
+
+    source = ROOT / 'static/vrm/sister1.0.vrm'
+    if not source.is_file():
+        pytest.skip('Unpacked repository VRM resource is required for GPU acceptance')
+
+    url, cfg, _ = full_manager_app
+    root = tmp_path / '4099310'
+    entry = '测试 model/Nested/100%20 Avatar..v2.vrm'
+    item = root / '200'
+    target = item / entry
+    target.parent.mkdir(parents=True)
+    shutil.copyfile(source, target)
+    decoy = root / '300' / '100%20 Avatar..v2.vrm'
+    decoy.parent.mkdir(parents=True)
+    shutil.copyfile(source, decoy)
+
+    monkeypatch.setattr(steam, 'get_workshop_library_roots', lambda: [])
+    monkeypatch.setattr(steam, 'register_workshop_roots_from_items', lambda items: None)
+    monkeypatch.setattr(cfg, 'workshop_dir', root)
+    monkeypatch.setattr(vrm_router, '_resolve_workshop_search_dir', lambda: str(root))
+    monkeypatch.setattr(vrm_router, 'get_steam_workshop_path', lambda: str(root))
+    monkeypatch.setattr(vrm_router, 'get_subscribed_workshop_items', AsyncMock(return_value={
+        'success': True,
+        'items': [
+            {'installedFolder': str(root / '300'), 'publishedFileId': '300'},
+            {'installedFolder': str(item), 'publishedFileId': '200'},
+        ],
+    }))
+
+    proof, result = steam.resolve_install(cfg, '200', 12, item)
+    assert proof.entry == entry
+    encoded_url = result['url']
+    raw_path = f'/workshop/200/{entry}'
+    roles = cfg.load_characters()
+    avatar = roles['猫娘'][NAME]['_reserved']['avatar']
+    avatar.update(
+        model_type='live3d',
+        live3d_sub_type='vrm',
+        asset_source='steam_workshop',
+        asset_source_id='200',
+        vrm={'model_path': raw_path},
+    )
+    cfg.save_characters(roles)
+
+    with sync_playwright() as pw:
+        browser = pw.chromium.launch(channel='chromium')
+        try:
+            page = browser.new_page(locale='zh-CN', viewport={'width': 1280, 'height': 900})
+            page_errors = []
+            not_found = []
+            page.on('pageerror', lambda err: page_errors.append(str(err)))
+            page.on('response', lambda resp: not_found.append(resp.url) if resp.status == 404 and '/workshop/' in resp.url else None)
+
+            page.goto(url + '/model_manager?lanlan_name=' + quote(NAME))
+            page.wait_for_function(MODEL_READY, arg={'kind': 'vrm', 'url': encoded_url}, timeout=60000)
+            skip = page.locator('#neko-page-tutorial-skip-btn')
+            if skip.is_visible():
+                skip.click()
+            assert page.locator('#vrm-model-select option:checked').get_attribute('data-path') == raw_path
+
+            # Switch away to PNGTuber and back to Live3D: must restore item 200, not item 300.
+            page.locator('[data-model-type-tab="pngtuber"]').click()
+            page.wait_for_function("() => document.getElementById('sidebar').classList.contains('mode-pngtuber')", timeout=15000)
+            page.locator('[data-model-type-tab="live3d"]').click()
+            page.wait_for_function(
+                "expected => document.querySelector('#vrm-model-select option:checked')?.getAttribute('data-path') === expected",
+                arg=raw_path,
+                timeout=30000,
+            )
+            page.wait_for_function(MODEL_READY, arg={'kind': 'vrm', 'url': encoded_url}, timeout=60000)
+            assert page.locator('#vrm-model-select option:checked').get_attribute('data-path') == raw_path
+
+            with page.expect_response(lambda r: r.request.method == 'PUT' and '/api/characters/catgirl/l2d/' in r.url) as write:
+                page.locator('#save-position-btn').click()
+            assert write.value.ok and write.value.json()['success'], write.value.text()
+            saved = cfg.load_characters()['猫娘'][NAME]['_reserved']['avatar']
+            assert saved['vrm']['model_path'] == raw_path
+            assert saved['asset_source'] == 'steam_workshop'
+            assert saved['asset_source_id'] == '200'
+
+            # Deeply nested Steam VRM must also be discoverable when saving its emotion mapping.
+            mapping_url = url + '/api/model/vrm/emotion_mapping/' + quote(Path(entry).stem, safe='')
+            saved_map = page.request.post(mapping_url, data={'happy': ['joy']})
+            assert saved_map.ok and saved_map.json()['success'], saved_map.text()
+            assert page.request.get(mapping_url).json()['config'] == {'happy': ['joy']}
+
+            page.goto(url + '/workshop-host?lanlan_name=' + quote(NAME))
+            page.wait_for_function(MODEL_READY, arg={'kind': 'vrm', 'url': encoded_url}, timeout=60000)
+            assert not page_errors, page_errors
+            assert not not_found, not_found
+        finally:
+            browser.close()
+
+
+@pytest.mark.parametrize(
+    ('entry', 'initial_saved_encoded', 'expected_saved_encoded'),
+    [
+        ('测试 model/Models/100%20 Avatar..v2.pmx', True, True),
+        ('测试 model/Models/Avatar#1.pmx', True, False),
+    ],
+)
+def test_steam_mmd_special_names_apply_reopen_save_and_home_render(
+    full_manager_app, tmp_path, monkeypatch, entry, initial_saved_encoded, expected_saved_encoded
+):
+    """Steam MMD models with literal %xx or legacy encoded saves load, reselect, save, map emotions, and render at home."""
+    from playwright.sync_api import sync_playwright
+    from services.model_workshop import steam
+
+    source_dir = ROOT / 'static/mmd/Miku'
+    if not (source_dir / 'Miku.pmx').is_file():
+        pytest.skip('Unpacked repository MMD resource is required for GPU acceptance')
+
+    url, cfg, _ = full_manager_app
+    root = tmp_path / '4099310'
+    item = root / '200'
+    target = item / entry
+    shutil.copytree(source_dir, target.parent)
+    (target.parent / 'Miku.pmx').replace(target)
+    decoy_dir = root / '300' / 'Models'
+    shutil.copytree(source_dir, decoy_dir)
+    (decoy_dir / 'Miku.pmx').replace(decoy_dir / Path(entry).name)
+
+    monkeypatch.setattr(steam, 'get_workshop_library_roots', lambda: [])
+    monkeypatch.setattr(steam, 'register_workshop_roots_from_items', lambda items: None)
+    monkeypatch.setattr(cfg, 'workshop_dir', root)
+    monkeypatch.setattr(mmd_router, 'get_subscribed_workshop_items', AsyncMock(return_value={
+        'success': True,
+        'items': [
+            {'installedFolder': str(root / '300'), 'publishedFileId': '300'},
+            {'installedFolder': str(item), 'publishedFileId': '200'},
+        ],
+    }))
+
+    proof, result = steam.resolve_install(cfg, '200', 12, item)
+    assert proof.entry == entry
+    encoded_url = result['url']
+    raw_path = f'/workshop/200/{entry}'
+    initial_saved = encoded_url if initial_saved_encoded else raw_path
+    expected_saved = encoded_url if expected_saved_encoded else raw_path
+
+    roles = cfg.load_characters()
+    avatar = roles['猫娘'][NAME]['_reserved']['avatar']
+    avatar.update(
+        model_type='live3d',
+        live3d_sub_type='mmd',
+        asset_source='steam_workshop',
+        asset_source_id='200',
+        mmd={'model_path': initial_saved},
+    )
+    cfg.save_characters(roles)
+
+    mmd_ready = '''expectedRequestUrl => {
+        const manager = window.mmdManager;
+        const path = manager?.currentModel?.url;
+        const canvas = manager?.renderer?.domElement;
+        const visible = manager?.currentModel?.mesh?.visible;
+        const rect = canvas?.getBoundingClientRect();
+        const requestUrl = path && window.MMDCore ? window.MMDCore.toRequestUrl(path) : '';
+        return requestUrl === expectedRequestUrl
+            && visible && manager?._modelLoadState === 'ready' && !manager._isLoadingModel
+            && rect?.width > 0 && rect?.height > 0 && Number(getComputedStyle(canvas).opacity) >= 0.99
+            && manager.renderer?.info?.render?.calls > 0;
+    }'''
+
+    with sync_playwright() as pw:
+        browser = pw.chromium.launch(channel='chromium')
+        try:
+            page = browser.new_page(locale='zh-CN', viewport={'width': 1280, 'height': 900})
+            page_errors = []
+            not_found = []
+            page.on('pageerror', lambda err: page_errors.append(str(err)))
+            page.on('response', lambda resp: not_found.append(resp.url) if resp.status == 404 and '/workshop/' in resp.url else None)
+
+            page.goto(url + '/model_manager?lanlan_name=' + quote(NAME))
+            page.wait_for_function(mmd_ready, arg=encoded_url, timeout=60000)
+            skip = page.locator('#neko-page-tutorial-skip-btn')
+            if skip.is_visible():
+                skip.click()
+            assert page.locator('#vrm-model-select option:checked').get_attribute('data-path') == expected_saved
+
+            # Switch away to PNGTuber and back to Live3D: must restore item 200, not item 300.
+            previous_mesh = page.evaluate_handle('window.mmdManager.currentModel.mesh')
+            page.locator('[data-model-type-tab="pngtuber"]').click()
+            page.wait_for_function("() => document.getElementById('sidebar').classList.contains('mode-pngtuber')", timeout=15000)
+            page.locator('[data-model-type-tab="live3d"]').click()
+            page.wait_for_function(
+                'prev => window.mmdManager?.currentModel?.mesh && window.mmdManager.currentModel.mesh !== prev',
+                arg=previous_mesh,
+                timeout=60000,
+            )
+            page.wait_for_function(mmd_ready, arg=encoded_url, timeout=60000)
+            assert page.locator('#vrm-model-select option:checked').get_attribute('data-path') == expected_saved
+
+            with page.expect_response(lambda r: r.request.method == 'PUT' and '/api/characters/catgirl/l2d/' in r.url) as write:
+                page.locator('#save-position-btn').click()
+            assert write.value.ok and write.value.json()['success'], write.value.text()
+            saved = cfg.load_characters()['猫娘'][NAME]['_reserved']['avatar']
+            assert saved['mmd']['model_path'] == expected_saved
+            assert saved['asset_source'] == 'steam_workshop'
+            assert saved['asset_source_id'] == '200'
+
+            saved_map = page.request.post(url + '/api/model/mmd/emotion_mapping', data={
+                'model': Path(entry).stem,
+                'model_url': expected_saved,
+                'mapping': {'happy': ['笑い']},
+            })
+            assert saved_map.ok and saved_map.json()['success'], saved_map.text()
+
+            page.goto(url + '/workshop-host?lanlan_name=' + quote(NAME))
+            page.wait_for_function(mmd_ready, arg=encoded_url, timeout=60000)
+            assert not page_errors, page_errors
+            assert not not_found, not_found
         finally:
             browser.close()
