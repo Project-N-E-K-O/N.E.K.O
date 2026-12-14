@@ -905,18 +905,23 @@ function openCatgirlPanel(card, originEl) {
         tabResizeObserver.observe(tabsContainer);
         tabsContainer.querySelectorAll('.panel-tab').forEach(tabEl => tabResizeObserver.observe(tabEl));
     }
-    let slideAnimations = [];
+    let activeSlide = null;
     const cancelSlide = () => {
-        slideAnimations.forEach(animation => animation.cancel());
-        slideAnimations = [];
+        activeSlide?.animations.forEach(animation => animation.cancel());
+        activeSlide = null;
     };
     let resizeFrame = null;
     const onPanelResize = () => {
-        // 先释放动画锁定的宽高，再按新窗口尺寸布局和刷新模型预览。
-        cancelSlide();
         if (resizeFrame !== null) return;
         resizeFrame = requestAnimationFrame(() => {
             resizeFrame = null;
+            // 面板宽度封顶后，拖动窗口不一定改变布局。避开正在补间的实际高度。
+            if (activeSlide && (!isCatgirlPanelSteamCompactWindow()
+                || wrapper.clientWidth !== activeSlide.width
+                || getComputedStyle(wrapper).maxHeight !== activeSlide.maxHeight
+                || getComputedStyle(leftSection).flexDirection !== activeSlide.direction)) {
+                cancelSlide();
+            }
             if (updateCatgirlPanelSteamCardLayout(wrapper)) refreshSteamPreviewAfterPanelLayoutChange(wrapper);
         });
     };
@@ -966,7 +971,8 @@ function openCatgirlPanel(card, originEl) {
             const panelAfter = wrapper.getBoundingClientRect();
             const dx = before.left - panelBefore.left - (after.left - panelAfter.left);
             const dy = before.top - panelBefore.top - (after.top - panelAfter.top);
-            const stacked = getComputedStyle(leftSection).flexDirection === 'row';
+            const direction = getComputedStyle(leftSection).flexDirection;
+            const stacked = direction === 'row';
             const endX = hiding && !stacked ? -card.width : 0;
             const endY = hiding && stacked ? -card.height : 0;
             const style = getComputedStyle(wrapper);
@@ -980,7 +986,8 @@ function openCatgirlPanel(card, originEl) {
             const cardSize = { display: 'flex', width: card.width + 'px', height: stacked ? card.height + 'px' : '100%' };
             const outgoing = { display: 'block', width: oldWidth + 'px' };
             const incoming = { alignSelf: 'flex-end', width: newWidth + 'px' };
-            slideAnimations = [
+            const layout = { width: wrapper.clientWidth, maxHeight: style.maxHeight, direction };
+            const animations = [
                 leftSection.animate([
                     { ...cardSize, translate: `${endX + dx}px ${endY + dy}px` },
                     { ...cardSize, translate: `${endX}px ${endY}px` },
@@ -998,6 +1005,10 @@ function openCatgirlPanel(card, originEl) {
                     { ...incoming, translate: '0px' },
                 ], timing),
             ];
+            activeSlide = { animations, ...layout };
+            animations[0].onfinish = () => {
+                if (activeSlide?.animations === animations) activeSlide = null;
+            };
         };
 
         let pendingLeave = null;
@@ -1024,6 +1035,7 @@ function openCatgirlPanel(card, originEl) {
                 // 仅卡面需要收放时联动平移。宽窗口保留卡面和顶栏，只淡换正文。
                 const slide = isCatgirlPanelSteamCompactWindow() && window.NekoUI?.smoothSwap
                     && wrapper.animate && !window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+                if (!slide) cancelSlide();
                 const leave = !slide && window.NekoUI?.beginSwapLeave?.(current);
                 if (leave) {
                     pendingLeave = leave;

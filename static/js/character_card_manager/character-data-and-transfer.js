@@ -368,8 +368,8 @@ function refreshExpandedCardAfterScan(loadSequence) {
     if (!currentCharacterCardId) return;
     const card = (window.characterCards || []).find(c => String(c.id) === String(currentCharacterCardId));
     if (card) {
-        // availableModels 在扫描完成后才落地，重跑 expand 让上传/预览按钮基于最新模型列表渲染
-        expandCharacterCardSection(card);
+        // 只刷新依赖扫描结果的预览和上传状态，保留用户已输入的发布描述。
+        refreshCharacterCardModel(card.rawData || card);
     }
 }
 

@@ -388,6 +388,45 @@ function expandCharacterCardSection(card) {
     const gender = rawData['性别'] || rawData['gender'] || '';
     const age = rawData['年龄'] || rawData['age'] || '';
     const description = rawData['描述'] || rawData['description'] || card.description || '';
+    const descEl = document.getElementById('character-card-description');
+    if (descEl) descEl.value = description;
+
+    refreshCharacterCardModel(rawData);
+
+    // 更新标签
+    const tagsContainer = document.getElementById('character-card-tags-container');
+    if (tagsContainer) {
+        tagsContainer.innerHTML = '';
+        if (card.tags && card.tags.length > 0) {
+            card.tags.forEach(tag => {
+                const tagElement = document.createElement('span');
+                tagElement.className = 'tag';
+                tagElement.textContent = tag;
+                tagsContainer.appendChild(tagElement);
+            });
+        }
+        requestAnimationFrame(updateCharacterCardTagScrollControls);
+    }
+
+    // 显示角色卡区域
+    const characterCardLayout = document.getElementById('character-card-layout');
+    if (characterCardLayout) {
+        characterCardLayout.style.display = 'flex';
+        requestAnimationFrame(() => {
+            updateCharacterCardTagScrollControls();
+        });
+
+        // 仅在非面板上下文中滚动到角色卡区域
+        if (!_catgirlPanelOpen) {
+            characterCardLayout.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        }
+    }
+
+    // 获取并显示 Workshop 状态
+    fetchWorkshopStatus(card.name);
+}
+
+function refreshCharacterCardModel(rawData) {
     const systemPrompt = rawData['设定'] || rawData['system_prompt'] || rawData['prompt_setting'] || '';
 
     // 处理模型默认值 - 兼容 Live2D / VRM / MMD 三种模型类型
@@ -431,10 +470,6 @@ function expandCharacterCardSection(card) {
 
     // 处理音色默认值
     let voiceId = rawData['voice_id'] || (rawData['voice'] && rawData['voice']['voice_id']);
-
-    // 填充可编辑字段（Description 使用 textarea.value）
-    const descEl = document.getElementById('character-card-description');
-    if (descEl) descEl.value = description || '';
 
     // 存储当前角色卡的模型名称和类型供后续使用
     window.currentCharacterCardModel = (effectiveModelType !== 'live2d' && effectiveModelPath) ? effectiveModelPath : live2d;
@@ -533,38 +568,6 @@ function expandCharacterCardSection(card) {
         // 角色未设置模型，清除现有预览并显示提示
         clearAllModelPreviews(true); // true 表示使用"未设置模型"的提示而非"请选择模型"
     }
-
-    // 更新标签
-    const tagsContainer = document.getElementById('character-card-tags-container');
-    if (tagsContainer) {
-        tagsContainer.innerHTML = '';
-        if (card.tags && card.tags.length > 0) {
-            card.tags.forEach(tag => {
-                const tagElement = document.createElement('span');
-                tagElement.className = 'tag';
-                tagElement.textContent = tag;
-                tagsContainer.appendChild(tagElement);
-            });
-        }
-        requestAnimationFrame(updateCharacterCardTagScrollControls);
-    }
-
-    // 显示角色卡区域
-    const characterCardLayout = document.getElementById('character-card-layout');
-    if (characterCardLayout) {
-        characterCardLayout.style.display = 'flex';
-        requestAnimationFrame(() => {
-            updateCharacterCardTagScrollControls();
-        });
-
-        // 仅在非面板上下文中滚动到角色卡区域
-        if (!_catgirlPanelOpen) {
-            characterCardLayout.scrollIntoView({ behavior: 'smooth', block: 'start' });
-        }
-    }
-
-    // 获取并显示 Workshop 状态
-    fetchWorkshopStatus(card.name);
 }
 
 // 存储当前角色卡的 Workshop 元数据

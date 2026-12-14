@@ -1464,23 +1464,32 @@ def test_character_card_panel_tab_switch_keeps_content_in_layout(page: Page, wid
 
 
 @pytest.mark.frontend
-@pytest.mark.parametrize("width", [1150, 1360])
+@pytest.mark.parametrize("width", [1360, 1150, 800])
 def test_character_card_panel_can_reverse_a_pending_tab_switch(page: Page, width: int):
     page.emulate_media(reduced_motion="no-preference")
     _mount_character_card_manager(page, theme="dark", viewport=(width, 720))
     page.locator(".chara-card-item").first.click()
     panel = page.locator(".catgirl-panel-wrapper.phase-expand")
     panel.wait_for()
+    panel.locator("#character-card-layout").wait_for(state="attached")
     jump = panel.evaluate(
         """panel => {
             const header = panel.querySelector('.panel-header-bar');
+            const axis = innerWidth <= 960 ? 'top' : 'left';
+            const start = header.getBoundingClientRect()[axis];
             panel.querySelector('[data-tab="steam"]').click();
             for (const animation of panel.getAnimations({subtree: true})) {
                 if (animation.effect.getTiming().iterations !== Infinity) animation.currentTime = 45;
             }
-            const before = header.getBoundingClientRect().left;
+            const before = header.getBoundingClientRect()[axis];
+            if (!panel.querySelector('[data-tab="steam"].active')) throw Error('Publish not selected');
+            if (innerWidth >= 1280) {
+                if (!panel.querySelector('.panel-tab-settings.active.nk-swap-leaving')) throw Error('Not fading');
+            } else if (!panel.querySelector('.catgirl-panel-left').getAnimations().length || before >= start) {
+                throw Error('Slide not in progress');
+            }
             panel.querySelector('[data-tab="settings"]').click();
-            return Math.abs(header.getBoundingClientRect().left - before);
+            return Math.abs(header.getBoundingClientRect()[axis] - before);
         }"""
     )
     assert jump < 1
@@ -1491,18 +1500,78 @@ def test_character_card_panel_can_reverse_a_pending_tab_switch(page: Page, width
 
 
 @pytest.mark.frontend
+@pytest.mark.parametrize("change", ["resize", "reduce-motion"])
+def test_character_card_panel_mid_slide_layout_change(page: Page, change: str):
+    page.emulate_media(reduced_motion="no-preference")
+    _mount_character_card_manager(page, viewport=(1150, 720))
+    page.locator(".chara-card-item").first.click()
+    panel = page.locator(".catgirl-panel-wrapper.phase-expand")
+    panel.locator("#character-card-layout").wait_for(state="attached")
+    panel.evaluate(
+        """panel => {
+            panel.querySelector('[data-tab="steam"]').click();
+            for (const animation of panel.getAnimations({subtree: true})) {
+                if (animation.constructor !== Animation) continue;
+                animation.pause();
+                animation.currentTime = animation.effect.getTiming().duration * 0.4;
+            }
+        }"""
+    )
+    card = panel.locator(".catgirl-panel-left")
+    assert card.evaluate("el => el.getAnimations().length") == 1
+    if change == "resize":
+        page.set_viewport_size({"width": 1149, "height": 720})
+        page.evaluate("() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))")
+        assert card.evaluate("el => el.getAnimations().length") == 1
+        page.set_viewport_size({"width": 1280, "height": 720})
+        page.wait_for_selector(".catgirl-panel-wrapper:not(.steam-compact-card-hidden)")
+        assert panel.locator(".panel-tab-steam.active").is_visible()
+    else:
+        page.emulate_media(reduced_motion="reduce")
+        panel.locator('[data-tab="settings"]').dispatch_event("click")
+        assert panel.locator(".panel-tab-settings.active").is_visible()
+        assert panel.locator(".panel-tab-steam").is_hidden()
+    assert card.evaluate("el => el.getAnimations().length") == 0
+    assert card.is_visible()
+
+
+@pytest.mark.frontend
 def test_character_card_panel_early_publish_with_reduced_motion(page: Page):
     page.emulate_media(reduced_motion="reduce")
     _mount_character_card_manager(page, viewport=(1150, 720))
-    page.evaluate("""() => openCatgirlPanel({name: 'Test', rawData: {'性格': '长文本'.repeat(100)}})""")
+    page.clock.install()
+    page.clock.pause_at(page.evaluate("Date.now() + 1000"))
+    page.evaluate(
+        """() => {
+            window.loadLive2DModelByName = (_, model) => { window.previewModel = model?.name; };
+            openCatgirlPanel({name: 'Test', rawData: {
+                '性格': '长文本'.repeat(100), '描述': 'Original', live2d: 'TestModel'
+            }});
+        }"""
+    )
+    page.clock.run_for(600)
     panel = page.locator(".catgirl-panel-wrapper.phase-expand")
-    panel.wait_for()
-    panel.locator('[data-tab="steam"]').click()
+    assert panel.is_visible()
+    assert panel.locator("#character-card-layout").count() == 0
+    panel.locator('[data-tab="steam"]').dispatch_event("click")
     description = panel.locator(".panel-tab-steam.active #character-card-description")
     assert description.is_visible()
+    assert description.input_value() == "Original"
     description.fill("Draft")
     # Let the deferred panel initialization and textarea measurement run while Settings is hidden.
-    page.wait_for_timeout(550)
+    page.clock.run_for(550)
+    page.clock.resume()
+    assert description.input_value() == "Draft"
+    upload = panel.locator("#upload-to-workshop-btn")
+    assert upload.is_disabled()
+    page.evaluate(
+        """() => {
+            availableModels = [{name: 'TestModel'}];
+            refreshExpandedCardAfterScan(characterCardLoadSequence);
+        }"""
+    )
+    assert upload.is_enabled()
+    assert page.evaluate("window.previewModel") == "TestModel"
     assert description.input_value() == "Draft"
     panel.locator('[data-tab="settings"]').click()
     field = panel.locator('.panel-tab-settings.active textarea[name="性格"]')
