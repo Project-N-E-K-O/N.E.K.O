@@ -528,6 +528,8 @@ async def _non_bistream_tts_main_loop(
     _terminal_slots: dict[int, str] = {}                # seq_id → speech ending here
     # Wakes the drain loop when a slot is allocated for the sequence it is waiting on.
     _slot_ready = asyncio.Event()
+    # Direct writers must wait until the drain has published the preceding boundary.
+    _drain_advanced = asyncio.Event()
     # Set while no slot is outstanding; ``_drain_remaining`` waits on it instead of polling.
     _all_drained = asyncio.Event()
     _all_drained.set()
@@ -559,12 +561,15 @@ async def _non_bistream_tts_main_loop(
         return seq
 
     def _free_slot(seq: int) -> None:
+        nonlocal _drain_seq
         _slot_buffers.pop(seq, None)
         _slot_done.pop(seq, None)
         _slot_new_data.pop(seq, None)
         _tasks.pop(seq, None)
         _sentence_enqueued_at.pop(seq, None)
         _slot_sentences.pop(seq, None)
+        _drain_seq = seq + 1
+        _drain_advanced.set()
         if not _slot_buffers:
             _all_drained.set()
 
@@ -586,10 +591,10 @@ async def _non_bistream_tts_main_loop(
             return
 
         async with _sem:
-            # Legacy callers without a proxy write directly to the output.
-            # Wait for the preceding boundary before letting them do that.
+            # Serial mode has only one waiter, and no await between the check and clear.
             while proxy is None and gen_id == _generation_id and seq > _drain_seq:
-                await asyncio.sleep(0.01)
+                _drain_advanced.clear()
+                await _drain_advanced.wait()
             if gen_id != _generation_id:
                 return
             task = asyncio.current_task()
@@ -648,7 +653,6 @@ async def _non_bistream_tts_main_loop(
                 _all_drained.set()
 
     async def _drain_slots(gen_id: int) -> None:
-        nonlocal _drain_seq
         while gen_id == _generation_id:
             # Clear before looking, so an allocation made after the look re-arms the wait.
             _slot_ready.clear()
@@ -656,7 +660,6 @@ async def _non_bistream_tts_main_loop(
             if seq in _terminal_slots:
                 audio_done.emit(_terminal_slots.pop(seq))
                 _free_slot(seq)
-                _drain_seq += 1
                 continue
             buf = _slot_buffers.get(seq)
             done_evt = _slot_done.get(seq)
@@ -700,7 +703,6 @@ async def _non_bistream_tts_main_loop(
                         sid, sentence = _slot_sentences.get(seq, ("", ""))
                         real_queue.put(("__tts_sentence_done__", sid, sentence))
                     _free_slot(seq)
-                    _drain_seq = seq + 1
                     break
 
                 # Wait for new data or completion signal. Every producer sets this event

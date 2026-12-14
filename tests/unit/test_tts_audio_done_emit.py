@@ -118,8 +118,7 @@ def _audio_done_items(items):
 class _StuckSlotQueue(queue.Queue):
     """Queue that kills the drain loop right before it frees a sentence slot.
 
-    Audio still lands, but the slot never clears, so the round's drain hits its
-    hard ceiling with delivery unfinished.
+    Audio still lands, but the slot never clears and delivery remains unfinished.
     """
 
     def put(self, item, *args, **kwargs):
@@ -249,6 +248,35 @@ def test_late_audio_before_the_next_noninterrupting_speech(queued):
         _shutdown(requests, thread)
 
 
+async def test_direct_queue_waits_for_sentence_boundaries_without_polling(monkeypatch):
+    """A serial writer must let the drain publish each boundary before its next chunk."""
+    requests, responses = queue.Queue(), queue.Queue()
+    requests.put(("one", "First.Second.Third."))
+    requests.put((None, None))
+    requests.put((tts_client.TTS_SHUTDOWN_SENTINEL, None))
+    sleeps = []
+    sleep = asyncio.sleep
+
+    async def record_sleep(delay, *args, **kwargs):
+        sleeps.append(delay)
+        return await sleep(delay, *args, **kwargs)
+
+    async def synthesize(text, _sid):
+        responses.put(text.encode())
+
+    monkeypatch.setattr(asyncio, "sleep", record_sleep)
+    async with asyncio.timeout(5):
+        await tts_client._non_bistream_tts_main_loop(requests, responses, synthesize, label="Test")
+
+    assert _drain(responses) == [
+        b"First.", ("__tts_sentence_done__", "one", "First."),
+        b"Second.", ("__tts_sentence_done__", "one", "Second."),
+        b"Third.", ("__tts_sentence_done__", "one", "Third."),
+        (TTS_AUDIO_DONE_SENTINEL, "one"),
+    ]
+    assert not [delay for delay in sleeps if delay > 0]
+
+
 def test_stalled_synthesis_after_terminal_marker_cannot_block_the_next_turn():
     gate = threading.Event()
     started = threading.Event()
@@ -272,8 +300,21 @@ def test_stalled_synthesis_after_terminal_marker_cannot_block_the_next_turn():
         thread.join(timeout=5)
 
 
+def test_shutdown_bounds_stalled_synthesis_without_premature_audio_done():
+    gate, started = threading.Event(), threading.Event()
+    requests, responses, thread = _start_worker(_gated_setup(gate, started, "Stuck."))
+    try:
+        requests.put(("one", "Stuck."))
+        requests.put((None, None))
+        assert started.wait(5)
+        _shutdown(requests, thread, timeout=6)
+        assert responses.empty()
+    finally:
+        gate.set()
+        thread.join(timeout=5)
+
+
 def test_undrained_round_stays_silent_instead_of_closing_early():
-    # Hitting the drain hard limit means audio is still pending; signaling now is early and makes the frontend truncate the tail.
     request_queue, response_queue, thread = _start_worker(
         _echo_setup(), response_queue=_StuckSlotQueue()
     )
