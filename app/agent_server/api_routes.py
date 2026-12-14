@@ -693,6 +693,19 @@ async def set_agent_flags(payload: Dict[str, Any]):
     return {"success": True, "agent_flags": _agent_flags_snapshot()}
 
 
+def _enable_analyzer_with_platform_restore(profile: Any) -> bool:
+    """Share the OFF-to-ON platform restore edge across modern and legacy APIs."""
+    was_on = bool(Modules.analyzer_enabled)
+    Modules.analyzer_enabled = True
+    Modules.analyzer_profile = profile
+    if not was_on:
+        # Adapter restore owns auto-connect policy; no panel reads or model warmup.
+        from .nekopower_mount import restore_platform_connections
+
+        _create_tracked_task(restore_platform_connections())
+    return was_on
+
+
 @app.post("/agent/command")
 async def agent_command(payload: Dict[str, Any]):
     t0 = time.perf_counter()
@@ -709,15 +722,7 @@ async def agent_command(payload: Dict[str, Any]):
         persist_intent = bool((payload or {}).get("_persist_intent", True))
         gate = _check_agent_api_gate()
         if enabled:
-            was_on = bool(Modules.analyzer_enabled)
-            Modules.analyzer_enabled = True
-            Modules.analyzer_profile = (payload or {}).get("profile", {}) or {}
-            if not was_on:
-                # Also runs for saved-intent replay at cold start. Off by default;
-                # no panel visit, plugin enable or model warmup is needed for adapters.
-                from .nekopower_mount import restore_platform_connections
-
-                _create_tracked_task(restore_platform_connections())
+            was_on = _enable_analyzer_with_platform_restore((payload or {}).get("profile", {}) or {})
             if gate.get("ready") is True:
                 if not was_on:
                     # Until the check below answers, "not ready" with no
@@ -1322,8 +1327,7 @@ async def admin_control(payload: Dict[str, Any]):
         await releasing_keys
         return {"success": True, "message": "all tasks terminated and cleared"}
     elif action == "enable_analyzer":
-        Modules.analyzer_enabled = True
-        Modules.analyzer_profile = (payload or {}).get("profile", {})
+        _enable_analyzer_with_platform_restore((payload or {}).get("profile", {}))
         return {"success": True, "analyzer_enabled": True, "profile": Modules.analyzer_profile}
     elif action == "disable_analyzer":
         Modules.analyzer_enabled = False

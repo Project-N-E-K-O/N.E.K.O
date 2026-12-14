@@ -12,7 +12,7 @@ import re
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Literal, Protocol, TypedDict, NotRequired
+from typing import Any, Literal, Protocol, TypedDict, NotRequired, runtime_checkable
 
 from nekopower.host.platform_input import PlatformAttachment
 
@@ -83,6 +83,15 @@ class PlatformAdapter(Protocol):
     async def stop(self) -> dict[str, Any]: ...
     async def restore_connection(self) -> None: ...
     async def close(self) -> None: ...
+
+
+@runtime_checkable
+class GenerationAwarePlatformAdapter(Protocol):
+    """Optional explicit restore contract that checks lifecycle intent after awaits."""
+
+    lifecycle_generation: int
+
+    async def restore_connection_for_generation(self, *, expected_generation: int) -> None: ...
 
 
 class PlatformStateEvents:
@@ -209,14 +218,17 @@ class PlatformAdapterRegistry(PlatformStateEvents):
         async def run(adapter_id: str) -> None:
             try:
                 adapter = self.get(adapter_id)
+                restore = getattr(adapter, method)
                 kwargs = {}
                 if generations is not None:
                     expected = generations.get(adapter_id)
                     if expected is None or self.lifecycle_generations().get(adapter_id) != expected:
                         return
-                    if expected[1] is not None:
+                    if (method == "restore_connection" and expected[1] is not None
+                            and isinstance(adapter, GenerationAwarePlatformAdapter)):
+                        restore = adapter.restore_connection_for_generation
                         kwargs["expected_generation"] = expected[1]
-                await asyncio.wait_for(getattr(adapter, method)(**kwargs), timeout=15)
+                await asyncio.wait_for(restore(**kwargs), timeout=15)
             except Exception as exc:
                 logger.warning("Platform lifecycle failed: adapter=%s operation=%s type=%s",
                                adapter_id, method, type(exc).__name__)

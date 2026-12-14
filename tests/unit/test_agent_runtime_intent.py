@@ -1489,3 +1489,35 @@ async def test_legacy_disable_notifies_platforms_before_teardown(monkeypatch):
     result = await command({"action": "disable_analyzer"})
     assert result["analyzer_enabled"] is False
     assert events == ["platforms", "teardown"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("first", ["legacy", "modern"])
+async def test_enable_entrypoints_share_one_platform_restore_edge(
+        agent_state_isolation, isolated_intent_store, monkeypatch, first):
+    from unittest.mock import AsyncMock
+    from app.agent_server import nekopower_mount
+    srv = agent_state_isolation
+    # The isolation fixture stubs admin_control for unrelated teardown; use the
+    # registered legacy endpoint to exercise its real enable implementation.
+    legacy_enable = next(route.endpoint for route in srv.app.routes
+                         if getattr(route, "path", None) == "/admin/control")
+    restored = asyncio.Event()
+    async def restore():
+        assert srv.Modules.analyzer_enabled is True
+        restored.set()
+    restore = AsyncMock(side_effect=restore)
+    monkeypatch.setattr(nekopower_mount, "restore_platform_connections", restore)
+    srv.Modules.analyzer_enabled = False
+    async def enable(kind):
+        if kind == "legacy":
+            result = await legacy_enable({"action": "enable_analyzer"})
+        else:
+            result = await srv.agent_command({"command": "set_agent_enabled", "enabled": True,
+                                              "_persist_intent": False})
+        assert result["success"]
+    await enable(first)
+    await asyncio.wait_for(restored.wait(), 2)
+    await enable("modern" if first == "legacy" else "legacy")
+    await enable(first)
+    restore.assert_awaited_once()

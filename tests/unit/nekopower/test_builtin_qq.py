@@ -2406,3 +2406,71 @@ async def test_fully_subscribed_idle_delivery_exits_on_lifecycle_event(tmp_path,
         assert service.state == ("error" if action == "master_off" else "stopped")
     finally:
         await registry.close()
+
+
+@pytest.mark.parametrize("auto_connect", [False, True])
+async def test_legacy_enable_restores_disconnected_qq_only_when_opted_in(tmp_path, monkeypatch, auto_connect):
+    from app.agent_server import api_routes, nekopower_mount
+    from app.agent_server.platforms import catalog
+
+    modules = SimpleNamespace(analyzer_enabled=True, analyzer_profile={})
+    monkeypatch.setattr(api_routes, "Modules", modules)
+    monkeypatch.setattr(api_routes, "forget_turns_for_task_agents", lambda: None)
+    command = api_routes.admin_control
+    monkeypatch.setattr(api_routes, "admin_control", AsyncMock())
+    tasks = []
+    def track(coro):
+        task = asyncio.create_task(coro)
+        tasks.append(task)
+        return task
+    monkeypatch.setattr(api_routes, "_create_tracked_task", track)
+    service = await configured(tmp_path, enabled=lambda: modules.analyzer_enabled)
+    await service.set_auto_connect(auto_connect=auto_connect, revision=1)
+    connected, parked = asyncio.Event(), asyncio.Event()
+    class HookedConnection(Connection):
+        async def connect(self):
+            await super().connect()
+            connected.set()
+        def add_connect_listener(self, callback):
+            return lambda: None
+        async def receive_message(self, *, timeout):
+            assert timeout is None
+            return await self.messages.get()
+    service.factory = HookedConnection
+    service.bridge.subscribe_outbound = lambda plugin, callback: lambda: None
+    original_park = service._park
+    async def park(delay):
+        assert delay is None
+        parked.set()
+        await original_park(delay)
+    monkeypatch.setattr(service, "_park", park)
+    host = qq_host(service)
+    monkeypatch.setattr(nekopower_mount, "peek_host", lambda: host)
+    monkeypatch.setattr(nekopower_mount, "ready_host", AsyncMock(return_value=host))
+    monkeypatch.setattr(nekopower_mount, "nekopower_on", lambda: modules.analyzer_enabled)
+    monkeypatch.setattr(nekopower_mount, "_platform_restore_stopping", False)
+    # Exercise the adapter's policy too, even if catalog selection is overbroad.
+    monkeypatch.setattr(catalog, "configured_platform_ids", AsyncMock(return_value=("qq-official",)))
+    try:
+        await service.start()
+        await asyncio.wait_for(connected.wait(), 2)
+        await asyncio.wait_for(parked.wait(), 2)
+        previous, running = service.connection, service.task
+        await command({"action": "disable_analyzer"})
+        await asyncio.wait_for(asyncio.shield(running), 2)
+        assert previous.disconnected
+        connected.clear()
+        await command({"action": "enable_analyzer"})
+        assert len(tasks) == 1
+        await asyncio.wait_for(tasks[0], 2)
+        if auto_connect:
+            await asyncio.wait_for(connected.wait(), 2)
+            assert service.connection is not previous
+        else:
+            assert not connected.is_set() and service.connection is None
+            assert service.task is None or (service.task is running and running.done())
+        await command({"action": "enable_analyzer"})
+        assert len(tasks) == 1
+    finally:
+        await host.platform_adapters.close()
+        await asyncio.gather(*tasks, return_exceptions=True)

@@ -275,3 +275,37 @@ def test_gate_notification_does_not_build_a_cold_host(monkeypatch):
     monkeypatch.setattr(mount, "get_host", build)
     nekopower_mount.notify_platform_enabled_changed()
     build.assert_not_called()
+
+
+async def test_integer_lifecycle_attribute_does_not_change_noarg_restore_contract():
+    registry = PlatformAdapterRegistry()
+    adapter = transport()
+    adapter.lifecycle_generation = 7
+    calls = []
+    async def restore_connection():
+        calls.append("restored")
+    adapter.restore_connection = restore_connection
+    registry.register(descriptor(), adapter)
+    await registry.restore_connections(generations=registry.initial_lifecycle_generations())
+    assert calls == ["restored"]
+    adapter.lifecycle_generation += 1
+    await registry.restore_connections(generations=registry.initial_lifecycle_generations())
+    assert calls == ["restored"]
+    await registry.close()
+
+
+async def test_explicit_generation_restore_contract_receives_captured_intent():
+    registry = PlatformAdapterRegistry()
+    adapter = transport()
+    adapter.lifecycle_generation = 4
+    adapter.restore_connection_for_generation = AsyncMock()
+    registry.register(descriptor(), adapter)
+    generations = registry.initial_lifecycle_generations()
+    await registry.restore_connections(generations=generations)
+    adapter.restore_connection_for_generation.assert_awaited_once_with(expected_generation=4)
+    adapter.restore_connection.assert_not_awaited()
+    adapter.lifecycle_generation += 1
+    await registry.restore_connections(generations=generations)
+    adapter.restore_connection_for_generation.assert_awaited_once()
+    await registry.close()
+    adapter.close.assert_awaited_once_with()

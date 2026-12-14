@@ -159,9 +159,12 @@ class BuiltinQQ(OutboxTextDelivery, PlatformStateEvents):
             self.notify_changed()
             return await self.snapshot()
 
-    async def restore_connection(self, *, expected_generation: int | None = None) -> None:
+    async def restore_connection(self) -> None:
+        await self.restore_connection_for_generation(expected_generation=self.lifecycle_generation)
+
+    async def restore_connection_for_generation(self, *, expected_generation: int) -> None:
         """One attempt when the host master switch is restored/enabled, not on reads."""
-        generation = self.lifecycle_generation if expected_generation is None else expected_generation
+        generation = expected_generation
         async with self.lock:
             if self._closed or not self.enabled() or generation != self.lifecycle_generation:
                 return
