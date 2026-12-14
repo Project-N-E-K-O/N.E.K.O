@@ -1003,6 +1003,41 @@ class ExternalChannelAdapter:
         self._inbound_idle = asyncio.Event()
         self._inbound_idle.set()
         self._closed = False
+        self._outbound_listeners: dict[str, set[Callable[[], Any]]] = defaultdict(set)
+
+    def subscribe_outbound(self, plugin_id: str, callback: Callable[[], Any]) -> Callable[[], None]:
+        """Register a cheap, non-blocking callback fired when ``plugin_id``'s outbox may have changed.
+
+        A durable sender sleeps on this instead of polling ``pull_outbound``. The callback
+        fires on enqueue, on a fence release or retry backoff, on binding changes and on
+        shutdown. Returns an idempotent function that removes the subscription.
+        """
+        clean_plugin = str(plugin_id or "").strip()
+        if not clean_plugin:
+            raise ValueError("plugin_id is required")
+        self._outbound_listeners[clean_plugin].add(callback)
+
+        def _unsubscribe() -> None:
+            listeners = self._outbound_listeners.get(clean_plugin)
+            if listeners is None:
+                return
+            listeners.discard(callback)
+            if not listeners:
+                self._outbound_listeners.pop(clean_plugin, None)
+
+        return _unsubscribe
+
+    def _notify_outbound(self, plugin_id: str | None = None) -> None:
+        """Fire the outbox listeners of one plugin (or of every plugin when ``plugin_id`` is None)."""
+        if plugin_id is None:
+            callbacks = [cb for listeners in self._outbound_listeners.values() for cb in listeners]
+        else:
+            callbacks = list(self._outbound_listeners.get(str(plugin_id or "").strip(), ()))
+        for callback in callbacks:
+            try:
+                callback()
+            except Exception as exc:  # noqa: BLE001 - a listener must never break ledger work
+                logger.debug("[Messenger] outbox listener failed (exc_type=%s)", type(exc).__name__)
 
     def kick_recovery(self, *, retry_base_delay: float = 0.5) -> None:
         """Schedule the startup pass over inbound messages an earlier host process left behind.
@@ -1186,6 +1221,7 @@ class ExternalChannelAdapter:
         takes it back (``recover_pending_inbound``).
         """
         self._closed = True
+        self._notify_outbound(None)
         await self._inbound_idle.wait()
         for handle in self._channel_timers.values():
             handle.cancel()
@@ -1256,6 +1292,7 @@ class ExternalChannelAdapter:
 
         async def _commit_then_wake() -> dict[str, Any]:
             res = await self._ledger.run(work)
+            self._notify_outbound(clean_plugin)
             if enabled and not self._closed:
                 # Approval wakes stored while this binding was disabled are claimable again.
                 # Waking the channels runs on its own: its failure never fails this call.
@@ -1280,7 +1317,9 @@ class ExternalChannelAdapter:
             )
             return cur.rowcount > 0
 
-        return await self._ledger.run(work)
+        removed = await self._ledger.run(work)
+        self._notify_outbound(clean_plugin)
+        return removed
 
     async def bound_platform_for_plugin(self, plugin_id: str) -> str | None:
         clean_plugin = str(plugin_id or "").strip()
@@ -5436,6 +5475,8 @@ class ExternalChannelAdapter:
                         outbox_id,
                         type(exc).__name__,
                     )
+        if not deduped:
+            self._notify_outbound(prep.plugin_id)
         return {
             "queued": True,
             "outbox_id": outbox_id,
@@ -5540,14 +5581,14 @@ class ExternalChannelAdapter:
         """Return and lease due pending outbox rows strictly owned by an authorized ``from_plugin``."""
         clean_plugin = str(from_plugin or "").strip()
         if not clean_plugin:
-            return {"items": []}
+            return {"items": [], "next_due_in": None}
         try:
             limit = max(1, min(int(payload.get("limit", 20)), 50))
         except (TypeError, ValueError):
             limit = 20
         bound_platform = await self.bound_platform_for_plugin(clean_plugin)
         if not bound_platform:
-            return {"items": []}
+            return {"items": [], "next_due_in": None}
         now = self._clock()
         ttl_cutoff = now - float(settings.MESSENGER_OUTBOX_TTL_SECONDS)
 
@@ -5562,6 +5603,8 @@ class ExternalChannelAdapter:
 
         batch_size = max(limit * 2, 40)
         after_id = 0
+        had_deferred = False
+        next_future_at: float | None = None
         approved_rows: list[dict[str, Any]] = []
         revoked_ids: list[int] = []
         owner_cache: dict[tuple[str, str], tuple[bool, bool, int]] = {}
@@ -5572,7 +5615,7 @@ class ExternalChannelAdapter:
 
             def fetch_candidates(
                 conn: sqlite3.Connection, *, start_after: int = cursor_id
-            ) -> list[dict[str, Any]]:
+            ) -> tuple[list[dict[str, Any]], float | None]:
                 rows = conn.execute(
                     "SELECT o.id, o.platform, o.external_chat_id, o.chat_type, o.peer_sender_id, "
                     "o.reply_to_message_id, o.semantic_key, o.payload_json, o.attempts, o.created_at, "
@@ -5585,16 +5628,28 @@ class ExternalChannelAdapter:
                     "ORDER BY o.id ASC LIMIT ?",
                     (clean_plugin, bound_platform, now, start_after, batch_size),
                 ).fetchall()
-                return [dict(r) for r in rows]
+                page_next_future: float | None = None
+                if len(rows) < batch_size:
+                    # Last page: the earliest row that is not due yet tells the sender when to look again.
+                    future = conn.execute(
+                        "SELECT MIN(next_attempt_at) AS next_due_at FROM channel_outbox "
+                        "WHERE plugin_id = ? AND platform = ? AND status = 'pending' AND next_attempt_at > ?",
+                        (clean_plugin, bound_platform, now),
+                    ).fetchone()
+                    if future is not None and future["next_due_at"] is not None:
+                        page_next_future = float(future["next_due_at"])
+                return [dict(r) for r in rows], page_next_future
 
-            candidates = await self._ledger.run(fetch_candidates)
+            candidates, page_next_future = await self._ledger.run(fetch_candidates)
+            if page_next_future is not None:
+                next_future_at = page_next_future
             if not candidates:
                 break
             for row in candidates:
                 row_id = int(row["id"])
-                after_id = row_id
                 if len(approved_rows) >= limit:
                     break
+                after_id = row_id
                 row_type = str(row.get("chat_type") or "group")
                 pol_type = row.get("pol_chat_type")
                 pol_auth = row.get("pol_authorized")
@@ -5634,6 +5689,7 @@ class ExternalChannelAdapter:
                         is_owner, loaded, _ = cached
                     if not loaded:
                         # Transient trust-store outage: keep pending, advance past to avoid HoL blocking.
+                        had_deferred = True
                         continue
                     if not is_owner or self._owner_unbind_epoch.get(key, 0) != ep_before:
                         revoked_ids.append(row_id)
@@ -5644,9 +5700,17 @@ class ExternalChannelAdapter:
                 break
 
         if not approved_rows and not revoked_ids:
-            return {"items": []}
+            future_in = (
+                max(0.0, next_future_at - self._clock()) if next_future_at is not None else None
+            )
+            if had_deferred:
+                deferred_in = max(_MIN_RETRY_DELAY_SECONDS, self._pending_retry_delay)
+                next_due_in = deferred_in if future_in is None else min(future_in, deferred_in)
+            else:
+                next_due_in = future_in
+            return {"items": [], "next_due_in": next_due_in}
 
-        def lease_and_retire(conn: sqlite3.Connection) -> list[dict[str, Any]]:
+        def lease_and_retire(conn: sqlite3.Connection) -> tuple[list[dict[str, Any]], float | None]:
             for rid in revoked_ids:
                 conn.execute(
                     "UPDATE channel_outbox SET status = 'expired', last_error = 'authorization_revoked' "
@@ -5654,7 +5718,10 @@ class ExternalChannelAdapter:
                     (rid, clean_plugin),
                 )
             if not approved_rows:
-                return []
+                return [], self._next_due_in_conn(
+                    conn, plugin_id=clean_plugin, platform=bound_platform, now=self._clock(),
+                    after_id=after_id, had_deferred=had_deferred,
+                )
             # Re-verify binding inside the lease transaction and CAS next_attempt_at so
             # concurrent pull_outbound calls can never return the same item twice.
             brow = conn.execute(
@@ -5662,7 +5729,7 @@ class ExternalChannelAdapter:
                 (clean_plugin,),
             ).fetchone()
             if brow is None or str(brow["platform"]) != bound_platform:
-                return []
+                return [], None
             items: list[dict[str, Any]] = []
             lease_now = self._clock()
             lease_until = lease_now + self._outbox_lease_seconds
@@ -5735,10 +5802,55 @@ class ExternalChannelAdapter:
                     "attempts": int(current["attempts"]) if current is not None else int(r["attempts"]),
                     "created_at": float(r["created_at"]),
                 })
-            return items
+            if not items:
+                return [], self._next_due_in_conn(
+                    conn, plugin_id=clean_plugin, platform=bound_platform, now=lease_now,
+                    after_id=after_id, had_deferred=had_deferred,
+                )
+            return items, None
 
-        items = await self._ledger.run(lease_and_retire)
-        return {"items": items}
+        items, next_due_in = await self._ledger.run(lease_and_retire)
+        return {"items": items, "next_due_in": next_due_in}
+
+    def _next_due_in_conn(
+        self,
+        conn: sqlite3.Connection,
+        *,
+        plugin_id: str,
+        platform: str,
+        now: float,
+        after_id: int = 0,
+        had_deferred: bool = False,
+    ) -> float | None:
+        """Seconds until a pending outbox row of ``plugin_id`` is next due, or None when nothing is pending.
+
+        ``had_deferred`` marks a pull that skipped rows after a transient trust-store outage: those
+        rows stay due, so the answer is capped by the retry delay instead of waiting for a wake.
+        """
+        if not had_deferred:
+            row = conn.execute(
+                "SELECT MIN(next_attempt_at) AS next_due_at FROM channel_outbox "
+                "WHERE plugin_id = ? AND platform = ? AND status = 'pending'",
+                (plugin_id, platform),
+            ).fetchone()
+            if row is None or row["next_due_at"] is None:
+                return None
+            return max(0.0, float(row["next_due_at"]) - now)
+        if conn.execute(
+            "SELECT 1 FROM channel_outbox WHERE plugin_id = ? AND platform = ? AND status = 'pending' "
+            "AND next_attempt_at <= ? AND id > ? LIMIT 1",
+            (plugin_id, platform, now, after_id),
+        ).fetchone() is not None:
+            return 0.0
+        deferred_in = max(_MIN_RETRY_DELAY_SECONDS, self._pending_retry_delay)
+        future = conn.execute(
+            "SELECT MIN(next_attempt_at) AS next_due_at FROM channel_outbox "
+            "WHERE plugin_id = ? AND platform = ? AND status = 'pending' AND next_attempt_at > ?",
+            (plugin_id, platform, now),
+        ).fetchone()
+        if future is None or future["next_due_at"] is None:
+            return deferred_in
+        return min(deferred_in, max(0.0, float(future["next_due_at"]) - now))
 
     async def begin_outbound_delivery(self, from_plugin: str, payload: dict[str, Any]) -> dict[str, Any]:
         """Durably fence a leased send before doing network I/O.
@@ -5788,14 +5900,20 @@ class ExternalChannelAdapter:
         # A queued executor job can otherwise be cancelled before it runs. Join
         # this bounded SQLite transaction even if the shutdown grace expires;
         # the earlier fence transaction must finish before this release commits.
+        clean_plugin = str(from_plugin or "").strip()
         task = asyncio.create_task(self._ledger.run(work))
         try:
-            return await asyncio.shield(task)
+            res = await asyncio.shield(task)
         except asyncio.CancelledError:
             # Observe cleanup failure without replacing shutdown cancellation.
             # Otherwise the bridge retry loop can restart indefinitely.
-            await asyncio.gather(task, return_exceptions=True)
+            results = await asyncio.gather(task, return_exceptions=True)
+            if results and isinstance(results[0], dict) and results[0].get("changed"):
+                self._notify_outbound(clean_plugin)
             raise
+        if res.get("changed"):
+            self._notify_outbound(clean_plugin)
+        return res
 
     async def ack_outbound(self, from_plugin: str, payload: dict[str, Any]) -> dict[str, Any]:
         """Acknowledge delivery outcome for one outbox item owned by ``from_plugin``."""
@@ -5894,7 +6012,10 @@ class ExternalChannelAdapter:
                 "changed": True,
             }
 
-        return await self._ledger.run(work)
+        res = await self._ledger.run(work)
+        if res.get("changed") and res.get("status") == "pending":
+            self._notify_outbound(clean_plugin)
+        return res
 
     # ------------------------------------------------------------------
     # Programmatic governance notices & requester wake hooks (0 LLM calls)

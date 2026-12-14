@@ -613,6 +613,7 @@ class OneBotClient(NapCatActionsMixin, ConnectionBase):
         self._ws = ws
         self._main_client = ws
         self._connected_clients = {ws}
+        self._notify_connected()
         if self.logger:
             # Do not log the full URL with access_token; the token would sit in plaintext in log files
             self.logger.info(f"Forward WS connected to {self._redact_url(url)}")
@@ -709,6 +710,7 @@ class OneBotClient(NapCatActionsMixin, ConnectionBase):
         self._connected_clients.add(websocket)
         was_first = self._main_client is None
         self._main_client = websocket
+        self._notify_connected()
         addr = websocket.remote_address if hasattr(websocket, 'remote_address') else "unknown"
         if self.logger:
             self.logger.info(f"OneBot client connected from {addr}")

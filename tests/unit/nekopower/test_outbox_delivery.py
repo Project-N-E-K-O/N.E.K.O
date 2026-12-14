@@ -72,6 +72,11 @@ def acked_status(service):
     return service.bridge.ack_outbound.call_args.args[1]["status"]
 
 
+async def stop_worker(worker):
+    worker.cancel()
+    await asyncio.gather(worker, return_exceptions=True)
+
+
 # ── generic delivery behaviour ──────────────────────────────────────────────
 
 def test_fake_transport_satisfies_the_protocol():
@@ -167,20 +172,22 @@ async def test_bridge_backoff_is_cancellable():
         await asyncio.wait_for(worker, 1)
 
 
-async def test_deliver_polls_only_while_connected_and_uses_the_plugin_id():
-    service = make_service(poll_interval=0.05)
+async def test_deliver_waits_for_connect_and_wakes_without_polling():
+    service = make_service()
     transport = Transport()
     worker = asyncio.create_task(service.deliver(transport))
     try:
         await asyncio.sleep(0.15)
         service.bridge.pull_outbound.assert_not_awaited()
         transport.connected = True
+        service.wake()
         await asyncio.wait_for(until(lambda: service.bridge.pull_outbound.await_count > 0), 1)
         assert service.bridge.pull_outbound.call_args.args == (PLUGIN_ID, {"limit": 1})
+        # Nothing is due and nothing changed: the loop must stay parked, not poll.
+        await asyncio.sleep(0.15)
+        assert service.bridge.pull_outbound.await_count == 1
     finally:
-        worker.cancel()
-        with pytest.raises(asyncio.CancelledError):
-            await worker
+        await stop_worker(worker)
 
 
 async def test_delivery_fence_failure_never_calls_the_transport():
@@ -665,6 +672,305 @@ async def test_repeated_token_rejection_retries_real_outbox(tmp_path, chat_type,
         assert service.sent == 1
     finally:
         await host.shutdown()
+
+
+# ── event-driven delivery: no polling anywhere ────────────────────────────────────
+
+async def bound_host(tmp_path, plugin_id=PLUGIN_ID, platform=PLATFORM):
+    from tests.unit.nekopower.host_fakes import make_host
+
+    host = make_host(tmp_path)
+    adapter = host.channel_adapter
+    await adapter.bind_plugin_platform(plugin_id, platform)
+    await adapter.set_channel_policy(
+        platform=platform, external_chat_id="g", chat_type="group", lanlan_name="cat", authorized=True,
+    )
+    return host, adapter
+
+
+async def enqueue(adapter, key, plugin_id=PLUGIN_ID, platform=PLATFORM):
+    queued = await adapter.enqueue_outbound(
+        channel_slug="send-test", plugin_id=plugin_id, platform=platform,
+        external_chat_id="g", text=f"reply {key}", reply_to_message_id="anchor",
+        semantic_key=key, chat_type="group",
+    )
+    assert queued["queued"] is True
+    return queued
+
+
+def count_pulls(adapter):
+    pulls = []
+    real_pull = adapter.pull_outbound
+
+    async def counting(*args, **kwargs):
+        pulls.append(1)
+        return await real_pull(*args, **kwargs)
+
+    adapter.pull_outbound = counting
+    return pulls
+
+
+async def test_real_outbox_delivers_on_enqueue_and_never_polls(tmp_path):
+    host, adapter = await bound_host(tmp_path)
+    pulls = count_pulls(adapter)
+    transport = Transport()
+    transport.connected = True
+    service = OutboxTextDelivery(adapter, plugin_id=PLUGIN_ID)
+    worker = asyncio.create_task(service.deliver(transport))
+    try:
+        await until(lambda: len(pulls) >= 1)
+        await asyncio.sleep(0.15)
+        assert len(pulls) == 1
+        for index in range(3):
+            await enqueue(adapter, f"key-{index}")
+        await until(lambda: service.sent == 3)
+        assert transport.send_text_delivery.await_count == 3
+        # One closing pull confirms the queue is empty; after that the loop is parked.
+        await asyncio.sleep(0.1)
+        settled = len(pulls)
+        await asyncio.sleep(0.15)
+        assert len(pulls) == settled
+    finally:
+        await stop_worker(worker)
+        await host.shutdown()
+    assert PLUGIN_ID not in adapter._outbound_listeners
+
+
+async def test_a_backed_off_row_does_not_block_new_rows_and_never_triggers_a_poll(tmp_path):
+    host, adapter = await bound_host(tmp_path)
+    pulls = count_pulls(adapter)
+    transport = Transport()
+    transport.connected = True
+    attempts = []
+
+    async def send(**kwargs):
+        attempts.append(kwargs["text"])
+        if kwargs["text"] == "reply rejected":
+            raise OutboundNotSentError("no", diagnostic="Rejected")
+        return "id-" + kwargs["text"]
+
+    transport.send_text_delivery.side_effect = send
+    service = OutboxTextDelivery(adapter, plugin_id=PLUGIN_ID)
+    worker = asyncio.create_task(service.deliver(transport))
+    try:
+        await enqueue(adapter, "rejected")
+        await until(lambda: service.last_delivery == "Rejected")
+        await enqueue(adapter, "fresh")
+        await until(lambda: service.sent == 1)
+        # The rejected row waits out its backoff: no retry, and no polling while it waits.
+        assert attempts == ["reply rejected", "reply fresh"]
+        await asyncio.sleep(0.1)
+        settled = len(pulls)
+        await asyncio.sleep(0.15)
+        assert len(pulls) == settled
+    finally:
+        await stop_worker(worker)
+        await host.shutdown()
+
+
+async def test_the_next_due_timer_wakes_the_loop_without_any_event():
+    service = make_service()
+    transport = Transport()
+    transport.connected = True
+    service.bridge.pull_outbound.side_effect = [
+        {"items": [], "next_due_in": 0.1},
+        {"items": [item_of()], "next_due_in": None},
+        {"items": [], "next_due_in": None},
+    ]
+    worker = asyncio.create_task(service.deliver(transport))
+    try:
+        await until(lambda: service.sent == 1)
+        await until(lambda: service.bridge.pull_outbound.await_count == 3)
+        await asyncio.sleep(0.15)
+        assert service.bridge.pull_outbound.await_count == 3
+    finally:
+        await stop_worker(worker)
+
+
+async def test_a_bridge_that_always_says_due_now_cannot_spin_the_loop():
+    service = make_service()
+    transport = Transport()
+    transport.connected = True
+    service.bridge.pull_outbound.return_value = {"items": [], "next_due_in": 0.0}
+    worker = asyncio.create_task(service.deliver(transport))
+    try:
+        await asyncio.sleep(0.3)
+        assert service.bridge.pull_outbound.await_count < 20
+    finally:
+        await stop_worker(worker)
+
+
+async def test_releasing_a_fence_wakes_a_parked_loop(tmp_path):
+    host, adapter = await bound_host(tmp_path)
+    transport = Transport()
+    transport.connected = True
+    service = OutboxTextDelivery(adapter, plugin_id=PLUGIN_ID)
+    try:
+        await enqueue(adapter, "fenced")
+        item, = (await adapter.pull_outbound(PLUGIN_ID, {"limit": 1}))["items"]
+        assert (await adapter.begin_outbound_delivery(PLUGIN_ID, item))["ok"] is True
+        pulls = count_pulls(adapter)
+        worker = asyncio.create_task(service.deliver(transport))
+        await until(lambda: len(pulls) == 1)
+        await asyncio.sleep(0.1)
+        assert len(pulls) == 1 and service.sent == 0
+        assert (await adapter.release_outbound_delivery(PLUGIN_ID, item))["changed"] is True
+        await until(lambda: service.sent == 1)
+    finally:
+        await stop_worker(worker)
+        await host.shutdown()
+
+
+async def test_disabling_the_binding_wakes_a_parked_loop(tmp_path):
+    host, adapter = await bound_host(tmp_path)
+    pulls = count_pulls(adapter)
+    transport = Transport()
+    transport.connected = True
+    state = {"on": True}
+    service = OutboxTextDelivery(adapter, plugin_id=PLUGIN_ID, enabled=lambda: state["on"])
+    worker = asyncio.create_task(service.deliver(transport))
+    try:
+        await until(lambda: len(pulls) == 1)
+        state["on"] = False
+        await adapter.bind_plugin_platform(PLUGIN_ID, PLATFORM, enabled=False)
+        with pytest.raises(RuntimeError, match="nekopower_disabled"):
+            await asyncio.wait_for(worker, 1)
+    finally:
+        await stop_worker(worker)
+        await host.shutdown()
+
+
+async def test_outbox_listener_lifecycle_and_isolation(tmp_path):
+    host, adapter = await bound_host(tmp_path)
+    try:
+        with pytest.raises(ValueError):
+            adapter.subscribe_outbound("  ", lambda: None)
+        woken = asyncio.Event()
+        other = Mock()
+        unsubscribe = adapter.subscribe_outbound(PLUGIN_ID, woken.set)
+        adapter.subscribe_outbound("@host:other", other)
+        adapter.subscribe_outbound(PLUGIN_ID, Mock(side_effect=RuntimeError("listener bug")))
+        await enqueue(adapter, "wake")
+        assert woken.is_set()
+        other.assert_not_called()
+        woken.clear()
+        await adapter.bind_plugin_platform(PLUGIN_ID, PLATFORM, enabled=True)
+        assert woken.is_set()
+        unsubscribe()
+        unsubscribe()
+        woken.clear()
+        await enqueue(adapter, "after-unsubscribe")
+        assert not woken.is_set()
+    finally:
+        await host.shutdown()
+
+
+async def test_pull_reports_when_the_next_row_is_due(tmp_path):
+    import time
+
+    host, adapter = await bound_host(tmp_path)
+    try:
+        assert (await adapter.pull_outbound("@host:nobody", {}))["next_due_in"] is None
+        assert (await adapter.pull_outbound(PLUGIN_ID, {}))["next_due_in"] is None
+        await enqueue(adapter, "backoff")
+        item, = (await adapter.pull_outbound(PLUGIN_ID, {"limit": 1}))["items"]
+        assert (await adapter.ack_outbound(PLUGIN_ID, dict(item, status="failed")))["status"] == "pending"
+        idle = await adapter.pull_outbound(PLUGIN_ID, {"limit": 1})
+        assert idle["items"] == [] and 0 < idle["next_due_in"] <= 15.0
+        now = time.time() + 1
+
+        def next_due(after_id, had_deferred, at=now):
+            return adapter._ledger.run(lambda conn: adapter._next_due_in_conn(
+                conn, plugin_id=PLUGIN_ID, platform=PLATFORM, now=at,
+                after_id=after_id, had_deferred=had_deferred))
+
+        assert await next_due(0, False, at=now + 3600) == 0.0
+        # After a trust-store outage the skipped rows stay due: look again soon, never park forever.
+        assert await next_due(item["outbox_id"], True) == pytest.approx(14.0, abs=0.5)
+        assert await next_due(0, True, at=now + 3600) == 0.0
+        assert (await adapter._ledger.run(lambda conn: adapter._next_due_in_conn(
+            conn, plugin_id="@host:nobody", platform=PLATFORM, now=now))) is None
+    finally:
+        await host.shutdown()
+
+
+@pytest.mark.parametrize("kind", ["qq", "onebot"])
+async def test_a_connect_event_wakes_a_parked_loop_and_cleans_up(kind):
+    conn = qq_connection() if kind == "qq" else make_onebot(connected=False)
+    service = make_service()
+    worker = asyncio.create_task(service.deliver(conn))
+    try:
+        await asyncio.sleep(0.1)
+        service.bridge.pull_outbound.assert_not_awaited()
+        assert len(conn._connect_listeners) == 1
+        if kind == "qq":
+            conn._ws = FakeSocket(None)
+        else:
+            live = FakeSocket(None)
+            conn._main_client = live
+            conn._connected_clients = {live}
+        conn._notify_connected()
+        await until(lambda: service.bridge.pull_outbound.await_count == 1)
+        await asyncio.sleep(0.1)
+        assert service.bridge.pull_outbound.await_count == 1
+    finally:
+        await stop_worker(worker)
+    assert not conn._connect_listeners
+
+
+async def test_connect_listeners_are_best_effort_and_removable():
+    conn = make_onebot(connected=False)
+    seen = []
+    conn.add_connect_listener(Mock(side_effect=RuntimeError("listener bug")))
+    unsubscribe = conn.add_connect_listener(lambda: seen.append(1))
+    conn._notify_connected()
+    assert seen == [1]
+    unsubscribe()
+    unsubscribe()
+    conn._notify_connected()
+    assert seen == [1]
+
+
+async def test_onebot_reverse_connection_notifies_listeners():
+    conn = make_onebot(connected=False)
+    conn.token = "secret"
+    conn._self_id = "1"
+    seen = []
+    conn.add_connect_listener(lambda: seen.append(conn.is_connected()))
+
+    class ClientSocket:
+        close_code = None
+        remote_address = ("127.0.0.1", 1)
+        request = SimpleNamespace(path="/?access_token=secret", headers={})
+
+        def __aiter__(self):
+            return self
+
+        async def __anext__(self):
+            raise StopAsyncIteration
+
+    await conn._handle_client(ClientSocket())
+    assert seen == [True]
+
+
+async def test_qq_reconnect_notifies_listeners(monkeypatch):
+    from utils.connection.qq import open_platform
+
+    conn = qq_connection()
+    conn._refresh_token = AsyncMock()
+    conn._get_gateway_url = AsyncMock(return_value="ws://gateway.invalid")
+    conn._handshake = AsyncMock()
+    monkeypatch.setattr(open_platform.websockets, "connect", AsyncMock(return_value=FakeSocket(None)))
+    real_sleep = asyncio.sleep
+
+    async def fast_sleep(delay, *args, **kwargs):
+        return await real_sleep(0 if delay == 1.0 else delay, *args, **kwargs)
+
+    monkeypatch.setattr(open_platform.asyncio, "sleep", fast_sleep)
+    seen = []
+    conn.add_connect_listener(lambda: seen.append(conn.is_connected()))
+    await conn._try_reconnect()
+    assert seen == [True]
 
 
 # ── nekopower stays platform-neutral ────────────────────────────────────────

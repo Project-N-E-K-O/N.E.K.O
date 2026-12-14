@@ -12,7 +12,7 @@ from __future__ import annotations
 import asyncio
 import collections
 from abc import ABC, abstractmethod
-from typing import Any, Literal, Optional, Protocol, TypedDict, runtime_checkable
+from typing import Any, Callable, Literal, Optional, Protocol, TypedDict, runtime_checkable
 
 
 class InboundMessage(TypedDict, total=False):
@@ -248,6 +248,42 @@ class ConnectionBase(ABC):
         OneBot backends degrade to text before reaching this method, so it raises
         NotImplementedError as a fallback."""
         raise NotImplementedError("Ark rich cards are supported only on the Open Platform channel")
+
+    # ── connect notification (transport -> subscribers) ───────
+    _CONNECT_LISTENERS_ATTR = "_connect_listeners"
+
+    def add_connect_listener(self, callback: Callable[[], Any]) -> Callable[[], None]:
+        """Register a no-argument callback fired whenever a connection is (re)established.
+
+        Lets a durable sender sleep until the transport is usable instead of polling
+        ``is_connected()``. Callbacks must be cheap and non-blocking (for example
+        ``asyncio.Event.set``). Returns an idempotent function that removes the listener.
+        """
+        listeners = getattr(self, self._CONNECT_LISTENERS_ATTR, None)
+        if listeners is None:
+            listeners = set()
+            setattr(self, self._CONNECT_LISTENERS_ATTR, listeners)
+        listeners.add(callback)
+
+        def _unsubscribe() -> None:
+            current = getattr(self, self._CONNECT_LISTENERS_ATTR, None)
+            if current is not None:
+                current.discard(callback)
+
+        return _unsubscribe
+
+    def _notify_connected(self) -> None:
+        """Fire every connect listener; a failing listener never affects the connection."""
+        listeners = getattr(self, self._CONNECT_LISTENERS_ATTR, None)
+        if not listeners:
+            return
+        for callback in list(listeners):
+            try:
+                callback()
+            except Exception:
+                logger = getattr(self, "logger", None)
+                if logger:
+                    logger.debug("Connect listener failed (swallowed)", exc_info=True)
 
     # ── inbound broadcast hook (adapter -> subscribers) ────────
     # Any plugin may attach a sink via ``set_inbound_sink``: the connection layer

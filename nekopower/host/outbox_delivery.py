@@ -42,7 +42,6 @@ class OutboxTextDelivery:
         *,
         plugin_id: str,
         enabled: Callable[[], bool] | None = None,
-        poll_interval: float = 0.5,
         send_timeout: float = 30.0,
     ) -> None:
         clean_plugin = str(plugin_id or "").strip()
@@ -51,23 +50,78 @@ class OutboxTextDelivery:
         self.bridge = bridge
         self.plugin_id = clean_plugin
         self.enabled = enabled or (lambda: True)
-        self.poll_interval = max(0.05, float(poll_interval))
         self.send_timeout = max(0.1, float(send_timeout))
         self.sent = 0
         self.last_delivery = ""
+        self._wake = asyncio.Event()
+
+    def wake(self) -> None:
+        """Signal the delivery loop that connection or outbox state may have changed."""
+        self._wake.set()
 
     async def deliver(self, transport: TextDeliveryTransport) -> None:
-        """Poll the outbox forever while the transport is connected."""
-        while True:
-            if not self.enabled():
-                raise RuntimeError("nekopower_disabled")
-            if transport.is_connected():
+        """Deliver the outbox while the transport is connected, sleeping between events.
+
+        The loop never polls. It parks until the bridge reports an outbox change or the
+        transport reports a (re)connection, and otherwise sleeps exactly until the bridge's
+        ``next_due_in`` (a retry backoff or an expiring lease). A bridge or transport
+        without the subscription hooks still works, but then only a due timer wakes it.
+        """
+        unsubscribers: list[Callable[[], None]] = []
+        subscribe_bridge = getattr(self.bridge, "subscribe_outbound", None)
+        if callable(subscribe_bridge):
+            unsubscribers.append(subscribe_bridge(self.plugin_id, self.wake))
+        subscribe_transport = getattr(transport, "add_connect_listener", None)
+        if callable(subscribe_transport):
+            unsubscribers.append(subscribe_transport(self.wake))
+        zero_waits = 0
+        try:
+            while True:
+                # Clear before looking at any state, so a change made while we look re-arms the loop.
+                self._wake.clear()
+                if not self.enabled():
+                    raise RuntimeError("nekopower_disabled")
+                if not transport.is_connected():
+                    zero_waits = 0
+                    await self._wake.wait()
+                    continue
                 result = await self._bridge_retry(self.bridge.pull_outbound, self.plugin_id, {"limit": 1})
-                for item in result.get("items", []):
-                    if not self.enabled():
-                        raise RuntimeError("nekopower_disabled")
-                    await self.send_item(transport, item)
-            await asyncio.sleep(self.poll_interval)
+                if not self.enabled():
+                    raise RuntimeError("nekopower_disabled")
+                items = result.get("items") or []
+                if items:
+                    zero_waits = 0
+                    for item in items:
+                        if not self.enabled():
+                            raise RuntimeError("nekopower_disabled")
+                        await self.send_item(transport, item)
+                    continue
+                next_due_in = result.get("next_due_in")
+                if next_due_in is None:
+                    zero_waits = 0
+                    await self._wake.wait()
+                    continue
+                delay = max(0.0, float(next_due_in))
+                if delay == 0.0:
+                    # Something is due right now but was not returned: yield once, then back off a
+                    # little so a bridge that keeps saying "now" can never spin the loop.
+                    delay = 0.05 if zero_waits else 0.0
+                    zero_waits += 1
+                else:
+                    zero_waits = 0
+                if delay == 0.0:
+                    await asyncio.sleep(0)
+                    continue
+                try:
+                    await asyncio.wait_for(self._wake.wait(), timeout=delay)
+                except asyncio.TimeoutError:
+                    pass
+        finally:
+            for unsubscribe in unsubscribers:
+                try:
+                    unsubscribe()
+                except Exception:  # noqa: BLE001 - cleanup must never mask the loop's outcome
+                    pass
 
     async def send_item(self, transport: TextDeliveryTransport, item: dict) -> None:
         """Fence, send and acknowledge one leased outbox item."""
@@ -122,7 +176,7 @@ class OutboxTextDelivery:
             logger.warning("Outbox delivery %s uncertain (%s)", self.plugin_id, self.last_delivery)
         # wait_for may return its completed child's ID while swallowing this
         # worker's cancellation. Preserve confirmed delivery, but do not resume
-        # polling or leave stop() waiting on an unbounded ACK retry.
+        # the delivery loop or leave stop() waiting on an unbounded ACK retry.
         stopping = bool(asyncio.current_task().cancelling())
         await self._ack_item(ack, stopping=stopping)
         if stopping:

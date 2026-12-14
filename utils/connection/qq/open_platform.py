@@ -675,6 +675,7 @@ class QQOpenPlatformConnection(QQOpenPlatformMediaMixin, ConnectionBase):
         if self.logger:
             self.logger.info("[QQOpenPlatform] WebSocket 已连接")
         await self._handshake(is_reconnect=False)
+        self._notify_connected()
         self._receive_task = asyncio.create_task(self._receive_loop())
         self._heartbeat_task = asyncio.create_task(self._heartbeat_loop())
 
@@ -2208,6 +2209,7 @@ class QQOpenPlatformConnection(QQOpenPlatformMediaMixin, ConnectionBase):
                 self._legacy_upload_unsupported = False
                 if self.logger:
                     self.logger.info("[QQOpenPlatform] 重连成功")
+                self._notify_connected()
                 return  # back to _receive_loop
             except Exception as e:
                 if self.logger:
