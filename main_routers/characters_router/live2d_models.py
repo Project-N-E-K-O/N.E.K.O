@@ -26,7 +26,7 @@ import asyncio
 import re
 import os
 import math
-from urllib.parse import unquote, urlparse
+from urllib.parse import quote, unquote, urlparse
 from fastapi import Request
 from fastapi.responses import JSONResponse
 from ..shared_state import (
@@ -40,10 +40,13 @@ from utils.config_manager import (
     set_reserved,
 )
 from utils.frontend_utils import (
+    resolve_workshop_live2d_binding,
+    find_workshop_directory_for_entry,
     find_workshop_item_by_id,
     find_workshop_item_model_file,
     model_url_dir,
 )
+from utils.live2d_model_refs import workshop_ref_is_file, workshop_relative_ref
 from services.model_workshop.catalog import find_models, find_model_directory
 from utils.url_utils import encode_url_path
 from utils.cloudsave_runtime import MaintenanceModeError
@@ -156,7 +159,7 @@ def _derive_model_asset_binding(model_path: str, *, item_id: str = "") -> tuple[
     return "", ""
 
 
-def _normalize_live2d_idle_animation(value):
+def _normalize_live2d_idle_animation(value, *, workshop_id=None, model_entry=None):
     """Validate a Live2D idle motion without touching the model binding."""
     if value is None:
         return None, None
@@ -185,6 +188,20 @@ def _normalize_live2d_idle_animation(value):
     if re.match(r'^[A-Za-z][A-Za-z0-9+.-]*:', idle_animation):
         return None, 'Live2D待机动作路径不能包含URL方案'
     if any(part == '..' for part in idle_animation.split('/')):
+        # Nested Workshop models may share motions within their installed item.
+        # Keep the URL spelling used by the picker when saving an existing shared file.
+        ref = value.strip()
+        if workshop_id and isinstance(model_entry, str) and ref.lower().endswith('.motion3.json'):
+            relative = workshop_relative_ref(ref)
+            if relative.startswith('../'):
+                prefix = f'/workshop/{workshop_id}/'
+                if model_entry.startswith(prefix):
+                    model_entry = unquote(model_entry[len(prefix):])
+                item_dir = find_workshop_directory_for_entry(str(workshop_id), model_entry)
+                if item_dir:
+                    config_dir = os.path.dirname(os.path.join(item_dir, model_entry))
+                    if workshop_ref_is_file(ref, config_dir, item_dir):
+                        return relative, None
         return None, 'Live2D待机动作路径不能包含路径遍历（..）'
     if idle_animation.startswith('/'):
         return None, 'Live2D待机动作路径必须是相对路径，不能是绝对路径'
@@ -335,9 +352,28 @@ def _find_live2d_model_catalog_entry(
     return None
 
 
+def _has_invalid_3d_model_path(path: str) -> bool:
+    if path.startswith("/workshop/"):
+        # Dots inside a Steam filename are ordinary characters; only a parent component traverses.
+        return ".." in unquote(path).replace("\\", "/").split("/")
+    return ".." in path
+
+
 def _resolve_live2d_model_binding(model_identifier: str, *, item_id: str = "") -> tuple[str, str, str]:
     normalized_model = str(model_identifier or "").strip().replace("\\", "/")
     normalized_item_id = str(item_id or "").strip()
+    workshop_url = re.fullmatch(r"/workshop/([0-9]+)/(.+\.model3\.json)", normalized_model)
+    if workshop_url:
+        # The manager sends the file it actually previewed. A catalog row for the
+        # same item may name another model, so never substitute it on an exact save.
+        selected_id, encoded_entry = workshop_url.groups()
+        entry = unquote(encoded_entry)
+        if ((normalized_item_id and selected_id != normalized_item_id)
+                or not find_workshop_directory_for_entry(selected_id, entry)):
+            raise WorkshopError("model_market_steam_changed")
+        require_url(get_config_manager(), normalized_model, for_binding=True)
+        return entry, selected_id, "steam_workshop"
+
     live2d_name = _derive_live2d_model_name(normalized_model)
 
     resolved_model_path = _normalize_live2d_catalog_path(normalized_model)
@@ -421,19 +457,31 @@ async def resolve_live2d_model_snapshot(catgirl_name: str, item_id: str, charact
         saved_asset_source = ""
         saved_item_id = ""
 
-        # First try to find the model by item_id.
-        if item_id:
-            try:
-                logger.debug(f"尝试通过item_id {item_id} 查找模型")
-                # Get all models.
-                all_models = find_models()
-                # Find the model matching item_id.
-                matching_model = next((m for m in all_models if m.get('item_id') == item_id), None)
+        # Use the same item entry as the by-ID file/config routes, even when the catalog
+        # stops at a root-level model and omits the declared nested entry.
+        profile = characters.get('猫娘', {}).get(catgirl_name, {})
+        lookup_id = item_id
+        if not lookup_id and get_reserved(profile, 'avatar', 'asset_source') == 'steam_workshop':
+            lookup_id = str(get_reserved(profile, 'avatar', 'asset_source_id', default='') or '')
 
-                if matching_model:
-                    logger.debug(f"通过item_id找到模型: {matching_model['name']}")
-                    # Copy the model information.
-                    model_info = matching_model.copy()
+        if lookup_id:
+            try:
+                stored = None if item_id else _normalize_live2d_catalog_path(
+                    get_reserved(profile, 'avatar', 'live2d', 'model_path', default='')
+                )
+                path, by_id = await asyncio.to_thread(resolve_workshop_live2d_binding, lookup_id, stored)
+                if path and path.startswith(f"/workshop/{lookup_id}/"):
+                    all_models = find_models()
+                    matching = next((m for m in all_models if m.get('path') == path), None)
+                    model_info = dict(matching or {'name': _derive_live2d_model_name(_normalize_live2d_catalog_path(path)),
+                                                   'source': 'steam_workshop'})
+                    model_info['path'] = quote(path, safe='/')
+                    model_info['item_id'] = lookup_id if by_id else ''
+                    saved_item_id = lookup_id
+                elif item_id:
+                    matching = next((m for m in find_models() if m.get('item_id') == item_id), None)
+                    model_info = matching.copy() if matching else None
+                if model_info:
                     live2d_model_name = model_info['name']
             except Exception as e:
                 logger.warning(f"通过item_id查找模型失败: {e}")
@@ -696,15 +744,6 @@ async def update_catgirl_l2d(name: str, request: Request):
             and set(data).issubset(idle_only_keys)
         )
         if is_idle_only_update:
-            live2d_idle_animation, validation_error = _normalize_live2d_idle_animation(
-                data.get('live2d_idle_animation')
-            )
-            if validation_error:
-                return JSONResponse(
-                    content={'success': False, 'error': validation_error},
-                    status_code=400,
-                )
-
             _config_manager = get_config_manager()
             async with character_config_mutation_lock:
                 characters = await _config_manager.aload_characters()
@@ -717,6 +756,15 @@ async def update_catgirl_l2d(name: str, request: Request):
 
                 catgirl = catgirls[name]
                 current_model_type = _get_persisted_avatar_model_type(catgirl)
+                workshop_id = None
+                if current_model_type == 'live2d' and get_reserved(catgirl, 'avatar', 'asset_source') == 'steam_workshop':
+                    workshop_id = get_reserved(catgirl, 'avatar', 'asset_source_id')
+                live2d_idle_animation, validation_error = await _drain_sync(lambda: _normalize_live2d_idle_animation(
+                    data['live2d_idle_animation'], workshop_id=workshop_id,
+                    model_entry=get_reserved(catgirl, 'avatar', 'live2d', 'model_path', legacy_keys=('live2d',)),
+                ))
+                if validation_error:
+                    return JSONResponse(content={'success': False, 'error': validation_error}, status_code=400)
                 if current_model_type != 'live2d':
                     return JSONResponse(content={
                         'success': True,
@@ -895,7 +943,7 @@ async def update_catgirl_l2d(name: str, request: Request):
                 vrm_model_str = str(vrm_model).strip()
                 if '://' in vrm_model_str or vrm_model_str.startswith('data:'):
                     return JSONResponse(content={'success': False, 'error': 'VRM模型路径不能包含URL方案'}, status_code=400)
-                if '..' in vrm_model_str:
+                if _has_invalid_3d_model_path(vrm_model_str):
                     return JSONResponse(content={'success': False, 'error': 'VRM模型路径不能包含路径遍历（..）'}, status_code=400)
                 allowed_prefixes = ['/user_vrm/', '/static/vrm/', '/workshop/']
                 if not any(vrm_model_str.startswith(prefix) for prefix in allowed_prefixes):
@@ -906,7 +954,7 @@ async def update_catgirl_l2d(name: str, request: Request):
                 mmd_model_str = str(mmd_model).strip()
                 if '://' in mmd_model_str or mmd_model_str.startswith('data:'):
                     return JSONResponse(content={'success': False, 'error': 'MMD模型路径不能包含URL方案'}, status_code=400)
-                if '..' in mmd_model_str:
+                if _has_invalid_3d_model_path(mmd_model_str):
                     return JSONResponse(content={'success': False, 'error': 'MMD模型路径不能包含路径遍历（..）'}, status_code=400)
                 allowed_mmd_prefixes = ['/user_mmd/', '/static/mmd/', '/workshop/']
                 if not any(mmd_model_str.startswith(prefix) for prefix in allowed_mmd_prefixes):
@@ -958,6 +1006,9 @@ async def update_catgirl_l2d(name: str, request: Request):
                 active_model_binding_path = ""
 
                 if vrm_model:
+                    if market_guard is not None and getattr(market_state, "verified_steam_entry", None):
+                        # The renderer encodes the persisted filename; URL validation above uses the encoded request.
+                        vrm_model = f"/workshop/{item_id}/{market_state.verified_steam_entry}"
                     # Live3D + VRM: update the currently active VRM configuration while preserving the MMD configuration for switching back.
                     set_reserved(characters['猫娘'][name], 'avatar', 'live3d_sub_type', 'vrm')
                     set_reserved(characters['猫娘'][name], 'avatar', 'vrm', 'model_path', vrm_model)
@@ -1076,9 +1127,16 @@ async def update_catgirl_l2d(name: str, request: Request):
                 logger.debug(f"已保存角色 {name} 的PNGTuber配置")
             else:
                 # Update Live2D model settings and save item_id as well, if provided.
-                live2d_model_path, resolved_item_id, resolved_asset_source = await _drain_sync(
-                    lambda: _resolve_live2d_model_binding(live2d_model, item_id=str(item_id or ""))
-                )
+                verified_entry = getattr(market_state, "verified_steam_entry", None)
+                if market_guard is not None and verified_entry:
+                    # The guarded Steam selection already checked this exact file inside this item.
+                    # Persist its filesystem spelling; decoding or guessing again breaks names containing % or spaces.
+                    await _drain_sync(lambda: require_url(_config_manager, live2d_model, for_binding=True))
+                    live2d_model_path, resolved_item_id, resolved_asset_source = verified_entry, str(item_id), "steam_workshop"
+                else:
+                    live2d_model_path, resolved_item_id, resolved_asset_source = await _drain_sync(
+                        lambda: _resolve_live2d_model_binding(live2d_model, item_id=str(item_id or ""))
+                    )
                 set_reserved(
                     characters['猫娘'][name],
                     'avatar',
@@ -1089,9 +1147,10 @@ async def update_catgirl_l2d(name: str, request: Request):
                 set_reserved(characters['猫娘'][name], 'avatar', 'model_type', 'live2d')
 
                 if 'live2d_idle_animation' in data:
-                    live2d_idle_animation, validation_error = _normalize_live2d_idle_animation(
-                        data.get('live2d_idle_animation')
-                    )
+                    live2d_idle_animation, validation_error = await _drain_sync(lambda: _normalize_live2d_idle_animation(
+                        data['live2d_idle_animation'], model_entry=live2d_model_path,
+                        workshop_id=resolved_item_id if resolved_asset_source == 'steam_workshop' else None,
+                    ))
                     if validation_error:
                         return JSONResponse(
                             content={'success': False, 'error': validation_error},

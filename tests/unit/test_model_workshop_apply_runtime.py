@@ -218,6 +218,14 @@ async def test_unreadable_local_registry_keeps_unrelated_live2d_binding_sources(
     payload = {'model_type': 'live2d', 'live2d': model}
     if source == 'steam_workshop':
         payload['item_id'] = '123'
+        # Exact Steam selections must still exist even when the unrelated package registry is unreadable.
+        from utils import frontend_utils
+        steam_root = config.project_root / 'workshop/4099310'
+        monkeypatch.setattr(frontend_utils, '_resolve_workshop_search_dir', lambda: str(steam_root))
+        for relative, raw in live2d_files().items():
+            target = steam_root / '123/Avatar' / relative
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(raw)
     (owner.paths.private / 'installed.json').write_text('{', encoding='utf-8')
     async with main_character_runtime(config, {NAME: 'active', OTHER: 'active'}) as harness:
         shared_state.init_shared_state(role_state=harness.module.role_state, steamworks=None,

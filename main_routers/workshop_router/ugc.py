@@ -35,6 +35,13 @@ from urllib.parse import quote
 from fastapi.responses import JSONResponse
 from ..shared_state import ensure_steamworks as get_steamworks
 from utils.file_utils import read_json_async
+# Keep the router package's existing helper exports for its per-item endpoints.
+from utils.workshop_download import (  # noqa: F401
+    get_workshop_install_folder as _safe_get_workshop_install_folder,
+    is_workshop_item_install_complete as _is_workshop_item_install_complete,
+    request_workshop_item_download as _request_workshop_item_download,
+    workshop_download_requested as _workshop_download_requested,
+)
 from utils.workshop_utils import register_workshop_roots_from_items
 
 
@@ -62,14 +69,6 @@ _ugc_sync_task = None    # Background character-card synchronization task.
 _ugc_query_lock = asyncio.Lock()
 
 
-# ─── Trigger Workshop downloads ─────────────────────────────────────────────────
-# SteamworksPy does not export Workshop_DownloadItem; subscription alone does not make Steam
-# download files. Bridge through steamworks._native_ugc to libsteam_api's
-# SteamAPI_ISteamUGC_DownloadItem. Track only items already requested,
-# avoiding repeated INFO logs on list refreshes; Steam handles deduplication.
-_workshop_download_requested: set[int] = set()
-
-
 # EItemState bit flags, matching steamworks/enums.py.
 _ITEM_STATE_SUBSCRIBED = 1
 
@@ -88,99 +87,6 @@ _ITEM_STATE_DOWNLOAD_PENDING = 32
 
 class UnsupportedUGCDetailsError(RuntimeError):
     """Raised when the loaded Steamworks wrapper cannot query UGC item details."""
-
-
-def _safe_get_workshop_install_folder(steamworks, item_id_int: int) -> str:
-    """Safely read a subscribed item's install directory path.
-
-    Consistent with the subscription list flow (``get_subscribed_workshop_items``):
-    in the window where an item was just unsubscribed / its install directory was
-    cleaned up by Steam, ``GetItemInstallInfo`` may raise ``FileNotFoundError`` /
-    ``OSError``; degrade that to "not installed" instead of a 500, otherwise the
-    frontend blows up randomly while polling download status.
-    """
-    if steamworks is None:
-        return ''
-    try:
-        install_info = steamworks.Workshop.GetItemInstallInfo(item_id_int) or {}
-    except (FileNotFoundError, OSError) as exc:
-        logger.debug(f"GetItemInstallInfo({item_id_int}) 目录已不存在（可能刚取消订阅）: {exc}")
-        return ''
-    except Exception as exc:
-        logger.warning(f"GetItemInstallInfo({item_id_int}) 失败: {exc}")
-        return ''
-    folder = install_info.get('folder') if isinstance(install_info, dict) else ''
-    return folder if isinstance(folder, str) else ''
-
-
-def _is_workshop_item_install_complete(item_state: int, installed_folder: str | None) -> bool:
-    """Check whether a subscribed item is fully installed locally with no pending update.
-
-    Both the INSTALLED bit of GetItemState and the installedFolder on disk must
-    exist; Steam may still briefly report installed in the short window after
-    unsubscribing, so the disk is authoritative.
-    """
-    if not installed_folder:
-        return False
-    try:
-        if not os.path.isdir(installed_folder):
-            return False
-    except OSError:
-        return False
-    return bool(item_state & _ITEM_STATE_INSTALLED) and not bool(item_state & _ITEM_STATE_NEEDS_UPDATE)
-
-
-def _request_workshop_item_download(
-    steamworks,
-    item_id: int,
-    item_state: int,
-    installed_folder: str | None = None,
-    *,
-    high_priority: bool = False,
-) -> bool:
-    """Trigger a Steam download on demand for subscribed items not yet installed / needing an update.
-
-    The Steam client deduplicates and manages its own download queue, so repeated
-    calls are safe. Returns True when a DownloadItem request was actually
-    submitted to Steam this time.
-    """
-    if steamworks is None or item_id <= 0:
-        return False
-    # Download only subscribed items; Steam rejects unsubscribed downloads.
-    if not (item_state & _ITEM_STATE_SUBSCRIBED):
-        return False
-    if _is_workshop_item_install_complete(item_state, installed_folder):
-        return False
-    # Already downloading/queued: no duplicate request, unless explicit high_priority elevates priority.
-    already_active = bool(item_state & (_ITEM_STATE_DOWNLOADING | _ITEM_STATE_DOWNLOAD_PENDING))
-    if already_active and not high_priority:
-        return False
-    try:
-        accepted = bool(steamworks.Workshop.DownloadItem(item_id, high_priority))
-    except Exception as exc:
-        logger.warning(
-            f"触发创意工坊物品 {item_id} 下载失败: {exc}",
-            exc_info=True,
-        )
-        return False
-    if accepted:
-        if item_id not in _workshop_download_requested:
-            logger.info(
-                "已向 Steam 请求下载创意工坊物品 %s (state=0x%x, high_priority=%s)",
-                item_id, item_state, high_priority,
-            )
-            _workshop_download_requested.add(item_id)
-        # Pump callbacks immediately so Steam starts processing promptly.
-        try:
-            steamworks.run_callbacks()
-        except Exception:
-            pass
-    else:
-        logger.warning(
-            "Steam 拒绝了创意工坊物品 %s 的下载请求 (state=0x%x)",
-            item_id, item_state,
-        )
-    return accepted
 
 
 async def cancel_background_tasks(*, timeout: float = 5.0) -> None:
