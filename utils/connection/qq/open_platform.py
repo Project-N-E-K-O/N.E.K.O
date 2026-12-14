@@ -2546,7 +2546,9 @@ class QQOpenPlatformConnection(QQOpenPlatformMediaMixin, ConnectionBase):
         err_code = _to_int(body.get("err_code") or body.get("code"))
         if 200 <= status < 300 and not err_code:
             return body
-        if err_code == ERR_TOKEN_INVALID and status < 500 and retry_on_token:
+        # Refresh and resend only for a 2xx/4xx token rejection. A 3xx or 5xx may mean the
+        # request was already handled, so a durable sender must not post it a second time.
+        if err_code == ERR_TOKEN_INVALID and (200 <= status < 300 or 400 <= status < 500) and retry_on_token:
             # One refresher at a time, and the old value is replaced rather than
             # blanked: two concurrent sends that both saw 40011027 used to clear the
             # shared token and then fire, so the second one posted an empty

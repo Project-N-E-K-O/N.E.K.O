@@ -376,6 +376,33 @@ async def test_disconnected_onebot_reports_a_definite_failure():
     assert service.last_delivery == "ConnectionError"
 
 
+class FakeSocket:
+    def __init__(self, close_code):
+        self.close_code = close_code
+
+
+async def test_closed_forward_socket_is_a_definite_failure():
+    client = make_onebot(connected=False)
+    client._main_client = FakeSocket(1006)
+    service = make_service()
+    await service.send_item(client, item_of("group"))
+    assert acked_status(service) == "failed"
+    assert service.last_delivery == "ConnectionError"
+    assert client._main_client is None
+
+
+async def test_closed_main_socket_switches_to_a_live_connection():
+    client = make_onebot(connected=False)
+    dead, live = FakeSocket(1006), FakeSocket(None)
+    client._main_client = dead
+    client._connected_clients = {dead, live}
+    client.send_group_message_segments = AsyncMock(return_value="ob-3")
+    service = make_service()
+    await service.send_item(client, item_of("group"))
+    assert client._main_client is live and client._connected_clients == {live}
+    assert acked_status(service) == "delivered"
+
+
 async def test_onebot_rejects_an_unknown_chat_type_before_sending():
     client = make_onebot(connected=True)
     with pytest.raises(OutboundNotSentError):
@@ -494,6 +521,7 @@ def test_qq_not_sent_error_is_the_neutral_contract_type():
     ("retry_transport", "unknown_delivery"),
     ("retry_5xx", "unknown_delivery"), ("transport", "unknown_delivery"),
     ("5xx", "unknown_delivery"), ("5xx_token_code", "unknown_delivery"),
+    ("3xx_token_code", "unknown_delivery"),
 ])
 async def test_real_token_refresh_preserves_definitive_rejection(chat_type, rejection_status, failure, expected):
     import httpx
@@ -503,9 +531,10 @@ async def test_real_token_refresh_preserves_definitive_rejection(chat_type, reje
     rejected = _Response({"err_code": ERR_TOKEN_INVALID}, status_code=rejection_status)
     timeout = httpx.ReadTimeout("private transport details")
     server_error = _Response({"err_code": 1}, status_code=503)
-    if failure in ("transport", "5xx", "5xx_token_code"):
+    if failure in ("transport", "5xx", "5xx_token_code", "3xx_token_code"):
         response = {"transport": timeout, "5xx": server_error,
-                    "5xx_token_code": _Response({"err_code": ERR_TOKEN_INVALID}, status_code=503)}[failure]
+                    "5xx_token_code": _Response({"err_code": ERR_TOKEN_INVALID}, status_code=503),
+                    "3xx_token_code": _Response({"err_code": ERR_TOKEN_INVALID}, status_code=302)}[failure]
         script = [response]
     else:
         script = [rejected]
@@ -534,7 +563,8 @@ async def test_real_token_refresh_preserves_definitive_rejection(chat_type, reje
     assert acked_status(service) == expected
     retried = failure == "refresh_success" or (failure.startswith("retry_") and failure != "retry_token")
     assert len(conn._http.calls) == (2 if retried else 1)
-    assert conn._refresh_token.await_count == (0 if failure in ("transport", "5xx", "5xx_token_code") else 1)
+    assert conn._refresh_token.await_count == (
+        0 if failure in ("transport", "5xx", "5xx_token_code", "3xx_token_code") else 1)
     assert "private" not in service.last_delivery
 
 
@@ -639,7 +669,7 @@ async def test_repeated_token_rejection_retries_real_outbox(tmp_path, chat_type,
 
 # ── nekopower stays platform-neutral ────────────────────────────────────────
 
-_PLATFORM_NAMED = re.compile(r"(?:^|.*_)qq(?:_.*|$)")
+_PLATFORM_NAMED = re.compile(r"(?:^|.*_)qq(?:_.*|$)", re.IGNORECASE)
 
 
 def _imported_modules(node):
@@ -663,8 +693,10 @@ def _find_nekopower_platform_violations(root: Path) -> list[str]:
     found = []
     for path in sorted(root.rglob("*.py")):
         rel = path.relative_to(root).as_posix()
-        if _PLATFORM_NAMED.fullmatch(path.stem):
-            found.append(f"{rel}: platform-named module")
+        # Check every package directory on the way as well as the module name.
+        segments = [*path.relative_to(root).parts[:-1], path.stem]
+        if any(_PLATFORM_NAMED.fullmatch(segment) for segment in segments):
+            found.append(f"{rel}: platform-named module or package")
         tree = ast.parse(path.read_text(encoding="utf-8"))
         for node in ast.walk(tree):
             for module in _imported_modules(node):
@@ -688,11 +720,13 @@ def test_the_platform_guard_catches_violations_and_allows_the_neutral_base(tmp_p
     (root / "dynamic_import.py").write_text(
         "import importlib\nimportlib.import_module('utils.connection.onebot')\n", encoding="utf-8")
     (root / "package_import.py").write_text("from utils.connection import qq\n", encoding="utf-8")
+    (root / "host" / "qq").mkdir(parents=True)
+    (root / "host" / "qq" / "__init__.py").write_text("", encoding="utf-8")
     (root / "neutral.py").write_text(
         "from utils.connection.base import OutboundNotSentError\n"
         "from utils.connection import base\n", encoding="utf-8")
     found = _find_nekopower_platform_violations(root)
     flagged = {entry.split(":")[0] for entry in found}
     assert flagged == {"qq_delivery.py", "telegram_qq.py", "static_import.py",
-                       "dynamic_import.py", "package_import.py"}
+                       "dynamic_import.py", "package_import.py", "host/qq/__init__.py"}
     assert "neutral.py" not in flagged
