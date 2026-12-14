@@ -48,13 +48,13 @@ import json
 import re
 import secrets
 import time
-from typing import Any, Dict, Optional
+from typing import Any, Dict, Literal, Optional
 from urllib.parse import parse_qs, quote, urlencode, urlparse, urlunparse
 
 import websockets
 from websockets.exceptions import ConnectionClosed
 
-from ..base import ConnectionBase
+from ..base import ConnectionBase, OutboundNotSentError
 from .napcat_actions import NapCatActionsMixin
 
 _LEADING_NUMBER_RE = re.compile(r"\s*(\d+(?:\.\d+)?)")
@@ -613,6 +613,7 @@ class OneBotClient(NapCatActionsMixin, ConnectionBase):
         self._ws = ws
         self._main_client = ws
         self._connected_clients = {ws}
+        self._notify_connected()
         if self.logger:
             # Do not log the full URL with access_token; the token would sit in plaintext in log files
             self.logger.info(f"Forward WS connected to {self._redact_url(url)}")
@@ -709,6 +710,7 @@ class OneBotClient(NapCatActionsMixin, ConnectionBase):
         self._connected_clients.add(websocket)
         was_first = self._main_client is None
         self._main_client = websocket
+        self._notify_connected()
         addr = websocket.remote_address if hasattr(websocket, 'remote_address') else "unknown"
         if self.logger:
             self.logger.info(f"OneBot client connected from {addr}")
@@ -1189,6 +1191,38 @@ class OneBotClient(NapCatActionsMixin, ConnectionBase):
             self._pending_actions.pop(echo, None)
         if self.logger:
             self.logger.debug(f"Sent segmented group message to {group_id}")
+
+    async def send_text_delivery(
+        self,
+        *,
+        chat_type: Literal["dm", "group"],
+        chat_id: str,
+        text: str,
+        reply_to_message_id: str = "",
+    ) -> Optional[str]:
+        """Send one plain-text reply over OneBot v11 for a durable outbox.
+
+        A disconnected client or an unknown chat type is reported as definitely
+        not sent; a timeout or any other failure stays ambiguous.
+        """
+        if chat_type not in ("group", "dm"):
+            raise OutboundNotSentError("unsupported_chat_type", diagnostic="ValueError")
+        # A forward-mode socket that closed is not cleared by the receive loop, so
+        # prune closed connections here, as call_action does, before trusting it.
+        dead = {c for c in self._connected_clients if getattr(c, "close_code", None) is not None}
+        if dead:
+            self._connected_clients -= dead
+        if self._main_client is not None and getattr(self._main_client, "close_code", None) is not None:
+            self._connected_clients.discard(self._main_client)
+            self._main_client = next(iter(self._connected_clients), None)
+        if not self._main_client:
+            raise OutboundNotSentError("not_connected", diagnostic="ConnectionError")
+        return await super().send_text_delivery(
+            chat_type=chat_type,
+            chat_id=chat_id,
+            text=text,
+            reply_to_message_id=reply_to_message_id,
+        )
 
     async def send_group_poke(self, group_id: str, user_id: str) -> bool:
         """Send a group poke via the NapCat ``send_poke`` extension action (not in v11).

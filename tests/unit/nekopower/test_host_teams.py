@@ -1365,6 +1365,13 @@ async def _board(host: Any, commission_id: str) -> list[dict[str, Any]]:
     """The entries on the board a leader shares with the team it started for a commission, as they are on disk."""
     first, *_rest = await host.ledger.select(parent_id=commission_id, oldest_first=True)
     path = Path((await host.task_agents._chosen(first.id))["task_board_path"])
+    # The host replaces tasks.json atomically while members work; on Windows a read that lands on
+    # that swap is refused with PermissionError, so read again shortly, as the host's writer retries.
+    for _attempt in range(50):
+        try:
+            return json.loads(path.read_text(encoding="utf-8"))["tasks"] if path.exists() else []
+        except PermissionError:
+            await asyncio.sleep(0.02)
     return json.loads(path.read_text(encoding="utf-8"))["tasks"] if path.exists() else []
 
 

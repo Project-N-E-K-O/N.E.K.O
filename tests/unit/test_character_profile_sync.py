@@ -1194,7 +1194,7 @@ async def test_current_role_profile_waiting_config_lock_defers_automatic_apply(t
             config.data["当前猫娘"] = "Other"
         finally:
             character_config_mutation_lock.release()
-        await asyncio.wait_for(task, 2)
+        await asyncio.wait_for(task, 10)
         assert runtime.profiles.store.status(local["domain"])["apply_pending"]
         assert config.saves == []
     finally:

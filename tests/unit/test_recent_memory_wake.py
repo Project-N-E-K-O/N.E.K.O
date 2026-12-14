@@ -212,6 +212,9 @@ async def test_saved_chat_and_compaction_sync_once_without_idle_reads_or_upload_
     from tests.unit.test_recent_memory_sync import Server, OWNER, UID, row
 
     monkeypatch.setattr('memory.recent_sync.assert_cloudsave_writable', lambda *args, **kwargs: None)
+    # Only the save notification may wake the scheduler here, so settle() can wait as long as a
+    # busy Windows runner needs without the fallback interval ever passing the test on its own.
+    monkeypatch.setattr('services.chat_sync.runtime._RECENT_FALLBACK_SECONDS', 3600)
     path = tmp_path / 'memory' / 'Neko' / 'recent.json'
     recent_file.write_recent_payload(path, [row('system', 'memo'), row('human', 'current chat')])
     remote = Server()
@@ -234,7 +237,7 @@ async def test_saved_chat_and_compaction_sync_once_without_idle_reads_or_upload_
     async def settle(receipts):
         # Each finished pass wakes the loop once more to re-inspect and decline. Count idle
         # reads only once the loop blocks with no pending hint and no running flight.
-        async with asyncio.timeout(10):
+        async with asyncio.timeout(30):
             while (len(remote.receipts) < receipts or wake.is_set() or not wake.waiting
                    or not all(flight.done() for flight in runtime._flights.values())):
                 await asyncio.sleep(0.01)

@@ -106,9 +106,28 @@ class StreamingMixin:
             if self._close_turn_tool_state():
                 turn_end_msg['acted_through_tools'] = True
             self.sync_message_queue.put(turn_end_msg)
-            if self.websocket and hasattr(self.websocket, 'client_state') and self.websocket.client_state == self.websocket.client_state.CONNECTED:
-                self._fire_task(self.websocket.send_json({'type': 'system', 'data': 'turn end'}))
+            # Called unbound on objects that do not mix this class in (test doubles), so
+            # reach the sender through the class when the instance does not carry it.
+            sender = getattr(self, '_send_cooldown_turn_end', None)
+            coro = (
+                sender(turn_end_msg)
+                if callable(sender)
+                else StreamingMixin._send_cooldown_turn_end(self, turn_end_msg)
+            )
+            self._fire_task(coro)
         return True
+
+    async def _send_cooldown_turn_end(self, turn_end_msg: dict) -> None:
+        """Deliver a cooldown turn end through the session's output; failure never picks another one.
+
+        A desktop output keeps the legacy frame (no request id), as before the output port existed.
+        """
+        try:
+            await self._get_dialogue_output().send_turn_end(
+                turn_end_msg, desktop_payload={'type': 'system', 'data': 'turn end'},
+            )
+        except Exception as exc:
+            logger.error("Cooldown turn-end delivery failed (exc_type=%s)", type(exc).__name__)
     
     async def _flush_pending_input_data(self):
         """Send the cached input data to the session"""
