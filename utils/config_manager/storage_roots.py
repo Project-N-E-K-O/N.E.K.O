@@ -208,6 +208,7 @@ class StorageRootsMixin:
         # 表情包制作「导入即拷副本」的落点：模板 zip + 附带贴图，重开靠它免重新定位
         self.emote_templates_dir = self.app_docs_dir / "emote_templates"
         self.avatar_tools_dir = self.app_docs_dir / "avatar_tools"
+        self.user_stickers_dir = self.app_docs_dir / "user_stickers"
         self.workshop_dir = self.app_docs_dir / "workshop"
         self._steam_workshop_path = None
         self._steam_workshop_library_roots = []
@@ -850,6 +851,17 @@ class StorageRootsMixin:
             return True
         except Exception as e:
             print(f"Warning: Failed to create avatar tools directory: {e}", file=sys.stderr)
+            return False
+
+    def ensure_user_stickers_directory(self):
+        """Ensure the private local user-sticker store exists."""
+        try:
+            if not self._ensure_app_docs_directory():
+                return False
+            self.user_stickers_dir.mkdir(parents=True, exist_ok=True)
+            return True
+        except Exception as e:
+            print(f"Warning: Failed to create user stickers directory: {e}", file=sys.stderr)
             return False
         
     def ensure_chara_directory(self):

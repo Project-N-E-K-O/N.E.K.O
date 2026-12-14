@@ -163,6 +163,7 @@ MIGRATED_RUNTIME_ENTRY_NAMES = (
     "card_faces",
     "jukebox",
     "avatar_tools",
+    "user_stickers",
     "chat_avatars",
     "pngtuber",
     "emote_templates",

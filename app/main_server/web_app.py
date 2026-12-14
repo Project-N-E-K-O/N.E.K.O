@@ -391,6 +391,7 @@ from main_routers.agent_router import (  # noqa
 )
 from main_routers.avatar_drop_router import router as avatar_drop_router  # noqa
 from main_routers.avatar_tool_router import router as avatar_tool_router  # noqa
+from main_routers.sticker_router import router as sticker_router  # noqa
 from main_routers.card_assist_router import router as card_assist_router  # noqa
 from main_routers.capture_router import router as capture_router  # noqa
 from main_routers.characters_router import router as characters_router  # noqa
@@ -1101,6 +1102,7 @@ app.include_router(agent_router)
 app.include_router(agent_internal_router)
 app.include_router(avatar_drop_router)
 app.include_router(avatar_tool_router)
+app.include_router(sticker_router)
 app.include_router(system_router)
 app.include_router(theme_packages_router)
 app.include_router(tool_router)
