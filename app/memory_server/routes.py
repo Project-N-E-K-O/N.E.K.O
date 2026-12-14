@@ -1655,24 +1655,56 @@ async def _write_settlement_history(request, lanlan_name, messages, *, detailed=
 
 
 async def _attach_split_process_summary_alert(payload: dict) -> dict:
-    """Attach pending/active summary alerts to settlement responses in split-process mode only."""
+    """Attach pending/active summary alerts and clear epoch in split-process mode only."""
     from utils.memory_summary_alerts import (
         aget_memory_config_signature,
+        get_clear_epoch,
+        get_instance_id,
         get_split_process_summary_alerts,
         has_notice_sink,
         has_split_process_summary_alerts,
     )
 
-    if has_notice_sink() or not has_split_process_summary_alerts():
+    if has_notice_sink():
+        return payload
+    if not has_split_process_summary_alerts():
+        clear_epoch = get_clear_epoch()
+        if clear_epoch > 0:
+            payload["summary_alert_instance_id"] = get_instance_id()
+            payload["summary_alert_clear_epoch"] = clear_epoch
         return payload
     config_sig = await aget_memory_config_signature(
         getattr(runtime, "_config_manager", None),
     )
     alerts = get_split_process_summary_alerts(config_signature=config_sig)
+    payload["summary_alert_instance_id"] = get_instance_id()
+    payload["summary_alert_clear_epoch"] = get_clear_epoch()
     if alerts:
         payload["summary_alerts"] = alerts
         payload["summary_alert"] = alerts[-1]
     return payload
+
+
+@app.post("/internal/memory/notify_config_changed")
+async def notify_memory_config_changed():
+    """Reconcile summary alerts and reset stale backup backoff after API/subscription saves."""
+    from utils.memory_summary_alerts import (
+        aget_memory_config_signature,
+        get_clear_epoch,
+        reconcile_config_signature,
+    )
+
+    new_sig = await aget_memory_config_signature(
+        getattr(runtime, "_config_manager", None),
+    )
+    changed = reconcile_config_signature(new_sig)
+    if new_sig:
+        await review.reset_compress_backup_backoff_for_config_change(new_sig)
+    return {
+        "ok": True,
+        "changed": bool(changed),
+        "clear_epoch": get_clear_epoch(),
+    }
 
 
 @app.get("/summary_health")

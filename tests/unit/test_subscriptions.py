@@ -352,7 +352,11 @@ def client_factory(config_manager, monkeypatch):
     async def notify():
         notified.append(True)
 
+    async def notify_memory():
+        return None
+
     monkeypatch.setattr(subscriptions, "_notify_agent_server", notify)
+    monkeypatch.setattr(subscriptions, "_notify_memory_server", notify_memory)
     app = FastAPI()
     app.include_router(subscriptions.router)
 

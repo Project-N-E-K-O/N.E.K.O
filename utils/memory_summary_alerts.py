@@ -46,6 +46,7 @@ import hashlib
 import inspect
 import json
 import logging
+import re
 import threading
 import time
 import uuid
@@ -253,7 +254,16 @@ _AUTH_OR_QUOTA_FRAGMENTS = (
     "balance is insufficient",
     "credit balance",
     "out of credits",
-    "billing",
+    "billing_hard_limit",
+    "billing hard limit",
+    "billing_not_active",
+    "billing not active",
+    "billing limit",
+    "billing disabled",
+    "billing_disabled",
+    "billing account",
+    "check your plan and billing",
+    "account is not active",
     "payment required",
     "arrearage",
     "arrears",
@@ -293,6 +303,17 @@ _MODEL_OR_ENDPOINT_FRAGMENTS = (
     "deploymentnotfound",
     "not_found_error",
 )
+
+_RATE_LIMIT_429_TEXT_FRAGMENTS = (
+    "rate limit",
+    "rate_limit",
+    "too many requests",
+    "requests per minute",
+    "tokens per minute",
+    "requests per second",
+    "tokens per second",
+)
+_RATE_LIMIT_429_UNIT_RE = re.compile(r"\b(?:rpm|tpm|qps)\b")
 
 _RATE_LIMIT_OR_NETWORK_FRAGMENTS = (
     "rate limit",
@@ -462,13 +483,18 @@ def classify_summary_exception(exc: BaseException) -> str:
         return REASON_RATE_LIMIT_OR_NETWORK
 
     # For HTTP 429 (and explicit RateLimitError), prefer structured error codes
-    # over broad body substrings so transient throttling mentioning "billing
-    # settings for higher limits" stays retryable while structured quota codes
-    # (e.g. insufficient_quota, Throttling.AllocationQuota) still abort early.
+    # and explicit rate-limit phrasing over broad body substrings so transient
+    # throttling mentioning "Upgrade your billing tier" or a billing docs link
+    # stays retryable while structured/explicit quota exhaustion still aborts early.
     if status == 429 or cls_name == "RateLimitError":
         if structured_codes & _STRUCTURED_QUOTA_OR_AUTH_CODES:
             return REASON_AUTH_OR_QUOTA
         if structured_codes & _STRUCTURED_RATE_LIMIT_CODES:
+            return REASON_RATE_LIMIT_OR_NETWORK
+        if (
+            any(fragment in text for fragment in _RATE_LIMIT_429_TEXT_FRAGMENTS)
+            or _RATE_LIMIT_429_UNIT_RE.search(text)
+        ):
             return REASON_RATE_LIMIT_OR_NETWORK
         if any(fragment in text for fragment in _AUTH_OR_QUOTA_FRAGMENTS):
             return REASON_AUTH_OR_QUOTA
@@ -531,24 +557,58 @@ def compute_memory_config_signature(api_config: Optional[dict[str, Any]]) -> str
     model = str(api_config.get("model") or "").strip()
     base_url = endpoint_identity(str(api_config.get("base_url") or ""))
     api_key = str(api_config.get("api_key") or "")
+    is_custom = bool(api_config.get("is_custom"))
     payload = json.dumps(
-        [provider_type, api_protocol, model, base_url, api_key],
+        [provider_type, api_protocol, model, base_url, api_key, is_custom],
         ensure_ascii=False,
         separators=(",", ":"),
     )
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()[:24]
 
 
+def _has_explicit_param(fn: Any, param_name: str) -> bool:
+    if not callable(fn):
+        return False
+    try:
+        sig = inspect.signature(fn)
+    except (TypeError, ValueError):
+        return False
+    param = sig.parameters.get(param_name)
+    return param is not None and param.kind in (
+        inspect.Parameter.POSITIONAL_OR_KEYWORD,
+        inspect.Parameter.KEYWORD_ONLY,
+    )
+
+
 async def aget_memory_config_signature(config_manager: Any) -> str:
-    """Resolve the current memory-tier config signature without blocking the event loop."""
+    """Resolve the current memory-tier config signature without blocking the event loop.
+
+    When ``config_manager`` exposes ``get_core_config(strict=True)``, reads
+    ``core_config.json`` strictly first so a transient JSON/IO read failure
+    returns ``""`` instead of hashing fallback defaults and clearing an active
+    failure state.
+    """
     if config_manager is None:
         return ""
     try:
+        get_core = getattr(config_manager, "get_core_config", None)
         aget = getattr(config_manager, "aget_model_api_config", None)
+        get = getattr(config_manager, "get_model_api_config", None)
+
+        if _has_explicit_param(get_core, "strict"):
+            strict_core_cfg = await asyncio.to_thread(get_core, strict=True)
+            if not isinstance(strict_core_cfg, dict):
+                return ""
+            if _has_explicit_param(aget, "core_config"):
+                cfg = await aget("memory", core_config=strict_core_cfg)
+                return compute_memory_config_signature(cfg if isinstance(cfg, dict) else None)
+            if _has_explicit_param(get, "_core_config"):
+                cfg = await asyncio.to_thread(get, "memory", _core_config=strict_core_cfg)
+                return compute_memory_config_signature(cfg if isinstance(cfg, dict) else None)
+
         if callable(aget):
             cfg = await aget("memory")
             return compute_memory_config_signature(cfg if isinstance(cfg, dict) else None)
-        get = getattr(config_manager, "get_model_api_config", None)
         if callable(get):
             cfg = await asyncio.to_thread(get, "memory")
             return compute_memory_config_signature(cfg if isinstance(cfg, dict) else None)
@@ -603,6 +663,35 @@ def _copy_alert(alert: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def _prune_expired_split_process_alerts_locked(
+    *, now_monotonic: Optional[float] = None,
+) -> None:
+    """Evict expired historical hard-cap trim entries so split-process fast-path recovers."""
+    if not _state.split_process_alerts:
+        return
+    mono = time.monotonic() if now_monotonic is None else float(now_monotonic)
+    ttl = max(0.0, float(_state.alert_cooldown_seconds))
+    kept: list[dict[str, Any]] = []
+    changed = False
+    for item in _state.split_process_alerts:
+        if item.get("code") in RECOVERABLE_ALERT_CODES:
+            kept.append(item)
+            continue
+        is_synthetic = bool(item.get("_synthetic_clock"))
+        recorded_at = item.get("_recorded_at")
+        if (
+            isinstance(recorded_at, (int, float))
+            and (now_monotonic is not None or not is_synthetic)
+            and (mono - float(recorded_at)) >= ttl
+        ):
+            changed = True
+            continue
+        kept.append(item)
+    if changed:
+        _state.split_process_alerts.clear()
+        _state.split_process_alerts.extend(kept)
+
+
 def _clear_failure_state_locked(*, keep_historical_trims: bool = True) -> Optional[Callable[[], Any]]:
     _state.clear_epoch += 1
     _state.consecutive_failures = 0
@@ -615,6 +704,7 @@ def _clear_failure_state_locked(*, keep_historical_trims: bool = True) -> Option
     _state.active_alert = None
     _state.last_alert_monotonic.clear()
     if keep_historical_trims:
+        _prune_expired_split_process_alerts_locked()
         preserved = [
             item for item in _state.split_process_alerts
             if item.get("code") not in RECOVERABLE_ALERT_CODES
@@ -670,6 +760,12 @@ def get_clear_epoch() -> int:
     """Return the monotonic epoch incremented whenever failure state is cleared."""
     with _lock:
         return _state.clear_epoch
+
+
+def get_instance_id() -> str:
+    """Return the stable process instance identifier for split-process alert dedup."""
+    with _lock:
+        return _state.instance_id
 
 
 def _schedule_sink_result(
@@ -770,7 +866,7 @@ def _maybe_arm_alert_locked(
     details: dict[str, Any],
     *,
     now_monotonic: Optional[float] = None,
-    preserve_active_recoverable: bool = False,
+    update_active_alert: bool = True,
 ) -> Optional[dict[str, Any]]:
     mono = time.monotonic() if now_monotonic is None else float(now_monotonic)
     dedupe_key = (alert_code, reason_key)
@@ -785,13 +881,12 @@ def _maybe_arm_alert_locked(
         "code": alert_code,
         "details": dict(details),
     }
-    if not (
-        preserve_active_recoverable
-        and _state.active_alert is not None
-        and _state.active_alert.get("code") in RECOVERABLE_ALERT_CODES
-    ):
+    if update_active_alert:
         _state.active_alert = alert
-    _state.split_process_alerts.append(_copy_alert(alert))
+    stored = _copy_alert(alert)
+    stored["_recorded_at"] = mono
+    stored["_synthetic_clock"] = now_monotonic is not None
+    _state.split_process_alerts.append(stored)
     return _copy_alert(alert)
 
 
@@ -809,10 +904,13 @@ def has_summary_failure_state() -> bool:
         )
 
 
-def has_split_process_summary_alerts() -> bool:
+def has_split_process_summary_alerts(*, now_monotonic: Optional[float] = None) -> bool:
     """Fast O(1) check used by HTTP settlement routes in split-process mode."""
     with _lock:
-        return _state.notice_sink is None and bool(_state.split_process_alerts)
+        if _state.notice_sink is not None:
+            return False
+        _prune_expired_split_process_alerts_locked(now_monotonic=now_monotonic)
+        return bool(_state.split_process_alerts)
 
 
 def reconcile_config_signature(config_signature: str) -> bool:
@@ -923,13 +1021,14 @@ def record_hard_cap_trimmed(
     *,
     dropped_count: int = 0,
     config_signature: str = "",
+    source_unknown: bool = False,
     now_monotonic: Optional[float] = None,
 ) -> Optional[dict[str, Any]]:
     """Record that hard-cap fallback dropped uncompressed messages and emit a dedicated alert.
 
     Decoupled from active-config reconciliation so a committed trim carrying an
     older ``config_signature`` still reports the historical data loss without
-    clearing or replacing a newer config's failure count or recoverable alert.
+    clearing, replacing, or marking unhealthy a newer config's health state.
     """
     now_iso = _utc_now_iso()
     sig = str(config_signature or "").strip()
@@ -937,9 +1036,9 @@ def record_hard_cap_trimmed(
     with _lock:
         is_stale_sig = bool(sig and _state.config_signature and sig != _state.config_signature)
         _state.hard_cap_trimmed_at = now_iso
-        if lanlan_name:
+        if lanlan_name and not is_stale_sig:
             _state.affected_characters.add(str(lanlan_name))
-        reason_key = "" if is_stale_sig else (_state.reason or "")
+        reason_key = "" if (is_stale_sig or source_unknown) else (_state.reason or "")
         details: dict[str, Any] = {}
         if reason_key:
             details["reason"] = reason_key
@@ -950,7 +1049,7 @@ def record_hard_cap_trimmed(
             reason_key,
             details,
             now_monotonic=now_monotonic,
-            preserve_active_recoverable=is_stale_sig,
+            update_active_alert=not is_stale_sig,
         )
 
     if emit_payload is not None:
@@ -996,7 +1095,11 @@ def record_summary_success(
     return cleared
 
 
-def get_split_process_summary_alerts(*, config_signature: str = "") -> list[dict[str, Any]]:
+def get_split_process_summary_alerts(
+    *,
+    config_signature: str = "",
+    now_monotonic: Optional[float] = None,
+) -> list[dict[str, Any]]:
     """Return ordered pending/active alerts for HTTP settlement replies in split-process mode.
 
     Returns ``[]`` whenever an in-process notice sink is registered (merged
@@ -1004,19 +1107,27 @@ def get_split_process_summary_alerts(*, config_signature: str = "") -> list[dict
     """
     with _lock:
         changed, clear_cb = _reconcile_config_locked(config_signature)
+        _prune_expired_split_process_alerts_locked(now_monotonic=now_monotonic)
         alerts = [] if _state.notice_sink is not None else [_copy_alert(item) for item in _state.split_process_alerts]
     if changed:
         _invoke_clear_notice_sink(clear_cb)
     return alerts
 
 
-def get_split_process_summary_alert(*, config_signature: str = "") -> Optional[dict[str, Any]]:
+def get_split_process_summary_alert(
+    *,
+    config_signature: str = "",
+    now_monotonic: Optional[float] = None,
+) -> Optional[dict[str, Any]]:
     """Return the latest active alert for HTTP settlement replies only in split-process mode.
 
     Returns ``None`` whenever an in-process notice sink is registered (merged
     single-process desktop mode) so users never receive duplicate toasts.
     """
-    alerts = get_split_process_summary_alerts(config_signature=config_signature)
+    alerts = get_split_process_summary_alerts(
+        config_signature=config_signature,
+        now_monotonic=now_monotonic,
+    )
     return alerts[-1] if alerts else None
 
 

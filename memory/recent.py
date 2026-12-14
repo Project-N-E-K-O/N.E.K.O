@@ -3790,7 +3790,7 @@ class CompressedRecentHistoryManager:
 
     async def enforce_hard_cap(
         self, lanlan_name, expected_generation=None, *, expected_prefix=None, trim_gate: Future | None = None,
-        notify_alert: bool = False,
+        notify_alert: bool = False, alert_config_signature: str | None = None,
     ) -> Literal['committed', 'skipped', 'failed']:
         """Keep recent-history prompt size bounded as a final fallback.
 
@@ -3914,10 +3914,15 @@ class CompressedRecentHistoryManager:
             )
             dropped = len(history) - len(new_history)
             config_sig = ""
+            source_unknown = False
             if notify_alert and dropped > 0:
-                config_sig = await aget_memory_config_signature(
-                    getattr(self, "_config_manager", None),
-                )
+                if alert_config_signature is not None:
+                    config_sig = str(alert_config_signature).strip()
+                    source_unknown = not bool(config_sig)
+                else:
+                    config_sig = await aget_memory_config_signature(
+                        getattr(self, "_config_manager", None),
+                    )
 
             def _on_hard_cap_commit(status: str) -> None:
                 if status != 'committed':
@@ -3931,6 +3936,7 @@ class CompressedRecentHistoryManager:
                         lanlan_name,
                         dropped_count=dropped,
                         config_signature=config_sig,
+                        source_unknown=source_unknown,
                     )
 
             try:

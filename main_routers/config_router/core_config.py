@@ -1355,6 +1355,10 @@ async def update_core_config(request: Request):
 
         await ensure_default_yui_voice_for_free_api(config_manager, core_cfg)
 
+        # Reconcile memory_server summary alerts & reset stale dead-letter backoff BEFORE
+        # instructing pages to reload, so saved fixes withdraw queued failure notices first.
+        await _notify_memory_server_config_changed()
+
         # After API updates, notify every client first, then close sessions, then reload configuration
         logger.info("API配置已更新，准备通知客户端并重置所有session...")
         
@@ -1459,6 +1463,58 @@ async def update_core_config(request: Request):
     finally:
         if save_lock_held:
             _core_api_save_lock.release()
+
+
+async def _notify_memory_server_config_changed() -> bool:
+    """Reconcile memory_server summary alerts and backup backoff after config saves.
+
+    In merged single-process mode, memory_server's reconciliation synchronously invokes
+    the registered clear callback to withdraw stale recoverable prominent notices.
+    In split-process mode, when memory_server confirms the memory tier signature
+    changed, main_server withdraws stale recoverable prominent notices locally before
+    triggering client page reloads.
+    """
+    import httpx
+    from config import MEMORY_SERVER_PORT
+    from utils.internal_http_client import internal_service_event_hooks
+    from utils.memory_summary_alerts import (
+        RECOVERABLE_PROMINENT_NOTICE_CODES,
+        has_notice_sink,
+    )
+
+    changed = False
+    try:
+        async with httpx.AsyncClient(
+            timeout=2.0,
+            proxy=None,
+            trust_env=False,
+            event_hooks=internal_service_event_hooks(),
+        ) as client:
+            notify_resp = await client.post(
+                f"http://127.0.0.1:{MEMORY_SERVER_PORT}/internal/memory/notify_config_changed"
+            )
+            if notify_resp is not None:
+                if not notify_resp.is_success:
+                    raise RuntimeError(f"HTTP {notify_resp.status_code}")
+                try:
+                    payload = notify_resp.json()
+                    changed = bool(isinstance(payload, dict) and payload.get("changed"))
+                except Exception:
+                    changed = False
+    except Exception as notify_err:
+        logger.warning(f"通知 memory_server 对账记忆模型配置失败 (非致命): {notify_err}")
+
+    if changed and not has_notice_sink():
+        try:
+            from main_logic.core.notices import remove_prominent_notices_by_codes
+            from main_logic.cross_server import note_split_process_recoverable_notices_cleared
+
+            remove_prominent_notices_by_codes(RECOVERABLE_PROMINENT_NOTICE_CODES)
+            note_split_process_recoverable_notices_cleared()
+        except Exception as clear_err:
+            logger.debug("split-process summary notice cleanup skipped: %s", clear_err)
+
+    return changed
 
 
 def _tts_mute_failure(error_code: str, error: str, status_code: int = 200) -> JSONResponse:

@@ -1664,14 +1664,14 @@ def test_stale_hard_cap_trim_reports_trim_while_preserving_new_config_failure():
     assert len(emitted) == 2
     assert emitted[1]["code"] == alerts.ALERT_HARD_CAP_TRIMMED
 
-    # Config B's active failure count, reason, and recoverable alert stay intact.
+    # Config B's active failure count, reason, affected characters, and recoverable alert stay intact.
     health_b = alerts.get_summary_health(config_signature="sig-B")
     assert health_b["healthy"] is False
     assert health_b["consecutive_failures"] == 1
     assert health_b["reason"] == alerts.REASON_AUTH_OR_QUOTA
     assert health_b["active_alert"]["code"] == alerts.ALERT_CONFIG_ERROR
     assert health_b["hard_cap_trimmed_at"] is not None
-    assert set(health_b["affected_characters"]) == {"CharA", "CharB"}
+    assert health_b["affected_characters"] == ["CharB"]
 
     # Split-process mode also retains both alerts without wiping sig-B.
     alerts._reset_for_tests()
@@ -1977,3 +1977,514 @@ async def test_cross_server_failed_seq1_does_not_skip_to_seq2_and_retries_batch_
         f"ok:{alerts.ALERT_CONFIG_ERROR}",
         f"ok:{alerts.ALERT_HARD_CAP_TRIMMED}",
     ]
+
+
+# ---------------------------------------------------------------------------
+# 8. cloud-pr-review regressions (config save notify, dead_letter=False trim
+#    guard, healthy config B isolation, split-process trim TTL, shared
+#    cross_server watermark & clear_epoch, 429 text narrowing, strict signature)
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+async def test_notify_memory_config_changed_endpoint_reconciles_alerts_and_resets_backoff():
+    from app import memory_server
+    from app.main_server import _register_memory_summary_alert_notice
+    from config import MEMORY_LIVENESS_MAX_ATTEMPTS
+    from main_logic.core import notices
+
+    _, cur = notices.peek_prominent_notices()
+    if cur:
+        notices.drain_prominent_notices(cur)
+
+    name = "NotifySaveChar"
+    memory_server.gates._maint_state.pop(name, None)
+    snap = _history("notify-save", 6)
+    cfg_a = {"model": "m-old", "base_url": "https://api.example/v1", "api_key": "sk-bad-A"}
+    cfg_b = {"model": "m-new", "base_url": "https://api.example/v1", "api_key": "sk-good-B"}
+    sig_a = alerts.compute_memory_config_signature(cfg_a)
+    active_cfg = dict(cfg_a)
+
+    fake_cfg = MagicMock()
+    fake_cfg.aget_model_api_config = AsyncMock(side_effect=lambda _tier: dict(active_cfg))
+
+    async def _send_offline(_msg: str) -> bool:
+        return False
+
+    _register_memory_summary_alert_notice(
+        {name: SimpleNamespace(session_manager=SimpleNamespace(send_status=_send_offline))}
+    )
+
+    with patch.object(memory_server.runtime, "_config_manager", fake_cfg), patch.object(
+        memory_server.gates, "_persist_maint_state_locked", MagicMock(),
+    ):
+        for _ in range(MEMORY_LIVENESS_MAX_ATTEMPTS):
+            await memory_server.review._record_compress_backup_failure(
+                name, snap, None, config_signature=sig_a,
+            )
+        alerts.record_summary_failure(
+            name, alerts.REASON_AUTH_OR_QUOTA, entered_dead_letter=True,
+            config_signature=sig_a, current_config_signature=sig_a,
+        )
+        await asyncio.sleep(0)
+        pending_before, _ = notices.peek_prominent_notices()
+        assert any(n["code"] == f"errors.{alerts.ALERT_CONFIG_ERROR}" for n in pending_before)
+
+        # User saves new config B and POST /internal/memory/notify_config_changed fires.
+        active_cfg.clear()
+        active_cfg.update(cfg_b)
+        resp = await memory_server.routes.notify_memory_config_changed()
+
+    assert resp["ok"] is True
+    assert resp["changed"] is True
+    assert resp["clear_epoch"] >= 1
+    assert memory_server.gates._maint_state[name]["compress_backup_fail_attempts"] == 0
+    assert alerts.get_summary_health()["healthy"] is True
+
+    pending_after, cur2 = notices.peek_prominent_notices()
+    assert not any(n["code"] == f"errors.{alerts.ALERT_CONFIG_ERROR}" for n in pending_after)
+    if cur2:
+        notices.drain_prominent_notices(cur2)
+    memory_server.gates._maint_state.pop(name, None)
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+async def test_core_api_save_and_subscriptions_notify_memory_server_and_clear_split_notices(monkeypatch):
+    from main_logic.core import notices
+    from main_routers.config_router import core_config, subscriptions
+
+    _, cur = notices.peek_prominent_notices()
+    if cur:
+        notices.drain_prominent_notices(cur)
+
+    # 1. Split-process mode (no notice sink): _notify_memory_server_config_changed
+    # posts to /internal/memory/notify_config_changed and withdraws recoverable notices
+    # while keeping historical trim & unrelated notices intact.
+    notices.enqueue_prominent_notice({"code": f"errors.{alerts.ALERT_CONFIG_ERROR}", "message": "stale"})
+    notices.enqueue_prominent_notice({"code": f"errors.{alerts.ALERT_HARD_CAP_TRIMMED}", "message": "trim"})
+    notices.enqueue_prominent_notice({"code": "notice.keep", "message": "keep"})
+
+    posted_urls: list[str] = []
+
+    class _FakeResp:
+        is_success = True
+        status_code = 200
+
+        def json(self):
+            return {"ok": True, "changed": True, "clear_epoch": 2}
+
+    class _FakeClient:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return False
+
+        async def post(self, url: str, *args, **kwargs):
+            posted_urls.append(url)
+            return _FakeResp()
+
+    monkeypatch.setattr(httpx, "AsyncClient", _FakeClient)
+    changed = await core_config._notify_memory_server_config_changed()
+    assert changed is True
+    assert any(u.endswith("/internal/memory/notify_config_changed") for u in posted_urls)
+
+    remaining, cur2 = notices.peek_prominent_notices()
+    remaining_codes = [n["code"] for n in remaining]
+    assert f"errors.{alerts.ALERT_CONFIG_ERROR}" not in remaining_codes
+    assert f"errors.{alerts.ALERT_HARD_CAP_TRIMMED}" in remaining_codes
+    assert "notice.keep" in remaining_codes
+    notices.drain_prominent_notices(cur2)
+
+    # 2. subscriptions._changed invokes both _notify_agent_server and _notify_memory_server.
+    sub_events: list[str] = []
+
+    async def _fake_agent():
+        sub_events.append("agent")
+
+    async def _fake_mem():
+        sub_events.append("memory")
+
+    monkeypatch.setattr(subscriptions, "_notify_agent_server", _fake_agent)
+    monkeypatch.setattr(subscriptions, "_notify_memory_server", _fake_mem)
+    monkeypatch.setattr(subscriptions, "_status", lambda: {"plans": [], "state": {}, "tiers": {}})
+    await subscriptions._changed()
+    assert sub_events == ["agent", "memory"]
+
+    # 3. core_config.py calls _notify_memory_server_config_changed BEFORE reload_page.
+    src = (ROOT / "main_routers" / "config_router" / "core_config.py").read_text(encoding="utf-8")
+    notify_idx = src.index("await _notify_memory_server_config_changed()")
+    reload_idx = src.index('"type": "reload_page"')
+    assert notify_idx < reload_idx
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+async def test_dead_letter_false_trim_aborts_after_config_change_and_enforce_hard_cap_uses_passed_sig(
+    tmp_path, monkeypatch,
+):
+    from app import memory_server
+    import memory.recent as recent_module
+
+    name = "TrimConfigGuardChar"
+    cfg_a = {"model": "m-old", "base_url": "https://api.example/v1", "api_key": "sk-old"}
+    cfg_b = {"model": "m-new", "base_url": "https://api.example/v1", "api_key": "sk-new"}
+    sig_a = alerts.compute_memory_config_signature(cfg_a)
+    sig_b = alerts.compute_memory_config_signature(cfg_b)
+
+    mgr, recent_path = _make_recent_manager(tmp_path, name, api_config=cfg_b)
+    mgr.enforce_hard_cap = AsyncMock(return_value="committed")
+
+    # 1. dead_letter=False trim triggered under sig_a sees active config is now sig_b
+    # after acquiring settle_lock -> MUST abort without calling enforce_hard_cap!
+    with patch.object(memory_server.runtime, "recent_history_manager", mgr), patch.object(
+        memory_server.runtime, "_config_manager", mgr._config_manager,
+    ):
+        outcome = await memory_server.review._trim_backup_if_current(
+            name, _history("trim-abort", 6), None, dead_letter=False, request_config_signature=sig_a,
+        )
+    assert outcome is None
+    mgr.enforce_hard_cap.assert_not_awaited()
+
+    # 2. enforce_hard_cap(..., alert_config_signature=sig_a) passes sig_a (NOT live sig_b)
+    # to record_hard_cap_trimmed, and alert_config_signature="" sets source_unknown=True so
+    # it does not borrow an unrelated current fault reason!
+    mgr2, path2 = _make_recent_manager(tmp_path / "sub", name, api_config=cfg_b)
+    monkeypatch.setattr(recent_module, "assert_cloudsave_writable", lambda *a, **kw: None)
+    monkeypatch.setattr(recent_module, "RECENT_HARD_CAP_TOKENS", 10)
+    history = [HumanMessage(content="word " * 12) for _ in range(8)]
+    Path(path2).parent.mkdir(parents=True, exist_ok=True)
+    Path(path2).write_text(json.dumps(messages_to_dict(history), ensure_ascii=False), encoding="utf-8")
+
+    # Active config B is healthy (no failures).
+    alerts.reconcile_config_signature(sig_b)
+    emitted: list[dict] = []
+    alerts.register_notice_sink(lambda msg: emitted.append(json.loads(msg)))
+
+    status = await mgr2.enforce_hard_cap(name, notify_alert=True, alert_config_signature=sig_a)
+    assert status == "committed"
+    assert len(emitted) == 1
+    assert emitted[0]["code"] == alerts.ALERT_HARD_CAP_TRIMMED
+    health_b = alerts.get_summary_health(config_signature=sig_b)
+    assert health_b["healthy"] is True
+    assert health_b["active_alert"] is None
+    assert health_b["affected_characters"] == []
+    assert health_b["hard_cap_trimmed_at"] is not None
+
+    # Unknown source (legacy dead-letter with alert_config_signature="") never borrows current reason.
+    alerts._reset_for_tests()
+    emitted.clear()
+    alerts.register_notice_sink(lambda msg: emitted.append(json.loads(msg)))
+    alerts.record_summary_failure(
+        "OtherChar", alerts.REASON_AUTH_OR_QUOTA, config_signature=sig_b, current_config_signature=sig_b,
+    )
+    Path(path2).write_text(json.dumps(messages_to_dict(history), ensure_ascii=False), encoding="utf-8")
+    status2 = await mgr2.enforce_hard_cap(name, notify_alert=True, alert_config_signature="")
+    assert status2 == "committed"
+    trim_msg = next(m for m in emitted if m["code"] == alerts.ALERT_HARD_CAP_TRIMMED)
+    assert "reason" not in trim_msg["details"]
+
+
+@pytest.mark.unit
+def test_stale_hard_cap_trim_keeps_healthy_new_config_b_healthy():
+    emitted: list[dict] = []
+    alerts.register_notice_sink(lambda msg: emitted.append(json.loads(msg)))
+
+    # New config B is healthy (active_alert is None, 0 failures).
+    alerts.reconcile_config_signature("sig-B")
+    assert alerts.get_summary_health(config_signature="sig-B")["healthy"] is True
+
+    # Historical trim carrying old sig-A arrives after switching to healthy sig-B.
+    trim_alert = alerts.record_hard_cap_trimmed(
+        "CharA", dropped_count=5, config_signature="sig-A", now_monotonic=100.0,
+    )
+    assert trim_alert is not None
+    assert trim_alert["code"] == alerts.ALERT_HARD_CAP_TRIMMED
+    assert len(emitted) == 1
+
+    health_b = alerts.get_summary_health(config_signature="sig-B")
+    assert health_b["healthy"] is True
+    assert health_b["active_alert"] is None
+    assert health_b["affected_characters"] == []
+    assert health_b["hard_cap_trimmed_at"] is not None
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+async def test_split_process_historical_hard_cap_trim_expires_after_ttl():
+    from app import memory_server
+
+    sig = "sig-ttl"
+    alerts.record_summary_failure(
+        "Lan", alerts.REASON_AUTH_OR_QUOTA, config_signature=sig, current_config_signature=sig, now_monotonic=100.0,
+    )
+    alerts.record_hard_cap_trimmed("Lan", dropped_count=4, config_signature=sig, now_monotonic=105.0)
+    alerts.record_summary_success(config_signature=sig, current_config_signature=sig)
+
+    # Before TTL (600s): historical trim remains queued for split-process delivery.
+    assert alerts.has_split_process_summary_alerts(now_monotonic=704.0) is True
+    still_there = alerts.get_split_process_summary_alerts(config_signature=sig, now_monotonic=704.0)
+    assert [a["code"] for a in still_there] == [alerts.ALERT_HARD_CAP_TRIMMED]
+
+    # Once TTL elapses: pruned automatically and O(1) healthy fast-path returns False!
+    assert alerts.has_split_process_summary_alerts(now_monotonic=705.0) is False
+    assert alerts.get_split_process_summary_alerts(config_signature=sig, now_monotonic=705.0) == []
+
+    # Real-clock expiry with short cooldown_seconds through routes._attach_split_process_summary_alert.
+    alerts._reset_for_tests(cooldown_seconds=0.05, instance_id="inst-ttl-real")
+    alerts.record_hard_cap_trimmed("Lan", dropped_count=2, config_signature=sig)
+    assert alerts.has_split_process_summary_alerts() is True
+    await asyncio.sleep(0.06)
+    assert alerts.has_split_process_summary_alerts() is False
+    fake_cfg = MagicMock()
+    fake_cfg.aget_model_api_config = AsyncMock(
+        return_value={"model": "m1", "base_url": "https://api.example/v1", "api_key": "sk-1"}
+    )
+    with patch.object(memory_server.runtime, "_config_manager", fake_cfg):
+        attached = await memory_server.routes._attach_split_process_summary_alert({"status": "settled"})
+    assert "summary_alerts" not in attached
+    assert "summary_alert" not in attached
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+async def test_cross_server_shared_watermark_and_clear_epoch_prevent_replay_and_stale_delete(monkeypatch):
+    from main_logic import cross_server
+    from main_logic.core import notices
+
+    _, cur = notices.peek_prominent_notices()
+    if cur:
+        notices.drain_prominent_notices(cur)
+
+    # Part A: Shared process-level watermark prevents cross-character & recreated-connector replay.
+    trim_resp = (
+        True,
+        "",
+        {
+            "status": "settled",
+            "summary_alert_instance_id": "inst-shared",
+            "summary_alert_clear_epoch": 1,
+            "summary_alerts": [
+                {
+                    "instance_id": "inst-shared",
+                    "seq": 1,
+                    "code": alerts.ALERT_HARD_CAP_TRIMMED,
+                    "details": {"dropped_count": 3},
+                }
+            ],
+        },
+    )
+    delivered_by_connector: list[tuple[str, str]] = []
+    monkeypatch.setattr(cross_server, "_post_memory_server", AsyncMock(return_value=trim_resp))
+    monkeypatch.setattr(cross_server, "_publish_turn_check_with_fallback", AsyncMock(return_value=True))
+
+    for char_name in ("CharA", "CharB", "CharA"):
+        q: asyncio.Queue = asyncio.Queue()
+        t = asyncio.create_task(
+            cross_server.run_sync_connector(
+                q,
+                char_name,
+                config={"bullet": False},
+                status_callback=lambda raw, c=char_name: delivered_by_connector.append((c, json.loads(raw)["code"])),
+            )
+        )
+        try:
+            q.put_nowait({"type": "system", "data": "renew session"})
+            done = asyncio.get_running_loop().create_future()
+            q.put_nowait({"type": "system", "data": "memory flush", "_memory_flush_done": done})
+            await asyncio.wait_for(done, timeout=2.0)
+        finally:
+            t.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await t
+
+    assert delivered_by_connector == [("CharA", alerts.ALERT_HARD_CAP_TRIMMED)]
+
+    # Part B: Delayed stale healthy response from Connector A (clear_epoch=1) MUST NOT delete
+    # Connector B's newer enqueued recoverable failure notice (enqueued at clear_epoch=1);
+    # only a genuine recovery with clear_epoch=2 withdraws it!
+    cross_server.reset_split_process_summary_alert_state()
+    seq_responses = [
+        # 1. Connector A enqueues Failure #1 at epoch=0
+        (
+            True,
+            "",
+            {
+                "status": "settled",
+                "summary_alert_instance_id": "inst-epoch",
+                "summary_alert_clear_epoch": 0,
+                "summary_alerts": [
+                    {
+                        "instance_id": "inst-epoch",
+                        "seq": 1,
+                        "code": alerts.ALERT_CONFIG_ERROR,
+                        "details": {"reason": "auth_or_quota"},
+                    }
+                ],
+            },
+        ),
+        # 2. Failure #1 recovered (epoch=1) and Failure #2 started at epoch=1; Connector B enqueues seq=2
+        (
+            True,
+            "",
+            {
+                "status": "settled",
+                "summary_alert_instance_id": "inst-epoch",
+                "summary_alert_clear_epoch": 1,
+                "summary_alerts": [
+                    {
+                        "instance_id": "inst-epoch",
+                        "seq": 2,
+                        "code": alerts.ALERT_FAILED_REPEATEDLY,
+                        "details": {"reason": "rate_limit_or_network"},
+                    }
+                ],
+            },
+        ),
+        # 3. Connector A's delayed healthy response from Recovery #1 (epoch=1, no alerts) arrives late!
+        (
+            True,
+            "",
+            {
+                "status": "settled",
+                "summary_alert_instance_id": "inst-epoch",
+                "summary_alert_clear_epoch": 1,
+            },
+        ),
+        # 4. Genuine Recovery #2 (epoch=2, no alerts) arrives!
+        (
+            True,
+            "",
+            {
+                "status": "settled",
+                "summary_alert_instance_id": "inst-epoch",
+                "summary_alert_clear_epoch": 2,
+            },
+        ),
+    ]
+    monkeypatch.setattr(cross_server, "_post_memory_server", AsyncMock(side_effect=lambda *a, **kw: seq_responses.pop(0)))
+
+    async def _run_one_settlement(char_name: str) -> None:
+        q2: asyncio.Queue = asyncio.Queue()
+        t2 = asyncio.create_task(
+            cross_server.run_sync_connector(
+                q2,
+                char_name,
+                config={"bullet": False},
+                status_callback=lambda _raw: False,
+            )
+        )
+        try:
+            q2.put_nowait({"type": "system", "data": "renew session"})
+            done2 = asyncio.get_running_loop().create_future()
+            q2.put_nowait({"type": "system", "data": "memory flush", "_memory_flush_done": done2})
+            await asyncio.wait_for(done2, timeout=2.0)
+        finally:
+            t2.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await t2
+
+    await _run_one_settlement("CharA")
+    await _run_one_settlement("CharB")
+    # Delayed epoch=1 healthy response MUST NOT clear Failure #2 (enqueued at epoch=1)!
+    await _run_one_settlement("CharA")
+    still_queued, _ = notices.peek_prominent_notices()
+    assert any(n["code"] == f"errors.{alerts.ALERT_FAILED_REPEATEDLY}" for n in still_queued)
+
+    # Genuine Recovery #2 (epoch=2 > 1) withdraws recoverable notices cleanly.
+    await _run_one_settlement("CharB")
+    after_recovery, cur3 = notices.peek_prominent_notices()
+    assert not any(n["code"] in alerts.RECOVERABLE_PROMINENT_NOTICE_CODES for n in after_recovery)
+    if cur3:
+        notices.drain_prominent_notices(cur3)
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    ("exc", "expected_reason"),
+    [
+        (
+            _StatusError("Upgrade your billing tier; rate limit exceeded", status_code=429),
+            alerts.REASON_RATE_LIMIT_OR_NETWORK,
+        ),
+        (
+            _StatusError("Too many requests (100 RPM). See https://openrouter.ai/settings/billing", status_code=429),
+            alerts.REASON_RATE_LIMIT_OR_NETWORK,
+        ),
+        (
+            _StatusError("Throttled at 60 QPS; visit https://proxy.example/billing", status_code=429),
+            alerts.REASON_RATE_LIMIT_OR_NETWORK,
+        ),
+        (
+            _StatusError("Please visit https://proxy.example/billing for higher limits", status_code=429),
+            alerts.REASON_RATE_LIMIT_OR_NETWORK,
+        ),
+        (
+            _StatusError("Billing hard limit reached", status_code=429),
+            alerts.REASON_AUTH_OR_QUOTA,
+        ),
+        (
+            _StatusError("You exceeded your current quota, please check your plan and billing details", status_code=429),
+            alerts.REASON_AUTH_OR_QUOTA,
+        ),
+    ],
+)
+def test_429_without_structured_code_narrows_billing_and_prefers_rate_limit_phrases(exc, expected_reason):
+    assert alerts.classify_summary_exception(exc) == expected_reason
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+async def test_config_signature_includes_is_custom_and_strict_read_failure_preserves_fault():
+    base = {
+        "provider_type": "openai_compatible",
+        "api_protocol": "openai_compatible",
+        "model": "llama3",
+        "base_url": "http://127.0.0.1:11434/v1",
+        "api_key": "",
+        "is_custom": False,
+    }
+    custom = dict(base, is_custom=True)
+    assert alerts.compute_memory_config_signature(base) != alerts.compute_memory_config_signature(custom)
+
+    # Strict config_manager failing JSON parse returns "" so GET /summary_health never wipes active 401!
+    alerts.record_summary_failure(
+        "Lan", alerts.REASON_AUTH_OR_QUOTA, config_signature="sig-real-A", current_config_signature="sig-real-A",
+    )
+
+    class _CorruptStrictConfigManager:
+        def get_core_config(self, *, strict: bool = False):
+            if strict:
+                raise json.JSONDecodeError("Expecting value", "{bad", 0)
+            return {"DEFAULT": True}
+
+        async def aget_model_api_config(self, model_type: str, *, core_config: dict | None = None):
+            return {"model": "default-fallback", "base_url": "https://default.example/v1", "api_key": ""}
+
+    corrupt_sig = await alerts.aget_memory_config_signature(_CorruptStrictConfigManager())
+    assert corrupt_sig == ""
+    health = alerts.get_summary_health(config_signature=corrupt_sig)
+    assert health["healthy"] is False
+    assert health["consecutive_failures"] == 1
+    assert health["reason"] == alerts.REASON_AUTH_OR_QUOTA
+
+    # Valid strict read passes strict core_config snapshot into aget_model_api_config("memory", core_config=...).
+    received_snapshots: list[dict | None] = []
+
+    class _ValidStrictConfigManager:
+        def get_core_config(self, *, strict: bool = False):
+            assert strict is True
+            return {"ENABLE_CUSTOM_API": True}
+
+        async def aget_model_api_config(self, model_type: str, *, core_config: dict | None = None):
+            received_snapshots.append(core_config)
+            return dict(custom)
+
+    valid_sig = await alerts.aget_memory_config_signature(_ValidStrictConfigManager())
+    assert valid_sig == alerts.compute_memory_config_signature(custom)
+    assert received_snapshots == [{"ENABLE_CUSTOM_API": True}]

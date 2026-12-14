@@ -28,6 +28,7 @@ from typing import Any, Callable, NamedTuple
 from urllib.parse import quote
 
 import asyncio
+import threading
 import time
 import pickle
 import aiohttp
@@ -55,6 +56,22 @@ logger = get_module_logger(__name__, "Main")
 _session_close_tasks: set[asyncio.Task[Any]] = set()
 _SUMMARY_ALERT_SEND_TIMEOUT_S = 2.0
 _summary_alert_send_tasks: set[asyncio.Task[Any]] = set()
+_split_process_alert_state_lock = threading.Lock()
+_split_process_alert_seq_by_instance: dict[str, int] = {}
+_split_process_enqueued_recoverable_epoch: dict[str, int] = {}
+
+
+def reset_split_process_summary_alert_state() -> None:
+    """Reset shared split-process summary alert watermarks and clear-epoch state (for tests)."""
+    with _split_process_alert_state_lock:
+        _split_process_alert_seq_by_instance.clear()
+        _split_process_enqueued_recoverable_epoch.clear()
+
+
+def note_split_process_recoverable_notices_cleared() -> None:
+    """Clear local recoverable-notice epoch tracking after main_server withdraws stale notices."""
+    with _split_process_alert_state_lock:
+        _split_process_enqueued_recoverable_epoch.clear()
 
 
 def _on_summary_alert_send_done(task: asyncio.Task[Any]) -> None:
@@ -1475,11 +1492,7 @@ async def run_sync_connector(
             except Exception:
                 pass  # A failed status push must not disrupt ordered writes.
 
-    last_seen_summary_alert_seq: dict[str, int] = {}
-    enqueued_recoverable_summary_notice = False
-
     async def _forward_summary_alert(result: object) -> None:
-        nonlocal enqueued_recoverable_summary_notice
         if not isinstance(result, dict):
             return
         raw_alerts = result.get("summary_alerts")
@@ -1489,7 +1502,15 @@ async def run_sync_connector(
             single = result.get("summary_alert")
             alerts = [single] if isinstance(single, dict) else []
 
-        if enqueued_recoverable_summary_notice:
+        raw_epoch = result.get("summary_alert_clear_epoch")
+        resp_epoch = raw_epoch if (_is_plain_int(raw_epoch) and raw_epoch >= 0) else None
+        resp_inst_raw = result.get("summary_alert_instance_id")
+        resp_inst = str(resp_inst_raw).strip() if isinstance(resp_inst_raw, str) else ""
+
+        with _split_process_alert_state_lock:
+            has_tracked_recoverable = bool(_split_process_enqueued_recoverable_epoch)
+
+        if has_tracked_recoverable:
             try:
                 from utils.memory_summary_alerts import (
                     RECOVERABLE_ALERT_CODES,
@@ -1501,10 +1522,25 @@ async def run_sync_connector(
                     for a in alerts
                 )
                 if not has_recoverable:
-                    from main_logic.core.notices import remove_prominent_notices_by_codes
+                    should_clear_notices = False
+                    with _split_process_alert_state_lock:
+                        expired_keys: list[str] = []
+                        for tracked_inst, tracked_epoch in _split_process_enqueued_recoverable_epoch.items():
+                            if resp_epoch is not None:
+                                if resp_inst and tracked_inst and resp_inst != tracked_inst:
+                                    expired_keys.append(tracked_inst)
+                                elif resp_epoch > tracked_epoch:
+                                    expired_keys.append(tracked_inst)
+                            elif tracked_epoch < 0:
+                                expired_keys.append(tracked_inst)
+                        for key in expired_keys:
+                            _split_process_enqueued_recoverable_epoch.pop(key, None)
+                        if expired_keys and not _split_process_enqueued_recoverable_epoch:
+                            should_clear_notices = True
+                    if should_clear_notices:
+                        from main_logic.core.notices import remove_prominent_notices_by_codes
 
-                    remove_prominent_notices_by_codes(RECOVERABLE_PROMINENT_NOTICE_CODES)
-                    enqueued_recoverable_summary_notice = False
+                        remove_prominent_notices_by_codes(RECOVERABLE_PROMINENT_NOTICE_CODES)
             except Exception as clear_exc:
                 # Best-effort withdrawal of stale prominent notices must not disrupt ordered writes.
                 logger.debug("summary notice cleanup skipped: %s", clear_exc)
@@ -1522,7 +1558,9 @@ async def run_sync_connector(
             inst_key = str(inst_raw).strip() if isinstance(inst_raw, str) else ""
             if inst_key in failed_instances:
                 continue
-            if seq <= last_seen_summary_alert_seq.get(inst_key, 0):
+            with _split_process_alert_state_lock:
+                seen_seq = _split_process_alert_seq_by_instance.get(inst_key, 0)
+            if seq <= seen_seq:
                 continue
 
             payload: dict[str, Any] = {"code": code_str}
@@ -1574,16 +1612,22 @@ async def run_sync_connector(
                         "details": details_dict,
                     })
                     if code_str in RECOVERABLE_ALERT_CODES:
-                        enqueued_recoverable_summary_notice = True
+                        enqueued_epoch = resp_epoch if resp_epoch is not None else -1
+                        with _split_process_alert_state_lock:
+                            prev_epoch = _split_process_enqueued_recoverable_epoch.get(inst_key)
+                            if prev_epoch is None or enqueued_epoch >= prev_epoch:
+                                _split_process_enqueued_recoverable_epoch[inst_key] = enqueued_epoch
                     delivered = True
                 except Exception:
                     delivered = False
 
             if delivered:
-                last_seen_summary_alert_seq[inst_key] = seq
-                while len(last_seen_summary_alert_seq) > 16:
-                    oldest_key = next(iter(last_seen_summary_alert_seq))
-                    del last_seen_summary_alert_seq[oldest_key]
+                with _split_process_alert_state_lock:
+                    if seq > _split_process_alert_seq_by_instance.get(inst_key, 0):
+                        _split_process_alert_seq_by_instance[inst_key] = seq
+                        while len(_split_process_alert_seq_by_instance) > 16:
+                            oldest_key = next(iter(_split_process_alert_seq_by_instance))
+                            del _split_process_alert_seq_by_instance[oldest_key]
             else:
                 # Stop processing later alerts for this instance in this batch so a subsequent
                 # success cannot advance the single watermark past an undelivered seq.
