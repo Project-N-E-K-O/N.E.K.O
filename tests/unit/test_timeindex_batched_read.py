@@ -1013,13 +1013,17 @@ def test_index_repair_rejects_duplicate_unwritable_timestamp(timeindex_module, r
     assert timeindex_module.is_structural_index_error(failure.value)
 
 
-def test_index_repair_preserves_schema_collision(timeindex_module, restored_index):
+@pytest.mark.parametrize("operation", ["probe", "store"])
+def test_index_repair_preserves_schema_collision(timeindex_module, restored_index, operation):
     manager, engine = restored_index
     with engine.begin() as conn:
         conn.execute(text(f"CREATE TABLE idx_{_TABLE}_timestamp (id INTEGER)"))
 
     with pytest.raises(OperationalError) as failure:
-        manager.has_conversation("turn", "cat")
+        if operation == "store":
+            manager.store_conversation_strict("turn", [{"type": "human"}], "cat")
+        else:
+            manager.has_conversation("turn", "cat")
     assert failure.value.orig.sqlite_errorcode == sqlite3.SQLITE_ERROR
     assert timeindex_module.is_structural_index_error(failure.value)
     # A failure in one table must not skip migration of the other.
@@ -1028,6 +1032,7 @@ def test_index_repair_preserves_schema_collision(timeindex_module, restored_inde
         indexes = {row[1] for row in conn.execute(text(f"PRAGMA index_list({compressed})"))}
     assert f"idx_{compressed}_timestamp" in indexes
     assert manager._ensure_engine_exists("cat") is False
+    assert manager.store_conversation("turn", [{"type": "human"}], "cat") is False
 
 
 @pytest.mark.parametrize("outage", ["permission", "full", "maintenance"])
@@ -1050,6 +1055,8 @@ def test_index_repair_defers_migration_outages(timeindex_module, restored_index,
         manager.has_conversation("turn", "cat")
     assert len(attempted) == 2
     assert not timeindex_module.is_structural_index_error(unavailable.value)
+    with pytest.raises(timeindex_module.TimeIndexUnavailableError):
+        manager.store_conversation_strict("turn", [{"type": "human"}], "cat")
 
 
 def test_schema_migration_adds_timestamp_indexes(timeindex_module, tmp_path):

@@ -703,7 +703,7 @@ async def test_cache_repair_replays_only_missing_rows_after_restart(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("failure", ["bad_database", "missing_table", "invalid_path", "busy"])
+@pytest.mark.parametrize("failure", ["bad_database", "bad_database_on_store", "missing_table", "invalid_path", "busy"])
 async def test_index_repair_counts_only_structural_failures(tmp_path, runtime, monkeypatch, cache_outbox, failure):
     import errno
     import time
@@ -723,8 +723,11 @@ async def test_index_repair_counts_only_structural_failures(tmp_path, runtime, m
     monkeypatch.setattr(index, "_resolve_expected_db_path", lambda *a, **kw: str(db))
     monkeypatch.setattr("config.MEMORY_LIVENESS_MAX_ATTEMPTS", 2)
     try:
-        if failure == "bad_database":
+        if failure in {"bad_database", "bad_database_on_store"}:
             db.write_bytes(b"this is not a database")
+            if failure == "bad_database_on_store":
+                # The read found no prior row. Only the subsequent write opens the damaged file.
+                monkeypatch.setattr(index, "ahas_conversation", AsyncMock(return_value=False))
         elif failure == "missing_table":
             assert index._ensure_engine_exists(name)
             with index.engines[name].begin() as conn:

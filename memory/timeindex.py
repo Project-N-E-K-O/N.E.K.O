@@ -1036,8 +1036,8 @@ class TimeIndexedMemory:
     def store_conversation(self, event_id, messages, lanlan_name, timestamp=None, *, strict=False) -> bool:
         with self._get_engine_lock(lanlan_name):
             self._assert_timeindex_writable(lanlan_name)
-            # Ensure the database engine and path exist.
-            if not self._ensure_engine_exists(lanlan_name):
+            # Keep structural failures visible to the repair budget on writes as well as probes.
+            if not self._ensure_engine_exists(lanlan_name, strict=strict):
                 if strict:
                     raise TimeIndexUnavailableError(f"time index of {lanlan_name!r} unavailable")
                 logger.error(f"严重错误：无法为角色 {lanlan_name} 创建任何数据库连接")
