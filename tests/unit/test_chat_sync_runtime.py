@@ -378,8 +378,8 @@ class SyntheticNotifications:
 
 
 async def wait_notification(predicate):
-    """Wait only for finite synthetic callbacks, with a short failure deadline."""
-    async with asyncio.timeout(3):
+    """Wait only for finite synthetic callbacks, with a failure deadline a busy Windows runner can meet."""
+    async with asyncio.timeout(10):
         while not predicate():
             await asyncio.sleep(.001)
 

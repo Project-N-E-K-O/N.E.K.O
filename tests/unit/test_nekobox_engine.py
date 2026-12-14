@@ -1628,16 +1628,21 @@ async def test_time_spent_setting_up_the_screen_counts_toward_the_thirty_minutes
 
 
 async def test_each_message_takes_her_a_drawn_time_on_the_simulated_clock_and_no_proactive_request_comes_into_it(tmp_path):
+    started = time.monotonic()  # Before the engine first reads the stack's clock.
     page = FakePage()
     engine = _engine(tmp_path, page=page, max_requests=5, steps=[OPEN, say("m1"), say("m2" * 60), leave()])
     session = _session()
     assert await engine._run_session(session) is True
+    # The engine's simulated clock runs at real speed between reads of the stack's clock, while
+    # FakeStack's stands still, so each jump can be off by up to the real seconds the session took.
+    real_seconds = time.monotonic() - started
     first, long = engine.turn_seconds(session, 1, "m1"), engine.turn_seconds(session, 2, "m2" * 60)
     # Drawn for that message of that moment: the same each time, from the bands, never less than typing it takes.
     assert first == engine.turn_seconds(session, 1, "m1") != engine.turn_seconds(session, 2, "m1")
     assert 20.0 <= first <= 480.0 and long >= 54.0
     typed = [row["jumped_seconds"] for row in engine.recorder.read_stream("advances") if row["why"] == "typing"]
-    assert typed == [pytest.approx(first, abs=1.0), pytest.approx(long, abs=1.0)]
+    tolerance = 1.0 + real_seconds
+    assert typed == [pytest.approx(first, abs=tolerance), pytest.approx(long, abs=tolerance)]
     # She was typing: the page asks nothing meanwhile, however long it took.
     assert page.log.count("proactive") == 0
     # Over many messages the bands come out as configured.
