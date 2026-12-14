@@ -261,6 +261,209 @@ def test_local_from_asyncio_import_does_not_leak_to_sibling_function():
 
 
 # ---------------------------------------------------------------------------
+# Scope shadowing (parameters, local bindings, re-imports, global/nonlocal)
+# ---------------------------------------------------------------------------
+
+
+def test_parameter_shadowing_suppresses_inherited_asyncio_aliases():
+    src = """
+    import asyncio
+    import asyncio as aio
+    from asyncio import create_task, ensure_future, wait_for
+
+    async def shadowed_params(
+        create_task,
+        /,
+        ensure_future,
+        *aio,
+        wait_for=None,
+        **asyncio,
+    ):
+        create_task(work())
+        ensure_future(work())
+        while True:
+            await wait_for(ev.wait(), timeout=1.0)
+            await asyncio.wait_for(ev.wait(), timeout=1.0)
+            await aio.wait_for(ev.wait(), timeout=1.0)
+
+    async def shadowed_module_param(asyncio, aio, ev):
+        asyncio.create_task(work())
+        aio.ensure_future(work())
+        while True:
+            await asyncio.wait_for(ev.wait(), timeout=1.0)
+
+    async def unshadowed_sibling(ev):
+        create_task(work())
+        while True:
+            await wait_for(ev.wait(), timeout=1.0)
+    """
+    out = _violations(src)
+    assert [(ln, code) for ln, _col, code, _msg in out] == [
+        (27, MOD.CODE_FIRE_AND_FORGET),
+        (29, MOD.CODE_WAIT_FOR_LOOP),
+    ]
+
+
+def test_local_bindings_shadow_imported_aliases_across_statement_forms():
+    src = """
+    import asyncio
+    from asyncio import create_task, ensure_future, wait_for
+
+    def assign_shadow():
+        create_task = custom_submit
+        create_task(work())
+
+    def annassign_shadow():
+        ensure_future: object = custom_submit
+        ensure_future(work())
+
+    def nested_def_shadow():
+        def create_task(coro):
+            return track(coro)
+        create_task(work())
+
+    def closure_sees_later_local():
+        def inner():
+            create_task(work())
+        create_task = custom_submit
+        return inner
+
+    def for_shadow(handlers):
+        for create_task in handlers:
+            create_task(work())
+
+    def with_shadow(ctx):
+        with ctx() as asyncio:
+            asyncio.create_task(work())
+
+    async def except_shadow(ev):
+        try:
+            pass
+        except RuntimeError as wait_for:
+            while True:
+                await wait_for(ev.wait(), timeout=1.0)
+
+    def walrus_shadow():
+        if (create_task := custom_submit):
+            create_task(work())
+
+    def comp_walrus_shadow(handlers):
+        _ = [(create_task := fn) for fn in handlers]
+        create_task(work())
+
+    def match_shadow(payload):
+        match payload:
+            case create_task:
+                create_task(work())
+
+    def import_shadow():
+        import fake_lib as asyncio
+        from custom_mod import create_task
+        asyncio.create_task(work())
+        create_task(work())
+
+    async def comp_shadow(ev, handlers):
+        while True:
+            _ = [await wait_for(ev.wait(), timeout=1.0) for wait_for in handlers]
+            await wait_for(ev.wait(), timeout=1.0)
+
+    def sibling_still_checked():
+        create_task(work())
+    """
+    out = _violations(src)
+    assert [(ln, code) for ln, _col, code, _msg in out] == [
+        (60, MOD.CODE_WAIT_FOR_LOOP),
+        (63, MOD.CODE_FIRE_AND_FORGET),
+    ]
+
+
+def test_reimport_from_asyncio_and_global_nonlocal_behave_accurately():
+    src = """
+    import asyncio
+    from asyncio import create_task
+
+    def reimport_inside_function():
+        from asyncio import create_task
+        create_task(work())
+
+    def shadow_then_reimport():
+        create_task = custom_submit
+        create_task(work())
+        from asyncio import create_task
+        create_task(work())
+
+    def reimport_asyncio_module():
+        import asyncio
+        asyncio.create_task(work())
+
+    def global_without_rebind():
+        global create_task
+        create_task(work())
+
+    def global_with_rebind():
+        global create_task
+        create_task = custom_submit
+        create_task(work())
+
+    def global_call_before_rebind(reset):
+        global create_task
+        create_task(work())
+        if reset:
+            create_task = custom_submit
+            create_task(work())
+
+    def sibling_after_global_rebind():
+        create_task(work())
+
+    def outer_shadowed_nonlocal():
+        create_task = custom_submit
+        def inner():
+            nonlocal create_task
+            create_task(work())
+
+    def outer_imported_nonlocal():
+        from asyncio import create_task
+        def inner():
+            nonlocal create_task
+            create_task(work())
+    """
+    out = _violations(src)
+    assert [(ln, code) for ln, _col, code, _msg in out] == [
+        (6, MOD.CODE_FIRE_AND_FORGET),
+        (12, MOD.CODE_FIRE_AND_FORGET),
+        (16, MOD.CODE_FIRE_AND_FORGET),
+        (20, MOD.CODE_FIRE_AND_FORGET),
+        (29, MOD.CODE_FIRE_AND_FORGET),
+        (35, MOD.CODE_FIRE_AND_FORGET),
+        (47, MOD.CODE_FIRE_AND_FORGET),
+    ]
+
+
+def test_class_method_does_not_shadow_module_import_while_class_name_does():
+    src = """
+    from asyncio import create_task
+
+    class Runner:
+        def create_task(self, coro):
+            create_task(coro)
+
+        def launch(self, coro):
+            create_task(coro)
+
+    class create_task:
+        pass
+
+    def after_class_shadow(coro):
+        create_task(coro)
+    """
+    out = _violations(src)
+    assert [(ln, code) for ln, _col, code, _msg in out] == [
+        (5, MOD.CODE_FIRE_AND_FORGET),
+        (8, MOD.CODE_FIRE_AND_FORGET),
+    ]
+
+
+# ---------------------------------------------------------------------------
 # Rule 2: ASYNC_FIRE_AND_FORGET — true positives
 # ---------------------------------------------------------------------------
 

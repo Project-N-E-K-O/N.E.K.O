@@ -205,10 +205,119 @@ def _wait_for_target_method(expr: ast.expr | None) -> str | None:
     return None
 
 
+def _arg_names(args: ast.arguments) -> set[str]:
+    """Return every parameter name bound by a function or lambda signature."""
+    names = {arg.arg for arg in (*args.posonlyargs, *args.args, *args.kwonlyargs)}
+    if args.vararg is not None:
+        names.add(args.vararg.arg)
+    if args.kwarg is not None:
+        names.add(args.kwarg.arg)
+    return names
+
+
+def _collect_target_names(target: ast.AST, out: set[str]) -> None:
+    """Collect bare variable names bound by an assignment/for/with target."""
+    if isinstance(target, ast.Name):
+        out.add(target.id)
+    elif isinstance(target, (ast.Tuple, ast.List)):
+        for elt in target.elts:
+            _collect_target_names(elt, out)
+    elif isinstance(target, ast.Starred):
+        _collect_target_names(target.value, out)
+
+
+def _collect_pattern_names(pattern: ast.pattern, out: set[str]) -> None:
+    """Collect variable names bound by a PEP 634 ``match`` pattern."""
+    for node in ast.walk(pattern):
+        if isinstance(node, (ast.MatchAs, ast.MatchStar)) and node.name:
+            out.add(node.name)
+        elif isinstance(node, ast.MatchMapping) and node.rest:
+            out.add(node.rest)
+
+
+def _collect_function_local_bindings(
+    func: ast.FunctionDef | ast.AsyncFunctionDef,
+) -> set[str]:
+    """Return names bound as locals in ``func`` under Python lexical scoping.
+
+    Includes parameters plus any name bound directly in ``func.body``
+    (assignments, imports, nested defs/classes, ``for``, ``with``,
+    ``except ... as``, ``match`` patterns, and PEP 572 walrus ``:=`` targets
+    even inside comprehensions), excluding names declared ``global`` or
+    ``nonlocal`` in ``func``.
+    """
+    bound: set[str] = _arg_names(func.args)
+    declared_outer: set[str] = set()
+
+    def _scan_walrus_in_comp(comp_node: ast.AST) -> None:
+        comp_stack: list[ast.AST] = list(ast.iter_child_nodes(comp_node))
+        while comp_stack:
+            cur = comp_stack.pop()
+            if isinstance(
+                cur, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)
+            ):
+                continue
+            if isinstance(cur, ast.NamedExpr):
+                bound.add(cur.target.id)
+            comp_stack.extend(ast.iter_child_nodes(cur))
+
+    stack: list[ast.AST] = list(func.body)
+    while stack:
+        node = stack.pop()
+        if isinstance(node, (ast.Global, ast.Nonlocal)):
+            declared_outer.update(node.names)
+            continue
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            bound.add(node.name)
+            stack.extend(node.decorator_list)
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                stack.extend(node.args.defaults)
+                stack.extend(d for d in node.args.kw_defaults if d is not None)
+            else:
+                stack.extend(node.bases)
+                stack.extend(kw.value for kw in node.keywords)
+            continue
+        if isinstance(node, ast.Lambda):
+            stack.extend(node.args.defaults)
+            stack.extend(d for d in node.args.kw_defaults if d is not None)
+            continue
+        if isinstance(node, (ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)):
+            _scan_walrus_in_comp(node)
+            continue
+        if isinstance(node, ast.Assign):
+            for t in node.targets:
+                _collect_target_names(t, bound)
+        elif isinstance(node, (ast.AnnAssign, ast.AugAssign)):
+            _collect_target_names(node.target, bound)
+        elif isinstance(node, ast.NamedExpr):
+            bound.add(node.target.id)
+        elif isinstance(node, (ast.For, ast.AsyncFor)):
+            _collect_target_names(node.target, bound)
+        elif isinstance(node, (ast.With, ast.AsyncWith)):
+            for item in node.items:
+                if item.optional_vars is not None:
+                    _collect_target_names(item.optional_vars, bound)
+        elif isinstance(node, ast.ExceptHandler):
+            if node.name:
+                bound.add(node.name)
+        elif isinstance(node, ast.Import):
+            for alias in node.names:
+                bound.add(alias.asname or alias.name.split(".")[0])
+        elif isinstance(node, ast.ImportFrom):
+            for alias in node.names:
+                if alias.name != "*":
+                    bound.add(alias.asname or alias.name)
+        elif isinstance(node, ast.match_case):
+            _collect_pattern_names(node.pattern, bound)
+        stack.extend(ast.iter_child_nodes(node))
+
+    return bound - declared_outer
+
+
 class _ScopeAliases:
     """Per-scope aliases for ``asyncio`` and directly imported helpers."""
 
-    __slots__ = ("asyncio_mods", "wait_for", "create_task", "ensure_future")
+    __slots__ = ("asyncio_mods", "wait_for", "create_task", "ensure_future", "kind")
 
     def __init__(
         self,
@@ -216,19 +325,28 @@ class _ScopeAliases:
         wait_for: set[str],
         create_task: set[str],
         ensure_future: set[str],
+        kind: str = "module",
     ) -> None:
         self.asyncio_mods = asyncio_mods
         self.wait_for = wait_for
         self.create_task = create_task
         self.ensure_future = ensure_future
+        self.kind = kind
 
-    def copy(self) -> _ScopeAliases:
+    def copy(self, *, kind: str) -> _ScopeAliases:
         return _ScopeAliases(
             set(self.asyncio_mods),
             set(self.wait_for),
             set(self.create_task),
             set(self.ensure_future),
+            kind=kind,
         )
+
+    def discard(self, name: str) -> None:
+        self.asyncio_mods.discard(name)
+        self.wait_for.discard(name)
+        self.create_task.discard(name)
+        self.ensure_future.discard(name)
 
 
 class _AsyncPitfallsVisitor(ast.NodeVisitor):
@@ -245,7 +363,7 @@ class _AsyncPitfallsVisitor(ast.NodeVisitor):
         self._comments = comments
         self._in_while = False
         self._scopes: list[_ScopeAliases] = [
-            _ScopeAliases({"asyncio"}, set(), set(), set())
+            _ScopeAliases({"asyncio"}, set(), set(), set(), kind="module")
         ]
         self.violations: list[Violation] = []
 
@@ -253,11 +371,31 @@ class _AsyncPitfallsVisitor(ast.NodeVisitor):
     def _scope(self) -> _ScopeAliases:
         return self._scopes[-1]
 
-    def _push_scope(self) -> None:
-        self._scopes.append(self._scope.copy())
+    def _enclosing_non_class_scope(self) -> _ScopeAliases:
+        for scope in reversed(self._scopes):
+            if scope.kind != "class":
+                return scope
+        return self._scopes[0]
+
+    def _push_scope(self, *, kind: str) -> _ScopeAliases:
+        # In Python, class bodies do not act as lexical closures for methods,
+        # lambdas, or comprehensions defined inside them.
+        parent = self._scope if kind == "class" else self._enclosing_non_class_scope()
+        child = parent.copy(kind=kind)
+        self._scopes.append(child)
+        return child
 
     def _pop_scope(self) -> None:
         self._scopes.pop()
+
+    def _discard_names(self, names: Iterable[str]) -> None:
+        for name in names:
+            self._scope.discard(name)
+
+    def _discard_target(self, target: ast.AST) -> None:
+        names: set[str] = set()
+        _collect_target_names(target, names)
+        self._discard_names(names)
 
     def _span_in_diff(self, start: int, end: int) -> bool:
         if self._changed_lines is None:
@@ -319,19 +457,145 @@ class _AsyncPitfallsVisitor(ast.NodeVisitor):
 
     def visit_Import(self, node: ast.Import) -> None:
         for alias in node.names:
-            if alias.name == "asyncio":
-                self._scope.asyncio_mods.add(alias.asname or alias.name)
+            bound = alias.asname or alias.name.split(".")[0]
+            self._scope.discard(bound)
+            if alias.name == "asyncio" or (
+                alias.asname is None and alias.name.startswith("asyncio.")
+            ):
+                self._scope.asyncio_mods.add(bound)
 
     def visit_ImportFrom(self, node: ast.ImportFrom) -> None:
         if node.level == 0 and node.module == "asyncio":
             for alias in node.names:
+                if alias.name == "*":
+                    continue
                 bound = alias.asname or alias.name
+                self._scope.discard(bound)
                 if alias.name == "wait_for":
                     self._scope.wait_for.add(bound)
                 elif alias.name == "create_task":
                     self._scope.create_task.add(bound)
                 elif alias.name == "ensure_future":
                     self._scope.ensure_future.add(bound)
+        else:
+            for alias in node.names:
+                if alias.name == "*":
+                    continue
+                bound = alias.asname or alias.name
+                self._scope.discard(bound)
+
+    def visit_Assign(self, node: ast.Assign) -> None:
+        self.visit(node.value)
+        for target in node.targets:
+            self._discard_target(target)
+            self.visit(target)
+
+    def visit_AnnAssign(self, node: ast.AnnAssign) -> None:
+        self.visit(node.annotation)
+        if node.value is not None:
+            self.visit(node.value)
+            self._discard_target(node.target)
+        self.visit(node.target)
+
+    def visit_AugAssign(self, node: ast.AugAssign) -> None:
+        self.visit(node.value)
+        self._discard_target(node.target)
+        self.visit(node.target)
+
+    def visit_NamedExpr(self, node: ast.NamedExpr) -> None:
+        self.visit(node.value)
+        name = node.target.id
+        self._scope.discard(name)
+        if self._scope.kind == "comp":
+            for scope in reversed(self._scopes[:-1]):
+                if scope.kind != "comp":
+                    scope.discard(name)
+                    break
+        self.visit(node.target)
+
+    def _visit_for(self, node: ast.For | ast.AsyncFor) -> None:
+        self.visit(node.iter)
+        self._discard_target(node.target)
+        self.visit(node.target)
+        for stmt in node.body:
+            self.visit(stmt)
+        for stmt in node.orelse:
+            self.visit(stmt)
+
+    def visit_For(self, node: ast.For) -> None:
+        self._visit_for(node)
+
+    def visit_AsyncFor(self, node: ast.AsyncFor) -> None:
+        self._visit_for(node)
+
+    def _visit_with(self, node: ast.With | ast.AsyncWith) -> None:
+        for item in node.items:
+            self.visit(item.context_expr)
+            if item.optional_vars is not None:
+                self._discard_target(item.optional_vars)
+                self.visit(item.optional_vars)
+        for stmt in node.body:
+            self.visit(stmt)
+
+    def visit_With(self, node: ast.With) -> None:
+        self._visit_with(node)
+
+    def visit_AsyncWith(self, node: ast.AsyncWith) -> None:
+        self._visit_with(node)
+
+    def visit_ExceptHandler(self, node: ast.ExceptHandler) -> None:
+        if node.type is not None:
+            self.visit(node.type)
+        if node.name:
+            self._scope.discard(node.name)
+        for stmt in node.body:
+            self.visit(stmt)
+
+    def visit_Match(self, node: ast.Match) -> None:
+        self.visit(node.subject)
+        for case in node.cases:
+            names: set[str] = set()
+            _collect_pattern_names(case.pattern, names)
+            self._discard_names(names)
+            if case.guard is not None:
+                self.visit(case.guard)
+            for stmt in case.body:
+                self.visit(stmt)
+
+    def _visit_comp(
+        self,
+        node: ast.ListComp | ast.SetComp | ast.DictComp | ast.GeneratorExp,
+    ) -> None:
+        if node.generators:
+            self.visit(node.generators[0].iter)
+        self._push_scope(kind="comp")
+        try:
+            for idx, gen in enumerate(node.generators):
+                if idx > 0:
+                    self.visit(gen.iter)
+                self._discard_target(gen.target)
+                self.visit(gen.target)
+                for if_expr in gen.ifs:
+                    self.visit(if_expr)
+            if isinstance(node, ast.DictComp):
+                self.visit(node.key)
+                self.visit(node.value)
+            else:
+                self.visit(node.elt)
+        finally:
+            self._pop_scope()
+
+    def visit_ListComp(self, node: ast.ListComp) -> None:
+        self._visit_comp(node)
+
+    def visit_SetComp(self, node: ast.SetComp) -> None:
+        self._visit_comp(node)
+
+    def visit_DictComp(self, node: ast.DictComp) -> None:
+        self._visit_comp(node)
+
+    def visit_GeneratorExp(self, node: ast.GeneratorExp) -> None:
+        self._visit_comp(node)
 
     def visit_While(self, node: ast.While) -> None:
         prev_in_while = self._in_while
@@ -365,9 +629,16 @@ class _AsyncPitfallsVisitor(ast.NodeVisitor):
             for kw in node.keywords:
                 self.visit(kw.value)
 
+        # Defining a function or class binds its name in the enclosing scope.
+        self._scope.discard(node.name)
+
         prev_in_while = self._in_while
         self._in_while = False
-        self._push_scope()
+        if isinstance(node, ast.ClassDef):
+            self._push_scope(kind="class")
+        else:
+            self._push_scope(kind="func")
+            self._discard_names(_collect_function_local_bindings(node))
         try:
             for stmt in node.body:
                 self.visit(stmt)
@@ -392,9 +663,12 @@ class _AsyncPitfallsVisitor(ast.NodeVisitor):
                 self.visit(kw_default)
         prev_in_while = self._in_while
         self._in_while = False
+        self._push_scope(kind="func")
+        self._discard_names(_arg_names(node.args))
         try:
             self.visit(node.body)
         finally:
+            self._pop_scope()
             self._in_while = prev_in_while
 
     def visit_Expr(self, node: ast.Expr) -> None:
