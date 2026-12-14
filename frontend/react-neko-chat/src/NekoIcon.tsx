@@ -31,7 +31,13 @@ export type NekoIconName =
   | 'hoop'
   | 'palette'
   | 'link'
-  | 'star';
+  | 'star'
+  | 'gear'
+  | 'external'
+  | 'bolt'
+  | 'puzzle'
+  | 'sliders'
+  | 'search';
 
 function readIconPath(name: NekoIconName): string {
   if (typeof window === 'undefined') return '';

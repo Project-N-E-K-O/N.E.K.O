@@ -29,6 +29,8 @@ export type CompactToolPopoverSpec = {
   className?: string;
   titleAction?: ReactNode;
   autoFocus?: 'none' | 'first' | 'input';
+  /** Changes trigger desktop hit-region refresh without remounting or replaying enter animation. */
+  layoutVersion?: string;
   content: ReactNode;
 };
 
@@ -226,10 +228,14 @@ export function CompactToolPopover({
       ? (roomBelow >= panelHeight || roomBelow >= roomAbove ? 'below' : 'above')
       : (roomAbove >= panelHeight || roomAbove >= roomBelow ? 'above' : 'below');
 
+    const availableRoom = Math.max(150, Math.floor(side === 'below' ? roomBelow : roomAbove));
+    wrap.style.setProperty('--hang-pop-max-h', px(availableRoom));
+    const effectiveHeight = Math.min(panelHeight, availableRoom);
+
     let absTop = side === 'below'
       ? bottomEdgeAbs + POPOVER_GAP
-      : topEdgeAbs - POPOVER_GAP - panelHeight;
-    absTop = Math.max(bounds.top + 6, Math.min(bounds.bottom - 6 - panelHeight, absTop));
+      : topEdgeAbs - POPOVER_GAP - effectiveHeight;
+    absTop = Math.max(bounds.top + 6, Math.min(bounds.bottom - 6 - effectiveHeight, absTop));
 
     const anchorCenterAbs = origin.left + (effectiveAnchorSlot ? effectiveAnchorSlot.x : layout.width / 2);
     let absLeft = anchorCenterAbs - panelWidth / 2;
@@ -264,7 +270,8 @@ export function CompactToolPopover({
     wrap.style.top = px(absTop - origin.top);
   });
 
-  // 出现、切换、关闭、退场结束后都通知宿主重算桌面可点区域
+  // 出现、切换、关闭、退场结束后（以及同面板原地切换视图时）都通知宿主重算桌面可点区域
+  const layoutVersion = isOpen && spec ? (spec.layoutVersion ?? '') : '';
   useEffect(() => {
     const notify = () => window.dispatchEvent(new CustomEvent('neko:compact-interaction-geometry-refresh'));
     const frame = window.requestAnimationFrame(notify);
@@ -274,7 +281,7 @@ export function CompactToolPopover({
       window.cancelAnimationFrame(frame);
       window.clearTimeout(timer);
     };
-  }, [isOpen, mounted, openedId, layout.direction, layout.width, layout.box.top, layout.box.height]);
+  }, [isOpen, mounted, openedId, layoutVersion, layout.direction, layout.width, layout.box.top, layout.box.height]);
 
   if (!mounted || !rendered) return null;
 

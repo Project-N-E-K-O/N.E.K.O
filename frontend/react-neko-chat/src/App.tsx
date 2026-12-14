@@ -31,21 +31,37 @@ import NekoTooltipLayer from './NekoTooltipLayer';
 import AvatarToolVisuals from './avatar-tools/presentation';
 import { useAvatarToolRuntime } from './avatar-tools/runtime';
 import { useLocalAvatarToolCatalog } from './avatar-tools/useLocalAvatarToolCatalog';
-import CompactToolHangers, { type CompactToolbarEntry } from './CompactToolHangers';
+import CompactToolHangers, { type CompactToolbarEntry, type CompactToolbarHint } from './CompactToolHangers';
 import {
   PlayTogetherPopoverContent,
   WatchTogetherPopoverContent,
   type CompactToolPopoverSpec,
 } from './CompactToolPopover';
+import { CompactPluginMotif } from './CompactPluginMotif';
+import {
+  CompactPluginPopoverContent,
+  type CompactPluginPopoverView,
+} from './CompactPluginPopover';
 import { readCompactMotionMs } from './compactMotion';
 import { getCompactToolbarDepth, getCompactToolbarLayout, getCompactToolbarVisibleLimit, NO_TOOLBAR_INSETS } from './compactToolbarGeometry';
 import { useCompactToolbarInsets } from './useCompactToolbarInsets';
 import {
   COMPACT_TOOLBAR_MAX_ITEMS,
   DAILY_GUIDE_TOOLBAR_IDS,
+  isCompactPluginItemId,
+  makeCompactPluginItemId,
+  parseCompactPluginId,
+  readStoredCompactToolbarIds,
   resolveCompactToolbarGuide,
+  type CompactPluginToolbarItemId,
   type CompactToolbarItemId,
 } from './compactToolbarItems';
+import {
+  isPluginAttentionStatus,
+  isPluginRunningStatus,
+  resolveToolbarPluginAction,
+} from './compactToolbarPlugins';
+import { useCompactToolbarPlugins } from './useCompactToolbarPlugins';
 import { useCompactToolbar } from './useCompactToolbar';
 import { CompactYarnFold } from './compactYarnFold';
 import { NekoIcon, type NekoIconName } from './NekoIcon';
@@ -751,6 +767,7 @@ function CompactChatApp({
   onJukeboxClick,
   onMiniGameLaunch,
   onWatchTogetherLaunch,
+  onOpenPowerDetail,
   // Retained for host API compatibility; export lives outside the compact
   // surface now, so this handler is currently unused (the `_` prefix opts it
   // out of unused-var lint).
@@ -899,8 +916,15 @@ function CompactChatApp({
   const compactToolDrawerOpenRef = useRef(false);
   // 正在整理（增减、换位置）
   const [compactToolbarEditing, setCompactToolbarEditing] = useState(false);
-  const [compactToolPopoverId, setCompactToolPopoverId] = useState<'play' | 'watch' | null>(null);
+  const [compactToolPopoverId, setCompactToolPopoverId] = useState<'play' | 'watch' | CompactPluginToolbarItemId | null>(null);
+  const [compactPluginPopoverView, setCompactPluginPopoverView] = useState<CompactPluginPopoverView>('quick');
   const [compactToolPopoverFromKeyboard, setCompactToolPopoverFromKeyboard] = useState(false);
+  const [compactExternalHint, setCompactExternalHint] = useState<CompactToolbarHint | null>(null);
+  const compactExternalHintSeqRef = useRef(0);
+  const pushCompactExternalHint = useCallback((text: string, warn = false) => {
+    compactExternalHintSeqRef.current += 1;
+    setCompactExternalHint({ key: compactExternalHintSeqRef.current, text, warn });
+  }, []);
   const lastCompactToolDrawerToggleAtRef = useRef(0);
   // 挂着的按钮占了哪一块（开合、排数、往哪边）：选项跟着它让
   const [compactToolbarFootprint, setCompactToolbarFootprint] = useState('');
@@ -1113,6 +1137,21 @@ function CompactChatApp({
     ? getCompactToolbarVisibleLimit(compactSurfaceMeasuredWidth - compactToolbarInsets.left - compactToolbarInsets.right)
     : compactToolbarRoomyLimit;
   const compactToolbarTooNarrowForGuide = compactToolbarInsetLimit < DAILY_GUIDE_TOOLBAR_IDS.length;
+  const initialHasPinnedPlugins = useMemo(
+    () => (readStoredCompactToolbarIds()?.some(isCompactPluginItemId) ?? false),
+    [],
+  );
+  const compactToolbarPlugins = useCompactToolbarPlugins({
+    enabled: chatSurfaceMode !== 'full' && !catLocalTextOnly && !theaterPresentation.active,
+    drawerOpen: compactToolDrawerOpen,
+    editing: compactToolbarEditing,
+    hasPinnedPlugins: initialHasPinnedPlugins,
+    lanlanName: assistantName || undefined,
+  });
+  const availableToolbarPluginIds = useMemo(
+    () => compactToolbarPlugins.plugins.map(plugin => plugin.id),
+    [compactToolbarPlugins.plugins],
+  );
   const {
     ids: compactToolbarIds,
     candidateIds: compactToolbarCandidateIds,
@@ -1123,6 +1162,7 @@ function CompactChatApp({
     deleteLocalTool,
   } = useCompactToolbar({
     catalog: localAvatarToolCatalog,
+    pluginIds: availableToolbarPluginIds,
     translateEnabled,
     activeToolId: activeAvatarToolId,
     clearActiveTool: clearActiveAvatarToolSelection,
@@ -4874,6 +4914,78 @@ function CompactChatApp({
       });
     }
   };
+  const openCompactPluginPanel = useCallback((pluginId: string) => {
+    const ref = { page: 'plugin' as const, plugin: pluginId };
+    if (onOpenPowerDetail) {
+      onOpenPowerDetail(ref);
+    } else {
+      const hud = (window as unknown as {
+        AgentHUD?: { openPowerWindow?: (detailRef: typeof ref) => void };
+      }).AgentHUD;
+      hud?.openPowerWindow?.(ref);
+    }
+    setCompactToolPopoverId(null);
+  }, [onOpenPowerDetail]);
+
+  const openCompactPluginPopover = useCallback((
+    pluginId: string,
+    view: CompactPluginPopoverView,
+    fromKeyboard: boolean,
+  ) => {
+    const itemId = makeCompactPluginItemId(pluginId);
+    setCompactToolbarEditing(false);
+    setCompactToolPopoverFromKeyboard(fromKeyboard);
+    setCompactPluginPopoverView(view);
+    setCompactToolPopoverId(itemId);
+  }, []);
+
+  const handleCompactPluginRunAction = useCallback(async (
+    pluginId: string,
+    entryId: string,
+    options?: { openPopoverOnActionableError?: boolean },
+  ) => {
+    const { result, feedback } = await compactToolbarPlugins.runQuickAction(pluginId, entryId);
+    if (!result.ok && options?.openPopoverOnActionableError) {
+      if (
+        result.errorCode === 'nekopower_disabled'
+        || result.errorCode === 'plugin_not_running'
+        || result.errorCode === 'plugin_needs_attention'
+      ) {
+        openCompactPluginPopover(pluginId, 'quick', false);
+        return;
+      }
+    }
+    if (options?.openPopoverOnActionableError) {
+      pushCompactExternalHint(feedback.message, !result.ok);
+    }
+  }, [compactToolbarPlugins, openCompactPluginPopover, pushCompactExternalHint]);
+
+  const handleCompactPluginToggle = useCallback(async (
+    pluginId: string,
+    nextEnabled: boolean,
+    options?: { openPopoverOnActionableError?: boolean; pluginName?: string },
+  ) => {
+    const { result, feedback } = await compactToolbarPlugins.togglePlugin(pluginId, nextEnabled);
+    if (!result.ok && options?.openPopoverOnActionableError) {
+      if (
+        result.errorCode === 'nekopower_disabled'
+        || result.errorCode === 'plugin_needs_attention'
+      ) {
+        openCompactPluginPopover(pluginId, 'quick', false);
+        return;
+      }
+    }
+    if (options?.openPopoverOnActionableError) {
+      const name = options.pluginName || pluginId;
+      const text = result.ok
+        ? (result.enabled
+          ? i18n('chat.toolbarPluginStartedNamed', '{{name}} started', { name })
+          : i18n('chat.toolbarPluginStoppedNamed', '{{name}} stopped', { name }))
+        : feedback.message;
+      pushCompactExternalHint(text, !result.ok);
+    }
+  }, [compactToolbarPlugins, openCompactPluginPopover, pushCompactExternalHint]);
+
   const compactToolbarEntryList: CompactToolbarEntry[] = [
     {
       id: 'screenshot',
@@ -4977,6 +5089,69 @@ function CompactChatApp({
         disabled: composerDisabled,
         // 点一下拿起、再点放下；拿着一样时点另一样就是换
         onActivate: event => selectAvatarTool(item, event),
+      };
+    }),
+    ...compactToolbarPlugins.plugins.map((plugin): CompactToolbarEntry => {
+      const itemId = makeCompactPluginItemId(plugin.id);
+      const override = compactToolbarPlugins.overrides[plugin.id];
+      const resolved = resolveToolbarPluginAction(plugin, override);
+      const running = isPluginRunningStatus(plugin.status);
+      const attention = isPluginAttentionStatus(plugin.status);
+      const busy = compactToolbarPlugins.busyPlugins.has(plugin.id)
+        || plugin.quick_actions.some(qa => compactToolbarPlugins.busyEntries.has(`${plugin.id}:${qa.id}`));
+      return {
+        id: itemId,
+        customArt: <CompactPluginMotif pluginId={plugin.id} motifId={plugin.toolbar?.motif} />,
+        label: plugin.name,
+        ariaLabel: plugin.name,
+        isProp: false,
+        isPlugin: true,
+        pressed: resolved.kind === 'toggle' ? running : undefined,
+        hasPopup: resolved.kind === 'quick_actions',
+        busy,
+        attention,
+        searchText: `${plugin.id} ${plugin.short_description} ${plugin.description}`,
+        disabled: composerDisabled || compactToolbarGuideActive,
+        onActivate: (event) => {
+          if (composerDisabled || compactToolbarGuideActive) return;
+          if (resolved.kind === 'quick_actions') {
+            setCompactToolbarEditing(false);
+            setCompactToolPopoverFromKeyboard(event.detail === 0);
+            if (compactToolPopoverId === itemId && compactPluginPopoverView === 'quick') {
+              setCompactToolPopoverId(null);
+            } else {
+              setCompactPluginPopoverView('quick');
+              setCompactToolPopoverId(itemId);
+            }
+            return;
+          }
+          if (resolved.kind === 'panel') {
+            openCompactPluginPanel(plugin.id);
+            return;
+          }
+          if (resolved.kind === 'entry') {
+            setCompactToolPopoverId(null);
+            void handleCompactPluginRunAction(plugin.id, resolved.entry.id, {
+              openPopoverOnActionableError: true,
+            });
+            return;
+          }
+          // toggle
+          setCompactToolPopoverId(null);
+          void handleCompactPluginToggle(plugin.id, !running, {
+            openPopoverOnActionableError: true,
+            pluginName: plugin.name,
+          });
+        },
+        onContextMenu: (event) => {
+          if (composerDisabled || compactToolbarGuideActive) return;
+          event.preventDefault();
+          openCompactPluginPopover(plugin.id, 'mode', false);
+        },
+        onConfigureMode: () => {
+          if (composerDisabled || compactToolbarGuideActive) return;
+          openCompactPluginPopover(plugin.id, 'mode', false);
+        },
       };
     }),
   ];
@@ -5270,6 +5445,84 @@ function CompactChatApp({
       ),
       content: <WatchTogetherPopoverContent onLaunch={handleCompactWatchTogetherLaunch} />,
     };
+  } else if (compactToolPopoverVisible && compactToolPopoverId && isCompactPluginItemId(compactToolPopoverId)) {
+    const pluginId = parseCompactPluginId(compactToolPopoverId);
+    const plugin = pluginId ? compactToolbarPlugins.pluginsById.get(pluginId) : undefined;
+    if (plugin) {
+      const override = compactToolbarPlugins.overrides[plugin.id];
+      const feedback = compactToolbarPlugins.feedbackByPlugin[plugin.id] ?? null;
+      const hasCustomOverride = Boolean(override && override.mode !== 'auto');
+      const toggling = compactToolbarPlugins.busyPlugins.has(plugin.id);
+      compactToolPopoverSpec = {
+        id: compactToolPopoverId,
+        title: plugin.name,
+        ariaLabel: plugin.name,
+        className: 'compact-tool-pop--plugin',
+        autoFocus: compactToolPopoverFromKeyboard ? 'first' : 'none',
+        layoutVersion: [
+          compactPluginPopoverView,
+          feedback?.timestamp ?? 0,
+          feedback?.code ?? '',
+          override?.mode ?? 'auto',
+          override?.entryId ?? '',
+          plugin.status,
+          compactToolbarPlugins.nekopowerEnabled ? '1' : '0',
+        ].join(':'),
+        titleAction: (
+          <div className="compact-plugin-pop-head-actions">
+            {hasCustomOverride ? (
+              <span className="compact-plugin-mode-chip is-user">
+                {i18n('chat.toolbarPluginModeCustomBadge', 'Custom')}
+              </span>
+            ) : null}
+            {compactPluginPopoverView === 'mode' ? (
+              <button
+                type="button"
+                className="compact-plugin-pop-icon-btn"
+                data-plugin-popover-action="back-quick"
+                aria-label={i18n('chat.toolbarPluginBackToQuick', 'Back to quick actions')}
+                onClick={() => setCompactPluginPopoverView('quick')}
+              >
+                <NekoIcon name="chev-left" />
+              </button>
+            ) : (
+              <button
+                type="button"
+                className="compact-plugin-pop-icon-btn"
+                data-plugin-popover-action="open-mode"
+                aria-label={i18n('chat.toolbarPluginConfigureMode', 'Configure {{name}} click action', { name: plugin.name })}
+                onClick={() => setCompactPluginPopoverView('mode')}
+              >
+                <NekoIcon name="gear" />
+              </button>
+            )}
+          </div>
+        ),
+        content: (
+          <CompactPluginPopoverContent
+            plugin={plugin}
+            view={compactPluginPopoverView}
+            nekopowerEnabled={compactToolbarPlugins.nekopowerEnabled}
+            override={override}
+            toggling={toggling}
+            enablingNekoPower={compactToolbarPlugins.enablingNekoPower}
+            busyEntries={compactToolbarPlugins.busyEntries}
+            feedback={feedback}
+            onRunQuickAction={(id, entryId) => {
+              void handleCompactPluginRunAction(id, entryId);
+            }}
+            onTogglePlugin={(id, nextEnabled) => {
+              void handleCompactPluginToggle(id, nextEnabled);
+            }}
+            onOpenPanel={openCompactPluginPanel}
+            onEnableNekoPower={() => {
+              void compactToolbarPlugins.enableNekoPower();
+            }}
+            onSelectOverride={compactToolbarPlugins.setOverride}
+          />
+        ),
+      };
+    }
   }
 
   const compactToolHangersNode = isCompactSurface && !catLocalTextOnly && !theaterActive ? (
@@ -5288,6 +5541,7 @@ function CompactChatApp({
       onEditingChange={handleCompactToolbarEditingChange}
       popover={compactToolPopoverSpec}
       onPopoverClose={() => setCompactToolPopoverId(null)}
+      externalHint={compactExternalHint}
       onManageProps={(rect) => {
         setAvatarToolManagerAnchorRect({
           left: rect.left,

@@ -1,0 +1,327 @@
+import { useRef, useState } from 'react';
+import { fireEvent, render, screen } from '@testing-library/react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { CompactPluginMotif } from './CompactPluginMotif';
+import { CompactPluginPopoverContent, type CompactPluginPopoverView } from './CompactPluginPopover';
+import CompactToolHangers, { type CompactToolbarEntry } from './CompactToolHangers';
+import { CompactToolPopover, type CompactToolPopoverSpec } from './CompactToolPopover';
+import { getCompactToolbarLayout, getCompactToolbarVisibleLimit } from './compactToolbarGeometry';
+import type { CompactToolbarItemId } from './compactToolbarItems';
+import type { ToolbarPluginOverride, ToolbarPluginSummary } from './compactToolbarPlugins';
+
+const LIFEKIT: ToolbarPluginSummary = {
+  id: 'lifekit',
+  name: 'LifeKit',
+  description: 'Daily utilities',
+  short_description: 'Utilities',
+  status: 'running',
+  has_panel: true,
+  in_development: false,
+  toolbar: null,
+  quick_actions: [
+    { id: 'weather', name: 'Weather', description: 'Check weather', priority: 10 },
+    { id: 'pomodoro', name: 'Pomodoro', description: 'Start focus timer', priority: 5 },
+  ],
+};
+
+beforeEach(() => {
+  vi.stubGlobal('DOMRect', globalThis.DOMRect ?? class {
+    x: number; y: number; width: number; height: number;
+    constructor(x = 0, y = 0, width = 0, height = 0) { this.x = x; this.y = y; this.width = width; this.height = height; }
+    get left() { return this.x; }
+    get top() { return this.y; }
+    get right() { return this.x + this.width; }
+    get bottom() { return this.y + this.height; }
+    toJSON() { return {}; }
+  });
+});
+
+afterEach(() => {
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+});
+
+describe('CompactPluginMotif', () => {
+  it('renders dual-theme SVG layers from the shared 30-motif catalog with unique mask IDs', () => {
+    const { container } = render(
+      <div>
+        <CompactPluginMotif pluginId="lifekit" />
+        <CompactPluginMotif pluginId="memo_reminder" />
+        <CompactPluginMotif pluginId="web_search" />
+        <CompactPluginMotif pluginId="mcp_adapter" />
+        <CompactPluginMotif pluginId="lifekit" />
+      </div>,
+    );
+    const motifs = Array.from(container.querySelectorAll<HTMLElement>('.compact-plugin-motif'));
+    expect(motifs.map(el => el.dataset.motifId)).toEqual([
+      'sunny-umbrella',
+      'cat-alarm',
+      'star-loupe',
+      'orbit-bridge',
+      'sunny-umbrella',
+    ]);
+    // Every motif renders both day (140x120) and night (122x104) SVGs
+    for (const motif of motifs) {
+      expect(motif.querySelector('svg.compact-plugin-motif__layer--day')?.getAttribute('viewBox')).toBe('0 0 140 120');
+      expect(motif.querySelector('svg.compact-plugin-motif__layer--night')?.getAttribute('viewBox')).toBe('0 0 122 104');
+    }
+    // Duplicate sibling motifs must never collide on SVG <mask id>
+    const maskIds = Array.from(container.querySelectorAll('mask')).map(node => node.id);
+    expect(new Set(maskIds).size).toBe(maskIds.length);
+  });
+
+  it('supports explicit motif override from [plugin.toolbar].motif', () => {
+    const { container } = render(<CompactPluginMotif pluginId="custom_plugin" motifId="sakura-blossom" />);
+    expect(container.querySelector('.compact-plugin-motif')).toHaveAttribute('data-motif-id', 'sakura-blossom');
+  });
+});
+
+describe('CompactPluginPopoverContent inside CompactToolPopover (zero-jump updates)', () => {
+  it('keeps the exact same popover DOM node when switching between quick and mode views', () => {
+    const ran: Array<[string, string]> = [];
+    const toggled: Array<[string, boolean]> = [];
+    const opened: string[] = [];
+
+    function Host() {
+      const rootRef = useRef<HTMLDivElement | null>(null);
+      const anchorRef = useRef<HTMLButtonElement | null>(null);
+      const [view, setView] = useState<CompactPluginPopoverView>('quick');
+      const [override, setOverride] = useState<ToolbarPluginOverride | null>(null);
+      const layout = getCompactToolbarLayout({ width: 430, count: 6, direction: 'down', glassEdge: 0 });
+      const spec: CompactToolPopoverSpec = {
+        id: 'plugin:lifekit',
+        title: LIFEKIT.name,
+        ariaLabel: LIFEKIT.name,
+        className: 'compact-tool-pop--plugin',
+        autoFocus: 'none',
+        layoutVersion: `${view}:${override?.mode ?? 'auto'}`,
+        titleAction: (
+          <button
+            type="button"
+            data-testid="switch-view"
+            onClick={() => setView(current => (current === 'quick' ? 'mode' : 'quick'))}
+          >
+            switch
+          </button>
+        ),
+        content: (
+          <CompactPluginPopoverContent
+            plugin={LIFEKIT}
+            view={view}
+            nekopowerEnabled
+            override={override}
+            toggling={false}
+            enablingNekoPower={false}
+            busyEntries={new Set()}
+            feedback={null}
+            onRunQuickAction={(id, entryId) => ran.push([id, entryId])}
+            onTogglePlugin={(id, enabled) => toggled.push([id, enabled])}
+            onOpenPanel={id => opened.push(id)}
+            onEnableNekoPower={() => {}}
+            onSelectOverride={(_id, next) => setOverride(next)}
+          />
+        ),
+      };
+      return (
+        <div ref={rootRef} className="compact-tool-hang">
+          <button ref={anchorRef} type="button">orb</button>
+          <CompactToolPopover
+            open
+            spec={spec}
+            anchorSlot={layout.slots[0] ?? null}
+            layout={layout}
+            glassTop={-54}
+            rootRef={rootRef}
+            anchorElement={anchorRef.current}
+            onClose={() => {}}
+          />
+        </div>
+      );
+    }
+
+    const { container } = render(<Host />);
+    const dialogBefore = screen.getByRole('dialog', { name: 'LifeKit' });
+    const bodyBefore = container.querySelector('.compact-tool-pop-body');
+
+    // Click a quick action and toggle switch in place
+    fireEvent.click(container.querySelector('[data-plugin-qa-id="weather"]')!);
+    expect(ran).toEqual([['lifekit', 'weather']]);
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Toggle LifeKit' }));
+    expect(toggled).toEqual([['lifekit', false]]);
+
+    // Switch to mode view in place: dialog and body nodes MUST remain identical (no animation replay)
+    fireEvent.click(screen.getByTestId('switch-view'));
+    expect(screen.getByRole('dialog', { name: 'LifeKit' })).toBe(dialogBefore);
+    expect(container.querySelector('.compact-tool-pop-body')).toBe(bodyBefore);
+    expect(container.querySelector('[data-plugin-popover-view="mode"]')).toBeInTheDocument();
+
+    // Select single-entry mode and pick sub-entry chip in place
+    fireEvent.click(container.querySelector('[data-plugin-mode="entry"]')!);
+    const pomodoroChip = container.querySelector('[data-plugin-sub-entry="pomodoro"]')!;
+    fireEvent.click(pomodoroChip);
+    expect(pomodoroChip).toHaveAttribute('aria-pressed', 'true');
+    expect(screen.getByRole('dialog', { name: 'LifeKit' })).toBe(dialogBefore);
+
+    // Open full panel CTA works
+    fireEvent.click(container.querySelector('[data-plugin-popover-action="open-panel"]')!);
+    expect(opened).toEqual(['lifekit']);
+  });
+
+  it('shows actionable CTAs for nekopower_disabled and plugin_not_running', () => {
+    const onEnable = vi.fn();
+    const onToggle = vi.fn();
+
+    const { rerender, container } = render(
+      <CompactPluginPopoverContent
+        plugin={LIFEKIT}
+        view="quick"
+        nekopowerEnabled={false}
+        toggling={false}
+        enablingNekoPower={false}
+        busyEntries={new Set()}
+        feedback={{ tone: 'warn', code: 'nekopower_disabled', message: 'NekoPower is turned off', timestamp: 1 }}
+        onRunQuickAction={() => {}}
+        onTogglePlugin={onToggle}
+        onOpenPanel={() => {}}
+        onEnableNekoPower={onEnable}
+        onSelectOverride={() => {}}
+      />,
+    );
+
+    const enableBtn = container.querySelector('[data-plugin-popover-action="enable-nekopower"]')!;
+    fireEvent.click(enableBtn);
+    expect(onEnable).toHaveBeenCalledTimes(1);
+
+    rerender(
+      <CompactPluginPopoverContent
+        plugin={{ ...LIFEKIT, status: 'stopped' }}
+        view="quick"
+        nekopowerEnabled
+        toggling={false}
+        enablingNekoPower={false}
+        busyEntries={new Set()}
+        feedback={{ tone: 'warn', code: 'plugin_not_running', message: 'This plugin is currently stopped', timestamp: 2 }}
+        onRunQuickAction={() => {}}
+        onTogglePlugin={onToggle}
+        onOpenPanel={() => {}}
+        onEnableNekoPower={onEnable}
+        onSelectOverride={() => {}}
+      />,
+    );
+    const startBtn = container.querySelector('[data-plugin-popover-action="start-plugin"]')!;
+    fireEvent.click(startBtn);
+    expect(onToggle).toHaveBeenCalledWith('lifekit', true);
+  });
+});
+
+describe('CompactToolHangers plugin integration', () => {
+  it('supports plugin orb right-click, arrange-mode gear badge, and candidate tray search', () => {
+    const onContext = vi.fn();
+    const onConfigure = vi.fn();
+    const ids: CompactToolbarItemId[] = ['screenshot', 'plugin:lifekit'];
+    const candidates: CompactToolbarItemId[] = ['import', 'plugin:web_search', 'plugin:mcp_adapter'];
+
+    const entries = new Map<CompactToolbarItemId, CompactToolbarEntry>([
+      ['screenshot', {
+        id: 'screenshot', icon: 'screenshot', label: 'Screenshot', ariaLabel: 'Screenshot', isProp: false, onActivate: () => {},
+      }],
+      ['import', {
+        id: 'import', icon: 'image-add', label: 'Image', ariaLabel: 'Image', isProp: false, onActivate: () => {},
+      }],
+      ['plugin:lifekit', {
+        id: 'plugin:lifekit',
+        customArt: <CompactPluginMotif pluginId="lifekit" />,
+        label: 'LifeKit',
+        ariaLabel: 'LifeKit',
+        isProp: false,
+        isPlugin: true,
+        onActivate: () => {},
+        onContextMenu: onContext,
+        onConfigureMode: onConfigure,
+      }],
+      ['plugin:web_search', {
+        id: 'plugin:web_search',
+        customArt: <CompactPluginMotif pluginId="web_search" />,
+        label: 'Web Search',
+        ariaLabel: 'Web Search',
+        isProp: false,
+        isPlugin: true,
+        searchText: 'web_search search internet',
+        onActivate: () => {},
+      }],
+      ['plugin:mcp_adapter', {
+        id: 'plugin:mcp_adapter',
+        customArt: <CompactPluginMotif pluginId="mcp_adapter" />,
+        label: 'MCP Adapter',
+        ariaLabel: 'MCP Adapter',
+        isProp: false,
+        isPlugin: true,
+        searchText: 'mcp_adapter tools',
+        onActivate: () => {},
+      }],
+    ]);
+
+    const layout = getCompactToolbarLayout({
+      width: 430,
+      count: Math.min(ids.length, getCompactToolbarVisibleLimit(430)),
+      direction: 'down',
+      glassEdge: 0,
+    });
+
+    const { rerender, container } = render(
+      <CompactToolHangers
+        open
+        layout={layout}
+        glassTop={-54}
+        entries={entries}
+        ids={ids}
+        candidates={candidates}
+        heldId={null}
+        editing={false}
+        editable
+        focusFirstOnOpen={() => false}
+        onIdsChange={() => {}}
+        onEditingChange={() => {}}
+        onManageProps={() => {}}
+      />,
+    );
+
+    // Right-click plugin orb triggers mode configuration callback
+    const lifekitOrb = container.querySelector('[data-compact-tool-id="plugin:lifekit"]')!;
+    fireEvent.contextMenu(lifekitOrb);
+    expect(onContext).toHaveBeenCalledTimes(1);
+
+    // Arrange mode shows plugin gear badge and candidate tray search + Plugins section
+    rerender(
+      <CompactToolHangers
+        open
+        layout={layout}
+        glassTop={-54}
+        entries={entries}
+        ids={ids}
+        candidates={candidates}
+        heldId={null}
+        editing
+        editable
+        focusFirstOnOpen={() => false}
+        onIdsChange={() => {}}
+        onEditingChange={() => {}}
+        onManageProps={() => {}}
+      />,
+    );
+    const gearBtn = container.querySelector('.compact-tool-orb-gear')!;
+    expect(gearBtn).toHaveAttribute('data-compact-hit-region', 'true');
+    fireEvent.click(gearBtn);
+    expect(onConfigure).toHaveBeenCalledTimes(1);
+
+    // Search filters candidates cleanly
+    const searchInput = screen.getByPlaceholderText('Search tools or plugins');
+    expect(container.querySelector('[data-tray-id="plugin:web_search"]')).toBeInTheDocument();
+    expect(container.querySelector('[data-tray-id="plugin:mcp_adapter"]')).toBeInTheDocument();
+
+    fireEvent.change(searchInput, { target: { value: 'mcp' } });
+    expect(container.querySelector('[data-tray-id="plugin:mcp_adapter"]')).toBeInTheDocument();
+    expect(container.querySelector('[data-tray-id="plugin:web_search"]')).toBeNull();
+    expect(container.querySelector('[data-tray-id="import"]')).toBeNull();
+  });
+});
