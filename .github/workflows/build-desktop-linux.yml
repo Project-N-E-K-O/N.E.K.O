@@ -203,9 +203,7 @@ jobs:
           sudo apt-get install -y --no-install-recommends \
             build-essential \
             pkg-config \
-            portaudio19-dev \
-            patchelf \
-            ccache
+            patchelf
 
       # --- Prepare local embedding model assets ---
       # Mirrors the upstream Hugging Face repo at a pinned revision into the
@@ -388,6 +386,9 @@ jobs:
           # Plugin & CI flags
           NUITKA_OPTS="$NUITKA_OPTS --enable-plugin=dill-compat"
           NUITKA_OPTS="$NUITKA_OPTS --assume-yes-for-downloads"
+          # Ephemeral CI runners start with an empty compiler cache (0/9000+ hits);
+          # keep in step with build-desktop.yml.
+          NUITKA_OPTS="$NUITKA_OPTS --disable-cache=ccache"
 
           # Steam files (include if present in repo).
           # PR #1264 moved native libs into steamworks/; runtime still loads them

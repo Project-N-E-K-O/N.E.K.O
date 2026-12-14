@@ -136,6 +136,7 @@ from .persona_payload import (  # noqa: F401
     _unique_ai_context_field_name,
     ai_context_field_fingerprints,
     ensure_default_yui_voice_for_free_api,
+    is_default_free_voice_id,
     strip_generated_persona_selection_prompt,
 )
 from .characters import CharactersMixin

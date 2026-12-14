@@ -316,6 +316,9 @@ function _releaseNekoIdleCat1PlaygroundDropLifecycle(button, reason, options = {
     }
     state.released = true;
     state.releaseReason = reason || 'unknown';
+    if (_getNekoIdleCat1ActiveVisualActionProfile(button)?.interaction) {
+        _cancelNekoIdleCat1VisualAction(button, { restoreArt: false, reason: 'playground-release' });
+    }
     _clearNekoIdleCat1PlaygroundInteraction(state);
     state.entryFall = false;
     _dispatchNekoIdleCat1PlaygroundCatDragFact(button, 'return-ball-drag-cancel', null, { restoreArt: false });
@@ -893,7 +896,10 @@ function _syncNekoIdleCat1PlaygroundCatVisibleInsets(body, button = null) {
     const visual = button.__nekoIdleCat1VisualActionState;
     const source = (visual?.active && visual.geometryAssetUrl) ||
         art.__nekoIdleGifPlaybackBaseSrc || art.getAttribute('src');
-    const ratios = registry.getAppearanceVisibleInsets(source, {
+    // Hover is anchored by the displayed image, just like a normal wag.
+    const geometrySrc = art.__nekoIdleHoverSrc === source ? source :
+        registry.getStatePoseBaseUrl?.(source) || source;
+    const ratios = registry.getAppearanceVisibleInsets(geometrySrc, {
         facingRight: button.classList.contains('is-cat1-facing-right')
     });
     if (!ratios || ratios === body.visibleInsetRatios) return;

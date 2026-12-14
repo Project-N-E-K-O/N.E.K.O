@@ -864,6 +864,77 @@ body.neko-game-active [id$="-lock-icon"] {
     isolation: isolate;
 }
 
+.neko-idle-return-hit-area {
+    display: none;
+}
+
+.neko-idle-return-button-container[data-neko-cat-art-mask][data-neko-goodbye-idle-appearance="cat"],
+.neko-idle-return-button-container[data-neko-cat-art-mask][data-neko-goodbye-idle-appearance="cat"] > .neko-idle-return-btn {
+    pointer-events: none !important;
+}
+
+.neko-idle-return-button-container[data-neko-cat-art-input][data-neko-goodbye-idle-appearance="cat"][data-neko-return-visible="true"]:not([data-neko-model-cat-transitioning], .is-cat1-compact-mirror-active) .neko-idle-return-hit-area {
+    display: block;
+    position: absolute;
+    inset: 0;
+    pointer-events: none;
+}
+
+.neko-cat-art-frame,
+.neko-cat-art-frame > :is(canvas, svg) {
+    position: absolute;
+    pointer-events: none;
+}
+
+.neko-cat-art-frame path {
+    fill: transparent;
+    pointer-events: none;
+}
+
+[data-neko-cat-art-mask] .neko-cat-art-frame path {
+    pointer-events: visibleFill;
+}
+
+.neko-idle-return-hit-area[data-neko-cat-hover-required]:not([data-neko-cat-hover-ready]) .neko-cat-art-frame path {
+    pointer-events: none;
+}
+
+.neko-idle-return-button-container:not([data-edge-peek-locked]) .neko-idle-return-hit-area[data-neko-cat-hover-ready],
+.neko-idle-return-hit-area[data-neko-cat-edge-entry-ready][data-neko-cat-hover-ready] {
+    cursor: grab;
+}
+
+.neko-idle-return-button-container:is([data-dragging="pending"], [data-dragging="true"]) .neko-idle-return-hit-area[data-neko-cat-hover-ready] {
+    cursor: grabbing;
+}
+
+.neko-cat-edge-lift {
+    position: absolute;
+    z-index: 0;
+    pointer-events: none;
+}
+
+.neko-idle-return-button-container[data-neko-cat-lifting] > .neko-cat-edge-lift {
+    z-index: 4;
+}
+
+.neko-idle-return-button-container[data-neko-cat-lifting] > .neko-idle-return-btn {
+    opacity: 0;
+    pointer-events: none;
+}
+
+.neko-idle-return-button-container[data-neko-cat-lifting] .neko-idle-return-art {
+    transition-property: opacity, filter !important;
+}
+
+.neko-idle-return-button-container[data-neko-cat-lifting] .neko-cat-art-frame path {
+    pointer-events: none;
+}
+
+.neko-idle-return-art[data-neko-cat-frame-rendered] {
+    clip-path: inset(100%);
+}
+
 .neko-idle-return-art {
     --neko-idle-return-facing-transform: scaleX(1);
     --neko-idle-return-edge-transform: rotate(0deg);
@@ -1179,6 +1250,7 @@ body.neko-game-active [id$="-lock-icon"] {
 .neko-idle-return-btn[data-neko-idle-tier="none"] .neko-idle-thought-bubble,
 .neko-idle-return-btn.is-drag-action-pending .neko-idle-thought-bubble,
 .neko-idle-return-btn.is-drag-action .neko-idle-thought-bubble,
+.neko-idle-return-button-container[data-neko-cat-lifting] .neko-idle-thought-bubble,
 .neko-idle-return-btn.is-cat1-walking .neko-idle-thought-bubble,
 .neko-idle-return-btn.is-cat1-desktop-window-top-edge-walking .neko-idle-thought-bubble,
 .neko-idle-return-btn.is-cat1-desktop-window-edge-peek-walking .neko-idle-thought-bubble,
@@ -1676,6 +1748,12 @@ body.react-chat-adapter-active #chat-container {
     inset: 0;
     z-index: 100000;
     pointer-events: none;
+}
+
+/* 她的面板、喵宇宙、触摸配置开着时，聊天条让到它们下面：它停在底边，面板最下面几项会被压住点不到。
+   面板开着的标记是圆钮栏自己写的（data-nk-open），收起就恢复 */
+body:has([id$="-floating-buttons"][data-nk-open], > .touch-config-overlay) > :is(#react-chat-window-overlay, .compact-chat-choice-anchor, .compact-chat-visit-anchor) {
+    z-index: 9990;
 }
 
 #react-chat-window-overlay[hidden] {

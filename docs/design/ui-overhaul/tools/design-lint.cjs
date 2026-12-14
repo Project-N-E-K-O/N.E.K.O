@@ -61,9 +61,19 @@ const PAGE_CSS = [
   'static/css/live2d_parameter_editor.css',
   'static/css/character_card_manager.css',
   'static/css/character_personality_onboarding.css',
+  'static/css/api_key_settings.css',
+  'static/css/memory_browser.css',
+  'static/css/memory_browser_imprint.css',
+  'static/css/memory_browser_profile.css',
+  'static/css/memory_browser_recent.css',
+  'static/css/memory_browser_history.css',
+  'static/css/memory_browser_sheet.css',
+  'static/css/memory_browser_panels.css',
+  'static/game/games/watch-together/watch-together.css',
 ].map((f) => path.join(ROOT, f));
-// 设置窗口的分区分在三个文件里：她的设置在 avatar-ui-menu.js，「桌面」「关于」在 -app.js，「快捷键」在 -hotkeys.js
-const MENU_JS = ['static/avatar/avatar-ui-menu.js', 'static/avatar/avatar-ui-menu-app.js', 'static/avatar/avatar-ui-menu-hotkeys.js'];
+// 设置窗口的分区分在三个文件里：她的设置在 avatar-ui-menu.js，「桌面」「关于」在 -app.js，「快捷键」在 -hotkeys.js；
+// 快捷面板里「喵能力」那一行在 -power.js
+const MENU_JS = ['static/avatar/avatar-ui-menu.js', 'static/avatar/avatar-ui-menu-app.js', 'static/avatar/avatar-ui-menu-power.js', 'static/avatar/avatar-ui-menu-hotkeys.js'];
 const NEW_UI_JS = ['static/neko-ui.js', ...MENU_JS, 'static/app/app-settings-window.js', 'static/avatar/avatar-ui-icons.js', 'static/agent-hud/agent-hud-view.js'].map((f) => path.join(ROOT, f));
 // 原来美术画的图标上的颜色（static/icons/*_on.png、locked_icon.png），也算色板
 const BRAND_ART = ['#4bd4ff', '#3fc0ff', '#48b6fd'];

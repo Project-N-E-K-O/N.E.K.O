@@ -675,6 +675,8 @@
                 },
                 {
                     element: '#api-key-settings-btn',
+                    // 按钮收在折叠的「描述」里：讲到它时先展开，讲完还原
+                    onHighlighted: () => this.openCharaGuideNote(),
                     popover: {
                         title: this.t('tutorial.chara_manager.step5.title', 'API Key 设置'),
                         description: this.t('tutorial.chara_manager.step5.desc', '点击这里配置 AI 服务的 API Key。这是猫娘能够进行对话的必要配置。')
@@ -857,6 +859,18 @@
             this.setMemoryBrowserRolePanelOpen(state.roleOpen);
         }
 
+        openCharaGuideNote() {
+            const note = document.querySelector('.sidebar-guide-note');
+            if (!note || note.open) return;
+            note.open = true;
+            this._charaGuideNoteOpened = note;
+        }
+
+        restoreCharaGuideNote() {
+            if (this._charaGuideNoteOpened) this._charaGuideNoteOpened.open = false;
+            this._charaGuideNoteOpened = null;
+        }
+
         captureModelManagerTutorialUiState() {
             if (this.currentPage !== 'model_manager' || this._modelManagerTutorialUiState) return;
             const disclosure = document.getElementById('persistent-disclosure');
@@ -949,6 +963,7 @@
                 console.warn('[PageTutorial] no valid tutorial steps:', this.currentPage);
                 this.restoreMemoryBrowserTutorialUiState();
                 this.restoreModelManagerTutorialUiState();
+                this.restoreCharaGuideNote();
                 return false;
             }
 
@@ -957,6 +972,7 @@
                 console.warn('[PageTutorial] driver missing');
                 this.restoreMemoryBrowserTutorialUiState();
                 this.restoreModelManagerTutorialUiState();
+                this.restoreCharaGuideNote();
                 return false;
             }
 
@@ -1215,6 +1231,7 @@
             this.restoreEmotionPicker();
             this.restoreMemoryBrowserTutorialUiState();
             this.restoreModelManagerTutorialUiState();
+            this.restoreCharaGuideNote();
 
             this.isTutorialRunning = false;
             this.driver = null;

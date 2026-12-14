@@ -178,7 +178,14 @@ const OIIA_CASE = Object.freeze({
   url: 'oiia.webp?v=1', duration: 1960, layout: 'normal',
   started: 'cat1-oiia-action', finished: 'cat1-oiia-action-finished',
 });
-const ALL_CASES = Object.freeze({ ...CASES, oiia: OIIA_CASE, ...SLEEP_CASES });
+// The harassment hiss carries its own voice cue, so like OIIA it is kept out
+// of the silent CASES table and exercised by dedicated tests below.
+const HISS_CASE = Object.freeze({
+  capability: 'cat1_hiss', slot: 'action.cat1.hiss', requestApi: 'requestCat1Hiss',
+  url: 'hiss.webp?v=1', duration: 6750, layout: 'normal',
+  started: 'cat1-hiss-action', finished: 'cat1-hiss-action-finished',
+});
+const ALL_CASES = Object.freeze({ ...CASES, oiia: OIIA_CASE, hiss: HISS_CASE, ...SLEEP_CASES });
 
 function between(source, startMarker, endMarker, label) {
   const start = source.indexOf(startMarker);
@@ -570,6 +577,102 @@ test('an already-failed OIIA image rejects the request before reporting a termin
   assert.equal(h.art.src, 'idle.gif?v=1');
   assert.equal(h.timers.filter((timer) => !timer.cleared).length, 0);
   assert.equal(h.terminals.length, 0);
+});
+
+function hissHarness() {
+  const h = harness();
+  const prepared = [];
+  const played = [];
+  const stopped = [];
+  let audioEnabled = true;
+  h.context._getNekoCatVoiceUrl = (slot) => slot === 'cat1.hiss' ? 'hiss.mp3' : '';
+  h.context.isNekoIdleCatAudioEnabled = () => audioEnabled;
+  h.context._prepareNekoIdleSound = (state, src, volume) => {
+    const audio = { src, volume };
+    prepared.push(audio);
+    state.audio = audio;
+    return audio;
+  };
+  h.context._startNekoIdleSound = (_state, audio) => played.push(audio);
+  h.context._stopNekoIdleSoundAudio = (state) => {
+    stopped.push(state.audio);
+    state.audio = null;
+  };
+  return Object.assign(h, {
+    prepared, played, stopped,
+    setAudioEnabled(value) { audioEnabled = value; },
+  });
+}
+
+test('harassment hiss plays its registry art once with the hiss voice without overriding emotion', async () => {
+  const h = hissHarness();
+  assert.equal(h.context._playNekoIdleCat1VisualAction(h.button, 'hiss', {
+    onTerminal: (result) => h.terminals.push(result),
+  }), true);
+  assert.equal(h.art.src, HISS_CASE.url, 'the slot URL comes from the registry profile');
+  assert.equal(h.attributes.get('data-neko-cat1-visual-action'), 'hiss');
+  h.art.dispatch('load');
+  await flush();
+  const cue = h.timers.find((timer) => timer.delay === 0 && !timer.cleared);
+  assert.ok(cue, 'the hiss is cued at the first frame');
+  cue.callback();
+  assert.deepEqual(h.played, [{ src: 'hiss.mp3', volume: 0.12 }]);
+  const finish = h.timers.find((timer) => timer.delay === HISS_CASE.duration && !timer.cleared);
+  assert.ok(finish, 'one audited cycle of the registry art');
+  finish.callback();
+  assert.deepEqual(h.terminals, ['done']);
+  assert.deepEqual(h.stopped, h.played, 'finishing stops the attached voice');
+  assert.equal(h.art.src, 'idle.gif?v=1');
+});
+
+test('harassment hiss stays silent while cat audio is disabled', async () => {
+  const h = hissHarness();
+  h.setAudioEnabled(false);
+  assert.equal(h.context._playNekoIdleCat1VisualAction(h.button, 'hiss'), true);
+  h.art.dispatch('load');
+  await flush();
+  const cue = h.timers.find((timer) => timer.delay === 0 && !timer.cleared);
+  assert.ok(cue);
+  cue.callback();
+  assert.deepEqual(h.played, []);
+  assert.equal(h.prepared.length, 1);
+  assert.deepEqual(h.stopped, h.prepared, 'the prepared clip is released, never played');
+});
+
+test('dragging the cat mid-hiss interrupts it cleanly without forcing anger', async () => {
+  const h = hissHarness();
+  assert.equal(h.context._playNekoIdleCat1VisualAction(h.button, 'hiss', {
+    onTerminal: (result) => h.terminals.push(result),
+  }), true);
+  h.art.dispatch('load');
+  await flush();
+  h.timers.find((timer) => timer.delay === 0 && !timer.cleared).callback();
+  const finish = h.timers.find((timer) => timer.delay === HISS_CASE.duration);
+  h.cancel({ reason: 'return-ball-drag-active' });
+  assert.equal(finish.cleared, true);
+  finish.callback();
+  assert.deepEqual(h.terminals, ['interrupted']);
+  assert.deepEqual(h.stopped, h.played);
+  assert.equal(h.attributes.has('data-neko-cat1-visual-action'), false);
+  assert.equal(h.context._playNekoIdleCat1VisualAction(h.button, 'hiss'), true,
+    'the shared owner is free again after the interruption');
+});
+
+test('return or tier interruption releases the hiss slot', async () => {
+  for (const reason of ['return-click', 'tier-change']) {
+    const h = hissHarness();
+    assert.equal(h.context._playNekoIdleCat1VisualAction(h.button, 'hiss'), true);
+    h.cancel({ reason });
+    assert.equal(h.attributes.has('data-neko-cat1-visual-action'), false);
+  }
+});
+
+test('missing hiss resources reject the hiss without touching the art', () => {
+  const h = hissHarness();
+  h.capabilities.delete('cat1_hiss');
+  assert.equal(h.context._playNekoIdleCat1VisualAction(h.button, 'hiss'), false);
+  assert.equal(h.art.src, 'idle.gif?v=1');
+  assert.equal(h.timers.length, 0);
 });
 
 test('five sleep-tier actions start in their filename tier and keep explicit terminal behavior', async () => {
@@ -1564,7 +1667,7 @@ test('all interruption paths cancel the shared owner and action CSS does not alt
     'independent action gates',
   );
   assert.match(independent, /_isNekoIdleCat1VisualActionActive\(button\)/);
-  assert.match(independent, /_isAnyNekoIdleCat1VisualActionActive\(\)/);
+  assert.match(independent, /_isAnyNekoIdleCat1VisualActionActive\(options.exceptVisualButton\)/);
 
   const css = fs.readFileSync(path.join(ROOT, 'static/css/index.css'), 'utf8');
   const commonRules = [...css.matchAll(/([^{}]+)\{([^{}]*)\}/g)]
@@ -1655,4 +1758,34 @@ test('wide and tall visual layouts compensate once in each rendering context', (
   assert.match(RETURN_SOURCE, /display:\s*'flex'/);
   assert.match(RETURN_SOURCE, /alignItems:\s*'center'/);
   assert.match(RETURN_SOURCE, /justifyContent:\s*'center'/);
+});
+
+test('outside Playground only the hiss reports playback start, and only after its art loads', async () => {
+  const h = hissHarness();
+  const starts = [];
+  assert.equal(h.context._playNekoIdleCat1VisualAction(h.button, 'hiss', {
+    onPlaybackStarted: () => starts.push('hiss'),
+  }), true);
+  assert.deepEqual(starts, [], 'no start before the art has loaded');
+  h.art.dispatch('load');
+  await flush();
+  assert.deepEqual(starts, ['hiss']);
+
+  const failed = hissHarness();
+  const failedStarts = [];
+  assert.equal(failed.context._playNekoIdleCat1VisualAction(failed.button, 'hiss', {
+    onPlaybackStarted: () => failedStarts.push('hiss'),
+    onTerminal: (result) => failed.terminals.push(result),
+  }), true);
+  failed.art.dispatch('error');
+  assert.deepEqual(failedStarts, [], 'a failed load never reports playback start');
+  assert.equal(failed.terminals.length, 1);
+
+  const other = harness();
+  const otherStarts = [];
+  assert.equal(other.context._playNekoIdleCat1VisualAction(other.button, 'sad', {
+    onPlaybackStarted: () => otherStarts.push('sad'),
+  }), true);
+  await flush();
+  assert.deepEqual(otherStarts, [], 'other profiles keep their acceptance-time start');
 });

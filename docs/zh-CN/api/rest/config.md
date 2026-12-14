@@ -72,7 +72,7 @@
 | 方法和路径 | 用途 |
 |---|---|
 | `GET /api/config/core_api` | 读取 core/assist/audio provider 的有效配置；存储的密钥会先脱敏。 |
-| `POST /api/config/core_api` | 合并校验后的 provider 设置，并通知/重启受影响会话；UI 回传的掩码密钥不会覆盖真实密钥。 |
+| `POST /api/config/core_api` | 合并校验后的 provider 设置，并通知/重启受影响会话；UI 回传的掩码密钥不会覆盖真实密钥。如果这次保存换掉了某个角色音色所属的服务商或账号，该角色的音色会被清空，其他角色不受影响。带上 `previewVoiceChanges: true` 时不保存，只在 `voices_affected` 里返回会受影响的角色。 |
 | `GET /api/config/api_providers` | 返回运行时 provider 配置中的目录和前端元数据。 |
 | `GET /api/config/tts_mute` | 读取她的声音是否静音（即保存的 `disableTts`），返回 `{ "success": true, "muted": bool }`。 |
 | `POST /api/config/tts_mute` | 把 `{ "muted": bool }` 存成 `disableTts`；不像 `POST /api/config/core_api` 那样刷新页面、结束会话。返回存下来的值。 |

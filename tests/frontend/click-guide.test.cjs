@@ -1025,10 +1025,11 @@ test('each highlighted chat tool advances without executing its action', async (
     const actions = Object.fromEntries(ids.map(id => [id, 0]));
     const wheelIndexCalls = [];
     const drawerOpens = [];
+    const openReasons = [];
     dom.window.reactChatWindowHost = {
         getChatSurfaceMode: () => 'compact', setCompactHistoryOpen() {},
         setAvatarToolMenuOpen() {}, deactivateAvatarTool() {},
-        setCompactToolFanOpen(open) { drawerOpens.push(open); },
+        setCompactToolFanOpen(open, reason) { drawerOpens.push(open); openReasons.push(reason); },
         setCompactToolWheelIndex(index) { wheelIndexCalls.push(index); }, getState: () => ({ composerAttachments: [] })
     };
     const fan = doc.createElement('div');
@@ -1063,8 +1064,12 @@ test('each highlighted chat tool advances without executing its action', async (
         doc.querySelector('.compact-input-tool-item-screenshot button').click();
         assert.equal(actions.screenshot, 1, 'the original action works after the guide ends');
         assert.ok(drawerOpens.length >= ids.length && drawerOpens.every(open => open === true),
-            'every tool lesson opens the drawer');
-        assert.deepEqual(wheelIndexCalls, [], 'all seven tools sit in the drawer; no lesson turns a wheel');
+            'every tool lesson lets the buttons out');
+        // 摆哪几个由用户定：讲的那个可能没摆着，理由里写着讲的是谁，聊天窗才知道要临时补上哪个
+        for (const id of ids) {
+            assert.ok(openReasons.includes(`click-guide:${id}`), `the ${id} lesson names the button it is about`);
+        }
+        assert.deepEqual(wheelIndexCalls, [], 'the buttons all hang there; no lesson turns a wheel');
     } finally { await guide.stop(); dom.window.close(); }
 });
 
@@ -2089,7 +2094,7 @@ test('memory reactivation offers both flows and starts only an explicitly chosen
 test('memory browser reactivation saves the choice and resets only the selected progress', async () => {
     const source = fs.readFileSync(path.join(__dirname, '../../static/js/memory_browser.js'), 'utf8');
     const start = source.indexOf('    async function resetClickGuide()');
-    const end = source.indexOf('    async function resetSelectedTutorial()', start);
+    const end = source.indexOf('    async function resetTutorial(selection)', start);
     for (const choice of ['click', 'seven-day', null]) {
         const ctx = startup({ choice: 'seven-day', pending: false });
         const root = ctx.dom.window;
@@ -2164,7 +2169,7 @@ test('failed seven-day replay reset then cancel preserves the pending click choi
     root.eval(fs.readFileSync(path.join(__dirname, '../../static/tutorial/click-guide/reactivation.js'), 'utf8'));
     const source = fs.readFileSync(path.join(__dirname, '../../static/js/memory_browser.js'), 'utf8');
     const start = source.indexOf('    async function resetClickGuide()');
-    const end = source.indexOf('    async function resetSelectedTutorial()', start);
+    const end = source.indexOf('    async function resetTutorial(selection)', start);
     root.translate = key => key;
     root.showTutorialResetNotice = async () => {};
     root.AvatarFloatingGuideReset = {
@@ -2184,12 +2189,12 @@ test('failed seven-day replay reset then cancel preserves the pending click choi
 
 test('seven-day reset continues after either click API failure but retains its own errors', async () => {
     const source = fs.readFileSync(path.join(__dirname, '../../static/js/memory_browser.js'), 'utf8');
-    const start = source.indexOf('    async function performSelectedTutorialReset()');
+    const start = source.indexOf('    async function performTutorialReset(selection)');
     const end = source.indexOf('    async function resetClickGuide()', start);
     for (const failure of ['refresh', 'update', 'reset']) {
         const ctx = startup({ choice: 'click', pending: true });
         const root = ctx.dom.window;
-        root.resolveSelectedTutorialReset = () => ({ type: 'home-day', day: 3 });
+        const selection = { type: 'home-day', day: 3 };
         const expected = new Error(failure);
         if (failure !== 'reset') root.NekoClickGuideState[failure] = async () => { throw expected; };
         let resets = 0;
@@ -2197,9 +2202,9 @@ test('seven-day reset continues after either click API failure but retains its o
             resets++;
             if (failure === 'reset') throw expected;
         } };
-        root.eval(source.slice(start, end) + '\nwindow.performReset = performSelectedTutorialReset;');
-        if (failure === 'reset') await assert.rejects(root.performReset(), error => error === expected);
-        else await root.performReset();
+        root.eval(source.slice(start, end) + '\nwindow.performReset = performTutorialReset;');
+        if (failure === 'reset') await assert.rejects(root.performReset(selection), error => error === expected);
+        else await root.performReset(selection);
         assert.equal(resets, 1);
         if (failure === 'reset') {
             assert.equal(root.NekoClickGuideState.get().pending, true);
@@ -2254,7 +2259,7 @@ test('committed seven-day replay remains successful when auxiliary choice save f
     root.showTutorialResetNotice = async message => { notices.push(message); };
     const source = fs.readFileSync(path.join(__dirname, '../../static/js/memory_browser.js'), 'utf8');
     root.eval(source.slice(source.indexOf('    async function resetClickGuide()'),
-        source.indexOf('    async function resetSelectedTutorial()')) + '\nwindow.resetClickGuide = resetClickGuide;');
+        source.indexOf('    async function resetTutorial(selection)')) + '\nwindow.resetClickGuide = resetClickGuide;');
     const result = root.resetClickGuide();
     ctx.doc.querySelectorAll('.click-guide-choice button')[1].click();
     await result;
@@ -2279,7 +2284,7 @@ test('seven-day reactivation commits even when click refresh fails', async () =>
     root.showTutorialResetNotice = async message => notices.push(message);
     const source = fs.readFileSync(path.join(__dirname, '../../static/js/memory_browser.js'), 'utf8');
     root.eval(source.slice(source.indexOf('    async function resetClickGuide()'),
-        source.indexOf('    async function resetSelectedTutorial()')) + '\nwindow.resetClickGuide = resetClickGuide;');
+        source.indexOf('    async function resetTutorial(selection)')) + '\nwindow.resetClickGuide = resetClickGuide;');
     const result = root.resetClickGuide();
     ctx.doc.querySelectorAll('.click-guide-choice button')[1].click();
     await result;

@@ -148,7 +148,7 @@ async function harness(tier = 'cat1') {
   for (const name of ['_stopNekoIdleCat1AmbientSound', '_syncNekoIdleCat1AmbientSoundForTier',
     '_stopNekoIdleSleepSound', '_syncNekoIdleSleepSoundForTier',
     '_isNekoIdleCat1EatActionActive', '_isNekoIdleCat1VisualActionActive', '_isNekoIdleCat1StretchActionActive',
-    '_isNekoIdleCat1PlayActionActive',
+    '_getNekoIdleCat1ActiveVisualActionProfile', '_isNekoIdleCat1PlayActionActive',
     '_isNekoIdleCat1PlaygroundMoveActive',
     '_syncNekoIdleCat1PlaygroundStationaryActions', '_syncNekoIdleCat1PlaygroundBasicPresentation']) {
     vm.runInContext(functionSource(read('idle-actions-and-audio.js'), name), context);

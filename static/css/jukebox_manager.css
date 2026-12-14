@@ -1003,12 +1003,32 @@ html body.nk-standalone-page.jukebox-manager-page .sam-danger-tooltip {
     padding: var(--nk-s-3) var(--nk-s-3) var(--nk-s-3) !important;
   }
 
+  /* 窄窗里两张列表上下叠：每张至少留出标题加一行半，放不下就一起滚（不留下限的话矮窗口里各剩二三十像素） */
   html body.nk-standalone-page.jukebox-manager-page .jukebox-sam-panel .sam-bindings-container {
     grid-template-columns: 1fr;
+    grid-auto-rows: minmax(168px, 1fr);
+    overflow-y: auto;
   }
 
   html body.nk-standalone-page.jukebox-manager-page .jukebox-sam-panel .sam-footer {
     padding: 10px var(--nk-s-3) var(--nk-s-3) !important;
+  }
+}
+
+/* 窗口矮、下面的操作区又高（俄语的按钮要折成四行）：列表至少留这么高，整页往下滚，标题栏和页签留在上面 */
+@media (max-height: 480px) {
+  html body.nk-standalone-page.jukebox-manager-page .jukebox-sam-panel {
+    overflow: hidden auto !important;
+  }
+
+  html body.nk-standalone-page.jukebox-manager-page .jukebox-sam-panel .sam-header {
+    position: sticky;
+    top: 0;
+    z-index: 6;
+  }
+
+  html body.nk-standalone-page.jukebox-manager-page .jukebox-sam-panel .sam-content {
+    flex: 1 0 200px;
   }
 }
 

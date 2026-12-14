@@ -108,7 +108,8 @@ test('VRM return-ball drag dispatches one terminal event with aggregated physica
     setTimeout: () => 0,
     _isNekoIdleCat1PlaygroundEntryOrDropActive: () => false,
     _dispatchNekoIdleReturnBallManualMove: (target, reason, detail) => {
-      terminalCalls.push({ target, reason, detail });
+      if (reason === 'return-ball-drag-active') rawEvents.push({ detail: { reason, ...detail } });
+      else terminalCalls.push({ target, reason, detail });
     }
   };
   const flushAnimationFrames = () => {
@@ -157,6 +158,7 @@ test('VRM return-ball drag dispatches one terminal event with aggregated physica
   assert.equal(terminalCalls[0].target, container);
   assert.equal(terminalCalls[0].reason, 'return-ball-drag-end');
   assert.match(terminalCalls[0].detail.activityId, /^return-cat-drag-vrm:1000:1$/);
+  assert.ok(rawEvents.every(({ detail }) => detail.activityId === terminalCalls[0].detail.activityId));
   assert.equal(terminalCalls[0].detail.pathDistancePx, 10);
   assert.equal(terminalCalls[0].detail.displacementPx, 10);
   assert.equal(terminalCalls[0].detail.durationMs, 450);

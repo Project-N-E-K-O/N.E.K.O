@@ -1093,27 +1093,7 @@ function openCatgirlPanel(card, originEl) {
             const _resizeAllPanelTextareas = () => {
                 const settingsForm = rightSection.querySelector('form');
                 if (!settingsForm) return;
-                settingsForm.querySelectorAll('textarea').forEach(ta => {
-                    ta.style.height = 'auto';
-                    const cs = getComputedStyle(ta);
-                    const lineHeight = parseFloat(cs.lineHeight) || 20;
-                    const borderY = cs.boxSizing === 'border-box'
-                        ? ((parseFloat(cs.borderTopWidth) || 0) + (parseFloat(cs.borderBottomWidth) || 0))
-                        : 0;
-                    const maxHeight = lineHeight * 3 + 12 + borderY;
-                    const scrollHeight = ta.scrollHeight + borderY;
-                    ta.style.height = Math.ceil(Math.min(scrollHeight, maxHeight)) + 'px';
-                    const fieldRow = ta.closest('.field-row');
-                    if (fieldRow) {
-                        if (scrollHeight > maxHeight) {
-                            ta.style.overflowY = 'auto';
-                            fieldRow.classList.add('has-scrollbar');
-                        } else {
-                            ta.style.overflowY = 'hidden';
-                            fieldRow.classList.remove('has-scrollbar');
-                        }
-                    }
-                });
+                settingsForm.querySelectorAll('textarea').forEach(_panelResizeTextarea);
             };
             // 双 rAF 等一次 layout flush，再做测量
             requestAnimationFrame(() => requestAnimationFrame(_resizeAllPanelTextareas));

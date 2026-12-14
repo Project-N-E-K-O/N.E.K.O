@@ -1,6 +1,7 @@
 <template>
   <el-dialog
     :model-value="visible"
+    modal-class="plugin-display-overlay"
     :title="
       t(`plugins.display.${confirmation?.mode === 'fullscreen' ? 'fullscreenTitle' : 'focusTitle'}`)
     "
@@ -45,6 +46,15 @@ function onVisibilityChange(value: boolean) {
   if (!value) decline()
 }
 </script>
+
+<style>
+/* Allow immediate clicks into the plugin iframe (e.g. Exit / Fullscreen) while the display
+   confirmation overlay fades out, without letting other dialogs click through on double-click. */
+.plugin-display-overlay.dialog-fade-leave-active,
+.plugin-display-overlay .el-overlay-dialog.is-closing {
+  pointer-events: none;
+}
+</style>
 
 <style scoped>
 .display-dialog__body {

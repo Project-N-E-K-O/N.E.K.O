@@ -104,10 +104,19 @@
             box-shadow: 0 8px 32px rgba(0, 0, 0, 0.3);
             min-width: 320px;
             max-width: 500px;
-            max-height: 80vh;
-            overflow: hidden;
+            /* 竖着分三段：标题、正文、按钮。弹窗最高只到窗口高减上下各 16；装不下时只有正文变矮、自己滚，
+               按钮一直露在外面。正文平时最高 60vh（下面 .modal-body），高窗口里和以前一样高。
+               窗口矮到连标题和按钮都放不下时（小聊天窗里三颗按钮竖着排），整个弹窗自己滚 */
+            display: flex;
+            flex-direction: column;
+            max-height: calc(100vh - 32px);
+            overflow: hidden auto;
             animation: slideIn 0.3s ease-out;
             pointer-events: auto !important;
+        }
+
+        .modal-dialog > :is(.modal-header, .modal-note, .modal-footer) {
+            flex: none;
         }
 
         .modal-header {
@@ -125,6 +134,7 @@
         }
 
         .modal-body {
+            overflow-wrap: anywhere;   /* 没有空格的长路径也要换行，不然右边被切、底下出横条 */
             padding: 20px 24px;
             color: var(--nts-modal-text, #444);
             font-size: 1rem;
@@ -335,6 +345,25 @@
            图没加载出来、贴纸被拿掉时（见 createModal），卡片照常居中，上面不留空白 */
         .modal-dialog-autostart-retention:has(> .autostart-retention-peek) {
             margin-top: calc(var(--autostart-peek-art) - var(--autostart-peek-tuck));
+            max-height: calc(100vh - 32px - (var(--autostart-peek-art) - var(--autostart-peek-tuck)));
+        }
+
+        /* 这张卡的正文只有一两句，不拿它来让高度（收没了就只剩按钮）。窗口矮到卡片加贴纸放不下时，
+           贴纸先让位，卡片用上整个窗口的高度，再放不下就整张自己滚 */
+        .modal-dialog-autostart-retention > .modal-body {
+            flex: none;
+        }
+
+        @media (max-height: 460px) {
+            .modal-dialog.modal-dialog-autostart-retention {
+                margin-top: 0;
+                max-height: calc(100vh - 32px);
+                overflow: hidden auto;
+            }
+
+            .modal-dialog-autostart-retention > .autostart-retention-peek {
+                display: none;
+            }
         }
 
         /* 贴纸露在卡片上面的那一截：一个立在卡片上沿、只有露出部分那么高的框，图在框里顶对齐，

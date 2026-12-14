@@ -38,10 +38,14 @@ DASHSCOPE_GLOBAL_LOCK = threading.Lock()
 DASHSCOPE_WEBSOCKET_DNS_LOCK = threading.RLock()
 
 
-DASHSCOPE_ALLOWED_HOSTS = {
-    "dashscope.aliyuncs.com",
+DASHSCOPE_DOMESTIC_HOST = "dashscope.aliyuncs.com"
+DASHSCOPE_INTL_HOSTS = frozenset({
     "dashscope-intl.aliyuncs.com",
     "dashscope-us.aliyuncs.com",
+})
+DASHSCOPE_ALLOWED_HOSTS = {
+    DASHSCOPE_DOMESTIC_HOST,
+    *DASHSCOPE_INTL_HOSTS,
 }
 DASHSCOPE_DEFAULT_HTTP_API_URL = "https://dashscope.aliyuncs.com/api/v1"
 
@@ -88,30 +92,75 @@ def _dashscope_default_ws_url(path_tail: str) -> str:
     ))
 
 
+def _extract_dashscope_scheme_and_host(base_url: str) -> tuple[str, str]:
+    """Return ``(normalized_scheme, host)`` for a DashScope URL, or ``("", "")`` if rejected.
+
+    Rejects userinfo, unsupported schemes, and non-default ports while allowing
+    explicit standard ports (``:443`` for ``https``/``wss`` and ``:80`` for
+    ``http``/``ws``) so URLs like ``https://dashscope.aliyuncs.com:443/...``
+    normalize cleanly to the canonical DashScope host.
+    """
+    try:
+        parsed = urlparse((base_url or "").strip())
+        port = parsed.port
+    except Exception:
+        return "", ""
+    if parsed.username is not None or parsed.password is not None:
+        return "", ""
+    host = (parsed.hostname or "").lower()
+    if host not in DASHSCOPE_ALLOWED_HOSTS:
+        return "", ""
+    scheme = (parsed.scheme or "").lower()
+    if scheme in ("https", "wss", ""):
+        if port is not None and port != 443:
+            return "", ""
+        return "https", host
+    if scheme in ("http", "ws"):
+        if port is not None and port != 80:
+            return "", ""
+        return "http", host
+    return "", ""
+
+
+def dashscope_region_from_base(base_url: str, *, require_https: bool = False) -> str:
+    """Return ``'domestic'`` or ``'intl'`` for a recognized DashScope URL, else ``''``.
+
+    When ``require_https=True``, plaintext ``http://`` / ``ws://`` URLs return ``''``.
+    """
+    http_scheme, host = _extract_dashscope_scheme_and_host(base_url)
+    if not host:
+        return ""
+    if require_https and http_scheme != "https":
+        return ""
+    if host == DASHSCOPE_DOMESTIC_HOST:
+        return "domestic"
+    if host in DASHSCOPE_INTL_HOSTS:
+        return "intl"
+    return ""
+
+
 def dashscope_ws_url_from_base(base_url: str, path_tail: str, default_url: str = "") -> str:
     """Derive the corresponding WebSocket API address from a DashScope REST/WS address."""
-    try:
-        parsed = urlparse((base_url or "").strip())
-    except Exception:
-        parsed = None
-    host = (parsed.netloc if parsed else "").lower()
-    if host not in DASHSCOPE_ALLOWED_HOSTS:
+    http_scheme, host = _extract_dashscope_scheme_and_host(base_url)
+    if not host:
         return default_url
-    scheme = "wss" if parsed.scheme in ("https", "wss", "") else "ws"
-    return urlunparse((scheme, host, f"/api-ws/v1/{path_tail.strip('/')}", "", "", ""))
+    ws_scheme = "wss" if http_scheme == "https" else "ws"
+    return urlunparse((ws_scheme, host, f"/api-ws/v1/{path_tail.strip('/')}", "", "", ""))
 
 
-def dashscope_http_url_from_base(base_url: str, default_url: str = "") -> str:
+def dashscope_http_url_from_base(
+    base_url: str,
+    default_url: str = "",
+    *,
+    require_https: bool = False,
+) -> str:
     """Derive the corresponding HTTP API address from a DashScope REST/WS address."""
-    try:
-        parsed = urlparse((base_url or "").strip())
-    except Exception:
-        parsed = None
-    host = (parsed.netloc if parsed else "").lower()
-    if host not in DASHSCOPE_ALLOWED_HOSTS:
+    http_scheme, host = _extract_dashscope_scheme_and_host(base_url)
+    if not host:
         return default_url
-    scheme = "https" if parsed.scheme in ("https", "wss", "") else "http"
-    return urlunparse((scheme, host, "/api/v1", "", "", ""))
+    if require_https and http_scheme != "https":
+        return default_url
+    return urlunparse((http_scheme, host, "/api/v1", "", "", ""))
 
 
 def configure_dashscope_sdk_urls(

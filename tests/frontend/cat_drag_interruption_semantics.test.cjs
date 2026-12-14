@@ -294,6 +294,11 @@ test('independent stretch runner and hiss entry keep hard gates and one owned li
   vm.createContext(context);
   vm.runInContext(sourceBetween(
     actionsPath,
+    'function _getNekoIdleVisualActionInteraction',
+    'function _getNekoIdleVisualActionTier'
+  ), context);
+  vm.runInContext(sourceBetween(
+    actionsPath,
     'function _getNekoIdleCat1StretchActionState',
     'function _getNekoIdleCat1PlayActionState'
   ), context);

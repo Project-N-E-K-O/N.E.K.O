@@ -66,6 +66,38 @@ LOCALE_VERSION_PATTERN = re.compile(r"^\d{4}-\d{2}-\d{2}-[a-z0-9][a-z0-9._-]*$")
 # When incrementing LOCALE_VERSION, append old value here.
 RETIRED_LOCALE_VERSIONS = frozenset(
     {
+        "2026-12-14-watch-together-qingchuang",
+        "2026-12-13-tts-clone-provider-guidance",
+        "2026-12-13-affected-voices-no-minigame-toggle-merge",
+        "2026-12-13-remove-minigame-proactive-toggle",
+        "2026-12-13-affected-voices-play-watch-merge",
+        "2026-12-13-affected-voices-memory-browser-merge",
+        "2026-12-13-chat-bar-play-watch",
+        "2026-12-13-memory-browser-rest-chat-bar-merge",
+        "2026-12-13-chat-bar-hanging-buttons",
+        "2026-12-13-memory-browser-rest",
+        "2026-12-13-ai-service-affected-voices",
+        "2026-12-13-memory-browser-profile-stage",
+        "2026-12-13-memory-browser-spread-ai-service-merge",
+        "2026-12-12-ai-service-subscription-status",
+        "2026-12-12-memory-browser-spread-nodecode-merge",
+        "2026-12-12-nodecode-quick-panel-merge",
+        "2026-12-12-memory-browser-spread-quick-panel-merge",
+        "2026-12-12-quick-panel-power-inspiration-merge",
+        "2026-12-12-memory-browser-spread-chat-drawer-merge",
+        "2026-12-12-memory-browser-spread",
+        "2026-12-12-ai-service-nodecode-merge",
+        "2026-12-12-ai-service-quick-panel-merge",
+        "2026-12-12-chat-drawer-inspiration-name",
+        "2026-12-12-ai-service-inspiration-merge",
+        "2026-12-12-ai-service-ambient-chat-merge",
+        "2026-12-12-nodecode-assist-provider-merge",
+        "2026-12-10-nodecode-assist-provider",
+        "2026-12-12-ambient-reactions-chat-merge",
+        "2026-12-12-ai-service-home",
+        "2026-12-12-ambient-reactions",
+        "2026-12-11-chat-drawer-short-names",
+        "2026-12-11-nekopower-low-disk-merge",
         "2026-12-11-console-settings-memory-merge",
         "2026-12-11-memory-browser-chat-history",
         "2026-12-11-nekopower-low-disk",
@@ -150,7 +182,6 @@ RETIRED_LOCALE_VERSIONS = frozenset(
         "2026-11-17-standardcompute-assist-provider-main-merge",
         "2026-12-04-gravity-cat-yarn-mass",
         "2026-11-17-activity-context-main-merge",
-        "2026-11-17-standardcompute-assist-provider-main-merge",
         "2026-11-09-standardcompute-assist-provider",
         # Both sides of the #4318 main merge shipped their own version; keep every one of them.
         "2026-12-04-gal-curtain-consent-i18n-main-merge",
@@ -236,8 +267,6 @@ RETIRED_LOCALE_VERSIONS = frozenset(
         "2026-11-25-theme-studio-chat-audio-merge",
         "2026-11-26-theme-studio-audio-glue-merge",
         "2026-11-26-theme-studio-devkit-port",
-        "2026-11-26-compact-ball-ask-badge",
-        "2026-11-25-chat-audio-message-glue",
         "2026-11-25-chat-audio-ui-only",
         "2026-11-25-bailian-api-host",
         "2026-11-25-chat-audio-main-merge-2",
@@ -831,25 +860,12 @@ RETIRED_LOCALE_VERSIONS = frozenset(
         "2026-10-03-air-basketball-review-round2",
         "2026-10-01-theater-click-guide-memory-reactivation",
         "2026-11-23-knowledge-model-tiers-merge",
-        "2026-11-25-chat-audio-ui-main-merge",
-        "2026-11-25-chat-audio-ui-only",
-        "2026-11-25-bailian-api-host",
-        "2026-11-25-chat-audio-main-merge-2",
-        "2026-11-25-chat-audio-main-merge",
-        "2026-11-16-chat-audio-expired",
-        "2026-11-15-chat-audio-independent-asr",
-        "2026-11-15-chat-audio-main-rebase-4",
-        "2026-11-15-chat-audio-main-rebase-3",
-        "2026-11-14-chat-audio-theater-nekoclaw-merge",
-        "2026-11-15-chat-audio-main-rebase-2",
-        "2026-11-14-chat-audio-theater-nekoclaw-manual-unavailable",
-        "2026-11-15-chat-audio-main-rebase-1",
-        "2026-11-14-chat-audio-theater-nekoclaw-close-preview",
         "2026-11-11-chat-audio-messages",
         "2026-11-11-chat-audio-main-merge",
         "2026-11-12-chat-audio-atlascloud-main-merge",
         "2026-11-14-chat-audio-manual-unavailable",
         "2026-11-13-chat-audio-close-preview",
+        "2026-12-12-quick-panel-power-row",
     }
 )
 
@@ -862,7 +878,7 @@ RETIRED_LOCALE_VERSIONS = frozenset(
 #
 # Arrays expand by index too, so appending badminton.lines.* dialogue also fails:
 # stale caches yield undefined, equivalent to missing keys.
-LOCALE_KEY_SIGNATURE = "592933dd19289ac563fb85332fb0f3f80dedda0386fb19ccba3ea873ec645f67"
+LOCALE_KEY_SIGNATURE = "de098248087ccb6bd152acb37d595e529251994b0f67e735e71219e1b616b4db"
 
 
 _BUMP_INSTRUCTIONS = (

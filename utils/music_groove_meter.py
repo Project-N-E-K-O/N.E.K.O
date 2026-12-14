@@ -13,21 +13,11 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Beat features of a music app playing on this Windows machine.
+"""Windows render-session peaks for avatar music and game reactions.
 
-The avatar sways to music only while a known music player is the one making
-sound. Detection never records audio: Windows Core Audio exposes a peak meter
-per render session (one per process), so the monitor
-
-1. scans the active render sessions about once a second and keeps the loudest
-   one whose process name is on ``MUSIC_APP_PROCESSES``;
-2. reads that single session's peak meter ~60 times a second and turns the
-   envelope into loudness, onset, tempo and beat phase (``TempoTracker``).
-
-Videos, games, calls and the character's own voice come from other processes
-and are ignored. Nothing runs until a page subscribes, and the worker thread
-stops a few seconds after the last subscriber leaves. Other platforms report
-``unsupported``.
+Only eligible sessions get meters. No audio is captured. The worker samples
+at 60 Hz while subscribed, with independent lanes for the built-in player.
+Mixed media must demonstrate rhythm. Games bypass tempo tracking entirely.
 """
 
 from __future__ import annotations
@@ -41,13 +31,12 @@ from typing import Any, Callable, Iterable
 
 import psutil
 
+from utils.ambient_reactions import MEDIA_APPS, GameReactions, MusicReactions, fresh, is_game
 from utils.logger_config import get_module_logger
+from utils.music_profile import MusicProbe, RhythmProfile
 
 logger = get_module_logger(__name__, "Music")
 
-# Desktop music players, matched case-insensitively against the process image
-# name. Browsers and general media players are left out on purpose: they also
-# play videos, and the avatar should not dance to a video or a game.
 MUSIC_APP_PROCESSES: dict[str, str] = {
     "cloudmusic.exe": "NetEase Cloud Music",
     "qqmusic.exe": "QQ Music",
@@ -68,6 +57,19 @@ MUSIC_APP_PROCESSES: dict[str, str] = {
     "musicbee.exe": "MusicBee",
     "winamp.exe": "Winamp",
     "dopamine.exe": "Dopamine",
+    "musicplayer.exe": "Music Player",
+    "foobar2000-x64.exe": "foobar2000",
+    "musicplayer2.exe": "MusicPlayer2",
+    "cider.exe": "Cider",
+    "lx-music.exe": "LX Music",
+    "youtube music.exe": "YouTube Music",
+    "qobuz.exe": "Qobuz",
+    "roon.exe": "Roon",
+    "roonappliance.exe": "Roon",
+    "audirvana.exe": "Audirvana",
+    "splayer.exe": "SPlayer",
+    "listen 1.exe": "Listen1",
+    "kugoumusic.exe": "KuGou",
     "music.ui.exe": "Groove Music",
 }
 
@@ -526,7 +528,7 @@ class _Lane:
 
     def __init__(self, include_self: bool):
         self.include_self = include_self
-        self.tracker = TempoTracker()
+        self._reset_trackers()
         self.current: dict[str, Any] | None = None
         self.best: dict[str, Any] | None = None   # the loudest player at the last scan
         self.last_audible = 0.0
@@ -534,10 +536,27 @@ class _Lane:
     def reset(self) -> None:
         self.current = None
         self.best = None
-        self.tracker.reset()
+        self._reset_trackers()
+
+    def _reset_trackers(self):
+        self.tracker = TempoTracker()
+        self.reactions = MusicReactions()
+        self.profile = RhythmProfile(SAMPLE_HZ)
+
+    def probe(self, now):
+        if not self.current or now - self.last_audible > 0.65:
+            return None
+        return MusicProbe(self.current["pid"], normalize_process_name(self.current["name"]),
+                          self.reactions.started, self.profile.style)
 
     def on_scan(self, rows: list[dict[str, Any]], now: float) -> None:
         found = pick_music_session(rows, include_self=self.include_self)
+        # Prefer a dedicated player over an unrelated browser/video session.
+        if not found:
+            candidates = ({**r, "label": MEDIA_APPS[normalize_process_name(r["name"])]}
+                          for r in rows if normalize_process_name(r["name"]) in MEDIA_APPS
+                          and r["peak"] >= MIN_AUDIBLE_PEAK)
+            found = max(candidates, key=lambda r: r["peak"], default=None)
         self.best = found
         if found is None:
             if self.current is not None and now - self.last_audible > HOLD_SECONDS:
@@ -549,9 +568,11 @@ class _Lane:
             # not enough, a quiet bar would hand the beat to another player.
             pid = self.current["pid"] if self.current else None
             active = any(r["pid"] == pid for r in rows)
-            if not (active and now - self.last_audible <= HOLD_SECONDS):
+            prefer_player = (self.current and normalize_process_name(self.current["name"]) in MEDIA_APPS
+                             and normalize_process_name(found["name"]) not in MEDIA_APPS)
+            if prefer_player or not (active and now - self.last_audible <= HOLD_SECONDS):
                 self.current = found
-                self.tracker.reset()
+                self._reset_trackers()
                 self.last_audible = now
             return
         self.last_audible = now
@@ -579,9 +600,16 @@ class _Lane:
             if nxt is None:
                 return MusicGrooveMonitor._idle_snapshot()
             self.current, self.best, self.last_audible = nxt, nxt, now
+            peak = 0.0
+        features = self.tracker.features(now)
+        self.profile.push(now, peak, features)
+        mixed = normalize_process_name(self.current["name"]) in MEDIA_APPS
+        if not self.reactions.push(peak, now, features, mixed):
+            return MusicGrooveMonitor._idle_snapshot()
         return {"mode": "music", "app": self.current["label"],
+                "reaction": fresh(self.reactions.event, now),
                 "self": normalize_process_name(self.current.get("name", "")) in SELF_APP_PROCESSES,
-                **self.tracker.features(now)}
+                **features}
 
 
 class MusicGrooveMonitor:
@@ -597,6 +625,7 @@ class MusicGrooveMonitor:
         self._meters_factory = meters_factory or _WindowsSessionMeters
         self._name_of = name_of or _process_name
         self._snapshots: dict[bool, dict[str, Any]] = {False: self._idle_snapshot(), True: self._idle_snapshot()}
+        self._probes = {}
         self._seq = 0
         self._published_at = time.monotonic()
 
@@ -640,9 +669,18 @@ class MusicGrooveMonitor:
             snap["phase"] = round((snap.get("phase", 0.0) + bpm / 60.0 * age) % 1.0, 4)
         return seq, snap
 
-    def _publish(self, plain: dict[str, Any], with_self: dict[str, Any], at: float | None = None) -> None:
+    def listening_probe(self, include_self: bool) -> MusicProbe | None:
+        # Internal only. Neither the PID nor the window text belongs in SSE.
+        with self._lock:
+            if time.monotonic() - self._published_at > 1.5:
+                return None
+            return self._probes.get(include_self)
+
+    def _publish(self, plain: dict[str, Any], with_self: dict[str, Any], at: float | None = None,
+                 *, probes=None) -> None:
         """Store both lanes' state; ``at`` is the moment their beat phase refers to."""
         with self._lock:
+            self._probes = probes or {}
             self._snapshots = {False: plain, True: with_self}
             self._seq += 1
             self._published_at = time.monotonic() if at is None else at
@@ -706,12 +744,14 @@ class MusicGrooveMonitor:
                 # A worker that started while this one was leaving owns the
                 # snapshots now; resetting them would make its pages stutter.
                 if self._thread is None:
+                    self._probes = {}
                     self._snapshots = {False: self._idle_snapshot(), True: self._idle_snapshot()}
                     self._seq += 1
 
     def _loop(self, meters) -> None:
         names: dict[int, tuple[float, str]] = {}
         lanes = {False: _Lane(False), True: _Lane(True)}
+        games: dict[int, GameReactions] = {}
         next_scan = 0.0
         period = 1.0 / SAMPLE_HZ
         next_tick = time.monotonic()
@@ -726,15 +766,31 @@ class MusicGrooveMonitor:
                 with_self = wanted[True]
 
                 def eligible(pid: int) -> bool:
-                    return music_app_label(self._name_of(pid, names), include_self=with_self) is not None
+                    name = normalize_process_name(self._name_of(pid, names))
+                    return (music_app_label(name, include_self=with_self) is not None
+                            or name in MEDIA_APPS or is_game(name))
 
                 rows = [dict(row, name=self._name_of(row["pid"], names)) for row in meters.scan(eligible)]
+                # Retain even silent game sessions. A one-frame sound between
+                # scans would otherwise never be observed.
+                games = {r["pid"]: games.get(r["pid"]) or GameReactions()
+                         for r in rows if is_game(normalize_process_name(r["name"]))}
                 for key, lane in lanes.items():
                     if wanted[key]:
                         lane.on_scan(rows, now)
             snaps = {key: lane.tick(meters, now) if wanted[key] else self._idle_snapshot()
                      for key, lane in lanes.items()}
-            self._publish(snaps[False], snaps[True], at=now)
+            for pid, game in games.items():
+                game.push(meters.read_peak(pid) or 0.0, now, MIN_AUDIBLE_PEAK)
+            audible = [g for g in games.values() if now - g.audible <= HOLD_SECONDS]
+            if audible:
+                # Game audio takes precedence over any background playlist.
+                hit = max((fresh(g.event, now) for g in audible), key=lambda e: e["level"] if e else 0)
+                for key in snaps:
+                    if wanted[key]:
+                        snaps[key] = {**self._idle_snapshot("game"), "app": "Game", "reaction": hit}
+            probes = {k: lanes[k].probe(now) for k in lanes if snaps[k]["mode"] == "music"}
+            self._publish(snaps[False], snaps[True], at=now, probes=probes)
             next_tick += period
             delay = next_tick - time.monotonic()
             if delay < -0.5:

@@ -921,7 +921,7 @@ for (const playground of [false, true]) {
       const defaults = r.context._getNekoIdleReturnAssetUrl('cat1');
       for (let i = 0; i < hits; i++) mind.recordCatImpact(2400);
       assert.equal(mind.getAppearanceState().sadVariant, variant);
-      assert.equal(r.context._getNekoIdleReturnAssetUrl('cat1'), defaults);
+      assert.equal(r.context._getNekoIdleReturnAssetUrl('cat1'), defaults.replace('cat-idle-cat1.webp', 'cat-idle-cat1-sad.webp'));
       assert.equal(mind.getState().pendingActionRequest, null);
       await r.advance(30000);
       const state = r.visualState();

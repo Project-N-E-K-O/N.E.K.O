@@ -9,6 +9,18 @@
         "media_type": "image/webp"
       }]
     },
+    "idle.cat1.angry": {
+      "resources": [{
+        "path": "/static/assets/cat-resources/appearance/dev_neko/idle/cat-idle-cat1-angry.webp",
+        "media_type": "image/webp"
+      }]
+    },
+    "idle.cat1.sad": {
+      "resources": [{
+        "path": "/static/assets/cat-resources/appearance/dev_neko/idle/cat-idle-cat1-sad.webp",
+        "media_type": "image/webp"
+      }]
+    },
     "idle.cat2": {
       "resources": [{
         "path": "/static/assets/cat-resources/appearance/dev_neko/idle/cat-idle-cat2.webp",
@@ -24,6 +36,18 @@
     "click.cat1": {
       "resources": [{
         "path": "/static/assets/cat-resources/appearance/dev_neko/click/cat-idle-cat1-click.webp",
+        "media_type": "image/webp"
+      }]
+    },
+    "click.cat1.angry": {
+      "resources": [{
+        "path": "/static/assets/cat-resources/appearance/dev_neko/click/cat-idle-cat1-click-angry.webp",
+        "media_type": "image/webp"
+      }]
+    },
+    "click.cat1.sad": {
+      "resources": [{
+        "path": "/static/assets/cat-resources/appearance/dev_neko/click/cat-idle-cat1-click-sad.webp",
         "media_type": "image/webp"
       }]
     },
@@ -73,6 +97,12 @@
       "resources": [{
         "path": "/static/assets/cat-resources/appearance/dev_neko/movement/cat-idle-cat4-2.gif",
         "media_type": "image/gif"
+      }]
+    },
+    "action.cat1.hiss": {
+      "resources": [{
+        "path": "/static/assets/cat-resources/appearance/dev_neko/action/cat-idle-cat1-hiss.webp",
+        "media_type": "image/webp"
       }]
     },
     "movement.cat1.interactive": {

@@ -185,7 +185,10 @@ body.neko-day1-systray-intro-open {
   display: flex;
   flex-direction: column;
   align-items: center;
-  justify-content: center;
+  /* 放不下时从上面排起、自己滚，不把标题顶到外面 */
+  justify-content: safe center;
+  min-height: 0;
+  overflow-y: auto;
   gap: 18px;
   padding: 34px 28px;
   background: linear-gradient(180deg, #edf7ff 0%, #f7fbff 100%);

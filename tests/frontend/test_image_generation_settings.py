@@ -2,6 +2,18 @@ import pytest
 from playwright.sync_api import expect
 
 
+def _open_screen(page, view):
+    """Show one screen of the one-screen-per-step page without waiting for the swap animation.
+
+    The page opens on its home screen; the form lives behind it: "key" holds the two
+    provider dropdowns and their keys, "plans" the subscriptions, "advanced" the key
+    book, the per-feature models, the TTS switch and the plugin link.
+    """
+    page.wait_for_function("() => !!window.nekoAiServiceHome")
+    page.evaluate("view => window.nekoAiServiceHome.show(view, { instant: true })", view)
+    page.wait_for_selector(f'#ai-main[data-view="{view}"]', state="attached", timeout=5000)
+
+
 @pytest.mark.frontend
 def test_image_settings_real_page_round_trip(mock_page, running_server):
     mock_page.add_init_script("localStorage.setItem('neko_tutorial_settings', 'true')")
@@ -15,6 +27,9 @@ def test_image_settings_real_page_round_trip(mock_page, running_server):
     mock_page.route("**/api/config/core_api", seed)
     mock_page.goto(running_server + "/api_key")
     expect(mock_page.locator("#loading-overlay")).to_be_hidden(timeout=15000)
+    # The per-feature model cards are on the advanced screen; the layout checks below
+    # measure them, so they have to be on screen.
+    _open_screen(mock_page, "advanced")
     mock_page.wait_for_function("document.getElementById('imageModelProvider').value === 'custom'")
     state = mock_page.evaluate("imageSettingsPayload()")
     assert state["imageModelUrl"] == "https://custom.example/v1"

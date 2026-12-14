@@ -92,7 +92,10 @@ function _resolveNekoCatMoodAsset(normal, tier, pose) {
     if (!variant || variant === normal) return normal;
     const a = registry.getAppearanceVisibleInsets(normal);
     const b = registry.getAppearanceVisibleInsets(variant);
-    if (!a || !b || ['left', 'right', 'top', 'bottom'].some(key => a[key] !== b[key])) return normal;
+    if (!a || !b) return normal;
+    // Registered idle variants share the idle support hull.
+    if (pose === 'idle' && registry.getStatePoseBaseUrl?.(variant)) return variant;
+    if (['left', 'right', 'top', 'bottom'].some(key => a[key] !== b[key])) return normal;
     if (pose !== 'idle' && (!registry.getAppearanceDurationMs(normal) ||
         registry.getAppearanceDurationMs(normal) !== registry.getAppearanceDurationMs(variant))) return normal;
     return variant;
@@ -111,18 +114,27 @@ const _NEKO_IDLE_CAT1_HOVER_ASSET_SLOTS = Object.freeze([
     'click.cat1', 'action.cat1.wag_1', 'action.cat1.wag_2'
 ]);
 
-function _getNekoIdleReturnClickAssetUrl(tier, options = {}) {
+function _getNekoIdleReturnClickAssetUrl(tier, options = {}, selection = null) {
     const normalizedTier = _normalizeNekoIdleReturnTier(tier);
     const versionSuffix = _getNekoIdleReturnAssetVersionSuffix();
 
-    let slot = normalizedTier === _NEKO_IDLE_TIER_CAT2 ? 'click.cat2' :
-        (normalizedTier === _NEKO_IDLE_TIER_CAT3 ? 'click.cat3' : 'click.cat1');
-    if (normalizedTier === _NEKO_IDLE_TIER_CAT1 && options.userInitiated === true) {
-        const slots = _NEKO_IDLE_CAT1_HOVER_ASSET_SLOTS;
-        slot = slots[Math.floor(Math.random() * slots.length)];
-    }
-    const src = _resolveNekoCatMoodAsset(_getNekoCatAppearanceUrl(slot, { random: false }), normalizedTier, 'hover');
-    return src ? `${src}${versionSuffix}` : '';
+    const getDefault = () => {
+        let slot = normalizedTier === _NEKO_IDLE_TIER_CAT2 ? 'click.cat2' :
+            (normalizedTier === _NEKO_IDLE_TIER_CAT3 ? 'click.cat3' : 'click.cat1');
+        if (normalizedTier === _NEKO_IDLE_TIER_CAT1 && options.userInitiated === true) {
+            const slots = _NEKO_IDLE_CAT1_HOVER_ASSET_SLOTS;
+            slot = slots[Math.floor(Math.random() * slots.length)];
+        }
+        const url = _getNekoCatAppearanceUrl(slot, { random: false });
+        return url ? url + versionSuffix : '';
+    };
+    // Draw from the happy pool only if no variant exists or its image fails to load.
+    const mood = window.nekoCatMind?.getAppearanceState?.();
+    const variant = mood && window.NekoCatResourceRegistry?.resolveStateAppearanceUrl?.(
+        mood.name, normalizedTier, 'hover', () => '', { random: false });
+    if (!variant) return getDefault();
+    if (selection) selection.fallback = getDefault;
+    return variant + versionSuffix;
 }
 
 function _getNekoIdleCat1WalkingAssetUrl() {
@@ -682,14 +694,15 @@ function _findNekoCatMindVisibleButtonForTier(tier) {
     });
     return found;
 }
-function _isNekoIdleReturnPending(button) {
+function _isNekoIdleReturnPending(button, releasedButton = null) {
     const container = button && _getNekoIdleReturnContainerFromButton(button);
-    return !!(container && (container.getAttribute('data-neko-return-click-suppressed') === 'true' ||
+    return !!(container && ((button !== releasedButton && container.getAttribute('data-neko-return-click-suppressed') === 'true') ||
         container.getAttribute('data-neko-model-cat-transitioning') === 'cat-to-model'));
 }
-function _isAnyNekoIdleReturnPending() {
+function _isAnyNekoIdleReturnPending(releasedButton = null) {
     let pending = false;
-    _forEachNekoIdleReturnButton((button) => { pending = pending || _isNekoIdleReturnPending(button); });
+    // Ignore only this release's synthetic click guard, never a return transition.
+    _forEachNekoIdleReturnButton((button) => { pending ||= _isNekoIdleReturnPending(button, releasedButton); });
     return pending;
 }
 function _isNekoCatMindReturnPending(button) {
@@ -709,6 +722,7 @@ function _isAnyNekoIdleReturnDragActionBlocking() {
     return blocking;
 }
 function _isNekoIdlePresentationTransitionActive(button) {
+    if (window.NekoCatArtInput?.isLifting?.(button)) return true;
     const container = button && _getNekoIdleReturnContainerFromButton(button);
     const shell = typeof document !== 'undefined' && typeof document.getElementById === 'function'
         ? document.getElementById('react-chat-window-shell') : null;
@@ -977,11 +991,11 @@ function _getNekoCatMindYarnRuntimeGateSnapshot() {
         return { yarnDragActive: false, yarnSettling: false };
     }
 }
-function _isNekoIdleCat1PositionStateMoving(state) {
+function _isNekoIdleCat1PositionStateMoving(state, allowUnsettledIdle = false) {
     if (state.paused || state.frame || state.pendingWalkTimer || state.pendingWalkReady ||
         state.pairMovePlan || state.pairMoveFrame) return true;
     if (!state.profile) return true;
-    return state.substate !== state.profile.idleSubstate || state.actionSettled !== true;
+    return state.substate !== state.profile.idleSubstate || (!allowUnsettledIdle && state.actionSettled !== true);
 }
 function _isNekoIdleCat1PositionPresentationBusy(button) {
     if (_isNekoIdleCat1PlaygroundDropActive(button)) return _isNekoIdleCat1PlaygroundMoveActive(button) ||
@@ -1532,9 +1546,10 @@ function _normalizeNekoIdleCat1QuestionMarkKeyboardAssetPath(src) {
 }
 
 function _isNekoIdleCat1QuestionMarkKeyboardDefaultAsset(src) {
-    const normalizedPath = _normalizeNekoIdleCat1QuestionMarkKeyboardAssetPath(src);
+    const base = window.NekoCatResourceRegistry?.getStatePoseBaseUrl?.(src);
+    const normalizedPath = _normalizeNekoIdleCat1QuestionMarkKeyboardAssetPath(base || src);
     if (!normalizedPath) return false;
-    return normalizedPath === _normalizeNekoIdleCat1QuestionMarkKeyboardAssetPath(_getNekoIdleReturnAssetUrl(_NEKO_IDLE_TIER_CAT1)) ||
+    return normalizedPath === _normalizeNekoIdleCat1QuestionMarkKeyboardAssetPath(_getNekoCatAppearanceUrl('idle.cat1', { random: false })) ||
         _NEKO_IDLE_CAT1_HOVER_ASSET_SLOTS.some((slot) => normalizedPath ===
             _normalizeNekoIdleCat1QuestionMarkKeyboardAssetPath(_getNekoCatAppearanceUrl(slot, { random: false })));
 }

@@ -174,6 +174,14 @@ describe('extractNekoUiFloatbarScript', () => {
     expect(document.documentElement.getAttribute('data-nk-scrollbar')).toBe('float')
   })
 
+  it('carries the hover scroll of text cut off by an ellipsis', () => {
+    const script = extractNekoUiFloatbarScript(nekoUiScript)
+    expect(script).toContain('function installHoverScroll()')
+    expect(() => extractNekoUiFloatbarScript(nekoUiScript.replace(/\n\s*installHoverScroll\(\);\n/, '\n'))).toThrow(
+      /missing required symbol: installHoverScroll\(\);/,
+    )
+  })
+
   it('keeps the scope a page template wrote on <html> before it ran', () => {
     document.documentElement.setAttribute('data-nk-scrollbar', 'native')
     run(extractNekoUiFloatbarScript(nekoUiScript))

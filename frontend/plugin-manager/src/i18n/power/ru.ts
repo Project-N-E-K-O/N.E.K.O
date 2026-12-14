@@ -1337,7 +1337,6 @@ const messages: PowerMessages = {
       proactivePersonalChatEnabled: 'Личные темы проактивно',
       proactiveMusicEnabled: 'Проактивная музыка',
       proactiveMemeEnabled: 'Проактивные мемы',
-      proactiveMiniGameInviteEnabled: 'Приглашения в мини-игры',
       proactiveTheaterInviteEnabled: 'Приглашения в мини-театр',
       proactiveChatInterval: 'Интервал проактивного общения',
       proactiveVisionInterval: 'Интервал проверки экрана',

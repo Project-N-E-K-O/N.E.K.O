@@ -240,6 +240,23 @@ test('dragging a cat out of a desktop presentation starts the shared 30-second c
   assert.equal(top.calls.started, 2);
 });
 
+test('pulling the cat out releases the window runner and prevents an immediate new peek', () => {
+    const runtime = createRuntime();
+    const top = createRunner('desktop-window-top-edge', 120, 0);
+    const edge = createRunner('desktop-window-edge-peek', 80, 1);
+    const coordinator = runtime.window.NekoDesktopWindowInteractions;
+    coordinator.register(top.runner);
+    coordinator.register(edge.runner);
+    runtime.emit({ sessionId: 's1', revision: 1 });
+
+    coordinator.releaseCat({});
+    assert.equal(edge.calls.cancelled, 1);
+    assert.equal(coordinator.getState().cooldownUntil, 31000);
+    runtime.emit({ sessionId: 's1', revision: 2 });
+    assert.equal(top.calls.started, 0);
+    assert.equal(edge.calls.started, 1);
+});
+
 test('ordinary manual dragging outside a desktop presentation creates no presentation cooldown', () => {
   const runtime = createRuntime();
   const top = createRunner('desktop-window-top-edge', 80, 0, { eligible: false });

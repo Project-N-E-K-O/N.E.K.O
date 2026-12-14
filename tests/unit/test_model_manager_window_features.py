@@ -760,17 +760,22 @@ def test_voice_clone_api_settings_uses_shared_named_window():
 
     assert "function buildApiKeySettingsWindowFeatures(width = 1240, height = 940)" in common_source
     assert "window.buildApiKeySettingsWindowFeatures = buildApiKeySettingsWindowFeatures;" in common_source
-    assert "const focusKeyBook = !!(options && options.focusKeyBook);" in open_api_settings
-    assert "const url = focusKeyBook ? '/api_key?focus=key_book' : '/api_key';" in open_api_settings
+    assert "function buildApiKeySettingsUrl(focusKeyBook, providerKey = '')" in source
+    assert "return `/api_key?focus=key_book&provider=${encodeURIComponent(normalizedProvider)}`;" in source
+    assert "const focusKeyBook = !!safeOptions.focusKeyBook;" in open_api_settings
+    assert "const url = buildApiKeySettingsUrl(focusKeyBook, providerKey);" in open_api_settings
     assert "const windowName = 'neko_api_key';" in open_api_settings
     assert "window.buildApiKeySettingsWindowFeatures()" in open_api_settings
     assert "window.openOrFocusWindow(url, windowName, features)" in open_api_settings
     assert "window.open(url, windowName, features)" in open_api_settings
     assert "win.focus()" in open_api_settings
-    assert "function notifyApiSettingsKeyBookFocus(win)" in source
-    assert "win.postMessage({ type: 'focus_api_key_book' }, window.location.origin);" in source
-    assert "notifyApiSettingsKeyBookFocus(win);" in open_api_settings
-    assert "openApiSettings({ focusKeyBook: true });" in open_api_settings_key_book
+    assert "function notifyApiSettingsKeyBookFocus(win, providerKey = '')" in source
+    assert "const requestId = createApiKeyBookFocusRequestId();" in source
+    assert "type: 'focus_api_key_book', providerKey: normalizedProvider, requestId" in source
+    assert "win.postMessage(payload, window.location.origin);" in source
+    assert "notifyApiSettingsKeyBookFocus(win, providerKey);" in open_api_settings
+    assert "focusKeyBook: true," in open_api_settings_key_book
+    assert "providerKey," in open_api_settings_key_book
     assert "'apiSettings'" not in open_api_settings
     assert "width=820,height=700" not in source
 

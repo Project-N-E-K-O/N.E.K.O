@@ -325,6 +325,100 @@ test('delayed end-only terminal does not reuse rapid feedback from a stale gestu
   assertClose(afterTerminal.interaction_need, mergeInteractionDose(beforeTerminal.interaction_need, 0.194242));
 });
 
+test('a new identified drag retires an unfinished one without inheriting rapid or yarn feedback', () => {
+  const r = createProbe();
+  const drag = (phase, activityId, extra) => r.dispatchReturnBallMove({
+    reason: 'return-ball-drag-' + phase, activityId, ...extra,
+  });
+  drag('start', 'lost');
+  drag('active', 'lost', { interruptedYarn: true });
+  r.observe('rapid_drag', { activityId: 'lost' });
+  drag('start', 'next');
+  const before = r.snapshot().fields;
+  drag('motion', 'lost', { rapidDrag: true });
+  drag('active', 'lost', { interruptedYarn: true });
+  drag('end', 'lost', { pathDistancePx: 160 });
+  assert.deepEqual(r.snapshot().fields, before);
+  drag('active', 'next');
+  drag('end', 'next', { pathDistancePx: 160 });
+  assertClose(r.getState().fields.satiety, before.satiety - 4);
+  assert.equal(r.getState().emotions.angry, 0);
+  assert.equal(r.getState().recentCatInteractionTimes.length, 1);
+  drag('cancel', 'lost', { pathDistancePx: 160 });
+  assertClose(r.getState().fields.satiety, before.satiety - 4);
+  assert.equal(r.getState().recentCatInteractionTimes.length, 1);
+  drag('start', 'last');
+  r.observe('rapid_drag', { activityId: 'last' });
+  drag('end', 'last', { pathDistancePx: 160 });
+  assert.equal(r.getState().emotions.angry, 14);
+  assert.equal(r.getState().recentCatInteractionTimes.length, 2);
+});
+
+test('long holds retain a real yarn interruption through release or cancellation', () => {
+  for (const source of ['return-ball', 'cat1-playground']) {
+    for (const terminal of ['end', 'cancel']) {
+      const r = createProbe();
+      const drag = (phase, extra) => r.dispatchReturnBallMove({
+        source, reason: 'return-ball-drag-' + phase, activityId: 'held', ...extra,
+      });
+      drag('start');
+      drag('active', { interruptedYarn: true });
+      r.advanceTime(12000);
+      drag(terminal, { pathDistancePx: 160, durationMs: 12000 });
+      assert.equal(r.getState().emotions.angry, 16);
+      assert.equal(r.getState().recentCatInteractionTimes.length, 1);
+      assertClose(r.getState().fields.satiety, 74);
+    }
+  }
+});
+
+test('drag costs and interaction use the starting tier regardless of demotion listener order', () => {
+  for (const terminal of ['end', 'cancel']) {
+    for (const source of ['return-ball', 'cat1-playground']) {
+      const run = (first) => {
+        const r = createProbe();
+        r.tier('cat2');
+        const send = type => r.mind.observe({
+          type, source, tier: r.getState().tier, timestamp: r.getState().enteredAt,
+          detail: { activityId: source, pathDistancePx: type === 'drag_start' ? 0 : 160, durationMs: 2200 },
+        });
+        send('drag_start');
+        if (first) r.tier('cat1');
+        send(terminal === 'end' ? 'drag_end' : 'drag_cancelled');
+        if (!first) r.tier('cat1');
+        assert.equal(r.getState().recentCatInteractionTimes.length, 1);
+        assertClose(r.getState().fields.satiety, 78 - 3.9);
+        assertClose(r.getState().fields.energy, 57.65 - 2.09);
+        return r.snapshot().fields;
+      };
+      assert.deepEqual(run(true), run(false));
+    }
+  }
+});
+
+test('play settlement survives history rotation without rewarding cancelled or replayed activities', () => {
+  for (const first of ['play_cancelled', 'cat1_local_play_cancelled', 'play_done', 'cat1_local_play_done']) {
+    const r = createProbe();
+    const detail = { activityId: 'held-play', playbackProgress: .3 };
+    r.observe(first, detail);
+    for (let i = 0; i < 81; i++) r.observe('global_user_activity');
+    for (let i = 0; i < 50; i++) r.observe('play_cancelled', { activityId: 'other-' + i });
+    r.tier('cat2');
+    r.tier('cat1');
+    const before = r.getState();
+    const history = r.recentEvents();
+    r.observe('play_done', detail);
+    r.observe('cat1_local_play_done', detail);
+    assert.deepEqual(r.getState().fields, before.fields);
+    assert.deepEqual(r.getState().emotions, before.emotions);
+    assert.deepEqual(r.recentEvents(), history);
+    r.setCatActive(false);
+    r.setCatActive(true);
+    r.observe('play_done', detail);
+    assert.equal(r.getState().emotions.happy, 34);
+  }
+});
+
 test('ordinary drag uses the energy left after its path, once per gesture', () => {
   for (const source of ['ordinary-return', 'cat1-playground']) {
     const r = createProbe();

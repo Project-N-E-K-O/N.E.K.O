@@ -451,6 +451,7 @@ function _clearNekoIdleHoverPlayback(art) {
     }
     art.__nekoIdleHoverToken = (art.__nekoIdleHoverToken || 0) + 1;
     art.__nekoIdleHoverSrc = '';
+    art.__nekoIdleHoverFallback = null;
     art.__nekoIdleHoverTier = '';
     art.__nekoIdleHoverStartedAt = 0;
     art.__nekoIdleHoverPausedJourney = false;
@@ -786,7 +787,8 @@ function _reclampNekoIdleCat1EdgePeekToViewport(containerOrButton) {
 }
 
 function _restoreNekoIdleCat1EdgePeekBeforeDrag(container) {
-    if (!container) return;
+    // Window-edge runners release their own anchor when the corresponding drag event arrives.
+    if (!container || window.NekoEdgePeekController?.isCatOnWindowEdge?.(container)) return;
     _clearNekoIdleCat1EdgePeek(container);
     if (!_isNekoIdleCat1EdgePeekEligible(container)) return;
     const w = container.offsetWidth || 64;

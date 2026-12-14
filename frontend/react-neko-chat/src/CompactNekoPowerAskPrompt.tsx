@@ -114,11 +114,12 @@ export default function CompactNekoPowerAskPrompt({ messages, onAction, shown: k
   const replaced = Boolean(key) && shown.current.replaced === key;
   if (!item) return null;
   return (
-    <aside id="compact-nekopower-ask-prompt" className="compact-music-recommendation-prompt compact-nekopower-ask-prompt"
+    // Keyed by the question: the card scrolls in a low window, and the next one starts at its top.
+    <aside key={key} id="compact-nekopower-ask-prompt" className="compact-music-recommendation-prompt compact-nekopower-ask-prompt"
       data-compact-geometry-owner="surface" data-compact-geometry-item="musicRecommendation"
       data-compact-hit-region="true" data-compact-hit-region-kind="message"
       data-compact-hit-region-id={`nekopower-ask:${key}`} data-compact-no-drag="true">
-      <NekoPowerAskBlock key={key} block={item.block} message={item.message} interactive presentation="bubble"
+      <NekoPowerAskBlock block={item.block} message={item.message} interactive presentation="bubble"
         settle={replaced} onAction={onAction} />
     </aside>
   );

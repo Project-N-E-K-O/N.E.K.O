@@ -509,6 +509,17 @@ const _NEKO_IDLE_CAT1_VISUAL_ACTION_PROFILES = Object.freeze({
         startedReason: 'cat1-sad-action', cancelledReason: 'cat1-sad-action-cancelled',
         finishedReason: 'cat1-sad-action-finished'
     }),
+    hiss: Object.freeze({
+        key: 'hiss', slot: 'action.cat1.hiss', capability: 'cat1_hiss',
+        requestName: 'requestCat1Hiss', layout: 'normal', startedOnPlayback: true,
+        interaction: Object.freeze({
+            replaceMenuReason: 'cat1-hiss-preempt',
+            onPlaybackStarted: () => window.nekoCatMind?.confirmCatHissPlayback?.()
+        }),
+        sound: Object.freeze({ slot: 'cat1.hiss', volume: 0.12, startDelayMs: 0 }),
+        startedReason: 'cat1-hiss-action', cancelledReason: 'cat1-hiss-action-cancelled',
+        finishedReason: 'cat1-hiss-action-finished'
+    }),
     sad2: Object.freeze({
         key: 'sad2', slot: 'action.cat1.sad_2', capability: 'cat1_sad_2',
         requestName: 'requestCat1Sad2', layout: 'normal', waitForArt: true,
@@ -604,6 +615,12 @@ function _getNekoIdleCat1VisualActionProfile(actionKey) {
     return _NEKO_IDLE_VISUAL_ACTION_PROFILES[actionKey] || null;
 }
 
+// Explicit previews have no interaction source or gameplay effects.
+function _getNekoIdleVisualActionInteraction(profile, options) {
+    return options.interaction === 'contextmenu' || options.interaction === 'recovery'
+        ? profile.interaction : null;
+}
+
 function _getNekoIdleVisualActionTier(profile) {
     return profile && profile.tier ? profile.tier : _NEKO_IDLE_TIER_CAT1;
 }
@@ -649,11 +666,11 @@ function _isNekoIdleCat1VisualActionActive(button, actionKey = '') {
     return !!(state && state.active && (!actionKey || state.actionKey === actionKey));
 }
 
-function _isAnyNekoIdleCat1VisualActionActive() {
+function _isAnyNekoIdleCat1VisualActionActive(exceptButton = null) {
     let active = false;
     _forEachNekoIdleReturnButton((button) => {
         if (active) return;
-        active = _isNekoIdleCat1VisualActionActive(button);
+        active = button !== exceptButton && _isNekoIdleCat1VisualActionActive(button);
     });
     return active;
 }
@@ -760,6 +777,7 @@ function _cancelNekoIdleCat1VisualAction(button, options = {}) {
     state.token += 1;
     state.active = false;
     state.actionKey = '';
+    state.contextMenu = false;
     const source = state.assetUrl || _getNekoIdleCat1VisualActionAssetUrlForSlot(profile.slot);
     state.assetUrl = '';
     state.geometryAssetUrl = '';
@@ -863,11 +881,17 @@ function _playNekoIdleCat1VisualAction(button, actionKey, options = {}) {
     if (currentTier !== sourceTier && !prepareCat1) return false;
     if (_isNekoIdleReturnDragActionBlocking(button) || _isAnyNekoIdleReturnDragActionBlocking()) return false;
     if (_isNekoIdleCompactSurfaceDragging()) return false;
-    if (_isNekoCatMindReturnPending(button) || _isAnyNekoCatMindReturnPending()) return false;
+    const interaction = _getNekoIdleVisualActionInteraction(profile, options);
+    // An interaction may run inside its own release click guard, never during a return.
+    if (interaction
+        ? _isAnyNekoIdleReturnPending(button)
+        : _isNekoCatMindReturnPending(button) || _isAnyNekoCatMindReturnPending()) return false;
     if (_isNekoCatMindTransitionActive(button)) return false;
     if (_isNekoIdleCat1EdgePeekActive(button)) return false;
-    if (_isNekoIdleCat1VisualActionActive(button) ||
-        _isAnyNekoIdleCat1IndependentActionActive('visual-actions') ||
+    const replaceMenu = interaction?.replaceMenuReason && options.interaction === 'contextmenu' &&
+        button.__nekoIdleCat1VisualActionState?.contextMenu === true;
+    if ((!replaceMenu && _isNekoIdleCat1VisualActionActive(button)) ||
+        _isAnyNekoIdleCat1IndependentActionActive('visual-actions', { exceptVisualButton: replaceMenu ? button : null }) ||
         (typeof _isNekoCatMindAudioActionActive === 'function' && _isNekoCatMindAudioActionActive())) return false;
     const container = _getNekoIdleReturnContainerFromButton(button);
     if (!container || container.style.display === 'none') return false;
@@ -875,6 +899,8 @@ function _playNekoIdleCat1VisualAction(button, actionKey, options = {}) {
     if (!art) return false;
     const actionSrc = _getNekoIdleCat1VisualActionAssetUrlForSlot(profile.slot);
     if (!actionSrc) return false;
+    // Only the previous right-click presentation may yield, after all gates.
+    if (replaceMenu) _cancelNekoIdleCat1VisualAction(button, { reason: interaction.replaceMenuReason });
     if (prepareCat1) {
         if (prepareCat1() !== true) return false;
         if (_normalizeNekoIdleReturnTier(button.getAttribute('data-neko-idle-tier')) !== _NEKO_IDLE_TIER_CAT1) return false;
@@ -900,6 +926,7 @@ function _playNekoIdleCat1VisualAction(button, actionKey, options = {}) {
 
     state.active = true;
     state.actionKey = actionKey;
+    state.contextMenu = options.contextMenu === true;
     state.assetUrl = actionSrc;
     state.geometryAssetUrl = actionSrc;
     state.token += 1;
@@ -945,7 +972,9 @@ function _playNekoIdleCat1VisualAction(button, actionKey, options = {}) {
             currentState.entryTimer = 0;
         }
         const startedAt = Date.now();
-        if (playground && typeof options.onPlaybackStarted === 'function') {
+        interaction?.onPlaybackStarted?.();
+        if ((playground || profile.startedOnPlayback === true) &&
+            typeof options.onPlaybackStarted === 'function') {
             options.onPlaybackStarted();
             if (!canContinuePlayback()) return;
         }
@@ -1462,6 +1491,18 @@ function _findNekoIdleCat1PresentationButton() {
     return button || null;
 }
 
+function _canNekoIdleCat1PresentInteraction(button) {
+    if (!button || !_isNekoCatMindButtonContainerVisible(button) || button.isConnected === false ||
+        _getNekoIdleReturnContainerFromButton(button).getAttribute('data-neko-return-visible') === 'false') return false;
+    const yarn = _getNekoCatMindYarnRuntimeGateSnapshot();
+    if (yarn.yarnDragActive || yarn.yarnSettling) return false;
+    // Drag teardown leaves an idle journey unsettled until its next sync.
+    // Only actual movement owns the position during that gap.
+    const journey = button.__nekoIdleReturnSubactionState || button.__nekoIdleCat1Journey;
+    return _isNekoIdleCat1PlaygroundDropActive(button) || !journey ||
+        !_isNekoIdleCat1PositionStateMoving(journey, true);
+}
+
 function _requestNekoIdleCat1HissStretchPresentation() {
     if (!_isNekoCatActionResourceAvailable('cat1_hiss_stretch')) return false;
     const button = _findNekoIdleCat1PresentationButton();
@@ -1483,7 +1524,9 @@ function _requestNekoIdleCat1HissStretchPresentation() {
 function _requestNekoIdleCat1VisualActionPresentation(actionKey, options = {}) {
     const profile = _getNekoIdleCat1VisualActionProfile(actionKey);
     if (!profile || !_isNekoCatActionResourceAvailable(profile.capability)) return false;
-    const userButton = options.userInitiated === true ? options.button : null;
+    const interaction = _getNekoIdleVisualActionInteraction(profile, options);
+    if (interaction && !_canNekoIdleCat1PresentInteraction(options.button)) return false;
+    const userButton = !interaction && options.userInitiated === true ? options.button : null;
     if (userButton && _isNekoCatMindAudioActionActive()) {
         const userTier = _normalizeNekoIdleReturnTier(
             userButton.getAttribute('data-neko-idle-tier')
@@ -1494,7 +1537,7 @@ function _requestNekoIdleCat1VisualActionPresentation(actionKey, options = {}) {
             _stopNekoIdleSleepSoundAudio({ reason: 'user-visual-action' });
         }
     }
-    const preparedButton = actionKey === 'scared' && typeof options.prepareCat1 === 'function'
+    const preparedButton = interaction || (actionKey === 'scared' && typeof options.prepareCat1 === 'function')
         ? options.button
         : null;
     const sourceTier = profile.tier || _NEKO_IDLE_TIER_CAT1;
@@ -1644,7 +1687,7 @@ function _isNekoIdleCat1IndependentActionActive(button, capability, options = {}
 
 function _isAnyNekoIdleCat1IndependentActionActive(capability, options = {}) {
     return _isAnyNekoIdleCat1EatActionActive() ||
-        _isAnyNekoIdleCat1VisualActionActive() ||
+        _isAnyNekoIdleCat1VisualActionActive(options.exceptVisualButton) ||
         _isAnyNekoIdleCat1StretchActionActive() ||
         _isAnyNekoIdleCat1PlayActionActive() ||
         _isAnyNekoIdleCat1PlaygroundDropActive(capability, options) ||

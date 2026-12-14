@@ -214,7 +214,6 @@ export const AVATAR_TOOL_UI_EXCLUSION_SELECTOR = [
   '.compact-input-tool-fan',
   '.compact-input-tool-toggle',
   '.compact-chat-capsule-button',
-  '.avatar-tool-quickbar',
   '.avatar-tool-manager-overlay',
   '.avatar-tool-manager-dialog',
   '.compact-export-history-anchor',

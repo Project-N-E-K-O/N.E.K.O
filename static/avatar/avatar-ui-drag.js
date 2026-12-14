@@ -499,12 +499,6 @@ window.CHAT_MODE_CONFIG = [
         globalVarName: 'proactiveMemeEnabled'
     },
     {
-        mode: 'mini_game',
-        labelKey: 'settings.toggles.proactiveMiniGameInviteChat',
-        tooltipKey: 'settings.toggles.proactiveMiniGameInviteChatTooltip',
-        globalVarName: 'proactiveMiniGameInviteEnabled'
-    },
-    {
         mode: 'theater',
         labelKey: 'settings.toggles.proactiveTheaterInviteChat',
         tooltipKey: 'settings.toggles.proactiveTheaterInviteChatTooltip',

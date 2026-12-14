@@ -8,7 +8,7 @@
 
 猫形态资源选择属于表现层配置，不改变本规则定义的 Cat Mind 评分和动作语义。NEKO-PC 的 `catResourceGroup` 只允许 `dev_neko`（开发猫，默认）和 `yui_neko`（YUI）；正式资源包中的外观与声音必须使用同一组。当前切换通过重载 Pet 页面重新建立静态 URL 注册，因此按低频设置变更处理，Cat Mind 运行态会按冷启动重新建立，不宣称跨重载保留 observation、cooldown、动作结果或 return episode，也不能伪造旧状态。资源画布比例与透明边属于渲染资产事实，涉及接触点、窗口边缘和可见体量的校准仍需结合正式资源和实机画面验证。
 
-资源表的 `sad.cat1.reaction` 提供三档伤心图，只在本次行为结束后选一档。生气槽为空。缺图、加载失败或姿态不兼容时保留原画面。显式验收调用仍使用指定素材。
+资源表的 `sad.cat1.reaction` 提供三档伤心图，只在本次行为结束后选一档。CAT1 的伤心和生气待机分别取 `idle.cat1.sad` 和 `idle.cat1.angry`，伤心和生气悬停分别取 `click.cat1.sad` 和 `click.cat1.angry`。生气悬停不播放哈气音效，也不触发哈气冷却。待机或悬停换图不触发新的反应或动作。悬停只在缺图或加载失败时回退开心的选图流程，事件、互动去重和收尾与开心一致。其他姿态缺少兼容素材时保留原画面。显式验收调用仍使用指定素材。
 
 ## 二、初始值与时间流
 
@@ -45,7 +45,9 @@ CAT1 本地文字对互动需求的影响在体力 E≥60 时保持基础值，E
 
 ### 3.2 真实物理活动
 
-return-ball 拖拽、CAT1 既有 walk、compact 上缘落位和自主 small move 只在结束或取消等终态携带物理事实：非空且稳定的 `activityId`、实际 `pathDistancePx` 和 `durationMs`。同一个 `activityId` 只结算一次；start、move、rapid 等中间帧只表达交互阶段，不重复计算路程。没有稳定 `activityId` 或没有有效正路径时都不产生物理负荷，避免重复别名被多次收费。
+普通拖猫（含桌面原生拖动、VRM）和重力拖猫从按下起沿用同一个 `activityId`。有编号的手势持续超过 10 秒仍保留快速拖甩和打断走球／玩球的记录，10 秒过期判断仅用于没有编号的旧入口。新编号开始时接替未结束的旧手势，旧通知不能结束新手势或重复扣费。路径和互动需求按按下时的形态结算，松手降级与结算的通知先后不影响结果。仅上报终态的入口按该次上报的形态处理。
+
+拖猫、CAT1 既有 walk、compact 上缘落位和自主 small move 在结束或取消时按实际 `pathDistancePx` 和 `durationMs` 结算。同一个 `activityId` 只结算一次；start、move、rapid 等中间帧只表达交互阶段，不重复计算路程。没有稳定 `activityId` 或没有有效正路径时都不产生物理负荷，避免重复别名被多次收费。
 
 普通与重力模式共用上述反馈和去重。Playground 猫手势通过 `source: cat1-playground` 的既有手动移动事实进入同一 Cat Mind 链，路程取猫 body 的真实运动，不按越界光标路径放大，也不把释放后的惯性、碰撞、窗口位移或其他物件拖动记为新互动。取消只结算已经发生的合法运动，不领取成功降级或完成奖励。
 
@@ -53,9 +55,11 @@ Playground 自主小移动、走球和猫球共同移动也只结算猫的实际
 
 猫移动按实际路程和时长折算负荷，160 像素和 2200 毫秒为满负荷。CAT1 满负荷扣饱腹 4、体力 4.7214，CAT2／CAT3 扣 3.9 和 2.09。CAT1 完整玩球扣饱腹 5.9609、体力 8.7007。独立伸展消耗 1.8053 点体力。中断只扣已播放比例对应的成本，加载、暂停、收尾停留均不计。入场下落和被动物理位移不算行走。真实碰撞仅按猫的法向速度变化结算情绪。
 
+正式与局部玩球按同一次播放的编号共同去重。当前猫形态会话内只有首个终态生效，取消后迟到的完成不补发奖励，已完成的播放也不会再次扣费。近期事件记录滚动、切换模式或形态阶段都不会清除结算记录。
+
 ### 3.3 聊天窗和既有表现
 
-成功走到毛线球旁时 I +0.5，走球后的伸展完成时 I −2。compact 上沿落位 I −1，掉落或拖后探头 I +2。聊天窗几何变化本身各项增量为 0。
+除实际路程和播放消耗外，成功走到毛线球旁时 I +5、E −1.45706454，走球后的伸展完成时 I −1.6484。compact 上沿落位 I +4、E −4.14113081，掉落或拖后探头 I +4、E −2。聊天窗几何变化本身各项增量为 0。
 
 聊天窗形态和几何是 provider、near/far 与安全判断事实，不等同于用户需求，所以不直接改三项需求；它们仍进入 recent events 并排入下一轮异步判断。相同最小化状态和相同窗口矩形只记一次。聊天球中心移动至少 `24px` 才从后续最小化通知归类为 `chat_minimized_moved_far`，poll/heartbeat 不重复记录。`cat1_walk_done_near_chat` 的互动需求只属于成功到达；携带 `completed=false` 或 `cancelled=true` 时跳过这部分语义反馈，仅按 3.2 结算已经走过的真实路程。compact 上缘成功落位同时结算既有表现反馈和真实路程。
 
@@ -65,13 +69,22 @@ CAT1 本地文字的 `5%` 哈气彩蛋只通过哈气专用窄入口请求既有
 
 `cat1_touch` 与 `cat1_cosplay_1` 也是视觉-only 的 CAT1 独立表现 runner，分别提供 `requestCat1Touch()` 与 `requestCat1Cosplay1()` 显式 presentation API。显式 API 本身不绑定键盘、本地文字、定时器或三项需求反馈；其中 `cat1_touch` 同时是下述 `cat1_idle_random` 的表现成员，`cat1_cosplay_1` 不进入自动调度。两者分别按已核验的 `6.04s` 和 `4.04s` 播放一轮后直接恢复；与 `cat1_happy` 共用互斥、中断和恢复内核，但保留各自的资源、能力、API 和终态原因。
 
-同一视觉-only 内核还注册 `cat1_change`、`cat1_cosplay_2`、`cat1_eat_2`、`cat1_eat_3`、`cat1_laugh`、`cat1_lion_dance`、`cat1_love_1`、`cat1_mouse`、`cat1_wave`、`cat1_sad`、`cat1_scared`、`cat1_stroke` 与 `cat1_wagging`。这些显式 presentation API 本身不生成 Cat Mind 结果、声音、三项需求或 cooldown；其中 `touch`、`laugh`、`love_1`、`wagging` 与 `happy` 仅在 `cat1_idle_random` 统一入口中成为自动表现成员，伤心素材只在行为后单独显示一轮，其他单个 profile 不注册独立 Cat Mind action。`eat_2`、`eat_3` 的素材同时作为正式 `cat1_eat_snack` runner 的表现变体，直接 API 与业务动作入口不能混淆。其余文件名带 `play` 等字样的 profile 不复用 selector 动作。每个 profile 独立声明资源、能力、API、布局和终态原因；animated WebP 的单轮时长由注册表提供，保留在 `movement/` 的 GIF 才回退到 GIF 解析，共享的只有门禁、互斥、计时、取消与恢复机制。`cat1_mouse` 的 `wide-centered` 和 `cat1_lion_dance` 的 `tall-bottom` 是为保持首尾 CAT1 锚点而声明的资源布局，不创建新的动作状态；主猫与 compact mirror 按各自 flex/非 flex 上下文只补偿一次。
+同一视觉-only 内核还注册 `cat1_change`、`cat1_cosplay_2`、`cat1_eat_2`、`cat1_eat_3`、`cat1_laugh`、`cat1_lion_dance`、`cat1_love_1`、`cat1_mouse`、`cat1_wave`、`cat1_sad`、`cat1_scared`、`cat1_stroke` 与 `cat1_wagging`。这些显式 presentation API 本身不生成 Cat Mind 结果、声音、三项需求或 cooldown；其中 `touch`、`laugh`、`love_1`、`wagging` 与 `happy` 仅在 `cat1_idle_random` 统一入口中成为自动表现成员，三档伤心反应只在行为后单独显示一轮，其他单个 profile 不注册独立 Cat Mind action。`eat_2`、`eat_3` 的素材同时作为正式 `cat1_eat_snack` runner 的表现变体，直接 API 与业务动作入口不能混淆。其余文件名带 `play` 等字样的 profile 不复用 selector 动作。每个 profile 独立声明资源、能力、API、布局和终态原因；animated WebP 的单轮时长由注册表提供，保留在 `movement/` 的 GIF 才回退到 GIF 解析，共享的只有门禁、互斥、计时、取消与恢复机制。`cat1_mouse` 的 `wide-centered` 和 `cat1_lion_dance` 的 `tall-bottom` 是为保持首尾 CAT1 锚点而声明的资源布局，不创建新的动作状态；主猫与 compact mirror 按各自 flex/非 flex 上下文只补偿一次。
 
 此外，`cat1_banana`、`cat1_catnip_1`、`cat1_catnip_2`、`cat1_cry`、`cat1_ninjutsu`、`cat1_wag_1`、`cat1_wag_2` 和 `cat1_sad_2` 各有一个显式表现入口。它们共用独立动作的门禁、占用和恢复，读取注册表的已核验时长，动画 WebP 成功加载后播一轮。戳破 CAT1 猫薄荷袋气泡后，等概率调用猫薄荷 1 或猫薄荷 2。戳破 CAT1 玩具老鼠气泡后调用抓老鼠。
 
 正式 `cat1_eat_snack` 每次成功启动时，在 `action.cat1.eat`、`action.cat1.eat_2`、`action.cat1.eat_3` 中按等宽随机区间各以 `1/3` 概率选定一份，并在本次 runner 生命周期内固定使用该 URL。三份素材共用原 eat 的声音、Cat Mind action ID、三项需求结算、8 分钟 cooldown、互斥、中断和恢复；结束时间仍等待所选动画一整轮与声音都完成。能力预检要求三份素材和原 eat 声音全部可用，不做缺失素材降级，以免破坏三等分。
 
-为逐个验收其余素材，当前 CAT1 猫本体右键使用无状态加权随机：`stroke` 独占 `50%`，cosplay 1、change、cosplay 2、lion dance、wave 平分剩余 `50%`，各为 `10%`。每次合法右键独立抽取一次，不保存顺序或上次结果；runner 门禁拒绝也不产生待续下标。`scared` 已从 CAT1 右键池拆出，只保留给下述 CAT2/CAT3 降级入口。`eat 2`、`eat 3` 只由正式 eat 的三等分素材池选中。该适配器只是人工验收入口，不改变 selector、Cat Mind、三项需求、声音或 cooldown 设计。
+CAT1 独立哈气（`cat1_hiss`）有两个交互入口，普通和重力模式共用。只在本次真实操作时判断。
+
+- 行为发生前已经生气，本次又快速反复拖甩，或确实打断走球／玩球。用本次加生气前的情绪判断，刚从开心变生气的那次不靠此条件触发。
+- 5 秒内累计 6 次猫本体右键或有真实位移的拖猫终态，可以混合。计入有位移的取消，同一手势只算一次。右键点气泡、无位移按下、悬停、拖球、碰撞、抛出后的惯性运动都不算次数。只保留最近六次时间，不设骚扰值。
+
+Cat Mind 判断是否触发。两种模式都通过[独立动作接口](cat-idle-states-feature.md#cat1-交互哈气) `requestCat1Hiss` 请求播放，不进入自主候选池。右键达到条件且资源、互斥检查通过时，立即打断同一只猫上次右键的随机动作，本次不再抽取。松手后的防误点仍拦截误点击，但不阻止同一只猫因真实右键达到条件而哈气。正在拖动或返回模型时仍不能播放。普通拖猫在松手恢复时播放，重力等猫落稳。哈气成功接管时，本次不再叠加情绪图，碰撞和其他原有反馈照常结算。不能抢占其他正式动作，受阻不补播，右键仍可走原随机入口。
+
+交互哈气通过 `action.cat1.hiss` 播放专用动画 `cat-idle-cat1-hiss.webp`，只播一轮（6.75 秒）。在素材成功加载并开始播放时清空次数，进入 90 秒冷却，打断不退还。冷却内右键照常，操作不累计。切换模式或阶段清空次数，结束猫形态清空本轮记录。动作本身不改变需求、情绪、意图、自主节奏或返回摘要，不强制生气，不附加定时外观。聊天哈气仍独立结算伸展。
+
+未接管为哈气的 CAT1 本体右键使用原加权随机：`stroke` 独占 `50%`，cosplay 1、change、cosplay 2、lion dance、wave 平分剩余 `50%`，各为 `10%`。每次进入随机池独立抽取一次，不保存顺序或上次结果；runner 门禁拒绝也不产生待续下标。`scared` 已从 CAT1 右键池拆出，只保留给下述 CAT2/CAT3 降级入口。`eat 2`、`eat 3` 只由正式 eat 的三等分素材池选中。右键随机表现本身不改变需求、情绪或自主动作冷却。
 
 CAT2/CAT3 猫本体右键不进入上述 CAT1 随机池，而是直接请求原第 6 项 `scared` 并把视觉 tier 正式降回 CAT1。降级会把 tier 推进基准重放到累计 `10m`，因此下一次自动 tick 不会按旧的全局 `15m/18m` 立刻弹回睡眠形态，之后仍按标准再过 `5m` 进入 CAT2。入口复用现有 `820ms` tier 双图层渐变：旧 CAT2/CAT3 art 直接淡出到 `scared`，不额外闪现 CAT1 idle；渐变完成、主 art 重新从首帧载入后才开始计算 scared 的完整单轮时长，正常结束再利用其 CAT1 对齐尾帧直接恢复 CAT1 idle。该人工入口不参与 CAT1 右键概率，也不生成 Cat Mind 动作或三项需求反馈。
 

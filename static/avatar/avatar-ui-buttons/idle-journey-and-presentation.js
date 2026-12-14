@@ -2333,6 +2333,7 @@ function _refreshNekoIdleCat1Observer(button) {
 
 function _syncNekoIdleCat1Journey(button, tier) {
     if (!button) return;
+    if (window.NekoCatArtInput?.isLifting?.(button)) return;
     if (_isNekoIdleCat1PlaygroundDropActive(button)) {
         _syncNekoIdleCat1PlaygroundJourney(button);
         return;
@@ -2623,19 +2624,43 @@ function _discardNekoCatReaction(button) {
     _clearNekoCatReaction(button);
 }
 
+// A change of mood can happen while the idle image is already looping.
+// Refresh only that pose. Hover, reactions and actions restore their own art.
+function _refreshNekoCat1IdleMood(button) {
+    const registry = window.NekoCatResourceRegistry;
+    if (!registry?.getStatePoseBaseUrl || button.getAttribute('data-neko-idle-tier') !== 'cat1' ||
+        button.__nekoCatReaction || button.__nekoCatReactionCauses) return;
+    const art = button.querySelector('.neko-idle-return-art');
+    if (!art || art.__nekoIdleHoverSrc || art.__nekoIdleTransitionTo) return;
+    const current = art.getAttribute('src');
+    const idle = _getNekoCatAppearanceUrl('idle.cat1', { random: false });
+    if (!idle || (registry.getStatePoseBaseUrl(current) || (current || '').split(/[?#]/)[0]) !== idle) return;
+    const next = _getNekoIdleReturnAssetUrl('cat1');
+    if (next && current !== next && _getNekoIdleReturnCurrentArtUrl(button, 'cat1') === next) {
+        _setNekoIdleReturnArtSource(art, next, 'cat1', { animate: false });
+    }
+}
+
 function _consumeNekoCatReaction(button) {
     const causes = button.__nekoCatReactionCauses;
     if (!causes) return;
     button.__nekoCatReactionCauses = null;
+    if (causes.has('hiss') &&
+        window.NekoCatIdlePresentation?.requestCat1Hiss?.({ button, interaction: 'recovery' })) return;
+    _refreshNekoCat1IdleMood(button);
     _showNekoCatReaction(button, causes);
 }
 
-function _handleNekoCatEmotionFeedback(event) {
-    const { cause, tier } = event.detail || {};
+function _handleNekoCatEmotionFeedback(event, cause = event.detail?.cause) {
+    const tier = event.detail?.tier;
     _forEachNekoIdleReturnButton(button => {
-        if (cause === 'calm') return _discardNekoCatReaction(button);
+        if (cause === 'calm') {
+            _discardNekoCatReaction(button);
+            _refreshNekoCat1IdleMood(button);
+            return;
+        }
         if (tier !== 'cat1' || button.getAttribute('data-neko-idle-tier') !== tier ||
-            (cause !== 'sad' && cause !== 'angry')) return;
+            (cause !== 'sad' && cause !== 'angry' && cause !== 'hiss')) return;
         const playground = button.__nekoIdleCat1PlaygroundDropState;
         if (playground?.active && playground.released) return;
         _clearNekoCatReaction(button);
@@ -2784,9 +2809,10 @@ function _playNekoIdleHoverArt(art, tier, options = {}) {
         ? _getNekoCatAppearanceDurationMs(previousHoverSrc)
         : 0;
     const hoverCycleEnded = previousDurationMs > 0 && Date.now() - art.__nekoIdleHoverStartedAt >= previousDurationMs;
+    const selection = {};
     const clickSrc = useSubactionInteractive
         ? profile.assets.interactive()
-        : (!hoverCycleEnded && previousHoverSrc) || _getNekoIdleReturnClickAssetUrl(normalizedTier, options);
+        : (!hoverCycleEnded && previousHoverSrc) || _getNekoIdleReturnClickAssetUrl(normalizedTier, options, selection);
     const dispatchHoverObservation = () => {
         // This helper is also reused by autonomous sound presentation. Only a
         // real input adapter may label the presentation as user interaction.
@@ -2837,18 +2863,24 @@ function _playNekoIdleHoverArt(art, tier, options = {}) {
     _clearNekoIdleHoverPlayback(art);
     _clearNekoIdleGifPlaybackSource(art);
     art.__nekoIdleHoverToken = (art.__nekoIdleHoverToken || 0) + 1;
-    art.__nekoIdleHoverSrc = clickSrc;
+    art.__nekoIdleHoverFallback = selection.fallback || null;
     art.__nekoIdleHoverTier = normalizedTier;
     art.__nekoIdleHoverStartedAt = Date.now();
     art.__nekoIdleHoverPausedJourney = hoverPausedJourney;
-    art.src = clickSrc;
+    _setNekoIdleHoverSource(art, clickSrc);
+    dispatchHoverObservation();
+}
+
+function _setNekoIdleHoverSource(art, src) {
+    const button = _getNekoIdleReturnButtonFromArt(art);
+    art.__nekoIdleHoverSrc = src;
+    art.src = src;
     if (_isNekoIdleCat1PlaygroundDropActive(button)) {
         _syncNekoIdleCat1PlaygroundCatGeometry(button);
         _syncNekoIdleCat1PlaygroundBasicPresentation(button);
         _startNekoIdleCat1PlaygroundPhysics(button);
     }
-    _syncNekoIdleCat1QuestionMarkKeyboardAvailabilityForArt(art, normalizedTier, clickSrc);
-    dispatchHoverObservation();
+    _syncNekoIdleCat1QuestionMarkKeyboardAvailabilityForArt(art, art.__nekoIdleHoverTier, src);
 }
 
 function _finishNekoIdleHoverArtAfterPlayback(art, tier) {
@@ -3112,8 +3144,27 @@ function _syncAllNekoIdleReturnButtons(tier) {
 function _ensureNekoIdleReturnPresentationBridge() {
     if (window.__nekoIdleReturnPresentationBridgeBound) return;
     window.__nekoIdleReturnPresentationBridgeBound = true;
-    window.addEventListener('neko:cat-mind:emotion-feedback', event => _handleNekoCatEmotionFeedback(event));
-    window.addEventListener('neko:cat-mind:interaction-reset', () => _forEachNekoIdleReturnButton(_discardNekoCatReaction));
+    let idleMoodTimer = 0;
+    const syncIdleMoodTimer = event => {
+        clearTimeout(idleMoodTimer);
+        const remaining = event.detail?.idleMoodUntil - Date.now();
+        if (remaining > 0) {
+            idleMoodTimer = setTimeout(() => _forEachNekoIdleReturnButton(_refreshNekoCat1IdleMood), remaining);
+        }
+    };
+    window.addEventListener('neko:cat-mind:interaction-reset', syncIdleMoodTimer);
+    window.addEventListener('neko:cat-mind:emotion-feedback', event => {
+        syncIdleMoodTimer(event);
+        if (event.detail?.cause) _handleNekoCatEmotionFeedback(event);
+    });
+    window.addEventListener('neko:cat-mind:hiss', event =>
+        _handleNekoCatEmotionFeedback(event, 'hiss'));
+    window.addEventListener('neko:cat-mind:interaction-reset', () => _forEachNekoIdleReturnButton(button => {
+        _discardNekoCatReaction(button);
+        if (_getNekoIdleCat1ActiveVisualActionProfile(button)?.interaction) {
+            _cancelNekoIdleCat1VisualAction(button, { restoreArt: false, reason: 'interaction-reset' });
+        }
+    }));
 
     // Finish a bubble input even when its original Playground session ended,
     // or the pointer was released outside the cat. This never takes body input.
@@ -3223,6 +3274,10 @@ function _ensureNekoIdleReturnPresentationBridge() {
         }
         if (detail.reason === 'return-ball-drag-motion') {
             _handleNekoIdleCat1RapidDragMotionForContainer(detail.container, detail);
+            return;
+        }
+        if (detail.reason === 'return-ball-edge-pull') {
+            _cancelNekoIdleCat1JourneyForContainer(detail.container, { resetArt: false, preserveObservers: true });
             return;
         }
         if (!playgroundGesture) _cancelNekoIdleCat1JourneyForContainer(detail.container);

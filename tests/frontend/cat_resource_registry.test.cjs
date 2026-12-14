@@ -74,26 +74,41 @@ test('happy is the default for every tier and missing variants keep the selected
   const registry = loadRegistry(source);
   assert.equal(registry.defaultCatState, 'happy');
   assert.deepEqual(Object.keys(registry.stateAppearances), ['happy', 'angry', 'sad']);
-  for (const state of Object.keys(registry.stateAppearances)) {
-    for (const tier of ['cat1', 'cat2', 'cat3']) {
-      for (const pose of ['idle', 'hover']) {
-        const slot = `${pose === 'hover' ? 'click' : 'idle'}.${tier}`;
-        const getNormalUrl = () => registry.getAppearance(slot, { random: false }).url;
-        assert.equal(registry.resolveStateAppearanceUrl(state, tier, pose, getNormalUrl), getNormalUrl());
+  const overrides = {
+    'sad.cat1.idle': 'idle.cat1.sad',
+    'sad.cat1.hover': 'click.cat1.sad',
+    'angry.cat1.idle': 'idle.cat1.angry',
+    'angry.cat1.hover': 'click.cat1.angry',
+  };
+  for (const group of RESOURCE_GROUPS) {
+    const current = loadRegistry(source, {}, group);
+    for (const state of Object.keys(current.stateAppearances)) {
+      for (const tier of ['cat1', 'cat2', 'cat3']) {
+        for (const pose of ['idle', 'hover']) {
+          const slot = overrides[[state, tier, pose].join('.')];
+          const resolve = reg => reg.resolveStateAppearanceUrl(state, tier, pose, () => '/selected');
+          if (!slot) {
+            assert.equal(resolve(current), '/selected');
+            continue;
+          }
+          const url = current.getAppearance(slot).url;
+          assert.equal(resolve(current), url);
+          const base = current.getAppearance(pose === 'idle' ? 'idle.cat1' : 'click.cat1').url;
+          assert.equal(current.getStatePoseBaseUrl(url + '?v=123'), base);
+          assert.equal(resolve(registryWithEmptySlot(slot)), '/selected');
+        }
       }
     }
+    assert.match(current.getAppearance('click.cat1.angry').url, /click\/cat-idle-cat1-click-angry\.webp$/);
+    const hiss = current.getAppearance('action.cat1.hiss').url;
+    assert.match(hiss, /action\/cat-idle-cat1-hiss\.webp$/);
+    assert.equal(current.getAppearanceDurationMs(hiss), 6750);
+    assert.deepEqual({ ...current.getAppearanceVisibleInsets(hiss) }, expectedInsets([256, 256, 2, 16, 222, 247]));
+    const idle = current.getAppearance('idle.cat1').url;
+    assert.equal(current.getAppearanceFrameBottom(hiss + '?v=1'), 1 - current.getAppearanceVisibleInsets(idle).bottom);
+    assert.equal(current.getAppearanceFrameBottom(current.getAppearance('click.cat1.angry').url), null);
+    assert.match(current.getAppearance('movement.cat1.stretch').url, /movement\/cat-idle-cat4-2\.gif$/);
   }
-
-  const withOverrides = loadRegistry(source.replace(
-    'sad: defineCatStateAppearance({ cat1: {',
-    `sad: defineCatStateAppearance({ cat2: { hover: 'unregistered.slot' }, cat1: { idle: 'action.cat1.sad',`,
-  ));
-  const getNormalUrl = () => '/normal';
-  const resolve = (tier, pose) => withOverrides.resolveStateAppearanceUrl('sad', tier, pose, getNormalUrl);
-  assert.equal(resolve('cat1', 'idle'), registry.getAppearance('action.cat1.sad').url);
-  assert.equal(resolve('cat1', 'hover'), getNormalUrl());
-  assert.equal(resolve('cat2', 'hover'), getNormalUrl());
-  assert.equal(resolve('cat3', 'idle'), getNormalUrl());
 });
 
 function parseAnimatedWebpDurationMs(buffer) {
@@ -215,6 +230,7 @@ test('static cat manifests and registry stay slot-compatible', () => {
     'cat1_idle_random',
     'cat2_idle_random',
     'cat3_idle_random',
+    'cat1_hiss',
     'cat2_nap_feedback',
     'cat3_sleep_feedback',
     'cat1_hiss_stretch',
@@ -242,7 +258,7 @@ test('every animation in the action directory is registered exactly once', () =>
     .map((resourcePath) => path.basename(resourcePath))
     .sort();
 
-  assert.equal(actionFiles.length, 32, 'audited action directory size');
+  assert.equal(actionFiles.length, 33, 'audited action directory size');
   assert.deepEqual(registeredActionFiles, actionFiles, 'no action asset may remain outside the manifest');
   assert.equal(new Set(registeredActionFiles).size, registeredActionFiles.length,
     'one action file must not be assigned to multiple slots');
@@ -323,7 +339,7 @@ test('every animated WebP appearance has its exact one-cycle duration registered
   const files = fs.readdirSync(APPEARANCE_DIR, { recursive: true, withFileTypes: true })
     .filter((entry) => entry.isFile() && entry.name.endsWith('.webp'))
     .map((entry) => path.join(entry.parentPath, entry.name));
-  assert.equal(files.length, 43);
+  assert.equal(files.length, 48);
   for (const filename of files) {
     const relative = path.relative(APPEARANCE_DIR, filename).split(path.sep).join('/');
     const url = `/static/assets/cat-resources/appearance/dev_neko/${relative}`;
@@ -487,6 +503,7 @@ test('every registered action exposes the design dependency matrix', () => {
     cat3_idle_random: { appearance: ['action.cat3.turn_2', 'action.cat3.back1_1', 'action.cat3.back1_2'], voice: [] },
     cat2_nap_feedback: { appearance: ['idle.cat2'], voice: ['cat2.sleep'] },
     cat3_sleep_feedback: { appearance: ['idle.cat3'], voice: ['cat3.sleep'] },
+    cat1_hiss: { appearance: ['action.cat1.hiss'], voice: ['cat1.hiss'] },
     cat1_hiss_stretch: { appearance: ['movement.cat1.stretch'], voice: ['cat1.hiss'] },
     cat1_oiia: { appearance: ['action.cat1.oiia'], voice: ['cat1.oiia'] },
   };
@@ -575,6 +592,8 @@ test('missing action resources are rejected with a stable dependency reason', ()
     ['cat3_idle_random', 'action.cat3.back1_2', 'appearance_unavailable'],
     ['cat2_nap_feedback', 'idle.cat2', 'appearance_unavailable'],
     ['cat3_sleep_feedback', 'cat3.sleep', 'voice_unavailable'],
+    ['cat1_hiss', 'action.cat1.hiss', 'appearance_unavailable'],
+    ['cat1_hiss', 'cat1.hiss', 'voice_unavailable'],
     ['cat1_hiss_stretch', 'cat1.hiss', 'voice_unavailable'],
     ['cat1_oiia', 'action.cat1.oiia', 'appearance_unavailable'],
     ['cat1_oiia', 'cat1.oiia', 'voice_unavailable'],
@@ -723,6 +742,8 @@ test('return button art retries a failed load of the same source, then gives up'
     setTimeout: (fn, ms) => { nextTimerId += 1; timers.push({ id: nextTimerId, fn, ms }); return nextTimerId; },
     clearTimeout: (id) => { timers = timers.filter((timer) => timer.id !== id); },
   });
+  context.window = { NekoCatResourceRegistry: loadRegistry() };
+  context._setNekoIdleHoverSource = (art, src) => { art.src = art.__nekoIdleHoverSrc = src; };
   vm.runInContext(`${source.slice(start, end)};this.install = _installNekoIdleReturnArtLoadRetry;`, context);
 
   const listeners = {};
@@ -793,6 +814,26 @@ test('return button art retries a failed load of the same source, then gives up'
   fire('error');
   assert.equal(timers.length, 0);
   assert.ok(warnings.length >= 5);
+
+  // Choose the happy fallback once, only when the mood image fails.
+  const registry = context.window.NekoCatResourceRegistry;
+  for (const slot of ['idle.cat1.sad', 'idle.cat1.angry']) {
+    art.attrs.src = registry.getAppearance(slot).url + '?v=1';
+    fire('error');
+    assert.equal(art.attrs.src, registry.getAppearance('idle.cat1').url);
+  }
+  for (const slot of ['click.cat1.sad', 'click.cat1.angry']) {
+    art.attrs.src = art.__nekoIdleHoverSrc = registry.getAppearance(slot).url + '?v=1';
+    const fallback = registry.getAppearance('action.cat1.wag_2').url + '?v=1';
+    let draws = 0;
+    art.__nekoIdleHoverFallback = () => { draws++; return fallback; };
+    fire('error');
+    assert.equal(draws, 1);
+    assert.equal(art.attrs.src, fallback);
+    assert.equal(art.__nekoIdleHoverSrc, fallback);
+    assert.equal(art.__nekoIdleHoverFallback, null);
+  }
+  assert.equal(timers.length, 0);
 });
 
 test('registry loads before core in every Avatar and chat template', () => {

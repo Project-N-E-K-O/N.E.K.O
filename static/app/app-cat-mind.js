@@ -354,9 +354,11 @@
             sequence: 0,
             fields: createInitialMindFields(),
             emotions: createEmotionModel(),
+            hiss: createCat1HissTrigger(),
             recentEvents: [],
             recentCatInteractionTimes: [],
             seenEventKeys: [],
+            settledPlayKeys: new Set(),
             actionIntentEvidence: {},
             accountedPhysicalActivityIds: [],
             accountedInteractionActivityIds: [],
@@ -542,7 +544,10 @@
     }
 
     function clearInteractionFeedback(timestamp) {
-        dispatchRuntimeEvent(EVENT_NAMES.INTERACTION_RESET, { timestamp: timestamp });
+        runtimeState.hiss.clearInputs();
+        dispatchRuntimeEvent(EVENT_NAMES.INTERACTION_RESET, {
+            timestamp: timestamp, idleMoodUntil: runtimeState.emotions.idleMoodUntil()
+        });
     }
 
     function resetRuntime(reason) {
@@ -2081,7 +2086,15 @@
         ].join('|');
     }
 
-    function rememberObservationKey(key) {
+    function rememberObservationKey(observation) {
+        var key = observationKey(observation);
+        var detail = observation.detail;
+        if (isPlayTerminal(observation.type) && (detail.activityId || detail.runId || detail.requestId)) {
+            // A delayed renderer result can outlive both bounded history buffers.
+            if (runtimeState.settledPlayKeys.has(key)) return true;
+            runtimeState.settledPlayKeys.add(key);
+            return false;
+        }
         if (!key) {
             return false;
         }
@@ -2297,10 +2310,14 @@
             return Math.max(0, Math.floor(peak - Math.max(20, values.happy)) + 1);
         }
 
+        function decayDuration(steps) {
+            return originalSteps ? steps * durationMs / originalSteps : 0;
+        }
+
         function read(timestamp) {
             var elapsed = Math.max(0, timestamp - anchorAt);
             var steps = stepsToHappy(base);
-            var end = originalSteps ? steps * durationMs / originalSteps : 0;
+            var end = decayDuration(steps);
             var loss = elapsed < end
                 ? Math.floor(elapsed * originalSteps / durationMs)
                 : steps + (elapsed - end) * 2 / 1000;
@@ -2344,7 +2361,13 @@
             return delta.angry > 0 ? 'angry' : delta.sad > 0 ? 'sad' : 'calm';
         }
 
-        return { read: read, appearance: appearance, apply: apply };
+        // Expose the same end point used by read(), including partial relief.
+        // The renderer may refresh an idle loop without scheduling a decision.
+        function idleMoodUntil() {
+            return originalSteps ? anchorAt + Math.ceil(decayDuration(stepsToHappy(base))) : 0;
+        }
+
+        return { read: read, appearance: appearance, apply: apply, idleMoodUntil: idleMoodUntil };
     }
 
     var EMOTION_FEEDBACK = Object.freeze({
@@ -2364,7 +2387,9 @@
 
     function applyEmotionFeedback(timestamp, delta) {
         var cause = runtimeState.emotions.apply(timestamp, delta);
-        if (cause) dispatchRuntimeEvent(EVENT_NAMES.EMOTION_FEEDBACK, { cause: cause, tier: runtimeState.tier });
+        dispatchRuntimeEvent(EVENT_NAMES.EMOTION_FEEDBACK, {
+            cause: cause, tier: runtimeState.tier, idleMoodUntil: runtimeState.emotions.idleMoodUntil()
+        });
     }
 
     // Renderer-only facts have no scheduler trigger, intent or action result.
@@ -2376,11 +2401,47 @@
         emitStateChange('cat-impact', { velocityChange: velocityChange });
     }
 
+    // A bounded history of real body gestures, separate from needs, emotions
+    // and autonomous scheduling. Only the renderer can confirm actual playback.
+    function createCat1HissTrigger() {
+        var inputLimit = 6;
+        var windowMs = 5000;
+        var cooldownMs = 90000;
+        var inputs = [];
+        var cooldownUntil = 0;
+        function record(at, bodyInput, provocation) {
+            if (!runtimeState.active || runtimeState.tier !== TIERS.CAT1 ||
+                at < runtimeState.enteredAt || at < cooldownUntil) return false;
+            if (bodyInput) {
+                inputs.push(at);
+                if (inputs.length > inputLimit) inputs.shift();
+                if (inputs.length === inputLimit && at - inputs[0] <= windowMs) return true;
+            }
+            // Sample before this gesture applies its own anger increase.
+            var model = runtimeState.emotions;
+            return provocation && model.appearance(model.read(at)).name === 'angry';
+        }
+        return {
+            record: record,
+            clearInputs: function () { inputs.length = 0; },
+            started: function () {
+                inputs.length = 0;
+                cooldownUntil = nowMs() + cooldownMs;
+            },
+        };
+    }
+
+    function requestCat1Hiss() {
+        dispatchRuntimeEvent('neko:cat-mind:hiss', { tier: TIERS.CAT1 });
+    }
+
     function recordYarnInteraction(interrupted, timestamp) {
         if (!runtimeState.active) return;
         if (!Number.isFinite(timestamp)) timestamp = nowMs();
         if (timestamp < runtimeState.enteredAt) return;
+        var hiss = interrupted && runtimeState.hiss.record(timestamp, false, true);
         applyEmotionFeedback(timestamp, interrupted ? EMOTION_FEEDBACK.tiredOrInterrupted : EMOTION_FEEDBACK.offer);
+        if (hiss) requestCat1Hiss();
     }
 
     function adjustMind(delta) {
@@ -2395,9 +2456,9 @@
         return (1 - level) * (1 + 0.8 * level);
     }
 
-    function mergeInteractionNeed(evidence) {
+    function mergeInteractionNeed(evidence, tier = runtimeState.tier) {
         // Physical work is billed separately, once per real path or playback.
-        var awake = runtimeState.tier === TIERS.CAT1;
+        var awake = tier === TIERS.CAT1;
         var dose = awake ? evidence.awake : evidence.resting;
         var cost = awake ? evidence.awakeCost : evidence.restingCost;
         if (awake && (evidence === INTERACTION_FEEDBACK_POLICY.dragEnd ||
@@ -2419,17 +2480,33 @@
         });
     }
 
+    function isStaleInteractionGesture(observation) {
+        var type = observation.type;
+        if (type !== OBSERVATION_TYPES.DRAG_START && type !== OBSERVATION_TYPES.RAPID_DRAG &&
+            type !== OBSERVATION_TYPES.DRAG_END && type !== OBSERVATION_TYPES.DRAG_CANCELLED) return false;
+        var id = getInteractionActivityId(observation.detail);
+        if (!id) return false;
+        if (hasAccountedInteractionActivity(id)) return true;
+        var current = runtimeState.interactionGesture;
+        if (!current || current.activityId === id) return false;
+        // Only a newer start may replace an unfinished identified gesture.
+        if (type === OBSERVATION_TYPES.DRAG_START) return observation.timestamp < current.startedAt;
+        return !!current.activityId;
+    }
+
     function beginInteractionGesture(observation) {
         var observationAt = Number(observation && observation.timestamp) || nowMs();
-        if (runtimeState.interactionGesture &&
-            !runtimeState.interactionGesture.activityId &&
-            observationAt - Number(runtimeState.interactionGesture.startedAt || 0) > 10 * 1000) {
-            runtimeState.interactionGesture = null;
+        var current = runtimeState.interactionGesture;
+        var activityId = getInteractionActivityId(observation.detail);
+        if (current) {
+            var replaced = observation.type === OBSERVATION_TYPES.DRAG_START && activityId && activityId !== current.activityId;
+            var expired = !current.activityId && observationAt - current.startedAt > 10 * 1000;
+            if (!replaced && !expired) return current;
+            rememberAccountedInteractionActivity(current.activityId);
         }
-        if (runtimeState.interactionGesture) return runtimeState.interactionGesture;
         runtimeState.interactionGesture = {
             startedAt: observationAt,
-            activityId: getInteractionActivityId(observation.detail),
+            activityId: activityId,
             movementConfirmed: false,
             interruptedYarn: false,
             tier: observation.tier,
@@ -2443,7 +2520,7 @@
     function confirmInteractionMovement(gesture) {
         if (!gesture || gesture.movementConfirmed) return;
         gesture.movementConfirmed = true;
-        mergeInteractionNeed(INTERACTION_FEEDBACK_POLICY.dragStart);
+        mergeInteractionNeed(INTERACTION_FEEDBACK_POLICY.dragStart, gesture.tier);
     }
 
     function applyRapidGestureFeedback(observation) {
@@ -2451,7 +2528,7 @@
         if (!gesture || gesture.rapidApplied) return;
         confirmInteractionMovement(gesture);
         gesture.rapidApplied = true;
-        mergeInteractionNeed(INTERACTION_FEEDBACK_POLICY.rapidImmediate);
+        mergeInteractionNeed(INTERACTION_FEEDBACK_POLICY.rapidImmediate, gesture.tier);
     }
 
     function getInteractionActivityId(detail) {
@@ -2473,16 +2550,11 @@
         }
     }
 
-    function settleInteractionGesture(cancelled, moved, observation) {
+    function settleInteractionGesture(cancelled, observation) {
         var detail = observation && observation.detail;
         var activityId = getInteractionActivityId(detail);
-        // Native, DOM and compatibility producers may report the same terminal
-        // fact through more than one alias. Preserve an in-flight newer gesture
-        // when such a duplicate arrives, and settle semantic feedback only once.
-        if (activityId && hasAccountedInteractionActivity(activityId)) return false;
         var gesture = runtimeState.interactionGesture;
-        var observationAt = Number(observation && observation.timestamp) || nowMs();
-        if (gesture && gesture.activityId && activityId && gesture.activityId !== activityId) return false;
+        var observationAt = observation.timestamp;
         if (gesture && !gesture.activityId && observationAt - Number(gesture.startedAt || 0) > 10 * 1000) {
             gesture = null;
         }
@@ -2490,18 +2562,24 @@
         // A stable terminal id is sufficient evidence for end-only platforms.
         // An unidentified orphan terminal is not safe to count as interaction.
         if (!gesture && !activityId) return false;
-        rememberAccountedInteractionActivity(activityId);
+        rememberAccountedInteractionActivity(activityId || gesture.activityId);
+        // Demotion and release listeners can run in either order.
+        var tier = gesture ? gesture.tier : observation.tier;
+        var moved = applyPhysicalActivity(detail, tier);
         if (!moved && (cancelled || detail.pathDistancePx === 0)) return false;
         confirmInteractionMovement(gesture);
+        var rapid = gesture && gesture.rapidApplied && gesture.tier === TIERS.CAT1;
+        var hiss = moved && tier === TIERS.CAT1 &&
+            runtimeState.hiss.record(observationAt, true, !!(rapid || gesture?.interruptedYarn));
         if (moved && gesture) {
-            var rapid = gesture.rapidApplied && gesture.tier === TIERS.CAT1;
             if (gesture.interruptedYarn || (rapid && runtimeState.fields.energy <= 20)) {
                 applyEmotionFeedback(observationAt, EMOTION_FEEDBACK.tiredOrInterrupted);
             } else if (rapid) applyEmotionFeedback(observationAt, EMOTION_FEEDBACK.rapid);
         }
+        if (hiss) requestCat1Hiss();
         mergeInteractionNeed(gesture && gesture.rapidApplied
             ? INTERACTION_FEEDBACK_POLICY.rapidTerminal
-            : cancelled ? INTERACTION_FEEDBACK_POLICY.dragCancelled : INTERACTION_FEEDBACK_POLICY.dragEnd);
+            : cancelled ? INTERACTION_FEEDBACK_POLICY.dragCancelled : INTERACTION_FEEDBACK_POLICY.dragEnd, tier);
         return true;
     }
 
@@ -2520,7 +2598,7 @@
         }
     }
 
-    function applyPhysicalActivity(detail) {
+    function applyPhysicalActivity(detail, tier = runtimeState.tier) {
         var activityId = getInteractionActivityId(detail);
         if (!activityId || hasAccountedPhysicalActivity(activityId)) return false;
         // A measured zero takes precedence over any displacement or plan.
@@ -2531,7 +2609,7 @@
         var travel = clamp01(distance / 160);
         var effort = Number.isFinite(duration) && duration > 0 ? Math.min(travel, duration / 2200) : travel;
         var cost = smoothstep01(0.8 * travel + 0.2 * effort);
-        var awake = runtimeState.tier === TIERS.CAT1;
+        var awake = tier === TIERS.CAT1;
         adjustMind({
             satiety: -(awake ? 4 : 3.9) * cost,
             energy: -(awake ? 4.7214 : 2.09) * cost
@@ -2654,9 +2732,7 @@
             beginInteractionGesture(observation);
         } else if (type === OBSERVATION_TYPES.DRAG_END || type === OBSERVATION_TYPES.DRAG_CANCELLED) {
             var cancelled = type === OBSERVATION_TYPES.DRAG_CANCELLED;
-            var moved = applyPhysicalActivity(observation.detail);
-            var settled = settleInteractionGesture(cancelled, moved, observation);
-            if (settled && (!cancelled || moved)) recordCatInteraction(observation.timestamp);
+            if (settleInteractionGesture(cancelled, observation)) recordCatInteraction(observation.timestamp);
         } else if (type === OBSERVATION_TYPES.RAPID_DRAG) {
             applyRapidGestureFeedback(observation);
         } else if (type === OBSERVATION_TYPES.CAT_HOVER_REACTION) {
@@ -2781,7 +2857,7 @@
             observation.type === OBSERVATION_TYPES.DRAG_END ||
             observation.type === OBSERVATION_TYPES.DRAG_CANCELLED ||
             isPlayTerminal(observation.type))) return null;
-        if (rememberObservationKey(observationKey(observation))) {
+        if (isStaleInteractionGesture(observation) || rememberObservationKey(observation)) {
             return null;
         }
 
@@ -3394,6 +3470,9 @@
             observeTierChange(detail);
             observeGlobalUserActivity(detail);
         });
+        window.addEventListener('neko:idle-cat1-playground-state', function (event) {
+            if (event.detail?.reason === 'acquire' || event.detail?.active === false) runtimeState.hiss.clearInputs();
+        });
         window.addEventListener('neko:return-ball-manual-move', function (event) {
             observeReturnBallManualMove(event && event.detail);
         });
@@ -3487,6 +3566,8 @@
         getAppearanceState: getAppearanceState,
         recordCatImpact: recordCatImpact,
         recordYarnInteraction: recordYarnInteraction,
+        recordCatBodyPoke: function () { return runtimeState.hiss.record(nowMs(), true, false); },
+        confirmCatHissPlayback: function () { runtimeState.hiss.started(); },
         getReturnSummaryDraft: getReturnSummaryDraft,
         consumeReturnSummaryDraft: consumeReturnSummaryDraft,
         getDebugSnapshot: getDebugSnapshot,
