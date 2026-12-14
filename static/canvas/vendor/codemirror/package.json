@@ -1,0 +1,25 @@
+{
+  "name": "neko-canvas-code-adapter",
+  "private": true,
+  "scripts": {
+    "build": "esbuild entry.mjs --bundle --minify --target=es2022 --format=iife --legal-comments=inline --outfile=codemirror.js"
+  },
+  "dependencies": {
+    "@codemirror/commands": "6.11.2",
+    "@codemirror/language": "6.13.1",
+    "@codemirror/view": "6.44.2",
+    "@codemirror/search": "6.7.3",
+    "@codemirror/lang-javascript": "6.2.5",
+    "@codemirror/lang-python": "6.2.1",
+    "@codemirror/lang-json": "6.0.2",
+    "@codemirror/lang-html": "6.4.12",
+    "@codemirror/lang-css": "6.3.1",
+    "@codemirror/lang-sql": "6.10.0",
+    "@codemirror/lang-xml": "6.1.0",
+    "@codemirror/lang-yaml": "6.1.3",
+    "@codemirror/legacy-modes": "6.5.5"
+  },
+  "devDependencies": {
+    "esbuild": "0.28.2"
+  }
+}

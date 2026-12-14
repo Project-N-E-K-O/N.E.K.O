@@ -6,6 +6,7 @@ import {
   unmountChatWindow,
 } from './mount';
 import { mountPluginContent, unmountPluginContent } from './mount-plugin-content';
+import { mountCanvasSurface, unmountCanvasSurface } from './canvas/mount-canvas';
 
 const api = {
   mount,
@@ -15,6 +16,8 @@ const api = {
   unmountChatWindow,
   mountPluginContent,
   unmountPluginContent,
+  mountCanvasSurface,
+  unmountCanvasSurface,
 };
 
 declare global {
@@ -34,5 +37,7 @@ export {
   unmountChatWindow,
   mountPluginContent,
   unmountPluginContent,
+  mountCanvasSurface,
+  unmountCanvasSurface,
 };
 export type { PluginContentBlock } from './mount-plugin-content';
