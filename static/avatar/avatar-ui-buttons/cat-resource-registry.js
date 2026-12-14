@@ -32,13 +32,13 @@
         });
     }
 
-    const defaultCatState = 'normal';
+    const defaultCatState = 'happy';
     const stateAppearances = Object.freeze({
         [defaultCatState]: defineCatStateAppearance(),
-        happy: defineCatStateAppearance(),
         angry: defineCatStateAppearance(),
-        sad: defineCatStateAppearance(),
-        tired: defineCatStateAppearance()
+        sad: defineCatStateAppearance({ cat1: {
+            reaction: Object.freeze({ sad: 'action.cat1.sad', sad_2: 'action.cat1.sad_2', cry: 'action.cat1.cry' })
+        } })
     });
 
     // Union of opaque pixels across each animation's frames. Keep collision geometry
@@ -101,6 +101,7 @@
         'action/cat-idle-cat2-turn-1.webp': 'wide-centered'
     });
     const appearanceDurationsMs = Object.freeze({
+        'movement/cat-idle-cat4-2.gif': 3500,
         'idle/cat-idle-cat1.webp': 7590,
         'idle/cat-idle-cat2.webp': 7410,
         'idle/cat-idle-cat3.webp': 8640,
@@ -322,7 +323,6 @@
         },
         cat2_idle_random: { appearance: ['action.cat2.back1_1', 'action.cat2.turn_1'], voice: [] },
         cat3_idle_random: { appearance: ['action.cat3.turn_2', 'action.cat3.back1_1', 'action.cat3.back1_2'], voice: [] },
-        cat1_inactive_sad: { appearance: ['action.cat1.sad'], voice: [] },
         cat2_nap_feedback: { appearance: ['idle.cat2'], voice: ['cat2.sleep'] },
         cat3_sleep_feedback: { appearance: ['idle.cat3'], voice: ['cat3.sleep'] },
         cat1_happy: { appearance: ['action.cat1.happy'], voice: [] },
@@ -389,14 +389,16 @@
         return getAppearanceForGroup(selectedAppearanceGroupId, slot, options);
     }
 
-    function resolveStateAppearanceUrl(state, tier, pose, getNormalUrl, options) {
-        const slot = stateAppearances[state]?.[tier]?.[pose];
+    function resolveStateAppearanceUrl(state, tier, pose, getDefaultUrl, options) {
+        if (state === defaultCatState) return getDefaultUrl();
+        const entry = stateAppearances[state]?.[tier]?.[pose];
+        const slot = typeof entry === 'string' ? entry : entry?.[options?.sadVariant];
         if (typeof slot === 'string' && slot) {
             const appearance = getAppearance(slot, options);
             if (appearance.available) return appearance.url;
         }
-        // The caller keeps ownership of the regular idle or hover selection.
-        return getNormalUrl();
+        // The caller owns the original selection for this exact pose/action.
+        return getDefaultUrl();
     }
 
     function normalizeResourcePath(value) {

@@ -493,7 +493,7 @@ function _getNekoIdleReturnCurrentArtUrl(button, tier) {
         return _getNekoIdleReturnDragActionAssetUrl(button, normalizedTier);
     }
     if (normalizedTier === _NEKO_IDLE_TIER_CAT1 && _isNekoIdleCat1PlayActionActive(button)) {
-        return _NEKO_IDLE_CAT1_PLAY_ASSET_URL;
+        return button.__nekoIdleCat1PlayActionState.assetUrl || _NEKO_IDLE_CAT1_PLAY_ASSET_URL;
     }
     if (normalizedTier === _NEKO_IDLE_TIER_CAT1 && _isNekoIdleCat1EatActionActive(button)) {
         return _getNekoIdleCat1EatActionAssetUrl(button);
@@ -1638,6 +1638,7 @@ function _cancelNekoIdleReturnPendingWalk(state) {
 function _settleNekoIdleCat1CancelledWalkActivity(state, reason) {
     if (!state || typeof _completeNekoIdleCat1WalkActivity !== 'function') return null;
     const targetKind = state.targetKind || (state.target && state.target.kind) || '';
+    if (state.walkActivity) state.walkActivity.cancelled = true;
     const activityFacts = _completeNekoIdleCat1WalkActivity(state);
     if (!activityFacts) return null;
     // CAT1_WALK_DONE_NEAR_CHAT is the existing physical-walk observation. A

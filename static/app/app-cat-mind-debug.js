@@ -149,7 +149,7 @@
     function formatMindValue(value) {
         var number = Number(value);
         if (!Number.isFinite(number)) return '-';
-        return String(Math.max(0, Math.min(100, Math.round(number * 100)))) + ' / 100';
+        return String(Math.max(0, Math.min(100, Math.round(number)))) + ' / 100';
     }
 
     function formatAction(actionId) {
@@ -325,12 +325,14 @@
             '进入方式／当前阶段：' + (state.entry || '-') + ' ／ ' + (state.tier || '-'),
             '持续时间：' + (Number(state.durationSeconds) || 0) + ' 秒',
             '',
-            '五维状态（0–100）',
-            '  食欲（appetite）：' + formatMindValue(fields.appetite),
-            '  困意（sleepiness）：' + formatMindValue(fields.sleepiness),
-            '  精力（energy）：' + formatMindValue(fields.energy),
-            '  社交需求（social_need）：' + formatMindValue(fields.social_need),
-            '  刺激需求（stimulation_need）：' + formatMindValue(fields.stimulation_need),
+            '三维需求（0–100）',
+            '  饱腹（satiety）：' + formatMindValue(fields.satiety),
+            '  体力（energy）：' + formatMindValue(fields.energy),
+            '  互动需求（interaction_need）：' + formatMindValue(fields.interaction_need),
+            '情绪（开心 0–40，生气和伤心 0–100）',
+            '  开心 ' + formatMindValue(state.emotions?.happy) + '  生气 ' + formatMindValue(state.emotions?.angry) +
+                '  伤心 ' + formatMindValue(state.emotions?.sad),
+            '  当前情绪：' + (state.appearance?.name || 'happy'),
             '',
             '调度状态：' + (scheduler.queued ? '已排队' : '空闲'),
             '待处理触发：' + ((scheduler.pendingTriggers || []).join(', ') || '-'),

@@ -15,6 +15,8 @@
     var EVENT_NAMES = Object.freeze({
         OBSERVATION: 'neko:cat-mind:observation',
         STATE_CHANGE: 'neko:cat-mind:state-change',
+        EMOTION_FEEDBACK: 'neko:cat-mind:emotion-feedback',
+        INTERACTION_RESET: 'neko:cat-mind:interaction-reset',
         ACTION_REQUEST: 'neko:cat-mind:action-request',
         ACTION_RESULT: 'neko:cat-mind:action-result',
         RETURN_SUMMARY: 'neko:cat-mind:return-summary',
@@ -48,7 +50,6 @@
         CAT1_IDLE_RANDOM: 'cat1_idle_random',
         CAT2_IDLE_RANDOM: 'cat2_idle_random',
         CAT3_IDLE_RANDOM: 'cat3_idle_random',
-        CAT1_INACTIVE_SAD: 'cat1_inactive_sad',
         CAT2_NAP_FEEDBACK: 'cat2_nap_feedback',
         CAT3_SLEEP_FEEDBACK: 'cat3_sleep_feedback',
         QUIET: 'quiet',
@@ -115,8 +116,6 @@
         CAT2_IDLE_RANDOM_CANCELLED: 'cat2_idle_random_cancelled',
         CAT3_IDLE_RANDOM_DONE: 'cat3_idle_random_done',
         CAT3_IDLE_RANDOM_CANCELLED: 'cat3_idle_random_cancelled',
-        CAT1_INACTIVE_SAD_DONE: 'cat1_inactive_sad_done',
-        CAT1_INACTIVE_SAD_CANCELLED: 'cat1_inactive_sad_cancelled',
         SLEEP_FEEDBACK_DONE: 'sleep_feedback_done',
         SLEEP_FEEDBACK_FAILED: 'sleep_feedback_failed',
         ACTION_INTERRUPTED_BY_DRAG: 'action_interrupted_by_drag',
@@ -124,13 +123,7 @@
         ACTION_INTERRUPTED_BY_TIER_CHANGE: 'action_interrupted_by_tier_change',
     });
 
-    var MIND_FIELDS = Object.freeze([
-        'appetite',
-        'sleepiness',
-        'energy',
-        'social_need',
-        'stimulation_need',
-    ]);
+    var MIND_FIELDS = Object.freeze(['satiety', 'energy', 'interaction_need']);
     var RECENT_EVENT_LIMIT = 40;
     var RECENT_CAT_INTERACTION_LIMIT = 3;
     var SEEN_EVENT_LIMIT = 80;
@@ -143,6 +136,7 @@
         'displacementPx',
         'durationMs',
         'plannedDurationMs',
+        'playbackProgress',
         'elapsedMs',
         'inactiveElapsedMs',
         'sinceLastActionMs',
@@ -178,20 +172,18 @@
         cat2: Object.freeze({ tickChance: 0.20, cooldownMs: 60 * 1000 }),
         cat3: Object.freeze({ tickChance: 0.20, cooldownMs: 5 * 60 * 1000 }),
     });
-    var CAT1_INACTIVE_SAD_POLICY = Object.freeze({
-        inactivityMs: 13 * 60 * 1000,
-    });
     // 防止连续 hover 在极短时间内反复唤起决策、造成动作连播。
     var HOVER_DEDUPE_WINDOW_MS = 1500;
     var ACTION_START_BURST_GUARD_MS = 60 * 1000;
     var ACTION_REQUEST_LEASE_MS = 5 * 1000;
     var ACTION_ACCEPTED_START_LEASE_MS = 12 * 1000;
-    var TIME_RATE_PER_MINUTE = Object.freeze({
-        cat1: Object.freeze({ appetite: 0.0055, sleepiness: 0.0045, energy: -0.0045, social_need: 0.024, stimulation_need: 0.032 }),
-        cat2: Object.freeze({ appetite: 0.0045, sleepiness: 0.0135, energy: -0.008, social_need: 0.01, stimulation_need: 0.0065 }),
-        cat3: Object.freeze({ appetite: 0.003, sleepiness: 0.0085, energy: -0.0035, social_need: 0.0055, stimulation_need: 0.003 }),
+    // Needs are points on a 0–100 scale. Intent and curve progress remain 0–1.
+    var TIER_NEEDS = Object.freeze({
+        cat1: Object.freeze({ rest: 0.05, satiety: 0.55, energy: 0.5122, interaction: 2.5156, comfort: 52, halfLifeMinutes: 4 }),
+        cat2: Object.freeze({ rest: 0.05, satiety: 0.45, energy: 0.9185, interaction: 0.767, comfort: 44, halfLifeMinutes: 5 }),
+        cat3: Object.freeze({ rest: 0.05, satiety: 0.30, energy: 0.5445, interaction: 0.31, comfort: 32, halfLifeMinutes: 6 }),
     });
-    // Every five-dimension scored action uses the same scoring layers and monotonic
+    // All six scored actions use the same scoring layers and monotonic
     // response curves. Positive need surplus rises quickly enough to answer a
     // dense interaction burst, while the cadence curve keeps ordinary idle
     // restrained and the action cooldown changes only relative candidate order.
@@ -207,7 +199,7 @@
         cadenceRecoveryMs: 4.85 * 60 * 1000,
         cooldownRecoveryExponent: 1.9,
     });
-    // Short-lived action intent is selector context, not a sixth need. A
+    // Short-lived action intent is selector context, independent of needs. A
     // strong, explicit invitation may move the matching action ahead of the
     // ordinary cadence, while its cooldown still lowers its relative priority
     // when another legal action is also eligible.
@@ -219,35 +211,14 @@
         yarnOfferStrongStrength: 0.9,
         yarnOfferNearStrength: 0.62,
     });
-    // Physical work is settled from terminal renderer facts. It changes only
-    // the existing five dimensions and is deliberately separate from action
-    // intent: moving can make the cat hungry/tired without secretly selecting
-    // a particular runner.
-    var PHYSICAL_ACTIVITY_POLICY = Object.freeze({
-        referenceDistancePx: 160,
-        referenceDurationMs: 2200,
-        appetiteDelta: 0.04,
-        energyDelta: -0.045,
-        sleepinessDelta: 0.02,
-    });
     var INTERACTION_FEEDBACK_POLICY = Object.freeze({
-        hover: Object.freeze({ social_need: 0.006, stimulation_need: 0.018, energy: -0.001 }),
-        dragStart: Object.freeze({ social_need: 0.01, stimulation_need: 0.035 }),
-        dragEnd: Object.freeze({ social_need: 0.025, stimulation_need: 0.26 }),
-        dragCancelled: Object.freeze({ social_need: 0.012, stimulation_need: 0.016 }),
-        rapidImmediate: Object.freeze({ social_need: 0.08, stimulation_need: 0.4 }),
-        rapidTerminal: Object.freeze({ social_need: 0.03, stimulation_need: 0.12 }),
-        localText: Object.freeze({ social_need: 0.10, stimulation_need: 0.10 }),
-        bubbleSocialSatisfaction: 0.28,
-        bubbleStimulationSatisfaction: 0.18,
-    });
-    // Ordinary idle pressure still grows at the existing rate. Only overflow
-    // above a tier comfort band leaks away, so a short burst is answered now
-    // instead of leaving the fields pinned at 1 for many later minutes.
-    var NEED_OVERFLOW_POLICY = Object.freeze({
-        cat1: Object.freeze({ socialComfort: 0.52, socialHalfLifeMinutes: 4, stimulationComfort: 0.6, stimulationHalfLifeMinutes: 3 }),
-        cat2: Object.freeze({ socialComfort: 0.48, socialHalfLifeMinutes: 5, stimulationComfort: 0.42, stimulationHalfLifeMinutes: 5 }),
-        cat3: Object.freeze({ socialComfort: 0.36, socialHalfLifeMinutes: 6, stimulationComfort: 0.3, stimulationHalfLifeMinutes: 6 }),
+        hover: Object.freeze({ awake: 0.010098, resting: 0.014, awakeCost: 0.1, restingCost: 0.067 }),
+        dragStart: Object.freeze({ awake: 0.01, resting: 0.02667 }),
+        dragEnd: Object.freeze({ awake: 0.194242, resting: 0.18167 }),
+        dragCancelled: Object.freeze({ awake: 0.012, resting: 0.01467 }),
+        rapidImmediate: Object.freeze({ awake: 0.08, resting: 0.29333 }),
+        rapidTerminal: Object.freeze({ awake: 0.437265, resting: 0.09 }),
+        localText: Object.freeze({ awake: 0.109828, resting: 0.10 }),
     });
     var ACCOUNTED_PHYSICAL_ACTIVITY_LIMIT = 48;
     var ACCOUNTED_INTERACTION_ACTIVITY_LIMIT = 48;
@@ -359,22 +330,8 @@
     }
 
     function createInitialMindFields(entry) {
-        if (entry === 'auto') {
-            return {
-                appetite: 0.32,
-                sleepiness: 0.22,
-                energy: 0.66,
-                social_need: 0.32,
-                stimulation_need: 0.42,
-            };
-        }
-        return {
-            appetite: 0.22,
-            sleepiness: 0.12,
-            energy: 0.75,
-            social_need: 0.22,
-            stimulation_need: 0.28,
-        };
+        if (entry === 'auto') return { satiety: 68, energy: 76.26583, interaction_need: 32 };
+        return { satiety: 78, energy: 79.33333, interaction_need: 22 };
     }
 
     function createReturnEpisodeAccumulator() {
@@ -396,6 +353,7 @@
             updatedAt: 0,
             sequence: 0,
             fields: createInitialMindFields(),
+            emotions: createEmotionModel(),
             recentEvents: [],
             recentCatInteractionTimes: [],
             seenEventKeys: [],
@@ -423,12 +381,15 @@
                 postActionSettle: null,
                 lastIgnoredActionResult: null,
                 lastProtocolFailure: null,
-                cat1InactiveSadStartedForIdleEpisode: false,
             },
             clock: {
                 timer: 0,
                 generation: 0,
                 lastTickAt: 0,
+                needsAt: 0,
+                restCheckedAt: 0,
+                resting: false,
+                stopRestWatch: null,
                 lastUserInteractionAt: 0,
                 lastActionStartedAt: 0,
                 // 只记 runner 确认 started 的时间；lastActionStartedAt 在进场时也会被设为锚点。
@@ -510,6 +471,8 @@
             window.clearInterval(clock.timer);
         }
         clock.timer = 0;
+        if (clock.stopRestWatch) clock.stopRestWatch();
+        clock.stopRestWatch = null;
     }
 
     function emitAutonomousTimeObservations(generation) {
@@ -555,6 +518,15 @@
         clearAutonomousClock();
         var startedAt = Number.isFinite(Number(timestamp)) ? Number(timestamp) : nowMs();
         clock.lastTickAt = startedAt;
+        clock.needsAt = startedAt;
+        clock.restCheckedAt = startedAt;
+        var providers = window.NekoCatMindActionProviders;
+        if (providers && typeof providers.watchRest === 'function') {
+            clock.stopRestWatch = providers.watchRest(function () {
+                if (clock === runtimeState.clock) syncRest(nowMs(), false);
+            });
+        }
+        clock.resting = isResting();
         var interactionAnchor = Number(lastInteractionAt);
         clock.lastUserInteractionAt = Number.isFinite(interactionAnchor) && interactionAnchor > 0
             ? Math.min(startedAt, interactionAnchor)
@@ -569,11 +541,16 @@
         }, AUTONOMOUS_TICK_INTERVAL_MS);
     }
 
+    function clearInteractionFeedback(timestamp) {
+        dispatchRuntimeEvent(EVENT_NAMES.INTERACTION_RESET, { timestamp: timestamp });
+    }
+
     function resetRuntime(reason) {
         clearAutonomousClock();
         clearActionRequestLeaseTimer();
         runtimeState = createInitialRuntimeState();
         runtimeState.lastResetReason = typeof reason === 'string' ? reason : '';
+        clearInteractionFeedback(nowMs());
         emitStateChange('reset');
         return getState();
     }
@@ -739,6 +716,8 @@
             active: state.active === true,
             tier: normalizeTier(state.tier),
             fields: clonePlain(state.fields) || {},
+            emotions: clonePlain(state.emotions),
+            appearance: state.appearance,
             interactionGesture: runtimeState.interactionGesture ? {
                 startedAt: Number(runtimeState.interactionGesture.startedAt) || 0,
                 rapidApplied: runtimeState.interactionGesture.rapidApplied === true,
@@ -1055,9 +1034,6 @@
             runtimeState.clock.lastActionStartedAt = timestamp;
             runtimeState.clock.lastConfirmedActionStartedAt = timestamp;
             runtimeState.clock.dragInterruptionRecoveryActive = false;
-            if (pending.actionId === ACTION_IDS.CAT1_INACTIVE_SAD) {
-                runtimeState.scheduler.cat1InactiveSadStartedForIdleEpisode = true;
-            }
             // Intent is consumed only after the existing runner proves it
             // really started. accepted/rejected/provider dry-run never spend it.
             clearActionIntentEvidence(pending.actionId);
@@ -1383,8 +1359,7 @@
                 actionId === ACTION_IDS.CAT1_EAT_SNACK ||
                 actionId === ACTION_IDS.CAT1_SMALL_MOVE ||
                 actionId === ACTION_IDS.CAT1_PLAY_YARN ||
-                actionId === ACTION_IDS.CAT1_IDLE_RANDOM ||
-                actionId === ACTION_IDS.CAT1_INACTIVE_SAD;
+                actionId === ACTION_IDS.CAT1_IDLE_RANDOM;
         }
         if (tier === TIERS.CAT2) return actionId === ACTION_IDS.CAT2_NAP_FEEDBACK || actionId === ACTION_IDS.CAT2_IDLE_RANDOM;
         if (tier === TIERS.CAT3) return actionId === ACTION_IDS.CAT3_SLEEP_FEEDBACK || actionId === ACTION_IDS.CAT3_IDLE_RANDOM;
@@ -1436,25 +1411,50 @@
     function directionalActionScore(actionId, timestamp, cooldownOptions) {
         var fields = runtimeState.fields;
         var config = getActionScoreConfig(actionId);
-        var baseScore = 0;
+        var hunger = 100 - fields.satiety;
+        var contact = fields.interaction_need;
+        var energy = fields.energy;
+        var energyDelta = energy - 70;
+        var contactDelta = contact - 25;
+        var hungerDelta = hunger - 22;
+        var baseScore;
         if (actionId === ACTION_IDS.CAT1_SOCIAL_PING) {
-            // Social need remains the driver. Stimulation is only a small nudge:
-            // otherwise the time flow that should lead into movement/play keeps
-            // selecting the same vocal response again.
-            baseScore = 12 + fields.social_need * 55 + fields.stimulation_need * 8 + (1 - fields.sleepiness) * 4;
-        } else if (actionId === ACTION_IDS.CAT1_SMALL_MOVE) {
-            baseScore = 10 + fields.stimulation_need * 40 + fields.energy * 34 + fields.social_need * 6 -
-                fields.sleepiness * 12 - fields.appetite * 5;
-        } else if (actionId === ACTION_IDS.CAT1_PLAY_YARN) {
-            baseScore = 5 + fields.stimulation_need * 48 + fields.energy * 36 + fields.social_need * 12 -
-                fields.sleepiness * 18 - fields.appetite * 8;
+            baseScore = 34.271 + 0.2542 * contactDelta + 0.2 * energyDelta +
+                0.2658 * Math.max(0, -hungerDelta) +
+                0.0794 * Math.max(0, 40 - energy) +
+                1.5294 * Math.max(0, energy - 75) * clamp01((contact - 43) / 4);
+        } else if (actionId === ACTION_IDS.CAT1_SMALL_MOVE || actionId === ACTION_IDS.CAT1_PLAY_YARN) {
+            // Moderate input between meals and sustained interaction overlap.
+            // Take the stronger contribution instead of counting contact twice.
+            var interest = clamp01(Math.min((hungerDelta - 4) / 8, (contact - 20) / 12, energy / 60));
+            var surplus = Math.min(44, Math.max(0, contact - 32));
+            var shortage = Math.max(0, 12 - contact);
+            var movementHunger = Math.min(hungerDelta, 4);
+            // Satiety falls with sustained movement. Only count that contribution
+            // while there is enough interest and energy to keep moving.
+            var exertion = clamp01(Math.min((hungerDelta - 15) / 4, energy / 45, (contact - 20) / 14));
+            var activeDemand = (0.2958 + 0.0078 * Math.max(0, energy - 64)) * surplus * clamp01(energy / 46);
+            baseScore = 50.0953 + 0.2407 * energyDelta + 0.0895 * Math.max(0, 62 - energy) +
+                Math.max(5.7767 * interest + 3.25 * exertion, activeDemand) - 0.17 * movementHunger +
+                0.041 * Math.min(contactDelta, 7) - 1.1213 * shortage;
+            if (actionId === ACTION_IDS.CAT1_PLAY_YARN) {
+                var playDemand = Math.min(18, Math.max(0, contact - 40.2968));
+                var activePlay = 0.4032 * playDemand * clamp01((energy - 25) / 47);
+                // A meal helps sustain play more when contact is still wanted.
+                var satietyBonus = Math.max(0, -hungerDelta / 22) * (1 + 0.25 * clamp01((contact - 20) / 20));
+                var playBias = -0.5925 + 0.0215 * contactDelta - 0.1427 * movementHunger - 1.6 * shortage +
+                    0.25 * energyDelta + 0.219 * Math.max(0, 70 - energy) * satietyBonus -
+                    0.5035 * Math.max(0, energy - 75) + Math.max(3.6935 * interest, activePlay);
+                baseScore += playBias;
+            }
         } else if (actionId === ACTION_IDS.CAT1_EAT_SNACK) {
-            baseScore = 18 + fields.appetite * 55 + (1 - fields.energy) * 6 + fields.sleepiness * 4 +
-                fields.social_need * 6 - fields.stimulation_need * 5;
+            // A tired but full cat gets very little extra pressure to eat.
+            var tiredAt = 29.5901;
+            var fatigue = (70 - Math.max(energy, tiredAt)) * clamp01(Math.max(hunger / 16, energy / tiredAt));
+            baseScore = 34.5548 + 0.4121 * hungerDelta + 0.08 * fatigue + 0.0077 * contactDelta;
         } else {
-            baseScore = 12 + fields.sleepiness * 55 + (1 - fields.energy) * 22 - fields.stimulation_need * 8 +
-                fields.appetite * 3 - fields.social_need * 4;
-            baseScore += actionId === ACTION_IDS.CAT3_SLEEP_FEEDBACK ? 20 : 8;
+            baseScore = (actionId === ACTION_IDS.CAT3_SLEEP_FEEDBACK ? 32 : 20) +
+                (100 - fields.energy) + 0.03 * (100 - fields.satiety) - 0.12 * fields.interaction_need;
         }
         var threshold = config ? config.threshold : Infinity;
         var needSurplus = baseScore - threshold;
@@ -1563,77 +1563,6 @@
         }
         if (Math.random() >= policy.tickChance) {
             candidate.reason = 'chance_miss';
-            return candidate;
-        }
-        candidate.allowed = true;
-        candidate.reason = 'allowed';
-        return candidate;
-    }
-
-    function evaluateCat1InactiveSadCandidate(providers, triggerTypes, timestamp) {
-        var candidate = {
-            actionId: ACTION_IDS.CAT1_INACTIVE_SAD,
-            score: null,
-            baseScore: null,
-            threshold: CAT1_INACTIVE_SAD_POLICY.inactivityMs,
-            needSurplus: null,
-            needContribution: null,
-            cadenceAdjustment: null,
-            cadenceCurveProgress: null,
-            cadenceCurveFactor: null,
-            intentLevel: null,
-            intentContribution: null,
-            intentCurveFactor: null,
-            intentReason: '',
-            eligibilityScore: null,
-            cooldownApplied: false,
-            cooldownSortRank: 0,
-            cooldownRemainingMs: 0,
-            cooldownRecoveryFactor: 0,
-            cooldownCurveFactor: 0,
-            allowed: false,
-            reason: '',
-            providerDetail: {},
-        };
-        if (runtimeState.tier !== TIERS.CAT1) {
-            candidate.reason = 'tier_not_allowed';
-            return candidate;
-        }
-        if (!Array.isArray(triggerTypes) ||
-            triggerTypes.indexOf(OBSERVATION_TYPES.CAT_ELAPSED) === -1 ||
-            triggerTypes.some(isUserInteractionObservationType)) {
-            candidate.reason = 'not_autonomous_idle_tick';
-            return candidate;
-        }
-        if (runtimeState.scheduler.cat1InactiveSadStartedForIdleEpisode) {
-            candidate.reason = 'already_started_for_idle_episode';
-            return candidate;
-        }
-        var inactiveElapsedMs = Math.max(
-            0,
-            Number(timestamp) - Number(runtimeState.clock.lastUserInteractionAt || timestamp)
-        );
-        candidate.eligibilityScore = inactiveElapsedMs - CAT1_INACTIVE_SAD_POLICY.inactivityMs;
-        candidate.providerDetail = { inactiveElapsedMs: inactiveElapsedMs };
-        if (inactiveElapsedMs < CAT1_INACTIVE_SAD_POLICY.inactivityMs) {
-            candidate.reason = 'inactivity_threshold_not_reached';
-            return candidate;
-        }
-        if (!providers || typeof providers.dryRun !== 'function') {
-            candidate.reason = 'provider_unavailable';
-            return candidate;
-        }
-        var providerDecision = providers.dryRun(ACTION_IDS.CAT1_INACTIVE_SAD, {
-            source: 'cat-mind-selector-read-only',
-        }) || {};
-        candidate.providerDetail = Object.assign(
-            { inactiveElapsedMs: inactiveElapsedMs },
-            sanitizeDetail(providerDecision.detail)
-        );
-        if (providerDecision.allowed !== true) {
-            candidate.reason = typeof providerDecision.reason === 'string'
-                ? providerDecision.reason
-                : 'provider_rejected';
             return candidate;
         }
         candidate.allowed = true;
@@ -1858,28 +1787,12 @@
         }
 
         var selectedCandidate = null;
-        var inactiveSadCandidate = evaluateCat1InactiveSadCandidate(
-            providers, triggerTypes, scheduler.lastEvaluatedAt
-        );
-        base.candidates.push(inactiveSadCandidate);
-        if (inactiveSadCandidate.allowed) {
-            selectedCandidate = inactiveSadCandidate;
-            base.outcome = inactiveSadCandidate.actionId;
-            base.reason = 'inactive_sad_candidate';
-        }
-
-        if (!selectedCandidate) {
-            var idleRandomCandidate = evaluateIdleRandomCandidate(
-                providers,
-                triggerTypes,
-                scheduler.lastEvaluatedAt
-            );
-            base.candidates.push(idleRandomCandidate);
-            if (idleRandomCandidate.allowed) {
-                selectedCandidate = idleRandomCandidate;
-                base.outcome = idleRandomCandidate.actionId;
-                base.reason = 'idle_random_candidate';
-            }
+        var idleRandomCandidate = evaluateIdleRandomCandidate(providers, triggerTypes, scheduler.lastEvaluatedAt);
+        base.candidates.push(idleRandomCandidate);
+        if (idleRandomCandidate.allowed) {
+            selectedCandidate = idleRandomCandidate;
+            base.outcome = idleRandomCandidate.actionId;
+            base.reason = 'idle_random_candidate';
         }
 
         var actionIds = selectedCandidate ? [] : [
@@ -1963,8 +1876,7 @@
             return candidate.allowed &&
                 candidate.actionId !== ACTION_IDS.CAT1_IDLE_RANDOM &&
                 candidate.actionId !== ACTION_IDS.CAT2_IDLE_RANDOM &&
-                candidate.actionId !== ACTION_IDS.CAT3_IDLE_RANDOM &&
-                candidate.actionId !== ACTION_IDS.CAT1_INACTIVE_SAD;
+                candidate.actionId !== ACTION_IDS.CAT3_IDLE_RANDOM;
         });
         if (!selectedCandidate && allowed.length) {
             allowed.sort(function (left, right) {
@@ -2012,7 +1924,7 @@
 
     function shouldScheduleDecisionForObservation(observation) {
         var type = observation && typeof observation.type === 'string' ? observation.type : '';
-        // Global activity only resets the dedicated inactivity clock. It must
+        // Global activity only updates the shared clock. It must
         // not create an unrelated ordinary CAT1 action opportunity.
         if (type === OBSERVATION_TYPES.GLOBAL_USER_ACTIVITY) {
             return false;
@@ -2042,8 +1954,7 @@
             type === OBSERVATION_TYPES.CAT1_LOCAL_PLAY_CANCELLED) {
             return false;
         }
-        // 短时间内连续 hover 只唤起一次决策；观测本身照常计入 need、intent、
-        // 互动时间和回归摘要。乱序的旧时间戳不会把窗口往回拨。
+        // 短时间内连续 hover 的反馈与决策共用同一窗口，旧时间戳不回拨。
         if (type === OBSERVATION_TYPES.CAT_HOVER_REACTION) {
             var hoverAt = Number(observation.timestamp) || 0;
             var lastHoverAt = Number(runtimeState.lastHoverScheduledAt) || 0;
@@ -2137,17 +2048,25 @@
         };
     }
 
+    function isPlayTerminal(type) {
+        return type === OBSERVATION_TYPES.PLAY_DONE ||
+            type === OBSERVATION_TYPES.PLAY_CANCELLED ||
+            type === OBSERVATION_TYPES.CAT1_LOCAL_PLAY_DONE ||
+            type === OBSERVATION_TYPES.CAT1_LOCAL_PLAY_CANCELLED;
+    }
+
     function observationKey(observation) {
         if (!observation) {
             return '';
         }
         var detail = observation.detail || {};
-        var requestIdentity = observation.type === OBSERVATION_TYPES.CAT_LOCAL_TEXT_RECEIVED
-            ? (detail.requestId || '')
-            : '';
+        var requestIdentity = detail.activityId || detail.runId || detail.requestId ||
+            (observation.type === OBSERVATION_TYPES.CHAT_YARN_DRAG_COMPLETED && detail.sessionId) || '';
         if (requestIdentity) {
+            // Local and scheduled play share a playback identity. The first
+            // terminal owns cost, relief, emotion and intent consumption.
             return [
-                observation.type,
+                isPlayTerminal(observation.type) ? 'play-terminal' : observation.type,
                 runtimeState.enteredAt,
                 requestIdentity,
             ].join('|');
@@ -2211,8 +2130,6 @@
             type === OBSERVATION_TYPES.CAT2_IDLE_RANDOM_CANCELLED ||
             type === OBSERVATION_TYPES.CAT3_IDLE_RANDOM_DONE ||
             type === OBSERVATION_TYPES.CAT3_IDLE_RANDOM_CANCELLED ||
-            type === OBSERVATION_TYPES.CAT1_INACTIVE_SAD_DONE ||
-            type === OBSERVATION_TYPES.CAT1_INACTIVE_SAD_CANCELLED ||
             type === OBSERVATION_TYPES.SLEEP_FEEDBACK_DONE ||
             type === OBSERVATION_TYPES.SLEEP_FEEDBACK_FAILED ||
             type === OBSERVATION_TYPES.ACTION_INTERRUPTED_BY_DRAG ||
@@ -2251,7 +2168,7 @@
             type === OBSERVATION_TYPES.THOUGHT_BUBBLE_POP;
     }
 
-    function resetsCat1InactiveSad(type) {
+    function recordsUserActivity(type) {
         return type === OBSERVATION_TYPES.GLOBAL_USER_ACTIVITY ||
             isUserInteractionObservationType(type);
     }
@@ -2366,57 +2283,173 @@
         };
     }
 
-    function adjustMind(delta) {
-        Object.keys(delta || {}).forEach(function (field) {
-            if (MIND_FIELDS.indexOf(field) === -1) {
-                return;
+    // One clock per cat session. The emotion model has no access to action
+    // scheduling, physical costs, DOM owners or animation lifetimes.
+    function createEmotionModel() {
+        var base = { happy: 10, angry: 0, sad: 0 };
+        var anchorAt = 0;
+        var originalSteps = 0;
+        var durationMs = 0;
+
+        // The extra point takes an exact tie below the inclusive threshold.
+        function stepsToHappy(values) {
+            var peak = Math.max(values.angry, values.sad);
+            return Math.max(0, Math.floor(peak - Math.max(20, values.happy)) + 1);
+        }
+
+        function read(timestamp) {
+            var elapsed = Math.max(0, timestamp - anchorAt);
+            var steps = stepsToHappy(base);
+            var end = originalSteps ? steps * durationMs / originalSteps : 0;
+            var loss = elapsed < end
+                ? Math.floor(elapsed * originalSteps / durationMs)
+                : steps + (elapsed - end) * 2 / 1000;
+            return {
+                happy: base.happy,
+                angry: Math.max(0, base.angry - loss),
+                sad: Math.max(0, base.sad - loss),
+            };
+        }
+
+        function appearance(values) {
+            var name = 'happy';
+            if (stepsToHappy(values)) name = values.angry >= values.sad ? 'angry' : 'sad';
+            return {
+                name: name,
+                sadVariant: name !== 'sad' ? '' : values.sad >= 70 ? 'cry' : values.sad >= 40 ? 'sad_2' : 'sad',
+            };
+        }
+
+        function apply(timestamp, delta) {
+            var at = Math.max(anchorAt, timestamp);
+            var current = read(at);
+            var next = {
+                happy: Math.max(0, Math.min(40, current.happy + delta.happy)),
+                angry: Math.max(0, Math.min(100, current.angry + delta.angry)),
+                sad: Math.max(0, Math.min(100, current.sad + delta.sad)),
+            };
+            var steps = stepsToHappy(next);
+            if (steps && delta.angry <= 0 && delta.sad <= 0) {
+                // Relief retains the interval and fractional progress of the current step.
+                base.happy = next.happy;
+                base.angry = Math.max(0, base.angry + delta.angry);
+                base.sad = Math.max(0, base.sad + delta.sad);
+                return '';
             }
-            runtimeState.fields[field] = clamp01((runtimeState.fields[field] || 0) + Number(delta[field] || 0));
+            base = next;
+            anchorAt = at;
+            originalSteps = steps;
+            var peak = Math.max(next.angry, next.sad);
+            durationMs = !steps ? 0 : peak >= 70 ? 360000 : peak >= 40 ? 180000 : 90000;
+            return delta.angry > 0 ? 'angry' : delta.sad > 0 ? 'sad' : 'calm';
+        }
+
+        return { read: read, appearance: appearance, apply: apply };
+    }
+
+    var EMOTION_FEEDBACK = Object.freeze({
+        hover: { happy: 2, angry: -1, sad: -2 },
+        reassure: { happy: 24, angry: -6, sad: -8 },
+        rapid: { happy: -8, angry: 14, sad: 0 },
+        tiredOrInterrupted: { happy: -8, angry: 16, sad: 0 },
+        offer: { happy: 4, angry: -2, sad: -4 },
+        eat: { happy: 6, angry: -2, sad: -3 },
+        play: { happy: 24, angry: -6, sad: -10 },
+    });
+
+    function getAppearanceState() {
+        var model = runtimeState.emotions;
+        return model.appearance(model.read(nowMs()));
+    }
+
+    function applyEmotionFeedback(timestamp, delta) {
+        var cause = runtimeState.emotions.apply(timestamp, delta);
+        if (cause) dispatchRuntimeEvent(EVENT_NAMES.EMOTION_FEEDBACK, { cause: cause, tier: runtimeState.tier });
+    }
+
+    // Renderer-only facts have no scheduler trigger, intent or action result.
+    function recordCatImpact(velocityChange) {
+        if (!runtimeState.active) return;
+        var q = clamp01((velocityChange - 1700) / 700);
+        if (!q) return;
+        applyEmotionFeedback(nowMs(), { happy: -18 * q, angry: 0, sad: 30 * q });
+        emitStateChange('cat-impact', { velocityChange: velocityChange });
+    }
+
+    function recordYarnInteraction(interrupted, timestamp) {
+        if (!runtimeState.active) return;
+        if (!Number.isFinite(timestamp)) timestamp = nowMs();
+        if (timestamp < runtimeState.enteredAt) return;
+        applyEmotionFeedback(timestamp, interrupted ? EMOTION_FEEDBACK.tiredOrInterrupted : EMOTION_FEEDBACK.offer);
+    }
+
+    function adjustMind(delta) {
+        Object.keys(delta).forEach(function (field) {
+            if (MIND_FIELDS.indexOf(field) === -1 || !Number.isFinite(delta[field])) return;
+            runtimeState.fields[field] = Math.max(0, Math.min(100, runtimeState.fields[field] + delta[field]));
         });
+    }
+
+    function remainingNeed(points) {
+        var level = points / 100;
+        return (1 - level) * (1 + 0.8 * level);
     }
 
     function mergeInteractionNeed(evidence) {
-        ['social_need', 'stimulation_need'].forEach(function (field) {
-            var dose = Math.max(0, Number(evidence && evidence[field]) || 0);
-            if (!dose) return;
-            var current = clamp01(runtimeState.fields[field]);
-            // Evidence merging has a natural headroom term: many meaningful
-            // interactions still accumulate, while repeated samples from one
-            // gesture cannot linearly force the field to 1.
-            runtimeState.fields[field] = clamp01(
-                current + dose * (1 - current) * (1 + 0.8 * current)
-            );
-        });
-        var energyDelta = Number(evidence && evidence.energy);
-        if (Number.isFinite(energyDelta) && energyDelta) {
-            adjustMind({ energy: energyDelta });
+        // Physical work is billed separately, once per real path or playback.
+        var awake = runtimeState.tier === TIERS.CAT1;
+        var dose = awake ? evidence.awake : evidence.resting;
+        var cost = awake ? evidence.awakeCost : evidence.restingCost;
+        if (awake && (evidence === INTERACTION_FEEDBACK_POLICY.dragEnd ||
+            evidence === INTERACTION_FEEDBACK_POLICY.rapidTerminal)) {
+            // Weaker response to dragging as the cat tires. The path has already been paid.
+            var minimum = 0.2579;
+            dose *= minimum + (1 - minimum) * clamp01(runtimeState.fields.energy / 60);
+        } else if (awake && evidence === INTERACTION_FEEDBACK_POLICY.localText) {
+            // Keep the usual response until fatigue is severe. Below 25, taper
+            // continuously from the existing multiplier at 25 to 40% at zero.
+            var energy = runtimeState.fields.energy;
+            dose *= energy < 25
+                ? 0.4 + (1.63 - 0.4) * energy / 25
+                : 1 + 0.018 * Math.max(0, 60 - energy);
         }
-    }
-
-    function satisfyInteractionNeed(field, fraction) {
-        if (MIND_FIELDS.indexOf(field) === -1) return;
-        var normalizedFraction = clamp01(fraction);
-        runtimeState.fields[field] = clamp01(runtimeState.fields[field] * (1 - normalizedFraction));
+        adjustMind({
+            interaction_need: 100 * dose * remainingNeed(runtimeState.fields.interaction_need),
+            energy: -(cost || 0)
+        });
     }
 
     function beginInteractionGesture(observation) {
         var observationAt = Number(observation && observation.timestamp) || nowMs();
         if (runtimeState.interactionGesture &&
+            !runtimeState.interactionGesture.activityId &&
             observationAt - Number(runtimeState.interactionGesture.startedAt || 0) > 10 * 1000) {
             runtimeState.interactionGesture = null;
         }
         if (runtimeState.interactionGesture) return runtimeState.interactionGesture;
         runtimeState.interactionGesture = {
             startedAt: observationAt,
+            activityId: getInteractionActivityId(observation.detail),
+            movementConfirmed: false,
+            interruptedYarn: false,
+            tier: observation.tier,
             rapidApplied: false,
         };
-        mergeInteractionNeed(INTERACTION_FEEDBACK_POLICY.dragStart);
         return runtimeState.interactionGesture;
+    }
+
+    // Pointer-down is pending. Active, rapid and measured terminal facts
+    // can all confirm the same movement, but only the first earns the dose.
+    function confirmInteractionMovement(gesture) {
+        if (!gesture || gesture.movementConfirmed) return;
+        gesture.movementConfirmed = true;
+        mergeInteractionNeed(INTERACTION_FEEDBACK_POLICY.dragStart);
     }
 
     function applyRapidGestureFeedback(observation) {
         var gesture = beginInteractionGesture(observation);
         if (!gesture || gesture.rapidApplied) return;
+        confirmInteractionMovement(gesture);
         gesture.rapidApplied = true;
         mergeInteractionNeed(INTERACTION_FEEDBACK_POLICY.rapidImmediate);
     }
@@ -2440,7 +2473,7 @@
         }
     }
 
-    function settleInteractionGesture(cancelled, observation) {
+    function settleInteractionGesture(cancelled, moved, observation) {
         var detail = observation && observation.detail;
         var activityId = getInteractionActivityId(detail);
         // Native, DOM and compatibility producers may report the same terminal
@@ -2449,7 +2482,8 @@
         if (activityId && hasAccountedInteractionActivity(activityId)) return false;
         var gesture = runtimeState.interactionGesture;
         var observationAt = Number(observation && observation.timestamp) || nowMs();
-        if (gesture && observationAt - Number(gesture.startedAt || 0) > 10 * 1000) {
+        if (gesture && gesture.activityId && activityId && gesture.activityId !== activityId) return false;
+        if (gesture && !gesture.activityId && observationAt - Number(gesture.startedAt || 0) > 10 * 1000) {
             gesture = null;
         }
         runtimeState.interactionGesture = null;
@@ -2457,53 +2491,18 @@
         // An unidentified orphan terminal is not safe to count as interaction.
         if (!gesture && !activityId) return false;
         rememberAccountedInteractionActivity(activityId);
-        if (cancelled) {
-            mergeInteractionNeed(INTERACTION_FEEDBACK_POLICY.dragCancelled);
-            return true;
+        if (!moved && (cancelled || detail.pathDistancePx === 0)) return false;
+        confirmInteractionMovement(gesture);
+        if (moved && gesture) {
+            var rapid = gesture.rapidApplied && gesture.tier === TIERS.CAT1;
+            if (gesture.interruptedYarn || (rapid && runtimeState.fields.energy <= 20)) {
+                applyEmotionFeedback(observationAt, EMOTION_FEEDBACK.tiredOrInterrupted);
+            } else if (rapid) applyEmotionFeedback(observationAt, EMOTION_FEEDBACK.rapid);
         }
         mergeInteractionNeed(gesture && gesture.rapidApplied
             ? INTERACTION_FEEDBACK_POLICY.rapidTerminal
-            : INTERACTION_FEEDBACK_POLICY.dragEnd);
+            : cancelled ? INTERACTION_FEEDBACK_POLICY.dragCancelled : INTERACTION_FEEDBACK_POLICY.dragEnd);
         return true;
-    }
-
-    function getPhysicalActivityFact(detail) {
-        var source = detail && typeof detail === 'object' ? detail : {};
-        var activityId = typeof source.activityId === 'string' ? source.activityId : '';
-        // Terminal producers own a stable activity identity. Without it Cat
-        // Mind cannot prove that duplicate aliases describe the same movement,
-        // so it must not charge an unbounded physical delta.
-        if (!activityId) return null;
-        var distanceCandidates = [
-            source.pathDistancePx,
-            source.distancePx,
-            source.movedDistancePx,
-            source.displacementPx,
-        ];
-        var pathDistancePx = 0;
-        for (var index = 0; index < distanceCandidates.length; index += 1) {
-            var distance = Number(distanceCandidates[index]);
-            if (Number.isFinite(distance) && distance > 0) {
-                pathDistancePx = distance;
-                break;
-            }
-        }
-        if (!pathDistancePx) return null;
-        var durationMs = Number(source.durationMs);
-        if (!Number.isFinite(durationMs) || durationMs < 0) {
-            durationMs = Number(source.plannedDurationMs);
-        }
-        var distanceFactor = clamp01(pathDistancePx / PHYSICAL_ACTIVITY_POLICY.referenceDistancePx);
-        var durationFactor = Number.isFinite(durationMs) && durationMs > 0
-            ? clamp01(durationMs / PHYSICAL_ACTIVITY_POLICY.referenceDurationMs)
-            : distanceFactor;
-        var blendedLoad = 0.8 * distanceFactor + 0.2 * Math.min(distanceFactor, durationFactor);
-        return {
-            activityId: activityId,
-            pathDistancePx: pathDistancePx,
-            durationMs: Number.isFinite(durationMs) && durationMs > 0 ? durationMs : 0,
-            load: smoothstep01(blendedLoad),
-        };
     }
 
     function hasAccountedPhysicalActivity(activityId) {
@@ -2522,66 +2521,110 @@
     }
 
     function applyPhysicalActivity(detail) {
-        var fact = getPhysicalActivityFact(detail);
-        if (!fact || !fact.load || hasAccountedPhysicalActivity(fact.activityId)) return false;
+        var activityId = getInteractionActivityId(detail);
+        if (!activityId || hasAccountedPhysicalActivity(activityId)) return false;
+        // A measured zero takes precedence over any displacement or plan.
+        var distance = Number(detail.pathDistancePx ?? detail.movedDistancePx ?? detail.distancePx ?? detail.displacementPx);
+        if (!Number.isFinite(distance) || distance <= 0) return false;
+        rememberAccountedPhysicalActivity(activityId);
+        var duration = Number(detail.durationMs ?? detail.plannedDurationMs);
+        var travel = clamp01(distance / 160);
+        var effort = Number.isFinite(duration) && duration > 0 ? Math.min(travel, duration / 2200) : travel;
+        var cost = smoothstep01(0.8 * travel + 0.2 * effort);
+        var awake = runtimeState.tier === TIERS.CAT1;
         adjustMind({
-            appetite: PHYSICAL_ACTIVITY_POLICY.appetiteDelta * fact.load,
-            energy: PHYSICAL_ACTIVITY_POLICY.energyDelta * fact.load,
-            sleepiness: PHYSICAL_ACTIVITY_POLICY.sleepinessDelta * fact.load,
+            satiety: -(awake ? 4 : 3.9) * cost,
+            energy: -(awake ? 4.7214 : 2.09) * cost
         });
-        rememberAccountedPhysicalActivity(fact.activityId);
         return true;
     }
 
-    function applyTierToMind(tier) {
-        if (tier === TIERS.CAT2) {
-            runtimeState.fields.sleepiness = Math.max(runtimeState.fields.sleepiness, 0.55);
-            runtimeState.fields.energy = Math.min(runtimeState.fields.energy, 0.45);
-        } else if (tier === TIERS.CAT3) {
-            runtimeState.fields.sleepiness = Math.max(runtimeState.fields.sleepiness, 0.78);
-            runtimeState.fields.energy = Math.min(runtimeState.fields.energy, 0.25);
-        } else if (tier === TIERS.CAT1) {
-            runtimeState.fields.energy = Math.max(runtimeState.fields.energy, 0.45);
+    function applyPlaybackCost(detail, completed, stretch) {
+        var id = detail.activityId || detail.runId || detail.requestId;
+        if (id && hasAccountedPhysicalActivity(id)) return;
+        var progress = completed ? 1 : clamp01(detail.playbackProgress);
+        if (id) rememberAccountedPhysicalActivity(id);
+        var awake = runtimeState.tier === TIERS.CAT1;
+        var energyCost = stretch ? (awake ? 1.8053 : 0.5)
+            : (awake ? 8.7007 : 6.5);
+        adjustMind({ satiety: stretch ? 0 : -5.9609 * progress, energy: -energyCost * progress });
+    }
+
+    // Independent stretch and desktop walks have no selector result. Settle
+    // their physical work without waking the selector or creating an episode.
+    function settleBodyActivity(detail) {
+        if (!runtimeState.active || !detail || !detail.activityId ||
+            detail.startedAt < runtimeState.enteredAt) return;
+        if (detail.kind === 'stretch') {
+            applyPlaybackCost(detail, detail.completed === true, true);
+        } else if (detail.kind === 'walk') {
+            applyPhysicalActivity(detail);
         }
     }
 
-    function advanceNeedWithOverflowLeak(field, ratePerMinute, elapsedMinutes, comfort, halfLifeMinutes) {
-        var current = clamp01(runtimeState.fields[field]);
-        var next = current + Math.max(0, Number(ratePerMinute) || 0) * elapsedMinutes;
-        if (next > comfort && halfLifeMinutes > 0) {
-            next = comfort + (next - comfort) * Math.pow(0.5, elapsedMinutes / halfLifeMinutes);
+    function isResting() {
+        var providers = window.NekoCatMindActionProviders;
+        return !!(providers && typeof providers.isResting === 'function' && providers.isResting(runtimeState.tier));
+    }
+
+    // CAT1 resting recovery offsets the usual drain only below 12 energy.
+    // Integrate the same rate across delayed ticks and split rest intervals.
+    function cat1RestDelta(energy, minutes, rate) {
+        var threshold = 12;
+        var steadyMinutes = Math.min(minutes, Math.max(0, energy - threshold) / rate.energy);
+        var spent = steadyMinutes * rate.energy;
+        var slope = 1.5 / threshold;
+        var balance = threshold - rate.energy / slope;
+        return -spent + (energy - spent - balance) * Math.expm1(-slope * (minutes - steadyMinutes));
+    }
+
+    // Rest boundaries never generate observations or move the autonomous tick.
+    function syncRest(timestamp, flush) {
+        if (!runtimeState.active) return;
+        var clock = runtimeState.clock;
+        var resting = isResting();
+        if (!flush && resting === clock.resting) return;
+        var at = Math.max(clock.restCheckedAt, timestamp);
+        var rate = TIER_NEEDS[runtimeState.tier];
+        var minutes = (at - clock.restCheckedAt) / 60000;
+        if (runtimeState.tier === TIERS.CAT1) {
+            // Settle cost and recovery together, even at zero energy.
+            adjustMind({ energy: clock.resting
+                ? cat1RestDelta(runtimeState.fields.energy, minutes, rate)
+                : -(rate.energy + rate.rest) * minutes });
+        } else if (clock.resting && rate) {
+            adjustMind({ energy: rate.rest * minutes });
         }
-        runtimeState.fields[field] = clamp01(next);
+        clock.restCheckedAt = at;
+        clock.resting = resting;
+    }
+
+    function advanceNeeds(elapsedMs) {
+        var rate = TIER_NEEDS[runtimeState.tier];
+        if (!rate || elapsedMs <= 0) return;
+        var minutes = elapsedMs / 60000;
+        var fields = runtimeState.fields;
+        var current = fields.interaction_need;
+        var value = current + rate.interaction * minutes;
+        if (value > rate.comfort) {
+            value = rate.comfort + (value - rate.comfort) * Math.pow(0.5, minutes / rate.halfLifeMinutes);
+        }
+        adjustMind({
+            satiety: -rate.satiety * minutes,
+            energy: runtimeState.tier === TIERS.CAT1 ? 0 : -(rate.energy + rate.rest) * minutes,
+            interaction_need: value - current
+        });
     }
 
     function applyElapsedMindTime(observation) {
-        if (!observation || observation.source !== 'cat-mind-clock') return;
-        var elapsedMs = Number(observation.detail && observation.detail.elapsedMs);
+        if (observation.source !== 'cat-mind-clock') return;
+        var elapsedMs = Number(observation.detail.elapsedMs);
         if (!Number.isFinite(elapsedMs) || elapsedMs <= 0) return;
-        var rate = TIME_RATE_PER_MINUTE[runtimeState.tier];
-        var overflow = NEED_OVERFLOW_POLICY[runtimeState.tier];
-        if (!rate) return;
-        var elapsedMinutes = elapsedMs / (60 * 1000);
-        adjustMind({
-            appetite: rate.appetite * elapsedMinutes,
-            sleepiness: rate.sleepiness * elapsedMinutes,
-            energy: rate.energy * elapsedMinutes,
-        });
-        if (overflow) {
-            advanceNeedWithOverflowLeak(
-                'social_need', rate.social_need, elapsedMinutes,
-                overflow.socialComfort, overflow.socialHalfLifeMinutes
-            );
-            advanceNeedWithOverflowLeak(
-                'stimulation_need', rate.stimulation_need, elapsedMinutes,
-                overflow.stimulationComfort, overflow.stimulationHalfLifeMinutes
-            );
-        } else {
-            adjustMind({
-                social_need: rate.social_need * elapsedMinutes,
-                stimulation_need: rate.stimulation_need * elapsedMinutes,
-            });
-        }
+        var clock = runtimeState.clock;
+        // The preceding tier may already have settled part of this tick.
+        advanceNeeds(Math.min(elapsedMs, observation.timestamp - clock.needsAt));
+        clock.needsAt = Math.max(clock.needsAt, observation.timestamp);
+        syncRest(observation.timestamp, true);
     }
 
     function reduceObservation(observation) {
@@ -2591,37 +2634,55 @@
             return;
         }
         if (type === OBSERVATION_TYPES.TIER_CHANGED) {
-            runtimeState.tier = normalizeTier(observation.tier || observation.detail.tier);
-            applyTierToMind(runtimeState.tier);
+            var nextTier = normalizeTier(observation.tier || observation.detail.tier);
+            if (nextTier !== runtimeState.tier) {
+                clearInteractionFeedback(observation.timestamp);
+                var clock = runtimeState.clock;
+                advanceNeeds(observation.timestamp - clock.needsAt);
+                clock.needsAt = Math.max(clock.needsAt, observation.timestamp);
+                syncRest(observation.timestamp, true);
+                var fields = runtimeState.fields;
+                if (nextTier !== TIERS.CAT1) {
+                    fields.energy = Math.min(fields.energy, nextTier === TIERS.CAT2 ? 57.65 : 40.6);
+                }
+                runtimeState.tier = nextTier;
+                clock.resting = isResting();
+            }
             return;
         }
         if (type === OBSERVATION_TYPES.DRAG_START) {
             beginInteractionGesture(observation);
         } else if (type === OBSERVATION_TYPES.DRAG_END || type === OBSERVATION_TYPES.DRAG_CANCELLED) {
             var cancelled = type === OBSERVATION_TYPES.DRAG_CANCELLED;
-            var settled = settleInteractionGesture(cancelled, observation);
             var moved = applyPhysicalActivity(observation.detail);
+            var settled = settleInteractionGesture(cancelled, moved, observation);
             if (settled && (!cancelled || moved)) recordCatInteraction(observation.timestamp);
         } else if (type === OBSERVATION_TYPES.RAPID_DRAG) {
             applyRapidGestureFeedback(observation);
         } else if (type === OBSERVATION_TYPES.CAT_HOVER_REACTION) {
-            // Hover is easy to trigger and therefore low-confidence evidence.
-            // It only nudges the five fields; the shared score still decides the
-            // legal action without an event-to-runner mapping.
-            mergeInteractionNeed(INTERACTION_FEEDBACK_POLICY.hover);
+            if (!runtimeState.lastHoverScheduledAt ||
+                observation.timestamp - runtimeState.lastHoverScheduledAt >= HOVER_DEDUPE_WINDOW_MS) {
+                mergeInteractionNeed(INTERACTION_FEEDBACK_POLICY.hover);
+                applyEmotionFeedback(observation.timestamp, EMOTION_FEEDBACK.hover);
+            }
         } else if (type === OBSERVATION_TYPES.CAT_LOCAL_TEXT_RECEIVED) {
             recordCatInteraction(observation.timestamp);
-            // Text content is deliberately absent. One accepted local cat-chat
-            // request is only bounded social/stimulation evidence; the shared
-            // selector and its existing gates still own every action decision.
             mergeInteractionNeed(INTERACTION_FEEDBACK_POLICY.localText);
+            applyEmotionFeedback(observation.timestamp, EMOTION_FEEDBACK.reassure);
         } else if (type === OBSERVATION_TYPES.THOUGHT_BUBBLE_POP) {
             recordCatInteraction(observation.timestamp);
-            // Popping the bubble is a completed moment of contact, so it
-            // satisfies social/stimulation need instead of feeding another
-            // bubble-producing action loop.
-            satisfyInteractionNeed('social_need', INTERACTION_FEEDBACK_POLICY.bubbleSocialSatisfaction);
-            satisfyInteractionNeed('stimulation_need', INTERACTION_FEEDBACK_POLICY.bubbleStimulationSatisfaction);
+            var awake = runtimeState.tier === TIERS.CAT1;
+            adjustMind({
+                interaction_need: -(awake ? 0.28 : 0.213) * runtimeState.fields.interaction_need
+            });
+            applyEmotionFeedback(observation.timestamp, EMOTION_FEEDBACK.reassure);
+        } else if (type === OBSERVATION_TYPES.CHAT_YARN_DRAG_COMPLETED) {
+            var detail = observation.detail;
+            if (detail.interruptedYarn === true && detail.userInitiated && detail.pathDistancePx > 0) {
+                recordYarnInteraction(true, observation.timestamp);
+            } else if (detail.playable === true && getYarnOfferIntentStrength(observation)) {
+                recordYarnInteraction(false, observation.timestamp);
+            }
         } else if (type === OBSERVATION_TYPES.CHAT_MINIMIZED_VISIBLE ||
             type === OBSERVATION_TYPES.CHAT_MINIMIZED_MOVED_FAR ||
             type === OBSERVATION_TYPES.CHAT_COMPACT_SURFACE_VISIBLE ||
@@ -2635,44 +2696,54 @@
             // but must not receive the semantic reward for reaching chat.
             if (!(observation.detail &&
                 (observation.detail.completed === false || observation.detail.cancelled === true))) {
-                adjustMind({ social_need: 0.05, stimulation_need: -0.04 });
+                adjustMind({ interaction_need: 5, energy: -1.45706454 });
             }
             applyPhysicalActivity(observation.detail);
         } else if (type === OBSERVATION_TYPES.CAT1_STRETCH_DONE_NEAR_CHAT) {
-            adjustMind({ stimulation_need: -0.04, energy: -0.03, sleepiness: 0.02 });
+            applyPlaybackCost(observation.detail, true, true);
+            adjustMind({ interaction_need: -1.6484 });
         } else if (type === OBSERVATION_TYPES.CAT1_COMPACT_TOP_EDGE_DONE) {
-            adjustMind({ social_need: 0.04, stimulation_need: -0.06, energy: -0.03 });
+            adjustMind({ interaction_need: 4, energy: -4.14113081 });
             applyPhysicalActivity(observation.detail);
         } else if (type === OBSERVATION_TYPES.CAT1_COMPACT_TOP_EDGE_DROP ||
             type === OBSERVATION_TYPES.EDGE_PEEK_AFTER_DRAG) {
-            adjustMind({ stimulation_need: 0.04, energy: -0.02 });
+            adjustMind({ interaction_need: 4, energy: -2 });
         } else if (type === OBSERVATION_TYPES.SOCIAL_PING_DONE) {
-            adjustMind({ social_need: -0.34, energy: -0.01 });
-        } else if (type === OBSERVATION_TYPES.SMALL_MOVE_DONE) {
-            adjustMind({ stimulation_need: -0.18 });
+            // In a busy exchange a single reply settles less of the shared need.
+            var fields = runtimeState.fields;
+            var surplus = Math.max(0, fields.interaction_need - 39);
+            var relief = Math.max(29.0526 * 0.35, 29.0526 - 1.4228 * surplus * clamp01((fields.energy - 64) / 12));
+            adjustMind({ interaction_need: -relief, energy: -0.6042 });
+        } else if (type === OBSERVATION_TYPES.SMALL_MOVE_DONE ||
+            type === OBSERVATION_TYPES.SMALL_MOVE_CANCELLED) {
             applyPhysicalActivity(observation.detail);
-        } else if (type === OBSERVATION_TYPES.SMALL_MOVE_CANCELLED) {
-            // Cancellation does not claim the action's completion feedback,
-            // but any movement that already happened is still physical work.
-            applyPhysicalActivity(observation.detail);
+            if (type === OBSERVATION_TYPES.SMALL_MOVE_DONE) {
+                adjustMind({ energy: -0.2668, interaction_need: -4.9407 });
+            }
         } else if (type === OBSERVATION_TYPES.EAT_DONE) {
-            adjustMind({ appetite: -0.34, energy: 0.14, stimulation_need: 0.02, sleepiness: -0.01 });
+            adjustMind({ satiety: 33.6594, energy: 12.1117, interaction_need: 0.0885 });
+            applyEmotionFeedback(observation.timestamp, EMOTION_FEEDBACK.eat);
         } else if (type === OBSERVATION_TYPES.PLAY_DONE ||
             type === OBSERVATION_TYPES.CAT1_LOCAL_PLAY_DONE) {
-            adjustMind({ stimulation_need: -0.28, energy: -0.08, appetite: 0.07, sleepiness: 0.05 });
+            applyPlaybackCost(observation.detail, true, false);
+            var playRelief = Math.min(28.3359, Math.max(18, runtimeState.fields.interaction_need - 24.3918));
+            adjustMind({ interaction_need: -playRelief });
+            applyEmotionFeedback(observation.timestamp, EMOTION_FEEDBACK.play);
+        } else if (type === OBSERVATION_TYPES.PLAY_CANCELLED ||
+            type === OBSERVATION_TYPES.CAT1_LOCAL_PLAY_CANCELLED) {
+            applyPlaybackCost(observation.detail, false, false);
         } else if (type === OBSERVATION_TYPES.SLEEP_FEEDBACK_DONE) {
-            if (observation.tier === TIERS.CAT3) {
-                adjustMind({ sleepiness: -0.38, energy: 0.2, stimulation_need: 0.02, appetite: 0.02 });
-            } else {
-                adjustMind({ sleepiness: -0.3, energy: 0.16, stimulation_need: 0.02, appetite: 0.02 });
-            }
-        } else if (type === OBSERVATION_TYPES.ACTION_INTERRUPTED_BY_DRAG ||
-            type === OBSERVATION_TYPES.ACTION_INTERRUPTED_BY_RETURN ||
-            type === OBSERVATION_TYPES.ACTION_INTERRUPTED_BY_TIER_CHANGE) {
-            // Interruption is lifecycle metadata. The drag/tier/return source
-            // observation already owns its five-dimensional feedback; applying
-            // another fixed delta here would double-count the same interaction.
-            return;
+            // Apply recovery only on a confirmed sleep feedback, up to the
+            // fitted ceiling for the current satiety and interaction need.
+            var needs = runtimeState.fields;
+            var deep = observation.tier === TIERS.CAT3;
+            // A full stomach must not cap deep sleep recovery indefinitely.
+            // The remaining deficit falls to zero as energy recovers.
+            var deficit = deep ?
+                Math.min(3.7 - 0.95 * (72.5 - needs.satiety), 3.7, Math.max(0, 94.25 - needs.energy)) :
+                5.1 - 0.055 * (67 - needs.satiety) + 0.025 * (needs.interaction_need - 43);
+            var recovery = Math.min(deep ? 25.3 : 20.02, 100 - needs.energy - Math.max(0, deficit));
+            adjustMind({ satiety: -2, energy: Math.max(0, recovery), interaction_need: 4 / 3 });
         }
     }
 
@@ -2702,6 +2773,14 @@
         if (!runtimeState.active && observation.type !== OBSERVATION_TYPES.CAT_ENTERED) {
             return null;
         }
+        // A delayed renderer terminal cannot establish a new activity after re-entry.
+        if (observation.timestamp < runtimeState.enteredAt && (
+            observation.type === OBSERVATION_TYPES.CHAT_YARN_DRAG_COMPLETED ||
+            observation.type === OBSERVATION_TYPES.DRAG_START ||
+            observation.type === OBSERVATION_TYPES.RAPID_DRAG ||
+            observation.type === OBSERVATION_TYPES.DRAG_END ||
+            observation.type === OBSERVATION_TYPES.DRAG_CANCELLED ||
+            isPlayTerminal(observation.type))) return null;
         if (rememberObservationKey(observationKey(observation))) {
             return null;
         }
@@ -2712,11 +2791,10 @@
         if (isUserInteractionObservationType(observation.type)) {
             recordReturnEpisodeInteraction();
         }
-        if (resetsCat1InactiveSad(observation.type)) {
+        if (recordsUserActivity(observation.type)) {
             var previousInteractionAt = Number(runtimeState.clock.lastUserInteractionAt) || 0;
             if (observation.timestamp > previousInteractionAt) {
                 runtimeState.clock.lastUserInteractionAt = observation.timestamp;
-                runtimeState.scheduler.cat1InactiveSadStartedForIdleEpisode = false;
             }
         }
         addRecentEvent(observation);
@@ -2763,6 +2841,7 @@
         runtimeState.tier = TIERS.CAT1;
         runtimeState.enteredAt = timestamp;
         runtimeState.updatedAt = timestamp;
+        clearInteractionFeedback(timestamp);
         var lastInteractionAt = Number(eventDetail.lastInteractionAt);
         if ((!Number.isFinite(lastInteractionAt) || lastInteractionAt <= 0) &&
             runtimeState.entry === 'auto') {
@@ -2822,6 +2901,7 @@
             runtimeState.returnSummaryDraft = summary;
         }
         runtimeState.lastResetReason = 'return';
+        clearInteractionFeedback(nowMs());
         runtimeState.updatedAt = nowMs();
         emitStateChange('return', { source: returnSource });
         dispatchRuntimeEvent(EVENT_NAMES.RETURN_SUMMARY, {
@@ -2911,6 +2991,11 @@
         if (reason === 'return-ball-drag-start') {
             type = OBSERVATION_TYPES.DRAG_START;
         } else if (reason === 'return-ball-drag-active') {
+            var gesture = runtimeState.interactionGesture;
+            if (gesture && (!gesture.activityId || gesture.activityId === detail.activityId)) {
+                confirmInteractionMovement(gesture);
+                if (detail.interruptedYarn === true) gesture.interruptedYarn = true;
+            }
             return;
         } else if (reason === 'return-ball-drag-cancel') {
             type = OBSERVATION_TYPES.DRAG_CANCELLED;
@@ -3030,7 +3115,7 @@
             // Native IPC, BroadcastChannel and local UI notifications can
             // report the same chat state with different reasons. A matching
             // minimized state and rect is one observation, not another
-            // five-dimensional experience or selector opportunity.
+            // need feedback or selector opportunity.
             if (runtimeState.lastChatMinimizedState === true &&
                 areRectsEqual(previousRect, rect)) {
                 return;
@@ -3215,11 +3300,6 @@
         if (actionId === ACTION_IDS.CAT3_IDLE_RANDOM) {
             return result === 'done' ? OBSERVATION_TYPES.CAT3_IDLE_RANDOM_DONE : OBSERVATION_TYPES.CAT3_IDLE_RANDOM_CANCELLED;
         }
-        if (actionId === ACTION_IDS.CAT1_INACTIVE_SAD) {
-            return result === 'done'
-                ? OBSERVATION_TYPES.CAT1_INACTIVE_SAD_DONE
-                : OBSERVATION_TYPES.CAT1_INACTIVE_SAD_CANCELLED;
-        }
         if (actionId === ACTION_IDS.CAT2_NAP_FEEDBACK ||
             actionId === ACTION_IDS.CAT3_SLEEP_FEEDBACK) {
             return result === 'done'
@@ -3345,6 +3425,7 @@
 
     function getState(snapshotAt) {
         var timestamp = Number.isFinite(Number(snapshotAt)) ? Number(snapshotAt) : nowMs();
+        var emotions = runtimeState.emotions.read(timestamp);
         return {
             active: runtimeState.active,
             entry: runtimeState.entry,
@@ -3353,13 +3434,13 @@
             updatedAt: runtimeState.updatedAt,
             durationSeconds: currentDurationSeconds(),
             fields: clonePlain(runtimeState.fields),
+            emotions: emotions,
+            appearance: runtimeState.emotions.appearance(emotions),
             recentEventCount: runtimeState.recentEvents.length,
             recentCatInteractionTimes: runtimeState.recentCatInteractionTimes.slice(),
             pendingActionRequest: clonePlain(runtimeState.scheduler.pendingActionRequest),
             activeAction: clonePlain(runtimeState.scheduler.activeAction),
             actionCooldowns: getActiveActionCooldownSnapshot(timestamp),
-            cat1InactiveSadStartedForIdleEpisode:
-                runtimeState.scheduler.cat1InactiveSadStartedForIdleEpisode,
             clock: {
                 lastTickAt: runtimeState.clock.lastTickAt,
                 lastUserInteractionAt: runtimeState.clock.lastUserInteractionAt,
@@ -3396,13 +3477,16 @@
         ACTION_IDS: ACTION_IDS,
         CAT1_IDLE_RANDOM_POLICY: CAT1_IDLE_RANDOM_POLICY,
         IDLE_RANDOM_POLICY_BY_TIER: IDLE_RANDOM_POLICY_BY_TIER,
-        CAT1_INACTIVE_SAD_POLICY: CAT1_INACTIVE_SAD_POLICY,
         isDebugEnabled: isDebugEnabled,
     });
 
     window.nekoCatMind = Object.freeze({
         getState: getState,
         getRecentEvents: getRecentEvents,
+        settleBodyActivity: settleBodyActivity,
+        getAppearanceState: getAppearanceState,
+        recordCatImpact: recordCatImpact,
+        recordYarnInteraction: recordYarnInteraction,
         getReturnSummaryDraft: getReturnSummaryDraft,
         consumeReturnSummaryDraft: consumeReturnSummaryDraft,
         getDebugSnapshot: getDebugSnapshot,

@@ -199,7 +199,6 @@ test('Cat Mind dry-run applies the resource preflight to every registered action
         'cat1_idle_random',
         'cat2_idle_random',
         'cat3_idle_random',
-        'cat1_inactive_sad',
         'cat2_nap_feedback',
         'cat3_sleep_feedback',
         'cat1_happy',
@@ -459,7 +458,7 @@ test('CAT2 and CAT3 random requests use the matching provider, profile and Cat M
     }
 });
 
-test('inactive sad request runs the fixed sad profile with one Cat Mind lifecycle', () => {
+test('old inactivity requests cannot start a visual runner', () => {
     const { window, context, listeners } = loadMixin();
     const acknowledgements = [];
     const results = [];
@@ -509,14 +508,8 @@ test('inactive sad request runs the fixed sad profile with one Cat Mind lifecycl
         tier: 'cat1',
     }});
 
-    assert.equal(selectedKey, 'sad');
-    assert.equal(typeof terminal, 'function');
-    assert.deepEqual(acknowledgements.map(({ actionId, status }) => ({ actionId, status })), [
-        { actionId: 'cat1_inactive_sad', status: 'accepted' },
-        { actionId: 'cat1_inactive_sad', status: 'started' },
-    ]);
-    terminal('done', { reason: 'cat1-sad-action-finished' });
-    assert.equal(results.length, 1);
-    assert.equal(results[0].actionId, 'cat1_inactive_sad');
-    assert.equal(results[0].detail.actionKey, 'sad');
+    assert.equal(selectedKey, '');
+    assert.equal(terminal, null);
+    assert.equal(acknowledgements[0].status, 'rejected');
+    assert.equal(results.length, 0);
 });

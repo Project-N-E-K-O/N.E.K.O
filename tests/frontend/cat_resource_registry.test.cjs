@@ -69,11 +69,11 @@ function loadRegistry(source = fs.readFileSync(REGISTRY_PATH, 'utf8'), overrides
   return window.NekoCatResourceRegistry;
 }
 
-test('cat states override one appearance at a time and keep the existing normal selection as fallback', () => {
+test('happy is the default for every tier and missing variants keep the selected asset', () => {
   const source = fs.readFileSync(REGISTRY_PATH, 'utf8');
   const registry = loadRegistry(source);
-  assert.equal(registry.defaultCatState, 'normal');
-  assert.deepEqual(Object.keys(registry.stateAppearances), ['normal', 'happy', 'angry', 'sad', 'tired']);
+  assert.equal(registry.defaultCatState, 'happy');
+  assert.deepEqual(Object.keys(registry.stateAppearances), ['happy', 'angry', 'sad']);
   for (const state of Object.keys(registry.stateAppearances)) {
     for (const tier of ['cat1', 'cat2', 'cat3']) {
       for (const pose of ['idle', 'hover']) {
@@ -85,8 +85,8 @@ test('cat states override one appearance at a time and keep the existing normal 
   }
 
   const withOverrides = loadRegistry(source.replace(
-    'sad: defineCatStateAppearance(),',
-    `sad: defineCatStateAppearance({ cat1: { idle: 'action.cat1.sad' }, cat2: { hover: 'unregistered.slot' } }),`,
+    'sad: defineCatStateAppearance({ cat1: {',
+    `sad: defineCatStateAppearance({ cat2: { hover: 'unregistered.slot' }, cat1: { idle: 'action.cat1.sad',`,
   ));
   const getNormalUrl = () => '/normal';
   const resolve = (tier, pose) => withOverrides.resolveStateAppearanceUrl('sad', tier, pose, getNormalUrl);
@@ -215,7 +215,6 @@ test('static cat manifests and registry stay slot-compatible', () => {
     'cat1_idle_random',
     'cat2_idle_random',
     'cat3_idle_random',
-    'cat1_inactive_sad',
     'cat2_nap_feedback',
     'cat3_sleep_feedback',
     'cat1_hiss_stretch',
@@ -486,7 +485,6 @@ test('every registered action exposes the design dependency matrix', () => {
     },
     cat2_idle_random: { appearance: ['action.cat2.back1_1', 'action.cat2.turn_1'], voice: [] },
     cat3_idle_random: { appearance: ['action.cat3.turn_2', 'action.cat3.back1_1', 'action.cat3.back1_2'], voice: [] },
-    cat1_inactive_sad: { appearance: ['action.cat1.sad'], voice: [] },
     cat2_nap_feedback: { appearance: ['idle.cat2'], voice: ['cat2.sleep'] },
     cat3_sleep_feedback: { appearance: ['idle.cat3'], voice: ['cat3.sleep'] },
     cat1_hiss_stretch: { appearance: ['movement.cat1.stretch'], voice: ['cat1.hiss'] },
@@ -575,7 +573,6 @@ test('missing action resources are rejected with a stable dependency reason', ()
     ['cat3_idle_random', 'action.cat3.turn_2', 'appearance_unavailable'],
     ['cat3_idle_random', 'action.cat3.back1_1', 'appearance_unavailable'],
     ['cat3_idle_random', 'action.cat3.back1_2', 'appearance_unavailable'],
-    ['cat1_inactive_sad', 'action.cat1.sad', 'appearance_unavailable'],
     ['cat2_nap_feedback', 'idle.cat2', 'appearance_unavailable'],
     ['cat3_sleep_feedback', 'cat3.sleep', 'voice_unavailable'],
     ['cat1_hiss_stretch', 'cat1.hiss', 'voice_unavailable'],

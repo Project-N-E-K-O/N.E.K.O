@@ -168,6 +168,9 @@ function _getNekoIdleCat1PlaygroundDropState(button) {
             pointerSampleSession: null,
             catDragActivity: null,
             catDragActivitySequence: 0,
+            yarnGesture: null,
+            pendingOffer: null,
+            userImpulse: null,
             pendingYarnActivationId: '',
             pendingYarnActivationTimer: 0,
             pendingYarnActivationGeneration: 0,
@@ -225,6 +228,12 @@ function _dispatchNekoIdleCat1PlaygroundState(button, active, reason, options = 
     } catch (_) {}
 }
 
+function _clearNekoIdleCat1PlaygroundInteraction(state) {
+    state.yarnGesture = null;
+    state.pendingOffer = null;
+    state.userImpulse = null;
+}
+
 function _acquireNekoIdleCat1PlaygroundDropLifecycle(button, entryDetail) {
     const state = _getNekoIdleCat1PlaygroundDropState(button);
     const container = _getNekoIdleReturnContainerFromButton(button);
@@ -234,9 +243,12 @@ function _acquireNekoIdleCat1PlaygroundDropLifecycle(button, entryDetail) {
         _clearNekoIdleCat1QuestionMark(button);
         return state;
     }
+    if (typeof _discardNekoCatReaction === 'function') _discardNekoCatReaction(button);
     state.active = true;
     state.released = false;
     state.phase = 'dropping';
+    state.entryFall = true;
+    _clearNekoIdleCat1PlaygroundInteraction(state);
     state.token += 1;
     state.button = button;
     state.container = container;
@@ -304,7 +316,10 @@ function _releaseNekoIdleCat1PlaygroundDropLifecycle(button, reason, options = {
     }
     state.released = true;
     state.releaseReason = reason || 'unknown';
+    _clearNekoIdleCat1PlaygroundInteraction(state);
+    state.entryFall = false;
     _dispatchNekoIdleCat1PlaygroundCatDragFact(button, 'return-ball-drag-cancel', null, { restoreArt: false });
+    if (typeof _discardNekoCatReaction === 'function') _discardNekoCatReaction(button);
     _syncNekoIdleCat1PlaygroundBasicPresentation(button);
     _releaseNekoIdleCat1PlaygroundQuestionBlockPointerHold(state, { notify: !state.draggingBodyId });
     if (state.draggingBodyId) _dispatchNekoIdleCat1PlaygroundDragState(false, state.draggingBodyId);
@@ -362,6 +377,9 @@ function _releaseNekoIdleCat1PlaygroundDropLifecycle(button, reason, options = {
 
 function _disposeNekoIdleCat1PlaygroundBody(state, body) {
     if (!body) return false;
+    if (state?.yarnGesture?.body === body) state.yarnGesture = null;
+    if (state?.pendingOffer?.body === body) state.pendingOffer = null;
+    if (state?.userImpulse === body) state.userImpulse = null;
     if (typeof body.collisionDeformationCleanup === 'function') {
         body.collisionDeformationCleanup();
         body.collisionDeformationCleanup = null;
@@ -594,7 +612,7 @@ function _isNekoIdleCat1PlaygroundCatPresentationStable(button, options = {}) {
         : _isNekoIdleCat1VisualActionActive(button)
             ? _getNekoIdleCat1VisualActionAssetUrl(button)
             : _isNekoIdleCat1StretchActionActive(button) ? _getNekoIdleCat1StretchAssetUrl()
-                : _isNekoIdleCat1PlayActionActive(button) ? _NEKO_IDLE_CAT1_PLAY_ASSET_URL : '';
+                : _isNekoIdleCat1PlayActionActive(button) ? button.__nekoIdleCat1PlayActionState.assetUrl : '';
     return !!actionSrc && _isNekoIdleAnimationRestartUrlForSource(art.__nekoIdleTransitionTo, actionSrc);
 }
 
@@ -872,7 +890,9 @@ function _syncNekoIdleCat1PlaygroundCatVisibleInsets(body, button = null) {
     // Keep the held support geometry until release can anchor the new art.
     // Real dragging still updates its own hull immediately.
     if (body.dragging && state && state.pointerBodyId === 'cat' && state.draggingBodyId !== 'cat') return;
-    const source = art.__nekoIdleGifPlaybackBaseSrc || art.getAttribute('src');
+    const visual = button.__nekoIdleCat1VisualActionState;
+    const source = (visual?.active && visual.geometryAssetUrl) ||
+        art.__nekoIdleGifPlaybackBaseSrc || art.getAttribute('src');
     const ratios = registry.getAppearanceVisibleInsets(source, {
         facingRight: button.classList.contains('is-cat1-facing-right')
     });
@@ -1802,6 +1822,21 @@ function _resolveNekoIdleCat1PlaygroundBodyCollisionPair(state, first, second, c
     const isNewContact = !state.bodyCollisionContacts || !state.bodyCollisionContacts.has(contactKey);
     if (contacts) contacts.add(contactKey);
 
+    const cat = first.id === 'cat' ? first : second.id === 'cat' ? second : null;
+    const other = cat === first ? second : first;
+    const userImpulse = cat && state.userImpulse === other;
+    const recordImpact = (axis, direction, beforeFirst, beforeSecond) => {
+        if (!cat || cat.dragging || state.entryFall) return;
+        // Positional corrections of separating bodies are not new impacts.
+        if (!other.dragging && direction * (beforeFirst - beforeSecond) >= 0) return;
+        const impacts = resolveOptions.catImpacts;
+        if (!isNewContact && !userImpulse && !impacts?.has(contactKey)) return;
+        const change = Math.abs(cat[axis] - (cat === first ? beforeFirst : beforeSecond));
+        if (!change) return;
+        if (userImpulse) state.userImpulse = null;
+        if (impacts) impacts.set(contactKey, Math.max(change, impacts.get(contactKey) || 0));
+        else window.nekoCatMind?.recordCatImpact?.(change);
+    };
     const firstCanMove = !first.dragging;
     const secondCanMove = !second.dragging;
     if (!firstCanMove && !secondCanMove) return false;
@@ -1864,6 +1899,7 @@ function _resolveNekoIdleCat1PlaygroundBodyCollisionPair(state, first, second, c
         } else if (secondCanMove) {
             second.vx = -direction * getDragPushSpeed(second, firstMass, secondMass);
         }
+        recordImpact('vx', direction, firstVx, secondVx);
         const impactAt = Number.isFinite(resolveOptions.impactAt)
             ? resolveOptions.impactAt
             : (Number.isFinite(state.lastTickAt) && state.lastTickAt > 0
@@ -1897,6 +1933,7 @@ function _resolveNekoIdleCat1PlaygroundBodyCollisionPair(state, first, second, c
         } else if (secondCanMove) {
             second.vy = -direction * getDragPushSpeed(second, firstMass, secondMass);
         }
+        recordImpact('vy', direction, firstVy, secondVy);
         const impactAt = Number.isFinite(resolveOptions.impactAt)
             ? resolveOptions.impactAt
             : (Number.isFinite(state.lastTickAt) && state.lastTickAt > 0
@@ -2257,6 +2294,31 @@ function _renderNekoIdleCat1PlaygroundCollisionDeformations(state, timestamp, re
     return active;
 }
 
+// A delayed interruption takes priority over an offer. A settled ball must
+// still belong to this session and be reachable before granting relief.
+function _settleNekoIdleCat1PlaygroundYarnOffer(button, state) {
+    const offer = state.pendingOffer;
+    const yarn = offer.body;
+    if (state.bodies.get(yarn.id) !== yarn || yarn.yarnGeneration !== offer.generation || yarn.dragging) {
+        state.pendingOffer = null;
+        return;
+    }
+    if (offer.interrupted) {
+        state.pendingOffer = null;
+        window.nekoCatMind?.recordYarnInteraction?.(true, Date.now());
+        return;
+    }
+    if (!yarn.grounded || Math.abs(yarn.vx) > 0.5 || Math.abs(yarn.vy) > 0.5 ||
+        _isNekoIdleCat1PlaygroundBodyRotating(yarn) || _isNekoIdleCat1PlaygroundBodySettlingRotation(yarn) ||
+        window.NekoCollisionDeformation?.isCollisionDeformationActive?.(yarn.collisionDeformationElement)) return;
+    state.pendingOffer = null;
+    const target = _getNekoIdleCat1PlaygroundYarnTarget(button);
+    if (offer.distance >= _NEKO_IDLE_CAT1_RECHECK_MOVE_DISTANCE_PX &&
+        target?.yarnBody === yarn && target.distance <= _NEKO_IDLE_CAT1_WALK_EXIT_DISTANCE_PX) {
+        window.nekoCatMind?.recordYarnInteraction?.(false, Date.now());
+    }
+}
+
 function _stepNekoIdleCat1PlaygroundPhysics(button, now) {
     const state = button && button.__nekoIdleCat1PlaygroundDropState;
     if (!state || !state.active || state.released) return;
@@ -2306,6 +2368,7 @@ function _stepNekoIdleCat1PlaygroundPhysics(button, now) {
                     if (body.vx < 0) {
                         const beforeVx = body.vx;
                         body.vx = Math.abs(body.vx) * _NEKO_IDLE_CAT1_PLAYGROUND_WALL_RESTITUTION;
+                        if (body.id === 'cat' && !state.entryFall) window.nekoCatMind?.recordCatImpact?.(Math.abs(body.vx - beforeVx));
                         _beginNekoIdleCat1PlaygroundCollisionDeformation(
                             button, body, 'left', Math.abs(body.vx - beforeVx), now
                         );
@@ -2317,6 +2380,7 @@ function _stepNekoIdleCat1PlaygroundPhysics(button, now) {
                     if (body.vx > 0) {
                         const beforeVx = body.vx;
                         body.vx = -Math.abs(body.vx) * _NEKO_IDLE_CAT1_PLAYGROUND_WALL_RESTITUTION;
+                        if (body.id === 'cat' && !state.entryFall) window.nekoCatMind?.recordCatImpact?.(Math.abs(body.vx - beforeVx));
                         _beginNekoIdleCat1PlaygroundCollisionDeformation(
                             button, body, 'right', Math.abs(body.vx - beforeVx), now
                         );
@@ -2328,6 +2392,7 @@ function _stepNekoIdleCat1PlaygroundPhysics(button, now) {
                     if (body.vy < 0) {
                         const beforeVy = body.vy;
                         body.vy = Math.abs(body.vy) * _NEKO_IDLE_CAT1_PLAYGROUND_WALL_RESTITUTION;
+                        if (body.id === 'cat' && !state.entryFall) window.nekoCatMind?.recordCatImpact?.(Math.abs(body.vy - beforeVy));
                         _beginNekoIdleCat1PlaygroundCollisionDeformation(
                             button, body, 'up', Math.abs(body.vy - beforeVy), now
                         );
@@ -2356,6 +2421,7 @@ function _stepNekoIdleCat1PlaygroundPhysics(button, now) {
                         }
                     }
                     if (beforeVy > 0 && wasAirborne) {
+                        if (body.id === 'cat' && !state.entryFall) window.nekoCatMind?.recordCatImpact?.(Math.abs(body.vy - beforeVy));
                         _beginNekoIdleCat1PlaygroundCollisionDeformation(
                             button, body, 'down', Math.abs(body.vy - beforeVy), now
                         );
@@ -2450,6 +2516,23 @@ function _stepNekoIdleCat1PlaygroundPhysics(button, now) {
         }
     }
 
+    if (catBody?.grounded && !catBody.dragging && Math.abs(catBody.vx) <= 0.5 && Math.abs(catBody.vy) <= 0.5) {
+        state.entryFall = false;
+    }
+    if (state.pendingOffer) _settleNekoIdleCat1PlaygroundYarnOffer(button, state);
+    // Only notify on a cat support/motion boundary. Other moving bodies
+    // neither interrupt recovery nor create a Cat Mind decision opportunity.
+    if (catBody) {
+        const still = catBody.grounded && !catBody.dragging && Math.abs(catBody.vx) <= 0.5 &&
+            Math.abs(catBody.vy) <= 0.5 &&
+            !window.NekoCollisionDeformation?.isCollisionDeformationActive?.(catBody.collisionDeformationElement);
+        if (typeof _nekoCatMindRestChanged === 'function' && catBody.resting !== still) {
+            catBody.resting = still;
+            _nekoCatMindRestChanged();
+        }
+        if (!still && button.__nekoCatReaction) _clearNekoCatReaction(button);
+        if (still && button.__nekoCatReactionCauses) _consumeNekoCatReaction(button);
+    }
     if (needsNextFrame) {
         state.frame = window.requestAnimationFrame((timestamp) => {
             if (token !== state.token) return;
@@ -2650,6 +2733,11 @@ function _handleNekoIdleCat1PlaygroundPointerDownForBody(button, body, event) {
     const state = button && button.__nekoIdleCat1PlaygroundDropState;
     if (!state || !state.active || state.released || !body || !event) return false;
     if (event.button !== undefined && event.button !== 0) return false;
+    const journey = button.__nekoIdleReturnSubactionState || button.__nekoIdleCat1Journey;
+    const yarnGesture = body.id === 'yarn' || body.id === 'desktop-yarn' ? {
+        body, generation: body.yarnGeneration, distance: 0,
+        interrupted: !!body.actionControl, walk: journey?.playgroundJourney?.yarnBody === body ? journey.playgroundJourney : null
+    } : null;
     if (body.actionControl) {
         _cancelNekoIdleCat1PlayAction(button, { reason: 'playground-yarn-drag', animate: false });
         if (state.released || state.bodies.get(body.id) !== body || body.actionControl) return false;
@@ -2659,9 +2747,12 @@ function _handleNekoIdleCat1PlaygroundPointerDownForBody(button, body, event) {
         return false;
     }
     if (state.pointerBodyId) return false;
+    if (typeof _discardNekoCatReaction === 'function') _discardNekoCatReaction(button);
     state.thoughtBubblePointerIds.delete(event.pointerId);
     try { event.stopPropagation(); } catch (_) {}
     state.pointerBodyId = body.id;
+    state.yarnGesture = yarnGesture;
+    if (yarnGesture) state.pendingOffer = null;
     state.pointerId = event.pointerId !== undefined ? event.pointerId : null;
     state.suppressClickBodyId = '';
     if (state.suppressClickTimer) {
@@ -2845,6 +2936,11 @@ function _handleNekoIdleCat1PlaygroundPointerMove(button, event) {
         ? Math.max(4, firstDragSample ? dragSinceLastSampleMs : Math.min(100, dragSinceLastSampleMs))
         : 1000 / 60;
     const dragStepDistance = Math.hypot(clampedX - body.x, clampedY - body.y);
+    if (dragStepDistance > 0) {
+        state.entryFall = false;
+        if (firstDragSample) state.userImpulse = body;
+        if (state.yarnGesture?.body === body) state.yarnGesture.distance += dragStepDistance;
+    }
     state.dragSpeedPxPerSec = Number.isFinite(dragStepDistance)
         ? dragStepDistance / (dragElapsedMs / 1000)
         : 0;
@@ -2854,6 +2950,7 @@ function _handleNekoIdleCat1PlaygroundPointerMove(button, event) {
         publish: false,
         preserveContacts: true,
         contacts: sweepContacts,
+        catImpacts: new Map(),
         touchedBodies,
         impactAt: sweepNow,
         ..._getNekoIdleCat1PlaygroundDragResolveOptions(state)
@@ -2998,6 +3095,7 @@ function _handleNekoIdleCat1PlaygroundPointerMove(button, event) {
             });
         });
     }
+    sweepResolveOptions.catImpacts.forEach(change => window.nekoCatMind?.recordCatImpact?.(change));
     return true;
 }
 
@@ -3048,6 +3146,7 @@ function _handleNekoIdleCat1PlaygroundPointerUp(button, event) {
         state.pointerId = null;
         state.lastPointerSamples = [];
         state.pointerSampleSession = null;
+        state.yarnGesture = null;
         body.dragging = false;
         _syncNekoIdleCat1PlaygroundPointerMovementPause(button);
         _releaseNekoIdleCat1PlaygroundQuestionBlockPointerHold(state);
@@ -3080,6 +3179,16 @@ function _handleNekoIdleCat1PlaygroundPointerUp(button, event) {
     try { if (event) event.preventDefault(); } catch (_) {}
     if (body.element && typeof body.element.releasePointerCapture === 'function' && event && event.pointerId !== undefined) {
         try { body.element.releasePointerCapture(event.pointerId); } catch (_) {}
+    }
+    const yarnGesture = state.yarnGesture;
+    state.yarnGesture = null;
+    if (cancelled && state.userImpulse === body) state.userImpulse = null;
+    if (!cancelled && yarnGesture?.body === body && yarnGesture.generation === body.yarnGeneration && yarnGesture.distance > 0) {
+        if (yarnGesture.interrupted) window.nekoCatMind?.recordYarnInteraction?.(true, Date.now());
+        else if (yarnGesture.walk || yarnGesture.distance >= _NEKO_IDLE_CAT1_RECHECK_MOVE_DISTANCE_PX) {
+            // An approach can be cancelled on the next physics frame, after a short drag ended.
+            state.pendingOffer = yarnGesture;
+        }
     }
     const shouldAdmitCat = body.id === 'cat' && state.pointerMoved === true && !cancelled;
     const velocity = _getNekoIdleCat1PlaygroundPointerVelocity(state, cancelled, Date.now());
@@ -3427,6 +3536,13 @@ if (typeof window !== 'undefined') {
     window.addEventListener('neko:idle-cat1-playground-entry-request', _handleNekoIdleCat1PlaygroundEntryRequest);
     window.addEventListener('storage', _handleNekoIdleCat1PlaygroundYarnMassStorage);
     window.addEventListener('neko:cat-local-active-change', _handleNekoIdleCat1GravityCatActiveChange);
+    window.addEventListener('neko:cat-mind:interaction-reset', () => {
+        // Tier changes keep the physics world and pointer capture alive.
+        _forEachNekoIdleReturnButton(button => {
+            const state = button.__nekoIdleCat1PlaygroundDropState;
+            if (state?.active) _clearNekoIdleCat1PlaygroundInteraction(state);
+        });
+    });
     window.addEventListener('neko:auto-goodbye:state-change', _handleNekoIdleCat1GravityCatTierChange);
     window.addEventListener('neko:idle-cat1-playground-desktop-pointer', _handleNekoIdleCat1PlaygroundDesktopPointerEvent);
     window.addEventListener('neko:idle-cat1-playground-yarn-activation-ack', _handleNekoIdleCat1PlaygroundYarnActivationAck);

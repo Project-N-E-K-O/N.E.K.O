@@ -4,7 +4,7 @@
 
 本文是猫形态功能的当前总说明，统一描述玩家看到的功能、现有表现链、Cat Mind 状态机、桌面窗口感知、桌面窗口互动和 return 经历链路。它不是历史方案，也不记录逐次实施过程。
 
-精确的五维初始值、自然变化、事件反馈、动作公式、阈值、冷却、测试包络和返回提示词统一收在另一份数值规则文档中，避免产品说明与调参细节互相覆盖。
+[需求和情绪数值表](cat-mind-numeric-redesign.md)记录初值、变化速度、每项交互与动作的增减。[状态机规则](cat-idle-state-machine-rules.md)记录调度、冷却、验证范围和返回提示词。
 
 普通与重力模式的当前开放范围、动作准入、物理会话及跨桌面恢复合同，统一见 [Playground 设计](/design/cat1-playground-drop-design)。两种模式共用既有阶段和行为规则，重力只开放已解决位置、物件与恢复所有权的内容。
 
@@ -17,8 +17,8 @@
 体验目标：
 
 1. 从不或只有少量交互时，持续平均保持状态机接入前约 3–5 分钟一次的克制生命感，并由评分自然轮换动作。
-2. 正常交互要比无/少交互更早出现回应、在一段时间内有更多 started；普通交互档位的差异来自五维累积，不把一次 hover 或拖拽直接翻译成固定动作。
-3. 短时间高频 hover/拖拽会消耗精力，也会通过五维提高她当下想回应、想活动的驱动力；把毛线球从远处拖到猫旁或反复在猫旁递毛线，则会额外形成权重更明显、但仍短时衰减的玩毛线意图。在 gate 和 runner 可用时，大量交互应明显提前首响；高频输入停止后由动作反馈和自然流恢复普通节奏，毛线意图也会自行衰减。点掉气泡则满足当前回应，不能继续给下一次气泡加分。
+2. 正常交互要比无/少交互更早出现回应、在一段时间内有更多 started；普通交互档位的差异来自三项需求累积，不把一次 hover 或拖拽直接翻译成固定动作。
+3. 悬停、文字和拖动提高互动需求，结合当前体力和饱腹影响回应和活动评分。拖动先按真实路径和时长扣费。CAT1 的文字反馈在体力 25 时最强，体力再下降时逐渐减弱，耗尽时仍能增加互动需求。拖动结束时的增量按剩余体力单独计算。聊天和拖甩都不会补充体力。把毛线球从远处拖到猫旁或反复在猫旁递毛线，则会额外形成权重更明显、但仍短时衰减的玩毛线意图。在 gate 和 runner 可用时，大量交互应明显提前首响；高频输入停止后由动作反馈和自然流恢复普通节奏，毛线意图也会自行衰减。点掉气泡则满足当前回应，不能继续给下一次气泡加分。
 4. 猫形态动作必须来自当前真实环境和既有 runner，不能为了显得聪明而虚构能力。
 5. 回归对话只叙述可证明的完成经历，不复述事件流水账，也不混入午饭、时段等其他主动问候。
 
@@ -51,7 +51,7 @@
 ```text
 现有 UI / avatar / desktop 事实
   -> observation
-  -> Cat Mind 更新五维与最近事件
+  -> Cat Mind 更新三项需求与最近事件
   -> 下一轮异步 decision
   -> hard gate / tier gate / provider gate / score
   -> DOM-free action request
@@ -68,7 +68,7 @@
 
 Cat Mind 负责：
 
-- 五维内部状态：食欲、困意、精力、社交需求、刺激需求；
+- 三项需求为饱腹、体力、互动需求，决定动作评分。开心、生气、伤心只影响行为后的单轮表现。
 - 30 秒自主时钟和按真实经过时间结算；
 - observation 规范化、去重、分类和有界 recent events；
 - 对明确互动目的维护会衰减、会饱和的短时动作意图证据；
@@ -85,7 +85,7 @@ Cat Mind 不写 DOM、不直接播放素材、不直接操作窗口，也不保�
 
 avatar 侧另有只读 observation adapter：它只汇总已有的毛线拖拽阶段、坐标和猫/毛线矩形，生成完整手势事实；不写 journey 状态、不选动作，也不启动 runner。输入适配和动作执行因此仍是两个方向明确、职责分离的边界。
 
-只有 runner 真实进入 `started` 后，Cat Mind 才写 cooldown 并重置共享节奏分。provider dry-run 必须只读；provider 拒绝、adapter 接受后启动失败或终态先于 started 都不得写 cooldown、不得伪造完成反馈或经历。未确认的 request 最多占用 `5s`，已经 accepted 但没有 started 的 request 最多占用 `12s`，超时只释放调度租约并记录协议失败，避免 selector 永久卡住。音频动作只有 `audio.play()` 成功后才能报告 started，不能在仅创建 `Audio` 时提前开始冷却。六个五维评分动作统一使用连续恢复曲线；普通状态使用原节奏底部，只有 active action 被下一次真实拖拽中断时临时加深连续恢复底部，避免没有完成反馈的高需求在随后每次拖拽后连播。它们的 cooldown 不从实际动作分数中扣除，只产生 `0–1` 的独立排序位。有多个合法候选时，更久没执行的动作优先；只有一个动作达到资格时，新鲜 cooldown 也不会阻止它执行。三个形态各自的视觉随机组是明确例外，在 30 秒 tick 上使用固定概率和本组硬 cooldown，不进入五维评分排序。
+只有 runner 真实进入 `started` 后，Cat Mind 才写 cooldown 并重置共享节奏分。provider dry-run 必须只读；provider 拒绝、adapter 接受后启动失败或终态先于 started 都不得写 cooldown、不得伪造完成反馈或经历。未确认的 request 最多占用 `5s`，已经 accepted 但没有 started 的 request 最多占用 `12s`，超时只释放调度租约并记录协议失败，避免 selector 永久卡住。音频动作只有 `audio.play()` 成功后才能报告 started，不能在仅创建 `Audio` 时提前开始冷却。六个需求评分动作统一使用连续恢复曲线；普通状态使用原节奏底部，只有 active action 被下一次真实拖拽中断时临时加深连续恢复底部，避免没有完成反馈的高需求在随后每次拖拽后连播。它们的 cooldown 不从实际动作分数中扣除，只产生 `0–1` 的独立排序位。有多个合法候选时，更久没执行的动作优先；只有一个动作达到资格时，新鲜 cooldown 也不会阻止它执行。三个形态各自的视觉随机组是明确例外，在 30 秒 tick 上使用固定概率和本组硬 cooldown，不进入需求评分排序。
 
 动作进行中到达的用户 observation 不会丢失，也不会在旧回调内同步连播。Cat Mind 会把同类触发合并为一次 deferred reevaluation，在 runner 终态和表现恢复后异步重新计分。明确毛线意图暂时被 provider 拒绝时，后续既有 walk/stretch 完成可以作为“条件已变化”的唤醒事实；它们仍不是主动候选，也不直接指定玩球。
 
@@ -99,7 +99,7 @@ Web 主页面与 NEKO-PC 的 Pet renderer 页面运行同一套页面内 Cat Min
 - 毛线球临时隐藏与恢复；
 - 桌面窗口命中、遮挡和层级安全。
 
-桌面壳不持有 Cat Mind 运行状态，不维护五维、短时意图、cooldown、pending/active action 或 return episode，不运行 selector，也不发 action request。它把安全的真实桌面事实提供给 Primary Pet renderer；需要进入 Cat Mind 的事实再由页面 consumer 转换为 observation，其他 renderer 功能可以并列消费对应的通用窗口、坐标与命中能力。窗口移动时可能连续产生桌面事实：`source=desktop-window-sensing` 的正式原生窗口 observation 只进入 recent events 和 debug，不排入 Cat Mind decision，因此不能在 runner 完成后立即串起下一动作；其他来源的同名 observation 保留既有异步判断语义。后续计分、选择、request、Cat Mind runner 结果和 return 摘要仍由 Pet renderer 内的同一条 Cat Mind 链处理。
+桌面壳不持有 Cat Mind 运行状态，不维护需求和情绪、短时意图、cooldown、pending/active action 或 return episode，不运行 selector，也不发 action request。它把安全的真实桌面事实提供给 Primary Pet renderer；需要进入 Cat Mind 的事实再由页面 consumer 转换为 observation，其他 renderer 功能可以并列消费对应的通用窗口、坐标与命中能力。窗口移动时可能连续产生桌面事实：`source=desktop-window-sensing` 的正式原生窗口 observation 只进入 recent events 和 debug，不排入 Cat Mind decision，因此不能在 runner 完成后立即串起下一动作；其他来源的同名 observation 保留既有异步判断语义。后续计分、选择、request、Cat Mind runner 结果和 return 摘要仍由 Pet renderer 内的同一条 Cat Mind 链处理。
 
 普通猫形态的桌面窗口感知只在 CAT1 启动 legacy session；普通 CAT2/CAT3 不启动感知。进入 Playground 后使用 gravity session，并在 CAT1、CAT2、CAT3 切换时保留同一会话、窗口 scene 和物理对象。退出 Playground 后按当前阶段恢复普通感知规则；return commit、切换呼吸球、猫容器失败或页面卸载时停止并清理。感知沿用猫形态和 Playground 生命周期。
 
@@ -109,7 +109,7 @@ Web 主页面与 NEKO-PC 的 Pet renderer 页面运行同一套页面内 Cat Min
 - 桌面窗口互动协调层在收到正式窗口事实时比较窗口内重力、窗口上沿蹲守和窗口边缘探头；猫身体已经在窗口内部时优先进入重力；
 - 门式行走不由 sensing 事件主动启动，只在既有 CAT1 毛线球 journey 的走路帧读取当前窗口事实并判断原路线是否受阻。
 
-因此窗口移动、缩放、切换或失效不能直接修改五维、唤醒 Cat Mind 动作、启动毛线球 journey 或移动对话框。四个桌面窗口互动接入与其他 CAT1 独立动作相同的统一表现框架：共用动作占用、互斥、拖拽、return、tier/形态切换、playground 接管和 cleanup 规范；差异只在触发输入、私有表现状态和自身周期。它们不是 Cat Mind action，因此不写 Cat Mind 的动作 cooldown 或 return episode。
+因此窗口移动、缩放、切换或失效不能直接修改需求和情绪、唤醒 Cat Mind 动作、启动毛线球 journey 或移动对话框。四个桌面窗口互动接入与其他 CAT1 独立动作相同的统一表现框架：共用动作占用、互斥、拖拽、return、tier/形态切换、playground 接管和 cleanup 规范；差异只在触发输入、私有表现状态和自身周期。它们不是 Cat Mind action，因此不写 Cat Mind 的动作 cooldown 或 return episode。
 
 ### 4.5 后端
 
@@ -119,11 +119,11 @@ Web 主页面与 NEKO-PC 的 Pet renderer 页面运行同一套页面内 Cat Min
 
 ### 5.1 手动进入
 
-用户点击“请她离开”后，原 goodbye 链隐藏当前模型和浮动按钮，显示相应模型的 return-ball，视觉从 `CAT1` 开始。手动进入和自动进入使用不同的五维初始值和回归原因语气，但后续状态机相同。
+用户点击“请她离开”后，原 goodbye 链隐藏当前模型和浮动按钮，显示相应模型的 return-ball，视觉从 `CAT1` 开始。手动进入和自动进入的需求及情绪初值相同，回归原因语气各自保留，但后续状态机相同。
 
 ### 5.2 自动进入与 tier
 
-用户把启动默认形态设为猫时，启动链会以 `startup-default-form` 进入 CAT1，并按自动进入使用五维初始值和回归原因；它仍复用同一 Cat Mind、goodbye/return 和一次性摘要链，不另建启动专用状态机。
+用户把启动默认形态设为猫时，启动链会以 `startup-default-form` 进入 CAT1，使用统一初值与自动进入的回归原因；它仍复用同一 Cat Mind、goodbye/return 和一次性摘要链，不另建启动专用状态机。
 
 当前发布阈值：
 
@@ -135,7 +135,7 @@ Web 主页面与 NEKO-PC 的 Pet renderer 页面运行同一套页面内 Cat Min
 
 教程或接管态、录音或语音会话、运行中的任务、聊天 grace window、核心 UI 未就绪等会阻断自动 goodbye。阻断解除后重新经过完整 idle window，不立即进入猫形态。
 
-tier 变化会给五维施加与表现一致的边界：CAT2/CAT3 更困、更低能量；拖拽降回 CAT1 时恢复最低活动精力。tier 本身不直接证明她完成过休息动作。
+切入 CAT2 和 CAT3 时体力分别最多保留 57.65 和 40.6，随后按阶段结算时间和动作反馈。拖拽降级不会赠送体力，切换模式不重置需求或情绪。
 
 ### 5.3 点击回来
 
@@ -147,17 +147,19 @@ tier 变化会给五维施加与表现一致的边界：CAT2/CAT3 更困、更�
 
 ### 6.1 时间
 
-自主时钟每 30 秒产生一次 `cat_elapsed`，但五维按实际经过毫秒数结算。因此浏览器后台暂停后恢复时不会把每个漏掉的 tick 当成新事件，也不会少算真实时间。
+自主时钟每 30 秒产生一次 cat_elapsed，按真实经过时间结算，跨阶段分段计算。隐藏或失去稳定支撑时不恢复体力，重新可见也不补发离散动作。
 
-`inactive_elapsed` 和 `since_last_action` 可作为判断触发事实，但不另造第六个需求字段。
+普通和重力模式下，CAT1 安稳待机时体力低于 12 才有额外恢复。只算待机，体力高于约 7.9 时仍会下降，低于该值才会回升。这个过程不触发睡眠，也不切换形态。进食和活动的体力变化另算。
+
+`inactive_elapsed` 和 `since_last_action` 可作为判断触发事实，但不另造额外需求字段。
 
 ### 6.2 用户互动
 
-用户互动包括 hover 反应、猫形态本地文字、拖拽开始/结束/取消、rapid drag 和点击活动思考气泡。它们只更新现有五维、recent events 和章节边界，再排入下一轮判断。hover 很容易因指针经过而触发，因此只给低权重背景反馈；每条首次接受的本地文字给社交与刺激各 `0.10` dose，不读取或保存文字内容；普通拖拽更偏刺激与真实物理负荷；rapid drag 再显著提高短时玩耍/走动驱动力。这些观察仍只通过统一评分影响多个自主回应，同时真实物理活动才消耗精力；点掉气泡表示一次回应已经完成，会按当前剩余需求的比例降低社交和刺激，不再用固定扣分制造负值或反向刺激。自动声音反应即使复用 hover 素材，也不算用户 hover observation。
+有效悬停按 1.5 秒窗口合并。本地猫聊天按接收请求去重，不读取文字内容。悬停、文字和拖动提高互动需求，戳破气泡在 CAT1 满足当前互动需求的 28%，在 CAT2／CAT3 满足 21.3%。自动声音即使复用了悬停素材也不计为用户悬停。
 
-一段拖拽按完整手势结算：start 一次、rapid 至多一次、terminal 一次。普通结束与 rapid 结束使用不同的 terminal 反馈，不能把每个 move 帧、rapid 帧和 drag end 当成多次完整互动线性叠加；同一 `activityId` 的重复/别名 terminal 对交互剂量和物理负荷都只结算一次。社交/刺激证据按剩余空间饱和合并，高频真实互动仍能积累出明显梯度，但输入越密，每一笔新增的绝对空间越有限。
+普通和重力共用拖动结算。按下只登记手势，确认真实移动时计一次开始反馈，快速拖甩至多一次，结束或取消只结算一次。未移动就松开不改变三项需求。真实拖猫保留原有路径成本和互动需求剂量。取消拿球不奖惩。正式玩球与局部玩球按同一活动身份去重，首次合法终态生效。
 
-它们不直接启动吃、回应、玩球或移动，也没有“进入高互动模式”的特判。普通 hover、本地文字、拖拽和 rapid drag 不生成动作意图，只通过已有五维进入统一评分；有界需求贡献、共享节奏和可选短时意图共同决定动作资格，cooldown 只在已经达到资格的候选之间调整顺序。因此高互动可以更密，但不能随 observation 数量线性连发，也不能绕过 hard gate 和 provider。本地文字本身不生成 return episode；之后严格完成的既有动作仍按原规则进入一次性 summary，并继续服从统一的 180 秒回归问候门槛。
+它们不直接启动吃、回应、玩球或移动，也没有“进入高互动模式”的特判。普通 hover、本地文字、拖拽和 rapid drag 不生成动作意图，只通过已有三项需求进入统一评分；有界需求贡献、共享节奏和可选短时意图共同决定动作资格，cooldown 只在已经达到资格的候选之间调整顺序。因此高互动可以更密，但不能随 observation 数量线性连发，也不能绕过 hard gate 和 provider。本地文字本身不生成 return episode；之后严格完成的既有动作仍按原规则进入一次性 summary，并继续服从统一的 180 秒回归问候门槛。
 
 CAT1 本地文字另有固定 `5%` 的哈气回复彩蛋。它不是 observation 到动作的映射，也不进入 selector；回复执行时只通过哈气专用的窄表现入口请求既有独立伸懒腰 runner。runner 仍执行 CAT1、可见性、贴边、拖拽、return、transition、playground 和其他动作等全部限制，拒绝时回退普通猫叫。runner 确认启动后，同一次回复显示哈气文字和专用对话表情包，并播放服从猫形态音频开关的本地哈气音效；音效播放失败不撤销已经启动的视觉表现。该条文字仍只结算原有一次互动反馈，彩蛋不另写 cooldown、严格 action result、return episode 或 near-chat 伸展完成 observation。
 
@@ -165,19 +167,21 @@ CAT1 本地文字另有固定 `5%` 的哈气回复彩蛋。它不是 observation
 
 用户主动把毛线球从远处拖到猫旁，是较强的“想让猫玩球”证据；已经在猫旁仍有明显路径的递球是较弱证据，反复递球通过饱和合并逐步增强。avatar 的只读 observation adapter 统一接收桌面、自带毛线球、Wayland 和嵌入式 minimized chat 的拖拽阶段，在完整拖拽结束、既有 journey 完成几何同步后才发送一条结构化事实。正常路径等待双 RAF；后台页面暂停 RAF 时由带序列保护的短 fallback 释放 settling。拖拽 active 和紧随其后的 settling 都是 hard gate，原始 move 帧不会直接制造动作请求，也不能永久锁住选择器。
 
-毛线意图只影响 `cat1_play_yarn` 的短时分数，并在保鲜期后持续衰减。它不是第六个需求字段，不修改五维，不把毛线 observation 翻译成 runner 调用，也不能越过 near-chat、毛线可隐藏或其他 provider 硬条件。它足以明显提高玩球的资格分；刚真实启动过的玩球会留下较高 cooldown 排序位，在还有其他合法候选时优先让位，但不会因此失去已经达到的动作资格。provider reject 和 `accepted` 都保留证据；对应 Cat Mind runner 真实 `started`，或既有 journey 局部玩球真实 `done`，才消费。
+毛线意图只影响 `cat1_play_yarn` 的短时分数，并在保鲜期后持续衰减。它不是额外需求字段，不修改三项需求，不把毛线 observation 翻译成 runner 调用，也不能越过 near-chat、毛线可隐藏或其他 provider 硬条件。它足以明显提高玩球的资格分；刚真实启动过的玩球会留下较高 cooldown 排序位，在还有其他合法候选时优先让位，但不会因此失去已经达到的动作资格。provider reject 和 `accepted` 都保留证据；对应 Cat Mind runner 真实 `started`，或既有 journey 局部玩球真实 `done`，才消费。
 
-猫自身的真实位移则作为物理活动事实结算。return-ball 拖拽、既有 walk、compact 上缘落位和自主 small move 在完成或取消终态报告非空稳定 `activityId`、实际路径和持续时间；Cat Mind 用同一负荷曲线把它们换算成食欲、精力和困意的五维变化。同一个 `activityId` 只结算一次，start、move、rapid 等中间事件不重复收费；取消只结算已经发生的路程，不领取成功到达或动作完成反馈。没有稳定 ID 或没有实际正路径就不结算。物理负荷描述“猫实际动了多少”，短时意图描述“用户此刻想让她做什么”，两者不能混为一个状态。
+猫自身的真实位移则作为物理活动事实结算。return-ball 拖拽、既有 walk、compact 上缘落位和自主 small move 在完成或取消终态报告非空稳定 `activityId`、实际路径和持续时间；按[真实活动成本](cat-mind-numeric-redesign.md)第 2.4 节折算。满负荷移动在 CAT1 消耗 4 点饱腹和 4.7214 点体力，在 CAT2／CAT3 消耗 3.9 点饱腹和 2.09 点体力。小移动和玩球都在完成时满足部分互动需求，取消只按实际路径或已播放比例结算体力和饱腹。同一个 `activityId` 只结算一次，start、move、rapid 等中间事件不重复收费；取消只结算已经发生的路程，不领取成功到达或动作完成反馈。没有稳定 ID 或没有实际正路径就不结算。物理负荷描述“猫实际动了多少”，短时意图描述“用户此刻想让她做什么”，两者不能混为一个状态。
+
+快速甩动按扣除路径后的体力判定，体力不足优先于打断玩球。抛掷松手、飞行和滑行不重复收取路径成本。重力模式中只按猫实际承受的冲击结算情绪，自动入场下落至首次落稳免计。玩球和伸展按实际播放比例收费，完整玩球才有完成反馈。
 
 ### 6.4 聊天窗和桌面
 
-聊天窗最小化可见、移动较远、compact 表面、idle-dock、重新展开和桌面层级变化都只是环境 observation。它们为 provider、near/far 和安全判断提供事实，不直接给五维加分。Native IPC、BroadcastChannel 和本地 UI 可能重复送达同一状态；Cat Mind 按最小化状态和矩形去重，同一状态、同一 rect 的心跳不重复记录或制造判断机会。
+聊天窗最小化可见、移动较远、compact 表面、idle-dock、重新展开和桌面层级变化都只是环境 observation。它们为 provider、near/far 和安全判断提供事实，不直接给三项需求加分。Native IPC、BroadcastChannel 和本地 UI 可能重复送达同一状态；Cat Mind 按最小化状态和矩形去重，同一状态、同一 rect 的心跳不重复记录或制造判断机会。
 
 外部桌面窗口事实与聊天窗事实不是同一个对象。前者来自 N.E.K.O-PC 对原生窗口的识别：普通 CAT1 使用 legacy rect，从 CAT1 进入的 Playground 会话在三个阶段中持续使用 gravity scene 为重力提供几何；后者是 N.E.K.O 自己的聊天窗、compact surface 或毛线球状态。自身可见 UI 可提供碰撞区域，但不能因此启动对话框动作，也不能反向唤醒或恢复对话框 journey。外部桌面窗口 observation 仅在普通 CAT1 保留于 Cat Mind recent events 中供诊断，且 `source=desktop-window-sensing` 时明确不触发普通 decision；gravity scene 不进入 Cat Mind。
 
 ### 6.5 既有表现结果
 
-走到聊天球旁、journey 请求的伸懒腰结束、compact 上缘落位/掉落、拖拽后边缘探头等是已有表现的结果。它们可以反馈五维，但不是 selector 主动候选。
+走到聊天球旁、journey 请求的伸懒腰结束、compact 上缘落位/掉落、拖拽后边缘探头等是已有表现的结果。它们可以反馈三项需求，但不是 selector 主动候选。
 
 ### 6.6 自主动作结果
 
@@ -190,7 +194,7 @@ CAT1 本地文字另有固定 `5%` 的哈气回复彩蛋。它不是 observation
 1. Hard Gate：return、猫拖拽准备/进行、毛线拖拽 active/settling、CAT1 贴边半隐藏、tier transition、其他独立动作、不可见 return-ball、无效猫运行态、聊天窗拖拽等情况输出 `quiet`。
 2. Tier Gate：只保留当前 tier 合法动作。
 3. Provider Gate：adapter 根据实时 renderer/DOM/目标条件确认可执行性。
-4. 统一评分：每个动作先计算“五维基础分－自身阈值”的需求余量，再加距上次真实 started 连续恢复的共享节奏分和该动作当前的短时意图贡献，形成基础资格分；需求和意图都使用有界曲线。
+4. 统一评分：每个动作先计算“需求基础分－自身阈值”的需求余量，再加距上次真实 started 连续恢复的共享节奏分和该动作当前的短时意图贡献，形成基础资格分；需求和意图都使用有界曲线。
 5. cooldown 不改动作分数或资格。通过资格的候选先按独立 cooldown 排序位从小到大排列，再按资格分从大到小排列；两者都相同时按固定顺序选择。cooldown 不能单独产生 `stay_idle`。
 
 这套评分覆盖 CAT1/CAT2/CAT3 的全部动作。它没有动作配额、连续两次硬禁止、气泡硬冷却或“到 5 分钟强行选一个动作”；一两次重复和高互动时更快回应都必须从同一套分数自然产生。
@@ -204,13 +208,12 @@ CAT1 本地文字另有固定 `5%` 的哈气回复彩蛋。它不是 observation
 | CAT1 | `cat1_small_move` | 普通模式按聊天窗形态单猫/成对移动；重力模式按物理支撑单猫/成对移动 | 普通：journey settled、对应 surface 可用、有空间；重力：[安全支撑与位移准入](/design/cat1-playground-drop-design#自主位移、走球与玩球) |
 | CAT1 | `cat1_play_yarn` | 玩毛线球 | 普通：已在聊天球附近、毛线球可隐藏/恢复；重力：[当前物理球与路径准入](/design/cat1-playground-drop-design#自主位移、走球与玩球) |
 | CAT1 | `cat1_idle_random` | 八个独立动作的统一随机入口 | CAT1 自主 tick、5 分钟硬 cooldown、八份动画和 OIIA 音频资源均可用 |
-| CAT1 | `cat1_inactive_sad` | 持续无交互后的伤心表现 | CAT1、标准 inactivity 达 13 分钟、本轮未 started |
 | CAT2 | `cat2_nap_feedback` | 小憩声音/气泡反馈 | 睡眠反馈 runner 可用 |
 | CAT2 | `cat2_idle_random` | CAT2 turn/back 独立视觉动作组 | CAT2 自主 tick、1 分钟硬 cooldown、两份资源均可用 |
 | CAT3 | `cat3_sleep_feedback` | 熟睡声音/气泡反馈 | 睡眠反馈 runner 可用 |
 | CAT3 | `cat3_idle_random` | CAT3 turn/back 独立视觉动作组 | CAT3 自主 tick、5 分钟硬 cooldown、三份资源均可用 |
 
-以下不是主动候选：drag、hover、return、tier demotion、除 `happy / touch / laugh / love1 / wagging / banana / ninjutsu / oiia` 统一随机组和 `sad` 时序入口外的 8.3.1 至 8.3.5 CAT1 独立动作、walk-to-chat、compact top edge、mirror、chat idle-dock、屏幕边缘探头、四个桌面窗口互动，以及原 journey 到达聊天球后的局部尾动作。各形态的视觉随机成员不各自注册候选，只由本形态的单一随机动作占用一次调度机会；`sad` 也不以 `cat1_sad` presentation capability 入池，只由 `cat1_inactive_sad` 调度。
+以下不是主动候选：drag、hover、return、tier demotion、除 `happy / touch / laugh / love1 / wagging / banana / ninjutsu / oiia` 统一随机组外的 8.3.1 至 8.3.5 CAT1 独立动作、walk-to-chat、compact top edge、mirror、chat idle-dock、屏幕边缘探头、四个桌面窗口互动，以及原 journey 到达聊天球后的局部尾动作。各形态的视觉随机成员不各自注册候选，只由本形态的单一随机动作占用一次调度机会。伤心素材只在本次实际冲击后且猫落稳时显示一轮，不占用新的调度机会。
 
 普通模式下，Cat Mind 不主动 walk-to-chat。玩毛线要求已经 settled near-chat；小移动不借此接近聊天球，但会沿用既有两种 runner 形态：最小化聊天球 near-chat 时移动猫与球，聊天窗已展开或 compact surface 可用时只移动猫。没有对应 surface 或表现条件不满足时，provider 拒绝动作。重力模式的小移动不要求聊天窗 surface，走球与玩球使用当前物理对象和支撑条件，具体见 [8.4 自主小移动、吃零食与玩球](#_8-4-自主小移动、吃零食与玩球)。
 
@@ -230,7 +233,7 @@ CAT1 本地文字另有固定 `5%` 的哈气回复彩蛋。它不是 observation
 
 长按进入拖拽准备，真实移动后才进入拖拽。仅 pointer-down/pending 不取消正在运行的子动作或 journey；确认发生真实位移后，才以统一的 `return-ball-drag-active` 原因中断互斥 runner、journey 和音频，避免轻点或长按误伤正在发生的回应。结束后按真实结果恢复或取消。拖拽 CAT3 第一次仍保持 CAT3，第二次降为 CAT2；拖拽 CAT2 一次降为 CAT1；CAT1 不降级。CAT3 降到 CAT2 后把推进时钟重放到累计 `15m`，再过 `3m` 才回 CAT3；CAT2 降到 CAT1 后重放到累计 `10m`，再过 `5m` 才回 CAT2。拖拽不刷新用户 idle 基线。
 
-CAT1 同一次按住拖拽中，约 `1100ms` 内至少 6 次有效方向反转、夹角至少约 `90°` 且整段平均速度约 `800px/s` 时，进入约 `5s` 的快速甩动反馈；它只改变本次拖拽表现和五维 observation。CAT1 松手靠近屏幕边缘时可以进入半隐藏/角落表现；该表现是 hard gate，直到再次拖出、切 tier 或 return cleanup 前不启动自主动作。
+CAT1 同一次按住拖拽中，约 `1100ms` 内至少 6 次有效方向反转、夹角至少约 `90°` 且整段平均速度约 `800px/s` 时，进入约 `5s` 的快速甩动反馈；它只改变本次拖拽表现和三项需求 observation。CAT1 松手靠近屏幕边缘时可以进入半隐藏/角落表现；该表现是 hard gate，直到再次拖出、切 tier 或 return cleanup 前不启动自主动作。
 
 CAT1 拖拽结束后如果进入屏幕边缘探头/半隐藏状态，renderer 会报告 `edgePeekActive`，Cat Mind 保持 `quiet`，provider 也会二次拒绝 CAT1 动作。下一次拖拽开始、退出 CAT1 或 return cleanup 清除边缘状态后才恢复判断；CAT2/CAT3 不受 CAT1 边缘 class 误锁。
 
@@ -238,7 +241,7 @@ CAT1 拖拽结束后如果进入屏幕边缘探头/半隐藏状态，renderer �
 
 CAT1 与聊天球距离达到当前代码的进入阈值 `180px` 后，既有 journey 可以等待后走向聊天球；停止阈值当前为 `14px`，基础速度约 `82px/s`。目标移动时沿用既有追踪和加速规则。
 
-到达后仍由 journey 做一次局部结果选择：`25%` 请求局部玩球，否则请求独立的伸懒腰 runner。journey 只负责选择和接收终态；伸懒腰自身的素材、计时、互斥、取消、恢复和结束回调由独立 runner 管理，不作为 journey 子状态。两种结果都不进入 selector，不写 Cat Mind cooldown，也不写严格 return episode。局部玩球真实完成时可以结算与玩球相同的五维完成反馈，并视为已经满足尚未消费的毛线邀请；取消则不领取完成反馈，也不消费邀请。由 journey 请求的伸懒腰只有真实完成时才产生既有表现反馈，取消不冒充完成。selector 的 `cat1_play_yarn` 是另一条受评分和 near-chat provider 约束的自主请求。
+到达后仍由 journey 做一次局部结果选择：`25%` 请求局部玩球，否则请求独立的伸懒腰 runner。journey 只负责选择和接收终态；伸懒腰自身的素材、计时、互斥、取消、恢复和结束回调由独立 runner 管理，不作为 journey 子状态。两种结果都不进入 selector，不写 Cat Mind cooldown，也不写严格 return episode。局部玩球真实完成时可以结算与玩球相同的完成反馈，并视为已经满足尚未消费的毛线邀请；取消则不领取完成反馈，也不消费邀请。由 journey 请求的伸懒腰只有真实完成时才产生既有表现反馈，取消不冒充完成。selector 的 `cat1_play_yarn` 是另一条受评分和 near-chat provider 约束的自主请求。
 
 同一个独立伸懒腰 runner 也可由 CAT1 本地回复的 `5%` 哈气彩蛋请求。该入口不要求 near-chat；因此它的完成不冒充 journey 的 `cat1_stretch_done_near_chat`，本次互动数值已经由对应的 `cat_local_text_received` 结算。runner 拒绝时只回退普通猫叫；确认启动后，专用音效附着在本次伸懒腰状态上，随既有结束、中断和全局猫形态音频关闭链清理。哈气文字和表情包是本次猫形态对话的消息，保留到当前猫形态聊天周期结束，不随短动作提前移除。
 
@@ -246,13 +249,13 @@ CAT1 与聊天球距离达到当前代码的进入阈值 `180px` 后，既有 jo
 
 ### 8.3.1 CAT1 独立开心动作
 
-CAT1 注册一个视觉-only 的独立开心 runner：`window.NekoCatIdlePresentation.requestCat1Happy()`。它使用 `action.cat1.happy`，播放素材的一整轮约 `4.04s` 后恢复原 art 和暂停前的 journey；进入和正常结束都直接换源，不走通用 `820ms` 模糊/缩放过渡，避免重启 GIF 或破坏首尾姿态衔接。它不绑定声音；显式 API 本身不进入 Cat Mind selector、五维反馈、cooldown 或 return episode，但它是 8.3.3 所述 `cat1_idle_random` 的表现成员之一。它与吃、玩、伸懒腰、桌面表现和 Playground 共用 independent-action 互斥及 return、真实拖拽、tier/形态退出、容器移除清理。
+CAT1 注册一个视觉-only 的独立开心 runner：`window.NekoCatIdlePresentation.requestCat1Happy()`。它使用 `action.cat1.happy`，播放素材的一整轮约 `4.04s` 后恢复原 art 和暂停前的 journey；进入和正常结束都直接换源，不走通用 `820ms` 模糊/缩放过渡，避免重启 GIF 或破坏首尾姿态衔接。它不绑定声音；显式 API 本身不进入 Cat Mind selector、数值反馈、cooldown 或 return episode，但它是 8.3.3 所述 `cat1_idle_random` 的表现成员之一。它与吃、玩、伸懒腰、桌面表现和 Playground 共用 independent-action 互斥及 return、真实拖拽、tier/形态退出、容器移除清理。
 
 ### 8.3.2 CAT1 独立接触与 cosplay 动作
 
 CAT1 另注册两个视觉-only 独立 runner：`window.NekoCatIdlePresentation.requestCat1Touch()` 使用 `action.cat1.touch`，表现猫主动伸爪接触；`window.NekoCatIdlePresentation.requestCat1Cosplay1()` 使用 `action.cat1.cosplay_1`，表现第一套 cosplay。两者分别完整播放素材一轮约 `6.04s` 和 `4.04s`，随后恢复原 art 和暂停前的 journey。素材自身虽然声明无限循环，但 runner 以核验出的单轮时长主动结束；首尾都回到 CAT1 基准坐姿，因此进入和正常结束直接换源，不走通用 `820ms` 过渡。`touch` 同时由 8.3.3 的统一随机入口调度，`cosplay1` 仍只保留显式 presentation API。
 
-这两个模块都保留显式 presentation API；`touch` 的正式自动入口是 8.3.3 所述统一随机组，`cosplay 1` 只额外保留临时右键验收入口，两者都不绑定键盘或本地文字。它们与开心动作共享视觉动作占用和统一清理机制，但各自保留独立资源槽位、能力名、公开 API 和终态原因；同一时间只能运行一个，并继续服从 CAT1、可见性、拖拽、return、tier/形态切换、桌面表现、其他独立动作与 Playground 的门禁。调用被拒绝或动作取消都不冒充完成，也不生成 observation、五维反馈、cooldown、严格 action result 或 return episode。
+这两个模块都保留显式 presentation API；`touch` 的正式自动入口是 8.3.3 所述统一随机组，`cosplay 1` 只额外保留临时右键验收入口，两者都不绑定键盘或本地文字。它们与开心动作共享视觉动作占用和统一清理机制，但各自保留独立资源槽位、能力名、公开 API 和终态原因；同一时间只能运行一个，并继续服从 CAT1、可见性、拖拽、return、tier/形态切换、桌面表现、其他独立动作与 Playground 的门禁。调用被拒绝或动作取消都不冒充完成，也不生成 observation、数值反馈、cooldown、严格 action result 或 return episode。
 
 ### 8.3.3 CAT1 其余视觉-only 独立动作
 
@@ -274,17 +277,19 @@ CAT1 另注册两个视觉-only 独立 runner：`window.NekoCatIdlePresentation.
 | 抚摸 | `cat-idle-cat1-stroke.webp` | `action.cat1.stroke` | `cat1_stroke` | `requestCat1Stroke()` | `7.98s` | `normal` |
 | 摇尾 | `cat-idle-cat1-wagging.webp` | `action.cat1.wagging` | `cat1_wagging` | `requestCat1Wagging()` | `4.04s` | `normal` |
 
-这些 profile 保留各自的显式 API；直接调用仍是无声音、无五维、无 cooldown 的视觉-only 表现。`eat 2`、`eat 3` 的素材另作为正式自主吃零食的两个表现变体，但其独立 API 不冒充一次业务 eat。当前 CAT1 右键人工验收入口已移除 `scared`，改为每次独立加权随机：`stroke` 为 `50%`，cosplay 1、change、cosplay 2、lion dance、wave 各为 `10%`；不保留顺序、完成下标或上一次抽取结果。气泡、呼吸球和非右键不触发该入口。其余文件名中的 `play` 等字样只描述素材，不复用自主动作的声音、五维、cooldown 和 episode。静态素材核验表明它们的首尾都回到 CAT1 基准坐姿，因此进入和正常结束均直接换源。
+这些 profile 保留各自的显式 API；直接调用仍是无声音、无数值变化、无 cooldown 的视觉-only 表现。`eat 2`、`eat 3` 的素材另作为正式自主吃零食的两个表现变体，但其独立 API 不冒充一次业务 eat。当前 CAT1 右键人工验收入口已移除 `scared`，改为每次独立加权随机：`stroke` 为 `50%`，cosplay 1、change、cosplay 2、lion dance、wave 各为 `10%`；不保留顺序、完成下标或上一次抽取结果。气泡、呼吸球和非右键不触发该入口。其余文件名中的 `play` 等字样只描述素材，不复用自主动作的声音、需求和情绪、cooldown 和 episode。静态素材核验表明它们的首尾都回到 CAT1 基准坐姿，因此进入和正常结束均直接换源。
 
 CAT2/CAT3 的猫本体右键使用独立人工入口：不参与 CAT1 加权随机，而是固定触发原第 6 项 `scared`，并把自动视觉 tier 的推进基准正式重放到 CAT1 的累计 `10m`。旧睡眠 art 通过已有 `820ms` 双图层 tier transition 直接渐变到 scared；渐变完成并从首帧重新载入后，才开始计算 scared 的完整 `4.04s` 单轮，结束后利用对齐尾帧直接恢复 CAT1 idle。后续仍按标准在 CAT1 停留 `5m` 再进入 CAT2，不会在下一 tick 被旧的全局空闲时长立即推回 CAT2/CAT3。气泡或呼吸球上的右键不触发此入口。
 
-CAT1 正式随机入口只注册一个 `cat1_idle_random` 动作，不把八个 profile 分别变成候选。每个没有合并用户输入的 CAT1 30 秒自主 tick，在全局硬门通过后先检查 5 分钟硬 cooldown 和本组资源能力；可用时以 `20%` 概率争夺本轮唯一动作槽。命中后不再运行本轮原有评分候选，未命中才交给原 Cat Mind 评分，因此它会真实参与调度而不是等待所有旧动作失败。统一入口随后在 `happy / touch / laugh / love1 / wagging / banana / ninjutsu / oiia` 中各以 `1/8` 选一次并锁定到终态；单个成员在一个合格 tick 的无条件概率为 `2.5%`。硬 cooldown 只从严格 `started` 开始，期间不做 provider 检查、不消耗随机数；done/cancelled/interrupted 不修改五维、短时意图或 return episode。
+CAT1 正式随机入口只注册一个 `cat1_idle_random` 动作，不把八个 profile 分别变成候选。每个没有合并用户输入的 CAT1 30 秒自主 tick，在全局硬门通过后先检查 5 分钟硬 cooldown 和本组资源能力；可用时以 `20%` 概率争夺本轮唯一动作槽。命中后不再运行本轮原有评分候选，未命中才交给原 Cat Mind 评分，因此它会真实参与调度而不是等待所有旧动作失败。统一入口随后在 `happy / touch / laugh / love1 / wagging / banana / ninjutsu / oiia` 中各以 `1/8` 选一次并锁定到终态；单个成员在一个合格 tick 的无条件概率为 `2.5%`。硬 cooldown 只从严格 `started` 开始，期间不做 provider 检查、不消耗随机数；done/cancelled/interrupted 不修改需求和情绪、短时意图或 return episode。
 
-CAT2/CAT3 在同一 Cat Mind 自主 tick 和动作槽中分别使用 `cat2_idle_random`、`cat3_idle_random`；当前 tier 以外的随机组不参与候选。两组也只在无合并用户输入的 `cat_elapsed`、全局硬门与本组资源能力通过后掷一次 `20%`，命中则先占用本轮动作槽，未命中仍由原有 `cat2_nap_feedback` / `cat3_sleep_feedback` 五维评分决定是否反馈。CAT2 视觉组从严格 `started` 起硬 cooldown `1m`，CAT3 为 `5m`；两组各自冷却，不改变原睡眠反馈的 `10m/12m` 软 cooldown、评分公式或音频门禁。CAT2 组内 `turn_1` 为 `80%`、`back1_1` 为 `20%`；CAT3 组内 `turn_2` 为 `80%`、两个 back 各为 `10%`。视觉-only runner 不要求音频开启，直接 presentation API 不写 Cat Mind cooldown；严格终态只关闭本次生命周期，不结算睡眠反馈五维或 return episode。turn 播完恢复本形态，back 仅在完整播完且正式降级成功后回到 CAT1；取消或 tier/return 中断不伪报完成。
+CAT2/CAT3 在同一 Cat Mind 自主 tick 和动作槽中分别使用 `cat2_idle_random`、`cat3_idle_random`；当前 tier 以外的随机组不参与候选。两组也只在无合并用户输入的 `cat_elapsed`、全局硬门与本组资源能力通过后掷一次 `20%`，命中则先占用本轮动作槽，未命中仍由原有 `cat2_nap_feedback` / `cat3_sleep_feedback` 需求评分决定是否反馈。CAT2 视觉组从严格 `started` 起硬 cooldown `1m`，CAT3 为 `5m`；两组各自冷却，不改变原睡眠反馈的 `10m/12m` 软 cooldown、评分公式或音频门禁。CAT2 组内 `turn_1` 为 `80%`、`back1_1` 为 `20%`；CAT3 组内 `turn_2` 为 `80%`、两个 back 各为 `10%`。视觉-only runner 不要求音频开启，直接 presentation API 不写 Cat Mind cooldown；严格终态只关闭本次生命周期，不结算睡眠反馈三项需求或 return episode。turn 播完恢复本形态，back 仅在完整播完且正式降级成功后回到 CAT1；取消或 tier/return 中断不伪报完成。
 
 CAT2/CAT3 视觉动作在素材加载成功后才开始计算完整单轮；加载失败或等待超过 `5s` 时取消本次动作并恢复当前形态待机图，不执行 back 降级，也不报告 `done`。
 
-伤心另注册为 `cat1_inactive_sad`，不进入上述八项随机池。自动 CAT1 沿用自动离开控制器的全局 inactivity 起点，所以全局无交互第 10 分钟进入 CAT1 后，在第 13 分钟的首个 30 秒 tick 即可获得资格；它先于随机动作检查且不消耗随机数。只有固定 `sad` runner 回报 `started` 才锁定本轮一次，provider reject、仅 accepted 或启动失败都可在后续 tick 重试。CAT1 期间的标准全局用户活动只重置 Sad 自己的 13 分钟计时和一次性标记，不重置 CAT1→CAT2→CAT3 的 15/18 分钟视觉时钟；既有猫交互 observation 同样重置。再次持续 13 分钟且届时仍在 CAT1 时才可再次触发。该动作无 cooldown、无五维反馈、无短时意图、无 return episode。
+开心就是平常，只随交互和动作反馈增减。生气或伤心达到 20 且不低于开心时，取较高的一项，同分优先生气。按最后一次负面反馈后的强度，轻、中、重分别在 1.5、3、6 分钟后自然恢复。安抚沿用原进度，可提前恢复。详见[数值规则第 3 章](cat-mind-numeric-redesign.md)。
+
+普通模式在手势结束时判断，重力模式等猫落稳、形变结束后判断。只有本次行为造成的情绪仍胜出，才在 CAT1 空闲时显示一轮。伤心按 20／40／70 三档显示 sad／sad_2／cry。生气无图、加载失败或姿态不兼容时保留原画面。新动作随时接管，随机组照常播放原素材。等待 13 分钟不触发伤心，保留显式验收 API。
 
 `mouse` 是 `896×512` 画布：主猫放入 `175%` 宽图盒后直接复用 return button 既有的 flex 水平居中，不能再叠加 `left:-37.5%`；只有非 flex 的 compact mirror 显式使用该偏移。`lion_dance` 是 `512×704` 画布：主猫使用 `137.5%` 高图盒和 `align-self:flex-end` 底对齐，compact mirror 才使用 `top:-37.5%`。两种 layout 都是为了让首尾猫体与普通 CAT1 位置一致，不能退化为普通 `100% object-fit:contain`。`stroke` 在安装前用同一固定平移对齐了默认 CAT1 的首尾可见形象，无需运行时特殊 layout；其余 11 份素材同样使用标准 `512×512 / normal` 布局。
 
@@ -311,7 +316,7 @@ OIIA 使用 `512×512` 画布。首尾为默认 CAT1 待机姿势，分别停留
 
 ### 8.4 自主小移动、吃零食与玩球
 
-普通模式的小移动复用既有 runner：最小化聊天球处于 settled near-chat 时让猫与聊天球一起短距离移动；聊天窗已展开或 compact surface 可用而没有最小化目标时，只让猫在可用空间内小幅移动。上述两种小移动计划都不接管 walk-to-chat。小移动和既有 walk 在真实终态上报路径、持续时间与稳定 `activityId`，由 Cat Mind 一次性结算物理负荷。吃零食沿用原 runner 的声音、五维、cooldown 与恢复语义，但每次成功启动只随机一次，在原 eat、eat 2、eat 3 三份素材间各以 `1/3` 概率选定并固定到结束；所选动画的实际单轮时长与声音都结束后才完成动作。玩球继续复用既有动画/音频 runner。两者动作互斥，并在结束、取消、拖拽、tier change 和 return 时恢复临时 DOM/窗口状态。
+普通模式的小移动复用既有 runner：最小化聊天球处于 settled near-chat 时让猫与聊天球一起短距离移动；聊天窗已展开或 compact surface 可用而没有最小化目标时，只让猫在可用空间内小幅移动。上述两种小移动计划都不接管 walk-to-chat。小移动和既有 walk 在真实终态上报路径、持续时间与稳定 `activityId`，由 Cat Mind 一次性结算物理负荷。吃零食沿用原 runner 的声音、需求和情绪、cooldown 与恢复语义，但每次成功启动只随机一次，在原 eat、eat 2、eat 3 三份素材间各以 `1/3` 概率选定并固定到结束；所选动画的实际单轮时长与声音都结束后才完成动作。玩球继续复用既有动画/音频 runner。两者动作互斥，并在结束、取消、拖拽、tier change 和 return 时恢复临时 DOM/窗口状态。
 
 重力中的 CAT1 小移动通过当前物理 owner 判断支撑和安全水平空间，没有合适球时保留 solo，不要求聊天窗已展开或存在 compact surface；近球且双方可控时共同移动。走球和玩球只接受当前会话同一代真实物理球、相同支撑高度及可达水平路径，首帧、暂停、取消和归还遵守 [Playground 合同](/design/cat1-playground-drop-design#自主位移、走球与玩球)。
 
@@ -400,7 +405,7 @@ Electron 正式入口按上述节奏枚举全部可见窗口，保留从前到�
 
 落稳后停止物理 RAF，仍允许其他动作启动；相同窗口场景的心跳不重新启动物理，也不持续注入速度。窗口列表、层叠、几何或猫容器尺寸变化时更新碰撞边界并唤醒。窗口部分移出屏幕时使用可见范围；窗口小到容不下猫、读取失败或 session 清空时退出。承载窗口关闭时保留位置、速度、碰撞形变和物理时钟，优先转入能容纳当前位置的剩余窗口，不把新旧窗口边界差当作晃窗冲量。没有窗口承接，或明确收到 `no-window` / `no-window-on-model-display` 时，仅让正在进行的物理运动继续到屏幕底部落稳，再释放重力控制；途中仍能碰到剩余可见边框或转入新窗口。按住时关闭窗口保持指针优先，return/退出形态/卸载仍立即终止衔接。减少动态效果偏好会关闭回弹和压缩外观，保留下落。
 
-Playground 按下准备拖拽时由指针控制位置，未移动松开则继续；真正拖走后，拖动中的每个位置都可让猫跨入或跨出有效窗口，松手只完成当前 owner 的交接，不继续寻找新窗口。毛线球未移动松开是恢复聊天框的短点击，不进入投掷路径；恢复后仅移除本轮毛线球 body，猫与问号方块仍由 Playground 持有。聊天在同一会话内再次最小化时创建全新的重力毛线球，允许反复展开/最小化；上一轮迟到确认不能影响新一轮。拖拽使用松手前 `120ms` 的屏幕坐标估算水平、垂直抛出速度，沿甩动方向继续运动；抛掷不能跨越窗口边界，已在窗口内的抛掷仍受该窗口边框碰撞。DOM、Windows carrier 和 Playground 共享同一 release velocity 采样，不重复叠加冲量。Playground 毛线球使用独立无尾圆形素材；地面/墙面接触和滚动半径使用素材真实可见圆球边界，body-body 仍使用改造前的 AABB inset。落地和水平拖动按实际位移滚动，空中沿用通用角速度。问号方块的固定角度归正与毛线球的圆形滚动是互不共享可变状态的形状策略，已有线性物理保持不变。普通猫拖拽不接入 gravity。return、呼吸球、容器移除和卸载清理 RAF、观察器和压缩样式，保留实际落点；窗口场景和被动物理运动不直接写 Cat Mind 的五维、cooldown 或 return episode；用户手势与既有自主动作仍按各自 observation 和活动合同处理，Playground 的猫手势共用普通模式的生命周期与一次性反馈，普通模式松手后的边缘探头、journey 和旧桌面位置桥接不在重力路径执行。
+Playground 按下准备拖拽时由指针控制位置，未移动松开则继续；真正拖走后，拖动中的每个位置都可让猫跨入或跨出有效窗口，松手只完成当前 owner 的交接，不继续寻找新窗口。毛线球未移动松开是恢复聊天框的短点击，不进入投掷路径；恢复后仅移除本轮毛线球 body，猫与问号方块仍由 Playground 持有。聊天在同一会话内再次最小化时创建全新的重力毛线球，允许反复展开/最小化；上一轮迟到确认不能影响新一轮。拖拽使用松手前 `120ms` 的屏幕坐标估算水平、垂直抛出速度，沿甩动方向继续运动；抛掷不能跨越窗口边界，已在窗口内的抛掷仍受该窗口边框碰撞。DOM、Windows carrier 和 Playground 共享同一 release velocity 采样，不重复叠加冲量。Playground 毛线球使用独立无尾圆形素材；地面/墙面接触和滚动半径使用素材真实可见圆球边界，body-body 仍使用改造前的 AABB inset。落地和水平拖动按实际位移滚动，空中沿用通用角速度。问号方块的固定角度归正与毛线球的圆形滚动是互不共享可变状态的形状策略，已有线性物理保持不变。普通猫拖拽不接入 gravity。return、呼吸球、容器移除和卸载清理 RAF、观察器和压缩样式，保留实际落点；窗口场景和被动物理运动不改变三项需求、cooldown 或 return episode，猫受到的有效冲击单独结算情绪；用户手势与既有自主动作仍按各自 observation 和活动合同处理，Playground 的猫手势共用普通模式的生命周期与一次性反馈，普通模式松手后的边缘探头、journey 和旧桌面位置桥接不在重力路径执行。
 
 Playground 碰撞形变是 body 级显式能力，默认关闭；每个 body 的强度和渲染目标独立，碰撞求解只报告事实，不能按猫、毛线球或问号方块 id 决定表现。body-body 只在一对物体首次形成接触时报告撞击；持续承托产生的约束冲量不重复启动形变，分离后重新接触才算下一次撞击。猫显式保留既有完整强度，网页内毛线球和桌面毛线球镜像统一使用猫的一半强度，问号方块保持无形变默认值。旋转图片位于形变层内部，因此毛线球形变不能覆盖自身滚动旋转；到期清理由形变模块自身兜底，不依赖物体继续运动或物理 RAF 持续运行。
 
@@ -423,7 +428,7 @@ Windows 仅在 Playground 玩法活动期间，让猫形态的四种模型统一
 - return、真实拖拽、tier/形态变化、playground、容器移除和页面卸载都必须幂等释放各自动作拥有的 RAF、timer、门节点、裁切、旋转和素材接管；新 owner 接管时不能用旧动作的恢复坐标覆盖它。
 - 上沿的左右 facing、探头的左/右/下固定构图、门式的入口边/出口边是三组不同方向语义。修一组时要分别跑完整方向矩阵，不能增加一个全局镜像规则修单边。
 - 猫动画有透明边。容器矩形、素材画布和肉眼可见猫体不是同一边界；不能仅凭容器与窗口相交就断言画面重叠，也不能为通过几何测试静默改变已经验收的视觉落点。涉及安全站位或门式拒绝原因时，必须结合当前素材可见边界和 Electron 实画复核。
-- 上沿、探头、门式与其他 CAT1 独立表现共用 independent-action hard gate 和清理入口。重力作为共享物理约束与动作并行，不进入该互斥判断。它们都不是 Cat Mind 主动动作，不注册五维反馈、Cat Mind cooldown、短时意图或 return episode，也不得把外部窗口事件转换成对话框/毛线球启动信号。
+- 上沿、探头、门式与其他 CAT1 独立表现共用 independent-action hard gate 和清理入口。重力作为共享物理约束与动作并行，不进入该互斥判断。它们都不是 Cat Mind 主动动作，不注册数值反馈、Cat Mind cooldown、短时意图或 return episode，也不得把外部窗口事件转换成对话框/毛线球启动信号。
 
 ### 8.7 问号入口与 playground
 
@@ -481,11 +486,11 @@ request -> accepted -> started -> done | failed | cancelled | interrupted
 
 - `accepted`：adapter 接受，并绑定唯一 runId；尚不写 cooldown。
 - `started`：runner 已实际起效；此时写本动作 cooldown、重置共享节奏、清除上一轮拖拽中断恢复状态并消费对应动作意图。
-- `done`：runner 在恢复完成后报告；此时结算五维完成反馈，并可写 return episode。
+- `done`：runner 在恢复完成后报告；此时结算完成反馈，并可写 return episode。
 - `rejected`：provider 或 adapter 未启动；不写 cooldown、结果或经历。
-- `cancelled / failed / interrupted`：不得当成完成经历；small move 或既有 walk 取消时只结算已经发生且可去重的物理路程。中断原因是生命周期元数据，本身不再追加一份五维反馈；拖拽、tier 或 return 的源 observation 已各自拥有唯一的状态反馈，避免同一事实双计。只有 active action 被拖拽中断时会启用更深的共享节奏恢复底部；它不修改五维，下一次真实 started 会清除该状态。
+- `cancelled / failed / interrupted`：不得当成完成经历；small move 或既有 walk 取消时只结算已经发生且可去重的物理路程。中断原因是生命周期元数据，本身不再追加一份数值反馈；拖拽、tier 或 return 的源 observation 已各自拥有唯一的状态反馈，避免同一事实双计。只有 active action 被拖拽中断时会启用更深的共享节奏恢复底部；它不修改三项需求，下一次真实 started 会清除该状态。
 
-一个 active action 未终结时，selector 不再启动另一个动作。动作进行期间的高频用户触发会合并保留；动作结果只释放调度并排入一次下一轮判断，不在结束回调里同步连播。严格结果必须匹配 `actionId + requestId + runId`；终态早于 started 只作为协议失败释放 request，不能结算五维、cooldown 或 episode。
+一个 active action 未终结时，selector 不再启动另一个动作。动作进行期间的高频用户触发会合并保留；动作结果只释放调度并排入一次下一轮判断，不在结束回调里同步连播。严格结果必须匹配 `actionId + requestId + runId`；终态早于 started 只作为协议失败释放 request，不能结算需求和情绪、cooldown 或 episode。
 
 与 Cat Mind 动作对应的短时意图只在 `started` 时消费；journey 局部玩球则只在真实 `done` 时消费同一毛线意图。provider reject、`accepted` 或启动前失败都保留它，让暂时不满足 near-chat、音频播放或表现锁的真实意图可以在后续合法判断中继续参与评分；它仍会按时间自然衰减，不能永久挂起。
 
@@ -524,14 +529,14 @@ debug 默认不显示，仅影响观察：
 
 URL 参数优先于全局变量和 localStorage，方便单次排查后用 `0` 明确关闭。关闭 debug 时不派发完整 snapshot/state-change 调试数据，动作运行语义不变。
 
-调试模式还会保留最近 `600` 条结构化时间线，并以 `[CatMindTrace]` 输出到 DevTools。记录覆盖 observation、五维、30 秒时钟、决策分数、request、started 和 terminal 生命周期；detail 只采用物理距离、时长、阶段、reason 和运行 ID 等允许字段，不保存聊天文本。复现前可调用 `window.nekoCatMind.clearDebugTimeline()` 清空，复现后调用 `window.nekoCatMind.exportDebugTimeline()` 得到可复制的 JSON。
+调试模式还会保留最近 `600` 条结构化时间线，并以 `[CatMindTrace]` 输出到 DevTools。记录覆盖 observation、需求和情绪、30 秒时钟、决策分数、request、started 和 terminal 生命周期；detail 只采用物理距离、时长、阶段、reason 和运行 ID 等允许字段，不保存聊天文本。复现前可调用 `window.nekoCatMind.clearDebugTimeline()` 清空，复现后调用 `window.nekoCatMind.exportDebugTimeline()` 得到可复制的 JSON。
 
 ## 十二、验证与完成标准
 
 ### 12.1 自动验证
 
 1. 修改 Cat Mind 或 avatar split 后，所有相关脚本通过 `node --check`。
-2. Cat Mind 静态 Node harness 覆盖 observation、去重、异步 scheduler、provider、生命周期、cooldown、五维反馈、短时意图、物理活动一次性结算、动作分数与 return episode；avatar harness 另覆盖毛线阶段兼容、只读几何、重复 terminal、active/settling gate、后台 RAF fallback，以及各拖拽/走路/取消终态的稳定物理事实。
+2. Cat Mind 静态 Node harness 覆盖 observation、去重、异步 scheduler、provider、生命周期、cooldown、数值反馈、短时意图、物理活动一次性结算、动作分数与 return episode；avatar harness 另覆盖毛线阶段兼容、只读几何、重复 terminal、active/settling gate、后台 RAF fallback，以及各拖拽/走路/取消终态的稳定物理事实。
 3. 短时矩阵必须按生产事实覆盖从不交互、一次 hover、普通拖拽、单次 rapid drag 和短时多轮交互；fake clock 与事件时间一致，每轮拖拽分别经过 drag-pending、drag-active、return-pending 和 settled 步骤，并覆盖 settled near-chat / far-chat、真实各 runner 时长、拖拽对 active runner 的取消、连续六次普通拖拽不会在首次响应后形成逐次 started，以及 started 前终态。它不替代真实桌面几何验收，也不把所有 runner 伪装成统一时长。
 4. 交互梯度按可验证区间验收：从不/少量交互持续平均约 `3–5` 分钟一次，正常交互在短时和一段时间内比无/少更早且更多；短时间大量交互在 gate/provider 可用时应在数秒到数十秒内出现首个真实 started，并在前几分钟拉开数量和动作种类。高频输入停止后逐步回到普通节奏，不能留下永久高频。最小化聊天球 near-chat、展开/compact 的 solo small move、以及确实没有移动/玩球能力的场景必须分开验证；测试只验证相对包络，不锁死具体动作顺序、精确分钟序列或单一真人节奏。
 5. return 测试覆盖大量交互并完成动作、正常互动并完成动作、无用户交互但有自主完成动作、只有互动没有完成动作、短时 started/done 仍静默、失败/取消/打断、一次性消费及无 socket/send failure。
@@ -544,7 +549,7 @@ URL 参数优先于全局变量和 localStorage，方便单次排查后用 `0` �
 
 1. 默认页面不显示 debug；query 打开后面板可见且可隐藏。
 2. 真实 runner 的 accepted、started、done 顺序；音频 autoplay 拒绝时不能出现 started/cooldown。
-3. Web 和 Electron 各进入猫形态一次，确认页面内 Cat Mind 都产生五维状态，并在 provider 合法时走同一条 action request；Electron 桌面壳只提供安全桌面事实和窗口桥接，需要进入 Cat Mind 的部分由页面 consumer 产生 observation，不存在第二套 selector 或 request producer。两端各验证一次有完成 episode 的回归、无 episode 的正常回归，以及不受 started/done 影响的短时统一静默。
+3. Web 和 Electron 各进入猫形态一次，确认页面内 Cat Mind 都产生需求和情绪状态，并在 provider 合法时走同一条 action request；Electron 桌面壳只提供安全桌面事实和窗口桥接，需要进入 Cat Mind 的部分由页面 consumer 产生 observation，不存在第二套 selector 或 request producer。两端各验证一次有完成 episode 的回归、无 episode 的正常回归，以及不受 started/done 影响的短时统一静默。
 4. 在桌面真实拖拽、聊天窗移动、compact/dock、毛线球隐藏恢复下确认窗口和命中安全；分别验证 far→near 强邀请、猫旁重复递球、拖离清除，以及 active/settling 期间不抢跑。
 5. N.E.K.O-PC Primary Pet 在 macOS/Windows 各验证一次正式窗口 fact；普通 Web 与 Linux 验证无 bridge/reader 时安全退化。确认移动未最小化对话框不会启动或恢复四个外部窗口动作，也不会唤醒普通 Cat Mind decision。
 6. 上沿蹲守分别从左、右接近并在窗口变化时只掉落一次；边缘探头分别验证左、右、下的落点、隐藏侧、猫头朝外、周期探出—缩回和拖拽按下立即完整显示。两者在 `200px` 内只选择最近候选、同距上沿优先，掉落/离场和从动作中真实拖走后共享 `30s` 冷却。

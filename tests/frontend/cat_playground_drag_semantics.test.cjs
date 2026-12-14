@@ -124,7 +124,7 @@ async function harness(tier = 'cat1') {
   for (const name of ['Eat', 'Visual', 'Stretch', 'Play']) {
     context[`_cancelNekoIdleCat1${name}Action`] = () => cancellations.push(name.toLowerCase());
   }
-  for (const match of read('core.js').matchAll(/^const (_NEKO_IDLE_(?:TIER|RETURN_(?:DRAG|BUTTON_SELECTOR)|CAT1_RAPID_DRAG|CAT1_PLAYGROUND)[A-Z0-9_]*) = (.+);$/gm)) {
+  for (const match of read('core.js').matchAll(/^const (_NEKO_IDLE_(?:TIER|RETURN_(?:DRAG|BUTTON_SELECTOR)|CAT1_RAPID_DRAG|CAT1_RECHECK_MOVE_DISTANCE_PX|CAT1_PLAYGROUND)[A-Z0-9_]*) = (.+);$/gm)) {
     vm.runInContext(match[0], context);
   }
   const playground = read('idle-playground.js');
@@ -304,7 +304,7 @@ test('cat activity carries one identity and full logical path through its unique
   assert.deepEqual(r.releases, [{ id: 'cat', admit: true }]);
   const settled = r.window.nekoCatMind.getState();
   assert.equal(settled.recentCatInteractionTimes.length, 1);
-  assert.ok(settled.fields.appetite > initialMind.fields.appetite);
+  assert.ok(settled.fields.satiety < initialMind.fields.satiety);
   assert.ok(settled.fields.energy < initialMind.fields.energy);
   r.window.dispatchEvent({ type: 'neko:return-ball-manual-move', detail: end });
   assert.deepEqual(r.window.nekoCatMind.getState().fields, settled.fields);
@@ -431,8 +431,7 @@ test('one rapid gesture uses the existing reaction cycle and counts demand feedb
   for (let index = 0; index < 18; index++) { r.advance(80); r.move(index % 2 ? 100 : 220); }
   assert.equal(r.sounds.filter(sound => sound === 'rapid:cat1').length, 2, 'the existing reaction can play again after its cooldown');
   assert.equal(observations().length, 1, 'a long gesture never re-applies rapid feedback after the Cat Mind gesture timeout');
-  assert.equal(r.window.nekoCatMind.getState().fields.social_need, afterRapid.social_need);
-  assert.equal(r.window.nekoCatMind.getState().fields.stimulation_need, afterRapid.stimulation_need);
+  assert.equal(r.window.nekoCatMind.getState().fields.interaction_need, afterRapid.interaction_need);
   r.up();
   assert.equal(r.sounds.filter(sound => sound === 'fade').length, 1);
   assert.deepEqual(r.releases, [{ id: 'cat', admit: true }]);
@@ -468,8 +467,7 @@ test('ordinary compatibility drag without activityId records rapid once per gest
   assert.equal(r.art.src, 'drag.rapid');
   assert.equal(r.sounds.filter(sound => sound === 'rapid:cat1').length, 2);
   assert.equal(observations().length, 1, 'the same long ordinary gesture contributes no second demand fact');
-  assert.equal(r.window.nekoCatMind.getState().fields.social_need, afterRapid.social_need);
-  assert.equal(r.window.nekoCatMind.getState().fields.stimulation_need, afterRapid.stimulation_need);
+  assert.equal(r.window.nekoCatMind.getState().fields.interaction_need, afterRapid.interaction_need);
   emit('return-ball-drag-end');
   const afterRelease = r.sounds.slice();
   r.advance(6000);

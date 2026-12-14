@@ -228,7 +228,7 @@ test('cat walk producer aggregates actual step path once', () => {
   assert.equal(context._completeNekoIdleCat1WalkActivity(state), null);
 });
 
-test('cat1 small move keeps plan facts after clearing its active plan', () => {
+test('cat1 small move keeps identity but never charges a plan without measured steps', () => {
   const finishSource = sourceBetween(journeyPath,
     'function _pauseNekoIdleCat1JourneyForGravity', 'function _getNekoIdleCurrentLanlanName'
   ) + sourceBetween(
@@ -279,8 +279,8 @@ test('cat1 small move keeps plan facts after clearing its active plan', () => {
   assert.deepEqual(JSON.parse(JSON.stringify(reported.detail.detail)), {
     restored: true,
     activityId: 'cat1_small_move:run-4',
-    distancePx: 5,
-    pathDistancePx: 5,
+    distancePx: 0,
+    pathDistancePx: 0,
     plannedDurationMs: 700
   });
 });

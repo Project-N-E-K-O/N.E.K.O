@@ -1535,7 +1535,7 @@ test('individual visual APIs stay presentation-only while Cat Mind uses grouped 
     fs.readFileSync(path.join(ROOT, 'static/app/app-cat-mind.js'), 'utf8'),
     /CAT1_IDLE_RANDOM:\s*'cat1_idle_random'/,
   );
-  assert.match(
+  assert.doesNotMatch(
     fs.readFileSync(path.join(ROOT, 'static/app/app-cat-mind.js'), 'utf8'),
     /CAT1_INACTIVE_SAD:\s*'cat1_inactive_sad'/,
   );

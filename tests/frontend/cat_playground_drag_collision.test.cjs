@@ -884,3 +884,45 @@ test('a yarn mass change from another window is applied through the storage even
   assert.equal(yarn.mass, 0.65, 'clearing all storage restores the original mass');
   assert.equal(yarn.inverseMass, 1 / 0.65);
 });
+
+test('PG floor reflects the actual velocity change once, including reduced motion and entry immunity', () => {
+  for (const entryFall of [false, true]) {
+    const r = runtime('cat1', {catOnly: true});
+    const hits = [];
+    r.window.nekoCatMind = { recordCatImpact: value => hits.push(value) };
+    r.window.matchMedia = () => ({matches: true});
+    settleCat(r, 300);
+    Object.assign(r.body, { grounded: false, vy: 1800, vx: 0 });
+    r.state.entryFall = entryFall;
+    r.state.lastTickAt = 100;
+    r.context._stepNekoIdleCat1PlaygroundPhysics(r.button, 110);
+    r.context._stepNekoIdleCat1PlaygroundPhysics(r.button, 120);
+    assert.equal(hits.length, entryFall ? 0 : 1);
+    if (!entryFall) assert.ok(hits[0] >= 1800);
+    assert.equal(r.state.entryFall, false);
+  }
+});
+
+test('PG repeated pair solver contacts charge the cat once until separation or a fresh user impulse', () => {
+  const r = runtime();
+  const hits = [];
+  r.window.nekoCatMind = {recordCatImpact: value => hits.push(value)};
+  const contact = () => {
+    settleCat(r, 300);
+    const yarn = settleYarn(r, 325);
+    r.body.vx = 1600;
+    yarn.vx = -1600;
+    r.context._resolveNekoIdleCat1PlaygroundBodyCollisions(r.state);
+  };
+  contact();
+  assert.equal(hits.length, 1);
+  contact();
+  assert.equal(hits.length, 1);
+  r.state.userImpulse = r.state.bodies.get('yarn');
+  contact();
+  assert.equal(hits.length, 2);
+  settleYarn(r, 700);
+  r.context._resolveNekoIdleCat1PlaygroundBodyCollisions(r.state);
+  contact();
+  assert.equal(hits.length, 3);
+});

@@ -566,7 +566,7 @@ def test_cat_mind_walk_journey_tail_observations_reduce_without_waking_selector(
           detail: {{ type: 'cat1_walk_done_near_chat', source: 'journey-test', tier: 'cat1', timestamp: now += 10, detail: {{}} }}
         }}));
         const afterWalk = win.nekoCatMind.getState().fields;
-        assert.ok(afterWalk.social_need > beforeWalk.social_need);
+        assert.equal(afterWalk.interaction_need, beforeWalk.interaction_need + 5);
         assert.equal(win.nekoCatMind.getRecentEvents().at(-1).type, 'cat1_walk_done_near_chat');
         assert.equal(timers.length, 0);
         assert.equal(requests.length, 0);
@@ -576,7 +576,9 @@ def test_cat_mind_walk_journey_tail_observations_reduce_without_waking_selector(
           detail: {{ type: 'cat1_stretch_done_near_chat', source: 'journey-test', tier: 'cat1', timestamp: now += 10, detail: {{}} }}
         }}));
         const afterStretch = win.nekoCatMind.getState().fields;
-        assert.ok(afterStretch.energy < beforeStretch.energy);
+        assert.ok(Math.abs(afterStretch.energy - (beforeStretch.energy - 1.8053)) < 1e-9);
+        assert.equal(afterStretch.satiety, beforeStretch.satiety);
+        assert.equal(afterStretch.interaction_need, Math.max(0, beforeStretch.interaction_need - 1.6484));
         assert.equal(win.nekoCatMind.getRecentEvents().at(-1).type, 'cat1_stretch_done_near_chat');
         assert.equal(timers.length, 0);
         assert.equal(requests.length, 0);
@@ -805,8 +807,8 @@ def test_cat_mind_phase2_action_result_event_becomes_observation():
         win.dispatchEvent(new CustomEventLike('neko:cat-local-active-change', {{
           detail: {{ active: true, autoGoodbye: false, source: 'manual-goodbye', reason: 'manual-goodbye', timestamp: 1000 }}
         }}));
-        const appetiteBefore = win.nekoCatMind.getState().fields.appetite;
-        const stimulationBefore = win.nekoCatMind.getState().fields.stimulation_need;
+        const satietyBefore = win.nekoCatMind.getState().fields.satiety;
+        const interactionBefore = win.nekoCatMind.getState().fields.interaction_need;
 
         now = 1100;
         win.dispatchEvent(new CustomEventLike('neko:cat-mind:action-result', {{
@@ -832,7 +834,7 @@ def test_cat_mind_phase2_action_result_event_becomes_observation():
             detail: {{ runId: 'play:1', durationMs: 100 }}
           }}
         }}));
-        const sleepinessBeforeSleepFeedback = win.nekoCatMind.getState().fields.sleepiness;
+        const energyBeforeSleepFeedback = win.nekoCatMind.getState().fields.energy;
         now = 1300;
         win.dispatchEvent(new CustomEventLike('neko:cat-mind:action-result', {{
           detail: {{
@@ -864,9 +866,9 @@ def test_cat_mind_phase2_action_result_event_becomes_observation():
         assert.ok(!eventTypes.includes('play_done'));
         assert.ok(!eventTypes.includes('sleep_feedback_done'));
         assert.ok(!eventTypes.includes('action_interrupted_by_drag'));
-        assert.equal(win.nekoCatMind.getState().fields.appetite, appetiteBefore);
-        assert.equal(win.nekoCatMind.getState().fields.stimulation_need, stimulationBefore);
-        assert.equal(win.nekoCatMind.getState().fields.sleepiness, sleepinessBeforeSleepFeedback);
+        assert.equal(win.nekoCatMind.getState().fields.satiety, satietyBefore);
+        assert.equal(win.nekoCatMind.getState().fields.interaction_need, interactionBefore);
+        assert.equal(win.nekoCatMind.getState().fields.energy, energyBeforeSleepFeedback);
         assert.equal(actionRequestCount, 0);
         """
     )
@@ -1231,7 +1233,7 @@ def test_cat_mind_phase1_runtime_observes_without_dispatching_actions():
         assert.equal(state.active, true);
         assert.equal(state.entry, 'auto');
         assert.equal(state.tier, 'cat1');
-        for (const field of ['appetite', 'sleepiness', 'energy', 'social_need', 'stimulation_need']) {{
+        for (const field of ['satiety', 'energy', 'interaction_need']) {{
           assert.equal(typeof state.fields[field], 'number');
         }}
         assert.equal(JSON.stringify(win.nekoCatMind.getRecentEvents().map((event) => event.type)), JSON.stringify(['cat_entered']));
@@ -1242,7 +1244,7 @@ def test_cat_mind_phase1_runtime_observes_without_dispatching_actions():
         }}));
         state = win.nekoCatMind.getState();
         assert.equal(state.tier, 'cat2');
-        assert.ok(state.fields.sleepiness >= 0.55);
+        assert.equal(state.fields.energy, 57.65);
 
         win.dispatchEvent(new CustomEventLike('neko:return-ball-manual-move', {{
           detail: {{ reason: 'return-ball-drag-start', timestamp: 2100 }}
@@ -1351,11 +1353,7 @@ def test_cat_mind_phase1_runtime_observes_without_dispatching_actions():
         state = win.nekoCatMind.getState();
         assert.equal(state.active, true);
         assert.equal(state.entry, 'auto');
-        assert.equal(state.fields.appetite, 0.32);
-        assert.equal(state.fields.sleepiness, 0.22);
-        assert.equal(state.fields.energy, 0.66);
-        assert.equal(state.fields.social_need, 0.32);
-        assert.equal(state.fields.stimulation_need, 0.42);
+        assert.deepEqual({{ ...state.fields }}, {{ satiety: 68, energy: 76.26583, interaction_need: 32 }});
         const startupEntry = win.nekoCatMind.getRecentEvents()[0];
         assert.equal(startupEntry.source, 'startup-default-form');
         assert.equal(startupEntry.detail.entry, 'auto');
@@ -1390,7 +1388,7 @@ def test_cat_mind_debug_overlay_is_opt_in_and_selector_ready():
     assert "现场还不满足：" in source
     assert "not_compact_top_edge" in source
     assert "hover_inactive" in source
-    assert "五维状态（0–100）" in source
+    assert "三维需求（0–100）" in source
     assert "回归经历归并（仅本地调试）" in source
     assert "返回预览：" in source
     assert "闭环记录（仅调试，保留最近" in source
@@ -1487,7 +1485,7 @@ def test_cat_mind_debug_overlay_is_absent_by_default_and_renders_when_enabled():
         assert.equal(panel.id, 'neko-cat-mind-debug-panel');
         enabled.win.dispatchEvent(new CustomEventLike('neko:cat-local-active-change', {{ detail: {{ active: true, source: 'manual-goodbye' }} }}));
         const panelBody = panel.children[2];
-        assert.match(panelBody.textContent, /五维状态/);
+        assert.match(panelBody.textContent, /三维需求/);
         assert.match(panelBody.textContent, /状态：猫形态运行中/);
         assert.match(panelBody.textContent, /调度状态：/);
         assert.match(panelBody.textContent, /动作评分（需求余量＋节奏＋短时意图；冷却单独排序）/);
@@ -1559,7 +1557,6 @@ def test_cat_mind_selector_defers_provider_checks_and_requests_only_after_gates(
           }},
           dryRun(actionId) {{
             providerCalls += 1;
-            if (actionId === 'cat1_inactive_sad') return {{ allowed: false, reason: 'unit-disabled' }};
             return actionId === 'cat1_play_yarn'
               ? {{ allowed: false, reason: 'near_chat_unavailable' }}
               : {{ allowed: true, reason: 'allowed' }};
@@ -1572,10 +1569,10 @@ def test_cat_mind_selector_defers_provider_checks_and_requests_only_after_gates(
         }}));
         timers.shift()();
         const decision = win.nekoCatMind.getDebugSnapshot().lastDecision;
-        assert.equal(providerCalls, 6);
+        assert.equal(providerCalls, 5);
             assert.equal(decision.reason, 'action_request_dispatched');
         assert.ok(decision.candidates.some((item) => item.actionId === 'cat1_eat_snack' && item.reason === 'allowed'));
-        assert.ok(decision.candidates.some((item) => item.actionId === 'cat1_inactive_sad' && item.reason === 'unit-disabled'));
+        assert.ok(!decision.candidates.some((item) => item.actionId === 'cat1_inactive_sad'));
         assert.ok(decision.candidates.some((item) => item.actionId === 'cat1_play_yarn' && item.reason === 'near_chat_unavailable'));
         assert.ok(decision.candidates.some((item) => item.actionId === 'cat2_nap_feedback' && item.reason === 'tier_not_allowed'));
         const rejectedPlay = decision.candidates.find((item) => item.actionId === 'cat1_play_yarn');
@@ -1611,7 +1608,7 @@ def test_cat_mind_selector_defers_provider_checks_and_requests_only_after_gates(
           }}));
           assert.equal(timers.length, 1);
           timers.shift()();
-          assert.equal(providerCalls, 6);
+          assert.equal(providerCalls, 5);
           assert.equal(actionRequests, 1);
           const gated = win.nekoCatMind.getDebugSnapshot().lastDecision;
           assert.equal(gated.outcome, 'quiet');
@@ -2043,11 +2040,13 @@ def test_cat_mind_selector_dispatches_one_async_request_and_records_started_life
         assert.equal(Object.keys(win.nekoCatMind.getState().actionCooldowns).length, 0);
         assert.equal(actionResults, 0);
 
+        // A half hour of hunger makes the first snack qualify. Eating
+        // leaves the next hover below threshold even before sorting.
         providerAllowsEat = true;
-        now += 60 * 60 * 1000;
+        now += 30 * 60 * 1000;
         win.dispatchEvent(new CustomEventLike('neko:cat-mind:observation', {{
           detail: {{ type: 'cat_elapsed', source: 'cat-mind-clock', tier: 'cat1', timestamp: now,
-            detail: {{ elapsedMs: 60 * 60 * 1000 }} }}
+            detail: {{ elapsedMs: 30 * 60 * 1000 }} }}
         }}));
         assert.equal(requests.length, 0);
         assert.equal(timers.length, 1);
@@ -2195,6 +2194,8 @@ def test_cat_mind_selector_dispatches_one_async_request_and_records_started_life
         const cooledCandidate = win.nekoCatMind.getDebugSnapshot().lastDecision.candidates.find(
           (item) => item.actionId === 'cat1_eat_snack'
         );
+        assert.equal(win.nekoCatMind.getState().fields.satiety, Math.min(100, 78 - 30 * 0.55 + 33.6594));
+        assert.ok(cooledCandidate.eligibilityScore < 0);
         assert.equal(cooledCandidate.cooldownApplied, true);
         assert.ok(cooledCandidate.cooldownSortRank > 0 && cooledCandidate.cooldownSortRank <= 1);
         const cooledBaseEligibility =
@@ -2321,12 +2322,10 @@ def test_cat_mind_small_move_uses_started_lifecycle_and_completion_feedback():
         assert.equal(finished.activeAction, null);
         assert.ok(finished.actionCooldowns.cat1_small_move);
         assert.equal(win.nekoCatMind.getRecentEvents().filter((item) => item.type === 'small_move_done').length, 1);
-        const physicalLoad = 0.6 * 0.6 * (3 - 2 * 0.6);
-        assert.ok(Math.abs(finished.fields.stimulation_need - Math.max(0, beforeDone.stimulation_need - 0.18)) < 1e-9);
-        assert.ok(Math.abs(finished.fields.appetite - Math.min(1, beforeDone.appetite + 0.04 * physicalLoad)) < 1e-9);
-        assert.ok(Math.abs(finished.fields.energy - Math.max(0, beforeDone.energy - 0.045 * physicalLoad)) < 1e-9);
-        assert.ok(Math.abs(finished.fields.sleepiness - Math.min(1, beforeDone.sleepiness + 0.02 * physicalLoad)) < 1e-9);
-        assert.equal(finished.fields.social_need, beforeDone.social_need);
+        const cost = 0.648;  // smoothstep(96 / 160), duration matches the distance
+        assert.equal(finished.fields.interaction_need, Math.max(0, beforeDone.interaction_need - 4.9407));
+        assert.ok(Math.abs(finished.fields.satiety - (beforeDone.satiety - 4 * cost)) < 1e-9);
+        assert.ok(Math.abs(finished.fields.energy - (beforeDone.energy - 4.7214 * cost - 0.2668)) < 1e-9);
 
         win.nekoCatMind.reset('next-entry');
         timers.length = 0;
@@ -2426,7 +2425,7 @@ def test_cat_mind_autonomous_clock_uses_elapsed_time_thresholds_and_stops_on_ret
         timers.shift()();
         assert.equal(requests.length, 1);
         const state = win.nekoCatMind.getState();
-        assert.ok(state.fields.social_need < 0.5);
+        assert.ok(state.fields.interaction_need < 50);
         assert.equal(win.nekoCatMind.getRecentEvents().some((item) => item.type === 'cat_elapsed'), false);
         const decision = win.nekoCatMind.getDebugSnapshot().lastDecision;
         assert.ok(decision.triggerTypes.includes('cat_elapsed'));
@@ -2514,8 +2513,17 @@ def test_cat_mind_cat1_score_feedback_forms_a_bounded_near_chat_cycle():
           const runtimeGates = {{ returnPending: false, dragPending: false, dragging: false,
             transitionActive: false, activeIndependentAction: false, returnBallVisible: true,
             validCatRuntime: true, chatSurfaceDragging: false }};
+          let bodyBusy = false;
+          let restChanged = () => {{}};
           let providerNearChatAvailable = nearChat;
           win.NekoCatMindActionProviders = {{
+            isResting() {{
+              return !bodyBusy && !runtimeGates.dragPending && !runtimeGates.dragging && !runtimeGates.returnPending;
+            }},
+            watchRest(changed) {{
+              restChanged = changed;
+              return () => {{ restChanged = () => {{}}; }};
+            }},
             getRuntimeGateSnapshot() {{
               return {{ ...runtimeGates }};
             }},
@@ -2557,7 +2565,14 @@ def test_cat_mind_cat1_score_feedback_forms_a_bounded_near_chat_cycle():
           }};
           const reportActionResult = (request, runId, timestamp, result, reason) => {{
             runtimeGates.activeIndependentAction = false;
+            bodyBusy = false;
+            restChanged();
             const resultDetail = {{ requestId: request.requestId, runId }};
+            if (request.actionId === 'cat1_play_yarn') {{
+              const start = starts.find(entry => entry.runId === runId);
+              resultDetail.playbackProgress = Math.min(1, (timestamp - start.timestamp) /
+                resolveRunnerDuration(request.actionId, profile));
+            }}
             if (result === 'done' && request.actionId === 'cat1_small_move') {{
               Object.assign(resultDetail, {{
                 activityId: runId,
@@ -2588,7 +2603,7 @@ def test_cat_mind_cat1_score_feedback_forms_a_bounded_near_chat_cycle():
             counts[request.actionId] = (counts[request.actionId] || 0) + 1;
             runNumber += 1;
             const runId = 'simulation-' + runNumber;
-            starts.push({{ actionId: request.actionId, minute: (now - entryAt) / (60 * 1000), runId }});
+            starts.push({{ actionId: request.actionId, timestamp: now, minute: (now - entryAt) / (60 * 1000), runId }});
             assert.equal(win.nekoCatMind.acknowledgeActionRequest({{
               requestId: request.requestId, actionId: request.actionId, status: 'accepted', runId, timestamp: now,
             }}), true);
@@ -2597,6 +2612,8 @@ def test_cat_mind_cat1_score_feedback_forms_a_bounded_near_chat_cycle():
             }}), true);
             const durationMs = resolveRunnerDuration(request.actionId, profile);
             runtimeGates.activeIndependentAction = true;
+            bodyBusy = request.actionId !== 'cat1_social_ping';
+            restChanged();
             pendingResults.push({{ kind: 'result', request, runId, dueAt: now + durationMs }});
             const requestMinute = (now - entryAt) / (60 * 1000);
             const popActive = (!profile.activeFromMinute || requestMinute >= profile.activeFromMinute) &&
@@ -2674,6 +2691,7 @@ def test_cat_mind_cat1_score_feedback_forms_a_bounded_near_chat_cycle():
               advanceTo(entryAt + item.atMs);
               if (item.phase === 'settled') {{
                 runtimeGates.returnPending = false;
+                restChanged();
                 providerNearChatAvailable = nearChat;
                 if (item.type) {{
                   observe(item.type);
@@ -2694,6 +2712,7 @@ def test_cat_mind_cat1_score_feedback_forms_a_bounded_near_chat_cycle():
                 runtimeGates.dragging = false;
                 runtimeGates.returnPending = true;
               }}
+              restChanged();
               if (!item.type) continue;
               const startsBeforeObservation = starts.length;
               observe(item.type, now, item.detail || null);
@@ -2964,6 +2983,38 @@ def test_cat_mind_cat1_score_feedback_forms_a_bounded_near_chat_cycle():
           }}
         }};
 
+        // Opening actions from the five-need reference (f86eea398). Inspect
+        // actual starts so a later burst cannot mask the wrong action here.
+        const assertOpening = (scenario, expected) => {{
+          expected.forEach(([id, minute], index) => {{
+            const actual = scenario.starts[index];
+            const trace = JSON.stringify(scenario.starts.slice(0, expected.length + 1));
+            assert.equal(actual?.actionId, 'cat1_' + id, trace);
+            assert.ok(Math.abs(actual.minute - minute) <= 1, trace);
+          }});
+        }};
+        assertOpening(none, [
+          ['social_ping', 3.5], ['small_move', 7], ['eat_snack', 10.5], ['play_yarn', 12],
+        ]);
+        assertOpening(low, [['social_ping', 3.5], ['small_move', 7]]);
+        assertOpening(normal, [['social_ping', 3.5], ['small_move', 6]]);
+        for (const busy of [high, highNoPop, sustainedHigh]) {{
+          assertOpening(busy, [['play_yarn', 1], ['social_ping', 2]]);
+        }}
+        // In this simulation text arrives after the clock tick. Both
+        // activities must still follow the reply in the opening window.
+        // The renderer test checks order with text arriving before the tick.
+        assertOpening(localText, [['social_ping', 2]]);
+        const chatOpening = localText.starts.slice(1, 4);
+        assert.ok(Math.abs(chatOpening[0].minute - 3) <= 1);
+        for (const id of ['cat1_small_move', 'cat1_play_yarn']) {{
+          assert.ok(chatOpening.some(item => item.actionId === id && item.minute <= 8),
+            JSON.stringify(chatOpening));
+        }}
+        for (const chat of [compactLocalText, farLocalText]) {{
+          assertOpening(chat, [['social_ping', 2]]);
+        }}
+
         // Repeated local cat-chat observations use the same selector. The
         // long sample checks only the requested direction, never fixed odds:
         // social is somewhat more common, eating is clearly less common, and
@@ -2972,6 +3023,12 @@ def test_cat_mind_cat1_score_feedback_forms_a_bounded_near_chat_cycle():
         const localTextEat = localText.counts.cat1_eat_snack || 0;
         const localTextMove = localText.counts.cat1_small_move || 0;
         const localTextPlay = localText.counts.cat1_play_yarn || 0;
+        // f86eea398 started 20 replies, 3 moves, 4 games and 2 meals.
+        // Count each kind independently so extra moves cannot hide missing replies.
+        for (const [actual, reference] of [[localTextSocial, 20], [localTextMove, 3],
+                                           [localTextPlay, 4], [localTextEat, 2]]) {{
+          assert.ok(Math.abs(actual - reference) <= 2, JSON.stringify(localText.counts));
+        }}
         assert.ok(localTextSocial > localTextMove && localTextSocial > localTextPlay);
         assert.ok(localTextEat <= localTextMove && localTextEat <= localTextPlay);
         assert.ok(Math.abs(localTextMove - localTextPlay) <= 3);
@@ -2998,7 +3055,7 @@ def test_cat_mind_cat1_score_feedback_forms_a_bounded_near_chat_cycle():
         assertLifecycle(farLocalText);
 
         // No, low, normal, and dense user interaction all return through the
-        // same bounded completed-action episode. Raw observations, five-field
+        // same bounded completed-action episode. Raw observations, three-field
         // values, and event text never enter the model-facing draft.
         for (const result of [none, low, normal, high, highNoPop, sustainedHigh]) {{
           assert.equal(result.returnSummary.duration_seconds, 60 * 60);
@@ -3026,7 +3083,7 @@ def test_cat_mind_cat1_score_feedback_forms_a_bounded_near_chat_cycle():
         }}
 
         // A short high-interaction burst must receive more autonomous answers
-        // during that burst. Generic hover/drag facts act only through the five
+        // during that burst. Generic hover/drag facts act only through the three
         // needs; there is no event-to-action mapping or burst branch.
         assert.ok(startsInWindow(normal, 0).length >= 5 && startsInWindow(normal, 0).length <= 7);
         assert.ok(startsByMinute(high, 12).length >= 8 && startsByMinute(high, 12).length <= 12);
@@ -3057,7 +3114,7 @@ def test_cat_mind_cat1_score_feedback_forms_a_bounded_near_chat_cycle():
         assert.ok(maxRun(highNoPop) <= 2);
         assert.ok(high.fields.energy < none.fields.energy, 'the interaction burst must consume real energy');
         assert.ok(high.scores.cat1_play_yarn.score < high.scores.cat1_play_yarn.threshold,
-          'low energy must eventually suppress more yarn play even when stimulation is high');
+          'low energy must eventually suppress more yarn play even when interaction need is high');
         assert.ok(high.bubblePops.length > 0 && highNoPop.bubblePops.length === 0);
         assert.ok(Math.abs(total(high) - total(highNoPop)) <= 1,
           'popping a visible bubble must satisfy need, not inject another action: ' + JSON.stringify({{
@@ -3067,9 +3124,8 @@ def test_cat_mind_cat1_score_feedback_forms_a_bounded_near_chat_cycle():
         for (const result of [normal, high, highNoPop]) assertLifecycle(result);
 
         // Sustained dense interaction stays bounded but remains visibly above
-        // the normal curve beyond the opening burst. No single action may own
-        // more than half of the hour, even though all choices still come from
-        // the shared scoring/cooldown path.
+        // the normal curve beyond the opening burst. A single action must
+        // not dominate the shared scoring/cooldown path.
         assert.ok(total(sustainedHigh) >= 26 && total(sustainedHigh) <= 36);
         assert.ok(startsByMinute(sustainedHigh, 15).length >= startsByMinute(normal, 15).length + 1);
         assert.ok(bucketCounts(sustainedHigh).every((count) => count >= 5 && count <= 12));
@@ -3077,9 +3133,31 @@ def test_cat_mind_cat1_score_feedback_forms_a_bounded_near_chat_cycle():
         assert.ok(maxActionShare(sustainedHigh) <= 0.6,
           'sustained interaction must not collapse into one repeated response');
         assert.ok(maxRun(sustainedHigh) <= 3);
-        assert.ok(sustainedHigh.fields.social_need < 1 && sustainedHigh.fields.stimulation_need < 1,
+        assert.ok(sustainedHigh.fields.interaction_need < 100,
           'bounded overflow leakage must keep repeated evidence below hard saturation');
         assertLifecycle(sustainedHigh);
+
+        // Without yarn, repeated drags must not pay back every move indefinitely.
+        // The same 60-minute five-need run started 31 actions including 5 moves.
+        const soloBusy = simulate(false, {{ ...profiles.sustainedHigh, soloSmallMove: true }});
+        assert.ok(total(soloBusy) >= 26 && total(soloBusy) <= 36, JSON.stringify(soloBusy.counts));
+        assert.ok(soloBusy.counts.cat1_small_move > 0);
+        assert.equal(soloBusy.counts.cat1_play_yarn || 0, 0);
+        assert.ok(soloBusy.fields.energy < none.fields.energy);
+        assertLifecycle(soloBusy);
+
+        // A missing walking surface cannot turn drag distance into free energy.
+        const farBusy = simulate(false, profiles.sustainedHigh);
+        assert.equal(farBusy.counts.cat1_small_move || 0, 0);
+        assert.equal(farBusy.counts.cat1_play_yarn || 0, 0);
+        assert.ok(farBusy.fields.energy <= 20, JSON.stringify(farBusy.fields));
+        assertLifecycle(farBusy);
+
+        // Exhaustion alone must not drive repeated snacks at high satiety.
+        // An hour of sustained input yielded 9, 9 and 8 meals in the reference.
+        for (const [scenario, meals] of [[sustainedHigh, 9], [soloBusy, 9], [farBusy, 8]]) {{
+          assert.ok(Math.abs(scenario.counts.cat1_eat_snack - meals) <= 1, JSON.stringify(scenario.counts));
+        }}
 
         // Realistic facts must produce a visible response curve in the first
         // few minutes. This is still one scoring path: no burst flag reaches
@@ -3314,7 +3392,7 @@ def test_cat_mind_all_registered_actions_use_the_same_independent_cooldown_sort_
     assert result.returncode == 0, result.stderr + result.stdout
 
 
-def test_cat_mind_scores_use_five_dimensions_shared_cadence_and_ranking_cooldown():
+def test_cat_mind_scores_use_three_dimensions_shared_cadence_and_ranking_cooldown():
     source = _read(CAT_MIND_PATH)
 
     assert "RECENT_SCORE_WINDOWS_MS" not in source
@@ -3371,6 +3449,7 @@ def test_cat_mind_need_and_cadence_use_the_shared_monotonic_response_curve():
         assert.ok(closeIndex > 0);
         const source = sourceText.slice(0, closeIndex) +
           'window.__testCatMindNeedContribution = getNeedContribution;' +
+          'window.__testScore = directionalActionScore;' +
           sourceText.slice(closeIndex);
         class EventTargetLike {{
           constructor() {{ this.listeners = new Map(); }}
@@ -3408,10 +3487,18 @@ def test_cat_mind_need_and_cadence_use_the_shared_monotonic_response_curve():
               [6, 65.8125], [8, 78], [12, 78 + 20 * (1 - Math.exp(-0.5))]]) {{
           assert.ok(Math.abs(win.__testCatMindNeedContribution(surplus) - expected) <= 1e-9);
         }}
+        // Check the curve at full precision before separately checking the
+        // two rounded debug values. The curve is steep around the threshold.
+        function checkCurve(score) {{
+          const raw = win.__testScore(score.actionId, now);
+          assert.ok(Math.abs(raw.needContribution - expectedNeed(raw.needSurplus)) < 1e-9);
+          assert.equal(score.needSurplus, Math.round(raw.needSurplus * 100) / 100);
+          assert.equal(score.needContribution, Math.round(raw.needContribution * 100) / 100);
+        }}
         const start = scoreSnapshot();
         for (const score of start) {{
-          assert.ok(Math.abs(score.needContribution - expectedNeed(score.needSurplus)) <= 0.011);
-              assert.equal(score.cadenceAdjustment, -58);
+          checkCurve(score);
+          assert.equal(score.cadenceAdjustment, -58);
           assert.equal(score.cadenceCurveProgress, 0);
           assert.equal(score.cadenceCurveFactor, 0);
         }}
@@ -3430,10 +3517,16 @@ def test_cat_mind_need_and_cadence_use_the_shared_monotonic_response_curve():
         win.dispatchEvent(new CustomEventLike('neko:auto-goodbye:state-change', {{ detail: {{
           type: 'visual-tier', tier: 'cat3', source: 'curve-test', timestamp: now
         }} }}));
-        const saturated = scoreSnapshot().find((score) => score.actionId === 'cat3_sleep_feedback');
+        const sleep = scoreSnapshot().find((score) => score.actionId === 'cat3_sleep_feedback');
+        checkCurve(sleep);
+        for (let i = 0; i < 15; i++) {{
+          win.nekoCatMind.observe({{ type: 'cat_local_text_received', timestamp: ++now,
+            detail: {{ requestId: 'saturate-' + i }} }});
+        }}
+        const saturated = scoreSnapshot().find((score) => score.actionId === 'cat1_social_ping');
         assert.ok(saturated.needSurplus > 8);
-            assert.ok(saturated.needContribution > 78 && saturated.needContribution < 98);
-            assert.ok(Math.abs(saturated.needContribution - expectedNeed(saturated.needSurplus)) <= 0.011);
+        assert.ok(saturated.needContribution > 78 && saturated.needContribution < 98);
+        checkCurve(saturated);
         """
     )
 
@@ -3479,25 +3572,19 @@ def test_cat_mind_cat1_overflow_decay_starts_at_comfort_band_without_changing_lo
         now += 60 * 1000;
         observe('cat_elapsed', 'cat-mind-clock', {{ elapsedMs: 60 * 1000 }});
         const lowAfter = win.nekoCatMind.getState().fields;
-        assert.ok(Math.abs(lowAfter.social_need - (lowBefore.social_need + 0.024)) < 1e-9);
-        assert.ok(Math.abs(lowAfter.stimulation_need - (lowBefore.stimulation_need + 0.032)) < 1e-9);
+        assert.ok(Math.abs(lowAfter.interaction_need - (lowBefore.interaction_need + 2.5156)) < 1e-9);
 
         for (let index = 0; index < 10; index += 1) {{
           observe('cat_local_text_received', 'overflow-test', {{ requestId: 'overflow-' + index }});
         }}
         const highBefore = win.nekoCatMind.getState().fields;
-        assert.ok(highBefore.social_need > 0.52);
-        assert.ok(highBefore.stimulation_need > 0.60);
+        assert.ok(highBefore.interaction_need > 52);
         now += 60 * 1000;
         observe('cat_elapsed', 'cat-mind-clock', {{ elapsedMs: 60 * 1000 }});
         const highAfter = win.nekoCatMind.getState().fields;
-        const expectedSocial = 0.52 + (highBefore.social_need + 0.024 - 0.52) * Math.pow(0.5, 1 / 4);
-        const expectedStimulation = 0.60 +
-          (highBefore.stimulation_need + 0.032 - 0.60) * Math.pow(0.5, 1 / 3);
-        assert.ok(Math.abs(highAfter.social_need - expectedSocial) < 1e-9);
-        assert.ok(Math.abs(highAfter.stimulation_need - expectedStimulation) < 1e-9);
-        assert.ok(highAfter.social_need < highBefore.social_need + 0.024);
-        assert.ok(highAfter.stimulation_need < highBefore.stimulation_need + 0.032);
+        const expected = 52 + (highBefore.interaction_need + 2.5156 - 52) * Math.pow(0.5, 1 / 4);
+        assert.ok(Math.abs(highAfter.interaction_need - expected) < 1e-9);
+        assert.ok(highAfter.interaction_need < highBefore.interaction_need + 2.5156);
         """
     )
 
@@ -3628,17 +3715,21 @@ def test_cat_mind_explicit_yarn_intent_respects_provider_and_started_lifecycle()
         }} }}));
         flush();
         strongOffer();
-        assert.equal(requests.filter((item) => item.actionId === 'cat1_play_yarn').length, 2,
-          'play completion feedback must be allowed to settle need before a renewed invitation');
+        const played = win.nekoCatMind.getState().fields;
+        assert.equal(played.satiety, 78 - 5.9609);
+        assert.ok(Math.abs(played.energy - (79.33333 - 8.7007)) < 1e-9);
+        assert.equal(played.interaction_need, Math.max(0, 22 - 18));
         candidate = win.nekoCatMind.getDebugSnapshot().lastDecision.candidates.find(
           (item) => item.actionId === 'cat1_play_yarn'
         );
         assert.equal(candidate.cooldownApplied, true);
         assert.ok(candidate.cooldownSortRank > 0);
         assert.equal(candidate.intentLevel, 0.9);
-        assert.ok(candidate.eligibilityScore < 0,
-          'the renewed invitation is ineligible from need/cadence/intent, not from cooldown sorting');
+        // A new offer still contributes its full intent. The reduced need
+        // after a completed play must keep this immediate retry ineligible.
+        assert.ok(candidate.eligibilityScore < 0);
         assert.equal(candidate.allowed, false);
+        assert.equal(requests.filter((item) => item.actionId === 'cat1_play_yarn').length, 2);
         """
     )
 
@@ -3740,7 +3831,7 @@ def test_cat_mind_yarn_intent_decays_and_repeated_near_offers_saturate():
     assert result.returncode == 0, result.stderr + result.stdout
 
 
-def test_cat_mind_physical_activity_is_terminal_curve_and_deduplicated():
+def test_cat_mind_physical_activity_is_bounded_and_deduplicated():
     script = textwrap.dedent(
         f"""
         const fs = require('node:fs');
@@ -3772,7 +3863,7 @@ def test_cat_mind_physical_activity_is_terminal_curve_and_deduplicated():
         }};
         const physical = () => {{
           const fields = win.nekoCatMind.getState().fields;
-          return {{ appetite: fields.appetite, energy: fields.energy, sleepiness: fields.sleepiness }};
+        return {{ satiety: fields.satiety, energy: fields.energy }};
         }};
         const close = (actual, expected) => assert.ok(Math.abs(actual - expected) < 1e-9,
           actual + ' !== ' + expected);
@@ -3786,14 +3877,13 @@ def test_cat_mind_physical_activity_is_terminal_curve_and_deduplicated():
         assert.deepEqual(physical(), initial, 'start/rapid facts must not double-charge physical work');
         assert.deepEqual(JSON.parse(JSON.stringify(
           win.nekoCatMind.getDebugSnapshot().actionIntentEvidence
-        )), {{}}, 'generic drag intensity must remain in the five needs');
+        )), {{}}, 'generic drag intensity must remain in the three needs');
 
         const halfLoad = {{ activityId: 'drag-a', pathDistancePx: 80, durationMs: 1100 }};
         observe('drag_end', halfLoad);
         let fields = physical();
-        close(fields.appetite, initial.appetite + 0.02);
-        close(fields.energy, initial.energy - 0.0225);
-        close(fields.sleepiness, initial.sleepiness + 0.01);
+        close(fields.satiety, initial.satiety - 2);
+        close(fields.energy, 76.97263);
         assert.deepEqual(JSON.parse(JSON.stringify(
           win.nekoCatMind.getDebugSnapshot().actionIntentEvidence
         )), {{}}, 'a completed ordinary drag must not target social_ping');
@@ -3803,14 +3893,12 @@ def test_cat_mind_physical_activity_is_terminal_curve_and_deduplicated():
 
         observe('small_move_done', {{ activityId: 'move-b', pathDistancePx: 80, durationMs: 1100 }});
         fields = physical();
-        close(fields.appetite, initial.appetite + 0.04);
-        close(fields.energy, initial.energy - 0.045);
-        close(fields.sleepiness, initial.sleepiness + 0.02);
+        close(fields.satiety, initial.satiety - 4);
+        close(fields.energy, afterFirst.energy - 2.6275);
         observe('cat1_walk_done_near_chat', {{ activityId: 'walk-c', pathDistancePx: 80, durationMs: 1100 }});
         fields = physical();
-        close(fields.appetite, initial.appetite + 0.06);
-        close(fields.energy, initial.energy - 0.0675);
-        close(fields.sleepiness, initial.sleepiness + 0.03);
+        close(fields.satiety, initial.satiety - 6);
+        close(fields.energy, afterFirst.energy - 6.44526454);
         observe('drag_cancelled', {{ activityId: 'zero-d', pathDistancePx: 0, durationMs: 500 }});
         assert.deepEqual(physical(), fields, 'zero-distance terminal facts have no physical cost');
         observe('drag_end', {{ pathDistancePx: 160, durationMs: 2200 }});
@@ -3822,11 +3910,9 @@ def test_cat_mind_physical_activity_is_terminal_curve_and_deduplicated():
           completed: false, cancelled: true,
         }});
         let afterTerminal = win.nekoCatMind.getState().fields;
-        close(afterTerminal.appetite, beforeCancelledMove.appetite + 0.02);
-        close(afterTerminal.energy, beforeCancelledMove.energy - 0.0225);
-        close(afterTerminal.sleepiness, beforeCancelledMove.sleepiness + 0.01);
-        close(afterTerminal.social_need, beforeCancelledMove.social_need);
-        close(afterTerminal.stimulation_need, beforeCancelledMove.stimulation_need);
+        close(afterTerminal.satiety, beforeCancelledMove.satiety - 2);
+        close(afterTerminal.energy, beforeCancelledMove.energy - 2.3607);
+        close(afterTerminal.interaction_need, beforeCancelledMove.interaction_need);
 
         const beforeCancelledWalk = afterTerminal;
         observe('cat1_walk_done_near_chat', {{
@@ -3834,27 +3920,23 @@ def test_cat_mind_physical_activity_is_terminal_curve_and_deduplicated():
           completed: false, cancelled: true,
         }});
         afterTerminal = win.nekoCatMind.getState().fields;
-        close(afterTerminal.appetite, beforeCancelledWalk.appetite + 0.02);
-        close(afterTerminal.energy, beforeCancelledWalk.energy - 0.0225);
-        close(afterTerminal.sleepiness, beforeCancelledWalk.sleepiness + 0.01);
-        close(afterTerminal.social_need, beforeCancelledWalk.social_need);
-        close(afterTerminal.stimulation_need, beforeCancelledWalk.stimulation_need);
+        close(afterTerminal.satiety, beforeCancelledWalk.satiety - 2);
+        close(afterTerminal.energy, beforeCancelledWalk.energy - 2.3607);
+        close(afterTerminal.interaction_need, beforeCancelledWalk.interaction_need);
 
         const beforeCompactWalk = afterTerminal;
         observe('cat1_compact_top_edge_done', {{
           activityId: 'compact-walk-g', pathDistancePx: 80, durationMs: 1100,
         }});
         afterTerminal = win.nekoCatMind.getState().fields;
-        close(afterTerminal.appetite, beforeCompactWalk.appetite + 0.02);
-        close(afterTerminal.energy, beforeCompactWalk.energy - 0.0525);
-        close(afterTerminal.sleepiness, beforeCompactWalk.sleepiness + 0.01);
-        close(afterTerminal.social_need, beforeCompactWalk.social_need + 0.04);
-        close(afterTerminal.stimulation_need, beforeCompactWalk.stimulation_need - 0.06);
+        close(afterTerminal.satiety, beforeCompactWalk.satiety - 2);
+        close(afterTerminal.energy, beforeCompactWalk.energy - 6.50183081);
+        close(afterTerminal.interaction_need, beforeCompactWalk.interaction_need + 4);
 
         observe('cat_hover_reaction');
         assert.deepEqual(JSON.parse(JSON.stringify(
           win.nekoCatMind.getDebugSnapshot().actionIntentEvidence
-        )), {{}}, 'ordinary hover must also remain in the five needs');
+        )), {{}}, 'ordinary hover must also remain in the three needs');
         """
     )
 
@@ -3895,43 +3977,38 @@ def test_cat_mind_user_and_completed_action_feedback_updates_only_its_defined_fi
           }}));
         }};
         const expected = {{ ...win.nekoCatMind.getState().fields }};
-        const clamp = (value) => Math.max(0, Math.min(1, value));
+        const clamp = (value) => Math.max(0, Math.min(100, value));
         const add = (delta) => Object.entries(delta).forEach(([field, value]) => {{
           expected[field] = clamp(expected[field] + value);
         }});
-        const merge = (field, dose) => {{
-          const current = expected[field];
-          expected[field] = clamp(current + dose * (1 - current) * (1 + 0.8 * current));
+        const merge = (dose) => {{
+          const current = expected.interaction_need / 100;
+          add({{ interaction_need: 100 * dose * (1 - current) * (1 + 0.8 * current) }});
         }};
         const assertFields = () => {{
           const actual = win.nekoCatMind.getState().fields;
           assert.deepEqual(Object.keys(actual).sort(), [
-            'appetite', 'energy', 'sleepiness', 'social_need', 'stimulation_need'
+            'energy', 'interaction_need', 'satiety'
           ]);
           Object.keys(expected).forEach((field) => equal(actual[field], expected[field]));
         }};
 
         observe('thought_bubble_pop');
-        expected.social_need *= 0.72;
-        expected.stimulation_need *= 0.82;
+        expected.interaction_need *= 0.72;
         assertFields();
 
         observe('cat_hover_reaction');
-        merge('social_need', 0.006);
-        merge('stimulation_need', 0.018);
-        add({{ energy: -0.001 }});
+        merge(0.010098);
+        add({{ energy: -0.1 }});
         assertFields();
 
         observe('drag_start');
         observe('rapid_drag');
         observe('drag_end', 'cat1', {{ activityId: 'feedback-drag-1', pathDistancePx: 160, durationMs: 2200 }});
-        merge('social_need', 0.01);
-        merge('stimulation_need', 0.035);
-        merge('social_need', 0.08);
-        merge('stimulation_need', 0.4);
-        merge('social_need', 0.03);
-        merge('stimulation_need', 0.12);
-        add({{ appetite: 0.04, sleepiness: 0.02, energy: -0.045 }});
+        merge(0.01);
+        merge(0.08);
+        merge(0.437265);
+        add({{ satiety: -4, energy: -4.7214 }});
         assertFields();
 
         const beforeWindowFact = {{ ...win.nekoCatMind.getState().fields }};
@@ -3941,18 +4018,19 @@ def test_cat_mind_user_and_completed_action_feedback_updates_only_its_defined_fi
         }});
 
         observe('play_done');
-        add({{ stimulation_need: -0.28, energy: -0.08, appetite: 0.07, sleepiness: 0.05 }});
+        add({{ energy: -8.7007, satiety: -5.9609, interaction_need: -Math.min(28.3359, Math.max(18, expected.interaction_need - 24.3918)) }});
         assertFields();
 
         observe('eat_done');
-        add({{ appetite: -0.34, energy: 0.14, stimulation_need: 0.02, sleepiness: -0.01 }});
+        add({{ satiety: 33.6594, energy: 12.1117, interaction_need: 0.0885 }});
         assertFields();
 
         observe('tier_changed', 'cat2');
-        expected.sleepiness = Math.max(expected.sleepiness, 0.55);
-        expected.energy = Math.min(expected.energy, 0.45);
+        const elapsedMinutes = (now - 1000) / 60000;
+        add({{ satiety: -0.55 * elapsedMinutes, interaction_need: 2.5156 * elapsedMinutes }});
         observe('sleep_feedback_done', 'cat2');
-        add({{ sleepiness: -0.3, energy: 0.16, stimulation_need: 0.02, appetite: 0.02 }});
+        expected.energy = 57.65;
+        add({{ satiety: -2, energy: 20.02, interaction_need: 4 / 3 }});
         assertFields();
         """
     )
@@ -4001,9 +4079,8 @@ def test_cat_mind_bubble_pop_satisfies_need_instead_of_feeding_an_action_loop():
         }}));
         const afterPopFields = win.nekoCatMind.getState().fields;
         const afterPopScores = scores();
-        assert.ok(afterPopFields.social_need < beforePopFields.social_need);
-        assert.ok(afterPopFields.stimulation_need < beforePopFields.stimulation_need);
-        assert.equal(afterPopFields.appetite, beforePopFields.appetite);
+        assert.ok(afterPopFields.interaction_need < beforePopFields.interaction_need);
+        assert.equal(afterPopFields.satiety, beforePopFields.satiety);
         assert.equal(afterPopFields.energy, beforePopFields.energy);
         assert.ok(afterPopScores.cat1_social_ping < beforePopScores.cat1_social_ping);
         assert.ok(afterPopScores.cat1_small_move < beforePopScores.cat1_small_move);
@@ -4088,11 +4165,14 @@ def test_cat_mind_phase4_return_episode_uses_only_strict_completed_chapters():
         }}
         function beginAction(actionId) {{
           allowedAction = actionId;
-          now += 15 * 60 * 1000;
-          win.dispatchEvent(new CustomEventLike('neko:cat-mind:observation', {{ detail: {{
-            type: 'cat_elapsed', source: 'cat-mind-clock', tier: win.nekoCatMind.getState().tier,
-            timestamp: now, detail: {{ elapsedMs: 15 * 60 * 1000 }}
-          }} }}));
+          // Accumulate 15 minutes at the production tick interval before selecting.
+          for (let step = 0; step < 30; step++) {{
+            now += 30000;
+            win.dispatchEvent(new CustomEventLike('neko:cat-mind:observation', {{ detail: {{
+              type: 'cat_elapsed', source: 'cat-mind-clock', tier: win.nekoCatMind.getState().tier,
+              timestamp: now, detail: {{ elapsedMs: 30000 }}
+            }} }}));
+          }}
           flushDecision();
           const request = requests[requests.length - 1];
           assert.ok(request, 'expected action request');

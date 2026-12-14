@@ -2544,6 +2544,29 @@ test('release carries both throw axes into gravity, then falls and rebounds insi
   r.settle(); contained(r.state()); assert.equal(r.state().phase, 'resting');
 });
 
+test('only an actual window impact reports the cat velocity change, even with reduced motion', () => {
+  for (const reduceMotion of [false, true]) {
+    const r = runtime({reduceMotion});
+    const changes = [];
+    r.window.nekoCatMind = {recordCatImpact: value => changes.push(value)};
+    r.sample();
+    prepareThrow(r, 0, 100);
+    releaseThrow(r);
+    assert.equal(r.state().vy, 1800);
+    assert.deepEqual(changes, [], 'press, drag and release are not contacts');
+    for (let i = 0; i < 60 && !changes.length; i++) r.frame();
+    assert.equal(changes.length, 1);
+    assert.equal(changes[0], 1800 - r.state().vy);
+    if (reduceMotion) assert.equal(changes[0], 1800);
+    else assert.ok(changes[0] > 1800);
+    r.settle();
+    // A full bounce clears the window floor and strikes it again. Reduced
+    // motion settles on the first contact. Repeated resting frames add none.
+    assert.equal(changes.filter(value => value > 1200).length, reduceMotion ? 1 : 2);
+    assert.ok(changes.every((value, i) => i === 0 || value < changes[i - 1]));
+  }
+});
+
 test('a drag can start outside gravity and finish inside, with capped downward throw speed', () => {
   const r = runtime({ x: 20 }); r.sample(); assert.equal(r.state().phase, 'idle');
   prepareThrow(r, -2000, 2000); releaseThrow(r);
