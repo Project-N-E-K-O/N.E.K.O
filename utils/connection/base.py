@@ -60,6 +60,25 @@ class InboundMessage(TypedDict, total=False):
     duration: int
 
 
+class OutboundNotSentError(RuntimeError):
+    """A text delivery that definitely was not accepted by the platform.
+
+    Raised only when the message provably never left or was explicitly rejected
+    (authentication failure, a transport that was not connected before the write,
+    an explicit 4xx rejection). A durable sender may safely retry after this.
+    Never raise it for a timeout, a 5xx, or a 2xx response carrying a business
+    code: in those cases the platform may already have accepted the message.
+
+    ``diagnostic`` is a short, secret-free label and ``err_code`` an optional
+    integer; callers must not put message bodies, URLs or credentials in either.
+    """
+
+    def __init__(self, reason: str = "", *, diagnostic: str = "", err_code: int | None = None) -> None:
+        super().__init__(reason)
+        self.diagnostic = diagnostic
+        self.err_code = err_code if type(err_code) is int else None
+
+
 class ConnectionBase(ABC):
     """Abstract base for every connection type.
 
@@ -106,6 +125,32 @@ class ConnectionBase(ABC):
     ) -> Optional[str]:
         """Send a private message (platform-native format); returns the message_id."""
         ...
+
+    async def send_text_delivery(
+        self,
+        *,
+        chat_type: Literal["dm", "group"],
+        chat_id: str,
+        text: str,
+        reply_to_message_id: str = "",
+    ) -> Optional[str]:
+        """Send one plain-text reply for a durable outbox and return its message id.
+
+        Raises :class:`OutboundNotSentError` only when the message provably was not
+        accepted. Any other failure (timeout, 5xx, ambiguous response) propagates
+        as-is so the caller keeps the delivery fenced instead of replaying it.
+        Platforms override this to tune plain-text delivery (no markup expansion,
+        error classification); the default sends one reply and one text segment.
+        """
+        segments: list[dict[str, Any]] = []
+        if reply_to_message_id:
+            segments.append({"type": "reply", "data": {"id": reply_to_message_id}})
+        segments.append({"type": "text", "data": {"text": text}})
+        if chat_type == "group":
+            return await self.send_group_message_segments(chat_id, segments)
+        if chat_type == "dm":
+            return await self.send_private_message_segments(chat_id, segments)
+        raise OutboundNotSentError("unsupported_chat_type", diagnostic="ValueError")
 
     @abstractmethod
     async def send_group_poke(self, group_id: str, user_id: str) -> bool:
@@ -395,3 +440,23 @@ class ChatConnector(Protocol):
         self, group_id: str, ark_obj: dict[str, Any]
     ) -> bool: ...
     def set_inbound_sink(self, sink: Any | None, *, include_notices: bool = False) -> None: ...
+
+
+@runtime_checkable
+class TextDeliveryTransport(Protocol):
+    """The narrow surface a durable text sender needs from any connection.
+
+    Kept apart from :class:`ChatConnector` on purpose: that Protocol's member set
+    is pinned by external plugins, while an outbox sender only needs these two.
+    """
+
+    def is_connected(self) -> bool: ...
+
+    async def send_text_delivery(
+        self,
+        *,
+        chat_type: Literal["dm", "group"],
+        chat_id: str,
+        text: str,
+        reply_to_message_id: str = "",
+    ) -> Optional[str]: ...

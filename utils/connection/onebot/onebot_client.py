@@ -48,13 +48,13 @@ import json
 import re
 import secrets
 import time
-from typing import Any, Dict, Optional
+from typing import Any, Dict, Literal, Optional
 from urllib.parse import parse_qs, quote, urlencode, urlparse, urlunparse
 
 import websockets
 from websockets.exceptions import ConnectionClosed
 
-from ..base import ConnectionBase
+from ..base import ConnectionBase, OutboundNotSentError
 from .napcat_actions import NapCatActionsMixin
 
 _LEADING_NUMBER_RE = re.compile(r"\s*(\d+(?:\.\d+)?)")
@@ -1189,6 +1189,30 @@ class OneBotClient(NapCatActionsMixin, ConnectionBase):
             self._pending_actions.pop(echo, None)
         if self.logger:
             self.logger.debug(f"Sent segmented group message to {group_id}")
+
+    async def send_text_delivery(
+        self,
+        *,
+        chat_type: Literal["dm", "group"],
+        chat_id: str,
+        text: str,
+        reply_to_message_id: str = "",
+    ) -> Optional[str]:
+        """Send one plain-text reply over OneBot v11 for a durable outbox.
+
+        A disconnected client or an unknown chat type is reported as definitely
+        not sent; a timeout or any other failure stays ambiguous.
+        """
+        if chat_type not in ("group", "dm"):
+            raise OutboundNotSentError("unsupported_chat_type", diagnostic="ValueError")
+        if not self._main_client:
+            raise OutboundNotSentError("not_connected", diagnostic="ConnectionError")
+        return await super().send_text_delivery(
+            chat_type=chat_type,
+            chat_id=chat_id,
+            text=text,
+            reply_to_message_id=reply_to_message_id,
+        )
 
     async def send_group_poke(self, group_id: str, user_id: str) -> bool:
         """Send a group poke via the NapCat ``send_poke`` extension action (not in v11).

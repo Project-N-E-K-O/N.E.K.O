@@ -1,42 +1,80 @@
-"""QQ text delivery only: durable outbox fencing, bounded ACK and no blind replay.
+"""Platform-neutral text delivery from the channel outbox: durable fence, bounded ACK, no blind replay.
 
-Connection/login and ingress are owned by the caller. This component never
-selects a persona, grants identity, or interprets inbound content.
+Connection/login and ingress are owned by the caller, and so is the transport:
+anything that satisfies ``utils.connection.base.TextDeliveryTransport`` can be
+driven here. This component never selects a persona, grants identity, or
+interprets inbound content, and it knows nothing about a specific platform.
 """
 from __future__ import annotations
 
 import asyncio
 import logging
+import re
 import sqlite3
 from typing import Any, Callable
 
-PLUGIN_ID = "@host:qq_official"
+from utils.connection.base import OutboundNotSentError, TextDeliveryTransport
+
 logger = logging.getLogger(__name__)
 
-class QQTextDelivery:
-    def __init__(self, bridge: Any, *, enabled: Callable[[], bool] | None = None):
+_SAFE_DIAGNOSTIC_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_.-]{0,63}")
+
+
+def _safe_diagnostic(exc: BaseException) -> str:
+    """Return a short label for a send failure that never carries message bodies or URLs."""
+    label = type(exc).__name__
+    if isinstance(exc, OutboundNotSentError):
+        raw = str(getattr(exc, "diagnostic", "") or "")
+        if _SAFE_DIAGNOSTIC_RE.fullmatch(raw):
+            label = raw
+    code = getattr(exc, "err_code", None)
+    if type(code) is int:
+        label += f":{code}"
+    return label
+
+
+class OutboxTextDelivery:
+    """Deliver queued outbox text for one bound plugin id through a text transport."""
+
+    def __init__(
+        self,
+        bridge: Any,
+        *,
+        plugin_id: str,
+        enabled: Callable[[], bool] | None = None,
+        poll_interval: float = 0.5,
+        send_timeout: float = 30.0,
+    ) -> None:
+        clean_plugin = str(plugin_id or "").strip()
+        if not clean_plugin:
+            raise ValueError("plugin_id is required")
         self.bridge = bridge
+        self.plugin_id = clean_plugin
         self.enabled = enabled or (lambda: True)
+        self.poll_interval = max(0.05, float(poll_interval))
+        self.send_timeout = max(0.1, float(send_timeout))
         self.sent = 0
         self.last_delivery = ""
 
-    async def _deliver(self, connection: Any) -> None:
+    async def deliver(self, transport: TextDeliveryTransport) -> None:
+        """Poll the outbox forever while the transport is connected."""
         while True:
             if not self.enabled():
                 raise RuntimeError("nekopower_disabled")
-            if connection.is_connected():
-                result = await self._bridge_retry(self.bridge.pull_outbound, PLUGIN_ID, {"limit": 1})
+            if transport.is_connected():
+                result = await self._bridge_retry(self.bridge.pull_outbound, self.plugin_id, {"limit": 1})
                 for item in result.get("items", []):
                     if not self.enabled():
                         raise RuntimeError("nekopower_disabled")
-                    await self._send_item(connection, item)
-            await asyncio.sleep(0.5)
+                    await self.send_item(transport, item)
+            await asyncio.sleep(self.poll_interval)
 
-    async def _send_item(self, connection: Any, item: dict) -> None:
-        # Commit the no-replay fence *before* QQ can receive anything. Ledger
+    async def send_item(self, transport: TextDeliveryTransport, item: dict) -> None:
+        """Fence, send and acknowledge one leased outbox item."""
+        # Commit the no-replay fence *before* the platform can receive anything. Ledger
         # retries are safe here; after this point a lost ACK never enables resend.
         try:
-            begun = await self._bridge_retry(self.bridge.begin_outbound_delivery, PLUGIN_ID, item)
+            begun = await self._bridge_retry(self.bridge.begin_outbound_delivery, self.plugin_id, item)
             if not begun.get("ok"):
                 return
             if asyncio.current_task().cancelling():
@@ -50,15 +88,18 @@ class QQTextDelivery:
             # its successful result never reached this worker.
             await self._ack_item(item, stopping=True, operation=self.bridge.release_outbound_delivery)
             raise
-        segments = [{"type": "reply", "data": {"id": item["reply_to_message_id"]}},
-                    {"type": "text", "data": {"text": item["text"]}}]
         ack = {"outbox_id": item["outbox_id"], "attempt_token": item["attempt_token"],
                "status": "unknown_delivery"}
         try:
-            sender = (connection.send_group_message_segments if item["chat_type"] == "group"
-                      else connection.send_private_message_segments)
-            message_id = await asyncio.wait_for(sender(item["external_chat_id"], segments, raise_errors=True, expand_cq=False,
-                **({"markdown": False} if item["chat_type"] == "group" else {})), timeout=30)
+            message_id = await asyncio.wait_for(
+                transport.send_text_delivery(
+                    chat_type=item["chat_type"],
+                    chat_id=item["external_chat_id"],
+                    text=item["text"],
+                    reply_to_message_id=str(item.get("reply_to_message_id") or ""),
+                ),
+                timeout=self.send_timeout,
+            )
             if message_id:
                 ack.update(status="delivered", external_msg_id=str(message_id))
                 self.sent += 1
@@ -66,25 +107,19 @@ class QQTextDelivery:
             else:
                 self.last_delivery = "missing_message_id"
         except asyncio.CancelledError:
-            # A cancelled in-flight send may have reached QQ. Mark uncertain rather
-            # than blindly replaying it after a process restart.
+            # A cancelled in-flight send may have reached the platform. Mark uncertain
+            # rather than blindly replaying it after a process restart.
             await self._ack_item(ack, stopping=True)
             raise
+        except OutboundNotSentError as exc:
+            # Only a send that provably was not accepted may be retried.
+            ack["status"] = "failed"
+            self.last_delivery = _safe_diagnostic(exc)
+            logger.warning("Outbox delivery %s failed (%s)", self.plugin_id, self.last_delivery)
         except Exception as exc:
-            # Never display exception bodies/URLs; QQ API codes are safe numbers.
-            from utils.connection.qq.open_platform import QQOpenPlatformAPIError, QQMessageNotSent
-            # A business code alone does not prove rejection: a 2xx response
-            # can mean acceptance pending moderation. Keep such sends fenced.
-            if isinstance(exc, QQMessageNotSent) or (
-                isinstance(exc, QQOpenPlatformAPIError)
-                and (exc.request_not_sent or 400 <= exc.http_status < 500)
-            ):
-                ack["status"] = "failed"
-            code = getattr(exc, "err_code", None)
-            self.last_delivery = type(exc).__name__
-            if type(code) is int:
-                self.last_delivery += f":{code}"
-            logger.warning("Built-in QQ delivery %s (%s)", ack["status"], self.last_delivery)
+            # Never display exception bodies/URLs; keep the send fenced as uncertain.
+            self.last_delivery = _safe_diagnostic(exc)
+            logger.warning("Outbox delivery %s uncertain (%s)", self.plugin_id, self.last_delivery)
         # wait_for may return its completed child's ID while swallowing this
         # worker's cancellation. Preserve confirmed delivery, but do not resume
         # polling or leave stop() waiting on an unbounded ACK retry.
@@ -105,13 +140,13 @@ class QQTextDelivery:
                 if not self.enabled():
                     if stop_when_disabled:
                         raise
-                    # ACK-only grace, also bounded when invoked without _run.
+                    # ACK-only grace, also bounded when invoked without a polling loop.
                     now = asyncio.get_running_loop().time()
                     if disabled_deadline is None:
                         disabled_deadline = now + 2.0
                     if now >= disabled_deadline:
                         raise
-                # Retry ledger work only; never repeat the QQ send.
+                # Retry ledger work only; never repeat the platform send.
                 pause = delay if disabled_deadline is None else min(
                     delay, max(0.0, disabled_deadline - asyncio.get_running_loop().time()))
                 await asyncio.sleep(pause)
@@ -122,7 +157,8 @@ class QQTextDelivery:
     async def _ack_item(self, ack: dict, *, stopping: bool = False, operation=None) -> None:
         # Join the ACK even when stop cancels this worker. A detached shielded
         # task could otherwise race binding retirement or database shutdown.
-        task = asyncio.create_task(self._bridge_retry(operation or self.bridge.ack_outbound, PLUGIN_ID, ack, stop_when_disabled=False))
+        task = asyncio.create_task(self._bridge_retry(
+            operation or self.bridge.ack_outbound, self.plugin_id, ack, stop_when_disabled=False))
         try:
             if stopping:
                 try:
@@ -130,12 +166,12 @@ class QQTextDelivery:
                 except Exception:
                     task.cancel()
                     await asyncio.gather(task, return_exceptions=True)
-                    logger.warning("Built-in QQ final ACK unavailable during stop")
+                    logger.warning("Outbox final ACK unavailable during stop (%s)", self.plugin_id)
             else:
                 await asyncio.shield(task)
         except asyncio.CancelledError:
             try:
                 await asyncio.wait_for(task, timeout=2.0)
             except Exception:
-                logger.warning("Built-in QQ final ACK unavailable during stop")
+                logger.warning("Outbox final ACK unavailable during stop (%s)", self.plugin_id)
             raise

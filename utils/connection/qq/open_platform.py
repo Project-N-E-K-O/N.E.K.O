@@ -9,13 +9,13 @@ import json
 import os
 import time
 from collections import deque
-from typing import Any, Optional
+from typing import Any, Literal, Optional
 
 import re as _re
 import httpx
 import websockets
 
-from ..base import ConnectionBase
+from ..base import ConnectionBase, OutboundNotSentError
 from .open_platform_media import (
     QQOpenPlatformMediaMixin, _BASE64_PREFIX, _base64_decoded_size, _brief,
     _decode_base64_source, _digests, _local_path)
@@ -95,8 +95,11 @@ class QQOpenPlatformAPIError(RuntimeError):
         )
 
 
-class QQMessageNotSent(RuntimeError):
+class QQMessageNotSent(OutboundNotSentError):
     """Failure before the message request: safe for a durable sender to retry."""
+
+    def __init__(self, reason: str = "", *, err_code: int | None = None) -> None:
+        super().__init__(reason, diagnostic=type(self).__name__, err_code=err_code)
 
 
 class QQOpenPlatformUnsupportedError(RuntimeError):
@@ -2038,6 +2041,44 @@ class QQOpenPlatformConnection(QQOpenPlatformMediaMixin, ConnectionBase):
             if self.logger:
                 self.logger.warning(f"[QQOpenPlatform] 发送私聊失败: {e}")
             return None
+
+    async def send_text_delivery(
+        self,
+        *,
+        chat_type: Literal["dm", "group"],
+        chat_id: str,
+        text: str,
+        reply_to_message_id: str = "",
+    ) -> Optional[str]:
+        """Send one plain-text reply for a durable outbox.
+
+        Literal text only: CQ codes are not expanded and group replies skip the
+        Markdown auto-detection, so the stored reply is sent as written. Only a
+        send that provably was not accepted (token unavailable, an explicit 4xx, or
+        a token rejection repeated after a refresh) raises ``OutboundNotSentError``.
+        A timeout, a 3xx/5xx, or a 2xx carrying a business code (for example a
+        moderation hold) propagates unchanged and must be treated as uncertain.
+        """
+        segments: list[dict[str, Any]] = []
+        if reply_to_message_id:
+            segments.append({"type": "reply", "data": {"id": reply_to_message_id}})
+        segments.append({"type": "text", "data": {"text": text}})
+        try:
+            if chat_type == "group":
+                return await self.send_group_message_segments(
+                    chat_id, segments, raise_errors=True, expand_cq=False, markdown=False,
+                )
+            if chat_type == "dm":
+                return await self.send_private_message_segments(
+                    chat_id, segments, raise_errors=True, expand_cq=False,
+                )
+        except QQOpenPlatformAPIError as exc:
+            if exc.request_not_sent or 400 <= exc.http_status < 500:
+                raise OutboundNotSentError(
+                    type(exc).__name__, diagnostic=type(exc).__name__, err_code=exc.err_code,
+                ) from exc
+            raise
+        raise OutboundNotSentError("unsupported_chat_type", diagnostic="ValueError")
 
     async def send_group_poke(self, group_id: str, user_id: str, **_: Any) -> bool:
         # base.py:111 pins this entry point to `-> bool` and the reply path does not guard
