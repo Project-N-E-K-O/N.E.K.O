@@ -15,13 +15,24 @@ const WS_SOURCE = fs.readFileSync(WS_PATH, 'utf8');
 const TOAST_SOURCE = fs.readFileSync(TOAST_PATH, 'utf8');
 const EN_LOCALE = JSON.parse(fs.readFileSync(EN_LOCALE_PATH, 'utf8'));
 
-function extractStatusDispatchSlice() {
+function lookupLocaleKey(obj, key) {
+    return String(key).split('.').reduce(
+        (acc, part) => (acc && Object.prototype.hasOwnProperty.call(acc, part) ? acc[part] : undefined),
+        obj,
+    );
+}
+
+function extractStatusDispatchSlices() {
+    const asrStart = WS_SOURCE.indexOf("if (statusCode === 'ASR_AUDIO_PREPROCESSING_FAILED')");
+    const asrEnd = WS_SOURCE.indexOf("if (statusCode && statusCode.indexOf('ASR_INDEPENDENT_') === 0)", asrStart);
+    assert.ok(asrStart > 0 && asrEnd > asrStart, 'ASR_AUDIO_PREPROCESSING_FAILED slice found in app-websocket.js');
+
     const startMarker = 'var criticalErrorCodes = [';
     const endMarker = "if (statusCode === 'CHARACTER_DISCONNECTED')";
     const start = WS_SOURCE.indexOf(startMarker);
     const end = WS_SOURCE.indexOf(endMarker, start);
     assert.ok(start > 0 && end > start, 'status toast dispatch slice found in app-websocket.js');
-    return WS_SOURCE.slice(start, end);
+    return `${WS_SOURCE.slice(asrStart, asrEnd)}\n${WS_SOURCE.slice(start, end)}`;
 }
 
 function makeFakeElement(id) {
@@ -106,12 +117,13 @@ function loadRealShowStatusToast() {
 }
 
 function makeStatusDispatcher(overrides = {}) {
-    const slice = extractStatusDispatchSlice();
+    const slice = extractStatusDispatchSlices();
     const toastCalls = [];
     let hideVoicePreparingCalls = 0;
+    let tearDownBlockedVoiceRouteCalls = 0;
 
     const win = {
-        t: (key) => key,
+        t: (key) => lookupLocaleKey(EN_LOCALE, key) || key,
         translateStatusMessage(raw) {
             const parsed = JSON.parse(raw);
             return (EN_LOCALE.errors && EN_LOCALE.errors[parsed.code]) || `translated:${parsed.code}`;
@@ -132,6 +144,9 @@ function makeStatusDispatcher(overrides = {}) {
         S,
         console: { log() {}, warn() {}, error() {} },
         Date,
+        tearDownBlockedVoiceRoute() {
+            tearDownBlockedVoiceRouteCalls += 1;
+        },
         clearPendingRollbackForRequest() {},
         clearPendingPartialPolicyStatus() {},
         appendAssistantStatusMessage() {},
@@ -158,6 +173,9 @@ function makeStatusDispatcher(overrides = {}) {
         toastCalls,
         get hideVoicePreparingCalls() {
             return hideVoicePreparingCalls;
+        },
+        get tearDownBlockedVoiceRouteCalls() {
+            return tearDownBlockedVoiceRouteCalls;
         },
     };
 }
@@ -201,9 +219,12 @@ test('active summary alert does not block foreground ASR_AUDIO_PREPROCESSING_FAI
     assert.equal(realToast.textEl.textContent, EN_LOCALE.errors.MEMORY_SUMMARY_CONFIG_ERROR);
     assert.equal(realToast.state._statusToastPriority, 0);
 
-    // Foreground voice-stop notification (priority 0) must replace the summary alert rather than being dropped.
+    // Real ASR_AUDIO_PREPROCESSING_FAILED branch (tears down blocked voice route and shows
+    // priority-0 5000ms toast) must replace the active summary alert rather than being dropped.
     harness.dispatch('ASR_AUDIO_PREPROCESSING_FAILED', {});
-    assert.equal(realToast.textEl.textContent, 'translated:ASR_AUDIO_PREPROCESSING_FAILED');
+    assert.equal(harness.tearDownBlockedVoiceRouteCalls, 1);
+    assert.equal(realToast.textEl.textContent, EN_LOCALE.microphone.audioPreprocessingFailed);
+    assert.equal(harness.toastCalls[1].duration, 5000);
     assert.equal(harness.hideVoicePreparingCalls, 0);
 
     // Sanity check: real critical errors still hide the voice preparing toast and take priority 100.

@@ -148,6 +148,10 @@ def _history(prefix: str, count: int = 6):
             alerts.REASON_RATE_LIMIT_OR_NETWORK,
         ),
         (
+            _StatusError("missing model backend overloaded", status_code=503),
+            alerts.REASON_RATE_LIMIT_OR_NETWORK,
+        ),
+        (
             _StatusError("model_not_found in upstream cache", status_code=500),
             alerts.REASON_RATE_LIMIT_OR_NETWORK,
         ),
@@ -186,6 +190,7 @@ def test_config_signature_changes_when_api_protocol_changes():
         (httpx.ReadTimeout("request timed out"), alerts.REASON_RATE_LIMIT_OR_NETWORK, 3),
         (_StatusError("Too many requests", status_code=429), alerts.REASON_RATE_LIMIT_OR_NETWORK, 3),
         (_StatusError("billing service temporarily unavailable", status_code=503), alerts.REASON_RATE_LIMIT_OR_NETWORK, 3),
+        (_StatusError("missing model backend overloaded", status_code=503), alerts.REASON_RATE_LIMIT_OR_NETWORK, 3),
     ],
 )
 async def test_compress_history_classifies_llm_errors_and_keeps_3arg_compat(
@@ -905,6 +910,44 @@ async def test_merged_mode_notice_sink_broadcasts_and_falls_back_to_prominent_no
 
 @pytest.mark.unit
 @pytest.mark.asyncio
+async def test_immediate_recovery_drops_scheduled_recoverable_broadcast_but_keeps_hard_cap_trim():
+    from app.main_server import _register_memory_summary_alert_notice
+    from main_logic.core import notices
+
+    _, cur = notices.peek_prominent_notices()
+    if cur:
+        notices.drain_prominent_notices(cur)
+
+    async def _send_offline(_message: str) -> bool:
+        return False
+
+    role_state_offline = {
+        "Lan": SimpleNamespace(session_manager=SimpleNamespace(send_status=_send_offline)),
+    }
+    _register_memory_summary_alert_notice(role_state_offline)
+
+    # Trigger both a recoverable config error AND a historical hard-cap trim,
+    # then recover IMMEDIATELY before the scheduled async broadcast tasks run.
+    alerts.record_summary_failure(
+        "Lan", alerts.REASON_AUTH_OR_QUOTA, config_signature="sig-ep", current_config_signature="sig-ep",
+    )
+    alerts.record_hard_cap_trimmed("Lan", dropped_count=2, config_signature="sig-ep")
+    alerts.record_summary_success(config_signature="sig-ep", current_config_signature="sig-ep")
+
+    # Flush all scheduled tasks now.
+    await asyncio.sleep(0)
+    await asyncio.sleep(0)
+
+    pending, cursor = notices.peek_prominent_notices()
+    codes = [item["code"] for item in pending]
+    assert f"errors.{alerts.ALERT_CONFIG_ERROR}" not in codes
+    assert f"errors.{alerts.ALERT_FAILED_REPEATEDLY}" not in codes
+    assert codes == [f"errors.{alerts.ALERT_HARD_CAP_TRIMMED}"]
+    notices.drain_prominent_notices(cursor)
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
 async def test_settlement_response_includes_summary_alert_only_in_split_process_mode():
     from app import memory_server
 
@@ -1179,6 +1222,88 @@ async def test_cross_server_offline_ws_falls_back_to_prominent_notice_and_does_n
             await task
 
     assert enqueue_attempts == 2
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+async def test_cross_server_awaits_async_status_cb_and_retries_when_ws_and_fallback_both_fail(monkeypatch):
+    from main_logic import cross_server
+    from main_logic.core import notices
+
+    _, cur = notices.peek_prominent_notices()
+    if cur:
+        notices.drain_prominent_notices(cur)
+
+    alert_resp = (
+        True,
+        "",
+        {
+            "status": "settled",
+            "summary_alerts": [
+                {
+                    "instance_id": "inst-async",
+                    "seq": 1,
+                    "code": alerts.ALERT_CONFIG_ERROR,
+                    "details": {"reason": "auth_or_quota"},
+                }
+            ],
+        },
+    )
+    responses = [alert_resp, alert_resp, alert_resp]
+
+    ws_send_attempts = 0
+    enqueue_attempts = 0
+    real_enqueue = notices.enqueue_prominent_notice
+
+    def _flaky_enqueue(item):
+        nonlocal enqueue_attempts
+        enqueue_attempts += 1
+        if enqueue_attempts == 1:
+            raise RuntimeError("transient fallback enqueue failure")
+        real_enqueue(item)
+
+    def _async_failing_status_cb(_msg: str) -> asyncio.Task[bool]:
+        async def _deliver() -> bool:
+            nonlocal ws_send_attempts
+            ws_send_attempts += 1
+            await asyncio.sleep(0)
+            return False
+
+        return asyncio.create_task(_deliver())
+
+    monkeypatch.setattr(notices, "enqueue_prominent_notice", _flaky_enqueue)
+    monkeypatch.setattr(cross_server, "_post_memory_server", AsyncMock(side_effect=lambda *a, **kw: responses.pop(0)))
+    monkeypatch.setattr(cross_server, "_publish_turn_check_with_fallback", AsyncMock(return_value=True))
+
+    queue: asyncio.Queue = asyncio.Queue()
+    task = asyncio.create_task(
+        cross_server.run_sync_connector(
+            queue,
+            "Lan",
+            config={"bullet": False},
+            status_callback=_async_failing_status_cb,
+        )
+    )
+    try:
+        # 1: async ws fails + fallback enqueue raises -> watermark must NOT advance.
+        # 2: async ws fails + fallback enqueue succeeds -> notice queued, watermark advances to 1.
+        # 3: same seq=1 -> deduplicated (no 3rd ws attempt or 2nd notice).
+        for _ in range(3):
+            queue.put_nowait({"type": "system", "data": "renew session"})
+        done = asyncio.get_running_loop().create_future()
+        queue.put_nowait({"type": "system", "data": "memory flush", "_memory_flush_done": done})
+        await asyncio.wait_for(done, timeout=2.0)
+    finally:
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+
+    assert ws_send_attempts == 2
+    assert enqueue_attempts == 2
+    pending, cur2 = notices.peek_prominent_notices()
+    assert len(pending) == 1
+    assert pending[0]["code"] == f"errors.{alerts.ALERT_CONFIG_ERROR}"
+    notices.drain_prominent_notices(cur2)
 
 
 # ---------------------------------------------------------------------------

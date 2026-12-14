@@ -43,6 +43,7 @@ import contextlib
 import contextvars
 from dataclasses import dataclass, field
 import hashlib
+import inspect
 import json
 import logging
 import threading
@@ -387,13 +388,14 @@ def classify_summary_exception(exc: BaseException) -> str:
     if status in (401, 402, 403) or cls_name in _AUTH_CLASS_NAMES:
         return REASON_AUTH_OR_QUOTA
 
-    if any(fragment in text for fragment in _MISSING_CONFIG_FRAGMENTS):
-        return REASON_MODEL_OR_ENDPOINT
-
-    # Explicit HTTP 5xx responses (e.g. 503 "billing service temporarily unavailable")
-    # must retain transient retryable semantics instead of matching broad billing/model text.
+    # Explicit HTTP 5xx responses (e.g. 503 "billing service temporarily unavailable"
+    # or 503 "missing model") must retain transient retryable semantics instead of
+    # matching broad missing-config/billing/model substrings.
     if status is not None and 500 <= status < 600:
         return REASON_RATE_LIMIT_OR_NETWORK
+
+    if any(fragment in text for fragment in _MISSING_CONFIG_FRAGMENTS):
+        return REASON_MODEL_OR_ENDPOINT
 
     # Check quota/billing/auth fragments before HTTP 429 because some providers
     # (notably OpenAI and DashScope) report quota/billing exhaustion using status 429 or 400.
@@ -497,6 +499,7 @@ class _SummaryAlertState:
     alert_cooldown_seconds: float = DEFAULT_ALERT_COOLDOWN_SECONDS
     last_alert_monotonic: dict[tuple[str, str], float] = field(default_factory=dict)
     alert_seq: int = 0
+    clear_epoch: int = 0
     instance_id: str = field(default_factory=lambda: _PROCESS_INSTANCE_ID)
     active_alert: Optional[dict[str, Any]] = None
     split_process_alerts: deque[dict[str, Any]] = field(
@@ -525,6 +528,7 @@ def _copy_alert(alert: dict[str, Any]) -> dict[str, Any]:
 
 
 def _clear_failure_state_locked(*, keep_historical_trims: bool = True) -> Optional[Callable[[], Any]]:
+    _state.clear_epoch += 1
     _state.consecutive_failures = 0
     _state.reason = None
     _state.last_error_at = None
@@ -586,11 +590,19 @@ def has_notice_sink() -> bool:
         return _state.notice_sink is not None
 
 
-def _schedule_sink_result(result: Any, *, label: str) -> None:
+def get_clear_epoch() -> int:
+    """Return the monotonic epoch incremented whenever failure state is cleared."""
+    with _lock:
+        return _state.clear_epoch
+
+
+def _schedule_sink_result(
+    result: Any, *, label: str, loop: Optional[asyncio.AbstractEventLoop] = None,
+) -> None:
     if result is not None and hasattr(result, "__await__"):
         try:
-            loop = asyncio.get_running_loop()
-            task = asyncio.ensure_future(result, loop=loop)
+            target_loop = asyncio.get_running_loop() if loop is None else loop
+            task = asyncio.ensure_future(result, loop=target_loop)
         except RuntimeError:
             close = getattr(result, "close", None)
             if callable(close):
@@ -609,21 +621,60 @@ def _schedule_sink_result(result: Any, *, label: str) -> None:
         task.add_done_callback(_done)
 
 
-def _dispatch_to_notice_sink(alert: dict[str, Any]) -> None:
+def _dispatch_to_notice_sink(
+    alert: dict[str, Any], *, scheduled_epoch: Optional[int] = None,
+) -> None:
     with _lock:
         sink = _state.notice_sink
+        epoch = _state.clear_epoch if scheduled_epoch is None else scheduled_epoch
     if sink is None:
+        return
+    is_recoverable = alert["code"] in RECOVERABLE_ALERT_CODES
+    if is_recoverable and get_clear_epoch() != epoch:
         return
     message = json.dumps(
         {"code": alert["code"], "details": alert.get("details") or {}},
         ensure_ascii=False,
     )
+    if inspect.iscoroutinefunction(sink):
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            return
+
+        async def _guarded_deliver() -> None:
+            if is_recoverable and get_clear_epoch() != epoch:
+                return
+            await sink(message)
+
+        _schedule_sink_result(_guarded_deliver(), label="memory summary alert", loop=loop)
+        return
     try:
         result = sink(message)
     except Exception as exc:  # noqa: BLE001 - alert delivery must never break summary flow
         logger.debug("memory summary alert notice sink failed: %s", exc)
         return
-    _schedule_sink_result(result, label="memory summary alert")
+    if result is not None and hasattr(result, "__await__"):
+        if is_recoverable:
+            try:
+                loop = asyncio.get_running_loop()
+            except RuntimeError:
+                close = getattr(result, "close", None)
+                if callable(close):
+                    close()
+                return
+
+            async def _guarded_await() -> None:
+                if get_clear_epoch() != epoch:
+                    close = getattr(result, "close", None)
+                    if callable(close):
+                        close()
+                    return
+                await result
+
+            _schedule_sink_result(_guarded_await(), label="memory summary alert", loop=loop)
+        else:
+            _schedule_sink_result(result, label="memory summary alert")
 
 
 def _invoke_clear_notice_sink(clear_cb: Optional[Callable[[], Any]]) -> None:
@@ -713,6 +764,7 @@ def record_summary_failure(
     emit_payload: Optional[dict[str, Any]] = None
     clear_cb: Optional[Callable[[], Any]] = None
     reconciled_changed = False
+    scheduled_epoch = 0
 
     with _lock:
         if cur_sig:
@@ -737,11 +789,12 @@ def record_summary_failure(
                 now_iso=now_iso,
                 now_monotonic=now_monotonic,
             )
+        scheduled_epoch = _state.clear_epoch
 
     if reconciled_changed:
         _invoke_clear_notice_sink(clear_cb)
     if emit_payload is not None:
-        _dispatch_to_notice_sink(emit_payload)
+        _dispatch_to_notice_sink(emit_payload, scheduled_epoch=scheduled_epoch)
     return emit_payload
 
 
@@ -920,6 +973,7 @@ def _reset_for_tests(
         _state.config_signature = ""
         _state.alert_cooldown_seconds = float(cooldown_seconds)
         _state.alert_seq = 0
+        _state.clear_epoch = 0
         _state.notice_sink = None
         _state.clear_notice_sink = None
         if instance_id is not None:

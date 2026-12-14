@@ -1464,7 +1464,7 @@ async def run_sync_connector(
     last_seen_summary_alert_seq: dict[str, int] = {}
     enqueued_recoverable_summary_notice = False
 
-    def _forward_summary_alert(result: object) -> None:
+    async def _forward_summary_alert(result: object) -> None:
         nonlocal enqueued_recoverable_summary_notice
         if not isinstance(result, dict):
             return
@@ -1519,8 +1519,12 @@ async def run_sync_connector(
             if status_callback:
                 try:
                     cb_result = status_callback(payload_str)
-                    # A callback returning explicit False signals a disconnected socket / no-op.
+                    if inspect.isawaitable(cb_result):
+                        cb_result = await cb_result
+                    # A callback returning explicit False signals a disconnected socket / failed send.
                     delivered = cb_result is not False
+                except asyncio.CancelledError:
+                    raise
                 except Exception:
                     delivered = False
 
@@ -1622,7 +1626,7 @@ async def run_sync_connector(
             # follow admission. A second append would duplicate the turn.
             deferred_writes.popleft()
             if ok:
-                _forward_summary_alert(result)
+                await _forward_summary_alert(result)
             else:
                 logger.warning(f"[{lanlan_name}] 记忆结算重试失败 ({endpoint}): {detail}")
                 if on_failure:
@@ -1660,7 +1664,7 @@ async def run_sync_connector(
             else:
                 if ok or result.get("error_code") not in _MEMORY_PRE_ADMISSION_CODES:
                     if ok:
-                        _forward_summary_alert(result)
+                        await _forward_summary_alert(result)
                     return ok, detail, result
         # An empty /settle still carries the session's language and summary check.
         deferred_writes.append(_DeferredMemoryWrite(endpoint, payload, options, on_failure))

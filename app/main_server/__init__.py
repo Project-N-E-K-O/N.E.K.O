@@ -2087,11 +2087,14 @@ def _register_memory_summary_alert_notice(role_state) -> None:
     )
     from utils.memory_summary_alerts import (
         ALERT_FALLBACK_MESSAGES,
+        RECOVERABLE_ALERT_CODES,
         RECOVERABLE_PROMINENT_NOTICE_CODES,
+        get_clear_epoch,
         register_notice_sink,
     )
 
     async def _broadcast(message: str) -> bool:
+        epoch_at_start = get_clear_epoch()
         delivered = False
         for rs in list(role_state.values()):
             manager = getattr(rs, "session_manager", None)
@@ -2111,6 +2114,10 @@ def _register_memory_summary_alert_notice(role_state) -> None:
             raw_details = parsed.get("details") if isinstance(parsed, dict) else None
             details = dict(raw_details) if isinstance(raw_details, dict) else {}
             if code:
+                # Drop recoverable failure alerts if recovery/config change happened mid-broadcast;
+                # preserve historical hard-cap trim notices unconditionally.
+                if code in RECOVERABLE_ALERT_CODES and get_clear_epoch() != epoch_at_start:
+                    return False
                 enqueue_prominent_notice({
                     "code": f"errors.{code}",
                     "message": ALERT_FALLBACK_MESSAGES.get(code, ""),

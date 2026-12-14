@@ -2801,7 +2801,7 @@ async def _init_character_resources(
             _char_name = k
 
             def _make_status_cb(char_name):
-                def _cb(msg) -> bool:
+                def _cb(msg) -> "bool | asyncio.Task[bool]":
                     mgr = _get_session_manager(char_name)
                     if not mgr:
                         return False
@@ -2815,51 +2815,33 @@ async def _init_character_resources(
 
                         data = _json.dumps({"type": "status", "message": msg})
 
-                        # cross_server now uses our main loop, and callbacks
-                        # are invoked synchronously from that loop: create_task is sufficient;
-                        # run_coroutine_threadsafe is no longer needed.
-                        # done_callback consumes task exceptions so websocket disconnects do not cause
-                        # asyncio's "Task exception was never retrieved" noise;
-                        # status is a best-effort fallback; dropping one does not affect the main logic.
-                        # For cancelled tasks, task.exception() itself raises CancelledError;
-                        # return early with task.cancelled() first, or the callback itself produces
-                        # another "exception was never retrieved" warning.
-                        def _swallow_status_send_exc(_t):
+                        # cross_server runs on our main loop. Returning the tracked Task[bool]
+                        # lets awaiting callers (summary alert forwarding) observe true delivery
+                        # before advancing dedup watermarks, while non-awaiting legacy callers
+                        # remain fire-and-forget without leaking tasks or unretrieved exceptions.
+                        async def _deliver_status() -> bool:
+                            try:
+                                await ws.send_text(data)
+                                return True
+                            except Exception as exc:
+                                logger.debug(
+                                    "status 回调 ws.send_text 失败（已忽略）: %s", exc
+                                )
+                                return False
+
+                        def _cleanup_status_task(_t):
                             _status_cb_tasks.discard(_t)
                             if _t.cancelled():
                                 return
                             exc = _t.exception()
                             if exc is not None:
-                                logger.debug(
-                                    "status 回调 ws.send_text 失败（已忽略）: %s", exc
-                                )
-                                try:
-                                    parsed = _json.loads(msg) if isinstance(msg, str) else None
-                                    code = (
-                                        str(parsed.get("code") or "").strip()
-                                        if isinstance(parsed, dict)
-                                        else ""
-                                    )
-                                    from utils.memory_summary_alerts import ALERT_FALLBACK_MESSAGES
-
-                                    if code in ALERT_FALLBACK_MESSAGES:
-                                        from main_logic.core.notices import enqueue_prominent_notice
-
-                                        raw_details = parsed.get("details")
-                                        enqueue_prominent_notice({
-                                            "code": f"errors.{code}",
-                                            "message": ALERT_FALLBACK_MESSAGES[code],
-                                            "details": dict(raw_details) if isinstance(raw_details, dict) else {},
-                                        })
-                                except Exception as fallback_exc:
-                                    # Prominent-notice fallback is best-effort and must not fail the ws done callback.
-                                    logger.debug("summary alert offline fallback failed: %s", fallback_exc)
+                                logger.debug("status 回调任务异常（已忽略）: %s", exc)
 
                         try:
-                            _t = asyncio.create_task(ws.send_text(data))
+                            _t = asyncio.create_task(_deliver_status())
                             _status_cb_tasks.add(_t)
-                            _t.add_done_callback(_swallow_status_send_exc)
-                            return True
+                            _t.add_done_callback(_cleanup_status_task)
+                            return _t
                         except RuntimeError:
                             # Edge case: no running loop (theoretically impossible
                             # on the cross_server path, but handled defensively). Fall back to the old
@@ -2867,7 +2849,7 @@ async def _init_character_resources(
                             loop = runtime.server_loop
                             if loop is not None and not loop.is_closed():
                                 asyncio.run_coroutine_threadsafe(
-                                    ws.send_text(data), loop
+                                    _deliver_status(), loop
                                 )
                                 return True
                     return False
