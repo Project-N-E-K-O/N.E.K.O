@@ -83,6 +83,29 @@ describe('powerDeepLink', () => {
     })
   })
 
+  it('validates plugin deep links and blocks console-internal underscore routes', () => {
+    expect(resolvePowerDeepLinkLocation({
+      page: 'plugin',
+      plugin: 'lifekit',
+    })).toEqual({
+      path: '/plugins/lifekit',
+    })
+
+    expect(resolvePowerDeepLinkLocation({
+      page: 'plugin',
+      plugin: 'mcp_adapter',
+    })).toEqual({
+      path: '/plugins/mcp_adapter',
+    })
+
+    // Missing, invalid, path-traversal, or console-internal (_*) IDs fall back to /plugins
+    expect(resolvePowerDeepLinkLocation({ page: 'plugin' })).toEqual({ path: '/plugins' })
+    expect(resolvePowerDeepLinkLocation({ page: 'plugin', plugin: '../etc' })).toEqual({ path: '/plugins' })
+    expect(resolvePowerDeepLinkLocation({ page: 'plugin', plugin: '..' })).toEqual({ path: '/plugins' })
+    expect(resolvePowerDeepLinkLocation({ page: 'plugin', plugin: '_forge' })).toEqual({ path: '/plugins' })
+    expect(resolvePowerDeepLinkLocation({ page: 'plugin', plugin: '_privacy' })).toEqual({ path: '/plugins' })
+  })
+
   it('announces readiness to opener and navigates only on verified opener + origin messages', () => {
     const postMessage = vi.fn()
     const fakeOpener = { closed: false, postMessage } as unknown as Window
