@@ -5,6 +5,7 @@ import pytest
 from services.knowledge.models import decode_pack_bytes
 from services.knowledge.service import KnowledgeService
 from services.knowledge.store import count_pack_chunks
+from tests.knowledge_archive_fixtures import _prepare_export_vectors
 from tests.knowledge_helpers import _stop_automatic_indexer
 from tests.knowledge_fixtures import _finished, _import, _pack, _raw
 
@@ -31,6 +32,10 @@ async def test_changed_fit_cannot_publish_a_different_chunk_count(service, monke
     pack_id = "imp.chunk-plan"
     if installed:
         await _import(service, _pack(pack_id, entries=[{"title": "Old", "content": "Retained original reference."}]))
+        _prepare_export_vectors(service, pack_id)
+        model_id = service.embedder.model_id()
+        vectors = service._store.vectors_for_pack(pack_id, model_id)
+        assert vectors
     previous = service._registry.packs.get(pack_id)
     registry_path = service.root / "registry.json"
     registry_bytes = registry_path.read_bytes() if registry_path.exists() else None
@@ -47,21 +52,19 @@ async def test_changed_fit_cannot_publish_a_different_chunk_count(service, monke
     # changed tokenizer; that must never become an accepted low-count record.
     monkeypatch.setattr(module, "MAX_CHUNKS_PER_PACK", planned)
     replace_pack = service._store.replace_pack
-    written = []
+    attempts = []
 
     def tokenizer_changes_before_write(pack, **kwargs):
         if pack.entries[0].title == "Changing":
             limit[0] = write_limit
-            actual = replace_pack(pack, **kwargs)
-            written.append(actual)
-            return actual
+            attempts.append(count_pack_chunks(pack, fit=fit))
         return replace_pack(pack, **kwargs)
 
     with monkeypatch.context() as faults:
         faults.setattr(service._store, "replace_pack", tokenizer_changes_before_write)
         failed = await _finished(service, await service.import_pack(raw))
 
-    assert len(written) == 1 and written[0] != planned
+    assert len(attempts) == 1 and attempts[0] != planned
     assert failed["state"] == "failed", failed
     assert failed["reason"] == "knowledge_error"
     assert (registry_path.read_bytes() if registry_path.exists() else None) == registry_bytes
@@ -69,10 +72,13 @@ async def test_changed_fit_cannot_publish_a_different_chunk_count(service, monke
     versions = service._store.pack_versions()
     if previous:
         assert versions[pack_id] == previous.pack_sha256
+        # Rebuilding the old pack after a bad commit loses its local vectors.
+        assert service._store.vectors_for_pack(pack_id, model_id) == vectors
         assert (service.root / "packs" / previous.file_name).read_bytes() == original
         assert (await service.import_pack(original)).get("unchanged") is True
     else:
         assert pack_id not in versions
+    assert not service._jobs[failed["job_id"]].committed
 
     # Retry the same frozen input with a stable tokenizer. The commit-gate
     # flag of the failed job cannot make its new retry spuriously active.

@@ -934,30 +934,30 @@ class _KnowledgeJobsMixin:
                     chunk_options["fit"] = fit
                 if job.seed_vectors:
                     chunk_options["seed_vectors"] = job.seed_vectors
-                actual_chunks = self._store.replace_pack(
+                self._store.replace_pack(
                     pack,
                     pack_sha256=sha,
                     disabled_keys=record.disabled_titles,
+                    expected_chunks=chunks,
                     should_cancel=lambda: self._superseded(job) or self._stopping,
                     commit_gate=commit_gate,
                     **chunk_options,
                 )
                 indexed = True
                 self._invalidate_archive_seeds(record.archive_sha256, previous.archive_sha256 if previous else "")
-                # A tokenizer changed during planning must not publish a
-                # registry count that differs from the committed index.
-                if actual_chunks != chunks:
-                    raise _svc.KnowledgeUnavailable("knowledge_error")
                 registry = self._registry.with_pack(record)
                 _svc.save_registry(self.root, registry)
                 job.chunks_total = chunks
-            except BaseException:
+            except BaseException as exc:
                 if indexed:
                     # The registry still describes the old version: put the
                     # index back so a failed import does not change answers.
                     self._restore_index_blocking(pack.pack_id, previous)
                 if previous is None or previous.file_name != record.file_name:
                     final_path.unlink(missing_ok=True)
+                if isinstance(exc, _svc.ChunkPlanMismatch):
+                    # SQLite already rolled back before the commit gate.
+                    raise _svc.KnowledgeUnavailable("knowledge_error") from exc
                 raise
             # Keep every immutable raw revision. A failed cleanup must never
             # turn an already committed import into a failed task.
