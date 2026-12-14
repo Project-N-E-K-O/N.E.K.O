@@ -737,9 +737,12 @@
         if (typeof I.rollbackLastDraft === 'function') I.rollbackLastDraft(requestId);
     }
 
-    function localBubbleMessage(messageId, text, status) {
+    function localBubbleMessage(messageId, text, status, customBlocks) {
         var to = visit.recipient === 'own_cat' ? ownCatName() : peerCatName();
         var author = t('visit.speaker.toArrow', '{{from}} → {{to}}', { from: userName(), to: to });
+        var blocks = (Array.isArray(customBlocks) && customBlocks.length > 0)
+            ? customBlocks.slice()
+            : [{ type: 'text', text: text, plain_text: true }];
         return {
             id: messageId,
             role: 'user',
@@ -747,11 +750,97 @@
             time: typeof window.getCurrentTimeString === 'function' ? window.getCurrentTimeString() : '',
             createdAt: now(),
             avatarLabel: String(userName()).slice(0, 1).toUpperCase(),
-            // 本地气泡同样纯文本（§3.6.6）
-            blocks: [{ type: 'text', text: text, plain_text: true }],
+            // 本地气泡默认纯文本（§3.6.6），贴纸消息携带本地 sticker 块
+            blocks: blocks,
             status: status || 'sending'
         };
     }
+
+    function buildVisitStickerBlocks(items) {
+        if (!Array.isArray(items)) return [];
+        var out = [];
+        for (var i = 0; i < items.length; i += 1) {
+            var item = items[i];
+            if (!item || typeof item.id !== 'string' || !item.id.trim()
+                    || typeof item.url !== 'string' || !item.url.trim()) continue;
+            out.push({
+                type: 'sticker',
+                stickerId: item.id.trim(),
+                url: item.url.trim(),
+                label: typeof item.label === 'string' ? item.label : '',
+                description: typeof item.description === 'string' ? item.description : '',
+                animated: !!item.animated
+            });
+        }
+        return out;
+    }
+
+    function formatVisitStickerLineText(items) {
+        var parts = [];
+        for (var i = 0; i < items.length; i += 1) {
+            var item = items[i];
+            if (!item) continue;
+            var desc = String(item.description || '').trim();
+            var label = String(item.label || '').trim();
+            var piece = desc && label && desc !== label ? (label + '（' + desc + '）') : (desc || label);
+            if (piece) parts.push(piece);
+        }
+        var prefix = t('chat.exportStickerLabel', 'Sticker');
+        if (parts.length === 0) return '[' + prefix + ']';
+        return '[' + prefix + ': ' + parts.join(' / ') + ']';
+    }
+
+    I.upsertVisitStickerBubble = function upsertVisitStickerBubble(detail) {
+        if (!detail || !detail.messageId) return false;
+        var refused = blockReason();
+        if (refused) {
+            toast(refusalToast(refused));
+            return false;
+        }
+        var blocks = buildVisitStickerBlocks(detail.items);
+        if (blocks.length === 0) return false;
+        var host = getHost();
+        if (!host) return false;
+        var messageId = String(detail.messageId);
+        var messages = typeof host.getState === 'function' ? (host.getState().messages || []) : [];
+        var exists = messages.some(function (m) { return m && m.id === messageId; });
+        if (exists && typeof host.updateMessage === 'function') {
+            host.updateMessage(messageId, { blocks: blocks, status: 'sending' });
+            return true;
+        }
+        if (typeof host.appendMessage === 'function') {
+            host.appendMessage(localBubbleMessage(messageId, '', 'sending', blocks));
+            return true;
+        }
+        return false;
+    };
+
+    I.submitVisitStickers = function submitVisitStickers(detail) {
+        var rawItems = detail && Array.isArray(detail.items) ? detail.items : [];
+        var requestId = detail && detail.requestId ? String(detail.requestId) : ('req-' + now());
+        var messageId = detail && detail.messageId ? String(detail.messageId) : ('visit-local-' + requestId);
+        var blocks = buildVisitStickerBlocks(rawItems);
+        if (blocks.length === 0) return false;
+        var refused = blockReason();
+        if (refused) {
+            toast(refusalToast(refused));
+            var hostRefused = getHost();
+            if (hostRefused && typeof hostRefused.removeMessage === 'function') {
+                hostRefused.removeMessage(messageId);
+            }
+            return false;
+        }
+        var send = visitLineSender();
+        if (!send) return false;
+        var lineText = formatVisitStickerLineText(rawItems);
+        return dispatchVisitLine(send, lineText, requestId, 'button', undefined, {
+            messageId: messageId,
+            stickerBlocks: blocks
+        }).then(function (ok) {
+            if (!ok) markNotDelivered(requestId, false);
+            return ok;
+        });
+    };
 
     /**
      * React composer 的提交（handleComposerSubmit 在串门接管输入时转进来）。
@@ -797,17 +886,34 @@
      * 把一句已过阶段检查的亲人句交出去：出本地气泡、记进等回显的列表、按当前收件人发 WS。
      * 返回 Promise<boolean>：false 表示前端自己没发出去（调用方决定怎么收尾）。
      */
-    function dispatchVisitLine(send, text, requestId, submitMethod, expectedLanlanName) {
-        var messageId = 'visit-local-' + requestId;
+    function dispatchVisitLine(send, text, requestId, submitMethod, expectedLanlanName, extra) {
+        extra = extra || {};
+        var messageId = extra.messageId ? String(extra.messageId) : ('visit-local-' + requestId);
+        var stickerBlocks = Array.isArray(extra.stickerBlocks) && extra.stickerBlocks.length > 0 ? extra.stickerBlocks : null;
         var appState = window.appState;
         // 页面还没有普通文本会话：这句会先发开会话请求，串门路由只回 ack、并不起普通会话
         if (appState && appState.isTextSessionActive !== true) visitAckedTextSession = true;
         var host = getHost();
-        if (host && typeof host.appendMessage === 'function') {
-            host.appendMessage(localBubbleMessage(messageId, text.trim(), 'sending'));
+        if (host) {
+            var existingMsgs = typeof host.getState === 'function' ? (host.getState().messages || []) : [];
+            var alreadyExists = existingMsgs.some(function (m) { return m && m.id === messageId; });
+            if (alreadyExists && typeof host.updateMessage === 'function') {
+                host.updateMessage(messageId, {
+                    blocks: stickerBlocks || [{ type: 'text', text: text.trim(), plain_text: true }],
+                    status: 'sending'
+                });
+            } else if (typeof host.appendMessage === 'function') {
+                host.appendMessage(localBubbleMessage(messageId, text.trim(), 'sending', stickerBlocks));
+            }
         }
         submitSeq += 1;
-        pendingLocal.push({ requestId: requestId, messageId: messageId, text: text.trim(), submitSeq: submitSeq });
+        pendingLocal.push({
+            requestId: requestId,
+            messageId: messageId,
+            text: text.trim(),
+            submitSeq: submitSeq,
+            stickerBlocks: stickerBlocks
+        });
         var options = {
             source: 'neko_visit:' + visit.recipient,
             visitId: visit.visitId || '',
@@ -909,7 +1015,7 @@
         }
         settleAudioLine(requestId, 'sent');
         if (host && typeof host.updateMessage === 'function') {
-            var message = localBubbleMessage(entry.messageId, entry.text, 'failed');
+            var message = localBubbleMessage(entry.messageId, entry.text, 'failed', entry.stickerBlocks);
             message.blocks.push({ type: 'status', tone: 'warning', text: t('visit.input.notDelivered', '未送达') });
             host.updateMessage(entry.messageId, { blocks: message.blocks, status: 'failed' });
         }
@@ -1141,6 +1247,8 @@
             author: speakerAuthor(entry.speaker, entry.addressee, entry),
             avatarUrl: entry.speaker && entry.speaker.self !== true && entry.speaker.kind === 'cat' ? peerAvatarUrl : '',
             text: visibleText,
+            blocks: claimed && Array.isArray(claimed.stickerBlocks) && claimed.stickerBlocks.length > 0
+                ? claimed.stickerBlocks : undefined,
             notice: notice,
             replace: !!claimed
         });

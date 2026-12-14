@@ -2522,6 +2522,13 @@
         return false;
     }
 
+    function isAssistantSpeakingForSticker() {
+        if (isAssistantTextResponseInFlight()) return true;
+        if (S.activeAudioSpeechGenerationId) return true;
+        return false;
+    }
+    mod.isAssistantSpeakingForSticker = isAssistantSpeakingForSticker;
+
     // 常驻诊断：切语音卡 15s 时，靠这个快照看清是哪个 in-flight 标志没被清。
     // 只含布尔/时间戳，无对话内容。
     function snapshotInFlightFlags() {
@@ -3613,11 +3620,24 @@
                 return false;
             }
             var text = String(typeof rawText === 'string' ? rawText : '').trim();
+            var stickerItems = Array.isArray(options.stickerItems) ? options.stickerItems : [];
+            var isStickerPayload = stickerItems.length > 0;
             var extraImageDataUrls = normalizeExternalImageDataUrls(options.extraImageDataUrls);
             var hasExtraImages = extraImageDataUrls.length > 0;
-            var ignoreComposerAttachments = options.ignoreComposerAttachments === true;
+            var ignoreComposerAttachments = options.ignoreComposerAttachments === true || isStickerPayload;
             var hasScreenshots = !ignoreComposerAttachments && getActiveScreenshotItems().length > 0;
-            if (!text && !hasScreenshots && !hasExtraImages) return false;
+            if (!text && !hasScreenshots && !hasExtraImages && !isStickerPayload) return false;
+            if (isStickerPayload && isRealtimeVoiceBusy()) {
+                window.showStatusToast(
+                    window.t ? window.t('chat.stickerDisabledInVoice') : 'Stickers are paused during voice calls',
+                    3000
+                );
+                if (options.optimisticMessageId && window.reactChatWindowHost
+                        && typeof window.reactChatWindowHost.removeMessage === 'function') {
+                    window.reactChatWindowHost.removeMessage(String(options.optimisticMessageId));
+                }
+                return false;
+            }
             if (isHomeTutorialInteractionLocked()) {
                 showHomeTutorialLockedToast();
                 return false;
@@ -3670,8 +3690,9 @@
 
             // Store last submitted text for rollback on RESPONSE_TOO_LONG.
             // Clear stale text for pure-screenshot submissions.
-            // 串门台词走自己的拒绝 / 恢复路径（visit-chat.js），不写普通回复轮的回滚状态
-            if (options.visitLine !== true) {
+            // 串门台词走自己的拒绝 / 恢复路径（visit-chat.js），不写普通回复轮的回滚状态；
+            // 贴纸不占用文字草稿回滚状态
+            if (options.visitLine !== true && !isStickerPayload) {
                 window._lastSubmittedText = typeof options.rollbackText === 'string' ? options.rollbackText : text;
                 window._lastSubmittedRequestId = window._lastSubmittedText ? requestId : '';
             }
@@ -3691,7 +3712,10 @@
             window.lastUserInputTime = Date.now();
             window.resetProactiveChatBackoff();
 
-            if ((isReactWindowSource || forceReactOptimisticMessage) && window.appChat && typeof window.appChat.appendReactUserMessage === 'function') {
+            if (isStickerPayload && typeof options.optimisticMessageId === 'string' && options.optimisticMessageId) {
+                reactOptimisticMessageId = options.optimisticMessageId;
+                reactOptimisticMessageAppended = true;
+            } else if ((isReactWindowSource || forceReactOptimisticMessage) && window.appChat && typeof window.appChat.appendReactUserMessage === 'function') {
                 reactOptimisticMessageId = 'user-' + Date.now() + '-' + Math.random().toString(36).slice(2, 8);
                 reactOptimisticMessageAppended = window.appChat.appendReactUserMessage({
                     id: reactOptimisticMessageId,
@@ -3922,6 +3946,18 @@
                 return false;
             }
 
+            if (isStickerPayload && isRealtimeVoiceBusy()) {
+                window.showStatusToast(
+                    window.t ? window.t('chat.stickerDisabledInVoice') : 'Stickers are paused during voice calls',
+                    3000
+                );
+                if (reactOptimisticMessageId && window.reactChatWindowHost
+                        && typeof window.reactChatWindowHost.removeMessage === 'function') {
+                    window.reactChatWindowHost.removeMessage(reactOptimisticMessageId);
+                }
+                return false;
+            }
+
             // Send message
             if (S.socket && S.socket.readyState === WebSocket.OPEN) {
                 try {
@@ -3999,6 +4035,22 @@
                                 console.error('\u89E3\u9501\u53D1\u9001\u56FE\u7247\u6210\u5C31\u5931\u8D25:', err);
                             });
                         }
+                    }
+
+                    // Send sticker batch (non-interrupting; backend resolves full descriptions & queues if speaking)
+                    if (isStickerPayload) {
+                        var stickerMessage = {
+                            action: 'stream_data',
+                            data: '',
+                            input_type: 'text',
+                            input_kind: 'sticker',
+                            sticker_items: stickerItems,
+                            request_id: requestId,
+                            source: messageSource || 'react-chat-window'
+                        };
+                        S.socket.send(JSON.stringify(stickerMessage));
+                        sentUserContent = true;
+                        markFirstUserInputForAchievement();
                     }
 
                     // Then send text (if any)
@@ -4112,7 +4164,12 @@
                         // 首 chunk 进来后会被 clearPendingAssistantTurnStart 在 turn-end 路径清零；
                         // 同时有 15s freshness ceiling 防止漏清永远卡 true。
                         // 串门台词不开普通回复轮：不标「回复在途」
-                        if (!isVisitLine) S.pendingTextTurnSubmitAt = Date.now();
+                        if (!isVisitLine && (!isStickerPayload || !isAssistantSpeakingForSticker())) {
+                            S.pendingTextTurnSubmitAt = Date.now();
+                        }
+                        try {
+                            window.dispatchEvent(new CustomEvent('neko-sticker-turn-state'));
+                        } catch (_) { /* noop */ }
                     }
 
                     // Reset proactive chat timer
@@ -4212,6 +4269,39 @@
 
         mod.sendTextPayload = sendTextPayload;
         window.sendTextPayload = sendTextPayload;
+
+        async function sendStickerBatchPayload(detail) {
+            if (!detail || !Array.isArray(detail.items) || detail.items.length === 0) return false;
+            var normalized = detail.items.slice(0, 16).map(function (item) {
+                return {
+                    id: String(item.id || '').trim(),
+                    label: String(item.label || '').trim(),
+                    description: String(item.description || '').trim()
+                };
+            }).filter(function (item) {
+                return Boolean(item.id || item.label || item.description);
+            });
+            if (normalized.length === 0) return false;
+            if (isOrdinaryChatBlockedByTheater()) {
+                showTheaterChatUnavailableToast();
+                return false;
+            }
+            if (isHomeTutorialInteractionLocked()) {
+                showHomeTutorialLockedToast();
+                return false;
+            }
+            return sendTextPayloadInternal('', {
+                source: 'react-chat-window',
+                requestId: detail.requestId ? String(detail.requestId) : undefined,
+                optimisticMessageId: detail.messageId ? String(detail.messageId) : undefined,
+                stickerItems: normalized,
+                ignoreComposerAttachments: true,
+                skipAvatarInteractionDeferral: true,
+                autoCollapseAfterEnterRequested: true
+            });
+        }
+        mod.sendStickerBatchPayload = sendStickerBatchPayload;
+        window.sendStickerBatchPayload = sendStickerBatchPayload;
 
         // 已发出的普通句：request_id → 乐观气泡 id（只留最近几条）。后端事后拒了这句（串门期间未授权等）时据此收尾
         var sentTextSubmissions = [];

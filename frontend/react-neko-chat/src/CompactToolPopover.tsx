@@ -22,6 +22,11 @@ import { NekoIcon, type NekoIconName } from './NekoIcon';
 
 export type CompactToolPopoverCloseReason = 'escape' | 'outside' | 'blur' | 'toggle' | 'action';
 
+export type CompactToolPopoverReserve = {
+  above: number;
+  below: number;
+};
+
 export type CompactToolPopoverSpec = {
   id: CompactToolbarItemId;
   title: string;
@@ -90,6 +95,7 @@ type CompactToolPopoverProps = {
   rootRef: RefObject<HTMLDivElement | null>;
   anchorElement: HTMLElement | null;
   onClose: (reason: CompactToolPopoverCloseReason) => void;
+  onReserveChange?: (reserve: CompactToolPopoverReserve) => void;
 };
 
 export function CompactToolPopover({
@@ -101,6 +107,7 @@ export function CompactToolPopover({
   rootRef,
   anchorElement,
   onClose,
+  onReserveChange,
 }: CompactToolPopoverProps) {
   const isOpen = open && spec !== null;
   const currentOpenId = isOpen && spec ? spec.id : null;
@@ -131,6 +138,14 @@ export function CompactToolPopover({
   const panelRef = useRef<HTMLDivElement | null>(null);
   const onCloseRef = useRef(onClose);
   onCloseRef.current = onClose;
+  const onReserveChangeRef = useRef(onReserveChange);
+  onReserveChangeRef.current = onReserveChange;
+  const lastReserveRef = useRef<CompactToolPopoverReserve>({ above: 0, below: 0 });
+  const emitReserve = (next: CompactToolPopoverReserve) => {
+    if (lastReserveRef.current.above === next.above && lastReserveRef.current.below === next.below) return;
+    lastReserveRef.current = next;
+    onReserveChangeRef.current?.(next);
+  };
   const anchorElementRef = useRef(anchorElement);
   anchorElementRef.current = anchorElement;
   const lastAnchorElementRef = useRef<HTMLElement | null>(anchorElement);
@@ -204,12 +219,17 @@ export function CompactToolPopover({
     };
   }, [isOpen]);
 
-  // 定位：外侧优先、放不下翻另一侧；水平以触发圆钮为中心，避开屏幕边和首页左侧圆钮列
-  useLayoutEffect(() => {
+  // 定位：外侧优先、放不下翻另一侧；水平以触发圆钮为中心，避开屏幕边和首页左侧圆钮列；
+  // 同时向 App 汇报浮层向上/向下外扩的高度，让气泡记录与音乐条顺滑上移避让。
+  const positionAndMeasureRef = useRef<() => void>(() => {});
+  positionAndMeasureRef.current = () => {
     const wrap = wrapRef.current;
     const panel = panelRef.current;
     const root = rootRef.current;
-    if (!wrap || !panel || !root || !mounted) return;
+    if (!wrap || !panel || !root || !mounted) {
+      emitReserve({ above: 0, below: 0 });
+      return;
+    }
     const bounds = getScreenBounds();
     const origin = root.getBoundingClientRect();
     const maxWidth = Math.max(164, bounds.right - bounds.left - VIEWPORT_PADDING * 2);
@@ -270,10 +290,55 @@ export function CompactToolPopover({
       absLeft = Math.max(bounds.left + VIEWPORT_PADDING, Math.min(bounds.right - VIEWPORT_PADDING - panelWidth, absLeft));
     }
 
+    const originX = Math.max(20, Math.min(Math.max(20, panelWidth - 20), anchorCenterAbs - absLeft));
     wrap.setAttribute('data-side', side);
+    wrap.style.setProperty('--hang-pop-origin-x', px(originX));
     wrap.style.left = px(absLeft - origin.left);
     wrap.style.top = px(absTop - origin.top);
+
+    if (!isOpen) {
+      emitReserve({ above: 0, below: 0 });
+      return;
+    }
+    if (side === 'above') {
+      const aboveExtent = Math.max(0, Math.ceil((origin.top + glassTop) - absTop) + 10);
+      emitReserve({ above: aboveExtent, below: 0 });
+    } else {
+      const belowExtent = Math.max(0, Math.ceil((absTop + effectiveHeight) - origin.top) + 8);
+      emitReserve({ above: 0, below: belowExtent });
+    }
+  };
+
+  useLayoutEffect(() => {
+    positionAndMeasureRef.current();
   });
+
+  // 面板内部高度变化（图片加载、原地切视图、展开内联编辑）时重新贴位并同步避让高度
+  useEffect(() => {
+    if (!isOpen) {
+      emitReserve({ above: 0, below: 0 });
+      return undefined;
+    }
+    const panel = panelRef.current;
+    if (!panel || typeof ResizeObserver === 'undefined') return undefined;
+    let frame = 0;
+    const observer = new ResizeObserver(() => {
+      if (frame) return;
+      frame = window.requestAnimationFrame(() => {
+        frame = 0;
+        positionAndMeasureRef.current();
+      });
+    });
+    observer.observe(panel);
+    return () => {
+      if (frame) window.cancelAnimationFrame(frame);
+      observer.disconnect();
+    };
+  }, [isOpen, openedId]);
+
+  useEffect(() => () => {
+    emitReserve({ above: 0, below: 0 });
+  }, []);
 
   // 出现、切换、关闭、退场结束后（以及同面板原地切换视图时）都通知宿主重算桌面可点区域
   const layoutVersion = isOpen && spec ? (spec.layoutVersion ?? '') : '';

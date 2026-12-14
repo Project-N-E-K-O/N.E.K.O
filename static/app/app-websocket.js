@@ -2350,12 +2350,20 @@
         }
     }
 
+    function notifyStickerTurnState() {
+        try {
+            window.dispatchEvent(new CustomEvent('neko-sticker-turn-state'));
+        } catch (_) { /* noop */ }
+    }
+
     function applyUserActivityCancel(interruptedSpeechId, source) {
         clearPendingUserActivityCancel();
         emitAssistantSpeechCancel(source || 'user_activity');
         S.assistantTurnId = null;
+        S.activeAudioSpeechGenerationId = null;
         window._nekoAssistantTurnId = null;
         clearPendingAssistantTurnStart();
+        notifyStickerTurnState();
         S.interruptedSpeechId = interruptedSpeechId || null;
         S.pendingDecoderReset = true;
         S.skipNextAudioBlob = false;
@@ -2444,6 +2452,7 @@
         S.assistantTurnCompletionSource = null;
         clearPendingAssistantTurnStart();
         S.currentPlayingSpeechId = null;
+        S.activeAudioSpeechGenerationId = null;
         S.currentPlayingSpeechCorrelationId = '';
         S.interruptedSpeechId = null;
         S.pendingDecoderReset = false;
@@ -2454,6 +2463,7 @@
         logAssistantLifecycle('clearAssistantLifecycleOnDisconnect', {
             source: source || 'socket_close'
         });
+        notifyStickerTurnState();
     }
 
     function stopAssistantTextOutputOnSessionEnd(source) {
@@ -4363,14 +4373,20 @@
                             S.pendingDecoderReset = false;
                         }
                         S.currentPlayingSpeechId = speechId;
+                        S.activeAudioSpeechGenerationId = speechId;
                         S.currentPlayingSpeechCorrelationId = String(
                             response.sdk_speech_correlation_id || ''
                         );
                         S.interruptedSpeechId = null;
+                        notifyStickerTurnState();
                     } else if (!shouldSkip && speechId && response.sdk_speech_correlation_id) {
                         S.currentPlayingSpeechCorrelationId = String(
                             response.sdk_speech_correlation_id
                         );
+                        if (!S.activeAudioSpeechGenerationId) {
+                            S.activeAudioSpeechGenerationId = speechId;
+                            notifyStickerTurnState();
+                        }
                     }
 
                     S.pendingAudioChunkMetaQueue.push({
@@ -4412,6 +4428,10 @@
                     logAssistantLifecycle('ws:audio_done', {
                         speechId: response.speech_id || null
                     });
+                    if (!response.speech_id || S.activeAudioSpeechGenerationId === response.speech_id) {
+                        S.activeAudioSpeechGenerationId = null;
+                    }
+                    notifyStickerTurnState();
                     // 按 speech_id 的附加派发（串门 pacer 据此判一行的结束标记，
                     // docs/design/visit-infrastructure.md §4.5 visit_speech_progress）；播放器逻辑不变
                     try {
@@ -4562,6 +4582,20 @@
 
                     if (statusCode && Object.prototype.hasOwnProperty.call(VISIT_STATUS_TOAST_KEYS, statusCode)) {
                         _showVisitStatus(statusCode, statusDetails || {}, _thisSocket);
+                        return;
+                    }
+
+                    if (statusCode === 'sticker_queued') {
+                        return;
+                    }
+                    if (statusCode === 'sticker_deferred') {
+                        if (statusDetails && statusDetails.reason === 'voice_session_active'
+                                && typeof window.showStatusToast === 'function') {
+                            window.showStatusToast(
+                                window.t ? window.t('chat.stickerDisabledInVoice') : 'Stickers are paused during voice calls',
+                                3000
+                            );
+                        }
                         return;
                     }
 

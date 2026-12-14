@@ -7,6 +7,7 @@ import {
   WatchTogetherPopoverContent,
   parseWatchTogetherInput,
   type CompactToolPopoverCloseReason,
+  type CompactToolPopoverReserve,
   type CompactToolPopoverSpec,
 } from './CompactToolPopover';
 import { getCompactToolbarLayout } from './compactToolbarGeometry';
@@ -16,11 +17,13 @@ function PopoverHost({
   spec,
   direction = 'down',
   onClose = () => {},
+  onReserveChange,
 }: {
   open?: boolean;
   spec: CompactToolPopoverSpec | null;
   direction?: 'up' | 'down';
   onClose?: (reason: CompactToolPopoverCloseReason) => void;
+  onReserveChange?: (reserve: CompactToolPopoverReserve) => void;
 }) {
   const rootRef = useRef<HTMLDivElement | null>(null);
   const anchorRef = useRef<HTMLButtonElement | null>(null);
@@ -37,6 +40,7 @@ function PopoverHost({
         rootRef={rootRef}
         anchorElement={anchorRef.current}
         onClose={onClose}
+        onReserveChange={onReserveChange}
       />
     </div>
   );
@@ -254,6 +258,62 @@ describe('CompactToolPopover shell', () => {
     unmount();
     sideBtn.remove();
     Object.defineProperty(window, 'innerWidth', { configurable: true, value: originalInnerWidth });
+    Object.defineProperty(window, 'innerHeight', { configurable: true, value: originalInnerHeight });
+  });
+
+  it('reports upward bubble-lift reserve when opened above and resets immediately on close', () => {
+    const reserves: CompactToolPopoverReserve[] = [];
+    const originalInnerHeight = window.innerHeight;
+    Object.defineProperty(window, 'innerHeight', { configurable: true, value: 900 });
+    const spec: CompactToolPopoverSpec = {
+      id: 'sticker',
+      title: 'Stickers',
+      ariaLabel: 'Stickers',
+      content: <div>stickers</div>,
+    };
+    const { container, rerender, unmount } = render(
+      <PopoverHost
+        open
+        direction="up"
+        spec={spec}
+        onReserveChange={r => reserves.push(r)}
+      />,
+    );
+    const root = container.querySelector('.compact-tool-hang') as HTMLElement;
+    const wrap = container.querySelector('.compact-tool-pop-wrap') as HTMLElement;
+    const panel = container.querySelector('.compact-tool-pop') as HTMLElement;
+
+    vi.spyOn(root, 'getBoundingClientRect').mockReturnValue(new DOMRect(120, 760, 0, 0));
+    Object.defineProperty(panel, 'offsetWidth', { configurable: true, value: 320 });
+    Object.defineProperty(panel, 'offsetHeight', { configurable: true, value: 240 });
+
+    rerender(
+      <PopoverHost
+        open
+        direction="up"
+        spec={{ ...spec, layoutVersion: 'measured' }}
+        onReserveChange={r => reserves.push(r)}
+      />,
+    );
+
+    expect(wrap.getAttribute('data-side')).toBe('above');
+    expect(wrap.style.getPropertyValue('--hang-pop-origin-x')).not.toBe('');
+    const lastOpen = reserves[reserves.length - 1];
+    expect(lastOpen.above).toBeGreaterThan(240);
+    expect(lastOpen.below).toBe(0);
+
+    // Closing resets reserve immediately even while exit animation runs
+    rerender(
+      <PopoverHost
+        open={false}
+        direction="up"
+        spec={null}
+        onReserveChange={r => reserves.push(r)}
+      />,
+    );
+    expect(reserves[reserves.length - 1]).toEqual({ above: 0, below: 0 });
+
+    unmount();
     Object.defineProperty(window, 'innerHeight', { configurable: true, value: originalInnerHeight });
   });
 });

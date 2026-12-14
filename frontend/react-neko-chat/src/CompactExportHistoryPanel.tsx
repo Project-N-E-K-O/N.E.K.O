@@ -18,7 +18,7 @@ import MessageReactions from './MessageReactions';
 import ScreenObservationExposure, { getScreenObservationAnchorIds } from './ScreenObservationExposure';
 import ThinkingDots from './ThinkingDots';
 import { isTopicHintMessage } from './TopicHintBubble';
-import { hasVisibleMessageContent, type ChatMessage, type MessageAction } from './message-schema';
+import { hasVisibleMessageContent, isStickerOnlyMessage, type ChatMessage, type MessageAction } from './message-schema';
 
 export const COMPACT_EXPORT_SELECTION_LIMIT = 100;
 
@@ -163,6 +163,7 @@ function getCompactHistoryScrollbarMetrics(scrollNode: HTMLDivElement) {
 }
 
 function getCompactHistoryMessageClassName(message: ChatMessage, selected: boolean, selectable: boolean, hasSelection: boolean) {
+  const stickerOnly = isStickerOnlyMessage(message);
   return clsx('compact-export-history-message', {
     'is-user': message.role === 'user',
     'is-assistant': message.role === 'assistant' || message.role === 'tool',
@@ -173,6 +174,8 @@ function getCompactHistoryMessageClassName(message: ChatMessage, selected: boole
     'is-disabled': !selectable,
     'is-streaming': message.status === 'streaming',
     'is-failed': message.status === 'failed',
+    'is-sticker-only': stickerOnly,
+    'is-sticker-multi': stickerOnly && message.blocks.length > 1,
   });
 }
 
@@ -193,7 +196,9 @@ function getStableCompactHistoryHash(seed: string) {
 }
 
 function hasRichCompactHistoryContent(message: ChatMessage) {
-  return message.blocks.some(block => block.type === 'image' || block.type === 'buttons' || block.type === 'html_card' || block.type === 'task_outcome');
+  return message.blocks.some(
+    block => block.type === 'image' || block.type === 'sticker' || block.type === 'buttons' || block.type === 'html_card' || block.type === 'task_outcome',
+  );
 }
 
 function getCompactHistoryBubbleTone(
@@ -763,6 +768,7 @@ export default function CompactExportHistoryPanel({
       <div className="compact-export-preview-fallback" role="list" aria-label={i18n('chat.exportPreviewTitle', 'Export Preview')}>
         {selectedMessages.map((message) => {
           const streaming = message.status === 'streaming';
+          const stickerOnly = isStickerOnlyMessage(message);
           return (
             <article
               key={message.id}
@@ -771,6 +777,8 @@ export default function CompactExportHistoryPanel({
                 'is-assistant': message.role === 'assistant' || message.role === 'tool',
                 'is-visit-peer': message.role === 'tool',
                 'is-system': message.role === 'system',
+                'is-sticker-only': stickerOnly,
+                'is-sticker-multi': stickerOnly && message.blocks.length > 1,
               })}
               role="listitem"
               data-compact-export-preview-message-id={message.id}

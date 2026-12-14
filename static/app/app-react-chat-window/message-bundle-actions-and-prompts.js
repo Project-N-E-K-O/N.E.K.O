@@ -840,6 +840,35 @@
         openToolbarActivityWindow(pathname, null, 'game:' + gameType);
     }
 
+    I.handleStickerOptimisticUpdate = function handleStickerOptimisticUpdate(detail) {
+        if (!detail || !detail.messageId || !Array.isArray(detail.items) || detail.items.length === 0) return;
+        if (detail.visitMode && typeof I.upsertVisitStickerBubble === 'function') {
+            I.upsertVisitStickerBubble(detail);
+            return;
+        }
+        if (window.appChat && typeof window.appChat.upsertReactUserStickerMessage === 'function') {
+            window.appChat.upsertReactUserStickerMessage(detail);
+        }
+    };
+
+    I.handleStickerOptimisticDiscard = function handleStickerOptimisticDiscard(messageId) {
+        if (!messageId) return;
+        if (window.reactChatWindowHost && typeof window.reactChatWindowHost.removeMessage === 'function') {
+            window.reactChatWindowHost.removeMessage(String(messageId));
+        }
+    };
+
+    I.handleStickerBatchSubmit = function handleStickerBatchSubmit(detail) {
+        if (!detail || !Array.isArray(detail.items) || detail.items.length === 0) return false;
+        if (detail.visitMode && typeof I.submitVisitStickers === 'function') {
+            return I.submitVisitStickers(detail);
+        }
+        if (window.appButtons && typeof window.appButtons.sendStickerBatchPayload === 'function') {
+            return window.appButtons.sendStickerBatchPayload(detail);
+        }
+        return false;
+    };
+
     I.handleWatchTogetherLaunch = function handleWatchTogetherLaunch(request) {
         var payload = request && typeof request === 'object' ? request : { mode: 'open' };
         var mode = payload.mode === 'prepare' || payload.mode === 'discover' ? payload.mode : 'open';

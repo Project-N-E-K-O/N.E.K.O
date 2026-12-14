@@ -1744,6 +1744,122 @@ body.neko-electron-runtime .app-shell:not(.chat-surface-mode-compact)[data-focus
   overflow-wrap: anywhere;
 }
 
+/* ── 用户发送的表情包消息块（无框浮显 + 悬停/聚焦显示极简标签） ── */
+.message-block-sticker {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  margin: 0;
+  padding: 2px;
+  width: 96px;
+  height: 96px;
+  border-radius: var(--nk-r-ctl, 14px);
+  outline: none;
+  transition: transform var(--nk-t-fast, 160ms) var(--nk-ease, ease);
+}
+
+.message-block-sticker:hover,
+.message-block-sticker:focus-visible {
+  transform: translateY(-2px) scale(1.03);
+}
+
+.message-block-sticker:focus-visible {
+  outline: 2px solid var(--nk-primary-ink-base);
+  outline-offset: 2px;
+}
+
+.message-sticker-frame {
+  display: grid;
+  place-items: center;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  border-radius: inherit;
+  filter: drop-shadow(0 4px 10px color-mix(in srgb, var(--nk-ink, #1b2430) 14%, transparent));
+}
+
+.message-sticker-img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  user-select: none;
+}
+
+.message-sticker-img.is-builtin-cat {
+  transform: translate(5.5%, -1%) scale(2.05);
+}
+
+.message-sticker-caption {
+  position: absolute;
+  left: 50%;
+  bottom: 2px;
+  transform: translate(-50%, 4px);
+  max-width: calc(100% + 12px);
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--nk-surface, #ffffff) 92%, transparent);
+  border: 1px solid var(--nk-line-strong, color-mix(in srgb, var(--nk-ink, #1b2430) 16%, transparent));
+  color: var(--nk-ink, inherit);
+  font-size: 11px;
+  line-height: 1.35;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  opacity: 0;
+  pointer-events: none;
+  box-shadow: var(--nk-shadow-1, 0 2px 8px rgba(0, 0, 0, .08));
+  transition: opacity var(--nk-t-fast, 160ms) ease, transform var(--nk-t-fast, 160ms) var(--nk-ease, ease);
+}
+
+.message-block-sticker:hover .message-sticker-caption,
+.message-block-sticker:focus-visible .message-sticker-caption {
+  opacity: 1;
+  transform: translate(-50%, 0);
+}
+
+@media (hover: none) {
+  .message-sticker-caption {
+    opacity: .92;
+    transform: translate(-50%, 0);
+  }
+}
+
+.message-block-sticker--fallback {
+  width: auto;
+  height: auto;
+  padding: 6px 10px;
+  border-radius: var(--nk-r-row, 10px);
+  background: color-mix(in srgb, var(--nk-surface-soft, #f3f6fb) 88%, transparent);
+  border: 1px solid var(--nk-line, color-mix(in srgb, var(--nk-ink, #1b2430) 12%, transparent));
+  color: var(--nk-ink-2, inherit);
+  font-size: 12px;
+}
+
+.message-bubble-sticker-only {
+  background: transparent !important;
+  border-color: transparent !important;
+  box-shadow: none !important;
+  padding: 2px 0 !important;
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 6px;
+}
+
+.message-bubble-sticker-only.message-bubble-sticker-multi .message-block-sticker {
+  width: 76px;
+  height: 76px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .message-block-sticker,
+  .message-sticker-caption {
+    transition: none;
+  }
+}
+
 [data-theme="dark"] .message-image-save-error {
   color: #ffb4ab;
 }
@@ -4371,6 +4487,16 @@ body > .compact-chat-visit-anchor[data-chat-surface-mode="compact"] {
 @property --compact-speech-fade-t { syntax: "<length>"; inherits: false; initial-value: 0px; }
 @property --compact-speech-fade-b { syntax: "<length>"; inherits: false; initial-value: 0px; }
 @property --compact-handle-fold { syntax: "<number>"; inherits: false; initial-value: 0; }
+@property --compact-tool-hang-reserve { syntax: "<length>"; inherits: true; initial-value: 0px; }
+@property --compact-tool-hang-below-reserve { syntax: "<length>"; inherits: true; initial-value: 0px; }
+
+@media (prefers-reduced-motion: no-preference) {
+  :root {
+    transition:
+      --compact-tool-hang-reserve var(--nk-t-base, 320ms) var(--nk-ease, cubic-bezier(.22, 1, .36, 1)),
+      --compact-tool-hang-below-reserve var(--nk-t-base, 320ms) var(--nk-ease, cubic-bezier(.22, 1, .36, 1));
+  }
+}
 
 .compact-chat-surface-shell {
   --compact-surface-active-width: var(--compact-surface-resize-width, var(--compact-surface-width, 430px));
@@ -6306,7 +6432,7 @@ body.electron-chat-window.subtitle-web-host .compact-chat-surface-shell {
 }
 
 .compact-tool-pop {
-  --nk-rise-shift: 8px;
+  --nk-rise-shift: 10px;
   display: flex;
   flex-direction: column;
   box-sizing: border-box;
@@ -6316,9 +6442,11 @@ body.electron-chat-window.subtitle-web-host .compact-chat-surface-shell {
   border: var(--nk-stroke) solid var(--nk-line-strong);
   border-radius: var(--nk-r-card);
   box-shadow: var(--nk-shadow-1), var(--nk-shadow-2);
-  animation-name: nk-rise, var(--nk-rise-extra, none);
-  animation-duration: var(--nk-t-base), var(--nk-t-slow);
-  animation-timing-function: var(--nk-ease);
+  transform-origin: var(--hang-pop-origin-x, 50%) 100%;
+  animation-name: compact-tool-pop-in-above, var(--nk-rise-extra, none);
+  animation-duration: var(--nk-t-base, 280ms), var(--nk-t-slow, 480ms);
+  animation-timing-function: ease-out;
+  animation-timing-function: linear(0, 0.42 14%, 1.03 44%, 0.99 72%, 1);
   animation-fill-mode: both;
 }
 
@@ -6332,13 +6460,41 @@ body.electron-chat-window.subtitle-web-host .compact-chat-surface-shell {
 }
 
 .compact-tool-pop-wrap[data-side="below"] .compact-tool-pop {
-  animation-name: nk-dropdown-in, var(--nk-rise-extra, none);
+  transform-origin: var(--hang-pop-origin-x, 50%) 0%;
+  animation-name: compact-tool-pop-in-below, var(--nk-rise-extra, none);
 }
 
 .compact-tool-pop.is-leaving {
   opacity: 0;
-  transition: opacity var(--nk-t-fast) ease;
+  transform: translateY(8px) scale(.96);
+  transition: opacity var(--nk-t-fast) ease, transform var(--nk-t-fast) ease;
   animation: none;
+}
+
+.compact-tool-pop-wrap[data-side="below"] .compact-tool-pop.is-leaving {
+  transform: translateY(-8px) scale(.96);
+}
+
+@keyframes compact-tool-pop-in-above {
+  from {
+    opacity: 0;
+    transform: translateY(10px) scale(.94);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes compact-tool-pop-in-below {
+  from {
+    opacity: 0;
+    transform: translateY(-10px) scale(.94);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
 }
 
 .compact-tool-pop-head {
@@ -7058,10 +7214,520 @@ body.electron-chat-window.subtitle-web-host .compact-chat-surface-shell {
   outline-offset: 2px;
 }
 
+/* ── 表情包小面板（网格 / 原地添加 / 原地管理，共用 CompactToolPopover 外壳） ── */
+.compact-tool-pop--sticker {
+  width: min(324px, var(--hang-pop-max-w, 324px));
+  container-type: inline-size;
+}
+
+.compact-sticker-head-btn {
+  min-height: 26px;
+  height: 26px;
+  padding: 0 10px;
+  font: var(--nk-type-note);
+  letter-spacing: var(--nk-type-note-track);
+}
+
+.compact-sticker-view {
+  display: flex;
+  flex-direction: column;
+  gap: var(--nk-s-2);
+  animation: compact-sticker-view-in var(--nk-t-fast, 180ms) var(--nk-ease, ease-out) both;
+}
+
+@keyframes compact-sticker-view-in {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.compact-sticker-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 6px;
+  padding: 2px;
+}
+
+@container (max-width: 268px) {
+  .compact-sticker-grid {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+
+.compact-sticker-tile {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+  min-width: 0;
+  padding: 6px 4px 5px;
+  border: var(--nk-stroke) solid transparent;
+  border-radius: var(--nk-r-ctl);
+  background: color-mix(in srgb, var(--nk-surface-soft, var(--nk-surface)) 54%, transparent);
+  color: var(--nk-ink);
+  cursor: pointer;
+  transition:
+    transform var(--nk-t-fast) var(--nk-ease),
+    background var(--nk-t-fast) ease,
+    border-color var(--nk-t-fast) ease;
+}
+
+.compact-sticker-tile:hover:not(:disabled) {
+  transform: translateY(-2px);
+  background: color-mix(in srgb, var(--nk-primary) 12%, var(--nk-surface-soft, var(--nk-surface)));
+  border-color: color-mix(in srgb, var(--nk-primary) 34%, transparent);
+}
+
+.compact-sticker-tile:active:not(:disabled) {
+  transform: scale(.95);
+}
+
+.compact-sticker-tile:focus-visible {
+  outline: 2px solid var(--nk-primary-ink-base);
+  outline-offset: -2px;
+}
+
+.compact-sticker-tile:disabled {
+  opacity: .46;
+  cursor: not-allowed;
+}
+
+.compact-sticker-thumb-wrap {
+  display: grid;
+  place-items: center;
+  width: 52px;
+  height: 52px;
+  overflow: hidden;
+  border-radius: var(--nk-r-row);
+}
+
+.compact-sticker-thumb {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  user-select: none;
+}
+
+.compact-sticker-thumb.is-builtin-cat {
+  transform: translate(5.5%, -1%) scale(2.05);
+}
+
+.compact-sticker-tile-label {
+  display: block;
+  width: 100%;
+  text-align: center;
+  color: var(--nk-ink-2);
+  font-size: 11px;
+  line-height: 1.25;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.compact-sticker-tile--add {
+  border-style: dashed;
+  border-color: var(--nk-line-strong);
+  background: transparent;
+}
+
+.compact-sticker-add-plus {
+  display: grid;
+  place-items: center;
+  width: 52px;
+  height: 52px;
+  color: var(--nk-ink-2);
+}
+
+.compact-sticker-add-icon {
+  width: 22px;
+  height: 22px;
+}
+
+.compact-sticker-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--nk-s-2);
+  padding: 6px 10px;
+  border-radius: var(--nk-r-row);
+  border: var(--nk-stroke) solid var(--nk-line);
+  background: color-mix(in srgb, var(--nk-surface-soft, var(--nk-surface)) 78%, transparent);
+  color: var(--nk-ink-2);
+  font-size: 12px;
+  line-height: 1.4;
+}
+
+.compact-sticker-banner.is-ok {
+  border-color: color-mix(in srgb, var(--nk-ok, var(--nk-primary)) 36%, transparent);
+  background: color-mix(in srgb, var(--nk-ok, var(--nk-primary)) 11%, transparent);
+  color: var(--nk-ink);
+}
+
+.compact-sticker-banner.is-warn {
+  border-color: color-mix(in srgb, var(--nk-warn, var(--nk-danger)) 40%, transparent);
+  background: color-mix(in srgb, var(--nk-warn, var(--nk-danger)) 11%, transparent);
+  color: var(--nk-ink);
+}
+
+.compact-sticker-banner-text {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.compact-sticker-banner-btn {
+  flex-shrink: 0;
+  min-height: 24px;
+  height: 24px;
+  padding: 0 8px;
+  font-size: 11px;
+}
+
+.compact-sticker-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: var(--nk-s-2);
+  padding: var(--nk-s-4) var(--nk-s-2);
+  color: var(--nk-ink-3);
+  font-size: 12px;
+  text-align: center;
+}
+
+.compact-sticker-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--nk-s-2);
+  padding-top: var(--nk-s-2);
+  border-top: var(--nk-stroke) solid var(--nk-line);
+}
+
+.compact-sticker-foot--pending {
+  padding: 6px 10px;
+  border-top: 0;
+  border-radius: var(--nk-r-row);
+  border: var(--nk-stroke) solid color-mix(in srgb, var(--nk-primary) 28%, transparent);
+  background: color-mix(in srgb, var(--nk-primary) 9%, transparent);
+}
+
+.compact-sticker-pending-text,
+.compact-sticker-foot-meta {
+  color: var(--nk-ink-2);
+  font-size: 12px;
+  line-height: 1.35;
+}
+
+.compact-sticker-flush-btn {
+  flex-shrink: 0;
+  min-height: 24px;
+  height: 24px;
+  padding: 0 8px;
+  font-size: 11px;
+}
+
+.compact-sticker-dropzone {
+  border: var(--nk-stroke) dashed var(--nk-line-strong);
+  border-radius: var(--nk-r-ctl);
+  background: color-mix(in srgb, var(--nk-surface-soft, var(--nk-surface)) 56%, transparent);
+  transition: border-color var(--nk-t-fast) ease, background var(--nk-t-fast) ease;
+}
+
+.compact-sticker-dropzone.is-drag-over {
+  border-color: var(--nk-primary);
+  background: color-mix(in srgb, var(--nk-primary) 12%, transparent);
+}
+
+.compact-sticker-pick-btn {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  width: 100%;
+  padding: 16px 12px;
+  border: 0;
+  background: transparent;
+  color: var(--nk-ink);
+  cursor: pointer;
+}
+
+.compact-sticker-pick-icon {
+  width: 24px;
+  height: 24px;
+  color: var(--nk-primary-ink-base);
+}
+
+.compact-sticker-pick-title {
+  font-size: 13px;
+  font-weight: 500;
+}
+
+.compact-sticker-pick-sub {
+  font-size: 11px;
+  color: var(--nk-ink-3);
+}
+
+.compact-sticker-preview-row {
+  display: flex;
+  align-items: center;
+  gap: var(--nk-s-2);
+  padding: 8px;
+}
+
+.compact-sticker-preview-img {
+  width: 56px;
+  height: 56px;
+  object-fit: contain;
+  border-radius: var(--nk-r-row);
+  background: color-mix(in srgb, var(--nk-surface) 80%, transparent);
+  flex-shrink: 0;
+}
+
+.compact-sticker-preview-meta {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  min-width: 0;
+}
+
+.compact-sticker-preview-name {
+  max-width: 100%;
+  font-size: 12px;
+  color: var(--nk-ink);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.compact-sticker-preview-size {
+  font-size: 11px;
+  color: var(--nk-ink-3);
+}
+
+.compact-sticker-change-btn {
+  min-height: 24px;
+  height: 24px;
+  padding: 0 8px;
+  font-size: 11px;
+}
+
+.compact-sticker-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.compact-sticker-field-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 11px;
+  color: var(--nk-ink-2);
+}
+
+.compact-sticker-field-count {
+  color: var(--nk-ink-3);
+  font-variant-numeric: tabular-nums;
+}
+
+.compact-sticker-input,
+.compact-sticker-textarea {
+  width: 100%;
+  box-sizing: border-box;
+  padding: 6px 9px;
+  border: var(--nk-stroke) solid var(--nk-line-strong);
+  border-radius: var(--nk-r-row);
+  background: color-mix(in srgb, var(--nk-surface) 82%, transparent);
+  color: var(--nk-ink);
+  font: inherit;
+  font-size: 12px;
+  line-height: 1.4;
+  resize: none;
+}
+
+.compact-sticker-input:focus-visible,
+.compact-sticker-textarea:focus-visible {
+  outline: 2px solid var(--nk-primary-ink-base);
+  outline-offset: -1px;
+}
+
+.compact-sticker-vision-note {
+  margin: 0;
+  color: var(--nk-ink-3);
+  font-size: 11px;
+  line-height: 1.4;
+}
+
+.compact-sticker-actions,
+.compact-sticker-inline-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: var(--nk-s-2);
+}
+
+.compact-sticker-manage-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 248px;
+  overflow-y: auto;
+  scrollbar-width: none;
+}
+
+.compact-sticker-manage-row {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 6px 8px;
+  border-radius: var(--nk-r-row);
+  border: var(--nk-stroke) solid var(--nk-line);
+  background: color-mix(in srgb, var(--nk-surface-soft, var(--nk-surface)) 54%, transparent);
+}
+
+.compact-sticker-manage-row.is-hidden {
+  opacity: .56;
+}
+
+.compact-sticker-manage-main {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.compact-sticker-manage-thumb-wrap {
+  display: grid;
+  place-items: center;
+  width: 36px;
+  height: 36px;
+  overflow: hidden;
+  border-radius: var(--nk-r-mark);
+  flex-shrink: 0;
+}
+
+.compact-sticker-manage-thumb {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+}
+
+.compact-sticker-manage-thumb.is-builtin-cat {
+  transform: translate(5.5%, -1%) scale(2.05);
+}
+
+.compact-sticker-manage-info {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  flex: 1;
+}
+
+.compact-sticker-manage-label {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--nk-ink);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.compact-sticker-badge {
+  flex-shrink: 0;
+  padding: 0 5px;
+  border-radius: 999px;
+  border: var(--nk-stroke) solid var(--nk-line);
+  color: var(--nk-ink-3);
+  font-size: 10px;
+  font-weight: 400;
+}
+
+.compact-sticker-manage-desc {
+  font-size: 11px;
+  color: var(--nk-ink-3);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.compact-sticker-manage-controls {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  flex-shrink: 0;
+}
+
+.compact-sticker-icon-btn {
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--nk-r-mark);
+  background: transparent;
+  color: var(--nk-ink-2);
+  cursor: pointer;
+  transition: background var(--nk-t-fast) ease, color var(--nk-t-fast) ease;
+}
+
+.compact-sticker-icon-btn:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--nk-primary) 14%, transparent);
+  color: var(--nk-ink);
+}
+
+.compact-sticker-icon-btn.is-danger {
+  background: color-mix(in srgb, var(--nk-danger) 16%, transparent);
+  color: var(--nk-danger);
+}
+
+.compact-sticker-icon-btn:disabled {
+  opacity: .32;
+  cursor: default;
+}
+
+.compact-sticker-icon-btn:focus-visible {
+  outline: 2px solid var(--nk-primary-ink-base);
+  outline-offset: -1px;
+}
+
+.compact-sticker-ctrl-icon {
+  width: 14px;
+  height: 14px;
+}
+
+.compact-sticker-inline-edit {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding-top: 4px;
+  border-top: var(--nk-stroke) solid var(--nk-line);
+}
+
+.compact-sticker-inline-err {
+  color: var(--nk-danger);
+  font-size: 11px;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .compact-tool-pop,
   .compact-tool-pop.is-leaving,
   .compact-tool-pop-cell,
+  .compact-sticker-view,
+  .compact-sticker-tile,
+  .compact-sticker-icon-btn,
   .compact-plugin-motif__svg,
   .compact-tool-orb.is-busy .compact-tool-orb-face,
   .compact-tool-hang .compact-tool-orb-gear,
@@ -15928,3 +16594,42 @@ body.avatar-tool-editor-page .avatar-tool-workspace-settings {
   }
 }
 /* ===== full 聊天窗主体与功能卡：晴窗 / 星辉（结束） ===== */
+
+/* ── 紧凑历史与导出预览里的纯贴纸无框浮显（置于主气泡规则之后避免覆盖） ── */
+:root:root .compact-export-history-message.is-sticker-only .compact-export-history-bubble,
+:root:root .compact-export-history-message.is-user.is-sticker-only .compact-export-history-bubble,
+:root:root .compact-export-preview-message.is-sticker-only .compact-export-preview-bubble,
+:root:root .compact-export-preview-message.is-user.is-sticker-only .compact-export-preview-bubble {
+  background: transparent;
+  border-color: transparent;
+  box-shadow: none;
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+  padding: 4px 6px;
+}
+
+:root:root .compact-export-history-message.is-sticker-only.is-selected .compact-export-history-bubble,
+:root:root .compact-export-history-message.is-user.is-sticker-only.is-selected .compact-export-history-bubble {
+  border-color: var(--nk-primary);
+  background: color-mix(in srgb, var(--nk-primary) 10%, transparent);
+}
+
+.compact-export-history-message.is-sticker-only .compact-export-history-content,
+.compact-export-preview-message.is-sticker-only .compact-export-preview-content {
+  display: flex;
+  flex-direction: row;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 6px;
+}
+
+.compact-export-history-message.is-user.is-sticker-only .compact-export-history-content,
+.compact-export-preview-message.is-user.is-sticker-only .compact-export-preview-content {
+  justify-content: flex-end;
+}
+
+.compact-export-history-message.is-sticker-multi .message-block-sticker,
+.compact-export-preview-message.is-sticker-multi .message-block-sticker {
+  width: 76px;
+  height: 76px;
+}

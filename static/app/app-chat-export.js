@@ -562,6 +562,12 @@
                     + (alt ? ': ' + alt : '') + ']');
                 return;
             }
+            if (block.type === 'sticker') {
+                var stickerLabel = block.label ? String(block.label).trim() : '';
+                parts.push('[' + translateLabel('chat.exportStickerLabel', 'Sticker')
+                    + (stickerLabel ? ': ' + stickerLabel : '') + ']');
+                return;
+            }
             if (block.type === 'link') {
                 if (isMusicExportBlock(message, block)) {
                     if (block.title) parts.push(String(block.title));
@@ -615,6 +621,14 @@
                 lines.push('![' + alt + '](' + url + ')');
                 return;
             }
+            if (block.type === 'sticker') {
+                var stickerTitle = block.label ? String(block.label).trim().replace(/\]/g, ' ') : '';
+                var stickerPrefix = translateLabel('chat.exportStickerLabel', 'Sticker');
+                var stickerAlt = stickerTitle ? (stickerPrefix + ': ' + stickerTitle) : stickerPrefix;
+                var stickerUrl = String(block.url || '');
+                lines.push('![' + stickerAlt + '](' + stickerUrl + ')');
+                return;
+            }
             if (block.type === 'link') {
                 if (isMusicExportBlock(message, block)) {
                     var musicTitle = block.title ? String(block.title) : '';
@@ -661,6 +675,15 @@
                     type: 'image',
                     source: String(block.url),
                     alt: block.alt ? String(block.alt) : ''
+                });
+            } else if (block && block.type === 'sticker' && block.url) {
+                var sid = typeof block.stickerId === 'string' ? block.stickerId : '';
+                result.push({
+                    type: 'image',
+                    source: String(block.url),
+                    alt: block.label ? String(block.label).trim() : '',
+                    isSticker: true,
+                    isBuiltinCat: sid.indexOf('builtin-cat-') === 0
                 });
             }
         });
@@ -1158,7 +1181,20 @@
             var loaded = [];
             for (var k = 0; k < images.length; k += 1) {
                 if (images[k]) {
-                    loaded.push({ type: 'image', image: images[k], alt: imageDescriptors[k].alt });
+                    loaded.push({
+                        type: 'image',
+                        image: images[k],
+                        alt: imageDescriptors[k].alt,
+                        isSticker: !!imageDescriptors[k].isSticker,
+                        isBuiltinCat: !!imageDescriptors[k].isBuiltinCat
+                    });
+                } else if (imageDescriptors[k].isSticker) {
+                    var stickerFallback = imageDescriptors[k].alt ? String(imageDescriptors[k].alt) : '';
+                    loaded.push({
+                        type: 'note',
+                        text: '[' + translateLabel('chat.exportStickerLabel', 'Sticker')
+                            + (stickerFallback ? ': ' + stickerFallback : '') + ']'
+                    });
                 } else {
                     loaded.push({
                         type: 'note',
@@ -1167,6 +1203,9 @@
                     });
                 }
             }
+            var stickerOnlyEntry = Array.isArray(entry.blocks) && entry.blocks.length > 0
+                && entry.blocks.every(function (b) { return b && b.type === 'sticker'; });
+            var hasLoadedStickerImg = loaded.some(function (m) { return m.type === 'image' && m.isSticker; });
             var avatarImage = avatarPromise ? await avatarPromise : null;
             resolved.push({
                 id: entry.id,
@@ -1176,7 +1215,7 @@
                 rawRole: entry.rawRole,
                 avatarLabel: entry.avatarLabel,
                 avatarImage: avatarImage,
-                textContent: entry.textContent,
+                textContent: (stickerOnlyEntry && hasLoadedStickerImg) ? '' : entry.textContent,
                 reaction: entry.reaction,
                 media: loaded
             });
@@ -1432,8 +1471,16 @@
         if (includeImages && entry.media && entry.media.length > 0) {
             entry.media.forEach(function (item) {
                 if (item.type === 'image') {
-                    var size = fitImageToWidth(item.image, maxWidth, maxImageHeight || 240);
-                    segments.push({ kind: 'image', width: size.width, height: size.height, image: item.image });
+                    var size = item.isSticker
+                        ? fitImageToWidth(item.image, Math.min(maxWidth, 96), 96)
+                        : fitImageToWidth(item.image, maxWidth, maxImageHeight || 240);
+                    segments.push({
+                        kind: 'image',
+                        width: size.width,
+                        height: size.height,
+                        image: item.image,
+                        isBuiltinCat: !!item.isBuiltinCat
+                    });
                     height += size.height + 8;
                     widthUsed = Math.max(widthUsed, size.width);
                 } else if (item.type === 'note' && item.text) {
@@ -1460,6 +1507,16 @@
         return { segments: segments, height: height, width: Math.ceil(widthUsed) };
     }
 
+    function drawExportImage(ctx, img, x, y, width, height, isBuiltinCat) {
+        if (isBuiltinCat && img && img.naturalWidth > 0 && img.naturalHeight > 0) {
+            var nw = img.naturalWidth;
+            var nh = img.naturalHeight;
+            ctx.drawImage(img, nw * 0.19, nh * 0.25, nw * 0.54, nh * 0.54, x, y, width, height);
+            return;
+        }
+        ctx.drawImage(img, x, y, width, height);
+    }
+
     function drawSegments(ctx, segments, x, y, options) {
         options = options || {};
         var noteColor = options.noteColor;
@@ -1473,7 +1530,7 @@
                 if (textAlign === 'right' && maxWidth > 0) {
                     imageX = x + Math.max(0, maxWidth - segment.width);
                 }
-                try { ctx.drawImage(segment.image, imageX, y, segment.width, segment.height); }
+                try { drawExportImage(ctx, segment.image, imageX, y, segment.width, segment.height, segment.isBuiltinCat); }
                 catch (_) { /* draw failed, skip */ }
                 y += segment.height + 8;
             } else if (segment.kind === 'note') {
@@ -2462,8 +2519,10 @@
                     if (m.type === 'note' && m.text) {
                         noteLines = noteLines.concat(wrapTextLines(measureCtx, m.text, textMaxWidth));
                     } else if (m.type === 'image') {
-                        var size = fitImageToWidth(m.image, textMaxWidth, 300);
-                        images.push({ image: m.image, width: size.width, height: size.height });
+                        var size = m.isSticker
+                            ? fitImageToWidth(m.image, Math.min(textMaxWidth, 96), 96)
+                            : fitImageToWidth(m.image, textMaxWidth, 300);
+                        images.push({ image: m.image, width: size.width, height: size.height, isBuiltinCat: !!m.isBuiltinCat });
                     }
                 });
             }
@@ -2585,7 +2644,11 @@
             y += m.lyricLines.length * lyricLineHeight;
 
             m.images.forEach(function (image) {
-                ctx.drawImage(image.image, textX, y, image.width, image.height);
+                if (image.isBuiltinCat) {
+                    drawExportImage(ctx, image.image, textX, y, image.width, image.height, true);
+                } else {
+                    ctx.drawImage(image.image, textX, y, image.width, image.height);
+                }
                 y += image.height + 12;
             });
 

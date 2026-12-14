@@ -75,6 +75,7 @@
         // --- Audio (打断/解码) ---
         interruptedSpeechId: null,
         currentPlayingSpeechId: null,
+        activeAudioSpeechGenerationId: null,
         currentPlayingSpeechCorrelationId: '',
         pendingDecoderReset: false,
         skipNextAudioBlob: false,
