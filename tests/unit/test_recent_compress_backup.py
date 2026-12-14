@@ -2658,7 +2658,7 @@ async def test_same_prefix_retries_changed_options_only_after_failure(
 @pytest.mark.unit
 @pytest.mark.asyncio
 @pytest.mark.parametrize("case", [
-    "detail", "locale", "refresh", "unchanged", "blocked", "stalled", "release", "replaced",
+    "detail", "locale", "refresh", "single", "unchanged", "longer", "blocked", "stalled", "release", "replaced",
 ])
 async def test_fenced_merge_preserves_untried_summary_options(deferred_history, monkeypatch, case):
     from app.memory_server import gates, review, routes, runtime
@@ -2690,7 +2690,7 @@ async def test_fenced_merge_preserves_untried_summary_options(deferred_history, 
             # No probe completes during the request's entire wait budget.
             assert allow_restore.wait(timeout=5)
             return False
-        if case == "blocked":
+        if case in {"single", "blocked"}:
             if len(probes) < 3:
                 return True
             loop.call_soon_threadsafe(third_probe.set)
@@ -2700,16 +2700,18 @@ async def test_fenced_merge_preserves_untried_summary_options(deferred_history, 
 
     manager.compress_history = compress
     manager.enforce_hard_cap = AsyncMock()
+    manager.acommit_compression_experiences = AsyncMock()
     monkeypatch.setattr(cloudsave_runtime, "is_write_fence_active", fenced)
     with language_context("en"):
         await settle(_history(6))
     worker = review.compress_backup_tasks[name]
-    detailed = case not in {"unchanged", "locale"}
+    detailed = case not in {"single", "unchanged", "longer", "locale"}
     locale = "zh-TW" if case == "locale" else "en"
     try:
         await asyncio.wait_for(started.wait(), 2)
-        with language_context(locale):
-            await settle([], detailed=detailed)
+        if case != "single":
+            with language_context(locale):
+                await settle(_history(8)[6:] if case == "longer" else [], detailed=detailed)
         await manager.update_history([HumanMessage("live")], name, compress=False)
         refusal = cloudsave_runtime.MaintenanceModeError(
             cloudsave_runtime.ROOT_MODE_MAINTENANCE_READONLY, operation="save",
@@ -2729,7 +2731,7 @@ async def test_fenced_merge_preserves_untried_summary_options(deferred_history, 
             manager.aget_recent_history = refresh_options
             locale = "ja"
         release.set()
-        if case in {"blocked", "stalled"}:
+        if case in {"single", "blocked", "stalled"}:
             # A long restore must release readers without retiring the queued options.
             monkeypatch.setattr(routes, "_new_dialog", AsyncMock(return_value="early"))
             if case == "stalled":
@@ -2740,10 +2742,10 @@ async def test_fenced_merge_preserves_untried_summary_options(deferred_history, 
                 return await routes.new_dialog(name, wait_summary=True, until="old")
 
             readers = await asyncio.wait_for(asyncio.gather(read(), read()), 2)
-            if case == "blocked":
+            assert all(getattr(response, "status_code", None) == 503 for response in readers), readers
+            if case != "stalled":
                 # The third probe must stay blocked even if the readers resume late.
                 await asyncio.wait_for(third_probe.wait(), 3)
-            assert all(response.status_code == 503 for response in readers)
             assert (await asyncio.wait_for(read(), 2)).status_code == 503
             routes._new_dialog.assert_not_awaited()
             assert not worker.done()
@@ -2766,14 +2768,21 @@ async def test_fenced_merge_preserves_untried_summary_options(deferred_history, 
         await _cleanup_task(worker)
 
     assert calls[0] == (_history(4), False, "en", 0)
-    assert probes == [False] * ({"unchanged": 0, "release": 1, "stalled": 1, "blocked": 3}.get(case, 2))
+    assert probes == [False] * ({"release": 1, "stalled": 1, "blocked": 3, "single": 3}.get(case, 2))
     history = [m.content for m in await manager.aget_recent_history(name)]
-    if case in {"detail", "locale", "refresh", "blocked", "stalled"}:
-        assert calls[1:] == [(_history(4), detailed, locale, len(probes))]
-        assert history == ["memo", "u4", "a5", "live"]
-    else:
+    if case in {"release", "replaced"}:
         assert len(calls) == 1
+        manager.acommit_compression_experiences.assert_not_awaited()
         assert history[0] == ("winner" if case == "replaced" else "u0")
+    else:
+        # Identical input can reuse the first answer for the second merge.
+        if case in {"single", "unchanged"}:
+            assert len(calls) == 1
+        else:
+            assert calls[1:] == [(_history(6 if case == "longer" else 4), detailed, locale, len(probes))]
+        assert writable.call_count == 2
+        manager.acommit_compression_experiences.assert_awaited_once()
+        assert history == (["memo", "u6", "a7", "live"] if case == "longer" else ["memo", "u4", "a5", "live"])
     assert not gates._maint_view(name).get("compress_backup_fail_attempts")
     manager.enforce_hard_cap.assert_not_awaited()
     assert name not in review.compress_backup_tasks

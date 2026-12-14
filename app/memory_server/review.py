@@ -36,6 +36,7 @@ import os
 from collections import OrderedDict
 from concurrent.futures import Future
 from datetime import datetime
+from typing import NamedTuple
 from weakref import WeakKeyDictionary
 
 from fastapi import HTTPException
@@ -960,7 +961,13 @@ def _next_queued_summary(task, snapshot, merged_prefix=None, *, failed_options=N
     return queued
 
 
-async def _next_summary_after_fence(lanlan_name, snapshot, options, admission_generation):
+class _FencedMerge(NamedTuple):
+    """A completed summary whose memo could not yet be written."""
+
+    result: tuple
+
+
+async def _next_summary_after_fence(lanlan_name, current, admission_generation):
     """Keep the queued settlement outside the lock and bound the wait for readers."""
     from config import MEMORY_LIVENESS_MAX_ATTEMPTS
     from memory.recent import history_has_prefix
@@ -968,10 +975,10 @@ async def _next_summary_after_fence(lanlan_name, snapshot, options, admission_ge
     task = asyncio.current_task()
     delay = 0.25
     probes = 0
-    while True:
-        queued = _next_queued_summary(task, snapshot, failed_options=options)
-        if queued is None or not _backup_is_current(lanlan_name, admission_generation):
-            return
+    while _backup_is_current(lanlan_name, admission_generation):
+        # No prefix was spliced and no model options failed. The original
+        # settlement remains pending even if nobody else joined this worker.
+        queued = _queued_summaries.get(task, current)
         if probes == MEMORY_LIVENESS_MAX_ATTEMPTS:
             _summary_pause_signal(task).set_result(None)
         probes += 1
@@ -991,8 +998,8 @@ async def _next_summary_after_fence(lanlan_name, snapshot, options, admission_ge
             continue
         if admission_generation is not None and generation != admission_generation:
             return
-        latest = _next_queued_summary(task, snapshot, failed_options=options)
-        if latest is None or history_has_prefix(history, latest[0]):
+        latest = _queued_summaries.get(task, current)
+        if history_has_prefix(history, latest[0]):
             return latest
         if latest is queued:
             return  # This prefix is obsolete.
@@ -1083,14 +1090,19 @@ async def _run_backup_compress(
         snapshot, detailed, language = _queued_summaries.get(
             task, (snapshot, detailed, get_global_language_full()),
         )
+        retry_result = None
         while True:
             options = (detailed, language)
             with language_context(language):
                 outcome = await _compress_backup_snapshot(
-                    lanlan_name, snapshot, options, admission_generation,
+                    lanlan_name, snapshot, options, admission_generation, retry_result,
                 )
-            if outcome == 'fenced':
-                queued = await _next_summary_after_fence(lanlan_name, snapshot, options, admission_generation)
+            retry_result = None
+            if isinstance(outcome, _FencedMerge):
+                current = (snapshot, detailed, language)
+                queued = await _next_summary_after_fence(lanlan_name, current, admission_generation)
+                if queued == current:
+                    retry_result = outcome.result
                 paused = _paused_summaries.get(task)
                 if paused is not None and paused.done():
                     _paused_summaries.pop(task)
@@ -1109,8 +1121,8 @@ async def _run_backup_compress(
             compress_backup_task_generations.pop(lanlan_name, None)
 
 
-async def _compress_backup_snapshot(lanlan_name, snapshot, options, admission_generation):
-    """Return the committed prefix, 'failed', 'fenced', or None for skipped work."""
+async def _compress_backup_snapshot(lanlan_name, snapshot, options, admission_generation, result=None):
+    """Return the committed prefix, 'failed', a fenced result, or None for skipped work."""
     detailed, _ = options
     try:
         # The previous attempt may have exhausted the budget after this
@@ -1134,17 +1146,17 @@ async def _compress_backup_snapshot(lanlan_name, snapshot, options, admission_ge
         ]
         if not compression_input:
             return
-        try:
-            result = await runtime.recent_history_manager.compress_history(
-                compression_input,
-                lanlan_name,
-                detailed,
-            )
-        except asyncio.CancelledError:
-            raise
-        except Exception as e:
-            logger.warning(f"[CompressBackup] {lanlan_name} 后台压缩抛异常，按失败处理: {e}")
-            result = None
+        if result is None:
+            try:
+                result = await runtime.recent_history_manager.compress_history(
+                    compression_input,
+                    lanlan_name,
+                    detailed,
+                )
+            except asyncio.CancelledError:
+                raise
+            except Exception as e:
+                logger.warning(f"[CompressBackup] {lanlan_name} 后台压缩抛异常，按失败处理: {e}")
         if not _backup_is_current(lanlan_name, admission_generation):
             return
         # A foreground commit can supersede this call while the model runs.
@@ -1182,7 +1194,7 @@ async def _compress_backup_snapshot(lanlan_name, snapshot, options, admission_ge
                 )
             except cloudsave_runtime.MaintenanceModeError:
                 # No splice occurred. A read-only window is not a model failure.
-                return 'fenced'
+                return _FencedMerge(result)
         if status == 'failed':
             # Merge persistence fails → not truly saved; bump backoff rather than clearing, and retry later.
             attempts = await _record_compress_backup_failure(
