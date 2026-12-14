@@ -352,6 +352,70 @@ async def test_nekopower_runtime_process_serve_simultaneous_item_and_cancel(monk
             await asyncio.gather(task, return_exceptions=True)
 
 
+@pytest.mark.parametrize("tail", ["shutdown", "eof"])
+async def test_nekopower_runtime_process_serve_handles_buffered_command_before_shutdown(monkeypatch, tail):
+    import json
+
+    from nekopower.runtime import core as runtime_core
+    from nekopower.runtime import process as runtime_process
+    from nekopower.runtime import protocol
+
+    put_holder: list = []
+    core_holder: list = []
+
+    def fake_read_pipe(_connection, _loop, put_nowait):
+        put_holder.append(put_nowait)
+
+    class FakeCore:
+        idle = True
+
+        def __init__(self, _bridge, _send):
+            self.handled: list = []
+            self.shutdown_saw_handled = False
+            core_holder.append(self)
+
+        async def handle(self, command):
+            self.handled.append(command)
+
+        async def shutdown(self, timeout=5.0):
+            # Mirror RuntimeCore.shutdown(): returns without suspending when nothing is registered yet.
+            self.shutdown_saw_handled = bool(self.handled)
+
+    class FakeConn:
+        def send_bytes(self, _data):
+            pass
+
+    monkeypatch.setattr(runtime_process, "_read_pipe", fake_read_pipe)
+    monkeypatch.setattr(runtime_core, "RuntimeCore", FakeCore)
+
+    task = asyncio.create_task(runtime_process._serve(FakeConn(), {}))
+    try:
+        for _ in range(50):
+            if put_holder:
+                break
+            await asyncio.sleep(0.01)
+        assert len(put_holder) == 1
+        await asyncio.sleep(0)
+        await asyncio.sleep(0)
+
+        cmd_bytes = json.dumps(protocol.dump(protocol.AbortCommand(session_id="alpha"))).encode("utf-8")
+        put_holder[0](cmd_bytes)
+        if tail == "shutdown":
+            tail_item = json.dumps(protocol.dump(protocol.ShutdownCommand(reason="shutdown"))).encode("utf-8")
+        else:
+            tail_item = None
+        put_holder[0](tail_item)
+
+        await asyncio.wait_for(task, 2.0)
+        assert len(core_holder) == 1
+        assert len(core_holder[0].handled) == 1
+        assert core_holder[0].shutdown_saw_handled is True
+    finally:
+        if not task.done():
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+
+
 # ── Part III: bare excepts narrowed, weakref lock + fork reset, stop race ────
 
 

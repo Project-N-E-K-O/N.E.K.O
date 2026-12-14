@@ -243,6 +243,9 @@ async def _serve(connection: Any, options: dict[str, Any]) -> None:
                 task = asyncio.ensure_future(core.handle(command))
                 tasks.add(task)
                 task.add_done_callback(tasks.discard)
+            # Yield one loop turn so newly scheduled handlers and bridge resolutions enter
+            # the core before a buffered follow-up command, shutdown, or EOF is dequeued.
+            await asyncio.sleep(0)
     except Exception as exc:  # noqa: BLE001 - reported to the parent before exiting
         logger.exception("the runtime loop failed")
         reason = "error"
