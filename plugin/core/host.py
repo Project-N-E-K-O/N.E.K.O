@@ -1221,6 +1221,7 @@ class PluginHost(PluginHostBase):
             plugin_id=plugin_id,
             transport=self.transport,
             process_status=lambda: self.process.is_alive() if self.process.pid is not None else None,
+            process_getter=lambda: self.process,
             on_process_exit=self._on_process_exit,
         )
 
@@ -1373,6 +1374,8 @@ class PluginHost(PluginHostBase):
         finally:
             self._clear_launch_options()
         self.logger.info("Plugin {} process started (pid: {})", self.plugin_id, self.process.pid)
+        # The process watcher is parked until a process exists; hand it this one now.
+        self.comm_manager.notify_process_status_changed()
 
         # Validate process state.
         if not self.process.is_alive():

@@ -77,6 +77,34 @@ _CURRENT_LANLAN: contextvars.ContextVar[Optional[str]] = contextvars.ContextVar(
 _DOWNLINK_PUMP_ACTIVE: contextvars.ContextVar[bool] = contextvars.ContextVar("plugin_downlink_pump_active", default=False)
 
 
+async def _wait_for_downlink_ready(
+    ready: Any,
+    *,
+    deadline: float,
+    timeout_message: str,
+    now_fn: Any,
+) -> None:
+    """Wait for the downlink gate to open, raising ``TimeoutError`` at ``deadline``.
+
+    The tenant gate wakes waiters when it is set (``wait_async``); other flag objects
+    keep the old short timed look.
+    """
+    wait_async = getattr(ready, "wait_async", None)
+    while not ready.is_set():
+        remaining = deadline - now_fn()
+        if remaining <= 0:
+            raise TimeoutError(timeout_message)
+        if callable(wait_async):
+            await wait_async(remaining)
+        elif isinstance(ready, asyncio.Event):
+            try:
+                await asyncio.wait_for(ready.wait(), timeout=remaining)
+            except asyncio.TimeoutError:
+                pass
+        else:
+            await asyncio.sleep(min(0.02, remaining))
+
+
 def _attach_parent_request_id(payload: Dict[str, Any]) -> None:
     """Let the host attribute this push to the invocation that made it."""
     from plugin.core.rpc import current_request_id
@@ -382,11 +410,13 @@ class PluginContext:
             raise ValueError("image upload timeout must be positive")
         deadline = deadline if deadline is not None else asyncio.get_running_loop().time() + timeout
         ready = getattr(self, "_downlink_ready", None)
-        while ready is not None and not ready.is_set():
-            remaining = deadline - asyncio.get_running_loop().time()
-            if remaining <= 0:
-                raise TimeoutError(f"image upload timed out after {timeout}s (plugin downlink not ready)")
-            await asyncio.sleep(min(0.02, remaining))
+        if ready is not None and not ready.is_set():
+            await _wait_for_downlink_ready(
+                ready,
+                deadline=deadline,
+                timeout_message=f"image upload timed out after {timeout}s (plugin downlink not ready)",
+                now_fn=asyncio.get_running_loop().time,
+            )
         try:
             # SDK image normalization uses the caller loop's clock. Transfer
             # its remaining budget, never that loop's arbitrary clock epoch.
@@ -1803,13 +1833,14 @@ class PluginContext:
         ready = getattr(self, "_downlink_ready", None)
         if ready is not None and not _DOWNLINK_PUMP_ACTIVE.get():
             deadline = time.monotonic() + timeout_val
-            while not ready.is_set():
-                remaining = deadline - time.monotonic()
-                if remaining <= 0.0:
-                    raise TimeoutError(
-                        f"Plugin request '{method_name}' timed out after {timeout}s (plugin downlink not ready)"
-                    )
-                await asyncio.sleep(min(0.02, remaining))
+            await _wait_for_downlink_ready(
+                ready,
+                deadline=deadline,
+                timeout_message=(
+                    f"Plugin request '{method_name}' timed out after {timeout}s (plugin downlink not ready)"
+                ),
+                now_fn=time.monotonic,
+            )
             timeout_val = max(0.0, deadline - time.monotonic())
             if timeout_val <= 0.0:
                 raise TimeoutError(

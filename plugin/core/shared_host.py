@@ -34,6 +34,7 @@ from typing import Any, TypeVar
 
 from plugin._types.exceptions import PluginLifecycleError
 from plugin.core.communication import PluginCommunicationResourceManager
+from plugin.core._process_wait import wait_for_process_exit
 from plugin.core.host import (
     _PLUGIN_HOSTS,
     PluginHostBase,
@@ -72,6 +73,13 @@ _perf_counter = time.perf_counter
 _WORKER_START_TIMEOUT_SECONDS = 25.0
 _WORKER_CONTROL_TIMEOUT_SECONDS = 15.0
 _CRASH_RECENT_LOAD_WINDOW_SECONDS = 15.0
+
+
+def _notify_host_process_status(host: Any) -> None:
+    """Tell a tenant's process watcher to re-read its status (tolerates test doubles)."""
+    notify = getattr(getattr(host, "comm_manager", None), "notify_process_status_changed", None)
+    if callable(notify):
+        notify()
 
 MigrationHandler = Callable[..., Awaitable[None]]
 _T = TypeVar("_T")
@@ -276,10 +284,25 @@ class SharedPluginHost(PluginHostBase):
             plugin_id=plugin_id,
             transport=self.transport,
             process_status=self._comm_process_status,
+            process_status_push_driven=True,
             on_process_exit=self._on_tenant_exit,
         )
         self.comm_manager._host_instance_id = self._host_instance_id  # type: ignore[attr-defined]
         _PLUGIN_HOSTS.add(self)  # type: ignore[arg-type]
+
+    @property
+    def _state(self) -> _HostState:
+        return self._state_value
+
+    @_state.setter
+    def _state(self, value: _HostState) -> None:
+        self._state_value = value
+        # ``_comm_process_status`` is derived from this state, so the process watcher
+        # re-reads it on every change instead of polling.
+        comm = getattr(self, "comm_manager", None)
+        notify = getattr(comm, "notify_process_status_changed", None)
+        if callable(notify):
+            notify()
 
     @property
     def _draining_shutdown_rpc(self) -> bool:
@@ -838,6 +861,8 @@ class SharedWorkerPool:
         self._pending_control: dict[str, asyncio.Future[Any]] = {}
         self._uplink_task: asyncio.Task[Any] | None = None
         self._monitor_task: asyncio.Task[Any] | None = None
+        self._monitor_wake_event: asyncio.Event | None = None
+        self._monitor_wake_loop: asyncio.AbstractEventLoop | None = None
         self._stopping_worker: bool = False
         self._starting_worker: bool = False
         self._retired: bool = False
@@ -1166,6 +1191,7 @@ class SharedWorkerPool:
 
     async def _stop_worker_locked(self, *, timeout: float = PROCESS_SHUTDOWN_TIMEOUT) -> bool:
         self._stopping_worker = True
+        self._wake_monitor()
         try:
             if self._stop_event is not None:
                 try:
@@ -1318,6 +1344,7 @@ class SharedWorkerPool:
             self._effective_thresholds = dict(thresholds)
             self._effective_sensitivity = policy.watchdog_sensitivity
             self._last_worker_heartbeat = time.monotonic()
+            self._wake_monitor()
             self.logger.info(
                 "Shared worker pool '{}' started (pid: {}, gen: {})",
                 self.pool_id,
@@ -1435,52 +1462,95 @@ class SharedWorkerPool:
                 elif msg_type == TENANT_EXITED_TYPE:
                     self._handle_tenant_exited_event(payload)
 
-    async def _monitor_worker_process(self, proc: Any, *, worker_gen: int | None = None) -> None:
-        while self._process is proc and not self._stopping_worker:
-            try:
-                await asyncio.sleep(0.25)
-            except asyncio.CancelledError:
-                break
-            if self._process is not proc or self._stopping_worker:
-                break
-            if not proc.is_alive():
-                exitcode = proc.exitcode
-                for fut in list(self._pending_control.values()):
-                    if not fut.done():
-                        fut.set_exception(
-                            RuntimeError(
-                                f"Shared worker pool '{self.pool_id}' exited unexpectedly (exitcode={exitcode})"
-                            )
-                        )
-                self._pending_control.clear()
-                if self._tenants:
-                    self._manager.spawn_recovery_task(
-                        self._handle_unexpected_worker_crash(proc, exitcode),
-                        name=f"shared-crash-monitor:{self.pool_id}",
-                    )
-                break
+    def _wake_monitor(self) -> None:
+        """Make the worker monitor re-evaluate now; callable from any thread."""
+        event = self._monitor_wake_event
+        loop = self._monitor_wake_loop
+        if event is None or loop is None:
+            return
+        try:
+            running = asyncio.get_running_loop()
+        except RuntimeError:
+            # Called from a plain thread: hand over through the monitor's loop below.
+            running = None
+        if loop is running:
+            event.set()
+            return
+        if loop.is_closed():
+            return
+        try:
+            loop.call_soon_threadsafe(event.set)
+        except RuntimeError:
+            # The loop closed between the check and the call; nothing is left to wake.
+            pass
 
-            if self._tenants and self._last_worker_heartbeat > 0.0 and not self._recycle_in_progress:
-                now = time.monotonic()
-                cat_ms = float(self._effective_thresholds.get("catastrophic_block_ms", 1000.0))
-                stall_limit_s = max((cat_ms / 1000.0) * 3.0, 10.0)
-                if (now - self._last_worker_heartbeat) >= stall_limit_s:
-                    self.logger.warning(
-                        "Shared worker pool '{}' missed heartbeats for {:.1f}s; recycling hung worker",
-                        self.pool_id,
-                        now - self._last_worker_heartbeat,
-                    )
-                    self._manager.spawn_recovery_task(
-                        self._recycle_worker_and_recover(
-                            reason="worker_stall_recovery",
-                            blamed_plugin_id=None,
-                            blamed_reason=None,
-                            blamed_evidence=None,
-                            expected_worker_gen=worker_gen if worker_gen is not None else self._worker_gen,
-                        ),
-                        name=f"shared-heartbeat-stall:{self.pool_id}",
-                    )
+    async def _monitor_worker_process(self, proc: Any, *, worker_gen: int | None = None) -> None:
+        wake = asyncio.Event()
+        self._monitor_wake_event = wake
+        self._monitor_wake_loop = asyncio.get_running_loop()
+        try:
+            while self._process is proc and not self._stopping_worker:
+                # Clear before evaluating: a change made after this point sets it again.
+                wake.clear()
+                if not proc.is_alive():
+                    exitcode = proc.exitcode
+                    for fut in list(self._pending_control.values()):
+                        if not fut.done():
+                            fut.set_exception(
+                                RuntimeError(
+                                    f"Shared worker pool '{self.pool_id}' exited unexpectedly (exitcode={exitcode})"
+                                )
+                            )
+                    self._pending_control.clear()
+                    for tenant in list(self._tenants.values()):
+                        _notify_host_process_status(tenant)
+                    if self._tenants:
+                        self._manager.spawn_recovery_task(
+                            self._handle_unexpected_worker_crash(proc, exitcode),
+                            name=f"shared-crash-monitor:{self.pool_id}",
+                        )
                     break
+
+                wait_timeout: float | None = None
+                if self._tenants and self._last_worker_heartbeat > 0.0 and not self._recycle_in_progress:
+                    now = time.monotonic()
+                    cat_ms = float(self._effective_thresholds.get("catastrophic_block_ms", 1000.0))
+                    stall_limit_s = max((cat_ms / 1000.0) * 3.0, 10.0)
+                    stall_remaining = stall_limit_s - (now - self._last_worker_heartbeat)
+                    if stall_remaining <= 0:
+                        self.logger.warning(
+                            "Shared worker pool '{}' missed heartbeats for {:.1f}s; recycling hung worker",
+                            self.pool_id,
+                            now - self._last_worker_heartbeat,
+                        )
+                        self._manager.spawn_recovery_task(
+                            self._recycle_worker_and_recover(
+                                reason="worker_stall_recovery",
+                                blamed_plugin_id=None,
+                                blamed_reason=None,
+                                blamed_evidence=None,
+                                expected_worker_gen=worker_gen if worker_gen is not None else self._worker_gen,
+                            ),
+                            name=f"shared-heartbeat-stall:{self.pool_id}",
+                        )
+                        break
+                    wait_timeout = stall_remaining
+
+                try:
+                    # Process exit ends the wait through its sentinel; heartbeats only push
+                    # the stall deadline later, so the next look recomputes it.
+                    await wait_for_process_exit(
+                        proc,
+                        stop_event=wake,
+                        timeout=wait_timeout,
+                        fallback_poll_interval=0.25,
+                    )
+                except asyncio.CancelledError:
+                    break
+        finally:
+            if self._monitor_wake_event is wake:
+                self._monitor_wake_event = None
+                self._monitor_wake_loop = None
 
     def _handle_tenant_exited_event(self, payload: Mapping[str, Any]) -> None:
         """Revoke liveness immediately on unexpected tenant exit and collect its shutdown unload report."""
@@ -1849,6 +1919,7 @@ class SharedWorkerPool:
             )
         finally:
             self._recycle_in_progress = False
+            self._wake_monitor()
 
     async def _handle_unexpected_worker_crash(self, dead_proc: Any, exitcode: int | None) -> None:
         async with self._get_lock():
@@ -2053,6 +2124,7 @@ class SharedWorkerPool:
                         host._loaded_worker_gen = self._worker_gen
                         host._remote_unload_proc = self._process
                         self._tenants[host.plugin_id] = host
+                    self._wake_monitor()
                     if cold_start_deadline is not None:
                         self.register_cold_start_deadline(host.plugin_id, self._worker_gen, cold_start_deadline)
                     break
@@ -2077,6 +2149,7 @@ class SharedWorkerPool:
         self.clear_cold_start_deadline(host.plugin_id)
         async with self._get_lock():
             host._worker_gen = None
+            _notify_host_process_status(host)
             with self._tenants_lock:
                 if self._tenants.get(host.plugin_id) is host:
                     self._tenants.pop(host.plugin_id, None)
@@ -2121,6 +2194,7 @@ class SharedWorkerPool:
             target_gen = host._loaded_worker_gen if host._loaded_worker_gen is not None else host._worker_gen
             target_proc = host._remote_unload_proc
             host._worker_gen = None
+            _notify_host_process_status(host)
 
             worker_mismatch = (
                 (target_proc is not None and self._is_process_exited(target_proc))
@@ -2291,8 +2365,13 @@ class SharedWorkerPool:
         expected_host: SharedPluginHost | None = None,
     ) -> None:
         with self._tenants_lock:
-            if expected_host is None or self._tenants.get(plugin_id) is expected_host:
+            removed = self._tenants.get(plugin_id)
+            if expected_host is None or removed is expected_host:
                 self._tenants.pop(plugin_id, None)
+            else:
+                removed = None
+        if removed is not None:
+            _notify_host_process_status(removed)
 
     async def refresh_telemetry(self, *, timeout: float = 2.0) -> dict[str, Any]:
         return await self._run_on_owner_loop(lambda: self._refresh_telemetry_impl(timeout=timeout))
@@ -2363,6 +2442,7 @@ class SharedWorkerPool:
                     self._effective_thresholds = dict(thresholds)
                     self._effective_sensitivity = policy.watchdog_sensitivity
                     self._pending_policy_update = None
+                    self._wake_monitor()
                 return {"applied": True, "live_worker": True, "pending_sync": False}
             err = (
                 str(reply.get("error") or "worker rejected SET_WATCHDOG_CONFIG")

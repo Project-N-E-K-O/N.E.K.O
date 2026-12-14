@@ -18,6 +18,8 @@ from plugin._types.entry_metadata import MAX_SCHEMA_DEPTH, entry_contract_fields
 from plugin._types.exceptions import PluginExecutionError
 from plugin.core.call_registry import CallLink, current_delivery_link
 from plugin.core.child_settings import STARTUP_RESULT_REQ_ID
+from plugin.core._process_wait import wait_for_process_exit, wait_two_events
+from plugin.core.status import notify_plugin_status_available
 from plugin.core.plugin_layout import resolve_plugin_layout
 from plugin.core.rpc import RpcPeer, RpcRemoteError
 from plugin.sdk.shared.permissions.runtime import PERMISSIONS_UPDATE
@@ -156,11 +158,22 @@ class PluginCommunicationResourceManager:
     logger: Any = field(default_factory=lambda: logger.bind(component="communication"))
     process_status: Optional[Callable[[], bool | None]] = None
     on_process_exit: Optional[Callable[[], None]] = None
+    # Returns the process object being watched; lets the watcher wait on its sentinel
+    # instead of polling ``process_status``.
+    process_getter: Optional[Callable[[], Any]] = None
+    # ``process_status`` depends on state its owner reports through
+    # ``notify_process_status_changed`` (shared-worker tenants), so it is re-read on
+    # that signal rather than on a timer.
+    process_status_push_driven: bool = False
+    # Tells ``PluginStatusManager`` that frames arriving here wake it, so it can sleep.
+    _notifies_status_manager: ClassVar[bool] = True
 
     # async internals
     _rpc_peer: Optional[RpcPeer] = field(default=None, init=False, repr=False)
     _startup_ready: Optional[asyncio.Event] = field(default=None, init=False, repr=False)
     _process_watch_task: Optional[asyncio.Task] = field(default=None, init=False, repr=False)
+    _process_state_event: Optional[asyncio.Event] = field(default=None, init=False, repr=False)
+    _process_state_loop: Optional[asyncio.AbstractEventLoop] = field(default=None, init=False, repr=False)
     _closed: bool = field(default=False, init=False, repr=False)
     _connection_id: str = field(default_factory=lambda: str(uuid.uuid4()), init=False, repr=False)
     _uplink_consumer_task: Optional[asyncio.Task] = None
@@ -194,6 +207,34 @@ class PluginCommunicationResourceManager:
     def _ensure_shutdown_event(self) -> None:
         if self._shutdown_event is None:
             self._shutdown_event = asyncio.Event()
+
+    def _ensure_process_state_event(self) -> asyncio.Event:
+        if self._process_state_event is None:
+            self._process_state_event = asyncio.Event()
+            self._process_state_loop = asyncio.get_running_loop()
+        return self._process_state_event
+
+    def notify_process_status_changed(self) -> None:
+        """Make the process watcher look again; callable from any thread."""
+        event = self._process_state_event
+        loop = self._process_state_loop
+        if event is None or loop is None:
+            return
+        try:
+            running = asyncio.get_running_loop()
+        except RuntimeError:
+            # Called from a plain thread: hand over through the owner loop below.
+            running = None
+        if loop is running:
+            event.set()
+            return
+        if loop.is_closed():
+            return
+        try:
+            loop.call_soon_threadsafe(event.set)
+        except RuntimeError:
+            # The loop closed between the check and the call; nothing is left to wake.
+            pass
 
     async def _run_on_owner_loop(self, coro: Awaitable[_T]) -> _T:
         owner_loop = self._owner_loop
@@ -240,8 +281,13 @@ class PluginCommunicationResourceManager:
 
     async def _watch_process(self) -> None:
         self._ensure_shutdown_event()
-        while self._shutdown_event is not None and not self._shutdown_event.is_set():
-            if self.process_status is not None and self.process_status() is False:
+        se = self._shutdown_event
+        pse = self._ensure_process_state_event()
+        while se is not None and not se.is_set():
+            # Clear before reading the status so a change right after it is not lost.
+            pse.clear()
+            status = self.process_status() if self.process_status is not None else None
+            if status is False:
                 # A final result may already be in the control socket. Let its
                 # independent consumer drain before failing the remaining calls.
                 await asyncio.sleep(0.02)
@@ -253,7 +299,16 @@ class PluginCommunicationResourceManager:
                         self.logger.debug("on_process_exit callback failed for plugin {}", self.plugin_id)
                 self.logger.warning("Plugin process exited: plugin_id={}", self.plugin_id)
                 return
-            await asyncio.sleep(0.05)
+            getter = self.process_getter
+            if status is True and getter is not None:
+                # A real process is awaited through its sentinel: no timer at all.
+                await wait_for_process_exit(getter(), stop_event=pse, fallback_poll_interval=0.05)
+            elif getter is not None or self.process_status_push_driven:
+                # Not started yet, or the owner reports every change: sleep until told.
+                await wait_two_events(pse, se)
+            else:
+                # A bare status callback cannot signal, so it keeps the timed look.
+                await wait_two_events(pse, se, timeout=0.05)
 
     async def start(self) -> None:
         await self._run_on_owner_loop(self._start_local())
@@ -315,6 +370,7 @@ class PluginCommunicationResourceManager:
         se = self._shutdown_event
         if se is not None:
             se.set()
+        self.notify_process_status_changed()
 
         # Let both independent consumers drain briefly, then cancel together.
         graceful = min(0.5, float(timeout)) if timeout is not None else 0.5
@@ -772,6 +828,7 @@ class PluginCommunicationResourceManager:
                             self._status_buffer.put_nowait(payload)
                         except asyncio.QueueFull:
                             pass
+                    notify_plugin_status_available()
                 elif ch == CH_COMM:
                     await self._route_comm(payload)
                 else:

@@ -45,6 +45,7 @@ from plugin.core.entry_points import (
     normalize_plugin_entry_point,
 )
 from plugin.core.state import state
+from plugin.core.status import notify_plugin_status_available
 from plugin.logging_config import get_logger
 from plugin.server.domain import IO_RUNTIME_ERRORS, RUNTIME_ERRORS
 from plugin.server.domain.errors import ServerDomainError
@@ -962,6 +963,7 @@ def _register_or_replace_host_sync(plugin_id: str, host: PluginHostContract) -> 
                 if existing_host is not None and existing_host is not host:
                     logger.warning("Plugin {} already exists in plugin_hosts, replacing host", plugin_id)
             state.plugin_hosts[plugin_id] = host
+            notify_plugin_status_available()
             current_count = len(state.plugin_hosts)
     if rejected_by_shutdown_latch:
         # Raise outside the lock: ServerDomainError is a frozen dataclass rejecting attribute assignment;
