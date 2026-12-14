@@ -31,6 +31,7 @@ import json
 import logging
 import os
 import re
+import struct
 import threading
 import time
 import uuid
@@ -38,7 +39,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Iterable, Mapping
 
-from PIL import Image, ImageSequence, UnidentifiedImageError
+from PIL import Image, ImageOps, ImageSequence, UnidentifiedImageError
 
 from config.prompts.prompts_sticker import (
     STICKER_DESCRIPTION_MAX_CHARS,
@@ -67,7 +68,11 @@ USER_STICKER_LIMITS: dict[str, int] = {
     "maxImagePixels": 16_000_000,
     "maxTotalBytes": 128 * 1024 * 1024,
     "maxStaticEdgePx": 512,
+    "maxAnimatedFrames": 240,
 }
+
+# Aggregate multipart cap for POST /api/stickers (4 MiB image + bounded form metadata headroom).
+USER_STICKER_MAX_MULTIPART_BODY_BYTES = USER_STICKER_LIMITS["maxImageBytes"] + 256 * 1024
 
 _MAX_MANIFEST_BYTES = 512 * 1024
 _BUILTIN_TRIM_MAX_EDGE_PX = 256
@@ -227,23 +232,68 @@ def prepare_sticker_upload(image_bytes: bytes) -> PreparedStickerImage:
             ext, mime = _ALLOWED_FORMAT_TO_EXT_MIME[fmt]
 
             if animated:
-                # Verify frames decode cleanly while preserving the exact animated bytes.
-                for idx, frame in enumerate(ImageSequence.Iterator(img)):
+                max_frames = USER_STICKER_LIMITS["maxAnimatedFrames"]
+                max_pixels = USER_STICKER_LIMITS["maxImagePixels"]
+                if n_frames > max_frames:
+                    raise UserStickerStoreError(
+                        "animation_too_many_frames",
+                        f"Animated sticker exceeds the {max_frames}-frame limit",
+                        field="file",
+                    )
+                # Verify every frame's dimensions and decode cleanly before accepting
+                # the original animated bytes intact.
+                max_w, max_h = width, height
+                frame_count = 0
+                for frame in ImageSequence.Iterator(img):
+                    frame_count += 1
+                    if frame_count > max_frames:
+                        raise UserStickerStoreError(
+                            "animation_too_many_frames",
+                            f"Animated sticker exceeds the {max_frames}-frame limit",
+                            field="file",
+                        )
+                    fw, fh = frame.size
+                    if fw <= 0 or fh <= 0:
+                        raise UserStickerStoreError(
+                            "image_invalid",
+                            "Sticker frame dimensions are invalid",
+                            field="file",
+                        )
+                    if fw * fh > max_pixels:
+                        raise UserStickerStoreError(
+                            "image_too_large_pixels",
+                            "Sticker frame resolution exceeds the safety limit",
+                            field="file",
+                        )
+                    for tile in getattr(frame, "tile", ()) or ():
+                        extents = tile[1] if isinstance(tile, tuple) and len(tile) > 1 else None
+                        if isinstance(extents, tuple) and len(extents) == 4:
+                            tw = max(0, int(extents[2]) - int(extents[0]))
+                            th = max(0, int(extents[3]) - int(extents[1]))
+                            if tw * th > max_pixels or max(fw, int(extents[2])) * max(fh, int(extents[3])) > max_pixels:
+                                raise UserStickerStoreError(
+                                    "image_too_large_pixels",
+                                    "Sticker frame resolution exceeds the safety limit",
+                                    field="file",
+                                )
                     frame.load()
-                    if idx >= 120:
-                        break
+                    if fw > max_w:
+                        max_w = fw
+                    if fh > max_h:
+                        max_h = fh
                 return PreparedStickerImage(
                     data=raw,
                     ext=ext,
                     mime=mime,
-                    width=width,
-                    height=height,
+                    width=max_w,
+                    height=max_h,
                     animated=True,
                 )
 
             img.load()
+            work = ImageOps.exif_transpose(img)
+            width, height = work.size
             max_edge = USER_STICKER_LIMITS["maxStaticEdgePx"]
-            work = img.copy()
             if max(width, height) > max_edge:
                 scale = max_edge / float(max(width, height))
                 new_w = max(1, int(round(width * scale)))
@@ -285,7 +335,15 @@ def prepare_sticker_upload(image_bytes: bytes) -> PreparedStickerImage:
             )
     except UserStickerStoreError:
         raise
-    except (UnidentifiedImageError, Image.DecompressionBombError, OSError, ValueError, SyntaxError) as exc:
+    except (
+        UnidentifiedImageError,
+        Image.DecompressionBombError,
+        OSError,
+        ValueError,
+        SyntaxError,
+        IndexError,
+        struct.error,
+    ) as exc:
         raise UserStickerStoreError("image_invalid", "Uploaded file is not a valid image", field="file") from exc
 
 
@@ -581,8 +639,12 @@ class UserStickerStore:
                     try:
                         if cleanup.exists():
                             cleanup.unlink()
-                    except OSError:
-                        pass
+                    except OSError as cleanup_exc:
+                        logger.debug(
+                            "Best-effort sticker temp cleanup failed for %s: %s",
+                            cleanup,
+                            type(cleanup_exc).__name__,
+                        )
                 raise
             return self._project_custom_item(record)
 

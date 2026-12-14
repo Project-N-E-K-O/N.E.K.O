@@ -4936,10 +4936,6 @@ class LifecycleMixin:
         preserve_pending_input=False,
     ):
         """Wait for safe handoff with bounded cleanup grace; retain slow resources."""
-        if not preserve_pending_input:
-            clear_stickers = getattr(self, "_clear_pending_stickers", None)
-            if callable(clear_stickers):
-                clear_stickers()
         task = self.request_end_session(
             by_server=by_server, expected_session=expected_session,
             reset_starting_count=reset_starting_count,

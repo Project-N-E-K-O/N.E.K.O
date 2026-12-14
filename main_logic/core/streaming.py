@@ -72,13 +72,27 @@ class StreamingMixin:
         raw_items = message.get("sticker_items")
         return isinstance(raw_items, list) and len(raw_items) > 0
 
+    _MAX_CLIENT_STICKER_ITEMS = 16
+    _MAX_QUEUED_STICKER_ITEMS = 24
+    _INTERNAL_STICKER_BATCH_TOKEN = object()
+
     @staticmethod
-    def _extract_sticker_items(message: dict) -> list[dict]:
+    def _extract_sticker_items(message: dict, *, max_items: int | None = None) -> list[dict]:
         """Extract bounded sticker descriptors from a sticker ``stream_data`` frame."""
+        if max_items is None:
+            is_internal = (
+                message.get("_internal_sticker_batch")
+                is StreamingMixin._INTERNAL_STICKER_BATCH_TOKEN
+            )
+            max_items = (
+                StreamingMixin._MAX_QUEUED_STICKER_ITEMS
+                if is_internal
+                else StreamingMixin._MAX_CLIENT_STICKER_ITEMS
+            )
         raw_items = message.get("sticker_items")
         out: list[dict] = []
         if isinstance(raw_items, list):
-            for entry in raw_items[:16]:
+            for entry in raw_items[:max_items]:
                 if isinstance(entry, str) and entry.strip():
                     out.append({"id": entry.strip()})
                 elif isinstance(entry, dict):
@@ -94,15 +108,23 @@ class StreamingMixin:
                 out.append({"id": "", "label": fallback_label, "description": fallback_desc})
         return out
 
-    def _is_speaking_for_sticker(self, *, in_own_setup: bool = False) -> bool:
+    def _is_speaking_for_sticker(
+        self,
+        *,
+        in_own_setup: bool = False,
+        own_reply_turn=None,
+    ) -> bool:
         """True while the assistant is still generating text or TTS audio for a turn.
 
         Once TTS generation emits ``audio_done`` (or immediately at turn end when
-        TTS is disabled / unused for the turn), the assistant is considered done
-        speaking so queued stickers flush promptly without waiting for client
-        speaker playback to drain.
+        TTS is disabled / ``dummy_tts_worker`` / unused for the turn), the
+        assistant is considered done speaking so queued stickers flush promptly
+        without waiting for client speaker playback to drain.
         """
         if session_reply_in_progress(getattr(self, "session", None)):
+            return True
+        open_reply = getattr(self, "_open_reply_turn", None)
+        if open_reply is not None and open_reply is not own_reply_turn:
             return True
         setup_depth = int(getattr(self, "_reply_setup_depth", 0) or 0)
         if setup_depth > (1 if in_own_setup else 0):
@@ -111,6 +133,8 @@ class StreamingMixin:
         current_sid = getattr(self, "current_speech_id", None)
         if (
             bool(getattr(self, "use_tts", False))
+            and bool(getattr(self, "_tts_completion_supported", True))
+            and bool(getattr(self, "_tts_audio_output_supported", True))
             and tts_thread is not None
             and tts_thread.is_alive()
             and current_sid
@@ -136,7 +160,7 @@ class StreamingMixin:
             self._pending_sticker_items = pending
         incoming = self._extract_sticker_items(message)
         if incoming:
-            room = max(0, 24 - len(pending))
+            room = max(0, self._MAX_QUEUED_STICKER_ITEMS - len(pending))
             if room > 0:
                 pending.extend(incoming[:room])
         self._pending_sticker_meta = {
@@ -144,6 +168,23 @@ class StreamingMixin:
             "request_id": message.get("request_id"),
             "_user_input_ingress_time": self._user_input_ingress_time(message),
         }
+        return len(pending)
+
+    def _requeue_deferred_stickers_front(self, items: list[dict], message: dict) -> int:
+        """Return already-extracted sticker items to the front of the deferred queue."""
+        pending = getattr(self, "_pending_sticker_items", None)
+        if not isinstance(pending, list):
+            pending = []
+            self._pending_sticker_items = pending
+        if items:
+            merged = list(items) + list(pending)
+            pending[:] = merged[: self._MAX_QUEUED_STICKER_ITEMS]
+        if getattr(self, "_pending_sticker_meta", None) is None:
+            self._pending_sticker_meta = {
+                "source": str(message.get("source") or "").strip(),
+                "request_id": message.get("request_id"),
+                "_user_input_ingress_time": self._user_input_ingress_time(message),
+            }
         return len(pending)
 
     async def _resolve_sticker_items_text(self, items: list[dict]) -> tuple[str, str, int]:
@@ -222,6 +263,7 @@ class StreamingMixin:
                 "input_type": "text",
                 "input_kind": "sticker",
                 "no_interrupt": True,
+                "_internal_sticker_batch": self._INTERNAL_STICKER_BATCH_TOKEN,
                 "sticker_items": batch,
                 "data": "",
                 **{k: v for k, v in meta.items() if v is not None and v != ""},
@@ -256,8 +298,14 @@ class StreamingMixin:
             if queued_count > 0:
                 payload["queued_count"] = queued_count
             await ws.send_json(payload)
-        except Exception:
-            pass
+        except Exception as exc:
+            # Best-effort WebSocket notice: a disconnected or closing socket must never break input handling.
+            logger.debug(
+                "[%s] Failed to send sticker status ack (%s): %s",
+                getattr(self, "lanlan_name", ""),
+                status_type,
+                type(exc).__name__,
+            )
 
     def note_stream_input_ingress(self, message: dict) -> bool:
         """Record nonblank text/image input before fallible staging."""
@@ -803,7 +851,10 @@ class StreamingMixin:
         its replay settles. Returns what ``_process_stream_data_internal``
         returned.
         """
-        if message.get("input_type") != "text" or not isinstance(message.get("data"), str):
+        if message.get("input_type") != "text" or (
+            not isinstance(message.get("data"), str)
+            and not self._is_sticker_stream_message(message)
+        ):
             return await self._process_stream_data_internal(
                 message, on_dispatch_attempted=on_dispatch_attempted,
             )
@@ -972,7 +1023,9 @@ class StreamingMixin:
             if input_type == 'text':
                 # Text mode: send text directly.
                 if isinstance(data, str):
-                    no_interrupt = is_sticker_msg or bool(message.get("no_interrupt"))
+                    no_interrupt = is_sticker_msg
+                    memory_text = self._clean_frontend_memory_text(message.get("memory_text"))
+                    combined_items: list[dict] = []
                     if is_sticker_msg:
                         if self._is_speaking_for_sticker(in_own_setup=True):
                             queued_count = self._enqueue_deferred_stickers(message)
@@ -988,21 +1041,41 @@ class StreamingMixin:
                                 queued_count=queued_count,
                             )
                             return
-                        combined_items: list[dict] = []
                         pending_stickers = getattr(self, "_pending_sticker_items", None)
                         if isinstance(pending_stickers, list) and pending_stickers:
                             combined_items.extend(pending_stickers)
                             pending_stickers.clear()
                             self._pending_sticker_meta = None
                         combined_items.extend(self._extract_sticker_items(message))
+                        if len(combined_items) > self._MAX_QUEUED_STICKER_ITEMS:
+                            combined_items = combined_items[: self._MAX_QUEUED_STICKER_ITEMS]
                         if combined_items:
                             resolved_prompt, resolved_memory, resolved_count = (
                                 await self._resolve_sticker_items_text(combined_items)
                             )
+                            if (
+                                self._is_speaking_for_sticker(in_own_setup=True)
+                                or not isinstance(self.session, OmniOfflineClient)
+                            ):
+                                queued_count = self._requeue_deferred_stickers_front(
+                                    combined_items, message
+                                )
+                                logger.debug(
+                                    "[%s] Assistant became busy during sticker resolution; re-queued (queued=%d)",
+                                    self.lanlan_name,
+                                    queued_count,
+                                )
+                                await self._send_sticker_status_ack(
+                                    "sticker_queued",
+                                    reason="assistant_speaking",
+                                    request_id=message.get("request_id"),
+                                    queued_count=queued_count,
+                                )
+                                return
                             if resolved_count > 0 and resolved_prompt:
                                 data = resolved_prompt
                                 if resolved_memory:
-                                    message = {**message, "memory_text": resolved_memory}
+                                    memory_text = self._clean_frontend_memory_text(resolved_memory)
                         if not data.strip():
                             return
                     else:
@@ -1017,19 +1090,21 @@ class StreamingMixin:
                                 await self._resolve_sticker_items_text(absorbed)
                             )
                             if sticker_count > 0 and sticker_prompt:
-                                data = f"{sticker_prompt}\n{data}" if data.strip() else sticker_prompt
-                                existing_mem = self._clean_frontend_memory_text(message.get("memory_text"))
-                                if sticker_memory:
-                                    combined_mem = (
-                                        f"{sticker_memory}\n{existing_mem}"
-                                        if existing_mem
-                                        else f"{sticker_memory}\n{str(message.get('data') or '').strip()}"
-                                        if str(message.get("data") or "").strip()
-                                        else sticker_memory
+                                raw_user_text = data
+                                data = (
+                                    f"{sticker_prompt}\n{raw_user_text}"
+                                    if raw_user_text.strip()
+                                    else sticker_prompt
+                                )
+                                clean_sticker_mem = self._clean_frontend_memory_text(sticker_memory)
+                                if clean_sticker_mem:
+                                    user_mem_part = memory_text or raw_user_text.strip()
+                                    memory_text = (
+                                        f"{clean_sticker_mem}\n{user_mem_part}"
+                                        if user_mem_part
+                                        else clean_sticker_mem
                                     )
-                                    message = {**message, "memory_text": combined_mem}
 
-                    memory_text = self._clean_frontend_memory_text(message.get("memory_text"))
                     message_source = str(message.get("source") or "").strip()
                     record_data = memory_text or data
                     # Additional turn context (knowledge/corpus/memory): start parallel retrieval as soon as original user text arrives,
@@ -1111,15 +1186,38 @@ class StreamingMixin:
                         await self.send_user_activity(interrupted_speech_id)
 
                     # Then generate a new speech_id for this response (TTS and lipsync).
+                    sticker_requeued = False
                     async with self.lock:
-                        self.current_speech_id = str(uuid4())
-                        self._tts_done_queued_for_turn = False
-                        self._tts_done_pending_until_ready = False
-                        new_user_sid = self.current_speech_id
-                        # Like handle_new_message: synchronously flip _preempted in the same critical section
-                        # as writing sid, preventing prepare_proactive_delivery from intervening between lock
-                        # release and fire() to overwrite the new user sid.
-                        self.state.mark_user_input_preempt()
+                        if is_sticker_msg and (
+                            self._is_speaking_for_sticker(in_own_setup=True)
+                            or not isinstance(self.session, OmniOfflineClient)
+                        ):
+                            if combined_items:
+                                self._requeue_deferred_stickers_front(combined_items, message)
+                            sticker_requeued = True
+                        else:
+                            self.current_speech_id = str(uuid4())
+                            self._tts_done_queued_for_turn = False
+                            self._tts_done_pending_until_ready = False
+                            new_user_sid = self.current_speech_id
+                            # Like handle_new_message: synchronously flip _preempted in the same critical section
+                            # as writing sid, preventing prepare_proactive_delivery from intervening between lock
+                            # release and fire() to overwrite the new user sid.
+                            self.state.mark_user_input_preempt()
+                    if sticker_requeued:
+                        queued_count = len(getattr(self, "_pending_sticker_items", None) or ())
+                        logger.debug(
+                            "[%s] Assistant became busy before claiming speech_id; re-queued (queued=%d)",
+                            self.lanlan_name,
+                            queued_count,
+                        )
+                        await self._send_sticker_status_ack(
+                            "sticker_queued",
+                            reason="assistant_speaking",
+                            request_id=message.get("request_id"),
+                            queued_count=queued_count,
+                        )
+                        return
                     # State machine: text-mode stream_text must emit USER_INPUT too.
                     # handle_new_message runs only in voice mode; this is its text-mode counterpart.
                     await self.state.fire(SessionEvent.USER_INPUT, sid=new_user_sid)
@@ -1393,6 +1491,22 @@ class StreamingMixin:
                             stream_text_kwargs["history_replacement_text"] = memory_text
                         if _turn_context is not None:
                             stream_text_kwargs["turn_context"] = _turn_context
+                        if is_sticker_msg and (
+                            self.current_speech_id != new_user_sid
+                            or not isinstance(self.session, OmniOfflineClient)
+                            or self._is_speaking_for_sticker(
+                                in_own_setup=True,
+                                own_reply_turn=reply_turn,
+                            )
+                        ):
+                            if combined_items:
+                                self._requeue_deferred_stickers_front(combined_items, message)
+                            logger.debug(
+                                "[%s] Sticker turn superseded before dispatch; re-queued %d item(s)",
+                                self.lanlan_name,
+                                len(combined_items),
+                            )
+                            return
                         try:
                             if _focus_thinking:
                                 # Focused-cognition turns enable thinking: pulse the frontend in advance so
@@ -1410,6 +1524,22 @@ class StreamingMixin:
                                 # _focus_thinking_active set and notification queued,
                                 # but skips cleanup forever, leaving the bubble lit until some later turn happens to clear it.
                                 await self._push_focus_thinking(True)
+                            if is_sticker_msg and (
+                                self.current_speech_id != new_user_sid
+                                or not isinstance(self.session, OmniOfflineClient)
+                                or self._is_speaking_for_sticker(
+                                    in_own_setup=True,
+                                    own_reply_turn=reply_turn,
+                                )
+                            ):
+                                if combined_items:
+                                    self._requeue_deferred_stickers_front(combined_items, message)
+                                logger.debug(
+                                    "[%s] Sticker turn superseded before stream_text; re-queued %d item(s)",
+                                    self.lanlan_name,
+                                    len(combined_items),
+                                )
+                                return
                             if callable(on_dispatch_attempted):
                                 on_dispatch_attempted()
                             # Several awaits (thinking bubble, etc.) follow context collection; recheck immediately before the actual call,

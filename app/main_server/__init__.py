@@ -132,6 +132,7 @@ from utils.asyncio_executor import configure_default_executor  # noqa: E402
 from utils.asgi_body_limit import InboundBodySizeLimitMiddleware  # noqa: E402
 from utils.http.knowledge_proxy import PACK_BODY_MAX_BYTES  # noqa: E402
 from utils.avatar_tool_store import AVATAR_TOOL_MAX_MULTIPART_BODY_BYTES  # noqa: E402
+from utils.user_sticker_store import USER_STICKER_MAX_MULTIPART_BODY_BYTES  # noqa: E402
 from utils.host_origin_guard import HostOriginGuardMiddleware  # noqa: E402
 
 _heartbeat_tasks: set[asyncio.Task] = set()
@@ -716,6 +717,14 @@ app.add_middleware(
     multipart_methods=("POST",),
     max_multipart_body_bytes=EMOTE_MAX_MULTIPART_BODY_BYTES,
     multipart_preflight=_emote_template_multipart_preflight,
+)
+app.add_middleware(
+    InboundBodySizeLimitMiddleware,
+    json_path_limits=_non_multipart_body_limits,
+    multipart_path_prefix="/api/stickers",
+    multipart_methods=("POST",),
+    max_multipart_body_bytes=USER_STICKER_MAX_MULTIPART_BODY_BYTES,
+    multipart_preflight=_avatar_tool_multipart_preflight,
 )
 # Registered after the body guard so it is the outermost ASGI middleware and
 # rejects DNS-rebinding Host values before any HTTP or WebSocket route runs.

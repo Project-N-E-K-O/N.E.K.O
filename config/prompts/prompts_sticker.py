@@ -403,12 +403,47 @@ def build_sticker_turn_text(
     else:
         item_joiner = STICKER_ITEM_JOINERS.get(loc, "; ")
         label_joiner = STICKER_LABEL_JOINERS.get(loc, ", ")
-        parts = [f"({idx}) {label}: {desc}" for idx, (label, desc) in enumerate(normalized, start=1)]
         labels = [label for label, _ in normalized]
         prompt_tpl = STICKER_TURN_BATCH_TEMPLATES.get(loc, STICKER_TURN_BATCH_TEMPLATES["en"])
         mem_tpl = STICKER_MEMORY_BATCH_TEMPLATES.get(loc, STICKER_MEMORY_BATCH_TEMPLATES["en"])
-        prompt_text = prompt_tpl.format(count=len(normalized), items=item_joiner.join(parts))
         memory_text = mem_tpl.format(labels=label_joiner.join(labels))
+
+        def _render_batch(desc_token_cap: int | None) -> str:
+            parts: list[str] = []
+            for idx, (label, desc) in enumerate(normalized, start=1):
+                if desc_token_cap == 0:
+                    parts.append(f"({idx}) {label}")
+                    continue
+                shown_desc = (
+                    desc
+                    if desc_token_cap is None
+                    else truncate_to_tokens(desc, desc_token_cap).strip()
+                )
+                if shown_desc and shown_desc != label:
+                    parts.append(f"({idx}) {label}: {shown_desc}")
+                else:
+                    parts.append(f"({idx}) {label}")
+            return prompt_tpl.format(count=len(normalized), items=item_joiner.join(parts))
+
+        prompt_text = _render_batch(None)
+        if truncate_to_tokens(prompt_text, STICKER_TURN_MAX_TOKENS) != prompt_text:
+            # Fairly allocate description budget across all stickers so large batches
+            # preserve every sticker's short label + meaning instead of dropping the tail.
+            labels_only = _render_batch(0)
+            if truncate_to_tokens(labels_only, STICKER_TURN_MAX_TOKENS) == labels_only:
+                lo, hi = 0, STICKER_TURN_MAX_TOKENS
+                best_prompt = labels_only
+                while lo <= hi:
+                    mid = (lo + hi) // 2
+                    candidate = _render_batch(mid)
+                    if truncate_to_tokens(candidate, STICKER_TURN_MAX_TOKENS) == candidate:
+                        best_prompt = candidate
+                        lo = mid + 1
+                    else:
+                        hi = mid - 1
+                prompt_text = best_prompt
+            else:
+                prompt_text = labels_only
 
     return (
         truncate_to_tokens(prompt_text, STICKER_TURN_MAX_TOKENS),

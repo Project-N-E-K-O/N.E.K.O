@@ -38,7 +38,7 @@ import time
 from dataclasses import dataclass
 from typing import Any
 
-from PIL import Image
+from PIL import Image, ImageOps
 
 from config.prompts.prompts_sticker import (
     STICKER_VISION_SYSTEM_PROMPT,
@@ -49,6 +49,8 @@ from config.prompts.prompts_sticker import (
     normalize_sticker_label,
 )
 from utils.legacy_vision import (
+    ChatModelImageUnsupported,
+    chat_refuses_images,
     is_image_unsupported_error,
     resolve_image_model,
     run_image_call,
@@ -90,7 +92,11 @@ def is_sticker_vision_available(config_manager: Any) -> bool:
         choice = resolve_image_model(config_manager)
     except Exception:
         return False
-    if choice is None or getattr(choice, "vision_skipped", False):
+    if choice is None:
+        return False
+    if not getattr(choice, "using_legacy", False) and chat_refuses_images(
+        getattr(choice, "conversation", None)
+    ):
         return False
     return _has_usable_vision_config(getattr(choice, "config", None))
 
@@ -110,8 +116,11 @@ def prepare_sticker_vision_data_url(image_bytes: bytes) -> str:
                 if img.convert("RGBA").getbbox() is None:
                     img.seek(n_frames // 2)
             except EOFError:
-                pass
-        rgba = img.convert("RGBA")
+                # Truncated or single-accessible animation: fall back to the already-loaded frame.
+                logger.debug("[sticker-vision] animated frame seek hit EOF; using current frame")
+            rgba = img.convert("RGBA")
+        else:
+            rgba = ImageOps.exif_transpose(img).convert("RGBA")
         if max(rgba.width, rgba.height) > STICKER_VISION_FRAME_MAX_EDGE_PX:
             scale = STICKER_VISION_FRAME_MAX_EDGE_PX / float(max(rgba.width, rgba.height))
             rgba = rgba.resize(
@@ -182,7 +191,11 @@ async def describe_sticker_image(
         logger.warning("[sticker-vision] resolve_image_model failed: %s", type(exc).__name__)
         return StickerVisionResult(label=fallback_label, description=fallback_label, status="unavailable")
 
-    if choice is None or getattr(choice, "vision_skipped", False):
+    if choice is None:
+        return StickerVisionResult(label=fallback_label, description=fallback_label, status="unavailable")
+    if not getattr(choice, "using_legacy", False) and chat_refuses_images(
+        getattr(choice, "conversation", None)
+    ):
         return StickerVisionResult(label=fallback_label, description=fallback_label, status="unsupported")
 
     cfg = getattr(choice, "config", None)
@@ -237,7 +250,12 @@ async def describe_sticker_image(
         return await client.ainvoke(messages, **invoke_kwargs)
 
     try:
-        response = await run_image_call(choice, _invoke, where="sticker_describe", has_image=True)
+        async with asyncio.timeout(STICKER_VISION_TIMEOUT_SECONDS):
+            response = await run_image_call(choice, _invoke, where="sticker_describe", has_image=True)
+    except ChatModelImageUnsupported:
+        elapsed_ms = int((time.monotonic() - started) * 1000)
+        logger.info("[sticker-vision] chat route already refuses images (%dms)", elapsed_ms)
+        return StickerVisionResult(label=fallback_label, description=fallback_label, status="unsupported")
     except Exception as exc:
         elapsed_ms = int((time.monotonic() - started) * 1000)
         if is_image_unsupported_error(exc):

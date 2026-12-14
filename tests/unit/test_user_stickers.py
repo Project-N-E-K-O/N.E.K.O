@@ -3,12 +3,13 @@
 
 from __future__ import annotations
 
+import asyncio
+import base64
 import io
-import json
 import re
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import AsyncMock
 
 import pytest
 from fastapi import FastAPI
@@ -17,13 +18,21 @@ from PIL import Image
 
 from config.prompts import prompts_sticker
 from config.prompts.prompts_visit import VISIT_FORBIDDEN_TERMS
+from utils.legacy_vision import (
+    ChatModelImageUnsupported,
+    ImageModelChoice,
+    _reset_for_tests as reset_legacy_vision_for_tests,
+    mark_chat_image_refused,
+)
 from utils.sticker_vision import (
     describe_sticker_image,
+    is_sticker_vision_available,
     prepare_sticker_vision_data_url,
 )
 from utils.user_sticker_store import (
     BUILTIN_CAT_STICKERS,
     USER_STICKER_LIMITS,
+    USER_STICKER_MAX_MULTIPART_BODY_BYTES,
     UserStickerStore,
     UserStickerStoreError,
     prepare_sticker_upload,
@@ -38,7 +47,7 @@ def _make_png(width: int = 64, height: int = 64, color=(255, 180, 120, 255)) -> 
 
 def _make_animated_gif(frames: int = 3, size: tuple[int, int] = (48, 48)) -> bytes:
     imgs = [
-        Image.new("RGBA", size, (40 * i, 120, 220, 255))
+        Image.new("RGBA", size, ((i * 29) % 256, (i * 67 + 40) % 256, (i * 113 + 80) % 256, 255))
         for i in range(frames)
     ]
     buf = io.BytesIO()
@@ -49,6 +58,7 @@ def _make_animated_gif(frames: int = 3, size: tuple[int, int] = (48, 48)) -> byt
         append_images=imgs[1:],
         duration=80,
         loop=0,
+        disposal=2,
     )
     return buf.getvalue()
 
@@ -139,6 +149,21 @@ def test_build_sticker_turn_text_single_and_batch():
     assert "张大嘴巴吓一跳的小猫" in batch_prompt
     assert "头顶冒蒸汽气鼓鼓的小猫" in batch_prompt
     assert "吓一跳" in batch_mem and "气鼓鼓" in batch_mem
+
+
+def test_build_sticker_turn_text_large_batch_preserves_tail_stickers():
+    items = [
+        {
+            "label": f"图{i:02d}",
+            "description": f"第{i:02d}张表情包的详细画面描述，" + ("这是一段很长的背景神态文字说明" * 6),
+        }
+        for i in range(1, 21)
+    ]
+    prompt_text, memory_text = prompts_sticker.build_sticker_turn_text(items, language="zh-CN")
+    assert "(1) 图01" in prompt_text
+    assert "(20) 图20" in prompt_text
+    assert prompt_text.endswith("]")
+    assert "图20" in memory_text
 
 
 # ── Local store tests ───────────────────────────────────────────────────────
@@ -248,6 +273,69 @@ def test_prepare_sticker_upload_rejects_bad_format_and_oversize():
     assert exc_info.value.status_code == 413
 
 
+def test_prepare_sticker_upload_and_vision_apply_exif_transpose():
+    img = Image.new("RGB", (200, 100), (120, 180, 240))
+    exif = Image.Exif()
+    exif[274] = 6  # Orientation: Rotate 90 CW (displayed as 100x200)
+    buf = io.BytesIO()
+    img.save(buf, format="JPEG", exif=exif)
+    raw_jpeg = buf.getvalue()
+
+    prepared = prepare_sticker_upload(raw_jpeg)
+    assert (prepared.width, prepared.height) == (100, 200)
+    with Image.open(io.BytesIO(prepared.data)) as saved:
+        assert saved.size == (100, 200)
+        assert saved.getexif().get(274) is None
+
+    data_url = prepare_sticker_vision_data_url(raw_jpeg)
+    b64_payload = data_url.split(",", 1)[1]
+    with Image.open(io.BytesIO(base64.b64decode(b64_payload))) as vision_img:
+        assert vision_img.size == (100, 200)
+
+
+def test_prepare_sticker_upload_rejects_oversized_gif_frame_excess_frames_and_truncated_gif(monkeypatch):
+    # 1. Excess frames (> maxAnimatedFrames) are explicitly rejected instead of skipping tail.
+    too_many_gif = _make_animated_gif(frames=USER_STICKER_LIMITS["maxAnimatedFrames"] + 1, size=(4, 4))
+    with pytest.raises(UserStickerStoreError) as exc_info:
+        prepare_sticker_upload(too_many_gif)
+    assert exc_info.value.code == "animation_too_many_frames"
+
+    # 2. Truncated multi-frame GIF (can trigger IndexError / OSError on n_frames or frame decode)
+    #    must convert cleanly into structured image_invalid.
+    long_gif = _make_animated_gif(frames=130, size=(8, 8))
+    truncated_gif = long_gif[:-33]
+    with pytest.raises(UserStickerStoreError) as exc_info:
+        prepare_sticker_upload(truncated_gif)
+    assert exc_info.value.code == "image_invalid"
+
+    # 3. Frame 2 expanding beyond maxImagePixels must be rejected BEFORE calling frame.load().
+    base_gif = _make_animated_gif(frames=2, size=(4, 4))
+    load_called = {"frame2": False}
+
+    class _SafeFrame:
+        size = (4, 4)
+        tile = ()
+
+        def load(self):
+            return None
+
+    class _BombFrame:
+        size = (4097, 4097)
+        tile = ()
+
+        def load(self):
+            load_called["frame2"] = True
+
+    monkeypatch.setattr(
+        "utils.user_sticker_store.ImageSequence.Iterator",
+        lambda _img: iter([_SafeFrame(), _BombFrame()]),
+    )
+    with pytest.raises(UserStickerStoreError) as exc_info:
+        prepare_sticker_upload(base_gif)
+    assert exc_info.value.code == "image_too_large_pixels"
+    assert load_called["frame2"] is False
+
+
 # ── Auto-vision tests ───────────────────────────────────────────────────────
 
 
@@ -303,6 +391,57 @@ async def test_describe_sticker_image_degrades_gracefully_when_unavailable(tmp_p
 def test_prepare_sticker_vision_data_url_flattens_animated_gif():
     data_url = prepare_sticker_vision_data_url(_make_animated_gif(frames=3))
     assert data_url.startswith("data:image/jpeg;base64,")
+
+
+@pytest.mark.asyncio
+async def test_sticker_vision_respects_refusal_cache_legacy_route_and_total_timeout(tmp_path, monkeypatch):
+    cm = _make_config_manager(tmp_path)
+    chat_cfg = {"model": "text-only-chat", "api_key": "k", "base_url": "https://chat.example/v1"}
+    legacy_cfg = {"model": "legacy-vl", "api_key": "k2", "base_url": "https://vl.example/v1", "is_custom": True}
+    reset_legacy_vision_for_tests()
+    try:
+        mark_chat_image_refused(chat_cfg, "test_setup")
+
+        # 1. Non-legacy route with cached refusal -> unavailable/unsupported.
+        chat_only_choice = ImageModelChoice(conversation=chat_cfg, legacy=None)
+        monkeypatch.setattr("utils.sticker_vision.resolve_image_model", lambda _cm: chat_only_choice)
+        assert is_sticker_vision_available(cm) is False
+        refused_res = await describe_sticker_image(cm, _make_png(), language="zh-CN", filename="摸鱼.png")
+        assert refused_res.status == "unsupported"
+        assert refused_res.label == "摸鱼"
+
+        # 2. Separate legacy vision route is NOT masked by chat model refusal cache.
+        legacy_choice = ImageModelChoice(conversation=chat_cfg, legacy=legacy_cfg)
+        monkeypatch.setattr("utils.sticker_vision.resolve_image_model", lambda _cm: legacy_choice)
+        assert is_sticker_vision_available(cm) is True
+
+        # 3. Direct ChatModelImageUnsupported from run_image_call classifies as unsupported (not failed).
+        fresh_choice = ImageModelChoice(
+            conversation={"model": "fresh-chat", "api_key": "k3", "base_url": "https://fresh.example/v1"},
+            legacy=None,
+        )
+        monkeypatch.setattr("utils.sticker_vision.resolve_image_model", lambda _cm: fresh_choice)
+
+        async def _raise_unsupported(*_args, **_kwargs):
+            raise ChatModelImageUnsupported("sticker_describe")
+
+        monkeypatch.setattr("utils.sticker_vision.run_image_call", _raise_unsupported)
+        unsupported_res = await describe_sticker_image(cm, _make_png(), language="zh-CN", filename="发呆.png")
+        assert unsupported_res.status == "unsupported"
+
+        # 4. Overall asyncio.timeout caps slow/trickling upstream responses and falls back cleanly.
+        monkeypatch.setattr("utils.sticker_vision.STICKER_VISION_TIMEOUT_SECONDS", 0.05)
+
+        async def _slow_call(*_args, **_kwargs):
+            await asyncio.sleep(0.5)
+            return SimpleNamespace(content='{"label": "晚了", "description": "超时了"}')
+
+        monkeypatch.setattr("utils.sticker_vision.run_image_call", _slow_call)
+        timeout_res = await describe_sticker_image(cm, _make_png(), language="zh-CN", filename="等等.png")
+        assert timeout_res.status == "failed"
+        assert timeout_res.label == "等等"
+    finally:
+        reset_legacy_vision_for_tests()
 
 
 # ── FastAPI router tests ────────────────────────────────────────────────────
@@ -380,3 +519,61 @@ def test_sticker_router_end_to_end(tmp_path, monkeypatch):
     r_del = client.delete(f"/api/stickers/{created['id']}")
     assert r_del.status_code == 200
     assert r_del.json()["deletedId"] == created["id"]
+
+
+def test_sticker_multipart_middleware_enforces_limit_and_preflight():
+    from fastapi import File, UploadFile
+    from fastapi.responses import JSONResponse
+    from utils.asgi_body_limit import InboundBodySizeLimitMiddleware
+
+    handler_called = {"count": 0}
+    preflight_allowed = {"allow": False}
+
+    def _preflight(_scope):
+        if not preflight_allowed["allow"]:
+            return JSONResponse(status_code=403, content={"detail": "forbidden"})
+        return None
+
+    app = FastAPI()
+
+    @app.post("/api/stickers")
+    async def _dummy_upload(file: UploadFile = File(...)):
+        await file.close()
+        handler_called["count"] += 1
+        return {"ok": True}
+
+    app.add_middleware(
+        InboundBodySizeLimitMiddleware,
+        max_multipart_body_bytes=USER_STICKER_MAX_MULTIPART_BODY_BYTES,
+        multipart_path_prefix="/api/stickers",
+        multipart_methods=("POST",),
+        multipart_preflight=_preflight,
+    )
+    client = TestClient(app)
+
+    # 1. Preflight rejects unauthorized upload before reading body or entering handler.
+    r_unauth = client.post(
+        "/api/stickers",
+        content=b"--b\r\nContent-Disposition: form-data; name=\"file\"; filename=\"a.png\"\r\n\r\nhi\r\n--b--\r\n",
+        headers={"content-type": "multipart/form-data; boundary=b"},
+    )
+    assert r_unauth.status_code == 403
+    assert handler_called["count"] == 0
+
+    # 2. Oversized chunked multipart body (no Content-Length) returns 413 before handler runs.
+    preflight_allowed["allow"] = True
+    oversize_chunk = b"x" * (1024 * 1024)
+
+    def _chunk_stream():
+        yield b"--b\r\nContent-Disposition: form-data; name=\"file\"; filename=\"big.png\"\r\nContent-Type: image/png\r\n\r\n"
+        for _ in range(5):  # 5 MiB > USER_STICKER_MAX_MULTIPART_BODY_BYTES (4.25 MiB)
+            yield oversize_chunk
+        yield b"\r\n--b--\r\n"
+
+    r_big = client.post(
+        "/api/stickers",
+        content=_chunk_stream(),
+        headers={"content-type": "multipart/form-data; boundary=b"},
+    )
+    assert r_big.status_code == 413
+    assert handler_called["count"] == 0
