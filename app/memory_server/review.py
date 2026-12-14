@@ -60,6 +60,9 @@ from utils.memory_summary_alerts import (
     capture_summary_failure,
     classify_summary_exception,
     get_captured_summary_config_signature,
+    get_clear_epoch,
+    get_config_generation,
+    get_known_config_signature,
     has_summary_failure_state,
     reconcile_config_signature,
     record_summary_failure,
@@ -770,7 +773,7 @@ _paused_summaries: WeakKeyDictionary[asyncio.Task, asyncio.Future] = WeakKeyDict
 _SUMMARY_READER_TIMEOUT_S = 55.0
 # Only the event loop touches this registry. The file worker atomically
 # claims the same gate after its disk comparison, including on a CAS retry.
-_pending_backup_trims: dict[str, tuple[list, Future, tuple[bool, str] | None]] = {}
+_pending_backup_trims: dict[str, tuple[list, Future, tuple[bool, str] | None, str]] = {}
 
 
 def _track_draining_backup(lanlan_name: str, task: asyncio.Task) -> None:
@@ -931,12 +934,16 @@ def _mutate_clear_compress_backup_failure_for_generation(
 async def _record_model_summary_success(*, request_config_signature: str = "") -> None:
     if not has_summary_failure_state():
         return
+    observed_epoch = get_clear_epoch()
+    observed_gen = get_config_generation()
     current_config_sig = await aget_memory_config_signature(
         getattr(runtime, "_config_manager", None),
     )
     record_summary_success(
         config_signature=request_config_signature,
         current_config_signature=current_config_sig,
+        observed_clear_epoch=observed_epoch,
+        observed_config_generation=observed_gen,
     )
 
 
@@ -1131,11 +1138,24 @@ def _mutate_check_backup_dead_letter(
     return False, (still_blocked, prev_sig)
 
 
-def cancel_pending_backup_trims() -> int:
-    """Cancel any in-flight background hard-cap trims after a memory model config change."""
+def cancel_pending_backup_trims(
+    current_config_signature: str = "",
+    *,
+    cancel_unknown: bool = False,
+) -> int:
+    """Cancel in-flight background hard-cap trims mismatched with the active config."""
+    cur_sig = str(current_config_signature or "").strip()
     cancelled = 0
-    for _failed_prefix, trim_gate, _failed_options in list(_pending_backup_trims.values()):
-        if trim_gate.cancel():
+    for entry in list(_pending_backup_trims.values()):
+        trim_gate = entry[1]
+        trim_sig = str(entry[3] or "").strip() if len(entry) >= 4 else ""
+        if cur_sig:
+            if trim_sig:
+                if trim_sig == cur_sig:
+                    continue
+            elif not cancel_unknown:
+                continue
+        if not trim_gate.cancelled() and trim_gate.cancel():
             cancelled += 1
     return cancelled
 
@@ -1146,13 +1166,12 @@ async def _trim_backup_if_current(
 ):
     """Revalidate a trim after waiting for either the spawn or settlement lock."""
     trim_config_sig = str(request_config_signature or "").strip()
+    cfg_mgr = getattr(runtime, "_config_manager", None)
     if dead_letter:
         from config import MEMORY_LIVENESS_MAX_ATTEMPTS
         from memory.recent import build_review_fingerprint
 
-        config_sig = await aget_memory_config_signature(
-            getattr(runtime, "_config_manager", None),
-        )
+        config_sig = await aget_memory_config_signature(cfg_mgr)
         # A foreground success or config change can clear backoff without the spawn lock.
         still_blocked, recorded_sig = await gates._amutate_maint_state(
             lanlan_name,
@@ -1170,22 +1189,33 @@ async def _trim_backup_if_current(
         # Mirror stale-config rejection in _compress_backup_snapshot: if the user
         # saved a new memory model config while waiting for settle_lock, abort the
         # destructive trim so the new config can summarize these messages instead.
-        current_config_sig = await aget_memory_config_signature(
-            getattr(runtime, "_config_manager", None),
-        )
+        observed_epoch = get_clear_epoch()
+        observed_gen = get_config_generation()
+        current_config_sig = await aget_memory_config_signature(cfg_mgr)
         if current_config_sig and trim_config_sig != current_config_sig:
-            reconcile_config_signature(current_config_sig)
+            reconcile_config_signature(
+                current_config_sig,
+                observed_clear_epoch=observed_epoch,
+                observed_config_generation=observed_gen,
+            )
             logger.info(
                 f"[CompressBackup] {lanlan_name} 配置已变更，取消旧配置触发的硬裁剪"
             )
             return None
+        if not current_config_sig:
+            known_sig = get_known_config_signature()
+            if known_sig and known_sig != trim_config_sig:
+                logger.info(
+                    f"[CompressBackup] {lanlan_name} 配置已变更，取消旧配置触发的硬裁剪"
+                )
+                return None
     # A settlement can queue more work while we wait for either lock or
     # the state check. Trimming the head would invalidate that snapshot.
     if (not _backup_is_current(lanlan_name, admission_generation)
             or _next_queued_summary(asyncio.current_task(), snapshot, failed_options=failed_options) is not None):
         return None
     trim_gate = Future()
-    pending = (snapshot, trim_gate, failed_options)
+    pending = (snapshot, trim_gate, failed_options, trim_config_sig)
     _pending_backup_trims[lanlan_name] = pending
     try:
         return await runtime.recent_history_manager.enforce_hard_cap(
@@ -1193,6 +1223,7 @@ async def _trim_backup_if_current(
             trim_gate=trim_gate, notify_alert=True,
             alert_config_signature=trim_config_sig,
             abort_on_config_change=bool(trim_config_sig),
+            config_manager=cfg_mgr,
         )
     finally:
         if _pending_backup_trims.get(lanlan_name) is pending:
@@ -1350,6 +1381,8 @@ async def _compress_backup_snapshot(
                 if not history_has_prefix(queued[0], snapshot):
                     return None
             if result is None:
+                observed_epoch = get_clear_epoch()
+                observed_gen = get_config_generation()
                 current_config_sig = await aget_memory_config_signature(
                     getattr(runtime, "_config_manager", None),
                 )
@@ -1358,7 +1391,11 @@ async def _compress_backup_snapshot(
                     and current_config_sig
                     and request_config_sig != current_config_sig
                 ):
-                    reconcile_config_signature(current_config_sig)
+                    reconcile_config_signature(
+                        current_config_sig,
+                        observed_clear_epoch=observed_epoch,
+                        observed_config_generation=observed_gen,
+                    )
                     logger.info(
                         f"[CompressBackup] {lanlan_name} 忽略旧配置下的后台压缩失败，避免污染新配置或触发硬裁剪"
                     )
@@ -1382,6 +1419,8 @@ async def _compress_backup_snapshot(
                     entered_dead_letter=attempts >= MEMORY_LIVENESS_MAX_ATTEMPTS,
                     config_signature=request_config_sig,
                     current_config_signature=current_config_sig,
+                    observed_clear_epoch=observed_epoch,
+                    observed_config_generation=observed_gen,
                 )
                 logger.warning(
                     f"[CompressBackup] {lanlan_name} 后台压缩失败，退避计数 → {attempts} (reason={reason})"
@@ -1417,6 +1456,8 @@ async def _compress_backup_snapshot(
             if status == 'failed':
                 # Merge persistence fails → not truly saved; reject stale-config results
                 # before bumping backoff so an outdated config cannot pollute a newly saved one.
+                observed_epoch = get_clear_epoch()
+                observed_gen = get_config_generation()
                 current_config_sig = await aget_memory_config_signature(
                     getattr(runtime, "_config_manager", None),
                 )
@@ -1425,7 +1466,11 @@ async def _compress_backup_snapshot(
                     and current_config_sig
                     and request_config_sig != current_config_sig
                 ):
-                    reconcile_config_signature(current_config_sig)
+                    reconcile_config_signature(
+                        current_config_sig,
+                        observed_clear_epoch=observed_epoch,
+                        observed_config_generation=observed_gen,
+                    )
                     logger.info(
                         f"[CompressBackup] {lanlan_name} 忽略旧配置下的后台压缩落盘失败，避免污染新配置退避计数"
                     )
@@ -1442,6 +1487,8 @@ async def _compress_backup_snapshot(
                     entered_dead_letter=attempts >= MEMORY_LIVENESS_MAX_ATTEMPTS,
                     config_signature=request_config_sig,
                     current_config_signature=current_config_sig,
+                    observed_clear_epoch=observed_epoch,
+                    observed_config_generation=observed_gen,
                 )
                 logger.warning(f"[CompressBackup] {lanlan_name} 后台压缩合并落盘失败，退避计数 → {attempts}")
                 return 'failed'
@@ -1539,7 +1586,7 @@ async def _on_compress_done(
             return True
         latest = (list(snapshot), detailed, get_global_language_full())
         if pending is not None:
-            failed_prefix, trim_gate, failed_options = pending
+            failed_prefix, trim_gate, failed_options = pending[:3]
             if not _summary_covers(failed_prefix, latest, failed_options):
                 trim_gate.cancel()
         if existing.cancelling():

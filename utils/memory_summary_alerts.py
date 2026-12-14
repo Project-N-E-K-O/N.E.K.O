@@ -247,7 +247,6 @@ _EXPLICIT_QUOTA_EXHAUSTED_FRAGMENTS = (
     "insufficient quota",
     "exceeded your current quota",
     "quota has been exhausted",
-    "quota exceeded",
     "free allocated quota exceeded",
     "allocationquota",
     "insufficient_balance",
@@ -275,6 +274,7 @@ _AUTH_OR_QUOTA_FRAGMENTS = (
     "insufficient quota",
     "exceeded your current quota",
     "quota has been exhausted",
+    "quota exceeded",
     "free allocated quota exceeded",
     "allocationquota",
     "insufficient_balance",
@@ -670,6 +670,7 @@ class _SummaryAlertState:
     dead_letter_characters: set[str] = field(default_factory=set)
     hard_cap_trimmed_at: Optional[str] = None
     config_signature: str = ""
+    config_generation: int = 0
     alert_cooldown_seconds: float = DEFAULT_ALERT_COOLDOWN_SECONDS
     last_alert_monotonic: dict[tuple[str, str], float] = field(default_factory=dict)
     alert_seq: int = 0
@@ -754,6 +755,26 @@ def _clear_failure_state_locked(*, keep_historical_trims: bool = True) -> Option
     return _state.clear_notice_sink
 
 
+def _set_config_signature_locked(config_signature: str) -> None:
+    sig = str(config_signature or "").strip()
+    if sig and sig != _state.config_signature:
+        _state.config_signature = sig
+        _state.config_generation += 1
+
+
+def _is_observation_stale_locked(
+    observed_clear_epoch: Optional[int],
+    observed_config_generation: Optional[int],
+) -> bool:
+    return (
+        (observed_clear_epoch is not None and _state.clear_epoch != observed_clear_epoch)
+        or (
+            observed_config_generation is not None
+            and _state.config_generation != observed_config_generation
+        )
+    )
+
+
 def _reconcile_config_locked(config_signature: str) -> tuple[bool, Optional[Callable[[], Any]]]:
     """Reset failure state and cooldowns immediately when the memory tier config changes."""
     sig = str(config_signature or "").strip()
@@ -761,10 +782,10 @@ def _reconcile_config_locked(config_signature: str) -> tuple[bool, Optional[Call
         return False, None
     if _state.config_signature and sig != _state.config_signature:
         clear_cb = _clear_failure_state_locked()
-        _state.config_signature = sig
+        _set_config_signature_locked(sig)
         return True, clear_cb
     if not _state.config_signature:
-        _state.config_signature = sig
+        _set_config_signature_locked(sig)
     return False, None
 
 
@@ -798,6 +819,18 @@ def get_clear_epoch() -> int:
     """Return the monotonic epoch incremented whenever failure state is cleared."""
     with _lock:
         return _state.clear_epoch
+
+
+def get_config_generation() -> int:
+    """Return the monotonic generation incremented whenever the tracked config signature changes."""
+    with _lock:
+        return _state.config_generation
+
+
+def get_known_config_signature() -> str:
+    """Return the last reconciled memory model config signature, or ``""`` if unknown."""
+    with _lock:
+        return _state.config_signature
 
 
 def get_instance_id() -> str:
@@ -951,9 +984,16 @@ def has_split_process_summary_alerts(*, now_monotonic: Optional[float] = None) -
         return bool(_state.split_process_alerts)
 
 
-def reconcile_config_signature(config_signature: str) -> bool:
+def reconcile_config_signature(
+    config_signature: str,
+    *,
+    observed_clear_epoch: Optional[int] = None,
+    observed_config_generation: Optional[int] = None,
+) -> bool:
     """Reset failure state immediately if the active memory config signature changed."""
     with _lock:
+        if _is_observation_stale_locked(observed_clear_epoch, observed_config_generation):
+            return False
         changed, clear_cb = _reconcile_config_locked(config_signature)
     if changed:
         _invoke_clear_notice_sink(clear_cb)
@@ -967,6 +1007,8 @@ def record_summary_failure(
     entered_dead_letter: bool = False,
     config_signature: str = "",
     current_config_signature: Optional[str] = None,
+    observed_clear_epoch: Optional[int] = None,
+    observed_config_generation: Optional[int] = None,
     now_monotonic: Optional[float] = None,
 ) -> Optional[dict[str, Any]]:
     """Record one background summary failure across fingerprints and emit alert if due.
@@ -974,9 +1016,10 @@ def record_summary_failure(
     When ``current_config_signature`` is provided alongside ``config_signature``
     (the config actually used by the failed LLM call), a stale failure from an
     older config is ignored instead of blaming the newly saved config. When a
-    strict live config read failed (``current_config_signature == ""``) while an
-    active config signature is already known, mismatched late requests are also
-    rejected as stale instead of wiping the active config's fault state.
+    strict live config read failed (``current_config_signature == ""``) or the
+    caller's ``observed_clear_epoch`` / ``observed_config_generation`` became
+    stale before acquiring the lock, mismatched late requests are rejected
+    against the newer active config without rolling it back.
     """
     normalized = reason if reason in VALID_FAILURE_REASONS else REASON_INVALID_OUTPUT
     req_sig = str(config_signature or "").strip()
@@ -989,7 +1032,10 @@ def record_summary_failure(
     scheduled_epoch = 0
 
     with _lock:
-        if cur_sig:
+        observation_stale = _is_observation_stale_locked(
+            observed_clear_epoch, observed_config_generation,
+        )
+        if cur_sig and not observation_stale:
             reconciled_changed, clear_cb = _reconcile_config_locked(cur_sig)
             stale_request = bool(
                 req_sig and (req_sig != cur_sig or (_state.config_signature and req_sig != _state.config_signature))
@@ -1003,15 +1049,19 @@ def record_summary_failure(
                     now_monotonic=now_monotonic,
                 )
         elif has_current_check:
-            # Strict current-config read failed (returned ""): if we already know
-            # an active config signature, never let a mismatched late request replace
-            # or clear that active state; matching requests still settle normally.
+            # Strict current-config read failed (returned "") or the caller's
+            # current_config_signature observation became stale while awaiting:
+            # never reconcile back to the stale observation; compare directly
+            # against the active tracked config signature instead.
+            effective_req_sig = req_sig or (cur_sig if observation_stale else "")
             stale_request = bool(
-                _state.config_signature and req_sig and req_sig != _state.config_signature
+                _state.config_signature
+                and effective_req_sig
+                and effective_req_sig != _state.config_signature
             )
             if not stale_request:
                 if not _state.config_signature and req_sig:
-                    _state.config_signature = req_sig
+                    _set_config_signature_locked(req_sig)
                 emit_payload = _record_summary_failure_body_locked(
                     lanlan_name,
                     normalized,
@@ -1121,13 +1171,16 @@ def record_summary_success(
     *,
     config_signature: str = "",
     current_config_signature: Optional[str] = None,
+    observed_clear_epoch: Optional[int] = None,
+    observed_config_generation: Optional[int] = None,
 ) -> bool:
     """Clear active failure, dead-letter, and cooldown state after a matching-config summary succeeds.
 
     Returns ``True`` when the active failure state was cleared for the current
     config (or when config changed), and ``False`` when a stale success from an
     older config was ignored to protect a newer config's active outage state
-    (including when a strict live config read failed and returned ``""``).
+    (including when a strict live config read failed and returned ``""`` or when
+    ``observed_clear_epoch`` / ``observed_config_generation`` became stale).
     """
     req_sig = str(config_signature or "").strip()
     has_current_check = current_config_signature is not None
@@ -1135,7 +1188,10 @@ def record_summary_success(
     clear_cb: Optional[Callable[[], Any]] = None
     cleared = False
     with _lock:
-        if cur_sig:
+        observation_stale = _is_observation_stale_locked(
+            observed_clear_epoch, observed_config_generation,
+        )
+        if cur_sig and not observation_stale:
             reconciled_changed, reconcile_clear_cb = _reconcile_config_locked(cur_sig)
             stale_success = bool(
                 req_sig and (req_sig != cur_sig or (_state.config_signature and req_sig != _state.config_signature))
@@ -1145,13 +1201,17 @@ def record_summary_success(
                 cleared = False
             else:
                 clear_cb = _clear_failure_state_locked()
-                _state.config_signature = cur_sig
+                _set_config_signature_locked(cur_sig)
                 cleared = True
         elif has_current_check:
-            # Strict current-config read failed (""): reject mismatched late successes
+            # Strict current-config read failed ("") or the caller's observation
+            # became stale while awaiting: reject mismatched late successes
             # against a known active config while letting matching successes recover.
+            effective_req_sig = req_sig or (cur_sig if observation_stale else "")
             stale_success = bool(
-                _state.config_signature and req_sig and req_sig != _state.config_signature
+                _state.config_signature
+                and effective_req_sig
+                and effective_req_sig != _state.config_signature
             )
             if stale_success:
                 clear_cb = None
@@ -1159,12 +1219,12 @@ def record_summary_success(
             else:
                 clear_cb = _clear_failure_state_locked()
                 if not _state.config_signature and req_sig:
-                    _state.config_signature = req_sig
+                    _set_config_signature_locked(req_sig)
                 cleared = True
         else:
             clear_cb = _clear_failure_state_locked()
             if req_sig:
-                _state.config_signature = req_sig
+                _set_config_signature_locked(req_sig)
             cleared = True
 
     _invoke_clear_notice_sink(clear_cb)
@@ -1243,6 +1303,7 @@ def _reset_for_tests(
     with _lock:
         _clear_failure_state_locked(keep_historical_trims=False)
         _state.config_signature = ""
+        _state.config_generation = 0
         _state.alert_cooldown_seconds = float(cooldown_seconds)
         _state.alert_seq = 0
         _state.clear_epoch = 0

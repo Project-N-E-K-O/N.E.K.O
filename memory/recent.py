@@ -92,6 +92,9 @@ from utils.memory_summary_alerts import (
     clear_captured_summary_failure,
     compute_memory_config_signature,
     extract_http_status,
+    get_clear_epoch,
+    get_config_generation,
+    get_known_config_signature,
     has_summary_failure_state,
     record_captured_summary_config_signature,
     record_captured_summary_failure,
@@ -3792,7 +3795,7 @@ class CompressedRecentHistoryManager:
     async def enforce_hard_cap(
         self, lanlan_name, expected_generation=None, *, expected_prefix=None, trim_gate: Future | None = None,
         notify_alert: bool = False, alert_config_signature: str | None = None,
-        abort_on_config_change: bool = False,
+        abort_on_config_change: bool = False, config_manager=None,
     ) -> Literal['committed', 'skipped', 'failed']:
         """Keep recent-history prompt size bounded as a final fallback.
 
@@ -3925,15 +3928,31 @@ class CompressedRecentHistoryManager:
                     getattr(self, "_config_manager", None),
                 )
             if abort_on_config_change and config_sig:
-                live_sig = await aget_memory_config_signature(
-                    getattr(self, "_config_manager", None),
+                cfg_mgr = (
+                    config_manager
+                    if config_manager is not None
+                    else getattr(self, "_config_manager", None)
                 )
+                observed_epoch = get_clear_epoch()
+                observed_gen = get_config_generation()
+                live_sig = await aget_memory_config_signature(cfg_mgr)
                 if live_sig and live_sig != config_sig:
-                    reconcile_config_signature(live_sig)
+                    reconcile_config_signature(
+                        live_sig,
+                        observed_clear_epoch=observed_epoch,
+                        observed_config_generation=observed_gen,
+                    )
                     logger.info(
                         f"[RecentHistory] {lanlan_name} 硬裁剪提交前检测到配置变更，放弃裁剪并保留原文"
                     )
                     return 'skipped'
+                if not live_sig:
+                    known_sig = get_known_config_signature()
+                    if cfg_mgr is not None or (known_sig and known_sig != config_sig):
+                        logger.info(
+                            f"[RecentHistory] {lanlan_name} 硬裁剪提交前无法确认当前配置仍匹配，暂缓裁剪并保留原文"
+                        )
+                        return 'skipped'
 
             def _on_hard_cap_commit(status: str) -> None:
                 if status != 'committed':

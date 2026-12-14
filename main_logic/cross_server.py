@@ -1647,6 +1647,7 @@ async def run_sync_connector(
                     delivered = False
 
             dropped_stale = False
+            watermark_recorded = False
             if not delivered:
                 try:
                     from main_logic.core.notices import (
@@ -1668,7 +1669,12 @@ async def run_sync_connector(
                                 # while awaiting status_callback; drop this stale recoverable
                                 # alert without enqueueing or advancing the watermark.
                                 dropped_stale = True
-                        if not dropped_stale:
+                        if not dropped_stale and seq <= _split_process_alert_seq_by_instance.get(inst_key, 0):
+                            # Another connector already delivered or enqueued this seq while
+                            # we were awaiting status_callback; skip duplicate prominent enqueue.
+                            delivered = True
+                            watermark_recorded = True
+                        elif not dropped_stale:
                             if is_recoverable:
                                 enqueued_epoch = resp_epoch if resp_epoch is not None else -1
                                 superseded_keys: list[str] = []
@@ -1695,7 +1701,13 @@ async def run_sync_connector(
                                 prev_epoch = _split_process_enqueued_recoverable_epoch.get(inst_key)
                                 if prev_epoch is None or enqueued_epoch >= prev_epoch:
                                     _split_process_enqueued_recoverable_epoch[inst_key] = enqueued_epoch
+                            if seq > _split_process_alert_seq_by_instance.get(inst_key, 0):
+                                _split_process_alert_seq_by_instance[inst_key] = seq
+                                while len(_split_process_alert_seq_by_instance) > 16:
+                                    oldest_key = next(iter(_split_process_alert_seq_by_instance))
+                                    del _split_process_alert_seq_by_instance[oldest_key]
                             delivered = True
+                            watermark_recorded = True
                 except Exception:
                     delivered = False
 
@@ -1703,12 +1715,13 @@ async def run_sync_connector(
                 continue
 
             if delivered:
-                with _split_process_alert_state_lock:
-                    if seq > _split_process_alert_seq_by_instance.get(inst_key, 0):
-                        _split_process_alert_seq_by_instance[inst_key] = seq
-                        while len(_split_process_alert_seq_by_instance) > 16:
-                            oldest_key = next(iter(_split_process_alert_seq_by_instance))
-                            del _split_process_alert_seq_by_instance[oldest_key]
+                if not watermark_recorded:
+                    with _split_process_alert_state_lock:
+                        if seq > _split_process_alert_seq_by_instance.get(inst_key, 0):
+                            _split_process_alert_seq_by_instance[inst_key] = seq
+                            while len(_split_process_alert_seq_by_instance) > 16:
+                                oldest_key = next(iter(_split_process_alert_seq_by_instance))
+                                del _split_process_alert_seq_by_instance[oldest_key]
             else:
                 # Stop processing later alerts for this instance in this batch so a subsequent
                 # success cannot advance the single watermark past an undelivered seq.

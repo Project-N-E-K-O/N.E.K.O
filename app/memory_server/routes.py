@@ -1699,10 +1699,11 @@ async def notify_memory_config_changed():
         getattr(runtime, "_config_manager", None),
     )
     changed = reconcile_config_signature(new_sig)
-    if changed:
-        review.cancel_pending_backup_trims()
     if new_sig:
+        review.cancel_pending_backup_trims(new_sig, cancel_unknown=bool(changed))
         await review.reset_compress_backup_backoff_for_config_change(new_sig)
+    elif changed:
+        review.cancel_pending_backup_trims()
     return {
         "ok": True,
         "changed": bool(changed),
