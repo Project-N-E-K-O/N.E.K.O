@@ -210,6 +210,12 @@ async def _cancel_character_derived_tasks_unlocked(lanlan_name: str) -> int:
             candidates.append(task)
             task.cancel()
 
+    # Displaced workers are already cancelling. Their shielded file writes
+    # still belong to this identity even if the replacement never started.
+    candidates.extend(
+        task for task in _draining_backups.get(lanlan_name, ())
+        if not task.done() and task not in candidates
+    )
     for task in candidates:
         try:
             await task
@@ -741,6 +747,7 @@ async def _record_review_output_exhaustion(
 # review Gate 6 to avoid spawning doomed tasks every round during persistent summary-model failure.
 compress_backup_tasks: dict[str, asyncio.Task] = {}
 compress_backup_task_generations: dict[str, tuple[str, int] | None] = {}
+_draining_backups: dict[str, set[asyncio.Task]] = {}
 # Retain the latest admitted prefix even while it is in flight: a foreground
 # splice may cover only part of it. Key by task so a cancellation before
 # startup or a name reused after release cannot leak work.
@@ -751,6 +758,19 @@ _SUMMARY_READER_TIMEOUT_S = 55.0
 # Only the event loop touches this registry. The file worker atomically
 # claims the same gate after its disk comparison, including on a CAS retry.
 _pending_backup_trims: dict[str, tuple[list, Future, tuple[bool, str] | None]] = {}
+
+
+def _track_draining_backup(lanlan_name: str, task: asyncio.Task) -> None:
+    """Retain a displaced worker until cancellation has finished its writes."""
+    draining = _draining_backups.setdefault(lanlan_name, set())
+    draining.add(task)
+
+    def discard(done):
+        draining.discard(done)
+        if not draining and _draining_backups.get(lanlan_name) is draining:
+            del _draining_backups[lanlan_name]
+
+    task.add_done_callback(discard)
 
 
 def _summary_pause_signal(task):
@@ -1067,6 +1087,11 @@ async def _run_backup_compress(
     """Keep waiters and release attached to one worker across deferred settlements."""
     task = asyncio.current_task()
     try:
+        # Wait in the replacement, outside the spawn and settlement locks.
+        # A second replacement must also wait for the original writer.
+        draining = _draining_backups.get(lanlan_name)
+        if draining:
+            await asyncio.wait(draining)
         if initial_trim_done is not None:
             # The submitting /renew or /settle may already hold the settlement
             # lock. Only its original dead-letter prefix can be trimmed here.
@@ -1336,6 +1361,9 @@ async def _on_compress_done(
             )
         )
         _queued_summaries[task] = (snapshot, detailed, get_global_language_full())
+        previous = compress_backup_tasks.get(lanlan_name)
+        if previous is not None and not previous.done():
+            _track_draining_backup(lanlan_name, previous)
         compress_backup_tasks[lanlan_name] = task
         compress_backup_task_generations[lanlan_name] = admission_generation
     if trim_done is not None:

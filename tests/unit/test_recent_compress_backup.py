@@ -2511,6 +2511,74 @@ async def test_deferred_gate_checks_queued_prefix_after_failure(
 
 @pytest.mark.unit
 @pytest.mark.asyncio
+@pytest.mark.parametrize("case", ["cancelled", "generation", "before-start", "resume"])
+async def test_replaced_backup_drains_pending_experience_write(deferred_history, tmp_path, monkeypatch, case):
+    from app.memory_server import review
+    from memory.recent import CompressionResult
+    from utils import recent_file
+
+    name, manager, settle = deferred_history
+    monkeypatch.setattr(review, "_retired_derived_task_names", set())
+    monkeypatch.setattr(review, "_review_spawn_locks", {})
+    loop = asyncio.get_running_loop()
+    writing, finish = asyncio.Event(), threading.Event()
+
+    def apply_compression(*args, **kwargs):
+        loop.call_soon_threadsafe(writing.set)
+        assert finish.wait(5)
+        return {"created": 1, "updated": 0, "skipped": 0}
+
+    manager.experience_store = MagicMock()
+    manager.experience_store.apply_compression.side_effect = apply_compression
+    manager.compress_history = AsyncMock(side_effect=[
+        CompressionResult(SystemMessage("memo"), "memo", [{}]),
+        (SystemMessage("next"), "next"),
+    ])
+    await settle(_history(6))
+    original = review.compress_backup_tasks[name]
+    replacement = retiring = None
+    try:
+        # The first memo landed. Its card write is already running in a thread.
+        await asyncio.wait_for(writing.wait(), 2)
+        if case == "generation":
+            recent_file.activate_recent_paths([tmp_path / "recent.json"])
+        else:
+            original.cancel()
+        async with asyncio.timeout(2):
+            await settle(_history(8)[6:])
+        replacement = review.compress_backup_tasks[name]
+        assert replacement is not original and original.cancelling() and not original.done()
+        if case == "resume":
+            await asyncio.sleep(0)
+            manager.compress_history.assert_awaited_once()
+            finish.set()
+            await asyncio.wait_for(replacement, 2)
+            assert [m.content for m in await manager.aget_recent_history(name)] == ["next", "u6", "a7"]
+        else:
+            if case == "before-start":
+                replacement.cancel()
+                with pytest.raises(asyncio.CancelledError):
+                    await replacement
+            retiring = asyncio.create_task(review.cancel_character_derived_tasks(name))
+            done, _ = await asyncio.wait({replacement}, timeout=2)
+            assert done and name in review._retired_derived_task_names
+            await asyncio.sleep(0)
+            assert not retiring.done()
+            finish.set()
+            assert await asyncio.wait_for(retiring, 2) == (1 if case == "before-start" else 2)
+            manager.compress_history.assert_awaited_once()
+        assert original.done()
+        assert name not in review.compress_backup_tasks
+        assert name not in review._draining_backups
+    finally:
+        finish.set()
+        await _cleanup_task(retiring)
+        await _cleanup_task(replacement)
+        await _cleanup_task(original)
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
 async def test_cancelled_backup_cannot_trim_or_retry_when_model_returns_failure(deferred_history):
     from app.memory_server import gates, review
 
