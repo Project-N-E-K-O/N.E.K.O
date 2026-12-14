@@ -63,6 +63,7 @@ from plugin.server.infrastructure.runtime_overrides import (
     get_runtime_override,
 )
 from plugin.core.state import state
+from plugin.core.status import notify_plugin_status_available
 from plugin.core.entry_points import normalize_plugin_entry_point
 from plugin._types.models import PluginMeta, PluginAuthor, PluginDependency
 from plugin._types.plugin_types import (
@@ -1868,10 +1869,12 @@ def _migrate_plugin_id(
     )
     
     # Update plugin_hosts.
+    notify_after_lock = False
     with state.acquire_plugin_hosts_write_lock():
         if old_pid in state.plugin_hosts:
             existing_host = state.plugin_hosts.pop(old_pid)
             state.plugin_hosts[new_pid] = existing_host
+            notify_after_lock = True
             if hasattr(existing_host, 'plugin_id'):
                 existing_host.plugin_id = new_pid
             logger.info("Plugin host moved from '{}' to '{}' in plugin_hosts", old_pid, new_pid)
@@ -1879,11 +1882,14 @@ def _migrate_plugin_id(
             # old_pid not in plugin_hosts; register the passed-in host under new_pid
             if host is not None:
                 state.plugin_hosts[new_pid] = host
+                notify_after_lock = True
                 if hasattr(host, 'plugin_id'):
                     host.plugin_id = new_pid
                 logger.warning("Plugin host for '{}' not found during migration; registered passed-in host under '{}'", old_pid, new_pid)
             else:
                 logger.warning("Plugin host for '{}' not found during migration and passed-in host is None; skipping host registration for '{}'", old_pid, new_pid)
+    if notify_after_lock:
+        notify_plugin_status_available()
     
     # Migrate downlink sender
     with state._plugin_downlink_senders_lock:
@@ -2160,6 +2166,7 @@ def _load_adapter_plugin(
         # Register in plugin_hosts.
         with state.acquire_plugin_hosts_write_lock():
             state.plugin_hosts[pid] = host
+        notify_plugin_status_available()
         state.invalidate_snapshot_cache("hosts")
         
     except (OSError, RuntimeError) as e:
@@ -2578,6 +2585,7 @@ def load_plugins_from_roots(
                     logger.debug("Updated host plugin_id to '{}'", pid)
                 
                 skip_register = False
+                notify_after_lock = False
                 with state.acquire_plugin_hosts_write_lock():
                     # Check existing entries to prevent duplicate registration.
                     if pid in state.plugin_hosts:
@@ -2597,6 +2605,7 @@ def load_plugins_from_roots(
                     if not skip_register:
                         # Register hosts.
                         state.plugin_hosts[pid] = host
+                        notify_after_lock = True
                         # Immediately verify registration succeeded.
                         registered_keys = list(state.plugin_hosts.keys())
                         logger.info(
@@ -2613,8 +2622,11 @@ def load_plugins_from_roots(
                             )
                             # Reregister hosts possibly cleared accidentally.
                             state.plugin_hosts[pid] = host
+                            notify_after_lock = True
                             logger.debug("Plugin {}: re-registered in plugin_hosts", pid)
 
+                if notify_after_lock:
+                    notify_plugin_status_available()
                 if skip_register:
                     _shutdown_host_safely(host, logger, pid)
                     continue

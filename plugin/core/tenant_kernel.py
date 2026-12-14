@@ -23,6 +23,7 @@ from typing import Any
 
 from plugin._types.events import EVENT_META_ATTR
 from plugin.core.bus.types import dispatch_bus_change
+from plugin.core._async_bridge import AsyncBridgeEvent
 from plugin.core.child_settings import (
     STARTUP_RESULT_REQ_ID,
     get_plugin_trigger_timeout,
@@ -84,7 +85,7 @@ def build_plugin_context(
     if service_options is not None:
         service_options.clear()
     ctx._permissions = launch_permissions
-    ctx._downlink_ready = threading.Event()
+    ctx._downlink_ready = AsyncBridgeEvent()
     return ctx
 
 
