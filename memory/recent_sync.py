@@ -197,14 +197,17 @@ class RecentMemoryAdapter:
                 if index not in owned:
                     projected.insert(min(index, len(projected)), row)
             write_recent_payload_unlocked(resolved, projected, receipt=receipt)
-            # Only a replacement verified against its staged hash may advance the sync base:
-            # a base holding rows the file lacks would upload them as user deletions.
-            if receipt is not None and not read_recent_write_receipt_unlocked(resolved, *receipt):
-                return False
-            remaining = pending.after_flush(projected)
-            # An identical local turn can move into a lost legacy row's slot.
-            # Keep the unresolved intent, but never retry that position.
-            if (remaining.disk_boundary_anchor or "").startswith("row:"):
-                remaining.disk_boundary_anchor = None
-            set_recent_pending_unlocked(resolved, remaining)
+            # An identical local turn can now occupy a lost legacy row's slot,
+            # even if saving the receipt fails after the history was replaced.
+            if (pending.disk_boundary_anchor or "").startswith("row:"):
+                pending.disk_boundary_anchor = None
+            try:
+                # Only a verified replacement may consume queued messages or
+                # advance the sync base. A confirmed no-op leaves pending intact.
+                if receipt is not None and not read_recent_write_receipt_unlocked(resolved, *receipt):
+                    return False
+            except (OSError, ValueError):
+                set_recent_pending_unlocked(resolved, pending)
+                raise
+            set_recent_pending_unlocked(resolved, pending.after_flush(projected))
             return True

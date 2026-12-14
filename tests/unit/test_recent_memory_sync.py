@@ -112,7 +112,8 @@ def test_sync_replaces_boundary_in_both_metadata_locations(devices, monkeypatch)
 
 
 @pytest.mark.parametrize("keyed", [False, True], ids=["legacy", "identified"])
-def test_download_does_not_move_unconfirmed_boundary_to_an_identical_turn(devices, monkeypatch, keyed):
+@pytest.mark.parametrize("fail_receipt", [False, True], ids=["direct", "receipt-error"])
+def test_download_does_not_move_unconfirmed_boundary_to_an_identical_turn(devices, monkeypatch, keyed, fail_receipt):
     from memory.recent import _dialogue_anchor, _history_with_pending
     from utils import recent_file
     from utils.llm_client import HumanMessage, messages_from_dict
@@ -131,7 +132,22 @@ def test_download_does_not_move_unconfirmed_boundary_to_an_identical_turn(device
     local = sync.adapter.read("Role")
     assert sync.adapter.apply("Role", local["entries"], local["fingerprint"])
     assert recent_file.get_recent_pending(path).disk_boundary_anchor == pending.disk_boundary_anchor
-    assert sync.adapter.apply("Role", local["entries"][1:], local["fingerprint"])
+    if fail_receipt:
+        receipt = ("domain", "1" * 32)
+        write_sidecar = recent_file.write_recent_sidecar_unlocked
+
+        def fail_confirmation(target, filename, payload, **kwargs):
+            if filename.endswith(".write-receipts.json") and payload["domain"]["applied"] is True:
+                raise OSError("receipt confirmation failed")
+            return write_sidecar(target, filename, payload, **kwargs)
+
+        with monkeypatch.context() as patch:
+            patch.setattr(recent_file, "write_recent_sidecar_unlocked", fail_confirmation)
+            with pytest.raises(OSError, match="receipt confirmation failed"):
+                sync.adapter.apply("Role", local["entries"][1:], local["fingerprint"], receipt=receipt)
+        assert sync.adapter.applied("Role", receipt)
+    else:
+        assert sync.adapter.apply("Role", local["entries"][1:], local["fingerprint"])
     remaining = recent_file.get_recent_pending(path)
     history = _history_with_pending(messages_from_dict(json.loads(path.read_text())), remaining)
     assert [message.content for message in history] == ["same"]
