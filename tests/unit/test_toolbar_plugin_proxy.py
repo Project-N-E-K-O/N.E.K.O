@@ -585,3 +585,157 @@ def test_toolbar_identifier_validators_reject_dot_segments_and_internal_prefixes
     assert toolbar_plugins.valid_toolbar_entry_id("..") is False
     assert toolbar_plugins.valid_toolbar_entry_id(".") is False
     assert toolbar_plugins.valid_toolbar_entry_id("bad!entry") is False
+
+
+def test_nekopower_toolbar_check_fails_closed_when_active_character_unknown_or_off(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    class _BrokenConfig:
+        async def aget_character_data(self):
+            raise RuntimeError("config unreadable")
+
+    _install_mock_env(
+        monkeypatch,
+        lambda req: httpx.Response(200, json=_sample_plugins_payload()),
+        managers={"OtherChar": _DummyManager(True), "Xiao8": _DummyManager(False)},
+    )
+    client = _build_client()
+
+    # Active character Xiao8 is OFF even though OtherChar is ON -> must fail closed (409)
+    resp_off = client.post(
+        "/api/agent/user_plugin/plugins/lifekit/run/get_weather",
+        headers=_csrf_headers(),
+    )
+    assert resp_off.status_code == 409
+    assert resp_off.json()["code"] == "nekopower_disabled"
+
+    # Unreadable active character config must ALSO fail closed (not borrow OtherChar's True)
+    monkeypatch.setattr(agent_router_module, "get_config_manager", lambda: _BrokenConfig())
+    resp_broken = client.post(
+        "/api/agent/user_plugin/plugins/lifekit/run/get_weather",
+        headers=_csrf_headers(),
+    )
+    assert resp_broken.status_code == 409
+    assert resp_broken.json()["code"] == "nekopower_disabled"
+
+
+@pytest.mark.parametrize("failure_mode", ["connect_error", "invalid_json"])
+def test_run_toolbar_plugin_entry_preserves_run_id_on_post_create_poll_error(
+    monkeypatch: pytest.MonkeyPatch,
+    failure_mode: str,
+) -> None:
+    monkeypatch.setattr(agent_router_module, "_TOOLBAR_RUN_POLL_INTERVAL_S", 0.0)
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.method == "GET" and request.url.path == "/plugins":
+            return httpx.Response(200, json=_sample_plugins_payload())
+        if request.method == "POST" and request.url.path == "/runs":
+            return httpx.Response(200, json={"run_id": "run_created_99", "status": "queued"})
+        if request.method == "GET" and request.url.path == "/runs/run_created_99":
+            if failure_mode == "connect_error":
+                raise httpx.ConnectError("upstream dropped mid-poll")
+            return httpx.Response(200, content=b"{not-valid-json", headers={"content-type": "application/json"})
+        return httpx.Response(404)
+
+    _install_mock_env(monkeypatch, handler, nekopower_enabled=True)
+    client = _build_client()
+    resp = client.post(
+        "/api/agent/user_plugin/plugins/lifekit/run/get_weather",
+        headers=_csrf_headers(),
+    )
+    assert resp.status_code == 502
+    body = resp.json()
+    assert body["success"] is False
+    assert body["run_id"] == "run_created_99"
+    assert body["code"] == "run_status_unknown"
+    assert body["outcome_unknown"] is True
+
+
+def test_extract_run_export_summary_unwraps_trigger_plugin_ok_envelope() -> None:
+    # Real RunManager export shape for ok(data={"summary": ...}, message="")
+    summary = toolbar_plugins.extract_run_export_summary(
+        {
+            "items": [
+                {
+                    "type": "json",
+                    "category": "system",
+                    "label": "trigger_response",
+                    "description": "Structured response from trigger_plugin",
+                    "json": {
+                        "success": True,
+                        "code": 0,
+                        "data": {"summary": "Tokyo 22C sunny"},
+                        "message": "",
+                        "error": None,
+                    },
+                }
+            ]
+        }
+    )
+    assert summary == "Tokyo 22C sunny"
+
+    # Structured data without standard text keys is serialized instead of returning boilerplate
+    structured = toolbar_plugins.extract_run_export_summary(
+        {
+            "items": [
+                {
+                    "type": "json",
+                    "category": "system",
+                    "label": "trigger_response",
+                    "description": "Structured response from trigger_plugin",
+                    "json": {
+                        "success": True,
+                        "code": 0,
+                        "data": {"temp_c": 22, "city": "Tokyo"},
+                        "message": "",
+                        "error": None,
+                    },
+                }
+            ]
+        }
+    )
+    assert structured == '{"temp_c": 22, "city": "Tokyo"}'
+
+    # Empty ok(data=None, message="") does not leak internal boilerplate string
+    empty_env = toolbar_plugins.extract_run_export_summary(
+        {
+            "items": [
+                {
+                    "type": "json",
+                    "category": "system",
+                    "label": "trigger_response",
+                    "description": "Structured response from trigger_plugin",
+                    "json": {
+                        "success": True,
+                        "code": 0,
+                        "data": None,
+                        "message": "",
+                        "error": None,
+                    },
+                }
+            ]
+        }
+    )
+    assert empty_env == ""
+
+
+def test_project_toolbar_plugin_handles_infinite_priority_gracefully() -> None:
+    projected = toolbar_plugins.project_toolbar_plugin(
+        {
+            "id": "demo",
+            "name": "Demo",
+            "status": "running",
+            "has_panel": False,
+            "entries": [
+                {
+                    "id": "inf_act",
+                    "name": "Inf",
+                    "has_required_params": False,
+                    "quick_action": True,
+                    "quick_action_config": {"priority": float("inf")},
+                }
+            ],
+        }
+    )
+    assert projected is not None
+    assert projected["quick_actions"][0]["priority"] == 0

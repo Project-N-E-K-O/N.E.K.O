@@ -116,7 +116,7 @@ def project_toolbar_plugin(raw_plugin: Mapping[str, Any]) -> dict[str, Any] | No
                 if not isinstance(raw_priority, bool):
                     try:
                         priority = int(raw_priority)
-                    except (TypeError, ValueError):
+                    except (TypeError, ValueError, OverflowError):
                         priority = 0
             item: dict[str, Any] = {
                 "id": entry_id,
@@ -177,6 +177,18 @@ def truncate_toolbar_summary(text: str, limit: int = TOOLBAR_SUMMARY_MAX_CHARS) 
     return collapsed[: max(1, limit - 1)].rstrip() + "…"
 
 
+_TRIGGER_RESPONSE_BOILERPLATE = "Structured response from trigger_plugin"
+_SUMMARY_TEXT_KEYS = ("summary", "message", "text", "title", "result")
+
+
+def _extract_mapping_summary(mapping: Mapping[str, Any]) -> str | None:
+    for key in _SUMMARY_TEXT_KEYS:
+        val = mapping.get(key)
+        if isinstance(val, str) and val.strip():
+            return truncate_toolbar_summary(val)
+    return None
+
+
 def extract_run_export_summary(
     export_payload: object,
     *,
@@ -200,15 +212,40 @@ def extract_run_export_summary(
             elif item_type == "json":
                 json_data = item.get("json")
                 if isinstance(json_data, Mapping):
-                    for key in ("summary", "message", "text", "title", "result"):
-                        val = json_data.get(key)
+                    # Standard plugin response envelope (ok(data=..., message=...)) wraps the
+                    # entry payload under json["data"], while RunManager sets a generic
+                    # description ("Structured response from trigger_plugin"). Inspect data
+                    # first so real entry results are never shadowed by boilerplate.
+                    if "data" in json_data:
+                        envelope_data = json_data.get("data")
+                        if isinstance(envelope_data, str) and envelope_data.strip():
+                            return truncate_toolbar_summary(envelope_data)
+                        if isinstance(envelope_data, Mapping):
+                            nested = _extract_mapping_summary(envelope_data)
+                            if nested is not None:
+                                return nested
+                    top_level = _extract_mapping_summary(json_data)
+                    if top_level is not None:
+                        return top_level
+                    if "data" in json_data:
+                        envelope_data = json_data.get("data")
+                        if envelope_data is not None and envelope_data != {} and envelope_data != []:
+                            try:
+                                return truncate_toolbar_summary(
+                                    json.dumps(envelope_data, ensure_ascii=False)
+                                )
+                            except (TypeError, ValueError):
+                                pass
+                is_trigger_response = (
+                    item.get("label") == "trigger_response"
+                    and item.get("description") == _TRIGGER_RESPONSE_BOILERPLATE
+                )
+                if not is_trigger_response:
+                    for key in ("description", "label"):
+                        val = item.get(key)
                         if isinstance(val, str) and val.strip():
                             return truncate_toolbar_summary(val)
-                for key in ("description", "label"):
-                    val = item.get(key)
-                    if isinstance(val, str) and val.strip():
-                        return truncate_toolbar_summary(val)
-                if json_data is not None:
+                if json_data is not None and not is_trigger_response:
                     try:
                         return truncate_toolbar_summary(json.dumps(json_data, ensure_ascii=False))
                     except (TypeError, ValueError):

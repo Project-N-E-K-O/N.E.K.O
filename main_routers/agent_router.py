@@ -719,14 +719,17 @@ async def _is_nekopower_enabled_for_toolbar(lanlan_name: str | None = None) -> b
 
     try:
         cfg = get_config_manager()
-        if hasattr(cfg, "aget_character_data"):
-            _, her_name_current, _, _, _, _, _, _, _ = await cfg.aget_character_data()
-            if her_name_current and her_name_current in sm:
-                return _manager_has_nekopower_enabled(sm[her_name_current])
+        if not hasattr(cfg, "aget_character_data"):
+            return False
+        _, her_name_current, _, _, _, _, _, _, _ = await cfg.aget_character_data()
     except Exception:
-        pass
+        return False
 
-    return any(_manager_has_nekopower_enabled(mgr) for mgr in sm.values())
+    current_name = str(her_name_current or "").strip()
+    if not current_name:
+        return False
+    mgr = sm.get(current_name)
+    return _manager_has_nekopower_enabled(mgr) if mgr is not None else False
 
 
 @router.get('/user_plugin/toolbar_plugins')
@@ -831,6 +834,8 @@ async def run_toolbar_plugin_entry(
 
     from config import AUTOSTART_CSRF_TOKEN
 
+    run_id: str | None = None
+    run_status = "queued"
     try:
         client = _get_http_client()
         user_plugin_base = await _resolve_user_plugin_base()
@@ -1039,6 +1044,18 @@ async def run_toolbar_plugin_entry(
             status_code=202,
         )
     except Exception as e:
+        if run_id:
+            return JSONResponse(
+                {
+                    "success": False,
+                    "run_id": run_id,
+                    "status": run_status,
+                    "code": "run_status_unknown",
+                    "outcome_unknown": True,
+                    "error": f"Run '{run_id}' was created, but polling failed: {e}",
+                },
+                status_code=502,
+            )
         return JSONResponse(
             {"success": False, "code": "plugin_server_unavailable", "error": f"proxy error: {e}"},
             status_code=502,

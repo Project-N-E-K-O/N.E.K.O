@@ -267,6 +267,15 @@ def test_real_builtin_lifekit_packaged_metadata_yields_six_zero_arg_quick_action
         ({"type": "object", "properties": {}}, False),
         ({"type": "object", "properties": {"city": {"type": "string"}}, "required": []}, False),
         ({"type": "object", "properties": {"city": {"type": "string"}}, "required": ["city"]}, True),
+        # Whitespace-only required property names (e.g. Field(alias=" ")) still require arguments
+        ({"type": "object", "properties": {" ": {"type": "string"}}, "required": [" "]}, True),
+        ({"type": "object", "properties": {"": {"type": "string"}}, "required": [""]}, True),
+        # Root-level combinator / object constraints fail closed unless proven zero-arg
+        ({"type": "object", "properties": {}, "allOf": [{"required": ["city"]}]}, True),
+        ({"type": "object", "properties": {}, "anyOf": [{"required": ["a"]}, {"required": ["b"]}]}, True),
+        ({"type": "object", "properties": {}, "oneOf": [{"required": ["a"]}]}, True),
+        ({"type": "object", "properties": {}, "$ref": "#/$defs/Payload"}, True),
+        ({"type": "object", "properties": {}, "minProperties": 1}, True),
         # PLACEHOLDER_INPUT_SCHEMA from unscanned entries must fail closed
         ({"type": "object", "additionalProperties": True}, True),
     ],
@@ -328,6 +337,37 @@ def test_summary_entry_builders_attach_quick_action_and_required_param_flags() -
 
     assert "quick_action" not in by_id["preview_plain"]
     assert by_id["preview_plain"]["has_required_params"] is False
+
+
+@pytest.mark.parametrize("bad_priority", [float("inf"), float("-inf"), float("nan"), "not-a-number", True])
+def test_quick_action_priority_non_finite_values_fall_back_to_zero(bad_priority: object) -> None:
+    entry: dict[str, object] = {}
+    query_service._attach_quick_action_summary_fields(
+        entry,
+        {"quick_action": True, "quick_action_config": {"priority": bad_priority, "icon": "sun"}},
+    )
+    assert entry["quick_action"] is True
+    assert entry["quick_action_config"] == {"priority": 0, "icon": "sun"}
+
+    preview = _entry_preview(
+        "demo",
+        "demo.act",
+        SimpleNamespace(
+            id="act",
+            name="Act",
+            description="",
+            event_type="plugin_entry",
+            input_schema={},
+            return_message="",
+            timeout=None,
+            llm_result_fields=[],
+            llm_result_schema={},
+            metadata={},
+            quick_action=True,
+            quick_action_config={"priority": bad_priority},
+        ),
+    )
+    assert preview["quick_action_config"] == {"priority": 0}
 
 
 def test_prepare_plugin_projection_exposes_has_panel_and_toolbar(monkeypatch: pytest.MonkeyPatch) -> None:

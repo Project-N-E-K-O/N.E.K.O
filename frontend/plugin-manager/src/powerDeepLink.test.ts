@@ -98,10 +98,11 @@ describe('powerDeepLink', () => {
       path: '/plugins/mcp_adapter',
     })
 
-    // Missing, invalid, path-traversal, or console-internal (_*) IDs fall back to /plugins
+    // Missing, invalid, path-traversal, dot-only, or console-internal (_*) IDs fall back to /plugins
     expect(resolvePowerDeepLinkLocation({ page: 'plugin' })).toEqual({ path: '/plugins' })
     expect(resolvePowerDeepLinkLocation({ page: 'plugin', plugin: '../etc' })).toEqual({ path: '/plugins' })
     expect(resolvePowerDeepLinkLocation({ page: 'plugin', plugin: '..' })).toEqual({ path: '/plugins' })
+    expect(resolvePowerDeepLinkLocation({ page: 'plugin', plugin: '...' })).toEqual({ path: '/plugins' })
     expect(resolvePowerDeepLinkLocation({ page: 'plugin', plugin: '_forge' })).toEqual({ path: '/plugins' })
     expect(resolvePowerDeepLinkLocation({ page: 'plugin', plugin: '_privacy' })).toEqual({ path: '/plugins' })
   })

@@ -506,18 +506,40 @@ def _append_entries_from_preview(
         entries.append(entry_dict)
 
 
+_COMBINATOR_SCHEMA_KEYS = (
+    "$ref",
+    "allOf",
+    "anyOf",
+    "oneOf",
+    "not",
+    "if",
+    "then",
+    "else",
+    "dependentRequired",
+    "dependencies",
+)
+
+
 def _entry_has_required_params(input_schema: object) -> bool:
     """Return True when invoking an entry with empty args cannot be proven safe.
 
     Placeholder schemas (``additionalProperties: true`` without ``properties``)
-    fail closed as requiring parameters so unscanned entries are not offered as
+    and root-level combinator/reference constraints (``allOf``, ``anyOf``,
+    ``oneOf``, ``not``, ``$ref``, ``minProperties > 0``, etc.) fail closed as
+    requiring parameters so unscanned or constrained entries are not offered as
     one-click toolbar actions.
     """
     if not isinstance(input_schema, Mapping) or not input_schema:
         return False
     required = input_schema.get("required")
-    if isinstance(required, list) and any(isinstance(item, str) and item.strip() for item in required):
+    if isinstance(required, list) and any(isinstance(item, str) for item in required):
         return True
+    min_props = input_schema.get("minProperties")
+    if not isinstance(min_props, bool) and isinstance(min_props, (int, float)) and min_props > 0:
+        return True
+    for key in _COMBINATOR_SCHEMA_KEYS:
+        if key in input_schema and input_schema.get(key):
+            return True
     properties = input_schema.get("properties")
     if not isinstance(properties, Mapping) and input_schema.get("additionalProperties") is True:
         return True
@@ -550,7 +572,7 @@ def _attach_quick_action_summary_fields(entry_dict: dict[str, object], source: o
     icon = icon_raw.strip() if isinstance(icon_raw, str) and icon_raw.strip() else None
     try:
         priority = int(priority_raw) if not isinstance(priority_raw, bool) else 0
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         priority = 0
     cfg: dict[str, object] = {"priority": priority}
     if icon is not None:

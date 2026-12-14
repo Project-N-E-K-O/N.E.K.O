@@ -1024,7 +1024,7 @@ def _normalize_quick_action_config(raw: Any) -> Optional[Dict[str, Any]]:
     icon = icon_raw.strip() if isinstance(icon_raw, str) and icon_raw.strip() else None
     try:
         priority = int(priority_raw) if not isinstance(priority_raw, bool) else 0
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         priority = 0
     result: Dict[str, Any] = {"priority": priority}
     if icon is not None:

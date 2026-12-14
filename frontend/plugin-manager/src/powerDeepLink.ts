@@ -100,7 +100,7 @@ export function resolveTrustedOpenerOrigin(search: string = window.location.sear
 function sanitizeSafeId(value: unknown): string {
   if (typeof value !== 'string') return ''
   const trimmed = value.trim()
-  if (trimmed === '.' || trimmed === '..') return ''
+  if (/^\.+$/.test(trimmed)) return ''
   return SAFE_ID_PATTERN.test(trimmed) ? trimmed : ''
 }
 
