@@ -106,7 +106,15 @@ class StreamingMixin:
             if self._close_turn_tool_state():
                 turn_end_msg['acted_through_tools'] = True
             self.sync_message_queue.put(turn_end_msg)
-            self._fire_task(self._send_cooldown_turn_end(turn_end_msg))
+            # Called unbound on objects that do not mix this class in (test doubles), so
+            # reach the sender through the class when the instance does not carry it.
+            sender = getattr(self, '_send_cooldown_turn_end', None)
+            coro = (
+                sender(turn_end_msg)
+                if callable(sender)
+                else StreamingMixin._send_cooldown_turn_end(self, turn_end_msg)
+            )
+            self._fire_task(coro)
         return True
 
     async def _send_cooldown_turn_end(self, turn_end_msg: dict) -> None:
