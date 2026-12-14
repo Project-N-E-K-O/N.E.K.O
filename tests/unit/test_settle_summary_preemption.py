@@ -2181,6 +2181,7 @@ async def test_idle_maint_equal_prefix_does_not_override_foreground_options_or_a
     from app.memory_server import evidence_loops, gates, locale_state, long_term_sync, review
     from utils.language_utils import get_global_language_full, language_context
 
+    monkeypatch.delenv("NEKO_LANGUAGE", raising=False)
     name = "Neko"
     manager = _make_manager(tmp_path, name)
     manager.compress_threshold = 4
