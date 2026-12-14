@@ -306,6 +306,25 @@ it.each([[1, true], [3, false]] as const)('restores the Word caret before first 
   expect(vi.mocked(mountWord)).toHaveBeenCalledTimes(1);
 });
 
+it.each([false, true])('clears only the failed layout message on pointerup retry (later message: %s)', async later => {
+  const native = fakeNativeDesk(), api = native.api('layout-retry'); window.nekoCanvasDesk = api;
+  window.nekoCanvasFiles = { open: async () => ({ status: 'cancelled' }), exportCopy: vi.fn() };
+  vi.mocked(api.updateLayout).mockResolvedValueOnce({ status: 'failed', error: 'write_failed' });
+  const view = render(<CanvasSurface showAdd state={state()} />); await readyCode(view.container);
+  const start = native.state().materials[0].width;
+  const pointer = { button: 0, pointerId: 2, clientY: 100 };
+  fireEvent.pointerDown(view.container.querySelector('.nk-canvas-resize-e')!, { ...pointer, clientX: 100 });
+  fireEvent.pointerMove(window, { ...pointer, buttons: 1, clientX: 140 });
+  await waitFor(() => expect(view.getByRole('status')).toHaveTextContent('could not be retained'));
+  expect(native.state().materials[0].width).toBe(start);
+  if (later) await act(async () => { fireEvent.click(view.getByRole('button', { name: 'Add material' })); });
+  await act(async () => { fireEvent.pointerUp(window, { ...pointer, clientX: 150 }); });
+  expect(api.updateLayout).toHaveBeenCalledTimes(2);
+  expect(native.state().materials[0].width).toBe(start + 50);
+  expect(view.getByRole('status').textContent).toBe(later ? 'Cancelled' : '');
+  view.unmount();
+});
+
 it('commits the resize pointerup endpoint when the final move was coalesced', async () => {
   const material = sampleMaterial({ width: 895.60546875, height: 680 }), expectedWidth = material.width + 50;
   const native = fakeNativeDesk([material]), api = native.api('resize'); window.nekoCanvasDesk = api;

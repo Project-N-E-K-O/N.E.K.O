@@ -20,7 +20,7 @@ export class WorkdeskClient {
   readonly editors = new Map<string, MaterialEditor>();
   readonly layouts = new Map<string, Layout>();
   private writers = new Map<string, Writer>();
-  private layoutVersions = new Map<string, number>();
+  private layoutFailures = new Map<string, () => void>();
   private layoutRuns = new Map<string, Promise<void>>();
   private layoutTimers = new Map<string, ReturnType<typeof setTimeout>>();
   private listeners = new Set<() => void>();
@@ -248,8 +248,8 @@ export class WorkdeskClient {
     return result;
   }
   layout(id: string, next: Layout, immediate = false) {
-    this.layouts.set(id, { ...this.layouts.get(id), ...next });
-    this.layoutVersions.set(id, (this.layoutVersions.get(id) || 0) + 1); this.notify();
+    // Each immutable patch identifies the layout version awaiting acknowledgement.
+    this.layouts.set(id, { ...this.layouts.get(id), ...next }); this.notify();
     const old = this.layoutTimers.get(id); if (old) clearTimeout(old);
     if (immediate) void this.flushLayout(id).catch(() => {});
     else this.layoutTimers.set(id, setTimeout(() => {
@@ -264,20 +264,28 @@ export class WorkdeskClient {
     const operation = (async () => {
       while (this.layouts.has(id)) {
         requireCurrent();
-        const version = this.layoutVersions.get(id), layout = this.layouts.get(id)!;
+        const layout = this.layouts.get(id)!;
         if (!this.api) throw Error('workdesk-unavailable');
         const result = await api!.updateLayout(id, layout);
         requireCurrent();
         if (result.status !== 'success') throw Error(result.error);
         this.accept(result.state);
-        if (version === this.layoutVersions.get(id)) this.layouts.delete(id);
+        if (layout === this.layouts.get(id)) {
+          this.layouts.delete(id);
+          this.layoutFailures.get(id)?.(); this.layoutFailures.delete(id);
+        }
         this.notify();
       }
     })();
     this.layoutRuns.set(id, operation);
     try { await operation; }
-    catch (error) { if (this.generation === generation) this.report(error); throw error; }
-    finally { this.layoutRuns.delete(id); }
+    catch (error) {
+      if (this.generation === generation) {
+        const clear = this.report(error);
+        if (clear) this.layoutFailures.set(id, clear);
+      }
+      throw error;
+    } finally { this.layoutRuns.delete(id); }
   }
   async flushAll() {
     await Promise.all([...this.writers.keys()].map(id => this.flush(id)));
