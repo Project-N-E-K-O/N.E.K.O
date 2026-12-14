@@ -239,6 +239,10 @@ export function useCompactToolbarPlugins({
     }
   }, [lanlanName]);
 
+  // An old character's toggle still changes the shared plugin host; reload through the active character.
+  const refreshPluginsRef = useRef(refreshPlugins);
+  refreshPluginsRef.current = refreshPlugins;
+
   const shouldLoad = enabled && (drawerOpen || hasPinnedPlugins);
   const shouldLoadRef = useRef(shouldLoad);
   shouldLoadRef.current = shouldLoad;
@@ -411,7 +415,7 @@ export function useCompactToolbarPlugins({
           timestamp: Date.now(),
         };
         writeFeedback(pluginId, feedback);
-        if (characterRef.current === lanlanName) void refreshPlugins({ force: true });
+        void refreshPluginsRef.current({ force: true });
       } else {
         if (result.errorCode === 'nekopower_disabled' && characterRef.current === lanlanName) {
           setNekopowerEnabled(false);

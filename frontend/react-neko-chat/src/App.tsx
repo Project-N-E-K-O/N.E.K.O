@@ -1156,15 +1156,14 @@ function CompactChatApp({
     ? getCompactToolbarVisibleLimit(compactSurfaceMeasuredWidth - compactToolbarInsets.left - compactToolbarInsets.right)
     : compactToolbarRoomyLimit;
   const compactToolbarTooNarrowForGuide = compactToolbarInsetLimit < DAILY_GUIDE_TOOLBAR_IDS.length;
-  const initialHasPinnedPlugins = useMemo(
+  const [hasPinnedPluginsInToolbar, setHasPinnedPluginsInToolbar] = useState(
     () => (readStoredCompactToolbarIds()?.some(isCompactPluginItemId) ?? false),
-    [],
   );
   const compactToolbarPlugins = useCompactToolbarPlugins({
     enabled: chatSurfaceMode !== 'full' && !catLocalTextOnly && !theaterPresentation.active,
     drawerOpen: compactToolDrawerOpen,
     editing: compactToolbarEditing,
-    hasPinnedPlugins: initialHasPinnedPlugins,
+    hasPinnedPlugins: hasPinnedPluginsInToolbar,
     lanlanName: assistantName || undefined,
   });
   const stickerFilePickerActiveRef = useRef(false);
@@ -1265,6 +1264,7 @@ function CompactChatApp({
     ids: compactToolbarIds,
     candidateIds: compactToolbarCandidateIds,
     guideActive: compactToolbarGuideActive,
+    hasPinnedPlugins: compactToolbarHasPinnedPlugins,
     setGuide: setCompactToolbarGuide,
     change: changeCompactToolbar,
     applyEditorResult,
@@ -1278,6 +1278,10 @@ function CompactChatApp({
     managerOpen: avatarToolManagerOpen,
     visibleLimit: compactToolbarTooNarrowForGuide ? compactToolbarRoomyLimit : compactToolbarInsetLimit,
   });
+
+  useEffect(() => {
+    setHasPinnedPluginsInToolbar(compactToolbarHasPinnedPlugins);
+  }, [compactToolbarHasPinnedPlugins]);
 
   const handleAvatarToolEditorResult = useCallback((result: AvatarToolEditorResultMessage) => {
     applyEditorResult(result);
@@ -5068,7 +5072,7 @@ function CompactChatApp({
   }, []);
 
   // A character change also invalidates popovers and hints still waiting for an older plugin action.
-  useEffect(() => {
+  useLayoutEffect(() => {
     compactPluginIntentSeqRef.current += 1;
   }, [assistantName]);
 
