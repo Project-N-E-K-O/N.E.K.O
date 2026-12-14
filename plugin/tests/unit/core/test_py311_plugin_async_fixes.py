@@ -95,13 +95,19 @@ def test_plugin_hosts_and_transports_concurrent_registration_and_snapshot():
     t1 = threading.Thread(target=mutator, daemon=True)
     t2 = threading.Thread(target=mutator, daemon=True)
     t3 = threading.Thread(target=reader, daemon=True)
-    t1.start()
-    t2.start()
-    t3.start()
-    t1.join(timeout=5.0)
-    t2.join(timeout=5.0)
-    stop.set()
-    t3.join(timeout=5.0)
+    workers = (t1, t2, t3)
+    try:
+        for worker in workers:
+            worker.start()
+        t1.join(timeout=5.0)
+        t2.join(timeout=5.0)
+    finally:
+        stop.set()
+        for worker in workers:
+            if worker.is_alive():
+                worker.join(timeout=5.0)
+    for worker in workers:
+        assert not worker.is_alive(), f"Worker thread {worker.name} did not exit within timeout"
     assert errors == []
 
 
@@ -152,18 +158,31 @@ def test_fork_hooks_reinitialize_locks_without_acquiring_parent_lock(monkeypatch
         transport_lock.acquire()
         try:
             held.set()
-            release_old.wait(5.0)
+            release_old.wait()
         finally:
             transport_lock.release()
             host_lock.release()
 
+    hook_errors: list[Exception] = []
+
+    def run_fork_hooks() -> None:
+        try:
+            host_module._scrub_inherited_host_credentials()
+            zmq_transport._scrub_inherited_transport_credentials()
+        except Exception as exc:  # noqa: BLE001 - capture hook errors for assertion
+            hook_errors.append(exc)
+
     holder = threading.Thread(target=hold_parent_locks, daemon=True)
+    hook_thread = threading.Thread(target=run_fork_hooks, daemon=True)
     holder.start()
     try:
         assert held.wait(2.0)
-        # Must NOT deadlock on the locks held by holder thread.
-        host_module._scrub_inherited_host_credentials()
-        zmq_transport._scrub_inherited_transport_credentials()
+        # Must NOT deadlock while holder still holds the parent locks.
+        hook_thread.start()
+        hook_thread.join(timeout=2.0)
+        assert not hook_thread.is_alive(), "Fork hooks deadlocked on parent locks"
+        assert holder.is_alive(), "Holder unexpectedly released locks before fork hooks finished"
+        assert hook_errors == []
 
         assert fake_host.cleared is True
         assert fake_transport.cleared is True
@@ -176,3 +195,5 @@ def test_fork_hooks_reinitialize_locks_without_acquiring_parent_lock(monkeypatch
     finally:
         release_old.set()
         holder.join(timeout=2.0)
+        if hook_thread.is_alive():
+            hook_thread.join(timeout=2.0)

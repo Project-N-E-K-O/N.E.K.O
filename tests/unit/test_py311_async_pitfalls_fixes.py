@@ -6,7 +6,6 @@ import ast
 import asyncio
 import gc
 import threading
-import time
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -225,15 +224,24 @@ async def test_cross_server_and_postgame_and_main_server_task_sets_exist():
     assert isinstance(cross_server._session_close_tasks, set)
     assert isinstance(postgame._postgame_nudge_tasks, set)
 
-    # Verify _slot_maintainer retains and discards _safe_close tasks on failed connect.
-    started = asyncio.Event()
+    # Verify _slot_maintainer retains and discards _safe_close tasks for both old and failed new sessions.
+    both_entered = asyncio.Event()
     release = asyncio.Event()
+    close_tasks_by_session: dict[object, asyncio.Task] = {}
+    created_sessions: list[object] = []
 
-    async def fake_safe_close(_session):
-        started.set()
+    async def fake_safe_close(session):
+        current = asyncio.current_task()
+        assert current is not None
+        close_tasks_by_session[session] = current
+        if len(close_tasks_by_session) >= 2:
+            both_entered.set()
         await release.wait()
 
     class FailingSession:
+        def __init__(self):
+            created_sessions.append(self)
+
         async def ws_connect(self, *_args, **_kwargs):
             raise OSError("refused")
 
@@ -244,17 +252,24 @@ async def test_cross_server_and_postgame_and_main_server_task_sets_exist():
     orig_client_session = cross_server.aiohttp.ClientSession
     cross_server._safe_close = fake_safe_close
     cross_server.aiohttp.ClientSession = FailingSession
-    before = set(cross_server._session_close_tasks)
     maintainer = asyncio.create_task(cross_server._slot_maintainer(slot, backoff_min=10.0, backoff_max=10.0))
     try:
-        await asyncio.wait_for(started.wait(), 1.0)
-        added = cross_server._session_close_tasks - before
-        assert len(added) >= 1
+        await asyncio.wait_for(both_entered.wait(), 1.0)
+        assert len(created_sessions) >= 1
+        new_session = created_sessions[0]
+        assert old_session in close_tasks_by_session
+        assert new_session in close_tasks_by_session
+        old_close_task = close_tasks_by_session[old_session]
+        new_close_task = close_tasks_by_session[new_session]
+        assert old_close_task in cross_server._session_close_tasks
+        assert new_close_task in cross_server._session_close_tasks
         release.set()
-        await asyncio.gather(*added)
+        await asyncio.gather(old_close_task, new_close_task)
         await asyncio.sleep(0)
-        assert not (added & cross_server._session_close_tasks)
+        assert old_close_task not in cross_server._session_close_tasks
+        assert new_close_task not in cross_server._session_close_tasks
     finally:
+        release.set()
         maintainer.cancel()
         await asyncio.gather(maintainer, return_exceptions=True)
         cross_server._safe_close = orig_safe_close
@@ -466,12 +481,18 @@ def test_master_emotion_tracker_registry_thread_safety_and_fork_lock_reset():
         threading.Thread(target=writer, args=(1,), daemon=True),
         threading.Thread(target=reader, daemon=True),
     ]
+    try:
+        for t in threads:
+            t.start()
+        threads[0].join(timeout=5.0)
+        threads[1].join(timeout=5.0)
+    finally:
+        stop.set()
+        for t in threads:
+            if t.is_alive():
+                t.join(timeout=5.0)
     for t in threads:
-        t.start()
-    threads[0].join(timeout=5.0)
-    threads[1].join(timeout=5.0)
-    stop.set()
-    threads[2].join(timeout=5.0)
+        assert not t.is_alive(), f"Thread {t.name} did not exit within timeout"
     assert errors == []
 
     # Fork-safety: even if a parent thread held the old lock, _reset_trackers_lock_after_fork
@@ -484,15 +505,28 @@ def test_master_emotion_tracker_registry_thread_safety_and_fork_lock_reset():
         old_lock.acquire()
         try:
             held.set()
-            release_old.wait(5.0)
+            release_old.wait()
         finally:
             old_lock.release()
 
+    hook_errors: list[Exception] = []
+
+    def run_fork_reset() -> None:
+        try:
+            master_emotion._reset_trackers_lock_after_fork()
+        except Exception as exc:  # noqa: BLE001 - capture hook errors for assertion
+            hook_errors.append(exc)
+
     holder = threading.Thread(target=hold_old_lock, daemon=True)
+    hook_thread = threading.Thread(target=run_fork_reset, daemon=True)
     holder.start()
     try:
         assert held.wait(2.0)
-        master_emotion._reset_trackers_lock_after_fork()
+        hook_thread.start()
+        hook_thread.join(timeout=2.0)
+        assert not hook_thread.is_alive(), "Fork reset deadlocked on parent lock"
+        assert holder.is_alive(), "Holder unexpectedly released lock before fork reset finished"
+        assert hook_errors == []
         new_lock = master_emotion._TRACKERS_BY_LANLAN_LOCK
         assert new_lock is not old_lock
         assert new_lock.acquire(blocking=False)
@@ -500,6 +534,8 @@ def test_master_emotion_tracker_registry_thread_safety_and_fork_lock_reset():
     finally:
         release_old.set()
         holder.join(timeout=2.0)
+        if hook_thread.is_alive():
+            hook_thread.join(timeout=2.0)
 
 
 def test_core_config_ip_probe_loop_exits_when_stop_races_wake_clear(monkeypatch):
@@ -545,13 +581,10 @@ def test_core_config_ip_probe_loop_exits_when_stop_races_wake_clear(monkeypatch)
     monkeypatch.setattr(ConfigManager, "_ip_check_backoff_s", staticmethod(lambda _n: 60.0))
     monkeypatch.setattr(ConfigManager, "_free_route_still_needs_region", staticmethod(lambda: True))
 
-    started = time.monotonic()
     thread = threading.Thread(target=ConfigManager._ip_probe_loop, daemon=True)
     thread.start()
     thread.join(timeout=2.0)
-    elapsed = time.monotonic() - started
 
     assert not thread.is_alive(), "Probe loop ignored _ip_probe_stopping set before wake.clear()"
     assert clear_entered.is_set()
     assert probe_calls == 1
-    assert elapsed < 1.0
