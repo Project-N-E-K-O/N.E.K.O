@@ -678,6 +678,10 @@ class CoreConfigMixin:
                     if ConfigManager._ip_probe_stopping:
                         return
                     ConfigManager._ip_probe_wake.clear()
+                    # Re-check after clear(): a shutdown signal arriving between the check above
+                    # and clear() would otherwise have its wake event erased.
+                    if ConfigManager._ip_probe_stopping:
+                        return
         finally:
             ConfigManager._ip_probe_in_flight.clear()
 

@@ -95,6 +95,8 @@ import mimetypes  # noqa
 
 mimetypes.add_type("application/javascript", ".js")
 import asyncio  # noqa
+
+_heartbeat_tasks: set[asyncio.Task] = set()
 import importlib  # noqa
 import inspect  # noqa
 import logging  # noqa
@@ -1408,7 +1410,9 @@ async def on_startup():
                         )
                     _last = _now
 
-            asyncio.create_task(_event_loop_heartbeat())
+            heartbeat_task = asyncio.create_task(_event_loop_heartbeat())
+            _heartbeat_tasks.add(heartbeat_task)
+            heartbeat_task.add_done_callback(_heartbeat_tasks.discard)
             logger.info("[asyncio] heartbeat enabled (stalls > 300ms will be logged)")
 
         # Health watchdog captures counters into the memory ring every 5 minutes,

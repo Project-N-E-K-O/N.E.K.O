@@ -208,8 +208,10 @@ async def _serve(connection: Any, options: dict[str, Any]) -> None:
     try:
         while True:
             try:
-                data = await asyncio.wait_for(inbox.get(), _IDLE_POLL_SECONDS)
-            except asyncio.TimeoutError:
+                # Use asyncio.timeout rather than wait_for so Python 3.11 never swallows cancellation.
+                async with asyncio.timeout(_IDLE_POLL_SECONDS):
+                    data = await inbox.get()
+            except TimeoutError:
                 if tasks or bridge.pending or not core.idle:
                     idle_since = None
                 elif idle_since is None:

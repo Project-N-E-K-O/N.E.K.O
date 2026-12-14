@@ -1,0 +1,493 @@
+"""Regression tests for Python 3.11 async pitfall fixes across backend modules."""
+
+from __future__ import annotations
+
+import ast
+import asyncio
+import gc
+import threading
+import time
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+pytestmark = pytest.mark.unit
+
+REPO_ROOT = Path(__file__).resolve().parents[2]
+
+
+# ── Part I: strong-ref retention & done cleanup for fire-and-forget tasks ────
+
+
+async def test_proactive_delivery_retains_and_cleans_up_delivery_task():
+    from main_logic.proactive_delivery import ProactiveDeliveryManager
+
+    started = asyncio.Event()
+    release = asyncio.Event()
+
+    async def deliver(_callbacks):
+        started.set()
+        await release.wait()
+
+    mgr = ProactiveDeliveryManager(deliver=deliver, min_gap_s=0.0, inflight_timeout_s=5.0)
+    try:
+        mgr.submit({"text": "hello"})
+        await asyncio.wait_for(started.wait(), 1.0)
+        assert len(mgr._delivery_tasks) == 1
+        gc.collect()
+        assert len(mgr._delivery_tasks) == 1
+        release.set()
+        await asyncio.sleep(0)
+        await asyncio.sleep(0)
+        assert len(mgr._delivery_tasks) == 0
+    finally:
+        release.set()
+        mgr.reset_gate()
+
+
+async def test_onebot_client_retains_and_cleans_up_login_info_task():
+    from utils.connection.onebot.onebot_client import OneBotClient
+
+    started = asyncio.Event()
+    release = asyncio.Event()
+
+    client = OneBotClient(onebot_url="ws://127.0.0.1:1", token="secret")
+
+    async def fake_fetch_login_info():
+        started.set()
+        await release.wait()
+
+    client._fetch_login_info_async = fake_fetch_login_info
+
+    class FakeSocket:
+        close_code = None
+        remote_address = ("127.0.0.1", 1)
+        request = SimpleNamespace(path="/?access_token=secret", headers={})
+
+        def __aiter__(self):
+            return self
+
+        async def __anext__(self):
+            raise StopAsyncIteration
+
+    await client._handle_client(FakeSocket())
+    await asyncio.wait_for(started.wait(), 1.0)
+    assert len(client._background_tasks) == 1
+    gc.collect()
+    assert len(client._background_tasks) == 1
+    release.set()
+    await asyncio.sleep(0)
+    await asyncio.sleep(0)
+    assert len(client._background_tasks) == 0
+
+
+async def test_visit_host_port_retains_and_cleans_up_owed_wrap_up_task():
+    from main_routers.visit_router import host_port
+
+    started = asyncio.Event()
+    release = asyncio.Event()
+
+    async def settle():
+        started.set()
+        await release.wait()
+
+    mgr = SimpleNamespace(
+        _reply_setup_depth=0,
+        _turn_wrap_up_owed=True,
+        _settle_owed_turn_wrap_up=settle,
+    )
+    host = host_port.ManagerHost("cat", mgr)
+    host._hold_turn_wrap_up()
+    before = set(host_port._owed_wrap_up_tasks)
+    host.release_turn_wrap_up()
+    await asyncio.wait_for(started.wait(), 1.0)
+    added = host_port._owed_wrap_up_tasks - before
+    assert len(added) == 1
+    release.set()
+    await asyncio.gather(*added)
+    await asyncio.sleep(0)
+    assert not (added & host_port._owed_wrap_up_tasks)
+
+
+async def test_chatgpt_orphan_close_task_retained_and_cleaned_up(monkeypatch):
+    from utils.llm_client import chatgpt_client
+
+    ctor_entered = threading.Event()
+    ctor_release = threading.Event()
+    close_started = asyncio.Event()
+    close_release = asyncio.Event()
+
+    class FakeClient:
+        def __init__(self, **_kwargs):
+            ctor_entered.set()
+            ctor_release.wait(2.0)
+
+        async def aclose(self):
+            close_started.set()
+            await close_release.wait()
+
+    monkeypatch.setattr(chatgpt_client, "ChatChatGPT", FakeClient)
+    before = set(chatgpt_client._orphan_close_tasks)
+    caller = asyncio.create_task(chatgpt_client.acreate_chatgpt_client())
+    try:
+        assert await asyncio.to_thread(ctor_entered.wait, 2.0)
+        caller.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(caller, 1.0)
+        ctor_release.set()
+        await asyncio.wait_for(close_started.wait(), 2.0)
+        added = chatgpt_client._orphan_close_tasks - before
+        assert len(added) == 1
+        close_release.set()
+        await asyncio.gather(*added)
+        await asyncio.sleep(0)
+        assert not (added & chatgpt_client._orphan_close_tasks)
+    finally:
+        ctor_release.set()
+        close_release.set()
+
+
+async def test_dsh_driver_close_session_retains_and_cleans_up_close_task():
+    from nekopower.dsh.driver import DshRuntime
+
+    started = asyncio.Event()
+    release = asyncio.Event()
+
+    driver = DshRuntime.__new__(DshRuntime)
+    driver._closing_tasks = set()
+
+    async def fake_do_close(_session, closed):
+        started.set()
+        await release.wait()
+        if not closed.done():
+            closed.set_result(None)
+
+    driver._do_close = fake_do_close
+    session = SimpleNamespace(closing=None)
+    fut = driver._close_session(session)
+    await asyncio.wait_for(started.wait(), 1.0)
+    assert len(driver._closing_tasks) == 1
+    release.set()
+    await asyncio.wait_for(fut, 1.0)
+    await asyncio.sleep(0)
+    assert len(driver._closing_tasks) == 0
+
+
+async def test_web_app_shutdown_tasks_retained_and_cleaned_up(monkeypatch):
+    from app.main_server import web_app
+
+    started = asyncio.Event()
+    release = asyncio.Event()
+
+    async def fake_shutdown(*_args, **_kwargs):
+        started.set()
+        await release.wait()
+
+    monkeypatch.setattr(
+        web_app.runtime,
+        "get_start_config",
+        lambda: {"browser_mode_enabled": True, "request_runtime_shutdown": lambda **_kw: None},
+    )
+    monkeypatch.setattr(web_app.runtime, "shutdown_server_async", fake_shutdown)
+    before = set(web_app._shutdown_tasks)
+    resp = await web_app.beacon_shutdown()
+    assert resp["success"] is True
+    await asyncio.wait_for(started.wait(), 1.0)
+    added = web_app._shutdown_tasks - before
+    assert len(added) == 1
+    release.set()
+    await asyncio.gather(*added)
+    await asyncio.sleep(0)
+    assert not (added & web_app._shutdown_tasks)
+
+    started.clear()
+    release.clear()
+    monkeypatch.setenv("NEKO_RUNTIME_SHUTDOWN_TOKEN", "tok-123")
+    monkeypatch.setattr(web_app.runtime, "request_application_shutdown_async", fake_shutdown)
+    fake_request = SimpleNamespace(headers={"x-neko-runtime-shutdown-token": "tok-123"})
+    before2 = set(web_app._shutdown_tasks)
+    rt_resp = await web_app.runtime_shutdown(fake_request)
+    assert rt_resp.status_code == 202
+    await asyncio.wait_for(started.wait(), 1.0)
+    added2 = web_app._shutdown_tasks - before2
+    assert len(added2) == 1
+    release.set()
+    await asyncio.gather(*added2)
+    await asyncio.sleep(0)
+    assert not (added2 & web_app._shutdown_tasks)
+
+
+async def test_cross_server_and_postgame_and_main_server_task_sets_exist():
+    from main_logic import cross_server
+    from main_routers.game_router import postgame
+
+    assert isinstance(cross_server._session_close_tasks, set)
+    assert isinstance(postgame._postgame_nudge_tasks, set)
+
+    # Verify _slot_maintainer retains and discards _safe_close tasks on failed connect.
+    started = asyncio.Event()
+    release = asyncio.Event()
+
+    async def fake_safe_close(_session):
+        started.set()
+        await release.wait()
+
+    class FailingSession:
+        async def ws_connect(self, *_args, **_kwargs):
+            raise OSError("refused")
+
+    slot = cross_server._WSSlot("test", "ws://127.0.0.1:1", "cat")
+    old_session = object()
+    slot.session = old_session
+    orig_safe_close = cross_server._safe_close
+    orig_client_session = cross_server.aiohttp.ClientSession
+    cross_server._safe_close = fake_safe_close
+    cross_server.aiohttp.ClientSession = FailingSession
+    before = set(cross_server._session_close_tasks)
+    maintainer = asyncio.create_task(cross_server._slot_maintainer(slot, backoff_min=10.0, backoff_max=10.0))
+    try:
+        await asyncio.wait_for(started.wait(), 1.0)
+        added = cross_server._session_close_tasks - before
+        assert len(added) >= 1
+        release.set()
+        await asyncio.gather(*added)
+        await asyncio.sleep(0)
+        assert not (added & cross_server._session_close_tasks)
+    finally:
+        maintainer.cancel()
+        await asyncio.gather(maintainer, return_exceptions=True)
+        cross_server._safe_close = orig_safe_close
+        cross_server.aiohttp.ClientSession = orig_client_session
+
+
+# ── Part II: asyncio.timeout preserves cancellation on simultaneous wake+cancel ─
+
+
+@pytest.mark.parametrize("cancel_timing", ["same_tick", "after_wake_step"])
+async def test_line_speaker_drive_simultaneous_wake_and_cancel(cancel_timing):
+    from main_routers.visit_router.line_speaker import drive
+
+    wake_holder: list = []
+
+    class FakeSpeaker:
+        done = False
+        result = None
+
+        def set_wake(self, cb):
+            wake_holder.append(cb)
+
+        def next_deadline(self):
+            return 100.0
+
+        def tick(self):
+            return None
+
+    task = asyncio.create_task(drive(FakeSpeaker(), clock=lambda: 0.0))
+    try:
+        await asyncio.sleep(0)
+        await asyncio.sleep(0)
+        assert len(wake_holder) == 1
+        loop = asyncio.get_running_loop()
+        wake_holder[0]()
+        if cancel_timing == "same_tick":
+            task.cancel()
+        else:
+            loop.call_soon(task.cancel)
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(task, 1.0)
+    finally:
+        if not task.done():
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+
+
+@pytest.mark.parametrize("cancel_timing", ["same_tick", "after_wake_step"])
+async def test_nekopower_runtime_process_serve_simultaneous_item_and_cancel(monkeypatch, cancel_timing):
+    from nekopower.runtime import core as runtime_core
+    from nekopower.runtime import process as runtime_process
+
+    put_holder: list = []
+
+    def fake_read_pipe(_connection, _loop, put_nowait):
+        put_holder.append(put_nowait)
+
+    class FakeCore:
+        idle = True
+
+        def __init__(self, _bridge, _send):
+            pass
+
+        async def shutdown(self, timeout=5.0):
+            return None
+
+    class FakeConn:
+        def send_bytes(self, _data):
+            pass
+
+    monkeypatch.setattr(runtime_process, "_read_pipe", fake_read_pipe)
+    monkeypatch.setattr(runtime_core, "RuntimeCore", FakeCore)
+
+    task = asyncio.create_task(runtime_process._serve(FakeConn(), {}))
+    try:
+        for _ in range(50):
+            if put_holder:
+                break
+            await asyncio.sleep(0.01)
+        assert len(put_holder) == 1
+        await asyncio.sleep(0)
+        await asyncio.sleep(0)
+        loop = asyncio.get_running_loop()
+        # Deliver an invalid command payload right as _serve is cancelled; it must cancel cleanly.
+        put_holder[0](b"{}")
+        if cancel_timing == "same_tick":
+            task.cancel()
+        else:
+            loop.call_soon(task.cancel)
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(task, 1.0)
+    finally:
+        if not task.done():
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+
+
+# ── Part III: bare excepts narrowed, weakref lock + fork reset, stop race ────
+
+
+@pytest.mark.parametrize(
+    "rel_path",
+    [
+        "app/main_server/preload.py",
+        "main_routers/websocket_router.py",
+        "main_routers/workshop_router/ugc.py",
+    ],
+)
+def test_no_bare_except_clauses_remain_in_fixed_files(rel_path):
+    tree = ast.parse((REPO_ROOT / rel_path).read_bytes())
+    bare_lines = [
+        node.lineno
+        for node in ast.walk(tree)
+        if isinstance(node, ast.ExceptHandler) and node.type is None
+    ]
+    assert bare_lines == [], f"Bare except found in {rel_path} at lines {bare_lines}"
+
+
+def test_master_emotion_tracker_registry_thread_safety_and_fork_lock_reset():
+    from main_logic.activity import master_emotion
+
+    errors: list[Exception] = []
+    stop = threading.Event()
+
+    def writer(worker_id: int) -> None:
+        try:
+            for idx in range(150):
+                tracker = master_emotion.MasterEmotionTracker(f"cat-{worker_id}-{idx % 10}")
+                _ = tracker.lanlan_name
+                if idx % 20 == 0:
+                    gc.collect()
+        except Exception as exc:  # noqa: BLE001 - capture worker errors for assertion
+            errors.append(exc)
+
+    def reader() -> None:
+        try:
+            while not stop.is_set():
+                for idx in range(10):
+                    master_emotion.gate_signal_for(f"cat-0-{idx}", "hello")
+        except Exception as exc:  # noqa: BLE001 - capture worker errors for assertion
+            errors.append(exc)
+
+    threads = [
+        threading.Thread(target=writer, args=(0,), daemon=True),
+        threading.Thread(target=writer, args=(1,), daemon=True),
+        threading.Thread(target=reader, daemon=True),
+    ]
+    for t in threads:
+        t.start()
+    threads[0].join(timeout=5.0)
+    threads[1].join(timeout=5.0)
+    stop.set()
+    threads[2].join(timeout=5.0)
+    assert errors == []
+
+    # Fork-safety: even if a parent thread held the old lock, _reset_trackers_lock_after_fork
+    # installs a fresh unlocked lock without acquiring the old one.
+    old_lock = master_emotion._TRACKERS_BY_LANLAN_LOCK
+    held = threading.Event()
+    release_old = threading.Event()
+
+    def hold_old_lock() -> None:
+        old_lock.acquire()
+        try:
+            held.set()
+            release_old.wait(5.0)
+        finally:
+            old_lock.release()
+
+    holder = threading.Thread(target=hold_old_lock, daemon=True)
+    holder.start()
+    try:
+        assert held.wait(2.0)
+        master_emotion._reset_trackers_lock_after_fork()
+        new_lock = master_emotion._TRACKERS_BY_LANLAN_LOCK
+        assert new_lock is not old_lock
+        assert new_lock.acquire(blocking=False)
+        new_lock.release()
+    finally:
+        release_old.set()
+        holder.join(timeout=2.0)
+
+
+def test_core_config_ip_probe_loop_exits_when_stop_races_wake_clear(monkeypatch):
+    from utils.config_manager import ConfigManager
+
+    probe_calls = 0
+    clear_entered = threading.Event()
+
+    class RacingWake:
+        def __init__(self) -> None:
+            self._ev = threading.Event()
+
+        def is_set(self) -> bool:
+            return self._ev.is_set()
+
+        def set(self) -> None:
+            self._ev.set()
+
+        def wait(self, timeout=None) -> bool:
+            return self._ev.wait(timeout)
+
+        def clear(self) -> None:
+            # Simulate shutdown arriving after the pre-clear check and right before clear().
+            ConfigManager._ip_probe_stopping = True
+            self._ev.clear()
+            clear_entered.set()
+
+    wake = RacingWake()
+
+    def fake_probe_once():
+        nonlocal probe_calls
+        probe_calls += 1
+        if probe_calls == 1:
+            # Wake immediately so _ip_probe_wake.wait(wait) returns True and calls clear().
+            wake.set()
+        return None
+
+    monkeypatch.setattr(ConfigManager, "_ip_check_cache", None)
+    monkeypatch.setattr(ConfigManager, "_ip_probe_stopping", False)
+    monkeypatch.setattr(ConfigManager, "_ip_probe_wake", wake)
+    monkeypatch.setattr(ConfigManager, "_ip_probe_in_flight", threading.Event())
+    monkeypatch.setattr(ConfigManager, "_ip_probe_once", staticmethod(fake_probe_once))
+    monkeypatch.setattr(ConfigManager, "_ip_check_backoff_s", staticmethod(lambda _n: 60.0))
+    monkeypatch.setattr(ConfigManager, "_free_route_still_needs_region", staticmethod(lambda: True))
+
+    started = time.monotonic()
+    thread = threading.Thread(target=ConfigManager._ip_probe_loop, daemon=True)
+    thread.start()
+    thread.join(timeout=2.0)
+    elapsed = time.monotonic() - started
+
+    assert not thread.is_alive(), "Probe loop ignored _ip_probe_stopping set before wake.clear()"
+    assert clear_entered.is_set()
+    assert probe_calls == 1
+    assert elapsed < 1.0

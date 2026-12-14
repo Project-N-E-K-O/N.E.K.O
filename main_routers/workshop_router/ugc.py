@@ -967,7 +967,7 @@ async def get_subscribed_workshop_items():
                                 downloaded_value = int(downloaded.value) if hasattr(downloaded, 'value') else int(downloaded)
                                 total_value = int(total.value) if hasattr(total, 'value') else int(total)
                                 progress_value = float(progress.value) if hasattr(progress, 'value') else float(progress)
-                            except: # noqa
+                            except (TypeError, ValueError):
                                 downloaded_value, total_value, progress_value = 0, 0, 0.0
                                 
                             item_info["downloadProgress"] = {

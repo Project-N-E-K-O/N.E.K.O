@@ -2113,7 +2113,8 @@ async def websocket_endpoint(websocket: WebSocket, lanlan_name: str):
         try:
             if lanlan_name in session_manager:
                 await session_manager[lanlan_name].send_status(json.dumps({"code": "SERVER_ERROR"}))
-        except: # noqa
+        except Exception:
+            # Best-effort error status send; the websocket may already be closed.
             pass
     else:
         # finally reached without disconnect/error means break from while True;
