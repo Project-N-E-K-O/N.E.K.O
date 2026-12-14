@@ -1584,17 +1584,45 @@ def test_character_card_panel_early_publish_with_reduced_motion(page: Page):
     assert upload.is_disabled()
     page.evaluate(
         """() => {
+            const card = window.characterCards.find(c => c.id === currentCharacterCardId);
+            card.rawData = {...card.rawData, '性格': 'Updated setting'};
             availableModels = [{name: 'TestModel'}];
             refreshExpandedCardAfterScan(characterCardLoadSequence);
         }"""
     )
     assert upload.is_enabled()
     assert page.evaluate("window.previewModel") == "TestModel"
+    assert "Updated setting" in panel.locator("#card-info-dynamic-content").inner_text()
     assert description.input_value() == "Draft"
     panel.locator('[data-tab="settings"]').click()
     field = panel.locator('.panel-tab-settings.active textarea[name="性格"]')
     assert field.is_visible()
     assert field.evaluate("(field) => getComputedStyle(field).overflowY") == "auto"
+
+
+@pytest.mark.frontend
+def test_character_card_panel_saved_settings_refresh_publish_preview_before_model_scan(page: Page):
+    page.emulate_media(reduced_motion="reduce")
+    _mount_character_card_manager(page, viewport=(1150, 720))
+    page.evaluate("""() => openCatgirlPanel(window.characterCards.find(c => c.name === '星野'))""")
+    panel = page.locator(".catgirl-panel-wrapper.phase-expand")
+    publish = panel.locator('[data-tab="steam"]')
+    publish.click()
+    preview = panel.locator("#card-info-dynamic-content")
+    assert MOCK_CHARACTERS["猫娘"]["星野"]["性格"] in preview.inner_text()
+    description = panel.locator("#character-card-description")
+    description.fill("Draft")
+    panel.locator('[data-tab="settings"]').click()
+    page.evaluate("() => { window.scanModels = () => new Promise(() => {}); }")
+    assert panel.locator(".panel-tab-settings form").evaluate(
+        """form => {
+            form.querySelector('textarea[name="性格"]').value = 'Saved setting';
+            return saveCatgirlFromPanel(form, '星野', false);
+        }"""
+    )
+    publish.click()
+    assert "Saved setting" in preview.inner_text()
+    assert description.input_value() == "Draft"
 
 
 @pytest.mark.frontend
