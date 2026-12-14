@@ -33,6 +33,10 @@ from ._shared import (
     _detect_fact_extraction_prompt_language,
 )
 
+class _BeforeAttemptRejected(Exception):
+    """Keep pre-request policy failures outside the provider retry policy."""
+
+
 class ExtractionMixin:
     async def _allm_call_with_retries(
         self, prompt: str, lanlan_name: str, tier: str, call_type: str,
@@ -82,6 +86,13 @@ class ExtractionMixin:
         from utils.llm_client import create_chat_llm_async
         from memory.thinking_llm import ainvoke_thinking, describe_output
 
+        async def check_attempt():
+            if before_attempt is not None:
+                try:
+                    await before_attempt()
+                except Exception as exc:
+                    raise _BeforeAttemptRejected from exc
+
         retries = 0
         parse_failures = 0
         last_failure = "transport"
@@ -93,8 +104,7 @@ class ExtractionMixin:
                 if thinking:
                     # Keep the hook right before the actual request: config reads / client construction can also suspend, and putting it before them
                     # would scramble the real call-start order of concurrent requests
-                    if before_attempt is not None:
-                        await before_attempt()
+                    await check_attempt()
                     resp, _ = await ainvoke_thinking(
                         api_config, prompt, timeout=timeout,
                         call_label=f"{lanlan_name} {call_type}",
@@ -111,14 +121,15 @@ class ExtractionMixin:
                         api_protocol=api_config.get('api_protocol'),
                     )
                     try:
-                        if before_attempt is not None:
-                            await before_attempt()
+                        await check_attempt()
                         resp = await llm.ainvoke(prompt)  # noqa: LLM_INPUT_BUDGET  # extract-facts prompt assembled from token-capped recent history components.
                     finally:
                         await llm.aclose()
                 raw = resp.content.strip()
                 raw = self._strip_code_fence(raw)
                 return robust_json_loads(raw)
+            except _BeforeAttemptRejected as exc:
+                raise exc.__cause__
             except (APIConnectionError, InternalServerError, RateLimitError) as e:
                 retries += 1
                 last_failure = "transport"

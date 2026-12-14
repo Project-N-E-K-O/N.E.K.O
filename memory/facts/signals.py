@@ -738,8 +738,13 @@ class SignalsMixin:
             self._subject_forget_generation(lanlan_name, memory_subject)
             if memory_subject is not None else None
         )
+        async def check_attempt():
+            if authorization_check is not None:
+                authorization_check()
+
         extracted = await self._allm_extract_facts(
             lanlan_name, messages,
+            **({"before_attempt": check_attempt} if authorization_check is not None else {}),
             treat_malformed_as_failure=fail_closed,
             speaker_label=speaker_label,
             label_own_words=label_own_words,

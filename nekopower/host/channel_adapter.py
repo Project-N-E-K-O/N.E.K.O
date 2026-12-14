@@ -4455,7 +4455,14 @@ class ExternalChannelAdapter:
                 (outcome, *ids, claim.lease_token),
             )
         else:
-            # A resumed (interrupted) claim keeps its token while it waits, so it is resumed as itself.
+            # A receipt pins the original batch even when Main proved it did
+            # not dispatch. Reuse interrupted-claim recovery so new arrivals
+            # cannot change the request identity on a durable retry.
+            conn.execute(
+                f"UPDATE channel_messages SET interruptions = MAX(1, interruptions) "
+                f"WHERE id IN ({placeholders}) AND status = 'running' AND lease_token = ? "
+                f"AND core_admission_id != ''", (*ids, claim.lease_token),
+            )
             conn.execute(
                 f"UPDATE channel_messages SET status = 'pending', outcome = '', lease_host = '', "
                 f"lease_token = CASE WHEN interruptions > 0 THEN lease_token ELSE '' END, "
@@ -5699,6 +5706,21 @@ class ExternalChannelAdapter:
                                        plan=plan, charge=charge)
 
             await self._run_transition(defer_collection)
+            return
+        if result.reason == "core_unstarted" and not result.tool_used and self._execution_backend(plan) == "core":
+            # Main positively recovered a cached non-execution result. Drop
+            # collection mode atomically but keep the original batch/lease
+            # boundary; the next attempt must pass normal admission/budgets.
+            def retry_unstarted(conn):
+                self._require_lease_conn(conn, claim)
+                conn.execute(
+                    "UPDATE channel_messages SET core_request_json = '{}' "
+                    "WHERE lease_token = ? AND status = 'running'", (claim.lease_token,),
+                )
+                self._close_claim_conn(conn, claim, status=STATUS_PENDING,
+                                       retry_at=self._retry_at(claim), plan=plan, charge=charge)
+
+            await self._run_transition(retry_unstarted)
             return
         if not result.ok:
             reason = str(result.reason or "failed")

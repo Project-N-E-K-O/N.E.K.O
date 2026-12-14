@@ -976,3 +976,116 @@ async def test_readmission_requires_original_attempt_token(tmp_path, token):
         assert await host.channel_adapter.authorize_owner_core(**args, commit_admission=True, admission_token="same")
         assert (await host.channel_adapter.authorize_owner_core(
             **args, commit_admission=True, confirmed_unstarted=True, admission_token=token)) is (token == "same")
+
+
+@pytest.mark.parametrize("loss", ["dialogue", "admission"])
+@pytest.mark.parametrize("resume", ["normal", "cache_lost", "budget_exhausted"])
+async def test_unstarted_durable_retry_preserves_batch_and_normal_admission(tmp_path, monkeypatch, loss, resume):
+    import asyncio
+    import httpx
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+    from main_logic.platform_gateway import OwnerDialogueGateway, OwnerDialogueRequest
+    from main_logic.platform_turn import current_platform_turn
+    from nekopower.host import platform_core_client as client
+    from tests.unit.test_platform_core_gateway import Manager
+
+    async with setup(tmp_path) as (host, memory, source):
+        adapter = host.channel_adapter
+        monkeypatch.setattr(adapter, "_kick_channel", Mock())
+        manager = Manager()
+        original = manager._process_stream_input
+        async def dispatch(message):
+            turn = current_platform_turn(manager)
+            if not await turn.admit_dispatch():
+                turn.output.dispatch_rejected = True
+                return
+            await original(message)
+        manager._process_stream_input = dispatch
+        def args(req):
+            return dict(character=req.character, platform=req.platform, sender_id=req.sender_id,
+                        chat_id=req.chat_id, request_id=req.request_id, lease_token=req.lease_token)
+        async def authorize(req):
+            return await adapter.authorize_owner_core(**args(req))
+        admissions = []
+        async def admit(req, *, readmit=False):
+            result = await adapter.authorize_owner_core(**args(req), commit_admission=True,
+                confirmed_unstarted=readmit, admission_token=req.admission_token)
+            admissions.append((req.request_id, readmit, result))
+            if loss == "admission" and len(admissions) == 1:
+                assert result
+                manager.input_mode = "audio"  # Keep the immediate short retry busy too.
+                return None
+            return result
+        async def readmit(req):
+            return await admit(req, readmit=True)
+        gateway = OwnerDialogueGateway(lambda: {"Neko": manager}, authorize, admit=admit, readmit=readmit)
+        requests = []
+        async def post(url, *, json, **kwargs):
+            requests.append(dict(json))
+            result = await gateway.submit(OwnerDialogueRequest(**json))
+            if loss == "dialogue" and len(requests) == 1:
+                assert result["reason"] == "session_busy"
+                raise httpx.ReadTimeout("lost response")
+            return httpx.Response(200, json=result, request=httpx.Request("POST", url))
+        monkeypatch.setattr(client, "get_internal_http_client", lambda: SimpleNamespace(post=post))
+        monkeypatch.setattr(client.instance_access, "instance_key", lambda: "test-key")
+        adapter._owner_core_turn = client.run_owner_core_turn
+        if loss == "dialogue":
+            manager.input_mode = "audio"
+        await send(host, source, 1)
+        await send(host, source, 2)
+        async def rows():
+            return await host.ledger.run(lambda c: [dict(r) for r in c.execute(
+                "SELECT * FROM channel_messages WHERE direction='in' ORDER BY id")])
+        initial = await rows()
+        slug = initial[0]["channel_slug"]
+        first = (await adapter._claim_next_batch(slug, debounced=True)).claim
+        assert first.ids == [r["id"] for r in initial]
+        await adapter._process_claim(first)
+        pending = await rows()
+        assert all(r["status"] == "pending" and r["interruptions"] > 0 for r in pending)
+        assert manager.calls == 0
+        manager.input_mode = "text"
+        if loss == "dialogue":
+            assert all(r["core_request_json"] != "{}" for r in pending)
+            adapter._clock = lambda: pending[0]["next_attempt_at"] + .01
+            collection = (await adapter._claim_next_batch(slug, debounced=True)).claim
+            await adapter._process_claim(collection)
+            pending = await rows()
+            assert requests[-1]["collect_only"]
+            assert all(r["status"] == "pending" and r["core_request_json"] == "{}" for r in pending)
+            assert manager.calls == 0
+        else:
+            assert len(requests) == 2  # Initial attempt plus busy short retry.
+            assert all(r["core_admission_id"] == requests[0]["request_id"] for r in pending)
+        await send(host, source, 3)  # New arrival must not change the pending request ID.
+        if resume == "cache_lost":
+            gateway.entries.clear()
+        elif resume == "budget_exhausted":
+            for dimension in ("tokens", "duration"):
+                await host.governance.upsert_budget_rule(scope_kind="all", scope_value="",
+                    dimension=dimension, period="daily", limit_value=0, created_by="desktop_ui")
+        adapter._clock = lambda: pending[0]["next_attempt_at"] + .01
+        recovered = (await adapter._claim_next_batch(slug, debounced=True)).claim
+        assert recovered.ids == first.ids
+        assert all(not item["core_request"] for item in recovered.items)
+        count = len(requests)
+        await adapter._process_claim(recovered)
+        if resume == "normal":
+            assert requests[-1]["request_id"] == requests[0]["request_id"]
+            assert requests[-1]["recover_only"] and not requests[-1].get("collect_only")
+            assert requests[-1]["lease_token"] != requests[0]["lease_token"]
+            assert manager.calls == 1
+            assert admissions[-1][1] is (loss == "admission")
+            assert admissions[-1][2] is True
+            new = (await adapter._claim_next_batch(slug, debounced=True)).claim
+            assert not set(first.ids).intersection(new.ids)
+            await adapter._process_claim(new)
+            assert manager.calls == 2
+            assert len((await adapter.pull_outbound(source.binding_id, {"limit": 10}))["items"]) == 2
+        elif resume == "cache_lost":
+            assert manager.calls == 0
+            assert all(r["outcome"] == "failed:core_delivery_unknown" for r in (await rows())[:2])
+        else:
+            assert len(requests) == count and manager.calls == 0

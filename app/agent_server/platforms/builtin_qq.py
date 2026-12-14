@@ -231,6 +231,7 @@ class BuiltinQQ(OutboxTextDelivery, PlatformStateEvents):
         if config["account_switch_pending"]:
             await self.bridge.bind_plugin_platform(PLUGIN_ID, PLATFORM, enabled=False, retire_inbound=True)
             config = await self.store.update({"account_switch_pending": False}, config["revision"])
+            self.notify_changed()
         return config
 
     async def _join_exiting_connection(self):
@@ -339,9 +340,15 @@ class BuiltinQQ(OutboxTextDelivery, PlatformStateEvents):
             # Retry only the bookkeeping, including after a Host restart. Never
             # bind from saved data: verify the live owner store instead.
             if await self.bridge.qq_qr_owner_binding_confirmed(candidate):
-                config = await self.store.update({"qr_owner_binding_pending": False,
-                    "qr_owner_binding_candidate_hash": ""}, config["revision"])
-                self.notify_changed()
+                try:
+                    config = await self.store.update({"qr_owner_binding_pending": False,
+                        "qr_owner_binding_candidate_hash": ""}, config["revision"])
+                except OSError:
+                    # Live ownership is confirmed; bookkeeping must not prevent
+                    # connection. Keep the durable marker for the next start.
+                    logger.warning("Built-in QQ owner binding cleanup still pending")
+                else:
+                    self.notify_changed()
         await self.bridge.bind_plugin_platform(PLUGIN_ID, PLATFORM)
         if self._closed or not self.enabled() or generation != self.lifecycle_generation:
             self.state = "stopped"
@@ -602,6 +609,10 @@ class BuiltinQQ(OutboxTextDelivery, PlatformStateEvents):
                         disabled_deadline = now + 2.0
                     if now >= disabled_deadline:
                         raise
+                else:
+                    # A re-enabled service gets normal ACK backoff again. The
+                    # explicit stop deadline, if any, remains independent.
+                    disabled_deadline = None
                 # Retry ledger work only; never repeat the QQ send.
                 pause = delay if disabled_deadline is None else min(
                     delay, max(0.0, disabled_deadline - asyncio.get_running_loop().time()))

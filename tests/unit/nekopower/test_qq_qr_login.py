@@ -574,3 +574,48 @@ async def test_saved_qr_candidate_does_not_rebind_revoked_owner(tmp_path):
         service.bridge.bind_qq_qr_owner.assert_not_awaited()
     finally:
         await service.close()
+
+
+@pytest.mark.parametrize("switching", [False, True])
+async def test_manual_configuration_notifies_final_revision(tmp_path, switching):
+    from unittest.mock import Mock
+    service = await configured(tmp_path)
+    changed = Mock()
+    unsubscribe = service.subscribe_changes(changed)
+    async def retire(*args, **kwargs):
+        assert changed.call_count == 1
+        assert (await service.snapshot())["config"]["revision"] == 2
+    service.bridge.bind_plugin_platform.side_effect = retire
+    try:
+        result = await service.configure(app_id="654321" if switching else "123456",
+            client_secret="new-secret", sandbox=True, revision=1)
+        assert result["config"]["revision"] == (3 if switching else 2)
+        assert changed.call_count == (2 if switching else 1)
+    finally:
+        unsubscribe()
+        await service.close()
+
+
+async def test_bound_qr_cleanup_write_failure_does_not_block_start(tmp_path, monkeypatch):
+    from unittest.mock import AsyncMock
+    service = await configured(tmp_path)
+    await service.store.update({"qr_owner_binding_pending": True,
+        "qr_owner_binding_candidate_hash": "confirmed"}, 1)
+    service.bridge.qq_qr_owner_binding_confirmed = AsyncMock(return_value=True)
+    original = service.store.update
+    async def fail_clear(changes, revision):
+        if changes.get("qr_owner_binding_pending") is False:
+            raise OSError("read-only directory")
+        return await original(changes, revision)
+    monkeypatch.setattr(service.store, "update", fail_clear)
+    try:
+        state = await service.start()
+        await until(lambda: service.state == "connected")
+        assert state["owner_binding_required"]
+        assert (await service.store.get())["qr_owner_binding_candidate_hash"] == "confirmed"
+        service.bridge.bind_qq_qr_owner.assert_not_awaited()
+        await service.stop()
+        monkeypatch.setattr(service.store, "update", original)
+        assert not (await service.start())["owner_binding_required"]
+    finally:
+        await service.close()

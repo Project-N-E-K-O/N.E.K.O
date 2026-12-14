@@ -1216,6 +1216,11 @@ class StreamingMixin:
 
                     message_source = str(message.get("source") or "").strip()
                     record_data = memory_text or data
+                    # A rejected platform attempt must not register a desktop
+                    # user turn (activity, speech ID, state event or serial).
+                    if platform_turn is not None and not await platform_turn.admit_dispatch():
+                        platform_turn.output.dispatch_rejected = True
+                        return
                     # Additional turn context (knowledge/corpus/memory): start parallel retrieval as soon as original user text arrives,
                     # alongside interruption, TTS cleanup, and focused-cognition checks below; retrieve results before model submission,
                     # sharing one time budget. Query with visible original user text (record_data),
@@ -1694,12 +1699,11 @@ class StreamingMixin:
                                     len(combined_items),
                                 )
                                 return
-                            # Context collection and thinking UI can yield to a desktop
-                            # session replacement. Commit platform admission only now,
-                            # after sticker deferral checks and before model dispatch.
+                            # Admission precedes user-turn accounting. Context
+                            # collection can still yield to a session replacement;
+                            # fence it locally immediately before model dispatch.
                             platform_turn = current_platform_turn(self)
-                            if platform_turn is not None and not await platform_turn.admit_dispatch():
-                                platform_turn.output.dispatch_rejected = True
+                            if platform_turn is not None and not platform_turn.can_dispatch():
                                 return
                             if callable(on_dispatch_attempted):
                                 on_dispatch_attempted()

@@ -3,7 +3,7 @@ import asyncio
 from dataclasses import replace
 from queue import Queue
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import httpx
 import pytest
@@ -1062,7 +1062,7 @@ async def test_start_retirement_is_retryable_but_external_cancellation_propagate
         assert (await gateway.submit(request()))["ok"]
         assert manager.calls == 1
 
-@pytest.mark.parametrize('allowed,replace_session', [(True, False), (False, False), (None, False), (True, True)])
+@pytest.mark.parametrize('allowed,replace_session', [(True, False), (False, False), (None, False), (True, True), (True, 'late')])
 async def test_real_stream_commits_platform_admission_at_dispatch(monkeypatch, allowed, replace_session):
     from main_logic import core, public_knowledge, turn_context as tc
     from tests.unit.test_core_game_route_memory_contract import (
@@ -1083,10 +1083,23 @@ async def test_real_stream_commits_platform_admission_at_dispatch(monkeypatch, a
     session.stream_text = AsyncMock()
     async def admit():
         session.stream_text.assert_not_awaited()
-        if replace_session:
+        if replace_session is True:
             manager.session = _make_offline_session_for_callback_media()
         return allowed
     admit = AsyncMock(side_effect=admit)
+    if replace_session == 'late':
+        collect_context = manager._collect_turn_context
+        async def collect_then_replace(*args, **kwargs):
+            context = await collect_context(*args, **kwargs)
+            manager.session = _make_offline_session_for_callback_media()
+            manager.session.stream_text = AsyncMock()
+            return context
+        manager._collect_turn_context = collect_then_replace
+    before = (getattr(manager, 'last_user_activity_time', None),
+              getattr(manager, 'last_user_message_time', None),
+              getattr(manager, '_user_turn_serial', 0), manager.current_speech_id)
+    manager.state.fire = AsyncMock()
+    manager.note_user_engagement = Mock()
     output = PlatformTurnOutput('admission')
     async with bind_platform_turn(manager, output, OwnerTurnAccess(), admission=admit):
         await manager._process_stream_input({'input_type': 'text', 'data': 'private',
@@ -1095,9 +1108,31 @@ async def test_real_stream_commits_platform_admission_at_dispatch(monkeypatch, a
     assert output.admission_retry_safe is (allowed is not False)
     if allowed and not replace_session:
         session.stream_text.assert_awaited_once()
+        assert manager._user_turn_serial == before[2] + 1
+        manager.state.fire.assert_awaited_once()
+    elif replace_session == 'late':
+        session.stream_text.assert_not_awaited()
+        manager.session.stream_text.assert_not_awaited()
+        # Effects were already committed, so this is not a replayable rejection.
+        assert not output.dispatch_rejected
+        assert manager._user_turn_serial == before[2] + 1
     else:
         session.stream_text.assert_not_awaited()
         assert output.dispatch_rejected
+        assert (getattr(manager, 'last_user_activity_time', None),
+                getattr(manager, 'last_user_message_time', None),
+                getattr(manager, '_user_turn_serial', 0), manager.current_speech_id) == before
+        manager.state.fire.assert_not_awaited()
+        manager.note_user_engagement.assert_not_called()
+        if allowed is None:
+            admit.side_effect = None
+            admit.return_value = True
+            async with bind_platform_turn(manager, PlatformTurnOutput('retry'), OwnerTurnAccess(), admission=admit):
+                await manager._process_stream_input({'input_type': 'text', 'data': 'private',
+                    'source': 'platform_owner', 'request_id': 'retry'})
+            session.stream_text.assert_awaited_once()
+            assert manager._user_turn_serial == before[2] + 1
+            manager.state.fire.assert_awaited_once()
 
 
 @pytest.mark.parametrize("terminal", ["executed", "cancelled", "error"])
@@ -1133,3 +1168,30 @@ async def test_dialogue_wire_cannot_supply_readmission_proof(proof):
     with pytest.raises(ValidationError):
         OwnerTextBody(character="cat", platform="qq_official", sender_id="owner", chat_id="owner",
                       request_id="event1", text="hello", lease_token="lease", **proof)
+
+
+async def test_collect_proven_unstarted_is_read_only_and_retryable():
+    manager = Manager()
+    manager.input_mode = "audio"
+    gateway = OwnerDialogueGateway(lambda: {"cat": manager}, AsyncMock(return_value=True))
+    assert (await gateway.submit(request()))["reason"] == "session_busy"
+    manager.input_mode = "text"
+    collected = await gateway.submit(request(collect_only=True, recover_only=True))
+    assert collected == {"ok": False, "text": "", "reason": "core_unstarted", "started": False}
+    assert manager.calls == 0
+    assert (await gateway.submit(request(recover_only=True)))["ok"]
+    assert manager.calls == 1
+
+
+async def test_replacing_unstarted_cache_entry_preserves_other_completed_reply(monkeypatch):
+    from config import nekopower_settings as settings
+    monkeypatch.setattr(settings, "PLATFORM_CORE_CACHE_MAX_ENTRIES", 2)
+    manager = Manager()
+    gateway = OwnerDialogueGateway(lambda: {"cat": manager}, AsyncMock(return_value=True))
+    first = await gateway.submit(request(request_id="A"))
+    manager.input_mode = "audio"
+    assert (await gateway.submit(request(request_id="B")))["reason"] == "session_busy"
+    manager.input_mode = "text"
+    assert (await gateway.submit(request(request_id="B")))["ok"]
+    assert await gateway.submit(request(request_id="A", collect_only=True)) == first
+    assert manager.calls == 2

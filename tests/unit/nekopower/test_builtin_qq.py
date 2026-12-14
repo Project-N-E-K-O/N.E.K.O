@@ -2534,3 +2534,32 @@ async def test_restore_joins_worker_that_is_releasing_disabled_send_fence(tmp_pa
         if restore is not None:
             await asyncio.gather(restore, return_exceptions=True)
         await service.close()
+
+
+@pytest.mark.parametrize("explicit_stop", [False, True])
+async def test_ack_reenabled_resets_disabled_grace_backoff(tmp_path, monkeypatch, explicit_stop):
+    from app.agent_server.platforms import builtin_qq as module
+    enabled = False
+    service = await configured(tmp_path, enabled=lambda: enabled)
+    clock = [100.0]
+    pauses = []
+    operation = AsyncMock(side_effect=[sqlite3.OperationalError("busy")] * 4 + [True])
+    async def sleep(delay):
+        nonlocal enabled
+        pauses.append(delay)
+        clock[0] += 3.0  # Expire disabled grace before retry observes re-enable.
+        enabled = True
+    try:
+        with monkeypatch.context() as patch:
+            patch.setattr(module, "asyncio", SimpleNamespace(
+                sleep=sleep, get_running_loop=lambda: SimpleNamespace(time=lambda: clock[0])))
+            patch.setattr(module, "monotonic", lambda: clock[0])
+            if explicit_stop:
+                with pytest.raises(module._InboundRetryExpired):
+                    await service._bridge_retry(operation, stop_when_disabled=False, deadline=102.0)
+                assert operation.await_count == 1
+            else:
+                assert await service._bridge_retry(operation, stop_when_disabled=False)
+                assert pauses == pytest.approx([.1, .2, .4, .8])
+    finally:
+        await service.close()

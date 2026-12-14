@@ -27,6 +27,7 @@ import logging
 from typing import Any
 from urllib.parse import quote
 
+import anyio
 import httpx
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import JSONResponse, Response, StreamingResponse
@@ -205,6 +206,23 @@ async def _forward_binary(request: Request, path: str) -> Response:
     )
 
 
+class _PlatformEventResponse(StreamingResponse):
+    """Own the upstream before ASGI headers, not just while iterating its body."""
+
+    def __init__(self, upstream):
+        super().__init__(upstream.aiter_bytes(), media_type="text/event-stream",
+            headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"})
+        self._upstream = upstream
+
+    async def __call__(self, scope, receive, send):
+        try:
+            await super().__call__(scope, receive, send)
+        finally:
+            # Starlette disconnect cancellation must not interrupt pool cleanup.
+            with anyio.CancelScope(shield=True):
+                await self._upstream.aclose()
+
+
 async def _forward_platform_events() -> Response:
     """Relay the authenticated, payload-free platform stream without buffering."""
     client = _http()
@@ -218,15 +236,7 @@ async def _forward_platform_events() -> Response:
         await answer.aclose()
         raise HTTPException(502, {"code": "agent_unreachable"})
 
-    async def chunks():
-        try:
-            async for chunk in answer.aiter_bytes():
-                yield chunk
-        finally:
-            await answer.aclose()
-
-    return StreamingResponse(chunks(), media_type="text/event-stream",
-        headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"})
+    return _PlatformEventResponse(answer)
 
 
 async def _forward(request: Request, path: str) -> Response:

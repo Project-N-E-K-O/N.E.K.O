@@ -647,3 +647,48 @@ async def test_platform_events_reject_non_stream_upstream(app, agent, status, mi
     assert answer.status_code == 502
     assert "private" not in answer.text
     assert agent.answer.is_closed
+
+
+@pytest.mark.parametrize("failure", ["none", "headers", "cancel", "scope_cancel"])
+async def test_platform_event_response_owns_cleanup_before_body(failure):
+    import asyncio
+    import anyio
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+    chunks = [b"event: changed\n", b"data: {}\n\n"]
+    visited, sent, closed = [], [], []
+    async def body():
+        for chunk in chunks:
+            visited.append(chunk)
+            yield chunk
+    async def close():
+        await anyio.sleep(0)
+        closed.append(True)
+    answer = SimpleNamespace(aiter_bytes=body, aclose=AsyncMock(side_effect=close))
+    response = console_proxy._PlatformEventResponse(answer)
+    async def receive():
+        await asyncio.Event().wait()
+    async def send(event):
+        if event["type"] == "http.response.start":
+            if failure == "headers":
+                raise OSError("disconnected before body")
+            if failure == "cancel":
+                raise asyncio.CancelledError
+            if failure == "scope_cancel":
+                cancel_scope.cancel()
+                await anyio.sleep(0)
+        elif event.get("body"):
+            sent.append(event["body"])
+    scope = {"type": "http", "asgi": {"spec_version": "2.4"}}
+    with anyio.CancelScope() as cancel_scope:
+        if failure in {"headers", "cancel"}:
+            # Starlette wraps OSError as ClientDisconnect on ASGI >= 2.4.
+            from starlette.requests import ClientDisconnect
+            with pytest.raises((OSError, ClientDisconnect, asyncio.CancelledError)):
+                await response(scope, receive, send)
+        else:
+            await response(scope, receive, send)
+    assert closed == [True]
+    answer.aclose.assert_awaited_once()
+    assert visited == (chunks if failure == "none" else [])
+    assert sent == (chunks if failure == "none" else [])

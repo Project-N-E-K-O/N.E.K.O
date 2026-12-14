@@ -63,7 +63,7 @@ class OwnerDialogueGateway:
                 # atomically before awaiting so concurrent retries join one task.
                 # Host may have resolved pending identity/media since this attempt;
                 # nothing ran, so accept the updated content and fingerprint.
-                if not self._make_room():
+                if not self._make_room(replacing=key):
                     return outcome("session_busy")
                 task = asyncio.create_task(self._retry_unstarted(
                     request, admission_token=entry[1].result().get("_readmit_token", "")))
@@ -87,6 +87,10 @@ class OwnerDialogueGateway:
                       "core_delivery_unknown" if result["started"] else "session_busy")
             return outcome(reason if authorized is None else "owner_not_authorized",
                            started=result["started"])
+        if request.collect_only and not result["started"] and result["reason"] == "session_busy":
+            # Collection never executes. Let Host leave read-only recovery only
+            # when this cached task proves that no turn started.
+            return outcome("core_unstarted")
         return {k: v for k, v in result.items() if k != "_readmit_token"}
 
     async def _retry_unstarted(self, request, *, admission_token):
@@ -99,13 +103,14 @@ class OwnerDialogueGateway:
             result["_readmit_token"] = admission_token  # Keep proof through temporary busy states.
         return result
 
-    def _make_room(self):
+    def _make_room(self, *, replacing=None):
         # Independently bound in-flight work and completed-result retention.
         # Finished turns must not reserve admission for the entire cache TTL.
         limit = settings.PLATFORM_CORE_CACHE_MAX_ENTRIES
-        completed = sorted(((key, created) for key, (_, task, created) in self.entries.items()
+        retained = {key: entry for key, entry in self.entries.items() if key != replacing}
+        completed = sorted(((key, created) for key, (_, task, created) in retained.items()
                             if task.done()), key=lambda item: item[1])
-        if len(self.entries) - len(completed) >= limit:
+        if len(retained) - len(completed) >= limit:
             return False
         for key, _ in completed[:max(0, len(completed) - limit + 1)]:
             # Eviction loses execution proof; recover_only on a miss still

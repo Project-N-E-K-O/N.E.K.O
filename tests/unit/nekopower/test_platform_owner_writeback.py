@@ -817,3 +817,60 @@ async def test_changed_segmenter_replays_instead_of_skipping_unextracted_prefix(
         if change == "boundaries":
             assert calls[0]["message_provenance"][0]["source_id"] != previous[0]["source_id"]
         assert (await s.cursor())["extracted_message_id"] == mid
+
+
+@pytest.mark.parametrize("revoke_at", ["config", "construct", "backoff", "never"])
+async def test_stage1_rechecks_live_owner_before_each_provider_attempt(monkeypatch, revoke_at):
+    import httpx
+    import memory.facts as facts
+    import utils.llm_client as clients
+    from openai import APIConnectionError
+    from memory.facts.signals import SignalsMixin
+    from tests.unit.test_daily_external_import import _retry_harness
+    error = APIConnectionError(request=httpx.Request("POST", "http://test"))
+    store, calls = _retry_harness(monkeypatch, [error, '[]'])
+    allowed = True
+    def authorize():
+        if not allowed:
+            raise PermissionError("owner revoked")
+    config = store._config_manager.aget_model_api_config
+    construct = clients.create_chat_llm_async
+    async def load(*args):
+        nonlocal allowed
+        result = await config(*args)
+        if revoke_at == "config":
+            allowed = False
+        return result
+    async def build(*args, **kwargs):
+        nonlocal allowed
+        result = await construct(*args, **kwargs)
+        if revoke_at == "construct":
+            allowed = False
+        return result
+    sleeps = []
+    async def sleep(delay):
+        nonlocal allowed
+        sleeps.append(delay)
+        if revoke_at == "backoff":
+            allowed = False
+    monkeypatch.setattr(store._config_manager, "aget_model_api_config", load)
+    monkeypatch.setattr(clients, "create_chat_llm_async", build)
+    monkeypatch.setattr(facts.asyncio, "sleep", sleep)
+    # Keep real Stage-1 extraction/retry logic; bypass only prompt formatting.
+    async def extract(name, messages, *, before_attempt=None, **kwargs):
+        return await store._allm_call_with_retries("private", name, tier="t", call_type="c",
+                                                 before_attempt=before_attempt)
+    monkeypatch.setattr(store, "_allm_extract_facts", extract)
+    monkeypatch.setattr(store, "_apersist_new_facts", AsyncMock())
+    monkeypatch.setattr(store, "_aadmit_pinned_candidates", AsyncMock(return_value=[]))
+    monkeypatch.setattr(store, "arecord_extraction_progress", AsyncMock())
+    if revoke_at == "never":
+        assert await SignalsMixin.extract_facts(store, [], "Neko", authorization_check=authorize) == []
+        assert calls["n"] == 2 and sleeps == [1]
+    else:
+        with pytest.raises(PermissionError, match="owner revoked"):
+            await SignalsMixin.extract_facts(store, [], "Neko", authorization_check=authorize)
+        assert calls["n"] == (1 if revoke_at == "backoff" else 0)
+        assert sleeps == ([1] if revoke_at == "backoff" else [])
+        store._apersist_new_facts.assert_not_awaited()
+        store.arecord_extraction_progress.assert_not_awaited()

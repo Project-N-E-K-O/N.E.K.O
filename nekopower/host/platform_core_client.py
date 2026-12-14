@@ -73,6 +73,8 @@ async def run_owner_core_turn(*, character, platform, sender_id, chat_id, batch,
             if not isinstance(result, dict) or not isinstance(result.get("started"), bool):
                 raise ValueError("invalid_core_result")
             if collecting:
+                if result.get("reason") == "core_unstarted" and result["started"] is False:
+                    return DialogueTurnResult(ok=False, fallback=False, reason="core_unstarted")
                 result = {**result, "started": True}
             if result.get("reason") == "core_result_pending" and result["started"]:
                 return pending()
