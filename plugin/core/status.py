@@ -165,14 +165,19 @@ class PluginStatusManager:
         Args:
             plugin_hosts_getter: Callback returning plugin_hosts dictionary
         """
+        self._plugin_hosts_getter = plugin_hosts_getter
+        if self._status_consumer_task is not None and not self._status_consumer_task.done():
+            # A running consumer keeps waiting on the events it already holds; replacing
+            # them would leave it asleep on an event nobody signals any more. Wake it so
+            # it inspects the updated getter right away.
+            self.notify_status_available()
+            return
         # Recreate each startup; reusing a set event would exit tasks immediately.
         self._shutdown_event = asyncio.Event()
         self._status_event = asyncio.Event()
         self._owner_loop = asyncio.get_running_loop()
-        self._plugin_hosts_getter = plugin_hosts_getter
-        if self._status_consumer_task is None or self._status_consumer_task.done():
-            self._status_consumer_task = asyncio.create_task(self._consume_status())
-            self.logger.debug("Started status consumer task")
+        self._status_consumer_task = asyncio.create_task(self._consume_status())
+        self.logger.debug("Started status consumer task")
 
     async def shutdown_status_consumer(self, timeout: float = STATUS_CONSUMER_SHUTDOWN_TIMEOUT) -> None:
         """
@@ -206,6 +211,7 @@ class PluginStatusManager:
         try:
             await asyncio.wait_for(status_event.wait(), timeout=timeout)
         except asyncio.TimeoutError:
+            # Timed fallback expired for a host that does not push wake signals.
             pass
 
     async def _consume_status(self) -> None:

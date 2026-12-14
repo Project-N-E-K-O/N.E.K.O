@@ -100,6 +100,7 @@ async def _wait_for_downlink_ready(
             try:
                 await asyncio.wait_for(ready.wait(), timeout=remaining)
             except asyncio.TimeoutError:
+                # Gate did not open within remaining budget; loop re-checks and raises.
                 pass
         else:
             await asyncio.sleep(min(0.02, remaining))

@@ -22,6 +22,11 @@ _MAX_WATCHED_SENTINELS = 60
 _EXIT_CONFIRM_SECONDS = 1.0
 _EXIT_CONFIRM_STEP_SECONDS = 0.005
 
+# On POSIX platforms without ``os.pidfd_open``, a forked descendant can inherit the
+# write end of ``Process.sentinel`` and keep it open after the direct child exits.
+# A low-frequency liveness re-check bounds that case without polling on Windows or Linux.
+_POSIX_SENTINEL_LIVENESS_RECHECK_SECONDS = 2.0
+
 
 def _notify(loop: asyncio.AbstractEventLoop, event: asyncio.Event) -> None:
     try:
@@ -44,10 +49,30 @@ class _ProcessExitWatcher:
         # sentinel -> (process, [(loop, event), ...]); holding the process keeps its
         # sentinel handle open until the last waiter unregisters.
         self._entries: dict[int, tuple[Any, list[tuple[asyncio.AbstractEventLoop, asyncio.Event]]]] = {}
+        # Handles opened by this module (Linux pidfds) that the watcher thread closes
+        # after ``mp_connection.wait`` returns, avoiding concurrent EBADF.
+        self._owned_fds: set[int] = set()
+        self._retired_fds: list[int] = []
         self._wake_r, self._wake_w = multiprocessing.Pipe(duplex=False)
         self._wake_pending = False
         self._thread: threading.Thread | None = None
         self.owner_pid = os.getpid()
+
+    def _retire_owned_locked(self, handle: int) -> None:
+        if handle in self._owned_fds:
+            self._owned_fds.discard(handle)
+            self._retired_fds.append(handle)
+
+    def _close_retired_fds(self) -> None:
+        with self._lock:
+            fds = self._retired_fds
+            self._retired_fds = []
+        for fd in fds:
+            try:
+                os.close(fd)
+            except OSError:
+                # Already closed or invalid during shutdown.
+                pass
 
     def register(
         self,
@@ -55,21 +80,48 @@ class _ProcessExitWatcher:
         proc: Any,
         loop: asyncio.AbstractEventLoop,
         event: asyncio.Event,
+        *,
+        owned_fd: bool = False,
     ) -> Callable[[], None] | None:
-        """Watch ``sentinel``; ``event`` is set on ``loop`` once it fires. ``None`` when full."""
+        """Watch ``sentinel``; ``event`` is set on ``loop`` once it fires. ``None`` when full or unstartable."""
         with self._lock:
             entry = self._entries.get(sentinel)
+            created_entry = entry is None
             if entry is None:
                 if len(self._entries) >= _MAX_WATCHED_SENTINELS:
+                    if owned_fd:
+                        try:
+                            os.close(sentinel)
+                        except OSError:
+                            # Best-effort cleanup of an unwatched pidfd.
+                            pass
                     return None
                 entry = (proc, [])
                 self._entries[sentinel] = entry
+                if owned_fd:
+                    self._owned_fds.add(sentinel)
             entry[1].append((loop, event))
             if self._thread is None:
-                self._thread = threading.Thread(
+                thread = threading.Thread(
                     target=self._run, name="neko-plugin-process-watcher", daemon=True
                 )
-                self._thread.start()
+                try:
+                    thread.start()
+                except (RuntimeError, OSError):
+                    # Leave ``self._thread`` unset and roll back this entry so callers
+                    # fall back to timed checks and later registrations can retry.
+                    entry[1].remove((loop, event))
+                    if created_entry and not entry[1]:
+                        self._entries.pop(sentinel, None)
+                        self._owned_fds.discard(sentinel)
+                        if owned_fd:
+                            try:
+                                os.close(sentinel)
+                            except OSError:
+                                # Best-effort cleanup when the watcher thread cannot start.
+                                pass
+                    return None
+                self._thread = thread
         self._wake()
 
         def _unregister() -> None:
@@ -83,6 +135,7 @@ class _ProcessExitWatcher:
                     return
                 if not current[1]:
                     self._entries.pop(sentinel, None)
+                    self._retire_owned_locked(sentinel)
             self._wake()
 
         return _unregister
@@ -114,6 +167,8 @@ class _ProcessExitWatcher:
     def _fire(self, sentinel: int) -> None:
         with self._lock:
             entry = self._entries.pop(sentinel, None)
+            if entry is not None:
+                self._retire_owned_locked(sentinel)
         if entry is None:
             return
         for loop, event in entry[1]:
@@ -135,6 +190,7 @@ class _ProcessExitWatcher:
 
     def _run(self) -> None:
         while True:
+            self._close_retired_fds()
             with self._lock:
                 handles = list(self._entries)
             try:
@@ -212,6 +268,33 @@ def _real_sentinel(proc: Any) -> int | None:
     return sentinel if type(sentinel) is int else None
 
 
+def _open_watch_handle(proc: Any) -> tuple[int | None, bool, bool]:
+    """Return ``(handle, owned_fd, exact_direct_child)`` for ``proc``.
+
+    On Windows ``Process.sentinel`` is a process handle tied to that exact child.
+    On Linux 5.3+ ``os.pidfd_open(pid)`` provides the same direct-child guarantee
+    even if the plugin forks a longer-lived descendant. Other POSIX systems fall
+    back to ``Process.sentinel`` paired with a low-frequency liveness re-check.
+    """
+    sentinel = _real_sentinel(proc)
+    if sentinel is None:
+        return None, False, False
+    if os.name == "nt":
+        return sentinel, False, True
+    pid = getattr(proc, "pid", None)
+    pidfd_open = getattr(os, "pidfd_open", None)
+    if callable(pidfd_open) and type(pid) is int:
+        try:
+            return pidfd_open(pid, 0), True, True
+        except ProcessLookupError:
+            # Direct child already exited; caller re-checks ``_is_dead(proc)``.
+            return None, False, False
+        except OSError:
+            # Kernel lacks pidfd support or fd limit hit; fall back to Process.sentinel.
+            pass
+    return sentinel, False, False
+
+
 async def _confirm_dead(proc: Any, stop_event: asyncio.Event | None) -> bool:
     loop = asyncio.get_running_loop()
     deadline = loop.time() + _EXIT_CONFIRM_SECONDS
@@ -242,20 +325,51 @@ async def wait_for_process_exit(
     if _is_dead(proc):
         return True
 
-    sentinel = _real_sentinel(proc)
-    if sentinel is not None:
+    handle, owned_fd, exact_direct_child = _open_watch_handle(proc)
+    if _is_dead(proc):
+        if owned_fd and handle is not None:
+            try:
+                os.close(handle)
+            except OSError:
+                # Best-effort cleanup if the child exited right as pidfd opened.
+                pass
+        return True
+    if handle is not None:
         exited = asyncio.Event()
-        unregister = _get_watcher().register(sentinel, proc, loop, exited)
+        try:
+            unregister = _get_watcher().register(handle, proc, loop, exited, owned_fd=owned_fd)
+        except (OSError, RuntimeError):
+            # Pipe or thread creation failed (e.g. EMFILE); fall back to timed checks
+            # without killing the caller task. Subsequent calls retry watcher init.
+            if owned_fd:
+                try:
+                    os.close(handle)
+                except OSError:
+                    # Best-effort cleanup of an unregistered pidfd.
+                    pass
+            unregister = None
         if unregister is not None:
             try:
                 # The process may have exited between the first check and registering.
                 if _is_dead(proc):
                     return True
-                remaining = None if deadline is None else max(0.0, deadline - loop.time())
-                await wait_two_events(exited, stop_event, timeout=remaining)
-                if exited.is_set():
-                    return await _confirm_dead(proc, stop_event)
-                return False
+                while True:
+                    remaining = None if deadline is None else max(0.0, deadline - loop.time())
+                    if remaining is not None and remaining <= 0:
+                        return _is_dead(proc)
+                    wait_budget = remaining
+                    if not exact_direct_child:
+                        recheck = _POSIX_SENTINEL_LIVENESS_RECHECK_SECONDS
+                        wait_budget = recheck if wait_budget is None else min(wait_budget, recheck)
+                    await wait_two_events(exited, stop_event, timeout=wait_budget)
+                    if exited.is_set():
+                        return await _confirm_dead(proc, stop_event)
+                    if stop_event is not None and stop_event.is_set():
+                        return False
+                    if _is_dead(proc):
+                        return True
+                    if exact_direct_child:
+                        return False
             finally:
                 unregister()
 

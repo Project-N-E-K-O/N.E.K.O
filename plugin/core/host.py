@@ -1375,7 +1375,10 @@ class PluginHost(PluginHostBase):
             self._clear_launch_options()
         self.logger.info("Plugin {} process started (pid: {})", self.plugin_id, self.process.pid)
         # The process watcher is parked until a process exists; hand it this one now.
-        self.comm_manager.notify_process_status_changed()
+        # Tolerate communication managers that predate the hook (test doubles).
+        notify_process_status = getattr(self.comm_manager, "notify_process_status_changed", None)
+        if callable(notify_process_status):
+            notify_process_status()
 
         # Validate process state.
         if not self.process.is_alive():
@@ -1579,6 +1582,11 @@ class PluginHost(PluginHostBase):
                 _ev = getattr(self.comm_manager, "_shutdown_event", None)
                 if _ev is not None:
                     _ev.set()
+                notify_process_status = getattr(
+                    self.comm_manager, "notify_process_status_changed", None
+                )
+                if callable(notify_process_status):
+                    notify_process_status()
             except Exception:
                 pass
 

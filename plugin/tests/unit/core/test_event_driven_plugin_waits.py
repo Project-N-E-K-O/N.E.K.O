@@ -476,3 +476,168 @@ async def test_a_plain_threading_event_keeps_the_timed_fallback(waits):
         gate, deadline=loop.time() + 5, timeout_message="late", now_fn=loop.time,
     )
     assert 0.02 in waits.sleeps
+
+
+# ── review hardening regressions ────────────────────────────────────────────────
+
+async def test_restarting_running_status_consumer_preserves_events_and_wakes_on_new_getter():
+    first_comm = FakeComm()
+    second_comm = FakeComm()
+    manager = PluginStatusManager()
+    await manager.start_status_consumer(lambda: {"first": SimpleNamespace(comm_manager=first_comm)})
+    try:
+        await REAL_SLEEP(0.1)
+        original_task = manager._status_consumer_task
+        original_event = manager._status_event
+        second_comm.queue.append(status_frame("second", 9))
+
+        await manager.start_status_consumer(
+            lambda: {"second": SimpleNamespace(comm_manager=second_comm)}
+        )
+        assert manager._status_consumer_task is original_task
+        assert manager._status_event is original_event
+        await until(lambda: manager._plugin_status.get("second", {}).get("status") == {"n": 9}, 2.0)
+
+        # Further frames and shutdown must still wake the original running task promptly.
+        second_comm.queue.append(status_frame("second", 10))
+        notify_plugin_status_available()
+        await until(lambda: manager._plugin_status.get("second", {}).get("status") == {"n": 10}, 2.0)
+        started = time.monotonic()
+        await manager.shutdown_status_consumer(timeout=5)
+        assert time.monotonic() - started < 0.5
+    finally:
+        await manager.shutdown_status_consumer(timeout=2)
+
+
+async def test_watcher_thread_start_failure_falls_back_and_allows_retry(monkeypatch, waits):
+    monkeypatch.setattr(process_wait, "_watcher", None)
+    real_start = threading.Thread.start
+    fail_once = [True]
+
+    def flaky_start(self):
+        if self.name == "neko-plugin-process-watcher" and fail_once[0]:
+            fail_once[0] = False
+            raise RuntimeError("cannot start new thread")
+        return real_start(self)
+
+    monkeypatch.setattr(threading.Thread, "start", flaky_start)
+    process = spawn_sleeper()
+    task = asyncio.create_task(wait_for_process_exit(process, fallback_poll_interval=0.031))
+    try:
+        await REAL_SLEEP(0.15)
+        assert 0.031 in waits.sleeps
+        assert process_wait._watcher is not None
+        assert process_wait._watcher._thread is None
+        assert not process_wait._watcher._entries
+        process.terminate()
+        assert await asyncio.wait_for(task, 10) is True
+    finally:
+        await stop(task)
+        reap(process)
+
+    # Once thread resources recover, the next wait starts the watcher and uses no poll.
+    waits.sleeps.clear()
+    second = spawn_sleeper()
+    task2 = asyncio.create_task(wait_for_process_exit(second, fallback_poll_interval=0.031))
+    try:
+        await REAL_SLEEP(0.2)
+        assert process_wait._watcher._thread is not None
+        assert 0.031 not in waits.sleeps
+        second.terminate()
+        assert await asyncio.wait_for(task2, 10) is True
+    finally:
+        await stop(task2)
+        reap(second)
+
+
+async def test_watcher_pipe_init_failure_falls_back_and_recovers(monkeypatch, waits):
+    monkeypatch.setattr(process_wait, "_watcher", None)
+    real_pipe = multiprocessing.Pipe
+    fail_once = [True]
+
+    def flaky_pipe(*args, **kwargs):
+        if fail_once[0]:
+            fail_once[0] = False
+            raise OSError("too many open files")
+        return real_pipe(*args, **kwargs)
+
+    monkeypatch.setattr(multiprocessing, "Pipe", flaky_pipe)
+    process = spawn_sleeper()
+    task = asyncio.create_task(wait_for_process_exit(process, fallback_poll_interval=0.029))
+    try:
+        await REAL_SLEEP(0.15)
+        assert 0.029 in waits.sleeps
+        assert process_wait._watcher is None
+        process.terminate()
+        assert await asyncio.wait_for(task, 10) is True
+    finally:
+        await stop(task)
+        reap(process)
+
+    # Once descriptors recover, a subsequent wait initializes the watcher and stops polling.
+    waits.sleeps.clear()
+    second = spawn_sleeper()
+    task2 = asyncio.create_task(wait_for_process_exit(second, fallback_poll_interval=0.029))
+    try:
+        await REAL_SLEEP(0.2)
+        assert process_wait._watcher is not None
+        assert 0.029 not in waits.sleeps
+        second.terminate()
+        assert await asyncio.wait_for(task2, 10) is True
+    finally:
+        await stop(task2)
+        reap(second)
+
+
+async def test_non_exact_sentinel_rechecks_liveness_when_sentinel_stays_unready(monkeypatch):
+    # Simulate a POSIX fork descendant holding Process.sentinel open after direct exit.
+    monkeypatch.setattr(process_wait, "_POSIX_SENTINEL_LIVENESS_RECHECK_SECONDS", 0.05)
+    process = spawn_sleeper()
+    alive = [True]
+    proxy = SimpleNamespace(
+        pid=process.pid,
+        sentinel=process.sentinel,
+        is_alive=lambda: alive[0],
+    )
+    monkeypatch.setattr(
+        process_wait,
+        "_open_watch_handle",
+        lambda _proc: (process.sentinel, False, False),
+    )
+    task = asyncio.create_task(wait_for_process_exit(proxy, fallback_poll_interval=0.5))
+    try:
+        await REAL_SLEEP(0.12)
+        assert not task.done()
+        alive[0] = False
+        assert await asyncio.wait_for(task, 2) is True
+    finally:
+        await stop(task)
+        reap(process)
+
+
+async def test_host_shutdown_sync_wakes_process_watch(monkeypatch):
+    from plugin.core import host as host_mod
+    from plugin.core.host import PluginProcessHost
+
+    woken = []
+    shutdown_evt = asyncio.Event()
+    fake_host = PluginProcessHost.__new__(PluginProcessHost)
+    fake_host.plugin_id = "demo"
+    fake_host._process_stop_event = threading.Event()
+    fake_host._revoke_model_gateway_access = lambda: None
+    fake_host._revoke_service_access = lambda: None
+    fake_host._shutdown_process = lambda timeout=None: None
+    fake_host.transport = SimpleNamespace(close=lambda: None)
+    fake_host.comm_manager = SimpleNamespace(
+        _shutdown_event=shutdown_evt,
+        notify_process_status_changed=lambda: woken.append(True),
+    )
+    monkeypatch.setattr(host_mod.state, "remove_downlink_sender", lambda _pid: None)
+
+    fake_host.shutdown_sync(timeout=1.0)
+    assert shutdown_evt.is_set()
+    assert woken == [True]
+
+    # A legacy comm_manager double without notify_process_status_changed must not raise.
+    fake_host.comm_manager = SimpleNamespace(_shutdown_event=asyncio.Event())
+    fake_host.shutdown_sync(timeout=1.0)
