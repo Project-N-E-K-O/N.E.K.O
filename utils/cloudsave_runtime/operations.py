@@ -1527,6 +1527,10 @@ def _restore_backup_records(
             retire_character_runtime_caches(*removed)
 
 
+def _validated_recent_context(value: Any) -> str | None:
+    return value if isinstance(value, str) and re.fullmatch(RECENT_CONTEXT_PATTERN, value) else None
+
+
 def _write_operation_backup_metadata(
     config_manager,
     backup_root: Path,
@@ -1559,6 +1563,12 @@ def _write_operation_backup_metadata(
                         _managed_target_relative_path(config_manager, Path(path))
                     ).replace("\\", "/"),
                     "messages": _recent_pending_payload(messages),
+                    # Keep one slot per row, including untagged messages. Only
+                    # local rollback metadata carries these persona contexts.
+                    "message_contexts": [
+                        _validated_recent_context(getattr(message, "_recent_context", None))
+                        for message in messages
+                    ],
                     # A settlement can mark dialogue already on disk, even with an empty tail.
                     "disk_boundary_id": getattr(messages, "disk_boundary_id", None),
                     "disk_boundary_anchor": getattr(messages, "disk_boundary_anchor", None),
@@ -1682,6 +1692,13 @@ def restore_cloudsave_operation_backup(
         if not relative_path or not isinstance(messages, list):
             continue
         pending = RecentPending(messages_from_dict(messages))
+        # Older backups have no contexts. A truncated list could assign a
+        # retired context to a different row, so require an exact match.
+        contexts = entry.get("message_contexts")
+        if isinstance(contexts, list) and len(contexts) == len(pending):
+            for message, value in zip(pending, contexts, strict=True):
+                if context := _validated_recent_context(value):
+                    message._recent_context = context
         # Match HistoryRequest.boundary_id. Older backups contain only the messages.
         boundary_id = entry.get("disk_boundary_id")
         if isinstance(boundary_id, str) and 0 < len(boundary_id) <= 128:
@@ -1689,9 +1706,7 @@ def restore_cloudsave_operation_backup(
             anchor = entry.get("disk_boundary_anchor")
             if isinstance(anchor, str) and len(anchor) <= 128:
                 pending.disk_boundary_anchor = anchor
-            context = entry.get("disk_boundary_context")
-            if isinstance(context, str) and re.fullmatch(RECENT_CONTEXT_PATTERN, context):
-                pending.disk_boundary_context = context
+            pending.disk_boundary_context = _validated_recent_context(entry.get("disk_boundary_context"))
         pending_snapshot[_resolve_managed_target_path(config_manager, relative_path)] = pending
 
     redirect_snapshot: dict[str, str] = {}

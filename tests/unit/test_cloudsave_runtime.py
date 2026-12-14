@@ -3721,6 +3721,59 @@ def test_single_character_import_commits_and_restores_recent_runtime_state(tmp_p
 
 
 @pytest.mark.unit
+@pytest.mark.parametrize("cutoff_before_restore", [True, False])
+def test_download_rollback_keeps_persona_cutoffs_for_each_pending_row(tmp_path, cutoff_before_restore):
+    """A failed clear can publish its cutoff before or after a rollback."""
+    from memory.recent import CompressedRecentHistoryManager
+    from utils import recent_file
+    from utils.cloudsave_runtime import (
+        export_cloudsave_character_unit,
+        import_cloudsave_character_unit,
+        restore_cloudsave_operation_backup,
+    )
+    from utils.llm_client import HumanMessage, messages_to_dict
+
+    cm = _make_config_manager(tmp_path)
+    name = "Alice"
+    _write_runtime_state(cm, character_name=name)
+    export_cloudsave_character_unit(cm, name)
+    path = cm.memory_dir / name / "recent.json"
+    recent_file.write_recent_payload(path, [])
+    with patch("memory.recent.get_config_manager", return_value=cm):
+        manager = CompressedRecentHistoryManager()
+    old = recent_file.next_recent_context()
+    cutoff = recent_file.next_recent_context()
+    live = recent_file.next_recent_context()
+    with patch.object(recent_file, "write_recent_payload_unlocked", side_effect=PermissionError("busy")):
+        for text, context in (("separate", None), ("retired", old), ("live", live)):
+            _, written = manager._append_and_persist_locked(
+                path, name, [HumanMessage(text)], recent_context=context,
+            )
+            assert not written
+
+    # File-only backups leave a later cutoff sidecar in place on restore.
+    result = import_cloudsave_character_unit(
+        cm, name, overwrite=True, backup_before_overwrite=not cutoff_before_restore,
+    )
+    if not cutoff_before_restore:
+        restore_cloudsave_operation_backup(cm, result["backup_path"])
+    with patch.object(recent_file, "write_recent_payload_unlocked", side_effect=PermissionError("busy")):
+        with pytest.raises(PermissionError):
+            recent_file.write_recent_payload(path, [], retire_context=cutoff)
+    if cutoff_before_restore:
+        restore_cloudsave_operation_backup(cm, result["backup_path"])
+
+    pending = recent_file.get_recent_pending(path)
+    assert [row.content for row in pending] == ["separate", "live"]
+    assert [getattr(row, "_recent_context", None) for row in pending] == [None, live]
+    _, written = manager._append_and_persist_locked(path, name, [HumanMessage("next")], recent_context=live)
+    assert written
+    assert json.loads(path.read_bytes()) == messages_to_dict([
+        HumanMessage("separate"), HumanMessage("live"), HumanMessage("next"),
+    ])
+
+
+@pytest.mark.unit
 @pytest.mark.parametrize("tail", [[], ["later"]])
 @pytest.mark.parametrize("confirmed", [True, False])
 def test_download_rollback_restores_pending_disk_boundary(tmp_path, tail, confirmed):
@@ -3773,9 +3826,7 @@ def test_download_rollback_restores_pending_disk_boundary(tmp_path, tail, confir
     assert remaining.disk_boundary_context == (None if confirmed else pending.disk_boundary_context)
 
 
-@pytest.mark.unit
-@pytest.mark.parametrize("extra", [{}, {"disk_boundary_id": 3}, {"disk_boundary_id": "x" * 129}])
-def test_backup_restore_keeps_messages_without_valid_disk_boundary(tmp_path, extra):
+def _restore_pending_backup(tmp_path, contents, **extra):
     from utils import recent_file
     from utils.cloudsave_runtime import restore_cloudsave_operation_backup
 
@@ -3784,7 +3835,7 @@ def test_backup_restore_keeps_messages_without_valid_disk_boundary(tmp_path, ext
     backup = tmp_path / "backup"
     entry = {
         "relative_path": "runtime/memory/Alice/recent.json",
-        "messages": [{"role": "user", "content": "pending"}],
+        "messages": [{"role": "user", "content": text} for text in contents],
         **extra,
     }
     atomic_write_json(backup / "_operation.json", {"schema_version": 2, "recent_state": {"pending": [entry]}})
@@ -3792,8 +3843,34 @@ def test_backup_restore_keeps_messages_without_valid_disk_boundary(tmp_path, ext
     with recent_file.recent_file_locks([path]):
         restored = recent_file.get_recent_pending_unlocked(path)
         recent_file.set_recent_pending_unlocked(path, [])
+    return restored
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("extra", [{}, {"disk_boundary_id": 3}, {"disk_boundary_id": "x" * 129}])
+def test_backup_restore_keeps_messages_without_valid_disk_boundary(tmp_path, extra):
+    restored = _restore_pending_backup(tmp_path, ["pending"], **extra)
     assert [message.content for message in restored] == ["pending"]
     assert restored.disk_boundary_id is None
+    assert getattr(restored[0], "_recent_context", None) is None
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("damage", ["wrong-type", "short", "long", "invalid-values"])
+def test_backup_restore_preserves_row_alignment_with_damaged_contexts(tmp_path, damage):
+    from utils import recent_file
+
+    context = recent_file.next_recent_context()
+    contexts = {
+        "wrong-type": {"0": context},
+        "short": [context],
+        "long": [context] * 4,
+        "invalid-values": [42, context, "bad"],
+    }[damage]
+    restored = _restore_pending_backup(tmp_path, ["a", "b", "c"], message_contexts=contexts)
+    assert [row.content for row in restored] == ["a", "b", "c"]
+    expected = context if damage == "invalid-values" else None
+    assert [getattr(row, "_recent_context", None) for row in restored] == [None, expected, None]
 
 
 @pytest.mark.unit
@@ -3810,10 +3887,10 @@ def test_cloud_exports_include_pending_recent_without_mutating_local_state(tmp_p
     _write_runtime_state(cm, character_name=character_name)
     recent_path = Path(cm.memory_dir) / character_name / "recent.json"
     disk_before = recent_path.read_bytes()
+    message = HumanMessage(content="pending-export")
+    message._recent_context = recent_file.next_recent_context()
     with recent_file.recent_file_locks([recent_path]):
-        recent_file.set_recent_pending_unlocked(
-            recent_path, [HumanMessage(content="pending-export")],
-        )
+        recent_file.set_recent_pending_unlocked(recent_path, [message])
 
     export_cloudsave_character_unit(cm, character_name)
     for relative_path in (
@@ -3821,6 +3898,7 @@ def test_cloud_exports_include_pending_recent_without_mutating_local_state(tmp_p
         Path("characters") / character_name / "memory" / "recent.json",
     ):
         payload = json.loads((cm.cloudsave_dir / relative_path).read_text(encoding="utf-8"))
+        assert message._recent_context not in json.dumps(payload)
         assert [item.get("data", item)["content"] for item in payload] == [
             "你好", "pending-export",
         ]
@@ -3831,6 +3909,7 @@ def test_cloud_exports_include_pending_recent_without_mutating_local_state(tmp_p
         Path("characters") / character_name / "memory" / "recent.json",
     ):
         payload = json.loads((cm.cloudsave_dir / relative_path).read_text(encoding="utf-8"))
+        assert message._recent_context not in json.dumps(payload)
         assert [item.get("data", item)["content"] for item in payload] == [
             "你好", "pending-export",
         ]
