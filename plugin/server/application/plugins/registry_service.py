@@ -98,6 +98,7 @@ _MANAGED_META_KEYS = {
     "entry_point",
     "runtime_enabled",
     "runtime_override_key",
+    "runtime_override_conflicting",
     "runtime_auto_start",
     "runtime_activation",
     "runtime_idle_freeze_seconds",
@@ -496,9 +497,16 @@ def _prepare_conflicting_preferences(
     unassigned: set[str] = set()
     if conflicts:
         previous = _get_registered_plugin_snapshot_sync()
+        # A single refresh names a runtime registration (possibly demo_1).
+        # Match its actual manifest, never infer a declared ID from a suffix.
+        declared_id = refresh_id
+        if refresh_id is not None:
+            target = _resolve_meta_config_path(previous.get(refresh_id), read_cache=read_cache)
+            if target is not None:
+                declared_id = manifests.get(target, refresh_id)
         by_id: dict[str, list[Path]] = {}
         for path, pid in manifests.items():
-            if path in conflicts and (refresh_id is None or pid == refresh_id):
+            if path in conflicts and (declared_id is None or pid == declared_id):
                 by_id.setdefault(pid, []).append(path)
         for pid, paths in by_id.items():
             sources = {runtime_override_key(pid, path, conflicting=True) for path in paths}
@@ -515,7 +523,7 @@ def _prepare_conflicting_preferences(
                 # moves. Leave existing registrations intact and retry later.
                 logger.warning("Plugin {} preference migration failed: {}", pid, exc)
                 blocked[pid] = PluginDiscoveryFailure(
-                    pid, prior if prior in paths else paths[0], str(exc),
+                    refresh_id or pid, prior if prior in paths else paths[0], str(exc),
                     error_code="PLUGIN_RUNTIME_PREFERENCE_PERSIST_FAILED",
                 )
                 continue
@@ -1127,6 +1135,7 @@ def _build_discovery_payload(
     payload["entry_point"] = ctx.entry
     payload["runtime_enabled"] = bool(ctx.enabled)
     payload["runtime_override_key"] = ctx.runtime_override_key
+    payload["runtime_override_conflicting"] = ctx.runtime_override_conflicting
     payload["runtime_auto_start"] = bool(ctx.auto_start)
     payload["runtime_activation"] = str(getattr(ctx, "activation", "always") or "always")
     payload["runtime_idle_freeze_seconds"] = getattr(ctx, "idle_freeze_seconds", None)

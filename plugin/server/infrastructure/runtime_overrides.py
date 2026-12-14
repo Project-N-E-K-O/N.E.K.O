@@ -264,22 +264,46 @@ def get_runtime_auto_start_override(plugin_id: str) -> bool | None:
     return auto_start if isinstance(auto_start, bool) else None
 
 
-def recheck_start_preferences(
-    declared_id: object, manifest: Path, *, enabled: bool, auto_start: bool,
+def _effective_runtime_switches(
+    entry: RuntimeOverride | None, *, enabled: bool, auto_start: bool,
 ) -> tuple[bool, bool]:
-    """Retry an unreadable registration from one snapshot without granting write access."""
-    if not isinstance(declared_id, str) or not declared_id:
-        raise RuntimeOverrideReadError("Missing declared plugin ID")
-    # Only non-conflicting registrations need a read to choose their key.
-    # Use the same scoped-first rule even if the runtime ID was renamed.
-    scoped = runtime_override_key(declared_id, manifest, conflicting=True)
-    overrides = load_runtime_overrides()
-    entry = overrides.get(scoped, overrides.get(declared_id))
     if isinstance(entry, bool):
         enabled = entry
     elif entry is not None:
         enabled = entry.get("enabled", enabled)
         auto_start = entry.get("auto_start", auto_start)
+    return enabled, auto_start
+
+
+def read_start_preferences(key: str, *, enabled: bool, auto_start: bool) -> tuple[bool, bool]:
+    """Read both switches for a known key, propagating storage failures."""
+    return _effective_runtime_switches(
+        load_runtime_overrides().get(key), enabled=enabled, auto_start=auto_start,
+    )
+
+
+def resolve_runtime_preferences(
+    declared_id: str, manifest: Path, *, conflicting: bool, enabled: bool, auto_start: bool,
+) -> tuple[str, bool, bool]:
+    """Choose the source and apply both toggles from one strict snapshot."""
+    scoped = runtime_override_key(declared_id, manifest, conflicting=True)
+    overrides = load_runtime_overrides()
+    key = scoped if conflicting or scoped in overrides else declared_id
+    enabled, auto_start = _effective_runtime_switches(
+        overrides.get(key), enabled=enabled, auto_start=auto_start,
+    )
+    return key, enabled, auto_start
+
+
+def recheck_start_preferences(
+    declared_id: object, manifest: Path, *, enabled: bool, auto_start: bool, conflicting: bool = False,
+) -> tuple[bool, bool]:
+    """Retry an unreadable registration from one snapshot without granting write access."""
+    if not isinstance(declared_id, str) or not declared_id:
+        raise RuntimeOverrideReadError("Missing declared plugin ID")
+    _, enabled, auto_start = resolve_runtime_preferences(
+        declared_id, manifest, conflicting=conflicting, enabled=enabled, auto_start=auto_start,
+    )
     return enabled, auto_start
 
 

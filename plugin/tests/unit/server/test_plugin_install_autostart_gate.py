@@ -2253,14 +2253,13 @@ def test_packaging_parses_the_manifest_without_local_overlays(
         return {"effective_config": {"plugin": {"id": "demo", "entry": "main:Plugin"}}}
 
     monkeypatch.setattr(registry, "resolve_plugin_config_from_path", _resolver)
-    monkeypatch.setattr(
-        registry, "get_runtime_override", lambda _pid: consulted.append("enabled")
-    )
-    monkeypatch.setattr(
-        registry,
-        "get_runtime_auto_start_override",
-        lambda _pid: consulted.append("auto_start"),
-    )
+    from plugin.server.infrastructure import runtime_overrides
+
+    def _overrides():
+        consulted.append("runtime")
+        return {}
+
+    monkeypatch.setattr(runtime_overrides, "load_runtime_overrides", _overrides)
 
     from plugin.logging_config import get_logger
 
@@ -2278,7 +2277,7 @@ def test_packaging_parses_the_manifest_without_local_overlays(
     registry._parse_single_plugin_config(
         plugin_dir / "plugin.toml", set(), get_logger("test")
     )
-    assert consulted, "前提没成立：默认路径本来就该读用户覆盖"
+    assert "runtime" in consulted, "前提没成立：默认路径本来就该读用户覆盖"
 
 
 def test_a_failed_gate_move_refuses_to_register_the_rename(

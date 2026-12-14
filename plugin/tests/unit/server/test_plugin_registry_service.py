@@ -941,6 +941,72 @@ async def test_unwritable_conflict_keeps_old_preferences_and_refreshes_other_plu
 
 
 @pytest.mark.asyncio
+async def test_alias_refresh_checks_declared_group_before_replacing_preferences(monkeypatch, tmp_path):
+    root = tmp_path / "plugins"
+    primary = _write_ordered_plugin_fixture(root, "demo")
+    copy = shutil.copytree(primary.parent, root / "demo_copy") / "plugin.toml"
+    _write_ordered_plugin_fixture(root, "independent")
+    monkeypatch.setattr(module, "PLUGIN_CONFIG_ROOTS", (root,))
+    monkeypatch.setattr(module.state, "plugins", {})
+    monkeypatch.setattr(module.state, "_snapshot_cache", {})
+    source = runtime_overrides.runtime_override_key("demo", copy, conflicting=True)
+    runtime_overrides.set_runtime_override(source, False, auto_start=False)
+    registry = module.PluginRegistryService()
+    assert (await registry.refresh_registry())["failed"] == []
+
+    damaged = tmp_path / "corrupt_host_state.json"
+    damaged.write_text("{broken json", encoding="utf-8")
+    store = runtime_overrides.HostStateStore(path=damaged)
+    store.refresh_if_changed()
+    assert store.corrupt_locked
+    with monkeypatch.context() as fault:
+        fault.setattr(runtime_overrides, "_store", lambda: store)
+        with pytest.raises(module.ServerDomainError) as exc:
+            await registry.refresh_plugin("demo_1")
+        assert exc.value.code == "PLUGIN_RUNTIME_PREFERENCE_PERSIST_FAILED"
+        await registry.refresh_plugin("independent")
+    with module.state.acquire_plugins_read_lock():
+        meta = module.state.plugins["demo_1"]
+        assert Path(meta["config_path"]) == copy
+        assert meta["runtime_override_key"] == source
+        assert not meta["runtime_enabled"] and not meta["runtime_auto_start"]
+    await registry.refresh_plugin("demo_1")
+    with module.state.acquire_plugins_read_lock():
+        assert module.state.plugins["demo_1"]["runtime_override_key"] == source
+
+
+@pytest.mark.parametrize("conflicting", [False, True])
+@pytest.mark.parametrize("readable", [False, True])
+def test_parse_uses_single_preference_snapshot(monkeypatch, tmp_path, conflicting, readable):
+    manifest = _write_ordered_plugin_fixture(tmp_path, "demo")
+    source = runtime_overrides.runtime_override_key("demo", manifest, conflicting=True)
+    reads = []
+
+    def read():
+        reads.append(True)
+        if not readable:
+            raise runtime_overrides.RuntimeOverrideReadError("read failed")
+        return {source: {"enabled": False, "auto_start": False}} if len(reads) == 1 else {}
+
+    monkeypatch.setattr(runtime_overrides, "load_runtime_overrides", read)
+    ctx = module._parse_single_plugin_config(
+        manifest, set(), module.logger, materialize_runtime_config=False, conflicting=conflicting,
+    )
+    assert ctx is not None
+    assert ctx.runtime_override_key == (source if readable else "")
+    assert (ctx.enabled, ctx.auto_start) == (not readable, not readable)
+    assert len(reads) == 1
+
+
+def test_conflicting_recheck_does_not_borrow_the_canonical_switches(tmp_path):
+    manifest = _write_ordered_plugin_fixture(tmp_path, "demo")
+    runtime_overrides.set_runtime_override("demo", True, auto_start=True)
+    assert runtime_overrides.recheck_start_preferences(
+        "demo", manifest, enabled=False, auto_start=False, conflicting=True,
+    ) == (False, False)
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("layout", ["two-roots", "two-renamed", "canonical-and-copy"])
 async def test_cold_conflict_warns_only_for_unused_legacy_preferences(monkeypatch, tmp_path, caplog, layout):
     first, second = tmp_path / "first", tmp_path / "second"
