@@ -8,6 +8,7 @@ adapter and run on demand. Synthetic resources only, no real model.
 import asyncio
 import os
 import time
+import weakref
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -41,6 +42,8 @@ def _service(monkeypatch, tmp_path, *, ready=False):
 
 def _loaded_service(monkeypatch, tmp_path):
     tokenizers = pytest.importorskip("tokenizers")
+    monkeypatch.setattr(spec_module, "_native_check", None)
+    monkeypatch.setattr(spec_module, "_last_warning_at", float("-inf"))
     service = _service(monkeypatch, tmp_path, ready=True)
     native = tokenizers.Tokenizer(tokenizers.models.WordLevel({"[UNK]": 0, "x": 1}, unk_token="[UNK]"))
     native.pre_tokenizer = tokenizers.pre_tokenizers.Whitespace()
@@ -207,6 +210,9 @@ def test_cold_resource_reads_and_tokenizer_checks_leave_cache_unlocked(tmp_path,
     events.clear()
     assert shared.count_tokens(["x"]) == [3]
     assert not events
+    observed = weakref.ref(service._tokenizer)
+    service._tokenizer = None
+    assert observed() is None
 
 
 def test_swap_during_native_comparison_cannot_certify_a_stale_spec(tmp_path, monkeypatch):
@@ -221,6 +227,57 @@ def test_swap_during_native_comparison_cannot_certify_a_stale_spec(tmp_path, mon
     service._tokenizer = ReplacingNative()
     assert _SharedEmbedder(service).spec() is None
     assert service.is_available()
+
+
+def test_tokenizer_without_weakref_is_checked_and_cached_by_identity(tmp_path, monkeypatch):
+    service = _loaded_service(monkeypatch, tmp_path)
+    shared = _SharedEmbedder(service)
+    serialized = service._tokenizer.to_str()
+    calls = []
+
+    class LegacyTokenizer:
+        __slots__ = ("value",)
+
+        def __init__(self, value):
+            self.value = value
+
+        def to_str(self):
+            calls.append(self.value)
+            return self.value
+
+    service._tokenizer = LegacyTokenizer(serialized)
+    assert shared.spec() and shared.count_tokens(["x"]) == [3]
+    assert calls == [serialized]
+    assert spec_module.specification(service, max_length=8) is None
+    service._tokenizer = LegacyTokenizer("other")
+    assert shared.spec() is None
+    service._tokenizer = LegacyTokenizer(serialized)
+    assert shared.spec()
+    assert calls == [serialized, serialized, "other", serialized]
+
+
+@pytest.mark.parametrize("failure", ["mismatch", "TypeError"])
+def test_native_validation_warnings_are_throttled_and_private(tmp_path, monkeypatch, failure):
+    service = _loaded_service(monkeypatch, tmp_path)
+    native = service._tokenizer
+    warnings = []
+    monkeypatch.setattr(spec_module.logger, "warning", lambda message, *args: warnings.append(message % args))
+
+    class BrokenTokenizer:
+        def to_str(self):
+            if failure == "TypeError":
+                raise TypeError(f"private input from {tmp_path}")
+            return "private mismatch"
+
+    service._tokenizer = BrokenTokenizer()
+    shared = _SharedEmbedder(service)
+    assert shared.spec() is None and shared.spec() is None
+    assert len(warnings) == 1 and failure in warnings[0]
+    assert "private" not in warnings[0] and str(tmp_path) not in warnings[0]
+    monkeypatch.setattr(spec_module, "_last_warning_at", float("-inf"))
+    assert shared.spec() is None and len(warnings) == 2
+    service._tokenizer = native
+    assert shared.spec() and service.is_available()
 
 
 class _FakeService:

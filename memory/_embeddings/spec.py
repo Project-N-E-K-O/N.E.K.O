@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 import hashlib
+import logging
 from pathlib import Path
 import threading
+import time
 import weakref
 
 from .resources import resource_file_identity
@@ -12,10 +15,32 @@ from .resources import resource_file_identity
 # The knowledge-pack processing version (``utils.knowledge_package``): v2 is
 # the Query/Document-prefixed encoding memory uses as well.
 PROCESSING_VERSION = "neko-onnx-last-token-truncate-l2-v2"
+logger = logging.getLogger("N.E.K.O.Knowledge")
+_WARNING_INTERVAL_SECONDS = 60.0
+_last_warning_at = float("-inf")
 _cache_lock = threading.Lock()
 _fingerprints: dict[tuple, dict[str, str]] = {}
 _tokenizers: dict[tuple, object] = {}
-_native_checks = weakref.WeakKeyDictionary()
+_native_check: tuple[Callable[[], object | None], str, int, bool] | None = None
+
+
+def _tokenizer_ref(native) -> Callable[[], object | None]:
+    try:
+        return weakref.ref(native)
+    except TypeError:
+        # Some native builds cannot be weakly referenced. Keep at most one
+        # such tokenizer, never a bare id that could be reused after release.
+        return lambda: native
+
+
+def _warn_verification_failure(reason: str) -> None:
+    global _last_warning_at
+    with _cache_lock:
+        now = time.monotonic()
+        if now - _last_warning_at < _WARNING_INTERVAL_SECONDS:
+            return
+        _last_warning_at = now
+    logger.warning("[Knowledge] tokenizer verification failed (%s)", reason)
 
 
 def _matches_loaded_tokenizer(
@@ -26,16 +51,22 @@ def _matches_loaded_tokenizer(
     Memory owns the immutable native object. Keep parsing and serialization
     off the shared cache lock so unrelated readers can still use warm entries.
     """
+    global _native_check
+    with _cache_lock:
+        cached = _native_check
+    if cached is not None:
+        reference, checked_digest, checked_length, matches = cached
+        if reference() is native and checked_digest == digest and checked_length == max_length:
+            if not matches:
+                _warn_verification_failure("mismatch")
+            return matches
     try:
-        with _cache_lock:
-            cached = _native_checks.get(native)
-        if cached is not None and cached[:2] == (digest, max_length):
-            return cached[2]
         from tokenizers import Tokenizer
 
         if raw is None:
             raw = paths["tokenizer"].read_bytes()
             if hashlib.sha256(raw).hexdigest() != digest:
+                _warn_verification_failure("digest_mismatch")
                 return False
         # Mirror memory's runtime settings on a private copy. The on-disk
         # padding and truncation settings can differ from the active ones.
@@ -44,13 +75,18 @@ def _matches_loaded_tokenizer(
         expected.no_padding()
         matches = native.to_str() == expected.to_str()
         if resource_file_identity(paths.values()) != identity:
+            _warn_verification_failure("resource_changed")
             return False
-        with _cache_lock:
-            _native_checks[native] = (digest, max_length, matches)
-        return matches
-    except Exception:
-        # An unreadable or unsupported tokenizer cannot certify new vectors.
+    except Exception as exc:
+        # Native errors can contain private inputs or absolute paths.
+        _warn_verification_failure(type(exc).__name__)
         return False
+    check = (_tokenizer_ref(native), digest, max_length, matches)
+    with _cache_lock:
+        _native_check = check
+    if not matches:
+        _warn_verification_failure("mismatch")
+    return matches
 
 
 def specification(service, *, max_length: int) -> dict | None:
@@ -97,6 +133,7 @@ def specification(service, *, max_length: int) -> dict | None:
             if not _matches_loaded_tokenizer(native, paths, identity, hashes["tokenizer"], max_length, raw):
                 return None
             if native is not service._tokenizer:
+                _warn_verification_failure("tokenizer_changed")
                 return None
         return {"model_id": model_id, "profile": service._profile_id,
                 "dimension": service.dim(), "quantization": service.quantization(),
