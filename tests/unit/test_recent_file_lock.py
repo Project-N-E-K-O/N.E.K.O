@@ -1197,8 +1197,11 @@ def test_clear_reports_backup_unlink_failure_without_replaying_cleared_pending(t
 
 
 @pytest.mark.asyncio
-async def test_persona_clear_retires_split_server_pending_without_dropping_new_rows(tmp_path, monkeypatch):
+@pytest.mark.parametrize("action", ["cache", "renew", "settle"])
+async def test_persona_clear_retires_split_server_pending_without_dropping_new_rows(tmp_path, monkeypatch, action):
     """The legacy memory server owns pending rows in another process."""
+    from memory.recent import RecentHistoryPendingError
+
     mgr, name, path = _make_manager(tmp_path)
     _write_disk(path, [])
     old = recent_file.next_recent_context()
@@ -1210,8 +1213,16 @@ async def test_persona_clear_retires_split_server_pending_without_dropping_new_r
 
         fault.setattr(recent_file, "write_recent_payload_unlocked", refuse)
         await mgr.update_history([HumanMessage("old")], name, compress=False, recent_context=old)
+        if action != "cache":
+            tail = [AIMessage("old reply")] if action == "renew" else []
+            with pytest.raises(RecentHistoryPendingError):
+                await mgr.update_history(tail, name, defer_summary=True, boundary_id="old", recent_context=old)
+            pending = recent_file.get_recent_pending(path)
+            assert pending[-1].metadata[recent_file.RECENT_SUMMARY_BOUNDARY_META_KEY] == "old"
+            assert old not in json.dumps(messages_to_dict(pending))
         await mgr.update_history([HumanMessage("separate")], name, compress=False)
-        assert [row.content for row in recent_file.get_recent_pending(path)] == ["old", "separate"]
+        before = ["old", "old reply", "separate"] if action == "renew" else ["old", "separate"]
+        assert [row.content for row in recent_file.get_recent_pending(path)] == before
 
     await asyncio.to_thread(subprocess.run, [
         sys.executable, "-c",

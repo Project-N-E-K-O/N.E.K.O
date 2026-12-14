@@ -1256,11 +1256,16 @@ def _copy_message_metadata(message, metadata, *, additional_kwargs=None):
         if isinstance(raw_additional, dict) and raw_additional
         else {}
     )
-    return message_class(
+    copied = message_class(
         content=getattr(message, "content", ""),
         additional_kwargs=copied_additional,
         metadata=dict(metadata),
     )
+    # Boundary edits must preserve the pending row's persona cutoff tag.
+    # Keep it outside metadata so it never reaches recent.json.
+    if (context := getattr(message, "_recent_context", None)) is not None:
+        copied._recent_context = context
+    return copied
 
 
 def _preserved_review_additional_kwargs(orig, replacement) -> dict:
