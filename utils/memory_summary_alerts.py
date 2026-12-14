@@ -449,13 +449,20 @@ def classify_summary_config_error(api_config: Optional[dict[str, Any]]) -> Optio
     api_key = str(api_config.get("api_key") or "").strip()
     provider_type = str(api_config.get("provider_type") or "").strip().lower()
     api_type = str(api_config.get("api_type") or "").strip().lower()
+    api_protocol = str(api_config.get("api_protocol") or "").strip().lower()
     is_custom = bool(api_config.get("is_custom"))
 
     if not model:
         return "missing memory model name"
     if provider_type != "chatgpt" and not base_url:
         return "missing memory model base_url"
-    if provider_type != "chatgpt" and api_type != "free" and not is_custom and not api_key:
+    if (
+        provider_type != "chatgpt"
+        and api_type != "free"
+        and api_protocol != "free"
+        and not is_custom
+        and not api_key
+    ):
         return "missing memory model api_key"
     return None
 

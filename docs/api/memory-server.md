@@ -38,14 +38,16 @@ The standalone entry point binds to `127.0.0.1`; the launcher can host the same 
 | Method | Path | Parameters | Response |
 |---|---|---|---|
 | `GET` | `/health` | none | `{"app":"N.E.K.O","service":"memory","status":"ok","instance_id":"..."}` |
+| `GET` | `/summary_health` | none | Read-only, secret-free background summary health snapshot (`healthy`, `consecutive_failures`, `reason`, `last_error_at`, `first_error_at`, `dead_letter_count`, `affected_characters`, `hard_cap_trimmed_at`, `active_alert`); never exposes raw API keys or dialogue text |
 | `POST` | `/release_character/{lanlan_name}` | path plus required query parameters `derived_task_claim_token` (non-empty string) and `derived_task_claim_generation` (integer); optional `hold_derived_task_admission` boolean defaults to `false` | Success returns `{"status":"success","character_name":"...","cancelled_derived_tasks":N,"derived_task_claim_token":"..."}` after draining derived tasks and releasing SQLite handles. A missing claim parameter returns `400`; a withdrawn or replayed claim returns `409` with `status: "cancelled"`; invalid names preserve their HTTP error status and other failures return `500` |
 | `POST` | `/reload` | optional JSON object with `resume_derived_task_names: string[]`, matching non-negative integer `resume_derived_task_generations`, and/or `release_derived_task_claims: {name: token[]}` | Rebuilds and atomically swaps memory components, releases only the listed claim tokens, and publishes listed identity generations; returns `{"status":"success","message":"..."}` or `status: "error"` |
 | `POST` | `/shutdown` | none | `shutdown_signal_received` when the standalone process enabled shutdown, otherwise `shutdown_disabled` |
 | `POST` | `/internal/storage/startup/continue` | optional `{"reason":"..."}` | Releases limited mode after storage is ready: `{"ok":true,"initialized":true|false}`; still-blocked storage returns `409` |
 | `POST` | `/internal/storage/startup/block` | optional `{"reason":"..."}` | Restores limited mode after an upstream startup failure: `{"ok":true,"limited_mode":true,"reason":"..."}` |
 | `POST` | `/internal/memory/reset_confirmed_at` | none | Powerful-memory `ON` to `OFF` migration: `{"ok":true,"count":N}` or `{"ok":false,"error":"...","count":0}` |
+| `POST` | `/internal/memory/notify_config_changed` | none | Lightweight config-save reconciliation: reconciles the `memory` tier signature, resets stale backup-compression dead-letter backoff without rebuilding components, and returns `{"ok":true,"changed":true|false,"instance_id":"...","clear_epoch":N}` |
 
-The three `/internal/*` endpoints are control-plane calls between the main and memory processes. They must not be exposed as user-facing administration routes.
+The four `/internal/*` endpoints are control-plane calls between the main and memory processes. They must not be exposed as user-facing administration routes.
 
 `/release_character` and the claim fields on `/reload` are also loopback lifecycle controls. Callers must generate one opaque token per operation, capture the current recent-identity generation, and reuse that exact token for retries and compensation. A successful release keeps its claim active until `/reload` releases that token or explicitly publishes the resulting identity; publishing removes claims from older generations while preserving concurrent claims from the published generation. Repository callers should use the character-router helpers instead of deriving generations themselves.
 
@@ -92,6 +94,8 @@ Completes a conversation that was already written through `/cache`. It runs deta
 ```
 
 Failure returns `{"status":"error","message":"..."}`.
+
+**Split-process summary alert metadata:** When running in split-process mode (no in-process notice sink registered), successful `/process`, `/renew`, and `/settle` responses may additionally carry `summary_alert_instance_id`, `summary_alert_clear_epoch`, `summary_alerts` (ordered pending/active alerts with `instance_id`, `seq`, `code`, `details`), and `summary_alert` (the latest entry) once an alert or recovery epoch has occurred. In merged single-process mode, these fields are omitted to avoid duplicate frontend toasts.
 
 ## Context and recall endpoints
 

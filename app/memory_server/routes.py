@@ -1691,6 +1691,7 @@ async def notify_memory_config_changed():
     from utils.memory_summary_alerts import (
         aget_memory_config_signature,
         get_clear_epoch,
+        get_instance_id,
         reconcile_config_signature,
     )
 
@@ -1703,6 +1704,7 @@ async def notify_memory_config_changed():
     return {
         "ok": True,
         "changed": bool(changed),
+        "instance_id": get_instance_id(),
         "clear_epoch": get_clear_epoch(),
     }
 

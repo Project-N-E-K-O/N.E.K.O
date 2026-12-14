@@ -2488,3 +2488,182 @@ async def test_config_signature_includes_is_custom_and_strict_read_failure_prese
     valid_sig = await alerts.aget_memory_config_signature(_ValidStrictConfigManager())
     assert valid_sig == alerts.compute_memory_config_signature(custom)
     assert received_snapshots == [{"ENABLE_CUSTOM_API": True}]
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+async def test_split_process_clear_epoch_reconciliation_races_on_notify_and_delayed_alerts(monkeypatch):
+    from main_logic import cross_server
+    from main_logic.core import notices
+    from main_routers.config_router import core_config
+
+    _, cur = notices.peek_prominent_notices()
+    if cur:
+        notices.drain_prominent_notices(cur)
+
+    def _patch_notify_response(payload: dict):
+        class _Resp:
+            is_success = True
+            status_code = 200
+
+            def json(self):
+                return dict(payload)
+
+        class _Client:
+            def __init__(self, *args, **kwargs):
+                pass
+
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, *args):
+                return False
+
+            async def post(self, *args, **kwargs):
+                return _Resp()
+
+        monkeypatch.setattr(httpx, "AsyncClient", _Client)
+
+    async def _run_settlement(resp_payload: dict, *, status_cb=None):
+        monkeypatch.setattr(
+            cross_server,
+            "_post_memory_server",
+            AsyncMock(return_value=(True, "", resp_payload)),
+        )
+        monkeypatch.setattr(cross_server, "_publish_turn_check_with_fallback", AsyncMock(return_value=True))
+        q: asyncio.Queue = asyncio.Queue()
+        t = asyncio.create_task(
+            cross_server.run_sync_connector(
+                q,
+                "Lan",
+                config={"bullet": False},
+                status_callback=status_cb if status_cb is not None else (lambda _raw: False),
+            )
+        )
+        try:
+            q.put_nowait({"type": "system", "data": "renew session"})
+            done = asyncio.get_running_loop().create_future()
+            q.put_nowait({"type": "system", "data": "memory flush", "_memory_flush_done": done})
+            await asyncio.wait_for(done, timeout=2.0)
+        finally:
+            t.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await t
+
+    # (a) Enqueue recoverable alert at epoch=0 while WS is offline.
+    await _run_settlement(
+        {
+            "status": "settled",
+            "summary_alert_instance_id": "inst-race2",
+            "summary_alert_clear_epoch": 0,
+            "summary_alerts": [
+                {
+                    "instance_id": "inst-race2",
+                    "seq": 1,
+                    "code": alerts.ALERT_CONFIG_ERROR,
+                    "details": {"reason": "auth_or_quota"},
+                }
+            ],
+        }
+    )
+    assert any(n["code"] == f"errors.{alerts.ALERT_CONFIG_ERROR}" for n in notices.peek_prominent_notices()[0])
+
+    # changed=False & clear_epoch=0 (no config change) MUST keep the valid epoch=0 notice.
+    _patch_notify_response({"ok": True, "changed": False, "instance_id": "inst-race2", "clear_epoch": 0})
+    await core_config._notify_memory_server_config_changed()
+    assert any(n["code"] == f"errors.{alerts.ALERT_CONFIG_ERROR}" for n in notices.peek_prominent_notices()[0])
+
+    # changed=False & clear_epoch=1 (concurrent /summary_health reconciled first) MUST withdraw epoch=0 notice!
+    _patch_notify_response({"ok": True, "changed": False, "instance_id": "inst-race2", "clear_epoch": 1})
+    await core_config._notify_memory_server_config_changed()
+    assert not any(
+        n["code"] in alerts.RECOVERABLE_PROMINENT_NOTICE_CODES for n in notices.peek_prominent_notices()[0]
+    )
+
+    # (c) Now max_clear_epoch["inst-race2"] == 1: a delayed pre-save epoch=0 response carrying an
+    # unseen recoverable seq=2 MUST be dropped (neither delivered to WS nor enqueued), whereas a
+    # historical hard-cap trim alert at epoch=0 still delivers!
+    ws_received: list[str] = []
+    await _run_settlement(
+        {
+            "status": "settled",
+            "summary_alert_instance_id": "inst-race2",
+            "summary_alert_clear_epoch": 0,
+            "summary_alerts": [
+                {
+                    "instance_id": "inst-race2",
+                    "seq": 2,
+                    "code": alerts.ALERT_CONFIG_ERROR,
+                    "details": {"reason": "auth_or_quota"},
+                },
+                {
+                    "instance_id": "inst-race2",
+                    "seq": 3,
+                    "code": alerts.ALERT_HARD_CAP_TRIMMED,
+                    "details": {"dropped_count": 2},
+                },
+            ],
+        },
+        status_cb=lambda raw: ws_received.append(json.loads(raw)["code"]) or True,
+    )
+    assert ws_received == [alerts.ALERT_HARD_CAP_TRIMMED]
+    assert not any(
+        n["code"] in alerts.RECOVERABLE_PROMINENT_NOTICE_CODES for n in notices.peek_prominent_notices()[0]
+    )
+
+    # (b) A brand-new sig-B failure enqueued at epoch=1 MUST NOT be deleted when a late
+    # changed=True, clear_epoch=1 notify response returns!
+    await _run_settlement(
+        {
+            "status": "settled",
+            "summary_alert_instance_id": "inst-race2",
+            "summary_alert_clear_epoch": 1,
+            "summary_alerts": [
+                {
+                    "instance_id": "inst-race2",
+                    "seq": 4,
+                    "code": alerts.ALERT_CONFIG_ERROR,
+                    "details": {"reason": "model_or_endpoint"},
+                }
+            ],
+        }
+    )
+    _patch_notify_response({"ok": True, "changed": True, "instance_id": "inst-race2", "clear_epoch": 1})
+    await core_config._notify_memory_server_config_changed()
+    remaining, cur2 = notices.peek_prominent_notices()
+    assert any(n["code"] == f"errors.{alerts.ALERT_CONFIG_ERROR}" for n in remaining)
+    if cur2:
+        notices.drain_prominent_notices(cur2)
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+async def test_free_api_protocol_config_and_clear_backup_failure_config_sig_fast_path():
+    from app import memory_server
+
+    # Free-tier text slots expose api_protocol == "free" without api_type; empty api_key is valid.
+    assert (
+        alerts.classify_summary_config_error(
+            {"api_protocol": "free", "api_key": "", "model": "free", "base_url": "https://free.example/v1"}
+        )
+        is None
+    )
+    assert (
+        alerts.classify_summary_config_error({"api_protocol": "free", "api_key": "", "model": "free"})
+        != "missing memory model api_key"
+    )
+
+    # _clear_compress_backup_failure lock-free fast-path must also clear when only
+    # compress_backup_config_sig is populated in maint_state.
+    name = "SigOnlyClearChar"
+    memory_server.gates._maint_state[name] = {
+        "compress_backup_fail_attempts": 0,
+        "compress_backup_fail_fp": None,
+        "compress_backup_config_sig": "sig-stale-only",
+    }
+    try:
+        with patch.object(memory_server.gates, "_persist_maint_state_locked", MagicMock()):
+            await memory_server.review._clear_compress_backup_failure(name)
+        assert memory_server.gates._maint_state[name]["compress_backup_config_sig"] is None
+    finally:
+        memory_server.gates._maint_state.pop(name, None)

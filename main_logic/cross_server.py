@@ -59,6 +59,7 @@ _summary_alert_send_tasks: set[asyncio.Task[Any]] = set()
 _split_process_alert_state_lock = threading.Lock()
 _split_process_alert_seq_by_instance: dict[str, int] = {}
 _split_process_enqueued_recoverable_epoch: dict[str, int] = {}
+_split_process_max_clear_epoch_by_instance: dict[str, int] = {}
 
 
 def reset_split_process_summary_alert_state() -> None:
@@ -66,12 +67,53 @@ def reset_split_process_summary_alert_state() -> None:
     with _split_process_alert_state_lock:
         _split_process_alert_seq_by_instance.clear()
         _split_process_enqueued_recoverable_epoch.clear()
+        _split_process_max_clear_epoch_by_instance.clear()
 
 
-def note_split_process_recoverable_notices_cleared() -> None:
-    """Clear local recoverable-notice epoch tracking after main_server withdraws stale notices."""
+def _record_split_process_clear_epoch_locked(inst: str, epoch: int) -> None:
+    prev_max = _split_process_max_clear_epoch_by_instance.get(inst)
+    if prev_max is None or epoch > prev_max:
+        _split_process_max_clear_epoch_by_instance[inst] = epoch
+        while len(_split_process_max_clear_epoch_by_instance) > 16:
+            oldest_key = next(iter(_split_process_max_clear_epoch_by_instance))
+            del _split_process_max_clear_epoch_by_instance[oldest_key]
+
+
+def reconcile_split_process_recoverable_notices(
+    resp_inst: str,
+    resp_epoch: int | None,
+    *,
+    force_if_untracked: bool = False,
+) -> bool:
+    """Withdraw stale split-process recoverable prominent notices using monotonic clear_epoch."""
+    inst = str(resp_inst or "").strip()
+    epoch = resp_epoch if (isinstance(resp_epoch, int) and not isinstance(resp_epoch, bool) and resp_epoch >= 0) else None
+    should_clear = False
     with _split_process_alert_state_lock:
-        _split_process_enqueued_recoverable_epoch.clear()
+        if epoch is not None:
+            _record_split_process_clear_epoch_locked(inst, epoch)
+        if _split_process_enqueued_recoverable_epoch:
+            expired_keys: list[str] = []
+            for tracked_inst, tracked_epoch in _split_process_enqueued_recoverable_epoch.items():
+                if epoch is not None:
+                    if inst and tracked_inst and inst != tracked_inst:
+                        expired_keys.append(tracked_inst)
+                    elif epoch > tracked_epoch:
+                        expired_keys.append(tracked_inst)
+                elif tracked_epoch < 0:
+                    expired_keys.append(tracked_inst)
+            for key in expired_keys:
+                _split_process_enqueued_recoverable_epoch.pop(key, None)
+            if expired_keys and not _split_process_enqueued_recoverable_epoch:
+                should_clear = True
+        elif force_if_untracked:
+            should_clear = True
+    if should_clear:
+        from main_logic.core.notices import remove_prominent_notices_by_codes
+        from utils.memory_summary_alerts import RECOVERABLE_PROMINENT_NOTICE_CODES
+
+        remove_prominent_notices_by_codes(RECOVERABLE_PROMINENT_NOTICE_CODES)
+    return should_clear
 
 
 def _on_summary_alert_send_done(task: asyncio.Task[Any]) -> None:
@@ -1507,43 +1549,27 @@ async def run_sync_connector(
         resp_inst_raw = result.get("summary_alert_instance_id")
         resp_inst = str(resp_inst_raw).strip() if isinstance(resp_inst_raw, str) else ""
 
-        with _split_process_alert_state_lock:
-            has_tracked_recoverable = bool(_split_process_enqueued_recoverable_epoch)
+        from utils.memory_summary_alerts import RECOVERABLE_ALERT_CODES
 
-        if has_tracked_recoverable:
+        has_recoverable = any(
+            isinstance(a.get("code"), str) and a["code"].strip() in RECOVERABLE_ALERT_CODES
+            for a in alerts
+        )
+        if not has_recoverable:
             try:
-                from utils.memory_summary_alerts import (
-                    RECOVERABLE_ALERT_CODES,
-                    RECOVERABLE_PROMINENT_NOTICE_CODES,
-                )
-
-                has_recoverable = any(
-                    isinstance(a.get("code"), str) and a["code"].strip() in RECOVERABLE_ALERT_CODES
-                    for a in alerts
-                )
-                if not has_recoverable:
-                    should_clear_notices = False
-                    with _split_process_alert_state_lock:
-                        expired_keys: list[str] = []
-                        for tracked_inst, tracked_epoch in _split_process_enqueued_recoverable_epoch.items():
-                            if resp_epoch is not None:
-                                if resp_inst and tracked_inst and resp_inst != tracked_inst:
-                                    expired_keys.append(tracked_inst)
-                                elif resp_epoch > tracked_epoch:
-                                    expired_keys.append(tracked_inst)
-                            elif tracked_epoch < 0:
-                                expired_keys.append(tracked_inst)
-                        for key in expired_keys:
-                            _split_process_enqueued_recoverable_epoch.pop(key, None)
-                        if expired_keys and not _split_process_enqueued_recoverable_epoch:
-                            should_clear_notices = True
-                    if should_clear_notices:
-                        from main_logic.core.notices import remove_prominent_notices_by_codes
-
-                        remove_prominent_notices_by_codes(RECOVERABLE_PROMINENT_NOTICE_CODES)
+                reconcile_split_process_recoverable_notices(resp_inst, resp_epoch)
             except Exception as clear_exc:
                 # Best-effort withdrawal of stale prominent notices must not disrupt ordered writes.
                 logger.debug("summary notice cleanup skipped: %s", clear_exc)
+        elif resp_epoch is not None:
+            with _split_process_alert_state_lock:
+                if resp_inst:
+                    _record_split_process_clear_epoch_locked(resp_inst, resp_epoch)
+                else:
+                    for alert in alerts:
+                        a_inst_raw = alert.get("instance_id")
+                        a_inst = str(a_inst_raw).strip() if isinstance(a_inst_raw, str) else ""
+                        _record_split_process_clear_epoch_locked(a_inst, resp_epoch)
 
         failed_instances: set[str] = set()
         for alert in alerts:
@@ -1558,8 +1584,20 @@ async def run_sync_connector(
             inst_key = str(inst_raw).strip() if isinstance(inst_raw, str) else ""
             if inst_key in failed_instances:
                 continue
+            is_recoverable = code_str in RECOVERABLE_ALERT_CODES
+            epoch_lookup_key = inst_key or resp_inst
             with _split_process_alert_state_lock:
+                max_seen_epoch = _split_process_max_clear_epoch_by_instance.get(epoch_lookup_key)
                 seen_seq = _split_process_alert_seq_by_instance.get(inst_key, 0)
+            if (
+                is_recoverable
+                and resp_epoch is not None
+                and max_seen_epoch is not None
+                and resp_epoch < max_seen_epoch
+            ):
+                # A newer clear_epoch already superseded this delayed recoverable alert;
+                # skip it while still allowing historical hard-cap trim alerts through.
+                continue
             if seq <= seen_seq:
                 continue
 

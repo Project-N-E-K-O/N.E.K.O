@@ -28,6 +28,7 @@
 | `POST` | `/api/memory/external_import/commit` | プレビュー済みの外部メモリをキャラクターのストアへ統合保存 |
 | `GET` | `/api/memory/external_import/progress` | キャラクターの外部インポート進捗カウンターを取得 |
 | `GET` | `/api/memory/farewell-summary` | デスクトップ版の終了時お別れカード用の読み取り専用メモリ概要 |
+| `GET` | `/api/memory/summary_health` | バックグラウンド要約圧縮のヘルス状態とアクティブアラートを取得する読み取り専用プロキシ |
 | `GET` | `/api/memory/legacy/scan` | ユーザーに提示できる旧メモリルートを読み取り専用で走査 |
 | `POST` | `/api/memory/legacy/purge` | 走査済みの旧ルートから明示的に選択された項目を削除 |
 
@@ -363,6 +364,30 @@ Memory Server が保持する外部インポート進捗カウンターをポー
 フラッシュバックは共有可能なメモリからのみ選ばれ、規則は `/api/card-drop/facts` と同じです。private、redacted、機械ログ行、`neko_visit` 由来の行、および `subject_archived_at` や `arbitration_*` を持つアーカイブ行は除外されます。7 日未満のメモリは選ばれません。残りのうち importance 5 以上を優先し、最も古い 4 分の 1 から importance で重み付けして 1 件を抽選するため、呼び出しごとに結果が変わることがあります。
 
 キャラクターが選択されていない場合は `{"flashback": null}` を返します。失敗した場合はエラーを返さず、件数フィールドを省略します。
+
+## 要約ヘルス状態
+
+### `GET /api/memory/summary_health`
+
+パラメーターはありません。
+
+Memory Server の `GET /summary_health` エンドポイント（[Memory Server API](/ja/api/memory-server) を参照）への読み取り専用プロキシです。生の API キーや会話本文を公開せずに、バックグラウンドの最近の履歴要約圧縮が正常かどうかを返します。
+
+```json
+{
+  "healthy": true,
+  "consecutive_failures": 0,
+  "reason": null,
+  "last_error_at": null,
+  "first_error_at": null,
+  "dead_letter_count": 0,
+  "affected_characters": [],
+  "hard_cap_trimmed_at": null,
+  "active_alert": null
+}
+```
+
+バックグラウンド要約圧縮で継続的な障害が発生すると、`healthy` は `false` となり、`reason` に安定した機械判読コード（`auth_or_quota`、`model_or_endpoint`、`rate_limit_or_network`、`invalid_output`、または `persist_failed`）、`active_alert` にアクティブなアラート情報（`instance_id`、`seq`、`code`、`details`）が入ります。Memory Server に接続できないか `200` 以外の応答となった場合、プロキシは `healthy: false`、`reason: "memory_server_unavailable"`、`affected_characters: []`、`active_alert: null` の縮退 `200` スナップショットを返します。
 
 ## 旧メモリのクリーンアップ
 

@@ -957,7 +957,11 @@ async def _clear_compress_backup_failure(
     effective_sig = str(request_config_signature or get_captured_summary_config_signature() or "")
     await _record_model_summary_success(request_config_signature=effective_sig)
     view = gates._maint_view(lanlan_name)
-    if not (view.get('compress_backup_fail_attempts') or view.get('compress_backup_fail_fp')):
+    if not (
+        view.get('compress_backup_fail_attempts')
+        or view.get('compress_backup_fail_fp')
+        or view.get('compress_backup_config_sig')
+    ):
         return
     if admission_generation is None:
         await gates._amutate_maint_state(

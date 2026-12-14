@@ -1470,19 +1470,20 @@ async def _notify_memory_server_config_changed() -> bool:
 
     In merged single-process mode, memory_server's reconciliation synchronously invokes
     the registered clear callback to withdraw stale recoverable prominent notices.
-    In split-process mode, when memory_server confirms the memory tier signature
-    changed, main_server withdraws stale recoverable prominent notices locally before
-    triggering client page reloads.
+    In split-process mode, reconciles local recoverable prominent notices against the
+    returned ``(instance_id, clear_epoch)`` before triggering client page reloads, so
+    stale notices are withdrawn even if a concurrent health/settlement call reconciled
+    first, while newer same-epoch failures remain protected.
     """
     import httpx
     from config import MEMORY_SERVER_PORT
     from utils.internal_http_client import internal_service_event_hooks
-    from utils.memory_summary_alerts import (
-        RECOVERABLE_PROMINENT_NOTICE_CODES,
-        has_notice_sink,
-    )
+    from utils.memory_summary_alerts import has_notice_sink
 
     changed = False
+    resp_ok = False
+    resp_inst = ""
+    resp_epoch: int | None = None
     try:
         async with httpx.AsyncClient(
             timeout=2.0,
@@ -1496,21 +1497,30 @@ async def _notify_memory_server_config_changed() -> bool:
             if notify_resp is not None:
                 if not notify_resp.is_success:
                     raise RuntimeError(f"HTTP {notify_resp.status_code}")
+                resp_ok = True
                 try:
                     payload = notify_resp.json()
-                    changed = bool(isinstance(payload, dict) and payload.get("changed"))
+                    if isinstance(payload, dict):
+                        changed = bool(payload.get("changed"))
+                        raw_inst = payload.get("instance_id")
+                        resp_inst = str(raw_inst).strip() if isinstance(raw_inst, str) else ""
+                        raw_epoch = payload.get("clear_epoch")
+                        if isinstance(raw_epoch, int) and not isinstance(raw_epoch, bool) and raw_epoch >= 0:
+                            resp_epoch = raw_epoch
                 except Exception:
                     changed = False
     except Exception as notify_err:
         logger.warning(f"通知 memory_server 对账记忆模型配置失败 (非致命): {notify_err}")
 
-    if changed and not has_notice_sink():
+    if resp_ok and not has_notice_sink():
         try:
-            from main_logic.core.notices import remove_prominent_notices_by_codes
-            from main_logic.cross_server import note_split_process_recoverable_notices_cleared
+            from main_logic.cross_server import reconcile_split_process_recoverable_notices
 
-            remove_prominent_notices_by_codes(RECOVERABLE_PROMINENT_NOTICE_CODES)
-            note_split_process_recoverable_notices_cleared()
+            reconcile_split_process_recoverable_notices(
+                resp_inst,
+                resp_epoch,
+                force_if_untracked=changed,
+            )
         except Exception as clear_err:
             logger.debug("split-process summary notice cleanup skipped: %s", clear_err)
 
