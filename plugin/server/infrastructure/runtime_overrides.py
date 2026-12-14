@@ -262,20 +262,24 @@ def get_runtime_auto_start_override(plugin_id: str) -> bool | None:
 
 def separate_conflicting_preferences(
     plugin_id: str, sources: set[str], *, registered_source: str | None,
-) -> None:
+) -> bool:
     """Move explicit settings once, only for the installation known to own them.
 
     Older records lack a source. Use the previously registered manifest if
     available, never the order of newly discovered duplicates. Approval and
     permissions belong to their original IDs and are deliberately left alone.
+    Return whether an unassigned legacy preference remains for discovery
+    to check against the effective copies.
     """
     if plugin_id not in load_runtime_overrides():
-        return
+        return False
     # A canonical install with a differently named sibling commonly keeps
     # the bare ID. Avoid taking a write lock on every such discovery.
     owner = _store().get_runtime_record(plugin_id).get("preference_source", registered_source)
-    if not isinstance(owner, str) or owner not in sources:
-        return
+    if not isinstance(owner, str):
+        return True
+    if owner not in sources:
+        return False
     with _cache_lock:
         def _apply(draft: dict[str, Any]) -> None:
             if _extract_single_override(draft, plugin_id) is None:
@@ -291,6 +295,7 @@ def separate_conflicting_preferences(
             clear_plugin_override_in_draft(draft, plugin_id)
 
         _mutate_host_state(_apply)
+    return False
 
 
 def set_runtime_override(

@@ -941,6 +941,37 @@ async def test_unwritable_conflict_keeps_old_preferences_and_refreshes_other_plu
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("layout", ["two-roots", "two-renamed", "canonical-and-copy"])
+async def test_cold_conflict_warns_only_for_unused_legacy_preferences(monkeypatch, tmp_path, caplog, layout):
+    first, second = tmp_path / "first", tmp_path / "second"
+    for root in (first, second):
+        directory = _write_plugin_fixture(root, "demo") / "demo"
+        if layout == "two-renamed" or (layout == "canonical-and-copy" and root == second):
+            directory.rename(directory.with_name("copy"))
+    monkeypatch.setattr(module, "PLUGIN_CONFIG_ROOTS", (first / "plugins", second / "plugins"))
+    monkeypatch.setattr(module.state, "plugins", {})
+    monkeypatch.setattr(module.state, "_snapshot_cache", {})
+    runtime_overrides.set_runtime_auto_start_override("demo", True)
+    runtime_overrides.reset_cache_for_testing()
+
+    caplog.clear()
+    assert (await module.PluginRegistryService().refresh_registry())["failed"] == []
+    with module.state.acquire_plugins_read_lock():
+        enabled = {
+            Path(meta["config_path"]).parent.parent.parent: meta["runtime_auto_start"]
+            for meta in module.state.plugins.values()
+        }
+    assert enabled == {first: layout == "canonical-and-copy", second: False}
+    assert runtime_overrides.load_runtime_overrides() == {"demo": {"auto_start": True}}
+    warnings = [r.getMessage() for r in caplog.records if "unassigned legacy preferences" in r.getMessage()]
+    if layout == "canonical-and-copy":
+        assert not warnings
+    else:
+        assert len(warnings) == 1
+        assert "demo" in warnings[0] and str(tmp_path) not in warnings[0]
+
+
+@pytest.mark.asyncio
 async def test_kebab_copy_does_not_inherit_another_installs_preferences(monkeypatch, tmp_path):
     root = tmp_path / "plugins"
     primary = _write_ordered_plugin_fixture(root, "demo_x")

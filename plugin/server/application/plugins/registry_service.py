@@ -489,10 +489,11 @@ def _conflicting_manifests(
 def _prepare_conflicting_preferences(
     manifests: Mapping[Path, str], conflicts: set[Path], *,
     refresh_id: str | None, read_cache: PathResolutionCache | None = None,
-) -> dict[str, PluginDiscoveryFailure]:
+) -> tuple[dict[str, PluginDiscoveryFailure], set[str]]:
     # Dependency ordering is read-only. A single-plugin refresh publishes
     # only its own record and must leave other registrations' keys usable.
     blocked: dict[str, PluginDiscoveryFailure] = {}
+    unassigned: set[str] = set()
     if conflicts:
         previous = _get_registered_plugin_snapshot_sync()
         by_id: dict[str, list[Path]] = {}
@@ -507,7 +508,8 @@ def _prepare_conflicting_preferences(
             if prior is not None and meta.get("runtime_override_key") == pid:
                 owner = runtime_override_key(pid, prior, conflicting=True)
             try:
-                separate_conflicting_preferences(pid, sources, registered_source=owner)
+                if separate_conflicting_preferences(pid, sources, registered_source=owner):
+                    unassigned.add(pid)
             except RuntimeOverridePersistenceError as exc:
                 # Neither copy can safely use the bare preference until it
                 # moves. Leave existing registrations intact and retry later.
@@ -527,7 +529,7 @@ def _prepare_conflicting_preferences(
                         continue
                     live["runtime_override_key"] = owner
                 state.invalidate_snapshot_cache("plugins")
-    return blocked
+    return blocked, unassigned
 
 
 def _collect_plugin_contexts_from_roots_sync(
@@ -720,7 +722,7 @@ def _discover_registry_snapshot_sync(
 
     found_toml_files = _collect_catalog_manifest_paths_sync(roots, read_cache=read_cache)
     conflicts = _conflicting_manifests(found_toml_files, read_cache=read_cache)
-    blocked = _prepare_conflicting_preferences(
+    blocked, unassigned = _prepare_conflicting_preferences(
         found_toml_files, conflicts, refresh_id=refresh_id, read_cache=read_cache,
     )
     failures.extend(blocked.values())
@@ -788,6 +790,18 @@ def _discover_registry_snapshot_sync(
         records, roots, read_cache=read_cache
     )
     installed_ids = {item.plugin_id for item in effective_records}
+    if unassigned:
+        # A canonical installation can still use the bare ID. Check after
+        # source selection so a shadowed builtin doesn't suppress the warning.
+        for record in effective_records:
+            if record.meta_payload.get("runtime_override_key") == record.plugin_id:
+                unassigned.discard(record.plugin_id)
+        for pid in sorted(unassigned & installed_ids):
+            logger.warning(
+                "Plugin {} has unassigned legacy preferences. The saved switches are preserved "
+                "but inactive. Set the switches on the intended installation in Plugin Manager.",
+                pid,
+            )
     installed_ids.update(blocked)
     try:
         project_sources, project_failures = list_project_sources_sync()
