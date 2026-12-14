@@ -59,6 +59,15 @@ const imageBlockSchema = z.object({
   height: z.number().finite().positive().optional(),
 });
 
+const stickerBlockSchema = z.object({
+  type: z.literal('sticker'),
+  stickerId: z.string().min(1),
+  url: z.string().min(1),
+  label: z.string().optional(),
+  description: z.string().optional(),
+  animated: z.boolean().optional(),
+});
+
 const linkBlockSchema = z.object({
   type: z.literal('link'),
   url: z.string().min(1),
@@ -343,6 +352,7 @@ export const messageBlockSchema = z.discriminatedUnion('type', [
     audioUrl: z.string().optional(),
   }),
   imageBlockSchema,
+  stickerBlockSchema,
   linkBlockSchema,
   statusBlockSchema,
   buttonGroupBlockSchema,
@@ -402,6 +412,33 @@ export const chatMessageSchema = z.object({
   reaction: messageReactionSchema.optional(),
   status: z.enum(['sending', 'sent', 'failed', 'streaming']).optional(),
   sortKey: z.number().finite().optional(),
+});
+
+export const stickerBatchSubmitSchema = z.object({
+  requestId: z.string().min(1),
+  messageId: z.string().min(1),
+  visitMode: z.boolean().optional(),
+  items: z.array(z.object({
+    id: z.string().min(1),
+    url: z.string().min(1),
+    label: z.string().optional(),
+    description: z.string().optional(),
+    animated: z.boolean().optional(),
+  })).min(1).max(16),
+});
+
+export const stickerOptimisticUpdateSchema = z.object({
+  requestId: z.string().min(1),
+  messageId: z.string().min(1),
+  visitMode: z.boolean().optional(),
+  queuedWhileSpeaking: z.boolean().optional(),
+  items: z.array(z.object({
+    id: z.string().min(1),
+    url: z.string().min(1),
+    label: z.string().optional(),
+    description: z.string().optional(),
+    animated: z.boolean().optional(),
+  })).min(1).max(16),
 });
 
 export const composerSubmitSchema = z.object({
@@ -526,6 +563,9 @@ export const chatWindowPropsSchema = z.object({
     url: z.string().optional(),
     topic: z.string().optional(),
   })]).optional(),
+  onStickerOptimisticUpdate: hostCallback([stickerOptimisticUpdateSchema]).optional(),
+  onStickerOptimisticDiscard: hostCallback([z.string()]).optional(),
+  onStickerBatchSubmit: hostCallback([stickerBatchSubmitSchema], z.unknown()).optional(),
 });
 
 export type MiniGameLaunchType = 'soccer' | 'badminton' | 'air_basketball' | 'drawing_guess';
@@ -541,6 +581,9 @@ export type TextBlock = z.infer<typeof textBlockSchema>;
 export type PowerDetailRef = z.infer<typeof powerDetailRefSchema>;
 export type TaskOutcomeBlock = z.infer<typeof taskOutcomeBlockSchema>;
 export type ImageBlock = z.infer<typeof imageBlockSchema>;
+export type StickerBlock = z.infer<typeof stickerBlockSchema>;
+export type StickerBatchSubmitPayload = z.infer<typeof stickerBatchSubmitSchema>;
+export type StickerOptimisticUpdatePayload = z.infer<typeof stickerOptimisticUpdateSchema>;
 export type LinkBlock = z.infer<typeof linkBlockSchema>;
 export type StatusBlock = z.infer<typeof statusBlockSchema>;
 export type ButtonGroupBlock = z.infer<typeof buttonGroupBlockSchema>;
@@ -578,6 +621,10 @@ export function hasProactiveRecommendationContent(block: Extract<MessageBlock, {
 export function isDirectScreenObservation(block: MessageBlock): boolean {
   return block.type === 'proactive_recommendation' && !!block.directDelivery && block.category === 'vision'
     && !block.content.url && !!block.content.title.trim();
+}
+
+export function isStickerOnlyMessage(message: ChatMessage): boolean {
+  return message.blocks.length > 0 && message.blocks.every(block => block.type === 'sticker');
 }
 
 export function hasVisibleMessageContent(message: ChatMessage): boolean {

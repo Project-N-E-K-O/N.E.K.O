@@ -10,7 +10,7 @@ import {
 export function hasRichCompanionPreviewBlock(message: ChatMessage): boolean {
   if (!Array.isArray(message.blocks)) return false;
   return message.blocks.some(
-    (block) => block.type === 'task_outcome' || block.type === 'image' || block.type === 'html_card',
+    (block) => block.type === 'task_outcome' || block.type === 'image' || block.type === 'sticker' || block.type === 'html_card',
   );
 }
 
@@ -66,6 +66,14 @@ export function extractBlockPreviewParts(
         return [formatTaskOutcomePreviewText(block)];
       case 'image':
         return [block.alt?.trim() || i18n('chat.imagePreviewLabel', '[Image]')];
+      case 'sticker': {
+        const stickerLabel = block.label?.trim();
+        return [
+          stickerLabel
+            ? i18n('chat.stickerPreviewNamed', '[Sticker: {{label}}]', { label: stickerLabel })
+            : i18n('chat.stickerPreviewLabel', '[Sticker]'),
+        ];
+      }
       case 'html_card':
         return [block.summary?.trim() || i18n('chat.cardPreviewLabel', '[Card]')];
       default:

@@ -1167,6 +1167,16 @@ class TurnMixin:
                         self.lanlan_name,
                         settle_error,
                     )
+            if (
+                not cancelled
+                and not deferred
+                and self._reply_setup_depth == 0
+                and getattr(self, "_pending_sticker_items", None)
+            ):
+                is_speaking = getattr(self, "_is_speaking_for_sticker", None)
+                schedule_flush = getattr(self, "_schedule_deferred_sticker_flush", None)
+                if callable(schedule_flush) and (not callable(is_speaking) or not is_speaking()):
+                    schedule_flush()
 
     def _voice_turn_holds_owed_wrap_up(self) -> bool:
         """Whether an independent-ASR voice turn still holds the owed wrap-up.
@@ -1744,6 +1754,11 @@ class TurnMixin:
     def _end_reply_turn(self, reply_turn: _ReplyTurn) -> None:
         if self._open_reply_turn is reply_turn:
             self._open_reply_turn = None
+            if getattr(self, "_pending_sticker_items", None):
+                is_speaking = getattr(self, "_is_speaking_for_sticker", None)
+                schedule_flush = getattr(self, "_schedule_deferred_sticker_flush", None)
+                if callable(schedule_flush) and (not callable(is_speaking) or not is_speaking()):
+                    schedule_flush()
 
     def _carry_reply_turn(self, previous_speech_id: str | None, *, reply_in_progress: bool = False) -> None:
         """Move the open reply onto the speech id that just replaced ``previous_speech_id``.
@@ -2015,6 +2030,14 @@ class TurnMixin:
         # After each turn: deliver any queued agent task callbacks via LLM rephrase
         if self.pending_agent_callbacks:
             self._fire_task(self.trigger_agent_callbacks())
+
+        # Flush any non-interrupting stickers queued during this turn once TTS
+        # generation is also complete (or immediately when TTS is disabled/unused).
+        if getattr(self, "_pending_sticker_items", None):
+            is_speaking = getattr(self, "_is_speaking_for_sticker", None)
+            schedule_flush = getattr(self, "_schedule_deferred_sticker_flush", None)
+            if callable(schedule_flush) and (not callable(is_speaking) or not is_speaking()):
+                schedule_flush()
 
     async def handle_response_discarded(
         self,

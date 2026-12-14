@@ -2522,6 +2522,13 @@
         return false;
     }
 
+    function isAssistantSpeakingForSticker() {
+        if (isAssistantTextResponseInFlight()) return true;
+        if (S.activeAudioSpeechGenerationId) return true;
+        return false;
+    }
+    mod.isAssistantSpeakingForSticker = isAssistantSpeakingForSticker;
+
     // 常驻诊断：切语音卡 15s 时，靠这个快照看清是哪个 in-flight 标志没被清。
     // 只含布尔/时间戳，无对话内容。
     function snapshotInFlightFlags() {
@@ -3613,11 +3620,24 @@
                 return false;
             }
             var text = String(typeof rawText === 'string' ? rawText : '').trim();
+            var stickerItems = Array.isArray(options.stickerItems) ? options.stickerItems : [];
+            var isStickerPayload = stickerItems.length > 0;
             var extraImageDataUrls = normalizeExternalImageDataUrls(options.extraImageDataUrls);
             var hasExtraImages = extraImageDataUrls.length > 0;
-            var ignoreComposerAttachments = options.ignoreComposerAttachments === true;
+            var ignoreComposerAttachments = options.ignoreComposerAttachments === true || isStickerPayload;
             var hasScreenshots = !ignoreComposerAttachments && getActiveScreenshotItems().length > 0;
-            if (!text && !hasScreenshots && !hasExtraImages) return false;
+            if (!text && !hasScreenshots && !hasExtraImages && !isStickerPayload) return false;
+            if (isStickerPayload && isRealtimeVoiceBusy()) {
+                window.showStatusToast(
+                    window.t ? window.t('chat.stickerDisabledInVoice') : 'Stickers are paused during voice calls',
+                    3000
+                );
+                if (options.optimisticMessageId && window.reactChatWindowHost
+                        && typeof window.reactChatWindowHost.removeMessage === 'function') {
+                    window.reactChatWindowHost.removeMessage(String(options.optimisticMessageId));
+                }
+                return false;
+            }
             if (isHomeTutorialInteractionLocked()) {
                 showHomeTutorialLockedToast();
                 return false;
@@ -3670,8 +3690,9 @@
 
             // Store last submitted text for rollback on RESPONSE_TOO_LONG.
             // Clear stale text for pure-screenshot submissions.
-            // 串门台词走自己的拒绝 / 恢复路径（visit-chat.js），不写普通回复轮的回滚状态
-            if (options.visitLine !== true) {
+            // 串门台词走自己的拒绝 / 恢复路径（visit-chat.js），不写普通回复轮的回滚状态；
+            // 贴纸不占用文字草稿回滚状态
+            if (options.visitLine !== true && !isStickerPayload) {
                 window._lastSubmittedText = typeof options.rollbackText === 'string' ? options.rollbackText : text;
                 window._lastSubmittedRequestId = window._lastSubmittedText ? requestId : '';
             }
@@ -3691,7 +3712,10 @@
             window.lastUserInputTime = Date.now();
             window.resetProactiveChatBackoff();
 
-            if ((isReactWindowSource || forceReactOptimisticMessage) && window.appChat && typeof window.appChat.appendReactUserMessage === 'function') {
+            if (isStickerPayload && typeof options.optimisticMessageId === 'string' && options.optimisticMessageId) {
+                reactOptimisticMessageId = options.optimisticMessageId;
+                reactOptimisticMessageAppended = true;
+            } else if ((isReactWindowSource || forceReactOptimisticMessage) && window.appChat && typeof window.appChat.appendReactUserMessage === 'function') {
                 reactOptimisticMessageId = 'user-' + Date.now() + '-' + Math.random().toString(36).slice(2, 8);
                 reactOptimisticMessageAppended = window.appChat.appendReactUserMessage({
                     id: reactOptimisticMessageId,
@@ -3922,6 +3946,18 @@
                 return false;
             }
 
+            if (isStickerPayload && isRealtimeVoiceBusy()) {
+                window.showStatusToast(
+                    window.t ? window.t('chat.stickerDisabledInVoice') : 'Stickers are paused during voice calls',
+                    3000
+                );
+                if (reactOptimisticMessageId && window.reactChatWindowHost
+                        && typeof window.reactChatWindowHost.removeMessage === 'function') {
+                    window.reactChatWindowHost.removeMessage(reactOptimisticMessageId);
+                }
+                return false;
+            }
+
             // Send message
             if (S.socket && S.socket.readyState === WebSocket.OPEN) {
                 try {
@@ -4001,9 +4037,20 @@
                         }
                     }
 
-                    // Then send text (if any)
-                    if (text) {
-                        if (!isReactWindowSource && window.appChat && typeof window.appChat.ensureUserDisplayName === 'function') {
+                    // Then send text (if any) or sticker batch through the single stream_data sender
+                    if (text || isStickerPayload) {
+                        if (isStickerPayload
+                                && typeof options.expectedLanlanName === 'string' && options.expectedLanlanName
+                                && !(window.lanlan_config && window.lanlan_config.lanlan_name === options.expectedLanlanName)) {
+                            if (reactOptimisticMessageId && window.reactChatWindowHost
+                                    && typeof window.reactChatWindowHost.removeMessage === 'function') {
+                                window.reactChatWindowHost.removeMessage(reactOptimisticMessageId);
+                            } else {
+                                updateReactOptimisticMessageStatus('failed');
+                            }
+                            return false;
+                        }
+                        if (text && !isReactWindowSource && window.appChat && typeof window.appChat.ensureUserDisplayName === 'function') {
                             try {
                                 await window.appChat.ensureUserDisplayName();
                             } catch (nameError) {
@@ -4023,35 +4070,43 @@
                             input_type: 'text',
                             request_id: requestId
                         };
-                        if (memoryText) {
-                            textMessage.memory_text = memoryText;
-                        }
-                        var currentListeningContext = window.nekoListeningContext
-                            ? window.nekoListeningContext.forMessage(listeningContext) : null;
-                        if (currentListeningContext) {
-                            textMessage.listening_context = currentListeningContext;
-                        }
-                        if (messageSource) {
-                            textMessage.source = messageSource;
-                        }
-                        // 串门台词带上发起时的场次：后端对不上当前那一场就拒，不会发给另一场的客人
-                        if (isVisitLine && typeof options.visitId === 'string' && options.visitId) {
-                            textMessage.visit_id = options.visitId;
+                        if (isStickerPayload) {
+                            textMessage.input_kind = 'sticker';
+                            textMessage.sticker_items = stickerItems;
+                            textMessage.source = messageSource || 'react-chat-window';
+                        } else {
+                            if (memoryText) {
+                                textMessage.memory_text = memoryText;
+                            }
+                            var currentListeningContext = window.nekoListeningContext
+                                ? window.nekoListeningContext.forMessage(listeningContext) : null;
+                            if (currentListeningContext) {
+                                textMessage.listening_context = currentListeningContext;
+                            }
+                            if (messageSource) {
+                                textMessage.source = messageSource;
+                            }
+                            // 串门台词带上发起时的场次：后端对不上当前那一场就拒，不会发给另一场的客人
+                            if (isVisitLine && typeof options.visitId === 'string' && options.visitId) {
+                                textMessage.visit_id = options.visitId;
+                            }
                         }
                         S.socket.send(JSON.stringify(textMessage));
 
-                        if (!options.preserveInputValue && textInputBox) {
-                            textInputBox.value = '';
-                        }
-                        if (shouldAppendLegacyUserMessage()) {
-                            window.appendMessage(displayText, 'user', true, {
-                                skipReactSync: sentImageUrls.length > 0
-                            });
+                        if (text) {
+                            if (!options.preserveInputValue && textInputBox) {
+                                textInputBox.value = '';
+                            }
+                            if (shouldAppendLegacyUserMessage()) {
+                                window.appendMessage(displayText, 'user', true, {
+                                    skipReactSync: sentImageUrls.length > 0
+                                });
+                            }
                         }
                         sentUserContent = true;
 
                         // Achievement: meow detection
-                        if (window.incrementAchievementCounter && options.countTextForMeowAchievement !== false) {
+                        if (text && window.incrementAchievementCounter && options.countTextForMeowAchievement !== false) {
                             var meowPattern = /\u55B5|miao|meow|nya[no]?|\u306B\u3083|\uB0E5|\u043C\u044F\u0443/i;
                             if (meowPattern.test(text)) {
                                 try {
@@ -4112,7 +4167,12 @@
                         // 首 chunk 进来后会被 clearPendingAssistantTurnStart 在 turn-end 路径清零；
                         // 同时有 15s freshness ceiling 防止漏清永远卡 true。
                         // 串门台词不开普通回复轮：不标「回复在途」
-                        if (!isVisitLine) S.pendingTextTurnSubmitAt = Date.now();
+                        if (!isVisitLine && (!isStickerPayload || !isAssistantSpeakingForSticker())) {
+                            S.pendingTextTurnSubmitAt = Date.now();
+                        }
+                        try {
+                            window.dispatchEvent(new CustomEvent('neko-sticker-turn-state'));
+                        } catch (_) { /* noop */ }
                     }
 
                     // Reset proactive chat timer
@@ -4212,6 +4272,57 @@
 
         mod.sendTextPayload = sendTextPayload;
         window.sendTextPayload = sendTextPayload;
+
+        async function sendStickerBatchPayload(detail) {
+            var optimisticMessageId = detail && detail.messageId ? String(detail.messageId) : '';
+            function discardEarlyOptimistic() {
+                if (optimisticMessageId && window.reactChatWindowHost
+                        && typeof window.reactChatWindowHost.removeMessage === 'function') {
+                    window.reactChatWindowHost.removeMessage(optimisticMessageId);
+                }
+            }
+            if (!detail || !Array.isArray(detail.items) || detail.items.length === 0) {
+                discardEarlyOptimistic();
+                return false;
+            }
+            var normalized = detail.items.slice(0, 16).map(function (item) {
+                return {
+                    id: String(item.id || '').trim(),
+                    label: String(item.label || '').trim(),
+                    description: String(item.description || '').trim()
+                };
+            }).filter(function (item) {
+                return Boolean(item.id || item.label || item.description);
+            });
+            if (normalized.length === 0) {
+                discardEarlyOptimistic();
+                return false;
+            }
+            if (isOrdinaryChatBlockedByTheater()) {
+                showTheaterChatUnavailableToast();
+                discardEarlyOptimistic();
+                return false;
+            }
+            if (isHomeTutorialInteractionLocked()) {
+                showHomeTutorialLockedToast();
+                discardEarlyOptimistic();
+                return false;
+            }
+            var expectedLanlanName = (window.lanlan_config && window.lanlan_config.lanlan_name)
+                ? String(window.lanlan_config.lanlan_name) : '';
+            return sendTextPayloadInternal('', {
+                source: 'react-chat-window',
+                requestId: detail.requestId ? String(detail.requestId) : undefined,
+                optimisticMessageId: optimisticMessageId || undefined,
+                expectedLanlanName: expectedLanlanName || undefined,
+                stickerItems: normalized,
+                ignoreComposerAttachments: true,
+                skipAvatarInteractionDeferral: true,
+                autoCollapseAfterEnterRequested: true
+            });
+        }
+        mod.sendStickerBatchPayload = sendStickerBatchPayload;
+        window.sendStickerBatchPayload = sendStickerBatchPayload;
 
         // 已发出的普通句：request_id → 乐观气泡 id（只留最近几条）。后端事后拒了这句（串门期间未授权等）时据此收尾
         var sentTextSubmissions = [];

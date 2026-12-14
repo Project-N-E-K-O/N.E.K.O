@@ -264,6 +264,8 @@ function syncCharacterCardCache(catgirlName, rawData, options = {}) {
     }
     globalCharacterCards = window.characterCards || [];
 
+    // 保存设定后立即同步发布页的只读属性，不必等待模型扫描完成。
+    if (cardId === currentCharacterCardId) updateCardPreview();
     refreshCharacterCardSelectOptions();
     if (options.render !== false) {
         renderCharaCardsView();
@@ -368,8 +370,9 @@ function refreshExpandedCardAfterScan(loadSequence) {
     if (!currentCharacterCardId) return;
     const card = (window.characterCards || []).find(c => String(c.id) === String(currentCharacterCardId));
     if (card) {
-        // availableModels 在扫描完成后才落地，重跑 expand 让上传/预览按钮基于最新模型列表渲染
-        expandCharacterCardSection(card);
+        // 列表重新加载后同步只读属性和模型状态，保留用户已输入的发布描述。
+        updateCardPreview();
+        refreshCharacterCardModel(card.rawData || card);
     }
 }
 

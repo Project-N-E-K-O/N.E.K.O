@@ -53,6 +53,9 @@ _HOT_SWAP_NEW_DIALOG_TIMEOUT_S = 60.0
 _PREEMPT_SUMMARY_TIMEOUT_S = 1.0
 _MEMORY_FLUSH_WAIT_S = 1.5
 _TEXT_SESSION_INPUT_TYPES = frozenset({"text", "avatar_drop_image", "user_image"})
+_MAX_CLIENT_STICKER_ITEMS = 16
+_MAX_QUEUED_STICKER_ITEMS = 24
+_INTERNAL_STICKER_BATCH_TOKEN = object()
 _IMAGE_INPUT_TYPES = frozenset({"screen", "camera", "avatar_drop_image", "user_image"})
 _LIVE_VISION_STREAM_INPUT_TYPES = frozenset({"screen", "camera"})
 # How long after the last accepted live frame a user line still counts as said

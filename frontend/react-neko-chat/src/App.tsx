@@ -35,13 +35,19 @@ import CompactToolHangers, { type CompactToolbarEntry, type CompactToolbarHint }
 import {
   PlayTogetherPopoverContent,
   WatchTogetherPopoverContent,
+  type CompactToolPopoverReserve,
   type CompactToolPopoverSpec,
 } from './CompactToolPopover';
+import {
+  CompactStickerPopoverContent,
+  type CompactStickerPopoverView,
+} from './CompactStickerPopover';
 import { CompactPluginMotif } from './CompactPluginMotif';
 import {
   CompactPluginPopoverContent,
   type CompactPluginPopoverView,
 } from './CompactPluginPopover';
+import { useCompactToolbarStickers } from './useCompactToolbarStickers';
 import { readCompactMotionMs } from './compactMotion';
 import { getCompactToolbarDepth, getCompactToolbarLayout, getCompactToolbarVisibleLimit, NO_TOOLBAR_INSETS } from './compactToolbarGeometry';
 import { useCompactToolbarInsets } from './useCompactToolbarInsets';
@@ -104,6 +110,8 @@ import {
   type TheaterPresentation,
   type MiniGameLaunchType,
   type WatchTogetherLaunchRequest,
+  type StickerBatchSubmitPayload,
+  type StickerOptimisticUpdatePayload,
 } from './message-schema';
 import {
   getAvatarToolItemLabel,
@@ -126,6 +134,9 @@ export type ChatWindowProps = ChatWindowSchemaProps & {
   onJukeboxClick?: () => void;
   onMiniGameLaunch?: (game: MiniGameLaunchType) => void;
   onWatchTogetherLaunch?: (request: WatchTogetherLaunchRequest) => void;
+  onStickerOptimisticUpdate?: (payload: StickerOptimisticUpdatePayload) => void;
+  onStickerOptimisticDiscard?: (messageId: string) => void;
+  onStickerBatchSubmit?: (payload: StickerBatchSubmitPayload) => unknown;
   onExportConversationClick?: () => void;
   onTranslateToggle?: () => void;
   onGalgameModeToggle?: () => void;
@@ -767,6 +778,9 @@ function CompactChatApp({
   onJukeboxClick,
   onMiniGameLaunch,
   onWatchTogetherLaunch,
+  onStickerOptimisticUpdate,
+  onStickerOptimisticDiscard,
+  onStickerBatchSubmit,
   onOpenPowerDetail,
   // Retained for host API compatibility; export lives outside the compact
   // surface now, so this handler is currently unused (the `_` prefix opts it
@@ -916,8 +930,11 @@ function CompactChatApp({
   const compactToolDrawerOpenRef = useRef(false);
   // 正在整理（增减、换位置）
   const [compactToolbarEditing, setCompactToolbarEditing] = useState(false);
-  const [compactToolPopoverId, setCompactToolPopoverId] = useState<'play' | 'watch' | CompactPluginToolbarItemId | null>(null);
+  const [compactToolPopoverId, setCompactToolPopoverId] = useState<'play' | 'watch' | 'sticker' | CompactPluginToolbarItemId | null>(null);
   const [compactPluginPopoverView, setCompactPluginPopoverView] = useState<CompactPluginPopoverView>('quick');
+  const [compactStickerPopoverView, setCompactStickerPopoverView] = useState<CompactStickerPopoverView>('grid');
+  const [compactStickerEditId, setCompactStickerEditId] = useState<string | null>(null);
+  const [compactPopoverReserve, setCompactPopoverReserve] = useState<CompactToolPopoverReserve>({ above: 0, below: 0 });
   const [compactToolPopoverFromKeyboard, setCompactToolPopoverFromKeyboard] = useState(false);
   // 界面意图代次：记录每次面板切换或圆钮操作，防止早先异步请求的错误覆盖用户之后新打开的面板
   const compactPluginIntentSeqRef = useRef(0);
@@ -1150,6 +1167,96 @@ function CompactChatApp({
     hasPinnedPlugins: initialHasPinnedPlugins,
     lanlanName: assistantName || undefined,
   });
+  const stickerFilePickerActiveRef = useRef(false);
+  const [hostStickerTurnFlags, setHostStickerTurnFlags] = useState(() => ({
+    speaking: false,
+    voiceActive: false,
+  }));
+  useEffect(() => {
+    let deferredTimer: number | null = null;
+    const readHostFlags = () => {
+      if (typeof window === 'undefined') return;
+      const win = window as typeof window & {
+        appState?: { isRecording?: boolean };
+        appButtons?: { isAssistantSpeakingForSticker?: () => boolean };
+      };
+      const speaking = Boolean(win.appButtons?.isAssistantSpeakingForSticker?.());
+      const voiceActive = Boolean(win.appState?.isRecording);
+      setHostStickerTurnFlags(prev => (
+        prev.speaking === speaking && prev.voiceActive === voiceActive ? prev : { speaking, voiceActive }
+      ));
+    };
+    const handleHostTurnSignal = () => {
+      readHostFlags();
+      // 部分宿主标志（如 clearPendingAssistantTurnStart / assistantTurnCompletedId）在事件同拍后半段更新，下一拍再核对一次
+      if (deferredTimer !== null) window.clearTimeout(deferredTimer);
+      deferredTimer = window.setTimeout(() => {
+        deferredTimer = null;
+        readHostFlags();
+      }, 0);
+    };
+    readHostFlags();
+    const events = [
+      'neko-sticker-turn-state',
+      'neko-audio-stream-closed',
+      'neko-assistant-turn-start',
+      'neko-assistant-turn-end',
+      'neko-assistant-speech-cancel',
+      'neko:user-content-sent',
+      'voice-input-lifecycle-changed',
+    ];
+    events.forEach(name => window.addEventListener(name, handleHostTurnSignal));
+    return () => {
+      if (deferredTimer !== null) window.clearTimeout(deferredTimer);
+      events.forEach(name => window.removeEventListener(name, handleHostTurnSignal));
+    };
+  }, [compactToolPopoverId]);
+  // 宿主 speaking 标志依赖 15s freshness 兜底：若期间未收到结束事件，在 speaking 期间轻量复查宿主状态避免贴纸无限排队
+  useEffect(() => {
+    if (!hostStickerTurnFlags.speaking) return undefined;
+    const interval = window.setInterval(() => {
+      const win = window as typeof window & {
+        appState?: { isRecording?: boolean };
+        appButtons?: { isAssistantSpeakingForSticker?: () => boolean };
+      };
+      const speaking = Boolean(win.appButtons?.isAssistantSpeakingForSticker?.());
+      const voiceActive = Boolean(win.appState?.isRecording);
+      setHostStickerTurnFlags(prev => (
+        prev.speaking === speaking && prev.voiceActive === voiceActive ? prev : { speaking, voiceActive }
+      ));
+    }, 2000);
+    return () => window.clearInterval(interval);
+  }, [hostStickerTurnFlags.speaking]);
+  const assistantStreamingForSticker = useMemo(
+    () => messages.some(message => message.role === 'assistant' && message.status === 'streaming'),
+    [messages],
+  );
+  const assistantSpeakingForSticker = assistantStreamingForSticker || hostStickerTurnFlags.speaking;
+  const visitActiveForSticker = Boolean(visitBar && visitBar.tone === 'active');
+  const visitRecipientForSticker = useMemo(() => {
+    if (!visitActiveForSticker || !visitBar?.actions) return '';
+    const pressed = visitBar.actions.find(
+      action => (action.id === 'to_guest' || action.id === 'to_own') && action.pressed,
+    );
+    return pressed ? pressed.id : '';
+  }, [visitActiveForSticker, visitBar]);
+  const compactToolbarStickers = useCompactToolbarStickers({
+    enabled: chatSurfaceMode !== 'full' && !catLocalTextOnly && !theaterPresentation.active,
+    popoverOpen: compactToolPopoverId === 'sticker' && compactToolDrawerOpen,
+    assistantSpeaking: assistantSpeakingForSticker,
+    visitActive: visitActiveForSticker,
+    visitRecipient: visitRecipientForSticker,
+    voiceActive: hostStickerTurnFlags.voiceActive,
+    characterKey: assistantName || '',
+    onOptimisticUpdate: onStickerOptimisticUpdate,
+    onOptimisticDiscard: onStickerOptimisticDiscard,
+    onFlushBatch: (payload) => {
+      const result = onStickerBatchSubmit?.(payload);
+      return result as void | Promise<boolean | void>;
+    },
+  });
+  const compactToolbarStickersRef = useRef(compactToolbarStickers);
+  compactToolbarStickersRef.current = compactToolbarStickers;
   const availableToolbarPluginIds = useMemo(
     () => compactToolbarPlugins.plugins.map(plugin => plugin.id),
     [compactToolbarPlugins.plugins],
@@ -4157,6 +4264,10 @@ function CompactChatApp({
       if (theaterActive) {
         onTheaterSubmit?.(text);
       } else {
+        // 发普通文字前先把排队/连发中的贴纸冲刷给后端，由后端按时间序并入本次打断轮
+        if (compactToolbarStickersRef.current.pendingCount > 0) {
+          compactToolbarStickersRef.current.flushPending({ force: true });
+        }
         hostResult = onComposerSubmit?.({ text, submitMethod });
       }
       if (theaterActive) {
@@ -4813,26 +4924,38 @@ function CompactChatApp({
       visualViewport?.removeEventListener('resize', scheduleRecheck);
     };
   }, [compactGrowDirection, compactToolDrawerOpen, compactToolbarLayout, measureCompactSpaceBelow]);
-  // 往上挂着时，条上方的东西（历史、音乐条、串门条、推荐卡）整体让到按钮上面
-  const compactToolbarReserve = compactDrawerShown && compactGrowDirection === 'up'
+  // 往上挂着或弹出向上浮层时，条上方的东西（历史、音乐条、串门条、推荐卡）整体顺滑上移避让
+  const compactToolbarHangersReserve = compactDrawerShown && compactGrowDirection === 'up'
     ? Math.ceil(compactGlassTop - compactToolbarLayout.highest) + 12
     : 0;
+  const compactToolbarReserve = compactDrawerShown
+    ? Math.max(compactToolbarHangersReserve, compactPopoverReserve.above)
+    : 0;
   // 往下挂着时它们吊在玻璃外面：条停得太靠上、那些东西到了条下方，要排在按钮下面
-  const compactToolbarBelowReserve = compactDrawerShown && compactGrowDirection === 'down'
+  const compactToolbarHangersBelowReserve = compactDrawerShown && compactGrowDirection === 'down'
     ? Math.ceil(compactToolbarLayout.box.height)
     : 0;
+  const compactToolbarBelowReserve = compactDrawerShown
+    ? Math.max(compactToolbarHangersBelowReserve, compactPopoverReserve.below)
+    : 0;
   useEffect(() => {
-    if (!isCompactSurface || (compactToolbarReserve === 0 && compactToolbarBelowReserve === 0)) return undefined;
     const root = document.documentElement;
-    root.style.setProperty('--compact-tool-hang-reserve', `${compactToolbarReserve}px`);
-    root.style.setProperty('--compact-tool-hang-below-reserve', `${compactToolbarBelowReserve}px`);
-    refreshCompactStackPlacement();
-    return () => {
+    if (!isCompactSurface) {
       root.style.removeProperty('--compact-tool-hang-reserve');
       root.style.removeProperty('--compact-tool-hang-below-reserve');
       refreshCompactStackPlacement();
-    };
+      return undefined;
+    }
+    root.style.setProperty('--compact-tool-hang-reserve', `${compactToolbarReserve}px`);
+    root.style.setProperty('--compact-tool-hang-below-reserve', `${compactToolbarBelowReserve}px`);
+    refreshCompactStackPlacement();
+    return undefined;
   }, [compactToolbarBelowReserve, compactToolbarReserve, isCompactSurface, refreshCompactStackPlacement]);
+  useEffect(() => () => {
+    const root = document.documentElement;
+    root.style.removeProperty('--compact-tool-hang-reserve');
+    root.style.removeProperty('--compact-tool-hang-below-reserve');
+  }, []);
 
   // 上方的东西（历史、音乐条、选项在上方时）要让开上沿的小字
   useEffect(() => {
@@ -5091,6 +5214,24 @@ function CompactChatApp({
         setCompactToolbarEditing(false);
         setCompactToolPopoverFromKeyboard(event.detail === 0);
         setCompactToolPopoverId(current => (current === 'watch' ? null : 'watch'));
+      },
+    },
+    {
+      id: 'sticker',
+      icon: 'sticker',
+      label: i18n('chat.toolDrawerSticker', 'Stickers'),
+      ariaLabel: i18n('chat.toolDrawerSticker', 'Stickers'),
+      isProp: false,
+      hasPopup: true,
+      disabled: composerDisabled || compactToolbarGuideActive,
+      onActivate: (event) => {
+        if (composerDisabled || compactToolbarGuideActive) return;
+        compactPluginIntentSeqRef.current += 1;
+        setCompactToolbarEditing(false);
+        setCompactToolPopoverFromKeyboard(event.detail === 0);
+        setCompactStickerEditId(null);
+        setCompactStickerPopoverView('grid');
+        setCompactToolPopoverId(current => (current === 'sticker' ? null : 'sticker'));
       },
     },
     ...toolIconItems.map((item): CompactToolbarEntry => {
@@ -5466,6 +5607,104 @@ function CompactChatApp({
       ),
       content: <WatchTogetherPopoverContent onLaunch={handleCompactWatchTogetherLaunch} />,
     };
+  } else if (compactToolPopoverVisible && compactToolPopoverId === 'sticker') {
+    const stickerTitle = compactStickerPopoverView === 'add'
+      ? i18n('chat.stickerAddTitle', 'Add sticker')
+      : compactStickerPopoverView === 'manage'
+        ? i18n('chat.stickerManageTitle', 'Manage stickers')
+        : i18n('chat.toolDrawerSticker', 'Stickers');
+    compactToolPopoverSpec = {
+      id: 'sticker',
+      title: stickerTitle,
+      ariaLabel: stickerTitle,
+      className: 'compact-tool-pop--sticker',
+      autoFocus: compactToolPopoverFromKeyboard ? 'first' : 'none',
+      suppressBlurCloseRef: stickerFilePickerActiveRef,
+      layoutVersion: [
+        compactStickerPopoverView,
+        compactToolbarStickers.items.length,
+        compactToolbarStickers.pendingCount,
+        compactToolbarStickers.notice?.key ?? 0,
+        compactStickerEditId ?? '',
+      ].join(':'),
+      titleAction: compactStickerPopoverView === 'grid' ? (
+        <button
+          type="button"
+          className="nk-btn nk-btn--ghost nk-btn--sm compact-sticker-head-btn"
+          data-compact-hit-region="true"
+          data-sticker-action="open-manage"
+          onClick={() => {
+            setCompactStickerEditId(null);
+            setCompactStickerPopoverView('manage');
+          }}
+        >
+          {i18n('chat.stickerManage', 'Manage')}
+        </button>
+      ) : compactStickerPopoverView === 'add' ? (
+        <button
+          type="button"
+          className="nk-btn nk-btn--ghost nk-btn--sm compact-sticker-head-btn"
+          data-compact-hit-region="true"
+          onClick={() => setCompactStickerPopoverView('grid')}
+        >
+          {i18n('chat.stickerBack', 'Back')}
+        </button>
+      ) : (
+        <button
+          type="button"
+          className="nk-btn nk-btn--tonal nk-btn--sm compact-sticker-head-btn"
+          data-compact-hit-region="true"
+          onClick={() => {
+            setCompactStickerEditId(null);
+            setCompactStickerPopoverView('grid');
+          }}
+        >
+          {i18n('chat.stickerDone', 'Done')}
+        </button>
+      ),
+      content: (
+        <CompactStickerPopoverContent
+          view={compactStickerPopoverView}
+          items={compactToolbarStickers.items}
+          visibleItems={compactToolbarStickers.visibleItems}
+          customCount={compactToolbarStickers.customCount}
+          limits={compactToolbarStickers.limits}
+          visionAvailable={compactToolbarStickers.visionAvailable}
+          loading={compactToolbarStickers.loading}
+          mutating={compactToolbarStickers.mutating}
+          loadError={compactToolbarStickers.loadError}
+          voiceActive={hostStickerTurnFlags.voiceActive}
+          visitActive={visitActiveForSticker}
+          pendingCount={compactToolbarStickers.pendingCount}
+          pendingWaitingSpeech={compactToolbarStickers.pendingWaitingSpeech}
+          notice={compactToolbarStickers.notice}
+          initialEditId={compactStickerEditId}
+          onChangeView={(nextView, editId) => {
+            setCompactStickerEditId(editId ?? null);
+            setCompactStickerPopoverView(nextView);
+          }}
+          onClearNotice={compactToolbarStickers.clearNotice}
+          onRetryLoad={() => void compactToolbarStickers.refresh()}
+          onSelectSticker={(item) => {
+            if (compactToolbarStickers.queueStickerSend(item)) {
+              restoreCompactExportHistoryToBottomForOutgoingMessage();
+            }
+          }}
+          onFlushPendingNow={() => {
+            compactToolbarStickers.flushPending();
+          }}
+          onUploadSticker={compactToolbarStickers.uploadSticker}
+          onEditSticker={compactToolbarStickers.editSticker}
+          onDeleteSticker={compactToolbarStickers.removeSticker}
+          onMoveSticker={compactToolbarStickers.moveSticker}
+          onToggleBuiltinHidden={compactToolbarStickers.toggleBuiltinHidden}
+          onShowNotice={compactToolbarStickers.showNotice}
+          onFilePickerActiveChange={(active) => {
+            stickerFilePickerActiveRef.current = active;
+          }}
+        />
+      ),
+    };
   } else if (compactToolPopoverVisible && compactToolPopoverId && isCompactPluginItemId(compactToolPopoverId)) {
     const pluginId = parseCompactPluginId(compactToolPopoverId);
     const plugin = pluginId ? compactToolbarPlugins.pluginsById.get(pluginId) : undefined;
@@ -5563,8 +5802,11 @@ function CompactChatApp({
       popover={compactToolPopoverSpec}
       onPopoverClose={() => {
         compactPluginIntentSeqRef.current += 1;
+        setCompactStickerEditId(null);
+        setCompactStickerPopoverView('grid');
         setCompactToolPopoverId(null);
       }}
+      onPopoverReserveChange={setCompactPopoverReserve}
       externalHint={compactExternalHint}
       onManageProps={(rect) => {
         setAvatarToolManagerAnchorRect({

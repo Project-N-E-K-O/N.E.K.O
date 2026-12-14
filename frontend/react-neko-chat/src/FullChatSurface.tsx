@@ -307,6 +307,14 @@ function getMessageBlockPreviewText(message: ChatMessage): string {
         return [block.title || block.description || block.url];
       case 'audio_message':
         return [i18n('chat.audioHistoryMessage', 'Voice message')];
+      case 'sticker': {
+        const stickerLabel = block.label?.trim();
+        return [
+          stickerLabel
+            ? i18n('chat.stickerPreviewNamed', '[Sticker: {{label}}]', { label: stickerLabel })
+            : i18n('chat.stickerPreviewLabel', '[Sticker]'),
+        ];
+      }
       default:
         return [];
     }
