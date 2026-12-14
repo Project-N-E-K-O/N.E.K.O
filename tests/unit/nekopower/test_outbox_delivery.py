@@ -926,6 +926,62 @@ async def test_a_transport_and_bridge_without_hooks_are_rechecked(monkeypatch):
         await stop_worker(worker)
 
 
+async def test_failed_downlink_push_lease_release_wakes_sender_immediately(tmp_path):
+    host, adapter = await bound_host(tmp_path)
+    pulls = count_pulls(adapter)
+
+    async def pusher(_plugin_id, _wire_item):
+        # Hold the push until the sender has seen the freshly leased row and gone back to sleep.
+        await until(lambda: len(pulls) >= 2)
+        await asyncio.sleep(0.1)
+        return False
+
+    # As in the running host: a downlink pusher exists, so a new row is first leased for the push.
+    adapter._downlink_pusher = pusher
+    transport = Transport()
+    transport.connected = True
+    service = OutboxTextDelivery(adapter, plugin_id=PLUGIN_ID)
+    worker = asyncio.create_task(service.deliver(transport))
+    try:
+        await until(lambda: len(pulls) == 1)
+        await enqueue(adapter, "pushed-then-released")
+        # Releasing that lease must wake the sender instead of leaving it asleep until it expires.
+        await asyncio.wait_for(until(lambda: service.sent == 1), 2.0)
+    finally:
+        await stop_worker(worker)
+        await host.shutdown()
+
+
+async def test_an_unhooked_bridge_caps_a_long_next_due_wait(monkeypatch):
+    from nekopower.host import outbox_delivery
+
+    monkeypatch.setattr(outbox_delivery, "_UNHOOKED_RECHECK_SECONDS", 0.05)
+    service = make_service()
+    transport = Transport()
+    transport.connected = True
+    service.bridge.pull_outbound.side_effect = [
+        {"items": [], "next_due_in": 3600.0},
+        {"items": [item_of()], "next_due_in": None},
+        {"items": [], "next_due_in": 3600.0},
+    ]
+    worker = asyncio.create_task(service.deliver(transport))
+    try:
+        await asyncio.wait_for(until(lambda: service.sent == 1), 1.0)
+    finally:
+        await stop_worker(worker)
+
+
+async def test_a_failing_subscription_still_removes_the_earlier_one():
+    service = make_service()
+    transport = Transport()
+    transport.add_connect_listener = Mock(side_effect=RuntimeError("boom"))
+    unsubscribe = Mock()
+    service.bridge.subscribe_outbound = Mock(return_value=unsubscribe)
+    with pytest.raises(RuntimeError, match="boom"):
+        await service.deliver(transport)
+    unsubscribe.assert_called_once()
+
+
 async def test_pull_reports_when_the_next_row_is_due(tmp_path):
     import time
 

@@ -5207,7 +5207,7 @@ class ExternalChannelAdapter:
             )
             return inserted
 
-        inserted = await self._run_outbox_insert(work, prepared.plugin_id if prepared is not None else None)
+        inserted = await self._run_outbox_write(work, prepared.plugin_id if prepared is not None else None)
         if prepared is not None and inserted is not None and not inserted[2]:
             return prepared, inserted
         return None
@@ -5294,11 +5294,13 @@ class ExternalChannelAdapter:
             initial_lease_token=secrets.token_hex(8) if allow_push else "",
         )
 
-    async def _run_outbox_insert(self, work: Callable[[sqlite3.Connection], Any], plugin_id: str | None) -> Any:
-        """Run a ledger transaction that may store an outbox row, then wake that plugin's sender.
+    async def _run_outbox_write(self, work: Callable[[sqlite3.Connection], Any], plugin_id: str | None) -> Any:
+        """Run a ledger transaction that stores or releases an outbox row, then wake that plugin's sender.
 
         The wake belongs to a tracked task, so a caller cancelled after the row committed still
         notifies, and a retry that only dedupes onto an already stored row wakes the sender too.
+        Releasing a failed push's initial lease goes through here as well: the sender may already
+        be sleeping until that lease would have expired.
         """
 
         async def _commit_then_notify() -> Any:
@@ -5483,7 +5485,7 @@ class ExternalChannelAdapter:
                     )
 
                 try:
-                    await self._ledger.run(release_lease)
+                    await self._run_outbox_write(release_lease, prep.plugin_id)
                 except Exception as exc:  # noqa: BLE001 - lease expiry guarantees Pull fallback
                     logger.warning(
                         "[Messenger] releasing failed push lease errored for outbox %d (exc_type=%s)",
@@ -5528,7 +5530,7 @@ class ExternalChannelAdapter:
         )
         if isinstance(prep, str):
             return {"queued": False, "reason": prep}
-        outbox_id, deduped, reject_reason, used_unconfigured_dm = await self._run_outbox_insert(
+        outbox_id, deduped, reject_reason, used_unconfigured_dm = await self._run_outbox_write(
             lambda conn: self._insert_outbox_conn(conn, prep), prep.plugin_id
         )
         if reject_reason:
@@ -5730,19 +5732,20 @@ class ExternalChannelAdapter:
                     "WHERE id = ? AND plugin_id = ? AND status = 'pending'",
                     (rid, clean_plugin),
                 )
-            if not approved_rows:
-                return [], self._next_due_in_conn(
-                    conn, plugin_id=clean_plugin, platform=bound_platform, now=self._clock(),
-                    after_id=after_id, had_deferred=had_deferred,
-                )
             # Re-verify binding inside the lease transaction and CAS next_attempt_at so
-            # concurrent pull_outbound calls can never return the same item twice.
+            # concurrent pull_outbound calls can never return the same item twice. Checked first,
+            # so a binding that was disabled or rebound meanwhile reports nothing to wait for.
             brow = conn.execute(
                 "SELECT platform FROM plugin_platform_bindings WHERE plugin_id = ? AND enabled = 1",
                 (clean_plugin,),
             ).fetchone()
             if brow is None or str(brow["platform"]) != bound_platform:
                 return [], None
+            if not approved_rows:
+                return [], self._next_due_in_conn(
+                    conn, plugin_id=clean_plugin, platform=bound_platform, now=self._clock(),
+                    after_id=after_id, had_deferred=had_deferred,
+                )
             items: list[dict[str, Any]] = []
             lease_now = self._clock()
             lease_until = lease_now + self._outbox_lease_seconds

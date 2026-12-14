@@ -73,18 +73,19 @@ class OutboxTextDelivery:
         unsubscribers: list[Callable[[], None]] = []
         subscribe_bridge = getattr(self.bridge, "subscribe_outbound", None)
         bridge_hooked = callable(subscribe_bridge)
-        if bridge_hooked:
-            unsubscribers.append(subscribe_bridge(self.plugin_id, self.wake))
         subscribe_transport = getattr(transport, "add_connect_listener", None)
         transport_hooked = callable(subscribe_transport)
-        if transport_hooked:
-            unsubscribers.append(subscribe_transport(self.wake))
         # Without a hook nothing would ever wake the loop for that signal, so a side that cannot
         # notify is rechecked on a slow timer instead of being left parked forever.
         connect_recheck = None if transport_hooked else _UNHOOKED_RECHECK_SECONDS
         outbox_recheck = None if bridge_hooked else _UNHOOKED_RECHECK_SECONDS
         zero_waits = 0
         try:
+            # Subscribe inside the try, so a failure part-way still removes what was registered.
+            if bridge_hooked:
+                unsubscribers.append(subscribe_bridge(self.plugin_id, self.wake))
+            if transport_hooked:
+                unsubscribers.append(subscribe_transport(self.wake))
             while True:
                 # Clear before looking at any state, so a change made while we look re-arms the loop.
                 self._wake.clear()
@@ -118,6 +119,9 @@ class OutboxTextDelivery:
                     zero_waits += 1
                 else:
                     zero_waits = 0
+                if outbox_recheck is not None:
+                    # A bridge that cannot announce new rows must not be slept on for a whole backoff.
+                    delay = min(delay, outbox_recheck)
                 if delay == 0.0:
                     await asyncio.sleep(0)
                     continue
