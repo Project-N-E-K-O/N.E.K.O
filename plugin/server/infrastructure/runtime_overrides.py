@@ -49,8 +49,12 @@ def runtime_override_key(declared_id: str, manifest: Path, *, conflicting: bool)
     # execution root. Flat and versioned installs there share an identity.
     if (directory.name == declared_id and directory.parent.parent.name == ".g"
             and re.fullmatch(r"[0-9a-f]{8}", directory.parent.name)):
-        directory = directory.parents[2] / declared_id
-    scoped = f"{declared_id}:source:{compute_exec_root_scope(directory)}"
+        # The flat path may no longer exist and its ancestors may have no
+        # letters to swap. Probe the installed directory for case folding.
+        scope = compute_exec_root_scope(directory.parents[2] / declared_id, case_probe=directory)
+    else:
+        scope = compute_exec_root_scope(directory)
+    scoped = f"{declared_id}:source:{scope}"
     # A unique install can have any directory name (e.g. my-plugin for
     # my_plugin). Keep its legacy / install-time settings. If a previous
     # conflict went away, keep the surviving copy's explicit preferences.
