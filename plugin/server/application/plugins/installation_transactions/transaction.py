@@ -102,6 +102,7 @@ from plugin.server.infrastructure.host_state_store import (
 )
 from plugin.server.infrastructure.runtime_overrides import (
     clear_plugin_override_in_draft,
+    disable_installed_autostart_in_draft,
     runtime_override_key,
 )
 from plugin.settings import ensure_plugin_exec_state_roots_separated
@@ -688,6 +689,7 @@ class PluginInstallationTransaction:
             stage = "commit_flip"
             now_iso = _utc_now_iso()
             displaced_installs: list[tuple[str, dict[str, Any]]] = []
+            previous_entries = {plugin_id: old_entry}
 
             def _apply_commit_flip(draft: dict[str, Any]) -> None:
                 nonlocal commit_perms_changed
@@ -771,7 +773,13 @@ class PluginInstallationTransaction:
                         "approved" if request.autostart_approved else "pending"
                     )
                     if request.disable_autostart_on_install and not request.autostart_approved:
-                        entry["runtime"]["auto_start"] = False
+                        source = runtime_override_key(plugin_id, new_manifest_path, conflicting=True)
+                        # The install can write a scoped switch, and registry refresh
+                        # can move the previous owner's bare switches before rollback.
+                        for key in (source, entry["runtime"].get("preference_source")):
+                            if isinstance(key, str) and key.startswith(f"{plugin_id}:source:"):
+                                previous_entries[key] = copy.deepcopy(draft["plugins"].get(key))
+                        disable_installed_autostart_in_draft(draft, plugin_id, source)
 
                 if request.reset_permissions_on_channel_change:
                     if not isinstance(prev_install, Mapping):
@@ -977,10 +985,11 @@ class PluginInstallationTransaction:
                         for disp_key, disp_inst in displaced_installs:
                             if disp_key != rollback_new_key and disp_key not in installs:
                                 installs[disp_key] = copy.deepcopy(disp_inst)
-                        if old_entry is not None:
-                            draft["plugins"][plugin_id] = copy.deepcopy(old_entry)
-                        else:
-                            draft["plugins"].pop(plugin_id, None)
+                        for key, previous in previous_entries.items():
+                            if previous is not None:
+                                draft["plugins"][key] = copy.deepcopy(previous)
+                            else:
+                                draft["plugins"].pop(key, None)
                         after_perms = (
                             draft["plugins"][plugin_id].get("permissions")
                             if isinstance(draft["plugins"].get(plugin_id), Mapping)

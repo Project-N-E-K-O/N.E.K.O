@@ -125,6 +125,30 @@ def clear_plugin_override_in_draft(draft: dict[str, Any], plugin_id: str) -> Non
         del plugins[plugin_id]
 
 
+def disable_installed_autostart_in_draft(
+    draft: dict[str, Any], plugin_id: str, source: str | None,
+) -> None:
+    """Turn off this installation's switch without touching the ID-based approval gate."""
+    plugins = draft["plugins"]
+    runtime = plugins.setdefault(plugin_id, make_default_plugin_entry())["runtime"]
+    if source is not None:
+        # Inspect the transaction's draft, not a second (possibly global)
+        # store snapshot. Discovery prefers an existing scoped override.
+        owner = runtime.get("preference_source")
+        if owner not in (None, source) or _extract_single_override(draft, source) is not None:
+            runtime = plugins.setdefault(source, make_default_plugin_entry())["runtime"]
+        else:
+            runtime["preference_source"] = source
+    runtime["auto_start"] = False
+
+
+def persist_first_install_autostart_off(plugin_id: str, manifest: Path | None) -> None:
+    """Persist the initial switch for a CLI install outside the managed root."""
+    source = runtime_override_key(plugin_id, manifest, conflicting=True) if manifest else None
+    with _cache_lock:
+        _mutate_host_state(lambda draft: disable_installed_autostart_in_draft(draft, plugin_id, source))
+
+
 def _mutate_host_state(fn: Any) -> Any:
     try:
         return _store().mutate(fn, skip_if_unchanged=True)

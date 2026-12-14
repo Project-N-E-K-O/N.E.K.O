@@ -129,6 +129,56 @@ async def test_a_plain_install_marks_the_plugin_pending(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("install", ["generation", "registered", "custom"])
+@pytest.mark.parametrize("initial", ["new", "sibling", "scoped"])
+async def test_first_install_disables_only_the_installed_source(tmp_path, monkeypatch, install, initial):
+    from plugin.server.application.plugins import registry_service
+    from plugin.server.infrastructure import autostart_approvals, host_state_store, runtime_overrides
+
+    env = _setup_real_cli_env(tmp_path, monkeypatch)
+    root = env.user / "custom" if install == "custom" else env.user
+    root.mkdir(exist_ok=True)
+    other_root = tmp_path / "other"
+    monkeypatch.setattr(registry_service, "PLUGIN_CONFIG_ROOTS", (root, other_root))
+    monkeypatch.setattr(registry_service.state, "plugins", {})
+    monkeypatch.setattr(registry_service.state, "_snapshot_cache", {})
+    plugin_id = "demo_x"
+    key = runtime_overrides.runtime_override_key
+    source = key(plugin_id, root / plugin_id / "plugin.toml", conflicting=True)
+    if initial == "sibling":
+        original = _write_test_plugin(other_root, plugin_id).rename(other_root / "demo-x")
+        sibling = key(plugin_id, original / "plugin.toml", conflicting=True)
+        runtime_overrides.set_runtime_override(plugin_id, False, auto_start=True, preference_source=sibling)
+    elif initial == "scoped":
+        runtime_overrides.set_runtime_override(source, False, auto_start=True)
+
+    package = env.packages / "demo_x.neko-plugin"
+    build_plugin(_write_test_plugin(tmp_path / "src", plugin_id), package)
+    result = await env.service.install(
+        package=str(package), plugins_root=str(root), use_staging=install == "generation",
+    )
+    target = Path(result["installed_plugins"][0]["target_dir"])
+    assert key(plugin_id, target / "plugin.toml", conflicting=True) == source
+    assert not autostart_approvals.is_autostart_approved(plugin_id)
+    assert autostart_approvals.is_autostart_approved(source)
+
+    runtime_overrides.reset_cache_for_testing()
+    assert (await registry_service.PluginRegistryService().refresh_registry())["failed"] == []
+    with registry_service.state.acquire_plugins_read_lock():
+        preferences = {
+            Path(meta["config_path"]).parent: (meta["runtime_enabled"], meta["runtime_auto_start"])
+            for meta in registry_service.state.plugins.values()
+        }
+    expected = {target: (initial != "scoped", False)}
+    if initial == "sibling":
+        expected[original] = (False, True)
+    assert preferences == expected
+    if initial == "new":
+        runtime = host_state_store.get_host_state_store().get_runtime_record(plugin_id)
+        assert runtime.get("preference_source") == source
+
+
+@pytest.mark.asyncio
 async def test_the_mark_lands_before_any_source_recording(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -1448,8 +1498,9 @@ async def test_install_rollback_keeps_remnants_gated(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("initial", ["new", "sibling", "scoped"])
 async def test_install_rollback_releases_an_id_it_left_clean(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, initial: str
 ) -> None:
     """When post-commit RollbackFlip completes cleanly, previous approval state is restored."""
     from plugin.server.application.plugins.code_catalog import PluginCodeCatalog
@@ -1458,10 +1509,18 @@ async def test_install_rollback_releases_an_id_it_left_clean(
         InstallTransactionRequest,
         PluginInstallationTransaction,
     )
-    from plugin.server.infrastructure import autostart_approvals, host_state_store as hss
+    from plugin.server.infrastructure import autostart_approvals, host_state_store as hss, runtime_overrides
 
     env = _setup_real_cli_env(tmp_path, monkeypatch)
     store = hss.get_host_state_store()
+    key = runtime_overrides.runtime_override_key
+    source = key("demo", env.user / "demo" / "plugin.toml", conflicting=True)
+    if initial == "scoped":
+        runtime_overrides.set_runtime_override(source, False, auto_start=True)
+    elif initial == "sibling":
+        sibling = key("demo", tmp_path / "other" / "plugin.toml", conflicting=True)
+        runtime_overrides.set_runtime_override("demo", True, auto_start=True, preference_source=sibling)
+    before = store.snapshot()["plugins"]
     catalog = PluginCodeCatalog(
         user_exec_root=env.user,
         builtin_root=env.builtin,
@@ -1482,7 +1541,13 @@ async def test_install_rollback_releases_an_id_it_left_clean(
         (new_dir / "plugin.toml").write_text('[plugin]\nid = "demo"\n', encoding="utf-8")
         return {}
 
-    async def _fail_post_commit(_new_dir: Path) -> None:
+    autostart_at_commit = []
+
+    async def _fail_post_commit(new_dir: Path) -> None:
+        if initial == "sibling":
+            runtime_overrides.separate_conflicting_preferences("demo", {sibling}, registered_source=None)
+        effective_key = key("demo", new_dir / "plugin.toml", conflicting=False)
+        autostart_at_commit.append(runtime_overrides.get_runtime_auto_start_override(effective_key))
         raise RuntimeError("post-commit validation failed")
 
     with pytest.raises(InstallTransactionError) as exc_info:
@@ -1498,6 +1563,8 @@ async def test_install_rollback_releases_an_id_it_left_clean(
         )
 
     assert exc_info.value.rollback_status == "completed"
+    assert autostart_at_commit == [False]
+    assert store.snapshot()["plugins"] == before
     assert autostart_approvals.is_autostart_approved("demo")
     assert not list((env.user / ".g").glob("*/demo"))
 
