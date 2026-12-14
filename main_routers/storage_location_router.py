@@ -1975,27 +1975,27 @@ async def post_storage_location_exit(request: Request, response: Response):
     if disabled_response is not None:
         return disabled_response
 
-    config_manager = _get_storage_config_manager()
+    # A live storage barrier independently confirms that this instance is
+    # blocked. Exit must still work if root_state becomes unreadable.
     recovery_pending = getattr(request.state, "storage_recovery_pending", False)
-    bootstrap_payload = await asyncio.to_thread(
-        build_storage_location_bootstrap_payload, config_manager, recovery_pending=recovery_pending,
-    )
-    # Only the server's live startup barrier can independently confirm that
-    # this is a blocked instance when the disk cannot be read.
-    if not recovery_pending and (error := _bootstrap_error(response, bootstrap_payload)):
-        return error
-    blocking_reason = str(bootstrap_payload.get("blocking_reason") or "").strip()
-    if (
-        blocking_reason not in STORAGE_STARTUP_BLOCKING_REASONS
-        and not bootstrap_payload.get("maintenance_readonly")
-    ):
-        response.status_code = 409
-        return {
-            "ok": False,
-            "error_code": "storage_exit_not_required",
-            "error": "当前没有需要阻断启动的存储状态。",
-            "blocking_reason": blocking_reason,
-        }
+    if not getattr(request.state, "storage_startup_blocked", recovery_pending):
+        bootstrap_payload = await asyncio.to_thread(
+            build_storage_location_bootstrap_payload, _get_storage_config_manager(),
+        )
+        if error := _bootstrap_error(response, bootstrap_payload):
+            return error
+        blocking_reason = str(bootstrap_payload.get("blocking_reason") or "").strip()
+        if (
+            blocking_reason not in STORAGE_STARTUP_BLOCKING_REASONS
+            and not bootstrap_payload.get("maintenance_readonly")
+        ):
+            response.status_code = 409
+            return {
+                "ok": False,
+                "error_code": "storage_exit_not_required",
+                "error": "当前没有需要阻断启动的存储状态。",
+                "blocking_reason": blocking_reason,
+            }
 
     request_app_shutdown = get_request_app_shutdown()
     if not callable(request_app_shutdown):

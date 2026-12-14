@@ -5850,6 +5850,76 @@ def test_storage_bootstrap_blocks_unavailable_root_state_without_actions(tmp_pat
 
 
 @pytest.mark.unit
+@pytest.mark.parametrize("reason", ["selection_required", "migration_pending", "runtime_initializing"])
+@pytest.mark.parametrize("unreadable", [False, True], ids=["corrupt", "denied"])
+def test_limited_storage_exit_when_root_state_becomes_unavailable(tmp_path, monkeypatch, reason, unreadable):
+    from app import main_server
+
+    manager = _make_real_config_manager(tmp_path)
+    manager.save_root_state(manager.load_root_state())
+    if reason == "migration_pending":
+        create_pending_storage_migration(
+            manager, source_root=manager.app_docs_dir, target_root=tmp_path / "chosen", selection_source="custom",
+        )
+    elif reason == "runtime_initializing":
+        save_storage_policy(manager, selected_root=manager.app_docs_dir, selection_source="current")
+    barrier = storage_location_bootstrap_module.get_storage_startup_blocking_reason(manager)
+    assert (barrier or "runtime_initializing") == reason
+    monkeypatch.setattr(main_server, "_main_runtime_limited_mode_enabled", True)
+    monkeypatch.setattr(main_server, "_main_runtime_limited_mode_reason", reason)
+    monkeypatch.setattr(main_server, "_runtime_startup_init_completed", False)
+
+    shutdown = []
+    client = _build_client(manager, request_app_shutdown=lambda: shutdown.append(True))
+    client.app.middleware("http")(main_server.main_storage_limited_mode_guard)
+    with client:
+        if unreadable:
+            def deny_read():
+                raise PermissionError("root state unavailable")
+            monkeypatch.setattr(manager, "load_root_state_with_raw", deny_read)
+        else:
+            manager.root_state_path.write_bytes(b"{")
+        base = "/api/storage/location"
+        assert client.post(base + "/exit").status_code == 403
+        selection = client.post(base + "/select", json={
+            "selected_root": str(manager.app_docs_dir), "selection_source": "current",
+        })
+        assert selection.status_code == 409
+        assert not shutdown
+        result = client.post(base + "/exit", headers={"X-Neko-Storage-Action": "exit"})
+        if reason == "runtime_initializing":
+            assert result.status_code == 409
+            assert result.json()["error_code"] == selection.json()["error_code"]
+            assert not shutdown
+        else:
+            assert result.status_code == 200, result.json()
+            assert result.json()["result"] == "shutdown_initiated"
+            assert shutdown == [True]
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("marker", ["storage_startup_blocked", "storage_recovery_pending"])
+def test_exit_with_live_storage_barrier_needs_no_disk_blocking_reason(tmp_path, monkeypatch, marker):
+    manager = _make_real_config_manager(tmp_path)
+    shutdown = []
+    client = _build_client(manager, request_app_shutdown=lambda: shutdown.append(True))
+
+    @client.app.middleware("http")
+    async def storage_barrier(request, call_next):
+        setattr(request.state, marker, True)
+        return await call_next(request)
+
+    monkeypatch.setattr(
+        storage_location_router_module, "build_storage_location_bootstrap_payload",
+        lambda *args, **kwargs: {"error_code": "storage_state_unreadable"},
+    )
+    with client:
+        result = client.post("/api/storage/location/exit", headers={"X-Neko-Storage-Action": "exit"})
+        assert result.status_code == 200, result.json()
+        assert shutdown == [True]
+
+
+@pytest.mark.unit
 def test_readable_state_after_limited_boot_still_needs_runtime_release(tmp_path, monkeypatch):
     from app import main_server
     from main_routers.system_router import status as system_status

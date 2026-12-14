@@ -123,7 +123,10 @@ from utils.cloudsave_runtime import (
 )
 from utils.config_manager import get_config_manager, get_reserved  # noqa
 from utils.root_state_lock import root_state_transaction
-from utils.storage_location_bootstrap import get_storage_startup_blocking_reason
+from utils.storage_location_bootstrap import (
+    STORAGE_STARTUP_BLOCKING_REASONS,
+    get_storage_startup_blocking_reason,
+)
 
 # Initialize logging early to persist import-time errors too.
 from utils.logger_config import install_httpx_filter, setup_logging  # noqa: E402
@@ -633,6 +636,10 @@ async def main_storage_limited_mode_guard(request: Request, call_next):
         # A repaired file cannot initialize the runtime. The storage page must
         # still offer confirmation until /select releases the startup barrier.
         request.state.storage_recovery_pending = _main_runtime_limited_mode_reason == "recovery_required"
+        # /exit can rely on any live storage barrier if root_state becomes unreadable.
+        request.state.storage_startup_blocked = (
+            _main_runtime_limited_mode_reason in STORAGE_STARTUP_BLOCKING_REASONS
+        )
         return await call_next(request)
 
     blocking_reason = _main_runtime_limited_mode_reason or "runtime_initializing"
