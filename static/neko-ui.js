@@ -758,16 +758,23 @@
             if ((!menu.isConnected || !anchorInSight()) && typeof opts.onLost === 'function') opts.onLost();
         };
         // 按钮自己变高（多选选中的标签折行）、菜单的内容重建后高度变了，都重新摆；整块被页面拿掉了就自己收干净，不留监听
+        let placeFrame = null;
         const watcher = typeof ResizeObserver !== 'function' ? null : new ResizeObserver(() => {
-            if (menu.isConnected && anchor.isConnected) { place(); return; }
-            stop();
-            if (typeof opts.onLost === 'function') opts.onLost();
+            if (placeFrame !== null) return;
+            // place 会修改被观察的菜单尺寸，等下一帧再写，避免在同一轮尺寸通知里重新触发观察器。
+            placeFrame = requestAnimationFrame(() => {
+                placeFrame = null;
+                if (menu.isConnected && anchor.isConnected) { place(); return; }
+                stop();
+                if (typeof opts.onLost === 'function') opts.onLost();
+            });
         });
         let stopped = false;
         const stop = () => {
             if (stopped) return;
             stopped = true;
             if (watcher) watcher.disconnect();
+            if (placeFrame !== null) cancelAnimationFrame(placeFrame);
             window.removeEventListener('scroll', onMove, true);
             window.removeEventListener('resize', onMove);
             if (menu.isConnected && menu.matches(':popover-open')) menu.hidePopover();
