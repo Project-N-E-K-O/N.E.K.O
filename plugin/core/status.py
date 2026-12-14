@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 from dataclasses import dataclass, field
+import os
 import threading
 import weakref
 from typing import Any, Dict, Optional
@@ -21,6 +22,18 @@ _ACTIVE_STATUS_MANAGERS_LOCK = threading.Lock()
 # happens strictly under ``_ACTIVE_STATUS_MANAGERS_LOCK`` (no hidden GC callback
 # mutating the dict during iteration).
 _ACTIVE_STATUS_MANAGERS: "dict[int, weakref.ref[PluginStatusManager]]" = {}
+
+
+def _reset_active_status_managers_after_fork() -> None:
+    """Reinitialize module-level status manager registry state in a forked child."""
+    global _ACTIVE_STATUS_MANAGERS_LOCK, _ACTIVE_STATUS_MANAGERS
+    # Reinitialize lock and map without acquiring a potentially held parent lock.
+    _ACTIVE_STATUS_MANAGERS_LOCK = threading.Lock()
+    _ACTIVE_STATUS_MANAGERS = {}
+
+
+if hasattr(os, "register_at_fork"):
+    os.register_at_fork(after_in_child=_reset_active_status_managers_after_fork)
 
 
 def _register_active_status_manager(manager: "PluginStatusManager") -> None:
@@ -285,6 +298,7 @@ class PluginStatusManager:
                     continue
                 
                 has_more = False
+                saw_comm_manager = False
                 all_push_capable = True
                 # Iterate all plugins, consuming status messages.
                 for plugin_id, host in plugin_hosts.items():
@@ -293,6 +307,7 @@ class PluginStatusManager:
                         comm_manager = getattr(host, "comm_manager", None)
                         if not comm_manager:
                             continue
+                        saw_comm_manager = True
                         if getattr(comm_manager, "_notifies_status_manager", False) is not True:
                             all_push_capable = False
                         
@@ -318,6 +333,10 @@ class PluginStatusManager:
                 if has_more:
                     # A full batch means more is probably queued: keep draining.
                     await asyncio.sleep(0)
+                elif not saw_comm_manager:
+                    # Registered hosts may not have attached comm_manager yet; keep a 1s
+                    # timed fallback so later attachment without a wake signal still recovers.
+                    await self._wait_status_event(status_event, 1.0)
                 elif all_push_capable:
                     await self._wait_status_event(status_event, None)
                 else:
