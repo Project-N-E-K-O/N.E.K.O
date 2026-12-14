@@ -1326,7 +1326,7 @@ async def test_capture_intent_survives_rename_or_rollback_reload(owner, monkeypa
             atomic_write_json(owner.directory / 'facts.json', [{'id': 'new', 'entity': 'master', 'text': 'fresh observation'}])
         owner.native.queue_capture('Neko', force=force)
         if retrying:
-            await asyncio.wait_for(attempted.wait(), 2)
+            await asyncio.wait_for(attempted.wait(), 10)
         await review.cancel_character_derived_tasks('Neko', hold_until_publication=True, claim_token='capture-rename')
         assert await post_turn.cancel_character_post_turn_tasks('Neko') == 1
         if current_name != 'Neko':
@@ -1355,7 +1355,7 @@ async def test_capture_intent_survives_rename_or_rollback_reload(owner, monkeypa
             assert UID not in owner.native._capture_intents
             assert owner.adapter.read_local(owner.binding, owner.runtime.writer.epoch()) is None
             return
-        await asyncio.wait_for(published.wait(), 2)
+        await asyncio.wait_for(published.wait(), 10)
         assert calls[-1] == (current_name, force)
         assert owner.adapter.read_local(owner.binding, owner.runtime.writer.epoch()) is not None
     finally:

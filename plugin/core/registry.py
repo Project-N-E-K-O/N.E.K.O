@@ -64,6 +64,7 @@ from plugin.server.infrastructure.runtime_overrides import (
     runtime_override_key,
 )
 from plugin.core.state import state
+from plugin.core.status import notify_plugin_status_available
 from plugin.core.entry_points import normalize_plugin_entry_point
 from plugin._types.models import PluginMeta, PluginAuthor, PluginDependency
 from plugin._types.plugin_types import (
@@ -998,6 +999,42 @@ def _remove_scanned_metadata(pid: str) -> None:
         state.invalidate_snapshot_cache("handlers")
 
 
+def _extract_plugin_toolbar_config(pdata: dict) -> Optional[Dict[str, Any]]:
+    """Normalize optional ``[plugin.toolbar]`` recommendations without failing plugin load."""
+    raw = pdata.get("toolbar")
+    if not isinstance(raw, Mapping):
+        return None
+    try:
+        from plugin.config.schema import PluginToolbarSchema
+
+        validated = PluginToolbarSchema.model_validate(dict(raw))
+        dumped = validated.model_dump(exclude_none=True)
+        return dumped or None
+    except Exception:
+        return None
+
+
+def _normalize_quick_action_config(raw: Any) -> Optional[Dict[str, Any]]:
+    """Serialize ``QuickActionConfig`` dataclasses or dicts to a bounded wire mapping."""
+    if raw is None:
+        return None
+    if isinstance(raw, Mapping):
+        icon_raw = raw.get("icon")
+        priority_raw = raw.get("priority", 0)
+    else:
+        icon_raw = getattr(raw, "icon", None)
+        priority_raw = getattr(raw, "priority", 0)
+    icon = icon_raw.strip() if isinstance(icon_raw, str) and icon_raw.strip() else None
+    try:
+        priority = int(priority_raw) if not isinstance(priority_raw, bool) else 0
+    except (TypeError, ValueError, OverflowError):
+        priority = 0
+    result: Dict[str, Any] = {"priority": priority}
+    if icon is not None:
+        result["icon"] = icon
+    return result
+
+
 def _build_plugin_meta(
     pid: str,
     pdata: dict,
@@ -1061,6 +1098,9 @@ def _build_plugin_meta(
     )
     if plugin_ui is not None:
         setattr(meta, "plugin_ui", plugin_ui)
+    toolbar_config = _extract_plugin_toolbar_config(pdata)
+    if toolbar_config is not None:
+        setattr(meta, "toolbar", toolbar_config)
     if service_config is not None:
         setattr(meta, "service", service_config)
     i18n_config = pdata.get("i18n")
@@ -1154,6 +1194,11 @@ def _entry_preview(pid: str, eid: str, event_meta: Any) -> Dict[str, Any]:
     meta_dict = getattr(event_meta, "metadata", None)
     if isinstance(meta_dict, dict) and "llm_result_fields" in meta_dict:
         preview["llm_result_fields"] = meta_dict["llm_result_fields"]
+    if bool(getattr(event_meta, "quick_action", False)):
+        preview["quick_action"] = True
+        qa_cfg = _normalize_quick_action_config(getattr(event_meta, "quick_action_config", None))
+        if qa_cfg is not None:
+            preview["quick_action_config"] = qa_cfg
     for name, value in unhandled_entry_contract_fields(event_meta, ENTRY_PROJECTION_SHAPED_FIELDS).items():
         preview[name] = _entry_mapping(value) if name in ENTRY_CONTRACT_MAPPING_FIELDS else value
     return preview
@@ -1831,10 +1876,12 @@ def _migrate_plugin_id(
     )
     
     # Update plugin_hosts.
+    notify_after_lock = False
     with state.acquire_plugin_hosts_write_lock():
         if old_pid in state.plugin_hosts:
             existing_host = state.plugin_hosts.pop(old_pid)
             state.plugin_hosts[new_pid] = existing_host
+            notify_after_lock = True
             if hasattr(existing_host, 'plugin_id'):
                 existing_host.plugin_id = new_pid
             logger.info("Plugin host moved from '{}' to '{}' in plugin_hosts", old_pid, new_pid)
@@ -1842,11 +1889,14 @@ def _migrate_plugin_id(
             # old_pid not in plugin_hosts; register the passed-in host under new_pid
             if host is not None:
                 state.plugin_hosts[new_pid] = host
+                notify_after_lock = True
                 if hasattr(host, 'plugin_id'):
                     host.plugin_id = new_pid
                 logger.warning("Plugin host for '{}' not found during migration; registered passed-in host under '{}'", old_pid, new_pid)
             else:
                 logger.warning("Plugin host for '{}' not found during migration and passed-in host is None; skipping host registration for '{}'", old_pid, new_pid)
+    if notify_after_lock:
+        notify_plugin_status_available()
     
     # Migrate downlink sender
     with state._plugin_downlink_senders_lock:
@@ -2126,6 +2176,7 @@ def _load_adapter_plugin(
         with state.acquire_plugin_hosts_write_lock():
             state.plugin_hosts[pid] = host
         state.invalidate_snapshot_cache("hosts")
+        notify_plugin_status_available()
         
     except (OSError, RuntimeError) as e:
         logger.error("Failed to start adapter process for {}: {}", pid, e, exc_info=True)
@@ -2544,6 +2595,7 @@ def load_plugins_from_roots(
                     logger.debug("Updated host plugin_id to '{}'", pid)
                 
                 skip_register = False
+                notify_after_lock = False
                 with state.acquire_plugin_hosts_write_lock():
                     # Check existing entries to prevent duplicate registration.
                     if pid in state.plugin_hosts:
@@ -2563,6 +2615,7 @@ def load_plugins_from_roots(
                     if not skip_register:
                         # Register hosts.
                         state.plugin_hosts[pid] = host
+                        notify_after_lock = True
                         # Immediately verify registration succeeded.
                         registered_keys = list(state.plugin_hosts.keys())
                         logger.info(
@@ -2579,8 +2632,11 @@ def load_plugins_from_roots(
                             )
                             # Reregister hosts possibly cleared accidentally.
                             state.plugin_hosts[pid] = host
+                            notify_after_lock = True
                             logger.debug("Plugin {}: re-registered in plugin_hosts", pid)
 
+                if notify_after_lock:
+                    notify_plugin_status_available()
                 if skip_register:
                     _shutdown_host_safely(host, logger, pid)
                     continue

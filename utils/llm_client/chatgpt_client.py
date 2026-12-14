@@ -14,6 +14,8 @@ from utils.http.url import same_endpoint
 from .messages import LLMResponse, LLMStreamChunk
 from .openai_client import ChatOpenAI
 
+_orphan_close_tasks: set[asyncio.Future[Any]] = set()
+
 
 class ChatGPTResponseError(RuntimeError):
     """A terminal plan/inference failure; not eligible for automatic chat retries."""
@@ -470,6 +472,8 @@ async def acreate_chatgpt_client(**kwargs) -> ChatChatGPT:
     except asyncio.CancelledError:
         def close_orphan(task):
             if not task.cancelled() and task.exception() is None:
-                asyncio.ensure_future(task.result().aclose())
+                close_task = asyncio.ensure_future(task.result().aclose())
+                _orphan_close_tasks.add(close_task)
+                close_task.add_done_callback(_orphan_close_tasks.discard)
         construction.add_done_callback(close_orphan)
         raise

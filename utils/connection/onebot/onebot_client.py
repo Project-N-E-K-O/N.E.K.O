@@ -155,6 +155,7 @@ class OneBotClient(NapCatActionsMixin, ConnectionBase):
         # Forward mode's single outbound socket (None in reverse mode)
         self._ws: Optional[websockets.WebSocketClientProtocol] = None
         self._receive_task: Optional[asyncio.Task] = None
+        self._background_tasks: set[asyncio.Task[Any]] = set()
         #: Forward-mode dial/reconnect parameters
         self._dial_timeout: float = 10.0
         self._reconnect_initial_backoff: float = 1.0
@@ -620,7 +621,9 @@ class OneBotClient(NapCatActionsMixin, ConnectionBase):
         self._emit_log("INFO", "OneBot(正向) 已连接")
         # Asynchronously fetch login info on first connect (does not block the receive loop)
         if not self._self_id:
-            asyncio.create_task(self._fetch_login_info_async())
+            login_task = asyncio.create_task(self._fetch_login_info_async())
+            self._background_tasks.add(login_task)
+            login_task.add_done_callback(self._background_tasks.discard)
         return True
 
     async def _forward_receive_loop(self):
@@ -721,8 +724,9 @@ class OneBotClient(NapCatActionsMixin, ConnectionBase):
 
         # Asynchronously fetch login info on first connect (does not block the message loop)
         if not self._self_id:
-            import asyncio
-            asyncio.create_task(self._fetch_login_info_async())
+            login_task = asyncio.create_task(self._fetch_login_info_async())
+            self._background_tasks.add(login_task)
+            login_task.add_done_callback(self._background_tasks.discard)
 
         try:
             async for raw_message in websocket:

@@ -1644,8 +1644,9 @@ Live2DManager.prototype._playExpressionNow = async function(emotion, specifiedEx
 
     // 将 basename（如 expression7.exp3.json）归一化回 FileReferences 中的真实路径（如 expressions/expression7.exp3.json）
     const resolvedRef = (typeof this.resolveExpressionReferenceByFile === 'function')
-        ? this.resolveExpressionReferenceByFile(choiceFile)
+        ? this.resolveExpressionReferenceByFile(choiceFile, emotion, options.expressionName)
         : null;
+    if (this._workshopExpressionIndex && !resolvedRef) return false;
     const resolvedExpressionName = resolvedRef && resolvedRef.name ? resolvedRef.name : null;
     const canonicalChoiceFile = resolvedRef && resolvedRef.file ? resolvedRef.file : choiceFile;
     
@@ -1660,7 +1661,8 @@ Live2DManager.prototype._playExpressionNow = async function(emotion, specifiedEx
 
         pushCandidate(canonicalChoiceFile);
 
-        const baseName = String(canonicalChoiceFile).replace(/\\/g, '/').split('/').pop() || '';
+        // The Workshop index already resolves unique legacy basenames to their verified files.
+        const baseName = !this._workshopExpressionIndex && String(canonicalChoiceFile).replace(/\\/g, '/').split('/').pop() || '';
         if (this.fileReferences && Array.isArray(this.fileReferences.Expressions) && baseName) {
             for (const expr of this.fileReferences.Expressions) {
                 if (!expr || typeof expr !== 'object' || !expr.File) continue;
@@ -1713,7 +1715,7 @@ Live2DManager.prototype._playExpressionNow = async function(emotion, specifiedEx
         );
         
         // 方法1: 尝试使用原生expression API
-        if (this.currentModel.expression) {
+        if (this.currentModel.expression && (!this._workshopExpressionIndex || resolvedExpressionName)) {
             try {
                 const expressionName = resolvedExpressionName || ((typeof this.resolveExpressionNameByFile === 'function')
                     ? this.resolveExpressionNameByFile(canonicalChoiceFile)
@@ -2410,7 +2412,7 @@ Live2DManager.prototype.syncEmotionMappingWithServer = async function(options = 
     const { replacePersistentOnly = true } = options;
     try {
         if (!this.modelName) return;
-        const resp = await fetch(`/api/live2d/emotion_mapping/${encodeURIComponent(this.modelName)}`);
+        const resp = await fetch(Live2DManager.emotionMappingUrl(this.modelName, this._lastLoadedModelPath));
         if (!resp.ok) return;
         const data = await resp.json();
         if (!data || !data.success || !data.config) return;
@@ -2433,21 +2435,17 @@ Live2DManager.prototype.syncEmotionMappingWithServer = async function(options = 
 
 // ========== 常驻表情：实现 ==========
 Live2DManager.prototype.collectPersistentExpressionFiles = function() {
-    // 1) EmotionMapping.expressions.常驻
-    const filesFromMapping = (this.emotionMapping && this.emotionMapping.expressions && this.emotionMapping.expressions['常驻']) || [];
+    const mapped = this.emotionMapping?.expressions?.['常驻'];
+    // 显式空数组表示已清空常驻表情，预览模型仍可能保留此前加载的别名。
+    if (typeof mapped === 'string') return mapped ? [mapped] : [];
+    if (mapped !== undefined) return Array.isArray(mapped) ? [...new Set(mapped)] : [];
 
-    // 2) 兼容：从 FileReferences.Expressions 里按前缀 "常驻_" 推导
-    let filesFromRefs = [];
-    if ((!filesFromMapping || filesFromMapping.length === 0) && this.fileReferences && Array.isArray(this.fileReferences.Expressions)) {
-        filesFromRefs = this.fileReferences.Expressions
-            .filter(e => (e.Name || '').startsWith('常驻_'))
-            .map(e => e.File)
-            .filter(Boolean);
-    }
-
-    const all = [...filesFromMapping, ...filesFromRefs];
-    // 去重
-    return Array.from(new Set(all));
+    // 旧模型未配置常驻分组时，从作者声明的名称推导。
+    const refs = this.fileReferences?.Expressions;
+    if (!Array.isArray(refs)) return [];
+    const files = refs.filter(ref => typeof ref?.Name === 'string' && ref.Name.startsWith('常驻_'))
+        .map(ref => ref.File).filter(Boolean);
+    return [...new Set(files)];
 };
 
 Live2DManager.prototype.setupPersistentExpressions = async function() {
@@ -2469,7 +2467,9 @@ Live2DManager.prototype.setupPersistentExpressions = async function() {
 
         for (const file of files) {
             try {
-                const url = this.resolveAssetPath(file);
+                const ref = this._workshopExpressionIndex?.lookup(file, '常驻');
+                if (this._workshopExpressionIndex && !ref) continue;
+                const url = this.resolveAssetPath(ref?.file || file);
                 const resp = await fetch(url);
                 if (!isCurrent()) return false;
                 if (!resp.ok) continue;
@@ -2477,7 +2477,8 @@ Live2DManager.prototype.setupPersistentExpressions = async function() {
                 if (!isCurrent()) return false;
                 const params = Array.isArray(data.Parameters) ? data.Parameters : [];
                 const base = String(file).split('/').pop() || '';
-                const name = base.replace('.exp3.json', '');
+                // Use the mapping reference as the Workshop key so equal basenames remain independent.
+                const name = ref ? file : base.replace('.exp3.json', '');
                 // 只有包含参数的表达才加入播放队列
                 if (params.length > 0) {
                     names.push(name);
@@ -2616,7 +2617,9 @@ Live2DManager.prototype.applyPersistentExpressionsNative = async function(skipBa
     try { for (const name of names || []) {
         if (!isCurrent()) return false;
         try {
-            const maybe = typeof model.expression === 'function' ? await live2dPlayNativeExpression(model, name, isCurrent, operation) : false;
+            const nativeName = this._workshopExpressionIndex ? this._workshopExpressionIndex.lookup(name, '常驻')?.name : name;
+            const maybe = nativeName && typeof model.expression === 'function'
+                && await live2dPlayNativeExpression(model, nativeName, isCurrent, operation);
             if (!isCurrent()) return false;
             if (!maybe) applyFallback(paramsByName && paramsByName[name]);
         } catch (e) {

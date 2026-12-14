@@ -137,13 +137,19 @@
         familiars: true, activity: true, rules: true, notes: true, reviews: true, preferences: true
     };
 
+    var SAFE_POWER_PLUGIN_ID_RE = /^(?!\.+$)(?!_)[A-Za-z0-9._-]{1,128}$/;
+
     function normalizePowerDetailRef(raw) {
         if (!raw || typeof raw !== 'object') return null;
-        var page = raw.page === 'commission' || raw.page === 'familiar' ? raw.page : '';
+        var page = raw.page === 'commission' || raw.page === 'familiar' || raw.page === 'plugin' ? raw.page : '';
         if (!page) return null;
         var out = { page: page };
         if (typeof raw.commission === 'string' && raw.commission.trim()) out.commission = raw.commission.trim();
         if (typeof raw.familiar === 'string' && raw.familiar.trim()) out.familiar = raw.familiar.trim();
+        if (typeof raw.plugin === 'string' && SAFE_POWER_PLUGIN_ID_RE.test(raw.plugin.trim())) {
+            out.plugin = raw.plugin.trim();
+        }
+        if (page === 'plugin' && !out.plugin) return null;
         if (typeof raw.project === 'string' && raw.project.trim()) out.project = raw.project.trim();
         if (typeof raw.tab === 'string' && POWER_DETAIL_TABS[raw.tab]) out.tab = raw.tab;
         return out;

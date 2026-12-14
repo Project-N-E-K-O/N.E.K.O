@@ -492,9 +492,11 @@ async def plugin_ui_sse_events(plugin_id: str):
             yield "data: " + json.dumps({"type": "hello", "lanes": 12}, ensure_ascii=False) + "\n\n"
             while True:
                 try:
-                    payload = await asyncio.wait_for(queue_obj.get(), timeout=15.0)
+                    # Use asyncio.timeout rather than wait_for so Python 3.11 never swallows cancellation.
+                    async with asyncio.timeout(15.0):
+                        payload = await queue_obj.get()
                     yield payload
-                except asyncio.TimeoutError:
+                except TimeoutError:
                     yield ": keepalive\n\n"
         finally:
             await _sse_clients_lock.acquire()

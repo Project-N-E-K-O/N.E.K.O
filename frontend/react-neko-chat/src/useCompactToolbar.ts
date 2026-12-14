@@ -10,8 +10,11 @@ import {
   COMPACT_TOOLBAR_STORAGE_KEY,
   COMPACT_TOOLBAR_TOOL_IDS,
   getInitialCompactToolbarIds,
+  isCompactPluginItemId,
   isCompactToolbarToolId,
+  makeCompactPluginItemId,
   mergeHiddenCompactToolbarIds,
+  parseCompactPluginId,
   persistCompactToolbarIds,
   readStoredCompactToolbarIds,
   sortCompactToolbarCandidates,
@@ -21,6 +24,7 @@ import {
 
 type CompactToolbarOptions = {
   catalog: LocalAvatarToolCatalog;
+  pluginIds?: ReadonlyArray<string>;
   translateEnabled: boolean;
   activeToolId: AvatarToolId | null;
   clearActiveTool(): void;
@@ -29,8 +33,11 @@ type CompactToolbarOptions = {
   visibleLimit: number;
 };
 
+const EMPTY_PLUGIN_IDS: ReadonlyArray<string> = [];
+
 export function useCompactToolbar({
   catalog,
+  pluginIds = EMPTY_PLUGIN_IDS,
   translateEnabled,
   activeToolId,
   clearActiveTool,
@@ -50,13 +57,20 @@ export function useCompactToolbar({
   }, [initial, stored, translateEnabled, translateSeen]);
 
   const { registry } = catalog;
-  const isAvailable = useCallback((id: CompactToolbarItemId) => (
-    isCompactToolbarToolId(id) || registry.has(id)
-  ), [registry]);
+  const availablePluginSet = useMemo(() => new Set(pluginIds), [pluginIds]);
+  const isAvailable = useCallback((id: CompactToolbarItemId) => {
+    if (isCompactToolbarToolId(id)) return true;
+    if (isCompactPluginItemId(id)) {
+      const pluginId = parseCompactPluginId(id);
+      return pluginId !== null && availablePluginSet.has(pluginId);
+    }
+    return registry.has(id);
+  }, [availablePluginSet, registry]);
   const ownIds = useMemo(
     () => ids.filter(isAvailable).slice(0, COMPACT_TOOLBAR_MAX_ITEMS),
     [ids, isAvailable],
   );
+  const hasPinnedPlugins = useMemo(() => ids.some(isCompactPluginItemId), [ids]);
 
   const [guide, setGuide] = useState<CompactToolbarGuide | null>(null);
   const visibleIds = useMemo(
@@ -66,7 +80,8 @@ export function useCompactToolbar({
   const candidateIds = useMemo(() => sortCompactToolbarCandidates([
     ...COMPACT_TOOLBAR_TOOL_IDS,
     ...registry.items.map(item => item.id),
-  ].filter(id => !ownIds.includes(id))), [ownIds, registry]);
+    ...pluginIds.map(makeCompactPluginItemId),
+  ].filter(id => !ownIds.includes(id))), [ownIds, pluginIds, registry]);
 
   const change = useCallback((nextVisible: ReadonlyArray<CompactToolbarItemId>) => {
     const next = mergeHiddenCompactToolbarIds(nextVisible, ids, ownIds);
@@ -138,6 +153,7 @@ export function useCompactToolbar({
   return {
     ids: visibleIds,
     candidateIds,
+    hasPinnedPlugins,
     guideActive: guide !== null,
     setGuide,
     change,

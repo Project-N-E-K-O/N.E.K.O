@@ -6307,8 +6307,11 @@ body.electron-chat-window.subtitle-web-host .compact-chat-surface-shell {
 
 .compact-tool-pop {
   --nk-rise-shift: 8px;
+  display: flex;
+  flex-direction: column;
   box-sizing: border-box;
   max-width: var(--hang-pop-max-w, 340px);
+  max-height: var(--hang-pop-max-h, 460px);
   padding: var(--nk-s-3);
   border: var(--nk-stroke) solid var(--nk-line-strong);
   border-radius: var(--nk-r-card);
@@ -6317,6 +6320,15 @@ body.electron-chat-window.subtitle-web-host .compact-chat-surface-shell {
   animation-duration: var(--nk-t-base), var(--nk-t-slow);
   animation-timing-function: var(--nk-ease);
   animation-fill-mode: both;
+}
+
+.compact-tool-pop-body {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  overflow: hidden auto;
+  overscroll-behavior: contain;
+  scrollbar-width: none;
 }
 
 .compact-tool-pop-wrap[data-side="below"] .compact-tool-pop {
@@ -6480,10 +6492,582 @@ body.electron-chat-window.subtitle-web-host .compact-chat-surface-shell {
   outline-offset: 2px;
 }
 
+/* ── 紧凑工具栏插件贴纸（与插件管理 PluginCardMotif 共用 30 款目录，纯变量双态切换） ── */
+.compact-chat-surface-shell > .compact-tool-hang .compact-tool-custom-art {
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 24px;
+  fill: initial;
+  stroke: none;
+  stroke-width: 0;
+}
+
+.compact-chat-surface-shell > .compact-tool-hang .compact-tool-tray-orb .compact-tool-custom-art {
+  width: 24px;
+  height: 21px;
+}
+
+.compact-plugin-motif {
+  --motif-day-mix: clamp(0, calc(var(--nk-refract-opacity, 0) / 0.78), 1);
+  --motif-primary: color-mix(in srgb, var(--nk-lit-a) 84%, var(--nk-primary-ink-base) 16%);
+  --motif-secondary: color-mix(in srgb, var(--nk-pink) 76%, var(--nk-lit-b) 24%);
+  --motif-blush: var(--nk-pink);
+  --motif-line: color-mix(in srgb, var(--nk-ink) 76%, var(--nk-line-strong) 24%);
+  --motif-accent: var(--nk-primary);
+
+  position: relative;
+  display: block;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+  user-select: none;
+}
+
+.compact-plugin-motif__svg {
+  position: absolute;
+  inset: 0;
+  display: block;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+  transition: opacity var(--nk-t-base) var(--nk-ease);
+}
+
+.compact-plugin-motif__layer--day {
+  opacity: var(--motif-day-mix);
+}
+
+.compact-plugin-motif__layer--night {
+  opacity: calc(1 - var(--motif-day-mix));
+}
+
+.compact-plugin-motif .pc-p { fill: var(--motif-primary); }
+.compact-plugin-motif .pc-pt { fill: none; stroke: var(--motif-primary); stroke-linecap: round; stroke-linejoin: round; }
+.compact-plugin-motif .pc-s { fill: var(--motif-secondary); }
+.compact-plugin-motif .pc-st { fill: none; stroke: var(--motif-secondary); stroke-linecap: round; stroke-linejoin: round; }
+.compact-plugin-motif .pc-b { fill: var(--motif-blush); }
+.compact-plugin-motif .pc-bt { fill: none; stroke: var(--motif-blush); stroke-linecap: round; stroke-linejoin: round; }
+.compact-plugin-motif .pc-soft { opacity: .76; }
+
+.compact-plugin-motif .m-l,
+.compact-plugin-motif .m-a,
+.compact-plugin-motif .m-f,
+.compact-plugin-motif .m-bs {
+  fill: none;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  vector-effect: non-scaling-stroke;
+}
+
+.compact-plugin-motif .m-l { stroke: var(--motif-line); stroke-width: 1.45px; }
+.compact-plugin-motif .m-a { stroke: var(--motif-accent); stroke-width: 1.4px; }
+.compact-plugin-motif .m-f { stroke: var(--motif-line); stroke-width: 1.1px; opacity: .86; }
+.compact-plugin-motif .m-bs { stroke: var(--nk-pink); stroke-width: 1.3px; opacity: .92; }
+.compact-plugin-motif .m-e { fill: var(--motif-line); opacity: .92; }
+.compact-plugin-motif .m-b { fill: var(--nk-pink); opacity: .92; }
+.compact-plugin-motif .m-s { fill: var(--motif-accent); opacity: .9; }
+.compact-plugin-motif .m-sb { fill: var(--nk-primary); opacity: .96; }
+.compact-plugin-motif .m-d { fill: var(--motif-accent); opacity: .85; }
+
+/* 插件圆钮忙碌与注意角标、整理态点击模式小齿轮（纯静态样式，不挂常驻循环动效） */
+.compact-tool-orb.is-busy .compact-tool-orb-face {
+  border-style: dashed;
+  border-color: var(--nk-primary);
+  opacity: .8;
+}
+
+.compact-tool-orb-attention {
+  position: absolute;
+  right: 1px;
+  top: 1px;
+  z-index: 3;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--nk-warn);
+  box-shadow: 0 0 0 2px var(--nk-surface-solid);
+  pointer-events: none;
+}
+
+.compact-tool-hang .compact-tool-orb-gear {
+  position: absolute;
+  left: 28.5px;
+  bottom: -2.5px;
+  z-index: 3;
+  display: grid;
+  place-items: center;
+  box-sizing: border-box;
+  width: 16px;
+  height: 16px;
+  margin: 0;
+  padding: 0;
+  border: 1px solid var(--nk-primary);
+  border-radius: 50%;
+  background: var(--nk-surface-solid);
+  color: var(--nk-primary-ink-base);
+  cursor: pointer;
+  opacity: 0;
+  scale: .4;
+  transition:
+    opacity var(--nk-t-fast) var(--nk-ease),
+    scale var(--nk-t-fast) var(--nk-ease),
+    background-color var(--nk-t-fast) var(--nk-ease),
+    color var(--nk-t-fast) var(--nk-ease),
+    border-color var(--nk-t-fast) var(--nk-ease);
+}
+
+.compact-tool-orb-gear::before {
+  content: "";
+  position: absolute;
+  inset: -5px;
+  border-radius: 50%;
+}
+
+.compact-chat-surface-shell > .compact-tool-hang .compact-tool-orb-gear > svg {
+  width: 10px;
+  height: 10px;
+  stroke-width: 2.1;
+  filter: none;
+}
+
+.compact-tool-hang[data-hang-phase="open"] .compact-tool-hangers .compact-tool-hanger:is(:hover, :has(.compact-tool-orb:focus-visible), :has(.compact-tool-orb-gear:focus-visible)):not(.is-dragging) .compact-tool-orb-gear {
+  opacity: 1;
+  scale: 1;
+  pointer-events: auto !important;
+}
+
+.compact-tool-hang .compact-tool-orb-gear:hover {
+  border-color: transparent;
+  background: var(--nk-lit);
+  color: var(--nk-on-lit);
+}
+
+.compact-tool-hang .compact-tool-orb-gear:focus-visible {
+  outline: 2px solid var(--nk-primary-ink-base);
+  outline-offset: 2px;
+}
+
+/* 候选面板搜索框与分组小标题 */
+.compact-tool-tray-search {
+  flex: none;
+  min-height: 32px;
+  margin: var(--nk-s-2) 0 var(--nk-s-1);
+  padding: 0 10px;
+  gap: var(--nk-s-2);
+}
+
+.compact-tool-tray-search-icon {
+  flex: none;
+  width: 14px;
+  height: 14px;
+  color: var(--nk-ink-2);
+}
+
+:root:root .compact-tool-tray .compact-tool-tray-search input,
+:root:root .compact-tool-tray .compact-tool-tray-search input:hover,
+:root:root .compact-tool-tray .compact-tool-tray-search input:focus,
+:root:root .compact-tool-tray .compact-tool-tray-search input:focus-visible {
+  width: 100%;
+  min-width: 0;
+  height: 30px;
+  padding: 0;
+  border: 0 !important;
+  border-radius: 0 !important;
+  background: none !important;
+  color: var(--nk-ink);
+  font: var(--nk-type-note);
+  letter-spacing: var(--nk-type-note-track);
+  outline: 0 !important;
+  box-shadow: none !important;
+}
+
+.compact-tool-tray-search-clear {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--nk-ink-2);
+  cursor: pointer;
+}
+
+.compact-tool-tray-search-clear:hover {
+  background: var(--nk-primary-soft);
+  color: var(--nk-primary-ink-base);
+}
+
+.compact-tool-tray-search-clear > svg {
+  width: 12px;
+  height: 12px;
+}
+
+.compact-tool-tray-section-note {
+  margin-top: var(--nk-s-2);
+  padding-top: var(--nk-s-2);
+  border-top: 1px solid var(--nk-line);
+}
+
+.compact-tool-tray-no-match {
+  padding: var(--nk-s-3) var(--nk-s-1);
+  text-align: center;
+}
+
+/* ── 插件小面板（快捷面板 / 点击方式设置原地切换，零跳变） ── */
+.compact-tool-pop--plugin {
+  width: min(328px, var(--hang-pop-max-w, 328px));
+}
+
+.compact-plugin-pop-head-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+}
+
+.compact-plugin-mode-chip {
+  padding: 1px 8px;
+  border: 1px solid var(--nk-line);
+  border-radius: var(--nk-r-pill);
+  background: var(--nk-card);
+  color: var(--nk-ink-2);
+  font: var(--nk-type-note);
+  white-space: nowrap;
+}
+
+.compact-plugin-mode-chip.is-user {
+  border-color: var(--nk-primary);
+  background: var(--nk-primary-soft);
+  color: var(--nk-primary-ink-base);
+}
+
+.compact-plugin-pop-icon-btn {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  margin: 0;
+  padding: 0;
+  border: 1px solid var(--nk-line);
+  border-radius: 50%;
+  background: var(--nk-card);
+  color: var(--nk-ink-2);
+  cursor: pointer;
+  transition:
+    border-color var(--nk-t-fast) var(--nk-ease),
+    background-color var(--nk-t-fast) var(--nk-ease),
+    color var(--nk-t-fast) var(--nk-ease);
+}
+
+.compact-plugin-pop-icon-btn:hover {
+  border-color: var(--nk-line-strong);
+  background: var(--nk-primary-soft);
+  color: var(--nk-primary-ink-base);
+}
+
+.compact-plugin-pop-icon-btn:focus-visible {
+  outline: 2px solid var(--nk-primary-ink-base);
+  outline-offset: 2px;
+}
+
+.compact-plugin-pop-icon-btn > svg {
+  width: 14px;
+  height: 14px;
+}
+
+.compact-plugin-qa-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 4px;
+  max-height: 204px;
+  overflow: hidden auto;
+  overscroll-behavior: contain;
+  scrollbar-width: none;
+}
+
+.compact-plugin-qa-grid[data-cols="2"] {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+.compact-plugin-qa-cell.is-busy {
+  background: var(--nk-primary-soft);
+  color: var(--nk-primary-ink-base);
+  opacity: .78;
+  cursor: progress;
+}
+
+.compact-plugin-pop-empty {
+  padding: var(--nk-s-2) var(--nk-s-1);
+  color: var(--nk-ink-2);
+  font: var(--nk-type-note);
+  letter-spacing: var(--nk-type-note-track);
+  line-height: 1.5;
+}
+
+.compact-plugin-pop-feedback {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--nk-s-2);
+  margin-top: var(--nk-s-2);
+  padding: 7px 10px;
+  border: 1px solid var(--nk-line);
+  border-radius: var(--nk-r-row);
+  background: var(--nk-card);
+  color: var(--nk-ink);
+  font: var(--nk-type-note);
+  line-height: 1.45;
+}
+
+.compact-plugin-pop-feedback.is-ok {
+  border-color: color-mix(in srgb, var(--nk-ok) 28%, var(--nk-line));
+  background: var(--nk-ok-soft);
+  color: var(--nk-ink);
+}
+
+.compact-plugin-pop-feedback.is-pending {
+  border-color: color-mix(in srgb, var(--nk-primary) 50%, var(--nk-line));
+  background: var(--nk-primary-soft);
+}
+
+.compact-plugin-pop-feedback.is-warn {
+  border-color: color-mix(in srgb, var(--nk-warn) 55%, var(--nk-line));
+  background: var(--nk-warn-soft);
+}
+
+.compact-plugin-pop-feedback.is-error {
+  border-color: color-mix(in srgb, var(--nk-danger) 55%, var(--nk-line));
+  background: var(--nk-danger-soft);
+}
+
+.compact-plugin-pop-feedback-text {
+  min-width: 0;
+  flex: 1;
+  overflow-wrap: anywhere;
+}
+
+.compact-plugin-pop-cta {
+  flex: none;
+  min-height: 26px;
+  height: 26px;
+  padding: 0 10px;
+  font: var(--nk-type-note);
+  white-space: nowrap;
+}
+
+.compact-plugin-pop-foot {
+  display: flex;
+  flex: none;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--nk-s-2);
+  margin-top: var(--nk-s-2);
+  padding: var(--nk-s-2) var(--nk-s-1) 0;
+  border-top: 1px solid var(--nk-line);
+}
+
+.compact-plugin-pop-switch {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  cursor: pointer;
+  user-select: none;
+}
+
+.compact-plugin-pop-switch-input {
+  flex: none;
+  transform: scale(.78);
+  transform-origin: left center;
+  margin-right: -8px;
+}
+
+.compact-plugin-pop-status,
+.compact-plugin-pop-hint {
+  color: var(--nk-ink-2);
+  font: var(--nk-type-note);
+  letter-spacing: var(--nk-type-note-track);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.compact-plugin-pop-open-panel {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex: none;
+  min-height: 28px;
+  height: 28px;
+  padding: 0 10px;
+  font: var(--nk-type-note);
+  letter-spacing: var(--nk-type-note-track);
+}
+
+.compact-plugin-pop-btn-icon {
+  flex: none;
+  width: 13px;
+  height: 13px;
+}
+
+.compact-plugin-quick,
+.compact-plugin-mode {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+
+.compact-plugin-mode-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-height: 0;
+  overflow: hidden auto;
+  overscroll-behavior: contain;
+  scrollbar-width: none;
+}
+
+.compact-plugin-mode-group {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.compact-plugin-mode-opt {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--nk-s-2);
+  width: 100%;
+  box-sizing: border-box;
+  margin: 0;
+  padding: 5px 9px;
+  border: 1px solid transparent;
+  border-radius: var(--nk-r-row);
+  background: transparent;
+  color: var(--nk-ink);
+  text-align: left;
+  cursor: pointer;
+  transition:
+    background-color var(--nk-t-fast) var(--nk-ease),
+    border-color var(--nk-t-fast) var(--nk-ease);
+}
+
+.compact-plugin-mode-opt:hover:not(:disabled) {
+  background: var(--nk-primary-soft);
+}
+
+.compact-plugin-mode-opt.is-selected {
+  border-color: var(--nk-primary);
+  background: var(--nk-card);
+}
+
+.compact-plugin-mode-opt:disabled {
+  opacity: .48;
+  cursor: not-allowed;
+}
+
+.compact-plugin-mode-opt:focus-visible {
+  outline: 2px solid var(--nk-primary-ink-base);
+  outline-offset: -2px;
+}
+
+.compact-plugin-mode-main {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+}
+
+.compact-plugin-mode-title {
+  color: var(--nk-ink);
+  font: var(--nk-type-hint);
+  font-weight: 500;
+}
+
+.compact-plugin-mode-sub {
+  color: var(--nk-ink-2);
+  font: var(--nk-type-note);
+  letter-spacing: var(--nk-type-note-track);
+}
+
+.compact-plugin-mode-dot {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 14px;
+  height: 14px;
+  border: 1.5px solid var(--nk-line-strong);
+  border-radius: 50%;
+}
+
+.compact-plugin-mode-opt.is-selected .compact-plugin-mode-dot {
+  border-color: var(--nk-primary);
+  background: var(--nk-lit);
+}
+
+.compact-plugin-mode-opt.is-selected .compact-plugin-mode-dot::after {
+  content: "";
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: var(--nk-on-lit);
+}
+
+.compact-plugin-sub-entries {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  padding: 2px 8px 4px;
+}
+
+.compact-plugin-sub-chip {
+  margin: 0;
+  padding: 3px 9px;
+  border: 1px solid var(--nk-line);
+  border-radius: var(--nk-r-pill);
+  background: var(--nk-card);
+  color: var(--nk-ink-2);
+  font: var(--nk-type-note);
+  cursor: pointer;
+  transition:
+    background-color var(--nk-t-fast) var(--nk-ease),
+    color var(--nk-t-fast) var(--nk-ease),
+    border-color var(--nk-t-fast) var(--nk-ease);
+}
+
+.compact-plugin-sub-chip:hover {
+  border-color: var(--nk-line-strong);
+  color: var(--nk-primary-ink-base);
+}
+
+.compact-plugin-sub-chip.is-on {
+  border-color: transparent;
+  background: var(--nk-lit);
+  color: var(--nk-on-lit);
+}
+
+.compact-plugin-sub-chip:focus-visible {
+  outline: 2px solid var(--nk-primary-ink-base);
+  outline-offset: 2px;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .compact-tool-pop,
   .compact-tool-pop.is-leaving,
-  .compact-tool-pop-cell {
+  .compact-tool-pop-cell,
+  .compact-plugin-motif__svg,
+  .compact-tool-orb.is-busy .compact-tool-orb-face,
+  .compact-tool-hang .compact-tool-orb-gear,
+  .compact-plugin-pop-icon-btn,
+  .compact-plugin-mode-opt,
+  .compact-plugin-sub-chip {
     animation: none !important;
     transition: none !important;
   }

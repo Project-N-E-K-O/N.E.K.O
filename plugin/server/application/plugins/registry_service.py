@@ -92,6 +92,7 @@ _MANAGED_META_KEYS = {
     "dependencies",
     "i18n",
     "plugin_ui",
+    "toolbar",
     "service",
     "config_path",
     "entry_point",
@@ -906,6 +907,53 @@ def config_overrides_packaged_entries(
     return entries_config_digest(conf, pdata) != packaged.entries_config_sha256
 
 
+def _enrich_entries_from_packaged_handlers(
+    entries: list[dict[str, object]],
+    handlers: Mapping[str, Mapping[str, object]],
+) -> list[dict[str, object]]:
+    """Backfill quick-action metadata from packaged ``handlers`` into entry previews.
+
+    Existing shipped ``plugin.meta.json`` files record ``quick_action`` and
+    ``quick_action_config`` on each handler entry rather than ``entries``.
+    Merging them here keeps toolbar discovery accurate for stopped plugins
+    without importing plugin code or regenerating packaged snapshots.
+    """
+    if not handlers:
+        return entries
+    by_event_key: dict[str, Mapping[str, object]] = {}
+    by_id: dict[str, Mapping[str, object]] = {}
+    for event_key, handler in handlers.items():
+        if not isinstance(handler, Mapping):
+            continue
+        by_event_key[event_key] = handler
+        hid = handler.get("id")
+        if isinstance(hid, str) and hid and hid not in by_id:
+            by_id[hid] = handler
+    enriched: list[dict[str, object]] = []
+    for entry in entries:
+        if "quick_action" in entry:
+            enriched.append(entry)
+            continue
+        matched = None
+        event_key = entry.get("event_key")
+        if isinstance(event_key, str) and event_key in by_event_key:
+            matched = by_event_key[event_key]
+        else:
+            eid = entry.get("id")
+            if isinstance(eid, str) and eid in by_id:
+                matched = by_id[eid]
+        if matched is not None and bool(matched.get("quick_action")):
+            updated = dict(entry)
+            updated["quick_action"] = True
+            qa_cfg = matched.get("quick_action_config")
+            if isinstance(qa_cfg, Mapping):
+                updated["quick_action_config"] = dict(qa_cfg)
+            enriched.append(updated)
+        else:
+            enriched.append(entry)
+    return enriched
+
+
 def _packaged_entries_preview(
     ctx: PluginContext, plugin_id: str
 ) -> list[dict[str, object]]:
@@ -921,10 +969,14 @@ def _packaged_entries_preview(
         and packaged.entries
         and not config_overrides_packaged_entries(ctx.conf, ctx.pdata, packaged)
     ):
-        return [
-            _normalize_entry_input_schema(entry)
-            for entry in _overlay_entry_declaration(packaged.entries, ctx.conf, ctx.pdata)
-        ]
+        entries = _enrich_entries_from_packaged_handlers(
+            [
+                _normalize_entry_input_schema(entry)
+                for entry in _overlay_entry_declaration(packaged.entries, ctx.conf, ctx.pdata)
+            ],
+            packaged.handlers,
+        )
+        return entries
     # Without build-time metadata, statically declared manifest entries remain a complete path,
     # merely lacking signature-inferred input_schema details. This path has always existed,
     # including for disabled plugins.
@@ -1295,6 +1347,7 @@ def _apply_discovery_record_sync(
             "passive": record.meta_payload.get("passive", False),
             "version": record.meta_payload.get("version", "0.1.0"),
             "author": record.meta_payload.get("author"),
+            "toolbar": record.meta_payload.get("toolbar"),
         },
         sdk_supported_str=record.meta_payload.get("sdk_supported") if isinstance(record.meta_payload.get("sdk_supported"), str) else None,
         sdk_recommended_str=record.meta_payload.get("sdk_recommended") if isinstance(record.meta_payload.get("sdk_recommended"), str) else None,

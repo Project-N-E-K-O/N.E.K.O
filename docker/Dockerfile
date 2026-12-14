@@ -25,6 +25,7 @@ ARG HTTPS_PROXY
 WORKDIR /src
 
 # Copy frontend source code from local build context
+COPY frontend/shared/plugin-motifs /src/frontend/shared/plugin-motifs
 COPY frontend/plugin-manager /src/frontend/plugin-manager
 COPY frontend/react-neko-chat /src/frontend/react-neko-chat
 

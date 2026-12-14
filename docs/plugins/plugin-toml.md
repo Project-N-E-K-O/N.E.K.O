@@ -278,6 +278,19 @@ Don't need UI? Just don't include this section. See [Hosted UI](./hosted-ui) for
 
 ---
 
+### `[plugin.toolbar]` — Chat toolbar recommendation (optional)
+
+```toml
+[plugin.toolbar]
+default_action = "panel"   # "auto" | "quick_actions" | "panel" | "toggle" | "entry"
+# entry_id = "get_weather" # required only when default_action = "entry" (must take no required parameters)
+# motif = "sunny-umbrella" # optional motif id from the shared N.E.K.O. plugin motif catalog
+```
+
+When a user pins a plugin onto the compact chat toolbar, click behavior follows three-tier precedence: **user override > `[plugin.toolbar]` recommendation > automatic detection** (zero-required-parameter `@quick_action` entries → quick-action popover; otherwise UI panel → open plugin page; otherwise → toggle plugin on/off). Leave this section out to let the host choose automatically.
+
+---
+
 ### `[permissions]` — What the plugin needs from the user
 
 ```toml

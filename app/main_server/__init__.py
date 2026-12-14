@@ -137,6 +137,8 @@ from utils.http.knowledge_proxy import PACK_BODY_MAX_BYTES  # noqa: E402
 from utils.avatar_tool_store import AVATAR_TOOL_MAX_MULTIPART_BODY_BYTES  # noqa: E402
 from utils.host_origin_guard import HostOriginGuardMiddleware  # noqa: E402
 
+_heartbeat_tasks: set[asyncio.Task] = set()
+
 _main_log_level = getattr(
     logging, (os.environ.get("NEKO_LOG_LEVEL") or "INFO").upper(), logging.INFO
 )
@@ -1418,7 +1420,9 @@ async def on_startup():
                         )
                     _last = _now
 
-            asyncio.create_task(_event_loop_heartbeat())
+            heartbeat_task = asyncio.create_task(_event_loop_heartbeat())
+            _heartbeat_tasks.add(heartbeat_task)
+            heartbeat_task.add_done_callback(_heartbeat_tasks.discard)
             logger.info("[asyncio] heartbeat enabled (stalls > 300ms will be logged)")
 
         # Health watchdog captures counters into the memory ring every 5 minutes,
