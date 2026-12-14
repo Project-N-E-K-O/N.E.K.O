@@ -5691,10 +5691,15 @@ async def test_round5_character_uid_identity_guards_cards_and_rollback(
 @pytest.mark.asyncio
 @pytest.mark.parametrize("key", ["character.language_preference", "ui.language"])
 @pytest.mark.parametrize("other_failure", [None, "session_sync_failed", "freshness_unverified"])
-async def test_language_backup_warning_on_confirmation_and_rollback(isolated_env, key, other_failure):
+@pytest.mark.parametrize("approval_pending", [False, True])
+@pytest.mark.parametrize("rollback_pending", [False, True])
+async def test_language_backup_warning_on_confirmation_and_rollback(
+    isolated_env, key, other_failure, approval_pending, rollback_pending,
+):
     sm, mgr = isolated_env["sm"], isolated_env["mgr"]
     ledger = isolated_env["ledger"]
     languages = isolated_env["char_langs"]
+    cleanup_pending = iter((approval_pending, rollback_pending))
 
     async def apply_language(name, language, **kwargs):
         previous, languages[name] = languages[name], language
@@ -5702,7 +5707,7 @@ async def test_language_backup_warning_on_confirmation_and_rollback(isolated_env
             "success": False, "partial_success": True, "language": language,
             "previous_language": previous, "recent_history_cleared": True,
             "recovery_backup_cleanup_failed": True,
-            "recovery_backup_cleanup_pending": language == "ja",
+            "recovery_backup_cleanup_pending": next(cleanup_pending),
             **({other_failure: True} if other_failure else {}),
         }
 
@@ -5734,8 +5739,8 @@ async def test_language_backup_warning_on_confirmation_and_rollback(isolated_env
         assert result["success"] and result.get("partial_success")
         assert result["recovery_backup_cleanup_failed"]
         assert bool(result.get("runtime_sync_failed")) is bool(other_failure)
-    assert accepted["recovery_backup_cleanup_pending"]
-    assert not rollback.get("recovery_backup_cleanup_pending")
+    assert bool(accepted.get("recovery_backup_cleanup_pending")) is approval_pending
+    assert bool(rollback.get("recovery_backup_cleanup_pending")) is rollback_pending
     summary = mgr.callbacks[-1]["summary"]
     assert pss.CARD_REPORT_BACKUP_CLEANUP_WARNING["en"] in summary
     assert (pss.CARD_REPORT_RUNTIME_SYNC_WARNING["en"] in summary) is bool(other_failure)
