@@ -691,17 +691,69 @@ async def test_usage_hidden_from_stream_is_still_recorded(http_client, setup_gat
     assert len(policy_usage.tracker_calls) == 1
 
 
+class _AsyncioProxy:
+    def __init__(self, **overrides):
+        self._overrides = overrides
+
+    def __getattr__(self, name):
+        if name in self._overrides:
+            return self._overrides[name]
+        return getattr(asyncio, name)
+
+
 @pytest.mark.parametrize("streaming", [False, True])
 @pytest.mark.parametrize("spec_version", ["2.3", "2.4"])
 async def test_stalled_http_send_uses_the_same_deadline(setup_gateway, monkeypatch, streaming, spec_version):
-    # Leave time for the mock upstream and off-thread decoding on busy runners.
-    # An early 504 takes the error response path and never tests a stalled 200.
-    setup_gateway.config.slots[SLOT_ID].timeout_seconds = 0.5
+    from plugin.server.model_gateway import execution
+
+    # Give mock upstream and off-thread decoding ample budget so busy runners
+    # cannot turn setup into an early 504, then verify that the stalled HTTP
+    # send arms the exact same model deadline (without _ERROR_FLUSH_SECONDS)
+    # and aborts when that real asyncio.timeout_at scope expires.
+    setup_gateway.config.slots[SLOT_ID].timeout_seconds = 30.0
     monkeypatch.setattr(routes, "_ERROR_FLUSH_SECONDS", 5.0)
+    loop = asyncio.get_running_loop()
     sending = asyncio.Event()
     statuses = []
+    call_deadlines: list[float | None] = []
+    exec_deadlines: list[float] = []
+    send_timeouts: list[tuple[float | None, asyncio.Timeout]] = []
+    real_timeout_at = asyncio.timeout_at
+
+    executor = setup_gateway.app.state.model_executor
+    real_complete = executor.complete
+    real_stream = executor.stream
+
+    async def record_complete(call, payload):
+        call_deadlines.append(call.deadline)
+        return await real_complete(call, payload)
+
+    def record_stream(call, payload):
+        call_deadlines.append(call.deadline)
+        return real_stream(call, payload)
+
+    def record_exec_timeout_at(when):
+        if when is not None:
+            exec_deadlines.append(when)
+        return real_timeout_at(when)
+
+    def record_send_timeout_at(when):
+        cm = real_timeout_at(when)
+        send_timeouts.append((when, cm))
+        return cm
+
+    monkeypatch.setattr(executor, "complete", record_complete)
+    monkeypatch.setattr(executor, "stream", record_stream)
+    monkeypatch.setattr(execution, "asyncio", _AsyncioProxy(timeout_at=record_exec_timeout_at))
+    monkeypatch.setattr(routes, "asyncio", _AsyncioProxy(timeout_at=record_send_timeout_at))
 
     async def upstream(request):
+        # Advance the monotonic loop clock past at least one tick (including
+        # Windows' ~15.6 ms timer granularity) so a fresh send deadline cannot
+        # accidentally alias the shared model_deadline.
+        started = loop.time()
+        while loop.time() == started:
+            await asyncio.sleep(0.005)
         if not streaming:
             return httpx.Response(200, json=reply())
         data = b"".join(event(chunk("chunk")) for _ in range(20))
@@ -728,19 +780,52 @@ async def test_stalled_http_send_uses_the_same_deadline(setup_gateway, monkeypat
 
     task = asyncio.create_task(setup_gateway.app(scope, incoming.get, send))
     try:
-        await asyncio.wait_for(sending.wait(), 2)
+        sending_waiter = asyncio.create_task(sending.wait())
+        try:
+            done, _ = await asyncio.wait(
+                {sending_waiter, task}, timeout=5, return_when=asyncio.FIRST_COMPLETED,
+            )
+            if sending_waiter not in done:
+                if task.done():
+                    if task.cancelled():
+                        detail = "cancelled"
+                    elif (exc := task.exception()) is not None:
+                        detail = repr(exc)
+                    else:
+                        detail = f"returned cleanly (statuses={statuses!r})"
+                    pytest.fail(f"Request finished before stalled body send: {detail}")
+                pytest.fail("Timed out waiting for stalled HTTP body send")
+        finally:
+            if not sending_waiter.done():
+                sending_waiter.cancel()
+            await asyncio.gather(sending_waiter, return_exceptions=True)
+
         assert statuses == [200]
-        done, pending = await asyncio.wait({task}, timeout=1)
+        assert len(call_deadlines) == 1 and call_deadlines[0] is not None
+        model_deadline = call_deadlines[0]
+        assert len(exec_deadlines) == 1 and abs(exec_deadlines[0] - model_deadline) < 1e-6
+        assert len(send_timeouts) == 2
+        assert all(
+            when is not None and abs(when - model_deadline) < 1e-6
+            for when, _ in send_timeouts
+        )
+        assert not task.done()
+        _, active_send_timeout = send_timeouts[-1]
+        active_send_timeout.reschedule(loop.time())
+        done, pending = await asyncio.wait({task}, timeout=2)
         assert task in done and not pending, "Response send outlived the model deadline"
-        with pytest.raises((TimeoutError, ClientDisconnect, ExceptionGroup)):
+        with pytest.raises((TimeoutError, ClientDisconnect, ExceptionGroup)) as error:
             await task
-        assert setup_gateway.app.state.model_executor._admitted == 0
+        if isinstance(error.value, ExceptionGroup):
+            assert error.value.subgroup((TimeoutError, ClientDisconnect)) is not None
+        assert executor._admitted == 0
         assert len(setup_gateway.records) == 1
         assert all(client.is_closed for client in setup_gateway.clients)
     finally:
         if not task.done():
             task.cancel()
         await asyncio.gather(task, return_exceptions=True)
+        await executor.aclose()
 
 
 async def test_stream_timeout_error_survives_http_middleware(http_client, setup_gateway):
