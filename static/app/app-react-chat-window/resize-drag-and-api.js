@@ -308,6 +308,11 @@
         // 同步几何，这里照样甩线头。松手由桌面端读主键发现，通知过来按一次 mouseup 收尾。
         window.addEventListener('neko:same-window-chat-geometry', function () {
             if (!I.dragState || !I.dragState.hostDrag) return;
+            // 教程接管：和 updateDrag 一样当场中断（换屏后本页可能收不到 mousemove，不能只靠那边）。
+            if (I.isYuiGuideDragLocked()) {
+                I.stopDrag({ suppressClick: true });
+                return;
+            }
             dispatchMinimizedYarnDragPhase('move', I.dragState, I.getShell());
         });
         window.addEventListener('neko:same-window-chat-host-drag-release', function () {
