@@ -1902,3 +1902,23 @@ test('a same-window reply stays unread when its deferred preview is dismissed be
     viewportCatchesUp();
     assert.equal(h.shell.hasAttribute('data-minimized-message-unread'), false, 'read once actually shown');
 });
+
+test('a same-window task replaced while the preview waited to open stays unread', () => {
+    const { h, viewportCatchesUp } = openSameWindowPreviewHarness();
+    const failedA = { id: 'c_fail_a', type: 'task_agent', status: 'failed', terminal_at: Date.now(), outcome_brief: '编译失败', familiar: { title: '小码' } };
+    h.parts.syncAgentTaskBadge([failedA]);
+    assert.equal(h.shell.getAttribute('data-neko-ball-badge-mode'), 'failed');
+    h.header.dispatchEvent({ type: 'pointerenter', pointerType: 'mouse', buttons: 0 });
+    // 等视口时来了三个等用户回答的任务，前三项里没有 A 了。
+    const waiting = [1, 2, 3].map((n) => ({
+        id: 'c_wait_' + n, type: 'task_agent', status: 'waiting_user',
+        question: { id: 'q' + n, kind: 'confirmation', question: '允许？' + n }, familiar: { title: '猫' + n },
+    }));
+    h.parts.syncAgentTaskBadge([failedA, ...waiting]);
+    viewportCatchesUp();
+    const frame = h.overlay.querySelector('.neko-minimized-message-frame');
+    assert.equal(frame.hasAttribute('data-preview-open'), true);
+    h.win.dispatchEvent({ type: 'pointerdown', target: h.document.body, pointerType: 'mouse', button: 0 });
+    h.parts.syncAgentTaskBadge([failedA]);
+    assert.equal(h.shell.getAttribute('data-neko-ball-badge-mode'), 'failed', 'A was never shown, so it is still unread');
+});

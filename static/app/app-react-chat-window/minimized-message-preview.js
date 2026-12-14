@@ -233,8 +233,11 @@
         placePreview();
         if (wait.open) void view.setOpen(true);
         fitSameWindowView(wait.reason);
-        // 推迟打开的气泡到这时才真的显示出来，回复也到这时才算读过。
-        if (wait.open && message?.key) markRead(message.key);
+        // 推迟打开的气泡到这时才真的显示出来：当时的任务和回复到这时才算看过。
+        if (wait.open) {
+            recordPreviewShownTasks(getTasksPreview());
+            if (message?.key) markRead(message.key);
+        }
         return true;
     }
 
@@ -331,7 +334,6 @@
         }
         const webPayload = buildWebPreviewPayload();
         view.update(webPayload);
-        recordPreviewShownTasks(webPayload.tasks_preview);
         const roomResized = !view.isOpen() && reserveSameWindowPreviewRoom();
         panel.hidden = false;
         previewOpenGeneration += 1;
@@ -342,6 +344,7 @@
             placePreview();
             void view.setOpen(true);
             fitSameWindowView('preview-open');
+            recordPreviewShownTasks(webPayload.tasks_preview);
             if (message?.key) markRead(message.key);
         }
         return true;
@@ -474,7 +477,8 @@
                 if (hasContent) {
                     const updatedPayload = buildWebPreviewPayload();
                     view.update(updatedPayload);
-                    recordPreviewShownTasks(updatedPayload.tasks_preview);
+                    // 还在等着打开（没显示过）时不记，打开时按当时的内容记。
+                    if (view.isOpen()) recordPreviewShownTasks(updatedPayload.tasks_preview);
                     replaceOpenPreview('preview-update');
                 } else {
                     closePreview();
