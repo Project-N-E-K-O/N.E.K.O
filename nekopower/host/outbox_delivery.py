@@ -18,8 +18,13 @@ from utils.connection.base import OutboundNotSentError, TextDeliveryTransport
 logger = logging.getLogger(__name__)
 
 _SAFE_DIAGNOSTIC_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_.-]{0,63}")
-# Recheck interval for a bridge or transport that offers no change notification.
+# Recheck interval for a bridge, transport, or custom enabled predicate that offers no change notification.
 _UNHOOKED_RECHECK_SECONDS = 5.0
+
+
+def _always_enabled() -> bool:
+    """Default enabled predicate when the caller does not supply one."""
+    return True
 
 
 def _safe_diagnostic(exc: BaseException) -> str:
@@ -44,6 +49,7 @@ class OutboxTextDelivery:
         *,
         plugin_id: str,
         enabled: Callable[[], bool] | None = None,
+        subscribe_enabled: Callable[[Callable[[], Any]], Callable[[], None]] | None = None,
         send_timeout: float = 30.0,
     ) -> None:
         clean_plugin = str(plugin_id or "").strip()
@@ -51,23 +57,42 @@ class OutboxTextDelivery:
             raise ValueError("plugin_id is required")
         self.bridge = bridge
         self.plugin_id = clean_plugin
-        self.enabled = enabled or (lambda: True)
+        self.enabled = enabled if enabled is not None else _always_enabled
+        self.subscribe_enabled = subscribe_enabled
         self.send_timeout = max(0.1, float(send_timeout))
         self.sent = 0
         self.last_delivery = ""
         self._wake = asyncio.Event()
+        self._loop: asyncio.AbstractEventLoop | None = None
 
     def wake(self) -> None:
-        """Signal the delivery loop that connection or outbox state may have changed."""
-        self._wake.set()
+        """Signal the delivery loop that connection, enabled, or outbox state may have changed."""
+        loop = self._loop
+        if loop is None:
+            self._wake.set()
+            return
+        try:
+            running = asyncio.get_running_loop()
+        except RuntimeError:
+            # Called from a thread with no running event loop; bounce to the owner loop.
+            running = None
+        if running is loop:
+            self._wake.set()
+            return
+        try:
+            loop.call_soon_threadsafe(self._wake.set)
+        except RuntimeError:
+            # The owner event loop is already closed; no parked delivery waiter remains.
+            pass
 
     async def deliver(self, transport: TextDeliveryTransport) -> None:
         """Deliver the outbox while the transport is connected, sleeping between events.
 
-        The loop never polls. It parks until the bridge reports an outbox change or the
-        transport reports a (re)connection, and otherwise sleeps exactly until the bridge's
-        ``next_due_in`` (a retry backoff or an expiring lease). A bridge or transport
-        without the subscription hooks is rechecked on a slow timer instead, so it can never
+        The loop never polls. It parks until the bridge reports an outbox change, the
+        transport reports a (re)connection, or ``subscribe_enabled`` reports a state change,
+        and otherwise sleeps exactly until the bridge's ``next_due_in`` (a retry backoff or
+        an expiring lease). Any signal without a subscription hook (bridge, transport, or a
+        custom ``enabled`` predicate) is rechecked on a slow timer instead, so it can never
         be left parked forever.
         """
         unsubscribers: list[Callable[[], None]] = []
@@ -75,17 +100,27 @@ class OutboxTextDelivery:
         bridge_hooked = callable(subscribe_bridge)
         subscribe_transport = getattr(transport, "add_connect_listener", None)
         transport_hooked = callable(subscribe_transport)
+        subscribe_enabled = self.subscribe_enabled
+        enabled_hooked = callable(subscribe_enabled)
         # Without a hook nothing would ever wake the loop for that signal, so a side that cannot
         # notify is rechecked on a slow timer instead of being left parked forever.
         connect_recheck = None if transport_hooked else _UNHOOKED_RECHECK_SECONDS
         outbox_recheck = None if bridge_hooked else _UNHOOKED_RECHECK_SECONDS
+        enabled_recheck = (
+            _UNHOOKED_RECHECK_SECONDS
+            if (self.enabled is not _always_enabled and not enabled_hooked)
+            else None
+        )
         zero_waits = 0
         try:
+            self._loop = asyncio.get_running_loop()
             # Subscribe inside the try, so a failure part-way still removes what was registered.
             if bridge_hooked:
                 unsubscribers.append(subscribe_bridge(self.plugin_id, self.wake))
             if transport_hooked:
                 unsubscribers.append(subscribe_transport(self.wake))
+            if enabled_hooked:
+                unsubscribers.append(subscribe_enabled(self.wake))
             while True:
                 # Clear before looking at any state, so a change made while we look re-arms the loop.
                 self._wake.clear()
@@ -93,7 +128,7 @@ class OutboxTextDelivery:
                     raise RuntimeError("nekopower_disabled")
                 if not transport.is_connected():
                     zero_waits = 0
-                    await self._park(connect_recheck)
+                    await self._park(connect_recheck, enabled_recheck=enabled_recheck)
                     continue
                 result = await self._bridge_retry(self.bridge.pull_outbound, self.plugin_id, {"limit": 1})
                 if not self.enabled():
@@ -109,7 +144,7 @@ class OutboxTextDelivery:
                 next_due_in = result.get("next_due_in")
                 if next_due_in is None:
                     zero_waits = 0
-                    await self._park(outbox_recheck)
+                    await self._park(outbox_recheck, enabled_recheck=enabled_recheck)
                     continue
                 delay = max(0.0, float(next_due_in))
                 if delay == 0.0:
@@ -125,26 +160,50 @@ class OutboxTextDelivery:
                 if delay == 0.0:
                     await asyncio.sleep(0)
                     continue
-                try:
-                    await asyncio.wait_for(self._wake.wait(), timeout=delay)
-                except asyncio.TimeoutError:
-                    pass
+                await self._park(delay, enabled_recheck=enabled_recheck)
         finally:
-            for unsubscribe in unsubscribers:
-                try:
-                    unsubscribe()
-                except Exception:  # noqa: BLE001 - cleanup must never mask the loop's outcome
-                    pass
+            try:
+                for unsubscribe in unsubscribers:
+                    try:
+                        unsubscribe()
+                    except Exception:  # noqa: BLE001 - cleanup must never mask the loop's outcome
+                        # Best-effort unsubscribe; continue cleaning up remaining listeners.
+                        pass
+            finally:
+                self._loop = None
 
-    async def _park(self, timeout: float | None) -> None:
-        """Sleep until woken; with a timeout, also return when it runs out."""
-        if timeout is None:
-            await self._wake.wait()
+    async def _park(self, timeout: float | None, *, enabled_recheck: float | None = None) -> None:
+        """Sleep until woken; with a timeout or enabled recheck, also return or exit when it runs out."""
+        # Use asyncio.timeout rather than wait_for: in Python 3.11 wait_for can swallow an outer
+        # cancellation if _wake.wait() finishes on the same tick.
+        if enabled_recheck is None:
+            if timeout is None:
+                await self._wake.wait()
+                return
+            try:
+                async with asyncio.timeout(timeout):
+                    await self._wake.wait()
+            except TimeoutError:
+                # Expected when a bounded wait or unhooked recheck timer expires.
+                pass
             return
-        try:
-            await asyncio.wait_for(self._wake.wait(), timeout=timeout)
-        except asyncio.TimeoutError:
-            pass
+        deadline = None if timeout is None else asyncio.get_running_loop().time() + timeout
+        while True:
+            if deadline is None:
+                wait_for = enabled_recheck
+            else:
+                remaining = deadline - asyncio.get_running_loop().time()
+                if remaining <= 0.0:
+                    return
+                wait_for = min(remaining, enabled_recheck)
+            try:
+                async with asyncio.timeout(wait_for):
+                    await self._wake.wait()
+                return
+            except TimeoutError:
+                # Recheck enabled() without forcing an unnecessary bridge pull when still parked.
+                if not self.enabled():
+                    raise RuntimeError("nekopower_disabled")
 
     async def send_item(self, transport: TextDeliveryTransport, item: dict) -> None:
         """Fence, send and acknowledge one leased outbox item."""
