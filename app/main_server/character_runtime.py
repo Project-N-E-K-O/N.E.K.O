@@ -43,8 +43,6 @@ from main_logic.proactive_delivery import (
     approx_base64_decoded_bytes,
 )
 from main_logic.vmc_sender import set_vmc_enabled_callback
-
-_status_cb_tasks: set[asyncio.Task[Any]] = set()
 from plugin.sdk.shared.core.images import (
     MAX_SOURCE_IMAGE_PIXELS,
     normalize_image_to_jpeg,
@@ -58,6 +56,7 @@ from ._shared import runtime
 _IS_MAIN_PROCESS = runtime.is_main_process
 _config_manager = runtime.config_manager
 logger = runtime.logger
+_status_cb_tasks: set[asyncio.Task[Any]] = set()
 
 _PLUGIN_IMAGE_MAX_BYTES = 8 * 1024 * 1024
 # Two, not four: each in-flight transfer is bounded only by the per-image

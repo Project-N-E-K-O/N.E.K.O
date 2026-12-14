@@ -731,6 +731,8 @@ async def test_stale_inflight_config_a_cannot_blame_or_clear_new_config_b(tmp_pa
     health_b = alerts.get_summary_health(config_signature=sig_b)
     assert health_b["healthy"] is True
     assert health_b["consecutive_failures"] == 0
+    mgr.enforce_hard_cap.assert_not_awaited()
+    assert name not in memory_server.gates._maint_state
 
     # Race 2: Key B is active and has an outage; an in-flight request that started on key A
     # finishes successfully -> must NOT clear key B's outage!

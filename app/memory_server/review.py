@@ -61,6 +61,7 @@ from utils.memory_summary_alerts import (
     classify_summary_exception,
     get_captured_summary_config_signature,
     has_summary_failure_state,
+    reconcile_config_signature,
     record_summary_failure,
     record_summary_success,
 )
@@ -1309,6 +1310,19 @@ async def _compress_backup_snapshot(
                 if not history_has_prefix(queued[0], snapshot):
                     return
             if result is None:
+                current_config_sig = await aget_memory_config_signature(
+                    getattr(runtime, "_config_manager", None),
+                )
+                if (
+                    request_config_sig
+                    and current_config_sig
+                    and request_config_sig != current_config_sig
+                ):
+                    reconcile_config_signature(current_config_sig)
+                    logger.info(
+                        f"[CompressBackup] {lanlan_name} 忽略旧配置下的后台压缩失败，避免污染新配置或触发硬裁剪"
+                    )
+                    return 'failed'
                 attempts = await _record_compress_backup_failure(
                     lanlan_name, snapshot, admission_generation,
                 )
@@ -1322,9 +1336,6 @@ async def _compress_backup_snapshot(
                         if isinstance(last_fail, dict):
                             failure_info.update(last_fail)
                 reason = str(failure_info.get("reason") or REASON_INVALID_OUTPUT)
-                current_config_sig = await aget_memory_config_signature(
-                    getattr(runtime, "_config_manager", None),
-                )
                 record_summary_failure(
                     lanlan_name,
                     reason,
