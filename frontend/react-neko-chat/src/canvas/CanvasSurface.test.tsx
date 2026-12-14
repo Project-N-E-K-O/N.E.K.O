@@ -62,7 +62,7 @@ it('reports initialization failure rather than readiness and acknowledges a succ
   const failure = Error('workdesk_read_failed');
   api.getState = vi.fn().mockRejectedValueOnce(failure).mockImplementation(getState);
   window.nekoCanvasDesk = api; const onReady = vi.fn();
-  const view = render(<CanvasSurface state={state()} onReady={onReady} />);
+  const view = render(<CanvasSurface showAdd state={state()} onReady={onReady} />);
   await waitFor(() => expect(onReady).toHaveBeenCalledExactlyOnceWith(failure));
   expect(within(view.container).getByRole('button', { name: 'Add material' })).toBeDisabled();
   fireEvent.click(within(view.container).getByRole('button', { name: 'Retry' }));
@@ -246,7 +246,7 @@ it('uses the resident plus for native opening and file drop without an exit swit
   const importFiles = vi.fn(async () => { native.add(sampleMaterial({ id: 'dropped', name: 'dropped.txt' })); return { status: 'success' as const }; });
   window.nekoCanvasFiles = { open, importFiles, exportCopy: async () => ({ status: 'cancelled' }) };
   const setActive = vi.fn(); window.nekoCanvasHost = { getState: async () => state(), subscribe: () => () => {}, setActive };
-  const view = render(<CanvasSurface state={state(1000)} />), plus = within(view.container).getByRole('button', { name: 'Add material' });
+  const view = render(<CanvasSurface showAdd state={state(1000)} />), plus = within(view.container).getByRole('button', { name: 'Add material' });
   await waitFor(() => expect(plus).not.toBeDisabled()); fireEvent.click(plus);
   await waitFor(() => expect(native.state().materials).toHaveLength(1));
   expect(open).toHaveBeenCalledWith({ point: { x: 1080, y: 72 } });
@@ -442,8 +442,9 @@ it('still checkpoints reading state on a pointerup outside any resize gesture', 
   vi.mocked(api.updateContent).mockClear();
   fireEvent(editor, new Event('sessionchange'));
   fireEvent.pointerUp(window, { pointerId: 3, clientX: 150, clientY: 100 });
-  await act(async () => {}); expect(api.updateContent).toHaveBeenCalledOnce();
-  expect(native.state().materials[0].dirty).toBe(false);
+  await act(async () => {}); expect(api.updateReadingState).toHaveBeenCalledOnce();
+  expect(api.updateContent).not.toHaveBeenCalled();
+  expect(native.state().materials[0]).toMatchObject({ dirty: false, contentRevision: 0 });
 });
 
 it('keeps ultra-wide image resizing proportional without applying a text editor minimum height', async () => {
@@ -637,6 +638,7 @@ it('retains the Word logical viewport with its current session and restores the 
   await claim(first.container);
   await act(async () => { vi.mocked(mountWord).mock.calls[0][3].onSessionChange?.(current); });
   await waitFor(() => expect(native.state().materials[0].editorState).toEqual({ ...current, viewportWidth: 650 }));
+  expect(session.checkpoint).not.toHaveBeenCalled(); expect(api.updateContent).not.toHaveBeenCalled();
   fireEvent.click(within(first.container).getByRole('button', { name: 'Export copy…' }));
   await waitFor(() => expect(save).toHaveBeenCalledOnce());
   expect(native.state().materials[0].editorState).toEqual({ ...current, viewportWidth: 650 });
@@ -1013,7 +1015,7 @@ it('camera zoom converts resize distances and file placement without rewriting m
   const native = fakeNativeDesk(undefined, { x: 0, y: 0, zoom: .5, bounds: { x: 0, y: 0, width: 1000, height: 900 } });
   const api = native.api('view'); window.nekoCanvasDesk = api;
   const open = vi.fn(async () => ({ status: 'cancelled' as const })); window.nekoCanvasFiles = { open, exportCopy: vi.fn() };
-  const rendered = render(<CanvasSurface state={state()} />); await readyCode(rendered.container);
+  const rendered = render(<CanvasSurface showAdd state={state()} />); await readyCode(rendered.container);
   const before = native.state().materials[0];
   const handle = rendered.container.querySelector('.nk-canvas-resize-e')!;
   fireEvent.pointerDown(handle, { button: 0, pointerId: 1, clientX: 300, clientY: 150 });
@@ -1026,6 +1028,34 @@ it('camera zoom converts resize distances and file placement without rewriting m
   rendered.unmount();
 });
 
+it('leaves the resident desk and its materials mounted without the add or drop target by default', async () => {
+  window.nekoCanvasDesk = fakeNativeDesk().api('hidden-entry');
+  const view = render(<CanvasSurface state={state()} />);
+  await readyCode(view.container);
+  expect(view.container.querySelector('.nk-canvas-add')).toBeNull();
+  expect(view.container.querySelector('.nk-canvas-tools')).not.toHaveAttribute('data-neko-canvas-surface');
+  expect(view.getByRole('button', { name: 'Export copy…' })).toBeEnabled();
+});
+
+it('does not clear a retention error raised while a successful drop is pending', async () => {
+  const api = fakeNativeDesk().api('drop');
+  window.nekoCanvasDesk = api;
+  let finish!: () => void;
+  const pending = new Promise<void>(resolve => { finish = resolve; });
+  window.nekoCanvasFiles = { open: vi.fn(), exportCopy: vi.fn(),
+    importFiles: async () => { await pending; return { status: 'success' }; } };
+  const view = render(<CanvasSurface showAdd state={state()} />);
+  const editor = await readyCode(view.container);
+  fireEvent.keyDown(view.container.querySelector('.nk-canvas-edit-gate')!, { key: 'Enter' });
+  await waitFor(() => expect(view.container.querySelector('.nk-canvas-edit-gate')).toBeNull());
+  fireEvent.drop(view.getByRole('button', { name: 'Add material' }), { dataTransfer: { files: [new File(['a'], 'a')] } });
+  vi.mocked(api.updateContent).mockResolvedValue({ status: 'failed', error: 'canvas_material_too_large' });
+  await act(async () => { fireEvent.input(editor); });
+  expect(api.updateContent).toHaveBeenCalled();
+  await act(async () => { finish(); });
+  expect(view.getByRole('status')).toHaveTextContent('too large to retain');
+});
+
 it('lists both committed and failed drop entries and only asks to retry failures', async () => {
   const native = fakeNativeDesk([]); window.nekoCanvasDesk = native.api('import');
   const importFiles = vi.fn(async () => {
@@ -1036,7 +1066,7 @@ it('lists both committed and failed drop entries and only asks to retry failures
     ] };
   });
   window.nekoCanvasFiles = { open: vi.fn(), importFiles, exportCopy: vi.fn() };
-  const view = render(<CanvasSurface state={state()} />), plus = view.getByRole('button', { name: 'Add material' });
+  const view = render(<CanvasSurface showAdd state={state()} />), plus = view.getByRole('button', { name: 'Add material' });
   await waitFor(() => expect(plus).not.toBeDisabled());
   fireEvent.drop(plus, { dataTransfer: { files: [new File(['fit'], 'same.txt'), new File(['fixture'], 'same.txt')] } });
   await waitFor(() => expect(view.getByRole('status')).toHaveTextContent('Imported 1 of 2 files.'));
@@ -1055,7 +1085,7 @@ it('explains the host size limit on native open and keeps the fallback for an ol
     .mockResolvedValueOnce({ status: 'failed', error: 'canvas_material_too_large', maxBytes: 64 * 1024 * 1024 })
     .mockResolvedValueOnce({ status: 'failed', error: 'open_failed' });
   window.nekoCanvasFiles = { open, exportCopy: vi.fn() };
-  const view = render(<CanvasSurface state={state()} />), plus = view.getByRole('button', { name: 'Add material' });
+  const view = render(<CanvasSurface showAdd state={state()} />), plus = view.getByRole('button', { name: 'Add material' });
   await waitFor(() => expect(plus).not.toBeDisabled());
   fireEvent.click(plus);
   await waitFor(() => expect(view.getByRole('status')).toHaveTextContent('File exceeds the 64 MiB limit.'));

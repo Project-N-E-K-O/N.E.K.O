@@ -11,7 +11,7 @@ export type MaterialContentData = {
   create(content: CanvasContent): Promise<unknown>; open(): void; report(message: string): () => void;
 };
 type MaterialData = MaterialContentData;
-type CodeElement = HTMLElement & { value: string; readOnly: boolean; focusEditor?(): void; getSession?(): unknown; setSession?(session: unknown): void };
+type CodeElement = HTMLElement & { value: string; readOnly: boolean; focusEditor?(): void; getSession?(): { state?: { doc?: string } }; setSession?(session: unknown): void };
 const t = (key: string, fallback: string, vars?: Record<string, string>) => i18n('canvas.' + key, fallback, vars);
 const currentText = (material: CanvasMaterial) => new TextDecoder('utf-8', { fatal: true }).decode(material.bytes);
 function encodeText(value: string, material: CanvasMaterial) {
@@ -52,7 +52,8 @@ function TextContent({ data }: { data: MaterialData }) {
       // Same line-break rule as CodeMirror and encodeText(): CRLF, LF and lone CR.
       const value = currentText(material).replace(/\r\n?/g, '\n');
       const stored = material.editorState as { version?: number; state?: { doc?: string } } | undefined;
-      const session = stored?.version === 1 && stored.state?.doc === value ? stored : { version: 1, state: { doc: value } };
+      const session = stored?.version === 1 && stored.state && (stored.state.doc === undefined || stored.state.doc === value)
+        ? { ...stored, state: { ...stored.state, doc: value } } : { version: 1, state: { doc: value } };
       if (element.setSession) element.setSession(session); else element.querySelector('textarea')!.value = value;
       applied.current = material.contentRevision;
       setFailed(false); clearFailure.current?.(); clearFailure.current = undefined;
@@ -64,6 +65,12 @@ function TextContent({ data }: { data: MaterialData }) {
       // The claim was just granted; the read-only effect has not run yet and a read-only editor cannot take focus.
       element.readOnly = !latest.current.active || !client.owns(material.id);
       element.focusEditor?.();
+    }, readingState: async () => {
+      await loaded; if (!element || disposed) throw Error('editor-unavailable');
+      // The desk already has the document for this revision.
+      const session = element.getSession?.();
+      if (session?.state) delete session.state.doc;
+      return session;
     }, snapshot: async () => {
       await loaded; if (!element || disposed) throw Error('editor-unavailable');
       return { name: material.name, mime: 'text/plain;charset=utf-8', bytes: encodeText(element.value, latest.current.material), editorState: element.getSession?.() };
@@ -193,6 +200,9 @@ function WordContent({ data }: { data: MaterialData }) {
       const session = await load; if (!session || disposed) throw Error('editor-unavailable');
       const current = await session.checkpoint();
       return { name: material.name, mime: material.mime, bytes: current.bytes, editorState: { ...current.session, viewportWidth: viewportWidth.current } };
+    }, readingState: async () => {
+      const session = await load; if (!session || disposed) throw Error('editor-unavailable');
+      return { ...await session.getSession(), viewportWidth: viewportWidth.current };
     }, focus: async canFocus => {
       const session = await load;
       if (!disposed && canFocus()) await session?.focus();

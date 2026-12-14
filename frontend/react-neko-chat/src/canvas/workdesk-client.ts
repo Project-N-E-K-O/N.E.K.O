@@ -5,6 +5,7 @@ export interface MaterialEditor {
   apply(material: CanvasMaterial): Promise<void>;
   focus?(canFocus: () => boolean): Promise<void>;
   available?(): Promise<boolean>;
+  readingState?(): Promise<unknown>;
 }
 type Writer = { claimId?: string; ready?: boolean; revision: number; changed: number; committed: number;
   /** The `changed` count of the latest text edit; anything newer is reading state only. */
@@ -112,6 +113,7 @@ export class WorkdeskClient {
       const current = this.material(id);
       if ((this.state.ownerRevision || 0) > ownerRevision && current?.editingOwner && current.editingOwner !== this.state.clientId)
         throw Error('stale_claim');
+      const reacquired = writer.claimId !== result.claimId;
       writer.claimId = result.claimId;
       const merged = { ...result.material, ...current,
         ...(result.material.contentRevision >= (current?.contentRevision ?? -1) ? {
@@ -124,7 +126,7 @@ export class WorkdeskClient {
       writer.revision = Math.max(writer.revision, merged.contentRevision);
       this.state = { ...this.state, materials: this.state.materials.map(material => material.id === id
         ? merged : material) };
-      if (!this.pending(id) && (!writer.ready || !current || current.lastContentWriter !== this.state.clientId
+      if (!this.pending(id) && (reacquired || !writer.ready || !current || current.lastContentWriter !== this.state.clientId
         || current.contentRevision !== merged.contentRevision)) {
         const editor = this.editors.get(id);
         writer.ready = false;
@@ -174,13 +176,24 @@ export class WorkdeskClient {
         requireCurrent();
         const version = writer.changed, editor = this.editors.get(id), material = this.material(id);
         if (!editor || !material || !this.api) throw Error('editor-unavailable');
-        const content = await editor.snapshot();
-        requireCurrent();
-        const result = await api!.updateContent(id, { claimId: writer.claimId!, baseRevision: writer.revision,
-          bytes: content.bytes, mime: content.mime, dirty: material.dirty || writer.edited, editorState: content.editorState });
+        const claim = { claimId: writer.claimId!, baseRevision: writer.revision };
+        let result;
+        if (writer.edit <= writer.committed && api!.updateReadingState && editor.readingState) {
+          const editorState = await editor.readingState();
+          requireCurrent();
+          if (writer.edit > version) continue;
+          result = await api!.updateReadingState(id, { ...claim, editorState });
+        } else {
+          const content = await editor.snapshot();
+          requireCurrent();
+          const limit = this.state.maxMaterialBytes;
+          if (limit !== undefined && content.bytes.byteLength > limit) throw Error('canvas_material_too_large');
+          result = await api!.updateContent(id, { ...claim,
+            bytes: content.bytes, mime: content.mime, dirty: material.dirty || writer.edited, editorState: content.editorState });
+        }
         requireCurrent();
         if (result.status !== 'success') {
-          if (result.error === 'stale_claim' || result.error === 'stale_content') {
+          if (result.error === 'stale_claim' || result.error === 'content_conflict' || result.error === 'stale_content') {
             writer.claimId = undefined;
             if (this.dropReadingState(writer)) return;
             throw Error('draft_conflict');

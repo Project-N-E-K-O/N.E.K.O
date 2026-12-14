@@ -62,9 +62,11 @@ it.each([['mixed CRLF/LF', 'a\r\nb\nc'], ['CR-only', 'a\rb\rc']])('keeps %s text
   fireEvent.keyDown(view.container.querySelector('.nk-canvas-edit-gate'), { key: 'Enter' });
   const editor = view.container.querySelector('neko-inline-code');
   await waitFor(() => expect(editor.view.state.readOnly).toBe(false));
-  const update = vi.mocked(window.nekoCanvasDesk.updateContent); update.mockClear();
+  const update = vi.mocked(window.nekoCanvasDesk.updateReadingState); update.mockClear();
   await act(async () => { editor.view.dispatch({ selection: { anchor: 3 } }); });
   await waitFor(() => expect(update).toHaveBeenCalled());
+  expect(window.nekoCanvasDesk.updateContent).not.toHaveBeenCalled();
+  expect(native.state().materials[0].editorState.state.doc).toBeUndefined();
   expect(new TextDecoder().decode(new Uint8Array(native.state().materials[0].bytes))).toBe(text);
   fireEvent.click(view.getByRole('button', { name: 'Export copy…' }));
   await waitFor(() => expect(exportCopy).toHaveBeenCalledOnce());

@@ -78,10 +78,12 @@ function mount(container,{bytes,title='Document.docx',readOnly=false,focused=fal
     viewport:()=>element.shadowRoot?.querySelector('.dve-canvas'),
     pages:()=>[...element.shadowRoot?.querySelectorAll('.dve-print-page') || []],
     getSession:()=>{
-      const viewport=handle.viewport();
+      const viewport=handle.viewport(), range=element.getTextSelection();
+      const selection=element.core?.view?.state.selection;
       return {version:1,zoom:handle.getZoom(),page:handle.currentPage(),
         scroll:{top:viewport?.scrollTop || 0,left:viewport?.scrollLeft || 0},
-        selection:element.getTextSelection(),undoTransfer:false};
+        selection:range&&Number.isFinite(selection?.anchor)&&Number.isFinite(selection.head)
+          ? {...range,anchor:selection.anchor,head:selection.head} : range,undoTransfer:false};
     },
     restoreSession:async(session,{focus=false}={})=>{
       await ready;
@@ -93,7 +95,9 @@ function mount(container,{bytes,title='Document.docx',readOnly=false,focused=fal
       const view=element.core?.view;
       if(session.selection&&view){
         const doc=view.state.doc, at=position=>doc.resolve(Math.max(0,Math.min(position,doc.content.size)));
-        view.dispatch(view.state.tr.setSelection(TextSelection.between(at(session.selection.from),at(session.selection.to))));
+        const {from,to,anchor,head}=session.selection;
+        const directed=Number.isFinite(anchor)&&Number.isFinite(head);
+        view.dispatch(view.state.tr.setSelection(TextSelection.between(at(directed?anchor:from),at(directed?head:to))));
       }
       if(focus)element.focusText();
       const viewport=handle.viewport();

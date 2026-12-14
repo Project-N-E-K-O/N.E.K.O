@@ -32,5 +32,12 @@ it('restores a passive Word selection without focusing and applies the requested
   editor.focus(); expect(focus).toHaveBeenCalledOnce();
   await editor.restoreSession({ ...state, selection: { from: -20, to: 200 } });
   expect(editor.getSession().selection).toEqual({ from: 0, to: 100 });
+  // The vendor getter sorts its bounds. Only the underlying selection retains direction.
+  selection = { from: 5, to: 20 };
+  view.state.selection = { anchor: 20, head: 5 };
+  const backwards = editor.getSession();
+  expect(backwards.selection).toEqual({ from: 5, to: 20, anchor: 20, head: 5 });
+  await editor.restoreSession(backwards);
+  expect(selection).toEqual({ from: 20, to: 5 });
   expect(focus).toHaveBeenCalledOnce(); editor.destroy();
 });

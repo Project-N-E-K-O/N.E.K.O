@@ -37,10 +37,17 @@ export function fakeNativeDesk(initial = [sampleMaterial()], view?: CanvasDeskSt
         owners.set(id, { client: clientId, claimId }); ownerRevision++; publish();
         return { status: 'success' as const, claimId, material: clone(materials.find(material => material.id === id)!) };
       }),
+      updateReadingState: vi.fn(async (id, patch) => {
+        const owner = owners.get(id), material = materials.find(item => item.id === id)!;
+        if (!owner || owner.client !== clientId || owner.claimId !== patch.claimId) return { status: 'failed' as const, error: 'stale_claim' };
+        if (material.contentRevision !== patch.baseRevision) return { status: 'failed' as const, error: 'content_conflict' };
+        material.editorState = patch.editorState;
+        revision++; publish(); return { status: 'success' as const, state: state(clientId), material: clone(material) };
+      }),
       updateContent: vi.fn(async (id, content) => {
         const owner = owners.get(id), material = materials.find(item => item.id === id)!;
         if (!owner || owner.client !== clientId || owner.claimId !== content.claimId) return { status: 'failed' as const, error: 'stale_claim' };
-        if (material.contentRevision !== content.baseRevision) return { status: 'failed' as const, error: 'stale_content' };
+        if (material.contentRevision !== content.baseRevision) return { status: 'failed' as const, error: 'content_conflict' };
         Object.assign(material, { bytes: content.bytes.slice().buffer, mime: content.mime || material.mime,
           dirty: content.dirty, editorState: content.editorState, lastContentWriter: clientId, contentRevision: material.contentRevision + 1 });
         revision++; publish(); return { status: 'success' as const, state: state(clientId), material: clone(material) };

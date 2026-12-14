@@ -4,6 +4,40 @@ import { WorkdeskClient } from './workdesk-client';
 import { fakeNativeDesk, sampleMaterial, textBytes } from './workdesk.test-support';
 
 function deferred<T>() { let resolve!: (value: T) => void; const promise = new Promise<T>(done => { resolve = done; }); return { promise, resolve }; }
+it('retains reading metadata without retransmitting the file and never hides an oversized edit', async () => {
+  const native = fakeNativeDesk(), api = native.api('a'), client = new WorkdeskClient(vi.fn());
+  const state = { ...await api.getState(), maxMaterialBytes: 3 };
+  api.updateReadingState = vi.fn(async () => ({ status: 'success' as const, state }));
+  const snapshot = vi.fn(async () => ({ name: 'note.txt', mime: 'text/plain', bytes: new Uint8Array(textBytes('edited')) }));
+  await client.start(api);
+  client.register('one-material', { apply: vi.fn(), snapshot, readingState: async () => ({ scroll: 20 }) });
+  await client.claim('one-material'); client.accept({ ...await api.getState(), maxMaterialBytes: 3 });
+  client.changed('one-material', false); await client.flushAll();
+  expect(snapshot).not.toHaveBeenCalled();
+  expect(api.updateReadingState).toHaveBeenCalledOnce();
+  client.changed('one-material'); await expect(client.flushAll()).rejects.toThrow('canvas_material_too_large');
+  expect(api.updateContent).not.toHaveBeenCalled();
+  expect(client.pending('one-material')).toBe(true); client.stop();
+});
+
+it('recovers when a prior write reached the host but the acknowledgement was lost', async () => {
+  const native = fakeNativeDesk(), api = native.api('a'), client = new WorkdeskClient(vi.fn());
+  await client.start(api);
+  client.register('one-material', { apply: vi.fn(), snapshot: async () =>
+    ({ name: 'note.txt', mime: 'text/plain', bytes: new Uint8Array(textBytes('local')) }) });
+  await client.claim('one-material');
+  const result = await api.claim('one-material');
+  if (result.status !== 'success') throw Error(result.error);
+  await api.updateContent('one-material', { claimId: result.claimId, baseRevision: 0,
+    bytes: new Uint8Array(textBytes('confirmed')), dirty: true });
+  client.changed('one-material');
+  await expect(client.flushAll()).rejects.toThrow('draft_conflict');
+  expect(new TextDecoder().decode((await client.exportCurrent('one-material')).bytes)).toBe('local');
+  client.exportSaved('one-material'); await client.flushAll();
+  expect(client.pending('one-material')).toBe(false);
+  expect(new TextDecoder().decode((await client.claim('one-material')).bytes)).toBe('confirmed'); client.stop();
+});
+
 it('never reacquires a lost claim from background flush or overwrites another view, and can export the local rescue draft', async () => {
   const native = fakeNativeDesk(), api = native.api('a'), client = new WorkdeskClient(vi.fn());
   await client.start(api);

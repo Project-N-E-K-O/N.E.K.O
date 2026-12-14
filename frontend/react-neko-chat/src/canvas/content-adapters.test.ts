@@ -167,7 +167,7 @@ it('times out a missing Word reply and clears the busy checkpoint for retry', as
   h.session.destroy();
 });
 
-it('bounds the Word drain under continuous input by settling on the newest complete export, then allows retry', async () => {
+it('rejects stale Word exports at the shared deadline under continuous input, then allows retry', async () => {
   const h = await mockEditor(); vi.useFakeTimers();
   const pending = h.session.checkpoint(), rejected = vi.fn(); pending.catch(rejected);
   for (let id = 1; id <= 2; id++) {
@@ -177,8 +177,8 @@ it('bounds the Word drain under continuous input by settling on the newest compl
     await Promise.resolve();
   }
   await vi.advanceTimersByTimeAsync(201);
-  const settled = await pending;
-  expect(rejected).not.toHaveBeenCalled(); expect([...settled.bytes]).toEqual([2]); expect(settled.revision).toBe(1);
+  await expect(pending).rejects.toThrow('timed out');
+  expect(rejected).toHaveBeenCalledOnce();
   const retry = h.session.checkpoint();
   h.reply(h.last(), { data: { bytes: new Uint8Array([9]).buffer, session: viewState } });
   expect([...(await retry).bytes]).toEqual([9]); h.session.destroy();

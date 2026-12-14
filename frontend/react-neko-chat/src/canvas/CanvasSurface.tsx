@@ -21,6 +21,7 @@ function describeImport(result: CanvasImportResult): ReactNode {
   if (result?.status === 'success') return '';
   if (!result?.results?.length) return result ? fileFailure(result) : openFailed();
   const imported = result.results.filter(item => item.status === 'success').length;
+  if (imported === result.results.length) return fileFailure(result);
   return <>
     <div>{t('importSummary', 'Imported {{imported}} of {{total}} files.', { imported: String(imported), total: String(result.results.length) })}</div>
     <ol>
@@ -57,7 +58,8 @@ function MaterialCard({ data }: NodeProps<MaterialNode>) {
 }
 const nodeTypes = { material: MaterialCard };
 
-export default function CanvasSurface({ state, onReady }: { state: CanvasHostState; onReady?: (error?: unknown) => void }) {
+// Keep the phase-one entry out of the production surface, including its drop target.
+export default function CanvasSurface({ state, onReady, showAdd = false }: { state: CanvasHostState; onReady?: (error?: unknown) => void; showAdd?: boolean }) {
   const [message, setMessage] = useState<ReactNode>(''), [busy, setBusy] = useState(false), [dragOver, setDragOver] = useState(false);
   const [, redraw] = useState(0), alive = useRef(true), busyRef = useRef(false), resizeState = useRef<ResizeState | null>(null);
   const messageOwner = useRef<object>();
@@ -148,7 +150,7 @@ export default function CanvasSurface({ state, onReady }: { state: CanvasHostSta
     try {
       const result = await window.nekoCanvasFiles.open({ point: addPoint() });
       if (result.status === 'cancelled') report(t('cancelled', 'Cancelled'));
-      else if (result.status === 'failed') report(fileFailure(result));
+      else if (result.status !== 'success') report(fileFailure(result));
     } catch { report(openFailed()); }
     finally { busyRef.current = false; if (alive.current) setBusy(false); }
   }, [client, report, state.bounds]);
@@ -190,8 +192,8 @@ export default function CanvasSurface({ state, onReady }: { state: CanvasHostSta
       // Anchor dragging at press time, including when the first move already reaches the drop point.
       nodeDragThreshold={0} autoPanOnNodeDrag={false} deleteKeyCode={null} minZoom={zoom} maxZoom={zoom}
       viewport={{ x: 0, y: 0, zoom }} proOptions={{ hideAttribution: true }} />
-    <div className={'nk-canvas-tools' + (dragOver ? ' is-drag-over' : '')} data-neko-canvas-surface={state.active ? '' : undefined}>
-      <button type="button" className="nk-canvas-add" aria-label={t('add', 'Add material')} title={t('addHint', 'Add material or drop files here')}
+    <div className={'nk-canvas-tools' + (dragOver ? ' is-drag-over' : '')} data-neko-canvas-surface={state.active && (showAdd || busy || message || client.error) ? '' : undefined}>
+      {showAdd && <button type="button" className="nk-canvas-add" aria-label={t('add', 'Add material')} title={t('addHint', 'Add material or drop files here')}
         disabled={busy || !client.initialized || !!client.error} onClick={open}
         onDragOver={event => { if (event.dataTransfer.types.includes('Files')) { event.preventDefault(); event.dataTransfer.dropEffect = 'copy'; setDragOver(true); } }}
         onDragLeave={() => setDragOver(false)} onDrop={event => {
@@ -199,10 +201,10 @@ export default function CanvasSurface({ state, onReady }: { state: CanvasHostSta
           if (!event.dataTransfer.files.length || !window.nekoCanvasFiles?.importFiles || busyRef.current || !client.initialized || client.error) return;
           busyRef.current = true; setBusy(true); report('');
           void window.nekoCanvasFiles.importFiles(event.dataTransfer.files, { point: addPoint() })
-            .then(result => report(describeImport(result)))
+            .then(result => { if (result?.status !== 'success') report(describeImport(result)); })
             .catch(() => report(openFailed()))
             .finally(() => { busyRef.current = false; if (alive.current) setBusy(false); });
-        }}><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" /></svg></button>
+        }}><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" /></svg></button>}
       <div role="status" aria-live="polite">{busy ? t('working', 'Working…') : message}</div>
       {!!client.error && <button type="button" onClick={() => { report(''); void client.start(); }}>{t('retry', 'Retry')}</button>}
     </div>

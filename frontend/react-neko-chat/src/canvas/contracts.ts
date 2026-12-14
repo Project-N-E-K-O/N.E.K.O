@@ -62,6 +62,7 @@ export interface CanvasView {
   bounds: { x: number; y: number; width: number; height: number };
 }
 export interface CanvasDeskState {
+  maxMaterialBytes?: number;
   view?: CanvasView;
   revision: number;
   ownerRevision?: number;
@@ -76,6 +77,7 @@ export interface CanvasDesk {
   subscribe(callback: (state: CanvasDeskState) => void): () => void;
   updateLayout(id: string, layout: { position?: { x: number; y: number }; width?: number; height?: number; baseRevision?: number }): Promise<DeskResult>;
   claim(id: string): Promise<{ status: 'success'; claimId: string; material: CanvasMaterial } | DeskFailure>;
+  updateReadingState?(id: string, patch: { claimId: string; baseRevision: number; editorState: unknown }): Promise<DeskResult>;
   updateContent(id: string, content: { claimId: string; baseRevision: number; bytes: Uint8Array; mime?: string; dirty: boolean; editorState?: unknown }): Promise<DeskResult>;
   onCheckpoint(callback: (request: { id?: string; reason?: string }) => Promise<void>): () => void;
   replayGesture?(id: string, gesture: { points: Array<{ x: number; y: number }>; button: 'left'; modifiers?: string[]; frame?: boolean; clickCount?: number }): Promise<unknown>;
