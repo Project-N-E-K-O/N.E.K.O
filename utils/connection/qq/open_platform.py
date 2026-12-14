@@ -9,13 +9,13 @@ import json
 import os
 import time
 from collections import deque
-from typing import Any, Optional
+from typing import Any, Literal, Optional
 
 import re as _re
 import httpx
 import websockets
 
-from ..base import ConnectionBase
+from ..base import ConnectionBase, OutboundNotSentError
 from .open_platform_media import (
     QQOpenPlatformMediaMixin, _BASE64_PREFIX, _base64_decoded_size, _brief,
     _decode_base64_source, _digests, _local_path)
@@ -79,7 +79,10 @@ class QQOpenPlatformAPIError(RuntimeError):
     """
 
     def __init__(self, *, method: str, path: str, http_status: int = 0, err_code: int = 0,
-                 message: str = "", trace_id: str = ""):
+                 message: str = "", trace_id: str = "", request_not_sent: bool = False):
+        # Token preparation failed before a send, or after an explicit rejection.
+        # A timeout/5xx from the message request itself must never set this flag.
+        self.request_not_sent = request_not_sent
         self.method = method
         self.path = path
         self.http_status = int(http_status or 0)
@@ -90,6 +93,13 @@ class QQOpenPlatformAPIError(RuntimeError):
             f"{method} {path} failed: http={self.http_status} err_code={self.err_code} "
             f"{self.api_message}" + (f" trace={self.trace_id}" if self.trace_id else "")
         )
+
+
+class QQMessageNotSent(OutboundNotSentError):
+    """Failure before the message request: safe for a durable sender to retry."""
+
+    def __init__(self, reason: str = "", *, err_code: int | None = None) -> None:
+        super().__init__(reason, diagnostic=type(self).__name__, err_code=err_code)
 
 
 class QQOpenPlatformUnsupportedError(RuntimeError):
@@ -665,6 +675,7 @@ class QQOpenPlatformConnection(QQOpenPlatformMediaMixin, ConnectionBase):
         if self.logger:
             self.logger.info("[QQOpenPlatform] WebSocket 已连接")
         await self._handshake(is_reconnect=False)
+        self._notify_connected()
         self._receive_task = asyncio.create_task(self._receive_loop())
         self._heartbeat_task = asyncio.create_task(self._heartbeat_loop())
 
@@ -1772,15 +1783,18 @@ class QQOpenPlatformConnection(QQOpenPlatformMediaMixin, ConnectionBase):
         return expanded
 
     async def send_group_message_segments(
-        self, group_id: str, segments: list[dict[str, Any]], *, record_sent: bool = True, keyboard: str = ""
+        self, group_id: str, segments: list[dict[str, Any]], *, record_sent: bool = True, raise_errors: bool = False, keyboard: str = "", expand_cq: bool = True, markdown: bool = True
     ) -> Optional[str]:
-        """Convert OneBot segments to QQ Open Platform format and send."""
+        """Send segments; raise_errors opts host callers into failure reporting.
+
+        Legacy callers retain the failure-as-None contract by default.
+        """
         content_parts: list[str] = []
         reply_msg_id = ""
         at_user_id = ""
         image_url = ""
 
-        for seg in self._expand_cq_segments(segments):
+        for seg in (self._expand_cq_segments(segments) if expand_cq else segments):
             seg_type = str(seg.get("type") or "").strip()
             data = seg.get("data") or {}
             if seg_type == "reply":
@@ -1806,6 +1820,8 @@ class QQOpenPlatformConnection(QQOpenPlatformMediaMixin, ConnectionBase):
         try:
             await self._ensure_token()
         except Exception as exc:
+            if raise_errors:
+                raise QQMessageNotSent(type(exc).__name__) from exc
             # The classified QQOpenPlatformAPIError used to escape here: the review
             # contract for these senders is "None means not delivered", and the caller
             # awaits them without a try, so raising lost the whole reply instead of
@@ -1833,7 +1849,9 @@ class QQOpenPlatformConnection(QQOpenPlatformMediaMixin, ConnectionBase):
             # Auto-detect Markdown syntax (only clear format markers, avoid misjudging plain text).
             _MD_PATTERNS = (r'\*\*[^*]+\*\*', r'\*[^*]+\*', r'~~[^~]+~~', r'^> ', r'`[^`]+`', r'\[.+\]\(.+\)', r'^#{1,3} ')
             import re as _re
-            is_md = any(_re.search(p, content, _re.MULTILINE) for p in _MD_PATTERNS)
+            is_md = markdown and any(_re.search(p, content, _re.MULTILINE) for p in _MD_PATTERNS)
+            if not markdown:
+                body["msg_type"] = 0
             if is_md:
                 body["msg_type"] = 2
                 body["markdown"] = {"content": content}
@@ -1885,6 +1903,9 @@ class QQOpenPlatformConnection(QQOpenPlatformMediaMixin, ConnectionBase):
                 self.record_sent_message_id(msg_id)
             return msg_id if msg_id else None
         except Exception as e:
+            # Host callers need sanitized error codes; legacy callers keep None.
+            if raise_errors:
+                raise
             if self.logger:
                 self.logger.warning(f"[QQOpenPlatform] 发送群消息失败: {e}")
             return None
@@ -1916,18 +1937,19 @@ class QQOpenPlatformConnection(QQOpenPlatformMediaMixin, ConnectionBase):
         )
 
     async def send_private_message_segments(
-        self, user_id: str, segments: list[dict[str, Any]], *, record_sent: bool = True
+        self, user_id: str, segments: list[dict[str, Any]], *, record_sent: bool = True, raise_errors: bool = False, expand_cq: bool = True
     ) -> Optional[str]:
         """Convert OneBot segments to QQ Open Platform private format and send.
 
         QQ Open Platform private chat supports only plain text + images; other types
-        degrade to text placeholders.
+        degrade to text placeholders. Host callers opt into failure reporting
+        with raise_errors; legacy callers retain failure-as-None by default.
         """
         content_parts: list[str] = []
         image_url = ""
         reply_msg_id = ""
 
-        for seg in self._expand_cq_segments(segments):
+        for seg in (self._expand_cq_segments(segments) if expand_cq else segments):
             seg_type = str(seg.get("type") or "").strip()
             data = seg.get("data") or {}
             if seg_type == "text":
@@ -1971,6 +1993,8 @@ class QQOpenPlatformConnection(QQOpenPlatformMediaMixin, ConnectionBase):
         try:
             await self._ensure_token()
         except Exception as exc:
+            if raise_errors:
+                raise QQMessageNotSent(type(exc).__name__) from exc
             # Same reason as the group branch above.
             if self.logger:
                 self.logger.warning(f"[QQOpenPlatform] 私聊消息发送前 token 不可用: {exc}")
@@ -2012,9 +2036,50 @@ class QQOpenPlatformConnection(QQOpenPlatformMediaMixin, ConnectionBase):
                 self.record_sent_message_id(msg_id)
             return msg_id if msg_id else None
         except Exception as e:
+            # Host callers need sanitized error codes; legacy callers keep None.
+            if raise_errors:
+                raise
             if self.logger:
                 self.logger.warning(f"[QQOpenPlatform] 发送私聊失败: {e}")
             return None
+
+    async def send_text_delivery(
+        self,
+        *,
+        chat_type: Literal["dm", "group"],
+        chat_id: str,
+        text: str,
+        reply_to_message_id: str = "",
+    ) -> Optional[str]:
+        """Send one plain-text reply for a durable outbox.
+
+        Literal text only: CQ codes are not expanded and group replies skip the
+        Markdown auto-detection, so the stored reply is sent as written. Only a
+        send that provably was not accepted (token unavailable, an explicit 4xx, or
+        a token rejection repeated after a refresh) raises ``OutboundNotSentError``.
+        A timeout, a 3xx/5xx, or a 2xx carrying a business code (for example a
+        moderation hold) propagates unchanged and must be treated as uncertain.
+        """
+        segments: list[dict[str, Any]] = []
+        if reply_to_message_id:
+            segments.append({"type": "reply", "data": {"id": reply_to_message_id}})
+        segments.append({"type": "text", "data": {"text": text}})
+        try:
+            if chat_type == "group":
+                return await self.send_group_message_segments(
+                    chat_id, segments, raise_errors=True, expand_cq=False, markdown=False,
+                )
+            if chat_type == "dm":
+                return await self.send_private_message_segments(
+                    chat_id, segments, raise_errors=True, expand_cq=False,
+                )
+        except QQOpenPlatformAPIError as exc:
+            if exc.request_not_sent or 400 <= exc.http_status < 500:
+                raise OutboundNotSentError(
+                    type(exc).__name__, diagnostic=type(exc).__name__, err_code=exc.err_code,
+                ) from exc
+            raise
+        raise OutboundNotSentError("unsupported_chat_type", diagnostic="ValueError")
 
     async def send_group_poke(self, group_id: str, user_id: str, **_: Any) -> bool:
         # base.py:111 pins this entry point to `-> bool` and the reply path does not guard
@@ -2144,6 +2209,7 @@ class QQOpenPlatformConnection(QQOpenPlatformMediaMixin, ConnectionBase):
                 self._legacy_upload_unsupported = False
                 if self.logger:
                     self.logger.info("[QQOpenPlatform] 重连成功")
+                self._notify_connected()
                 return  # back to _receive_loop
             except Exception as e:
                 if self.logger:
@@ -2459,9 +2525,11 @@ class QQOpenPlatformConnection(QQOpenPlatformMediaMixin, ConnectionBase):
             # and the reply falls back to text) only work when the error is the type
             # they catch.
             if isinstance(exc, QQOpenPlatformAPIError):
+                exc.request_not_sent = True
                 raise
             raise QQOpenPlatformAPIError(
-                method=method, path=path, message=f"token unavailable: {exc}") from exc
+                method=method, path=path, request_not_sent=True,
+                message=f"token unavailable: {exc}") from exc
         query = {k: v for k, v in (params or {}).items() if v not in (None, "")}
         url = f"{self._API_BASE}{path}" + (f"?{urlencode(query)}" if query else "")
         headers = self._auth_headers()
@@ -2480,7 +2548,9 @@ class QQOpenPlatformConnection(QQOpenPlatformMediaMixin, ConnectionBase):
         err_code = _to_int(body.get("err_code") or body.get("code"))
         if 200 <= status < 300 and not err_code:
             return body
-        if err_code == ERR_TOKEN_INVALID and retry_on_token:
+        # Refresh and resend only for a 2xx/4xx token rejection. A 3xx or 5xx may mean the
+        # request was already handled, so a durable sender must not post it a second time.
+        if err_code == ERR_TOKEN_INVALID and (200 <= status < 300 or 400 <= status < 500) and retry_on_token:
             # One refresher at a time, and the old value is replaced rather than
             # blanked: two concurrent sends that both saw 40011027 used to clear the
             # shared token and then fire, so the second one posted an empty
@@ -2489,7 +2559,9 @@ class QQOpenPlatformConnection(QQOpenPlatformMediaMixin, ConnectionBase):
                 self._token_expires_at = 0
                 try:
                     await self._refresh_token()
-                except QQOpenPlatformAPIError:
+                except QQOpenPlatformAPIError as exc:
+                    # The message was explicitly rejected; the refresh is not a send.
+                    exc.request_not_sent = True
                     raise
                 except Exception as exc:
                     # The first token call of _api is wrapped; this one was not. A
@@ -2497,7 +2569,7 @@ class QQOpenPlatformConnection(QQOpenPlatformMediaMixin, ConnectionBase):
                     # the media senders catch only the classified type, so a public
                     # voice send raised instead of answering its documented None.
                     raise QQOpenPlatformAPIError(
-                        method=method, path=path,
+                        method=method, path=path, request_not_sent=True,
                         message=f"token refresh failed: {exc}") from exc
             return await self._api(
                 method, path, params=params, payload=payload, retry_on_token=False)
@@ -2509,6 +2581,11 @@ class QQOpenPlatformConnection(QQOpenPlatformMediaMixin, ConnectionBase):
                 self._mutable("_group_muted", dict)[gid] = time.time() + 300
         raise QQOpenPlatformAPIError(
             method=method, path=path, http_status=status, err_code=err_code,
+            # A repeated token rejection did not accept the message, even on 2xx.
+            # Other business codes (e.g. moderation) and 5xx remain uncertain.
+            request_not_sent=(
+                not retry_on_token and 200 <= status < 300 and err_code == ERR_TOKEN_INVALID
+            ),
             message=str(body.get("message") or ""), trace_id=str(body.get("trace_id") or ""))
 
     async def _upload_media(
