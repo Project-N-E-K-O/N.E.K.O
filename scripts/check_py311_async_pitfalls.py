@@ -39,11 +39,16 @@ ASYNC_FIRE_AND_FORGET
 
 Diff-ratchet enforcement
 ------------------------
-In default mode (or when ``--base`` is passed without explicit paths), only
-statements whose line span overlaps lines added/modified in ``HEAD`` relative
-to the merge-base with ``--base`` (default ``origin/main``) are flagged.
-Explicit file or directory paths scan all lines in those targets, and ``--full``
-scans the whole repository (minus excluded directories).
+In default mode (or when ``--base`` is passed), only statements whose line span
+overlaps lines added/modified in ``HEAD`` relative to the merge-base with
+``--base`` (default ``origin/main``) are flagged, and source bytes are read
+directly from ``HEAD`` so unstaged working-tree edits cannot skew line numbers.
+An explicitly supplied ``--base`` that cannot be resolved (or has no common
+ancestor with ``HEAD``) exits with code ``2``; omitting ``--base`` skips with
+exit ``0`` when the default ref is absent in a local shallow clone.
+Explicit file or directory paths without ``--base`` scan all working-tree lines
+in those targets, and ``--full`` scans the whole working tree (minus excluded
+directories).
 
 Suppression
 -----------
@@ -235,8 +240,52 @@ def _collect_pattern_names(pattern: ast.pattern, out: set[str]) -> None:
             out.add(node.rest)
 
 
+def _annotations_are_postponed(tree: ast.Module) -> bool:
+    """Return True if ``tree`` enables ``from __future__ import annotations``."""
+    for stmt in tree.body:
+        if (
+            isinstance(stmt, ast.Expr)
+            and isinstance(stmt.value, ast.Constant)
+            and isinstance(stmt.value.value, str)
+        ):
+            continue
+        if (
+            isinstance(stmt, ast.ImportFrom)
+            and stmt.level == 0
+            and stmt.module == "__future__"
+        ):
+            if any(alias.name == "annotations" for alias in stmt.names):
+                return True
+            continue
+        break
+    return False
+
+
+def _eager_func_annotations(
+    node: ast.FunctionDef | ast.AsyncFunctionDef,
+) -> list[ast.expr]:
+    """Return parameter and return annotation expressions on ``node``."""
+    exprs: list[ast.expr] = []
+    for arg in (
+        *node.args.posonlyargs,
+        *node.args.args,
+        *node.args.kwonlyargs,
+    ):
+        if arg.annotation is not None:
+            exprs.append(arg.annotation)
+    if node.args.vararg is not None and node.args.vararg.annotation is not None:
+        exprs.append(node.args.vararg.annotation)
+    if node.args.kwarg is not None and node.args.kwarg.annotation is not None:
+        exprs.append(node.args.kwarg.annotation)
+    if node.returns is not None:
+        exprs.append(node.returns)
+    return exprs
+
+
 def _collect_function_local_bindings(
     func: ast.FunctionDef | ast.AsyncFunctionDef,
+    *,
+    future_annotations: bool = False,
 ) -> set[str]:
     """Return names bound as locals in ``func`` under Python lexical scoping.
 
@@ -273,6 +322,8 @@ def _collect_function_local_bindings(
             if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
                 stack.extend(node.args.defaults)
                 stack.extend(d for d in node.args.kw_defaults if d is not None)
+                if not future_annotations:
+                    stack.extend(_eager_func_annotations(node))
             else:
                 stack.extend(node.bases)
                 stack.extend(kw.value for kw in node.keywords)
@@ -315,9 +366,17 @@ def _collect_function_local_bindings(
 
 
 class _ScopeAliases:
-    """Per-scope aliases for ``asyncio`` and directly imported helpers."""
+    """Per-scope aliases for ``asyncio`` helpers and active ``TaskGroup``s."""
 
-    __slots__ = ("asyncio_mods", "wait_for", "create_task", "ensure_future", "kind")
+    __slots__ = (
+        "asyncio_mods",
+        "wait_for",
+        "create_task",
+        "ensure_future",
+        "task_group_ctors",
+        "task_groups",
+        "kind",
+    )
 
     def __init__(
         self,
@@ -325,12 +384,16 @@ class _ScopeAliases:
         wait_for: set[str],
         create_task: set[str],
         ensure_future: set[str],
+        task_group_ctors: set[str] | None = None,
+        task_groups: set[str] | None = None,
         kind: str = "module",
     ) -> None:
         self.asyncio_mods = asyncio_mods
         self.wait_for = wait_for
         self.create_task = create_task
         self.ensure_future = ensure_future
+        self.task_group_ctors = set(task_group_ctors) if task_group_ctors else set()
+        self.task_groups = set(task_groups) if task_groups else set()
         self.kind = kind
 
     def copy(self, *, kind: str) -> _ScopeAliases:
@@ -339,6 +402,8 @@ class _ScopeAliases:
             set(self.wait_for),
             set(self.create_task),
             set(self.ensure_future),
+            set(self.task_group_ctors),
+            set(self.task_groups),
             kind=kind,
         )
 
@@ -347,6 +412,25 @@ class _ScopeAliases:
         self.wait_for.discard(name)
         self.create_task.discard(name)
         self.ensure_future.discard(name)
+        self.task_group_ctors.discard(name)
+        self.task_groups.discard(name)
+
+    def merge_branches(self, other: _ScopeAliases) -> _ScopeAliases:
+        """Merge two mutually exclusive branch states into the post-branch state.
+
+        Reachable ``asyncio`` aliases are unioned so subsequent calls on either
+        path remain checked; ``TaskGroup`` exemptions are intersected so a
+        branch-local exemption never leaks across paths.
+        """
+        return _ScopeAliases(
+            self.asyncio_mods | other.asyncio_mods,
+            self.wait_for | other.wait_for,
+            self.create_task | other.create_task,
+            self.ensure_future | other.ensure_future,
+            self.task_group_ctors & other.task_group_ctors,
+            self.task_groups & other.task_groups,
+            kind=self.kind,
+        )
 
 
 class _AsyncPitfallsVisitor(ast.NodeVisitor):
@@ -357,10 +441,13 @@ class _AsyncPitfallsVisitor(ast.NodeVisitor):
         source_lines: list[str],
         changed_lines: set[int] | None,
         comments: dict[int, str],
+        *,
+        future_annotations: bool = False,
     ) -> None:
         self._source_lines = source_lines
         self._changed_lines = changed_lines
         self._comments = comments
+        self._future_annotations = future_annotations
         self._in_while = False
         self._scopes: list[_ScopeAliases] = [
             _ScopeAliases({"asyncio"}, set(), set(), set(), kind="module")
@@ -438,6 +525,14 @@ class _AsyncPitfallsVisitor(ast.NodeVisitor):
             return True
         return isinstance(func, ast.Name) and func.id in self._scope.wait_for
 
+    def _is_task_group_ctor_call(self, expr: ast.expr) -> bool:
+        if not isinstance(expr, ast.Call):
+            return False
+        func = expr.func
+        if self._is_asyncio_attr(func, "TaskGroup"):
+            return True
+        return isinstance(func, ast.Name) and func.id in self._scope.task_group_ctors
+
     def _fire_and_forget_label(self, call: ast.Call) -> str | None:
         func = call.func
         if self._is_asyncio_attr(func, "create_task"):
@@ -445,6 +540,11 @@ class _AsyncPitfallsVisitor(ast.NodeVisitor):
         if self._is_asyncio_attr(func, "ensure_future"):
             return "asyncio.ensure_future()"
         if isinstance(func, ast.Attribute) and func.attr == "create_task":
+            if (
+                isinstance(func.value, ast.Name)
+                and func.value.id in self._scope.task_groups
+            ):
+                return None
             if _is_loop_receiver(func.value):
                 return "loop.create_task()"
             return None
@@ -477,6 +577,8 @@ class _AsyncPitfallsVisitor(ast.NodeVisitor):
                     self._scope.create_task.add(bound)
                 elif alias.name == "ensure_future":
                     self._scope.ensure_future.add(bound)
+                elif alias.name == "TaskGroup":
+                    self._scope.task_group_ctors.add(bound)
         else:
             for alias in node.names:
                 if alias.name == "*":
@@ -528,14 +630,40 @@ class _AsyncPitfallsVisitor(ast.NodeVisitor):
     def visit_AsyncFor(self, node: ast.AsyncFor) -> None:
         self._visit_for(node)
 
-    def _visit_with(self, node: ast.With | ast.AsyncWith) -> None:
-        for item in node.items:
-            self.visit(item.context_expr)
-            if item.optional_vars is not None:
-                self._discard_target(item.optional_vars)
-                self.visit(item.optional_vars)
+    def visit_If(self, node: ast.If) -> None:
+        self.visit(node.test)
+        before = self._scope.copy(kind=self._scope.kind)
         for stmt in node.body:
             self.visit(stmt)
+        after_body = self._scope
+        if node.orelse:
+            self._scopes[-1] = before.copy(kind=before.kind)
+            for stmt in node.orelse:
+                self.visit(stmt)
+            after_else = self._scope
+            self._scopes[-1] = after_body.merge_branches(after_else)
+        else:
+            self._scopes[-1] = before.merge_branches(after_body)
+
+    def _visit_with(self, node: ast.With | ast.AsyncWith) -> None:
+        added_task_groups: list[str] = []
+        for item in node.items:
+            self.visit(item.context_expr)
+            is_tg = isinstance(node, ast.AsyncWith) and self._is_task_group_ctor_call(
+                item.context_expr
+            )
+            if item.optional_vars is not None:
+                self._discard_target(item.optional_vars)
+                if is_tg and isinstance(item.optional_vars, ast.Name):
+                    self._scope.task_groups.add(item.optional_vars.id)
+                    added_task_groups.append(item.optional_vars.id)
+                self.visit(item.optional_vars)
+        try:
+            for stmt in node.body:
+                self.visit(stmt)
+        finally:
+            for name in added_task_groups:
+                self._scope.task_groups.discard(name)
 
     def visit_With(self, node: ast.With) -> None:
         self._visit_with(node)
@@ -623,6 +751,9 @@ class _AsyncPitfallsVisitor(ast.NodeVisitor):
             for kw_default in node.args.kw_defaults:
                 if kw_default is not None:
                     self.visit(kw_default)
+            if not self._future_annotations:
+                for annotation in _eager_func_annotations(node):
+                    self.visit(annotation)
         else:
             for base in node.bases:
                 self.visit(base)
@@ -638,7 +769,12 @@ class _AsyncPitfallsVisitor(ast.NodeVisitor):
             self._push_scope(kind="class")
         else:
             self._push_scope(kind="func")
-            self._discard_names(_collect_function_local_bindings(node))
+            self._discard_names(
+                _collect_function_local_bindings(
+                    node,
+                    future_annotations=self._future_annotations,
+                )
+            )
         try:
             for stmt in node.body:
                 self.visit(stmt)
@@ -716,7 +852,12 @@ def find_violations(
     """
     if comments is None:
         comments = _extract_comments("\n".join(source_lines).encode("utf-8"))
-    visitor = _AsyncPitfallsVisitor(source_lines, changed_lines, comments)
+    visitor = _AsyncPitfallsVisitor(
+        source_lines,
+        changed_lines,
+        comments,
+        future_annotations=_annotations_are_postponed(tree),
+    )
     visitor.visit(tree)
     return visitor.violations
 
@@ -742,11 +883,13 @@ def _git(*args: str) -> str:
     return result.stdout
 
 
-def _resolve_merge_base(base: str) -> str | None:
-    """Return merge-base SHA between ``base`` and ``HEAD``, or ``None`` to skip.
+def _resolve_merge_base(base: str, *, strict: bool = False) -> str | None:
+    """Return merge-base SHA between ``base`` and ``HEAD``, or ``None``.
 
-    Skips cleanly with a stderr note when ``base`` does not exist or when a
-    shallow clone lacks common history with ``base``.
+    When ``strict`` is False (default omitted ``--base``), prints a skip note
+    to stderr when ``base`` is missing or lacks common history with ``HEAD``.
+    When ``strict`` is True (explicit ``--base``), prints an error message so
+    the caller exits non-zero instead of silently passing.
     """
     rev_check = subprocess.run(
         ["git", "rev-parse", "--verify", "--quiet", base],
@@ -758,11 +901,17 @@ def _resolve_merge_base(base: str) -> str | None:
         check=False,
     )
     if rev_check.returncode != 0:
-        print(
-            f"py311-async-pitfalls: base ref `{base}` not found; skipping. "
-            "(Set $PY311_ASYNC_PITFALLS_BASE or pass --base to override.)",
-            file=sys.stderr,
-        )
+        if strict:
+            print(
+                f"py311-async-pitfalls: base ref `{base}` not found.",
+                file=sys.stderr,
+            )
+        else:
+            print(
+                f"py311-async-pitfalls: base ref `{base}` not found; skipping. "
+                "(Set $PY311_ASYNC_PITFALLS_BASE or pass --base to override.)",
+                file=sys.stderr,
+            )
         return None
 
     mb = subprocess.run(
@@ -775,13 +924,38 @@ def _resolve_merge_base(base: str) -> str | None:
         check=False,
     )
     if mb.returncode != 0 or not mb.stdout.strip():
+        if strict:
+            print(
+                f"py311-async-pitfalls: no common ancestor with `{base}` "
+                "(shallow clone or unrelated history).",
+                file=sys.stderr,
+            )
+        else:
+            print(
+                f"py311-async-pitfalls: no common ancestor with `{base}` "
+                "(shallow clone or unrelated history); skipping.",
+                file=sys.stderr,
+            )
+        return None
+    return mb.stdout.strip()
+
+
+def _git_show_head_bytes(rel_path: str) -> bytes | None:
+    """Read raw bytes of ``HEAD:<rel_path>`` directly from git."""
+    result = subprocess.run(
+        ["git", "show", f"HEAD:{rel_path}"],
+        cwd=REPO_ROOT,
+        capture_output=True,
+        check=False,
+    )
+    if result.returncode != 0:
+        err = result.stderr.decode("utf-8", errors="replace").strip()
         print(
-            f"py311-async-pitfalls: no common ancestor with `{base}` "
-            "(shallow clone or unrelated history); skipping.",
+            f"{_safe_display_path(Path(rel_path))}: skipped -- {err}",
             file=sys.stderr,
         )
         return None
-    return mb.stdout.strip()
+    return result.stdout
 
 
 def _changed_py_entries(merge_base: str) -> list[tuple[str, str | None]]:
@@ -820,7 +994,10 @@ def _changed_py_entries(merge_base: str) -> list[tuple[str, str | None]]:
             new_path = tokens[idx + 2]
             idx += 3
             if new_path.endswith(".py"):
-                if old_path.endswith(".py") and not _is_excluded(REPO_ROOT / old_path):
+                if old_path.endswith(".py") and (
+                    not _is_excluded(REPO_ROOT / old_path)
+                    or _is_excluded(REPO_ROOT / new_path)
+                ):
                     entries.append((new_path, old_path))
                 else:
                     entries.append((new_path, None))
@@ -982,6 +1159,25 @@ def _decode_source_lines(raw: bytes) -> list[str]:
     return raw.decode(encoding, errors="replace").splitlines()
 
 
+def _parse_bytes(
+    raw: bytes,
+    display_path: Path,
+) -> tuple[ast.Module | None, list[str], dict[int, str]]:
+    """AST-parse raw Python source bytes (handles UTF-8 BOM & cookies)."""
+    try:
+        tree = ast.parse(raw, filename=str(display_path))
+    except (SyntaxError, ValueError) as exc:
+        lineno = getattr(exc, "lineno", None)
+        loc = f":{lineno}" if lineno else ""
+        msg = getattr(exc, "msg", None) or str(exc)
+        print(
+            f"{_safe_display_path(display_path)}{loc}: parse error -- {msg}",
+            file=sys.stderr,
+        )
+        return None, [], {}
+    return tree, _decode_source_lines(raw), _extract_comments(raw)
+
+
 def _parse_file(path: Path) -> tuple[ast.Module | None, list[str], dict[int, str]]:
     """Read and AST-parse ``path`` from raw bytes (handles UTF-8 BOM & cookies)."""
     try:
@@ -989,18 +1185,7 @@ def _parse_file(path: Path) -> tuple[ast.Module | None, list[str], dict[int, str
     except OSError as exc:
         print(f"{_safe_display_path(path)}: skipped -- {exc}", file=sys.stderr)
         return None, [], {}
-    try:
-        tree = ast.parse(raw, filename=str(path))
-    except (SyntaxError, ValueError) as exc:
-        lineno = getattr(exc, "lineno", None)
-        loc = f":{lineno}" if lineno else ""
-        msg = getattr(exc, "msg", None) or str(exc)
-        print(
-            f"{_safe_display_path(path)}{loc}: parse error -- {msg}",
-            file=sys.stderr,
-        )
-        return None, [], {}
-    return tree, _decode_source_lines(raw), _extract_comments(raw)
+    return _parse_bytes(raw, path)
 
 
 def _report(path: Path, violations: list[Violation]) -> int:
@@ -1014,17 +1199,41 @@ def _report(path: Path, violations: list[Violation]) -> int:
     return len(violations)
 
 
-def _matches_path_filters(file_path: Path, filters: list[Path]) -> bool:
+def _diff_entry_selected(file_path: Path, filters: list[Path]) -> bool:
+    """Return True if a diff-mode file should be scanned under ``filters``.
+
+    With no filters, default exclusions apply. With explicit filters:
+    - An exact file filter opts in even if the file lives in an excluded tree.
+    - A directory filter whose own path is already inside an excluded subtree
+      (e.g. ``tests`` or ``plugin/plugins/demo``) opts in to that subtree
+      while still skipping junk directories inside it.
+    - Any other directory filter (including repo root ``.`` or ``plugin``)
+      keeps default exclusions active.
+    """
+    if not filters:
+        return not _is_excluded(file_path)
+
     resolved_file = file_path.resolve()
+    resolved_repo = REPO_ROOT.resolve()
     for flt in filters:
         resolved_flt = flt.resolve()
         if resolved_file == resolved_flt:
             return True
         try:
-            resolved_file.relative_to(resolved_flt)
-            return True
+            rel_to_flt = resolved_file.relative_to(resolved_flt)
         except ValueError:
             continue
+        dir_parts_in_flt = rel_to_flt.parts[:-1]
+        if set(dir_parts_in_flt) & JUNK_DIRS:
+            continue
+        try:
+            flt_repo_parts = resolved_flt.relative_to(resolved_repo).parts
+        except ValueError:
+            flt_repo_parts = ()
+        if _matches_excluded_prefix(flt_repo_parts):
+            return True
+        if not _is_excluded(file_path):
+            return True
     return False
 
 
@@ -1071,23 +1280,29 @@ def main(argv: list[str] | None = None) -> int:
                 continue
             total += _report(file, find_violations(tree, lines, None, comments=comments))
     else:
-        base = args.base or os.environ.get("PY311_ASYNC_PITFALLS_BASE", "origin/main")
-        merge_base = _resolve_merge_base(base)
+        explicit_base = args.base is not None
+        base = (
+            args.base
+            if explicit_base
+            else os.environ.get("PY311_ASYNC_PITFALLS_BASE", "origin/main")
+        )
+        merge_base = _resolve_merge_base(base, strict=explicit_base)
         if merge_base is None:
-            return 0
+            return 2 if explicit_base else 0
         filters = [
             Path(p) if Path(p).is_absolute() else REPO_ROOT / p for p in args.paths
         ]
         for rel, old_rel in _changed_py_entries(merge_base):
             file = REPO_ROOT / rel
-            if not file.is_file() or _is_excluded(file):
-                continue
-            if filters and not _matches_path_filters(file, filters):
+            if not _diff_entry_selected(file, filters):
                 continue
             changed = _added_lines(merge_base, rel, old_path=old_rel)
             if not changed:
                 continue
-            tree, lines, comments = _parse_file(file)
+            raw = _git_show_head_bytes(rel)
+            if raw is None:
+                continue
+            tree, lines, comments = _parse_bytes(raw, file)
             if tree is None:
                 continue
             total += _report(

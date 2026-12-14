@@ -76,6 +76,11 @@ def _init_git_repo(repo: Path, monkeypatch) -> None:
         cwd=repo,
         check=True,
     )
+    subprocess.run(
+        ["git", "config", "commit.gpgsign", "false"],
+        cwd=repo,
+        check=True,
+    )
 
 
 def _git(repo: Path, *args: str) -> None:
@@ -460,6 +465,129 @@ def test_class_method_does_not_shadow_module_import_while_class_name_does():
     assert [(ln, code) for ln, _col, code, _msg in out] == [
         (5, MOD.CODE_FIRE_AND_FORGET),
         (8, MOD.CODE_FIRE_AND_FORGET),
+    ]
+
+
+def test_taskgroup_as_binding_exempts_loop_like_names_until_exit_or_rebind():
+    src = """
+    import asyncio
+    import asyncio as aio
+    from asyncio import TaskGroup as TG
+
+    async def safe_taskgroups():
+        async with asyncio.TaskGroup() as running_loop:
+            running_loop.create_task(work())
+            async def nested_spawn():
+                running_loop.create_task(work())
+        async with aio.TaskGroup() as event_loop:
+            event_loop.create_task(work())
+        async with TG() as my_loop:
+            my_loop.create_task(work())
+
+    async def flagged_after_exit_or_rebind(loop):
+        async with asyncio.TaskGroup() as running_loop:
+            running_loop.create_task(work())
+            running_loop = loop
+            running_loop.create_task(work())
+        running_loop.create_task(work())
+
+    async def flagged_when_taskgroup_ctor_shadowed(TG):
+        async with TG() as running_loop:
+            running_loop.create_task(work())
+
+    def plain_loop_still_flagged(running_loop):
+        running_loop.create_task(work())
+    """
+    out = _violations(src)
+    assert [(ln, code) for ln, _col, code, _msg in out] == [
+        (19, MOD.CODE_FIRE_AND_FORGET),
+        (20, MOD.CODE_FIRE_AND_FORGET),
+        (24, MOD.CODE_FIRE_AND_FORGET),
+        (27, MOD.CODE_FIRE_AND_FORGET),
+    ]
+
+
+def test_eager_annotations_in_while_loop_flagged_unless_future_annotations():
+    eager_src = """
+    import asyncio
+
+    async def outer(q, ev, ws):
+        while True:
+            def helper(
+                x: await asyncio.wait_for(q.get(), 1),
+                *a: await asyncio.wait_for(ev.wait(), 1),
+                **kw: await asyncio.wait_for(ws.recv(), 1),
+            ) -> await asyncio.wait_for(q.get(), 1):
+                pass
+
+            async def body_isolated():
+                await asyncio.wait_for(q.get(), 1)
+    """
+    eager_out = _violations(eager_src)
+    assert [(ln, code) for ln, _col, code, _msg in eager_out] == [
+        (6, MOD.CODE_WAIT_FOR_LOOP),
+        (7, MOD.CODE_WAIT_FOR_LOOP),
+        (8, MOD.CODE_WAIT_FOR_LOOP),
+        (9, MOD.CODE_WAIT_FOR_LOOP),
+    ]
+
+    postponed_src = """
+    from __future__ import annotations
+    import asyncio
+
+    async def outer(q, ev):
+        while True:
+            def helper(
+                x: await asyncio.wait_for(q.get(), 1) = await asyncio.wait_for(ev.wait(), 1),
+            ) -> await asyncio.wait_for(q.get(), 1):
+                pass
+    """
+    postponed_out = _violations(postponed_src)
+    assert [(ln, code) for ln, _col, code, _msg in postponed_out] == [
+        (7, MOD.CODE_WAIT_FOR_LOOP),
+    ]
+    # Confirm the flagged call on line 7 is the eager default (ev.wait), not the annotation (q.get).
+    assert "...wait()" in postponed_out[0][3]
+
+
+def test_if_else_branches_isolate_alias_mutations_and_merge_reachable_aliases():
+    src = """
+    import asyncio as aio
+
+    if use_alt:
+        import math as aio
+    elif use_other:
+        import json as aio
+    else:
+        async def worker_else(q):
+            while True:
+                await aio.wait_for(q.get(), 1)
+
+    async def worker_after_partial_shadow(q):
+        while True:
+            await aio.wait_for(q.get(), 1)
+
+    if use_alt:
+        import math as aio
+    else:
+        import json as aio
+
+    async def worker_after_full_shadow(q):
+        while True:
+            await aio.wait_for(q.get(), 1)
+
+    async def branch_taskgroup_rebind(flag, loop):
+        import asyncio
+        async with asyncio.TaskGroup() as running_loop:
+            if flag:
+                running_loop = loop
+            running_loop.create_task(work())
+    """
+    out = _violations(src)
+    assert [(ln, code) for ln, _col, code, _msg in out] == [
+        (10, MOD.CODE_WAIT_FOR_LOOP),
+        (14, MOD.CODE_WAIT_FOR_LOOP),
+        (30, MOD.CODE_FIRE_AND_FORGET),
     ]
 
 
@@ -878,8 +1006,98 @@ def test_diff_mode_handles_unrelated_history_like_shallow_clone(
     _git(tmp_path, "commit", "-q", "-m", "orphan commit")
 
     monkeypatch.setattr(MOD, "REPO_ROOT", tmp_path)
-    assert MOD.main(["--base", "main"]) == 0
+    # Explicit --base must fail non-zero rather than silently passing.
+    assert MOD.main(["--base", "main"]) == 2
+    assert "no common ancestor" in capsys.readouterr().err
+
+    # Omitted --base (default local invocation) still skips cleanly with exit 0.
+    monkeypatch.setenv("PY311_ASYNC_PITFALLS_BASE", "main")
+    assert MOD.main([]) == 0
     assert "skipping" in capsys.readouterr().err
+
+
+def test_diff_mode_allows_explicit_excluded_paths_without_widening_repo_root(
+    tmp_path: Path, monkeypatch, capsys
+):
+    _init_git_repo(tmp_path, monkeypatch)
+    (tmp_path / "app").mkdir(parents=True)
+    (tmp_path / "app" / "ok.py").write_text("x = 1\n", encoding="utf-8")
+    _git(tmp_path, "add", "-A")
+    _git(tmp_path, "commit", "-q", "-m", "base")
+    _git(tmp_path, "checkout", "-q", "-b", "feat")
+
+    bad_src = "import asyncio\nasyncio.create_task(work())\n"
+    (tmp_path / "tests").mkdir(parents=True)
+    (tmp_path / "tests" / "test_worker.py").write_text(bad_src, encoding="utf-8")
+    (tmp_path / "plugin" / "plugins" / "demo").mkdir(parents=True)
+    (tmp_path / "plugin" / "plugins" / "demo" / "main.py").write_text(
+        bad_src, encoding="utf-8"
+    )
+    (tmp_path / "app" / "ok.py").write_text("x = 2\n", encoding="utf-8")
+    _git(tmp_path, "add", "-A")
+    _git(tmp_path, "commit", "-q", "-m", "add violations in excluded trees")
+
+    monkeypatch.setattr(MOD, "REPO_ROOT", tmp_path)
+
+    # Default diff mode, repo root '.', and non-excluded parent 'plugin' keep exclusions.
+    assert MOD.main(["--base", "main"]) == 0
+    assert MOD.main(["--base", "main", "."]) == 0
+    assert MOD.main(["--base", "main", "plugin"]) == 0
+    capsys.readouterr()
+
+    # Explicitly targeting an excluded file or subtree opts in to diff scanning.
+    assert MOD.main(["--base", "main", "tests/test_worker.py"]) == 1
+    assert "tests/test_worker.py:2:1  ASYNC_FIRE_AND_FORGET" in capsys.readouterr().out
+
+    assert MOD.main(["--base", "main", "tests"]) == 1
+    assert "tests/test_worker.py:2:1  ASYNC_FIRE_AND_FORGET" in capsys.readouterr().out
+
+    assert MOD.main(["--base", "main", "plugin/plugins/demo"]) == 1
+    assert (
+        "plugin/plugins/demo/main.py:2:1  ASYNC_FIRE_AND_FORGET"
+        in capsys.readouterr().out
+    )
+
+
+def test_diff_mode_reads_head_snapshot_despite_unstaged_edits_or_deletion(
+    tmp_path: Path, monkeypatch, capsys
+):
+    _init_git_repo(tmp_path, monkeypatch)
+    (tmp_path / "pkg").mkdir(parents=True)
+    (tmp_path / "pkg" / "init.py").write_text("x = 1\n", encoding="utf-8")
+    _git(tmp_path, "add", "-A")
+    _git(tmp_path, "commit", "-q", "-m", "base")
+    _git(tmp_path, "checkout", "-q", "-b", "feat")
+
+    worker = tmp_path / "pkg" / "worker.py"
+    worker.write_text(
+        "import asyncio\nasyncio.create_task(work())\n",
+        encoding="utf-8",
+    )
+    _git(tmp_path, "add", "-A")
+    _git(tmp_path, "commit", "-q", "-m", "add worker violation on line 2")
+
+    monkeypatch.setattr(MOD, "REPO_ROOT", tmp_path)
+
+    # Insert an unstaged comment shifting the working-tree call to line 3.
+    worker.write_text(
+        "# unstaged working-tree comment\nimport asyncio\nasyncio.create_task(work())\n",
+        encoding="utf-8",
+    )
+    assert MOD.main(["--base", "main"]) == 1
+    out = capsys.readouterr().out
+    assert "pkg/worker.py:2:1  ASYNC_FIRE_AND_FORGET" in out
+
+    # Explicit non-diff scan still reads the working tree (line 3).
+    assert MOD.main([str(worker)]) == 1
+    wt_out = capsys.readouterr().out
+    assert "pkg/worker.py:3:1  ASYNC_FIRE_AND_FORGET" in wt_out
+
+    # Unstaged working-tree deletion still scans the committed HEAD snapshot.
+    worker.unlink()
+    assert MOD.main(["--base", "main"]) == 1
+    del_out = capsys.readouterr().out
+    assert "pkg/worker.py:2:1  ASYNC_FIRE_AND_FORGET" in del_out
 
 
 # ---------------------------------------------------------------------------
@@ -900,7 +1118,9 @@ def test_cli_diff_mode_empty_diff_exits_zero_with_no_noise():
     assert result.stderr == ""
 
 
-def test_cli_missing_base_ref_skips_with_warning():
+def test_cli_explicit_missing_base_ref_fails_nonzero_while_omitted_default_skips(
+    tmp_path: Path, monkeypatch, capsys
+):
     result = subprocess.run(
         [sys.executable, str(SCRIPT_PATH), "--base", "no-such-ref-xyz"],
         cwd=PROJECT_ROOT,
@@ -908,8 +1128,18 @@ def test_cli_missing_base_ref_skips_with_warning():
         text=True,
         check=False,
     )
-    assert result.returncode == 0
-    assert "skipping" in result.stderr
+    assert result.returncode == 2
+    assert "not found" in result.stderr
+
+    # Omitted --base falls back to env/default and skips cleanly when absent.
+    _init_git_repo(tmp_path, monkeypatch)
+    (tmp_path / "a.py").write_text("x = 1\n", encoding="utf-8")
+    _git(tmp_path, "add", "-A")
+    _git(tmp_path, "commit", "-q", "-m", "base")
+    monkeypatch.setattr(MOD, "REPO_ROOT", tmp_path)
+    monkeypatch.setenv("PY311_ASYNC_PITFALLS_BASE", "no-such-ref-xyz")
+    assert MOD.main([]) == 0
+    assert "skipping" in capsys.readouterr().err
 
 
 def test_report_escapes_surrogate_paths_for_strict_stdout(monkeypatch):
