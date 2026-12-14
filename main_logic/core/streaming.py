@@ -1694,6 +1694,13 @@ class StreamingMixin:
                                     len(combined_items),
                                 )
                                 return
+                            # Context collection and thinking UI can yield to a desktop
+                            # session replacement. Commit platform admission only now,
+                            # after sticker deferral checks and before model dispatch.
+                            platform_turn = current_platform_turn(self)
+                            if platform_turn is not None and not await platform_turn.admit_dispatch():
+                                platform_turn.output.dispatch_rejected = True
+                                return
                             if callable(on_dispatch_attempted):
                                 on_dispatch_attempted()
                             # Several awaits (thinking bubble, etc.) follow context collection; recheck immediately before the actual call,

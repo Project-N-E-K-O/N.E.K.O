@@ -34,6 +34,10 @@ from utils.language_utils import normalize_language_code, get_global_language_fu
 from utils.logger_config import get_module_logger
 
 
+class _SummaryBoundaryLost(ConnectionError):
+    """The exact memory summary boundary used by a pending session was retired."""
+
+
 # Sentinel for `send_lanlan_response(request_id=...)` so we can tell apart
 # "caller didn't pass it (use shared field as fallback)" from "caller
 # explicitly passed None to mean 'no request id'". A normal default of

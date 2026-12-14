@@ -67,6 +67,7 @@ from ._shared import (
     _HOT_SWAP_NEW_DIALOG_TIMEOUT_S,
     _PREEMPT_SUMMARY_TIMEOUT_S,
     _MEMORY_FLUSH_WAIT_S,
+    _SummaryBoundaryLost,
 )
 from .callback_render import (
     _build_callback_instruction,
@@ -85,10 +86,6 @@ from .multimodal_turn import (
     multimodal_turn_after_revocation,
     multimodal_turn_attachment_kwargs,
 )
-
-class _SummaryBoundaryLost(ConnectionError):
-    """The exact memory summary boundary used by a pending session was retired."""
-
 
 class LifecycleMixin:
     """Session lifecycle methods (see module docstring)."""
