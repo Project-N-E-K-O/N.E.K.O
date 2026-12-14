@@ -450,3 +450,65 @@ def test_delete_removes_case_variant_face_but_not_another_characters(stage):
     response = asyncio.run(crud.delete_catgirl("Yui"))
     assert _status(response) == 200, _body(response)
     assert _files(faces) == ["YUI.png"]
+
+
+class _ProcessKilled(BaseException):
+    """Stands for the process dying: no rollback handler catches it."""
+
+
+@pytest.mark.unit
+def test_rename_finished_at_launch_carries_case_variant_face(stage):
+    from services.character_operation_journal import recover_pending_character_operations
+
+    cm, crud, faces = stage.cm, stage.crud, stage.faces
+    _only_characters(cm, "Yui")
+    (faces / "YUI.png").write_bytes(b"face")
+    (faces / "YUI.json").write_text(json.dumps({"author": "a"}), encoding="utf-8")
+
+    with (
+        patch.object(crud, "update_numeric_v2_character_bindings", AsyncMock(side_effect=_ProcessKilled())),
+        pytest.raises(_ProcessKilled),
+    ):
+        asyncio.run(_rename(crud, "Yui", "Mio"))
+    assert _files(faces) == ["YUI.json", "YUI.png"]
+
+    reports = recover_pending_character_operations(cm)
+
+    assert [report["outcome"] for report in reports] == ["completed"]
+    assert _files(faces) == ["Mio.json", "Mio.png"]
+    assert (faces / "Mio.png").read_bytes() == b"face"
+
+
+class _WorkshopConfigManager:
+    def __init__(self, root: Path, names):
+        self.card_faces_dir = root / "card_faces"
+        self._names = list(names)
+
+    def ensure_card_faces_directory(self) -> bool:
+        self.card_faces_dir.mkdir(parents=True, exist_ok=True)
+        return True
+
+    def card_face_meta_path(self, chara_name: str) -> Path:
+        return self.card_faces_dir / f"{chara_name}.json"
+
+    def load_characters(self):
+        return {"猫娘": {name: {} for name in self._names}}
+
+
+@pytest.mark.unit
+def test_workshop_preview_refresh_renames_case_variant_face(tmp_path):
+    from PIL import Image
+
+    from main_routers import workshop_router
+
+    config_mgr = _WorkshopConfigManager(tmp_path, ["Yui"])
+    faces = config_mgr.card_faces_dir
+    faces.mkdir(parents=True)
+    Image.new("RGBA", (900, 900), (1, 2, 3, 255)).save(faces / "YUI.png")
+    (faces / "YUI.json").write_text(json.dumps({"origin": "steam"}), encoding="utf-8")
+    preview = tmp_path / "preview.png"
+    Image.new("RGBA", (1024, 1024), (4, 5, 6, 255)).save(preview)
+
+    assert workshop_router._ensure_workshop_card_face_from_preview(config_mgr, "Yui", str(preview), {}) is True
+    assert _files(faces) == ["Yui.json", "Yui.png"]
+    assert workshop_router._has_workshop_card_face_marker(faces / "Yui.png")
