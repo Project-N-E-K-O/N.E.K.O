@@ -1338,7 +1338,15 @@ class PluginInstallationTransaction:
                         if isinstance(entry, dict):
                             runtime = entry["runtime"]
                             if runtime.get("preference_source") in (None, source):
-                                entry["runtime"] = make_default_runtime_entry()
+                                # CLI installs in a subdirectory have a scoped
+                                # preference but no managed installation record.
+                                if runtime.get("autostart_gate") == "pending" and any(
+                                    other != source and other.startswith(f"{key}:source:")
+                                    for other in draft["plugins"]
+                                ):
+                                    clear_plugin_override_in_draft(draft, key)
+                                else:
+                                    entry["runtime"] = make_default_runtime_entry()
                             elif runtime.get("autostart_gate") == "approved":
                                 # A pending gate can belong to the other copy.
                                 # Resetting it to "none" would allow autostart.

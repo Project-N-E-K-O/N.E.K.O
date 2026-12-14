@@ -337,6 +337,52 @@ async def test_uninstall_preserves_pending_autostart_for_other_source(tmp_path, 
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("after_cli", ["pending", "separated", "approved"])
+async def test_uninstall_keeps_shared_pending_gate_for_cli_subdirectory(tmp_path, monkeypatch, after_cli):
+    from plugin.server.application.plugin_cli.service import _mark_new_install_awaiting_autostart
+    from plugin.server.infrastructure import autostart_approvals, runtime_overrides
+
+    harness = _UninstallHarness(tmp_path)
+    store = harness.store
+    monkeypatch.setattr(autostart_approvals, "get_host_state_store", lambda: store)
+    monkeypatch.setattr(runtime_overrides, "get_host_state_store", lambda: store)
+    managed = runtime_override_key("demo", harness.plugin_dir / "plugin.toml", conflicting=True)
+    target = harness.exec_root / "custom" / "demo"
+    target.mkdir(parents=True)
+    manifest = target / "plugin.toml"
+    manifest.write_text('[plugin]\nid = "demo"\n', encoding="utf-8")
+    sibling = runtime_override_key("demo", manifest, conflicting=True)
+
+    def seed(draft):
+        draft["plugins"]["demo"]["runtime"].update(preference_source=managed, autostart_gate="approved")
+
+    store.mutate(seed)
+    assert _mark_new_install_awaiting_autostart({
+        "installed_plugins": [{"target_plugin_id": "demo", "target_dir": str(target)}],
+    }) == []
+    assert store.get_runtime_record("demo")["preference_source"] == managed
+    assert not autostart_approvals.is_autostart_approved("demo")
+    assert store.get_runtime_record(sibling)["auto_start"] is False
+    before = store.get_plugin_entry(sibling)
+    if after_cli == "separated":
+        runtime_overrides.separate_conflicting_preferences("demo", {managed, sibling}, registered_source=None)
+    elif after_cli == "approved":
+        assert autostart_approvals.clear_autostart_pending("demo")
+
+    await harness.build_tx().uninstall("demo")
+
+    assert not store.iter_installs() and manifest.exists()
+    assert store.get_plugin_entry(sibling) == before
+    assert store.get_plugin_entry(managed) is None
+    if after_cli == "approved":
+        assert store.get_plugin_entry("demo") is None
+    else:
+        expected = make_default_plugin_entry()
+        expected["runtime"]["autostart_gate"] = "pending"
+        assert store.get_plugin_entry("demo") == expected
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("use_generation", [True, False], ids=["gen", "legacy_flat"])
 async def test_uninstall_success_commits_atomically_cleans_caches_and_preserves_state(
     tmp_path: Path,
