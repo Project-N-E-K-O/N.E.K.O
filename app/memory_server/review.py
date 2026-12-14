@@ -1254,13 +1254,17 @@ async def _on_compress_done(
     ok: bool = False,
     detailed: bool = False,
     admission_generation=None,
+    *,
+    override_equal: bool = True,
 ):
     """Compression handoff callback for update_history (injected into recent.py).
 
     Schedules or updates the background compression worker for ``snapshot``
     unless dead-letter backoff triggers local hard-cap trimming instead.
     Settlements arriving during compression share one worker and keep one
-    follow-up prefix.
+    follow-up prefix. Pass ``override_equal=False`` from background maintenance
+    callers so an equal-length snapshot never overwrites queued foreground
+    settlement options or locale.
 
     This callback never awaits the background LLM — it is invoked while
     _get_settle_lock is held (outside the file lock) and only spawns/updates
@@ -1289,21 +1293,24 @@ async def _on_compress_done(
 
         # Settlements can register while another settlement is summarizing or
         # trimming. Never supersede a newer, longer queued prefix.
+        if existing.cancelling():
+            return False
         pending = _pending_backup_trims.get(lanlan_name)
         queued = _queued_summaries.get(existing)
+        if queued is not None and history_has_prefix(queued[0], snapshot):
+            # A delayed callback must not shorten the queued prefix. Background
+            # maintenance (override_equal=False) also leaves equal-length
+            # foreground options/locale untouched and must not cancel a trim.
+            if len(snapshot) < len(queued[0]) or (
+                not override_equal and len(snapshot) == len(queued[0])
+            ):
+                return True
         latest = (list(snapshot), detailed, get_global_language_full())
         if pending is not None:
             failed_prefix, trim_gate, failed_options = pending
             if not _summary_covers(failed_prefix, latest, failed_options):
                 trim_gate.cancel()
-        if existing.cancelling():
-            return False
 
-        # A delayed callback must not shorten the queued prefix.
-        # An equal prefix can carry newer /settle options and locale.
-        if (queued is not None and len(snapshot) < len(queued[0])
-                and history_has_prefix(queued[0], snapshot)):
-            return True
         _queued_summaries[existing] = latest
         return True
 

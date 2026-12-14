@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import functools
 import inspect
 import json
 import re
@@ -4087,19 +4088,22 @@ async def test_idle_history_tasks_use_durable_character_locale(
     assert locale_resolve_locks == [False]
     await evidence_loops._spawn_review_with_character_language("Neko")
 
-    assert observed == [
-        (
-            "compress",
-            [],
-            "Neko",
-            True,
-            review._on_compress_done,
-            True,
-            True,
-            "zh-TW",
-        ),
-        ("review", "Neko", "zh-TW"),
-    ]
+    assert len(observed) == 2
+    tag, messages, name, detailed, compress_cb, defer_summary, locked, lang = observed[0]
+    assert (tag, messages, name, detailed, defer_summary, locked, lang) == (
+        "compress",
+        [],
+        "Neko",
+        True,
+        True,
+        True,
+        "zh-TW",
+    )
+    assert isinstance(compress_cb, functools.partial)
+    assert compress_cb.func is review._on_compress_done
+    assert compress_cb.args == ()
+    assert compress_cb.keywords == {"override_equal": False}
+    assert observed[1] == ("review", "Neko", "zh-TW")
     assert not runtime._get_settle_lock("Neko").locked()
 
 

@@ -2169,3 +2169,95 @@ async def test_update_history_warns_when_compress_threshold_exceeded_without_cal
     assert len(warnings) == 1
     assert "on_compress_done" in warnings[0]
     assert secret_text not in warnings[0]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("scenario", ["failure_no_amplification", "queued_foreground_preserved"])
+async def test_idle_maint_equal_prefix_does_not_override_foreground_options_or_amplify_retry(
+    tmp_path, runtime, monkeypatch, scenario,
+):
+    """IdleMaint (override_equal=False) must not overwrite equal-length queued foreground
+    (detailed=False, render_language) options or trigger 800-char retry amplification on failure."""
+    from app.memory_server import evidence_loops, gates, locale_state, long_term_sync, review
+    from utils.language_utils import get_global_language_full, language_context
+
+    name = "Neko"
+    manager = _make_manager(tmp_path, name)
+    manager.compress_threshold = 4
+    first_started = asyncio.Event()
+    release_first = asyncio.Event()
+    calls: list[tuple[list[str], bool, str]] = []
+
+    async def fake_compress(messages, _character, detailed):
+        calls.append(([m.content for m in messages], bool(detailed), get_global_language_full()))
+        if len(calls) == 1:
+            first_started.set()
+            await release_first.wait()
+            if scenario == "failure_no_amplification":
+                return None
+            return SystemMessage(content="first summary"), "first summary"
+        return SystemMessage(content="second summary"), "second summary"
+
+    manager.compress_history = fake_compress
+    manager.acommit_compression_experiences = AsyncMock()
+    trim_spy = AsyncMock()
+    monkeypatch.setattr(runtime, "recent_history_manager", manager)
+    monkeypatch.setattr(review, "compress_backup_tasks", {})
+    monkeypatch.setattr(review, "compress_backup_task_generations", {})
+    monkeypatch.setattr(review, "_queued_summaries", {})
+    monkeypatch.setattr(review, "_pending_backup_trims", {})
+    monkeypatch.setattr(review, "_clear_compress_backup_failure", AsyncMock())
+    monkeypatch.setattr(review, "_record_compress_backup_failure", AsyncMock(return_value=1))
+    monkeypatch.setattr(review, "_trim_failed_backup", trim_spy)
+    monkeypatch.setattr(gates, "_maint_view", lambda _: {})
+    monkeypatch.setattr(long_term_sync, "queue_capture", MagicMock())
+    locale_path = tmp_path / "prompt_locale.json"
+    monkeypatch.setattr(locale_state, "_locale_path", lambda _name: str(locale_path))
+    monkeypatch.setattr(locale_state, "_locale_cache", {})
+    locale_state.record_character_prompt_locale(name, "zh-CN")
+    locale_state._locale_cache.clear()
+
+    backup = None
+    try:
+        with language_context("ja"):
+            await manager.update_history(
+                [], name, detailed=False, defer_summary=True,
+                on_compress_done=review._on_compress_done,
+            )
+        await asyncio.wait_for(first_started.wait(), 1)
+        backup = review.compress_backup_tasks[name]
+        assert not backup.done()
+
+        if scenario == "queued_foreground_preserved":
+            # Foreground session-end settles 2 more turns with detailed=False and render_language="ja".
+            with language_context("ja"):
+                await manager.update_history(
+                    [HumanMessage(content="extra user"), AIMessage(content="extra ai")],
+                    name, detailed=False, defer_summary=True,
+                    on_compress_done=review._on_compress_done,
+                )
+
+        # IdleMaint hits the exact same prefix length with detailed=True and durable locale "zh-CN".
+        await evidence_loops._compress_recent_history(name)
+        queued = review._queued_summaries.get(backup)
+        assert queued is not None
+        expected_len = 2 if scenario == "failure_no_amplification" else 4
+        assert (len(queued[0]), queued[1], queued[2]) == (expected_len, False, "ja")
+
+        release_first.set()
+        await asyncio.wait_for(backup, 2)
+
+        if scenario == "failure_no_amplification":
+            assert calls == [(["old user 0", "old ai 1"], False, "ja")]
+            trim_spy.assert_awaited_once()
+        else:
+            assert calls == [
+                (["old user 0", "old ai 1"], False, "ja"),
+                (["first summary", "old user 2", "old ai 3"], False, "ja"),
+            ]
+            trim_spy.assert_not_awaited()
+    finally:
+        release_first.set()
+        if backup is not None and not backup.done():
+            backup.cancel()
+            await asyncio.gather(backup, return_exceptions=True)

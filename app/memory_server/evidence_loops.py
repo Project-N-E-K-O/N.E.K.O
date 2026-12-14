@@ -125,7 +125,10 @@ async def _compress_recent_history(name: str):
                 [],
                 character_name,
                 detailed=True,
-                on_compress_done=review._on_compress_done,
+                on_compress_done=functools.partial(
+                    review._on_compress_done,
+                    override_equal=False,
+                ),
                 defer_summary=True,
             )
 
@@ -689,7 +692,22 @@ async def _periodic_idle_maintenance_loop():
                             await _compress_recent_history(name)
                             logger.info(f"[IdleMaint] {name}: 已提交历史记录后台压缩")
                         except Exception as e:
-                            logger.warning(f"[IdleMaint] {name}: 历史记录压缩失败: {e}")
+                            cause = e.__cause__
+                            if cause is not None:
+                                logger.warning(
+                                    "[IdleMaint] %s: 历史记录压缩失败: %s (cause=%s: %s)",
+                                    name,
+                                    type(e).__name__,
+                                    type(cause).__name__,
+                                    cause,
+                                )
+                            else:
+                                logger.warning(
+                                    "[IdleMaint] %s: 历史记录压缩失败: %s: %s",
+                                    name,
+                                    type(e).__name__,
+                                    e,
+                                )
 
                     # -- Task 1b: Vector-based fact deduplication (P2 step 2). --
                     # Runs *before* the review-gate so a character with

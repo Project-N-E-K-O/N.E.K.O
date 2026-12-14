@@ -3474,6 +3474,8 @@ class CompressedRecentHistoryManager:
                 f"[RecentHistory] {lanlan_name} 历史记录已超压缩阈值但未提供 on_compress_done 回调，"
                 "跳过后台压缩与硬上限裁剪"
             )
+            if require_registration:
+                raise RuntimeError("on_compress_done callback is required when defer_summary=True")
             return
         try:
             await callback(

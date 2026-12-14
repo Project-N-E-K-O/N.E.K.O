@@ -2242,7 +2242,8 @@ async def test_dead_letter_trim_allows_release_and_new_settlements(
             assert not review._get_review_spawn_lock(name).locked()
             worker = review.compress_backup_tasks[name]
             if arrival in {"newer", "trim-error", "replaced"}:
-                # A newer settlement registers its longer prefix before taking this settle lock.
+                # Directly exercise the low-level _on_compress_done / _pending_backup_trims
+                # cancellation primitive while this trim is paused.
                 await asyncio.wait_for(settle(_history(10)[8:], detailed=True), 2)
                 if arrival == "replaced":
                     recent_file.activate_recent_paths([path])
@@ -2862,20 +2863,32 @@ async def test_run_backup_compress_merges_and_clears_backoff(tmp_path):
 
 @pytest.mark.unit
 @pytest.mark.asyncio
-async def test_run_backup_compress_keeps_theater_capsules_out_of_summary_input(tmp_path):
-    """The summary renderer has no theater branch, so capsules must never reach it."""
+@pytest.mark.parametrize(
+    "metadata",
+    [
+        {
+            "source": "theater_numeric_v2",
+            "memory_tier": "episode_summary",
+            "story_id": "story_backup",
+            "session_id": "session_backup",
+        },
+        {
+            "source": "theater_numeric_v2",
+            "story_id": "legacy_story_backup",
+            "session_id": "legacy_session_backup",
+        },
+    ],
+    ids=["episode_summary", "legacy_theater"],
+)
+async def test_run_backup_compress_keeps_theater_capsules_out_of_summary_input(tmp_path, metadata):
+    """The summary renderer has no theater branch, so modern and legacy capsules must never reach it."""
     from app import memory_server
     from utils import recent_file
 
     name = "测试角色C"
     capsule = SystemMessage(
         content="剧场单集摘要",
-        metadata={
-            "source": "theater_numeric_v2",
-            "memory_tier": "episode_summary",
-            "story_id": "story_backup",
-            "session_id": "session_backup",
-        },
+        metadata=metadata,
     )
     ordinary = _history(4)
     snapshot = [ordinary[0], capsule, *ordinary[1:]]
