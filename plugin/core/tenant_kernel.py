@@ -23,7 +23,7 @@ from typing import Any
 
 from plugin._types.events import EVENT_META_ATTR
 from plugin.core.bus.types import dispatch_bus_change
-from plugin.core._process_wait import AsyncBridgeEvent
+from plugin.core._async_bridge import AsyncBridgeEvent
 from plugin.core.child_settings import (
     STARTUP_RESULT_REQ_ID,
     get_plugin_trigger_timeout,

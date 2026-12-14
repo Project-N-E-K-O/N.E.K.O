@@ -15,15 +15,40 @@ from plugin.settings import (
 )
 from plugin.utils.time_utils import now_iso
 
-# Keyed by ``id`` because the manager is a (non-hashable) dataclass.
-_ACTIVE_STATUS_MANAGERS: "weakref.WeakValueDictionary[int, PluginStatusManager]" = (
-    weakref.WeakValueDictionary()
-)
+_ACTIVE_STATUS_MANAGERS_LOCK = threading.Lock()
+# Keyed by ``id`` because the manager is a (non-hashable) dataclass. Storing
+# explicit ``weakref.ref`` entries in a plain dict guarantees every mutation
+# happens strictly under ``_ACTIVE_STATUS_MANAGERS_LOCK`` (no hidden GC callback
+# mutating the dict during iteration).
+_ACTIVE_STATUS_MANAGERS: "dict[int, weakref.ref[PluginStatusManager]]" = {}
+
+
+def _register_active_status_manager(manager: "PluginStatusManager") -> None:
+    with _ACTIVE_STATUS_MANAGERS_LOCK:
+        _ACTIVE_STATUS_MANAGERS[id(manager)] = weakref.ref(manager)
+
+
+def _unregister_active_status_manager(manager: "PluginStatusManager") -> None:
+    with _ACTIVE_STATUS_MANAGERS_LOCK:
+        ref = _ACTIVE_STATUS_MANAGERS.get(id(manager))
+        if ref is not None and (ref() is manager or ref() is None):
+            _ACTIVE_STATUS_MANAGERS.pop(id(manager), None)
 
 
 def notify_plugin_status_available() -> None:
     """Wake every running status consumer; safe to call from any thread or loop."""
-    for manager in list(_ACTIVE_STATUS_MANAGERS.values()):
+    with _ACTIVE_STATUS_MANAGERS_LOCK:
+        managers = []
+        dead_ids = []
+        for manager_id, ref in _ACTIVE_STATUS_MANAGERS.items():
+            manager = ref()
+            if manager is None:
+                dead_ids.append(manager_id)
+            else:
+                managers.append(manager)
+        for manager_id in dead_ids:
+            _ACTIVE_STATUS_MANAGERS.pop(manager_id, None)
+    for manager in managers:
         manager.notify_status_available()
 
 
@@ -223,12 +248,14 @@ class PluginStatusManager:
         """
         self._ensure_shutdown_event()
         status_event = self._ensure_status_event()
-        _ACTIVE_STATUS_MANAGERS[id(self)] = self
+        _register_active_status_manager(self)
         try:
             await self._consume_status_loop(status_event)
         finally:
-            if _ACTIVE_STATUS_MANAGERS.get(id(self)) is self:
-                _ACTIVE_STATUS_MANAGERS.pop(id(self), None)
+            _unregister_active_status_manager(self)
+            if self._status_event is status_event:
+                self._status_event = None
+                self._owner_loop = None
 
     async def _consume_status_loop(self, status_event: asyncio.Event) -> None:
         while not self._shutdown_event.is_set():
@@ -237,13 +264,15 @@ class PluginStatusManager:
                 # again, so the wait below cannot miss it.
                 status_event.clear()
                 if not self._plugin_hosts_getter:
-                    await self._wait_status_event(status_event, None)
+                    await self._wait_status_event(status_event, 1.0)
                     continue
                 
                 plugin_hosts = self._plugin_hosts_getter()
                 if not plugin_hosts:
-                    # Registering a host announces itself (see notify_plugin_status_available).
-                    await self._wait_status_event(status_event, None)
+                    # Registering via production paths wakes immediately via
+                    # notify_plugin_status_available(); keep a 1s fallback so custom
+                    # getters that populate hosts later still recover promptly.
+                    await self._wait_status_event(status_event, 1.0)
                     continue
                 
                 has_more = False
