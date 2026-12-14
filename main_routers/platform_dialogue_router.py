@@ -33,11 +33,11 @@ class OwnerTextBody(BaseModel):
 
 
 
-async def _authorize(body):
+async def _authorize(body, *, admission=False):
     try:
         from utils.instance_access import internal_service_proof, INTERNAL_SERVICE_HEADER
         key = await asyncio.to_thread(instance_key)
-        path = "/internal/platform/authorize"
+        path = "/internal/platform/admit" if admission else "/internal/platform/authorize"
         proof = internal_service_proof(key, "POST", path, port=TOOL_SERVER_PORT)
         response = await get_internal_http_client().post(
             f"http://127.0.0.1:{TOOL_SERVER_PORT}{path}",
@@ -57,6 +57,10 @@ async def _authorize(body):
 
 
 
+async def _admit(body):
+    return await _authorize(body, admission=True)
+
+
 @router.post("/dialogue")
 async def owner_dialogue(request: Request, body: OwnerTextBody):
     # Localhost, instance cookies and a user-supplied owner flag are NOT proof.
@@ -67,6 +71,6 @@ async def owner_dialogue(request: Request, body: OwnerTextBody):
         raise HTTPException(status_code=403, detail="internal_service_required")
     gateway = getattr(request.app.state, "platform_dialogue_gateway", None)
     if gateway is None:
-        gateway = OwnerDialogueGateway(get_session_manager, _authorize)
+        gateway = OwnerDialogueGateway(get_session_manager, _authorize, admit=_admit)
         request.app.state.platform_dialogue_gateway = gateway
     return await gateway.submit(OwnerDialogueRequest(**body.model_dump()))

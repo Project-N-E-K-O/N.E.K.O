@@ -1521,3 +1521,41 @@ async def test_enable_entrypoints_share_one_platform_restore_edge(
     await enable("modern" if first == "legacy" else "legacy")
     await enable(first)
     restore.assert_awaited_once()
+
+async def test_end_all_does_not_cancel_a_newer_restore(agent_state_isolation, monkeypatch):
+    from unittest.mock import AsyncMock
+    from app.agent_server import api_routes, nekopower_mount
+    srv = agent_state_isolation
+    command = next(r.endpoint for r in srv.app.routes if getattr(r, 'path', None) == '/admin/control')
+    stopping, release_stop, restoring, finish_restore = (asyncio.Event() for _ in range(4))
+    async def stop(*args):
+        stopping.set()
+        await release_stop.wait()
+        return 0
+    async def restore():
+        restoring.set()
+        await finish_restore.wait()
+    monkeypatch.setattr(api_routes, 'stop_everything', stop)
+    monkeypatch.setattr(nekopower_mount, 'restore_platform_connections', restore)
+    monkeypatch.setattr(api_routes, '_close_browser_at_end_all', AsyncMock())
+    monkeypatch.setattr(api_routes.builtin_provider, 'browser_window_stays', lambda: False)
+    monkeypatch.setattr(api_routes.builtin_provider, 'released', AsyncMock())
+    srv.Modules.analyzer_enabled = False
+    old = asyncio.create_task(asyncio.Event().wait())
+    srv.Modules._background_tasks.add(old)
+    shutdown = asyncio.create_task(command({'action': 'end_all'}))
+    try:
+        await asyncio.wait_for(stopping.wait(), 2)
+        api_routes._enable_analyzer_with_platform_restore({})
+        await asyncio.wait_for(restoring.wait(), 2)
+        new = next(t for t in srv.Modules._background_tasks if t is not old)
+        release_stop.set()
+        await asyncio.wait_for(shutdown, 2)
+        assert old.cancelled()
+        assert not new.done() and new in srv.Modules._background_tasks
+        finish_restore.set()
+        await asyncio.wait_for(new, 2)
+    finally:
+        release_stop.set()
+        finish_restore.set()
+        await asyncio.gather(shutdown, old, return_exceptions=True)

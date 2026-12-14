@@ -45,7 +45,7 @@ async def run_owner_core_turn(*, character, platform, sender_id, chat_id, batch,
         return DialogueTurnResult(
             ok=False, fallback=False, tool_used=True, reason="core_result_pending",
             core_pending=checkpoint, session_id=f"core:{character}",
-            duration_seconds=max(0.0, time.monotonic() - started_at),
+            duration_seconds=0.0 if collecting else max(0.0, time.monotonic() - started_at),
         )
 
     try:
@@ -79,14 +79,12 @@ async def run_owner_core_turn(*, character, platform, sender_id, chat_id, batch,
     except (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout):
         return pending() if collecting else DialogueTurnResult(ok=False, fallback=False, reason="session_busy")
     except Exception:
-        if collecting:
-            return pending()
-        # Ambiguous first-hop delivery is never permission to regenerate.
-        return DialogueTurnResult(ok=False, fallback=False, tool_used=True, reason="core_delivery_unknown",
-                                  duration_seconds=max(0.0, time.monotonic() - started_at))
+        # A lost first response may already have committed history. Retain the
+        # immutable request and only collect; a cache miss cannot regenerate.
+        return pending()
     return DialogueTurnResult(
         ok=result.get("ok") is True, fallback=False, text=str(result.get("text") or ""),
         tool_used=result["started"], session_id=f"core:{character}",
-        duration_seconds=max(0.0, time.monotonic() - started_at) if result["started"] else 0.0,
+        duration_seconds=max(0.0, time.monotonic() - started_at) if result["started"] and not collecting else 0.0,
         reason=str(result.get("reason") or ""),
     )

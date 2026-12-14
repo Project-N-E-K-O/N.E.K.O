@@ -161,7 +161,8 @@ async def test_owner_core_admission_checks_live_host_policy(tmp_path, change):
         assert await adapter.authorize_owner_core(**args) is (None if change == "unavailable" else False)
 
 
-async def test_signed_admission_round_trip_rejects_console_and_wrong_path(tmp_path, monkeypatch):
+@pytest.mark.parametrize("commit", [False, True])
+async def test_signed_admission_round_trip_rejects_console_and_wrong_path(tmp_path, monkeypatch, commit):
     import httpx
     from fastapi import FastAPI
     from app.agent_server import api_platform_adapters as routes
@@ -175,18 +176,20 @@ async def test_signed_admission_round_trip_rejects_console_and_wrong_path(tmp_pa
         app = FastAPI()
         app.include_router(routes.build_platform_internal_router(AsyncMock(return_value=host)))
         body = await admission_args(host, source)
+        path = "/internal/platform/admit" if commit else "/internal/platform/authorize"
+        check = main_routes._admit if commit else main_routes._authorize
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app),
                                     base_url=f"http://127.0.0.1:{TOOL_SERVER_PORT}") as client:
             monkeypatch.setattr(main_routes, "get_internal_http_client", lambda: client)
-            assert (await client.post("/internal/platform/authorize", json=body)).status_code == 403
+            assert (await client.post(path, json=body)).status_code == 403
             wrong = internal_service_proof("test-key", "POST", "/other", port=TOOL_SERVER_PORT)
-            assert (await client.post("/internal/platform/authorize", json=body,
+            assert (await client.post(path, json=body,
                                      headers={INTERNAL_SERVICE_HEADER: wrong})).status_code == 403
             request = OwnerDialogueRequest(**body, text="hello")
-            assert await main_routes._authorize(request) is True
+            assert await check(request) is True
             await host.channel_adapter.set_channel_policy(platform=source.platform, external_chat_id="owner",
                 chat_type="dm", authorized=True, lanlan_name="Other")
-            assert await main_routes._authorize(request) is False
+            assert await check(request) is False
 
 @pytest.mark.parametrize("stage", ["default", "trust", "sql", "none"])
 async def test_owner_core_authorization_fences_unbind_across_every_await(tmp_path, monkeypatch, stage):
@@ -275,7 +278,8 @@ async def test_core_http_retry_only_when_definitely_not_started(monkeypatch, fai
         batch=[{"id": 1, "text": "hello"}])
     assert not result.ok
     assert result.tool_used is (not retry)
-    assert result.reason == ("session_busy" if retry else "core_delivery_unknown")
+    assert result.reason == ("session_busy" if retry else "core_result_pending")
+    assert (result.core_pending is None) is retry
 
 
 
@@ -734,3 +738,122 @@ async def test_core_admission_rejects_stale_lease_after_binding_reenabled(tmp_pa
         result = await OwnerDialogueGateway(lambda: {"Neko": manager}, authorize).submit(
             OwnerDialogueRequest(**args, text="must not execute"))
         assert result["reason"] == "owner_not_authorized" and manager.calls == 0
+
+@pytest.mark.parametrize('error_type', ['read', 'protocol', 'connect', 'connect_timeout'])
+async def test_first_response_loss_preserves_collect_only_request(monkeypatch, error_type):
+    import httpx
+    from types import SimpleNamespace
+    from nekopower.host import platform_core_client as client
+    errors = {'read': httpx.ReadTimeout, 'protocol': httpx.RemoteProtocolError,
+              'connect': httpx.ConnectError, 'connect_timeout': httpx.ConnectTimeout}
+    post = AsyncMock(side_effect=errors[error_type]('lost'))
+    monkeypatch.setattr(client, 'get_internal_http_client', lambda: SimpleNamespace(post=post))
+    monkeypatch.setattr(client.instance_access, 'instance_key', lambda: 'test-key')
+    args = dict(character='Neko', platform='qq_official', sender_id='owner', chat_id='owner')
+    result = await client.run_owner_core_turn(**args, batch=[{'id': 1, 'text': 'original'}], lease_token='first')
+    first = post.call_args.kwargs['json']
+    if error_type.startswith('connect'):
+        assert result.reason == 'session_busy' and result.core_pending is None
+        return
+    assert result.reason == 'core_result_pending' and result.core_pending
+    post.side_effect = None
+    post.return_value = httpx.Response(200, json={'ok': True, 'started': True, 'text': 'cached'},
+                                      request=httpx.Request('POST', 'http://test'))
+    collected = await client.run_owner_core_turn(**args, batch=[{'id': 1, 'text': 'changed',
+        'core_request': result.core_pending}], lease_token='second')
+    second = post.call_args.kwargs['json']
+    assert second['text'] == first['text'] == 'original'
+    assert second['request_id'] == first['request_id']
+    assert second['collect_only'] and second['recover_only'] and second['lease_token'] == 'second'
+    assert 'collect_only' not in first and post.await_count == 2
+    assert collected.ok and collected.duration_seconds == 0
+
+
+async def test_collect_only_ignores_exhausted_generation_budget_and_is_not_charged(tmp_path, monkeypatch):
+    import time
+    from unittest.mock import Mock
+    async with setup(tmp_path) as (host, memory, source):
+        adapter = host.channel_adapter
+        monkeypatch.setattr(adapter, '_kick_channel', Mock())
+        checkpoint = {'payload': {'text': 'original'}, 'expires_at': time.time() + 300}
+        core = AsyncMock(side_effect=[
+            DialogueTurnResult(ok=False, fallback=False, tool_used=True, core_pending=checkpoint,
+                               reason='core_result_pending', duration_seconds=1),
+            DialogueTurnResult(ok=True, fallback=False, tool_used=True, text='cached', duration_seconds=100)])
+        adapter._owner_core_turn = core
+        await send(host, source, 1)
+        row = await host.ledger.run(lambda c: dict(c.execute("SELECT * FROM channel_messages WHERE direction='in'").fetchone()))
+        claim = (await adapter._claim_next_batch(row['channel_slug'], debounced=True)).claim
+        await adapter._process_claim(claim)
+        row = await host.ledger.run(lambda c: dict(c.execute('SELECT * FROM channel_messages WHERE id=?', (row['id'],)).fetchone()))
+        assert row['status'] == 'pending' and row['core_request_json'] != '{}'
+        before = await host.ledger.run(lambda c: [tuple(r) for r in c.execute('SELECT * FROM budget_usage_ledger ORDER BY rowid')])
+        for dimension in ('tokens', 'duration'):
+            await host.governance.upsert_budget_rule(scope_kind='all', scope_value='', dimension=dimension,
+                period='daily', limit_value=0, created_by='desktop_ui')
+        adapter._clock = lambda: row['next_attempt_at'] + .01
+        claim = (await adapter._claim_next_batch(row['channel_slug'], debounced=True)).claim
+        await adapter._process_claim(claim)
+        after = await host.ledger.run(lambda c: [tuple(r) for r in c.execute('SELECT * FROM budget_usage_ledger ORDER BY rowid')])
+        assert before == after
+        assert core.await_count == 2 and core.call_args.kwargs['batch'][0]['core_request'] == checkpoint
+        items = (await adapter.pull_outbound(source.binding_id, {'limit': 1}))['items']
+        assert len(items) == 1 and items[0]['text'] == 'cached'
+
+
+@pytest.mark.parametrize('retire_first', [False, True])
+async def test_core_commit_and_account_retirement_share_one_boundary(tmp_path, monkeypatch, retire_first):
+    import asyncio
+    from main_logic.platform_turn import OwnerTurnAccess, PlatformTurnOutput, bind_platform_turn, current_platform_turn
+    from tests.unit.test_platform_core_gateway import Manager
+    async with setup(tmp_path) as (host, memory, source):
+        adapter = host.channel_adapter
+        args = await admission_args(host, source)
+        assert await adapter.authorize_owner_core(**args)  # Earlier HTTP precheck is insufficient.
+        async def retire():
+            await adapter.bind_plugin_platform(source.binding_id, source.platform, enabled=False, retire_inbound=True)
+            await adapter.bind_plugin_platform(source.binding_id, source.platform)
+        committed, release = asyncio.Event(), asyncio.Event()
+        async def admit():
+            result = await adapter.authorize_owner_core(**args, commit_admission=True)
+            committed.set()
+            await release.wait()  # Hold the HTTP result while retirement wins/loses.
+            return result
+        if retire_first:
+            await retire()
+        manager = Manager()
+        async with bind_platform_turn(manager, PlatformTurnOutput('test'), OwnerTurnAccess(), admission=admit):
+            turn = current_platform_turn(manager)
+            task = asyncio.create_task(turn.admit_dispatch())
+            try:
+                await asyncio.wait_for(committed.wait(), 2)
+                if not retire_first:
+                    await retire()
+                release.set()
+                assert await task is (not retire_first)
+            finally:
+                release.set()
+                await task
+        receipts = await host.ledger.run(lambda c: [r[0] for r in c.execute('SELECT core_admission_id FROM channel_messages')])
+        assert receipts == ([args['request_id']] if not retire_first else [''])
+        assert not await adapter.authorize_owner_core(**args, commit_admission=True)
+
+
+async def test_core_admission_receipt_is_single_use(tmp_path):
+    async with setup(tmp_path) as (host, memory, source):
+        args = await admission_args(host, source)
+        assert await host.channel_adapter.authorize_owner_core(**args, commit_admission=True)
+        assert not await host.channel_adapter.authorize_owner_core(**args, commit_admission=True)
+        assert await host.channel_adapter.authorize_owner_core(**args)  # Collection remains possible.
+
+@pytest.mark.parametrize('state', ['bound', 'revoked', 'unavailable', 'group_only', 'different_case'])
+async def test_qr_cleanup_fingerprint_requires_current_dm_owner(tmp_path, state):
+    import hashlib
+    async with setup(tmp_path) as (host, memory, source):
+        account = 'qq_official:owner' if state != 'different_case' else 'qq_official:Owner'
+        memory.get_owner_identity = AsyncMock(return_value={
+            'loaded': state != 'unavailable',
+            'accounts': [] if state == 'revoked' else [{'account_id': account,
+                'is_owner_dm': state != 'group_only', 'is_owner': False}]})
+        digest = hashlib.sha256(b'qq_official:owner').hexdigest()
+        assert await host.channel_adapter.qq_qr_owner_binding_confirmed(digest) is (state == 'bound')

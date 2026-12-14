@@ -1189,7 +1189,7 @@ class StreamingMixin:
                             # Context collection and thinking UI can yield to a desktop
                             # session replacement. Reject before touching the new client.
                             platform_turn = current_platform_turn(self)
-                            if platform_turn is not None and not platform_turn.can_dispatch():
+                            if platform_turn is not None and not await platform_turn.admit_dispatch():
                                 platform_turn.output.dispatch_rejected = True
                                 return
                             if callable(on_dispatch_attempted):

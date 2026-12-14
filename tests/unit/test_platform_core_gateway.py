@@ -1060,3 +1060,39 @@ async def test_start_retirement_is_retryable_but_external_cancellation_propagate
         manager.is_active = manager.session_ready = True
         assert (await gateway.submit(request()))["ok"]
         assert manager.calls == 1
+
+@pytest.mark.parametrize('allowed,replace_session', [(True, False), (False, False), (None, False), (True, True)])
+async def test_real_stream_commits_platform_admission_at_dispatch(monkeypatch, allowed, replace_session):
+    from main_logic import core, public_knowledge, turn_context as tc
+    from tests.unit.test_core_game_route_memory_contract import (
+        _make_callback_media_manager, _make_offline_session_for_callback_media,
+    )
+    session = _make_offline_session_for_callback_media()
+    manager = _make_callback_media_manager(session)
+    manager._dialogue_ingress = DialogueIngress()
+    manager.input_mode = 'text'
+    manager.memory_server_port = 1
+    manager.session_start_time = None
+    manager._finalize_turn_after_emit = AsyncMock()
+    manager._push_focus_thinking = AsyncMock()
+    monkeypatch.setattr(core, 'aload_global_conversation_settings', AsyncMock(return_value={}))
+    monkeypatch.setattr(core, 'dispatch_text_user_message', lambda *a: None)
+    monkeypatch.setattr(public_knowledge, 'tool_available', lambda: False)
+    monkeypatch.setattr(tc, '_post_json', AsyncMock(return_value={}))
+    session.stream_text = AsyncMock()
+    async def admit():
+        session.stream_text.assert_not_awaited()
+        if replace_session:
+            manager.session = _make_offline_session_for_callback_media()
+        return allowed
+    admit = AsyncMock(side_effect=admit)
+    output = PlatformTurnOutput('admission')
+    async with bind_platform_turn(manager, output, OwnerTurnAccess(), admission=admit):
+        await manager._process_stream_input({'input_type': 'text', 'data': 'private',
+            'source': 'platform_owner', 'request_id': 'admission'})
+    admit.assert_awaited_once()
+    if allowed and not replace_session:
+        session.stream_text.assert_awaited_once()
+    else:
+        session.stream_text.assert_not_awaited()
+        assert output.dispatch_rejected

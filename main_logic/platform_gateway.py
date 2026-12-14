@@ -32,9 +32,10 @@ def outcome(reason="", *, text="", started=False):
 
 
 class OwnerDialogueGateway:
-    def __init__(self, managers, authorize):
+    def __init__(self, managers, authorize, *, admit=None):
         self.managers = managers
         self.authorize = authorize
+        self.admit = admit or authorize
         self.entries = {}
 
     async def submit(self, request: OwnerDialogueRequest):
@@ -174,7 +175,8 @@ class OwnerDialogueGateway:
                     if not memory_text:
                         memory_text = "[attachment]"
                     try:
-                        async with bind_platform_turn(manager, output, access):
+                        async with bind_platform_turn(manager, output, access,
+                                                      admission=lambda: self.admit(request)):
                             started = True
                             await manager._process_stream_input({
                                 "input_type": "text", "data": turn_text,
@@ -183,7 +185,7 @@ class OwnerDialogueGateway:
                             })
                             if output.dispatch_rejected:
                                 started = False
-                                return outcome("session_busy")
+                                return outcome(output.dispatch_rejection_reason)
                             await asyncio.wait_for(output.ended.wait(), timeout=2.0)
                             text = "".join(output.parts).strip()
                             if (manager.session is not admitted_session

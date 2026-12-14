@@ -90,6 +90,7 @@ class OutboxTextDelivery:
                 # Clear before looking at any state, so a change made while we look re-arms the loop.
                 self._wake.clear()
                 if not self.enabled():
+                    self.on_disabled_exit()
                     raise RuntimeError("nekopower_disabled")
                 if not transport.is_connected():
                     zero_waits = 0
@@ -97,12 +98,14 @@ class OutboxTextDelivery:
                     continue
                 result = await self._bridge_retry(self.bridge.pull_outbound, self.plugin_id, {"limit": 1})
                 if not self.enabled():
+                    self.on_disabled_exit()
                     raise RuntimeError("nekopower_disabled")
                 items = result.get("items") or []
                 if items:
                     zero_waits = 0
                     for item in items:
                         if not self.enabled():
+                            self.on_disabled_exit()
                             raise RuntimeError("nekopower_disabled")
                         await self.send_item(transport, item)
                     continue
@@ -146,6 +149,9 @@ class OutboxTextDelivery:
         except asyncio.TimeoutError:
             pass
 
+    def on_disabled_exit(self) -> None:
+        """Lifecycle hook: the delivery worker has committed to stopping."""
+
     async def send_item(self, transport: TextDeliveryTransport, item: dict) -> None:
         """Fence, send and acknowledge one leased outbox item."""
         # Commit the no-replay fence *before* the platform can receive anything. Ledger
@@ -157,6 +163,7 @@ class OutboxTextDelivery:
             if asyncio.current_task().cancelling():
                 raise asyncio.CancelledError
             if not self.enabled():
+                self.on_disabled_exit()
                 await self._ack_item(item, stopping=True, operation=self.bridge.release_outbound_delivery)
                 raise RuntimeError("nekopower_disabled")
         except asyncio.CancelledError:

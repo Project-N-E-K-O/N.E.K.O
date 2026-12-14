@@ -84,16 +84,24 @@ def build_platform_internal_router(get_host: Any) -> APIRouter:
     """Service-proof-only live admission, separate from browser console auth."""
     router = APIRouter(prefix="/internal/platform")
 
-    @router.post("/authorize")
-    async def authorize(request: Request, body: PlatformAdmissionBody):
+    async def check(request: Request, body: PlatformAdmissionBody, *, commit_admission=False):
         key = await asyncio.to_thread(instance_key)
         if _internal_service_identity(request, key) != "internal":
             raise HTTPException(403, "internal_service_required")
         try:
             host = await get_host()
-            allowed = await host.channel_adapter.authorize_owner_core(**body.model_dump())
+            allowed = await host.channel_adapter.authorize_owner_core(
+                **body.model_dump(), commit_admission=commit_admission)
         except Exception:
             allowed = None
         return {"authorized": allowed}
+
+    @router.post("/authorize")
+    async def authorize(request: Request, body: PlatformAdmissionBody):
+        return await check(request, body)
+
+    @router.post("/admit")
+    async def admit(request: Request, body: PlatformAdmissionBody):
+        return await check(request, body, commit_admission=True)
 
     return router

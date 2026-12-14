@@ -30,6 +30,7 @@ def bridge():
     return SimpleNamespace(
         bind_plugin_platform=AsyncMock(return_value={}),
         bind_qq_qr_owner=AsyncMock(return_value="bound"),
+        qq_qr_owner_binding_confirmed=AsyncMock(return_value=False),
         bound_platform_for_plugin=AsyncMock(return_value=PLATFORM),
         handle_inbound=AsyncMock(return_value={"accepted": True}),
         handle_platform_inbound=AsyncMock(return_value={"accepted": True}),
@@ -2474,3 +2475,58 @@ async def test_legacy_enable_restores_disconnected_qq_only_when_opted_in(tmp_pat
     finally:
         await host.platform_adapters.close()
         await asyncio.gather(*tasks, return_exceptions=True)
+
+async def test_restore_joins_worker_that_is_releasing_disabled_send_fence(tmp_path):
+    enabled = True
+    releasing, release, connected, joining = (asyncio.Event() for _ in range(4))
+    service = await configured(tmp_path, enabled=lambda: enabled)
+    await service.set_auto_connect(auto_connect=True, revision=1)
+    class EventConnection(Connection):
+        async def connect(self):
+            await super().connect()
+            connected.set()
+        def add_connect_listener(self, callback):
+            return lambda: None
+        async def receive_message(self, *, timeout):
+            return await self.messages.get()
+    service.factory = EventConnection
+    service.bridge.subscribe_outbound = lambda *args: lambda: None
+    item = {'outbox_id': 'reply', 'attempt_token': 'attempt'}
+    service.bridge.pull_outbound.side_effect = [{'items': [item]}, {'items': []}]
+    async def begin(*args):
+        nonlocal enabled
+        enabled = False
+        return {'ok': True}
+    async def release_fence(*args):
+        releasing.set()
+        await release.wait()
+        return {'ok': True}
+    service.bridge.begin_outbound_delivery.side_effect = begin
+    service.bridge.release_outbound_delivery.side_effect = release_fence
+    restore = None
+    try:
+        await service.start()
+        await asyncio.wait_for(releasing.wait(), 2)
+        old, connection = service.task, service.connection
+        assert service._disconnecting and not old.done()
+        enabled = True
+        connected.clear()
+        original_join = service._join_exiting_connection
+        async def join():
+            joining.set()
+            await original_join()
+        service._join_exiting_connection = join
+        restore = asyncio.create_task(service.restore_connection())
+        await asyncio.wait_for(joining.wait(), 2)
+        assert not restore.done()
+        release.set()
+        await asyncio.wait_for(restore, 2)
+        await asyncio.wait_for(connected.wait(), 2)
+        assert old.done() and connection.disconnected
+        assert service.task is not old and service.connection is not connection
+        service.bridge.release_outbound_delivery.assert_awaited_once()
+    finally:
+        release.set()
+        if restore is not None:
+            await asyncio.gather(restore, return_exceptions=True)
+        await service.close()

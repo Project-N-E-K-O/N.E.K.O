@@ -37,7 +37,8 @@ async def test_transport_failure_retry_only_if_definitely_not_sent(monkeypatch, 
     result = await bridge.run_owner_core_turn(**inputs())
     assert not result.ok and not result.fallback
     assert result.tool_used is (not retry)
-    assert result.reason == ("session_busy" if retry else "core_delivery_unknown")
+    assert result.reason == ("session_busy" if retry else "core_result_pending")
+    assert bool(result.core_pending) is (not retry)
     assert "secret" not in result.reason
 
 
@@ -57,7 +58,8 @@ async def test_malformed_response_never_allows_fallback(monkeypatch):
                     request=httpx.Request("POST", "http://test/internal/platform/dialogue")))
     monkeypatch.setattr(bridge, "get_internal_http_client", lambda: SimpleNamespace(post=post))
     result = await bridge.run_owner_core_turn(**inputs())
-    assert result.reason == "core_delivery_unknown" and result.tool_used and not result.ok
+    assert result.reason == "core_result_pending" and result.tool_used and not result.ok
+    assert result.core_pending and not result.fallback
 
 
 @pytest.fixture(autouse=True)
@@ -267,6 +269,6 @@ async def test_durable_collection_keeps_payload_deadline_and_no_replay(monkeypat
         assert payload["collect_only"] and payload["recover_only"]
         assert payload["request_id"] == saved["payload"]["request_id"]
     if terminal == "connect_error":
-        assert result.core_pending == saved and result.duration_seconds == 2.0
+        assert result.core_pending == saved and result.duration_seconds == 0.0
     else:
         assert result.core_pending is None

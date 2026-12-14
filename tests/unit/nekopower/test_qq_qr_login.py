@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import base64
+import hashlib
 import json
 
 import httpx
@@ -524,5 +525,52 @@ async def test_qr_account_retirement_failure_preserves_intent_and_recovers_befor
         assert rebound["owner_binding"] == "bound"
         assert rebound["status"]["owner_binding_required"] is False
         assert (await service.store.get())["qr_owner_binding_pending"] is False
+    finally:
+        await service.close()
+
+@pytest.mark.parametrize("restart", [False, True])
+async def test_bound_qr_marker_write_failure_retries_without_rescan(tmp_path, monkeypatch, restart):
+    from unittest.mock import AsyncMock
+    from app.agent_server.platforms.builtin_qq import BuiltinQQ
+    service = await configured(tmp_path)
+    mock_qr(service)
+    qr = await service.qr_start(revision=1)
+    update = service.store.update
+    async def fail_clear(changes, revision):
+        if changes.get('qr_owner_binding_pending') is False:
+            raise OSError('private write error')
+        return await update(changes, revision)
+    monkeypatch.setattr(service.store, 'update', fail_clear)
+    result = await service.qr_poll(session_id=qr['session_id'])
+    assert result['state'] == 'partial' and result['owner_binding'] == 'bound'
+    assert result['owner_binding_cleanup_pending'] and not result['rescan_required']
+    assert 'qr-owner' not in json.dumps(result) and 'private write error' not in json.dumps(result)
+    assert service.qr_login.session is None
+    service.bridge.qq_qr_owner_binding_confirmed = AsyncMock(return_value=True)
+    original_bridge = service.bridge
+    if restart:
+        await service.close()
+        service = BuiltinQQ(lambda: tmp_path, original_bridge, factory=Connection)
+    else:
+        monkeypatch.setattr(service.store, 'update', update)
+    try:
+        state = await service.start()
+        assert not state['owner_binding_required']
+        assert (await service.store.get())['qr_owner_binding_candidate_hash'] == ''
+        original_bridge.qq_qr_owner_binding_confirmed.assert_awaited_once_with(hashlib.sha256(b'qq_official:qr-owner').hexdigest())
+        original_bridge.bind_qq_qr_owner.assert_awaited_once_with('qr-owner')
+    finally:
+        await service.close()
+
+
+async def test_saved_qr_candidate_does_not_rebind_revoked_owner(tmp_path):
+    service = await configured(tmp_path)
+    await service.store.update({'qr_owner_binding_pending': True,
+                                'qr_owner_binding_candidate_hash': 'revoked'}, 1)
+    try:
+        state = await service.start()
+        assert state['owner_binding_required']
+        service.bridge.qq_qr_owner_binding_confirmed.assert_awaited_once_with('revoked')
+        service.bridge.bind_qq_qr_owner.assert_not_awaited()
     finally:
         await service.close()

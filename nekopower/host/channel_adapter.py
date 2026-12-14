@@ -392,6 +392,7 @@ CREATE TABLE IF NOT EXISTS channel_messages (
     execution_backend TEXT NOT NULL DEFAULT '',
     media_batch_json TEXT NOT NULL DEFAULT '{}',
     core_request_json TEXT NOT NULL DEFAULT '{}',
+    core_admission_id TEXT NOT NULL DEFAULT '',
     UNIQUE (plugin_id, platform, external_chat_id, external_message_id)
 );
 CREATE INDEX IF NOT EXISTS channel_messages_by_slug ON channel_messages (channel_slug, created_at DESC, id DESC);
@@ -1781,6 +1782,22 @@ class ExternalChannelAdapter:
             if not is_owner:
                 return "T2"
         return "T1"
+
+    async def qq_qr_owner_binding_confirmed(self, candidate_hash: str) -> bool:
+        """Verify a saved QR fingerprint without duplicating its identity in settings."""
+        try:
+            owner = await self._memory_bridge.get_owner_identity()
+        except Exception:
+            return False
+        if not isinstance(owner, dict) or owner.get("loaded") is not True:
+            return False
+        return any(
+            isinstance(account, dict)
+            and str(account.get("account_id") or "").startswith("qq_official:")
+            and (account.get("is_owner_dm") is True or account.get("is_owner") is True)
+            and secrets.compare_digest(hashlib.sha256(account["account_id"].encode()).hexdigest(), candidate_hash)
+            for account in (owner.get("accounts") or ())
+        )
 
     async def bind_qq_qr_owner(self, user_openid: Any) -> str:
         """Host-only owner binding after explicitly consented official QQ QR login.
@@ -4117,7 +4134,7 @@ class ExternalChannelAdapter:
         except Exception:
             return False
 
-    async def authorize_owner_core(self, *, character, platform, sender_id, chat_id, lease_token="", request_id=""):
+    async def authorize_owner_core(self, *, character, platform, sender_id, chat_id, lease_token="", request_id="", commit_admission=False):
         """Check native binding, owner DM policy and character immediately before Core."""
         if not self._owner_core_enabled() or not lease_token or not request_id:
             return False
@@ -4183,9 +4200,21 @@ class ExternalChannelAdapter:
                 return None  # Required default lookup failed, not a confirmed reassignment.
             if (bound_character or default) != character:
                 return False
+            if commit_admission:
+                # Linearization point shared with account retirement: whichever
+                # transaction wins determines whether Core may accept this input.
+                # Admission is single-use; an ambiguous response cannot replay it.
+                if any(r["core_admission_id"] for r in rows):
+                    return False
+                conn.execute("UPDATE channel_messages SET core_admission_id = ? WHERE lease_token = ?",
+                             (request_id, lease_token))
             return True
 
         authorized = await self._ledger.run(work)
+        if commit_admission:
+            # Once committed, a later retirement cannot retroactively revoke the
+            # input. Delivery still performs its independent live authorization.
+            return authorized
         return (authorized and self._owner_core_enabled()
                 and self._owner_unbind_epoch.get(epoch_key, 0) == epoch)
 
@@ -5203,10 +5232,13 @@ class ExternalChannelAdapter:
     async def _admit_dialogue_turn(self, plan: _TurnPlan, turn: _TurnRun) -> bool:
         """Dialogue admission: T5 into ``executing``, or T2 / T3 / T7a."""
         claim = plan.claim
-        if self._governance is None:
+        collecting = (self._execution_backend(plan) == "core"
+                      and any(item.get("core_request") for item in claim.items))
+        turn.state["core_collect_only"] = collecting
+        if self._governance is None or collecting:
             lease_deadline = self._clock() + _INBOUND_LEASE_SECONDS
 
-            def start(conn: sqlite3.Connection) -> None:
+            def start(conn: sqlite3.Connection) -> bool:
                 self._require_lease_conn(conn, claim)
                 conn.execute(
                     "UPDATE channel_messages SET stage = 'executing', next_attempt_at = ?, "
@@ -5214,9 +5246,9 @@ class ExternalChannelAdapter:
                     "WHERE lease_token = ? AND status = 'running'",
                     (lease_deadline, self._execution_backend(plan), claim.lease_token),
                 )
+                return True
 
-            await self._ledger.run(start)
-            return True
+            return await self._ledger.run(start)
         try:
             turn.effective_max_requests = max(
                 1,
@@ -5570,6 +5602,8 @@ class ExternalChannelAdapter:
         """Measured usage of the turn (with the same fallbacks the budget always used)."""
         from utils.tokenize import count_tokens
 
+        if turn.state.get("core_collect_only"):
+            return _Charge(usage={}, reference_id="core_collect_only")
         if turn.state.get("input_rejected"):
             return _Charge(usage={}, reference_id="input_rejected")
         usage = turn.usage

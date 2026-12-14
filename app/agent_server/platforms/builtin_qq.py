@@ -35,6 +35,7 @@ model; the legacy bounded dialogue executor remains during core-dialogue migrati
 from __future__ import annotations
 
 import asyncio
+import hashlib
 from collections import deque
 from time import monotonic
 import sqlite3
@@ -63,6 +64,7 @@ def builtin_qq_settings(root: Callable[[], Path]) -> LocalSettings:
     return LocalSettings(lambda: root() / "qq_official.json", {
         "app_id": "", "client_secret": "", "sandbox": False, "auto_connect": False,
         "account_switch_pending": False, "qr_owner_binding_pending": False,
+        "qr_owner_binding_candidate_hash": "",
     })
 
 
@@ -122,6 +124,11 @@ class BuiltinQQ(OutboxTextDelivery, PlatformStateEvents):
         self.inbound_pending = 0
         self.notify_changed()
         self.inbound_overloaded = 0
+
+    def on_disabled_exit(self) -> None:
+        # Restore must join this worker even while its fence release is pending.
+        self._disconnecting = True
+        self.notify_changed()
 
     async def send_item(self, transport, item: dict) -> None:
         try:
@@ -204,6 +211,8 @@ class BuiltinQQ(OutboxTextDelivery, PlatformStateEvents):
     async def _save_credentials(self, current, changes, revision, *, defer_retirement=False):
         """Persist the switch intent before irreversibly retiring old-bot work."""
         switching = bool(current["app_id"] and current["app_id"] != changes["app_id"])
+        if switching and "qr_owner_binding_candidate_hash" not in changes:
+            changes = {**changes, "qr_owner_binding_candidate_hash": ""}
         config = await self.store.update({**changes, "account_switch_pending":
             current["account_switch_pending"] or switching}, revision)
         self.notify_changed()
@@ -243,7 +252,10 @@ class BuiltinQQ(OutboxTextDelivery, PlatformStateEvents):
                 user_openid = credentials.pop("user_openid", None)
                 current = await self.store.get()
                 config = await self._save_credentials(
-                    current, {**credentials, "qr_owner_binding_pending": True}, revision,
+                    current, {**credentials, "qr_owner_binding_pending": True,
+                              "qr_owner_binding_candidate_hash": hashlib.sha256(
+                                  f"qq_official:{user_openid}".encode()).hexdigest()
+                                  if isinstance(user_openid, str) and user_openid else ""}, revision,
                     defer_retirement=True,
                 )
                 try:
@@ -267,8 +279,17 @@ class BuiltinQQ(OutboxTextDelivery, PlatformStateEvents):
                     # or success, and never expose identity/transport bodies.
                     result["owner_binding"] = "unknown"
                 if result["owner_binding"] == "bound":
-                    await self.store.update({"qr_owner_binding_pending": False}, config["revision"])
-                    self.notify_changed()
+                    try:
+                        await self.store.update({"qr_owner_binding_pending": False,
+                                                 "qr_owner_binding_candidate_hash": ""}, config["revision"])
+                        self.notify_changed()
+                    except OSError:
+                        # Binding already committed; do not report a consumed QR
+                        # session as failed or ask the user to bind again.
+                        result.update(state="partial", credentials_saved=True,
+                                      rescan_required=False, owner_binding_cleanup_pending=True)
+                        result["status"] = await self.snapshot()
+                        return result
                 # Save and start in the same critical section: never let another
                 # configuration replace the credentials between these operations.
                 try:
@@ -308,6 +329,14 @@ class BuiltinQQ(OutboxTextDelivery, PlatformStateEvents):
         # Existing plugin ownership is never stolen. Users must explicitly
         # stop/unbind the old bridge before switching to the built-in one.
         config = await self._complete_account_switch(config)
+        candidate = config["qr_owner_binding_candidate_hash"]
+        if config["qr_owner_binding_pending"] and candidate:
+            # Retry only the bookkeeping, including after a Host restart. Never
+            # bind from saved data: verify the live owner store instead.
+            if await self.bridge.qq_qr_owner_binding_confirmed(candidate):
+                config = await self.store.update({"qr_owner_binding_pending": False,
+                    "qr_owner_binding_candidate_hash": ""}, config["revision"])
+                self.notify_changed()
         await self.bridge.bind_plugin_platform(PLUGIN_ID, PLATFORM)
         if self._closed or not self.enabled() or generation != self.lifecycle_generation:
             self.state = "stopped"
@@ -486,6 +515,7 @@ class BuiltinQQ(OutboxTextDelivery, PlatformStateEvents):
         try:
             while True:
                 if not self.enabled():
+                    self.on_disabled_exit()
                     raise RuntimeError("nekopower_disabled")
                 message = await connection.receive_message(timeout=None)
                 # A buffered dequeue need not suspend. Give ingest workers a
@@ -496,6 +526,7 @@ class BuiltinQQ(OutboxTextDelivery, PlatformStateEvents):
                 if asyncio.current_task().cancelling():
                     raise asyncio.CancelledError
                 if not self.enabled():
+                    self.on_disabled_exit()
                     raise RuntimeError("nekopower_disabled")
                 if not message:
                     continue

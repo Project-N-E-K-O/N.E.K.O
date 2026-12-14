@@ -1261,6 +1261,9 @@ async def _close_browser_at_end_all(*, track: str = "all") -> None:
 async def admin_control(payload: Dict[str, Any]):
     action = (payload or {}).get("action")
     if action == "end_all":
+        # This stop owns only work already present at its entry. A later ON
+        # edge may register a restore while stop_everything awaits teardown.
+        background_at_stop = set(Modules._background_tasks)
         # Every commission under way is stopped. The status is written first
         # and the HUD is told from that, so a card never stays "running"
         # while something slow is still being torn down.
@@ -1271,7 +1274,7 @@ async def admin_control(payload: Dict[str, Any]):
         # Background work that belongs to no commission (a turn check, a
         # voice-transcript hand-over).
         tasks_to_await = []
-        for t in set(Modules._background_tasks):
+        for t in background_at_stop:
             if not t.done():
                 t.cancel()
                 tasks_to_await.append(t)
@@ -1292,7 +1295,7 @@ async def admin_control(payload: Dict[str, Any]):
                     continue
                 if exc is not None:
                     logger.warning(f"[Agent] Error awaiting cancelled background task: {exc}")
-        Modules._background_tasks.clear()
+        Modules._background_tasks.difference_update(background_at_stop)
 
         # Stopping a commission cancels its calls of the built-in tools and
         # gives the desktop and the browser back. Keys a stopped call left

@@ -33,6 +33,7 @@ class PlatformTurnOutput:
         self.ended = asyncio.Event()
         self.closed = False
         self.dispatch_rejected = False
+        self.dispatch_rejection_reason = "session_busy"
 
     async def send_text(self, message, *, ui_enabled=True, tts_enabled=True, tts_cutover=False):
         if self.closed or message.get("request_id") != self.request_id:
@@ -62,6 +63,22 @@ class PlatformTurn:
     access: OwnerTurnAccess
     session: Any
     abandon_epoch: int
+    admission: Any = None
+    admitted: bool = False
+
+    async def admit_dispatch(self):
+        """Commit once at actual Core ingress, not at an earlier HTTP check."""
+        if not self.can_dispatch():
+            return False
+        if self.admission is not None and not self.admitted:
+            allowed = await self.admission()
+            if allowed is not True:
+                self.output.dispatch_rejection_reason = (
+                    "session_busy" if allowed is None else "owner_not_authorized")
+                return False
+            self.admitted = True
+        # Session changes during the admission round trip still reject locally.
+        return self.can_dispatch()
 
     def can_dispatch(self):
         return (self.manager.session is self.session
@@ -82,9 +99,9 @@ def dialogue_access_for(manager):
 
 
 @asynccontextmanager
-async def bind_platform_turn(manager, output, access):
+async def bind_platform_turn(manager, output, access, *, admission=None):
     token = _current.set(PlatformTurn(manager, output, access, getattr(manager, "session", None),
-                                    getattr(manager, "_user_session_abandon_epoch", 0)))
+                                    getattr(manager, "_user_session_abandon_epoch", 0), admission=admission))
     try:
         yield
     finally:
