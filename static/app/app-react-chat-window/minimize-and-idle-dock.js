@@ -2191,6 +2191,8 @@
                 && !I.isElectronChatWindow()
                 && !window.__LANLAN_IS_ELECTRON_PET__) {
                 setMinimized(nextMinimized, { skipShellCollapseAnimation: true });
+            } else if (nextMinimized && transitionOptions.desktopBallAlreadyTakenOver === true) {
+                setMinimized(nextMinimized, { desktopBallAlreadyTakenOver: true });
             } else if (previousMinimized
                 && normalized === 'compact'
                 && !I.isElectronChatWindow()
@@ -2333,7 +2335,10 @@
             shell.classList.remove('is-collapsing', 'is-expanding', 'is-minimized');
             shell.style.removeProperty('transform');
             shell.style.removeProperty('transform-origin');
-            shell.style.removeProperty('opacity');
+            // 独立毛线球已接管时，保留桌面端的隐藏设置，避免缩窗前闪出完整聊天框。
+            if (transitionOptions.desktopBallAlreadyTakenOver !== true) {
+                shell.style.removeProperty('opacity');
+            }
             I.isMinimizeTransitioning = false;
             I.syncChatSurfaceModeUI();
             return;

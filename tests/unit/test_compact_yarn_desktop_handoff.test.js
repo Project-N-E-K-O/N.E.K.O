@@ -157,3 +157,45 @@ test('handleCompactMinimizeRequest delegates to desktop seamless handoff when av
     assert.equal(I.handleCompactMinimizeRequest(), false);
     assert.equal(modeCalls.length, 4);
 });
+
+test('desktop ball takeover keeps the chat shell hidden until restore, unlike fallback minimize', () => {
+    const window = { addEventListener() {} };
+    loadClassicScript('static/app/app-react-chat-window/message-bundle-actions-and-prompts.js', { window });
+    loadClassicScript('static/app/app-react-chat-window/minimize-and-idle-dock.js', { window });
+    const host = window.__appReactChatWindowParts;
+    const shell = {
+        classList: { remove() {} },
+        style: { removeProperty(name) { delete this[name]; } },
+    };
+    Object.assign(host, {
+        state: { chatSurfaceMode: 'compact' },
+        getShell: () => shell,
+        isElectronChatWindow: () => true,
+        coerceChatSurfaceModeForHost: mode => mode,
+        getCurrentChatSurfaceMode: () => host.state.chatSurfaceMode,
+        rememberCompactMinimizeBallTargetAnchor() {},
+        resetCompactChatState() {},
+        syncGoodbyeComposerHidden() {},
+        requestGoodbyeComposerHiddenState() {},
+        persistChatSurfaceModePreference() {},
+        seedCompactSurfaceAnchorForRender() {},
+        renderWindow() {},
+        syncChatSurfaceModeUI() {},
+        dispatchHostEvent() {},
+    });
+
+    for (const takenOver of [true, true, false]) {
+        shell.style.opacity = '0';
+        window.__nekoDesktopCompactBallHandoff = {
+            requestCollapseHandoff({ commit }) {
+                commit({ fallbackToLegacy: !takenOver });
+                return true;
+            },
+        };
+        assert.equal(host.handleCompactMinimizeRequest(), true);
+        assert.equal(host.getCurrentChatSurfaceMode(), 'minimized');
+        assert.equal(shell.style.opacity, takenOver ? '0' : undefined);
+        host.setChatSurfaceMode('compact');
+        assert.equal(shell.style.opacity, undefined);
+    }
+});
