@@ -2434,6 +2434,15 @@ body.emote-maker-body .export-actions-row > .nk-btn > span {
   text-box: normal;
 }
 
+body.emote-maker-body .export-save-sticker-btn {
+  width: 100%;
+  margin-top: 8px;
+  min-height: 36px;
+  height: auto;
+  padding: 6px 10px;
+  font-size: var(--nk-fs-sm);
+}
+
 .group-export-picker {
   position: absolute;
   left: 0;

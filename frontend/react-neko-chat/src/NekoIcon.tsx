@@ -37,7 +37,14 @@ export type NekoIconName =
   | 'bolt'
   | 'puzzle'
   | 'sliders'
-  | 'search';
+  | 'search'
+  | 'sticker'
+  | 'eye'
+  | 'eye-off'
+  | 'trash'
+  | 'edit'
+  | 'arrow-up'
+  | 'arrow-down';
 
 function readIconPath(name: NekoIconName): string {
   if (typeof window === 'undefined') return '';

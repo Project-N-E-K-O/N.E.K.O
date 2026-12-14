@@ -23,6 +23,7 @@ import CompactToolHangerArt, { type CompactToolHangerPhase } from './CompactTool
 import {
   CompactToolPopover,
   type CompactToolPopoverCloseReason,
+  type CompactToolPopoverReserve,
   type CompactToolPopoverSpec,
 } from './CompactToolPopover';
 import { prefersReducedMotion, readCompactEasing, readCompactMotionMs } from './compactMotion';
@@ -94,6 +95,7 @@ type CompactToolHangersProps = {
   onManageProps: (anchor: DOMRect) => void;
   popover?: CompactToolPopoverSpec | null;
   onPopoverClose?: (reason: CompactToolPopoverCloseReason) => void;
+  onPopoverReserveChange?: (reserve: CompactToolPopoverReserve) => void;
   externalHint?: CompactToolbarHint | null;
 };
 
@@ -225,6 +227,7 @@ export default function CompactToolHangers({
   onManageProps,
   popover = null,
   onPopoverClose,
+  onPopoverReserveChange,
   externalHint = null,
 }: CompactToolHangersProps) {
   // ── 展开、收起 ──
@@ -1134,6 +1137,7 @@ export default function CompactToolHangers({
         rootRef={rootRef}
         anchorElement={activePopoverId ? nodesRef.current.get(activePopoverId)?.querySelector('button') ?? null : null}
         onClose={reason => onPopoverClose?.(reason)}
+        onReserveChange={onPopoverReserveChange}
       />
       {trayMounted || hint ? (
         <div
