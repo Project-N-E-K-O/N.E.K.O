@@ -268,9 +268,10 @@ const nekopowerAskBlockSchema = z.object({
 });
 
 export const powerDetailRefSchema = z.object({
-  page: z.enum(['commission', 'familiar']),
+  page: z.enum(['commission', 'familiar', 'plugin']),
   commission: z.string().min(1).optional(),
   familiar: z.string().min(1).optional(),
+  plugin: z.string().min(1).optional(),
   project: z.string().min(1).optional(),
   tab: z.enum([
     'overview', 'trace', 'diff', 'plan', 'artifacts',

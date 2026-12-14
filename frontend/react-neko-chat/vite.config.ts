@@ -37,8 +37,8 @@ export default defineConfig({
     host: '0.0.0.0',
     port: 5174,
     fs: {
-      // 开发预览入口要读仓库里的样式库和共享图标（static/），默认范围之外再放行这一个目录
-      allow: [searchForWorkspaceRoot('.'), '../../static'],
+      // 开发预览入口要读仓库里的样式库、共享图标（static/）与共享插件贴纸（../shared）
+      allow: [searchForWorkspaceRoot('.'), '../../static', '../shared'],
     },
   },
 });
