@@ -119,6 +119,7 @@ def derive_storage_blocking_reason(
 def _build_migration_payload(migration_checkpoint: dict[str, Any] | None, last_migration_result: str) -> dict[str, Any]:
     checkpoint = migration_checkpoint if isinstance(migration_checkpoint, dict) else {}
     error_message = str(checkpoint.get("error_message") or "").strip()
+    accepted = checkpoint.get("accepted_existing_target") is True
 
     def _opt_normalize(value: Any) -> str:
         raw_value = str(value or "").strip()
@@ -134,9 +135,10 @@ def _build_migration_payload(migration_checkpoint: dict[str, Any] | None, last_m
         "updated_at": str(checkpoint.get("updated_at") or "").strip(),
         "committed_at": str(checkpoint.get("committed_at") or "").strip(),
         "completed_at": str(checkpoint.get("completed_at") or "").strip(),
-        "backup_root": _opt_normalize(checkpoint.get("backup_root")),
-        "retained_source_root": _opt_normalize(checkpoint.get("retained_source_root")),
-        "retained_source_mode": str(checkpoint.get("retained_source_mode") or "").strip(),
+        "accepted_existing_target": accepted,
+        "backup_root": "" if accepted else _opt_normalize(checkpoint.get("backup_root")),
+        "retained_source_root": "" if accepted else _opt_normalize(checkpoint.get("retained_source_root")),
+        "retained_source_mode": "" if accepted else str(checkpoint.get("retained_source_mode") or "").strip(),
         "error_code": str(checkpoint.get("error_code") or "").strip(),
         # The maintenance view names the transaction directory (.smtx/<txid
         # prefix>) that holds the original data after a publish conflict.
@@ -155,6 +157,10 @@ def _derive_legacy_cleanup_pending(
     current_root: Path,
     anchor_root: Path,
 ) -> bool:
+    # Accepted targets retain transaction data for manual recovery, never
+    # a verified copy of the source eligible for legacy cleanup.
+    if migration_payload.get("accepted_existing_target") is True:
+        return False
     if bool(root_state.get("legacy_cleanup_pending")):
         return True
     if str(root_state.get("last_migration_backup") or "").strip():

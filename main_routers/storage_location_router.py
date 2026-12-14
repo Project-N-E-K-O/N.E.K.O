@@ -2556,25 +2556,15 @@ async def post_storage_migration_accept_target(
             response.status_code = 503
             return {"ok": False, "error_code": "restart_unavailable"}
 
-        def _persist_target_selection() -> dict[str, Any]:
-            accepted = accept_paused_migration_target(
-                config_manager, anchor_root=anchor_root, txid=payload.txid,
-            )
-            set_root_mode(
-                config_manager,
-                ROOT_MODE_MAINTENANCE_READONLY,
-                last_migration_source=accepted["target_root"],
-                last_migration_result=f"restart_rebind:{accepted['target_root']}",
-                legacy_cleanup_pending=False,
-            )
-            return accepted
-
         snapshot = {}
         accepted, write_error = await _apply_storage_mutation_writes_or_rollback(
             config_manager,
             anchor_root=anchor_root,
             snapshot_out=snapshot,
-            write=_persist_target_selection,
+            write=partial(
+                accept_paused_migration_target, config_manager,
+                anchor_root=anchor_root, txid=payload.txid, restart_required=True,
+            ),
         )
         if write_error is not None:
             response.status_code = 500

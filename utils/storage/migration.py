@@ -34,6 +34,7 @@ from utils.file_utils import atomic_write_json, read_json
 from utils.logger_config import get_module_logger
 from .policy import (
     POLICY_SELECTION_SOURCE_RECOVERED,
+    is_runtime_root_available,
     normalize_runtime_root,
     paths_equal,
     get_storage_policy_path,
@@ -2911,8 +2912,74 @@ def migration_transaction_root(payload: dict[str, Any]) -> str:
     return str(_transaction_path(Path(target), txid))
 
 
+def _set_accepted_target_root_state(
+    config_manager, *, source_root: str, target_root: str, restart_required: bool,
+) -> None:
+    from utils.cloudsave_runtime import ROOT_MODE_MAINTENANCE_READONLY, ROOT_MODE_NORMAL, set_root_mode
+
+    # The live process still has the old root open. Only the launcher can
+    # rebind to the target and enable writes there.
+    if restart_required:
+        set_root_mode(
+            config_manager,
+            ROOT_MODE_MAINTENANCE_READONLY,
+            last_migration_source=target_root,
+            last_migration_result=f"restart_rebind:{target_root}",
+            last_migration_backup="",
+            legacy_cleanup_pending=False,
+        )
+        return
+    set_root_mode(
+        config_manager,
+        ROOT_MODE_NORMAL,
+        current_root=target_root,
+        last_known_good_root=target_root,
+        last_migration_source=source_root,
+        last_migration_result=f"completed:{target_root}",
+        last_migration_backup="",
+        legacy_cleanup_pending=False,
+    )
+
+
+def _recover_completed_accepted_target(config_manager, *, anchor_root: Path) -> None:
+    """Repair the old crash window between checkpoint completion and root-state update."""
+    from utils.cloudsave_runtime import ROOT_MODE_DEFERRED_INIT
+    from utils.root_state_lock import root_state_transaction
+
+    with root_state_transaction():
+        state = config_manager.load_root_state()
+        if state.get("mode") != ROOT_MODE_DEFERRED_INIT:
+            return
+        checkpoint = load_storage_migration(config_manager, anchor_root=anchor_root) or {}
+        if (
+            checkpoint.get("status") != STORAGE_MIGRATION_STATUS_COMPLETED
+            or checkpoint.get("accepted_existing_target") is not True
+            or not checkpoint.get("source_root")
+            or not migration_transaction_root(checkpoint)
+        ):
+            return
+
+        # A completed checkpoint may outlive this selection. Never rewrite
+        # policy, revive an offline target or release another instance's fence.
+        policy = load_storage_policy(config_manager) or {}
+        source, target = checkpoint["source_root"], checkpoint["target_root"]
+        if (
+            not policy.get("first_run_completed")
+            or not policy.get("selected_root")
+            or not paths_equal(policy["selected_root"], target)
+            or (policy.get("anchor_root") and not paths_equal(policy["anchor_root"], anchor_root))
+            or not any(paths_equal(config_manager.app_docs_dir, root) for root in (source, target))
+            or classify_entry_no_follow(Path(target)) != "dir"
+            or not is_runtime_root_available(target)
+        ):
+            return
+        _set_accepted_target_root_state(
+            config_manager, source_root=source, target_root=target, restart_required=False,
+        )
+
+
 def accept_paused_migration_target(
-    config_manager, *, anchor_root: Path, txid: str,
+    config_manager, *, anchor_root: Path, txid: str, restart_required: bool = True,
 ) -> dict[str, Any]:
     """Commit a confirmed target without publishing or deleting any transaction data."""
     from utils.root_state_lock import root_state_transaction
@@ -2921,7 +2988,10 @@ def accept_paused_migration_target(
         payload = load_storage_migration(config_manager, anchor_root=anchor_root)
         if not can_accept_paused_migration_target(payload) or payload.get("txid") != txid:
             raise StorageMigrationError("migration_accept_target_unavailable", "The paused migration has changed.")
-        if classify_entry_no_follow(Path(payload["target_root"])) != "dir":
+        if (
+            classify_entry_no_follow(Path(payload["target_root"])) != "dir"
+            or not is_runtime_root_available(payload["target_root"])
+        ):
             raise StorageMigrationError("selected_root_unavailable", "The migration target is unavailable.")
         target_root = validate_selected_root(
             config_manager,
@@ -2948,6 +3018,12 @@ def accept_paused_migration_target(
             selection_source=POLICY_SELECTION_SOURCE_RECOVERED,
             anchor_root=anchor_root,
         )
+        # Completion is the last write. If updating root_state fails, the
+        # persisted decision is still pending and startup can retry it.
+        _set_accepted_target_root_state(
+            config_manager, source_root=payload["source_root"], target_root=str(target_root),
+            restart_required=restart_required,
+        )
         completed_at = _utc_now_iso()
         completed = _persist_migration_payload(
             config_manager, payload, anchor_root=anchor_root,
@@ -2955,6 +3031,9 @@ def accept_paused_migration_target(
             version=STORAGE_MIGRATION_VERSION,
             target_root=str(target_root),
             copied_entries={},
+            backup_root="",
+            retained_source_root="",
+            retained_source_mode="",
             retained_transaction_root=str(retained_transaction_root),
             error_code="",
             error_message="",
@@ -2991,6 +3070,7 @@ def run_pending_storage_migration(
         try:
             return accept_paused_migration_target(
                 config_manager, anchor_root=normalized_anchor_root, txid=migration_payload["txid"],
+                restart_required=False,
             )
         except Exception as exc:
             logger.warning("Failed to finish accepting the paused migration target: %s", exc)
@@ -3007,6 +3087,11 @@ def run_pending_storage_migration(
     except Exception as exc:
         logger.warning("Failed to retry removing leftover migration transactions: %s", exc)
     if not is_storage_migration_pending(migration_payload):
+        if (migration_payload or {}).get("accepted_existing_target") is True:
+            try:
+                _recover_completed_accepted_target(config_manager, anchor_root=normalized_anchor_root)
+            except Exception as exc:
+                logger.warning("Failed to recover the accepted migration target's root state: %s", exc)
         _remove_completed_transaction_leftover(migration_payload)
         try:
             if catch_up_v1_migration(config_manager, anchor_root=normalized_anchor_root):

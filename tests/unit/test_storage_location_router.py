@@ -891,8 +891,15 @@ def test_accept_paused_migration_keeps_target_and_transaction(
         target_root=target,
         selection_source="custom",
     )
-    checkpoint.update(status="rollback_required", error_code=error_code)
+    checkpoint.update(
+        status="rollback_required", error_code=error_code, backup_root=str(source),
+        retained_source_root=str(source), retained_source_mode="manual_retention",
+    )
     save_storage_migration(manager, checkpoint)
+    original_state = {
+        **manager.load_root_state(), "last_migration_backup": str(source), "legacy_cleanup_pending": True,
+    }
+    manager.save_root_state(original_state)
     transaction = target / ".smtx" / checkpoint["txid"][:12]
     files = {
         target / "config" / "characters.json": "published",
@@ -937,6 +944,7 @@ def test_accept_paused_migration_keeps_target_and_transaction(
         assert response.json()["error_code"] == "restart_schedule_failed"
         assert load_storage_policy(manager) == previous_policy
         assert load_storage_migration(manager) == checkpoint
+        assert manager.load_root_state() == original_state
     else:
         assert response.status_code == 200, response.json()
         assert response.json()["result"] == "restart_initiated"
@@ -945,6 +953,11 @@ def test_accept_paused_migration_keeps_target_and_transaction(
         completed = load_storage_migration(manager)
         assert completed["status"] == "completed"
         assert completed["copied_entries"] == {}
+        assert completed["backup_root"] == completed["retained_source_root"] == completed["retained_source_mode"] == ""
+        state = manager.load_root_state()
+        assert state["mode"] == ROOT_MODE_MAINTENANCE_READONLY
+        assert state["last_migration_backup"] == ""
+        assert state["legacy_cleanup_pending"] is False
         assert client.get("/api/storage/location/bootstrap").json()["migration_pending"] is False
         if isolated:
             monkeypatch.setenv("NEKO_RUNTIME_STATE_DIR", str(tmp_path / "runtime"))
@@ -959,6 +972,7 @@ def test_accept_paused_migration_keeps_target_and_transaction(
         client = _build_client(launcher.get_config_manager("N.E.K.O", migrate=False))
         status = client.get("/api/storage/location/status").json()
         assert status["ready"] is True
+        assert status["storage"]["legacy_cleanup_pending"] is False
         notice = status["completion_notice"]
         assert notice["accepted_existing_target"] is True
         assert "暂存和备份" in notice["message"]
@@ -984,6 +998,100 @@ def test_accept_paused_migration_keeps_target_and_transaction(
     for path, contents in files.items():
         assert path.read_text(encoding="utf-8") == contents
     assert bootstrap["migration"]["transaction_root"] == str(transaction)
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("interrupted_after", ["decision", "policy", "completion"])
+def test_accepted_target_resumes_missing_source_recovery(tmp_path, interrupted_after):
+    manager = _make_real_config_manager(tmp_path)
+    source = tmp_path.resolve() / "offline" / "N.E.K.O"
+    target = tmp_path.resolve() / "chosen" / "N.E.K.O"
+    target.mkdir(parents=True)
+    save_storage_policy(manager, selected_root=source, selection_source="custom")
+    manager = _make_real_config_manager(tmp_path)
+    state = manager.load_root_state()
+    assert state["mode"] == "deferred_init"
+    manager.save_root_state({**state, "last_migration_backup": str(source), "legacy_cleanup_pending": True})
+    checkpoint = create_pending_storage_migration(
+        manager, source_root=source, target_root=target, selection_source="custom", backup_root=source,
+    )
+    checkpoint.update(status="rollback_required", error_code="migration_source_missing", accepted_existing_target=True)
+    if interrupted_after != "decision":
+        save_storage_policy(manager, selected_root=target, selection_source="recovered")
+    if interrupted_after == "completion":
+        # Older builds completed the checkpoint before updating the root mode.
+        checkpoint.update(status="completed", error_code="")
+    save_storage_migration(manager, checkpoint)
+
+    run_pending_storage_migration(_make_real_config_manager(tmp_path))
+    restarted = _make_real_config_manager(tmp_path)
+    assert restarted.app_docs_dir == target
+    assert load_storage_migration(restarted)["status"] == "completed"
+    with _build_client(restarted) as client:
+        status = client.get("/api/storage/location/status").json()
+        selection = client.post("/api/storage/location/select", json={
+            "selected_root": str(target), "selection_source": "current",
+        })
+        assert selection.status_code == 200, selection.json()
+        assert status["ready"] is True, status["blocking_reason"]
+        assert status["storage"]["legacy_cleanup_pending"] is False
+    recovered = restarted.load_root_state()
+    assert recovered["mode"] == "normal"
+    assert recovered["current_root"] == recovered["last_known_good_root"] == str(target)
+    assert recovered["last_migration_backup"] == ""
+    assert recovered["legacy_cleanup_pending"] is False
+    assert run_pending_storage_migration(restarted)["attempted"] is False
+    assert restarted.load_root_state() == recovered
+    assert not source.exists()
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("stored_flag", [True, False])
+def test_accepted_target_never_offers_legacy_cleanup_from_stale_metadata(tmp_path, stored_flag):
+    manager = _make_real_config_manager(tmp_path)
+    source = tmp_path / "old"
+    source.mkdir()
+    checkpoint = create_pending_storage_migration(
+        manager, source_root=source, target_root=manager.app_docs_dir, selection_source="custom", backup_root=source,
+    )
+    save_storage_migration(manager, {**checkpoint, "status": "completed", "accepted_existing_target": True})
+    if stored_flag:
+        manager.save_root_state({
+            **manager.load_root_state(), "last_migration_backup": str(source), "legacy_cleanup_pending": True,
+        })
+    with _build_client(manager) as client:
+        status = client.get("/api/storage/location/status").json()
+        assert status["storage"]["legacy_cleanup_pending"] is False
+        assert status["completion_notice"]["cleanup_available"] is False
+        assert client.get("/api/storage/location/diagnostics").json()["layout"]["retained_source_root"] == ""
+    assert manager.load_root_state()["legacy_cleanup_pending"] is stored_flag
+    storage_location_bootstrap_module.build_storage_location_bootstrap_payload(manager, persist_reconcile=True)
+    assert manager.load_root_state()["legacy_cleanup_pending"] is False
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("reason", ["new-policy", "missing-target", "another-fence", "other-instance"])
+def test_old_accepted_target_cannot_clear_unrelated_recovery(tmp_path, reason):
+    manager = _make_real_config_manager(tmp_path)
+    target = tmp_path / "chosen"
+    if reason != "missing-target":
+        target.mkdir()
+    checkpoint = create_pending_storage_migration(
+        manager, source_root=manager.app_docs_dir, target_root=target, selection_source="custom",
+    )
+    save_storage_migration(manager, {**checkpoint, "status": "completed", "accepted_existing_target": True})
+    selected = manager.app_docs_dir if reason == "new-policy" else target
+    policy = save_storage_policy(manager, selected_root=selected, selection_source="recovered")
+    if reason == "other-instance":
+        manager.app_docs_dir = tmp_path / "isolated"
+    mode = ROOT_MODE_MAINTENANCE_READONLY if reason == "another-fence" else "deferred_init"
+    before = {**manager.load_root_state(), "mode": mode}
+    manager.save_root_state(before)
+
+    run_pending_storage_migration(manager)
+    assert manager.load_root_state() == before
+    assert load_storage_policy(manager) == policy
+    assert target.exists() is (reason != "missing-target")
 
 
 @pytest.mark.unit

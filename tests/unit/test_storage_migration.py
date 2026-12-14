@@ -1551,7 +1551,9 @@ def test_accepted_target_recovers_after_interrupted_completion_and_keeps_backup(
 
     assert load_storage_migration(manager)["accepted_existing_target"] is True
     assert load_storage_policy(manager)["selected_root"] == str(target.resolve())
+    assert manager.load_root_state()["mode"] == "maintenance_readonly"
     assert run_pending_storage_migration(manager)["completed"] is True
+    assert manager.load_root_state()["mode"] == "normal"
     assert (target / "config" / "characters.json").read_text(encoding="utf-8") == "healthy"
     assert (source / "config" / "characters.json").read_text(encoding="utf-8") == "new"
 
