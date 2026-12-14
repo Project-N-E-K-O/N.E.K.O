@@ -156,7 +156,7 @@ async def test_empty_custom_hosts_getter_recovers_within_one_second_without_noti
 
 async def test_active_status_managers_concurrent_register_and_notify_is_thread_safe():
     """Concurrent registration, unregistration, GC, and notification must never raise."""
-    errors: list[BaseException] = []
+    errors: list[Exception] = []
     stop_flag = threading.Event()
 
     def mutator():
@@ -169,14 +169,14 @@ async def test_active_status_managers_concurrent_register_and_notify_is_thread_s
                 ephemeral = PluginStatusManager()
                 _register_active_status_manager(ephemeral)
                 del ephemeral
-        except BaseException as exc:
+        except Exception as exc:
             errors.append(exc)
 
     def notifier():
         try:
             while not stop_flag.is_set():
                 notify_plugin_status_available()
-        except BaseException as exc:
+        except Exception as exc:
             errors.append(exc)
 
     threads = [
