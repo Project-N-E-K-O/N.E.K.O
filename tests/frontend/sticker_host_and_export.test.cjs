@@ -82,7 +82,7 @@ test('app-chat-export formats sticker blocks for Markdown, plain text, and image
   assert.ok(api, 'window.appChatExport should initialize');
   const entry = internal.buildExportEntry(stickerMsg);
   assert.equal(entry.textContent, '[Sticker: 开心转圈]');
-  assert.equal(entry.markdownContent, '![Sticker: 开心转圈](/api/stickers/builtin-cat-happy/file)');
+  assert.equal(entry.markdownContent, '![Sticker: 开心转圈](http://127.0.0.1:48911/api/stickers/builtin-cat-happy/file)');
   assert.equal(entry.mediaDescriptors.length, 1);
   assert.equal(entry.mediaDescriptors[0].isSticker, true);
   assert.equal(entry.mediaDescriptors[0].source, '/api/stickers/builtin-cat-happy/file');
@@ -102,7 +102,7 @@ test('app-chat-export formats sticker blocks for Markdown, plain text, and image
       },
     ],
   });
-  assert.equal(backslashEntry.markdownContent, '![Sticker: cat\\\\](/api/stickers/sticker-bs/file)');
+  assert.equal(backslashEntry.markdownContent, '![Sticker: cat\\\\](http://127.0.0.1:48911/api/stickers/sticker-bs/file)');
 });
 
 test('app-chat-adapter upserts optimistic user sticker messages and preserves custom sticker blocks on visit lines', () => {
@@ -204,6 +204,7 @@ test('emote_maker exposes one-click save-to-stickers button targeting /api/stick
   assert.match(js, /neko-user-stickers-sync/);
   assert.match(js, /stickerSaveInFlight/);
   assert.match(js, /sticker_limit_reached/);
+  assert.match(js, /!data \|\| data\.ok !== true \|\| !data\.item/);
   assert.match(js, /interpolate\(t\('emoteMaker\.saveToStickersSuccessNamed'\),\s*\{\s*label\s*\}\)/);
 });
 

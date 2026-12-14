@@ -16,6 +16,7 @@ import {
   STICKER_MAX_IMAGE_BYTES,
   clampStickerDescription,
   clampStickerLabel,
+  clampStickerLabelDraft,
   formatStickerErrorMessage,
   resolveStickerDisplayLabel,
   type UserStickerItem,
@@ -222,7 +223,7 @@ export function CompactStickerPopoverContent({
   }, [editingId, view]);
 
   const acceptCandidateFile = (file: File | null | undefined) => {
-    if (!file) return;
+    if (!file || mutating) return;
     setAddError(null);
     if (file.type && !SUPPORTED_IMAGE_TYPES.has(file.type.toLowerCase())) {
       setAddError(formatStickerErrorMessage('unsupported_image_format'));
@@ -400,7 +401,10 @@ export function CompactStickerPopoverContent({
         />
         <div
           className={`compact-sticker-dropzone${dragOver ? ' is-drag-over' : ''}${selectedFile ? ' has-file' : ''}`}
-          onDragOver={(event) => { event.preventDefault(); setDragOver(true); }}
+          onDragOver={(event) => {
+            event.preventDefault();
+            if (!mutating) setDragOver(true);
+          }}
           onDragLeave={() => setDragOver(false)}
           onDrop={handleDrop}
         >
@@ -467,7 +471,7 @@ export function CompactStickerPopoverContent({
                 event.stopPropagation();
               }
             }}
-            onChange={event => setDraftLabel(clampStickerLabel(event.target.value, maxLabelChars))}
+            onChange={event => setDraftLabel(clampStickerLabelDraft(event.target.value, maxLabelChars))}
           />
         </label>
 
@@ -702,7 +706,7 @@ export function CompactStickerPopoverContent({
                           void saveEdit(item.id);
                         }
                       }}
-                      onChange={event => setEditLabel(clampStickerLabel(event.target.value, maxLabelChars))}
+                      onChange={event => setEditLabel(clampStickerLabelDraft(event.target.value, maxLabelChars))}
                     />
                     <textarea
                       className="compact-sticker-textarea"

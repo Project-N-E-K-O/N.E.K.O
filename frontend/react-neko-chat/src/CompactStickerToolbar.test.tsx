@@ -448,6 +448,12 @@ describe('CompactStickerPopoverContent views', () => {
       </form>,
     );
     const labelInput = container.querySelector<HTMLInputElement>('[data-sticker-input="label"]')!;
+    fireEvent.change(labelInput, { target: { value: 'hi ' } });
+    // Trailing space preserved while typing multi-word labels
+    expect(labelInput.value).toBe('hi ');
+    fireEvent.change(labelInput, { target: { value: 'hi cat' } });
+    expect(labelInput.value).toBe('hi cat');
+
     fireEvent.change(labelInput, { target: { value: '😀😁😂😃😄😅😆' } });
     // 6 Unicode code points allowed, 7th clamped
     expect(Array.from(labelInput.value)).toHaveLength(6);

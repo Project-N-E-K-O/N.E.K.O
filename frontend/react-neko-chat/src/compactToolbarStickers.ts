@@ -90,6 +90,10 @@ export function resolveStickerDisplayLabel(item: Pick<UserStickerItem, 'label' |
   return item.label || '';
 }
 
+export function clampStickerLabelDraft(raw: string, maxChars = STICKER_LABEL_MAX_CHARS): string {
+  return Array.from(String(raw || '').replace(/[\r\n\t]+/g, ' ')).slice(0, maxChars).join('');
+}
+
 export function clampStickerLabel(raw: string, maxChars = STICKER_LABEL_MAX_CHARS): string {
   return Array.from(String(raw || '').replace(/[\r\n\t]+/g, ' ').trim()).slice(0, maxChars).join('');
 }

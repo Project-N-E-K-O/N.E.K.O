@@ -8696,8 +8696,8 @@
                 credentials: 'same-origin',
                 body: form,
             });
-            const data = await res.json().catch(() => ({}));
-            if (!res.ok || data.ok === false) {
+            const data = await res.json().catch(() => null);
+            if (!res.ok || !data || data.ok !== true || !data.item || typeof data.item !== 'object') {
                 if (data && (data.error_code === 'sticker_limit_reached' || data.error_code === 'too_many_stickers')) {
                     showToast(t('emoteMaker.saveToStickersLimitReached'));
                 } else {

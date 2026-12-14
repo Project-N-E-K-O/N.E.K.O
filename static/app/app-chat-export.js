@@ -626,7 +626,12 @@
                 var stickerPrefix = translateLabel('chat.exportStickerLabel', 'Sticker');
                 var stickerAlt = escapeMarkdown(stickerTitle ? (stickerPrefix + ': ' + stickerTitle) : stickerPrefix);
                 var stickerUrl = String(block.url || '');
-                lines.push('![' + stickerAlt + '](' + stickerUrl + ')');
+                if (stickerUrl.indexOf('/') === 0 && stickerUrl.indexOf('//') !== 0
+                        && window.location && typeof window.location.origin === 'string'
+                        && /^https?:\/\//i.test(window.location.origin)) {
+                    stickerUrl = window.location.origin + stickerUrl;
+                }
+                lines.push('![' + stickerAlt + '](' + escapeMarkdownDestination(stickerUrl) + ')');
                 return;
             }
             if (block.type === 'link') {
@@ -1311,7 +1316,7 @@
             w = w * ratio2;
             h = h * ratio2;
         }
-        return { width: Math.round(w), height: Math.round(h) };
+        return { width: Math.max(1, Math.round(w)), height: Math.max(1, Math.round(h)) };
     }
 
     function drawAvatarCircle(ctx, x, y, size, options) {
