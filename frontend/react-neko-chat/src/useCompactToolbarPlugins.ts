@@ -160,13 +160,17 @@ export function useCompactToolbarPlugins({
   busyEntriesRef.current = busyEntries;
   const enablingRef = useRef(enablingNekoPower);
   enablingRef.current = enablingNekoPower;
+  const characterRef = useRef(lanlanName);
+  const previousCharacterRef = useRef(lanlanName);
+  characterRef.current = lanlanName;
 
   const writeFeedback = useCallback((pluginId: string, feedback: CompactPluginFeedback) => {
+    if (characterRef.current !== lanlanName) return;
     const nextSeq = feedbackSeqRef.current + 1;
     feedbackSeqRef.current = nextSeq;
     feedbackSeqByPluginRef.current.set(pluginId, nextSeq);
     setFeedbackByPlugin(current => ({ ...current, [pluginId]: feedback }));
-  }, []);
+  }, [lanlanName]);
 
   const invalidateCatalog = useCallback(() => {
     catalogEpochRef.current += 1;
@@ -239,9 +243,19 @@ export function useCompactToolbarPlugins({
   const shouldLoadRef = useRef(shouldLoad);
   shouldLoadRef.current = shouldLoad;
   useEffect(() => {
+    const characterChanged = previousCharacterRef.current !== lanlanName;
+    previousCharacterRef.current = lanlanName;
+    if (characterChanged) {
+      invalidateCatalog();
+      // The previous character's enabled state and feedback must not carry over.
+      setPlugins([]);
+      setLoaded(false);
+      setFeedbackByPlugin({});
+      feedbackSeqByPluginRef.current.clear();
+    }
     if (!shouldLoad) return;
-    void refreshPlugins({ force: editing });
-  }, [drawerOpen, editing, refreshPlugins, shouldLoad]);
+    void refreshPlugins({ force: editing || characterChanged });
+  }, [drawerOpen, editing, refreshPlugins, shouldLoad, lanlanName, invalidateCatalog]);
 
   // 即使抽屉收起期间也要记录 localechange / 插件状态变更导致的缓存失效，重新打开时立刻按新语言刷新（关闭期间不发请求）
   // 切回聊天窗（focus / visibilitychange）时按短冷却重拉一次，及时同步用户在独立插件控制台窗口做的启停变更
@@ -344,7 +358,7 @@ export function useCompactToolbarPlugins({
             timestamp: Date.now(),
           };
       } else {
-        if (result.errorCode === 'nekopower_disabled') {
+        if (result.errorCode === 'nekopower_disabled' && characterRef.current === lanlanName) {
           setNekopowerEnabled(false);
         }
         feedback = formatRunFailureFeedback(result);
@@ -386,7 +400,7 @@ export function useCompactToolbarPlugins({
       const result = await toggleToolbarPlugin(pluginId, nextEnabled, { lanlanName });
       let feedback: CompactPluginFeedback;
       if (result.ok) {
-        setPlugins(current => current.map(item => (
+        if (characterRef.current === lanlanName) setPlugins(current => current.map(item => (
           item.id === pluginId ? { ...item, status: result.status } : item
         )));
         feedback = {
@@ -397,9 +411,9 @@ export function useCompactToolbarPlugins({
           timestamp: Date.now(),
         };
         writeFeedback(pluginId, feedback);
-        void refreshPlugins({ force: true });
+        if (characterRef.current === lanlanName) void refreshPlugins({ force: true });
       } else {
-        if (result.errorCode === 'nekopower_disabled') {
+        if (result.errorCode === 'nekopower_disabled' && characterRef.current === lanlanName) {
           setNekopowerEnabled(false);
         }
         feedback = formatToggleFailureFeedback(result);
@@ -423,6 +437,7 @@ export function useCompactToolbarPlugins({
     setEnablingNekoPower(true);
     try {
       const result = await enableNekoPowerMaster({ lanlanName });
+      if (characterRef.current !== lanlanName) return result;
       if (result.ok) {
         setNekopowerEnabled(true);
         setFeedbackByPlugin((current) => {

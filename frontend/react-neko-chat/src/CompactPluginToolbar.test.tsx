@@ -706,4 +706,71 @@ describe('useCompactToolbarPlugins localechange refresh', () => {
 
     delete (window as unknown as { getCurrentLocale?: () => string }).getCurrentLocale;
   });
+
+  const toolbarDefaults = { enabled: true, drawerOpen: true, editing: false, hasPinnedPlugins: false } as const;
+
+  it('refreshes NekoPower enabled state when lanlanName changes', async () => {
+    const requestedUrls: string[] = [];
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      requestedUrls.push(url);
+      const name = new URL(url, 'http://local.test').searchParams.get('lanlan_name');
+      return new Response(JSON.stringify({
+        success: true,
+        nekopower_enabled: name === 'Alpha',
+        plugins: [LIFEKIT],
+      }), { status: 200 });
+    }));
+
+    function Harness({ lanlanName }: { lanlanName: string }) {
+      const state = useCompactToolbarPlugins({ ...toolbarDefaults, lanlanName });
+      return <div data-testid="state">{state.nekopowerEnabled ? 'on' : 'off'}</div>;
+    }
+
+    const { rerender } = render(<Harness lanlanName="Alpha" />);
+    await waitFor(() => expect(screen.getByTestId('state')).toHaveTextContent('on'));
+    rerender(<Harness lanlanName="Beta" />);
+    await waitFor(() => expect(screen.getByTestId('state')).toHaveTextContent('off'));
+    expect(requestedUrls).toHaveLength(2);
+    expect(requestedUrls[1]).toContain('lanlan_name=Beta');
+  });
+
+  it('does not publish an in-flight action result into the next character', async () => {
+    let resolveAction: ((response: Response) => void) | null = null;
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes('/run/weather')) {
+        return new Promise<Response>((resolve) => { resolveAction = resolve; });
+      }
+      return new Response(JSON.stringify({
+        success: true,
+        nekopower_enabled: true,
+        plugins: [LIFEKIT],
+      }), { status: 200 });
+    }));
+
+    function Harness({ lanlanName }: { lanlanName: string }) {
+      const state = useCompactToolbarPlugins({ ...toolbarDefaults, lanlanName });
+      return (
+        <div>
+          <div data-testid="plugin">{state.plugins[0]?.id ?? ''}</div>
+          <div data-testid="feedback">{state.feedbackByPlugin.lifekit?.message ?? ''}</div>
+          <button onClick={() => { void state.runQuickAction(LIFEKIT.id, 'weather'); }}>Run plugin</button>
+        </div>
+      );
+    }
+
+    const { rerender } = render(<Harness lanlanName="Alpha" />);
+    await waitFor(() => expect(screen.getByTestId('plugin')).toHaveTextContent('lifekit'));
+    act(() => {
+      screen.getByRole('button', { name: 'Run plugin' }).click();
+    });
+    await waitFor(() => expect(resolveAction).not.toBeNull());
+
+    rerender(<Harness lanlanName="Beta" />);
+    await act(async () => {
+      resolveAction?.(new Response(JSON.stringify({ success: true, summary: 'Alpha finished' }), { status: 200 }));
+    });
+    expect(screen.getByTestId('feedback')).toHaveTextContent('');
+  });
 });

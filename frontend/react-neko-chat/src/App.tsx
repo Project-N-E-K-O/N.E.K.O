@@ -5067,6 +5067,11 @@ function CompactChatApp({
     setCompactToolPopoverId(itemId);
   }, []);
 
+  // A character change also invalidates popovers and hints still waiting for an older plugin action.
+  useEffect(() => {
+    compactPluginIntentSeqRef.current += 1;
+  }, [assistantName]);
+
   const handleCompactPluginRunAction = useCallback(async (
     pluginId: string,
     entryId: string,
@@ -5076,6 +5081,7 @@ function CompactChatApp({
       ? ++compactPluginIntentSeqRef.current
       : compactPluginIntentSeqRef.current;
     const { result, feedback } = await compactToolbarPlugins.runQuickAction(pluginId, entryId);
+    if (compactPluginIntentSeqRef.current !== intentSeq) return;
     if (!result.ok && options?.openPopoverOnActionableError) {
       if (
         result.errorCode === 'nekopower_disabled'
@@ -5102,6 +5108,7 @@ function CompactChatApp({
       ? ++compactPluginIntentSeqRef.current
       : compactPluginIntentSeqRef.current;
     const { result, feedback } = await compactToolbarPlugins.togglePlugin(pluginId, nextEnabled);
+    if (compactPluginIntentSeqRef.current !== intentSeq) return;
     if (!result.ok && options?.openPopoverOnActionableError) {
       if (
         result.errorCode === 'nekopower_disabled'
