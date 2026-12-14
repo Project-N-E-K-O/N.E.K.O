@@ -262,6 +262,23 @@
             updateDrag(event.clientX, event.clientY, event.screenX, event.screenY);
         });
 
+        // 同窗：拖球途中视图被别的原因换了原点和大小（比如按下时开始收的气泡收完、视图缩回只包着球），
+        // 球在屏幕上不动、页面里的位置被挪过。拖动的起点跟着同一个平移改，球才继续跟着光标、
+        // 也不会把视图撑回按下时那么大。
+        window.addEventListener('neko:same-window-chat-view-shift', function (event) {
+            var detail = event && event.detail;
+            var view = I.dragState && I.dragState.sameWindowView;
+            if (!view || !detail || !detail.bounds) return;
+            var dx = Number(detail.dx) || 0;
+            var dy = Number(detail.dy) || 0;
+            I.dragState.sameWindowView = {
+                x: view.x - dx,
+                y: view.y - dy,
+                width: Number(detail.bounds.width) || view.width,
+                height: Number(detail.bounds.height) || view.height
+            };
+        });
+
         document.addEventListener('touchmove', function (event) {
             if (!I.dragState || !event.touches || event.touches.length === 0) return;
             // chat.html 不走 mobile 路径，保留原 passive: true 语义，不吞原生滚动。

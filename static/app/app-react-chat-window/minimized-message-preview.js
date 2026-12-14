@@ -200,6 +200,14 @@
         fitSameWindowView('preview-room', [room]);
     }
 
+    // 开着的气泡内容变了（新回复更长、多了任务）：同窗时先按最大的样子腾地方再摆，摆好再收紧，
+    // 免得按已经收紧的视图把气泡压窄压矮。
+    function replaceOpenPreview(reason) {
+        reserveSameWindowPreviewRoom();
+        placePreview();
+        fitSameWindowView(reason);
+    }
+
     function placePreview() {
         const gap = 8;
         const ball = typeof I.getMinimizedBallAnchorRect === 'function'
@@ -395,8 +403,7 @@
                     const updatedPayload = buildWebPreviewPayload();
                     view.update(updatedPayload);
                     recordPreviewShownTasks(updatedPayload.tasks_preview);
-                    placePreview();
-                    fitSameWindowView('preview-update');
+                    replaceOpenPreview('preview-update');
                 } else {
                     closePreview();
                 }
@@ -431,7 +438,7 @@
         if (!hasPreviewContent()) {
             if (desktopRequested || view?.isOpen()) closePreview();
         } else if (view?.isOpen()) {
-            placePreview();
+            replaceOpenPreview('preview-message');
             if (message?.key) markRead(message.key);
         } else if (hovering && !desktopRequested) {
             showPreview('hover');

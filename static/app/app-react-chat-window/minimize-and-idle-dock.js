@@ -2857,6 +2857,12 @@
                 // closeWindow 已经会重置 minimized，所以到这里通常 minimized=false
                 // 但如果外部直接调用 openWindow（未经 closeWindow），仍需处理
                 var wasMinimized = I.minimized;
+                if (wasMinimized && isSameWindowHost() && I.getShell()) {
+                    // 同窗：收起的球就在本页里，打开等于从球放出条。走和点球一样的模式切换：
+                    // 先请桌面端把视图撑回原来那条的大小、钉替身球，再让条自己放线。
+                    I.setChatSurfaceMode(I.coerceChatSurfaceModeForHost(I.lastRestorableChatSurfaceMode));
+                    return;
+                }
                 if (wasMinimized) {
                     // Opening a minimized window restores the last real surface.
                     // Reset the logical surface BEFORE mountWindow() so React
@@ -2930,8 +2936,9 @@
     function openSameWindowInitialMinimizedIfNeeded() {
         if (sameWindowInitialMinimizedConsumed) return;
         sameWindowInitialMinimizedConsumed = true;
-        var api = typeof I.getSameWindowChatApi === 'function' ? I.getSameWindowChatApi() : null;
-        if (!api || api.initialMinimized !== true || I.minimized) return;
+        if (!isSameWindowHost() || I.minimized) return;
+        var flag = window.__NEKO_SAME_WINDOW_CHAT__;
+        if (!flag || flag.initialMinimized !== true) return;
         var size = I.MINIMIZED_SIZE;
         I.sameWindowMinimizedTargetOverride = {
             width: size,
