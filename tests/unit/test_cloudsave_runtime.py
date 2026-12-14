@@ -5684,14 +5684,25 @@ def test_clearing_read_only_keeps_a_directory_traversable(tmp_path, monkeypatch)
     os.chmod(inner, stat_module.S_IREAD | stat_module.S_IEXEC)
     os.chmod(tree, stat_module.S_IREAD | stat_module.S_IEXEC)
 
-    requested = []
-    real_chmod = os.chmod
+    directory_modes = []
+    if os.name == "posix":
+        real_fchmod = os.fchmod
 
-    def _record(path, mode, *args, **kwargs):
-        requested.append((os.path.basename(str(path)), mode))
-        return real_chmod(path, mode, *args, **kwargs)
+        def _record_fd(fd, mode):
+            assert stat_module.S_ISDIR(os.fstat(fd).st_mode)
+            directory_modes.append(mode)
+            return real_fchmod(fd, mode)
 
-    monkeypatch.setattr(migrations_module.os, "chmod", _record)
+        monkeypatch.setattr(migrations_module.os, "fchmod", _record_fd)
+    else:
+        real_chmod = os.chmod
+
+        def _record(path, mode, *args, **kwargs):
+            if os.path.isdir(path):
+                directory_modes.append(mode)
+            return real_chmod(path, mode, *args, **kwargs)
+
+        monkeypatch.setattr(migrations_module.os, "chmod", _record)
     try:
         migrations_module._force_rmtree(tree)
         assert not tree.exists(), "a read-only tree survived the removal"
@@ -5701,9 +5712,6 @@ def test_clearing_read_only_keeps_a_directory_traversable(tmp_path, monkeypatch)
             if path.exists():
                 os.chmod(path, 0o700)
 
-    directory_modes = [
-        mode for name, mode in requested if name in {"tree", "inner"}
-    ]
     assert directory_modes, (
         "the handler never chmodded a directory, so nothing was exercised"
     )
@@ -5713,7 +5721,7 @@ def test_clearing_read_only_keeps_a_directory_traversable(tmp_path, monkeypatch)
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX directory write permissions")
-def test_staging_cleanup_does_not_chmod_the_outer_directory_or_link_target(tmp_path):
+def test_staging_cleanup_does_not_chmod_the_outer_directory_or_link_target(tmp_path, monkeypatch):
     from utils.config_manager.migrations import _force_rmtree
 
     outside = tmp_path / "outside"
@@ -5725,6 +5733,14 @@ def test_staging_cleanup_does_not_chmod_the_outer_directory_or_link_target(tmp_p
     (staging / "link").symlink_to(outside)
     staging.chmod(0o500)
     parent.chmod(0o500)
+    real_chmod = os.chmod
+
+    def no_lchmod(path, mode, *args, **kwargs):
+        if not kwargs.get("follow_symlinks", True):
+            raise NotImplementedError("chmod does not support follow_symlinks=False")
+        return real_chmod(path, mode, *args, **kwargs)
+
+    monkeypatch.setattr(os, "chmod", no_lchmod)
     try:
         _force_rmtree(staging)
         assert not (staging / "link").is_symlink()

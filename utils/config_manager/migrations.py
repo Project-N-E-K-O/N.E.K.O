@@ -235,10 +235,14 @@ def _force_rmtree(path):
                 parent = os.path.dirname(os.path.abspath(target))
                 if os.path.commonpath((root, parent)) != root:
                     return
-                mode = os.lstat(parent).st_mode
-                if stat.S_ISDIR(mode):
-                    os.chmod(parent, stat.S_IMODE(mode) | stat.S_IRWXU, follow_symlinks=False)
-                    _func(target)
+                # Some systems lack chmod(follow_symlinks=False). Pin the
+                # directory for both the permission change and the retry.
+                fd = os.open(parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+                try:
+                    os.fchmod(fd, stat.S_IMODE(os.fstat(fd).st_mode) | stat.S_IRWXU)
+                    _func(os.path.basename(target), dir_fd=fd)
+                finally:
+                    os.close(fd)
                 return
             # ADD the write bit; do not replace the mode with it. Setting
             # S_IWRITE alone is 0o200, which on POSIX takes read and execute
