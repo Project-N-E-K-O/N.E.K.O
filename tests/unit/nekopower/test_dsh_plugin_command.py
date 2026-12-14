@@ -129,6 +129,15 @@ async def test_the_script_does_nothing_without_the_host(tmp_path: Path, host: Ho
     assert host.asked == []
 
 
+def _where_the_script_is(script: subprocess.Popen[bytes]) -> str:
+    """What a slow start looks like next to a script that broke before asking."""
+    code = script.poll()
+    if code is None:
+        return "the script is still running"
+    _, stderr = script.communicate(timeout=5)
+    return f"the script ended with {code}; stderr: {stderr.decode(errors='replace')!r}"
+
+
 @needs_shell
 async def test_ending_the_script_tells_the_host_that_it_was_given_up(tmp_path: Path, host: Host) -> None:
     directory = plugin_command.write_command(tmp_path / "dsh")
@@ -138,7 +147,11 @@ async def test_ending_the_script_tells_the_host_that_it_was_given_up(tmp_path: P
         subprocess.Popen, [_command(directory), "add", "x"], env=environment, stdout=subprocess.PIPE, stderr=subprocess.PIPE
     )
     try:
-        await wait_until(lambda: bool(host.asked), what="the host being asked")
+        # Like the other scripts here, give a cold Windows PowerShell up to 60s to start.
+        try:
+            await wait_until(lambda: bool(host.asked), timeout=60, what="the host being asked")
+        except AssertionError as error:
+            raise AssertionError(f"{error}; {_where_the_script_is(script)}") from None
         if WINDOWS:
             # As a shell whose command is given up ends it with all it started.
             ended = await asyncio.to_thread(
@@ -148,7 +161,7 @@ async def test_ending_the_script_tells_the_host_that_it_was_given_up(tmp_path: P
         else:
             script.send_signal(signal.SIGTERM)
         await asyncio.to_thread(script.communicate, timeout=30)
-        await wait_until(lambda: host.given_up == 1, what="the host being told")
+        await wait_until(lambda: host.given_up == 1, timeout=60, what="the host being told")
     finally:
         # Answered, whatever of it is still there ends by itself: the test fails then, and does not hang.
         host.hold.set()

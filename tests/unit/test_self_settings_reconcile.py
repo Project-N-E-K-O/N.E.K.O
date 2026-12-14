@@ -166,6 +166,21 @@ def _read_locale(cm: _FakeConfigManager) -> str | None:
     return payload.get("language")
 
 
+@pytest.fixture(autouse=True)
+def _fresh_reconcile_scheduler():
+    """Start every test without a background reconciliation left by an earlier test.
+
+    The scheduler keeps its task in module globals and returns a still-pending task
+    instead of starting a new one, so a task created on another test's event loop
+    would otherwise be handed to this test.
+    """
+    reconcile._reconcile_task = None
+    reconcile._reconcile_stop = None
+    yield
+    reconcile._reconcile_task = None
+    reconcile._reconcile_stop = None
+
+
 @pytest.fixture
 def env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     service.reset_host_for_tests()
