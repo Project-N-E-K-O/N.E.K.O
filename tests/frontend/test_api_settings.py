@@ -2552,9 +2552,10 @@ def test_capability_dropdowns_hide_providers_with_no_implementation(
         }
     """)
 
-    # Text-only LLM providers have no TTS workers and must not appear in the TTS dropdown.
-    for pk in ('kimi', 'kimi_code', 'claude', 'openrouter', 'silicon'):
-        assert pk not in options['tts'], f"TTS 下拉仍暴露无 TTS 能力的 {pk}"
+    # Text-only LLM providers and clone-only hosted TTS providers must not appear in the TTS dropdown.
+    for pk in ('kimi', 'kimi_code', 'claude', 'openrouter', 'silicon',
+               'elevenlabs', 'cosyvoice', 'minimax', 'minimax_intl', 'doubao_tts', 'glm_tts'):
+        assert pk not in options['tts'], f"TTS dropdown must omit incapable/clone-only provider {pk}"
 
     # The realtime omni dropdown offers no named providers. This slot becomes the process-wide
     # core API type, which also controls TTS workers, native voices, and audio credentials;
@@ -2650,8 +2651,102 @@ def test_saved_incapable_provider_falls_back_and_clears_stale_credentials(
 
 
 @pytest.mark.frontend
+@pytest.mark.parametrize(
+    "legacy_provider,stale_url,stale_key",
+    [
+        ("elevenlabs", "https://api.elevenlabs.io/v1", "sk-stale-eleven"),
+        ("cosyvoice", "https://dashscope.aliyuncs.com/api/v1", "sk-stale-cosy"),
+        ("minimax", "https://api.minimaxi.com/v1", "sk-stale-minimax"),
+        ("minimax_intl", "https://api.minimax.io/v1", "sk-stale-minimax-intl"),
+        ("doubao_tts", "https://openspeech.bytedance.com", "sk-stale-doubao"),
+        ("glm_tts", "https://open.bigmodel.cn/api/paas/v4", "sk-stale-glm"),
+    ],
+)
+def test_saved_hidden_clone_tts_provider_falls_back_to_follow_assist(
+    mock_page: Page, running_server: str, legacy_provider: str, stale_url: str, stale_key: str
+):
+    """Legacy saved clone-only TTS providers must fall back to follow_assist, never custom."""
+    mock_page.add_init_script("window.localStorage.setItem('neko_tutorial_settings', 'true')")
+
+    def _seed(route):
+        response = route.fetch()
+        data = response.json()
+        data["enableCustomApi"] = True
+        data["assistApi"] = "free"
+        data["ttsModelProvider"] = legacy_provider
+        data["ttsModelUrl"] = stale_url
+        data["ttsModelApiKey"] = stale_key
+        route.fulfill(response=response, json=data)
+
+    mock_page.route("**/api/config/core_api", _seed)
+    mock_page.goto(f"{running_server}/api_key")
+    expect(mock_page.locator("#loading-overlay")).to_be_hidden(timeout=15000)
+    mock_page.wait_for_selector("#ttsModelProvider option[value='vllm_omni']", state="attached", timeout=10000)
+
+    state = mock_page.evaluate("""
+        () => {
+            const read = id => {
+                const el = document.getElementById(id);
+                return el ? (el.dataset.realKey ?? el.value) : null;
+            };
+            return {
+                ttsProvider: document.getElementById('ttsModelProvider').value,
+                ttsUrl: read('ttsModelUrl'),
+                ttsKey: read('ttsModelApiKey'),
+            };
+        }
+    """)
+    assert state["ttsProvider"] == "follow_assist"
+    assert state["ttsProvider"] != "custom"
+    assert stale_url not in (state["ttsUrl"] or "")
+    assert stale_key not in (state["ttsKey"] or "")
+
+
+@pytest.mark.frontend
+def test_tts_clone_providers_hint_and_keybook_provider_deeplink(
+    mock_page: Page, running_server: str
+):
+    """Region-aware TTS clone hint and ?focus=key_book&provider=... deep-linking work end to end."""
+    mock_page.add_init_script("window.localStorage.setItem('neko_tutorial_settings', 'true')")
+    mock_page.route(
+        "**/api/config/steam_language",
+        lambda route: route.fulfill(
+            status=200,
+            content_type="application/json",
+            body='{"success": true, "steam_language": "english", "i18n_language": "en", "ip_country": "US", "is_mainland_china": false}',
+        ),
+    )
+    mock_page.goto(f"{running_server}/api_key?focus=key_book&provider=elevenlabs")
+    expect(mock_page.locator("#loading-overlay")).to_be_hidden(timeout=15000)
+    mock_page.wait_for_selector('#ai-main[data-view="advanced"]', timeout=10000)
+    mock_page.wait_for_function("() => document.activeElement && document.activeElement.id === 'keyBookInput_elevenlabs'", timeout=5000)
+    assert mock_page.evaluate("() => document.getElementById('key-book-options').style.display") == "block"
+
+    # postMessage with providerKey focuses the requested Key Book input on an already-open window.
+    mock_page.evaluate("() => window.postMessage({ type: 'focus_api_key_book', providerKey: 'qwen' }, window.location.origin)")
+    mock_page.wait_for_function("() => document.activeElement && document.activeElement.id === 'keyBookInput_qwen'", timeout=5000)
+
+    # Global hint mentions ElevenLabs; clicking its shortcut button expands and scrolls to Key Book.
+    hint_key = mock_page.locator("#tts-clone-providers-hint-text").get_attribute("data-i18n")
+    assert hint_key == "api.ttsCloneProvidersHintGlobal"
+    assert "ElevenLabs" in mock_page.locator("#tts-clone-providers-hint-text").inner_text()
+
+    mock_page.evaluate("() => { document.getElementById('key-book-options').style.display = 'none'; }")
+    mock_page.evaluate("() => document.getElementById('tts-clone-providers-keybook-btn').click()")
+    assert mock_page.evaluate("() => document.getElementById('key-book-options').style.display") == "block"
+
+
+@pytest.mark.frontend
 def test_model_id_picker_named_provider_switch_clears_only_user_switches(mock_page: Page, running_server: str):
     mock_page.add_init_script("window.localStorage.setItem('neko_tutorial_settings', 'true')")
+    mock_page.route(
+        "**/api/config/steam_language",
+        lambda route: route.fulfill(
+            status=200,
+            content_type="application/json",
+            body='{"success": true, "steam_language": "english", "i18n_language": "en", "ip_country": "US", "is_mainland_china": false}',
+        ),
+    )
     mock_page.goto(f'{running_server}/api_key')
     expect(mock_page.locator('#loading-overlay')).to_be_hidden(timeout=15000)
     mock_page.wait_for_selector('#conversationModelProvider option[value="openai"]', state='attached')
@@ -2690,7 +2785,7 @@ def test_model_id_picker_named_provider_switch_clears_only_user_switches(mock_pa
         for (const type of ['tts']) {
             const select = document.getElementById(`${type}ModelProvider`);
             const target = Array.from(select.options).find(option =>
-                option.value === 'minimax');
+                option.value === 'mimo');
             select.dataset.currentProvider = 'follow_core';
             select.value = target.value;
             document.getElementById(`${type}ModelId`).value = 'user-runtime-model';
