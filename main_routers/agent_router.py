@@ -1023,8 +1023,14 @@ async def run_toolbar_plugin_entry(
                         detail_payload = detail_resp.json()
                         if isinstance(detail_payload, Mapping):
                             run_record = detail_payload
-                except Exception:
-                    pass
+                except Exception as detail_exc:
+                    # Best-effort detail lookup for an already-terminal run; fall back to
+                    # the generic run_<status> error payload below.
+                    logger.debug(
+                        "toolbar run terminal detail lookup failed: run_id=%s err=%s",
+                        run_id,
+                        detail_exc,
+                    )
             err_code, err_msg = toolbar_plugins.extract_run_terminal_error(
                 run_record, run_status=run_status
             )
