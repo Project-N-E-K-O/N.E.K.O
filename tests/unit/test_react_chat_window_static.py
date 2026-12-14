@@ -2226,10 +2226,11 @@ def test_compact_minimize_does_not_replay_full_shell_collapse_animation():
         "function cycleChatSurfaceMode()",
         1,
     )[0]
-    assert "if (transitionOptions.skipShellCollapseAnimation === true" in set_mode_block
+    assert "(transitionOptions.skipShellCollapseAnimation === true || isSameWindowHost())" in set_mode_block
     assert "&& previousMode === 'compact'" in set_mode_block
-    assert "&& !isElectronChatWindow()" in set_mode_block
-    assert "&& !window.__LANLAN_IS_ELECTRON_PET__" in set_mode_block
+    # 小球由本页画的只有网页和同窗的桌面聊天页；桌面 Pet 页不画
+    assert "var pageMinimizedBall = usesPageBall() && !window.__LANLAN_IS_ELECTRON_PET__;" in set_mode_block
+    assert "&& pageMinimizedBall" in set_mode_block
     assert "setMinimized(nextMinimized, { skipShellCollapseAnimation: true });" in set_mode_block
     assert "setMinimized(nextMinimized);" in set_mode_block
 
