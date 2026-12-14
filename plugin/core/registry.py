@@ -2166,8 +2166,8 @@ def _load_adapter_plugin(
         # Register in plugin_hosts.
         with state.acquire_plugin_hosts_write_lock():
             state.plugin_hosts[pid] = host
-        notify_plugin_status_available()
         state.invalidate_snapshot_cache("hosts")
+        notify_plugin_status_available()
         
     except (OSError, RuntimeError) as e:
         logger.error("Failed to start adapter process for {}: {}", pid, e, exc_info=True)

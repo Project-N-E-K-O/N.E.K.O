@@ -7,6 +7,7 @@ safety fallbacks.
 """
 from __future__ import annotations
 
+import ast
 import asyncio
 import copy
 import gc
@@ -18,6 +19,7 @@ from types import SimpleNamespace
 import pytest
 
 from plugin.core import registry as registry_module
+from plugin.core import status as status_module
 from plugin.core._async_bridge import AsyncBridgeEvent
 from plugin.core.communication import PluginCommunicationResourceManager
 from plugin.core.context import _wait_for_downlink_ready
@@ -794,3 +796,306 @@ async def test_registry_load_plugins_from_roots_notifies_outside_write_lock(monk
         registry_module.plugin_entry_method_map.update(method_map_backup)
         with plugin_state._snapshot_cache_lock:
             plugin_state._snapshot_cache = cache_backup
+
+
+async def test_registry_load_adapter_plugin_invalidates_hosts_cache_before_notify(monkeypatch):
+    """``_load_adapter_plugin`` must invalidate the hosts snapshot cache before notifying."""
+    adapter_pid = "adapter_cache_order"
+    plugins_backup = copy.deepcopy(plugin_state.plugins)
+    hosts_backup = dict(plugin_state.plugin_hosts)
+    handlers_backup = dict(plugin_state.event_handlers)
+    method_map_backup = dict(registry_module.plugin_entry_method_map)
+    with plugin_state._snapshot_cache_lock:
+        cache_backup = copy.deepcopy(plugin_state._snapshot_cache)
+        cache_gen_backup = dict(plugin_state._snapshot_cache_gen)
+
+    events: list[tuple[str, object]] = []
+    orig_invalidate = plugin_state.invalidate_snapshot_cache
+
+    class _DummyAdapter:
+        pass
+
+    class _DummyHost:
+        def __init__(self) -> None:
+            self.process = SimpleNamespace(pid=4321, is_alive=lambda: True)
+
+        def is_alive(self) -> bool:
+            return True
+
+    def spy_invalidate(cache_type: str | None = None) -> None:
+        events.append(("invalidate", cache_type))
+        orig_invalidate(cache_type)
+
+    def notify_probe() -> None:
+        with plugin_state.acquire_plugin_hosts_read_lock(timeout=0.05):
+            in_hosts = adapter_pid in plugin_state.plugin_hosts
+        with plugin_state.acquire_plugin_hosts_write_lock(timeout=0.05):
+            pass
+        snapshot = plugin_state.get_plugin_hosts_snapshot_cached(timeout=0.05)
+        events.append(("notify", in_hosts and adapter_pid in snapshot))
+
+    ctx = registry_module.PluginContext(
+        pid=adapter_pid,
+        conf={"adapter": {"mode": "hybrid"}},
+        pdata={
+            "id": adapter_pid,
+            "name": "Adapter Cache Order",
+            "type": "adapter",
+            "description": "desc",
+            "version": "0.1.0",
+        },
+        toml_path=Path("/tmp/adapter_cache_order/plugin.toml"),
+        entry="tests.fake_adapter:DummyAdapter",
+        sdk_supported_str=">=0.1.0,<0.3.0",
+        sdk_recommended_str=">=0.1.0,<0.2.0",
+        sdk_untested_str=None,
+        sdk_conflicts_list=[],
+        dependencies=[],
+        enabled=True,
+        auto_start=True,
+    )
+
+    monkeypatch.setattr(lifecycle_events_module, "emit_lifecycle_event", lambda _event: None)
+    monkeypatch.setattr(plugin_state, "invalidate_snapshot_cache", spy_invalidate)
+    monkeypatch.setattr(registry_module, "notify_plugin_status_available", notify_probe)
+    monkeypatch.setattr(
+        registry_module,
+        "_import_plugin_entry_module",
+        lambda *args, **kwargs: SimpleNamespace(DummyAdapter=_DummyAdapter),
+    )
+    monkeypatch.setattr(
+        registry_module,
+        "register_plugin",
+        lambda plugin_meta, logger=None, config_path=None, entry_point=None: plugin_meta.id,
+    )
+
+    try:
+        with plugin_state.acquire_plugin_hosts_write_lock():
+            plugin_state.plugin_hosts.pop(adapter_pid, None)
+        # Prime the hosts snapshot cache so it is stale prior to adapter registration.
+        orig_invalidate("hosts")
+        stale_snapshot = plugin_state.get_plugin_hosts_snapshot_cached(timeout=0.05)
+        assert adapter_pid not in stale_snapshot
+
+        host = registry_module._load_adapter_plugin(
+            ctx,
+            Logger(),
+            lambda *args, **kwargs: _DummyHost(),
+        )
+        assert host is not None
+        assert ("invalidate", "hosts") in events
+        assert ("notify", True) in events
+        assert events.index(("invalidate", "hosts")) < events.index(("notify", True))
+    finally:
+        with plugin_state.acquire_plugins_write_lock():
+            plugin_state.plugins.clear()
+            plugin_state.plugins.update(plugins_backup)
+        with plugin_state.acquire_plugin_hosts_write_lock():
+            plugin_state.plugin_hosts.clear()
+            plugin_state.plugin_hosts.update(hosts_backup)
+        with plugin_state.acquire_event_handlers_write_lock():
+            plugin_state.event_handlers.clear()
+            plugin_state.event_handlers.update(handlers_backup)
+        registry_module.plugin_entry_method_map.clear()
+        registry_module.plugin_entry_method_map.update(method_map_backup)
+        with plugin_state._snapshot_cache_lock:
+            plugin_state._snapshot_cache = cache_backup
+            plugin_state._snapshot_cache_gen = cache_gen_backup
+
+
+# ── comm_manager=None fallback and fork-safety hook ──────────────────────────
+
+
+async def test_status_consumer_comm_manager_none_fallback_and_transitions(waits, monkeypatch):
+    """Hosts with ``comm_manager=None`` must use a 1s fallback, then adapt on attachment."""
+    host = SimpleNamespace(comm_manager=None)
+    hosts = {"adapter": host}
+    manager = PluginStatusManager()
+    orig_wait = manager._wait_status_event
+    wait_calls: list[float | None] = []
+    wait_entered = asyncio.Event()
+
+    async def spy_wait(status_event: asyncio.Event, timeout: float | None) -> None:
+        wait_calls.append(timeout)
+        wait_entered.set()
+        await orig_wait(status_event, timeout)
+
+    monkeypatch.setattr(manager, "_wait_status_event", spy_wait)
+
+    await manager.start_status_consumer(lambda: hosts)
+    try:
+        # (a) Non-empty plugin_hosts with comm_manager=None must NOT enter infinite wait.
+        await asyncio.wait_for(wait_entered.wait(), timeout=2.0)
+        assert wait_calls == [1.0]
+        assert None not in wait_calls
+        assert 1.0 in waits.timeouts
+
+        # (b) Attaching a non-push comm_manager without notifying must still be consumed
+        # once the 1.0s fallback expires, then switch to STATUS_CONSUMER_SLEEP_INTERVAL.
+        non_push_comm = FakeComm()
+        non_push_comm._notifies_status_manager = False
+        non_push_comm.queue.append(status_frame("adapter", 11))
+        host.comm_manager = non_push_comm
+        await until(
+            lambda: manager._plugin_status.get("adapter", {}).get("status") == {"n": 11},
+            timeout=3.0,
+        )
+        await until(lambda: STATUS_CONSUMER_SLEEP_INTERVAL in wait_calls, timeout=2.0)
+        assert STATUS_CONSUMER_SLEEP_INTERVAL in waits.timeouts
+
+        # Subsequent non-push frame without wake signal is consumed via timed look.
+        non_push_comm.queue.append(status_frame("adapter", 12))
+        await until(
+            lambda: manager._plugin_status.get("adapter", {}).get("status") == {"n": 12},
+            timeout=2.0,
+        )
+
+        # (c) Attaching a push-capable comm_manager switches back to 0-polling (timeout=None).
+        push_comm = FakeComm()
+        push_comm.queue.append(status_frame("adapter", 20))
+        wait_calls.clear()
+        host.comm_manager = push_comm
+        notify_plugin_status_available()
+        await until(
+            lambda: manager._plugin_status.get("adapter", {}).get("status") == {"n": 20},
+            timeout=2.0,
+        )
+        await until(lambda: None in wait_calls, timeout=2.0)
+
+        waits.sleeps.clear()
+        waits.timeouts.clear()
+        await REAL_SLEEP(0.25)
+        polls = {STATUS_CONSUMER_SLEEP_INTERVAL, 1, 1.0}
+        assert not polls & set(waits.sleeps) and not polls & set(waits.timeouts)
+
+        push_comm.queue.append(status_frame("adapter", 21))
+        notify_plugin_status_available()
+        await until(
+            lambda: manager._plugin_status.get("adapter", {}).get("status") == {"n": 21},
+            timeout=2.0,
+        )
+    finally:
+        await manager.shutdown_status_consumer(timeout=2)
+
+
+async def test_status_manager_registry_after_fork_hook_resets_without_acquiring_old_lock():
+    """Fork child hook must reset registry lock/map without blocking on a held parent lock."""
+    # Verify POSIX fork-hook wiring via reflection and AST (portable on Windows).
+    hook = getattr(status_module, "_reset_active_status_managers_after_fork", None)
+    assert callable(hook)
+
+    source = await asyncio.to_thread(Path(status_module.__file__).read_text, encoding="utf-8")
+    tree = ast.parse(source)
+    hook_wired = False
+    for node in tree.body:
+        if not isinstance(node, ast.If):
+            continue
+        test = node.test
+        is_hasattr_fork = (
+            isinstance(test, ast.Call)
+            and isinstance(test.func, ast.Name)
+            and test.func.id == "hasattr"
+            and len(test.args) == 2
+            and isinstance(test.args[0], ast.Name)
+            and test.args[0].id == "os"
+            and isinstance(test.args[1], ast.Constant)
+            and test.args[1].value == "register_at_fork"
+        )
+        if not is_hasattr_fork:
+            continue
+        for stmt in node.body:
+            if not isinstance(stmt, ast.Expr) or not isinstance(stmt.value, ast.Call):
+                continue
+            call = stmt.value
+            if (
+                isinstance(call.func, ast.Attribute)
+                and isinstance(call.func.value, ast.Name)
+                and call.func.value.id == "os"
+                and call.func.attr == "register_at_fork"
+                and any(
+                    kw.arg == "after_in_child"
+                    and isinstance(kw.value, ast.Name)
+                    and kw.value.id == "_reset_active_status_managers_after_fork"
+                    for kw in call.keywords
+                )
+            ):
+                hook_wired = True
+                break
+    assert hook_wired, (
+        "os.register_at_fork(after_in_child=_reset_active_status_managers_after_fork) "
+        "must be registered under if hasattr(os, 'register_at_fork')"
+    )
+
+    orig_lock = status_module._ACTIVE_STATUS_MANAGERS_LOCK
+    orig_managers = status_module._ACTIVE_STATUS_MANAGERS
+    inherited_manager = PluginStatusManager()
+    _register_active_status_manager(inherited_manager)
+    assert id(inherited_manager) in orig_managers
+
+    lock_acquired = threading.Event()
+    release_lock = threading.Event()
+    holder_errors: list[Exception] = []
+    hook_errors: list[Exception] = []
+
+    def hold_parent_lock() -> None:
+        try:
+            orig_lock.acquire()
+            try:
+                lock_acquired.set()
+                # Keep the old parent lock continuously held until finally cleanup.
+                release_lock.wait()
+            finally:
+                orig_lock.release()
+        except Exception as exc:
+            holder_errors.append(exc)
+            lock_acquired.set()
+
+    def run_fork_hook() -> None:
+        try:
+            hook()
+        except Exception as exc:
+            hook_errors.append(exc)
+
+    holder_thread = threading.Thread(target=hold_parent_lock, daemon=True)
+    hook_thread = threading.Thread(target=run_fork_hook, daemon=True)
+    holder_thread.start()
+    try:
+        assert await asyncio.to_thread(lock_acquired.wait, 2.0)
+        assert not holder_errors
+        assert orig_lock.locked()
+
+        hook_thread.start()
+        await asyncio.to_thread(hook_thread.join, 2.0)
+        assert not hook_thread.is_alive(), "Fork hook deadlocked on held parent lock"
+        assert not hook_errors
+        assert orig_lock.locked()
+
+        assert status_module._ACTIVE_STATUS_MANAGERS_LOCK is not orig_lock
+        assert status_module._ACTIVE_STATUS_MANAGERS is not orig_managers
+        assert status_module._ACTIVE_STATUS_MANAGERS == {}
+
+        # Fresh lock and registry must handle subsequent register/notify/unregister
+        # calls even while the inherited parent lock remains held.
+        child_manager = PluginStatusManager()
+        wake_event = asyncio.Event()
+        child_manager._wake_target = (asyncio.get_running_loop(), wake_event)
+        _register_active_status_manager(child_manager)
+        assert id(child_manager) in status_module._ACTIVE_STATUS_MANAGERS
+        notify_plugin_status_available()
+        assert wake_event.is_set()
+        _unregister_active_status_manager(child_manager)
+        assert id(child_manager) not in status_module._ACTIVE_STATUS_MANAGERS
+        assert orig_lock.locked()
+    finally:
+        release_lock.set()
+        await asyncio.to_thread(holder_thread.join, 5.0)
+        if hook_thread.ident is not None:
+            await asyncio.to_thread(hook_thread.join, 5.0)
+        status_module._ACTIVE_STATUS_MANAGERS_LOCK = orig_lock
+        status_module._ACTIVE_STATUS_MANAGERS = orig_managers
+        with orig_lock:
+            orig_managers.pop(id(inherited_manager), None)
+
+    assert not holder_thread.is_alive()
+    assert not hook_thread.is_alive()
+    assert not holder_errors
