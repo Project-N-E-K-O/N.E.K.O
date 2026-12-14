@@ -3861,8 +3861,9 @@
                 : t('emoteMaker.groupNameDefault');
         }
         menu.hidden = false;
-        menu.style.left = `${Math.max(8, event.clientX)}px`;
-        menu.style.top = `${Math.max(8, event.clientY)}px`;
+        // 贴着窗口右边、底边点的也整个留在窗口里
+        menu.style.left = `${Math.max(8, Math.min(event.clientX, window.innerWidth - menu.offsetWidth - 8))}px`;
+        menu.style.top = `${Math.max(8, Math.min(event.clientY, window.innerHeight - menu.offsetHeight - 8))}px`;
     }
 
     function hideGroupContextMenu() {

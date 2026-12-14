@@ -1068,7 +1068,6 @@ function buildCatgirlDetailForm(name, rawData, isNew, container) {
 
         const shouldShowVersionToggle = !isNew
             && currentPersonality.hasVersionMeta
-            && !currentPersonality.hasCustomSystemPrompt
             && Boolean(currentPersonality.supportsV1Fallback);
         promptVersionRow.hidden = !shouldShowVersionToggle;
         const isV2 = currentPersonality.promptVersion !== 'v1';
@@ -1160,7 +1159,8 @@ function buildCatgirlDetailForm(name, rawData, isNew, container) {
                 ? '已切换至新版 v2 人设'
                 : '已切回原版 v1 人设';
             showMessage(window.t ? window.t(toastKey) : toastFallback, 'success');
-            if (window.nekoCharacterProfileSync) {
+            // The base switch already queued its value. Only preset edits change the shared card.
+            if (result.selection?.mode === 'override' && window.nekoCharacterProfileSync) {
                 try {
                     await window.nekoCharacterProfileSync.afterSave(name);
                 } catch (syncError) {
@@ -1851,7 +1851,11 @@ function _panelResizeTextarea(textarea) {
     const threeLinesHeight = lineHeight * 3;
     const maxContentHeight = threeLinesHeight;
     const newContentHeight = Math.min(maxContentHeight, contentHeight);
-    const newHeight = Math.max(minHeight, Math.ceil(newContentHeight + paddingTop + paddingBottom + borderY));
+    // 超过三行时，输入框的下内边距里照样会画出第四行的上半截：这时下面只留行间那点空
+    const bottomRoom = contentHeight > maxContentHeight
+        ? Math.min(paddingBottom, Math.max(0, Math.floor((lineHeight - fontSize) / 2)))
+        : paddingBottom;
+    const newHeight = Math.max(minHeight, Math.ceil(newContentHeight + paddingTop + bottomRoom + borderY));
 
     textarea.style.height = newHeight + 'px';
 
@@ -2107,8 +2111,14 @@ function _panelCreateVoiceSelectUi(selectEl) {
         applyDropdownDirection();
         startTransformGeometryTracking();
 
+        // 只滚列表自己：scrollIntoView 会带着外面的面板一起滚，把这颗按钮顶出去
         const selectedItem = options.querySelector('.voice-select-option.selected:not(.disabled)');
-        if (selectedItem) selectedItem.scrollIntoView({ block: 'nearest' });
+        if (selectedItem) {
+            const item = selectedItem.getBoundingClientRect();
+            const list = options.getBoundingClientRect();
+            if (item.top < list.top) options.scrollTop -= list.top - item.top;
+            else if (item.bottom > list.bottom) options.scrollTop += item.bottom - list.bottom;
+        }
     }
 
     function toggleDropdown() {

@@ -362,6 +362,35 @@ async def test_proactive_router_mode_and_settings_broadcast_only_on_actual_chang
         )
         assert upd_noop["success"] is True
         assert len(ws.messages) == 2
+
+        # 5. Deprecated-only legacy key -> silent no-op (no write, no broadcast);
+        # mixing user-owned or unknown keys still rejects.
+        dep_only = await proactive_router.update_proactive_settings(
+            _JsonRequest({"proactiveMiniGameInviteEnabled": True})
+        )
+        assert dep_only == {"success": True, "applied": {}}
+        assert len(ws.messages) == 2
+
+        dep_with_user_owned = await proactive_router.update_proactive_settings(
+            _JsonRequest({
+                "proactiveMiniGameInviteEnabled": True,
+                "proactiveVisionEnabled": False,
+            })
+        )
+        assert dep_with_user_owned["success"] is False
+        assert dep_with_user_owned["rejected_user_owned"] == ["proactiveVisionEnabled"]
+
+        dep_with_unknown = await proactive_router.update_proactive_settings(
+            _JsonRequest({
+                "proactiveMiniGameInviteEnabled": True,
+                "unknownProactiveField": True,
+            })
+        )
+        assert dep_with_unknown["success"] is False
+
+        empty_req = await proactive_router.update_proactive_settings(_JsonRequest({}))
+        assert empty_req["success"] is False
+        assert len(ws.messages) == 2
     finally:
         chat_avatar_connections.unregister_chat_avatar_connection(ws)
 
@@ -458,6 +487,37 @@ async def test_persona_update_and_clear_mark_reload_pending_and_preserve_fast_re
 
 
 @pytest.mark.unit
+@pytest.mark.asyncio
+@pytest.mark.parametrize("at_start", [None, "v1"])
+async def test_active_manager_refresh_preserves_call_persona_after_switch(monkeypatch, at_start):
+    from app.main_server import character_runtime as cr
+
+    from main_logic.core import lifecycle
+
+    name = "Clara"
+    opening = "Call opening: the old postcard."
+    config = SimpleNamespace(aensure_region_resolved=AsyncMock(), aget_core_config=AsyncMock(return_value={"AUDIO_API_KEY": ""}),
+                             aget_model_api_config=AsyncMock(return_value={}), cleanup_invalid_voice_ids=lambda: (0, []),
+                             aget_character_data=AsyncMock(return_value=("Reader", None, None,
+                                 {name: {"_reserved": {"default_prompt_version": at_start}}}, None, {name: opening}, None, None, None)))
+    manager = MagicMock(is_active=True, is_starting=False, _reload_pending=False, lanlan_prompt=opening, voice_id="old",
+                        lanlan_name=name, _config_manager=config, _cleanup_pending_session_resources=AsyncMock(),
+                        _reset_preparation_state=AsyncMock(), send_session_preparing=AsyncMock(),
+                        asettings_voice_over_default=AsyncMock(return_value=""))
+    monkeypatch.setattr(lifecycle, "ensure_default_yui_voice_for_free_api", AsyncMock())
+    await lifecycle.LifecycleMixin._start_session_prepare_runtime(manager, None, "audio", False, 0.0)
+    # Prewarming a replacement reads the new config before the model settings are saved.
+    manager.lanlan_basic_config = {name: {"_reserved": {"default_prompt_version": "v2"}}}
+    state = SimpleNamespace(session_manager=manager, websocket_lock=asyncio.Lock(), sync_task=SimpleNamespace(done=lambda: False))
+    monkeypatch.setitem(cr.role_state, name, state)
+    monkeypatch.setattr(cr, "master_name", "Reader")
+    monkeypatch.setattr(cr, "lanlan_prompt", {name: "Next call: the new postcard."})
+    monkeypatch.setattr(cr, "lanlan_basic_config", {name: {"_reserved": {"default_prompt_version": "v2", "voice_id": "new"}}})
+    await cr._init_character_resources(name, False)
+    assert manager.voice_id == "new"
+    assert manager.lanlan_prompt == "Call opening: the old postcard."
+
+
 @pytest.mark.asyncio
 async def test_character_runtime_reload_pending_skips_inheriting_dying_ws(monkeypatch):
     """_init_character_resources and init_one_catgirl drop dying WS when reload_pending is set."""

@@ -3,12 +3,17 @@ from __future__ import annotations
 import asyncio
 import uuid
 from collections.abc import Mapping
+from types import SimpleNamespace
 from typing import Protocol, runtime_checkable
 
 from pydantic import BaseModel, Field
 
 from plugin._types.errors import ErrorCode
-from plugin._types.exceptions import RUNS_PASSTHROUGH_ERROR_CODES, PluginError
+from plugin._types.exceptions import (
+    HostFreezingError,
+    RUNS_PASSTHROUGH_ERROR_CODES,
+    PluginError,
+)
 from plugin.core.rpc import RpcRemoteError, remote_error_details
 from plugin.core.state import state
 from plugin.logging_config import get_logger
@@ -89,12 +94,41 @@ class TriggerHostContract(Protocol):
     def health_check(self) -> HostHealthContract: ...
 
 
-def _entry_write_only_arguments(plugin_id: str, entry_id: str) -> set[str]:
-    """Resolve JSON-Schema fields that must not be copied into run events."""
+def _write_only_fields_from_schema(schema: object) -> set[str]:
+    if not isinstance(schema, Mapping):
+        return set()
+    properties = schema.get("properties")
+    if not isinstance(properties, Mapping):
+        return set()
+    return {
+        str(name)
+        for name, definition in properties.items()
+        if isinstance(definition, Mapping)
+        and (
+            definition.get("writeOnly") is True
+            or definition.get("x-sensitive") is True
+        )
+    }
+
+
+def _has_known_input_schema_properties(schema: object) -> bool:
+    """Return True when ``schema`` is a JSON-Schema mapping with a concrete ``properties`` object."""
+    return isinstance(schema, Mapping) and isinstance(schema.get("properties"), Mapping)
+
+
+def _entry_write_only_arguments(plugin_id: str, entry_id: str) -> set[str] | None:
+    """Resolve JSON-Schema fields that must not be copied into run events.
+
+    Returns ``None`` when neither a live handler nor a concrete static preview
+    schema (with a ``properties`` mapping) is available, so callers fail closed
+    instead of storing unredacted arguments for unknown schemas.
+    """
     try:
         handlers_snapshot = state.get_event_handlers_snapshot_cached(timeout=1.0)
     except (RuntimeError, OSError, ValueError, TypeError, AttributeError, KeyError):
-        return set()
+        return None
+    if not isinstance(handlers_snapshot, Mapping):
+        return None
 
     prefix_dot = f"{plugin_id}."
     prefix_colon = f"{plugin_id}:plugin_entry:"
@@ -111,22 +145,33 @@ def _entry_write_only_arguments(plugin_id: str, entry_id: str) -> set[str]:
             continue
         if getattr(meta, "id", None) != entry_id:
             continue
-        schema = getattr(meta, "input_schema", None)
-        if not isinstance(schema, Mapping):
-            return set()
-        properties = schema.get("properties")
-        if not isinstance(properties, Mapping):
-            return set()
-        return {
-            str(name)
-            for name, definition in properties.items()
-            if isinstance(definition, Mapping)
-            and (
-                definition.get("writeOnly") is True
-                or definition.get("x-sensitive") is True
-            )
-        }
-    return set()
+        return _write_only_fields_from_schema(getattr(meta, "input_schema", None))
+
+    # Standby/stopped plugins have no live handlers yet; fall back to static
+    # entries_preview only when the preview carries a concrete property schema
+    # (PLACEHOLDER_INPUT_SCHEMA omits ``properties`` and must fail closed).
+    try:
+        plugins_snapshot = state.get_plugins_snapshot_cached(timeout=1.0)
+        plugin_meta = (
+            plugins_snapshot.get(plugin_id)
+            if isinstance(plugins_snapshot, Mapping)
+            else None
+        )
+        preview = (
+            plugin_meta.get("entries_preview")
+            if isinstance(plugin_meta, Mapping)
+            else None
+        )
+        if isinstance(preview, list):
+            for item in preview:
+                if isinstance(item, Mapping) and item.get("id") == entry_id:
+                    schema = item.get("input_schema")
+                    if _has_known_input_schema_properties(schema):
+                        return _write_only_fields_from_schema(schema)
+                    return None
+    except (RuntimeError, OSError, ValueError, TypeError, AttributeError, KeyError):
+        return None
+    return None
 
 
 def _argument_name_is_sensitive(name: object) -> bool:
@@ -143,7 +188,11 @@ def _redact_trigger_args(
     args: Mapping[str, object],
 ) -> dict[str, object]:
     """Return a copy safe for event records while leaving execution args intact."""
+    if not isinstance(args, Mapping):
+        return {}
     write_only = _entry_write_only_arguments(plugin_id, entry_id)
+    if write_only is None:
+        return {str(key): _REDACTED_ARG_VALUE for key in args}
 
     def redact_value(value: object) -> object:
         if isinstance(value, Mapping):
@@ -202,11 +251,14 @@ def _enqueue_trigger_event(event: Mapping[str, object]) -> None:
 
 
 def _resolve_host(
-    plugin_id: str, trace_id: str
+    plugin_id: str,
+    trace_id: str,
+    *,
+    force_refresh: bool = False,
 ) -> tuple[TriggerHostContract | None, dict[str, object] | None]:
     try:
-        plugins_snapshot = state.get_plugins_snapshot_cached(timeout=1.0)
-        hosts_snapshot = state.get_plugin_hosts_snapshot_cached(timeout=1.0)
+        plugins_snapshot = state.get_plugins_snapshot_cached(timeout=1.0, force=force_refresh)
+        hosts_snapshot = state.get_plugin_hosts_snapshot_cached(timeout=1.0, force=force_refresh)
     except (
         RuntimeError,
         OSError,
@@ -333,13 +385,23 @@ def _resolve_host(
     return host_obj, None
 
 
+def _preview_timeout_mapping(mapping: object) -> dict[str, object] | None:
+    if not isinstance(mapping, Mapping):
+        return None
+    raw_timeout = mapping.get("timeout")
+    if isinstance(raw_timeout, bool):
+        return None
+    return {"timeout": raw_timeout}
+
+
 def resolve_entry_execution_timeout(
     plugin_id: str,
     entry_id: str,
     default_timeout: float | None,
 ) -> float | None:
-    """Resolve per-entry timeout from the cached event-handlers snapshot."""
+    """Resolve per-entry timeout from live handlers or static ``entries_preview``."""
     resolved_timeout: float | None = default_timeout
+    found_handler = False
     try:
         handlers_snapshot = state.get_event_handlers_snapshot_cached(timeout=1.0)
         prefix_dot = f"{plugin_id}."
@@ -358,7 +420,24 @@ def resolve_entry_execution_timeout(
             if getattr(meta, "id", None) != entry_id:
                 continue
             resolved_timeout = resolve_entry_timeout(meta, resolved_timeout)
+            found_handler = True
             break
+        if not found_handler:
+            plugins_snapshot = state.get_plugins_snapshot_cached(timeout=1.0)
+            plugin_meta = plugins_snapshot.get(plugin_id) if isinstance(plugins_snapshot, Mapping) else None
+            preview = plugin_meta.get("entries_preview") if isinstance(plugin_meta, Mapping) else None
+            if isinstance(preview, list):
+                for item in preview:
+                    if not isinstance(item, Mapping) or item.get("id") != entry_id:
+                        continue
+                    raw_direct = item.get("timeout")
+                    preview_meta = SimpleNamespace(
+                        timeout=None if isinstance(raw_direct, bool) else raw_direct,
+                        extra=_preview_timeout_mapping(item.get("extra")),
+                        metadata=_preview_timeout_mapping(item.get("metadata")),
+                    )
+                    resolved_timeout = resolve_entry_timeout(preview_meta, resolved_timeout)
+                    break
     except (
         RuntimeError,
         OSError,
@@ -410,6 +489,8 @@ async def _execute_trigger(
             entry_id,
         )
         return response
+    except HostFreezingError:
+        raise
     except (TimeoutError, asyncio.TimeoutError):
         return fail(
             ErrorCode.TIMEOUT,
@@ -524,6 +605,74 @@ async def trigger_plugin(
 ) -> TriggerResult:
     trace_id = str(uuid.uuid4())
     received_at = now_iso()
+
+    async def _wake_standby_and_resolve() -> tuple[TriggerHostContract | None, dict[str, object] | None]:
+        from plugin.server.application.runtime.lazy_activation_service import (
+            get_lazy_activation_service,
+        )
+
+        lazy_service = get_lazy_activation_service()
+        if not await asyncio.to_thread(
+            lazy_service.is_standby_sync,
+            plugin_id,
+            allow_freezing_host=True,
+        ):
+            return None, None
+        try:
+            await lazy_service.ensure_awake(plugin_id, reason="trigger")
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            logger.warning(
+                "Failed to wake standby plugin '{}' for entry '{}': {}",
+                plugin_id,
+                entry_id,
+                exc,
+            )
+            return None, fail(
+                ErrorCode.NOT_READY,
+                f"Failed to wake standby plugin '{plugin_id}': {exc}",
+                details={"wake_error": str(exc) or type(exc).__name__},
+                retriable=True,
+                trace_id=trace_id,
+            )
+        # Invalidate handler/plugin snapshot caches so redaction and timeout
+        # resolution immediately observe the freshly started plugin's live schema.
+        try:
+            state.invalidate_snapshot_cache("handlers")
+            state.invalidate_snapshot_cache("plugins")
+        except (RuntimeError, AttributeError):
+            pass
+        return _resolve_host(plugin_id, trace_id, force_refresh=True)
+
+    # Wake standby/freezing plugins before redacting and recording the trigger
+    # event so live ``writeOnly`` / ``x-sensitive`` schemas are applied before
+    # any bus/event record becomes readable.
+    host, resolve_error = _resolve_host(plugin_id, trace_id)
+    if resolve_error is not None:
+        top_code = resolve_error.get("code") if isinstance(resolve_error, Mapping) else None
+        err_obj = resolve_error.get("error") if isinstance(resolve_error, Mapping) else None
+        err_code = err_obj.get("code") if isinstance(err_obj, Mapping) else None
+        if top_code == ErrorCode.NOT_READY.value or err_code == ErrorCode.NOT_READY.name:
+            woken_host, woken_err = await _wake_standby_and_resolve()
+            if woken_host is not None or woken_err is not None:
+                host, resolve_error = woken_host, woken_err
+    elif bool(getattr(host, "is_freezing", False)):
+        woken_host, woken_err = await _wake_standby_and_resolve()
+        if woken_host is not None or woken_err is not None:
+            host, resolve_error = woken_host, woken_err
+        else:
+            live_host, live_err = _resolve_host(plugin_id, trace_id, force_refresh=True)
+            if live_host is not None and not bool(getattr(live_host, "is_freezing", False)):
+                host, resolve_error = live_host, None
+            else:
+                host, resolve_error = None, live_err or fail(
+                    ErrorCode.NOT_READY,
+                    f"Plugin '{plugin_id}' is freezing into standby; please retry",
+                    retriable=True,
+                    trace_id=trace_id,
+                )
+
     redacted_args = _redact_trigger_args(
         plugin_id=plugin_id,
         entry_id=entry_id,
@@ -543,7 +692,6 @@ async def trigger_plugin(
         }
     )
 
-    host, resolve_error = _resolve_host(plugin_id, trace_id)
     if resolve_error is not None:
         return TriggerResult(
             success=False,
@@ -554,13 +702,60 @@ async def trigger_plugin(
             received_at=received_at,
         )
 
-    response = await _execute_trigger(
-        host=host,
-        plugin_id=plugin_id,
-        entry_id=entry_id,
-        args=args,
-        trace_id=trace_id,
-    )
+    try:
+        response = await _execute_trigger(
+            host=host,
+            plugin_id=plugin_id,
+            entry_id=entry_id,
+            args=args,
+            trace_id=trace_id,
+        )
+    except HostFreezingError:
+        # Host closed trigger admission for an in-flight idle freeze: wait for
+        # freeze completion and wake cleanly behind the serialized lock, or
+        # reuse the live host if the freeze was aborted.
+        woken_host, woken_err = await _wake_standby_and_resolve()
+        if woken_host is None and woken_err is None:
+            live_host, _live_err = _resolve_host(plugin_id, trace_id, force_refresh=True)
+            if live_host is not None and not bool(getattr(live_host, "is_freezing", False)):
+                woken_host = live_host
+        if woken_host is None:
+            return TriggerResult(
+                success=False,
+                plugin_id=plugin_id,
+                entry_id=entry_id,
+                args=redacted_args,
+                plugin_response=woken_err
+                or fail(
+                    ErrorCode.NOT_READY,
+                    f"Plugin '{plugin_id}' is freezing into standby; please retry",
+                    retriable=True,
+                    trace_id=trace_id,
+                ),
+                received_at=received_at,
+            )
+        try:
+            response = await _execute_trigger(
+                host=woken_host,
+                plugin_id=plugin_id,
+                entry_id=entry_id,
+                args=args,
+                trace_id=trace_id,
+            )
+        except HostFreezingError:
+            return TriggerResult(
+                success=False,
+                plugin_id=plugin_id,
+                entry_id=entry_id,
+                args=redacted_args,
+                plugin_response=fail(
+                    ErrorCode.NOT_READY,
+                    f"Plugin '{plugin_id}' is freezing into standby; please retry",
+                    retriable=True,
+                    trace_id=trace_id,
+                ),
+                received_at=received_at,
+            )
     normalized_response = _normalize_plugin_response(response, trace_id)
     return TriggerResult(
         success=bool(normalized_response.get("success")),

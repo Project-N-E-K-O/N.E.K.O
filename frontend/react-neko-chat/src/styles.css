@@ -1295,6 +1295,8 @@ body.neko-electron-runtime .app-shell:not(.chat-surface-mode-compact)[data-focus
   gap: 8px;
   word-break: normal;
   overflow-wrap: anywhere;
+  -webkit-user-select: text;
+  user-select: text;
 }
 
 .message-bubble-assistant {
@@ -1931,6 +1933,13 @@ body.neko-electron-runtime .app-shell:not(.chat-surface-mode-compact)[data-focus
 
 .system-chip .message-block-text {
   white-space: normal;
+  -webkit-user-select: text;
+  user-select: text;
+}
+
+.system-chip .message-block-markdown {
+  -webkit-user-select: text;
+  user-select: text;
 }
 
 /* 深话题预告气泡：她"有想聊的话题"的前端专属提示，斜体 + 特殊强调色，
@@ -4041,6 +4050,13 @@ body > .compact-chat-choice-anchor[data-chat-surface-mode="compact"][data-compac
   );
 }
 
+/* 按钮往下挂着、下方放不下选项时，选项在条的上方：靠右、收到 360，不压住她身边那列圆钮（和候选面板一样） */
+body > .compact-chat-choice-anchor[data-chat-surface-mode="compact"][data-compact-choice-placement="above"][data-compact-choice-beside-buttons] {
+  --compact-choice-beside-width: min(var(--compact-choice-surface-width, 430px), 360px);
+  left: calc(var(--compact-choice-surface-left, 50vw) + var(--compact-choice-surface-width, 430px) - var(--compact-choice-beside-width) / 2);
+  width: var(--compact-choice-beside-width);
+}
+
 body > .compact-chat-choice-anchor[data-chat-surface-mode="compact"][data-compact-choice-placement="below"] {
   top: calc(var(--compact-choice-surface-top, var(--desktop-compact-surface-top, var(--compact-surface-top, 0px))) + var(--compact-choice-surface-height, var(--desktop-compact-surface-height, var(--compact-surface-height, 58px))) + 8px);
   bottom: auto;
@@ -4060,7 +4076,7 @@ body > .compact-chat-visit-anchor[data-chat-surface-mode="compact"] {
     12px,
     calc(
       var(--desktop-compact-surface-top, var(--compact-surface-top, 0px))
-        - var(--compact-visit-layer-reserved-block-size, 22px) + 6px
+        - var(--compact-visit-layer-reserved-block-size, 22px) - var(--compact-tool-hang-reserve, 0px) + 6px
     )
   );
   bottom: auto;
@@ -4339,7 +4355,8 @@ body > .compact-chat-visit-anchor[data-chat-surface-mode="compact"] {
 /* =====================================================================
    compact 聊天条（晴窗 / 星辉）。
    「锚线」是文字那一行的底边，外框（.compact-chat-surface-shell）的底边就是锚线：宿主按外框的底边摆位置。
-   玻璃（.compact-chat-surface-frame）往上长：多行打字、她的话展开成全文；往下长：附件、工具抽屉（下方放不下时整体往上）。
+   玻璃（.compact-chat-surface-frame）往上长：多行打字、她的话展开成全文；往下长：附件（下方放不下时往上）。
+   工具和道具的圆钮挂在玻璃外面（.compact-tool-hang），不撑高玻璃。
    往下长的那一截在外框下面（--compact-down），不算进外框的高度。毛线球、右边圆钮、小麦克风、小加号都钉在文字那一行。
    几何的数（--compact-frame-h 等）由 App.tsx 按状态写在外框上；颜色、圆角、阴影、时长只用样式库的 --nk-* 变量，
    主题包变量（--nts-*、--chat-theme-*）在前面；两个主题只靠变量分开，这里没有按主题另写的选择器。
@@ -4523,7 +4540,7 @@ body.electron-chat-window.subtitle-web-host .compact-chat-surface-shell {
   outline-offset: 5px;
 }
 
-/* 被裁在玻璃圆角里的一层：附件、抽屉、打字框。
+/* 被裁在玻璃圆角里的一层：附件、打字框。
    用 clip 不用 hidden：hidden 的盒子还能被浏览器滚动，条贴着窗口下沿时打字框一长高，
    浏览器为了露出光标会把这一层往上滚（实测 68px），玻璃长好以后也不滚回来，字就错开一行 */
 .compact-chat-surface-clip {
@@ -4622,7 +4639,8 @@ body.electron-chat-window.subtitle-web-host .compact-chat-surface-shell {
   position: absolute;
   left: 56px;
   right: var(--compact-text-pr, 58px);
-  bottom: var(--compact-down);
+  /* 减掉外框的描边：和球、圆钮、小加号用同一种算法，中线落在同一条线上（不减的话这一行比它们高一个描边） */
+  bottom: calc(var(--compact-down) - var(--nk-stroke));
   height: var(--compact-row);
   padding: 0;
   border: 0;
@@ -4647,7 +4665,8 @@ body.electron-chat-window.subtitle-web-host .compact-chat-surface-shell {
   position: absolute;
   left: 0;
   right: 0;
-  bottom: var(--compact-down);
+  /* 减掉外框的描边：打的字和球、圆钮、小加号的中线在同一条线上 */
+  bottom: calc(var(--compact-down) - var(--nk-stroke));
   width: 100%;
   height: var(--compact-text-h, var(--compact-row));
   min-height: 0;
@@ -4669,8 +4688,8 @@ body.electron-chat-window.subtitle-web-host .compact-chat-surface-shell {
   overflow-y: auto;
   scrollbar-width: none;
   transition: padding-right var(--nk-t-base) var(--compact-ease), opacity var(--nk-t-base) var(--compact-ease);
-  -webkit-mask: linear-gradient(180deg, transparent calc(var(--compact-mask-t, -20px) - 1px), #000 calc(var(--compact-mask-t, -20px) + 10px), #000 calc(100% - var(--compact-mask-b, -20px) - 10px), transparent calc(100% - var(--compact-mask-b, -20px) + 1px));
-  mask: linear-gradient(180deg, transparent calc(var(--compact-mask-t, -20px) - 1px), #000 calc(var(--compact-mask-t, -20px) + 10px), #000 calc(100% - var(--compact-mask-b, -20px) - 10px), transparent calc(100% - var(--compact-mask-b, -20px) + 1px));
+  -webkit-mask: linear-gradient(180deg, transparent calc(var(--compact-mask-t, -20px) - 1px), #000 calc(var(--compact-mask-t, -20px) + var(--compact-mask-t-fade, 10px)), #000 calc(100% - var(--compact-mask-b, -20px) - 10px), transparent calc(100% - var(--compact-mask-b, -20px) + 1px));
+  mask: linear-gradient(180deg, transparent calc(var(--compact-mask-t, -20px) - 1px), #000 calc(var(--compact-mask-t, -20px) + var(--compact-mask-t-fade, 10px)), #000 calc(100% - var(--compact-mask-b, -20px) - 10px), transparent calc(100% - var(--compact-mask-b, -20px) + 1px));
 }
 
 .compact-chat-surface-shell > .compact-chat-surface-frame .composer-input::-webkit-scrollbar {
@@ -4678,13 +4697,19 @@ body.electron-chat-window.subtitle-web-host .compact-chat-surface-shell {
 }
 
 /* 「回车发送，Shift+回车换行」不再占着这一行（挪到右边圆钮的悬停提示里）；她的话留在底下当底。
-   templates/chat.html 用 !important 给所有输入框的提示文字上了色，这里也得 !important 才压得住 */
+   templates/chat.html 用 !important 给所有输入框的提示文字上了色、缩了字号，这里也得 !important 才压得住。
+   字号行高跟打的字一样（别处给的是 0.85em，算出来不是整数） */
 .compact-chat-surface-shell > .compact-chat-surface-frame .composer-input::placeholder {
   color: transparent !important;
+  font-size: 1em !important;
+  line-height: inherit;
 }
 
+/* 字多到在里面滚了：上沿留出历史把手的位置（把手那道短横在上沿下面 6 到 9px），这一截里不显字，
+   往下 5px 渐显。滚到底时第一整行的行框从 16px 起，正好整行露出来，不被描边切，也不和把手叠在一起 */
 .compact-chat-surface-shell > .compact-chat-surface-frame .composer-input[data-scroll-top] {
-  --compact-mask-t: 6px;
+  --compact-mask-t: 13px;
+  --compact-mask-t-fade: 5px;
 }
 
 .compact-chat-surface-shell > .compact-chat-surface-frame .composer-input[data-scroll-bottom] {
@@ -4750,6 +4775,11 @@ body.electron-chat-window.subtitle-web-host .compact-chat-surface-shell {
 .compact-chat-speech[data-speech-expanded="true"] {
   pointer-events: auto;
   cursor: text;
+}
+
+.compact-chat-speech[data-speech-expanded="true"] .compact-chat-speech-wrap {
+  -webkit-user-select: text;
+  user-select: text;
 }
 
 .compact-chat-speech[data-speech-position="ticker"] {
@@ -4867,6 +4897,11 @@ body.electron-chat-window.subtitle-web-host .compact-chat-surface-shell {
 
 .compact-chat-speech[data-speech-expanded="true"] .compact-chat-speech-line {
   opacity: 0;
+  pointer-events: none !important;
+}
+
+.compact-chat-speech[data-speech-expanded="true"] .compact-chat-speech-line * {
+  pointer-events: none !important;
 }
 
 /* 换成三个点时旧话那层直接藏掉、不淡出：这时整行正从「让开」淡回条里，旧话再慢慢淡出就会在条里叠出一下。
@@ -4887,7 +4922,12 @@ body.electron-chat-window.subtitle-web-host .compact-chat-surface-shell {
   gap: 7px;
   padding-left: 2px;
   opacity: 0;
+  pointer-events: none !important;
   transition: opacity var(--nk-t-base) var(--compact-ease);
+}
+
+.compact-chat-speech-dots * {
+  pointer-events: none !important;
 }
 
 .compact-chat-speech[data-speech-content="dots"] .compact-chat-speech-dots {
@@ -4918,7 +4958,7 @@ body.electron-chat-window.subtitle-web-host .compact-chat-surface-shell {
   30% { translate: 0 calc(var(--nk-rise-shift, 4px) * -.3); opacity: 1; }
 }
 
-/* ---------- 右边圆钮：加号、叉（抽屉开着，整颗亮起）、肉垫（能发送，整颗点亮）是同一颗钮 ---------- */
+/* ---------- 右边圆钮：加号、叉（按钮挂着，整颗亮起）、肉垫（能发送，整颗点亮）是同一颗钮 ---------- */
 .compact-chat-surface-frame .send-button-circle.compact-input-tool-toggle {
   position: absolute;
   right: calc(6px - var(--nk-stroke));
@@ -5038,10 +5078,12 @@ body.electron-chat-window.subtitle-web-host .compact-chat-surface-shell {
   mask: var(--nk-paw-mask) center / contain no-repeat;
 }
 
+/* 星长在圆钮的右上角、压在圆钮的边上，不伸到外框的描边外面：圆钮和外框的圆角同心、只隔 6px，
+   星再往外放（原来是 -5px）两个尖就戳出外框了。夜间的星大一号（--nk-star-scale 1.2），这个位置两个主题都在描边以内 */
 .compact-orb-star {
   position: absolute;
-  top: -5px;
-  right: -5px;
+  top: 1px;
+  right: 1px;
   z-index: 2;
   width: 15px;
   height: 15px;
@@ -5155,7 +5197,7 @@ body.electron-chat-window.subtitle-web-host .compact-chat-surface-shell {
 }
 
 /* ---------- 加号：同一个记号 ----------
-   平时坐在圆钮正中（不接鼠标，圆钮接）；抽屉开着转 45° 成叉，字色跟着圆钮点亮。
+   平时坐在圆钮正中（不接鼠标，圆钮接）；按钮挂着转 45° 成叉，字色跟着圆钮点亮。
    打了字（圆钮变成肉垫）：连续地缩小、挪到小麦克风的外侧，成为一颗幽灵图标钮；字删光再挪回去变大。 */
 .compact-input-tool-plus {
   --compact-plus-out-x: -77px;
@@ -5234,7 +5276,6 @@ body.electron-chat-window.subtitle-web-host .compact-chat-surface-shell {
 .compact-input-tool-plus-dot,
 .compact-chat-surface-shell:not([data-compact-has-mic="true"]) .compact-chat-surface-frame > .audio-message-composer:not([data-audio-message-active="true"]),
 .compact-chat-surface-shell:not([data-compact-has-mic="true"]) .compact-chat-surface-frame > .audio-message-composer:not([data-audio-message-active="true"]) *,
-.compact-input-tool-drawer:not([data-compact-input-tool-drawer-open="true"]) *,
 .compact-chat-surface-refract,
 .compact-chat-ball-divider {
   pointer-events: none !important;
@@ -5264,7 +5305,7 @@ body.electron-chat-window.subtitle-web-host .compact-chat-surface-shell {
   outline-offset: 1px;
 }
 
-/* 「有东西开着」的小圆点：开关型工具开着、抽屉收着 */
+/* 「有东西开着」的小圆点：开关型工具开着（或者手上拿着道具）、那一串收着 */
 .compact-input-tool-plus-dot {
   position: absolute;
   pointer-events: none;
@@ -5557,323 +5598,899 @@ body.electron-chat-window.subtitle-web-host .compact-chat-surface-shell {
   opacity: 1;
 }
 
-/* ---------- 工具抽屉：同一块玻璃长出来的一截 ----------
-   每格：线描图标 22px，下面一行名字；没有各自的边和底；悬停垫一层 --nk-r-row 的软底、图标换主色。
-   出现：晴窗从加号那一侧起依次浮上来（--nk-rise-shift）；星辉不位移，从加号那一侧起一颗一颗亮起来（--nk-rise-extra）。 */
-.compact-input-tool-drawer {
+/* ---------- 挂在条外面的按钮（CompactToolHangers.tsx） ----------
+   晴窗：她从毛线球里抽出一根线，圆钮一颗颗吊在线上，落下来、被碰到时晃两下。星辉：星图，每颗圆钮头顶一颗四芒星，
+   细线连起来，拿在手上的那颗变实心金星。两个主题同一副骨架，画哪一样、怎么动由样式库的 --nk-hang-* 变量定
+   （static/css/neko-ui.css 第 1 节），这里没有按主题另写的选择器。
+   摆在哪由 compactToolbarGeometry.ts 算，原点是文字那一行底边的左端。
+
+   层次（都在外框这一层里排）：往下挂时线从玻璃底下钻出来（1），从球里出来的那一小段在玻璃上面（3）；
+   往上挂时线从球顶上绕出来，整根在玻璃上面（3）。圆钮 5，点亮的星 6，名字牌 7，候选面板 8。 */
+.compact-tool-hang {
   position: absolute;
   left: 0;
-  right: 0;
-  bottom: calc(var(--compact-down) + var(--compact-drawer-y, 0px));
-  height: var(--compact-drawer-h, 0px);
-  /* bottom 不加过渡：--compact-down 自己在动，这里每帧跟着它算就是「相对锚线不动」；
-     再给 bottom 加过渡会一直追一个在动的目标，落在玻璃外面要晚三百多毫秒才滑回来 */
+  bottom: calc(var(--compact-down) - var(--compact-shell-down));
+  width: 0;
+  height: 0;
 }
 
-.compact-input-tool-drawer-page {
-  position: absolute;
-  left: 0;
-  top: 0;
-  width: 100%;
-  height: 100%;
-  transition: translate var(--nk-t-slow) var(--compact-ease), opacity var(--nk-t-base) var(--compact-ease);
-}
-
-.compact-input-tool-drawer-page-props {
-  translate: 100% 0;
-  opacity: 0;
-}
-
-.compact-input-tool-drawer[data-compact-input-tool-drawer-page="props"] .compact-input-tool-drawer-page-tools {
-  translate: -100% 0;
-  opacity: 0;
-}
-
-.compact-input-tool-drawer[data-compact-input-tool-drawer-page="props"] .compact-input-tool-drawer-page-props {
-  translate: 0 0;
-  opacity: 1;
-}
-
-.compact-input-tool-slot {
-  position: absolute;
-  left: var(--compact-drawer-cell-x);
-  top: var(--compact-drawer-cell-top);
-  width: var(--compact-drawer-cell-width);
-  height: 54px;
-  opacity: 0;
-  translate: 0 calc(var(--nk-rise-shift, 4px) * .7);
-  pointer-events: none;
-  /* 收起比出现快，不错开 */
-  transition:
-    opacity var(--nk-t-fast) var(--compact-ease), translate var(--nk-t-fast) var(--compact-ease),
-    left var(--nk-t-base) var(--compact-ease), top var(--nk-t-base) var(--compact-ease), width var(--nk-t-base) var(--compact-ease);
-}
-
-.compact-input-tool-drawer[data-compact-input-tool-drawer-open="true"] .compact-input-tool-slot {
-  opacity: 1;
-  translate: 0 0;
-  pointer-events: auto;
-  transition:
-    opacity var(--nk-t-base) var(--compact-ease) calc(var(--compact-drawer-cell-order, 0) * 30ms + var(--nk-rise-delay, 0ms)),
-    translate var(--nk-t-slow) var(--compact-ease) calc(var(--compact-drawer-cell-order, 0) * 30ms),
-    left var(--nk-t-base) var(--compact-ease), top var(--nk-t-base) var(--compact-ease), width var(--nk-t-base) var(--compact-ease);
-  animation-name: var(--nk-rise-extra, none);
-  animation-duration: var(--nk-t-slow);
-  animation-timing-function: ease-out;
-  animation-delay: calc(var(--compact-drawer-cell-order, 0) * 30ms + var(--nk-rise-delay, 0ms));
-  animation-fill-mode: both;
-}
-
-/* 出来的路上、翻页的那一页不接点击。格子里的按钮也要压：宿主 index.css 给聊天条里所有元素写了
-   pointer-events: auto，只压格子的话按钮自己照样能点 */
-.compact-input-tool-drawer[data-compact-input-tool-drawer-settling="true"] .compact-input-tool-slot,
-.compact-input-tool-drawer[data-compact-input-tool-drawer-settling="true"] .compact-input-tool-slot *,
-.compact-input-tool-drawer[data-compact-input-tool-drawer-settling="true"] .compact-input-tool-drawer-page-props *,
-.compact-input-tool-drawer[data-compact-input-tool-drawer-page="props"] .compact-input-tool-drawer-page-tools .compact-input-tool-slot,
-.compact-input-tool-drawer[data-compact-input-tool-drawer-page="props"] .compact-input-tool-drawer-page-tools .compact-input-tool-slot *,
-.compact-input-tool-drawer:not([data-compact-input-tool-drawer-page="props"]) .compact-input-tool-drawer-page-props * {
+/* 首页宿主给上报区域里的所有元素写了 pointer-events: auto（index.css 的 subtitle-web-host 那段）。
+   圆钮之间要能点穿：这一串默认都不接，只放开圆钮、小减号和候选面板 */
+.compact-tool-hang .compact-tool-hangers,
+.compact-tool-hang .compact-tool-hangers *,
+.compact-tool-hang .compact-tool-float,
+.compact-tool-hang .compact-tool-hint,
+.compact-tool-hang .compact-tool-hint *,
+.compact-tool-hang .compact-tool-tray.is-leaving,
+.compact-tool-hang .compact-tool-tray.is-leaving *,
+.compact-tool-hang .compact-tool-pop-wrap,
+.compact-tool-hang .compact-tool-pop.is-leaving,
+.compact-tool-hang .compact-tool-pop.is-leaving * {
   pointer-events: none !important;
 }
 
-.compact-chat-surface-frame .compact-input-tool-drawer .compact-input-tool-cell {
+.compact-tool-hang:is([data-hang-phase="opening"], [data-hang-phase="open"]) .compact-tool-hangers .compact-tool-orb,
+.compact-tool-hang .compact-tool-tray:not(.is-leaving),
+.compact-tool-hang .compact-tool-pop:not(.is-leaving),
+.compact-tool-hang .compact-tool-pop:not(.is-leaving) * {
+  pointer-events: auto !important;
+}
+
+/* ── 线和星 ── */
+.compact-tool-art {
+  position: absolute;
+  left: 0;
+  top: 0;
+  z-index: 1;
+  overflow: visible;
+  pointer-events: none;
+}
+
+.compact-tool-art path,
+.compact-tool-art circle {
+  fill: none;
+}
+
+.compact-tool-art-layers[data-direction="up"] .compact-tool-art,
+.compact-tool-yarn.compact-tool-art-over {
+  z-index: 3;
+}
+
+.compact-tool-art-layers .compact-tool-chart.compact-tool-art-over {
+  z-index: 6;
+}
+
+.compact-tool-yarn { display: var(--nk-hang-yarn, block); }
+.compact-tool-chart { display: var(--nk-hang-chart, none); }
+
+/* 拧出来的毛线：底色一道、底下一点影子、上面斜着绕的浅纹，隔几道夹一道粉的 */
+.compact-tool-yarn path { stroke-linecap: round; }
+.compact-tool-yarn .compact-tool-yarn-shade { stroke: var(--nk-yarn-shade); stroke-width: 5; }
+.compact-tool-yarn .compact-tool-yarn-core { stroke: var(--nk-yarn); stroke-width: 3.6; }
+.compact-tool-yarn .compact-tool-yarn-twist { stroke: var(--nk-yarn-hi); stroke-width: 1.1; }
+.compact-tool-yarn .compact-tool-yarn-twist-pink { stroke: var(--nk-yarn-pink); stroke-width: 1.2; }
+.compact-tool-yarn .compact-tool-yarn-knot { fill: var(--nk-yarn-knot); }
+.compact-tool-yarn .compact-tool-yarn-pin-rim { fill: var(--nk-surface-solid); }
+.compact-tool-yarn .compact-tool-yarn-pin-core { fill: var(--nk-yarn-pin); }
+.compact-tool-yarn .compact-tool-yarn-reel { stroke: #fff; stroke-width: 15; stroke-linejoin: round; stroke-dasharray: 1 1.2; }
+
+/* 星图压在她腿上、浅色壁纸上也要看得见：边上垫一圈深的 */
+.compact-tool-chart.compact-tool-art-under {
+  filter: drop-shadow(0 0 1px var(--nk-chart-rim)) drop-shadow(0 0 3px var(--nk-chart-rim-soft));
+}
+
+.compact-tool-chart .compact-tool-chart-line {
+  stroke: var(--nk-chart-line);
+  stroke-width: 1.2;
+  stroke-opacity: .9;
+  stroke-linecap: round;
+}
+
+.compact-tool-chart .compact-tool-chart-line.is-lit { stroke: var(--nk-chart-lit); stroke-width: 1.6; stroke-opacity: 1; }
+.compact-tool-chart .compact-tool-chart-line.is-dashed { stroke-dasharray: 1.5 4.5; }
+.compact-tool-chart .compact-tool-chart-line-glow { stroke: var(--nk-chart-lit); stroke-width: 5; stroke-opacity: .3; stroke-linecap: round; }
+.compact-tool-chart .compact-tool-chart-dust { fill: var(--nk-chart-dust); }
+.compact-tool-chart .compact-tool-chart-star {
+  fill: var(--nk-chart-star-fill);
+  stroke: var(--nk-chart-star);
+  stroke-width: 1.25;
+  stroke-linejoin: round;
+}
+
+.compact-tool-chart .compact-tool-lit-star-glow { fill: var(--nk-chart-lit); fill-opacity: .5; filter: blur(6px); }
+.compact-tool-chart .compact-tool-lit-star-outer { fill: var(--nk-chart-lit-star); }
+.compact-tool-chart .compact-tool-lit-star-core { fill: var(--nk-chart-lit-core); }
+.compact-tool-chart .compact-tool-lit-star-spark { fill: var(--nk-chart-lit); }
+
+/* ── 一颗：外面一层管位置（translate），里面一层管晃（绕着系在线上的那个结转） ── */
+.compact-tool-hangers {
+  position: absolute;
+  z-index: 5;
+}
+
+.compact-tool-hangers-origin {
+  position: absolute;
+  width: 0;
+  height: 0;
+}
+
+.compact-tool-hanger {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 42px;
+  height: 42px;
+}
+
+.compact-tool-hanger-tail {
+  width: 28px;
+  height: 28px;
+}
+
+.compact-tool-hanger[data-flying] { z-index: 3; }
+
+.compact-tool-hanger-swing {
   position: absolute;
   inset: 0;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 4px;
+  transform-origin: 50% calc(var(--hang-arm, 16px) * -1);
+}
+
+/* 吊线和小环（晴窗）。星辉的细线画在星图里，不跟着圆钮走 */
+.compact-tool-hanger-cord {
+  display: var(--nk-hang-yarn, block);
+  position: absolute;
+  left: 50%;
+  bottom: 100%;
+  width: 6px;
+  height: var(--hang-cord, 16px);
+  margin-left: -3px;
+  transition: opacity var(--nk-t-fast) ease;
+}
+
+.compact-tool-hanger-cord::before {
+  content: "";
+  position: absolute;
+  left: 2.3px;
+  top: 0;
+  bottom: 2px;
+  width: 1.4px;
+  border-radius: 1px;
+  background: var(--nk-yarn-cord);
+}
+
+.compact-tool-hanger-cord::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  bottom: -1.4px;
+  width: 6px;
+  height: 6px;
   box-sizing: border-box;
+  border: 1.2px solid var(--nk-yarn-ring);
+  border-radius: 50%;
+  background: var(--nk-surface-solid);
+}
+
+.compact-tool-hanger:is(.is-dragging, [data-flying]) .compact-tool-hanger-cord { opacity: 0; }
+
+/* 圆钮：脸是她身边圆钮的那一种（neko-avatar-menu.css 的 .nk-orb），聊天窗自己按样式库变量配一份 */
+.compact-tool-hang .compact-tool-orb {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
   width: 100%;
   height: 100%;
   margin: 0;
-  padding: 5px 3px 0;
+  padding: 0;
   border: 0;
-  border-radius: var(--nk-r-row);
-  background: transparent;
+  border-radius: 50%;
+  outline: none;
+  background: none;
   box-shadow: none;
   color: var(--nk-icon);
   opacity: 1;
   cursor: pointer;
-  transition: background-color var(--nk-t-fast) var(--compact-ease), color var(--nk-t-fast) var(--compact-ease), transform var(--nk-t-fast) var(--compact-ease), box-shadow var(--nk-t-fast) var(--compact-ease);
+  -webkit-tap-highlight-color: transparent;
+  touch-action: manipulation;
+  transition: scale var(--nk-t-fast) var(--nk-ease), color var(--nk-t-base) ease;
 }
 
-.compact-chat-surface-frame .compact-input-tool-drawer .compact-input-tool-cell::before,
-.compact-chat-surface-frame .compact-input-tool-drawer .compact-input-tool-cell::after {
-  content: none;
+.compact-tool-orb-face {
+  position: absolute;
+  inset: 0;
+  box-sizing: border-box;
+  border: 1px solid var(--compact-orb-edge);
+  border-radius: 50%;
+  background: linear-gradient(180deg, var(--nk-sky-a) 30%, color-mix(in srgb, var(--nk-sky-b) 35%, var(--nk-sky-a)) 100%);
+  box-shadow: var(--nk-shadow-1);
+  pointer-events: none;
+  transition: border-color var(--nk-t-base) ease, box-shadow var(--nk-t-slow) var(--nk-ease), filter var(--nk-t-base) ease;
 }
 
-.compact-input-tool-icon {
+/* 点亮的那一层盖在上面（两道渐变之间没法直接过渡，所以另画一层），往外多画 1px 把细边也盖住；再上面一层是星辉的柔光 */
+.compact-tool-orb-face::before {
+  content: "";
+  position: absolute;
+  inset: -1px;
+  border-radius: 50%;
+  background: var(--nk-lit);
+  opacity: 0;
+  transition: opacity var(--nk-t-lit, var(--nk-t-slow)) var(--nk-ease);
+}
+
+.compact-tool-orb-face::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: 50%;
+  box-shadow: var(--nk-lit-glow);
+  opacity: 0;
+  transition: opacity var(--nk-t-slow) var(--nk-ease);
+}
+
+/* dark-mode.css 给所有 *-icon 和按钮里的图压了一层 brightness，这里的图标颜色已经跟着主题走，不再压（多一层类名压过它） */
+.compact-chat-surface-shell > .compact-tool-hang .compact-tool-orb-art {
+  position: relative;
+  grid-area: 1 / 1;
   width: 22px;
   height: 22px;
-  flex: none;
   fill: none;
   stroke: currentColor;
   stroke-width: 1.5;
   stroke-linecap: round;
   stroke-linejoin: round;
+  filter: none;
+  pointer-events: none;
 }
 
-.compact-input-tool-label {
+/* 自己做的道具：它那张图收进圆钮正中一小块，像贴在玻璃后面。方形的照片带圆角，透明底的贴图原样 */
+.compact-chat-surface-shell > .compact-tool-hang .compact-tool-photo {
+  display: grid;
+  grid-template: minmax(0, 1fr) / minmax(0, 1fr);
+  place-items: center;
+  width: 27px;
+  height: 27px;
+}
+
+.compact-chat-surface-shell > .compact-tool-hang .compact-tool-photo > img {
   display: block;
+  width: auto;
+  height: auto;
   max-width: 100%;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  font: var(--nk-type-note);
-  letter-spacing: var(--nk-type-note-track);
-  color: var(--nk-ink-2);
-  transition: color var(--nk-t-fast) var(--compact-ease);
+  max-height: 100%;
+  border-radius: 8px;
+  filter: drop-shadow(0 1px 1.5px color-mix(in srgb, var(--nk-ink-ice, var(--nk-ink)) 28%, transparent));
+  user-select: none;
 }
 
-.compact-chat-surface-frame .compact-input-tool-drawer .compact-input-tool-cell:hover:not(:disabled) {
-  background-color: var(--nk-primary-soft);
+/* 悬停：亮一点、边深一档，不位移；星辉边缘亮起一圈金线（--nk-hover-ring，晴窗里是空的） */
+.compact-tool-hang .compact-tool-orb:hover:not(:disabled) {
+  background: none;
+  color: var(--nk-hang-hover-ink);
+}
+
+.compact-tool-orb:hover:not(:disabled) .compact-tool-orb-face {
+  border-color: var(--nk-line-strong);
+  box-shadow: var(--nk-hover-ring), var(--nk-shadow-1);
+  filter: var(--nk-hover);
+}
+
+.compact-tool-orb:focus-visible .compact-tool-orb-face {
+  outline: 2px solid var(--nk-primary-ink-base);
+  outline-offset: 3px;
+}
+
+.compact-tool-hang .compact-tool-orb:active:not(:disabled) { scale: var(--nk-press, .97); }
+.compact-tool-orb:active:not(:disabled) .compact-tool-orb-face { filter: brightness(.97); transition-duration: var(--nk-t-fast); }
+.compact-tool-hang .compact-tool-orb:disabled { cursor: default; }
+.compact-tool-orb:disabled .compact-tool-orb-art { opacity: .55; }
+
+/* 开关型开着（翻译、灵感）：「保持」，底上染一点主色、主色的细边和图标 */
+.compact-tool-hang .compact-tool-orb.is-active:not(.composer-emoji-btn),
+.compact-tool-hang .compact-tool-orb.is-active:not(.composer-emoji-btn):hover {
+  background: none;
   color: var(--nk-primary-ink-base);
 }
 
-.compact-chat-surface-frame .compact-input-tool-drawer .compact-input-tool-cell:hover:not(:disabled) .compact-input-tool-label {
-  color: var(--nk-ink);
+.compact-tool-orb.is-active:not(.composer-emoji-btn) .compact-tool-orb-face {
+  border-color: var(--nk-primary);
+  background: color-mix(in srgb, var(--nk-primary) 16%, var(--nk-sky-a));
 }
 
-.compact-chat-surface-frame .compact-input-tool-drawer .compact-input-tool-cell:active:not(:disabled) {
-  transform: scale(var(--nk-press, .96));
+/* 拿在手上（道具）：整颗点亮 */
+.compact-tool-hang .is-held-prop .compact-tool-orb,
+.compact-tool-hang .is-held-prop .compact-tool-orb:hover:not(:disabled) {
+  background: none;
+  color: var(--nk-on-lit);
 }
 
-.compact-chat-surface-frame .compact-input-tool-drawer .compact-input-tool-cell:focus-visible {
+.is-held-prop .compact-tool-orb .compact-tool-orb-face { border-color: transparent; box-shadow: var(--nk-lit-shadow); }
+.is-held-prop .compact-tool-orb:hover:not(:disabled) .compact-tool-orb-face { border-color: transparent; box-shadow: var(--nk-hover-ring), var(--nk-lit-shadow); }
+.is-held-prop .compact-tool-orb-face::before,
+.is-held-prop .compact-tool-orb-face::after { opacity: 1; }
+
+/* 亲手点亮的那一刻（总纲 3.1）：晴窗从中心漫开（nk-bloom）；星辉一下就亮、过曝一下、一圈金光散开再收、三颗小光点散出去 */
+.is-held-prop .compact-tool-orb.is-just-lit .compact-tool-orb-face::before {
+  --hang-spark-at: calc(22px + var(--nk-spark) * var(--nk-spark-reach, 0px));
+  --hang-spark-ink: color-mix(in srgb, var(--nk-star, var(--nk-primary)) calc(min(1, var(--nk-spark) * 8) * (1 - var(--nk-spark)) * 100%), transparent);
+  box-shadow:
+    0 0 0 calc((1 - var(--nk-flare)) * var(--nk-flare-ring, 0px)) color-mix(in srgb, var(--nk-lit-a, var(--nk-primary)) calc(var(--nk-flare) * var(--nk-flare-ring-a, 0) * 100%), transparent),
+    calc(var(--hang-spark-at) * -.77) calc(var(--hang-spark-at) * -.64) 0 -20px var(--hang-spark-ink),
+    calc(var(--hang-spark-at) * .86) calc(var(--hang-spark-at) * -.5) 0 -20.5px var(--hang-spark-ink),
+    calc(var(--hang-spark-at) * .2) calc(var(--hang-spark-at) * .98) 0 -21px var(--hang-spark-ink);
+  filter: brightness(calc(1 + var(--nk-flare) * var(--nk-flare-gain, 0)));
+  animation-name: var(--nk-disc-fx, nk-bloom), var(--nk-spark-fx, none);
+  animation-duration: var(--nk-t-fx, 520ms), var(--nk-t-glow, 900ms);
+  animation-timing-function: var(--nk-ease-fx, ease), cubic-bezier(.1, .7, .3, 1);
+  animation-fill-mode: both;
+}
+
+/* 晴窗：亮着的那颗角上一颗粉星（圆钮亮起的通用记号）。星辉亮的是头顶那颗星，这里不出 */
+.compact-tool-orb-corner {
+  display: var(--nk-hang-yarn, block);
+  position: absolute;
+  left: 30px;
+  top: -1px;
+  z-index: 2;
+  opacity: 0;
+  transition: opacity var(--nk-t-fast) ease;
+}
+
+.compact-tool-orb-corner path { fill: var(--nk-yarn-pin); }
+.is-held-prop .compact-tool-orb-corner { opacity: 1; }
+.is-held-prop .compact-tool-orb.is-just-lit ~ .compact-tool-orb-corner { animation: var(--nk-star-fx, nk-twinkle) var(--nk-t-glow) var(--nk-ease) backwards; }
+
+/* 末尾的小加号：虚线圈，比别的小一号。整理时变成「完成」的勾 */
+.compact-tool-hang .compact-tool-arrange,
+.compact-tool-hang .compact-tool-arrange:hover:not(:disabled) {
+  color: var(--nk-hang-plus-ink);
+}
+
+.compact-tool-arrange .compact-tool-orb-face,
+.compact-tool-arrange:hover:not(:disabled) .compact-tool-orb-face {
+  border: 1.2px dashed var(--nk-hang-plus-edge);
+  background: var(--nk-hang-plus-bg);
+  box-shadow: none;
+}
+
+.compact-tool-arrange:hover:not(:disabled) .compact-tool-orb-face { box-shadow: var(--nk-hover-ring); }
+
+.compact-chat-surface-shell > .compact-tool-hang .compact-tool-arrange .compact-tool-orb-art {
+  width: 14px;
+  height: 14px;
+  transition: opacity var(--nk-t-base) var(--nk-ease), scale var(--nk-t-base) var(--nk-ease), rotate var(--nk-t-base) var(--nk-ease);
+}
+
+.compact-chat-surface-shell > .compact-tool-hang .compact-tool-arrange .compact-tool-arrange-check { opacity: 0; scale: .5; stroke-width: 2; }
+.compact-chat-surface-shell > .compact-tool-hang .compact-tool-arrange[aria-expanded="true"] .compact-tool-arrange-check { opacity: 1; scale: 1; }
+.compact-tool-hang .compact-tool-arrange[aria-expanded="true"] .compact-tool-arrange-plus { opacity: 0; rotate: 90deg; }
+.compact-tool-hang .compact-tool-arrange[aria-expanded="true"] .compact-tool-orb-face { border-style: solid; }
+
+/* 条太窄、放不下的：加号旁一个小数字 */
+.compact-tool-stowed-count {
+  position: absolute;
+  left: 100%;
+  top: -9px;
+  box-sizing: border-box;
+  min-width: 18px;
+  height: 18px;
+  margin-left: -5px;
+  padding: 0 4px;
+  border: 1px solid var(--nk-line-strong);
+  border-radius: var(--nk-r-pill);
+  background: var(--nk-surface-solid);
+  color: var(--nk-ink-2);
+  font: var(--nk-type-note);
+  line-height: 16px;
+  text-align: center;
+  white-space: nowrap;
+  opacity: 0;
+  scale: .4;
+  transition: opacity var(--nk-t-base) var(--nk-ease), scale var(--nk-t-base) var(--nk-ease);
+}
+
+.compact-tool-stowed-count.is-on { opacity: 1; scale: 1; }
+
+/* 名字牌：在圆钮正下方；两排时上排的贴在自己的下沿上 */
+.compact-tool-tag {
+  position: absolute;
+  z-index: 7;
+  box-sizing: border-box;
+  max-width: 168px;
+  padding: 2px 9px 3px;
+  overflow: hidden;
+  border-radius: var(--nk-r-pill);
+  background: var(--nk-hang-tag-bg);
+  box-shadow: var(--nk-shadow-1);
+  color: var(--nk-hang-tag-ink);
+  font: var(--nk-type-note);
+  letter-spacing: var(--nk-type-note-track);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  translate: -50% 0;
+  pointer-events: none;
+  animation: compact-tool-fade-in var(--nk-t-fast) ease both;
+}
+
+.compact-tool-tag[data-rim] { padding: 0 8px 1px; line-height: 18px; }
+
+/* ── 展开、收起 ──
+   晴窗（漫）：球转一圈把线放出来，线头沿着线走过去，圆钮一颗颗落下来，晃两下停住（总纲 3.7 名单里的一处）。
+   收起是反过来：球往回转、把线卷进去，挂在线上的被带着往球那头走。
+   星辉（点）：线一段段画过去，星一颗颗点着（亮一下，再收成空心），圆钮晚一拍在星底下安静地显出来，不位移。 */
+.compact-tool-hang[data-hang-phase="opening"] .compact-tool-hanger-swing {
+  animation: var(--nk-hang-in, compact-tool-drop) var(--nk-t-hang-in, 1300ms) both;
+  animation-delay: calc(var(--hang-i, 0) * var(--nk-hang-step, 75ms) + var(--nk-hang-wait, 220ms));
+}
+
+.compact-tool-hang[data-hang-phase="opening"] .compact-tool-yarn-reel { animation: compact-tool-reel-out 760ms var(--nk-ease) 40ms both; }
+.compact-tool-hang[data-hang-phase="opening"] .compact-tool-yarn-pin { transform-box: fill-box; transform-origin: center; animation: compact-tool-pin-in 300ms var(--nk-ease) 130ms both; }
+.compact-tool-hang[data-hang-phase="opening"] .compact-tool-yarn-pin[data-end="far"] { animation-delay: 560ms; }
+.compact-tool-hang[data-hang-phase="opening"] .compact-tool-chart-line.is-drawn { stroke-dasharray: 1 1; animation: compact-tool-line-in 170ms ease-out both; animation-delay: calc(var(--hang-k, 0) * 60ms); }
+.compact-tool-hang[data-hang-phase="opening"] .compact-tool-chart-line:not(.is-drawn) { animation: compact-tool-fade-in 220ms ease both; animation-delay: calc(var(--hang-k, 0) * 60ms + 100ms); }
+.compact-tool-hang[data-hang-phase="opening"] .compact-tool-chart-star { transform-box: fill-box; transform-origin: center; animation: compact-tool-star-in 520ms var(--nk-ease) both; animation-delay: calc(var(--hang-k, 0) * 60ms + 50ms); }
+.compact-tool-hang[data-hang-phase="opening"] .compact-tool-chart-dust { animation: compact-tool-fade-in 700ms ease 380ms both; }
+.compact-tool-hang[data-hang-phase="opening"] .compact-tool-lit-star { animation: compact-tool-fade-in 220ms ease 300ms both; }
+
+.compact-tool-hang[data-hang-phase="closing"] .compact-tool-hanger-swing {
+  animation: var(--nk-hang-out, compact-tool-tow) var(--nk-t-hang-out, 210ms) cubic-bezier(.4, 0, .8, .6) both;
+  animation-delay: calc((var(--hang-cols, 6) - var(--hang-i, 0)) * var(--nk-hang-out-step, 26ms));
+}
+
+.compact-tool-hang[data-hang-phase="closing"] .compact-tool-yarn-reel { animation: compact-tool-reel-in 460ms cubic-bezier(.45, .05, .65, .75) 100ms both; }
+.compact-tool-hang[data-hang-phase="closing"] .compact-tool-yarn-pin { animation: compact-tool-fade-out 140ms ease 400ms both; }
+.compact-tool-hang[data-hang-phase="closing"] .compact-tool-yarn-pin[data-end="far"] { animation-delay: 80ms; }
+.compact-tool-hang[data-hang-phase="closing"] .compact-tool-chart { animation: compact-tool-fade-out 180ms ease 60ms both; }
+
+/* 球转一圈用单独的 rotate 属性：收放、悬停、按住都写在球身的 transform 上（compactYarnFold.ts），互不覆盖。
+   整条正在收成小球、从小球放出来时球自己在转，这里不再转 */
+.compact-chat-surface-shell:not([data-compact-yarn-rolling]):has(> .compact-tool-hang[data-hang-phase="opening"]) .compact-chat-minimize-ball-icon { animation: var(--nk-hang-ball-out, none) 800ms var(--nk-ease); }
+.compact-chat-surface-shell:not([data-compact-yarn-rolling]):has(> .compact-tool-hang[data-hang-phase="closing"]) .compact-chat-minimize-ball-icon { animation: var(--nk-hang-ball-in, none) 560ms cubic-bezier(.4, 0, .5, 1) 60ms; }
+
+/* 开着的时候被碰到：晴窗轻晃一次，星辉头顶的星闪一下 */
+.compact-tool-hanger[data-nudged] .compact-tool-hanger-swing { animation: var(--nk-hang-nudge, none) 900ms ease-in-out; }
+.compact-tool-chart-star[data-nudged] { transform-box: fill-box; transform-origin: center; animation: compact-tool-star-hover 460ms var(--nk-ease); }
+.compact-tool-lit-star.is-just-lit .compact-tool-lit-star-body { transform-origin: var(--hang-ox) var(--hang-oy); animation: compact-tool-star-burst var(--nk-t-glow, 800ms) var(--nk-ease) both; }
+.compact-tool-lit-star.is-just-lit .compact-tool-lit-star-spark { animation: compact-tool-star-spark 700ms cubic-bezier(.1, .7, .3, 1) both; }
+.compact-tool-lit-star.is-just-lit .compact-tool-lit-star-glow { animation: compact-tool-fade-in 300ms ease both; }
+
+/* 摆法变了：新的先显出来、旧的后退下去，中间不留空 */
+.compact-tool-art-layer.is-entering > .compact-tool-art { animation: compact-tool-layer-in calc(var(--nk-t-base) * 1.4) linear both; }
+.compact-tool-art-layer.is-leaving > .compact-tool-art { animation: compact-tool-layer-out calc(var(--nk-t-base) * 1.4) linear both; }
+
+@keyframes compact-tool-fade-in { from { opacity: 0; } }
+@keyframes compact-tool-fade-out { to { opacity: 0; } }
+@keyframes compact-tool-layer-in { 0% { opacity: 0; } 55% { opacity: 1; } }
+@keyframes compact-tool-layer-out { 0%, 45% { opacity: 1; } 100% { opacity: 0; } }
+@keyframes compact-tool-reel-out { from { stroke-dashoffset: 1.03; } to { stroke-dashoffset: 0; } }
+@keyframes compact-tool-reel-in { from { stroke-dashoffset: 0; } to { stroke-dashoffset: 1.03; } }
+@keyframes compact-tool-ball-out { to { rotate: 1turn; } }
+@keyframes compact-tool-ball-in { to { rotate: -1turn; } }
+@keyframes compact-tool-pin-in { from { opacity: 0; scale: .3; } }
+@keyframes compact-tool-drop {
+  0% { opacity: 0; transform: translateY(-18px) rotate(calc(var(--hang-dir, 1) * var(--hang-swing, 1) * 7deg)); animation-timing-function: cubic-bezier(.3, 0, .35, 1); }
+  24% { opacity: 1; transform: translateY(0) rotate(calc(var(--hang-dir, 1) * var(--hang-swing, 1) * -4deg)); animation-timing-function: ease-in-out; }
+  50% { transform: translateY(0) rotate(calc(var(--hang-dir, 1) * var(--hang-swing, 1) * 2.2deg)); animation-timing-function: ease-in-out; }
+  75% { transform: translateY(0) rotate(calc(var(--hang-dir, 1) * var(--hang-swing, 1) * -1deg)); animation-timing-function: ease-in-out; }
+  100% { opacity: 1; transform: translateY(0) rotate(0deg); }
+}
+@keyframes compact-tool-nudge {
+  30% { transform: rotate(calc(var(--hang-dir, 1) * var(--hang-swing, 1) * 3deg)); }
+  64% { transform: rotate(calc(var(--hang-dir, 1) * var(--hang-swing, 1) * -1.4deg)); }
+}
+@keyframes compact-tool-tow { to { opacity: 0; transform: translateX(-22px) rotate(-7deg); } }
+@keyframes compact-tool-line-in { 0% { opacity: 0; stroke-dashoffset: 1; } 12% { opacity: 1; } 100% { stroke-dashoffset: 0; } }
+@keyframes compact-tool-star-in {
+  0% { opacity: 0; scale: 2; fill: var(--nk-chart-lit-core); stroke: var(--nk-chart-lit-core); }
+  22% { opacity: 1; fill: var(--nk-chart-lit-core); stroke: var(--nk-chart-lit-core); }
+  45% { fill: var(--nk-chart-lit); stroke: var(--nk-chart-lit-star); }
+  100% { scale: 1; }
+}
+@keyframes compact-tool-star-hover { 45% { scale: 1.4; } 100% { rotate: 90deg; } }
+@keyframes compact-tool-star-burst { 0% { opacity: 0; scale: .3; } 14% { opacity: 1; scale: 1.5; } 100% { scale: 1; } }
+@keyframes compact-tool-star-spark { 0% { opacity: 0; translate: var(--hang-dx) var(--hang-dy); } 25% { opacity: 1; } 100% { translate: 0 0; } }
+
+/* ── 整理 ── */
+/* 文字那一行：她的话、打着的字让开，换成一句提示和个数 */
+.compact-tool-edit-hint {
+  position: absolute;
+  left: var(--compact-text-l);
+  right: 58px;
+  bottom: calc(var(--compact-down) - var(--nk-stroke));
+  z-index: 4;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--nk-s-3);
+  height: var(--compact-row);
+  overflow: hidden;
+  color: var(--nk-ink-2);
+  font: var(--nk-type-hint);
+  letter-spacing: var(--nk-type-hint-track);
+  white-space: nowrap;
+  animation: compact-tool-fade-in var(--nk-t-base) var(--compact-ease) both;
+}
+
+/* 条窄了提示让位，个数留着 */
+.compact-tool-edit-hint-text {
+  flex: 1 1 0;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.compact-tool-edit-hint-count {
+  flex: none;
+  font: var(--nk-type-value);
+}
+
+.compact-chat-surface-shell[data-compact-tool-editing="true"] .compact-chat-speech,
+.compact-chat-surface-shell[data-compact-tool-editing="true"] > .compact-chat-surface-frame :is(.composer-input, .compact-chat-capsule-button, .audio-message-composer, .compact-input-tool-plus[data-out]) {
+  opacity: 0;
+  pointer-events: none !important;
+}
+
+/* 整颗圆钮点一下就是拿掉。角上的小减号只给鼠标停着、焦点在的那一颗，摆满时不会一片小白点。只剩一颗时不出 */
+.compact-tool-hang .compact-tool-orb-minus {
+  position: absolute;
+  left: 28.5px;
+  top: -2.5px;
+  z-index: 3;
+  display: grid;
+  place-items: center;
+  box-sizing: border-box;
+  width: 16px;
+  height: 16px;
+  border: 1px solid var(--nk-line-strong);
+  border-radius: 50%;
+  background: var(--nk-surface-solid);
+  color: var(--nk-ink-2);
+  cursor: pointer;
+  opacity: 0;
+  scale: .4;
+  transition: opacity var(--nk-t-fast) var(--nk-ease), scale var(--nk-t-fast) var(--nk-ease), background-color var(--nk-t-fast) var(--nk-ease), color var(--nk-t-fast) var(--nk-ease), border-color var(--nk-t-fast) var(--nk-ease);
+}
+
+/* 好点一些 */
+.compact-tool-orb-minus::before { content: ""; position: absolute; inset: -5px; border-radius: 50%; }
+.compact-chat-surface-shell > .compact-tool-hang .compact-tool-orb-minus > svg { width: 10px; height: 10px; stroke-width: 2.4; filter: none; }
+
+.compact-tool-hang[data-hang-phase="open"] .compact-tool-hangers .compact-tool-hanger:is(:hover, :has(.compact-tool-orb:focus-visible)):not(.is-dragging) .compact-tool-orb-minus {
+  opacity: 1;
+  scale: 1;
+  pointer-events: auto !important;
+}
+
+.compact-tool-hang .compact-tool-orb-minus:hover { border-color: var(--nk-danger); background: var(--nk-danger-soft); color: var(--nk-danger); }
+
+/* 整理时能拖。拖着的那一颗抬起来一点；拖出去了变淡，松手回原位 */
+.compact-tool-hang[data-hang-editing="true"] .compact-tool-hanger:not(.compact-tool-hanger-tail) .compact-tool-orb { cursor: grab; touch-action: none; }
+.compact-tool-hanger.is-dragging { z-index: 4; }
+.compact-tool-hang .compact-tool-hanger.is-dragging .compact-tool-orb { scale: 1.06; cursor: grabbing; }
+.compact-tool-hanger.is-dragging .compact-tool-orb-face { box-shadow: var(--nk-shadow-1), var(--nk-shadow-2); }
+.compact-tool-hanger.is-out { opacity: .6; }
+
+.compact-tool-ghosts { position: absolute; left: 0; top: 0; z-index: 9; width: 0; height: 0; }
+.compact-tool-hang .compact-tool-ghost { inset: auto; width: 42px; height: 42px; pointer-events: none !important; }
+
+/* 候选面板和提示条：一列，贴着最上面那一样东西，右边和条的右边对齐（首页上不盖住她身边那列圆钮） */
+.compact-tool-float {
+  position: absolute;
+  right: calc(var(--hang-float-right) - var(--hang-float-shift, 0px));
+  bottom: var(--hang-float-above);
+  z-index: 8;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: var(--nk-s-2);
+  /* 和条一样宽、最多 360：首页上她身边那列圆钮在条的左端上方，再宽就压住了。条很窄时留够放三四格的宽度 */
+  width: clamp(248px, calc(var(--hang-float-right) * -1), 360px);
+  max-width: var(--hang-float-max-w, 360px);
+}
+
+.compact-tool-float[data-side="below"] {
+  top: var(--hang-float-below);
+  bottom: auto;
+  flex-direction: column-reverse;
+}
+
+.compact-tool-hint {
+  box-sizing: border-box;
+  max-width: min(350px, 100%);
+  white-space: nowrap;
+  animation: nk-rise var(--nk-t-base) var(--nk-ease) both;
+}
+
+.compact-tool-hint-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+
+.compact-tool-tray {
+  --nk-rise-shift: 8px;
+  display: flex;
+  flex-direction: column;
+  box-sizing: border-box;
+  width: 100%;
+  /* 上面留着提示条的位置：矮窗口里面板顶满时，提示条不会被挤出屏幕，面板也不会因为它忽然变矮 */
+  /* 三排半：自己做的道具再多，面板也不往上盖到她的脸；露着半排，看得出下面还有 */
+  max-height: min(300px, calc(var(--hang-float-room, 352px) - 52px));
+  padding: var(--nk-s-3) var(--nk-s-3) 0;
+  border: var(--nk-stroke) solid var(--nk-line-strong);
+  border-radius: var(--nk-r-card);
+  box-shadow: var(--nk-shadow-1), var(--nk-shadow-2);
+  animation-name: nk-rise, var(--nk-rise-extra, none);
+  animation-duration: var(--nk-t-base), var(--nk-t-slow);
+  animation-timing-function: var(--nk-ease);
+  animation-fill-mode: both;
+}
+
+.compact-tool-float[data-side="below"] .compact-tool-tray { animation-name: nk-dropdown-in, var(--nk-rise-extra, none); }
+.compact-tool-tray.is-leaving { opacity: 0; transition: opacity var(--nk-t-fast) ease; animation: none; }
+
+.compact-tool-tray-head {
+  display: flex;
+  flex: none;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--nk-s-1) var(--nk-s-4);
+  padding: 0 0 2px var(--nk-s-1);
+}
+
+.compact-tool-tray-title {
+  color: var(--nk-ink-2);
+  font: var(--nk-type-group);
+  letter-spacing: var(--nk-type-group-track);
+  white-space: nowrap;
+}
+
+/* 自己做的道具最多 64 个：格子在里面滚，上下沿渐隐（留出的内边距正好是渐隐的那一段，不滚时看不出来） */
+.compact-tool-tray-scroll {
+  min-height: 0;
+  padding: 6px 0 14px;
+  -webkit-mask: linear-gradient(180deg, transparent, #000 8px, #000 calc(100% - 18px), transparent);
+  mask: linear-gradient(180deg, transparent, #000 8px, #000 calc(100% - 18px), transparent);
+  overflow: hidden auto;
+  overscroll-behavior: contain;
+  scrollbar-width: none;
+}
+
+.compact-tool-tray-note { padding: 0 var(--nk-s-1) var(--nk-s-1); color: var(--nk-hang-label-ink, var(--nk-ink-ice)); font: var(--nk-type-note); letter-spacing: var(--nk-type-note-track); }
+.compact-tool-tray-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(54px, 1fr)); gap: 2px; }
+.compact-tool-tray-grid + .compact-tool-tray-grid { margin-top: var(--nk-s-2); padding-top: var(--nk-s-2); border-top: 1px solid var(--nk-line); }
+
+.compact-tool-tray-cell {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 5px;
+  box-sizing: border-box;
+  min-width: 0;
+  margin: 0;
+  padding: 6px 2px 5px;
+  border: 0;
+  border-radius: var(--nk-r-row);
+  background: transparent;
+  color: var(--nk-icon);
+  cursor: pointer;
+  transition: background-color var(--nk-t-fast) var(--nk-ease), transform var(--nk-t-fast) var(--nk-ease), opacity var(--nk-t-fast) ease;
+}
+
+.compact-tool-tray-orb { position: relative; display: grid; flex: none; place-items: center; width: 36px; height: 36px; }
+.compact-chat-surface-shell > .compact-tool-hang .compact-tool-tray-orb .compact-tool-orb-art { width: 20px; height: 20px; }
+.compact-chat-surface-shell > .compact-tool-hang .compact-tool-tray-orb .compact-tool-photo { width: 23px; height: 23px; }
+
+.compact-tool-tray-label {
+  max-width: 100%;
+  overflow: hidden;
+  color: var(--nk-hang-label-ink, var(--nk-ink-ice));
+  font: var(--nk-type-note);
+  letter-spacing: var(--nk-type-note-track);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.compact-tool-tray-cell:hover { background-color: var(--nk-primary-soft); }
+.compact-tool-tray-cell:hover .compact-tool-tray-label { color: var(--nk-ink-ice); }
+.compact-tool-tray-cell:active { transform: scale(var(--nk-press, .97)); }
+.compact-tool-tray-cell:focus-visible { outline: 2px solid var(--nk-primary-ink-base); outline-offset: -2px; }
+.compact-tool-tray-cell.is-full { opacity: .5; }
+.compact-tool-tray-cell[data-incoming] { opacity: 0; }
+
+/* ── 通用小面板：一起玩、一起看（及后续表情包） ── */
+.compact-tool-pop-wrap {
+  position: absolute;
+  left: 0;
+  top: 0;
+  z-index: 9;
+  max-width: var(--hang-pop-max-w, 340px);
+}
+
+.compact-tool-pop {
+  --nk-rise-shift: 8px;
+  box-sizing: border-box;
+  max-width: var(--hang-pop-max-w, 340px);
+  padding: var(--nk-s-3);
+  border: var(--nk-stroke) solid var(--nk-line-strong);
+  border-radius: var(--nk-r-card);
+  box-shadow: var(--nk-shadow-1), var(--nk-shadow-2);
+  animation-name: nk-rise, var(--nk-rise-extra, none);
+  animation-duration: var(--nk-t-base), var(--nk-t-slow);
+  animation-timing-function: var(--nk-ease);
+  animation-fill-mode: both;
+}
+
+.compact-tool-pop-wrap[data-side="below"] .compact-tool-pop {
+  animation-name: nk-dropdown-in, var(--nk-rise-extra, none);
+}
+
+.compact-tool-pop.is-leaving {
+  opacity: 0;
+  transition: opacity var(--nk-t-fast) ease;
+  animation: none;
+}
+
+.compact-tool-pop-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--nk-s-2);
+  padding: 2px var(--nk-s-1) var(--nk-s-2);
+}
+
+.compact-tool-pop-title {
+  color: var(--nk-ink-2);
+  font: var(--nk-type-group);
+  letter-spacing: var(--nk-type-group-track);
+  white-space: nowrap;
+}
+
+.compact-tool-pop-open-scene {
+  min-height: 28px;
+  height: 28px;
+  padding: 0 12px;
+  font: var(--nk-type-note);
+  letter-spacing: var(--nk-type-note-track);
+}
+
+.compact-tool-pop-cells {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(64px, 76px));
+  gap: 2px;
+}
+
+@media (max-width: 356px) {
+  .compact-tool-pop-cells {
+    grid-template-columns: repeat(2, minmax(64px, 1fr));
+  }
+}
+
+.compact-tool-pop-cell {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  box-sizing: border-box;
+  min-width: 0;
+  min-height: 58px;
+  margin: 0;
+  padding: 7px 4px 6px;
+  border: 0;
+  border-radius: var(--nk-r-row);
+  background: transparent;
+  color: var(--nk-icon);
+  cursor: pointer;
+  transition:
+    background-color var(--nk-t-fast) var(--nk-ease),
+    color var(--nk-t-fast) var(--nk-ease),
+    transform var(--nk-t-fast) var(--nk-ease);
+}
+
+.compact-tool-pop-cell-icon {
+  flex: none;
+  width: 22px;
+  height: 22px;
+}
+
+.compact-tool-pop-cell-label {
+  max-width: 100%;
+  overflow: hidden;
+  color: var(--nk-hang-label-ink, var(--nk-ink-ice));
+  font: var(--nk-type-note);
+  letter-spacing: var(--nk-type-note-track);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.compact-tool-pop-cell:hover {
+  background-color: var(--nk-primary-soft);
+  color: var(--nk-hang-hover-ink, var(--nk-primary-ink-base));
+}
+
+.compact-tool-pop-cell:hover .compact-tool-pop-cell-label {
+  color: var(--nk-ink-ice);
+}
+
+.compact-tool-pop-cell:active {
+  transform: scale(var(--nk-press, .97));
+}
+
+.compact-tool-pop-cell:focus-visible {
   outline: 2px solid var(--nk-primary-ink-base);
   outline-offset: -2px;
 }
 
-.compact-chat-surface-frame .compact-input-tool-drawer .compact-input-tool-cell:disabled {
-  cursor: default;
-  opacity: .55;
+/* 「一起看」小面板：窄条和宽条都自适应 */
+.compact-tool-pop--watch {
+  width: min(304px, var(--hang-pop-max-w, 304px));
 }
 
-/* 开关型开着：「保持」（底上染一点主色、主色细边、主色图标），不整颗点亮 */
-.compact-chat-surface-frame .compact-input-tool-drawer .compact-input-tool-cell[aria-pressed="true"] {
-  background-color: var(--compact-held-bg);
-  box-shadow: inset 0 0 0 var(--nk-stroke) var(--compact-held-edge);
-  color: var(--compact-held-ink);
-}
-
-.compact-chat-surface-frame .compact-input-tool-drawer .compact-input-tool-cell[aria-pressed="true"] .compact-input-tool-label {
-  color: var(--nk-ink);
-}
-
-.compact-chat-surface-frame .compact-input-tool-drawer .compact-input-tool-cell[aria-pressed="true"]:hover:not(:disabled) {
-  filter: var(--nk-hover);
-}
-
-/* 道具选着时，道具那一格角上的小叉：取消道具 */
-.compact-input-tool-drawer .composer-tool-clear-btn {
-  position: absolute;
-  top: 1px;
-  right: calc(50% - 22px);
-  z-index: 1;
-  width: 16px;
-  height: 16px;
-}
-
-/* 道具那一排：左边一个返回的小箭头，道具按宽度折行 */
-.compact-input-tool-drawer-back {
-  position: absolute;
-  left: 10px;
-  top: calc((100% - 36px) / 2);
-  display: grid;
-  place-items: center;
-  width: 36px;
-  height: 36px;
-  padding: 0;
-  border: 0;
-  border-radius: 50%;
-  background: transparent;
-  color: var(--nk-icon);
-  cursor: pointer;
-  transition: background-color var(--nk-t-fast) var(--compact-ease), color var(--nk-t-fast) var(--compact-ease);
-}
-
-.compact-input-tool-drawer-back .compact-input-tool-icon {
-  width: 20px;
-  height: 20px;
-}
-
-.compact-input-tool-drawer-back:hover:not(:disabled) {
-  background-color: var(--nk-primary-soft);
-  color: var(--nk-primary-ink-base);
-}
-
-.compact-input-tool-drawer-back:focus-visible {
-  outline: 2px solid var(--nk-primary-ink-base);
-  outline-offset: 1px;
-}
-
-.compact-input-tool-drawer .avatar-tool-quickbar {
-  position: absolute;
-  inset: 0 10px 0 50px;
-  display: block;
-  margin: 0;
-  padding: 0;
-  border: 0;
-  background: none;
-  box-shadow: none;
-  transform: none;
-}
-
-.compact-input-tool-drawer .avatar-tool-quickbar::before,
-.compact-input-tool-drawer .avatar-tool-quickbar::after {
-  content: none;
-}
-
-.compact-input-tool-drawer .avatar-tool-quickbar-scroll {
-  display: contents;
-}
-
-.compact-input-tool-drawer .avatar-tool-quickbar {
-  display: grid;
-  grid-template-columns: repeat(var(--compact-drawer-props-columns, 6), minmax(0, 1fr));
-  grid-auto-rows: 56px;
-  align-content: start;
-  padding-top: 2px;
-}
-
-.compact-input-tool-drawer .avatar-tool-quickbar .composer-icon-button,
-.compact-input-tool-drawer .avatar-tool-quickbar-edit {
-  position: relative;
+.compact-tool-pop-watch-form {
   display: flex;
   flex-direction: column;
-  align-items: center;
-  gap: 4px;
-  width: 100%;
-  height: 54px;
-  min-width: 0;
-  margin: 0;
-  padding: 5px 3px 0;
-  border: 0;
-  border-radius: var(--nk-r-row);
-  background: transparent;
-  box-shadow: none;
-  color: var(--nk-icon);
-  cursor: pointer;
-  transition: background-color var(--nk-t-fast) var(--compact-ease), transform var(--nk-t-fast) var(--compact-ease);
+  gap: var(--nk-s-3);
 }
 
-.compact-input-tool-drawer .avatar-tool-quickbar .composer-icon-button::before,
-.compact-input-tool-drawer .avatar-tool-quickbar .composer-icon-button::after,
-.compact-input-tool-drawer .avatar-tool-quickbar-edit::before,
-.compact-input-tool-drawer .avatar-tool-quickbar-edit::after {
-  content: none;
+.compact-tool-pop-field {
+  min-height: 40px;
+  padding: 0 12px;
+  gap: var(--nk-s-2);
 }
 
-.compact-input-tool-drawer .avatar-tool-quickbar .composer-icon-button:hover:not(:disabled),
-.compact-input-tool-drawer .avatar-tool-quickbar-edit:hover:not(:disabled) {
-  background-color: var(--nk-primary-soft);
-}
-
-.compact-input-tool-drawer .avatar-tool-quickbar .composer-icon-button.is-active {
-  background-color: var(--compact-held-bg);
-  box-shadow: inset 0 0 0 var(--nk-stroke) var(--compact-held-edge);
-}
-
-.compact-input-tool-drawer .avatar-tool-quickbar .composer-icon-button:active:not(:disabled),
-.compact-input-tool-drawer .avatar-tool-quickbar-edit:active:not(:disabled) {
-  transform: scale(var(--nk-press, .96));
-}
-
-.compact-input-tool-drawer .avatar-tool-quickbar-image,
-.compact-input-tool-drawer .avatar-tool-quickbar-edit-image {
-  width: 24px;
-  height: 24px;
+.compact-tool-pop-field-icon {
   flex: none;
-  object-fit: contain;
-}
-
-.compact-input-tool-drawer .avatar-tool-quickbar-label {
-  display: block;
-  max-width: 100%;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  font: var(--nk-type-note);
-  letter-spacing: var(--nk-type-note-track);
+  width: 16px;
+  height: 16px;
   color: var(--nk-ink-2);
 }
 
-/* 一个道具都没选时：提示占到倒数第二列为止，「编辑」留在同一行的最后一格
-   （抽屉高度按一行算；提示横跨整行的话「编辑」会被挤到第二行、被玻璃盖掉） */
-.compact-input-tool-drawer .avatar-tool-quickbar-empty {
-  align-self: center;
-  grid-column: 1 / -2;
+/* 压过首页 dark-mode.css 对全局 input 的方底与蓝框，只留外层 .nk-field 胶囊焦点环 */
+:root:root .compact-tool-pop .compact-tool-pop-field input,
+:root:root .compact-tool-pop .compact-tool-pop-field input:hover,
+:root:root .compact-tool-pop .compact-tool-pop-field input:focus,
+:root:root .compact-tool-pop .compact-tool-pop-field input:focus-visible {
+  width: 100%;
   min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  font: var(--nk-type-note);
-  color: var(--nk-ink-2);
+  height: 36px;
+  padding: 0;
+  border: 0 !important;
+  border-radius: 0 !important;
+  background: none !important;
+  color: var(--nk-ink);
+  font: var(--nk-type-hint);
+  letter-spacing: var(--nk-type-hint-track);
+  outline: 0 !important;
+  box-shadow: none !important;
 }
 
-/* 鼠标没动之前（防误触的挡板盖着）：条上的东西没有悬停反应 */
-.compact-chat-surface-shell[data-compact-guarded="true"] :is(.compact-input-tool-cell, .avatar-tool-quickbar .composer-icon-button, .avatar-tool-quickbar-edit, .compact-input-tool-drawer-back):hover {
-  background-color: transparent;
+.compact-tool-pop-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--nk-s-2);
 }
+
+.compact-tool-pop .nk-btn {
+  cursor: pointer;
+}
+
+.compact-tool-pop .nk-btn:focus-visible {
+  outline: 2px solid var(--nk-primary-ink-base);
+  outline-offset: 2px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .compact-tool-pop,
+  .compact-tool-pop.is-leaving,
+  .compact-tool-pop-cell {
+    animation: none !important;
+    transition: none !important;
+  }
+}
+
+/* 整条收成了小球：挂件跟着没了，不留在原地 */
+.compact-chat-surface-shell[data-compact-yarn-folded]:not([data-compact-yarn-rolling]) > .compact-tool-hang { visibility: hidden; }
 
 /* ---------- 被锁住：整条半透明，不响应悬停，光标是禁止 ---------- */
 .compact-chat-surface-shell[data-compact-locked="true"] > .compact-chat-surface-frame {
@@ -6188,6 +6805,9 @@ body:has(.compact-chat-surface-shell[data-compact-guarded="true"]) > .compact-ch
   }
 }
 
+/* 登记成长度：脚本（getCompactHistoryVisibleCap）读到的就是算好的像素，拖高度时的上限和这里用的是同一个数 */
+@property --compact-stack-cap { syntax: "<length>"; inherits: true; initial-value: 9999px; }
+
 .compact-export-history-anchor {
   position: fixed;
   --compact-export-surface-width: var(--compact-surface-resize-width, var(--desktop-compact-surface-width, var(--compact-surface-width, 430px)));
@@ -6197,10 +6817,14 @@ body:has(.compact-chat-surface-shell[data-compact-guarded="true"]) > .compact-ch
   );
   --compact-export-layout-inline-size: 100vw;
   --compact-export-history-edge-gutter: 12px;
-  bottom: calc(
-    100vh - var(--desktop-compact-surface-top, var(--compact-surface-top, 68vh))
-      + 2px + var(--compact-visit-layer-reserved-block-size, 0px) + var(--compact-speech-ticker-lift, 0px) + var(--compact-choice-above-reserve, 0px)
+  /* 离条有多远（中间隔着串门条、她那行小字、选项、挂着的按钮），和扣掉这一段以后还能有多高。
+     --compact-stack-room 由 useCompactStackPlacement 写，只在网页版有；桌面壳里没有，等于不限 */
+  --compact-stack-offset: calc(
+    2px + var(--compact-visit-layer-reserved-block-size, 0px) + var(--compact-speech-ticker-lift, 0px) + var(--compact-choice-above-reserve, 0px)
+      + var(--compact-tool-hang-reserve, 0px)
   );
+  --compact-stack-cap: max(0px, calc(var(--compact-stack-room, 9999px) - var(--compact-stack-offset)));
+  bottom: calc(100vh - var(--desktop-compact-surface-top, var(--compact-surface-top, 68vh)) + var(--compact-stack-offset));
   /* Geometry-critical: derive collapse compensation from control metrics; do not animate layout properties here. */
   --compact-export-controls-padding-y: clamp(4px, calc(var(--compact-export-surface-width) * 0.0116), 6px);
   --compact-export-controls-border-width: 1px;
@@ -6215,9 +6839,10 @@ body:has(.compact-chat-surface-shell[data-compact-guarded="true"]) > .compact-ch
     var(--compact-export-controls-collapsed-toggle-height) + (var(--compact-export-controls-border-width) * 2)
   );
   --compact-export-controls-collapse-delta: 0px;
-  --compact-export-history-region-height: var(
-    --compact-history-slot-height,
-    min(calc(var(--compact-export-surface-width) * 1.18), 63vh)
+  /* 72px：记录区上面的调整条、下面那排按钮和间距，和 App.tsx 的 COMPACT_HISTORY_SLOT_CHROME_RESERVE 一致 */
+  --compact-export-history-region-height: min(
+    var(--compact-history-slot-height, min(calc(var(--compact-export-surface-width) * 1.18), 63vh)),
+    max(0px, calc(var(--compact-stack-cap) - 72px))
   );
   --compact-export-history-viewport-gutter: 24px;
   --compact-export-history-width-ratio: 1;
@@ -6253,7 +6878,7 @@ body:has(.compact-chat-surface-shell[data-compact-guarded="true"]) > .compact-ch
   --compact-export-preview-bubble-max-ratio: 90%;
   --compact-export-preview-system-bubble-max-ratio: 95%;
   --compact-export-preview-min-height: 360px;
-  --compact-export-preview-max-height: 78vh;
+  --compact-export-preview-max-height: min(78vh, var(--compact-stack-cap));
   --compact-export-preview-region-height: min(
     max(var(--compact-export-history-region-height), var(--compact-export-preview-min-height)),
     var(--compact-export-preview-max-height)
@@ -6827,7 +7452,7 @@ body.electron-chat-window.subtitle-web-host .compact-export-history-anchor.is-th
   --compact-music-player-surface-width: var(--compact-surface-resize-width, var(--desktop-compact-surface-width, var(--compact-surface-width, 430px)));
   position: fixed;
   left: calc(var(--desktop-compact-surface-left, var(--compact-surface-left, 50vw)) + (var(--compact-music-player-surface-width) / 2));
-  bottom: calc(100vh - var(--desktop-compact-surface-top, var(--compact-surface-top, 68vh)) + var(--compact-music-player-offset-y, 12px) + var(--compact-speech-ticker-lift, 0px) + var(--compact-choice-above-reserve, 0px));
+  bottom: calc(100vh - var(--desktop-compact-surface-top, var(--compact-surface-top, 68vh)) + var(--compact-music-player-offset-y, 12px) + var(--compact-speech-ticker-lift, 0px) + var(--compact-choice-above-reserve, 0px) + var(--compact-tool-hang-reserve, 0px));
   box-sizing: border-box;
   display: block;
   width: min(calc(var(--compact-music-player-surface-width) - 16px), 360px, calc(100vw - 24px));
@@ -6885,6 +7510,77 @@ body.electron-chat-window.subtitle-web-host .compact-export-history-anchor.is-th
     + var(--compact-music-player-offset-y, 12px)
     + var(--compact-music-player-reserved-block-size, 88px)
     + var(--compact-music-player-history-gap, 14px) + var(--compact-speech-ticker-lift, 0px) + var(--compact-choice-above-reserve, 0px)
+    + var(--compact-tool-hang-reserve, 0px)
+  );
+  --compact-stack-offset: calc(
+    var(--compact-music-player-offset-y, 12px) + var(--compact-music-player-reserved-block-size, 88px)
+    + var(--compact-music-player-history-gap, 14px) + var(--compact-speech-ticker-lift, 0px) + var(--compact-choice-above-reserve, 0px)
+    + var(--compact-tool-hang-reserve, 0px)
+  );
+}
+
+/* ---------- 条停得太靠上时，条上方的东西一起到条下方 ----------
+   只在网页版：useCompactStackPlacement 量过以后在根节点上写 data-compact-stack-side。
+   按钮往下挂着、选项也在条下方时，排在它们下面。 */
+:root[data-compact-stack-side="below"] .app-shell .compact-export-history-anchor.compact-export-history-anchor,
+:root[data-compact-stack-side="below"] .compact-music-recommendation-prompt {
+  --compact-stack-offset: calc(var(--compact-tool-hang-below-reserve, 0px) + var(--compact-choice-below-reserve, 0px));
+  top: calc(
+    var(--compact-surface-top, 0px) + var(--compact-surface-height, 58px) + var(--compact-stack-glass-extra, 0px) + 12px
+      + var(--compact-stack-offset)
+  );
+  bottom: auto;
+}
+
+/* 音乐条矮，上面放得下就不动；条贴到最顶上、连它也放不下时才到下方，聊天记录和询问卡再排在它下面 */
+:root[data-compact-music-side="below"] #music-player-mount.compact-music-player-mount {
+  --compact-music-top: calc(
+    var(--compact-surface-top, 0px) + var(--compact-surface-height, 58px) + var(--compact-stack-glass-extra, 0px) + 12px
+      + var(--compact-tool-hang-below-reserve, 0px) + var(--compact-choice-below-reserve, 0px)
+  );
+  top: var(--compact-music-top);
+  bottom: auto;
+}
+
+:root[data-compact-music-side="below"] .app-shell:has(> .compact-music-player-mount:not(:empty)) .compact-export-history-anchor.compact-export-history-anchor,
+:root[data-compact-music-side="below"] .app-shell:has(> .compact-music-player-mount:not(:empty)) .compact-music-recommendation-prompt {
+  --compact-stack-offset: calc(
+    var(--compact-tool-hang-below-reserve, 0px) + var(--compact-choice-below-reserve, 0px)
+      + var(--compact-music-player-reserved-block-size, 88px) + var(--compact-music-player-history-gap, 14px)
+  );
+}
+
+/* 音量滑块平时往上弹；音乐条在下方时改成往下弹，不然压住聊天条。窗口矮、下面不够 100px 时跟着缩短，不伸出底边
+   （74px：滑块上沿离音乐条顶边最多 66px，再留 8px 边） */
+:root[data-compact-music-side="below"] #music-player-mount.compact-music-player-mount .music-bar-volume-slider-wrapper {
+  top: 36px;
+  bottom: auto;
+  height: clamp(44px, calc(100vh - var(--compact-music-top) - 74px), 100px);
+}
+
+:root[data-compact-music-side="below"] #music-player-mount.compact-music-player-mount .music-bar-volume-container:not(.expanded) .music-bar-volume-slider-wrapper {
+  transform: translateX(-50%) translateY(-8px);
+}
+
+/* 上沿贴着条：第一条消息从上面排起，不再压到最底下；拖上沿改高度在这里是反的，先收起 */
+:root[data-compact-stack-side="below"] .compact-export-history-scroll-content > .compact-export-history-message:first-child {
+  margin-top: 0;
+}
+
+:root[data-compact-stack-side="below"] .compact-export-history-resize-bar {
+  display: none;
+}
+
+/* 尖角跟着换到上面，指着条 */
+:root:root[data-compact-stack-side="below"] .compact-music-recommendation-prompt.compact-music-recommendation-prompt {
+  border-radius: var(--nk-r-mark) var(--nk-r-card) var(--nk-r-card) var(--nk-r-card);
+}
+
+/* 剧场记录比普通记录多一行标题和「结束」 */
+:root[data-compact-stack-side] .compact-export-history-anchor.is-theater-history {
+  --compact-export-history-region-height: min(
+    var(--compact-history-slot-height, calc(var(--compact-export-surface-width) * 1.18)),
+    max(0px, calc(var(--compact-stack-cap) - 84px))
   );
 }
 
@@ -7049,9 +7745,25 @@ body.electron-chat-window.subtitle-web-host .compact-export-history-anchor.is-th
                               外框自己的描边、阴影先撤掉，描边由 .compact-chat-yarn-fold 那层 SVG 按同一个形状画（到头时和原来的描边重合）；
                               右边圆钮、加号跟着线头末端的小圈缩放、淡进淡出，星辉里圆钮角上的星闪一下。
    data-compact-yarn-folded   字、把手、小麦克风这些藏起来（往小球收的一路，和放线还没放到头的一路）。
+   data-compact-yarn-pinned   外框的盒子钉在量快照那一刻的样子（见下）。
    只动 clip-path、透明度、transform，不引起重排；「减少动效」下控制器直接跳到那一头。 */
 .compact-chat-surface-shell {
   --compact-yarn-fold-scale: .75;   /* 一行的条收成小球用 --nk-t-shell 的几成（晴窗约 0.98 秒、星辉约 0.57 秒）；多行时再加 --nk-t-base 先收成一行 */
+}
+
+/* 收放期间外框多高、往下伸多少只归收放控制器管：它量快照那一刻是多少（--compact-fold-frame-h / --compact-fold-down），
+   就钉在多少，线、描边、玻璃的裁切都照这个盒子画。这段时间 App.tsx 写上来的新几何（她的全文收回、抽屉收起、行数变了）
+   先不生效。App.tsx 的数写在行内样式里，要带 !important 才压得过。 */
+.compact-chat-surface-shell[data-compact-yarn-pinned] {
+  --compact-frame-h: var(--compact-fold-frame-h) !important;
+  --compact-down: var(--compact-fold-down) !important;
+}
+
+/* 收放期间外框的高度和往下伸的那一截不走过渡（上沿小字让位的那一个照旧）：控制器换钉子（收到头、掉头时换到
+   条眼下的样子）、重新量快照都要当场生效。放回到头时钉子和 data-compact-yarn-rolling 一起拿掉，
+   外框从钉着的样子到 App.tsx 眼下的几何照常走过渡 */
+.compact-chat-surface-shell[data-compact-yarn-rolling] {
+  transition: --compact-ticker-lift var(--nk-t-base) var(--compact-ease);
 }
 
 .compact-chat-yarn-fold {
@@ -7208,6 +7920,16 @@ body.electron-chat-window.subtitle-web-host .compact-export-history-anchor.is-th
   overflow: hidden;
 }
 
+.compact-export-preview-body {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  gap: inherit;
+  min-height: 0;
+  overflow: hidden auto;
+  overscroll-behavior: contain;
+}
+
 .compact-export-preview-header {
   display: grid;
   grid-template-columns: auto 1fr;
@@ -7346,7 +8068,8 @@ body.electron-chat-window.subtitle-web-host .compact-export-history-anchor.is-th
 .compact-export-preview-stage {
   display: flex;
   flex: 1 1 auto;
-  min-height: 0;
+  /* 再矮就看不出预览的是什么了：留住这么高，装不下时 .compact-export-preview-body 自己滚 */
+  min-height: 120px;
   overflow: hidden;
   border-radius: 12px;
   background: rgba(255, 255, 255, 0.34);
@@ -7621,153 +8344,6 @@ body.electron-chat-window.subtitle-web-host .compact-export-history-anchor.is-th
 
 .neko-chat-tooltip[data-variant="compact-tool"]::after {
   content: none;
-}
-
-.avatar-tool-quickbar-scroll {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  min-width: 0;
-  max-width: 100%;
-  overflow: visible;
-  scrollbar-width: none;
-}
-
-.avatar-tool-quickbar-scroll::-webkit-scrollbar {
-  display: none;
-}
-
-.avatar-tool-quickbar .composer-icon-button {
-  flex: 0 0 auto;
-  width: 46px;
-  height: 46px;
-  margin: 0;
-  padding: 0;
-  top: 0;
-  border-radius: 50%;
-  background: transparent;
-  box-shadow: none;
-  backdrop-filter: none;
-  -webkit-backdrop-filter: none;
-  animation: none;
-  overflow: visible;
-  transform: scale(var(--composer-icon-bubble-scale, 1));
-}
-
-.avatar-tool-quickbar .composer-icon-button::before,
-.avatar-tool-quickbar .composer-icon-button::after {
-  display: none;
-}
-
-.avatar-tool-quickbar .composer-icon-button:not(:disabled):hover {
-  background: rgba(255, 255, 255, 0.34);
-  box-shadow:
-    0 7px 16px rgba(70, 143, 190, 0.14),
-    inset 0 0 0 1px rgba(255, 255, 255, 0.44);
-}
-
-.avatar-tool-quickbar .composer-icon-button.is-active {
-  background:
-    radial-gradient(circle at 35% 30%, rgba(255, 255, 255, 0.62), rgba(205, 236, 252, 0.38) 74%);
-  box-shadow:
-    0 0 0 2px rgba(36, 151, 217, 0.2),
-    0 8px 18px rgba(45, 137, 194, 0.18),
-    inset 0 1px 0 rgba(255, 255, 255, 0.72);
-}
-
-.avatar-tool-quickbar .composer-icon-button-image {
-  width: 31px;
-  height: 31px;
-}
-
-.avatar-tool-quickbar .avatar-tool-quickbar-image {
-  max-width: 38px;
-  max-height: 38px;
-}
-
-.avatar-tool-quickbar-empty {
-  display: inline-flex;
-  align-items: center;
-  min-height: 46px;
-  max-width: 116px;
-  color: rgba(56, 88, 112, 0.78);
-  font-size: 12px;
-  font-weight: 600;
-  line-height: 1.25;
-  white-space: normal;
-}
-
-.avatar-tool-quickbar::after {
-  content: "";
-  flex: 0 0 1px;
-  width: 1px;
-  height: 34px;
-  order: 1;
-  border-radius: 999px;
-  background: rgba(67, 151, 194, 0.18);
-  box-shadow: 1px 0 0 rgba(255, 255, 255, 0.68);
-}
-
-.avatar-tool-quickbar-edit {
-  --avatar-tool-edit-scale: 1;
-  position: relative;
-  z-index: 2;
-  order: 2;
-  flex: 0 0 auto;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 46px;
-  height: 46px;
-  padding: 0;
-  border: 0;
-  border-radius: 0;
-  color: #12304f;
-  cursor: pointer;
-  isolation: auto;
-  overflow: visible;
-  background: transparent;
-  box-shadow: none;
-  transform: scale(var(--avatar-tool-edit-scale));
-  transition: opacity 0.16s ease, transform 0.16s ease, filter 0.16s ease;
-}
-
-.avatar-tool-quickbar-edit::before,
-.avatar-tool-quickbar-edit::after {
-  display: none;
-}
-
-.avatar-tool-quickbar-edit:hover {
-  --avatar-tool-edit-scale: 1.1;
-  background: transparent;
-  box-shadow: none;
-  filter: drop-shadow(0 5px 8px rgba(54, 151, 203, 0.22));
-}
-
-.avatar-tool-quickbar-edit:active {
-  --avatar-tool-edit-scale: 1.04;
-}
-
-.avatar-tool-quickbar .composer-icon-button:disabled,
-.avatar-tool-quickbar-edit:disabled {
-  cursor: default;
-  opacity: 0.58;
-  transform: scale(1);
-}
-
-.avatar-tool-quickbar .composer-icon-button:disabled {
-  background: transparent;
-  box-shadow: none;
-}
-
-.avatar-tool-quickbar-edit-image {
-  position: relative;
-  z-index: 2;
-  display: block;
-  width: 52px;
-  height: 43px;
-  object-fit: contain;
-  pointer-events: none;
 }
 
 /* ===== 自定义互动道具管理器与编辑器：晴窗与星辉（开始） ===== */
@@ -10814,32 +11390,6 @@ body.avatar-tool-editor-page .avatar-tool-workspace-settings {
 /* ===== 自定义互动道具管理器与编辑器：晴窗与星辉（结束） ===== */
 
 @media (max-width: 640px) {
-  
-
-  .avatar-tool-quickbar-scroll {
-    gap: 7px;
-  }
-
-  .avatar-tool-quickbar .composer-icon-button,
-  .avatar-tool-quickbar-edit {
-    width: 43px;
-    height: 43px;
-  }
-
-  .avatar-tool-quickbar .composer-icon-button-image {
-    width: 29px;
-    height: 29px;
-  }
-
-  .avatar-tool-quickbar-edit-image {
-    width: 48px;
-    height: 40px;
-  }
-
-  .avatar-tool-quickbar::after {
-    height: 30px;
-  }
-
   .avatar-tool-manager-overlay {
     justify-content: center;
     padding: 12px;
@@ -11380,37 +11930,6 @@ body.avatar-tool-editor-page .avatar-tool-workspace-settings {
   border-color: rgba(166, 214, 246, 0.34);
 }
 
-[data-theme="dark"] .avatar-tool-quickbar-empty {
-  color: rgba(226, 240, 255, 0.84);
-  background: rgba(255, 255, 255, 0.06);
-}
-
-[data-theme="dark"] .avatar-tool-quickbar::after {
-  background: rgba(255, 255, 255, 0.22);
-  box-shadow: 1px 0 0 rgba(3, 10, 20, 0.28);
-}
-
-[data-theme="dark"] .avatar-tool-quickbar .composer-icon-button {
-  background: transparent;
-  box-shadow: none;
-}
-
-[data-theme="dark"] .avatar-tool-quickbar .composer-icon-button:not(:disabled):hover {
-  background: rgba(177, 221, 255, 0.12);
-  box-shadow:
-    0 8px 18px rgba(0, 0, 0, 0.22),
-    inset 0 0 0 1px rgba(190, 229, 255, 0.16);
-}
-
-[data-theme="dark"] .avatar-tool-quickbar .composer-icon-button.is-active {
-  background:
-    radial-gradient(circle at 35% 30%, rgba(138, 189, 243, 0.28), rgba(62, 101, 151, 0.22) 74%);
-  box-shadow:
-    0 0 0 2px rgba(92, 196, 255, 0.22),
-    0 8px 18px rgba(0, 0, 0, 0.24),
-    inset 0 1px 0 rgba(255, 255, 255, 0.1);
-}
-
 [data-theme="dark"] .compact-export-history-scroll {
   scrollbar-width: none;
 }
@@ -11625,8 +12144,6 @@ body.avatar-tool-editor-page .avatar-tool-workspace-settings {
   .text-chunk-reveal,
   .composer-icon-popover,
   .composer-icon-button,
-  .avatar-tool-quickbar,
-  .avatar-tool-quickbar-edit,
   .avatar-tool-manager-dialog,
   .avatar-tool-manager-icon-button,
   .avatar-tool-manager-slot-card,
@@ -11672,9 +12189,11 @@ body.avatar-tool-editor-page .avatar-tool-workspace-settings {
 .compact-music-recommendation-prompt {
   position: fixed;
   left: clamp(12px, var(--desktop-compact-surface-left, var(--compact-surface-left, 12px)), calc(100vw - min(300px, calc(100vw - 24px)) - 12px));
-  bottom: calc(100vh - var(--desktop-compact-surface-top, var(--compact-surface-top, 68vh)) + 16px + var(--compact-speech-ticker-lift, 0px) + var(--compact-choice-above-reserve, 0px));
+  --compact-stack-offset: calc(16px + var(--compact-speech-ticker-lift, 0px) + var(--compact-choice-above-reserve, 0px) + var(--compact-tool-hang-reserve, 0px));
+  bottom: calc(100vh - var(--desktop-compact-surface-top, var(--compact-surface-top, 68vh)) + var(--compact-stack-offset));
   width: min(300px, calc(100vw - 24px));
-  max-height: min(60vh, 360px);
+  /* 条上方（或下方）剩多少就最多多高，放不下自己滚：见 useCompactStackPlacement */
+  max-height: min(60vh, 360px, max(0px, calc(var(--compact-stack-room, 9999px) - var(--compact-stack-offset))));
   overflow: auto;
   padding: 10px 13px;
   border: 1px solid rgba(100, 184, 255, .2);
@@ -12473,6 +12992,9 @@ body.avatar-tool-editor-page .avatar-tool-workspace-settings {
 
 /* ---------- 2. full 聊天窗主体、顶栏与消息流容器 ---------- */
 :root .chat-window.chat-surface-mode-full {
+  /* 这一列的宽度只跟窗口走。不写的话网格列最窄也有内容的最小宽度那么宽：代码行不折行，一条带长代码行的消息
+     会把顶栏、消息列表、输入区一起撑出窗口，右边被裁掉。写了以后长代码行只在代码块自己里面横向滚动 */
+  grid-template-columns: minmax(0, 1fr);
   color: var(--nk-ink);
   font-family: var(--nk-font);
   font-weight: var(--nk-fw-text);

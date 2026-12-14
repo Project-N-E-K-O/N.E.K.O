@@ -46,6 +46,46 @@ def test_user_preferred_model_skipped_for_intl(monkeypatch):
     assert get_cosyvoice_user_preferred_model('cosyvoice_intl') is None
 
 
+@pytest.mark.parametrize('slot_provider', ['', 'follow_core', 'follow_assist', 'cosyvoice'])
+def test_user_preferred_model_preserves_raw_cosyvoice_id_after_follow_migration(monkeypatch, slot_provider):
+    """Auto-migrating ttsModelProvider to follow_assist must keep a saved cosyvoice-v* model preference."""
+    class _CM:
+        def get_core_config(self):
+            return {'ENABLE_CUSTOM_API': True, 'TTS_MODEL': 'qwen3-tts-flash-realtime'}
+
+        def load_json_config(self, filename, default=None):
+            assert filename == 'core_config.json'
+            return {'ttsModelProvider': slot_provider, 'ttsModelId': 'cosyvoice-v3.5-flash'}
+
+    monkeypatch.setattr('utils.config_manager.get_config_manager', lambda: _CM())
+    assert get_cosyvoice_user_preferred_model('cosyvoice') == 'cosyvoice-v3.5-flash'
+    assert get_cosyvoice_user_preferred_model('cosyvoice_intl') is None
+
+
+@pytest.mark.parametrize(
+    ('enable_custom', 'slot_provider', 'raw_model'),
+    [
+        (False, 'follow_assist', 'cosyvoice-v3.5-flash'),
+        (True, 'vllm_omni', 'cosyvoice-v3.5-flash'),
+        (True, 'deepseek', 'cosyvoice-v3.5-flash'),
+        (True, 'follow_assist', 'tts-1'),
+    ],
+)
+def test_user_preferred_model_ignores_disabled_or_other_provider_raw_slot(
+    monkeypatch, enable_custom, slot_provider, raw_model,
+):
+    """Disabled custom API or another explicit TTS provider must not reuse stale raw cosyvoice ids."""
+    class _CM:
+        def get_core_config(self):
+            return {'ENABLE_CUSTOM_API': enable_custom, 'TTS_MODEL': ''}
+
+        def load_json_config(self, filename, default=None):
+            return {'ttsModelProvider': slot_provider, 'ttsModelId': raw_model}
+
+    monkeypatch.setattr('utils.config_manager.get_config_manager', lambda: _CM())
+    assert get_cosyvoice_user_preferred_model('cosyvoice') is None
+
+
 def test_fallback_profiles_mirror_api_providers_json():
     """Fallback profiles in config/api_profiles.py must mirror api_providers.json.
 

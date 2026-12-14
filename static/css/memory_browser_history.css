@@ -1,325 +1,1361 @@
-/* Memory Browser: Read-only Saved Chat History Tab */
-/* Strictly inherits --memory-* design tokens from memory_browser.css (light + dark). */
+/* 记忆浏览页 ·「历史对话」页签
+ * 只读。像 galgame 的「回想」：左边是日子的目录，右边一天一章、一行一句（名字、话、钟点），和近期对话的气泡分得开。
+ * 找的时候左边换成结果，右边是点中那一句的前后文。
+ * 尺寸和「TA 眼中的你」是一套：左栏 320、栏距 40、页边 --memory-page-inline。
+ * 颜色、字、间距、圆角、时长全部用样式库的变量（--nk-*）；晴窗、星辉只靠变量换。滚动条是样式库的浮动滚动条。
+ */
 
-.memory-panel-history-shell {
-    display: flex;
-    flex-direction: column;
-    flex: 1 1 auto;
-    min-height: 0;
-    overflow: hidden;
-    padding: 0;
+body.memory-browser-page #memory-panel-history {
+    position: relative;
     gap: 0;
-}
-
-.memory-panel-history-shell > .chat-archive-toolbar {
-    flex: 0 0 auto;
-}
-
-.memory-panel-history-shell > .chat-archive-body {
-    flex: 1 1 auto;
-    min-height: 0;
-    display: flex;
-    flex-direction: column;
+    padding: 0;
     overflow: hidden;
 }
 
-.memory-panel-history-shell > .chat-archive-footer {
-    flex: 0 0 auto;
+/* 说过的话、没读出来时的那一句，可以选中去复制；界面上别的字照全站的规矩不能拖选。 */
+.history-text,
+.history-status-error {
+    -webkit-user-select: text;
+    user-select: text;
 }
 
-/* ── Filter & Search Toolbar ─────────────────────────────────────── */
-
-.chat-archive-toolbar {
-    display: flex;
-    flex-direction: column;
-    gap: var(--memory-space-2);
-    padding: var(--memory-space-3) var(--memory-space-5);
-    background: var(--memory-surface-subtle);
-    border-bottom: 1px solid var(--memory-divider);
-}
-
-.chat-archive-search-form {
-    display: flex;
-    align-items: center;
-    gap: var(--memory-space-2);
-    flex-wrap: wrap;
-}
-
-.chat-archive-search-form .memory-search-input {
-    flex: 1 1 220px;
-}
-
-.chat-archive-filters {
-    display: flex;
-    align-items: center;
-    gap: var(--memory-space-2);
-    flex-wrap: wrap;
-}
-
-.chat-archive-date-group {
-    display: inline-flex;
-    align-items: center;
-    gap: var(--memory-space-1);
-    flex-wrap: wrap;
-}
-
-.chat-archive-control-label {
-    display: inline-flex;
-    align-items: center;
-    gap: 6px;
-    font-size: var(--memory-font-caption);
-    font-weight: var(--memory-font-weight-strong);
-    color: var(--memory-text-secondary);
-}
-
-.chat-archive-date-input,
-.chat-archive-select {
-    height: 32px;
-    padding: 0 10px;
-    border-radius: var(--memory-radius-control);
-    border: 1px solid var(--memory-border);
-    background: var(--memory-surface);
-    color: var(--memory-text);
-    font-size: var(--memory-font-control);
-    font-family: inherit;
-    color-scheme: light;
-    transition: border-color var(--memory-motion-fast) ease, background-color var(--memory-motion-fast) ease;
-}
-
-.chat-archive-character-select {
-    max-width: 180px;
-}
-
-[data-theme="dark"] .chat-archive-date-input,
-[data-theme="dark"] .chat-archive-select {
-    color-scheme: dark;
-}
-
-.chat-archive-date-input:focus-visible,
-.chat-archive-select:focus-visible {
-    outline: 2px solid var(--memory-focus);
-    outline-offset: 1px;
-    border-color: var(--memory-accent-brand);
-}
-
-.chat-archive-day-step {
-    min-width: 30px;
-    height: 32px;
-    padding: 0 8px;
-}
-
-.chat-archive-toggle-label {
-    display: inline-flex;
-    align-items: center;
-    gap: 6px;
-    margin-left: auto;
-    font-size: var(--memory-font-caption);
-    font-weight: var(--memory-font-weight-strong);
-    color: var(--memory-text-secondary);
-    cursor: pointer;
-    user-select: none;
-}
-
-.chat-archive-toggle-label input[type="checkbox"] {
-    width: 15px;
-    height: 15px;
-    accent-color: var(--memory-accent-brand);
-    cursor: pointer;
-}
-
-/* ── Results & Context Scroll Region ─────────────────────────────── */
-
-.chat-archive-list-view,
-.chat-archive-context-view {
-    display: flex;
-    flex-direction: column;
-    flex: 1 1 auto;
+.history-shell {
+    position: relative;
+    flex: 1 1 0;
+    min-width: 0;
     min-height: 0;
-    overflow: hidden;
+    display: grid;
+    grid-template-columns: 320px minmax(0, 1fr);
+    grid-template-rows: minmax(0, 1fr);
+    column-gap: var(--nk-s-10);
+    padding-inline-start: var(--memory-page-inline);
 }
 
-.chat-archive-context-bar {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: var(--memory-space-3);
-    flex-wrap: wrap;
-    padding: var(--memory-space-2) var(--memory-space-5);
-    background: var(--memory-accent-soft);
-    border-bottom: 1px solid var(--memory-border);
-}
-
-.chat-archive-context-title {
-    font-size: var(--memory-font-control);
-    font-weight: var(--memory-font-weight-strong);
-    color: var(--memory-text);
-}
-
-.chat-archive-scroll {
-    flex: 1 1 auto;
-    min-height: 0;
-    overflow-y: auto;
-    overscroll-behavior: contain;
-    overflow-anchor: none;
-    padding: var(--memory-space-3) var(--memory-space-5) var(--memory-space-5);
-    display: flex;
-    flex-direction: column;
-    gap: var(--memory-space-2);
-}
-
-.chat-archive-items {
-    display: flex;
-    flex-direction: column;
-    gap: var(--memory-space-2);
-}
-
-/* ── Message Row Card ────────────────────────────────────────────── */
-
-.chat-archive-row {
-    display: flex;
-    flex-direction: column;
-    align-items: stretch;
-    gap: 6px;
-    padding: var(--memory-space-3) var(--memory-space-4);
-    border-radius: var(--memory-radius-panel);
-    background: var(--memory-surface);
-    border: 1px solid var(--memory-divider);
-    box-shadow: var(--memory-shadow-panel);
-    text-align: left;
-    transition: border-color var(--memory-motion-fast) ease, background-color var(--memory-motion-fast) ease;
-}
-
-.chat-archive-row:hover {
-    border-color: var(--memory-border);
-}
-
-.chat-archive-row.is-user {
-    background: var(--memory-surface-subtle);
-}
-
-.chat-archive-row.is-anchor {
-    border-color: var(--memory-accent-brand);
-    background: var(--memory-accent-soft);
-    box-shadow: var(--memory-shadow-selected);
-}
-
-.chat-archive-row-head {
-    display: flex;
-    align-items: center;
-    gap: var(--memory-space-2);
-    flex-wrap: wrap;
-    width: 100%;
-    font-size: var(--memory-font-caption);
-    color: var(--memory-text-tertiary);
-}
-
-.chat-archive-speaker {
-    font-size: var(--memory-font-control);
-    font-weight: var(--memory-font-weight-strong);
-    color: var(--memory-text);
-}
-
-.chat-archive-row.is-assistant .chat-archive-speaker {
-    color: var(--memory-accent-foreground);
-}
-
-.chat-archive-time {
-    font-variant-numeric: tabular-nums;
-    color: var(--memory-text-tertiary);
-}
-
-.chat-archive-row-id {
-    margin-left: auto;
-    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-    font-size: var(--memory-font-caption);
-    letter-spacing: 0;
-    color: var(--memory-text-tertiary);
-}
-
-.chat-archive-text {
+.history-shell :where(p, h2, h3, ol, ul, li, header, footer) {
     margin: 0;
-    font-size: var(--memory-font-body);
-    line-height: 1.6;
-    color: var(--memory-text);
-    white-space: pre-wrap;
-    overflow-wrap: anywhere;
-    text-align: left;
+    padding: 0;
+    list-style: none;
 }
 
-.chat-archive-text mark {
-    padding: 0 2px;
-    border-radius: 3px;
-    background: rgba(245, 194, 66, 0.45);
-    color: var(--memory-text);
+/* 这一位一句都没有、还没选是哪一位、存储位置没就绪：没有日子可翻，左栏不出 */
+.history-shell:is([data-history-state="empty"], [data-history-state="none"], [data-history-state="limited"]):not(.is-searching) {
+    grid-template-columns: minmax(0, 1fr);
 }
 
-[data-theme="dark"] .chat-archive-text mark {
-    background: rgba(250, 204, 21, 0.30);
-    color: var(--memory-text);
-}
-
-.chat-archive-row-actions {
-    display: flex;
-    align-items: center;
-    justify-content: flex-end;
-    gap: var(--memory-space-2);
-    width: 100%;
-}
-
-/* ── Status & Footer ─────────────────────────────────────────────── */
-
-.chat-archive-status {
-    display: flex;
-    flex-direction: column;
-    align-items: center;
-    justify-content: center;
-    gap: var(--memory-space-2);
-    padding: var(--memory-space-4) var(--memory-space-3);
-    text-align: center;
-    font-size: var(--memory-font-control);
-    color: var(--memory-text-secondary);
-}
-
-.chat-archive-status:empty {
+.history-shell:is([data-history-state="empty"], [data-history-state="none"], [data-history-state="limited"]):not(.is-searching) > .history-side {
     display: none;
 }
 
-.chat-archive-status-error {
+/* ── 左栏 ── */
+.history-side {
     display: flex;
-    align-items: center;
-    justify-content: center;
-    gap: var(--memory-space-2);
-    flex-wrap: wrap;
-    padding: var(--memory-space-2) var(--memory-space-3);
-    border-radius: var(--memory-radius-row);
-    background: var(--memory-danger-soft);
-    border: 1px solid var(--memory-clear-border);
-    color: var(--memory-danger);
-    font-size: var(--memory-font-control);
+    flex-direction: column;
+    gap: var(--nk-s-5);
+    min-width: 0;
+    min-height: 0;
+    padding-block: var(--nk-s-6);
 }
 
-.chat-archive-footer {
+.history-find {
+    flex: none;
+    display: flex;
+    align-items: center;
+    gap: var(--nk-s-3);
+}
+
+.history-search {
+    flex: 1 1 auto;
+    display: flex;
+    min-width: 0;
+}
+
+.history-field {
+    --nk-field-width: 100%;
+    flex: 1 1 auto;
+    min-width: 0;
+}
+
+.history-field > input::-webkit-search-cancel-button {
+    display: none;
+}
+
+.history-go {
+    flex: none;
+    display: grid;
+    place-items: center;
+    width: 24px;
+    height: 24px;
+    margin-inline: calc(var(--nk-s-1) * -1);
+    border-radius: 50%;
+    color: var(--nk-ink-3);
+    transition: color var(--nk-t-base) var(--nk-ease), background-color var(--nk-t-base) var(--nk-ease), transform var(--nk-t-fast) var(--nk-ease);
+}
+
+.history-go:hover {
+    background: var(--nk-primary-soft);
+    color: var(--nk-hover-ink, var(--nk-primary-ink));
+}
+
+.history-go:active {
+    transform: scale(var(--nk-press-sm));
+}
+
+:root :is(.history-more, .history-jump)[aria-expanded="true"] {
+    border-color: var(--nk-primary);
+    background: var(--nk-primary-soft);
+}
+
+/* 只有字和一个小箭头的入口 */
+.history-link {
+    display: inline-flex;
+    flex: none;
+    align-items: center;
+    gap: var(--nk-s-2);
+    min-height: 32px;
+    color: var(--nk-primary-ink);
+    font: var(--nk-type-hint);
+    letter-spacing: var(--nk-type-hint-track);
+    text-align: start;
+    transition: color var(--nk-t-base) var(--nk-ease);
+}
+
+.history-link::after {
+    content: '›';
+    font: var(--nk-fw-text) var(--nk-fs-lg)/1 var(--nk-font);
+}
+
+:is(.history-link, .history-older):hover {
+    color: var(--nk-hover-ink, var(--nk-primary-ink));
+}
+
+:is(.history-link, .history-older):active {
+    opacity: .7;
+}
+
+/* 翻的是别人的：页头还是原来那位，这里写清楚现在是谁的 */
+.history-other {
+    flex: none;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0 var(--nk-s-3);
+    color: var(--nk-ink-2);
+    font: var(--nk-type-hint);
+    letter-spacing: var(--nk-type-hint-track);
+}
+
+.history-other b {
+    margin-inline: var(--nk-s-1);
+    color: var(--nk-ink);
+    font: var(--nk-fw-title-strong) var(--nk-fs-md)/1.4 var(--nk-font-display);
+}
+
+/* 日子的目录：和「TA 眼中的你」的目录同一条竖线、同一种当前项 */
+.history-by-day {
+    flex: 0 1 auto;
+    display: flex;
+    flex-direction: column;
+    gap: var(--nk-s-4);
+    min-height: 0;
+}
+
+.history-toc {
+    flex: 0 1 auto;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+    overflow-y: auto;
+    box-shadow: inset 1px 0 var(--nk-line);
+}
+
+.history-toc:empty {
+    box-shadow: none;
+}
+
+.history-toc > * {
+    flex: none;
+}
+
+.history-month {
+    padding: var(--nk-s-2) var(--nk-s-4);
+    color: var(--nk-ink-3);
+    font: var(--nk-type-note);
+    letter-spacing: var(--nk-type-note-track);
+}
+
+.history-shell .history-month {
+    padding: var(--nk-s-2) var(--nk-s-4);
+}
+
+.history-day + .history-month {
+    margin-top: var(--nk-s-3);
+}
+
+.history-day {
+    display: grid;
+    grid-template-columns: minmax(48px, max-content) minmax(40px, max-content) auto;
+    align-items: baseline;
+    justify-content: start;
+    column-gap: var(--nk-s-2);
+    min-height: 36px;
+    padding: var(--nk-s-2) var(--nk-s-4);
+    box-shadow: inset var(--nk-lit-stroke) 0 transparent;
+    color: var(--nk-ink-2);
+    text-align: start;
+    transition: color var(--nk-t-base) var(--nk-ease), box-shadow var(--nk-t-base) var(--nk-ease);
+}
+
+.history-day:hover {
+    color: var(--nk-ink);
+}
+
+.history-day:active {
+    opacity: .7;
+}
+
+.history-day[aria-current="true"] {
+    box-shadow: inset var(--nk-lit-stroke) 0 var(--nk-primary);
+    color: var(--nk-ink);
+}
+
+.history-day-name {
+    font: var(--nk-type-card);
+    letter-spacing: calc(var(--nk-ls, 1) * .08em);
+    white-space: nowrap;
+}
+
+.history-day-full {
+    display: none;
+}
+
+.history-day-week {
+    color: var(--nk-ink-3);
+    font: var(--nk-type-note);
+    letter-spacing: var(--nk-type-note-track);
+}
+
+.history-day-count {
+    color: var(--nk-ink-3);
+    font: var(--nk-type-value);
+    letter-spacing: 0;
+}
+
+/* 回到最近、继续往前翻：和上下的日子对齐在同一条线上 */
+.history-toc > :is(.history-latest, .history-older) {
+    align-self: flex-start;
+    min-height: 36px;
+    padding-inline: var(--nk-s-4);
+}
+
+.history-older {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--nk-s-2);
+    margin-top: var(--nk-s-2);
+    color: var(--nk-primary-ink);
+    font: var(--nk-type-hint);
+    letter-spacing: var(--nk-type-hint-track);
+    transition: color var(--nk-t-base) var(--nk-ease);
+}
+
+.history-older::after,
+.history-others-toggle::after {
+    content: "";
+    flex: none;
+    width: 14px;
+    height: 14px;
+    background: currentColor;
+    -webkit-mask: var(--nk-caret-mask) center / contain no-repeat;
+    mask: var(--nk-caret-mask) center / contain no-repeat;
+    transition: rotate var(--nk-t-base) var(--nk-ease);
+}
+
+.history-others-toggle[aria-expanded="true"]::after {
+    rotate: 180deg;
+}
+
+.history-older[aria-busy="true"] {
+    color: var(--nk-ink-3);
+    cursor: default;
+}
+
+.history-older[aria-busy="true"]::after {
+    opacity: 0;
+}
+
+.history-foot {
+    flex: none;
+    margin-top: auto;
+}
+
+/* ── 搜索结果 ── */
+.history-shell mark {
+    border-radius: var(--nk-r-mark);
+    background: color-mix(in srgb, var(--nk-primary) 30%, transparent);
+    color: inherit;
+}
+
+.history-results {
+    flex: 1 1 0;
+    display: flex;
+    flex-direction: column;
+    gap: var(--nk-s-4);
+    min-height: 0;
+}
+
+.history-results-head {
+    flex: none;
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: var(--nk-s-4);
+}
+
+.history-results-head > b {
+    flex: none;
+    color: var(--nk-ink-2);
+    font: var(--nk-type-note);
+    letter-spacing: var(--nk-type-note-track);
+}
+
+.history-who {
+    display: inline-flex;
+    justify-content: flex-end;
+    gap: var(--nk-s-4);
+    min-width: 0;
+    margin-inline-start: auto;
+}
+
+.history-who > button {
+    min-width: 0;
+    padding-block: var(--nk-s-1);
+    color: var(--nk-ink-3);
+    font: var(--nk-type-hint);
+    letter-spacing: var(--nk-type-hint-track);
+    white-space: nowrap;
+    transition: color var(--nk-t-base) var(--nk-ease), box-shadow var(--nk-t-base) var(--nk-ease);
+}
+
+/* 角色的名字可能很长：让的是它，截断 */
+.history-who > button > span {
+    display: block;
+    max-width: 120px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.history-who > button:hover {
+    color: var(--nk-ink);
+}
+
+.history-who > button[aria-checked="true"] {
+    box-shadow: inset 0 calc(var(--nk-lit-stroke) * -1) var(--nk-primary);
+    color: var(--nk-ink);
+}
+
+.history-hits {
+    flex: 0 1 auto;
+    min-height: 0;
+    overflow-y: auto;
+    box-shadow: inset 1px 0 var(--nk-line);
+}
+
+.history-hit {
+    display: grid;
+    gap: var(--nk-s-1);
+    width: 100%;
+    padding: var(--nk-s-3) var(--nk-s-4);
+    box-shadow: inset var(--nk-lit-stroke) 0 transparent;
+    color: var(--nk-ink);
+    text-align: start;
+    transition: color var(--nk-t-base) var(--nk-ease), box-shadow var(--nk-t-base) var(--nk-ease);
+}
+
+.history-hit:hover {
+    color: var(--nk-hover-ink, var(--nk-primary-ink));
+}
+
+.history-hit:active {
+    opacity: .7;
+}
+
+.history-hit[aria-current="true"] {
+    box-shadow: inset var(--nk-lit-stroke) 0 var(--nk-primary);
+}
+
+/* 清单自己会滚，焦点框画在里侧才不被它切掉 */
+.history-shell :is(.history-hit, .history-day):focus-visible {
+    outline-offset: -2px;
+}
+
+.history-hit-meta {
+    display: flex;
+    gap: var(--nk-s-3);
+    color: var(--nk-ink-3);
+    font: var(--nk-type-note);
+    letter-spacing: var(--nk-type-note-track);
+}
+
+.history-hit-text {
+    display: -webkit-box;
+    overflow: hidden;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+    font: var(--nk-fw-text) var(--nk-fs-sm)/1.65 var(--nk-font);
+    letter-spacing: calc(var(--nk-ls, 1) * .04em);
+    overflow-wrap: anywhere;
+}
+
+.history-hit-text.nk-voice {
+    font-family: var(--nk-font-voice-hand);
+    font-size: var(--nk-fs-md);
+    line-height: 1.55;
+}
+
+.history-nothing {
+    display: grid;
+    justify-items: center;
+    gap: var(--nk-s-2);
+    padding: var(--nk-s-8) var(--nk-s-4);
+    color: var(--nk-ink-2);
+    font: var(--nk-type-hint);
+    letter-spacing: var(--nk-type-hint-track);
+    text-align: center;
+}
+
+.history-nothing > .nk-star {
+    margin-bottom: var(--nk-s-2);
+    color: var(--nk-ink-3);
+    font-size: var(--nk-fs-md);
+    opacity: .6;
+}
+
+.history-nothing > p:first-of-type {
+    max-width: 100%;
+    color: var(--nk-ink);
+    font: var(--nk-type-card);
+    letter-spacing: calc(var(--nk-ls, 1) * .08em);
+    overflow-wrap: anywhere;
+}
+
+/* 清单底下、舞台底下的一行小字：正在翻、都在这里了、没读出来 */
+.history-status {
+    flex: none;
+    color: var(--nk-ink-3);
+    font: var(--nk-type-note);
+    letter-spacing: var(--nk-type-note-track);
+    text-align: center;
+}
+
+.history-status:empty {
+    display: none;
+}
+
+.history-scroll > .history-status {
+    max-width: 740px;
+    margin-inline: auto;
+    padding-block: var(--nk-s-2) var(--nk-s-8);
+}
+
+.history-status > .history-status-error {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: center;
+    gap: var(--nk-s-2) var(--nk-s-4);
+    color: var(--nk-ink);
+    font: var(--nk-type-hint);
+    letter-spacing: var(--nk-type-hint-track);
+}
+
+/* ── 舞台：一天一章 ── */
+.history-stage {
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+    min-height: 0;
+}
+
+/* 新的一段还没到：原来的先留着，稍等一下还没到才淡下去 */
+.history-stage,
+.history-context {
+    transition: opacity var(--nk-t-fast) var(--nk-ease);
+}
+
+:is(.history-stage, .history-context).is-waiting {
+    opacity: .45;
+    transition-delay: 160ms;
+}
+
+.history-stage:focus-visible,
+.history-note:focus-visible,
+.history-context:focus-visible,
+.history-scroll:focus-visible {
+    outline-offset: -2px;
+}
+
+.history-scroll {
+    flex: 1 1 0;
+    min-height: 0;
+    overflow-y: auto;
+    padding-inline-end: var(--nk-s-8);
+    -webkit-mask-image: linear-gradient(to bottom, transparent, #000 var(--nk-s-5), #000 calc(100% - var(--nk-s-6)), transparent);
+    mask-image: linear-gradient(to bottom, transparent, #000 var(--nk-s-5), #000 calc(100% - var(--nk-s-6)), transparent);
+}
+
+.history-col,
+.history-hit-scroll > .history-context {
+    max-width: 740px;
+    margin-inline: auto;
+    padding-block: var(--nk-s-5) var(--nk-s-6);
+}
+
+.history-chapter + .history-chapter {
+    margin-top: var(--nk-s-8);
+}
+
+.history-head {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: var(--nk-s-4);
+    border-bottom: 1px solid var(--nk-line);
+}
+
+.history-shell .history-head {
+    padding-bottom: var(--nk-s-3);
+}
+
+.history-head > h2,
+.history-missed > h2,
+.history-empty > h2 {
+    min-width: 0;
+    color: var(--nk-ink);
+    font: var(--nk-fw-thin) var(--nk-fs-2xl)/1.3 var(--nk-font-display);
+    letter-spacing: calc(var(--nk-ls, 1) * .1em);
+}
+
+.history-rows {
+    padding-top: var(--nk-s-3);
+}
+
+.history-row {
+    display: grid;
+    grid-template-columns: 72px minmax(0, 1fr) 48px;
+    align-items: baseline;
+    column-gap: var(--nk-s-3);
+    padding-block: var(--nk-s-2);
+    border-radius: var(--nk-r-mark);
+    color: var(--nk-ink);
+}
+
+.history-row.is-follow {
+    padding-top: 0;
+}
+
+.history-shell[data-history-times="off"] .history-row {
+    grid-template-columns: 72px minmax(0, 1fr);
+}
+
+.history-shell[data-history-times="off"] .history-time {
+    display: none;
+}
+
+.history-name {
+    overflow: hidden;
+    color: var(--nk-ink-2);
+    font: var(--nk-fw-title-strong) var(--nk-fs-md)/1.4 var(--nk-font-display);
+    letter-spacing: calc(var(--nk-ls, 1) * .08em);
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.is-her > .history-name {
+    color: var(--nk-primary-ink);
+}
+
+.history-text {
+    font: var(--nk-fw-text) var(--nk-fs-md)/1.7 var(--nk-font);
+    letter-spacing: calc(var(--nk-ls, 1) * .04em);
+    overflow-wrap: anywhere;
+    white-space: pre-wrap;
+}
+
+.history-text.nk-voice {
+    font-family: var(--nk-font-voice-hand);
+    font-size: var(--nk-fs-lg);
+    line-height: 1.6;
+}
+
+.history-time {
+    color: var(--nk-ink-3);
+    font: var(--nk-type-note);
+    letter-spacing: var(--nk-type-note-track);
+    text-align: end;
+}
+
+/* 找到的那一句：上下两条细线，左边一条主色的线（和清单里点中的那一条是同一种记号）；字还对齐在原来那几列上 */
+.history-row.is-hit {
+    margin-block: var(--nk-s-2);
+    margin-inline-start: calc(var(--nk-s-4) * -1);
+    padding: var(--nk-s-4) 0 var(--nk-s-4) var(--nk-s-4);
+    border-block: 1px solid var(--nk-line);
+    border-radius: 0;
+    box-shadow: inset var(--nk-lit-stroke) 0 var(--nk-primary);
+}
+
+/* 从「读这一整天」过来：停在原来那一句上，亮一下就退 */
+.history-row.is-found {
+    animation: history-found 2.4s var(--nk-ease) both;
+}
+
+@keyframes history-found {
+    0%, 40% { background: var(--nk-primary-soft); box-shadow: 0 0 0 var(--nk-s-1) var(--nk-primary-soft); }
+}
+
+/* 前后文隔了一夜 */
+.history-daybreak {
+    display: flex;
+    align-items: center;
+    gap: var(--nk-s-4);
+    color: var(--nk-ink-2);
+    font: var(--nk-fw-title) var(--nk-fs-md)/1.3 var(--nk-font-display);
+    letter-spacing: calc(var(--nk-ls, 1) * .1em);
+    white-space: nowrap;
+}
+
+.history-shell .history-daybreak {
+    padding-block: var(--nk-s-4) var(--nk-s-2);
+}
+
+.history-daybreak::before,
+.history-daybreak::after {
+    content: "";
+    flex: 1;
+    height: 1px;
+    background: var(--nk-line);
+}
+
+/* ── 舞台正中要说的话 ── */
+.history-note {
+    flex: 1 1 0;
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+    overflow-y: auto;
+    padding-inline-end: var(--nk-s-8);
+}
+
+.history-note > .memory-stage-note {
+    max-width: 560px;
+    animation: history-note-in var(--nk-t-base) var(--nk-ease) 180ms backwards;
+}
+
+.history-note > .memory-stage-note:is(.is-none, .is-limited) > .memory-stage-note-text {
+    color: var(--nk-ink);
+    font: var(--nk-type-row);
+    letter-spacing: var(--nk-type-row-track);
+    line-height: 1.8;
+}
+
+@keyframes history-note-in {
+    from { opacity: 0; }
+}
+
+.history-missed {
+    display: grid;
+    justify-items: start;
+    gap: var(--nk-s-4);
+    box-sizing: border-box;
+    width: 100%;
+    max-width: 740px;
+    margin-inline: auto;
+}
+
+.history-shell .history-missed {
+    padding-top: var(--nk-s-5);
+}
+
+.history-missed > p {
+    color: var(--nk-ink-2);
+    font: var(--nk-type-row);
+    letter-spacing: var(--nk-type-row-track);
+}
+
+.history-empty {
+    display: grid;
+    justify-items: start;
+    align-content: start;
+    gap: var(--nk-s-5);
+    width: 100%;
+    max-width: 640px;
+    margin-inline: auto;
+}
+
+.history-shell .history-empty {
+    padding-block: clamp(var(--nk-s-6), 18vh, 170px) var(--nk-s-6);
+}
+
+.history-empty-say {
+    display: flex;
+    align-items: flex-end;
+    gap: var(--nk-s-3);
+}
+
+.history-empty-say > .nk-bubble {
+    padding: 12px 16px;
+    font-size: var(--nk-fs-lg);
+    letter-spacing: calc(var(--nk-ls, 1) * .04em);
+}
+
+.history-others {
+    display: grid;
+    justify-items: start;
+    gap: var(--nk-s-3);
+}
+
+.history-others-list {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--nk-s-3);
+}
+
+.history-face {
+    position: relative;
+    flex: none;
+    display: grid;
+    place-items: center;
+    box-sizing: border-box;
+    width: 44px;
+    height: 44px;
+    overflow: hidden;
+    border: var(--nk-stroke) solid var(--nk-orb-edge);
+    border-radius: 50%;
+    background: var(--nk-card);
+    color: var(--nk-ink-3);
+}
+
+.history-face > .nk-star {
+    opacity: .6;
+}
+
+.history-face.has-image > .nk-star {
+    opacity: 0;
+}
+
+.history-face > img {
+    position: absolute;
+    inset: 0;
+    display: block;
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    object-position: 50% 28%;
+    opacity: 0;
+}
+
+.history-face.has-image > img {
+    opacity: 1;
+}
+
+/* ── 浮层：收起来的几样、小月历。位置对着左栏算（离它最近的定位祖先是 .history-shell）── */
+.history-pop {
+    position: absolute;
+    z-index: 5;
+    inset-inline-start: var(--memory-page-inline);
+    box-sizing: border-box;
+    width: 320px;
+    max-width: calc(100% - 2 * var(--memory-page-inline));
+    max-height: calc(100% - 2 * var(--nk-s-3));
+    padding: var(--nk-s-4);
+    overflow-y: auto;
+    border: var(--nk-stroke) solid var(--nk-line-strong);
+    border-radius: var(--nk-r-card);
+    background: var(--nk-surface-solid);
+    box-shadow: var(--nk-shadow-2);
+    color: var(--nk-ink);
+    transition: opacity var(--nk-t-fast) var(--nk-ease), translate var(--nk-t-fast) var(--nk-ease), display var(--nk-t-fast) allow-discrete;
+}
+
+body.memory-browser-page .history-pop[hidden] {
+    display: none;
+    opacity: 0;
+    pointer-events: none;
+}
+
+.history-menu {
+    --history-pop-from: -8px;
+    inset-block-start: calc(var(--nk-s-6) + 34px + var(--nk-s-2));
+    max-height: calc(100% - var(--nk-s-6) - 34px - var(--nk-s-5));
+    padding-block: var(--nk-s-3);
+}
+
+.history-cal {
+    --history-pop-from: 8px;
+    inset-block-end: calc(var(--nk-s-6) + 32px + var(--nk-s-2));
+    max-height: calc(100% - var(--nk-s-6) - 32px - var(--nk-s-5));
+}
+
+@starting-style {
+    .history-pop:not([hidden]) {
+        opacity: 0;
+        translate: 0 var(--history-pop-from);
+    }
+}
+
+.history-menu-row {
     display: flex;
     align-items: center;
     justify-content: space-between;
-    gap: var(--memory-space-2);
-    flex-wrap: wrap;
-    padding: var(--memory-space-2) var(--memory-space-5);
-    border-top: 1px solid var(--memory-divider);
-    background: var(--memory-surface-subtle);
-    font-size: var(--memory-font-caption);
-    color: var(--memory-text-tertiary);
+    gap: var(--nk-s-3);
+    min-height: 48px;
 }
 
-@media (max-width: 839px) {
-    .chat-archive-toolbar,
-    .chat-archive-context-bar,
-    .chat-archive-scroll,
-    .chat-archive-footer {
-        padding-inline: var(--memory-space-3);
+.history-menu-row > .nk-select {
+    --nk-select-width: 156px;
+}
+
+/* 上面一行收起来时，它下面那条线跟着走 */
+.history-menu-row:not([hidden]) ~ :is(.history-menu-row, .history-menu-note) {
+    border-top: 1px solid var(--nk-line);
+}
+
+.history-menu-name {
+    min-width: 0;
+    font: var(--nk-type-hint);
+    letter-spacing: var(--nk-type-hint-track);
+}
+
+.history-menu-note {
+    color: var(--nk-ink-3);
+    font: var(--nk-type-note);
+    letter-spacing: var(--nk-type-note-track);
+}
+
+.history-shell .history-menu-note {
+    padding: var(--nk-s-3) 0 var(--nk-s-1);
+}
+
+.history-cal-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+}
+
+.history-shell .history-cal-head {
+    padding-bottom: var(--nk-s-2);
+}
+
+.history-cal-head > b {
+    font: var(--nk-type-card);
+    letter-spacing: calc(var(--nk-ls, 1) * .08em);
+}
+
+.history-cal-step {
+    display: grid;
+    place-items: center;
+    width: 32px;
+    height: 32px;
+    border-radius: 50%;
+    color: var(--nk-primary-ink);
+    transition: background-color var(--nk-t-base) var(--nk-ease);
+}
+
+.history-cal-step:hover {
+    background: var(--nk-primary-soft);
+}
+
+.history-cal-step:active {
+    opacity: .7;
+}
+
+.history-cal-step:disabled {
+    background: none;
+    cursor: default;
+    opacity: .35;
+}
+
+.history-cal-week,
+.history-cal-grid {
+    display: grid;
+    grid-template-columns: repeat(7, minmax(0, 1fr));
+    justify-items: center;
+}
+
+.history-cal-week {
+    padding-block: var(--nk-s-1);
+    color: var(--nk-ink-3);
+    font: var(--nk-type-note);
+    letter-spacing: 0;
+}
+
+.history-cal-grid {
+    row-gap: var(--nk-s-1);
+}
+
+.history-cal-day {
+    position: relative;
+    display: grid;
+    place-items: center;
+    width: 36px;
+    height: 36px;
+    border-radius: 50%;
+    color: var(--nk-ink);
+    font: 500 var(--nk-fs-md)/1 var(--nk-font-num);
+    font-variant-numeric: tabular-nums;
+    transition: background-color var(--nk-t-fast) var(--nk-ease);
+}
+
+.history-cal-day:is(.is-out, :disabled) {
+    color: var(--nk-ink-3);
+    cursor: default;
+    opacity: .4;
+}
+
+button.history-cal-day:hover:not(:disabled, .is-now) {
+    background: var(--nk-primary-soft);
+}
+
+.history-cal-day.is-known::after {
+    content: "";
+    position: absolute;
+    inset-block-end: 4px;
+    width: 4px;
+    height: 4px;
+    border-radius: 50%;
+    background: var(--nk-primary);
+}
+
+.history-cal-day.is-now {
+    background: var(--nk-lit);
+    box-shadow: var(--nk-lit-shadow), var(--nk-lit-glow);
+    color: var(--nk-on-lit);
+}
+
+.history-cal-day.is-now::after {
+    background: var(--nk-on-lit);
+}
+
+.history-cal-foot {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0 var(--nk-s-3);
+    border-top: 1px solid var(--nk-line);
+}
+
+.history-shell .history-cal-foot {
+    margin-top: var(--nk-s-2);
+    padding-top: var(--nk-s-2);
+}
+
+.history-cal-key {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--nk-s-2);
+    color: var(--nk-ink-3);
+    font: var(--nk-type-note);
+    letter-spacing: var(--nk-type-note-track);
+}
+
+.history-cal-key > i {
+    width: 4px;
+    height: 4px;
+    border-radius: 50%;
+    background: var(--nk-primary);
+}
+
+/* ── 窗口宽不到 1080（最小 720x560）：左栏收成舞台上面的一行 ──
+   目录横成一行（放不下时右端淡出，可以横着滚）；右端是跳到某一天、搜索、怎么看三颗圆钮。 */
+@media (max-width: 1079px) {
+    .history-shell,
+    .history-shell:is([data-history-state="empty"], [data-history-state="none"], [data-history-state="limited"]):not(.is-searching) {
+        grid-template-columns: minmax(0, 1fr);
+        grid-template-rows: auto minmax(0, 1fr);
+        padding-inline: var(--memory-page-inline) 0;
     }
 
-    .chat-archive-toggle-label {
-        margin-left: 0;
+    .history-shell:is([data-history-state="empty"], [data-history-state="none"], [data-history-state="limited"]):not(.is-searching) {
+        grid-template-rows: minmax(0, 1fr);
+    }
+
+    .history-side {
+        flex-direction: row;
+        align-items: center;
+        gap: var(--nk-s-2);
+        min-height: 48px;
+        margin-inline-end: var(--memory-page-inline);
+        padding-block: 0;
+        border-bottom: 1px solid var(--nk-line);
+    }
+
+    .history-by-day {
+        order: 0;
+        flex: 1 1 auto;
+        flex-direction: row;
+        align-items: center;
+        min-width: 0;
+    }
+
+    .history-other {
+        flex: 0 1 auto;
+        flex-wrap: nowrap;
+        white-space: nowrap;
+    }
+
+    /* 一行里摆不下整句话：只留是谁的，和怎么回去 */
+    .history-other-word {
+        display: none;
+    }
+
+    .history-other > span {
+        overflow: hidden;
+        text-overflow: ellipsis;
+    }
+
+    .history-other b {
+        margin: 0;
+    }
+
+    .history-toc {
+        flex: 1 1 auto;
+        flex-direction: row;
+        min-width: 0;
+        padding-inline-end: var(--nk-s-5);
+        overflow: auto hidden;
+        box-shadow: none;
+        -webkit-mask-image: linear-gradient(90deg, #000 calc(100% - var(--nk-s-6)), transparent);
+        mask-image: linear-gradient(90deg, #000 calc(100% - var(--nk-s-6)), transparent);
+    }
+
+    .history-month,
+    .history-older,
+    .history-day-week,
+    .history-day.is-month > .history-day-name {
+        display: none;
+    }
+
+    .history-day.is-month > .history-day-full {
+        display: inline;
+    }
+
+    .history-day {
+        display: flex;
+        align-items: center;
+        gap: var(--nk-s-2);
+        min-height: 48px;
+        padding: 0 var(--nk-s-3);
+        box-shadow: inset 0 calc(var(--nk-lit-stroke) * -1) transparent;
+    }
+
+    .history-day:nth-child(2 of .history-month, .history-day) {
+        padding-inline-start: 0;
+    }
+
+    .history-day[aria-current="true"] {
+        box-shadow: inset 0 calc(var(--nk-lit-stroke) * -1) var(--nk-primary);
+    }
+
+    :is(.history-day-name, .history-day-full) {
+        font: var(--nk-type-row);
+        letter-spacing: var(--nk-type-row-track);
+        white-space: nowrap;
+    }
+
+    .history-toc > .history-latest {
+        min-height: 48px;
+        padding-inline: 0 var(--nk-s-3);
+        white-space: nowrap;
+    }
+
+    .history-foot {
+        order: 1;
+        margin: 0;
+    }
+
+    .history-find {
+        order: 2;
+        gap: var(--nk-s-2);
+    }
+
+    :root .history-jump {
+        width: 32px;
+        height: 32px;
+        padding: 0;
+        border-color: var(--nk-orb-edge);
+        background: var(--nk-surface-1);
+        box-shadow: var(--nk-shadow-1);
+    }
+
+    :root .history-jump > span {
+        display: none;
+    }
+
+    /* 平时搜索框收成一颗圆钮；点了它，搜索框占满这一行 */
+    .history-shell:not(.is-searching, .is-finding) .history-field {
+        flex: none;
+        justify-content: center;
+        width: 32px;
+        height: 32px;
+        padding: 0;
+        border: var(--nk-stroke) solid var(--nk-orb-edge);
+        border-radius: 50%;
+        background: var(--nk-surface-1);
+        box-shadow: var(--nk-shadow-1);
+    }
+
+    .history-shell:not(.is-searching, .is-finding) .history-field > :is(input, .history-wipe) {
+        display: none;
+    }
+
+    .history-shell:not(.is-searching, .is-finding) .history-go {
+        width: 100%;
+        height: 100%;
+        margin: 0;
+        color: var(--nk-primary-ink);
+    }
+
+    .is-finding > .history-side > :is(.history-by-day, .history-foot) {
+        display: none;
+    }
+
+    :is(.is-finding, .is-searching) > .history-side > .history-find {
+        flex: 1 1 auto;
+        gap: var(--nk-s-3);
+    }
+
+    /* 浮层从这一行的右端落下来 */
+    .history-menu,
+    .history-cal {
+        --history-pop-from: -8px;
+        inset-block: calc(48px + var(--nk-s-2)) auto;
+        inset-inline: auto var(--memory-page-inline);
+        max-height: calc(100% - 48px - var(--nk-s-5));
+    }
+
+    .history-scroll,
+    .history-note {
+        padding-inline-end: var(--memory-page-inline);
+    }
+
+    .history-col,
+    .history-missed,
+    .history-scroll > .history-status {
+        max-width: none;
+    }
+
+    .history-col {
+        padding-block: var(--nk-s-5) var(--nk-s-4);
+    }
+
+    .history-head > h2,
+    .history-missed > h2 {
+        font-weight: var(--nk-fw-title);
+        font-size: var(--nk-fs-xl);
+    }
+
+    .history-shell .history-head {
+        padding-bottom: var(--nk-s-2);
+    }
+
+    .history-row {
+        grid-template-columns: 56px minmax(0, 1fr) 40px;
+    }
+
+    .history-shell[data-history-times="off"] .history-row {
+        grid-template-columns: 56px minmax(0, 1fr);
+    }
+
+    .history-shell .history-empty {
+        padding-top: 10vh;
+    }
+
+    /* 找的时候只有一栏：点开的那一条在原地展开前后文，不另开一页 */
+    .history-shell.is-searching {
+        grid-template-rows: minmax(0, 1fr);
+    }
+
+    .is-searching > .history-side {
+        flex-direction: column;
+        align-items: stretch;
+        gap: 0;
+        min-height: 0;
+        padding-top: var(--nk-s-4);
+        border-bottom: 0;
+    }
+
+    .is-searching > .history-side > .history-find {
+        flex: none;
+        order: 0;
+    }
+
+    .is-searching > .history-stage {
+        display: none;
+    }
+
+    .is-searching .history-menu {
+        inset-block-start: calc(var(--nk-s-4) + 34px + var(--nk-s-2));
+        max-height: calc(100% - var(--nk-s-4) - 34px - var(--nk-s-5));
+    }
+
+    .history-results {
+        order: 1;
+        gap: 0;
+    }
+
+    .history-shell .history-results-head {
+        padding-block: var(--nk-s-3) var(--nk-s-2);
+        border-bottom: 1px solid var(--nk-line);
+    }
+
+    .history-results > .history-status {
+        padding-block: var(--nk-s-3);
+    }
+
+    .history-hits {
+        flex: 1 1 0;
+        box-shadow: none;
+        -webkit-mask-image: linear-gradient(to bottom, #000 calc(100% - var(--nk-s-6)), transparent);
+        mask-image: linear-gradient(to bottom, #000 calc(100% - var(--nk-s-6)), transparent);
+    }
+
+    .history-hits > li + li {
+        border-top: 1px solid var(--nk-line);
+    }
+
+    .history-hit {
+        grid-template-columns: minmax(124px, max-content) minmax(0, 1fr);
+        align-items: baseline;
+        gap: var(--nk-s-3);
+        padding-inline: var(--nk-s-2);
+    }
+
+    .history-hit-meta {
+        justify-content: space-between;
+    }
+
+    .history-hit-text {
+        font-size: var(--nk-fs-md);
+    }
+
+    .history-hit-text.nk-voice {
+        font-size: var(--nk-fs-lg);
+    }
+
+    .history-hits > li.is-open {
+        box-shadow: inset var(--nk-lit-stroke) 0 var(--nk-primary);
+    }
+
+    .history-hits > li.is-open > .history-hit {
+        display: none;
+    }
+
+    .history-hits .history-context {
+        padding: var(--nk-s-1) var(--nk-s-2) var(--nk-s-2) var(--nk-s-4);
+    }
+
+    .history-hits .history-head {
+        align-items: center;
+        min-height: 40px;
+        padding: 0;
+        border-bottom: 0;
+    }
+
+    .history-hits .history-head > h2 {
+        font: var(--nk-type-card);
+        letter-spacing: calc(var(--nk-ls, 1) * .08em);
+    }
+
+    .history-hits .history-rows {
+        padding-top: 0;
+    }
+
+    .history-hits .history-row.is-hit {
+        box-shadow: none;
+    }
+}
+
+/* 矮窗口（720x440 也要看得见四五行）：留白先让出来；小月历的格子收一档，六行都摆得下 */
+@media (max-height: 620px) {
+    .history-cal {
+        padding-block: var(--nk-s-2);
+    }
+
+    .history-shell .history-cal-head {
+        padding-bottom: 0;
+    }
+
+    .history-cal-grid {
+        row-gap: 0;
+    }
+
+    .history-cal-day {
+        width: 30px;
+        height: 30px;
+    }
+
+    .history-cal-day.is-known::after {
+        inset-block-end: 2px;
+    }
+
+    .history-shell .history-cal-foot {
+        margin-top: var(--nk-s-1);
+        padding-top: 0;
+    }
+}
+
+@media (max-height: 500px) {
+    .history-cal-day {
+        width: 28px;
+        height: 28px;
+    }
+
+    /* 最后一行全是下个月的日子：矮成这样就不摆了 */
+    .history-cal-day.is-out:nth-child(n + 36) {
+        display: none;
+    }
+}
+
+@media (max-width: 1079px) and (max-height: 500px) {
+    .history-col {
+        padding-top: var(--nk-s-3);
+    }
+
+    .history-head > h2 {
+        font-size: var(--nk-fs-lg);
+    }
+
+    .history-rows {
+        padding-top: var(--nk-s-1);
+    }
+
+    .history-row:not(.is-hit) {
+        padding-block: var(--nk-s-1);
+    }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .history-go,
+    .history-link,
+    .history-older,
+    .history-older::after,
+    .history-others-toggle::after,
+    .history-day,
+    .history-hit,
+    .history-who > button,
+    .history-stage,
+    .history-context,
+    .history-pop,
+    .history-cal-step,
+    .history-cal-day {
+        transition: none;
+    }
+
+    .history-note > .memory-stage-note,
+    .history-row.is-found {
+        animation: none;
     }
 }

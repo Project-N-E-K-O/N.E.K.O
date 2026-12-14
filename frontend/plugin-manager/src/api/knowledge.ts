@@ -641,7 +641,7 @@ export const knowledgeApi = {
     post<KnowledgeEnvelope & { job_id: string }>('packs/jobs/cancel', data),
   // The server reuses frozen task input; clients never reconstruct its source set.
   retryPackJob: (data: { job_id: string }) =>
-    post<KnowledgeImportResponse>('packs/jobs/retry', data),
+    post<KnowledgeImportResponse & Pick<KnowledgePackJob, 'result'>>('packs/jobs/retry', data),
   discardPackJob: (data: { job_id: string }) =>
     post<KnowledgeEnvelope & { job_id: string }>('packs/jobs/discard', data),
   setPackAutoContext: (data: { pack_id: string; enabled: boolean }) =>

@@ -118,6 +118,30 @@ def _get_default_yui_free_voice_id() -> str:
     return next((str(voice_id).strip() for voice_id in free_voices.values() if str(voice_id or "").strip()), "")
 
 
+def is_default_free_voice_id(voice_id: str) -> bool:
+    """Whether this is a free voice the program puts on cards by itself.
+
+    ``ensure_default_yui_voice_for_free_api`` binds one to the default YUI card, and every
+    new character starts with another. They are defaults rather than somebody's choice, so a
+    voice picked in the settings outranks them. Picking the very same voice by hand leaves
+    the same value on the card and cannot be told apart.
+    """
+    if not voice_id:
+        return False
+    from utils.api_config_loader import get_free_voices, get_new_character_default_voice_id
+
+    # "yui" is the overseas binding; the mainland one depends on the language at the time.
+    defaults = {
+        "yui", _get_default_yui_free_voice_id(), get_new_character_default_voice_id(),
+        *_DEPRECATED_FREE_YUI_VOICE_IDS,
+    }
+    defaults.update(
+        str(voice).strip() for key, voice in (get_free_voices() or {}).items()
+        if str(key).startswith("yui_")
+    )
+    return voice_id in defaults
+
+
 async def ensure_default_yui_voice_for_free_api(config_manager, core_cfg: dict | None = None) -> bool:
     """Ensure the default YUI card has the free YUI voice when free API is active."""
     if not isinstance(core_cfg, dict):
@@ -297,6 +321,10 @@ def _resolve_character_prompt_version(character_payload: dict) -> str:
                 )
         return normalize_prompt_version(raw_override_version)
 
+    # The explicit per-card switch is independent of any selected preset and of its authored text.
+    selected = get_reserved(character_payload, "default_prompt_version", default=None)
+    if selected in ("v1", "v2"):
+        return selected
     raw_base_version = get_reserved(
         character_payload,
         "persona_prompt_version",
@@ -621,6 +649,9 @@ def _resolve_effective_character_prompt(character_payload: dict) -> str:
         cleaned_prompt = strip_generated_persona_selection_prompt(stored_prompt)
         if not cleaned_prompt or is_default_prompt(cleaned_prompt):
             return _default_base_prompt()
-        return cleaned_prompt
+        stored_prompt = cleaned_prompt
 
+    # A card can use the bundled v2 rules with its own text. Switching back restores the author's original prompt.
+    if not _get_persona_override(character_payload) and get_reserved(character_payload, "default_prompt_version") == "v2":
+        return _default_base_prompt() + "\n\n" + stored_prompt
     return stored_prompt

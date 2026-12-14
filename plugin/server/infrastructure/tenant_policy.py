@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import asyncio
 import copy
+from dataclasses import replace
 import os
 import platform
 import threading
@@ -30,9 +31,12 @@ from plugin.core.tenant_policy_types import (
     ENV_SHARED_HOST_ENABLED,
     ENV_TENANT_POLICY_PATH,
     MARKET_SHARED_POOL_ID,
+    MAX_IDLE_FREEZE_SECONDS,
+    MIN_IDLE_FREEZE_SECONDS,
     POLICY_SCHEMA_VERSION,
     SHARED_MODE,
     WATCHDOG_THRESHOLDS,
+    ActivationMode,
     DemotionReasonCode,
     FaultEventCode,
     MarketReputationProvider,
@@ -42,26 +46,31 @@ from plugin.core.tenant_policy_types import (
     PluginAssignmentOverride,
     PoolPolicy,
     ReputationTier,
+    TargetActivationMode,
     TargetIsolationMode,
     TenantPolicySnapshot,
     WatchdogDemotionRecord,
     WatchdogSensitivity,
     _DEFAULT_FAULT_DEDUP_SECONDS,
     _DEFAULT_MIN_MARKET_REPUTATION_SCORE,
+    _MAX_DISMISSED_ADVISORIES,
     _MAX_FAULT_EVENTS,
     _POOL_ID_RE,
     _RESERVED_POOL_IDS,
     _SAFE_ENUM_RE,
+    _VALID_ACTIVATION_MODES,
     _VALID_DEMOTION_REASONS,
     _VALID_FAULT_EVENT_CODES,
     _VALID_REPUTATION_TIERS,
     _VALID_SENSITIVITIES,
+    _VALID_TARGET_ACTIVATION_MODES,
     _VALID_TARGET_MODES,
     _default_pools,
     _utc_now_iso,
     is_shared_host_env_enabled,
     register_default_tenant_policy_store_provider,
     sanitize_desensitized_metrics,
+    validate_advisory_id,
     validate_pool_id,
 )
 from plugin.logging_config import get_logger
@@ -80,6 +89,7 @@ FAULT_EVENTS_FILENAME = "runtime_fault_events.json"
 FAULT_EVENTS_SCHEMA_VERSION = 1
 _STAT_UNREADABLE = object()
 _UNSET_DEADLINE: Any = object()
+UNSET_FIELD: Any = object()
 
 
 def _resolve_versions() -> tuple[str, str]:
@@ -552,13 +562,18 @@ class TenantPolicyStore:
                 for plugin_id, ov in list(snap.user_overrides.items()):
                     if ov.pool_id == pid:
                         affected.append(plugin_id)
-                        if ov.lock_assignment:
-                            snap.user_overrides[plugin_id] = PluginAssignmentOverride(
-                                plugin_id=plugin_id,
-                                target_mode="auto",
-                                pool_id=None,
-                                lock_assignment=False,
-                            )
+                        updated_ov = replace(
+                            ov,
+                            target_mode="auto",
+                            pool_id=None,
+                            lock_assignment=False,
+                        )
+                        has_other_overrides = (
+                            updated_ov.activation_mode != "auto"
+                            or updated_ov.idle_freeze_seconds is not None
+                        )
+                        if has_other_overrides:
+                            snap.user_overrides[plugin_id] = updated_ov
                         else:
                             snap.user_overrides.pop(plugin_id, None)
                 return sorted(affected)
@@ -568,51 +583,160 @@ class TenantPolicyStore:
     async def adelete_pool(self, pool_id: str, *, lock_deadline: Any = _UNSET_DEADLINE) -> list[str]:
         return await self._run_with_deadline(self.delete_pool, pool_id, lock_deadline=lock_deadline)
 
-    def set_assignment(
+    def set_assignment_with_previous(
         self,
         plugin_id: str,
         *,
-        target_mode: TargetIsolationMode,
-        pool_id: str | None = None,
-        lock_assignment: bool = False,
+        target_mode: TargetIsolationMode | Any = UNSET_FIELD,
+        pool_id: Any = UNSET_FIELD,
+        lock_assignment: Any = UNSET_FIELD,
+        activation_mode: Any = UNSET_FIELD,
+        idle_freeze_seconds: Any = UNSET_FIELD,
         lock_deadline: Any = _UNSET_DEADLINE,
-    ) -> PluginAssignmentOverride | None:
+    ) -> tuple[PluginAssignmentOverride | None, PluginAssignmentOverride | None]:
+        """Atomically update ``plugin_id`` assignment and return ``(saved_override, replaced_previous)``."""
         pid = str(plugin_id or "").strip()
         if not pid:
             raise ValueError("plugin_id must be non-empty")
-        if target_mode not in _VALID_TARGET_MODES:
+        if target_mode is not UNSET_FIELD and target_mode not in _VALID_TARGET_MODES:
             raise ValueError(f"invalid target_mode: {target_mode}")
+        norm_activation_override: TargetActivationMode | None = None
+        if activation_mode is not UNSET_FIELD:
+            norm_act = str(activation_mode or "auto").strip().lower()
+            if norm_act not in _VALID_TARGET_ACTIVATION_MODES:
+                raise ValueError(f"invalid activation_mode: {activation_mode}")
+            norm_activation_override = norm_act  # type: ignore[assignment]
+        resolved_idle_override: Any = UNSET_FIELD
+        if idle_freeze_seconds is not UNSET_FIELD:
+            if idle_freeze_seconds is None:
+                resolved_idle_override = None
+            else:
+                if isinstance(idle_freeze_seconds, bool) or not isinstance(idle_freeze_seconds, int):
+                    raise ValueError(
+                        f"idle_freeze_seconds must be 0 or an integer between "
+                        f"{MIN_IDLE_FREEZE_SECONDS} and {MAX_IDLE_FREEZE_SECONDS}"
+                    )
+                if idle_freeze_seconds != 0 and not (
+                    MIN_IDLE_FREEZE_SECONDS <= idle_freeze_seconds <= MAX_IDLE_FREEZE_SECONDS
+                ):
+                    raise ValueError(
+                        f"idle_freeze_seconds must be 0 or an integer between "
+                        f"{MIN_IDLE_FREEZE_SECONDS} and {MAX_IDLE_FREEZE_SECONDS}"
+                    )
+                resolved_idle_override = idle_freeze_seconds
         deadline = _resolve_lock_deadline(lock_deadline)
         with self._acquire_policy_lock(deadline):
-            def _mut(snap: TenantPolicySnapshot) -> PluginAssignmentOverride | None:
-                if target_mode == "auto" and not lock_assignment:
+            def _mut(
+                snap: TenantPolicySnapshot,
+            ) -> tuple[PluginAssignmentOverride | None, PluginAssignmentOverride | None]:
+                existing = snap.user_overrides.get(pid)
+                replaced_previous = copy.deepcopy(existing) if existing is not None else None
+                final_mode: TargetIsolationMode = (
+                    target_mode
+                    if target_mode is not UNSET_FIELD
+                    else (existing.target_mode if existing is not None else "auto")
+                )
+                final_lock: bool = (
+                    bool(lock_assignment)
+                    if lock_assignment is not UNSET_FIELD
+                    else (bool(existing.lock_assignment) if existing is not None else False)
+                )
+                final_activation: TargetActivationMode = (
+                    norm_activation_override
+                    if norm_activation_override is not None
+                    else (existing.activation_mode if existing is not None else "auto")
+                )
+                final_idle: int | None = (
+                    resolved_idle_override
+                    if resolved_idle_override is not UNSET_FIELD
+                    else (existing.idle_freeze_seconds if existing is not None else None)
+                )
+                if (
+                    final_mode == "auto"
+                    and not final_lock
+                    and final_activation == "auto"
+                    and final_idle is None
+                ):
                     snap.user_overrides.pop(pid, None)
-                    return None
+                    return None, replaced_previous
                 resolved_pool: str | None = None
-                if target_mode == "shared":
-                    if not pool_id or not str(pool_id).strip():
+                if final_mode == "shared":
+                    raw_pool = (
+                        pool_id
+                        if pool_id is not UNSET_FIELD
+                        else (existing.pool_id if existing is not None else None)
+                    )
+                    if not raw_pool or not str(raw_pool).strip():
                         raise ValueError("pool_id is required when target_mode is 'shared'")
-                    resolved_pool = validate_pool_id(str(pool_id), allow_builtin=True)
+                    resolved_pool = validate_pool_id(str(raw_pool), allow_builtin=True)
                     if resolved_pool not in snap.pools:
                         raise KeyError(f"pool '{resolved_pool}' not found")
                 override = PluginAssignmentOverride(
                     plugin_id=pid,
-                    target_mode=target_mode,
+                    target_mode=final_mode,
                     pool_id=resolved_pool,
-                    lock_assignment=bool(lock_assignment),
+                    lock_assignment=final_lock,
+                    activation_mode=final_activation,
+                    idle_freeze_seconds=final_idle,
                 )
                 snap.user_overrides[pid] = override
-                return override
+                return override, replaced_previous
 
             return self._mutate_policy_locked(_mut, lock_deadline=deadline)
+
+    def set_assignment(
+        self,
+        plugin_id: str,
+        *,
+        target_mode: TargetIsolationMode | Any = UNSET_FIELD,
+        pool_id: Any = UNSET_FIELD,
+        lock_assignment: Any = UNSET_FIELD,
+        activation_mode: Any = UNSET_FIELD,
+        idle_freeze_seconds: Any = UNSET_FIELD,
+        lock_deadline: Any = _UNSET_DEADLINE,
+    ) -> PluginAssignmentOverride | None:
+        saved, _previous = self.set_assignment_with_previous(
+            plugin_id,
+            target_mode=target_mode,
+            pool_id=pool_id,
+            lock_assignment=lock_assignment,
+            activation_mode=activation_mode,
+            idle_freeze_seconds=idle_freeze_seconds,
+            lock_deadline=lock_deadline,
+        )
+        return saved
+
+    async def aset_assignment_with_previous(
+        self,
+        plugin_id: str,
+        *,
+        target_mode: TargetIsolationMode | Any = UNSET_FIELD,
+        pool_id: Any = UNSET_FIELD,
+        lock_assignment: Any = UNSET_FIELD,
+        activation_mode: Any = UNSET_FIELD,
+        idle_freeze_seconds: Any = UNSET_FIELD,
+        lock_deadline: Any = _UNSET_DEADLINE,
+    ) -> tuple[PluginAssignmentOverride | None, PluginAssignmentOverride | None]:
+        return await self._run_with_deadline(
+            self.set_assignment_with_previous,
+            plugin_id,
+            target_mode=target_mode,
+            pool_id=pool_id,
+            lock_assignment=lock_assignment,
+            activation_mode=activation_mode,
+            idle_freeze_seconds=idle_freeze_seconds,
+            lock_deadline=lock_deadline,
+        )
 
     async def aset_assignment(
         self,
         plugin_id: str,
         *,
-        target_mode: TargetIsolationMode,
-        pool_id: str | None = None,
-        lock_assignment: bool = False,
+        target_mode: TargetIsolationMode | Any = UNSET_FIELD,
+        pool_id: Any = UNSET_FIELD,
+        lock_assignment: Any = UNSET_FIELD,
+        activation_mode: Any = UNSET_FIELD,
+        idle_freeze_seconds: Any = UNSET_FIELD,
         lock_deadline: Any = _UNSET_DEADLINE,
     ) -> PluginAssignmentOverride | None:
         return await self._run_with_deadline(
@@ -621,6 +745,72 @@ class TenantPolicyStore:
             target_mode=target_mode,
             pool_id=pool_id,
             lock_assignment=lock_assignment,
+            activation_mode=activation_mode,
+            idle_freeze_seconds=idle_freeze_seconds,
+            lock_deadline=lock_deadline,
+        )
+
+    def rollback_assignment_if_unchanged(
+        self,
+        plugin_id: str,
+        *,
+        expected_current: PluginAssignmentOverride | None,
+        restore_previous: PluginAssignmentOverride | None,
+        lock_deadline: Any = _UNSET_DEADLINE,
+    ) -> bool:
+        """Atomically restore ``restore_previous`` only if the stored override still equals ``expected_current``."""
+        pid = str(plugin_id or "").strip()
+        if not pid:
+            return False
+        deadline = _resolve_lock_deadline(lock_deadline)
+        with self._acquire_policy_lock(deadline):
+            def _mut(snap: TenantPolicySnapshot) -> bool:
+                current = snap.user_overrides.get(pid)
+                if current != expected_current:
+                    return False
+                if restore_previous is None:
+                    snap.user_overrides.pop(pid, None)
+                else:
+                    restored = copy.deepcopy(restore_previous)
+                    if (
+                        restored.target_mode == "shared"
+                        and restored.pool_id is not None
+                        and restored.pool_id not in snap.pools
+                    ):
+                        # Target shared pool was concurrently deleted; match
+                        # delete_pool() semantics by clearing pool_id and
+                        # lock_assignment while preserving activation fields.
+                        restored = replace(
+                            restored,
+                            target_mode="auto",
+                            pool_id=None,
+                            lock_assignment=False,
+                        )
+                        if (
+                            not restored.lock_assignment
+                            and restored.activation_mode == "auto"
+                            and restored.idle_freeze_seconds is None
+                        ):
+                            snap.user_overrides.pop(pid, None)
+                            return True
+                    snap.user_overrides[pid] = restored
+                return True
+
+            return self._mutate_policy_locked(_mut, skip_if_unchanged=True, lock_deadline=deadline)
+
+    async def arollback_assignment_if_unchanged(
+        self,
+        plugin_id: str,
+        *,
+        expected_current: PluginAssignmentOverride | None,
+        restore_previous: PluginAssignmentOverride | None,
+        lock_deadline: Any = _UNSET_DEADLINE,
+    ) -> bool:
+        return await self._run_with_deadline(
+            self.rollback_assignment_if_unchanged,
+            plugin_id,
+            expected_current=expected_current,
+            restore_previous=restore_previous,
             lock_deadline=lock_deadline,
         )
 
@@ -841,6 +1031,88 @@ class TenantPolicyStore:
 
     async def arecord_fault_event(self, **kwargs: Any) -> MarketplaceFaultEvent | None:
         return await asyncio.to_thread(self.record_fault_event, **kwargs)
+
+    def dismiss_advisory(
+        self,
+        advisory_id: str,
+        *,
+        lock_deadline: Any = _UNSET_DEADLINE,
+    ) -> str:
+        """Persist a dismissed runtime advisory identifier and return its timestamp."""
+        aid = validate_advisory_id(advisory_id)
+        effective_deadline = _resolve_lock_deadline(lock_deadline)
+        with self._acquire_policy_lock(effective_deadline):
+
+            def _apply(snap: TenantPolicySnapshot) -> str:
+                ts = _utc_now_iso()
+                snap.dismissed_advisories[aid] = ts
+                if len(snap.dismissed_advisories) > _MAX_DISMISSED_ADVISORIES:
+                    others = sorted(
+                        (
+                            (k, v)
+                            for k, v in snap.dismissed_advisories.items()
+                            if k != aid
+                        ),
+                        key=lambda pair: (pair[1], pair[0]),
+                    )
+                    keep_others = others[-(_MAX_DISMISSED_ADVISORIES - 1) :] if _MAX_DISMISSED_ADVISORIES > 1 else []
+                    snap.dismissed_advisories = {**dict(keep_others), aid: ts}
+                return ts
+
+            return self._mutate_policy_locked(_apply, lock_deadline=effective_deadline)
+
+    async def adismiss_advisory(self, advisory_id: str) -> str:
+        deadline = _wait_deadline()
+        return await asyncio.to_thread(
+            self.dismiss_advisory,
+            advisory_id,
+            lock_deadline=deadline,
+        )
+
+    def undismiss_advisory(
+        self,
+        advisory_id: str,
+        *,
+        expected_dismissed_at: str | None = None,
+        lock_deadline: Any = _UNSET_DEADLINE,
+    ) -> bool:
+        """Remove a persisted advisory dismissal; returns True when an entry existed.
+
+        When ``expected_dismissed_at`` is provided, the entry is only removed if
+        its stored timestamp still matches, preventing a stale caller from
+        clobbering a concurrent re-dismissal.
+        """
+        aid = validate_advisory_id(advisory_id)
+        effective_deadline = _resolve_lock_deadline(lock_deadline)
+        with self._acquire_policy_lock(effective_deadline):
+
+            def _apply(snap: TenantPolicySnapshot) -> bool:
+                if expected_dismissed_at is not None:
+                    if snap.dismissed_advisories.get(aid) != expected_dismissed_at:
+                        return False
+                return snap.dismissed_advisories.pop(aid, None) is not None
+
+            return bool(
+                self._mutate_policy_locked(
+                    _apply,
+                    skip_if_unchanged=True,
+                    lock_deadline=effective_deadline,
+                )
+            )
+
+    async def aundismiss_advisory(
+        self,
+        advisory_id: str,
+        *,
+        expected_dismissed_at: str | None = None,
+    ) -> bool:
+        deadline = _wait_deadline()
+        return await asyncio.to_thread(
+            self.undismiss_advisory,
+            advisory_id,
+            expected_dismissed_at=expected_dismissed_at,
+            lock_deadline=deadline,
+        )
 
     def list_fault_events(self, *, plugin_id: str | None = None) -> list[MarketplaceFaultEvent]:
         with self._fault_lock:

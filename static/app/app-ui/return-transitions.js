@@ -1421,7 +1421,10 @@
         container.__nekoLive2DPeekEdgeAnchor = Object.assign({}, edgeAnchor, { edge });
         const button = getNekoIdleCat1EdgePeekButton(container);
         if (button && window.NekoEdgePeekController) {
-            window.NekoEdgePeekController.begin({ button, container, mode: 'live2d-edge-peek', edge, phase: 'peeking' });
+            window.NekoEdgePeekController.begin({
+                button, container, mode: 'live2d-edge-peek', edge, phase: 'peeking',
+                releaseAnchor: () => clearLive2DPeekReturnBallEdgeAnchor(container)
+            });
         }
         container.style.left = `${left}px`;
         container.style.top = `${top}px`;
@@ -1638,7 +1641,7 @@
     function syncIdleReturnBallDesktopStateFromManualMove(detail) {
         if (!detail || typeof detail !== 'object') return;
         const reason = typeof detail.reason === 'string' ? detail.reason : '';
-        if (!reason || !reason.startsWith('return-ball-drag-')) return;
+        if (!reason.startsWith('return-ball-drag-') && reason !== 'return-ball-edge-pull') return;
         const container = detail.container || I.getVisibleIdleReturnBallContainer();
         if (!container) return;
         if (reason === 'return-ball-drag-motion') {

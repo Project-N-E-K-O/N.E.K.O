@@ -35,11 +35,11 @@ export default function CompactMusicRecommendationPrompt({ messages, onAction }:
   if (!item) return null;
   const { message, block } = item;
   if (block.type !== 'music_recommendation' && block.type !== 'proactive_recommendation') return null;
-  return <aside id="compact-music-recommendation-prompt" className="compact-music-recommendation-prompt compact-proactive-recommendation-prompt"
+  return <aside key={block.recommendationId} id="compact-music-recommendation-prompt" className="compact-music-recommendation-prompt compact-proactive-recommendation-prompt"
     data-compact-geometry-owner="surface" data-compact-geometry-item="musicRecommendation"
     data-compact-hit-region="true" data-compact-hit-region-kind="message"
     data-compact-hit-region-id={`music-recommendation:${block.recommendationId}`} data-compact-no-drag="true">
-    <MessageBlockView key={block.recommendationId} block={block} message={message}
+    <MessageBlockView block={block} message={message}
       interactive presentation="bubble" onAction={onAction} />
   </aside>;
 }

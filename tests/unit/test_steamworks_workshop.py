@@ -205,3 +205,42 @@ async def test_publish_to_workshop_rejects_oversized_utf8_before_create_item(
             _FakeSteamworks(), "ok", "文" * 2667, str(content_dir), "", 0, [], "note"
         )
     assert create_calls == []
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("make_folder", [True, False], ids=["empty", "missing"])
+def test_publish_workshop_item_stops_on_unusable_content_folder(tmp_path, make_folder):
+    """An empty or missing content folder aborts with its own error before any Workshop call.
+
+    The folder check used to sit inside the Steam diagnostics block, whose
+    handler only warns and continues, so the publish went on and failed later
+    on an unbound ``app_id`` instead of naming the folder problem.
+    """
+    from main_routers.workshop_router import publish as wr_publish
+
+    content_dir = tmp_path / "card_pkg"
+    if make_folder:
+        content_dir.mkdir()
+    workshop_calls: list[str] = []
+
+    class _RecordingWorkshop:
+        def __getattr__(self, name):
+            def _call(*_args, **_kwargs):
+                workshop_calls.append(name)
+
+            return _call
+
+    class _FakeSteamworks:
+        app_id = 480
+        Workshop = _RecordingWorkshop()
+
+        @staticmethod
+        def IsSteamRunning() -> bool:
+            return True
+
+    expected = "没有找到可上传的文件" if make_folder else "内容文件夹不存在或无效"
+    with pytest.raises(Exception, match=expected):
+        wr_publish._publish_workshop_item(
+            _FakeSteamworks(), "ok", "ok", str(content_dir), "", 0, [], "note"
+        )
+    assert workshop_calls == []

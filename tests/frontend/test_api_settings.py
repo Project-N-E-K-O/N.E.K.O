@@ -1,6 +1,46 @@
 import pytest
 from playwright.sync_api import Page, expect
 
+
+def _open_screen(page: Page, view: str):
+    """Show one screen of the one-screen-per-step page without waiting for the swap animation.
+
+    The page opens on its home screen; the form lives behind it: "key" holds the two
+    provider dropdowns and their keys, "plans" the subscriptions, "advanced" the key
+    book, the per-feature models, the TTS switch and the plugin link.
+    """
+    page.wait_for_function("() => !!window.nekoAiServiceHome")
+    page.evaluate("view => window.nekoAiServiceHome.show(view, { instant: true })", view)
+    page.wait_for_selector(f'#ai-main[data-view="{view}"]', state="attached", timeout=5000)
+
+
+def _resolve_tokens(page: Page, selector: str, **declarations):
+    """Resolve design-token declarations next to ``selector`` and return their computed values.
+
+    The stylesheet takes every colour, radius and stroke from the ``--nk-*`` tokens, which
+    differ per theme. Each keyword is ``name=(css_property, css_value)``; the value is put
+    on a throwaway sibling of the element and read back through the same property, so a
+    test can say "this border is the primary token" without pinning today's rgb().
+    """
+    return page.evaluate(
+        """([selector, declarations]) => {
+            const anchor = document.querySelector(selector);
+            const probe = document.createElement('span');
+            probe.style.cssText = 'position:absolute;visibility:hidden;pointer-events:none;border-style:solid;';
+            anchor.parentElement.appendChild(probe);
+            const resolved = {};
+            for (const [name, [property, value]] of Object.entries(declarations)) {
+                probe.style.setProperty(property, value);
+                resolved[name] = getComputedStyle(probe).getPropertyValue(property);
+                probe.style.removeProperty(property);
+            }
+            probe.remove();
+            return resolved;
+        }""",
+        [selector, {name: list(pair) for name, pair in declarations.items()}],
+    )
+
+
 @pytest.mark.frontend
 def test_api_key_settings(mock_page: Page, running_server: str):
     """Test that the API key settings page loads and can save configurations."""
@@ -17,7 +57,10 @@ def test_api_key_settings(mock_page: Page, running_server: str):
     # The overlay has id "loading-overlay" and initially display: flex
     # We wait for it to be hidden
     expect(mock_page.locator("#loading-overlay")).to_be_hidden(timeout=10000)
-    
+
+    # The provider dropdown, the key box and the save bar are on the provider-and-key screen.
+    _open_screen(mock_page, "key")
+
     # Select qwen as core provider (universally available, openai may be filtered by region)
     # Wait for options to populate (use state='attached' since <option> inside <select> 
     # are not considered 'visible' by Playwright until the dropdown is expanded)
@@ -49,8 +92,12 @@ def test_api_key_settings(mock_page: Page, running_server: str):
     save_btn = mock_page.locator("#save-settings-btn")
     
     # Expect a response from /api/config/core_api
-    # predicate: url ends with /api/config/core_api and method is POST and status is 200
-    with mock_page.expect_response(lambda r: r.url.endswith("/api/config/core_api") and r.request.method == "POST" and r.status == 200) as response_info:
+    # predicate: url ends with /api/config/core_api and method is POST and status is 200.
+    # The page first asks the same address whose voice the save would clear; skip that one.
+    with mock_page.expect_response(
+        lambda r: r.url.endswith("/api/config/core_api") and r.request.method == "POST" and r.status == 200
+        and "previewVoiceChanges" not in (r.request.post_data or "")
+    ):
         save_btn.click()
         
     # Check for success message in status div
@@ -74,17 +121,99 @@ def test_api_key_settings(mock_page: Page, running_server: str):
     expect(mock_page.locator("#coreApiSelect")).to_have_value("qwen", timeout=5000)
 
 
+def _open_page_with_scripted_save(page: Page, running_server: str, preview: dict) -> list[dict]:
+    """Open the page with every settings write answered here; returns the bodies it posts."""
+    posts: list[dict] = []
+
+    def answer(route):
+        if route.request.method != "POST":
+            route.continue_()
+            return
+        body = route.request.post_data_json
+        posts.append(body)
+        route.fulfill(json=preview if body.get("previewVoiceChanges") else {"success": True, "sessions_ended": 0})
+
+    page.add_init_script("window.localStorage.setItem('neko_tutorial_settings', 'true')")
+    page.route("**/api/config/core_api", answer)
+    page.route("**/api/characters/clear_voice_ids", lambda route: (posts.append({"cleared_all": True}), route.abort()))
+    page.goto(f"{running_server}/api_key")
+    expect(page.locator("#loading-overlay")).to_be_hidden(timeout=10000)
+    _open_screen(page, "key")
+    page.wait_for_selector("#coreApiSelect option[value='free']", state="attached", timeout=10000)
+    page.evaluate("""() => {
+        document.getElementById('coreApiSelect').value = 'free';
+        document.getElementById('assistApiSelect').value = 'free';
+        document.getElementById('current-api-key').dataset.hasKey = 'true';
+        window.ConnectivityManager = undefined;
+    }""")
+    return posts
+
+
+def _saves(posts: list[dict]) -> list[dict]:
+    return [body for body in posts if not body.get("previewVoiceChanges")]
+
+
+@pytest.mark.frontend
+def test_save_lists_the_characters_about_to_lose_their_voice(mock_page: Page, running_server: str):
+    posts = _open_page_with_scripted_save(
+        mock_page, running_server, {"success": True, "voices_affected": ["Mimi", "<b>Nana</b>"]},
+    )
+    modal = mock_page.locator("#warning-modal")
+
+    mock_page.locator("#save-settings-btn").click()
+    expect(modal).to_be_visible()
+    assert mock_page.locator("#warning-modal-names li").all_text_contents() == ["Mimi", "<b>Nana</b>"]
+    expect(mock_page.locator("#warning-modal-general")).to_be_hidden()
+    assert _saves(posts) == []
+
+    modal.get_by_role("button").first.click()
+    expect(modal).to_be_hidden()
+    assert _saves(posts) == []
+
+    mock_page.locator("#save-settings-btn").click()
+    expect(modal).to_be_visible()
+    modal.get_by_role("button").last.click()
+    expect(modal).to_be_hidden()
+    mock_page.wait_for_function("() => !document.getElementById('main-content').inert")
+    assert len(_saves(posts)) == 1
+
+
+@pytest.mark.frontend
+def test_save_that_affects_no_voice_asks_nothing(mock_page: Page, running_server: str):
+    posts = _open_page_with_scripted_save(mock_page, running_server, {"success": True, "voices_affected": []})
+
+    mock_page.evaluate("() => save_button_down({ preventDefault() {} })")
+
+    expect(mock_page.locator("#warning-modal")).to_be_hidden()
+    assert len(_saves(posts)) == 1
+    assert "cleared_all" not in _saves(posts)[0]
+
+
+@pytest.mark.frontend
+def test_save_falls_back_to_the_general_warning_when_the_check_fails(mock_page: Page, running_server: str):
+    posts = _open_page_with_scripted_save(mock_page, running_server, {"success": False, "error": "voice_preview_failed"})
+
+    mock_page.locator("#save-settings-btn").click()
+
+    expect(mock_page.locator("#warning-modal-general")).to_be_visible()
+    expect(mock_page.locator("#warning-modal-affected")).to_be_hidden()
+    assert _saves(posts) == []
+
+
 @pytest.mark.frontend
 def test_api_quick_start_restores_focus_to_its_button(mock_page: Page, running_server: str):
     mock_page.add_init_script("window.localStorage.setItem('neko_tutorial_settings', 'true')")
     mock_page.goto(f"{running_server}/api_key")
     expect(mock_page.locator("#loading-overlay")).to_be_hidden(timeout=10000)
+    _open_screen(mock_page, "key")
 
-    other_link = mock_page.locator("#plugin-api-settings-link")
+    # Was: focus parked on #plugin-api-settings-link. That link now sits on the advanced
+    # screen, so park the focus on another control of the screen the button is on.
+    other_control = mock_page.locator("#coreApiSelect-dropdown-trigger")
     trigger = mock_page.locator("#api-quick-start-button")
     dialog = mock_page.locator("#api-quick-start-dialog")
-    other_link.focus()
-    expect(other_link).to_be_focused()
+    other_control.focus()
+    expect(other_control).to_be_focused()
 
     # Simulate activation in a browser that does not focus buttons on click.
     trigger.evaluate("button => button.click()")
@@ -105,10 +234,22 @@ def test_api_help_tooltips_follow_neko_theme_and_fit_viewport(
     mock_page.goto(f"{running_server}/api_key")
 
     expect(mock_page.locator("#loading-overlay")).to_be_hidden(timeout=10000)
+    # Both help icons are on the provider-and-key screen.
+    _open_screen(mock_page, "key")
     icon = mock_page.locator(".tooltip-icon").first
     tooltip = mock_page.locator(".tooltip-content").first
     icon.hover()
     expect(tooltip).to_be_visible()
+
+    def tooltip_tokens():
+        return _resolve_tokens(
+            mock_page, ".tooltip-content",
+            surface=("background-color", "var(--nk-surface-solid)"),
+            edge=("border-left-color", "var(--nk-line-strong)"),
+            ink=("color", "var(--nk-ink-2)"),
+            title=("color", "var(--nk-ink)"),
+            radius=("border-top-left-radius", "var(--nk-r-ctl)"),
+        )
 
     light = tooltip.evaluate("""
         element => {
@@ -116,22 +257,34 @@ def test_api_help_tooltips_follow_neko_theme_and_fit_viewport(
             const decoration = getComputedStyle(element, '::before');
             const rect = element.getBoundingClientRect();
             return {
-                background: style.backgroundImage,
+                backgroundImage: style.backgroundImage,
+                backgroundColor: style.backgroundColor,
                 borderLeftColor: style.borderLeftColor,
+                borderLeftWidth: style.borderLeftWidth,
                 color: style.color,
-                radius: style.borderRadius,
-                paw: decoration.backgroundImage,
+                radius: style.borderTopLeftRadius,
+                decoration: decoration.content,
                 left: rect.left,
                 right: rect.right,
                 width: rect.width,
             };
         }
     """)
-    assert "linear-gradient" in light["background"]
-    assert light["borderLeftColor"] == "rgb(64, 197, 241)"
-    assert light["color"] == "rgb(54, 92, 112)"
-    assert light["radius"] == "16px"
-    assert "paw_ui.png" in light["paw"]
+    light_tokens = tooltip_tokens()
+    # Was: a blue-white gradient card (linear-gradient background, 4px rgb(64, 197, 241) left
+    # accent, rgb(54, 92, 112) text, 16px radius, a paw_ui.png ::before). The stellar sheet draws
+    # it as a plain solid surface from the design tokens: no gradient, a hairline token edge,
+    # token ink, the control radius, and no decorative pseudo-element.
+    assert light["backgroundImage"] == "none"
+    assert light["backgroundColor"] == light_tokens["surface"]
+    assert light["borderLeftColor"] == light_tokens["edge"]
+    assert light["borderLeftWidth"] == "1px"
+    assert light["color"] == light_tokens["ink"]
+    assert light["radius"] == light_tokens["radius"]
+    assert light["radius"] not in ("", "0px")
+    assert light["decoration"] == "none"
+    # The tooltip no longer uses the paw picture, but the asset is still shipped (the memory
+    # browser sheet references it), so the serving checks stay.
     paw_response = mock_page.request.get(f"{running_server}/static/icons/paw_ui.png")
     assert paw_response.ok
     assert paw_response.headers["content-type"].startswith("image/png")
@@ -146,15 +299,22 @@ def test_api_help_tooltips_follow_neko_theme_and_fit_viewport(
             const style = getComputedStyle(element);
             const title = getComputedStyle(element.querySelector('strong'));
             return {
-                background: style.backgroundImage,
+                backgroundImage: style.backgroundImage,
+                backgroundColor: style.backgroundColor,
                 color: style.color,
                 titleColor: title.color,
             };
         }
     """)
-    assert "linear-gradient" in dark["background"]
-    assert dark["color"] == "rgb(217, 239, 248)"
-    assert dark["titleColor"] == "rgb(117, 220, 255)"
+    dark_tokens = tooltip_tokens()
+    # Was: a dark gradient with rgb(217, 239, 248) text and an rgb(117, 220, 255) title. The dark
+    # theme now comes from the same tokens resolving to other colours, not from per-theme rules.
+    assert dark["backgroundImage"] == "none"
+    assert dark["backgroundColor"] == dark_tokens["surface"]
+    assert dark["color"] == dark_tokens["ink"]
+    assert dark["titleColor"] == dark_tokens["title"]
+    assert dark["backgroundColor"] != light["backgroundColor"]
+    assert dark["color"] != light["color"]
 
     mock_page.set_viewport_size({"width": 390, "height": 720})
     icon.hover()
@@ -169,6 +329,14 @@ def test_api_help_tooltips_follow_neko_theme_and_fit_viewport(
     assert narrow["width"] <= 350
 
     mock_page.evaluate("window.changeLanguage('es')")
+    # Was: checked at 390x720. The stellar sheet sets this text smaller and in a wider column,
+    # so at that height the Spanish explanation may fit on one side and never need to scroll.
+    # A shorter window keeps the "neither side fits, scroll inside" path exercised.
+    mock_page.set_viewport_size({"width": 390, "height": 420})
+    # The resize can put the first bubble right under the pointer, where it stays open and covers
+    # the second icon. Move away and let it close, as a person would, before going to the second one.
+    mock_page.mouse.move(0, 0)
+    expect(tooltip).to_be_hidden()
     assist_icon = mock_page.locator(".tooltip-icon").nth(1)
     assist_tooltip = mock_page.locator(".tooltip-content").nth(1)
     assist_icon.scroll_into_view_if_needed()
@@ -188,13 +356,15 @@ def test_api_help_tooltips_follow_neko_theme_and_fit_viewport(
         }
     """)
     assert vertical["top"] >= 20
-    assert vertical["bottom"] <= 700
+    assert vertical["bottom"] <= 400
     assert vertical["overflowY"] == "auto"
     assert vertical["scrollHeight"] > vertical["clientHeight"]
 
     assist_tooltip.hover()
     mock_page.wait_for_timeout(250)
     expect(assist_tooltip).to_be_visible()
+    # The fade now lasts --nk-t-base (it was 300ms): let it finish before reading the opacity once.
+    expect(assist_tooltip).to_have_css("opacity", "1")
     scroll_state = assist_tooltip.evaluate("""
         element => {
             const scrollRegion = element.querySelector('.tooltip-scroll-content');
@@ -219,6 +389,8 @@ def test_custom_model_headers_own_their_capsule_shape(mock_page: Page, running_s
     mock_page.goto(f"{running_server}/api_key")
 
     expect(mock_page.locator("#loading-overlay")).to_be_hidden(timeout=10000)
+    # The per-feature model cards are on the advanced screen.
+    _open_screen(mock_page, "advanced")
 
     styles = mock_page.evaluate("""
         () => {
@@ -239,11 +411,20 @@ def test_custom_model_headers_own_their_capsule_shape(mock_page: Page, running_s
         }
     """)
 
+    header_tokens = _resolve_tokens(
+        mock_page, ".model-config-container > .model-header",
+        radius=("border-top-left-radius", "var(--nk-r-ctl)"),
+    )
+    # Was: a 999px capsule that clipped its own gradient (overflow: hidden). The stellar header
+    # is a rounded row with the control radius and a flat token fill, so it has nothing to clip.
+    # What the test protects is unchanged: the radius belongs to the header itself, and the
+    # wrapper adds no border and clips nothing.
+    assert header_tokens["radius"] not in ("", "0px")
     assert styles == {
         "containerBorderWidth": "0px",
         "containerOverflow": "visible",
-        "headerBorderRadius": "999px",
-        "headerOverflow": "hidden",
+        "headerBorderRadius": header_tokens["radius"],
+        "headerOverflow": "visible",
         "headerBoxSizing": "border-box",
         "containerWidth": styles["headerWidth"],
         "headerWidth": styles["headerWidth"],
@@ -267,6 +448,7 @@ def test_custom_model_headers_own_their_capsule_shape(mock_page: Page, running_s
 
             return {
                 borderWidth: style.borderTopWidth,
+                borderBottomWidth: style.borderBottomWidth,
                 borderRadius: style.borderTopLeftRadius,
                 marginTop: style.marginTop,
                 overflow: style.overflow,
@@ -274,9 +456,17 @@ def test_custom_model_headers_own_their_capsule_shape(mock_page: Page, running_s
         }
     """)
 
+    content_tokens = _resolve_tokens(
+        mock_page, "#conversation-model-content",
+        stroke=("border-top-width", "var(--nk-stroke)"),
+        radius=("border-top-left-radius", "var(--nk-r-card)"),
+    )
+    # Was: a 3px accent on the top edge and a 24px radius. The stellar panel has one token
+    # stroke on every side and the card radius.
     assert expanded_styles == {
-        "borderWidth": "3px",
-        "borderRadius": "24px",
+        "borderWidth": content_tokens["stroke"],
+        "borderBottomWidth": content_tokens["stroke"],
+        "borderRadius": content_tokens["radius"],
         "marginTop": "8px",
         "overflow": "hidden",
     }
@@ -349,6 +539,8 @@ def test_custom_model_grid_uses_two_columns_and_full_width_expansion(
     mock_page.goto(f"{running_server}/api_key")
 
     expect(mock_page.locator("#loading-overlay")).to_be_hidden(timeout=10000)
+    # The per-feature model cards are on the advanced screen; everything below measures them.
+    _open_screen(mock_page, "advanced")
     mock_page.evaluate("""() => {
         const enableCustomApi = document.getElementById('enableCustomApi');
         enableCustomApi.checked = true;
@@ -508,6 +700,13 @@ def test_custom_model_grid_uses_two_columns_and_full_width_expansion(
         };
     }""")
 
+    selected_tokens = _resolve_tokens(
+        mock_page, "#conversation-model-content",
+        primary=("border-top-color", "var(--nk-primary)"),
+        primary_soft=("background-color", "var(--nk-primary-soft)"),
+        stroke=("border-top-width", "var(--nk-stroke)"),
+        line=("border-top-color", "var(--nk-line)"),
+    )
     assert abs(expanded["cardWidth"] - desktop["conversation"]["width"]) <= 1
     assert abs(expanded["contentWidth"] - expanded["gridWidth"]) <= 1
     assert abs(expanded["contentLeft"] - expanded["gridLeft"]) <= 1
@@ -516,12 +715,23 @@ def test_custom_model_grid_uses_two_columns_and_full_width_expansion(
     assert expanded["headerExpanded"] == "true"
     assert expanded["headerShadow"] != "none"
     assert expanded["headerOpacity"] == "1"
-    assert expanded["headerTransform"] != "none"
-    assert "linear-gradient" in expanded["headerBackground"]
+    # Was: the open header lifted (a transform) and kept a brighter gradient. The stellar
+    # treatment does not move anything: the open header takes the primary edge, the soft
+    # primary fill and a soft ring (the box-shadow checked above). Both colours fade in over
+    # --nk-t-base, so poll for them instead of reading once.
+    assert expanded["headerTransform"] == "none"
+    assert expanded["headerBackground"] == "none"
+    conversation_header = mock_page.locator(
+        ".model-config-container:has(> #conversation-model-content) > .model-header"
+    )
+    expect(conversation_header).to_have_css("border-top-color", selected_tokens["primary"])
+    expect(conversation_header).to_have_css("background-color", selected_tokens["primary_soft"])
     assert float(expanded["partnerOpacity"]) < 1
     assert expanded["unpairedOpacity"] == "1"
-    assert expanded["contentBorderTopWidth"] == "3px"
-    assert expanded["contentBorderTopColor"] == "rgb(64, 197, 241)"
+    # Was: a 3px rgb(64, 197, 241) accent on the top edge of the open panel. The stellar panel
+    # has one token stroke in the line colour on every side.
+    assert expanded["contentBorderTopWidth"] == selected_tokens["stroke"]
+    assert expanded["contentBorderTopColor"] == selected_tokens["line"]
 
     mock_page.evaluate("""() => {
         toggleModelConfig('conversation');
@@ -631,6 +841,8 @@ def test_nested_game_headers_skip_top_level_active_highlight(
     """Nested mini-game panels should not inherit the top-level selected treatment."""
     mock_page.goto(f"{running_server}/api_key")
     expect(mock_page.locator("#loading-overlay")).to_be_hidden(timeout=10000)
+    # The per-feature model cards are on the advanced screen.
+    _open_screen(mock_page, "advanced")
     mock_page.evaluate("""() => {
         const enableCustomApi = document.getElementById('enableCustomApi');
         enableCustomApi.checked = true;
@@ -667,6 +879,8 @@ def test_key_book_shortcut_centers_and_selects_provider_input(
     mock_page.goto(f"{running_server}/api_key")
 
     expect(mock_page.locator("#loading-overlay")).to_be_hidden(timeout=10000)
+    # The model card holding the shortcut and the key book it jumps to are both on the advanced screen.
+    _open_screen(mock_page, "advanced")
     mock_page.wait_for_selector(
         "#conversationModelProvider option[value='qwen']", state="attached", timeout=10000
     )
@@ -734,6 +948,8 @@ def test_realtime_key_book_shortcut_stays_in_api_key_row(
     mock_page.goto(f"{running_server}/api_key")
 
     expect(mock_page.locator("#loading-overlay")).to_be_hidden(timeout=10000)
+    # The alignment below is measured, so the card has to be on screen: advanced.
+    _open_screen(mock_page, "advanced")
     mock_page.evaluate("""() => {
         const enableCustomApi = document.getElementById('enableCustomApi');
         enableCustomApi.checked = true;
@@ -778,6 +994,10 @@ def test_key_book_shortcut_targets_active_mimo_token_plan_key(
     mock_page.goto(f"{running_server}/api_key")
 
     expect(mock_page.locator("#loading-overlay")).to_be_hidden(timeout=10000)
+    # The model card holding the shortcut is on the advanced screen. Its target, the Token Plan
+    # key box, is on the provider-and-key screen: the page has to bring that screen up for the
+    # focus and selection asserted below to land.
+    _open_screen(mock_page, "advanced")
     mock_page.wait_for_selector("#assistApiSelect option[value='mimo']", state="attached")
     mock_page.wait_for_selector(
         "#conversationModelProvider option[value='follow_assist']", state="attached"
@@ -915,6 +1135,8 @@ def test_assist_free_disables_assist_api_key_input(mock_page: Page, running_serv
     mock_page.wait_for_selector("#assistApiSelect option[value='free']", state="attached", timeout=10000)
     mock_page.wait_for_selector("#assistApiSelect option[value='qwen']", state="attached", timeout=10000)
 
+    # Both provider dropdowns are on the provider-and-key screen.
+    _open_screen(mock_page, "key")
     mock_page.select_option("#coreApiSelect", "free")
     mock_page.select_option("#assistApiSelect", "free")
 
@@ -1063,6 +1285,8 @@ def test_paid_core_key_not_overwritten_by_free_assist_on_save(mock_page: Page, r
 
     mock_page.reload()
     expect(mock_page.locator("#loading-overlay")).to_be_hidden(timeout=15000)
+    # The key box filled further down is on the provider-and-key screen.
+    _open_screen(mock_page, "key")
     mock_page.wait_for_selector("#coreApiSelect option[value='qwen']", state="attached", timeout=10000)
     expect(mock_page.locator("#coreApiSelect")).to_have_value("free", timeout=5000)
 
@@ -1172,6 +1396,7 @@ def test_mimo_token_plan_toggle_wraps_below_assist_provider(mock_page: Page, run
     expect(mock_page.locator("#loading-overlay")).to_be_hidden(timeout=15000)
     mock_page.wait_for_selector("#assistApiSelect option[value='mimo']", state="attached", timeout=10000)
 
+    _open_screen(mock_page, "key")
     mock_page.select_option("#assistApiSelect", "mimo")
     expect(mock_page.locator("#mimoTokenPlanToggleRow")).to_be_visible(timeout=5000)
 
@@ -1197,7 +1422,10 @@ def test_mimo_token_plan_toggle_wraps_below_assist_provider(mock_page: Page, run
     """)
 
     assert abs(metrics["assist"]["width"] - metrics["core"]["width"]) <= 1
-    assert metrics["assist"]["width"] <= 600
+    # Was: assist width <= 600 (both dropdowns were capped at 600px on the single-column page).
+    # The stellar sheet lets them span their card, so the cap became "fills its own row".
+    assert metrics["assist"]["width"] > 0
+    assert abs(metrics["assist"]["width"] - metrics["row"]["width"]) <= 1
     assert metrics["row"]["width"] <= metrics["core"]["width"] + 1
     assert metrics["toggle"]["top"] >= metrics["assist"]["bottom"] - 1
 
@@ -1205,12 +1433,15 @@ def test_mimo_token_plan_toggle_wraps_below_assist_provider(mock_page: Page, run
 @pytest.mark.frontend
 def test_mimo_token_plan_keeps_settings_scroll_container_stable(mock_page: Page, running_server: str):
     """Expanding Token Plan at the bottom should not leave the page at the old scroll limit."""
-    mock_page.set_viewport_size({"width": 1816, "height": 1376})
+    # Was: 1816x1376, where the old single long page still had to scroll. The provider-and-key
+    # screen holds only the two provider blocks, so it needs a short window to overflow.
+    mock_page.set_viewport_size({"width": 1280, "height": 700})
     mock_page.add_init_script("window.localStorage.setItem('neko_tutorial_settings', 'true')")
     mock_page.goto(f"{running_server}/api_key")
     expect(mock_page.locator("#loading-overlay")).to_be_hidden(timeout=15000)
     mock_page.wait_for_selector("#assistApiSelect option[value='mimo']", state="attached", timeout=10000)
 
+    _open_screen(mock_page, "key")
     mock_page.select_option("#assistApiSelect", "mimo")
     expect(mock_page.locator("#mimoTokenPlanToggleRow")).to_be_visible(timeout=5000)
 
@@ -1228,18 +1459,24 @@ def test_mimo_token_plan_keeps_settings_scroll_container_stable(mock_page: Page,
             await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
 
             const rect = content.getBoundingClientRect();
-            const customRect = document.getElementById('custom-api-section').getBoundingClientRect();
+            const saveBarRect = document.querySelector('.save-button-box').getBoundingClientRect();
+            const keyRow = document.getElementById('mimoTokenPlanKeyRow');
+            const keyRowRect = keyRow.getBoundingClientRect();
             const afterMaxScroll = content.scrollHeight - content.clientHeight;
             return {
                 beforeMaxScroll,
                 beforeScrollTop,
                 afterMaxScroll,
                 afterScrollTop: content.scrollTop,
+                contentTop: rect.top,
                 contentBottom: rect.bottom,
+                saveBarTop: saveBarRect.top,
+                saveBarBottom: saveBarRect.bottom,
                 documentScrollHeight: document.documentElement.scrollHeight,
                 viewportHeight: window.innerHeight,
-                customTop: customRect.top,
-                customDisplay: getComputedStyle(document.getElementById('custom-api-section')).display,
+                keyRowTop: keyRowRect.top,
+                keyRowBottom: keyRowRect.bottom,
+                keyRowDisplay: getComputedStyle(keyRow).display,
             };
         }
     """)
@@ -1249,10 +1486,17 @@ def test_mimo_token_plan_keeps_settings_scroll_container_stable(mock_page: Page,
     assert abs(metrics["beforeScrollTop"] - metrics["beforeMaxScroll"]) <= 2
     assert metrics["afterMaxScroll"] > metrics["beforeMaxScroll"]
     assert abs(metrics["afterScrollTop"] - metrics["afterMaxScroll"]) <= 2
-    assert abs(metrics["contentBottom"] - metrics["viewportHeight"]) <= 2
+    # Was: the scroll container reached the bottom of the window (the save bar floated over it).
+    # The save bar is now a row of its own under the scroll container, down to the window edge.
+    assert abs(metrics["contentBottom"] - metrics["saveBarTop"]) <= 2
+    assert abs(metrics["saveBarBottom"] - metrics["viewportHeight"]) <= 2
     assert metrics["documentScrollHeight"] <= metrics["viewportHeight"] + 2
-    assert metrics["customDisplay"] != "none"
-    assert 0 <= metrics["customTop"] < metrics["viewportHeight"]
+    # Was: #custom-api-section still displayed and its top inside the window. That section lives
+    # on the advanced screen now; on this screen the thing that must end up in view after the
+    # container follows the new bottom is the Token Plan key row the switch just revealed.
+    assert metrics["keyRowDisplay"] != "none"
+    assert metrics["keyRowTop"] >= metrics["contentTop"]
+    assert metrics["keyRowBottom"] <= metrics["contentBottom"] + 1
 
 
 @pytest.mark.frontend
@@ -1264,6 +1508,7 @@ def test_mimo_token_plan_does_not_force_scroll_when_not_scrollable(mock_page: Pa
     expect(mock_page.locator("#loading-overlay")).to_be_hidden(timeout=15000)
     mock_page.wait_for_selector("#assistApiSelect option[value='mimo']", state="attached", timeout=10000)
 
+    _open_screen(mock_page, "key")
     mock_page.select_option("#assistApiSelect", "mimo")
     expect(mock_page.locator("#mimoTokenPlanToggleRow")).to_be_visible(timeout=5000)
 
@@ -1290,7 +1535,7 @@ def test_mimo_token_plan_does_not_force_scroll_when_not_scrollable(mock_page: Pa
                 beforeMaxScroll,
                 afterMaxScroll: content.scrollHeight - content.clientHeight,
                 afterScrollTop: content.scrollTop,
-                customDisplay: getComputedStyle(document.getElementById('custom-api-section')).display,
+                keyRowDisplay: getComputedStyle(document.getElementById('mimoTokenPlanKeyRow')).display,
             };
         }
     """)
@@ -1299,7 +1544,9 @@ def test_mimo_token_plan_does_not_force_scroll_when_not_scrollable(mock_page: Pa
     assert metrics["beforeMaxScroll"] <= 4
     # Fix target: users initially at the top without scrolling must not be forced to the bottom after enabling Token Plan.
     assert metrics["afterScrollTop"] <= 2
-    assert metrics["customDisplay"] != "none"
+    # Was: #custom-api-section still displayed. That section lives on the advanced screen now;
+    # what this screen must still show is the Token Plan key row the switch revealed.
+    assert metrics["keyRowDisplay"] != "none"
 
 
 @pytest.mark.frontend
@@ -2305,9 +2552,10 @@ def test_capability_dropdowns_hide_providers_with_no_implementation(
         }
     """)
 
-    # Text-only LLM providers have no TTS workers and must not appear in the TTS dropdown.
-    for pk in ('kimi', 'kimi_code', 'claude', 'openrouter', 'silicon'):
-        assert pk not in options['tts'], f"TTS 下拉仍暴露无 TTS 能力的 {pk}"
+    # Text-only LLM providers and clone-only hosted TTS providers must not appear in the TTS dropdown.
+    for pk in ('kimi', 'kimi_code', 'claude', 'openrouter', 'silicon',
+               'elevenlabs', 'cosyvoice', 'minimax', 'minimax_intl', 'doubao_tts', 'glm_tts'):
+        assert pk not in options['tts'], f"TTS dropdown must omit incapable/clone-only provider {pk}"
 
     # The realtime omni dropdown offers no named providers. This slot becomes the process-wide
     # core API type, which also controls TTS workers, native voices, and audio credentials;
@@ -2403,11 +2651,107 @@ def test_saved_incapable_provider_falls_back_and_clears_stale_credentials(
 
 
 @pytest.mark.frontend
+@pytest.mark.parametrize(
+    "legacy_provider,stale_url,stale_key",
+    [
+        ("elevenlabs", "https://api.elevenlabs.io/v1", "sk-stale-eleven"),
+        ("cosyvoice", "https://dashscope.aliyuncs.com/api/v1", "sk-stale-cosy"),
+        ("minimax", "https://api.minimaxi.com/v1", "sk-stale-minimax"),
+        ("minimax_intl", "https://api.minimax.io/v1", "sk-stale-minimax-intl"),
+        ("doubao_tts", "https://openspeech.bytedance.com", "sk-stale-doubao"),
+        ("glm_tts", "https://open.bigmodel.cn/api/paas/v4", "sk-stale-glm"),
+    ],
+)
+def test_saved_hidden_clone_tts_provider_falls_back_to_follow_assist(
+    mock_page: Page, running_server: str, legacy_provider: str, stale_url: str, stale_key: str
+):
+    """Legacy saved clone-only TTS providers must fall back to follow_assist, never custom."""
+    mock_page.add_init_script("window.localStorage.setItem('neko_tutorial_settings', 'true')")
+
+    def _seed(route):
+        response = route.fetch()
+        data = response.json()
+        data["enableCustomApi"] = True
+        data["assistApi"] = "free"
+        data["ttsModelProvider"] = legacy_provider
+        data["ttsModelUrl"] = stale_url
+        data["ttsModelApiKey"] = stale_key
+        route.fulfill(response=response, json=data)
+
+    mock_page.route("**/api/config/core_api", _seed)
+    mock_page.goto(f"{running_server}/api_key")
+    expect(mock_page.locator("#loading-overlay")).to_be_hidden(timeout=15000)
+    mock_page.wait_for_selector("#ttsModelProvider option[value='vllm_omni']", state="attached", timeout=10000)
+
+    state = mock_page.evaluate("""
+        () => {
+            const read = id => {
+                const el = document.getElementById(id);
+                return el ? (el.dataset.realKey ?? el.value) : null;
+            };
+            return {
+                ttsProvider: document.getElementById('ttsModelProvider').value,
+                ttsUrl: read('ttsModelUrl'),
+                ttsKey: read('ttsModelApiKey'),
+            };
+        }
+    """)
+    assert state["ttsProvider"] == "follow_assist"
+    assert state["ttsProvider"] != "custom"
+    assert stale_url not in (state["ttsUrl"] or "")
+    assert stale_key not in (state["ttsKey"] or "")
+
+
+@pytest.mark.frontend
+def test_tts_clone_providers_hint_and_keybook_provider_deeplink(
+    mock_page: Page, running_server: str
+):
+    """Region-aware TTS clone hint and ?focus=key_book&provider=... deep-linking work end to end."""
+    mock_page.add_init_script("window.localStorage.setItem('neko_tutorial_settings', 'true')")
+    mock_page.route(
+        "**/api/config/steam_language",
+        lambda route: route.fulfill(
+            status=200,
+            content_type="application/json",
+            body='{"success": true, "steam_language": "english", "i18n_language": "en", "ip_country": "US", "is_mainland_china": false}',
+        ),
+    )
+    mock_page.goto(f"{running_server}/api_key?focus=key_book&provider=elevenlabs")
+    expect(mock_page.locator("#loading-overlay")).to_be_hidden(timeout=15000)
+    mock_page.wait_for_selector('#ai-main[data-view="advanced"]', timeout=10000)
+    mock_page.wait_for_function("() => document.activeElement && document.activeElement.id === 'keyBookInput_elevenlabs'", timeout=5000)
+    assert mock_page.evaluate("() => document.getElementById('key-book-options').style.display") == "block"
+
+    # postMessage with providerKey focuses the requested Key Book input on an already-open window.
+    mock_page.evaluate("() => window.postMessage({ type: 'focus_api_key_book', providerKey: 'qwen' }, window.location.origin)")
+    mock_page.wait_for_function("() => document.activeElement && document.activeElement.id === 'keyBookInput_qwen'", timeout=5000)
+
+    # Global hint mentions ElevenLabs; clicking its shortcut button expands and scrolls to Key Book.
+    hint_key = mock_page.locator("#tts-clone-providers-hint-text").get_attribute("data-i18n")
+    assert hint_key == "api.ttsCloneProvidersHintGlobal"
+    assert "ElevenLabs" in mock_page.locator("#tts-clone-providers-hint-text").inner_text()
+
+    mock_page.evaluate("() => { document.getElementById('key-book-options').style.display = 'none'; }")
+    mock_page.evaluate("() => document.getElementById('tts-clone-providers-keybook-btn').click()")
+    assert mock_page.evaluate("() => document.getElementById('key-book-options').style.display") == "block"
+
+
+@pytest.mark.frontend
 def test_model_id_picker_named_provider_switch_clears_only_user_switches(mock_page: Page, running_server: str):
     mock_page.add_init_script("window.localStorage.setItem('neko_tutorial_settings', 'true')")
+    mock_page.route(
+        "**/api/config/steam_language",
+        lambda route: route.fulfill(
+            status=200,
+            content_type="application/json",
+            body='{"success": true, "steam_language": "english", "i18n_language": "en", "ip_country": "US", "is_mainland_china": false}',
+        ),
+    )
     mock_page.goto(f'{running_server}/api_key')
     expect(mock_page.locator('#loading-overlay')).to_be_hidden(timeout=15000)
     mock_page.wait_for_selector('#conversationModelProvider option[value="openai"]', state='attached')
+    # The chat-model card is on the advanced screen.
+    _open_screen(mock_page, "advanced")
     mock_page.evaluate("""() => {
         document.getElementById('enableCustomApi').checked = true;
         toggleCustomApi();
@@ -2441,7 +2785,7 @@ def test_model_id_picker_named_provider_switch_clears_only_user_switches(mock_pa
         for (const type of ['tts']) {
             const select = document.getElementById(`${type}ModelProvider`);
             const target = Array.from(select.options).find(option =>
-                option.value === 'minimax');
+                option.value === 'mimo');
             select.dataset.currentProvider = 'follow_core';
             select.value = target.value;
             document.getElementById(`${type}ModelId`).value = 'user-runtime-model';
@@ -2476,10 +2820,15 @@ def test_model_id_picker_api_switch_clears_followed_models(mock_page: Page, runn
         document.getElementById('custom-api-options').style.display = 'block';
         toggleModelConfig('conversation');
     }""")
+    # The core / assist dropdown is on the provider-and-key screen and the chat-model card on
+    # the advanced screen, so the test moves between the two the way a user has to.
+    _open_screen(mock_page, "key")
     mock_page.select_option(f'#{api_select}', 'qwen')
+    _open_screen(mock_page, "advanced")
     mock_page.select_option('#conversationModelProvider', follow_mode)
     model = mock_page.locator('#conversationModelId')
     mock_page.evaluate("document.getElementById('conversationModelId').value = 'qwen-user-model'")
+    _open_screen(mock_page, "key")
     mock_page.select_option(f'#{api_select}', 'openai')
     expect(model).to_have_value('')
     mock_page.evaluate("document.getElementById('conversationModelId').value = 'gpt-user-model'")
@@ -2500,7 +2849,10 @@ def test_model_id_picker_filters_keywords_typed_while_loading(mock_page: Page, r
     mock_page.goto(f"{running_server}/api_key")
     expect(mock_page.locator("#loading-overlay")).to_be_hidden(timeout=15000)
     mock_page.wait_for_selector("#assistApiSelect option[value='qwen']", state="attached", timeout=10000)
+    # The assist dropdown is on the provider-and-key screen, the chat-model card on the advanced one.
+    _open_screen(mock_page, "key")
     mock_page.select_option("#assistApiSelect", "qwen")
+    _open_screen(mock_page, "advanced")
     mock_page.evaluate("""() => {
         const enableCustomApi = document.getElementById('enableCustomApi');
         enableCustomApi.checked = true;
@@ -2537,7 +2889,10 @@ def test_model_id_picker_closes_when_another_picker_input_is_clicked(mock_page: 
     mock_page.goto(f'{running_server}/api_key')
     expect(mock_page.locator('#loading-overlay')).to_be_hidden(timeout=15000)
     mock_page.wait_for_selector('#assistApiSelect option[value="qwen"]', state='attached')
+    # The assist dropdown is on the provider-and-key screen, the chat-model card on the advanced one.
+    _open_screen(mock_page, "key")
     mock_page.select_option('#assistApiSelect', 'qwen')
+    _open_screen(mock_page, "advanced")
     mock_page.evaluate("""() => {
         const enableCustomApi = document.getElementById('enableCustomApi');
         enableCustomApi.checked = true;
@@ -2637,6 +2992,8 @@ def test_legacy_vision_destination_is_visible_and_can_be_stopped(mock_page: Page
     mock_page.route("**/api/config/core_api", seed_core_config)
     mock_page.goto(f"{running_server}/api_key?lang=zh-CN")
     expect(mock_page.locator("#loading-overlay")).to_be_hidden(timeout=15000)
+    # The checks below are about real visibility; the chat-model card is on the advanced screen.
+    _open_screen(mock_page, "advanced")
     notice = mock_page.locator("#legacyVisionNotice")
     mock_page.evaluate("document.getElementById('custom-api-options').style.display = 'block'; toggleModelConfig('conversation')")
     expect(mock_page.locator("#conversationModelUrl")).to_be_visible()
@@ -2689,6 +3046,8 @@ def test_legacy_vision_notice_appears_when_custom_models_are_turned_on(mock_page
     mock_page.route("**/api/config/core_api", seed_core_config)
     mock_page.goto(f"{running_server}/api_key?lang=zh-CN")
     expect(mock_page.locator("#loading-overlay")).to_be_hidden(timeout=15000)
+    # The notice has to become really visible below; the chat-model card is on the advanced screen.
+    _open_screen(mock_page, "advanced")
     assert mock_page.evaluate("getComputedStyle(document.getElementById('legacyVisionNotice')).display") == "none"
     mock_page.evaluate("""() => {
         document.getElementById('enableCustomApi').checked = true;

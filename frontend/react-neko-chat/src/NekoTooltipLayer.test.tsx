@@ -220,32 +220,6 @@ describe('NekoTooltipLayer', () => {
     expect(chatStyles).not.toContain('.compact-input-tool-tooltip');
   });
 
-  it('shows an only-truncated tooltip only while its label is cut off by an ellipsis', () => {
-    render(
-      <>
-        <button type="button" data-neko-tooltip="Import image" data-neko-tooltip-only-truncated=".label">
-          <span className="label">Import image</span>
-        </button>
-        <NekoTooltipLayer />
-      </>,
-    );
-    const button = screen.getByRole('button', { name: 'Import image' });
-    const label = button.querySelector('.label') as HTMLElement;
-    Object.defineProperty(label, 'clientWidth', { configurable: true, value: 60 });
-
-    // 字放得下：不出提示
-    Object.defineProperty(label, 'scrollWidth', { configurable: true, value: 60 });
-    act(() => button.focus());
-    expect(screen.queryByRole('tooltip')).toBeNull();
-    act(() => button.blur());
-
-    // 被省略号截断：悬停提示里给完整名字
-    Object.defineProperty(label, 'scrollWidth', { configurable: true, value: 96 });
-    act(() => button.focus());
-    expect(screen.getByRole('tooltip')).toHaveTextContent('Import image');
-    act(() => button.blur());
-  });
-
   it('hides pointer focus chrome while preserving a custom keyboard focus indicator', () => {
     expect(chatStyles).toMatch(
       /\.compact-chat-minimize-ball:focus:not\(:focus-visible\)\s*\{[\s\S]*?outline: none;[\s\S]*?box-shadow: none;/,

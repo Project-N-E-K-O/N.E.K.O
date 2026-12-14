@@ -507,6 +507,8 @@
                 (container.classList && container.classList.contains('hidden'))) {
                 return;
             }
+            // Static PNGs have no frame loop to flush motion cleared while paused.
+            this.applyTransform();
             this.flushReviewedSlotSync();
             this.flushReviewedEmotionClear();
             if (this.pendingEmotion?.metadata && !this.isSpeaking) this.flushPendingEmotion();
@@ -2722,12 +2724,20 @@
         currentLayeredBreathingTransform(timestamp = performance.now()) {
             if (!this.layeredBreathingEnabled()) return { y: 0, scaleX: 1, scaleY: 1 };
             if (!this.layeredBreathingStart) return { y: 0, scaleX: 1, scaleY: 1 };
-            const elapsedSeconds = Math.max(0, (timestamp - this.layeredBreathingStart) / 1000);
-            const wave = (Math.sin(elapsedSeconds * Math.PI * 2 * 0.32) + 1) / 2;
+            // A short inhale, longer exhale and a quiet rest. Vary the rate
+            // continuously so a looping metronome isn't visible at rest.
+            const t = Math.max(0, (timestamp - this.layeredBreathingStart) / 1000);
+            const phase = (t / 5.6 + 0.06 * Math.sin(t * 0.31) + 0.025 * Math.sin(t * 0.79)) % 1;
+            const breath = p => {
+                if (p <= 0 || p >= 0.9) return 0;
+                const lift = p < 0.36 ? p / 0.36 : (0.9 - p) / 0.54;
+                return lift * lift * (3 - 2 * lift);
+            };
+            const depth = 0.82 + 0.18 * Math.cos(t * 0.43);
             return {
-                y: -2.6 * wave,
-                scaleX: 1 + 0.004 * wave,
-                scaleY: 1 + 0.009 * wave
+                y: 0,
+                scaleX: 1 + 0.0016 * depth * breath(phase),
+                scaleY: 1 + 0.0028 * depth * breath(phase - 0.035)
             };
         }
 
@@ -2801,6 +2811,12 @@
         stateHasModelMotion(stateName = this.state || 'idle') {
             const settings = this.currentRemixStateSettings();
             const animation = String(stateName === 'talking' ? settings.current_mo_anim : (settings.current_mc_anim || '')).toLowerCase();
+            // An idle pack must not keep the canvas loop running just for
+            // repeating hops. Allow any displacement from speech to settle.
+            if (stateName === 'idle' && animation.includes('bouncy')) {
+                const motion = this.remixModelMotionState;
+                return !!motion && (Math.abs(motion.x) > 0.01 || Math.abs(motion.y) > 0.01);
+            }
             if (animation.includes('bouncy') || animation.includes('bounce') || animation.includes('wobble') || animation.includes('float') || animation.includes('squish')) return true;
             const params = this.remixStateMotionParams(stateName);
             return (Math.abs(Number(params.xAmp) || 0) > 0.0001 && Math.abs(Number(params.xFrq) || 0) > 0.0001)
@@ -2835,7 +2851,7 @@
                 state.x += (0 - state.x) * 0.05;
                 state.y += (targetY - state.y) * 0.08;
                 state.yVel = 0;
-            } else if (animation.includes('bouncy')) {
+            } else if (animation.includes('bouncy') && stateName !== 'idle') {
                 if (state.y > -1) state.yVel = -energy;
                 state.yVel = Math.max(-90000000, Math.min(90000000, state.yVel + gravity * dt));
                 state.y = Math.min(0, state.y + state.yVel * dt);
@@ -3879,6 +3895,13 @@
             this.setState(this.state || 'idle');
         }
 
+        setAmbientMotion(x, y) {
+            if (this._ambientX === x && this._ambientY === y) return;
+            this._ambientX = x;
+            this._ambientY = y;
+            if (!this._renderingPaused) this.applyTransform();
+        }
+
         applyTransform(timestamp = performance.now()) {
             if (!this.image) return;
             const bounce = this.currentSpeakingBounceTransform();
@@ -3886,7 +3909,8 @@
             const talkingHop = this.currentTalkingHopTransform(timestamp);
             // 记录本帧动画位移/缩放，供 getStableAnchorRect() 还原静止锚点，
             // 让悬浮按钮等 UI 不跟随模型自主上下运动漂移。
-            this._appliedAnimOffsetY = bounce.y + breathing.y + talkingHop.y;
+            this._appliedAnimOffsetX = this._ambientX || 0;
+            this._appliedAnimOffsetY = bounce.y + breathing.y + talkingHop.y + (this._ambientY || 0);
             this._appliedAnimScaleX = bounce.scaleX * breathing.scaleX * talkingHop.scaleX;
             this._appliedAnimScaleY = bounce.scaleY * breathing.scaleY * talkingHop.scaleY;
             const placement = this.getActivePlacement();
@@ -3900,6 +3924,12 @@
                 this.container.style.pointerEvents = modelManagerPage ? 'auto' : 'none';
             }
             const centerAnchored = modelManagerPage || this.config.position_anchor === 'center';
+            // Scaling around the center would move the feet down on inhale.
+            // Compensate for breathing alone, keeping speech and impacts intact.
+            if (centerAnchored && breathing.scaleY !== 1) {
+                const height = (this.image.clientHeight || 0) * renderPlacement.scale;
+                this._appliedAnimOffsetY -= height * (breathing.scaleY - 1) * bounce.scaleY * talkingHop.scaleY / 2;
+            }
             this._appliedAnimCenterAnchored = centerAnchored;
             // 镜像时 finalScaleX 为负:right bottom 原点固定的是可见矩形的左边界,
             // getStableAnchorRect 需要据此选择保持不动的水平边
@@ -3932,7 +3962,7 @@
             const anchorTranslate = centerAnchored
                 ? 'translate(-50%, -50%)'
                 : 'translate(-100%, -100%)';
-            this.image.style.transform = `${anchorTranslate} translate(${renderPlacement.offsetX}px, ${renderPlacement.offsetY + bounce.y + breathing.y + talkingHop.y}px) scale(${finalScaleX}, ${finalScaleY})`;
+            this.image.style.transform = `${anchorTranslate} translate(${renderPlacement.offsetX + this._appliedAnimOffsetX}px, ${renderPlacement.offsetY + this._appliedAnimOffsetY}px) scale(${finalScaleX}, ${finalScaleY})`;
         }
 
         getActiveLayoutFields() {
@@ -5230,6 +5260,7 @@
             if (!rect || rect.width <= 0 || rect.height <= 0) return null;
             const rectRight = Number.isFinite(rect.right) ? rect.right : rect.left + rect.width;
             const rectBottom = Number.isFinite(rect.bottom) ? rect.bottom : rect.top + rect.height;
+            const animX = Number(this._appliedAnimOffsetX) || 0;
             const animY = Number(this._appliedAnimOffsetY) || 0;
             const animScaleX = Number(this._appliedAnimScaleX) || 1;
             const animScaleY = Number(this._appliedAnimScaleY) || 1;
@@ -5240,7 +5271,7 @@
                 // 水平方向:非镜像(finalScaleX>0)时右边界固定;镜像时 scale 为负,
                 // 变换后矩形从原点向右展开,固定的是左边界 rect.left。
                 const bottom = rectBottom - animY;
-                const left = this._appliedAnimMirrored ? rect.left : rectRight - stableWidth;
+                const left = (this._appliedAnimMirrored ? rect.left : rectRight - stableWidth) - animX;
                 return {
                     left,
                     top: bottom - stableHeight,
@@ -5251,7 +5282,7 @@
                 };
             }
             // transform-origin: center center —— 缩放围绕中心不动，中心点剥离 Y 向平移
-            const centerX = rect.left + rect.width / 2;
+            const centerX = rect.left + rect.width / 2 - animX;
             const centerY = rect.top + rect.height / 2 - animY;
             return {
                 left: centerX - stableWidth / 2,

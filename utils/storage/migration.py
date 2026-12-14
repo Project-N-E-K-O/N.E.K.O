@@ -260,6 +260,8 @@ def migrated_runtime_entry_names(root: Path) -> tuple[str, ...]:
 REGENERABLE_RUNTIME_ENTRY_NAMES = (
     "logs",
     "plugin-runtime",
+    # Regenerable caches such as pre-rendered ambient reaction audio clips.
+    "cache",
     # One-time archive of legacy plugin control-plane JSON files moved aside
     # after importing into plugin_host_state.json.
     ".migrated-v1-archive",

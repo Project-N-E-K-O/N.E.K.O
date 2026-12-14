@@ -519,7 +519,20 @@ export const chatWindowPropsSchema = z.object({
   // 打开使魔详文（桥接至 AgentHUD.openPowerWindow，严禁走 openExternalUrl）。
   // 必须在 schema 显式声明，否则 z.object().parse() 会默认 strip 未知键。
   onOpenPowerDetail: hostCallback([powerDetailRefSchema]).optional(),
+  onMiniGameLaunch: hostCallback([z.enum(['soccer', 'badminton', 'air_basketball', 'drawing_guess'])]).optional(),
+  onWatchTogetherLaunch: hostCallback([z.object({
+    mode: z.enum(['open', 'prepare', 'discover']),
+    url: z.string().optional(),
+    topic: z.string().optional(),
+  })]).optional(),
 });
+
+export type MiniGameLaunchType = 'soccer' | 'badminton' | 'air_basketball' | 'drawing_guess';
+export type WatchTogetherLaunchRequest = {
+  mode: 'open' | 'prepare' | 'discover';
+  url?: string;
+  topic?: string;
+};
 
 export type ChatMessageRole = z.infer<typeof chatMessageSchema>['role'];
 export type MessageAction = z.infer<typeof messageActionSchema>;

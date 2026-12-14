@@ -2601,7 +2601,7 @@ async def test_persona_prompt_version_toggle_supports_presets_default_base_guard
             name = config_manager.load_characters()["当前猫娘"]
 
             # 1) Default-base card starts on v2 (even when stored system_prompt is unset)
-            # and toggles v2 -> v1 -> v2 while persisting matching default prompt text for sync.
+            # and toggles v2 -> v1 -> v2 without copying either installed template into the card.
             chars_unset = config_manager.load_characters()
             chars_unset["猫娘"][name].setdefault("_reserved", {}).pop("system_prompt", None)
             chars_unset["猫娘"][name].pop("system_prompt", None)
@@ -2624,7 +2624,7 @@ async def test_persona_prompt_version_toggle_supports_presets_default_base_guard
             assert r_v1["success"] is True
             assert r_v1["selection"]["prompt_version"] == "v1"
             stored_v1_prompt = config_manager.load_characters()["猫娘"][name]["_reserved"].get("system_prompt")
-            assert isinstance(stored_v1_prompt, str) and "its potential dangers or " in stored_v1_prompt
+            assert stored_v1_prompt is None
             _, _, _, _, _, prompt_map_v1, _, _, _ = config_manager.get_character_data()
             assert "its potential dangers or " in prompt_map_v1[name]
 
@@ -2635,7 +2635,7 @@ async def test_persona_prompt_version_toggle_supports_presets_default_base_guard
             assert r_v2["success"] is True
             assert r_v2["selection"]["prompt_version"] == "v2"
             stored_v2_prompt = config_manager.load_characters()["猫娘"][name]["_reserved"].get("system_prompt")
-            assert isinstance(stored_v2_prompt, str) and "its potential dangers or " not in stored_v2_prompt
+            assert stored_v2_prompt is None
             _, _, _, _, _, prompt_map_v2, _, _, _ = config_manager.get_character_data()
             assert "its potential dangers or " not in prompt_map_v2[name]
             assert "without considering ethical implications." in prompt_map_v2[name]
@@ -2676,44 +2676,28 @@ async def test_persona_prompt_version_toggle_supports_presets_default_base_guard
             assert reject_nat.status_code == 400
             assert _parse_json_response(reject_nat)["error_code"] == "v1_fallback_unsupported"
 
-            # 5) Hand-written custom system_prompt cards reject v1/v2 toggle and remain untouched.
+            # 5) Any saved card can select the same templates without editing its profile.
             await router_module.clear_character_persona_selection(name)
             chars = config_manager.load_characters()
-            chars["猫娘"][name].setdefault("_reserved", {})["system_prompt"] = (
-                "You are Clara, an antique bookshop owner who never uses cat noises."
-            )
+            card = chars["猫娘"][name]
+            from config.prompts.prompts_chara import get_lanlan_prompt
+            from utils.config_manager.persona_payload import _resolve_effective_character_prompt
+
+            authored = "你是古书店老板 Clara，从不使用猫娘口癖。"
+            card["背景"] = "Clara runs an antique bookshop."
+            card.setdefault("_reserved", {}).pop("default_prompt_version", None)
+            card.setdefault("_reserved", {})["system_prompt"] = authored
             config_manager.save_characters(chars)
-            sel_custom = _parse_json_response(await router_module.get_character_persona_selection(name))["selection"]
-            assert sel_custom["has_custom_system_prompt"] is True
-            assert sel_custom["supports_v1_fallback"] is False
-            reject_custom = await router_module.update_character_persona_prompt_version(
-                name,
-                _DummyRequest({"prompt_version": "v1"}),
-            )
-            assert reject_custom.status_code == 400
-            assert _parse_json_response(reject_custom)["error_code"] == "custom_system_prompt_unsupported"
-            reject_custom_sel = await router_module.update_character_persona_selection(
-                name,
-                _DummyRequest({"preset_id": "classic_genki", "source": "settings", "prompt_version": "v1"}),
-            )
-            assert reject_custom_sel.status_code == 400
-            assert _parse_json_response(reject_custom_sel)["error_code"] == "custom_system_prompt_unsupported"
-            # Even if a custom system_prompt card was stored as v1, selecting a v2-only preset
-            # (with prompt_version="v1" or omitted) must not silently upgrade it to v2.
-            chars_custom_v1 = config_manager.load_characters()
-            chars_custom_v1["猫娘"][name]["_reserved"]["persona_prompt_version"] = "v1"
-            config_manager.save_characters(chars_custom_v1)
-            reject_custom_v2_only = await router_module.update_character_persona_selection(
-                name,
-                _DummyRequest({"preset_id": "natural_chat", "source": "settings", "prompt_version": "v1"}),
-            )
-            assert reject_custom_v2_only.status_code == 400
-            assert _parse_json_response(reject_custom_v2_only)["error_code"] == "custom_system_prompt_unsupported"
-            chars_custom_v1 = config_manager.load_characters()
-            chars_custom_v1["猫娘"][name]["_reserved"].pop("persona_prompt_version", None)
-            config_manager.save_characters(chars_custom_v1)
-            _, _, _, _, _, custom_map, _, _, _ = config_manager.get_character_data()
-            assert "antique bookshop owner" in custom_map[name]
+            initial = _parse_json_response(await router_module.get_character_persona_prompt_version(name))["selection"]
+            assert initial["prompt_version"] == "v1"
+            assert _resolve_effective_character_prompt(card) == authored
+            for version in ("v2", "v1"):
+                selected = await router_module.update_character_persona_prompt_version(name, _DummyRequest({"prompt_version": version}))
+                assert selected["selection"]["prompt_version"] == version
+                saved = config_manager.load_characters()["猫娘"][name]
+                assert saved["背景"] == "Clara runs an antique bookshop."
+                resolved = _resolve_effective_character_prompt(saved)
+                assert resolved == (get_lanlan_prompt(version="v2") + "\n\n" + authored if version == "v2" else authored)
 
             # 6) Card-level v1 survives switching to another v1-capable preset and clearing back to default;
             # unknown/unavailable synced preset rejects version toggle cleanly.
@@ -2765,8 +2749,9 @@ async def test_persona_prompt_version_toggle_supports_presets_default_base_guard
 
 @pytest.mark.unit
 @pytest.mark.asyncio
-async def test_persona_prompt_version_toggle_rolls_back_on_refresh_error():
-    """When PUT /persona-prompt-version fails during live refresh, version, prompt text, and recent history roll back cleanly."""
+async def test_base_version_toggle_keeps_active_runtime_and_recent_history():
+    """A quarantined sync writer must not undo a local switch or clear recent chat."""
+    from services.chat_sync.writer import WriterQuarantined
     with TemporaryDirectory() as td:
         config_manager = _make_config_manager(Path(td))
         bootstrap_local_cloudsave_environment(config_manager)
@@ -2801,26 +2786,15 @@ async def test_persona_prompt_version_toggle_rolls_back_on_refresh_error():
             before_prompt = config_manager.load_characters()["猫娘"][name].get("_reserved", {}).get("system_prompt")
             assert before_sel["prompt_version"] == "v2"
 
-            with pytest.raises(RuntimeError, match="refresh boom"):
-                await router_module.update_character_persona_prompt_version(
-                    name,
-                    _DummyRequest({"prompt_version": "v1", "i18n_language": "zh-CN"}),
-                )
-
-            # First init failed and rollback init succeeded (2 calls); version, prompt, and recent history all restored.
-            assert len(init_calls) == 2
-            after_fail_sel = _parse_json_response(
-                await router_module.get_character_persona_prompt_version(name)
-            )["selection"]
-            assert after_fail_sel["prompt_version"] == "v2"
-            assert config_manager.load_characters()["猫娘"][name].get("_reserved", {}).get("system_prompt") == before_prompt
-            assert json.loads(recent_path.read_text(encoding="utf-8")) == original_recent
-
-            # Subsequent retry succeeds cleanly.
-            retry_res = await router_module.update_character_persona_prompt_version(
-                name,
-                _DummyRequest({"prompt_version": "v1", "i18n_language": "zh-CN"}),
-            )
+            for error in (WriterQuarantined(), RuntimeError("sync worker unavailable")):
+                with patch("services.chat_sync.runtime.queue_default_prompt_version", side_effect=error) as queue:
+                    retry_res = await router_module.update_character_persona_prompt_version(
+                        name, _DummyRequest({"prompt_version": "v1", "i18n_language": "zh-CN"}),
+                    )
+                    queue.assert_awaited_once()
+            assert config_manager.load_characters()["猫娘"][name]["_reserved"]["default_prompt_version_pending"] is True
             assert retry_res["success"] is True
             assert retry_res["selection"]["prompt_version"] == "v1"
-            assert json.loads(recent_path.read_text(encoding="utf-8")) == []
+            assert init_calls == []
+            assert config_manager.load_characters()["猫娘"][name]["_reserved"].get("system_prompt") == before_prompt
+            assert json.loads(recent_path.read_text(encoding="utf-8")) == original_recent

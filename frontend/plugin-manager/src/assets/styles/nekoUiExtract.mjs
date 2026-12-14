@@ -11,8 +11,8 @@
  * - `extractNekoUiPaw`: `--nk-paw-mask`, `--nk-paw-shadow-mask`, and `@keyframes nk-paw-*`
  *   from the same source, loaded via `virtual:neko-ui-paw.css` alongside switch / checkbox /
  *   `.nk-pawmark` so routes without paw controls pay zero cold-start CSS overhead.
- * - `extractNekoUiFloatbarScript`: the floating-scrollbar section of `static/neko-ui.js`
- *   (「浮动滚动条」up to「弹层的离场」), wrapped in its own strict IIFE and served as
+ * - `extractNekoUiFloatbarScript`: the floating-scrollbar and hover-scroll sections of
+ *   `static/neko-ui.js` (「浮动滚动条」and「悬停滚动」, up to「弹层的离场」), wrapped in its own strict IIFE and served as
  *   `virtual:neko-floatbar.js`. The console does not load the whole library, so it runs the
  *   very same code as the main app instead of a second copy that could drift.
  *
@@ -114,6 +114,7 @@ export const REQUIRED_CONTRACT_TOKENS = [
   '--nk-danger-hover-bg:',
   '.nk-starcorner',
   '.nk-capbox',
+  '.nk-selectable',
   ':where(.nk-btn,',
   '.nk-winbtn',
   '@property --nk-wash',
@@ -126,8 +127,9 @@ export const REQUIRED_CONTRACT_TOKENS = [
   ':lang(en), :lang(ru), :lang(es), :lang(pt)',
 ]
 
-// The section only uses DOM APIs and its own functions (nekoUiFloatbarScript.test.ts checks
-// that no name from elsewhere in neko-ui.js leaks in); it ends by calling installFloatbars().
+// The slice only uses DOM APIs and its own functions (nekoUiExtract.test.ts checks that no name
+// from elsewhere in neko-ui.js leaks in). It holds two sections, each ending by installing itself:
+// the floating scrollbars, then the hover scroll of text cut off by an ellipsis.
 export const NEKO_UI_FLOATBAR_SCRIPT_SECTION = {
   id: 'floatbar-script',
   start: '// ── 浮动滚动条 ──',
@@ -138,6 +140,7 @@ export const REQUIRED_FLOATBAR_SCRIPT_TOKENS = [
   'function installFloatbars()',
   "html.setAttribute('data-nk-scrollbar', 'float')",
   'installFloatbars();',
+  'installHoverScroll();',
 ]
 
 export const REQUIRED_BLACKGOLD_TOKENS = [
@@ -289,7 +292,7 @@ export function extractNekoUiFloatbarScript(sourceJs) {
     }
   }
   return (
-    '// Sliced from static/neko-ui.js (「浮动滚动条」) at build time: edit it there, not here.\n' +
+    '// Sliced from static/neko-ui.js (「浮动滚动条」「悬停滚动」) at build time: edit it there, not here.\n' +
     `(function () {\n'use strict';\n\n${body}})();\n`
   )
 }

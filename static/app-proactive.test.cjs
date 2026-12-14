@@ -634,20 +634,63 @@ test('a screenshot taken before a revocation never rides a later request', () =>
     assert.equal(crossWindow.screenshot_data, undefined);
 });
 
-test('theater-only proactive mode can schedule independently of mini-games', () => {
+test('theater-only proactive mode schedules and legacy mini-game flag alone does not', () => {
     const state = { proactiveChatEnabled: true, proactiveTheaterInviteEnabled: true };
     const window = { appState: state, appConst: {}, addEventListener() {} };
     vm.runInNewContext(source, {
         window, document: { addEventListener() {}, getElementById() { return null; } },
-        localStorage: { getItem() { return null; } }, console, clearTimeout() {}, clearInterval() {}
+        localStorage: { getItem() { return null; } }, console, clearTimeout() {}, setInterval() {}, clearInterval() {}
     });
     assert.equal(window.appProactive.hasAnyChatModeEnabled(), true);
     assert.equal(window.appProactive.canTriggerProactively(), true);
     state.proactiveTheaterInviteEnabled = false;
     assert.equal(!!window.appProactive.hasAnyChatModeEnabled(), false);
     assert.equal(window.appProactive.canTriggerProactively(), false);
+    // Legacy persisted proactiveMiniGameInviteEnabled alone must not enable proactive chat.
     state.proactiveMiniGameInviteEnabled = true;
-    assert.equal(window.appProactive.hasAnyChatModeEnabled(), true);
+    assert.equal(!!window.appProactive.hasAnyChatModeEnabled(), false);
+    assert.equal(window.appProactive.canTriggerProactively(), false);
+});
+
+test('triggerProactiveChat omits mini_game_invite_enabled and skips legacy-only flag', async () => {
+    const fetches = [];
+    const state = {
+        proactiveChatEnabled: true,
+        proactiveTheaterInviteEnabled: false,
+        proactiveMiniGameInviteEnabled: true,
+        proactiveChatInterval: 15,
+    };
+    const window = {
+        appState: state,
+        appConst: {},
+        lanlan_config: { lanlan_name: 'Yui' },
+        addEventListener() {},
+    };
+    vm.runInNewContext(source, {
+        window,
+        document: { addEventListener() {}, getElementById() { return null; } },
+        localStorage: { getItem() { return null; } },
+        console,
+        fetch: async (url, init) => {
+            fetches.push({ url, body: JSON.parse(init.body) });
+            return { status: 200, ok: true, json: async () => ({ success: true, action: 'pass' }) };
+        },
+        setTimeout,
+        clearTimeout,
+        setInterval() {},
+        clearInterval() {},
+    });
+    // Legacy proactiveMiniGameInviteEnabled alone must not fire a network request.
+    await window.appProactive.triggerProactiveChat();
+    assert.equal(fetches.length, 0);
+
+    // Enabling theater fires the request with theater_invite_enabled and without mini_game_invite_enabled.
+    state.proactiveTheaterInviteEnabled = true;
+    await window.appProactive.triggerProactiveChat();
+    assert.equal(fetches.length, 1);
+    assert.equal(fetches[0].url, '/api/proactive_chat');
+    assert.equal(fetches[0].body.theater_invite_enabled, true);
+    assert.equal('mini_game_invite_enabled' in fetches[0].body, false);
 });
 
 test('typing pushes a nearer proactive tick to 30s after the last input at any interval', async () => {

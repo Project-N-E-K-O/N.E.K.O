@@ -9,6 +9,7 @@ const messages: DevCenterMessages = {
     runs: { title: '运行记录', line: '插件每次被调用的经过' },
     logs: { title: '服务器日志', line: '插件服务一行一行的日志' },
     overview: { title: '概况', line: '插件服务的状态，各插件占了多少' },
+    runtimeScheduler: { title: '运行与租户', line: '共享池拓扑、按需待命与开发者诊断建议' },
     models: { title: '模型槽位', line: '插件和使魔能用的模型连接' },
     mcp: { title: 'MCP 服务', line: '接上外部的工具服务' },
     runtime: { title: '第二运行时', line: '可选的另一套运行时，和它带的插件' },

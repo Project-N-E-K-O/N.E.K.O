@@ -35,7 +35,13 @@ function createVoiceManagerServer() {
                 capabilities: ['clone'], aliases: key === 'minimax' ? ['minimax_intl'] : [], voice_management: management(key) }))
         });
         if (url.pathname === '/api/config/core_api') {
-            if (request.method === 'POST') { const body = JSON.parse(await read(request)); state.settings.push(body); return json(response, { success: true }); }
+            if (request.method === 'POST') {
+                const body = JSON.parse(await read(request));
+                // The page asks whose voice a save would clear before it saves.
+                if (body.previewVoiceChanges === true) return json(response, { success: true, voices_affected: ['Test'] });
+                state.settings.push(body);
+                return json(response, { success: true });
+            }
             return json(response, config);
         }
         if (url.pathname === '/api/characters') return json(response, { '猫娘': { Test: { voice_id: state.binding } } });

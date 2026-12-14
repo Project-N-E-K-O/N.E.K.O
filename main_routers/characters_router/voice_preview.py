@@ -586,10 +586,11 @@ async def get_voice_preview(
             runtime_key = (cosyvoice_runtime.get('api_key') or '').strip()
             if runtime_key:
                 audio_api_key = runtime_key
-            elif provider == 'cosyvoice_intl':
-                # Missing international keys must not reuse domestic keys from tts_custom/AUDIO_API_KEY
-                # against international DashScope endpoints: guaranteed 401 obscures the actual missing-key issue.
-                # Explicitly report missing keys, matching minimax/native Step/Gemini branches.
+            else:
+                # Missing CosyVoice keys (domestic or international) must not reuse foreign keys
+                # from tts_custom/AUDIO_API_KEY against DashScope endpoints: guaranteed 401 obscures
+                # the actual missing-key issue. Explicitly report missing keys, matching minimax/
+                # native Step/Gemini branches.
                 return JSONResponse({
                     'success': False,
                     'error': 'TTS_AUDIO_API_KEY_MISSING',

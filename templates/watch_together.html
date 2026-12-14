@@ -1,124 +1,298 @@
 <!doctype html>
-<html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Watch together</title>
-<link rel="stylesheet" href="/static/game/games/watch-together/watch-together.css?v={{ static_asset_version }}">
-<script src="/static/js/window_controls.js?v={{ static_asset_version }}" defer></script>
-    {% if theme_packages_available is defined and request is defined and theme_packages_available(request) %}{% include "templates/partials/theme_package_assets.html" %}{% endif %}
-</head><body>
-<main class="wt">
-<header class="topbar">
-  <h1 data-i18n="watchTogether.title">Watch together</h1>
-  <span id="companion-name" class="chip"></span>
-  <span class="spacer"></span>
-  <button id="exit" class="btn ghost" type="button" data-neko-window-control="close" data-i18n="watchTogether.exit">Exit</button>
-</header>
-
-<section class="stage" id="stage">
-  <header class="stage-head">
-    <h2 id="title"></h2>
-    <p class="stage-meta"><span id="status" role="status"></span><span id="voice-label"></span></p>
-    <p id="warnings"></p>
+<html lang="zh-CN">
+<head>
+  <link rel="icon" type="image/x-icon" href="/static/favicon.ico">
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title data-i18n="watchTogether.title">Watch together</title>
+  <script src="/static/i18n-i18next.js?v={{ static_asset_version }}"></script>
+  <link rel="stylesheet" href="/static/css/neko-ui.css?v={{ static_asset_version }}">
+  <link rel="stylesheet" href="/static/css/window_controls.css?v={{ static_asset_version }}">
+  <link rel="stylesheet" href="/static/css/neko-page.css?v={{ static_asset_version }}">
+  <link rel="stylesheet" href="/static/game/games/watch-together/watch-together.css?v={{ static_asset_version }}">
+  <script src="/static/theme-manager.js?v={{ static_asset_version }}"></script>
+  <script src="/static/avatar/avatar-ui-icons.js?v={{ static_asset_version }}" defer></script>
+  <script src="/static/neko-ui.js?v={{ static_asset_version }}" defer></script>
+  <script src="/static/js/window_controls.js?v={{ static_asset_version }}" defer></script>
+  {% if theme_packages_available is defined and request is defined and theme_packages_available(request) %}{% include "templates/partials/theme_package_assets.html" %}{% endif %}
+</head>
+<body class="nk nk-standalone-page wt-page">
+  <header class="nk-page-header page-title-bar wt-header">
+    <div class="wt-header__left">
+      <h1 class="nk-page-header__title" data-i18n="watchTogether.title">Watch together</h1>
+      <span class="wt-companion-pill" id="companion-pill">
+        <span class="nk-status-dot nk-status-dot--ok" aria-hidden="true"></span>
+        <span id="companion-name"></span>
+      </span>
+    </div>
+    <div class="wt-header__actions">
+      <div class="neko-window-controls">
+        <button type="button" class="neko-window-control-btn" data-neko-window-control="pin" hidden data-i18n-title="common.pinWindow" data-i18n-aria="common.pinWindow" title="Pin window" aria-label="Pin window" aria-pressed="false">
+          <span class="neko-window-pin-icon" aria-hidden="true"></span>
+        </button>
+        <button type="button" class="neko-window-control-btn" data-neko-window-control="minimize" data-i18n-title="common.minimize" data-i18n-aria="common.minimize" title="Minimize" aria-label="Minimize">
+          <span class="neko-window-minimize-icon"></span>
+        </button>
+        <button type="button" class="neko-window-control-btn" data-neko-window-control="maximize" data-i18n-title="common.maximize" data-i18n-aria="common.maximize" title="Maximize" aria-label="Maximize">
+          <span class="neko-window-maximize-icon"></span>
+        </button>
+        <button id="exit" type="button" class="neko-window-control-btn" data-neko-window-control="close" data-i18n-title="watchTogether.exit" data-i18n-aria="watchTogether.exit" title="Exit" aria-label="Exit"></button>
+      </div>
+    </div>
   </header>
-  <div id="screen">
-    <div class="video-shell">
-      <video id="video" playsinline controlslist="nofullscreen nodownload noplaybackrate" disablepictureinpicture></video>
-      <button id="play" disabled><span data-i18n="watchTogether.play">Watch together</span></button>
-      <p id="cue-count" class="poster-meta"></p>
-    </div>
-    <div id="stage-empty" class="screen-card">
-      <div class="empty-cta">
-        <h3 data-i18n="watchTogether.emptyTitle">What shall we watch today?</h3>
-        <p class="card-hint" data-i18n="watchTogether.emptyHint">Pick from the library, paste a Bilibili link, or let the companion choose a lively short video.</p>
-        <div class="btn-row">
-          <button id="empty-discover" class="btn primary" data-i18n="watchTogether.discover">Let the companion pick</button>
-          <button id="empty-paste" class="btn" data-i18n="watchTogether.pasteLink">Paste a link</button>
-          <button id="empty-library" class="btn ghost" data-i18n="watchTogether.openLibrary">Browse the library</button>
+
+  <main class="wt wt-main">
+    <div class="wt-primary-col">
+      <section class="stage wt-stage" id="stage" data-state="empty" data-head="hidden">
+        <header class="stage-head wt-stage-head" id="stage-head">
+          <div class="wt-stage-head__copy">
+            <h2 id="title" class="wt-stage-title"></h2>
+            <p class="stage-meta wt-stage-meta">
+              <span class="wt-stage-status-chip">
+                <span class="nk-status-dot nk-status-dot--primary" id="stage-status-dot" aria-hidden="true"></span>
+                <span id="status" role="status"></span>
+              </span>
+            </p>
+            <p id="warnings"></p>
+          </div>
+        </header>
+
+        <div id="screen" class="wt-screen">
+          <div class="wt-screen-ambient" aria-hidden="true"></div>
+          <div class="wt-backdrop" id="prep-backdrop"><img id="prep-backdrop-img" alt=""></div>
+          <div class="wt-backdrop-scrim" aria-hidden="true"></div>
+
+          <div class="video-shell">
+            <video id="video" playsinline controlslist="nofullscreen nodownload noplaybackrate" disablepictureinpicture></video>
+            <button id="play" type="button" disabled>
+              <span class="wt-play-disc" aria-hidden="true">
+                <svg viewBox="0 0 24 24" fill="currentColor"><path d="M8 5.14v13.72a1 1 0 0 0 1.52.85l11-6.86a1 1 0 0 0 0-1.7l-11-6.86A1 1 0 0 0 8 5.14Z"/></svg>
+              </span>
+              <span class="wt-play-pill" data-i18n="watchTogether.play">Watch together</span>
+            </button>
+            <p id="cue-count" class="poster-meta"></p>
+          </div>
+
+          <div id="stage-empty" class="screen-card wt-screen-card nk-glass--sky">
+            <div class="empty-cta">
+              <h3 class="wt-screen-card__title" data-i18n="watchTogether.emptyTitle">What shall we watch today?</h3>
+              <p class="card-hint wt-screen-card__hint" data-i18n="watchTogether.emptyHint">Paste a Bilibili link, type a topic, or let the companion pick a lively short video.</p>
+              <div class="btn-row wt-screen-card__actions">
+                <button id="empty-discover" type="button" class="nk-btn nk-btn--primary" data-i18n="watchTogether.discover">Let the companion pick</button>
+                <button id="empty-paste" type="button" class="nk-btn nk-btn--secondary" data-i18n="watchTogether.pasteLink">Paste a link or topic</button>
+                <button id="empty-library" type="button" class="nk-btn nk-btn--secondary" data-i18n="watchTogether.openLibrary">Browse the library</button>
+              </div>
+            </div>
+            <p class="empty-auto wt-screen-card__title" data-i18n="watchTogether.emptyAutomatic">Picking the first video…</p>
+          </div>
+
+          <div id="prep-card" class="screen-card wt-screen-card nk-glass--sky" hidden>
+            <h3 id="prep-heading" class="wt-screen-card__title" data-i18n="watchTogether.preparingTitle">Getting ready</h3>
+            <div id="prep-preview" class="wt-prep-preview" hidden>
+              <div id="prep-thumb-wrap" class="wt-prep-preview__thumb" hidden><img id="prep-thumb" alt=""></div>
+              <div class="wt-prep-preview__info">
+                <p id="prep-title" class="wt-prep-preview__title"></p>
+                <p id="prep-meta" class="wt-prep-preview__meta"></p>
+              </div>
+            </div>
+            <div class="wt-steps" id="prep-steps" data-i18n-aria="watchTogether.progressLabel" aria-label="Preparation progress">
+              <div class="wt-step" data-step="0">
+                <span class="wt-step__dot"><span class="wt-step__num">1</span><span class="wt-step__paw" aria-hidden="true"></span></span>
+                <span class="wt-step__label" data-i18n="watchTogether.stepFind">Find a video</span>
+              </div>
+              <div class="wt-step" data-step="1">
+                <span class="wt-step__dot"><span class="wt-step__num">2</span><span class="wt-step__paw" aria-hidden="true"></span></span>
+                <span class="wt-step__label" data-i18n="watchTogether.stepStage">Set the screen</span>
+              </div>
+              <div class="wt-step" data-step="2">
+                <span class="wt-step__dot"><span class="wt-step__num">3</span><span class="wt-step__paw" aria-hidden="true"></span></span>
+                <span class="wt-step__label" data-i18n="watchTogether.stepWarmup">Warming up</span>
+              </div>
+              <div class="wt-step" data-step="3">
+                <span class="wt-step__dot"><span class="wt-step__num">4</span><span class="wt-step__paw" aria-hidden="true"></span></span>
+                <span class="wt-step__label" data-i18n="watchTogether.stepReady">Showtime soon</span>
+              </div>
+            </div>
+            <div class="wt-progress-wrap">
+              <div class="wt-progress-head">
+                <p id="prep-stage" class="wt-prep-stage-text"></p>
+                <span id="prep-pct" class="wt-progress-pct"></span>
+              </div>
+              <progress id="prep-progress" class="wt-progress" max="100" data-i18n-aria="watchTogether.progressLabel"></progress>
+            </div>
+            <p class="card-hint wt-prep-foot" data-i18n="watchTogether.preparingHint">Feel free to browse the library on the right — it will switch over as soon as it is ready.</p>
+          </div>
+
+          <div id="end-card" class="screen-card wt-screen-card wt-end-card nk-glass--sky" hidden>
+            <h3 class="wt-screen-card__title" data-i18n="watchTogether.endTitle">That's the end</h3>
+            <p id="end-next-hint" class="wt-screen-card__hint" hidden></p>
+            <div class="btn-row wt-screen-card__actions">
+              <button id="end-next" type="button" class="nk-btn nk-btn--primary" data-i18n="watchTogether.nextVideo">Watch next</button>
+              <button id="end-replay" type="button" class="nk-btn nk-btn--secondary" data-i18n="watchTogether.replay">Watch again</button>
+              <button id="end-pick" type="button" class="nk-btn nk-btn--secondary" data-i18n="watchTogether.pickAnother">Pick another</button>
+            </div>
+          </div>
+
+          <aside id="avatar-placement" class="wt-avatar-placement" data-side="right">
+            <div id="bubble" class="nk-bubble wt-bubble" aria-live="polite"></div>
+            <div class="wt-avatar-stage">
+              <div id="avatar"></div>
+            </div>
+            <button id="avatar-resize" type="button" data-i18n-title="watchTogether.resizeAvatar" data-i18n-aria="watchTogether.resizeAvatar" aria-label="Resize companion"></button>
+          </aside>
         </div>
-      </div>
-      <p class="empty-auto" data-i18n="watchTogether.emptyAutomatic">Picking the first video…</p>
+
+        <nav class="dock wt-dock" data-nk-menu-host>
+          <label class="wt-switch-label" data-i18n-title="watchTogether.automaticHint">
+            <input id="automatic-enabled" class="nk-switch" type="checkbox" role="switch">
+            <span data-i18n="watchTogether.automatic">Automatic watching</span>
+          </label>
+          <button id="watch-stop" type="button" class="nk-btn nk-btn--secondary nk-btn--sm" data-i18n="watchTogether.stopWatching">Stop watching</button>
+          <span class="spacer"></span>
+          <label class="rate wt-rate-wrap">
+            <span data-i18n="watchTogether.speed">Speed</span>
+            <select id="rate" class="wt-rate-native">
+              <option value="0.5">0.5×</option>
+              <option value="1" selected>1×</option>
+              <option value="1.5">1.5×</option>
+              <option value="2">2×</option>
+            </select>
+            <span id="rate-mount" class="wt-rate-mount"></span>
+          </label>
+          <button id="stage-size" type="button" class="nk-btn nk-btn--secondary nk-btn--sm wt-icon-btn" aria-expanded="false" data-i18n="common.maximize">Maximize</button>
+          <button id="stage-fullscreen" type="button" class="nk-btn nk-btn--secondary nk-btn--sm wt-icon-btn" data-i18n="live2d.toggleFullscreen">Toggle fullscreen</button>
+        </nav>
+
+        <section class="upnext wt-upnext-strip">
+          <span class="wt-upnext-strip__badge" data-i18n="watchTogether.upNext">Up next</span>
+          <p id="next-status" class="wt-upnext-strip__text" role="status"></p>
+          <progress id="next-progress" class="wt-progress wt-upnext-progress" max="100" hidden data-i18n-aria="watchTogether.progressLabel"></progress>
+          <label class="wt-switch-label wt-switch-label--sub">
+            <input id="prefetch-enabled" class="nk-switch" type="checkbox" role="switch" checked>
+            <span data-i18n="watchTogether.prefetchEnabled">Prepare the next one while watching</span>
+          </label>
+          <button id="next-video" type="button" class="nk-btn nk-btn--tonal nk-btn--sm" disabled data-i18n="watchTogether.nextVideo">Watch next</button>
+        </section>
+      </section>
     </div>
-    <div id="prep-card" class="screen-card" hidden>
-      <span class="eyebrow" data-i18n="watchTogether.preparingTitle">Getting ready</span>
-      <p id="prep-title"></p>
-      <p id="prep-stage"></p>
-      <progress id="prep-progress" max="100" data-i18n-aria="watchTogether.progressLabel"></progress>
-      <p class="card-hint" data-i18n="watchTogether.preparingHint">Preparation analyses the frames and danmaku, writes the reactions, then synthesizes the reaction audio.</p>
-    </div>
-    <div id="end-card" class="screen-card" hidden>
-      <h3 data-i18n="watchTogether.endTitle">That's the end</h3>
-      <div class="btn-row">
-        <button id="end-next" class="btn primary" data-i18n="watchTogether.nextVideo">Watch next</button>
-        <button id="end-replay" class="btn" data-i18n="watchTogether.replay">Watch again</button>
-        <button id="end-pick" class="btn" data-i18n="watchTogether.pickAnother">Pick another</button>
-      </div>
-    </div>
-    <aside id="avatar-placement" data-side="right">
-      <div id="bubble" aria-live="polite"></div>
-      <div id="avatar"></div>
-      <button id="avatar-resize" data-i18n-title="watchTogether.resizeAvatar" data-i18n-aria="watchTogether.resizeAvatar" aria-label="Resize companion"></button>
+
+    <aside class="side wt-side-sheet">
+      <section class="finder wt-finder-sec">
+        <div class="wt-sec-head">
+          <h2 class="wt-sec-title" data-i18n="watchTogether.findTitle">Find a new video</h2>
+        </div>
+        <form id="prepare" class="wt-finder-form" onsubmit="return false">
+          <label class="nk-field wt-finder-field">
+            <span class="nk-icon" id="wt-finder-icon" aria-hidden="true"></span>
+            <input id="url" type="text" maxlength="300" spellcheck="false" aria-label="Paste a Bilibili link or type a topic" data-i18n-aria="watchTogether.finderPlaceholder" data-i18n-placeholder="watchTogether.finderPlaceholder" placeholder="Paste a Bilibili link / BV ID, or type a topic">
+          </label>
+          <p class="wt-finder-detect" id="wt-finder-detect" hidden></p>
+        </form>
+        <form id="discover" class="wt-finder-actions" onsubmit="return false">
+          <input id="topic" type="hidden" maxlength="200">
+          <button id="discover-button" type="submit" class="nk-btn nk-btn--secondary nk-btn--sm" data-i18n="watchTogether.discover">Let the companion pick</button>
+          <button id="prepare-button" type="submit" form="prepare" class="nk-btn nk-btn--secondary nk-btn--sm" disabled data-i18n="watchTogether.prepare">Prepare</button>
+        </form>
+        <details class="hint wt-rule-fold">
+          <summary data-i18n="watchTogether.discoveryRuleSummary">How videos are picked</summary>
+          <p data-i18n="watchTogether.discoveryRule">Prefers lively, upbeat short videos; leaves it to chance when blank, or searches along your topic.</p>
+        </details>
+      </section>
+
+      <section class="library wt-library-sec">
+        <div class="wt-sec-head">
+          <h2 class="wt-sec-title" data-i18n="watchTogether.analyses">Library</h2>
+          <span class="wt-sec-sub" id="library-count"></span>
+        </div>
+        <p class="library-note" data-i18n="watchTogether.libraryLoading">Loading the library…</p>
+        <div id="history" class="card-grid wt-library-grid" aria-busy="true"><i class="skel"></i><i class="skel"></i><i class="skel"></i><i class="skel"></i><i class="skel"></i><i class="skel"></i></div>
+        <p class="library-empty" data-i18n="watchTogether.libraryEmpty">The library is empty.</p>
+        <div class="pager">
+          <button id="history-previous" type="button" class="nk-btn nk-btn--secondary nk-btn--sm" disabled data-i18n="watchTogether.previousPage">Previous page</button>
+          <button id="history-next" type="button" class="nk-btn nk-btn--secondary nk-btn--sm" disabled data-i18n="watchTogether.nextPage">Next page</button>
+        </div>
+      </section>
     </aside>
-  </div>
-  <nav class="dock">
-    <label class="switch" data-i18n-title="watchTogether.automaticHint"><input id="automatic-enabled" type="checkbox" role="switch"><span data-i18n="watchTogether.automatic">Automatic watching</span></label>
-    <button id="watch-stop" class="btn ghost" data-i18n="watchTogether.stopWatching">Stop watching</button>
-    <span class="spacer"></span>
-    <label class="rate"><span data-i18n="watchTogether.speed">Speed</span><select id="rate"><option value="0.5">0.5×</option><option value="1" selected>1×</option><option value="1.5">1.5×</option><option value="2">2×</option></select></label>
-    <button id="stage-size" class="btn icon" aria-expanded="false" data-i18n="common.maximize">Maximize</button>
-    <button id="stage-fullscreen" class="btn icon" data-i18n="live2d.toggleFullscreen">Toggle fullscreen</button>
-  </nav>
-</section>
+  </main>
 
-<section class="upnext panel">
-  <span class="eyebrow" data-i18n="watchTogether.upNext">Up next</span>
-  <p id="next-status" role="status"></p>
-  <progress id="next-progress" max="100" hidden data-i18n-aria="watchTogether.progressLabel"></progress>
-  <button id="next-video" class="btn primary" disabled data-i18n="watchTogether.nextVideo">Watch next</button>
-  <label class="switch small"><input id="prefetch-enabled" type="checkbox" role="switch" checked><span data-i18n="watchTogether.prefetchEnabled">Prepare the next video while watching</span></label>
-</section>
+  <footer class="wt-dev-footer">
+    <details class="wt-dev-gate" id="wt-dev-gate">
+      <summary data-i18n="watchTogether.devConsoleTitle">Developer console</summary>
+      <div class="wt-dev-gate__panel">
+        <span class="wt-dev-gate__warn" data-i18n="watchTogether.devConsoleGateWarn">For developer debugging and troubleshooting only (contains spoiler scripts and internal usage; not needed for normal viewing).</span>
+        <button type="button" class="nk-btn nk-btn--secondary nk-btn--sm" id="btn-open-dev-console" data-i18n="watchTogether.devConsoleOpen">Open developer console</button>
+      </div>
+    </details>
+  </footer>
 
-<aside class="side">
-  <section class="finder panel">
-    <h2 data-i18n="watchTogether.findTitle">Find a new video</h2>
-    <form id="discover" class="field-row" onsubmit="return false"><input id="topic" maxlength="200" data-i18n-placeholder="watchTogether.topic" data-i18n-aria="watchTogether.topic" placeholder="Topic (optional)"><button id="discover-button" class="btn primary" data-i18n="watchTogether.discover">Let the companion pick</button></form>
-    <form id="prepare" class="field-row" onsubmit="return false"><input id="url" required aria-label="Bilibili video URL" data-i18n-aria="watchTogether.urlLabel" data-i18n-placeholder="watchTogether.urlPlaceholder" placeholder="Paste a Bilibili link or BV ID"><button id="prepare-button" class="btn" data-i18n="watchTogether.prepare">Prepare</button></form>
-    <details class="hint"><summary data-i18n="watchTogether.discoveryRuleSummary">How videos are picked</summary><p data-i18n="watchTogether.discoveryRule">Under 3 minutes and over 100 danmaku/minute.</p></details>
-    <p id="discovery-result" role="status"></p>
-  </section>
-  <section class="library panel">
-    <h2 data-i18n="watchTogether.analyses">Library</h2>
-    <p class="library-note" data-i18n="watchTogether.libraryLoading">Loading the library…</p>
-    <div id="history" class="card-grid" aria-busy="true"><i class="skel"></i><i class="skel"></i><i class="skel"></i><i class="skel"></i><i class="skel"></i><i class="skel"></i></div>
-    <p class="library-empty" data-i18n="watchTogether.libraryEmpty">The library is empty.</p>
-    <div class="pager"><button id="history-previous" class="btn" disabled data-i18n="watchTogether.previousPage">Previous page</button><button id="history-next" class="btn" disabled data-i18n="watchTogether.nextPage">Next page</button></div>
-  </section>
-</aside>
+  <dialog class="wt-dialog wt-dev-dialog" id="dev-console-dialog" aria-labelledby="dev-console-title" tabindex="-1">
+    <div class="wt-dev-dialog__head">
+      <div>
+        <h2 class="wt-dialog__title" id="dev-console-title" data-i18n="watchTogether.devConsoleTitle">Developer console</h2>
+        <p class="wt-dev-dialog__desc" data-i18n="watchTogether.devConsoleDesc">For developer debugging and troubleshooting only. Contains spoiler lines and internal diagnostics.</p>
+      </div>
+      <button type="button" class="nk-btn nk-btn--secondary nk-btn--sm" id="btn-close-dev-console" data-i18n="common.close">Close</button>
+    </div>
 
-<section class="extras">
-  <details class="panel spoiler"><summary data-i18n="watchTogether.spoilers">Reaction lines (spoilers)</summary><div id="events"></div></details>
-  <p id="watch-memory-hint" class="card-hint" data-i18n="watchTogether.memoryHint">Videos you watch together (title, how far you got, whether you finished) are remembered by the companion as shared experiences and may come up in later chats.</p>
-  <details class="panel"><summary data-i18n="watchTogether.watches">Viewing history</summary><div id="watches"></div>
-    <div class="pager"><button id="watches-previous" class="btn" disabled data-i18n="watchTogether.previousPage">Previous page</button><button id="watches-next" class="btn" disabled data-i18n="watchTogether.nextPage">Next page</button></div></details>
-  <details class="panel"><summary data-i18n="watchTogether.usage">Model usage</summary><div id="usage"></div></details>
-</section>
-</main>
+    <div class="wt-dev-tabs" role="tablist">
+      <button type="button" class="wt-dev-tab" id="dev-tab-cues" role="tab" data-dev-tab="cues" aria-selected="true" data-i18n="watchTogether.devTabScripts">Internal scripts (spoilers)</button>
+      <button type="button" class="wt-dev-tab" id="dev-tab-watches" role="tab" data-dev-tab="watches" aria-selected="false" data-i18n="watchTogether.devTabWatches">Viewing records</button>
+      <button type="button" class="wt-dev-tab" id="dev-tab-usage" role="tab" data-dev-tab="usage" aria-selected="false" data-i18n="watchTogether.devTabUsage">Model usage</button>
+    </div>
 
-<dialog id="long-dialog" aria-labelledby="long-dialog-title" aria-describedby="long-dialog-video long-dialog-warning"><form method="dialog">
-  <h2 id="long-dialog-title" data-i18n="watchTogether.longTitle">This video is a bit long</h2>
-  <p id="long-dialog-video"></p>
-  <p class="long-duration"><span data-i18n="watchTogether.longDuration">Duration</span> <strong id="long-dialog-duration"></strong></p>
-  <p id="long-dialog-warning" class="card-hint" data-i18n="watchTogether.longWarning">Preparation may take longer and use more API tokens and speech synthesis. Continue?</p>
-  <menu><button value="cancel" class="btn" data-i18n="watchTogether.longCancel">Never mind</button><button value="confirm" class="btn primary" data-i18n="watchTogether.longConfirm">Prepare anyway</button></menu>
-</form></dialog>
-<script src="/static/i18n-i18next.js?v={{ static_asset_version }}"></script>
-<script src="/static/game/sdk/neko-minigame-sdk.js?v={{ static_asset_version }}"></script>
-<script src="/static/libs/live2dcubismcore.min.js"></script>
-<script src="/static/libs/live2d.min.js"></script>
-<script src="/static/libs/pixi.min.js"></script>
-<script src="/static/libs/index.min.js"></script>
-<script src="/static/game/sdk/neko-minigame-avatar-host.js"></script>
-<script type="importmap">{"imports":{"three":"/static/libs/three.module.js","three/addons/":"/static/libs/three/addons/","@pixiv/three-vrm":"/static/libs/three-vrm.module.min.js","@pixiv/three-vrm-animation":"/static/libs/three-vrm-animation.module.js"}}</script>
-<script id="neko-minigame-host-launch" type="application/json">{"adapterUrl":"/static/game/sdk/neko-minigame-same-origin-host.js?v={{ static_asset_version }}","registrations":{"watch-together":{"mode":"registered","gameId":"watch-together","publisherId":"project-neko","version":"1.0.0","allowedCapabilities":["logging","runtime","media-timeline","speech-output","voice-input","avatar-renderer"]}}}</script>
-<script src="/static/game/games/watch-together/watch-together-neko-host-registration.js?v={{ static_asset_version }}"></script>
-<script src="/static/game/sdk/neko-minigame-same-origin-bootstrap.js"></script>
-<script type="module" src="/static/game/games/watch-together/host.mjs"></script>
-</body></html>
+    <div class="wt-dev-panel" data-dev-panel="cues">
+      <p class="wt-memory-note" data-i18n="watchTogether.devScriptsHint">Click any timestamp to seek and inspect the reaction cue (debugging only).</p>
+      <div id="events" class="wt-cue-list"></div>
+      <p class="wt-memory-note wt-dev-empty" data-i18n="watchTogether.devScriptsEmpty">No video loaded yet.</p>
+    </div>
+
+    <div class="wt-dev-panel" data-dev-panel="watches" hidden>
+      <div id="watches" class="wt-dev-pre"></div>
+      <div class="pager">
+        <button id="watches-previous" type="button" class="nk-btn nk-btn--secondary nk-btn--sm" disabled data-i18n="watchTogether.previousPage">Previous page</button>
+        <button id="watches-next" type="button" class="nk-btn nk-btn--secondary nk-btn--sm" disabled data-i18n="watchTogether.nextPage">Next page</button>
+      </div>
+      <p id="watch-memory-hint" class="wt-memory-note" data-i18n="watchTogether.memoryHint">Videos you watch together (title, how far you got, whether you finished) are remembered by the companion as shared experiences and may come up in later chats.</p>
+    </div>
+
+    <div class="wt-dev-panel" data-dev-panel="usage" hidden>
+      <div class="wt-dev-meta-list">
+        <p class="wt-dev-meta-row">
+          <span class="wt-dev-meta-k" data-i18n="watchTogether.devVoiceMeta">Audio track</span>
+          <span id="voice-label" class="wt-dev-meta-v"></span>
+        </p>
+        <p class="wt-dev-meta-row">
+          <span class="wt-dev-meta-k" data-i18n="watchTogether.devDiscoveryMeta">Last discovery</span>
+          <span id="discovery-result" class="wt-dev-meta-v" role="status"></span>
+        </p>
+      </div>
+      <div id="usage" class="wt-dev-pre"></div>
+    </div>
+  </dialog>
+
+  <dialog id="long-dialog" class="wt-dialog" aria-labelledby="long-dialog-title" aria-describedby="long-dialog-video long-dialog-warning">
+    <form method="dialog" class="wt-dialog__form">
+      <h2 id="long-dialog-title" class="wt-dialog__title" data-i18n="watchTogether.longTitle">This video is a bit long</h2>
+      <p id="long-dialog-video" class="wt-dialog__video"></p>
+      <p class="long-duration wt-dialog__dur"><span data-i18n="watchTogether.longDuration">Duration</span> <strong id="long-dialog-duration"></strong></p>
+      <p id="long-dialog-warning" class="card-hint wt-dialog__warn" data-i18n="watchTogether.longWarning">Preparation may take longer and use more API tokens and speech synthesis. Continue?</p>
+      <menu class="wt-dialog__actions">
+        <button type="submit" value="cancel" class="nk-btn nk-btn--ghost" data-i18n="watchTogether.longCancel">Never mind</button>
+        <button type="submit" value="confirm" class="nk-btn nk-btn--primary" data-i18n="watchTogether.longConfirm">Prepare anyway</button>
+      </menu>
+    </form>
+  </dialog>
+
+  <script src="/static/game/sdk/neko-minigame-sdk.js?v={{ static_asset_version }}"></script>
+  <script src="/static/libs/live2dcubismcore.min.js"></script>
+  <script src="/static/libs/live2d.min.js"></script>
+  <script src="/static/libs/pixi.min.js"></script>
+  <script src="/static/libs/index.min.js"></script>
+  <script src="/static/game/sdk/neko-minigame-avatar-host.js"></script>
+  <script type="importmap">{"imports":{"three":"/static/libs/three.module.js","three/addons/":"/static/libs/three/addons/","@pixiv/three-vrm":"/static/libs/three-vrm.module.min.js","@pixiv/three-vrm-animation":"/static/libs/three-vrm-animation.module.js"}}</script>
+  <script id="neko-minigame-host-launch" type="application/json">{"adapterUrl":"/static/game/sdk/neko-minigame-same-origin-host.js?v={{ static_asset_version }}","registrations":{"watch-together":{"mode":"registered","gameId":"watch-together","publisherId":"project-neko","version":"1.0.0","allowedCapabilities":["logging","runtime","media-timeline","speech-output","voice-input","avatar-renderer"]}}}</script>
+  <script src="/static/game/games/watch-together/watch-together-neko-host-registration.js?v={{ static_asset_version }}"></script>
+  <script src="/static/game/sdk/neko-minigame-same-origin-bootstrap.js"></script>
+  <script type="module" src="/static/game/games/watch-together/host.mjs"></script>
+</body>
+</html>

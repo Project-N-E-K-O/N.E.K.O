@@ -74,6 +74,7 @@ class RunRecord(BaseModel):
     task_id: Optional[str] = None
     trace_id: Optional[str] = None
     idempotency_key: Optional[str] = None
+    wake_headroom_seconds: Optional[float] = Field(default=None, exclude=True)
 
     # ── lifecycle timestamps ──
     started_at: Optional[float] = None
@@ -273,6 +274,8 @@ class InMemoryRunStore:
                     logger.warning("Blocked illegal run transition: {} -> {} (run={})", r.status, new_status, run_id)
                     return r.model_copy(deep=True)
             data = r.model_dump()
+            if r.wake_headroom_seconds is not None and "wake_headroom_seconds" not in patch:
+                data["wake_headroom_seconds"] = r.wake_headroom_seconds
             data.update(patch)
             data["updated_at"] = float(time.time())
             nr = RunRecord.model_validate(data)
@@ -816,6 +819,69 @@ async def _execute_run(
             _emit_runs("change", term)
 
 
+def has_active_runs_for_plugin(plugin_id: str) -> bool:
+    """Return True if any non-terminal run task is active for ``plugin_id``."""
+    for run_id, task in list(_active_run_tasks.items()):
+        if task.done():
+            continue
+        rec = _run_store.get(run_id)
+        if rec is not None and rec.plugin_id == plugin_id and rec.status not in _TERMINAL_STATUSES:
+            return True
+    return False
+
+
+def _resolve_standby_wake_headroom_sync(plugin_id: str) -> float | None:
+    """Return cumulative wake headroom seconds when ``plugin_id`` is standby or freezing."""
+    from plugin.server.application.runtime.lazy_activation_service import (
+        get_lazy_activation_service,
+    )
+
+    lazy_service = get_lazy_activation_service()
+    if lazy_service.is_standby_sync(plugin_id, allow_freezing_host=True):
+        return lazy_service.resolve_cumulative_wake_headroom_sync(plugin_id)
+    return None
+
+
+def _host_is_running_and_not_freezing(host_obj: Any) -> bool:
+    if host_obj is None:
+        return False
+    try:
+        return bool(
+            hasattr(host_obj, "is_alive")
+            and host_obj.is_alive()
+            and not bool(getattr(host_obj, "is_freezing", False))
+        )
+    except Exception:
+        return False
+
+
+def _resolve_run_guard_budget(
+    args: Dict[str, Any],
+    *,
+    plugin_id: str,
+    entry_id: str,
+    precomputed_wake_headroom: float | None = None,
+) -> tuple[float | None, float]:
+    """Resolve ``(entry_timeout, standby_wake_headroom)`` in one thread hop."""
+    timeout = _resolve_run_execution_timeout(
+        args,
+        plugin_id=plugin_id,
+        entry_id=entry_id,
+    )
+    if timeout is None or timeout <= 0:
+        return timeout, 0.0
+    if precomputed_wake_headroom is not None and precomputed_wake_headroom > 0:
+        return timeout, float(precomputed_wake_headroom)
+    hosts_snapshot = state.get_plugin_hosts_snapshot_cached(timeout=0.5)
+    host_obj = hosts_snapshot.get(plugin_id) if isinstance(hosts_snapshot, dict) else None
+    if _host_is_running_and_not_freezing(host_obj):
+        return timeout, 0.0
+    headroom = _resolve_standby_wake_headroom_sync(plugin_id)
+    if headroom is not None and headroom > 0:
+        return timeout, headroom
+    return timeout, 0.0
+
+
 async def _execute_run_guarded(
     run_id: str,
     *,
@@ -824,16 +890,18 @@ async def _execute_run_guarded(
     args: Dict[str, Any],
     task_id: Optional[str],
     client_host: Optional[str],
+    precomputed_wake_headroom: float | None = None,
 ) -> None:
     """Wrap ``_execute_run`` with a timeout guard."""
-    timeout = await asyncio.to_thread(
-        _resolve_run_execution_timeout,
+    timeout, wake_headroom = await asyncio.to_thread(
+        _resolve_run_guard_budget,
         args,
         plugin_id=plugin_id,
         entry_id=entry_id,
+        precomputed_wake_headroom=precomputed_wake_headroom,
     )
     guard_timeout = (
-        timeout + _RUN_GUARD_TIMEOUT_GRACE_SECONDS
+        timeout + _RUN_GUARD_TIMEOUT_GRACE_SECONDS + wake_headroom
         if timeout is not None and timeout > 0
         else None
     )
@@ -915,6 +983,18 @@ async def create_run(req: RunCreateRequest, *, client_host: Optional[str]) -> Ru
     ``RUN_STORE_MAX_COMPLETED``). ``args`` are not compared: reusing a key for
     a different call returns the earlier run.
     """
+    # Resolve standby wake headroom *before* persisting the run record so
+    # caller cancellation during the off-loop check can never leave an
+    # unexecuted queued run behind in _run_store.
+    wake_headroom: float | None = None
+    hosts_snapshot = state.get_plugin_hosts_snapshot_cached(timeout=0.1)
+    host_obj = hosts_snapshot.get(req.plugin_id) if isinstance(hosts_snapshot, dict) else None
+    if not _host_is_running_and_not_freezing(host_obj):
+        try:
+            wake_headroom = await asyncio.to_thread(_resolve_standby_wake_headroom_sync, req.plugin_id)
+        except Exception:
+            wake_headroom = None
+
     run_id = str(uuid.uuid4())
     now = float(time.time())
     rec = RunRecord(
@@ -927,6 +1007,7 @@ async def create_run(req: RunCreateRequest, *, client_host: Optional[str]) -> Ru
         task_id=req.task_id,
         trace_id=req.trace_id,
         idempotency_key=req.idempotency_key,
+        wake_headroom_seconds=wake_headroom,
         cancel_requested=False,
         result_refs=[],
     )
@@ -937,7 +1018,13 @@ async def create_run(req: RunCreateRequest, *, client_host: Optional[str]) -> Ru
                 "create_run: idempotency key matched existing run {} (plugin={}, entry={})",
                 stored.run_id, stored.plugin_id, stored.entry_id,
             )
-            return RunCreateResponse(run_id=stored.run_id, status=stored.status)
+            return RunCreateResponse(
+                run_id=stored.run_id,
+                status=stored.status,
+                wake_headroom_seconds=(
+                    stored.wake_headroom_seconds if stored.status not in _TERMINAL_STATUSES else None
+                ),
+            )
     else:
         _run_store.create(rec)
     _emit_runs("add", rec)
@@ -950,9 +1037,14 @@ async def create_run(req: RunCreateRequest, *, client_host: Optional[str]) -> Ru
             args=dict(req.args or {}),
             task_id=req.task_id,
             client_host=client_host,
+            precomputed_wake_headroom=wake_headroom,
         ),
         name=f"run:{run_id}",
     )
     _active_run_tasks[run_id] = task
     task.add_done_callback(lambda t, rid=run_id: _active_run_tasks.pop(rid, None))
-    return RunCreateResponse(run_id=run_id, status="queued")
+    return RunCreateResponse(
+        run_id=run_id,
+        status="queued",
+        wake_headroom_seconds=wake_headroom,
+    )

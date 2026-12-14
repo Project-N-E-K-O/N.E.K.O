@@ -371,6 +371,7 @@ type HostedApi = {
     options?: { timeoutMs?: number; signal?: AbortSignal },
   ): Promise<ParsedHostedDocument>
   refresh(): Promise<any>
+  display: PluginDisplayApi
 }
 ```
 

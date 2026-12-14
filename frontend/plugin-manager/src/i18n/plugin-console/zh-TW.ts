@@ -25,7 +25,7 @@ const messages: PluginConsoleMessages = {
       undecided: '{count} 個外掛有權限等你決定',
       undecidedGo: '去決定',
     },
-    state: { running: '執行中', off: '已停用', stopped: '已停止', starting: '啟動中', waiting: '等待中', deps: '依賴未安裝' },
+    state: { running: '執行中', standby: '按需待命', off: '已停用', stopped: '已停止', starting: '啟動中', waiting: '等待中', deps: '依賴未安裝' },
     diagnose: '診斷',
     adapter: '適配器',
     openLabel: '{name}，看詳情',

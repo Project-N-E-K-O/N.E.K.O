@@ -526,6 +526,8 @@ body {
   scrollbar-color: var(--nk-line-strong) transparent;
   overscroll-behavior: contain;
   box-sizing: border-box;
+  -webkit-user-select: text;
+  user-select: text;
 }
 
 .prominent-notice-body strong {

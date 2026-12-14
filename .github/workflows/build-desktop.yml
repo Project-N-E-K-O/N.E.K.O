@@ -349,9 +349,7 @@ jobs:
           sudo apt-get install -y --no-install-recommends \
             build-essential \
             pkg-config \
-            portaudio19-dev \
-            patchelf \
-            ccache
+            patchelf
           # AArch64 的 BL/B 指令跳转半径只有 ±128MB。Nuitka 把 7859 个目标文件链成
           # 一个可执行文件时 .text 已经超过这个半径，而 GNU ld 不会自动补
           # range-extension thunk，于是链接期报 R_AARCH64_CALL26 relocation
@@ -362,10 +360,13 @@ jobs:
             sudo apt-get install -y --no-install-recommends lld
           fi
 
-      - name: Install macOS build tools
-        if: runner.os == 'macOS'
-        run: |
-          brew install ccache portaudio || true
+      # macOS intentionally has no `brew install ccache portaudio` step:
+      # 1. Homebrew dropped Intel x86_64 bottle support as of September 2026; once
+      #    ccache bumped to 4.14.4 on 2026-12-11, `brew install` on macos-15-intel
+      #    fell back to building python/z3/llvm from source and hit the 300m job timeout.
+      # 2. Neither portaudio (no Python audio dependency uses it) nor ccache
+      #    (ephemeral CI runners start with an empty cache: 0/9000+ hits) is needed.
+      #    Nuitka passes --disable-cache=ccache below so it won't auto-download ccache.
 
       # --- Prepare local embedding model assets (cross-platform) ---
       # Mirrors the upstream Hugging Face repo at a pinned revision into the
@@ -621,6 +622,10 @@ jobs:
           # Plugin & CI flags
           NUITKA_OPTS="$NUITKA_OPTS --enable-plugin=dill-compat"
           NUITKA_OPTS="$NUITKA_OPTS --assume-yes-for-downloads"
+          # Ephemeral CI runners start with an empty compiler cache (0/9000+ hits);
+          # disabling ccache also stops Nuitka 4.2.2 from downloading an x86_64
+          # ccache binary from nuitka.net on macOS under --assume-yes-for-downloads.
+          NUITKA_OPTS="$NUITKA_OPTS --disable-cache=ccache"
 
           # Steam files (include if present in repo).
           # PR #1264 moved native libs into steamworks/; runtime still loads them
@@ -780,6 +785,8 @@ jobs:
           set NUITKA_OPTS=%NUITKA_OPTS% --nofollow-import-to=playwright
           set NUITKA_OPTS=%NUITKA_OPTS% --windows-console-mode=force
           set NUITKA_OPTS=%NUITKA_OPTS% --assume-yes-for-downloads
+          rem Ephemeral CI runners start with an empty clcache (0/9000+ hits); skip it.
+          set NUITKA_OPTS=%NUITKA_OPTS% --disable-cache=ccache
 
           .venv\Scripts\python.exe -m nuitka %NUITKA_OPTS% build_nuitka_launcher.py
 

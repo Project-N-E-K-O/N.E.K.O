@@ -187,6 +187,16 @@ class SearchCoordinator:
         self._backends: Dict[Hashable, _BackendState] = {}
         self._loop: Optional[asyncio.AbstractEventLoop] = None
 
+    def active_cooldown_remaining_seconds(self) -> float:
+        """Return the longest remaining backend cooldown in seconds, or 0.0."""
+        now = time.monotonic()
+        remaining = 0.0
+        for backend_state in self._backends.values():
+            rem = backend_state.cooldown_until - now
+            if rem > remaining:
+                remaining = rem
+        return remaining
+
     def _cooldown_for_error(
         self,
         state: _BackendState,

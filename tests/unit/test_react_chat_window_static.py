@@ -879,7 +879,7 @@ def test_compact_history_size_tokens_are_ratio_based_for_ui_optimization():
     assert "var(--compact-export-history-max-inline-size)" in active_inline_size
     assert "--compact-export-history-max-inline-size: calc(100vw - var(--compact-export-history-viewport-gutter));" in anchor_block
     assert "--compact-export-preview-min-height: 360px;" in anchor_block
-    assert "--compact-export-preview-max-height: 78vh;" in anchor_block
+    assert "--compact-export-preview-max-height: min(78vh, var(--compact-stack-cap));" in anchor_block
     assert "--compact-export-preview-region-height: min(" in anchor_block
     assert "max(var(--compact-export-history-region-height), var(--compact-export-preview-min-height))" in anchor_block
     assert "var(--compact-export-preview-max-height)" in anchor_block
@@ -1109,32 +1109,45 @@ def test_yui_guide_fixed_compact_chat_uses_400_width_and_left_middle_lower_posit
     assert "bottom: calc(100vh - var(--guide-compact-surface-top) + 16px);" in choice_anchor_block
 
 
-def test_compact_tool_drawer_lives_inside_the_glass_and_reports_through_its_hit_regions():
+def test_compact_tool_hangers_live_outside_the_glass_and_report_through_their_hit_regions():
     styles = REACT_CHAT_STYLES_PATH.read_text(encoding="utf-8")
     app_source = REACT_CHAT_APP_PATH.read_text(encoding="utf-8")
-    drawer_source = (REACT_CHAT_APP_PATH.parent / "CompactToolDrawer.tsx").read_text(encoding="utf-8")
+    hangers_source = (REACT_CHAT_APP_PATH.parent / "CompactToolHangers.tsx").read_text(encoding="utf-8")
+    geometry_source = APP_REACT_CHAT_WINDOW_PATH.read_text(encoding="utf-8")
 
-    # 抽屉是聊天条那块玻璃往下长出来的一截：贴着玻璃绝对定位，不是挂在视口上的浮层
-    drawer_block = css_block(styles, ".compact-input-tool-drawer {", "\n}")
-    assert "position: absolute;" in drawer_block
-    assert "position: fixed;" not in drawer_block
+    # 按钮挂在聊天条外面：跟着条走的绝对定位，不是挂在视口上的浮层，也不把玻璃撑高
+    hang_block = css_block(styles, "\n.compact-tool-hang {", "\n}")
+    assert "position: absolute;" in hang_block
+    assert "position: fixed;" not in hang_block
     frame_block = css_block(styles, "\n.compact-chat-surface-frame {", "\n}")
     assert "height: var(--compact-frame-h);" in frame_block
-    # 它不单独上报几何（没有 toolFan 那一项）：玻璃按「子元素」上报，抽屉里每格自己带命中区
-    frame_open_tag = app_source.split('className="compact-chat-surface-frame"', 1)[1].split("\n                  >", 1)[0]
-    assert "data-compact-geometry-hit-scope={!composerHidden ? 'children' : undefined}" in frame_open_tag
-    assert "data-compact-geometry-item=\"toolFan\"" not in app_source
-    assert "data-compact-geometry-item={'toolFan'}" not in app_source
-    assert "data-compact-hit-region={toolsInteractive ? 'true' : undefined}" in drawer_source
-    assert "data-compact-hit-region-id={`input:tool:${tool.id}`}" in drawer_source
-    assert 'data-compact-hit-region-kind="input-tool"' in drawer_source
-    assert "data-compact-hit-region={propsInteractive ? 'true' : undefined}" in drawer_source
-    # 抽屉开合、道具开关、用着的道具变了都要让宿主重新量一遍
+    assert "--compact-drawer-h" not in styles
+    assert "--compact-drawer-h" not in app_source
+
+    # 外面那两个框（一串圆钮、候选面板）只用来撑桌面窗口的大小，用 group 不用 item：
+    # 壳给触屏画输入区域时会把带 item 的元素整块算进去，圆钮之间的空隙就点不穿了
+    for group in ("toolHangers", "toolTray"):
+        assert f'data-compact-geometry-group="{group}"' in hangers_source
+    assert "data-compact-geometry-item=" not in hangers_source
+    assert "data-compact-geometry-hit-scope" in hangers_source
+    # 宿主得认 group，不然这两块报不上去，桌面窗口不长大，按钮被裁在窗口外面
+    assert re.search(
+        r"getAttribute\('data-compact-geometry-item'\)\s*\|\| element\.getAttribute\('data-compact-geometry-group'\)",
+        geometry_source,
+    )
+    # 能点的是里面一颗颗圆钮、末尾的小加号、整块候选面板
+    for region in ("`input:tool:${id}`", "input:tool-arrange", "input:tool-tray"):
+        assert region in hangers_source
+    # 开合、换了手上的道具都要让宿主重新量一遍；加减一颗、换位置由挂件自己报
     geometry_effect = app_source.split(
         "window.dispatchEvent(new CustomEvent('neko:compact-interaction-geometry-change'));", 1
     )[1].split("]);", 1)[0]
-    for dependency in ("compactToolDrawerOpen", "activeAvatarToolId", "toolMenuOpen", "effectiveCompactChatState"):
+    for dependency in ("compactToolDrawerOpen", "activeAvatarToolId", "effectiveCompactChatState"):
         assert dependency in geometry_effect
+    # 宿主只在收到 refresh 时重新采集；change 是它采完往外发的
+    assert "new CustomEvent('neko:compact-interaction-geometry-refresh')" in hangers_source
+    assert "neko:compact-interaction-geometry-change" not in hangers_source
+
     # 左边收成小球、右边圆钮都在玻璃里，按 --compact-down 跟着玻璃往下长的那一截走
     ball_block = css_block(styles, ".compact-chat-minimize-ball {", "\n}")
     assert "position: absolute;" in ball_block
@@ -1142,52 +1155,43 @@ def test_compact_tool_drawer_lives_inside_the_glass_and_reports_through_its_hit_
     plus_block = css_block(styles, ".compact-input-tool-plus {", "\n}")
     assert "position: absolute;" in plus_block
     assert "bottom: calc(var(--compact-down) + 27px - 16px - var(--nk-stroke));" in plus_block
-    # 轮盘那套几何（圆形命中层、蓄力环、音乐条挖洞、环上的槽位）都没了
+    # 轮盘、抽屉那两套都没了
     for gone in (
         ".compact-input-tool-fan",
         "--compact-tool-wheel-",
         ".compact-input-tool-wheel-charge",
         "data-compact-tool-wheel-slot",
+        ".compact-input-tool-slot",
+        ".compact-input-tool-tooltip",
+        ".compact-input-tool-drawer-page",
     ):
         assert gone not in styles
 
 
-def test_compact_tool_drawer_cells_wrap_in_place_and_never_scroll_sideways():
+def test_compact_tool_hangers_let_clicks_through_the_gaps_and_never_animate_per_frame():
     styles = REACT_CHAT_STYLES_PATH.read_text(encoding="utf-8")
+    hangers_source = (REACT_CHAT_APP_PATH.parent / "CompactToolHangers.tsx").read_text(encoding="utf-8")
 
-    drawer_block = css_block(styles, ".compact-input-tool-drawer {", "\n}")
-    slot_block = css_block(styles, ".compact-input-tool-slot {", "\n}")
-    label_block = css_block(styles, ".compact-input-tool-label {", "\n}")
-
-    # 抽屉不横向滚动（不许有藏起来要用户自己发现的东西）：每格的位置由 App 按宽度折行算好
-    assert "overflow-x" not in drawer_block
-    assert "height: var(--compact-drawer-h, 0px);" in drawer_block
-    assert "left: var(--compact-drawer-cell-x);" in slot_block
-    assert "top: var(--compact-drawer-cell-top);" in slot_block
-    assert "width: var(--compact-drawer-cell-width);" in slot_block
-    # 收着的抽屉里每格都不接鼠标；出来的路上（settling）也不接
-    assert "pointer-events: none;" in slot_block
-    settling_rule = styles.split(
-        '.compact-input-tool-drawer[data-compact-input-tool-drawer-settling="true"] .compact-input-tool-slot', 1
+    # 首页宿主给上报区域里的所有元素写了 pointer-events: auto：这里得用 !important 压回去，只放开圆钮
+    off_rule = styles.split(".compact-tool-hang .compact-tool-hangers *,", 1)[1].split("}", 1)[0]
+    assert "pointer-events: none !important;" in off_rule
+    on_rule = styles.split(
+        '.compact-tool-hang:is([data-hang-phase="opening"], [data-hang-phase="open"]) .compact-tool-hangers .compact-tool-orb,', 1
     )[1].split("}", 1)[0]
-    assert "pointer-events: none !important;" in settling_rule
-    closed_rule = styles.split(
-        '.compact-input-tool-drawer:not([data-compact-input-tool-drawer-open="true"]) *', 1
-    )[1].split("}", 1)[0]
-    assert "pointer-events: none !important;" in closed_rule
-    # 名字放不下就省略（完整名字在悬停提示里），不换行、不撑开格子
-    assert "text-overflow: ellipsis;" in label_block
-    assert "white-space: nowrap;" in label_block
-    assert "overflow: hidden;" in label_block
-    # 轮盘自己那套提示气泡没了（抽屉用聊天窗通用的 .neko-chat-tooltip）
-    assert ".compact-input-tool-tooltip" not in styles
+    assert "pointer-events: auto !important;" in on_rule
+    # 晃动是有限次的样式动画，没有常驻、没有逐帧循环
+    block = styles[styles.index("/* ---------- 挂在条外面的按钮"):]
+    block = block[:block.index("\n/* ---------- ", 10)]
+    assert "infinite" not in block
+    assert "requestAnimationFrame(" not in hangers_source.replace("window.requestAnimationFrame(notify)", "")
+    assert "setInterval(" not in hangers_source
 
 
 def test_compact_tool_wheel_rotate_request_is_present_in_host_and_built_bundle():
     host_source = APP_REACT_CHAT_WINDOW_PATH.read_text(encoding="utf-8")
     app_source = REACT_CHAT_APP_PATH.read_text(encoding="utf-8")
 
-    # 引导还在发「转几格」：轮盘没了以后当成「打开抽屉」（工具都摆着，不用转）；入口不能断
+    # 引导还在发「转几格」：轮盘没了以后当成「打开」（按钮都摆着，不用转）；入口不能断
     assert "rotateCompactToolWheel: rotateCompactToolWheel" in host_source
     assert "compactToolWheelRotateRequest = null" in app_source
     rotate_effect = app_source.split("const request = compactToolWheelRotateRequest;", 1)[1].split("}, [", 1)[0]
@@ -3436,3 +3440,24 @@ def test_legacy_full_ball_mark_position_outranks_the_default_mark_position():
     assert default and legacy
     for sel in default + legacy:
         assert sel.endswith('.react-chat-minimized-ask-badge[data-kind]:not([data-kind=""])'), sel
+
+
+def test_compact_drawer_names_the_galgame_toggle_inspiration_in_every_locale():
+    # The drawer cell of the GalGame toggle carries a short word for what it gives (ideas for a
+    # reply); the hover hint keeps the full "GalGame Mode". The cell fits about 49px of text, so a
+    # new word has to be measured in the real page before it goes in here.
+    locales_dir = Path(__file__).resolve().parents[2] / "static" / "locales"
+    names = {
+        path.stem: json.loads(path.read_text(encoding="utf-8"))["chat"]["toolDrawerChoices"]
+        for path in sorted(locales_dir.glob("*.json"))
+    }
+    assert names == {
+        "en": "Ideas",
+        "es": "Ideas",
+        "ja": "着想",
+        "ko": "영감",
+        "pt": "Ideias",
+        "ru": "Идеи",
+        "zh-CN": "灵感",
+        "zh-TW": "靈感",
+    }

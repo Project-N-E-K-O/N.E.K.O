@@ -47,6 +47,7 @@ body.emote-maker-body .page-title-bar.nk-page-header {
 
 /* ---------- 主工作台容器与三栏/双栏网格 ---------- */
 .emote-maker-page {
+  position: relative;   /* 自定义下拉后面藏着的原生选择框是绝对定位的：圈在这一层里，不然会把整页撑高、带着标题栏滚走 */
   flex: 1 1 auto;
   min-height: 0;
   display: flex;
@@ -101,6 +102,7 @@ body.editor-empty .inspector-panel {
   --nk-primary-ink: var(--nk-icon);
   --nk-tonal-ink: var(--nk-ink-sky);
   color: var(--nk-ink);
+  overflow: hidden auto;
   padding: var(--nk-s-4) var(--nk-s-3);
   gap: var(--nk-s-3);
 }
@@ -388,7 +390,7 @@ body.is-resizing {
 
 .asset-grid {
   flex: 1 1 auto;
-  min-height: 0;
+  min-height: 92px;   /* 至少一张卡；再放不下就整栏滚 */
   overflow-y: auto;
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -936,6 +938,10 @@ body.editor-has-template .canvas-import-button {
   position: absolute;
   z-index: 6;
   min-width: 204px;
+  max-height: calc(100% - 8px);   /* 画布矮时自己滚，别伸到画布外面被裁掉 */
+  box-sizing: border-box;
+  overflow-y: auto;
+  overscroll-behavior: contain;
   padding: var(--nk-s-3);
   border-radius: var(--nk-r-ctl);
   border: 1px solid var(--nk-edge);
@@ -1010,6 +1016,7 @@ body.editor-empty #resize-dock {
 }
 
 .quick-preview-title {
+  flex: none;   /* 右边的提示让它：俄语这类长的，提示自己省略，别压在「全选」上 */
   display: flex;
   align-items: center;
   gap: var(--nk-s-2);
@@ -1310,9 +1317,9 @@ body.emote-maker-body #wardrobe-entry-actions > .wardrobe-feature-tile > span {
   flex-shrink: 0;
 }
 
+/* 部件列表在这一块里自己滚；窗口矮时这一块留住两排多，换成外面的页签区滚 */
 .part-groups-section {
-  flex: 1 1 auto;
-  min-height: 0;
+  flex: 1 0 288px;
   overflow: hidden;
 }
 
@@ -2513,6 +2520,8 @@ body.emote-maker-body .export-actions-row > .nk-btn > span {
   position: fixed;
   z-index: calc(var(--nk-z-dialog) + 30);
   min-width: 176px;
+  max-width: calc(100vw - 16px);
+  overflow-wrap: anywhere;
   padding: 6px;
   border-radius: var(--nk-r-ctl);
   border: 1px solid var(--nk-edge);
@@ -2980,6 +2989,8 @@ dialog.emote-confirm-card::backdrop {
   display: flex;
   flex-direction: column;
   gap: var(--nk-s-2);
+  -webkit-user-select: text;
+  user-select: text;
 }
 
 .builtin-license-text + .builtin-license-text {
@@ -3743,6 +3754,7 @@ dialog.emote-confirm-card::backdrop {
   min-height: 0;
   display: grid;
   grid-template-columns: minmax(0, 1fr) 152px;
+  grid-template-rows: minmax(0, 1fr);
   gap: var(--nk-s-2);
 }
 
@@ -4217,7 +4229,7 @@ dialog.emote-confirm-card::backdrop {
 
   body:not(.editor-empty) .maker-grid {
     grid-template-columns: minmax(212px, 248px) minmax(0, 1fr);
-    grid-template-rows: minmax(456px, 1fr) auto;
+    grid-template-rows: minmax(456px, 1fr) max-content;   /* 下面那块按内容的高度排（写 auto 会被压成一条），整页滚 */
     gap: var(--nk-s-3);
     height: auto;
     min-height: 100%;
@@ -4249,8 +4261,16 @@ dialog.emote-confirm-card::backdrop {
     overflow: visible;
   }
 
-  body:not(.editor-empty) .inspector-tab-panel {
-    overflow-y: visible;
+  body:not(.editor-empty) .inspector-tab-panel,
+  body:not(.editor-empty) .part-groups-section,
+  body:not(.editor-empty) #template-attachment-controls {
+    flex: 0 0 auto;
+    overflow: visible;
+  }
+
+  /* 横着铺满整个窗口宽，部件多排几列 */
+  body:not(.editor-empty) #template-attachment-controls {
+    grid-template-columns: repeat(auto-fill, minmax(172px, 1fr));
   }
 
   body.editor-empty .maker-grid {
@@ -4268,9 +4288,14 @@ dialog.emote-confirm-card::backdrop {
   body.editor-empty .maker-grid,
   body:not(.editor-empty) .maker-grid {
     grid-template-columns: minmax(0, 1fr);
-    grid-template-rows: auto minmax(380px, auto) auto;
+    grid-template-rows: max-content minmax(380px, max-content) max-content;
     gap: var(--nk-s-3);
     height: auto;
+  }
+
+  /* 三块上下叠：素材库自己滚，别一张张全摊开 */
+  .emote-maker-page .asset-panel {
+    max-height: 420px;
   }
 
   .wardrobe-body {
@@ -4349,4 +4374,9 @@ dialog.emote-confirm-card::backdrop {
     backdrop-filter: none;
     -webkit-backdrop-filter: none;
   }
+}
+
+/* 竖排里放不下时，按钮不跟着被压扁 */
+.wardrobe-button.nk-btn--sm {
+  min-height: 32px;
 }

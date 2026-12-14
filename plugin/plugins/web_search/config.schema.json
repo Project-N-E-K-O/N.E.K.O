@@ -78,6 +78,64 @@
             "pt": "Iniciar este plugin quando o sistema de plugins iniciar."
           },
           "default": true
+        },
+        "activation": {
+          "type": "string",
+          "title": "Activation mode",
+          "description": "Keep this plugin always running or start it on demand when called.",
+          "x-title-i18n": {
+            "zh-CN": "激活模式",
+            "zh-TW": "啟動模式",
+            "en": "Activation mode",
+            "ja": "起動モード",
+            "ko": "활성화 모드",
+            "ru": "Режим активации",
+            "es": "Modo de activación",
+            "pt": "Modo de ativação"
+          },
+          "x-description-i18n": {
+            "zh-CN": "选择常驻运行，或在被调用时按需唤醒以节省常驻内存。",
+            "zh-TW": "選擇常駐執行，或在被呼叫時按需喚醒以節省常駐記憶體。",
+            "en": "Keep this plugin always running or start it on demand when called.",
+            "ja": "常駐起動のままにするか、呼び出し時のみオンデマンド起動するかを選びます。",
+            "ko": "플러그인을 상시 실행할지 호출 시 필요에 따라 시작할지 선택합니다.",
+            "ru": "Держать плагин постоянно запущенным или запускать по требованию при вызове.",
+            "es": "Mantén el complemento siempre activo o inícialo bajo demanda cuando se llame.",
+            "pt": "Mantenha o plugin sempre ativo ou inicie sob demanda quando for chamado."
+          },
+          "enum": [
+            "always",
+            "on_demand"
+          ],
+          "default": "on_demand"
+        },
+        "idle_freeze_seconds": {
+          "type": "integer",
+          "title": "Idle standby timeout (seconds)",
+          "description": "Idle duration before an on-demand plugin returns to zero-memory standby, from 10 to 86400 seconds.",
+          "x-title-i18n": {
+            "zh-CN": "空闲休眠超时（秒）",
+            "zh-TW": "閒置休眠逾時（秒）",
+            "en": "Idle standby timeout (seconds)",
+            "ja": "アイドル待機タイムアウト（秒）",
+            "ko": "유휴 대기 시간 초과(초)",
+            "ru": "Тайм-аут перехода в ожидание (секунды)",
+            "es": "Tiempo de inactividad para espera (segundos)",
+            "pt": "Tempo de inatividade para espera (segundos)"
+          },
+          "x-description-i18n": {
+            "zh-CN": "按需插件连续空闲达到该时长后自动进入零内存待命，范围为 10–86400 秒。",
+            "zh-TW": "按需外掛程式連續閒置達此時間後自動進入零記憶體待命，範圍為 10–86400 秒。",
+            "en": "Idle duration before an on-demand plugin returns to zero-memory standby, from 10 to 86400 seconds.",
+            "ja": "オンデマンドプラグインがこの時間アイドル状態になると待機へ戻ります。10～86400 秒。",
+            "ko": "온디맨드 플러그인이 이 시간 동안 유휴 상태면 대기 상태로 전환됩니다. 10~86400초입니다.",
+            "ru": "Время простоя перед переходом плагина по требованию в режим ожидания: 10–86400 секунд.",
+            "es": "Tiempo de inactividad antes de que un complemento bajo demanda pase a espera: de 10 a 86400 segundos.",
+            "pt": "Tempo de inatividade antes de um plugin sob demanda voltar ao modo de espera: de 10 a 86400 segundos."
+          },
+          "minimum": 10,
+          "maximum": 86400,
+          "default": 300
         }
       }
     },

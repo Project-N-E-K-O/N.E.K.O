@@ -44,7 +44,7 @@ export function startsWithNeko(plugin: SwitchablePlugin): boolean {
  * time (stopped from its menu, or stopped by an error, it is still in use and comes back then).
  */
 export function inUse(plugin: SwitchablePlugin): boolean {
-  return plugin.status === 'running' || startsWithNeko(plugin)
+  return plugin.status === 'running' || plugin.status === 'standby' || startsWithNeko(plugin)
 }
 
 /** Plugins whose switch is under way, shared by every card: a second flip waits for the first. */
@@ -106,7 +106,8 @@ export function usePluginUseSwitch() {
   async function turnOff(plugin: SwitchablePlugin): Promise<boolean> {
     const name = nameOf(plugin)
     // Not running (stopped from its menu, or by an error): only "start with N.E.K.O" is left to undo.
-    const stops = plugin.status === 'running'
+    // A standby plugin also calls stop so the host marks manual stop and suppresses auto-wake.
+    const stops = plugin.status === 'running' || plugin.status === 'standby'
     if (stops) {
       try {
         await pluginStore.stop(plugin.id)

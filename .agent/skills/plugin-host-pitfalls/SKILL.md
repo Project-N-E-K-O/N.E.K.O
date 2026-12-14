@@ -27,7 +27,7 @@ description: 改插件宿主和插件框架（`plugin/core`、`plugin/server`、
 
 5. **插件页面会直接调用的写路由用 `PluginPageMutationGuardedRoute`，token 可选；只给插件管理器和 CLI 用、会改代码或进程生命周期的路由用 `PluginMutationGuardedRoute`，token 必需。** 市场上已发布的插件页面不带 token，所以「把页面路由的 token 改成默认必需」不收。理由和细节都在 `docs/design/security/local-mutation-auth.md`。
 
-6. **hosted TSX 的导入导出契约有两处实现，必须一致**：前端的 `hostedTsxModule.mjs`（运行时和检查脚本共用）和后端 `ui_query_service.py` 里的 `_hosted_*` 扫描器。装到用户机器上的第三方插件只走后端这一条，不经过检查脚本，所以契约不能只在检查脚本里守。详见 `references/hosted-ui-host-side.md`。
+6. **hosted TSX 的依赖分析、编译与语法契约统一收归前端 `hostedTsxModule.mjs`，后端只「宁多勿漏」地收文件**：前端用 Sucrase 自带解析器的 token 找真实的 import、判断纯类型和导出契约，再用 `sucrase` 逐模块编译 CJS（运行时和 `check-hosted-tsx.mjs` 共用），缺文件、循环依赖、语法错误都在前端报，带 `文件:行:列`；后端 `ui_query_service.py` 的 `/hosted-ui/source` 只线性扫描、粗收集相对路径字符串，解析不到或读不出来的候选就跳过，只守 `plugin_root` 目录边界、依赖总字节 4 MiB 配额和 512 个文件的宽松上限。少见写法的支持边界见 host-side 文档，不要为它们加识别代码。不要再在任何一侧手写 JS/TSX 词法扫描。详见 `references/hosted-ui-host-side.md`。
 
 7. **hosted surface 调插件入口只能走 `api.call` 桥，并且只能调标了 `@ui.action` 的入口。** surface 跑在没有同源权限的沙箱 iframe 里，直接 `fetch('/runs')` 在浏览器里会被 CORS 拦掉。详见 `references/hosted-ui-host-side.md`。
 
@@ -40,8 +40,8 @@ description: 改插件宿主和插件框架（`plugin/core`、`plugin/server`、
 ## 测试和 CI 覆盖到哪
 
 - `plugin/**` 有改动且 PR 的目标分支是 `main` 时，`.github/workflows/plugin-tests.yml` 在 Windows（`uv run pytest plugin/tests -n 4 --dist loadfile`，临时目录在 runner 工作盘）和 Linux（`uv run pytest plugin/tests -n auto --dist loadfile`）上各跑一遍整个 `plugin/tests`。目标分支不是 `main` 的 PR 不会自动跑，要手动触发：`gh workflow run plugin-tests.yml --ref <分支>`。
-- `frontend/plugin-manager` 的 vitest（`npm run test:unit`）、类型检查（`npm run type-check`）和启动 e2e（`npm run test:boot:e2e`）在 `.github/workflows/unit-tests.yml` 里。
-- ⚠️ 这几条**没有任何 workflow 会跑**，改了相关代码要自己在本地跑：`npm run check-hosted-tsx`、`npm run test:hosted-script`、`npm run test:hosted:e2e`、`scripts/check-hosted-ui.sh`。
+- `frontend/plugin-manager` 的 vitest（`npm run test:unit`）、类型检查（`npm run type-check`）、hosted 检查器单测与内置插件扫描（`npm run test:hosted-script`、`npm run check-hosted-tsx`）以及启动 e2e（`npm run test:boot:e2e`）均在 `.github/workflows/unit-tests.yml` 里，**只在合入 `main` 后（push `main`）和手动 `workflow_dispatch` 时运行，PR 上不自动跑**——改到 `frontend/plugin-manager` 或内置插件 hosted TSX surface 时必须在本地跑完。
+- ⚠️ Playwright hosted 运行时专项 e2e（`npm run test:hosted:e2e`，或全套包装脚本 `scripts/check-hosted-ui.sh`）未接入 workflow，改了 hosted iframe 运行时交互要在本地补跑。
 - plugin-manager 的 `vite.config.ts` 在 `VITEST === 'true'` 时关掉 Element Plus 组件自动导入。原因：自动导入会把模板里的 `<el-tabs>` 编译成显式 import，绕过测试里用 `app.component()` 注册的全局桩。别在测试环境把它打开。
 - 跑 `check --release --market-release` 的测试必须先清掉 `GITHUB_REPOSITORY`、`GITHUB_REF_NAME`、`GITHUB_REF`，否则本地绿、CI 红。详见 `references/import-and-roots.md`。
 
@@ -82,7 +82,7 @@ description: 改插件宿主和插件框架（`plugin/core`、`plugin/server`、
 - 整个插件子系统：`uv run pytest plugin/tests -q`；unit + integration：`uv run pytest -c plugin/tests/pytest.ini plugin/tests/unit plugin/tests/integration -q`
 - `plugin/tests` 下目前没有浏览器 e2e 用例（`plugin/tests/e2e` 已删除）；`--run-plugin-e2e` 开关和 `plugin_e2e` 标记还保留，以后新加的 e2e 用例默认跳过，要加这个开关才跑。
 - 对内置插件跑仓库规范脚本时要显式传路径，例如 `uv run python scripts/check_async_blocking.py plugin/plugins/<id>`。很多规范脚本默认排除 `plugin/plugins`，因为那里可能放第三方代码。
-- hosted UI 全套检查目前只针对 MCP Adapter 的夹具：`scripts/check-hosted-ui.sh`。
+- hosted UI 全套本地检查脚本（覆盖内置 Hosted TSX 插件与相关前后端测试）：`scripts/check-hosted-ui.sh`。前置条件是能 `import tomllib` 的 Python 3.11+：检查器在跑 `uv` 之前就要用它解析 `plugin.toml`，只装 `uv` 不够；先 `uv sync` 建好仓库 `.venv`，或用环境变量 `PYTHON` 指定解释器。
 
 ## 排查入口
 

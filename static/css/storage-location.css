@@ -371,6 +371,8 @@ body.storage-location-modal-open {
   letter-spacing: 0;
   overflow-wrap: anywhere;
   word-break: break-word;
+  -webkit-user-select: text;
+  user-select: text;
 }
 
 .storage-location-path-item--inline .storage-location-path {
@@ -475,6 +477,8 @@ body.storage-location-modal-open {
   margin: 0;
   color: var(--sl-danger);
   font: var(--nk-type-hint, 400 13px/1.55 var(--sl-font));
+  -webkit-user-select: text;
+  user-select: text;
 }
 
 .storage-location-preview-note {
@@ -718,6 +722,7 @@ body.storage-location-modal-open {
   z-index: 2147483000;
   width: min(400px, calc(100vw - 24px));
   max-width: calc(100vw - 16px);
+  max-height: calc(100vh - 32px);
   box-sizing: border-box;
   display: flex;
   flex-direction: column;
@@ -732,6 +737,17 @@ body.storage-location-modal-open {
   pointer-events: auto;
   overflow: visible;
   animation: storage-location-scrim-in var(--sl-t-fast) var(--sl-ease) both;
+}
+
+/* 窗口矮时只有路径那一块自己滚，标题、关闭和按钮一直露着 */
+.storage-location-completion-card > * {
+  flex: none;
+}
+
+.storage-location-completion-card > .storage-location-completion-path-list {
+  flex: 0 1 auto;
+  min-height: 0;
+  overflow-y: auto;
 }
 
 .storage-location-completion-card[hidden] {

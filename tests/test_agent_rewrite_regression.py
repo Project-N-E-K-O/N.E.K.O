@@ -1162,7 +1162,13 @@ def test_legacy_tutorial_pages_use_separate_page_tutorial_runtime():
         assert "driver.min.css" in source
         assert "tutorial-styles.css" in source
         assert "tutorial/core/page-tutorial-manager.js" in source
-        assert "initPageTutorialManager" in source
+        if template_path == "templates/api_key_settings.html":
+            # The AI service page keeps the shared tutorial scripts loaded but no
+            # longer starts its own page tutorial: the guide in the corner says
+            # what the two tutorial steps used to say.
+            assert not re.search(r"^\s*initPageTutorialManager\(\);", source, re.M)
+        else:
+            assert "initPageTutorialManager" in source
 
 
 def test_restored_page_tutorial_helpers_use_static_asset_version():
@@ -1302,7 +1308,7 @@ def test_pages_router_react_chat_asset_version_tracks_avatar_tool_resources():
 def test_avatar_tool_resource_references_are_canonical_and_exist():
     source_paths = (
         Path("frontend/react-neko-chat/src/avatar-tools/catalog.ts"),
-        Path("frontend/react-neko-chat/src/AvatarToolQuickbar.tsx"),
+        Path("frontend/react-neko-chat/src/FullChatSurface.tsx"),
         Path("static/js/card_maker.js"),
     )
     sources = "\n".join(path.read_text(encoding="utf-8") for path in source_paths)

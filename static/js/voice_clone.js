@@ -95,12 +95,57 @@ async function fetchVoiceCloneLoaderJson(url, options = {}) {
     return data;
 }
 
-function notifyApiSettingsKeyBookFocus(win) {
+const VOICE_CLONE_KEY_BOOK_SKIP_PROVIDERS = new Set(['vllm_omni']);
+const VOICE_CLONE_MIMO_TOKEN_PLAN_KEY_FIELD = 'assistApiKeyMimoTokenPlan';
+const VOICE_CLONE_MIMO_TOKEN_PLAN_PROVIDER_KEY = 'mimo_token_plan';
+const VOICE_CLONE_MIMO_ACTIVE_PROVIDER_KEY = 'mimo_active';
+
+function resolveVoiceCloneKeyBookProviderKey(provider, cfg = voiceCloneApiConfigState.cfg) {
+    const raw = typeof provider === 'string' && provider.trim()
+        ? provider.trim()
+        : ((document.getElementById('voiceProvider') || {}).value || '').trim();
+    if (!raw || VOICE_CLONE_KEY_BOOK_SKIP_PROVIDERS.has(raw)) {
+        return '';
+    }
+    if (raw === 'mimo') {
+        if (!cfg) {
+            return VOICE_CLONE_MIMO_ACTIVE_PROVIDER_KEY;
+        }
+        return getActiveMimoKeyField(cfg) === VOICE_CLONE_MIMO_TOKEN_PLAN_KEY_FIELD
+            ? VOICE_CLONE_MIMO_TOKEN_PLAN_PROVIDER_KEY
+            : 'mimo';
+    }
+    const registryKey = getVoiceCloneProviderRegistryKey(raw);
+    return registryKey && !VOICE_CLONE_KEY_BOOK_SKIP_PROVIDERS.has(registryKey)
+        ? registryKey
+        : '';
+}
+
+function buildApiKeySettingsUrl(focusKeyBook, providerKey = '') {
+    if (!focusKeyBook) return '/api_key';
+    const normalizedProvider = typeof providerKey === 'string' ? providerKey.trim() : '';
+    if (!normalizedProvider) return '/api_key?focus=key_book';
+    return `/api_key?focus=key_book&provider=${encodeURIComponent(normalizedProvider)}`;
+}
+
+let apiKeyBookFocusRequestSeq = 0;
+
+function createApiKeyBookFocusRequestId() {
+    apiKeyBookFocusRequestSeq += 1;
+    return `kb-focus-${Date.now().toString(36)}-${apiKeyBookFocusRequestSeq}-${Math.random().toString(36).slice(2, 8)}`;
+}
+
+function notifyApiSettingsKeyBookFocus(win, providerKey = '') {
     if (!win) return;
+    const normalizedProvider = typeof providerKey === 'string' ? providerKey.trim() : '';
+    const requestId = createApiKeyBookFocusRequestId();
+    const payload = normalizedProvider
+        ? { type: 'focus_api_key_book', providerKey: normalizedProvider, requestId }
+        : { type: 'focus_api_key_book', requestId };
     [250, 800, 1500].forEach(delay => {
         setTimeout(() => {
             try {
-                win.postMessage({ type: 'focus_api_key_book' }, window.location.origin);
+                win.postMessage(payload, window.location.origin);
             } catch (_) { }
         }, delay);
     });
@@ -109,9 +154,23 @@ function notifyApiSettingsKeyBookFocus(win) {
 // 打开API设置页（带弹窗拦截回退）
 let noApiModalHideEpoch = 0;
 function openApiSettings(options = {}) {
-    const focusKeyBook = !!(options && options.focusKeyBook);
-    const triggerButton = options && options.triggerButton ? options.triggerButton : null;
-    const url = focusKeyBook ? '/api_key?focus=key_book' : '/api_key';
+    const safeOptions = (options && typeof options === 'object'
+        && !(typeof Event !== 'undefined' && options instanceof Event))
+        ? options
+        : {};
+    const focusKeyBook = !!safeOptions.focusKeyBook;
+    const triggerButton = safeOptions.triggerButton || null;
+    const explicitProviderKey = typeof safeOptions.providerKey === 'string'
+        ? safeOptions.providerKey.trim()
+        : '';
+    const providerKey = focusKeyBook
+        ? (explicitProviderKey && !VOICE_CLONE_KEY_BOOK_SKIP_PROVIDERS.has(explicitProviderKey)
+            ? explicitProviderKey
+            : (typeof safeOptions.provider === 'string'
+                ? resolveVoiceCloneKeyBookProviderKey(safeOptions.provider)
+                : ''))
+        : '';
+    const url = buildApiKeySettingsUrl(focusKeyBook, providerKey);
     const windowName = 'neko_api_key';
     const features = typeof window.buildApiKeySettingsWindowFeatures === 'function'
         ? window.buildApiKeySettingsWindowFeatures()
@@ -142,15 +201,28 @@ function openApiSettings(options = {}) {
             } catch (_) {}
         }
         if (focusKeyBook) {
-            notifyApiSettingsKeyBookFocus(win);
+            notifyApiSettingsKeyBookFocus(win, providerKey);
         }
     } else {
         location.href = url;
     }
 }
 
-function openApiSettingsKeyBook() {
-    openApiSettings({ focusKeyBook: true });
+function openApiSettingsKeyBook(options = {}) {
+    const safeOptions = (options && typeof options === 'object'
+        && !(typeof Event !== 'undefined' && options instanceof Event)
+        && !('target' in options && 'type' in options))
+        ? options
+        : {};
+    const explicitProviderKey = typeof safeOptions.providerKey === 'string' ? safeOptions.providerKey.trim() : '';
+    const providerKey = explicitProviderKey
+        ? (VOICE_CLONE_KEY_BOOK_SKIP_PROVIDERS.has(explicitProviderKey) ? '' : explicitProviderKey)
+        : resolveVoiceCloneKeyBookProviderKey(safeOptions.provider);
+    openApiSettings({
+        ...safeOptions,
+        focusKeyBook: true,
+        providerKey,
+    });
 }
 
 // 安全地解析 fetch 响应：当后端/反向代理返回 HTML（404/502/504/网关错误等）时
@@ -518,8 +590,6 @@ function getVoiceCloneProviderKeyField(provider) {
 // （token plan 激活取 assistApiKeyMimoTokenPlan，否则取 assistApiKeyMimo）。前端可用性判定必须
 // 镜像同一条规则，否则会出现「OR 判定有 key 但后端取的是另一个空字段 → 上传后 400」的假阳性
 // （Codex review #1851）。
-const VOICE_CLONE_MIMO_TOKEN_PLAN_KEY_FIELD = 'assistApiKeyMimoTokenPlan';
-
 function getActiveMimoKeyField(cfg) {
     const tokenPlanActive = String((cfg && cfg.assistApi) || '').trim().toLowerCase() === 'mimo'
         && !!(cfg && cfg.useMimoTokenPlan);
@@ -548,7 +618,8 @@ function getVoiceCloneProviderRegistryKey(provider) {
 
 function isLocalVoiceCloneServerConfigured(cfg) {
     if (!cfg || typeof cfg !== 'object') return false;
-    const ttsUrl = String(cfg.ttsModelUrl || '');
+    if (String(cfg.ttsModelProvider || '').trim().toLowerCase() === 'vllm_omni') return false;
+    const ttsUrl = String(cfg.ttsModelUrl || '').trim();
     return !!(cfg.enableCustomApi && (ttsUrl.startsWith('ws://') || ttsUrl.startsWith('wss://')));
 }
 
@@ -1039,12 +1110,12 @@ function updateVoiceCloneProviderNoticeText(noticeDiv, provider) {
         'glm_tts': 'voice.glmTtsApiRequired',
     };
     const fallbackMap = {
-        'cosyvoice_intl': '请先在 API 设置中填写阿里国际版 API Key',
-        'elevenlabs': '请先在 API 设置中填写 ElevenLabs API Key',
-        'mimo': '请先在 API 设置中填写 MiMo API Key',
+        'cosyvoice_intl': '请先在 API 管理簿中填写阿里国际版 API Key',
+        'elevenlabs': '请先在 API 管理簿中填写 ElevenLabs API Key',
+        'mimo': '请先在 API 管理簿中填写 MiMo API Key',
         'vllm_omni': '本地 vLLM-Omni 服务，无需 API Key',
         'doubao_tts': 'Please save a Doubao Speech (Volcengine) API Key in the API Key Book.',
-        'glm_tts': '请先在 API 设置中填写智谱 GLM API Key',
+        'glm_tts': '请先在 API 管理簿中填写智谱 GLM API Key',
     };
     const i18nKey = keyMap[provider] || 'voice.alibabaApiRequired';
     span.setAttribute('data-i18n', i18nKey);
@@ -1535,7 +1606,7 @@ document.addEventListener('DOMContentLoaded', function initProviderSwitch() {
     noticeDiv.setAttribute('role', 'button');
     noticeDiv.setAttribute('tabindex', '0');
     noticeDiv.style.cursor = 'pointer';
-    noticeDiv.addEventListener('click', openApiSettingsKeyBook);
+    noticeDiv.addEventListener('click', () => openApiSettingsKeyBook());
     noticeDiv.addEventListener('keydown', event => {
         if (event.key === 'Enter' || event.key === ' ') {
             event.preventDefault();

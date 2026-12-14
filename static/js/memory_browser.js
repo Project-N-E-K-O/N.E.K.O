@@ -35,7 +35,9 @@
                 if (data && data.action === 'recent_memory_changed' && data.catgirl_name === currentCatName
                         && !memoryHasUnsavedChanges && !memorySaveInFlight && !memoryRowExitInProgress
                         && !window._memoryImportInProgress) {
-                    refreshImportedMemoryView(currentCatName).catch(function () {});
+                    // 正开着一处在改、还没敲字：等他收了手再读，不把输入框换没
+                    if (recentEdit || recentMemoEdit) recentRefreshDue = true;
+                    else refreshImportedMemoryView(currentCatName).catch(function () {});
                 }
             };
             window.addEventListener('pagehide', function (event) {
@@ -47,6 +49,7 @@
     }
     let pendingMemorySelection = null;
     let pendingMemoryClose = false;
+    let pendingMemoryRefresh = false;
     let memoryUnsavedSwitchRestoreFocus = null;
     let memoryUnsavedSwitchPositionFrame = 0;
     let memoryUnsavedSwitchBusy = false;
@@ -67,26 +70,39 @@
     let storagePreflightState = null;
     let storagePreflightBusy = false;
     let storageLocationModalOpener = null;
+    // 「更改存储位置」弹窗这一次打开的记号，关掉就换新的：预检还在路上时关掉弹窗，回来的结果不再往下走到重启
+    let storageLocationSession = {};
+    // 重启的请求已经发出去、还没回话：这一小会儿取消不了，弹窗也就关不掉
+    let storageRestartRequested = false;
+    // 等过了这么久还没回话（后端在等别的存储操作收尾），弹窗就放开让人关。请求不作废：回话再晚也照样往下走
+    const STORAGE_RESTART_PATIENCE_MS = 60000;
+    // 请求还在路上，不管弹窗放没放开：这时不再发第二个
+    let storageRestartInFlight = false;
     const STORAGE_APP_FOLDER_NAME = 'N.E.K.O';
-    const MEMORY_ROLE_COMPACT_MEDIA_QUERY = window.__memoryRoleCompactMediaQuery;
+    // 角色列表在任何宽度下都是「点她的名字弹出」；模板把这个条件设成了永远成立。
+    // 原来窗口够宽时的常驻角色栏、收起它、碰左缘浮出那一套已经退役。
+    const MEMORY_ROLE_COMPACT_MEDIA_QUERY = window.__memoryRoleCompactMediaQuery || 'all';
     const memoryRoleCompactMediaQuery = window.matchMedia
         ? window.matchMedia(MEMORY_ROLE_COMPACT_MEDIA_QUERY)
         : null;
-    const memoryReducedMotionMediaQuery = window.matchMedia
-        ? window.matchMedia('(prefers-reduced-motion: reduce)')
-        : null;
-    const MEMORY_RESPONSIVE_LAYOUT_MS = 170;
-    let memoryResponsiveLayoutTimer = 0;
-    let memoryResponsiveLayoutFrame = 0;
-    let memoryResponsiveLayoutToken = 0;
-    let memoryWideSidebarExpanded = true;
     let memoryRolePanelPositionFrame = 0;
     let memoryRolePanelResizeObserver = null;
     let memoryRolePanelTop = '';
-    const MEMORY_ROLE_HOVER_CLOSE_MS = 120;
-    let memoryRoleHoverPreviewOpen = false;
-    let memoryRoleHoverCloseTimer = 0;
+    let memoryRolePanelLeft = '';
+    let memoryFloatingPanelTop = '';
+    // 角色浮层离名字按钮下沿、离窗口边多远；五个浮动面板的顶边离页头下沿多远
+    const MEMORY_ROLE_PANEL_GAP = 8;
+    const MEMORY_ROLE_PANEL_EDGE = 12;
+    const MEMORY_FLOATING_PANEL_GAP = 12;
     let memoryRolePanelInitialized = false;
+    // 她的图：先问哪些角色设了卡面，名单里有的才去取，免得没设卡面的角色每次都报一条 404
+    const MEMORY_HER_CARD_FACES_URL = '/api/characters/card-faces';
+    // 页面打开以后这么久还没有选中任何角色，小圆像就按「没有图」画
+    const MEMORY_HER_FACE_EMPTY_AFTER_MS = 600;
+    // 小圆像换图：新图淡入完的事件一直没来时，过这么久也把下面的旧图拿掉
+    const MEMORY_HER_FACE_SETTLE_AFTER_MS = 800;
+    let memoryHerCardFaces = null;
+    let memoryHerFaceToken = 0;
     let memoryRoleListRequestId = 0;
     const MEMORY_AUXILIARY_PANEL_NAMES = ['settings', 'guide', 'import', 'insights', 'visit'];
     let activeMemoryAuxiliaryPanel = '';
@@ -97,6 +113,21 @@
     let repetitionInsightsStatus = null;
     let repetitionInsightsLanguageTouched = false;
     const repetitionInsightsIgnored = new Set();
+    // 检查的时候控件全禁用，原来停在上面的焦点先记着，做完放回去
+    let repetitionInsightsHeldFocus = null;
+    // 藏着的原生下拉（存值的地方）→ 界面上的那一个
+    const repetitionInsightsSelects = new Map();
+    const REPETITION_INSIGHTS_SELECT_LABELS = {
+        'memory-insights-character-select': 'memory.repetitionInsightsCharacter',
+        'memory-insights-language': 'memory.repetitionInsightsLanguage',
+        'memory-insights-limit': 'memory.repetitionInsightsRange',
+        'memory-insights-coverage-filter': 'memory.repetitionInsightsCoverageFilter',
+        'memory-insights-effect-filter': 'memory.repetitionInsightsEffectFilter'
+    };
+    // 藏着的原生下拉 → 说明它的那一行字。检查过以后那行字收起来了，读屏走到下拉上还念得到
+    const REPETITION_INSIGHTS_SELECT_HELP = {
+        'memory-insights-language': 'memory-insights-language-help'
+    };
     let memoryExportLogsBusy = false;
     let memoryExportLogsStatusTimer = 0;
     const MEMORY_EXPORT_LOGS_SUCCESS_MS = 2600;
@@ -125,6 +156,262 @@
         'recovery_required'
     ]);
 
+    // ── 两个大窗（串门记忆、重复表达）共用的小零件 ──────────────────────────────────────
+    // 大窗就是五个浮动面板里的两个：开关、遮罩、关闭键、Tab 循环和焦点归还都归面板共用的那一套。
+    // 这里只管窗里面：左栏目录换页、重画时留住焦点、左栏底下浮起来的小张、她的小圆像、空着时的样子。
+    // 「口癖压制」「已放行」两页的内容在 memory_habitual_phrases.js，经 window.nekoMemorySheet 用同一套。
+    const MEMORY_SHEET_NARROW_QUERY = '(max-width: 1079px)';
+    const MEMORY_SHEET_ICONS = {
+        flag: ['M7 20.5V3.8', 'M7 4.6l10.2 3.9L7 12.4'],
+        next: ['m9 6 6 6-6 6']
+    };
+
+    function memorySheetElement(tag, className, text) {
+        const el = document.createElement(tag);
+        if (className) el.className = className;
+        if (text !== undefined && text !== null) el.textContent = String(text);
+        return el;
+    }
+
+    function memorySheetIcon(name) {
+        const ns = 'http://www.w3.org/2000/svg';
+        const svg = document.createElementNS(ns, 'svg');
+        svg.setAttribute('viewBox', '0 0 24 24');
+        svg.setAttribute('class', 'nk-icon nk-icon--sm');
+        svg.setAttribute('aria-hidden', 'true');
+        MEMORY_SHEET_ICONS[name].forEach(function (d) {
+            const path = document.createElementNS(ns, 'path');
+            path.setAttribute('d', d);
+            svg.appendChild(path);
+        });
+        return svg;
+    }
+
+    function memorySheetButton(variant, label, focusKey, onClick) {
+        const button = window.NekoUI.createButton({ variant: variant, size: 'sm', label: label, onClick: onClick });
+        button.dataset.sheetFocus = focusKey;
+        return button;
+    }
+
+    // 秒数写成这个语言里的日子、时刻。fields 是要写哪几样（toLocaleString 的那些键）；今年的不写年份。
+    function formatMemorySheetTime(seconds, fields) {
+        if (typeof seconds !== 'number' || !Number.isFinite(seconds) || seconds <= 0) return '';
+        const date = new Date(seconds > 1e12 ? seconds : seconds * 1000);
+        if (Number.isNaN(date.getTime())) return '';
+        const shown = Object.assign({}, fields);
+        if (shown.month && date.getFullYear() !== new Date().getFullYear()) shown.year = 'numeric';
+        try {
+            return date.toLocaleString((window.i18n && window.i18n.language) || undefined, shown);
+        } catch (_) {
+            return date.toISOString().slice(0, shown.hour ? 16 : 10).replace('T', ' ');
+        }
+    }
+
+    // 按 data-sheet-focus 找一样现在能停的东西。正在淡出的小张还画着，里面的不算
+    function findMemorySheetFocus(root, key) {
+        return Array.from(root.querySelectorAll('[data-sheet-focus]')).find(function (node) {
+            return (!key || node.dataset.sheetFocus === key) && !node.disabled && !node.closest('[inert]')
+                && node.getClientRects().length > 0;
+        }) || null;
+    }
+
+    function focusMemorySheet(root, key) {
+        const target = findMemorySheetFocus(root, key);
+        if (target) target.focus({ preventScroll: true });
+        return Boolean(target);
+    }
+
+    // 重画一块（block 是那一页滚动的那一层）：里面有焦点就放回同一样东西上，滚到的地方、光标的位置也留着。
+    // 原来那样东西没了：先给展开着的那一行，再给第一样能停的，都没有就落在这一块自己身上，不掉回页面顶上。
+    // onGone：第一样能停的是一颗「一按就动到别人」的按钮时给，没了的由它另外安排去处。
+    function repaintMemorySheet(block, paint, onGone) {
+        const active = document.activeElement;
+        const inside = Boolean(active && active !== document.body && block.contains(active));
+        const holder = inside ? active.closest('[data-sheet-focus]') : null;
+        const key = holder && block.contains(holder) ? holder.dataset.sheetFocus : '';
+        const caret = inside && active.matches('textarea') ? [active.selectionStart, active.selectionEnd] : null;
+        const top = block.scrollTop;
+        paint();
+        block.scrollTop = top;
+        if (!inside || block.contains(document.activeElement)) return;
+        const current = block.querySelector('.is-current');
+        const again = (key && findMemorySheetFocus(block, key)) || (current && findMemorySheetFocus(current));
+        if (!again && key && onGone) {
+            onGone();
+            return;
+        }
+        const target = again || findMemorySheetFocus(block) || block;
+        target.focus({ preventScroll: true });
+        if (caret && target.matches('textarea')) target.setSelectionRange(caret[0], caret[1]);
+    }
+
+    // 她的小圆像加一句话。图和页头下面那一条的小圆像问的是同一处；没有图是一颗星
+    function renderMemorySheetSay(name, text) {
+        const row = memorySheetElement('div', 'memory-sheet-say');
+        const face = memorySheetElement('span', 'memory-sheet-face');
+        face.setAttribute('aria-hidden', 'true');
+        face.appendChild(memorySheetElement('i', 'nk-star'));
+        Promise.resolve(name ? window.nekoMemoryHer.image(name) : null).then(function (url) {
+            if (!url) return;
+            const img = new Image();
+            img.alt = '';
+            img.draggable = false;
+            img.addEventListener('load', function () { face.classList.add('has-image'); });
+            img.src = url;
+            face.appendChild(img);
+        }).catch(function () {
+            // 取不到图就留着那颗星
+        });
+        row.appendChild(face);
+        row.appendChild(memorySheetElement('span', 'nk-bubble', text));
+        return row;
+    }
+
+    // 清单空着时这一块写什么。给了 title 或 say 是一整屏（大字、她的一句话、一句小字），只有 note 是一行字。
+    // options 为空就收起来。action：{ label, onClick }，后面跟一颗「重试」这样的按钮。
+    function fillMemorySheetBlank(host, options) {
+        host.textContent = '';
+        host.hidden = !options;
+        if (!options) return;
+        host.classList.toggle('is-line', !options.title && !options.say);
+        if (options.title) host.appendChild(memorySheetElement('h5', '', options.title));
+        if (options.say) host.appendChild(renderMemorySheetSay(options.name, options.say));
+        if (options.note) {
+            const note = memorySheetElement('p', 'memory-sheet-hint', options.note);
+            if (options.tone) note.classList.add('is-' + options.tone);
+            host.appendChild(note);
+        }
+        if (options.action) {
+            host.appendChild(memorySheetButton('secondary', options.action.label, 'blank-action', options.action.onClick));
+        }
+    }
+
+    // 一个大窗里面的开关。options.onToc(页名)：点了目录里的一项（不给就直接换过去）；
+    // options.onEscape()：按 Esc 时窗里自己先收一层，收了就返回 true，没得收再轮到关窗。
+    function initMemorySheet(name, options) {
+        const settings = options || {};
+        const panel = getMemoryAuxiliaryPanel(name);
+        const pages = Array.from(panel.querySelectorAll('[data-sheet-page]'));
+        const tocs = Array.from(panel.querySelectorAll('[data-sheet-toc]'));
+        const first = tocs[0].dataset.sheetToc;
+        const offsets = new Map();
+        let current = first;
+        let openPop = null;
+
+        const scrollerOf = function (page) {
+            return panel.querySelector('[data-sheet-page="' + page + '"][data-sheet-scroll], [data-sheet-page="'
+                + page + '"] [data-sheet-scroll]');
+        };
+
+        // 换一页：每一页都一直在，只换露哪一页，滚到哪、展开了谁都还在。新的一页只动不透明度地进来
+        const show = function (page, toc) {
+            if (page !== current) {
+                offsets.set(current, scrollerOf(current).scrollTop);
+                current = page;
+                pages.forEach(function (node) { node.hidden = node.dataset.sheetPage !== page; });
+                scrollerOf(page).scrollTop = offsets.get(page) || 0;
+                const arriving = pages.filter(function (node) { return !node.hidden; });
+                arriving.forEach(function (node) { node.classList.add('is-arriving'); });
+                void panel.offsetWidth;
+                arriving.forEach(function (node) { node.classList.remove('is-arriving'); });
+            }
+            tocs.forEach(function (node) {
+                if (node.dataset.sheetToc === (toc || page)) {
+                    node.setAttribute('aria-current', 'true');
+                    // 窗口窄时目录是一行，长的语言放不下会横着滚
+                    node.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+                } else {
+                    node.removeAttribute('aria-current');
+                }
+            });
+        };
+
+        const closePop = function (returnFocus) {
+            if (!openPop) return;
+            const closing = openPop;
+            openPop = null;
+            closing.trigger.setAttribute('aria-expanded', 'false');
+            closing.pop.inert = true;
+            window.NekoUI.playLeave(closing.pop, function () {
+                closing.pop.hidden = true;
+                closing.pop.classList.remove('nk-surface-leave');
+            });
+            if (returnFocus) closing.trigger.focus({ preventScroll: true });
+            if (closing.onClose) closing.onClose();
+        };
+
+        // 从左栏底下浮起来的小张：说明、清除全部的确认。一次只开一张，点外面、按 Esc 收起
+        const showPop = function (trigger, pop, onClose) {
+            closePop(false);
+            if (typeof pop._nekoLeaveCancel === 'function') pop._nekoLeaveCancel();
+            pop.inert = false;
+            pop.hidden = false;
+            trigger.setAttribute('aria-expanded', 'true');
+            openPop = { trigger: trigger, pop: pop, onClose: onClose || null };
+            pop.scrollIntoView({ block: 'nearest' });
+        };
+
+        tocs.forEach(function (node) {
+            node.addEventListener('click', function () {
+                const page = node.dataset.sheetToc;
+                if (settings.onToc) settings.onToc(page);
+                else show(page);
+            });
+        });
+        panel.querySelectorAll('[data-sheet-pop]').forEach(function (trigger) {
+            const pop = document.getElementById(trigger.dataset.sheetPop);
+            trigger.addEventListener('click', function () {
+                if (openPop && openPop.pop === pop) closePop(false);
+                else showPop(trigger, pop);
+            });
+        });
+        document.addEventListener('pointerdown', function (event) {
+            if (openPop && !openPop.pop.contains(event.target) && !openPop.trigger.contains(event.target)) closePop(false);
+        }, true);
+        panel.addEventListener('keydown', function (event) {
+            if (event.key !== 'Escape' || event.defaultPrevented) return;
+            if (openPop) closePop(true);
+            else if (!settings.onEscape || !settings.onEscape()) return;
+            event.preventDefault();
+            event.stopPropagation();
+        });
+
+        // 窗口窄时左栏收成一行，底下那几样挪到第一页的末尾
+        const foot = panel.querySelector('.memory-sheet-foot');
+        const narrow = window.matchMedia(MEMORY_SHEET_NARROW_QUERY);
+        const placeFoot = function () {
+            const home = narrow.matches ? scrollerOf(first) : panel.querySelector('.memory-sheet-rail');
+            if (foot.parentElement !== home) home.appendChild(foot);
+        };
+        narrow.addEventListener('change', placeFoot);
+        placeFoot();
+
+        return {
+            panel: panel,
+            page: function () { return current; },
+            scroller: scrollerOf,
+            show: show,
+            // 重新打开这个窗：回到第一页的顶上，浮着的小张收掉
+            reset: function () {
+                closePop(false);
+                offsets.clear();
+                show(first);
+                scrollerOf(first).scrollTop = 0;
+            },
+            showPop: showPop,
+            closePop: closePop,
+            popOpen: function (pop) { return Boolean(openPop && openPop.pop === pop); }
+        };
+    }
+
+    window.nekoMemorySheet = {
+        element: memorySheetElement,
+        button: memorySheetButton,
+        time: formatMemorySheetTime,
+        repaint: repaintMemorySheet,
+        focus: focusMemorySheet
+    };
+
     // ── 串门记忆面板（docs/design/visit-infrastructure.md §5 PR-15、§3.7.5~3.7.7）──────────
     // 界面只显示 display_name 与 6 位短码（short_id / peer_short_code）。完整 peer_uid 只留在内存里
     // 的行对象上，作为「清除这个人 / 拉黑」请求体的参数，不写进任何可见文本、title、aria-* 或 data-*。
@@ -139,13 +426,20 @@
     const VISIT_REPORT_URL = '/api/visit/report';
     const VISIT_REPORT_REASONS = ['harassment', 'sexual', 'privacy', 'spam', 'other'];
     const VISIT_REPORT_NOTE_MAX_CHARS = 500;
+    let visitSheet = null;
     const visitMemoryState = {
         catgirl: '',
         peers: [],
         peersPhase: 'idle',
         peersError: '',
         peersRequestId: 0,
+        // 「串过门的人」里展开着的那一位（就是 peers 里的那个对象）
+        openPeer: null,
+        // 这一次重画是刚点开的：展开的那一块落下来一次。重取数据引起的重画不重播
+        entering: false,
         busy: false,
+        // 处理中按钮全禁用，原来停在上面的焦点先记着，做完放回去。null 是没记着
+        heldFocus: null,
         pendingAction: null,
         history: [],
         historyCursor: '',
@@ -163,41 +457,26 @@
         detailsRequestId: 0
     };
     let visitCsrfToken = '';
+    // 焦点认人，不认第几行：少了一个人，后面的行都往前挪。编号只在这一页里有用，完整的 peer_uid 不写到页面上
+    const visitPeerNumbers = new Map();
+
+    function visitPeerFocusKey(peer) {
+        if (!visitPeerNumbers.has(peer.peer_uid)) visitPeerNumbers.set(peer.peer_uid, visitPeerNumbers.size + 1);
+        return String(visitPeerNumbers.get(peer.peer_uid));
+    }
 
     function visitText(key, fallback, options) {
         return translate('memory.visit.' + key, fallback, options);
     }
 
-    function visitLocale() {
-        return (window.i18n && window.i18n.language) || undefined;
-    }
-
-    function visitDateFromSeconds(ts) {
-        if (typeof ts !== 'number' || !Number.isFinite(ts) || ts <= 0) return null;
-        const date = new Date(ts > 1e12 ? ts : ts * 1000);
-        return Number.isNaN(date.getTime()) ? null : date;
-    }
-
-    function formatVisitDate(ts) {
-        const date = visitDateFromSeconds(ts);
-        if (!date) return '';
-        try {
-            return date.toLocaleDateString(visitLocale(), { year: 'numeric', month: 'numeric', day: 'numeric' });
-        } catch (_) {
-            return date.toISOString().slice(0, 10);
-        }
+    function formatVisitDay(ts) {
+        return formatMemorySheetTime(ts, { month: 'short', day: 'numeric' });
     }
 
     function formatVisitDateTime(ts) {
-        const date = visitDateFromSeconds(ts);
-        if (!date) return '';
-        try {
-            return date.toLocaleString(visitLocale(), {
-                year: 'numeric', month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit'
-            });
-        } catch (_) {
-            return date.toISOString().slice(0, 16).replace('T', ' ');
-        }
+        return formatMemorySheetTime(ts, {
+            month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit', hourCycle: 'h23'
+        });
     }
 
     function visitCount(value) {
@@ -280,7 +559,7 @@
 
     function visitErrorText(result) {
         if (!result) {
-            return visitText('errorNetwork', '连接本机服务失败，请稍后重试。');
+            return visitText('errorNetwork', '连接本机服务失败，请稍后重试');
         }
         const code = visitResultCode(result);
         if (isVisitForgetRecordUnreadable(result)) {
@@ -289,37 +568,37 @@
                 '有一份损坏的清除记录挡住了清除，重试也不会成功。可以先丢弃这份损坏记录，再重新清除。');
         }
         if (code === 'visit_active') {
-            return visitText('errorVisitActive', '正在串门中，请先结束这场串门再操作。');
+            return visitText('errorVisitActive', '正在串门中，请先结束这场串门再操作');
         }
         if (code === 'VISIT_LOGIN_REQUIRED') {
-            return visitText('errorLoginRequired', '请先登录社区账号。');
+            return visitText('errorLoginRequired', '请先登录社区账号');
         }
         if (code === 'forget_pending') {
-            return visitText('errorForgetPending', '清除已经开始但还没全部完成，稍后会自动补完；也可以稍后再试一次。');
+            return visitText('errorForgetPending', '清除已经开始但还没全部完成，稍后会自动补完；也可以稍后再试一次');
         }
         if (code === 'blocklist_unavailable') {
-            return visitText('errorBlocklistUnavailable', '黑名单暂时读写不了，请稍后重试。');
+            return visitText('errorBlocklistUnavailable', '黑名单暂时读写不了，请稍后重试');
         }
         if (code === 'servers_unreachable') {
-            return visitText('errorServersUnreachable', '暂时连不上串门服务器，请稍后重试。');
+            return visitText('errorServersUnreachable', '暂时连不上串门服务器，请稍后重试');
         }
         if (code === 'unknown_catgirl') {
-            return visitText('errorUnknownCatgirl', '找不到这个角色，请刷新后重试。');
+            return visitText('errorUnknownCatgirl', '找不到这个角色，请刷新后重试');
         }
         if (code === 'not_participant') {
-            return visitText('errorNotParticipant', '当前社区账号不是这一场的参与者，无法查看。');
+            return visitText('errorNotParticipant', '当前社区账号不是这一场的参与者，无法查看');
         }
         if (code === 'unknown_visit') {
-            return visitText('errorUnknownVisit', '服务器上找不到这一场（可能已过保留期）。');
+            return visitText('errorUnknownVisit', '服务器上找不到这一场（可能已过保留期）');
         }
         if (result.status === 503) {
             // 503 {retry:true}：记忆服务 / 信赖池还没加载好（fail closed）
-            return visitText('errorRetryLater', '记忆服务暂时不可用（可能还在加载），请稍后重试。');
+            return visitText('errorRetryLater', '记忆服务暂时不可用（可能还在加载），请稍后重试');
         }
         if (result.status === 403) {
             return visitText('errorForbidden', '请求没有通过本机校验：串门记忆只能在这台电脑上打开的页面里管理。请刷新页面后重试。');
         }
-        return visitText('errorGeneric', '操作失败，请稍后重试。');
+        return visitText('errorGeneric', '操作失败，请稍后重试');
     }
 
     function isVisitForgetRecordUnreadable(result) {
@@ -367,11 +646,29 @@
         visitMemoryState.busy = !!busy;
         const panel = document.getElementById('memory-visit-panel');
         if (!panel) return;
+        const active = document.activeElement;
+        // 停着焦点的按钮一禁用，焦点就掉到页面上了：先挪到面板自己身上，做完再放回原来那一颗
+        if (visitMemoryState.busy && visitMemoryState.heldFocus === null
+            && panel.contains(active) && active.classList.contains('memory-visit-mutation')) {
+            visitMemoryState.heldFocus = active.dataset.sheetFocus || '';
+            panel.focus({ preventScroll: true });
+        }
         panel.querySelectorAll('.memory-visit-mutation').forEach(function (button) {
             button.disabled = visitMemoryState.busy;
         });
-        const ok = document.getElementById('memory-visit-confirm-ok');
-        if (ok) ok.disabled = visitMemoryState.busy;
+        if (!visitMemoryState.busy && visitMemoryState.heldFocus !== null) {
+            const key = visitMemoryState.heldFocus;
+            visitMemoryState.heldFocus = null;
+            if (document.activeElement === panel || document.activeElement === document.body) {
+                if (!focusMemorySheet(panel, key)) focusVisitToc();
+            }
+        }
+    }
+
+    // 没有更近的去处时，焦点给目录里当前那一项
+    function focusVisitToc() {
+        const toc = document.querySelector('#memory-visit-panel [data-sheet-toc][aria-current="true"]');
+        if (toc) toc.focus({ preventScroll: true });
     }
 
     // ── 串过门的人 / 黑名单 ──
@@ -379,8 +676,12 @@
     async function loadVisitPeers() {
         const catgirl = currentCatName || '';
         const requestId = ++visitMemoryState.peersRequestId;
+        // 还是这一位：手上的名单留着，等新的到了再换，不整块消失再回来。换了人才清空
+        if (catgirl !== visitMemoryState.catgirl) {
+            visitMemoryState.peers = [];
+            visitMemoryState.openPeer = null;
+        }
         visitMemoryState.catgirl = catgirl;
-        visitMemoryState.peers = [];
         visitMemoryState.peersError = '';
         visitMemoryState.peersPhase = catgirl ? 'loading' : 'idle';
         renderVisitPeers();
@@ -394,9 +695,19 @@
         if (requestId !== visitMemoryState.peersRequestId) return;
         if (result && result.status === 200 && Array.isArray(result.payload.peers)) {
             // 按社区账号分区由后端做：未登录社区账号时后端返回空列表
-            visitMemoryState.peers = result.payload.peers.filter(function (peer) {
+            const peers = result.payload.peers.filter(function (peer) {
                 return peer && typeof peer === 'object' && typeof peer.peer_uid === 'string' && peer.peer_uid;
             });
+            // 展开着的、正等确认的那一位换成新名单里的同一个人；名单里没有他了就收起来
+            const renewed = function (peer) {
+                return (peer && peers.find(function (next) { return next.peer_uid === peer.peer_uid; })) || null;
+            };
+            visitMemoryState.openPeer = renewed(visitMemoryState.openPeer);
+            if (visitMemoryState.pendingAction && visitMemoryState.pendingAction.peer) {
+                visitMemoryState.pendingAction.peer = renewed(visitMemoryState.pendingAction.peer);
+                if (!visitMemoryState.pendingAction.peer) visitMemoryState.pendingAction = null;
+            }
+            visitMemoryState.peers = peers;
             visitMemoryState.peersPhase = 'ready';
         } else {
             visitMemoryState.peersPhase = 'error';
@@ -405,193 +716,329 @@
         renderVisitPeers();
     }
 
+    // 清单还没有东西可列时写什么；有东西列就返回 null
+    function visitBlankFor(phase, error, retry) {
+        if (!visitMemoryState.catgirl) {
+            return { note: visitText('noCharacter', '先在左上角选一位角色') };
+        }
+        if (phase === 'loading' || phase === 'idle') {
+            return { note: visitText('loading', '加载中…') };
+        }
+        if (phase === 'error') {
+            return { note: error, tone: 'error', action: { label: translate('common.retry', '重试'), onClick: retry } };
+        }
+        return null;
+    }
+
+    // 标题右边那一行小字：平时是 text；有旧名单时，正在重取、没取回来也写在这里
+    function setVisitNote(id, phase, error, text) {
+        const note = document.getElementById(id);
+        if (!note) return;
+        note.textContent = phase === 'loading' ? visitText('loading', '加载中…') : phase === 'error' ? error : text;
+        note.classList.toggle('is-error', phase === 'error');
+    }
+
     function renderVisitPeers() {
-        const title = document.getElementById('memory-visit-peers-title');
         const list = document.getElementById('memory-visit-peers');
         const empty = document.getElementById('memory-visit-peers-empty');
         const blockList = document.getElementById('memory-visit-blocklist-list');
         const blockEmpty = document.getElementById('memory-visit-blocklist-empty');
         if (!list || !empty || !blockList || !blockEmpty) return;
         const catgirl = visitMemoryState.catgirl;
-        if (title) {
-            title.textContent = catgirl
-                ? visitText('peersTitleFor', '「{{name}}」串过门的人', { name: catgirl })
-                : visitText('peersTitle', '串过门的人');
-        }
-        list.textContent = '';
-        blockList.textContent = '';
         const phase = visitMemoryState.peersPhase;
-        let emptyText = '';
-        if (!catgirl) {
-            emptyText = visitText('noCharacter', '请先在左侧选择一个角色。');
-        } else if (phase === 'loading') {
-            emptyText = visitText('loading', '加载中…');
-        } else if (phase === 'error') {
-            emptyText = visitMemoryState.peersError;
-        } else if (!visitMemoryState.peers.length) {
-            emptyText = visitText('peersEmpty', '她还没有和别人串过门。未登录社区账号时这里也是空的。');
-        }
-        [empty, blockEmpty].forEach(function (el) {
-            el.hidden = !emptyText;
-            el.textContent = emptyText;
-            el.classList.toggle('is-error', phase === 'error');
+        const peers = catgirl ? visitMemoryState.peers : [];
+        const blocked = peers.filter(function (peer) { return peer.blocked === true; });
+        const nobody = !peers.length && phase === 'ready' && !!catgirl;
+
+        repaintMemorySheet(list.parentElement, function () {
+            list.textContent = '';
+            peers.forEach(function (peer) {
+                list.appendChild(renderVisitPeerRow(peer));
+            });
+            fillMemorySheetBlank(empty, peers.length ? null : visitBlankFor(phase, visitMemoryState.peersError, loadVisitPeers) || {
+                title: visitText('peersEmptyTitle', '还没有和别人串过门'),
+                name: catgirl,
+                say: visitText('peersEmptySay', '等有人来敲门，我就把他们一个个记在这里'),
+                note: visitText('peersEmptyNote', '没登录社区账号的时候，这里也是空的'),
+                action: { label: visitText('refresh', '刷新'), onClick: refreshVisitMemory }
+            });
         });
-        if (!emptyText) {
-            visitMemoryState.peers.forEach(function (peer, index) {
-                list.appendChild(renderVisitPeerRow(peer, index));
+        // 黑名单里能停的只有一行一颗「解除拉黑」：刚解除的那个人没了，焦点给目录，不落到下一个人的那一颗上
+        repaintMemorySheet(blockList.parentElement, function () {
+            blockList.textContent = '';
+            blocked.forEach(function (peer) {
                 blockList.appendChild(renderVisitBlockRow(peer));
             });
-        }
+            const waiting = peers.length || nobody ? null : visitBlankFor(phase, visitMemoryState.peersError, loadVisitPeers);
+            fillMemorySheetBlank(blockEmpty, blocked.length ? null : waiting || {
+                title: visitText('blocklistEmptyTitle', '没有拉黑谁'),
+                note: peers.length
+                    ? visitText('blocklistEmptyNote', '要拉黑谁，在「串过门的人」里点开 TA')
+                    : visitText('peersEmptyNote', '没登录社区账号的时候，这里也是空的')
+            });
+        }, focusVisitToc);
+        visitMemoryState.entering = false;
+
+        // 空着时大字就是这一页的标题，上面那一行标题和「认识了几位」收起来
+        document.getElementById('memory-visit-peers-title').closest('.memory-sheet-head').classList.toggle('is-blank', nobody);
+        document.getElementById('memory-visit-blocklist-title').closest('.memory-sheet-head')
+            .classList.toggle('is-blank', !blocked.length && (nobody || peers.length > 0));
+        setVisitNote('memory-visit-peers-note', peers.length ? phase : '', visitMemoryState.peersError, peers.length
+            ? visitText('peopleCount', '{{name}}认识了 {{count}} 位', { name: catgirl, count: peers.length })
+            : '');
+        setElementText('memory-visit-peers-count', peers.length || '');
+        setElementText('memory-visit-blocklist-count', blocked.length || '');
         const forgetAll = document.getElementById('memory-visit-forget-all');
         if (forgetAll) forgetAll.hidden = !catgirl;
         setVisitBusy(visitMemoryState.busy);
     }
 
-    function renderVisitPeerRow(peer, index) {
-        const label = visitPeerLabel(peer);
-        const item = createVisitElement('li', 'memory-visit-item');
-        const row = createVisitElement('div', 'memory-visit-row');
-        const toggle = createVisitElement('button', 'memory-visit-peer-toggle');
-        toggle.type = 'button';
-        const detailsId = 'memory-visit-peer-details-' + index;
-        toggle.setAttribute('aria-expanded', 'false');
-        toggle.setAttribute('aria-controls', detailsId);
-        toggle.appendChild(createVisitElement('span', 'memory-visit-name', label.name));
-        const metaParts = [label.code];
-        metaParts.push(visitText('catCount', '{{count}} 只猫娘', { count: visitPeerCatCount(peer) }));
-        const lastSeen = formatVisitDate(peer.last_seen);
-        if (lastSeen) metaParts.push(visitText('lastSeen', '最近 {{date}}', { date: lastSeen }));
-        toggle.appendChild(createVisitElement('span', 'memory-visit-meta', metaParts.filter(Boolean).join(' · ')));
-        if (peer.blocked === true) {
-            toggle.appendChild(createVisitElement('span', 'memory-visit-badge', visitText('blockedBadge', '已拉黑')));
-        }
-        const forget = createVisitElement('button', 'memory-visit-link memory-visit-link-danger memory-visit-mutation',
-            visitText('forgetPerson', '清除这个人'));
-        forget.type = 'button';
-        forget.addEventListener('click', function () {
-            requestVisitForgetPerson(peer);
-        });
-        row.appendChild(toggle);
-        row.appendChild(forget);
-        item.appendChild(row);
+    function createVisitNameBlock(name, code, row) {
+        const who = createVisitElement('span', 'memory-visit-who');
+        const text = createVisitElement('span', 'memory-visit-name', name);
+        window.NekoUI.attachMarquee(text, row);
+        who.appendChild(text);
+        if (code) who.appendChild(createVisitElement('span', 'memory-visit-code', code));
+        return who;
+    }
 
-        const details = createVisitElement('div', 'memory-visit-peer-details');
-        details.id = detailsId;
-        details.hidden = true;
-        const summaryParts = [visitText('visitCount', '串门 {{count}} 次', { count: visitCount(peer.visits) })];
-        const firstSeen = formatVisitDate(peer.first_seen);
-        if (firstSeen) summaryParts.push(visitText('firstSeen', '首次 {{date}}', { date: firstSeen }));
-        summaryParts.push(visitText('factCount', '{{count}} 条记忆', { count: visitCount(peer.fact_count) }));
-        details.appendChild(createVisitElement('p', 'memory-visit-note', summaryParts.join(' · ')));
+    function renderVisitPeerRow(peer) {
+        const label = visitPeerLabel(peer);
+        const open = visitMemoryState.openPeer === peer;
+        const item = createVisitElement('li', 'memory-sheet-item');
+        item.classList.toggle('is-current', open);
+        item.classList.toggle('is-quiet', peer.blocked === true);
+        const toggle = createVisitElement('button', 'memory-visit-person');
+        toggle.type = 'button';
+        toggle.dataset.sheetFocus = 'peer:' + visitPeerFocusKey(peer);
+        toggle.setAttribute('aria-expanded', open ? 'true' : 'false');
+        const who = createVisitNameBlock(label.name, label.code, toggle);
+        if (peer.blocked === true) who.appendChild(createVisitElement('span', 'nk-chip', visitText('blockedBadge', '已拉黑')));
+        toggle.appendChild(who);
+        const cats = visitPeerCatCount(peer);
+        toggle.appendChild(createVisitElement('span', 'memory-sheet-meta',
+            cats ? visitText('catCount', '{{count}} 只猫娘', { count: cats }) : ''));
+        const lastSeen = formatVisitDay(peer.last_seen);
+        toggle.appendChild(createVisitElement('span', 'memory-sheet-meta',
+            lastSeen ? visitText('lastSeen', '最近 {{date}}', { date: lastSeen }) : ''));
+        const caret = createVisitElement('i', 'memory-sheet-caret');
+        caret.setAttribute('aria-hidden', 'true');
+        toggle.appendChild(caret);
+        toggle.addEventListener('click', function () {
+            toggleVisitPeer(peer);
+        });
+        item.appendChild(toggle);
+        if (open) item.appendChild(renderVisitPeerDetails(peer));
+        return item;
+    }
+
+    function toggleVisitPeer(peer) {
+        visitMemoryState.openPeer = visitMemoryState.openPeer === peer ? null : peer;
+        visitMemoryState.entering = true;
+        // 正等确认的是那一行里的事，行收起来就当没点过
+        if (visitMemoryState.pendingAction && visitMemoryState.pendingAction.peer) visitMemoryState.pendingAction = null;
+        renderVisitPeers();
+        const current = document.querySelector('#memory-visit-peers > .is-current');
+        if (current) current.scrollIntoView({ block: 'nearest' });
+    }
+
+    function renderVisitPeerDetails(peer) {
+        const details = createVisitElement('div', 'memory-sheet-open memory-visit-open');
+        details.classList.toggle('is-entering', visitMemoryState.entering);
+        const figures = createVisitElement('dl', 'memory-visit-figures');
+        [
+            [visitText('visitsLabel', '次串门'), visitCount(peer.visits)],
+            [visitText('factsLabel', '条记忆'), visitCount(peer.fact_count)]
+        ].forEach(function (figure) {
+            const pair = createVisitElement('div');
+            pair.appendChild(createVisitElement('dt', '', figure[0]));
+            pair.appendChild(createVisitElement('dd', '', figure[1]));
+            figures.appendChild(pair);
+        });
+        details.appendChild(figures);
+        const firstSeen = formatVisitDay(peer.first_seen);
+        if (firstSeen) {
+            details.appendChild(createVisitElement('p', 'memory-sheet-meta memory-visit-first',
+                visitText('firstSeen', '首次 {{date}}', { date: firstSeen })));
+        }
         const groups = visitPeerCatGroups(peer);
         if (!groups.length) {
-            details.appendChild(createVisitElement('p', 'memory-visit-note', visitText('charsEmpty', '还没有记下对方的猫娘。')));
+            details.appendChild(createVisitElement('p', 'memory-sheet-hint', visitText('charsEmpty', '还没有记下对方的猫娘')));
         }
         groups.forEach(function (group, groupIndex) {
-            if (groups.length > 1) {
-                details.appendChild(createVisitElement('p', 'memory-visit-pair-title',
-                    visitText('pairTitle', '第 {{index}} 组串门关系', { index: groupIndex + 1 })));
-            }
-            const cats = createVisitElement('ul', 'memory-visit-cats');
+            const cats = createVisitElement('dl', 'memory-visit-cats');
+            cats.appendChild(createVisitElement('dt', '', groups.length > 1
+                ? visitText('pairTitle', '第 {{index}} 组串门关系', { index: groupIndex + 1 })
+                : visitText('theirCats', 'TA 家的')));
             group.cats.forEach(function (cat) {
-                const catName = typeof cat.display_name === 'string' && cat.display_name.trim()
+                const row = createVisitElement('dd');
+                row.appendChild(createVisitElement('b', '', typeof cat.display_name === 'string' && cat.display_name.trim()
                     ? cat.display_name.trim()
-                    : visitText('unnamed', '未命名');
-                const parts = [catName];
-                const catLast = formatVisitDate(cat.last_visit_at);
-                if (catLast) parts.push(visitText('lastSeen', '最近 {{date}}', { date: catLast }));
-                parts.push(visitText('factCount', '{{count}} 条记忆', { count: visitCount(cat.fact_count) }));
-                cats.appendChild(createVisitElement('li', '', parts.join(' · ')));
+                    : visitText('unnamed', '未命名')));
+                row.appendChild(createVisitElement('span', 'memory-sheet-meta',
+                    visitText('factCount', '{{count}} 条记忆', { count: visitCount(cat.fact_count) })));
+                const catLast = formatVisitDay(cat.last_visit_at);
+                row.appendChild(createVisitElement('span', 'memory-sheet-meta',
+                    catLast ? visitText('lastSeen', '最近 {{date}}', { date: catLast }) : ''));
+                cats.appendChild(row);
             });
             details.appendChild(cats);
         });
-        item.appendChild(details);
-        toggle.addEventListener('click', function () {
-            details.hidden = !details.hidden;
-            toggle.setAttribute('aria-expanded', details.hidden ? 'false' : 'true');
-        });
-        return item;
+        const action = visitMemoryState.pendingAction;
+        details.appendChild(action && action.peer === peer
+            ? renderVisitConfirm(action)
+            : renderVisitPeerActions(peer));
+        return details;
+    }
+
+    function renderVisitPeerActions(peer) {
+        const acts = createVisitElement('div', 'memory-sheet-acts');
+        const focusKey = 'peer:' + visitPeerFocusKey(peer);
+        const blocked = peer.blocked === true;
+        const block = memorySheetButton('secondary',
+            blocked ? visitText('unblock', '解除拉黑') : visitText('block', '拉黑'),
+            focusKey + ':block',
+            function () {
+                if (blocked) submitVisitBlock(peer, false);
+                else requestVisitBlock(peer);
+            });
+        const forget = memorySheetButton('danger', visitText('forgetPerson', '清除这个人'), focusKey + ':forget',
+            function () {
+                requestVisitForgetPerson(peer);
+            });
+        block.classList.add('memory-visit-mutation');
+        forget.classList.add('memory-visit-mutation', 'memory-sheet-acts-end');
+        acts.appendChild(block);
+        acts.appendChild(forget);
+        return acts;
     }
 
     function renderVisitBlockRow(peer) {
         const label = visitPeerLabel(peer);
-        const item = createVisitElement('li', 'memory-visit-item');
-        const row = createVisitElement('div', 'memory-visit-row');
-        const text = createVisitElement('span', 'memory-visit-row-label');
-        text.appendChild(createVisitElement('span', 'memory-visit-name', label.name));
-        text.appendChild(createVisitElement('span', 'memory-visit-meta', label.code));
-        if (peer.blocked === true) {
-            text.appendChild(createVisitElement('span', 'memory-visit-badge', visitText('blockedBadge', '已拉黑')));
-        }
-        const button = createVisitElement('button', 'memory-visit-link memory-visit-mutation',
-            peer.blocked === true ? visitText('unblock', '解除拉黑') : visitText('block', '拉黑'));
-        button.type = 'button';
-        if (peer.blocked !== true) button.classList.add('memory-visit-link-danger');
-        button.addEventListener('click', function () {
-            if (peer.blocked === true) {
-                submitVisitBlock(peer, false);
-            } else {
-                requestVisitBlock(peer);
-            }
+        const item = createVisitElement('li', 'memory-sheet-item');
+        const row = createVisitElement('div', 'memory-visit-person is-flat');
+        row.appendChild(createVisitNameBlock(label.name, label.code, row));
+        const lastSeen = formatVisitDay(peer.last_seen);
+        row.appendChild(createVisitElement('span', 'memory-sheet-meta',
+            lastSeen ? visitText('lastSeen', '最近 {{date}}', { date: lastSeen }) : ''));
+        const button = memorySheetButton('secondary', visitText('unblock', '解除拉黑'), 'blocked:' + visitPeerFocusKey(peer), function () {
+            submitVisitBlock(peer, false);
         });
-        row.appendChild(text);
+        button.classList.add('memory-visit-mutation');
         row.appendChild(button);
         item.appendChild(row);
         return item;
     }
 
-    // ── 二次确认（清除这个人 / 清除全部 / 拉黑）：确认之前不发任何请求 ──
+    // ── 就地确认（清除这个人 / 拉黑在那一行里，清除全部浮在左栏底下，丢弃损坏记录在那次失败的提示旁边）：
+    //    确认之前不发任何请求 ──
 
     function openVisitConfirm(action) {
+        // 取消以后焦点回到刚才点的那一颗
+        const active = document.activeElement;
+        action.returnTo = (active && active.dataset && active.dataset.sheetFocus) || '';
+        closeVisitConfirm();
         visitMemoryState.pendingAction = action;
-        renderVisitConfirm();
-        const box = document.getElementById('memory-visit-confirm');
-        const cancel = document.getElementById('memory-visit-confirm-cancel');
-        if (box && typeof box.scrollIntoView === 'function') box.scrollIntoView({ block: 'nearest' });
-        if (cancel) cancel.focus({ preventScroll: true });
+        renderVisitConfirmPlaces();
+        const panel = document.getElementById('memory-visit-panel');
+        const box = panel.querySelector('.memory-sheet-confirm');
+        if (box) box.scrollIntoView({ block: 'nearest' });
+        focusMemorySheet(panel, 'confirm-cancel');
     }
 
-    function closeVisitConfirm() {
-        visitMemoryState.pendingAction = null;
-        renderVisitConfirm();
-    }
-
-    function renderVisitConfirm() {
-        const box = document.getElementById('memory-visit-confirm');
-        const message = document.getElementById('memory-visit-confirm-message');
-        const scope = document.getElementById('memory-visit-confirm-scope');
-        const scopeLabel = document.getElementById('memory-visit-confirm-scope-label');
-        const ok = document.getElementById('memory-visit-confirm-ok');
-        if (!box || !message || !scope || !scopeLabel || !ok) return;
+    function closeVisitConfirm(returnFocus) {
         const action = visitMemoryState.pendingAction;
-        box.hidden = !action;
+        visitMemoryState.pendingAction = null;
         if (!action) return;
-        scope.hidden = true;
+        renderVisitConfirmPlaces();
+        if (returnFocus && !focusMemorySheet(document.getElementById('memory-visit-panel'), action.returnTo)) focusVisitToc();
+    }
+
+    // 把等着确认的那一件画到它该在的地方，别的地方收掉
+    function renderVisitConfirmPlaces() {
+        const action = visitMemoryState.pendingAction;
+        const kind = action ? action.kind : '';
+        const pop = document.getElementById('memory-visit-forget-all-confirm');
+        const discard = document.getElementById('memory-visit-discard-confirm');
+        if (visitSheet && pop) {
+            if (kind === 'forget_all') {
+                pop.textContent = '';
+                pop.appendChild(renderVisitConfirm(action));
+                if (!visitSheet.popOpen(pop)) {
+                    visitSheet.showPop(document.getElementById('memory-visit-forget-all'), pop, function () { closeVisitConfirm(); });
+                }
+            } else if (visitSheet.popOpen(pop)) {
+                visitSheet.closePop(false);
+            }
+        }
+        if (discard) {
+            discard.textContent = '';
+            discard.hidden = kind !== 'discard_unreadable';
+            if (!discard.hidden) discard.appendChild(renderVisitConfirm(action));
+        }
+        renderVisitPeers();
+    }
+
+    function renderVisitConfirm(action) {
+        let ask = '';
+        let lines = [];
+        let okText = visitText('confirmForget', '确认清除');
+        let only = null;
         if (action.kind === 'forget') {
             const label = visitPeerLabel(action.peer);
-            message.textContent = visitText('forgetPersonConfirm',
-                '只清她（当前角色「{{catgirl}}」）对「{{name}} · {{code}}」的串门记忆，并连带清掉本机这边与这个人的串门史（名册条目、上次串门摘要、记成日记时留下的共同经历）；其他角色对这个人的串门记忆不受影响。只清本机：对方机器上的副本无法远程清除。本机已保存的串门转录正文不会被删除，黑名单也不受影响。',
-                { catgirl: action.catgirl, name: label.name, code: label.code });
-            ok.textContent = visitText('confirmForget', '确认清除');
+            ask = visitText('forgetPersonAsk', '让{{catgirl}}忘掉和{{name}}串过门的事？', { catgirl: action.catgirl, name: label.name });
+            lines = [
+                visitText('forgetPersonWhat', '名册、上次串门摘要、留下的共同经历一起清掉'),
+                visitText('forgetPersonKeeps', '其他角色记得的、{{name}}那边留着的、已存的对话和黑名单不动', { name: label.name })
+            ];
         } else if (action.kind === 'forget_all') {
-            message.textContent = visitText('forgetAllConfirm',
-                '将清除本机的串门记忆（串门记忆区、名册、上次串门摘要、记成日记时留下的共同经历），并连带清掉本机这边的串门史。只清本机：对方机器上的副本无法远程清除。本机已保存的串门转录正文不会被删除，黑名单也不受影响。');
-            scope.hidden = !action.catgirl;
-            scopeLabel.textContent = visitText('forgetAllOnlyCurrent', '只清当前角色「{{name}}」（不勾选则清除这台电脑上所有角色的串门记忆）',
-                { name: action.catgirl });
-            ok.textContent = visitText('confirmForget', '确认清除');
+            ask = visitText('forgetAllAsk', '清除全部串门记忆？');
+            lines = [visitText('forgetAllWhat',
+                '串过门的人、上次串门摘要、留下的共同经历都会清掉。对方那边留着的、已存的对话和黑名单不动')];
+            if (action.catgirl) {
+                only = window.NekoUI.createCheck({
+                    id: 'memory-visit-confirm-scope-checkbox',
+                    title: visitText('forgetAllOnlyCurrent', '只清{{name}}的', { name: action.catgirl }),
+                    hint: visitText('forgetAllOnlyCurrentHint', '不勾就清掉这台电脑上所有角色的'),
+                    checked: action.onlyCurrent,
+                    onChange: function (checked) { action.onlyCurrent = checked; }
+                });
+            }
         } else if (action.kind === 'discard_unreadable') {
-            message.textContent = visitText('discardUnreadableConfirm',
-                '这会把读不出的清除记录挪进隔离目录（不删除文件）。损坏记录里那次清除可能没做完；需要的话，丢弃后请重新清除。');
-            ok.textContent = visitText('confirmDiscard', '确认丢弃');
+            ask = visitText('discardAsk', '丢弃损坏的清除记录？');
+            lines = [
+                visitText('discardWhat', '读不出的清除记录会挪进隔离目录，文件不删'),
+                visitText('discardKeeps', '那次清除可能没做完，需要的话丢弃后再清一次')
+            ];
+            okText = visitText('confirmDiscard', '确认丢弃');
         } else if (action.kind === 'block') {
-            const label = visitPeerLabel(action.peer);
-            message.textContent = visitText('blockConfirm',
-                '拉黑「{{name}} · {{code}}」后，对方不能再和这台电脑上的猫娘串门，正在进行的串门会立刻结束。拉黑不会清除串门记忆。',
-                { name: label.name, code: label.code });
-            ok.textContent = visitText('confirmBlock', '确认拉黑');
+            ask = visitText('blockAsk', '拉黑{{name}}？', { name: visitPeerLabel(action.peer).name });
+            lines = [
+                visitText('blockWhat', '对方不能再和这台电脑上的猫娘串门，正在进行的串门会立刻结束'),
+                visitText('blockKeeps', '串门记忆还留着')
+            ];
+            okText = visitText('confirmBlock', '确认拉黑');
         }
+        const box = createVisitElement('div', 'memory-sheet-confirm');
+        box.setAttribute('role', 'group');
+        box.setAttribute('aria-label', ask);
+        const text = createVisitElement('div');
+        text.appendChild(createVisitElement('h5', '', ask));
+        lines.forEach(function (line) {
+            text.appendChild(createVisitElement('p', '', line));
+        });
+        box.appendChild(text);
+        if (only) box.appendChild(only.element);
+        const acts = createVisitElement('div', 'memory-sheet-acts');
+        acts.appendChild(memorySheetButton('ghost', visitText('cancel', '取消'), 'confirm-cancel', function () {
+            closeVisitConfirm(true);
+        }));
+        const ok = memorySheetButton('danger', okText, 'confirm-ok', confirmVisitAction);
+        ok.classList.add('memory-visit-mutation');
         ok.disabled = visitMemoryState.busy;
+        acts.appendChild(ok);
+        box.appendChild(acts);
+        return box;
     }
 
     function requestVisitForgetPerson(peer) {
@@ -601,9 +1048,12 @@
 
     function requestVisitForgetAll() {
         if (visitMemoryState.busy) return;
-        const scopeCheckbox = document.getElementById('memory-visit-confirm-scope-checkbox');
-        if (scopeCheckbox) scopeCheckbox.checked = true;
-        openVisitConfirm({ kind: 'forget_all', catgirl: visitMemoryState.catgirl });
+        const action = visitMemoryState.pendingAction;
+        if (action && action.kind === 'forget_all') {
+            closeVisitConfirm(true);
+            return;
+        }
+        openVisitConfirm({ kind: 'forget_all', catgirl: visitMemoryState.catgirl, onlyCurrent: true });
     }
 
     function requestVisitDiscardUnreadable() {
@@ -619,13 +1069,11 @@
     async function confirmVisitAction() {
         const action = visitMemoryState.pendingAction;
         if (!action || visitMemoryState.busy) return;
-        const scopeCheckbox = document.getElementById('memory-visit-confirm-scope-checkbox');
-        const onlyCurrent = !!(scopeCheckbox && scopeCheckbox.checked);
-        closeVisitConfirm();
+        closeVisitConfirm(true);
         if (action.kind === 'forget') {
             await submitVisitForget(action);
         } else if (action.kind === 'forget_all') {
-            await submitVisitForgetAll(onlyCurrent ? action.catgirl : '');
+            await submitVisitForgetAll(action.onlyCurrent ? action.catgirl : '');
         } else if (action.kind === 'block') {
             await submitVisitBlock(action.peer, true);
         } else if (action.kind === 'discard_unreadable') {
@@ -650,7 +1098,12 @@
         setVisitBusy(false);
         showVisitDiscardEntry(isVisitForgetRecordUnreadable(result));
         if (result && result.status === 200 && result.payload.ok === true) {
-            setVisitStatus('memory-visit-status', visitText('forgetPersonDone', '已清除她对这个人的串门记忆（只清本机）。'), 'success');
+            setVisitStatus('memory-visit-status', visitText('forgetPersonDone', '已清除她对这个人的串门记忆（只清本机）'), 'success');
+            // 已经清掉的人先从手上的名单里拿走：重取没成时也不能还列着他
+            // （等结果的这一会儿可能换了角色：名单已经是另一位的了，不动它）
+            if (action.catgirl === visitMemoryState.catgirl) {
+                dropVisitPeers(function (listed) { return listed.peer_uid === peer.peer_uid; });
+            }
         } else {
             setVisitStatus('memory-visit-status', visitErrorText(result), 'error');
         }
@@ -672,12 +1125,18 @@
         setVisitBusy(false);
         showVisitDiscardEntry(isVisitForgetRecordUnreadable(result));
         if (result && result.status === 200 && result.payload.ok === true) {
-            setVisitStatus('memory-visit-status', visitText('forgetAllDone', '已清除 {{count}} 人的串门记忆（只清本机）。',
+            setVisitStatus('memory-visit-status', visitText('forgetAllDone', '已清除 {{count}} 人的串门记忆（只清本机）',
                 { count: visitCount(result.payload.forgotten) }), 'success');
+            if (!catgirl || catgirl === visitMemoryState.catgirl) dropVisitPeers(function () { return true; });
         } else {
             setVisitStatus('memory-visit-status', visitErrorText(result), 'error');
         }
         await loadVisitPeers();
+    }
+
+    function dropVisitPeers(gone) {
+        visitMemoryState.peers = visitMemoryState.peers.filter(function (peer) { return !gone(peer); });
+        if (visitMemoryState.openPeer && gone(visitMemoryState.openPeer)) visitMemoryState.openPeer = null;
     }
 
     async function submitVisitDiscardUnreadable() {
@@ -693,13 +1152,14 @@
         } catch (error) {
             console.warn('[MemoryBrowser] visit discard_unreadable request failed:', error);
         }
+        const discarded = result && result.status === 200 && result.payload.ok === true;
+        if (discarded) showVisitDiscardEntry(false);
         setVisitBusy(false);
-        if (result && result.status === 200 && result.payload.ok === true) {
-            showVisitDiscardEntry(false);
-            setVisitStatus('memory-visit-status', visitText('discardDone', '已丢弃 {{count}} 份损坏的清除记录，可以重新清除了。',
+        if (discarded) {
+            setVisitStatus('memory-visit-status', visitText('discardDone', '已丢弃 {{count}} 份损坏的清除记录，可以重新清除了',
                 { count: visitCount(result.payload.discarded) }), 'success');
         } else if (result && visitResultCode(result) === 'discard_failed') {
-            setVisitStatus('memory-visit-status', visitText('errorDiscardFailed', '有损坏记录没能挪走（已挪走 {{count}} 份），请稍后再试。',
+            setVisitStatus('memory-visit-status', visitText('errorDiscardFailed', '有损坏记录没能挪走（已挪走 {{count}} 份），请稍后再试',
                 { count: visitCount(result.payload.discarded) }), 'error');
         } else {
             setVisitStatus('memory-visit-status', visitErrorText(result), 'error');
@@ -722,11 +1182,14 @@
         }
         setVisitBusy(false);
         if (result && result.status === 200 && result.payload.ok === true) {
-            let message = blocked ? visitText('blockDone', '已拉黑。') : visitText('unblockDone', '已解除拉黑。');
+            let message = blocked ? visitText('blockDone', '已拉黑') : visitText('unblockDone', '已解除拉黑');
             if (blocked && result.payload.ended === false) {
-                message = visitText('blockEndFailed', '已拉黑，但正在进行的串门没能自动结束，请手动结束。');
+                message = visitText('blockEndFailed', '已拉黑，但正在进行的串门没能自动结束，请手动结束');
             }
             setVisitStatus('memory-visit-status', message, 'success');
+            visitMemoryState.peers.forEach(function (listed) {
+                if (listed.peer_uid === peer.peer_uid) listed.blocked = blocked;
+            });
         } else {
             setVisitStatus('memory-visit-status', visitErrorText(result), 'error');
         }
@@ -738,11 +1201,7 @@
     async function loadVisitHistory(append) {
         const requestId = ++visitMemoryState.historyRequestId;
         const cursor = append ? visitMemoryState.historyCursor : '';
-        if (!append) {
-            visitMemoryState.history = [];
-            visitMemoryState.historyCursor = '';
-            visitMemoryState.reportOpenFor = '';
-        }
+        if (!append) visitMemoryState.reportOpenFor = '';
         visitMemoryState.historyPhase = 'loading';
         visitMemoryState.historyError = '';
         renderVisitHistory();
@@ -757,12 +1216,20 @@
             const items = result.payload.items.filter(function (item) {
                 return item && typeof item === 'object' && typeof item.visit_id === 'string' && item.visit_id;
             });
-            visitMemoryState.history = visitMemoryState.history.concat(items);
+            visitMemoryState.history = append ? visitMemoryState.history.concat(items) : items;
             const next = result.payload.next_cursor;
             visitMemoryState.historyCursor = typeof next === 'string' && next ? next : '';
             visitMemoryState.historyPhase = 'ready';
         } else if (visitResultCode(result) === 'VISIT_LOGIN_REQUIRED') {
+            // 登录没了：手上的是上一个账号的场次，不留。正看着的那一场也是，连同在路上的那一页一起收掉
+            visitMemoryState.history = [];
+            visitMemoryState.historyCursor = '';
             visitMemoryState.historyPhase = 'login';
+            visitMemoryState.reportOpenFor = '';
+            const active = document.activeElement;
+            const reading = Boolean(active && active.closest('[data-sheet-page="session"]'));
+            closeVisitDetails();
+            if (reading && !focusMemorySheet(visitSheet.scroller('sessions'), 'blank-action')) focusVisitToc();
         } else {
             visitMemoryState.historyPhase = 'error';
             visitMemoryState.historyError = visitErrorText(result);
@@ -776,154 +1243,215 @@
         return '';
     }
 
+    function visitHistoryName(item) {
+        const rawName = typeof item.peer_display_name === 'string' ? item.peer_display_name.trim() : '';
+        const shortCode = typeof item.peer_short_code === 'string' ? item.peer_short_code : '';
+        return rawName
+            || (shortCode
+                ? visitText('speakerPeerCat', '对方猫娘') + ' ' + shortCode
+                : visitText('unnamed', '未命名'));
+    }
+
     function renderVisitHistory() {
         const list = document.getElementById('memory-visit-history');
         const empty = document.getElementById('memory-visit-history-empty');
         const more = document.getElementById('memory-visit-history-more');
         if (!list || !empty || !more) return;
-        list.textContent = '';
-        visitMemoryState.history.forEach(function (item) {
-            list.appendChild(renderVisitHistoryRow(item));
-        });
         const phase = visitMemoryState.historyPhase;
-        let emptyText = '';
-        if (phase === 'loading') {
-            emptyText = visitText('loading', '加载中…');
-        } else if (phase === 'login') {
-            emptyText = visitText('historyLoginRequired', '登录社区账号后可以查看每场记录。');
-        } else if (phase === 'error') {
-            emptyText = visitMemoryState.historyError;
-        } else if (phase === 'ready' && !visitMemoryState.history.length) {
-            emptyText = visitText('historyEmpty', '还没有串门记录。');
-        }
-        empty.hidden = !emptyText;
-        empty.textContent = emptyText;
-        empty.classList.toggle('is-error', phase === 'error');
-        more.hidden = !visitMemoryState.historyCursor || phase === 'login';
-        more.disabled = phase === 'loading';
+        const listed = visitMemoryState.history.length > 0;
+        const settled = !listed && (phase === 'ready' || phase === 'login');
+        repaintMemorySheet(list.parentElement, function () {
+            list.textContent = '';
+            // 一个月一段：月份在左边，这个月的场次在右边，一场一行
+            let month = null;
+            let rows = null;
+            visitMemoryState.history.forEach(function (item) {
+                const label = formatMemorySheetTime(item.started_at, { month: 'long' });
+                if (!rows || label !== month) {
+                    month = label;
+                    const block = createVisitElement('li', 'memory-visit-month');
+                    block.appendChild(createVisitElement('h5', '', label));
+                    rows = createVisitElement('ul', 'memory-sheet-list memory-visit-sessions');
+                    block.appendChild(rows);
+                    list.appendChild(block);
+                }
+                rows.appendChild(renderVisitHistoryRow(item));
+            });
+            let blank = null;
+            if (settled) {
+                blank = {
+                    title: phase === 'login'
+                        ? visitText('historyLoginRequired', '登录社区账号，就能看每场记录')
+                        : visitText('historyEmpty', '还没有串门记录'),
+                    note: phase === 'login' ? '' : visitText('historyNote', '只留保留期内的场次'),
+                    action: { label: visitText('refresh', '刷新'), onClick: refreshVisitMemory }
+                };
+            } else if (!listed) {
+                blank = phase === 'error'
+                    ? {
+                        note: visitMemoryState.historyError,
+                        tone: 'error',
+                        action: { label: translate('common.retry', '重试'), onClick: function () { loadVisitHistory(false); } }
+                    }
+                    : { note: visitText('loading', '加载中…') };
+            }
+            fillMemorySheetBlank(empty, blank);
+            more.hidden = !visitMemoryState.historyCursor || phase === 'login' || !listed;
+            more.disabled = phase === 'loading';
+        });
+        visitMemoryState.entering = false;
+        document.getElementById('memory-visit-history-title').closest('.memory-sheet-head').classList.toggle('is-blank', settled);
+        setVisitNote('memory-visit-history-note', listed ? phase : '', visitMemoryState.historyError,
+            visitText('historyNote', '只留保留期内的场次'));
+        setElementText('memory-visit-history-count',
+            listed ? visitMemoryState.history.length + (visitMemoryState.historyCursor ? '+' : '') : '');
     }
 
     function renderVisitHistoryRow(item) {
         const visitId = item.visit_id;
-        const li = createVisitElement('li', 'memory-visit-item');
-        const row = createVisitElement('div', 'memory-visit-row');
-        const label = createVisitElement('span', 'memory-visit-row-label');
+        const reporting = visitMemoryState.reportOpenFor === visitId && !visitMemoryState.reportStates.get(visitId);
+        const li = createVisitElement('li', 'memory-sheet-item memory-visit-session');
+        li.classList.toggle('is-current', reporting);
         const rawName = typeof item.peer_display_name === 'string' ? item.peer_display_name.trim() : '';
         const shortCode = typeof item.peer_short_code === 'string' ? item.peer_short_code : '';
-        const name = rawName
-            || (shortCode
-                ? visitText('speakerPeerCat', '对方猫娘') + ' ' + shortCode
-                : visitText('unnamed', '未命名'));
-        label.appendChild(createVisitElement('span', 'memory-visit-name', name));
-        const metaParts = [
-            rawName ? shortCode : '',
-            visitRoleLabel(item.role),
-            formatVisitDateTime(item.started_at)
-        ];
-        label.appendChild(createVisitElement('span', 'memory-visit-meta', metaParts.filter(Boolean).join(' · ')));
-        const actions = createVisitElement('span', 'memory-visit-row-actions');
-        const detailsButton = createVisitElement('button', 'memory-visit-link memory-visit-link-quiet',
-            visitText('viewDetails', '查看详情'));
+        const detailsButton = createVisitElement('button', 'memory-visit-session-open');
         detailsButton.type = 'button';
+        detailsButton.dataset.sheetFocus = 'visit:' + visitId;
+        const time = createVisitElement('span', 'memory-visit-time', formatMemorySheetTime(item.started_at, {
+            day: 'numeric', hour: '2-digit', minute: '2-digit', hourCycle: 'h23'
+        }));
+        time.title = formatVisitDateTime(item.started_at);
+        detailsButton.appendChild(time);
+        // 没有名字的和「串过门的人」里一样写：「对方猫娘」后面跟短码，短码不跟着名字一起被省略
+        const name = rawName || (shortCode ? visitText('speakerPeerCat', '对方猫娘') : visitText('unnamed', '未命名'));
+        detailsButton.appendChild(createVisitNameBlock(name, shortCode, detailsButton));
+        detailsButton.appendChild(createVisitElement('span', 'memory-visit-role', visitRoleLabel(item.role)));
+        detailsButton.appendChild(memorySheetIcon('next'));
         detailsButton.addEventListener('click', function () {
             openVisitDetails(visitId);
         });
+        li.appendChild(detailsButton);
+        li.appendChild(renderVisitReportButton(visitId, 'visit:' + visitId + ':report'));
+        // 看着这一场的对话时，表单画在那一页上，这里不再画一份
+        if (!visitMemoryState.details) appendVisitReport(li, visitId);
+        return li;
+    }
+
+    // ── 举报 ──
+
+    // 行尾的「举报」平时不露（样式表管，指到那一行或键盘走到才出）；举报过的一直写着结果，不能再点
+    function renderVisitReportButton(visitId, focusKey) {
         const reportState = visitMemoryState.reportStates.get(visitId) || '';
         let reportText = visitText('report', '举报');
         if (reportState === 'queued') reportText = visitText('reportQueuedButton', '已排队');
         if (reportState === 'sent') reportText = visitText('reportSentButton', '已举报');
-        const reportButton = createVisitElement('button', 'memory-visit-link memory-visit-link-quiet', reportText);
+        const reportButton = createVisitElement('button', 'memory-visit-flag');
         reportButton.type = 'button';
+        reportButton.dataset.sheetFocus = focusKey;
+        reportButton.appendChild(memorySheetIcon('flag'));
+        reportButton.appendChild(createVisitElement('span', '', reportText));
         reportButton.disabled = !!reportState;
-        reportButton.setAttribute('aria-expanded', visitMemoryState.reportOpenFor === visitId ? 'true' : 'false');
+        if (!reportState) {
+            reportButton.setAttribute('aria-expanded', visitMemoryState.reportOpenFor === visitId ? 'true' : 'false');
+        }
         reportButton.addEventListener('click', function () {
             visitMemoryState.reportOpenFor = visitMemoryState.reportOpenFor === visitId ? '' : visitId;
-            renderVisitHistory();
+            visitMemoryState.entering = true;
+            renderVisitReports();
         });
-        actions.appendChild(detailsButton);
-        actions.appendChild(reportButton);
-        row.appendChild(label);
-        row.appendChild(actions);
-        li.appendChild(row);
+        return reportButton;
+    }
+
+    // 上一次举报的结果，和正填着的表单
+    function appendVisitReport(host, visitId) {
         const message = visitMemoryState.reportMessages.get(visitId);
         if (message) {
-            const status = createVisitElement('p', 'memory-visit-status', message.text);
+            const status = createVisitElement('p', 'memory-sheet-status memory-visit-report-result', message.text);
             status.classList.toggle('is-error', message.tone === 'error');
             status.classList.toggle('is-success', message.tone === 'success');
-            li.appendChild(status);
+            status.setAttribute('role', message.tone === 'error' ? 'alert' : 'status');
+            host.appendChild(status);
         }
-        if (visitMemoryState.reportOpenFor === visitId && !reportState) {
-            li.appendChild(renderVisitReportForm(visitId));
+        if (visitMemoryState.reportOpenFor === visitId && !visitMemoryState.reportStates.get(visitId)) {
+            host.appendChild(renderVisitReportForm(visitId));
         }
-        return li;
+    }
+
+    // 清单和「看一场」里都有举报：两处一起重画
+    function renderVisitReports() {
+        const entering = visitMemoryState.entering;
+        renderVisitHistory();
+        visitMemoryState.entering = entering;
+        renderVisitDetails();
+        visitMemoryState.entering = false;
+        const form = document.querySelector('#memory-visit-panel .memory-visit-report');
+        if (entering && form) form.scrollIntoView({ block: 'nearest' });
+    }
+
+    function closeVisitReport(visitId) {
+        visitMemoryState.reportOpenFor = '';
+        renderVisitReports();
+        focusMemorySheet(document.getElementById('memory-visit-panel'), 'visit:' + visitId + ':report');
     }
 
     function renderVisitReportForm(visitId) {
-        const form = createVisitElement('form', 'memory-visit-report-form');
-        const reasonLabel = createVisitElement('label', 'memory-visit-field');
-        reasonLabel.appendChild(createVisitElement('span', '', visitText('reportReason', '举报原因')));
-        const reason = document.createElement('select');
-        VISIT_REPORT_REASONS.forEach(function (value) {
-            const option = createVisitElement('option', '', visitText('reportReasons.' + value, value));
-            option.value = value;
-            reason.appendChild(option);
-        });
-        reasonLabel.appendChild(reason);
-        const noteLabel = createVisitElement('label', 'memory-visit-field');
-        noteLabel.appendChild(createVisitElement('span', '', visitText('reportNote', '补充说明（可选）')));
-        const note = document.createElement('textarea');
-        note.maxLength = VISIT_REPORT_NOTE_MAX_CHARS;
-        note.rows = 3;
-        noteLabel.appendChild(note);
-        const includeLabel = createVisitElement('label', 'memory-visit-check');
-        const include = document.createElement('input');
-        include.type = 'checkbox';
-        include.checked = true;
-        includeLabel.appendChild(include);
-        includeLabel.appendChild(createVisitElement('span', '',
-            visitText('reportIncludeTranscript', '请服务器参考这一场已保存的双方转录')));
+        const form = createVisitElement('form', 'memory-sheet-open memory-visit-report');
+        form.classList.toggle('is-entering', visitMemoryState.entering);
         const draft = visitMemoryState.reportDrafts.get(visitId);
-        if (draft) {
-            if (VISIT_REPORT_REASONS.indexOf(draft.reason) !== -1) reason.value = draft.reason;
-            note.value = draft.note;
-            include.checked = draft.include_transcript;
-        }
         const saveDraft = function () {
             visitMemoryState.reportDrafts.set(visitId, {
-                reason: reason.value,
+                reason: reason.getValue(),
                 note: note.value,
-                include_transcript: include.checked
+                include_transcript: include.input.checked
             });
         };
-        reason.addEventListener('change', saveDraft);
-        note.addEventListener('input', saveDraft);
-        include.addEventListener('change', saveDraft);
-        const actions = createVisitElement('div', 'memory-visit-confirm-actions');
-        const cancel = createVisitElement('button', 'memory-visit-button', visitText('cancel', '取消'));
-        cancel.type = 'button';
-        cancel.addEventListener('click', function () {
-            visitMemoryState.reportOpenFor = '';
-            visitMemoryState.reportDrafts.delete(visitId);
-            renderVisitHistory();
+        const reasonText = visitText('reportReason', '举报原因');
+        const reason = window.NekoUI.createSelect({
+            options: VISIT_REPORT_REASONS.map(function (value) {
+                return { value: value, label: visitText('reportReasons.' + value, value) };
+            }),
+            value: draft && VISIT_REPORT_REASONS.indexOf(draft.reason) !== -1 ? draft.reason : VISIT_REPORT_REASONS[0],
+            ariaLabel: reasonText,
+            onChange: saveDraft
         });
-        const submit = createVisitElement('button', 'memory-visit-button memory-visit-danger', visitText('reportSubmit', '提交举报'));
+        reason.element.dataset.sheetFocus = 'report-reason';
+        form.appendChild(createVisitElement('span', 'memory-visit-report-label', reasonText));
+        form.appendChild(reason.element);
+        const noteText = visitText('reportNote', '补充说明（可选）');
+        const note = window.NekoUI.createTextArea({
+            rows: 2,
+            maxLength: VISIT_REPORT_NOTE_MAX_CHARS,
+            value: draft ? draft.note : '',
+            ariaLabel: noteText,
+            onInput: saveDraft
+        }).input;
+        note.dataset.sheetFocus = 'report-note';
+        form.appendChild(createVisitElement('span', 'memory-visit-report-label is-top', noteText));
+        form.appendChild(note);
+        const include = window.NekoUI.createCheck({
+            title: visitText('reportIncludeTranscript', '把这一场双方存下的对话交给服务器参考'),
+            checked: draft ? draft.include_transcript : true,
+            onChange: saveDraft
+        });
+        include.input.dataset.sheetFocus = 'report-include';
+        form.appendChild(include.element);
+        const actions = createVisitElement('div', 'memory-sheet-acts');
+        const cancel = memorySheetButton('ghost', visitText('cancel', '取消'), 'report-cancel', function () {
+            visitMemoryState.reportDrafts.delete(visitId);
+            closeVisitReport(visitId);
+        });
+        const submit = memorySheetButton('primary', visitText('reportSubmit', '提交举报'), 'report-submit');
         submit.type = 'submit';
-        submit.disabled = visitMemoryState.reportInFlight.has(visitId);
+        // 正在提交：不用 disabled，焦点还停在这一颗上；再点一下由 submitVisitReport 挡住
+        submit.setAttribute('aria-busy', visitMemoryState.reportInFlight.has(visitId) ? 'true' : 'false');
         actions.appendChild(cancel);
         actions.appendChild(submit);
-        form.appendChild(reasonLabel);
-        form.appendChild(noteLabel);
-        form.appendChild(includeLabel);
         form.appendChild(actions);
         form.addEventListener('submit', function (event) {
             event.preventDefault();
-            submit.disabled = true;
+            submit.setAttribute('aria-busy', 'true');
             saveDraft();
-            submitVisitReport(visitId, {
-                reason: reason.value,
-                note: note.value,
-                include_transcript: include.checked
-            });
+            submitVisitReport(visitId, visitMemoryState.reportDrafts.get(visitId));
         });
         return form;
     }
@@ -947,71 +1475,86 @@
         } finally {
             visitMemoryState.reportInFlight.delete(visitId);
         }
+        // 等结果的时候又点开了别的一场：那一场的表单不动
+        const closeForm = function () {
+            if (visitMemoryState.reportOpenFor === visitId) visitMemoryState.reportOpenFor = '';
+        };
         const code = visitResultCode(result);
         if (result && result.status === 202 && result.payload.queued === true) {
             // 202 {queued:true} 不是错误：举报已进本机待提交队列，后台与下次启动会重试
             visitMemoryState.reportStates.set(visitId, 'queued');
             visitMemoryState.reportMessages.set(visitId, {
-                text: visitText('reportQueued', '举报已记录，网络恢复后自动提交。'),
+                text: visitText('reportQueued', '举报已记录，网络恢复后自动提交'),
                 tone: 'success'
             });
-            visitMemoryState.reportOpenFor = '';
+            closeForm();
             visitMemoryState.reportDrafts.delete(visitId);
         } else if (result && result.status === 200 && result.payload.ok === true) {
             visitMemoryState.reportStates.set(visitId, 'sent');
-            visitMemoryState.reportMessages.set(visitId, { text: visitText('reportSent', '举报已提交。'), tone: 'success' });
-            visitMemoryState.reportOpenFor = '';
+            visitMemoryState.reportMessages.set(visitId, { text: visitText('reportSent', '举报已提交'), tone: 'success' });
+            closeForm();
             visitMemoryState.reportDrafts.delete(visitId);
         } else if (code === 'VISIT_LOGIN_REQUIRED' && result.payload.queued === true) {
             // 举报已进本机队列，只是登录失效传不上去：按已排队显示，原账号登录后由后台接着提交
             visitMemoryState.reportStates.set(visitId, 'queued');
             visitMemoryState.reportMessages.set(visitId, {
-                text: visitText('reportQueuedLogin', '举报已记录；重新登录社区账号后会自动提交。'),
+                text: visitText('reportQueuedLogin', '举报已记录；重新登录社区账号后会自动提交'),
                 tone: 'success'
             });
-            visitMemoryState.reportOpenFor = '';
+            closeForm();
             visitMemoryState.reportDrafts.delete(visitId);
         } else if (code === 'already_queued') {
             visitMemoryState.reportStates.set(visitId, 'queued');
             visitMemoryState.reportMessages.set(visitId, {
-                text: visitText('reportAlreadyQueued', '这一场的举报已经在排队，网络恢复后自动提交。'),
+                text: visitText('reportAlreadyQueued', '这一场的举报已经在排队，网络恢复后自动提交'),
                 tone: 'success'
             });
-            visitMemoryState.reportOpenFor = '';
+            closeForm();
             visitMemoryState.reportDrafts.delete(visitId);
         } else if (code === 'report_persist_failed') {
             visitMemoryState.reportMessages.set(visitId, {
-                text: visitText('reportPersistFailed', '举报没能保存到本机，请重试。'),
+                text: visitText('reportPersistFailed', '举报没能保存到本机，请重试'),
                 tone: 'error'
             });
         } else {
             visitMemoryState.reportMessages.set(visitId, { text: visitErrorText(result), tone: 'error' });
         }
-        renderVisitHistory();
+        const active = document.activeElement;
+        const filling = Boolean(active && active.closest('.memory-visit-report'));
+        renderVisitReports();
+        // 表单收起来了：焦点给这一场的那一行；正看着这一场时给「回到清单」
+        if (filling && !document.querySelector('#memory-visit-panel .memory-visit-report')
+            && !focusMemorySheet(document.getElementById('memory-visit-panel'), 'visit:' + visitId)) {
+            document.getElementById('memory-visit-details-back').focus({ preventScroll: true });
+        }
     }
 
-    // ── 查看详情：点开某一场才调 GET /api/visit/details/{visit_id}，转录按 next_cursor 翻页 ──
+    // ── 看一场的对话：点开某一场才调 GET /api/visit/details/{visit_id}，按 next_cursor 翻页 ──
 
     function openVisitDetails(visitId) {
-        const main = document.getElementById('memory-visit-main');
-        const view = document.getElementById('memory-visit-details');
-        if (!main || !view) return;
-        visitMemoryState.details = { visitId: visitId, cursors: [''], page: 0, nextCursor: '', data: null, phase: 'loading', error: '' };
-        main.hidden = true;
-        view.hidden = false;
-        renderVisitDetails();
+        if (!visitSheet) return;
+        const item = visitMemoryState.history.find(function (listed) { return listed.visit_id === visitId; }) || {};
+        visitMemoryState.details = {
+            visitId: visitId, item: item, cursors: [''], page: 0, nextCursor: '', data: null, phase: 'loading', error: '',
+            usageOpen: false
+        };
+        visitSheet.show('session', 'sessions');
+        visitSheet.scroller('session').scrollTop = 0;
+        renderVisitHistory();
         const back = document.getElementById('memory-visit-details-back');
         if (back) back.focus({ preventScroll: true });
         loadVisitDetailsPage();
     }
 
-    function closeVisitDetails() {
+    // 回到清单：滚到的地方还在，焦点回到刚才点开的那一场
+    function closeVisitDetails(returnFocus) {
+        const details = visitMemoryState.details;
         visitMemoryState.details = null;
         visitMemoryState.detailsRequestId++;
-        const main = document.getElementById('memory-visit-main');
-        const view = document.getElementById('memory-visit-details');
-        if (main) main.hidden = false;
-        if (view) view.hidden = true;
+        if (!details || !visitSheet) return;
+        if (visitSheet.page() === 'session') visitSheet.show('sessions');
+        renderVisitHistory();
+        if (returnFocus) focusMemorySheet(visitSheet.scroller('sessions'), 'visit:' + details.visitId);
     }
 
     async function loadVisitDetailsPage() {
@@ -1042,6 +1585,7 @@
             details.error = visitErrorText(result);
         }
         renderVisitDetails();
+        if (visitSheet && visitSheet.page() === 'session') visitSheet.scroller('session').scrollTop = 0;
     }
 
     function stepVisitDetailsPage(delta) {
@@ -1055,10 +1599,12 @@
             if (details.page <= 0) return;
             details.page -= 1;
         }
-        loadVisitDetailsPage();
+        return loadVisitDetailsPage();
     }
 
-    function visitSpeakerLabel(uploaderRole, from, requesterRole) {
+    // 谁说的。本机这边是哪一位猫娘，接口没有给（场次是按社区账号记的，不分角色），只能写「我方猫娘」；
+    // 对方那边的人写接口给的名字
+    function visitSpeaker(uploaderRole, from, requesterRole, peerName) {
         const otherRole = uploaderRole === 'host' ? 'guest' : 'host';
         let side = '';
         let kind = '';
@@ -1066,111 +1612,164 @@
         if (from === 'own_human') { side = uploaderRole; kind = 'human'; }
         if (from === 'peer_cat') { side = otherRole; kind = 'cat'; }
         if (from === 'peer_human') { side = otherRole; kind = 'human'; }
-        if (!side) return visitText('speakerUnknown', '未知');
+        if (!side) return { label: visitText('speakerUnknown', '未知'), mine: false, cat: false };
         const mine = side === requesterRole;
         if (kind === 'cat') {
-            return mine ? visitText('speakerOwnCat', '我方猫娘') : visitText('speakerPeerCat', '对方猫娘');
+            return { label: mine ? visitText('speakerOwnCat', '我方猫娘') : visitText('speakerPeerCat', '对方猫娘'), mine: mine, cat: true };
         }
-        return mine ? visitText('speakerOwnHuman', '我') : visitText('speakerPeerHuman', '对方');
+        return {
+            label: mine ? visitText('speakerOwnHuman', '我') : peerName || visitText('speakerPeerHuman', '对方'),
+            mine: mine,
+            cat: false
+        };
     }
 
-    function renderVisitTranscriptHalf(half, uploaderRole, requesterRole, versionLabel) {
-        const row = createVisitElement('div', 'memory-visit-line-text');
-        if (versionLabel) row.appendChild(createVisitElement('span', 'memory-visit-line-version', versionLabel));
-        row.appendChild(createVisitElement('span', 'memory-visit-line-speaker',
-            visitSpeakerLabel(uploaderRole, half.from, requesterRole)));
-        row.appendChild(createVisitElement('span', 'memory-visit-line-body', typeof half.text === 'string' ? half.text : ''));
-        if (half.truncated === true) {
-            row.appendChild(createVisitElement('span', 'memory-visit-line-flag', visitText('truncated', '（被截断）')));
-        }
-        return row;
+    function renderVisitTranscriptHalf(half, tag, className) {
+        const body = createVisitElement(tag, className);
+        body.appendChild(createVisitElement('span', 'memory-visit-line-body', typeof half.text === 'string' ? half.text : ''));
+        return body;
     }
 
-    function renderVisitTranscriptLine(line, requesterRole) {
-        const li = createVisitElement('li', 'memory-visit-line');
+    // 一句一行：左边是谁说的，右边是话，猫娘的话用手写体。两边记的不一样、只有一边有记录、被截断，写在话下面
+    function renderVisitTranscriptLine(line, requesterRole, peerName) {
         const peerRole = requesterRole === 'host' ? 'guest' : 'host';
         const mine = line[requesterRole] && typeof line[requesterRole] === 'object' ? line[requesterRole] : null;
         const theirs = line[peerRole] && typeof line[peerRole] === 'object' ? line[peerRole] : null;
-        if (line.status === 'differ' && mine && theirs) {
-            li.classList.add('is-differ');
-            li.appendChild(createVisitElement('span', 'memory-visit-line-flag', visitText('statusDiffer', '双方记录不一致')));
-            li.appendChild(renderVisitTranscriptHalf(mine, requesterRole, requesterRole, visitText('versionMine', '我方记录')));
-            li.appendChild(renderVisitTranscriptHalf(theirs, peerRole, requesterRole, visitText('versionPeer', '对方记录')));
-            return li;
-        }
         const half = mine || theirs;
         if (!half) return null;
-        li.appendChild(renderVisitTranscriptHalf(half, mine ? requesterRole : peerRole, requesterRole, ''));
+        const speaker = visitSpeaker(mine ? requesterRole : peerRole, half.from, requesterRole, peerName);
+        const li = createVisitElement('li', 'memory-visit-line');
+        li.classList.toggle('is-ours', speaker.mine);
+        const who = createVisitElement('span', 'memory-visit-line-speaker', speaker.label);
+        window.NekoUI.attachMarquee(who, li);
+        li.appendChild(who);
+        const said = createVisitElement('div');
+        said.appendChild(renderVisitTranscriptHalf(half, 'p', speaker.cat ? 'nk-voice' : ''));
+        const marks = [];
         if (line.status === 'only_host' || line.status === 'only_guest') {
-            li.appendChild(createVisitElement('span', 'memory-visit-line-flag', line.status === 'only_' + requesterRole
+            marks.push(line.status === 'only_' + requesterRole
                 ? visitText('statusOnlyMine', '仅我方有记录')
-                : visitText('statusOnlyPeer', '仅对方有记录')));
+                : visitText('statusOnlyPeer', '仅对方有记录'));
         }
+        if (half.truncated === true) marks.push(visitText('truncated', '被截断'));
+        if (marks.length) {
+            const mark = createVisitElement('p', 'memory-visit-mark');
+            mark.appendChild(createVisitElement('span', 'memory-visit-line-flag', marks.join(' · ')));
+            said.appendChild(mark);
+        }
+        if (line.status === 'differ' && mine && theirs) {
+            const other = visitSpeaker(peerRole, theirs.from, requesterRole, peerName);
+            const mark = createVisitElement('p', 'memory-visit-mark is-differ');
+            const text = createVisitElement('span');
+            text.appendChild(createVisitElement('b', 'memory-visit-line-flag', visitText('statusDiffer', '双方记录不一致')));
+            // 两边连是谁说的都对不上时，把对方那边记的说话人也写出来
+            text.appendChild(createVisitElement('span', 'memory-visit-line-version',
+                [visitText('versionPeer', '对方那边记的是'), other.label === speaker.label ? '' : other.label].filter(Boolean).join(' · ')));
+            text.appendChild(renderVisitTranscriptHalf(theirs, 'q', ''));
+            if (theirs.truncated === true) {
+                text.appendChild(createVisitElement('span', 'memory-visit-line-version', visitText('truncated', '被截断')));
+            }
+            mark.appendChild(text);
+            said.appendChild(mark);
+        }
+        li.appendChild(said);
         return li;
     }
 
-    function appendVisitSummaryRow(list, term, value) {
-        list.appendChild(createVisitElement('dt', '', term));
-        list.appendChild(createVisitElement('dd', '', value));
+    function renderVisitDetailsHead(details) {
+        const name = visitHistoryName(details.item);
+        const role = details.item.role || (details.data && details.data.requester_role);
+        setElementText('memory-visit-details-title', role === 'guest'
+            ? visitText('sessionVisited', '去{{name}}家做客', { name: name })
+            : visitText('sessionHosted', '{{name}}来做客', { name: name }));
+        const report = document.getElementById('memory-visit-details-report');
+        report.textContent = '';
+        report.appendChild(renderVisitReportButton(details.visitId, 'visit:' + details.visitId + ':report'));
+        const summary = document.getElementById('memory-visit-details-summary');
+        summary.textContent = '';
+        const data = details.data;
+        const started = formatVisitDateTime(data ? data.started_at : details.item.started_at);
+        if (started) summary.appendChild(createVisitElement('span', '', started));
+        if (!data) return;
+        const duration = visitCount(data.duration_s);
+        summary.appendChild(createVisitElement('span', '', visitText('detailsDurationValue', '聊了 {{minutes}} 分 {{seconds}} 秒',
+            { minutes: Math.floor(duration / 60), seconds: duration % 60 })));
+        summary.appendChild(createVisitElement('span', '', visitText('detailsFreeMinutes', '扣掉 {{count}} 分钟免费时长',
+            { count: visitCount(data.free_minutes_deducted) })));
+        const usage = data.usage && typeof data.usage === 'object' ? data.usage : null;
+        if (!usage) {
+            summary.appendChild(createVisitElement('span', '', visitText('detailsUsagePending', '用量等本机记录上传后才看得到')));
+            return;
+        }
+        // 平时只写语音次数；点一下（键盘、触屏也行）换成全的，连文字的读入、写出
+        const brief = visitText('detailsVoice', '语音 {{count}} 次', { count: visitCount(usage.tts_requests) });
+        const voice = createVisitElement('button', 'memory-visit-usage');
+        voice.type = 'button';
+        voice.setAttribute('data-sheet-focus', 'visit:' + details.visitId + ':usage');
+        voice.title = visitText('detailsUsageValue', '文字读入 {{input}}、写出 {{output}}，语音 {{tts}} 次（{{chars}} 字）', {
+            input: visitCount(usage.llm_input_tokens),
+            output: visitCount(usage.llm_output_tokens),
+            tts: visitCount(usage.tts_requests),
+            chars: visitCount(usage.tts_chars)
+        });
+        // 展没展开记在这一场上：举报有了结果会重画这一块，正看着的数不能收回去
+        const write = function () {
+            voice.setAttribute('aria-expanded', details.usageOpen ? 'true' : 'false');
+            voice.textContent = details.usageOpen ? voice.title : brief;
+        };
+        voice.addEventListener('click', function () {
+            details.usageOpen = !details.usageOpen;
+            write();
+        });
+        write();
+        summary.appendChild(voice);
     }
 
     function renderVisitDetails() {
         const details = visitMemoryState.details;
-        const summary = document.getElementById('memory-visit-details-summary');
         const lines = document.getElementById('memory-visit-details-lines');
+        const form = document.getElementById('memory-visit-details-form');
         const prev = document.getElementById('memory-visit-details-prev');
         const next = document.getElementById('memory-visit-details-next');
         const page = document.getElementById('memory-visit-details-page');
-        if (!details || !summary || !lines || !prev || !next || !page) return;
-        summary.textContent = '';
-        lines.textContent = '';
-        if (details.phase === 'loading') {
-            setVisitStatus('memory-visit-details-status', visitText('loading', '加载中…'));
-        } else if (details.phase === 'error') {
-            setVisitStatus('memory-visit-details-status', details.error, 'error');
-        } else {
-            setVisitStatus('memory-visit-details-status', '');
-        }
-        const data = details.data;
-        if (data) {
-            const started = formatVisitDateTime(data.started_at);
-            if (started) appendVisitSummaryRow(summary, visitText('detailsStarted', '开始时间'), started);
-            const duration = visitCount(data.duration_s);
-            appendVisitSummaryRow(summary, visitText('detailsDuration', '时长'),
-                visitText('detailsDurationValue', '{{minutes}} 分 {{seconds}} 秒',
-                    { minutes: Math.floor(duration / 60), seconds: duration % 60 }));
-            appendVisitSummaryRow(summary, visitText('detailsFreeMinutes', '扣减的免费分钟'),
-                String(visitCount(data.free_minutes_deducted)));
-            const usage = data.usage && typeof data.usage === 'object' ? data.usage : null;
-            appendVisitSummaryRow(summary, visitText('detailsUsage', '用量'), usage
-                ? visitText('detailsUsageValue', '输入 {{input}} / 输出 {{output}} tokens，语音 {{tts}} 次（{{chars}} 字）', {
-                    input: visitCount(usage.llm_input_tokens),
-                    output: visitCount(usage.llm_output_tokens),
-                    tts: visitCount(usage.tts_requests),
-                    chars: visitCount(usage.tts_chars)
-                })
-                : visitText('detailsUsagePending', '用量待本机记录上传后可见。'));
-            const requesterRole = data.requester_role === 'guest' ? 'guest' : 'host';
-            let rendered = 0;
-            (Array.isArray(data.lines) ? data.lines : []).forEach(function (line) {
-                if (!line || typeof line !== 'object') return;
-                const li = renderVisitTranscriptLine(line, requesterRole);
-                if (li) {
-                    lines.appendChild(li);
-                    rendered += 1;
-                }
-            });
-            if (!rendered) {
-                lines.appendChild(createVisitElement('li', 'memory-visit-empty', visitText('detailsTranscriptEmpty', '这一页没有转录。')));
+        if (!details || !lines || !form || !prev || !next || !page) return;
+        repaintMemorySheet(document.getElementById('memory-visit-details-title').closest('.memory-sheet-head'), function () {
+            renderVisitDetailsHead(details);
+        });
+        repaintMemorySheet(lines.parentElement, function () {
+            if (details.phase === 'loading') {
+                setVisitStatus('memory-visit-details-status', visitText('loading', '加载中…'));
+            } else if (details.phase === 'error') {
+                setVisitStatus('memory-visit-details-status', details.error, 'error');
+            } else {
+                setVisitStatus('memory-visit-details-status', '');
             }
-        }
-        prev.hidden = details.page <= 0;
-        next.hidden = !details.nextCursor;
-        prev.disabled = details.phase === 'loading';
-        next.disabled = details.phase === 'loading';
-        page.textContent = (details.page > 0 || details.nextCursor)
-            ? visitText('detailsPage', '第 {{page}} 页', { page: details.page + 1 })
-            : '';
+            document.getElementById('memory-visit-details-retry').hidden = details.phase !== 'error';
+            form.textContent = '';
+            appendVisitReport(form, details.visitId);
+            lines.textContent = '';
+            const data = details.data;
+            if (data) {
+                const requesterRole = data.requester_role === 'guest' ? 'guest' : 'host';
+                const peerName = typeof details.item.peer_display_name === 'string' ? details.item.peer_display_name.trim() : '';
+                (Array.isArray(data.lines) ? data.lines : []).forEach(function (line) {
+                    if (!line || typeof line !== 'object') return;
+                    const li = renderVisitTranscriptLine(line, requesterRole, peerName);
+                    if (li) lines.appendChild(li);
+                });
+                if (!lines.childElementCount) {
+                    lines.appendChild(createVisitElement('li', 'memory-sheet-hint',
+                        visitText('detailsTranscriptEmpty', '这一页没有对话')));
+                }
+            }
+            const paged = details.page > 0 || Boolean(details.nextCursor);
+            document.getElementById('memory-visit-details-pager').hidden = !paged;
+            prev.hidden = details.page <= 0;
+            next.hidden = !details.nextCursor;
+            prev.disabled = details.phase === 'loading';
+            next.disabled = details.phase === 'loading';
+            page.textContent = paged ? visitText('detailsPage', '第 {{page}} 页', { page: details.page + 1 }) : '';
+        });
     }
 
     // ── 面板生命周期 ──
@@ -1184,49 +1783,84 @@
         }
     }
 
+    function refreshVisitMemory() {
+        loadVisitPeers();
+        loadVisitHistory(false);
+    }
+
     function openVisitMemoryPanel() {
         closeVisitDetails();
         closeVisitConfirm();
+        visitMemoryState.openPeer = null;
+        if (visitSheet) visitSheet.reset();
+        showVisitDiscardEntry(false);
         setVisitStatus('memory-visit-status', '');
         loadVisitPeers();
         loadVisitHistory(false);
     }
 
     function renderVisitMemoryPanel() {
-        renderVisitPeers();
+        renderVisitConfirmPlaces();
         renderVisitHistory();
-        renderVisitConfirm();
         if (visitMemoryState.details) renderVisitDetails();
     }
 
     function initVisitMemoryPanel() {
+        const panel = document.getElementById('memory-visit-panel');
+        if (!panel || !window.NekoUI) return;
         const bind = function (id, handler) {
             const el = document.getElementById(id);
             if (el) el.addEventListener('click', handler);
         };
-        bind('memory-visit-refresh', function () {
-            loadVisitPeers();
-            loadVisitHistory(false);
+        visitSheet = initMemorySheet('visit', {
+            onToc: function (page) {
+                // 「每场记录」记得自己正看着哪一场：从别的页回来还是那一场，已经在看的时候再点才回到清单
+                if (page === 'sessions' && visitMemoryState.details) {
+                    if (visitSheet.page() === 'session') closeVisitDetails();
+                    else visitSheet.show('session', 'sessions');
+                    return;
+                }
+                visitSheet.show(page);
+            },
+            // 一次只收一层：正等确认的、正填着的举报（写了的字还留着），都没有才轮到关窗
+            onEscape: function () {
+                if (visitMemoryState.pendingAction) {
+                    closeVisitConfirm(true);
+                    return true;
+                }
+                if (visitMemoryState.reportOpenFor && /^sessions?$/.test(visitSheet.page())) {
+                    closeVisitReport(visitMemoryState.reportOpenFor);
+                    return true;
+                }
+                return false;
+            }
+        });
+        panel.querySelectorAll('[data-visit-refresh]').forEach(function (button) {
+            button.addEventListener('click', refreshVisitMemory);
         });
         bind('memory-visit-forget-all', requestVisitForgetAll);
         bind('memory-visit-discard-unreadable', requestVisitDiscardUnreadable);
-        bind('memory-visit-confirm-cancel', closeVisitConfirm);
-        bind('memory-visit-confirm-ok', function () {
-            confirmVisitAction();
-        });
-        bind('memory-visit-history-more', function () {
-            loadVisitHistory(true);
+        bind('memory-visit-history-more', async function () {
+            const before = visitMemoryState.history.length;
+            await loadVisitHistory(true);
+            // 这一颗在加载时不能点，焦点掉了：接到新出来的第一场上
+            const added = visitMemoryState.history[before];
+            if (added && document.activeElement === document.body) focusMemorySheet(panel, 'visit:' + added.visit_id);
         });
         bind('memory-visit-details-back', function () {
-            closeVisitDetails();
-            const panel = document.getElementById('memory-visit-panel');
-            if (panel) panel.focus({ preventScroll: true });
+            closeVisitDetails(true);
         });
+        bind('memory-visit-details-retry', loadVisitDetailsPage);
+        const turnPage = async function (delta) {
+            await stepVisitDetailsPage(delta);
+            // 翻页的两颗在加载时不能点，焦点掉了：落到这一页的开头，接着往下读
+            if (document.activeElement === document.body) visitSheet.scroller('session').focus({ preventScroll: true });
+        };
         bind('memory-visit-details-prev', function () {
-            stepVisitDetailsPage(-1);
+            turnPage(-1);
         });
         bind('memory-visit-details-next', function () {
-            stepVisitDetailsPage(1);
+            turnPage(1);
         });
         syncVisitMemoryTrigger();
     }
@@ -1392,401 +2026,35 @@
         return translate('memory.tutorialReset', 'Tutorial');
     }
 
-    let activeTutorialResetNotice = null;
+    // 正开着的那一张重置结果提示，没有时是 null
+    let openTutorialResetNotice = null;
 
+    // 新手引导重置的结果提示：用全站共用的弹窗（common_dialogs.js 的 showAlert，日夜的样子都归样式库）。
+    // 同一时刻只留一张：后来的把前一张关掉，前一张的 Promise 照样有结果，焦点最后回到最早点的那颗按钮上。
     function showTutorialResetNotice(message, options) {
-        const config = options && typeof options === 'object' ? options : {};
-        const title = config.title || getTutorialResetNoticeTitle();
-        const okText = config.okText || translate('common.ok', 'OK');
-        const variant = config.variant === 'error' ? 'error' : 'success';
-        const focusOrigin = activeTutorialResetNotice
-            ? activeTutorialResetNotice.focusOrigin
-            : document.activeElement;
-        if (activeTutorialResetNotice) {
-            activeTutorialResetNotice.dispose(false);
+        const title = (options && options.title) || getTutorialResetNoticeTitle();
+        const previous = openTutorialResetNotice;
+        const focusOrigin = previous ? previous.focusOrigin : document.activeElement;
+        if (previous) {
+            // 点遮罩就是「不按按钮地关掉」。它自己还要淡出一会儿：先把它从页面上拿掉，两层遮罩不叠着
+            // （共用弹窗收尾时会先看它还在不在页面里，前一张的 Promise 照样给结果）
+            previous.overlay.click();
+            previous.overlay.remove();
+            // 共用弹窗关掉时把焦点还给它打开那一刻焦点所在的地方：先放回最早那颗按钮，不然会还给前一张里已经没了的「确定」
+            if (focusOrigin && focusOrigin.isConnected) focusOrigin.focus({ preventScroll: true });
         }
-
-        return new Promise(function (resolve) {
-            const backdrop = document.createElement('div');
-            backdrop.className = 'tutorial-reset-notice-backdrop';
-
-            const card = document.createElement('div');
-            card.className = 'tutorial-reset-notice-card';
-            card.setAttribute('role', 'dialog');
-            card.setAttribute('aria-modal', 'true');
-            card.setAttribute('aria-labelledby', 'tutorial-reset-notice-title');
-            card.setAttribute('aria-describedby', 'tutorial-reset-notice-message');
-            card.dataset.variant = variant;
-
-            const header = document.createElement('div');
-            header.className = 'tutorial-reset-notice-header';
-
-            const mark = document.createElement('span');
-            mark.className = 'tutorial-reset-notice-mark';
-            mark.setAttribute('aria-hidden', 'true');
-
-            const titleEl = document.createElement('h3');
-            titleEl.className = 'tutorial-reset-notice-title';
-            titleEl.id = 'tutorial-reset-notice-title';
-            titleEl.textContent = title;
-
-            header.appendChild(mark);
-            header.appendChild(titleEl);
-
-            const body = document.createElement('div');
-            body.className = 'tutorial-reset-notice-body';
-
-            const messageEl = document.createElement('p');
-            messageEl.className = 'tutorial-reset-notice-message';
-            messageEl.id = 'tutorial-reset-notice-message';
-            messageEl.textContent = String(message || '');
-            body.appendChild(messageEl);
-
-            const actions = document.createElement('div');
-            actions.className = 'tutorial-reset-notice-actions';
-
-            const okButton = document.createElement('button');
-            okButton.type = 'button';
-            okButton.className = 'tutorial-reset-notice-ok';
-            okButton.textContent = okText;
-            actions.appendChild(okButton);
-
-            card.appendChild(header);
-            card.appendChild(body);
-            card.appendChild(actions);
-            backdrop.appendChild(card);
-
-            let closed = false;
-            let cleaned = false;
-            let settled = false;
-
-            function cleanup(restoreFocus) {
-                if (cleaned) return;
-                cleaned = true;
-                document.removeEventListener('keydown', onKeydown);
-                if (backdrop.parentNode) {
-                    backdrop.parentNode.removeChild(backdrop);
-                }
-                if (activeTutorialResetNotice && activeTutorialResetNotice.backdrop === backdrop) {
-                    activeTutorialResetNotice = null;
-                }
-                if (restoreFocus && focusOrigin && focusOrigin.isConnected
-                    && typeof focusOrigin.focus === 'function') {
-                    focusOrigin.focus();
-                }
-            }
-
-            function settle(result) {
-                if (settled) return;
-                settled = true;
-                resolve(result);
-            }
-
-            function close() {
-                if (closed) return;
-                closed = true;
-                backdrop.classList.add('is-closing');
-                window.setTimeout(function () {
-                    cleanup(true);
-                    settle(true);
-                }, 160);
-            }
-
-            function dispose(result) {
-                if (cleaned) return;
-                closed = true;
-                cleanup(false);
-                settle(result);
-            }
-
-            function onKeydown(event) {
-                if (event.key === 'Tab') {
-                    event.preventDefault();
-                    okButton.focus();
-                    return;
-                }
-                if (event.key === 'Escape' || event.key === 'Enter') {
-                    event.preventDefault();
-                    close();
-                }
-            }
-
-            okButton.addEventListener('click', close);
-            backdrop.addEventListener('click', function (event) {
-                if (event.target === backdrop) {
-                    close();
-                }
-            });
-            document.addEventListener('keydown', onKeydown);
-            document.body.appendChild(backdrop);
-            activeTutorialResetNotice = { backdrop, dispose, focusOrigin };
-            window.setTimeout(function () {
-                okButton.focus();
-            }, 0);
+        const closed = window.showAlert(String(message || ''), title);
+        // 上一句返回时弹窗已经挂进页面，是最后一个
+        const notice = { overlay: document.body.lastElementChild, focusOrigin: focusOrigin };
+        openTutorialResetNotice = notice;
+        return closed.then(function (result) {
+            if (openTutorialResetNotice === notice) openTutorialResetNotice = null;
+            return result;
         });
     }
 
     function isCompactRolePanelMode() {
-        return memoryRoleCompactMediaQuery
-            ? memoryRoleCompactMediaQuery.matches
-            : window.innerWidth <= 839;
-    }
-
-    function getMemoryLayoutMode() {
-        return isCompactRolePanelMode() ? 'compact' : 'wide';
-    }
-
-    function shouldReduceMemoryMotion() {
-        return memoryReducedMotionMediaQuery
-            ? memoryReducedMotionMediaQuery.matches
-            : Boolean(
-                window.matchMedia
-                && window.matchMedia('(prefers-reduced-motion: reduce)').matches
-            );
-    }
-
-    function applyMemoryLayoutMode(mode) {
-        setMemoryRoleHoverPreviewOpen(false);
-        document.body.dataset.memoryLayout = mode;
-        setMemoryRolePanelOpen(false, false);
-    }
-
-    function cancelMemoryResponsiveLayoutSchedule() {
-        memoryResponsiveLayoutToken += 1;
-        if (memoryResponsiveLayoutTimer) {
-            window.clearTimeout(memoryResponsiveLayoutTimer);
-            memoryResponsiveLayoutTimer = 0;
-        }
-        if (memoryResponsiveLayoutFrame) {
-            window.cancelAnimationFrame(memoryResponsiveLayoutFrame);
-            memoryResponsiveLayoutFrame = 0;
-        }
-    }
-
-    function clearMemoryResponsiveLayoutClasses() {
-        document.body.classList.remove(
-            'is-memory-responsive-transitioning',
-            'is-memory-responsive-collapsing',
-            'is-memory-responsive-expanding',
-            'is-memory-responsive-wide-start',
-            'is-memory-manual-sidebar-transitioning',
-            'is-memory-manual-sidebar-collapsing',
-            'is-memory-manual-sidebar-expanding',
-            'is-memory-manual-sidebar-wide-start'
-        );
-    }
-
-    function finishMemoryResponsiveLayoutTransition(mode, token) {
-        if (token !== memoryResponsiveLayoutToken) return;
-        memoryResponsiveLayoutTimer = 0;
-        if (getMemoryLayoutMode() !== mode) {
-            updateMemoryLayoutMode(getMemoryLayoutMode());
-            return;
-        }
-        if (mode === 'compact') {
-            applyMemoryLayoutMode('compact');
-        }
-        clearMemoryResponsiveLayoutClasses();
-    }
-
-    function scheduleMemoryResponsiveLayoutFinish(mode, token) {
-        memoryResponsiveLayoutTimer = window.setTimeout(function () {
-            finishMemoryResponsiveLayoutTransition(mode, token);
-        }, MEMORY_RESPONSIVE_LAYOUT_MS);
-    }
-
-    function runMemoryResponsiveLayoutTransition(mode) {
-        cancelMemoryResponsiveLayoutSchedule();
-        const token = memoryResponsiveLayoutToken;
-        const body = document.body;
-        const currentMode = body.dataset.memoryLayout;
-        const trigger = document.getElementById('memory-role-panel-trigger');
-
-        body.classList.add('is-memory-responsive-transitioning');
-        body.classList.remove(
-            'is-memory-responsive-collapsing',
-            'is-memory-responsive-expanding',
-            'is-memory-responsive-wide-start',
-            'is-memory-manual-sidebar-transitioning',
-            'is-memory-manual-sidebar-collapsing',
-            'is-memory-manual-sidebar-expanding',
-            'is-memory-manual-sidebar-wide-start'
-        );
-        if (trigger) {
-            trigger.setAttribute(
-                'aria-expanded',
-                mode === 'wide' && memoryWideSidebarExpanded ? 'true' : 'false'
-            );
-        }
-
-        if (mode === 'compact') {
-            body.classList.add('is-memory-responsive-collapsing');
-            scheduleMemoryResponsiveLayoutFinish(mode, token);
-            return;
-        }
-
-        if (currentMode === 'compact') {
-            body.classList.add('is-memory-responsive-wide-start');
-            applyMemoryLayoutMode('wide');
-            memoryResponsiveLayoutFrame = window.requestAnimationFrame(function () {
-                memoryResponsiveLayoutFrame = window.requestAnimationFrame(function () {
-                    memoryResponsiveLayoutFrame = 0;
-                    if (token !== memoryResponsiveLayoutToken) return;
-                    body.classList.remove('is-memory-responsive-wide-start');
-                    body.classList.add('is-memory-responsive-expanding');
-                    scheduleMemoryResponsiveLayoutFinish(mode, token);
-                });
-            });
-            return;
-        }
-
-        body.classList.add('is-memory-responsive-expanding');
-        scheduleMemoryResponsiveLayoutFinish(mode, token);
-    }
-
-    function finishMemoryWideSidebarTransition(expanded, token) {
-        if (token !== memoryResponsiveLayoutToken) return;
-        memoryResponsiveLayoutTimer = 0;
-        if (getMemoryLayoutMode() !== 'wide') {
-            updateMemoryLayoutMode(getMemoryLayoutMode());
-            return;
-        }
-        if (memoryWideSidebarExpanded !== expanded) {
-            runMemoryWideSidebarTransition(memoryWideSidebarExpanded);
-            return;
-        }
-        setMemoryRolePanelOpen(false, false);
-        clearMemoryResponsiveLayoutClasses();
-    }
-
-    function scheduleMemoryWideSidebarFinish(expanded, token) {
-        memoryResponsiveLayoutTimer = window.setTimeout(function () {
-            finishMemoryWideSidebarTransition(expanded, token);
-        }, MEMORY_RESPONSIVE_LAYOUT_MS);
-    }
-
-    function runMemoryWideSidebarTransition(expanded) {
-        cancelMemoryResponsiveLayoutSchedule();
-        const token = memoryResponsiveLayoutToken;
-        const body = document.body;
-        const currentState = body.dataset.memorySidebar;
-        const trigger = document.getElementById('memory-role-panel-trigger');
-
-        body.classList.add('is-memory-manual-sidebar-transitioning');
-        body.classList.remove(
-            'is-memory-responsive-transitioning',
-            'is-memory-responsive-collapsing',
-            'is-memory-responsive-expanding',
-            'is-memory-responsive-wide-start',
-            'is-memory-manual-sidebar-collapsing',
-            'is-memory-manual-sidebar-expanding',
-            'is-memory-manual-sidebar-wide-start'
-        );
-        if (trigger) trigger.setAttribute('aria-expanded', expanded ? 'true' : 'false');
-
-        if (!expanded) {
-            body.classList.add('is-memory-manual-sidebar-collapsing');
-            scheduleMemoryWideSidebarFinish(false, token);
-            return;
-        }
-
-        if (currentState === 'collapsed') {
-            body.classList.add('is-memory-manual-sidebar-wide-start');
-            setMemoryRolePanelOpen(false, false);
-            memoryResponsiveLayoutFrame = window.requestAnimationFrame(function () {
-                memoryResponsiveLayoutFrame = window.requestAnimationFrame(function () {
-                    memoryResponsiveLayoutFrame = 0;
-                    if (token !== memoryResponsiveLayoutToken) return;
-                    body.classList.remove('is-memory-manual-sidebar-wide-start');
-                    body.classList.add('is-memory-manual-sidebar-expanding');
-                    scheduleMemoryWideSidebarFinish(true, token);
-                });
-            });
-            return;
-        }
-
-        body.classList.add('is-memory-manual-sidebar-expanding');
-        scheduleMemoryWideSidebarFinish(true, token);
-    }
-
-    function teardownMemoryResponsiveLayoutTransition() {
-        cancelMemoryResponsiveLayoutSchedule();
-        clearMemoryResponsiveLayoutClasses();
-    }
-
-    function updateMemoryLayoutMode(mode) {
-        const responsiveTransitioning = document.body.classList.contains(
-            'is-memory-responsive-transitioning'
-        );
-        if (
-            !responsiveTransitioning
-            && document.body.dataset.memoryLayout === mode
-        ) {
-            return;
-        }
-        // Keep responsive motion in the live DOM so the editor fills the released
-        // column continuously and rapid reversals continue from their current frame.
-        if (shouldReduceMemoryMotion() || !memoryWideSidebarExpanded) {
-            teardownMemoryResponsiveLayoutTransition();
-            applyMemoryLayoutMode(mode);
-            return;
-        }
-        runMemoryResponsiveLayoutTransition(mode);
-    }
-
-    function updateWideMemorySidebarExpanded(expanded) {
-        const nextExpanded = Boolean(expanded);
-        const currentState = document.body.dataset.memorySidebar;
-        const manualTransitioning = document.body.classList.contains(
-            'is-memory-manual-sidebar-transitioning'
-        );
-        if (
-            !manualTransitioning
-            && memoryWideSidebarExpanded === nextExpanded
-            && currentState === (nextExpanded ? 'expanded' : 'collapsed')
-        ) {
-            return;
-        }
-        setMemoryRoleHoverPreviewOpen(false);
-        memoryWideSidebarExpanded = nextExpanded;
-        if (shouldReduceMemoryMotion() || getMemoryLayoutMode() !== 'wide') {
-            teardownMemoryResponsiveLayoutTransition();
-            setMemoryRolePanelOpen(false, false);
-            return;
-        }
-        runMemoryWideSidebarTransition(nextExpanded);
-    }
-
-    function initMemoryLayoutMode() {
-        applyMemoryLayoutMode(getMemoryLayoutMode());
-
-        const handleModeChange = function () {
-            updateMemoryLayoutMode(getMemoryLayoutMode());
-        };
-        if (memoryRoleCompactMediaQuery) {
-            if (typeof memoryRoleCompactMediaQuery.addEventListener === 'function') {
-                memoryRoleCompactMediaQuery.addEventListener('change', handleModeChange);
-            } else if (typeof memoryRoleCompactMediaQuery.addListener === 'function') {
-                memoryRoleCompactMediaQuery.addListener(handleModeChange);
-            }
-        }
-        if (memoryReducedMotionMediaQuery) {
-            const handleReducedMotionChange = function (event) {
-                if (!event.matches) return;
-                teardownMemoryLayoutTransitionAndCommit();
-            };
-            if (typeof memoryReducedMotionMediaQuery.addEventListener === 'function') {
-                memoryReducedMotionMediaQuery.addEventListener('change', handleReducedMotionChange);
-            } else if (typeof memoryReducedMotionMediaQuery.addListener === 'function') {
-                memoryReducedMotionMediaQuery.addListener(handleReducedMotionChange);
-            }
-        }
-    }
-
-    function teardownMemoryLayoutTransitionAndCommit() {
-        setMemoryRoleHoverPreviewOpen(false);
-        teardownMemoryResponsiveLayoutTransition();
-        applyMemoryLayoutMode(getMemoryLayoutMode());
+        return memoryRoleCompactMediaQuery ? memoryRoleCompactMediaQuery.matches : true;
     }
 
     function syncMemoryRoleTriggerLabel() {
@@ -1804,17 +2072,148 @@
         const node = document.getElementById('memory-compact-current-role-name');
         if (node) node.textContent = normalized;
         syncMemoryRoleTriggerLabel();
+        renderMemoryHerFace(normalized);
+    }
+
+    function loadMemoryHerCardFaces() {
+        if (!memoryHerCardFaces) {
+            const request = fetch(MEMORY_HER_CARD_FACES_URL)
+                .then(function (response) {
+                    if (!response.ok) throw new Error('card faces: ' + response.status);
+                    return response.json();
+                })
+                .then(function (data) {
+                    if (!data || !data.success || !Array.isArray(data.names)) throw new Error('card faces: no list');
+                    return new Set(data.names);
+                })
+                .catch(function (error) {
+                    // 名单没取到：不记住这一回，下一次再问。错照样往外抛：没取到不等于「这位没有卡面」，
+                    // 问的人这一回先摆占位，但不要把它当成结果记下来
+                    if (memoryHerCardFaces === request) memoryHerCardFaces = null;
+                    throw error;
+                });
+            memoryHerCardFaces = request;
+        }
+        return memoryHerCardFaces;
+    }
+
+    // 她的图从哪来，能换的一处：给名字，交回一个 Promise，结果是图的地址，没有图是 null。
+    // 名单没取到时这个 Promise 是失败的（不是 null）：只有名单取到了、里面确实没有这一位，才算没有图。
+    // 默认是这位角色的卡面。页头下面那一条里的小圆像问它，印记面板里的大卡面也问它；
+    // 换掉 window.nekoMemoryHer.image 就换了图的来源。
+    function resolveMemoryHerImage(name) {
+        const catName = String(name || '');
+        if (!catName) return Promise.resolve(null);
+        return loadMemoryHerCardFaces().then(function (names) {
+            return names.has(catName)
+                ? '/api/characters/catgirl/' + encodeURIComponent(catName) + '/card-face'
+                : null;
+        });
+    }
+
+    window.nekoMemoryHer = { image: resolveMemoryHerImage };
+
+    function renderMemoryHerFace(name) {
+        const face = document.getElementById('memory-her-face');
+        if (!face) return;
+        // 每换一次图领一个号。后面的每一步（地址问到了、图加载好了、淡入完了）都先看自己还是不是最新的号：
+        // 不是了就什么都不碰。圆里的图只归最新的那一次管，早先那几次留下的回调动不了它。
+        const token = ++memoryHerFaceToken;
+        const isLatest = function () {
+            return token === memoryHerFaceToken;
+        };
+        // 圆里只留这一张（null：一张都不留）
+        const keepOnly = function (keep) {
+            Array.from(face.querySelectorAll('img')).forEach(function (img) {
+                if (img !== keep) img.remove();
+            });
+        };
+        const showEmpty = function () {
+            keepOnly(null);
+            face.dataset.state = 'empty';
+        };
+        Promise.resolve()
+            .then(function () {
+                return name ? window.nekoMemoryHer.image(name) : null;
+            })
+            .catch(function () {
+                return null;
+            })
+            .then(function (url) {
+                if (!isLatest()) return;
+                if (!url) {
+                    showEmpty();
+                    return;
+                }
+                // 要的这一张已经在圆里了（上面可能还盖着一张正在淡入的别人的图）：留它，别的都拿掉，不重新加载
+                const shown = Array.from(face.querySelectorAll('img')).find(function (img) {
+                    return img.dataset.herImage === url;
+                });
+                if (shown) {
+                    keepOnly(shown);
+                    face.dataset.state = 'image';
+                    return;
+                }
+                // 新图到了才换：旧图一直留在下面，中间不露空白
+                const next = new Image();
+                next.alt = '';
+                next.draggable = false;
+                next.dataset.herImage = url;
+                next.addEventListener('load', function () {
+                    if (!isLatest()) return;
+                    const hadImage = Boolean(face.querySelector('img'));
+                    face.appendChild(next);
+                    face.dataset.state = 'image';
+                    const reducedMotion = Boolean(
+                        window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches
+                    );
+                    if (!hadImage || reducedMotion) {
+                        keepOnly(next);
+                        return;
+                    }
+                    // 新图淡入完了，把下面的旧图拿掉。淡入完的事件没来时由定时器兜底：
+                    // 先到的那一个收尾，并把另一个撤掉
+                    let fallback = 0;
+                    const settle = function () {
+                        window.clearTimeout(fallback);
+                        next.removeEventListener('animationend', settle);
+                        if (isLatest()) keepOnly(next);
+                    };
+                    next.addEventListener('animationend', settle);
+                    fallback = window.setTimeout(settle, MEMORY_HER_FACE_SETTLE_AFTER_MS);
+                });
+                next.addEventListener('error', function () {
+                    if (isLatest()) showEmpty();
+                });
+                next.src = String(url);
+            });
     }
 
     function syncMemoryRolePanelPosition() {
+        // 五个浮动面板的顶边：贴着页头下沿
+        const header = document.querySelector('.container-header');
+        if (header) {
+            const floatingTop = Math.ceil(header.getBoundingClientRect().bottom) + MEMORY_FLOATING_PANEL_GAP + 'px';
+            if (memoryFloatingPanelTop !== floatingTop) {
+                memoryFloatingPanelTop = floatingTop;
+                document.body.style.setProperty('--memory-floating-panel-top', floatingTop);
+            }
+        }
+        // 角色浮层：贴着名字按钮的下沿，左边和它对齐
         const panel = document.getElementById('memory-role-panel');
-        const utilityBar = document.querySelector('.memory-utility-bar');
-        if (!utilityBar) return;
-        const nextTop = Math.ceil(utilityBar.getBoundingClientRect().bottom) + 'px';
-        if (memoryRolePanelTop === nextTop) return;
-        memoryRolePanelTop = nextTop;
-        document.body.style.setProperty('--memory-floating-panel-top', nextTop);
-        if (panel) panel.style.setProperty('--memory-role-panel-top', nextTop);
+        const trigger = document.getElementById('memory-role-panel-trigger');
+        if (!panel || !trigger) return;
+        const bounds = trigger.getBoundingClientRect();
+        const nextTop = Math.ceil(bounds.bottom) + MEMORY_ROLE_PANEL_GAP + 'px';
+        const nextLeft = Math.max(MEMORY_ROLE_PANEL_EDGE, Math.floor(bounds.left)) + 'px';
+        if (memoryRolePanelTop !== nextTop) {
+            memoryRolePanelTop = nextTop;
+            panel.style.setProperty('--memory-role-panel-top', nextTop);
+        }
+        if (memoryRolePanelLeft !== nextLeft) {
+            memoryRolePanelLeft = nextLeft;
+            panel.style.setProperty('--memory-role-panel-left', nextLeft);
+        }
     }
 
     function scheduleMemoryRolePanelPositionSync() {
@@ -1826,9 +2225,6 @@
     }
 
     function teardownMemoryRolePanelPositionSync() {
-        clearMemoryRoleHoverCloseTimer();
-        memoryRoleHoverPreviewOpen = false;
-        document.body.classList.remove('is-memory-role-hover-preview-open');
         if (memoryRolePanelPositionFrame) {
             window.cancelAnimationFrame(memoryRolePanelPositionFrame);
             memoryRolePanelPositionFrame = 0;
@@ -1839,105 +2235,70 @@
         }
     }
 
-    function canOpenMemoryRoleHoverPreview() {
-        return getMemoryLayoutMode() === 'wide'
-            && !memoryWideSidebarExpanded
-            && document.body.dataset.memorySidebar === 'collapsed'
-            && !document.body.classList.contains('is-memory-manual-sidebar-transitioning')
-            && !activeMemoryAuxiliaryPanel;
+    // 浮在页面上的东西出现和收起：五个浮动面板和它们的遮罩、更改存储位置、角色列表、「记忆管理」菜单，
+    // 还有印记脚本管的边窗和来由抽屉，都走下面两个函数。出现是样式库的 .nk-surface-enter，收起是 NekoUI.playLeave。
+    // hidden 在点下去的那一刻就改好：测试、页面引导、别的脚本都靠它判断开没开。淡出的那一小会儿靠
+    // memory_browser_panels.css 里 [hidden].nk-surface-leave 那一条还画着，点不到，也聚焦不进去。
+    const memorySurfaceLeaves = new WeakMap();
+
+    function showMemorySurface(element) {
+        if (!element) return;
+        const leaving = memorySurfaceLeaves.get(element);
+        if (!element.hidden && !leaving) return;
+        if (leaving) leaving.cancel();
+        memorySurfaceLeaves.delete(element);
+        // 收到一半又打开：直接站住，不从头再进一次场
+        element.classList.toggle('nk-surface-enter', !leaving);
+        element.inert = false;
+        element.hidden = false;
     }
 
-    function clearMemoryRoleHoverCloseTimer() {
-        if (!memoryRoleHoverCloseTimer) return;
-        window.clearTimeout(memoryRoleHoverCloseTimer);
-        memoryRoleHoverCloseTimer = 0;
-    }
-
-    function setMemoryRoleHoverPreviewOpen(open) {
-        clearMemoryRoleHoverCloseTimer();
-        const nextOpen = Boolean(open && canOpenMemoryRoleHoverPreview());
-        memoryRoleHoverPreviewOpen = nextOpen;
-        document.body.classList.toggle('is-memory-role-hover-preview-open', nextOpen);
-    }
-
-    function scheduleMemoryRoleHoverPreviewClose() {
-        if (
-            !memoryRoleHoverPreviewOpen
-            || memoryRoleHoverCloseTimer
-            || document.body.classList.contains('is-memory-switch-confirming')
-        ) return;
-        memoryRoleHoverCloseTimer = window.setTimeout(function () {
-            memoryRoleHoverCloseTimer = 0;
-            if (document.body.classList.contains('is-memory-switch-confirming')) return;
-            setMemoryRoleHoverPreviewOpen(false);
-        }, MEMORY_ROLE_HOVER_CLOSE_MS);
-    }
-
-    function isMemoryRoleHoverPreviewSurface(target, hoverTarget, leftColumn, trigger) {
-        if (!target) return false;
-        return hoverTarget.contains(target)
-            || leftColumn.contains(target)
-            || trigger.contains(target);
-    }
-
-    function isMemoryRoleHoverPreviewCloseTarget(target, editor) {
-        return Boolean(target && editor && editor.contains(target));
-    }
-
-    function isMemoryRoleHoverEdgeEvent(event, hoverTarget) {
-        if (!event || !hoverTarget) return false;
-        const clientX = Number(event.clientX);
-        const clientY = Number(event.clientY);
-        if (!Number.isFinite(clientX) || !Number.isFinite(clientY)) return false;
-        const bounds = hoverTarget.getBoundingClientRect();
-        return clientX <= bounds.right
-            && clientY >= bounds.top
-            && clientY <= bounds.bottom;
-    }
-
-    function didMemoryRolePointerCrossHoverEdge(event, hoverTarget) {
-        if (!event || !hoverTarget || !canOpenMemoryRoleHoverPreview()) return false;
-        const clientX = Number(event.clientX);
-        const clientY = Number(event.clientY);
-        const movementX = Number(event.movementX);
-        if (
-            !Number.isFinite(clientX)
-            || !Number.isFinite(clientY)
-            || !Number.isFinite(movementX)
-            || movementX <= 0
-        ) {
-            return false;
+    // atOnce：不淡出，当场让开（同一个位置上马上要换上另一张面板）
+    function hideMemorySurface(element, atOnce) {
+        if (!element) return;
+        const ui = window.NekoUI;
+        if (atOnce || !ui || typeof ui.playLeave !== 'function') {
+            const leaving = memorySurfaceLeaves.get(element);
+            if (leaving) leaving.cancel();
+            memorySurfaceLeaves.delete(element);
+            element.inert = false;
+            element.hidden = true;
+            return;
         }
-        const bounds = hoverTarget.getBoundingClientRect();
-        return clientX > bounds.right
-            && clientX - movementX <= bounds.right
-            && clientY >= bounds.top
-            && clientY <= bounds.bottom;
+        if (element.hidden) return;
+        element.style.setProperty('--memory-surface-display', window.getComputedStyle(element).display);
+        element.hidden = true;
+        element.inert = true;
+        let gone = false;
+        const leaving = ui.playLeave(element, function () {
+            gone = true;
+            memorySurfaceLeaves.delete(element);
+            element.classList.remove('nk-surface-leave');
+            element.inert = false;
+        });
+        // 减少动效时上一句当场就收完了
+        if (!gone) memorySurfaceLeaves.set(element, leaving);
     }
+
+    window.nekoMemorySurface = { show: showMemorySurface, hide: hideMemorySurface };
 
     function setMemoryRolePanelOpen(open, restoreFocus) {
         const trigger = document.getElementById('memory-role-panel-trigger');
         const panel = document.getElementById('memory-role-panel');
         if (!trigger || !panel) return;
 
-        const compact = isCompactRolePanelMode();
-        if (!compact) {
-            panel.hidden = !memoryWideSidebarExpanded;
-            panel.classList.remove('is-open');
-            trigger.setAttribute('aria-expanded', memoryWideSidebarExpanded ? 'true' : 'false');
-            document.body.dataset.memorySidebar = memoryWideSidebarExpanded
-                ? 'expanded'
-                : 'collapsed';
-            document.body.classList.remove('memory-role-panel-open');
-            return;
-        }
         syncMemoryRolePanelPosition();
-        const shouldOpen = Boolean(open && compact);
-        panel.hidden = !shouldOpen;
+        const shouldOpen = Boolean(open && isCompactRolePanelMode());
+        // 收起以前键盘的焦点还在列表里（用键盘选了一位，选完列表收起）：列表一藏焦点就没处落了，交回名字那颗按钮。
+        // 焦点不在列表里的收起不动焦点：页面刚打开时的自动选中、导入以后的后台选中、点了别处。
+        const active = document.activeElement;
+        const keyboardFocusInside = !shouldOpen && !!active && panel.contains(active) && active.matches(':focus-visible');
+        if (shouldOpen) showMemorySurface(panel);
+        else hideMemorySurface(panel);
         panel.classList.toggle('is-open', shouldOpen);
         trigger.setAttribute('aria-expanded', shouldOpen ? 'true' : 'false');
         document.body.classList.toggle('memory-role-panel-open', shouldOpen);
-        if (!shouldOpen && restoreFocus && compact) {
+        if (!shouldOpen && (restoreFocus || keyboardFocusInside)) {
             trigger.focus();
         }
     }
@@ -1945,92 +2306,30 @@
     function initMemoryRolePanel() {
         const trigger = document.getElementById('memory-role-panel-trigger');
         const panel = document.getElementById('memory-role-panel');
-        const utilityBar = document.querySelector('.memory-utility-bar');
-        const hoverTarget = document.getElementById('memory-role-hover-target');
-        const leftColumn = document.querySelector('.left-column');
-        const editor = document.querySelector('.editor');
         if (!trigger || !panel || memoryRolePanelInitialized) return;
         memoryRolePanelInitialized = true;
 
+        document.body.dataset.memoryLayout = 'compact';
         setMemoryRolePanelOpen(false, false);
         window.addEventListener('resize', scheduleMemoryRolePanelPositionSync);
         window.addEventListener('localechange', scheduleMemoryRolePanelPositionSync);
-        if (utilityBar && window.ResizeObserver) {
+        if (window.ResizeObserver) {
             memoryRolePanelResizeObserver = new ResizeObserver(
                 scheduleMemoryRolePanelPositionSync
             );
-            memoryRolePanelResizeObserver.observe(utilityBar);
-        }
-        if (hoverTarget && leftColumn) {
-            const handleHoverPreviewLeave = function (event) {
-                if (!memoryRoleHoverPreviewOpen) return;
-                if (!event.relatedTarget) {
-                    clearMemoryRoleHoverCloseTimer();
-                    return;
-                }
-                if (isMemoryRoleHoverPreviewSurface(event.relatedTarget, hoverTarget, leftColumn, trigger)) {
-                    clearMemoryRoleHoverCloseTimer();
-                    return;
-                }
-                if (!isMemoryRoleHoverPreviewCloseTarget(event.relatedTarget, editor)) {
-                    clearMemoryRoleHoverCloseTimer();
-                    return;
-                }
-                scheduleMemoryRoleHoverPreviewClose();
-            };
-            hoverTarget.addEventListener('mouseenter', function () {
-                setMemoryRoleHoverPreviewOpen(true);
+            // 页头变高、页头下面那一条变了样（窗口变窄折成两行、换语言、名字变长），两处顶边都要重量
+            [
+                document.querySelector('.container-header'),
+                document.getElementById('memory-bar'),
+            ].forEach(function (node) {
+                if (node) memoryRolePanelResizeObserver.observe(node);
             });
-            const openHoverPreviewFromWindowEdge = function (event) {
-                if (isMemoryRoleHoverEdgeEvent(event, hoverTarget)) {
-                    setMemoryRoleHoverPreviewOpen(true);
-                }
-            };
-            document.addEventListener('mouseenter', openHoverPreviewFromWindowEdge);
-            document.addEventListener('mouseleave', function (event) {
-                if (!event.relatedTarget) openHoverPreviewFromWindowEdge(event);
-            });
-            document.addEventListener('mousemove', function (event) {
-                if (didMemoryRolePointerCrossHoverEdge(event, hoverTarget)) {
-                    setMemoryRoleHoverPreviewOpen(true);
-                }
-            });
-            hoverTarget.addEventListener('mouseleave', handleHoverPreviewLeave);
-            leftColumn.addEventListener('mouseenter', function () {
-                if (memoryRoleHoverPreviewOpen) clearMemoryRoleHoverCloseTimer();
-            });
-            leftColumn.addEventListener('mouseleave', handleHoverPreviewLeave);
-            document.addEventListener('mouseover', function (event) {
-                if (!memoryRoleHoverPreviewOpen) return;
-                if (isMemoryRoleHoverPreviewSurface(event.target, hoverTarget, leftColumn, trigger)) {
-                    clearMemoryRoleHoverCloseTimer();
-                    return;
-                }
-                if (!isMemoryRoleHoverPreviewCloseTarget(event.target, editor)) {
-                    clearMemoryRoleHoverCloseTimer();
-                    return;
-                }
-                scheduleMemoryRoleHoverPreviewClose();
-            }, true);
         }
         trigger.addEventListener('click', function () {
-            if (isCompactRolePanelMode()) {
-                setMemoryRolePanelOpen(trigger.getAttribute('aria-expanded') !== 'true', false);
-                return;
-            }
-            updateWideMemorySidebarExpanded(!memoryWideSidebarExpanded);
+            setMemoryRolePanelOpen(trigger.getAttribute('aria-expanded') !== 'true', false);
         });
         document.addEventListener('keydown', function (event) {
-            if (event.key === 'Escape' && memoryRoleHoverPreviewOpen) {
-                event.preventDefault();
-                setMemoryRoleHoverPreviewOpen(false);
-                return;
-            }
-            if (
-                isCompactRolePanelMode()
-                && event.key === 'Escape'
-                && trigger.getAttribute('aria-expanded') === 'true'
-            ) {
+            if (event.key === 'Escape' && trigger.getAttribute('aria-expanded') === 'true') {
                 event.preventDefault();
                 setMemoryRolePanelOpen(false, true);
             }
@@ -2038,8 +2337,6 @@
         document.addEventListener('click', function (event) {
             const unsavedSwitchDialog = document.getElementById('memory-unsaved-switch-dialog');
             if (
-                isCompactRolePanelMode()
-                &&
                 trigger.getAttribute('aria-expanded') === 'true'
                 && !document.body.classList.contains('is-memory-switch-confirming')
                 && !document.body.classList.contains('page-tutorial-running')
@@ -2050,7 +2347,98 @@
                 setMemoryRolePanelOpen(false, false);
             }
         });
+        syncMemoryRoleTriggerLabel();
+        // 名字只占一行：这一条放不下时截断，指针移到这颗按钮上（或键盘聚焦）时滚动着露出后半截
+        if (window.NekoUI && typeof window.NekoUI.attachMarquee === 'function') {
+            window.NekoUI.attachMarquee(document.getElementById('memory-compact-current-role-name'), trigger);
+        }
+        window.setTimeout(function () {
+            const face = document.getElementById('memory-her-face');
+            if (face && face.dataset.state === 'pending') renderMemoryHerFace(currentCatName);
+        }, MEMORY_HER_FACE_EMPTY_AFTER_MS);
+    }
 
+    // 「记忆管理」：页头下面那一条右端的按钮，点了在它下方弹出一张小菜单。
+    // 菜单里的四行就是原来的入口按钮，各自的脚本照旧管它们点了做什么；最下面的 #memory-manage-extra 是留给
+    // 当前页签的空位（页签的脚本往里放自己的按钮，离开时拿走）。这里只管菜单的开合和焦点。
+    function initMemoryManageMenu() {
+        const trigger = document.getElementById('memory-manage-trigger');
+        const menu = document.getElementById('memory-manage-menu');
+        const sidePanel = document.getElementById('memory-side-panel');
+        if (!trigger || !menu) return;
+
+        const isOpen = function () {
+            return !menu.hidden;
+        };
+        // 菜单最高到窗口下沿，底下留的空和它离按钮的那一点空一样多：还剩多高告诉样式表，
+        // 窗口矮得放不下时菜单在自己里面滚，最后一行也够得着
+        const fitToWindow = function () {
+            if (!isOpen()) return;
+            const gap = menu.offsetTop - trigger.offsetHeight;
+            const top = menu.offsetParent.getBoundingClientRect().top + menu.offsetTop;
+            const room = Math.max(0, Math.floor(window.innerHeight - top - gap));
+            menu.style.setProperty('--memory-manage-menu-room', room + 'px');
+        };
+        const setOpen = function (open, restoreFocus) {
+            if (open) showMemorySurface(menu);
+            else hideMemorySurface(menu);
+            trigger.setAttribute('aria-expanded', open ? 'true' : 'false');
+            fitToWindow();
+            if (!open && restoreFocus) trigger.focus({ preventScroll: true });
+        };
+        // 焦点没落在一个看得见的控件上：掉到了页面上（原来聚焦的那一行被重画掉了），或者还留在收起来的菜单里
+        const focusIsAdrift = function () {
+            const active = document.activeElement;
+            return !active || active === document.body || menu.contains(active);
+        };
+
+        trigger.addEventListener('click', function () {
+            setOpen(!isOpen(), false);
+        });
+        window.addEventListener('resize', fitToWindow);
+        // 行自己的点击处理先跑完（它们直接挂在按钮上），这里再把菜单收起来
+        menu.addEventListener('click', function (event) {
+            const item = event.target.closest('button');
+            if (!item || item.disabled) return;
+            setOpen(false, false);
+            if (sidePanel && item.getAttribute('aria-controls') === sidePanel.id && !sidePanel.hidden) {
+                // 边窗（记忆保险箱、角色初始设定）打开以后把焦点放进去，Escape 能照旧收起它
+                sidePanel.focus({ preventScroll: true });
+            } else if (focusIsAdrift()) {
+                // 这一行自己没把焦点带到别处（打开浮动面板的那几行会带进面板里）：交回「记忆管理」
+                trigger.focus({ preventScroll: true });
+            }
+        });
+        document.addEventListener('click', function (event) {
+            if (isOpen() && !menu.contains(event.target) && !trigger.contains(event.target)) setOpen(false, false);
+        });
+        // 抢在别的 Escape 处理前面：菜单开着时先收菜单，一次只关一层
+        document.addEventListener('keydown', function (event) {
+            if (event.key !== 'Escape' || !isOpen()) return;
+            event.preventDefault();
+            event.stopPropagation();
+            setOpen(false, true);
+        }, true);
+        menu.addEventListener('focusout', function (event) {
+            const next = event.relatedTarget;
+            if (isOpen() && next && !menu.contains(next) && !trigger.contains(next)) setOpen(false, false);
+        });
+
+        // 边窗收起来以后，原来的入口按钮在收着的菜单里聚不了焦：焦点交给「记忆管理」
+        if (sidePanel && window.MutationObserver) {
+            let sideWasOpen = !sidePanel.hidden;
+            new MutationObserver(function () {
+                if (!sidePanel.hidden) {
+                    sideWasOpen = true;
+                    return;
+                }
+                if (!sideWasOpen) return;
+                sideWasOpen = false;
+                if (focusIsAdrift() || sidePanel.contains(document.activeElement)) {
+                    trigger.focus({ preventScroll: true });
+                }
+            }).observe(sidePanel, { attributes: true, attributeFilter: ['hidden'] });
+        }
     }
 
     function getMemoryAuxiliaryPanel(name) {
@@ -2289,19 +2677,44 @@
         select.value = target;
         select.disabled = repetitionInsightsBusy || memoryStorageLimited
             || !!window._memoryImportInProgress || !entries.length;
+        syncRepetitionInsightsSelects();
+    }
+
+    // 读值、改值、能不能点都还认藏着的原生下拉；界面上的是样式库的下拉，在那里选了就改原生的值、发 change
+    function wearRepetitionInsightsSelect(host) {
+        const native = document.getElementById(host.dataset.insightsSelect);
+        const worn = window.NekoUI.createSelect({
+            options: [],
+            value: native.value,
+            ariaLabelKey: REPETITION_INSIGHTS_SELECT_LABELS[native.id],
+            onChange: function (value) {
+                native.value = value;
+                native.dispatchEvent(new Event('change', { bubbles: true }));
+            }
+        });
+        const help = REPETITION_INSIGHTS_SELECT_HELP[native.id];
+        if (help) worn.element.setAttribute('aria-describedby', help);
+        host.appendChild(worn.element);
+        repetitionInsightsSelects.set(native, { worn: worn, signature: '' });
+    }
+
+    // 原生的变了（选项、文字、值、能不能点），抄给界面上的那一个
+    function syncRepetitionInsightsSelects() {
+        repetitionInsightsSelects.forEach(function (entry, native) {
+            const options = Array.from(native.options).map(function (option) {
+                return { value: option.value, label: option.textContent };
+            });
+            const signature = JSON.stringify(options);
+            if (signature !== entry.signature) {
+                entry.signature = signature;
+                entry.worn.setOptions(options);
+            }
+            if (entry.worn.getValue() !== native.value) entry.worn.setValue(native.value);
+            entry.worn.setDisabled(native.disabled);
+        });
     }
 
     function syncRepetitionInsightsControls() {
-        const character = document.getElementById('memory-insights-character');
-        if (character) {
-            const target = repetitionInsightsTarget();
-            character.textContent = target || translate(
-                'memory.repetitionInsightsNoCharacter',
-                'No character selected'
-            );
-            character.title = target;
-        }
-        syncRepetitionInsightsCharacterSelect();
         loadRepetitionInsightCharacters();
         const analyze = document.getElementById('memory-insights-analyze');
         const clear = document.getElementById('memory-insights-clear');
@@ -2321,9 +2734,24 @@
         // run while an import is replacing the very files they touch.
         const ready = !memoryStorageLimited && !window._memoryImportInProgress
             && !!repetitionInsightsTarget();
-        if (analyze) analyze.disabled = repetitionInsightsBusy || !ready;
+        const asked = Boolean(repetitionInsightsReport);
+        if (analyze) {
+            // 检查过一次就不再是这一屏最要紧的那一颗：换成次按钮「重新检查」
+            const label = analyze.querySelector('span');
+            const key = asked ? 'memory.repetitionInsightsAnalyzeAgain' : 'memory.repetitionInsightsAnalyze';
+            label.setAttribute('data-i18n', key);
+            label.textContent = translate(key, asked ? 'Check again' : 'Check');
+            analyze.classList.toggle('nk-btn--primary', !asked);
+            analyze.classList.toggle('nk-btn--secondary', asked);
+            analyze.classList.toggle('nk-btn--sm', asked);
+            analyze.setAttribute('aria-busy', repetitionInsightsBusy ? 'true' : 'false');
+            analyze.disabled = repetitionInsightsBusy || !ready;
+        }
         if (clear) clear.disabled = repetitionInsightsBusy || !repetitionInsightsReport;
         if (exportButton) exportButton.disabled = repetitionInsightsBusy || !repetitionInsightsReport;
+        [clear, exportButton].forEach(function (button) {
+            if (button) button.hidden = !asked;
+        });
         if (resetEffects) {
             resetEffects.disabled = repetitionInsightsBusy || !ready;
         }
@@ -2338,6 +2766,13 @@
             // everything around it is disabled.
             if (control) control.disabled = repetitionInsightsBusy || !ready;
         });
+        // 没挑过语言、也还没有结果时跟着界面语言。首次打开时 localechange 可能比监听挂上得早，这里再对一次
+        const language = document.getElementById('memory-insights-language');
+        if (language && !repetitionInsightsLanguageTouched && !asked && !repetitionInsightsBusy) {
+            language.value = repetitionInsightLanguageFromLocale();
+        }
+        syncRepetitionInsightsCharacterSelect();
+        renderRepetitionInsightsInvite();
         notifyHabitualPhrasePanel(false);
     }
 
@@ -2355,15 +2790,26 @@
     }
 
     function setRepetitionInsightsBusy(busy) {
+        const panel = document.getElementById('memory-insights-panel');
+        const active = document.activeElement;
+        if (busy && !repetitionInsightsBusy && panel && active !== panel && panel.contains(active)) {
+            repetitionInsightsHeldFocus = active;
+        }
         repetitionInsightsBusy = !!busy;
         syncRepetitionInsightsControls();
+        const held = repetitionInsightsHeldFocus;
+        if (!held) return;
+        if (busy) {
+            // 停着焦点的那一样禁用了：先挪到面板自己身上，Esc 和 Tab 还归这个窗
+            if (held.disabled) panel.focus({ preventScroll: true });
+            return;
+        }
+        repetitionInsightsHeldFocus = null;
+        if (document.activeElement === panel && !held.disabled) held.focus({ preventScroll: true });
     }
 
     function appendRepetitionInsightsEmptyState(container, key, fallback) {
-        const empty = document.createElement('p');
-        empty.className = 'memory-insights-description';
-        empty.textContent = translate(key, fallback);
-        container.appendChild(empty);
+        container.appendChild(memorySheetElement('p', 'memory-sheet-hint', translate(key, fallback)));
     }
 
     function exportableRepetitionInsightCandidates() {
@@ -2403,17 +2849,13 @@
 
     function appendRepetitionEffectMetric(container, value, key, fallback, options) {
         const settings = options || {};
-        const metric = document.createElement('div');
-        metric.className = 'memory-insights-effect-metric';
+        const metric = memorySheetElement('div', 'memory-insights-effect-metric');
         if (settings.highlight) metric.classList.add('is-highlight');
         if (settings.warning) metric.classList.add('is-warning');
-        const number = document.createElement('strong');
-        number.textContent = settings.displayValue === undefined
+        metric.appendChild(memorySheetElement('dt', '', translate(key, fallback, settings.translationOptions || {})));
+        metric.appendChild(memorySheetElement('dd', '', settings.displayValue === undefined
             ? String(Number(value || 0))
-            : String(settings.displayValue);
-        const label = document.createElement('span');
-        label.textContent = translate(key, fallback, settings.translationOptions || {});
-        metric.append(number, label);
+            : settings.displayValue));
         container.appendChild(metric);
         return metric;
     }
@@ -2430,8 +2872,7 @@
         // backend answers with the day-scoped aggregate, which must not be
         // labelled "the latest N replies".
         const messageScoped = effects.scope_type === 'assistant_messages';
-        const title = document.createElement('h4');
-        title.className = 'memory-insights-section-title';
+        const title = memorySheetElement('h5', 'memory-insights-section-title');
         if (messageScoped) {
             const scopeLimit = Number(
                 effects.assistant_message_limit
@@ -2485,8 +2926,7 @@
             ? null
             : Math.round(reductionRatio * 100);
         const repetitionIncreased = reductionRatio !== null && reductionRatio < 0;
-        const summary = document.createElement('div');
-        summary.className = 'memory-insights-effect-summary';
+        const summary = memorySheetElement('dl', 'memory-insights-effect-summary');
         appendRepetitionEffectMetric(
             summary,
             reportSummary.candidate_count,
@@ -2527,9 +2967,32 @@
     }
 
     function renderRepetitionInsightsResults() {
+        const report = document.getElementById('memory-insights-report');
+        if (!report) return;
+        // 检查之前是她的一句话，检查之后换成结果
+        const asked = Boolean(repetitionInsightsReport);
+        report.hidden = !asked;
+        document.getElementById('memory-insights-language-help').hidden = asked;
+        renderRepetitionInsightsInvite();
+        setElementText('memory-insights-count', asked ? exportableRepetitionInsightCandidates().length || '' : '');
+        repaintMemorySheet(report.parentElement, renderRepetitionInsightsReport);
+    }
+
+    // 检查之前她说的那一句。打开窗、换角色、换语言都会走到这里：人和话都没变就不重画，小圆像不闪
+    function renderRepetitionInsightsInvite() {
+        const invite = document.getElementById('memory-insights-invite');
+        if (!invite) return;
+        const name = repetitionInsightsTarget();
+        const say = translate('memory.repetitionInsightsInvite', 'Press "Check" and see which lines I repeat too much');
+        const signature = repetitionInsightsReport ? '' : JSON.stringify([name, say]);
+        if (invite.dataset.said === signature) return;
+        invite.dataset.said = signature;
+        fillMemorySheetBlank(invite, signature ? { name: name, say: say } : null);
+    }
+
+    function renderRepetitionInsightsReport() {
         const results = document.getElementById('memory-insights-results');
         const visibleCount = document.getElementById('memory-insights-visible-count');
-        if (!results) return;
         results.textContent = '';
         if (visibleCount) visibleCount.textContent = '';
         renderRepetitionInsightsEffectiveness();
@@ -2545,13 +3008,11 @@
             return;
         }
         if (summary.content_truncated === true) {
-            const clipped = document.createElement('p');
-            clipped.className = 'memory-insights-scope-note';
-            clipped.textContent = translate(
+            appendRepetitionInsightsEmptyState(
+                results,
                 'memory.repetitionInsightsReplyClipped',
                 'One reply was too long to analyze in full; only its beginning was checked.'
             );
-            results.appendChild(clipped);
         }
         if (summary.messages_truncated === true) {
             // The local budget narrowed the window instead of failing; say so,
@@ -2561,17 +3022,14 @@
             // message that is itself over budget, which can be an interior
             // one, so four replies can analyze source lines [1, 3, 4]. The
             // count is honest; the ordering claim was not.
-            const trimmed = document.createElement('p');
-            trimmed.className = 'memory-insights-scope-note';
-            trimmed.textContent = translate(
+            results.appendChild(memorySheetElement('p', 'memory-sheet-hint', translate(
                 'memory.repetitionInsightsScopeTrimmed',
                 'These replies were long, so only {{analyzed}} of {{total}} fit the local analysis budget.',
                 {
                     analyzed: Number(summary.analyzed_message_count || 0),
                     total: Number(summary.assistant_message_count || 0)
                 }
-            );
-            results.appendChild(trimmed);
+            )));
         }
 
         // After the truncation note, so a narrowed window explains itself
@@ -2620,112 +3078,60 @@
             return;
         }
 
-        visibleCandidates.forEach(function (candidate) {
-            const card = document.createElement('article');
-            card.className = 'memory-insights-card';
-            const phrase = document.createElement('h4');
-            const phraseText = String(candidate.phrase || '');
-            phrase.textContent = phraseText;
+        const list = memorySheetElement('ul', 'memory-sheet-list memory-insights-found');
+        visibleCandidates.forEach(function (candidate, index) {
+            list.appendChild(renderRepetitionInsightRow(candidate, index));
+        });
+        results.appendChild(list);
+    }
 
-            const header = document.createElement('div');
-            header.className = 'memory-insights-card-header';
-            const badges = document.createElement('div');
-            badges.className = 'memory-insights-card-badges';
-
-            const meta = document.createElement('div');
-            meta.className = 'memory-insights-card-meta';
-            const occurrences = document.createElement('span');
-            occurrences.className = 'memory-insights-card-meta-item is-occurrences';
-            occurrences.textContent = translate(
-                'memory.repetitionInsightsOccurrences',
-                '{{count}} occurrences',
-                { count: Number(candidate.occurrence_count || 0) }
+    // 一条一行：说法（她的字体）、有没有规则管着、出现了多少、以前处理过几次、行尾的「隐藏」
+    function renderRepetitionInsightRow(candidate, index) {
+        const row = memorySheetElement('li', 'memory-sheet-item memory-insights-item');
+        const phrase = memorySheetElement('span', 'memory-sheet-phrase nk-voice', candidate.phrase || '');
+        window.NekoUI.attachMarquee(phrase, row);
+        row.appendChild(phrase);
+        const coveredBy = Array.isArray(candidate.covered_by_rule_ids)
+            ? candidate.covered_by_rule_ids.filter(Boolean)
+            : [];
+        const rules = memorySheetElement('span', 'memory-sheet-meta memory-insights-rules', coveredBy.length
+            ? translate('memory.repetitionInsightsFilterCovered', 'Covered')
+            : '');
+        if (coveredBy.length) {
+            rules.title = translate(
+                'memory.repetitionInsightsCoveredBy',
+                'Covered by rules: {{rules}}',
+                { rules: coveredBy.join(', ') }
             );
-            const messages = document.createElement('span');
-            messages.className = 'memory-insights-card-meta-item is-messages';
-            messages.textContent = translate(
-                'memory.repetitionInsightsMessages',
-                '{{count}} messages',
-                { count: Number(candidate.message_count || 0) }
-            );
-            const associations = repetitionInsightAssociations(candidate);
-            header.append(phrase, badges);
-            meta.append(occurrences, messages);
-
-            const coveredBy = Array.isArray(candidate.covered_by_rule_ids)
-                ? candidate.covered_by_rule_ids.filter(Boolean)
-                : [];
-            const rules = document.createElement('div');
-            rules.className = 'memory-insights-card-rules';
-            if (coveredBy.length) {
-                rules.textContent = translate(
-                    'memory.repetitionInsightsCoveredBy',
-                    'Covered by rules: {{rules}}',
-                    { rules: coveredBy.join(', ') }
-                );
-            }
-
-            let effectSummary = null;
-            if (associations.length) {
-                const totals = associations.reduce(function (accumulator, association) {
-                    accumulator.detected += Number(association.detected_count || 0);
-                    accumulator.regenerated += Number(association.regen_triggered_count || 0);
-                    accumulator.passed += Number(association.regen_guard_passed_count || 0);
-                    accumulator.blocked += Number(association.blocked_count || 0);
-                    return accumulator;
-                }, { detected: 0, regenerated: 0, passed: 0, blocked: 0 });
-                effectSummary = document.createElement('div');
-                effectSummary.className = 'memory-insights-card-effect';
-                const detectedMarker = '__NEKO_DETECTED__';
-                const passedMarker = '__NEKO_PASSED__';
-                const localizedEffect = translate(
-                    'memory.repetitionInsightsResidualEffect',
-                    'Past handling: detected {{detected}} · rewrites passed {{passed}}',
-                    Object.assign({}, totals, {
-                        detected: detectedMarker,
-                        passed: passedMarker
-                    })
-                );
-                localizedEffect.split(/(__NEKO_DETECTED__|__NEKO_PASSED__)/).forEach(function (part) {
-                    if (!part) return;
-                    if (part === detectedMarker || part === passedMarker) {
-                        const value = document.createElement('strong');
-                        value.className = part === detectedMarker
-                            ? 'memory-insights-card-effect-value is-detected'
-                            : 'memory-insights-card-effect-value is-passed';
-                        value.textContent = String(
-                            part === detectedMarker ? totals.detected : totals.passed
-                        );
-                        effectSummary.appendChild(value);
-                        return;
-                    }
-                    effectSummary.appendChild(document.createTextNode(part));
-                });
-            }
-
-            const ignore = document.createElement('button');
-            ignore.type = 'button';
-            ignore.className = 'memory-insights-card-ignore';
-            ignore.textContent = translate(
-                'memory.repetitionInsightsIgnore',
-                'Hide from this result'
-            );
-            ignore.addEventListener('click', function () {
+        }
+        row.appendChild(rules);
+        row.appendChild(memorySheetElement('span', 'memory-sheet-meta', [
+            translate('memory.repetitionInsightsOccurrences', '{{count}} occurrences',
+                { count: Number(candidate.occurrence_count || 0) }),
+            translate('memory.repetitionInsightsMessages', '{{count}} messages',
+                { count: Number(candidate.message_count || 0) })
+        ].join(' · ')));
+        const associations = repetitionInsightAssociations(candidate);
+        const handled = associations.reduce(function (sum, association) {
+            sum.detected += Number(association.detected_count || 0);
+            sum.passed += Number(association.regen_guard_passed_count || 0);
+            return sum;
+        }, { detected: 0, passed: 0 });
+        row.appendChild(memorySheetElement('span', 'memory-sheet-meta memory-insights-handled', associations.length
+            ? translate('memory.repetitionInsightsResidualEffect', 'Past handling: detected {{detected}} · rewrites passed {{passed}}', handled)
+            : ''));
+        const ignore = memorySheetButton(
+            'secondary',
+            translate('memory.repetitionInsightsIgnore', 'Hide from this result'),
+            'found:' + index,
+            function () {
                 repetitionInsightsIgnored.add(repetitionInsightCandidateKey(candidate));
                 renderRepetitionInsightsResults();
-            });
-            badges.appendChild(ignore);
-            const footer = document.createElement('div');
-            footer.className = 'memory-insights-card-footer';
-            footer.hidden = coveredBy.length === 0;
-            footer.appendChild(rules);
-
-            card.appendChild(header);
-            card.appendChild(meta);
-            if (effectSummary) card.appendChild(effectSummary);
-            card.appendChild(footer);
-            results.appendChild(card);
-        });
+            }
+        );
+        ignore.classList.add('memory-insights-ignore');
+        row.appendChild(ignore);
+        return row;
     }
 
     function resetRepetitionInsightsState() {
@@ -2876,11 +3282,18 @@
         // still be moving the very directory this would clear.
         if (memoryStorageLimited) return;
         if (!repetitionInsightsTarget() || repetitionInsightsBusy) return;
-        if (!window.confirm(translate(
-            'memory.repetitionInsightsResetConfirm',
-            'Clear this character\'s local anti-repeat effect statistics? Saved chat history and repetition candidates will not be deleted.'
-        ))) return;
         const targetCharacter = repetitionInsightsTarget();
+        const confirmed = await window.showConfirm(
+            translate(
+                'memory.repetitionInsightsResetConfirm',
+                'This character\'s anti-repeat statistics will be cleared. Saved replies and the expressions found this time are not deleted.'
+            ),
+            translate('memory.repetitionInsightsResetAsk', 'Clear the anti-repeat statistics?'),
+            { okText: translate('memory.repetitionInsightsResetEffects', 'Clear statistics'), danger: true }
+        );
+        // 问的这一会儿里角色、存储位置都可能变了：点头的是当时的那一位，变了就不清
+        if (!confirmed || memoryStorageLimited || window._memoryImportInProgress || repetitionInsightsBusy
+            || repetitionInsightsTarget() !== targetCharacter) return;
         const requestId = ++repetitionInsightsRequestId;
         setRepetitionInsightsBusy(true);
         try {
@@ -2948,7 +3361,8 @@
         }, {});
     }
 
-    function exportRepetitionInsights() {
+    async function exportRepetitionInsights() {
+        const report = repetitionInsightsReport;
         const candidates = exportableRepetitionInsightCandidates();
         if (!repetitionInsightsReport || !candidates.length) {
             setRepetitionInsightsStatus(
@@ -2957,10 +3371,16 @@
             );
             return;
         }
-        if (!window.confirm(translate(
-            'memory.repetitionInsightsExportWarning',
-            'This optional feedback file may contain private wording. Exporting it will not change future replies. Review it before sharing.'
-        ))) return;
+        const confirmed = await window.showConfirm(
+            translate(
+                'memory.repetitionInsightsExportWarning',
+                'This optional feedback file may contain private wording. Exporting it will not change future replies. Review it before sharing.'
+            ),
+            translate('memory.repetitionInsightsExportAsk', 'Export these results?'),
+            { okText: translate('memory.repetitionInsightsExport', 'Export') }
+        );
+        // 问的这一会儿里结果换了（换了角色、重新检查过）：点头的不是这一份，不导出
+        if (!confirmed || repetitionInsightsReport !== report) return;
 
         const summary = Object.assign({}, repetitionInsightsReport.summary || {}, {
             exported_candidate_count: candidates.length
@@ -2999,6 +3419,10 @@
     }
 
     function initRepetitionInsights() {
+        const panel = document.getElementById('memory-insights-panel');
+        if (!panel || !window.NekoUI) return;
+        initMemorySheet('insights');
+        panel.querySelectorAll('[data-insights-select]').forEach(wearRepetitionInsightsSelect);
         const character = document.getElementById('memory-insights-character-select');
         const language = document.getElementById('memory-insights-language');
         const limit = document.getElementById('memory-insights-limit');
@@ -3057,13 +3481,18 @@
         analyze.addEventListener('click', function () {
             analyzeRepetitionInsights();
         });
-        clear.addEventListener('click', resetRepetitionInsightsState);
+        clear.addEventListener('click', function () {
+            resetRepetitionInsightsState();
+            // 这一颗跟着结果一起收走了：焦点给「检查」
+            analyze.focus({ preventScroll: true });
+        });
         exportButton.addEventListener('click', exportRepetitionInsights);
         resetEffects.addEventListener('click', resetRepetitionEffectRecords);
         query.addEventListener('input', renderRepetitionInsightsResults);
         coverage.addEventListener('change', renderRepetitionInsightsResults);
         effectFilter.addEventListener('change', renderRepetitionInsightsResults);
         syncRepetitionInsightsControls();
+        renderRepetitionInsightsResults();
     }
 
     function getMemoryAuxiliaryTrigger(name) {
@@ -3086,6 +3515,11 @@
 
     function restoreMemoryAuxiliaryPanelFocus(element, showFocusRing) {
         if (!element || !document.contains(element) || element.disabled) return;
+        // 串门记忆、导入记忆的入口在「记忆管理」菜单里，菜单收起来以后它们聚不了焦：交给菜单的按钮
+        const manageMenu = element.closest('#memory-manage-menu');
+        if (manageMenu && manageMenu.hidden) {
+            element = document.getElementById('memory-manage-trigger') || element;
+        }
         element.classList.toggle('is-pointer-focus-restored', !showFocusRing);
         element.focus({ preventScroll: true });
         if (showFocusRing) return;
@@ -3108,11 +3542,10 @@
         MEMORY_AUXILIARY_PANEL_NAMES.forEach(function (name) {
             const panel = getMemoryAuxiliaryPanel(name);
             const trigger = getMemoryAuxiliaryTrigger(name);
-            if (panel) panel.hidden = true;
+            hideMemorySurface(panel);
             if (trigger) trigger.setAttribute('aria-expanded', 'false');
         });
-        const backdrop = document.getElementById('memory-aux-panel-backdrop');
-        if (backdrop) backdrop.hidden = true;
+        hideMemorySurface(document.getElementById('memory-aux-panel-backdrop'));
         document.body.classList.remove('memory-aux-panel-open');
 
         if (restoreFocus && opener && document.contains(opener) && !opener.disabled) {
@@ -3129,17 +3562,16 @@
         if (!panel || !trigger || trigger.disabled) return;
         if (activeMemoryAuxiliaryPanel === 'import' && window._memoryImportInProgress && name !== 'import') return;
 
-        setMemoryRoleHoverPreviewOpen(false);
         MEMORY_AUXILIARY_PANEL_NAMES.forEach(function (panelName) {
             const candidate = getMemoryAuxiliaryPanel(panelName);
             const candidateTrigger = getMemoryAuxiliaryTrigger(panelName);
-            if (candidate) candidate.hidden = panelName !== name;
+            if (panelName === name) showMemorySurface(candidate);
+            else hideMemorySurface(candidate, true);
             if (candidateTrigger) {
                 candidateTrigger.setAttribute('aria-expanded', panelName === name ? 'true' : 'false');
             }
         });
-        const backdrop = document.getElementById('memory-aux-panel-backdrop');
-        if (backdrop) backdrop.hidden = false;
+        showMemorySurface(document.getElementById('memory-aux-panel-backdrop'));
         setMemoryRolePanelOpen(false, false);
         activeMemoryAuxiliaryPanel = name;
         memoryAuxiliaryPanelOpener = opener || trigger;
@@ -3149,6 +3581,7 @@
             notifyHabitualPhrasePanel(true);
         }
         if (name === 'visit') openVisitMemoryPanel();
+        if (name === 'guide') refreshTutorialPersonaName();
         panel.focus({ preventScroll: true });
     }
 
@@ -3201,12 +3634,22 @@
 
         document.addEventListener('keydown', function (event) {
             if (event.key !== 'Tab' && event.key !== 'Escape') return;
-            const storageDialog = document.querySelector('#storage-location-overlay:not([hidden])')
-                || document.querySelector('#storage-location-modal:not([hidden])');
+            // 共用弹窗（确认、结果提示）盖在最上面，这两个键归它自己管，不落到下面的面板上
+            if (document.querySelector('.modal-overlay')) return;
+            const maintenance = document.querySelector('#storage-location-overlay:not([hidden])');
+            const storageModal = document.querySelector('#storage-location-modal:not([hidden])');
+            const storageDialog = maintenance || storageModal;
             // 「为什么这么记」的抽屉盖在最上面，Escape 由它自己处理，一次只关一层。
             const lineageDrawer = document.querySelector('#memory-lineage-drawer:not([hidden])');
             if (event.key === 'Escape' && lineageDrawer && !storageDialog) return;
             if (!storageDialog && !lineageDrawer && !activeMemoryAuxiliaryPanel) return;
+            if (event.key === 'Escape' && storageModal && !maintenance) {
+                // 输入法正在组字时的 Escape 是放弃这几个字，不是关弹窗
+                if (event.isComposing) return;
+                event.preventDefault();
+                requestCloseStorageLocationManager();
+                return;
+            }
             if (event.key === 'Escape' && !storageDialog) {
                 event.preventDefault();
                 closeMemoryAuxiliaryPanel(true, true);
@@ -3280,7 +3723,15 @@
         if (input) {
             input.value = normalized;
         }
+        syncStorageTargetLandsHint();
         return normalized;
+    }
+
+    // 「会放在里面的 N.E.K.O 文件夹」：框里的路径已经写到这一层了就不再说（位置留着，版面不跳）
+    function syncStorageTargetLandsHint() {
+        const input = document.getElementById('storage-target-root-input');
+        const hint = document.getElementById('storage-target-root-lands');
+        if (input && hint) hint.classList.toggle('is-settled', pathEndsWithAppFolder(input.value));
     }
 
     function getStorageDirectoryPickerStartPath() {
@@ -3406,52 +3857,34 @@
         resultEl.classList.toggle('is-success', type === 'success');
     }
 
+    function setStorageRestartRequested(requested) {
+        storageRestartRequested = requested;
+        const cancelBtn = document.getElementById('storage-location-cancel-btn');
+        if (cancelBtn) cancelBtn.disabled = requested;
+    }
+
     function renderStorageRestartButton() {
         const restartBtn = document.getElementById('storage-location-restart-btn');
         if (!restartBtn) return;
         const input = document.getElementById('storage-target-root-input');
         const restartAccepted = !!(input && input.disabled);
         restartBtn.hidden = restartAccepted;
-        restartBtn.disabled = storagePreflightBusy || restartAccepted;
+        // 重启已经请求了就没有可取消的：两颗一起收起，这一栏整条不见
+        const cancelBtn = document.getElementById('storage-location-cancel-btn');
+        if (cancelBtn) cancelBtn.hidden = restartAccepted;
+        restartBtn.disabled = storagePreflightBusy || storageRestartInFlight || restartAccepted;
+        // 请求还在路上时也不让选地方：选了用不上，还会把「还没有回应」那一句冲掉
+        const pickBtn = document.getElementById('storage-location-pick-btn');
+        if (pickBtn) pickBtn.disabled = storagePreflightBusy || storageRestartInFlight;
     }
 
-    let selectedTutorialDay = 0;
-    let selectedTutorialHomeAll = false;
-
-    const TUTORIAL_CASCADER_PAGE_LABELS = {
-        all: '全部页面',
-        home: '主页',
-        model_manager: '模型设置',
-        parameter_editor: '捏脸系统',
-        emotion_manager: '情感管理',
-        chara_manager: '角色管理',
-        settings: 'API设置',
-        voice_clone: '语音克隆',
-        memory_browser: '记忆浏览',
-        current_personality: '当前角色性格'
-    };
-
-    function getTutorialPageLabel(pageKey) {
-        const option = document.querySelector('#tutorial-reset-select option[value="' + pageKey + '"]');
-        return option ? String(option.textContent || '').trim() : (TUTORIAL_CASCADER_PAGE_LABELS[pageKey] || pageKey);
+    function sayStorageRestartSlow() {
+        setStoragePreflightResult(translate('memory.storageRestartSlow',
+            '重启请求还没有回应，可以先关掉这个弹窗，请求通过后会照常重启'), '');
     }
 
     function getTutorialDayLabel(day) {
-        const fallback = '第 ' + day + ' 天';
-        if (!window.t || typeof window.t !== 'function') {
-            return fallback;
-        }
-        const translated = window.t('memory.tutorialHomeDayLabel', { day: day });
-        return translated && translated !== 'memory.tutorialHomeDayLabel' ? translated : fallback;
-    }
-
-    function getTutorialHomeAllResetLabel() {
-        const fallback = '全部重置';
-        if (!window.t || typeof window.t !== 'function') {
-            return fallback;
-        }
-        const translated = window.t('memory.tutorialHomeAllReset', fallback);
-        return translated && translated !== 'memory.tutorialHomeAllReset' ? translated : fallback;
+        return translate('memory.tutorialHomeDayLabel', '第 {{day}} 天', { day: day });
     }
 
     function getTutorialHomeAllResetSuccessMessage() {
@@ -3463,95 +3896,91 @@
         return translated && translated !== 'memory.tutorialHomeAllResetSuccess' ? translated : fallback;
     }
 
-    function refreshTutorialCascaderDayLabels() {
-        const tutorialCascader = document.getElementById('tutorial-reset-cascader');
-        if (!tutorialCascader) return;
-        tutorialCascader.querySelectorAll('.tutorial-cascader-option[data-tutorial-home-all]').forEach(function (option) {
-            option.textContent = getTutorialHomeAllResetLabel();
+    // 七颗数字前后的那两个字，取自同一句「第 N 天」：数字前面的和后面的，哪边没有就空着（英文是「Day 1」，后面没有）
+    function syncTutorialDayLabels() {
+        const panel = document.getElementById('memory-guide-panel');
+        if (!panel) return;
+        panel.querySelectorAll('[data-tutorial-day]').forEach(function (button) {
+            button.setAttribute('aria-label', getTutorialDayLabel(Number(button.dataset.tutorialDay)));
         });
-        tutorialCascader.querySelectorAll('.tutorial-cascader-option[data-tutorial-day]').forEach(function (option) {
-            const day = Number(option.dataset.tutorialDay || 0);
-            if (day > 0) {
-                option.textContent = getTutorialDayLabel(day);
-            }
+        const around = getTutorialDayLabel('#').split('#');
+        panel.querySelector('[data-tutorial-day-before]').textContent = (around[0] || '').trim();
+        panel.querySelector('[data-tutorial-day-after]').textContent = (around[1] || '').trim();
+    }
+
+    // 「重新选」改的是应用里当前那位角色，不一定是这一页正看着的那位：标题写谁，每次打开面板时现问一次。
+    let tutorialPersonaName = '';
+    let tutorialPersonaRequestId = 0;
+    function renderTutorialPersonaTitle() {
+        setElementText('memory-guide-persona-title', tutorialPersonaName
+            ? translate('memory.guidePersonaTitle', '{{name}}的性格', { name: tutorialPersonaName })
+            : translate('memory.tutorialPageCurrentPersonality', '当前角色性格'));
+    }
+
+    async function refreshTutorialPersonaName() {
+        const requestId = ++tutorialPersonaRequestId;
+        let name = '';
+        try {
+            const answer = await (await fetch('/api/characters/current_catgirl')).json();
+            name = String((answer && answer.current_catgirl) || '');
+        } catch (error) {
+            console.warn('[MemoryBrowser] Failed to resolve the current character:', error);
+        }
+        if (requestId !== tutorialPersonaRequestId) return;
+        tutorialPersonaName = name;
+        renderTutorialPersonaTitle();
+    }
+
+    function setTutorialDaysOpen(open) {
+        const toggle = document.getElementById('memory-guide-week-toggle');
+        const days = document.getElementById('memory-guide-days');
+        if (!toggle || !days) return;
+        toggle.setAttribute('aria-expanded', open ? 'true' : 'false');
+        days.inert = !open;
+    }
+
+    // 「新手引导」面板：一页一行。data-tutorial-reset 写着重看的是哪一种：all 全部、home-all 七天从头、home-day 其中一天、
+    // click 点击引导、current_personality 重新选性格，别的是各页自己的引导（值就是那一页的名字）。
+    function initTutorialGuide() {
+        const panel = document.getElementById('memory-guide-panel');
+        if (!panel) return;
+        syncTutorialDayLabels();
+        renderTutorialPersonaTitle();
+        const weekToggle = document.getElementById('memory-guide-week-toggle');
+        weekToggle?.addEventListener('click', function () {
+            setTutorialDaysOpen(weekToggle.getAttribute('aria-expanded') !== 'true');
+        });
+        panel.addEventListener('click', function (event) {
+            const button = event.target.closest('[data-tutorial-reset]');
+            if (!button) return;
+            runTutorialReset(button);
         });
     }
 
-    function resolveSelectedTutorialReset() {
-        const tutorialSelect = document.getElementById('tutorial-reset-select');
-        const pageKey = tutorialSelect ? String(tutorialSelect.value || '') : '';
-        if (pageKey !== 'home') {
-            return { type: pageKey ? 'page' : '', pageKey: pageKey };
-        }
-        if (selectedTutorialHomeAll) {
-            return {
-                type: 'home-all',
-                pageKey: 'home'
-            };
-        }
-        return {
-            type: selectedTutorialDay ? 'home-day' : '',
-            pageKey: 'home',
-            day: selectedTutorialDay
-        };
-    }
-
-    function setTutorialCascaderOpen(open) {
-        const tutorialCascader = document.getElementById('tutorial-reset-cascader');
-        const popup = tutorialCascader && tutorialCascader.querySelector(':scope > .tutorial-cascader-popup');
-        const trigger = tutorialCascader && tutorialCascader.querySelector(':scope > .tutorial-cascader-trigger');
-        if (popup) {
-            popup.hidden = !open;
-        }
-        if (trigger) {
-            trigger.setAttribute('aria-expanded', open ? 'true' : 'false');
-            trigger.classList.toggle('is-open', !!open);
-        }
-    }
-
-    function syncTutorialResetCascader() {
-        const tutorialSelect = document.getElementById('tutorial-reset-select');
-        const tutorialResetBtn = document.getElementById('tutorial-reset-btn');
-        const tutorialCascader = document.getElementById('tutorial-reset-cascader');
-        const dayColumn = tutorialCascader && tutorialCascader.querySelector('.tutorial-cascader-day-column');
-        const valueEl = tutorialCascader && tutorialCascader.querySelector('.tutorial-reset-value');
-        if (!tutorialSelect || !tutorialResetBtn || !tutorialCascader) return;
-
-        const pageKey = String(tutorialSelect.value || '');
-        if (pageKey !== 'home') {
-            selectedTutorialDay = 0;
-            selectedTutorialHomeAll = false;
-        }
-        if (dayColumn) {
-            dayColumn.hidden = pageKey !== 'home';
-        }
-        tutorialCascader.querySelectorAll('.tutorial-cascader-option[data-tutorial-page]').forEach(function (option) {
-            option.classList.toggle('is-selected', option.dataset.tutorialPage === pageKey);
-        });
-        tutorialCascader.querySelectorAll('.tutorial-cascader-option[data-tutorial-day]').forEach(function (option) {
-            option.classList.toggle('is-selected', Number(option.dataset.tutorialDay) === selectedTutorialDay);
-        });
-        tutorialCascader.querySelectorAll('.tutorial-cascader-option[data-tutorial-home-all]').forEach(function (option) {
-            option.classList.toggle('is-selected', selectedTutorialHomeAll);
-        });
-        if (valueEl) {
-            if (!pageKey) {
-                valueEl.textContent = getTutorialPageLabel('');
-            } else if (pageKey === 'home' && selectedTutorialHomeAll) {
-                valueEl.textContent = getTutorialPageLabel('home') + ' / ' + getTutorialHomeAllResetLabel();
-            } else if (pageKey === 'home' && selectedTutorialDay) {
-                valueEl.textContent = getTutorialPageLabel('home') + ' / ' + getTutorialDayLabel(selectedTutorialDay);
+    // 一次只走一件，走完以前再点不算数。不把按钮禁用：禁用会让焦点掉回页面上，结果提示关掉以后就回不到这一行了。
+    let tutorialResetRunning = false;
+    async function runTutorialReset(button) {
+        if (tutorialResetRunning) return;
+        tutorialResetRunning = true;
+        button.setAttribute('aria-busy', 'true');
+        const kind = button.dataset.tutorialReset;
+        try {
+            if (kind === 'click') {
+                await replayClickGuide();
+            } else if (kind === 'home-day') {
+                await resetTutorial({ type: 'home-day', pageKey: 'home', day: Number(button.dataset.tutorialDay) });
+            } else if (kind === 'home-all') {
+                await resetTutorial({ type: 'home-all', pageKey: 'home' });
             } else {
-                valueEl.textContent = getTutorialPageLabel(pageKey);
+                await resetTutorial({ type: 'page', pageKey: kind });
             }
+        } finally {
+            tutorialResetRunning = false;
+            button.removeAttribute('aria-busy');
         }
-
-        const selection = resolveSelectedTutorialReset();
-        tutorialResetBtn.disabled = selection.type !== 'page' && selection.type !== 'home-day' && selection.type !== 'home-all';
     }
 
-    async function performSelectedTutorialReset() {
-        const selection = resolveSelectedTutorialReset();
+    async function performTutorialReset(selection) {
         async function syncSevenDayChoice() {
             try {
                 await window.NekoClickGuideState.refresh();
@@ -3608,45 +4037,58 @@
         }
     }
 
+    // 以前「重新激活教程」是一颗按钮加二选一的弹窗，现在面板里各是各的一行。
+    // 弹窗这条路还留着（window.resetClickGuide），两边选定以后做的是同一件事：commitTutorialReactivation。
     async function resetClickGuide() {
-        const button = document.getElementById('click-guide-reset-btn');
-        if (button) button.disabled = true;
         try {
-            const choice = await window.NekoTutorialReactivation.open(async choice => {
-                if (choice === 'seven-day') {
-                    const reset = window.AvatarFloatingGuideReset?.resetAllAvatarFloatingGuideDays
-                        || window.resetAllAvatarFloatingGuideDays;
-                    if (!reset) throw new Error('Seven-day reset unavailable');
-                    await reset({ source: 'memory_browser_reactivate' });
-                    // The authoritative seven-day reset has committed. Its newer
-                    // resetHistory supersedes the old click mode even if this
-                    // auxiliary mode write fails; do not offer a misleading cancel.
-                    try {
-                        await window.NekoClickGuideState.refresh();
-                        await window.NekoClickGuideState.update('choose', { choice });
-                    } catch (error) {
-                        console.warn('[MemoryBrowser] Seven-day replay activated; mode sync failed:', error);
-                    }
-                    return;
-                }
-                // Commit the selected mode only after its reset succeeds.
-                await window.NekoClickGuideState.refresh();
-                await window.NekoClickGuideState.update('choose', { choice });
-            });
+            const choice = await window.NekoTutorialReactivation.open(commitTutorialReactivation);
             if (choice) await showTutorialResetNotice(choice === 'click'
                 ? translate('clickGuide.resetSuccess', '点击引导已重置，刷新主页即可开始。七天教程进度保持不变。')
                 : getTutorialHomeAllResetSuccessMessage());
         } catch (error) {
             console.error('[MemoryBrowser] Click guide reset failed:', error);
             await showTutorialResetNotice(translate('clickGuide.saveFailed', '保存失败，请重试。'), { variant: 'error' });
-        } finally {
-            if (button) button.disabled = false;
         }
     }
 
-    async function resetSelectedTutorial() {
+    async function commitTutorialReactivation(choice) {
+        if (choice === 'seven-day') {
+            const reset = window.AvatarFloatingGuideReset?.resetAllAvatarFloatingGuideDays
+                || window.resetAllAvatarFloatingGuideDays;
+            if (!reset) throw new Error('Seven-day reset unavailable');
+            await reset({ source: 'memory_browser_reactivate' });
+            // The authoritative seven-day reset has committed. Its newer
+            // resetHistory supersedes the old click mode even if this
+            // auxiliary mode write fails; do not offer a misleading cancel.
+            try {
+                await window.NekoClickGuideState.refresh();
+                await window.NekoClickGuideState.update('choose', { choice });
+            } catch (error) {
+                console.warn('[MemoryBrowser] Seven-day replay activated; mode sync failed:', error);
+            }
+            return;
+        }
+        // Commit the selected mode only after its reset succeeds.
+        await window.NekoClickGuideState.refresh();
+        await window.NekoClickGuideState.update('choose', { choice });
+    }
+
+    // 面板里「主页的点击引导」那一行
+    async function replayClickGuide() {
         try {
-            return await performSelectedTutorialReset();
+            await commitTutorialReactivation('click');
+            await showTutorialResetNotice(
+                translate('clickGuide.resetSuccess', '点击引导已重置，刷新主页即可开始。七天教程进度保持不变。')
+            );
+        } catch (error) {
+            console.error('[MemoryBrowser] Click guide reset failed:', error);
+            await showTutorialResetNotice(translate('clickGuide.saveFailed', '保存失败，请重试。'), { variant: 'error' });
+        }
+    }
+
+    async function resetTutorial(selection) {
+        try {
+            return await performTutorialReset(selection);
         } catch (error) {
             console.error('[MemoryBrowser] 新手教程重置失败:', error);
             await showTutorialResetNotice(
@@ -3665,10 +4107,6 @@
 
     function setStoragePreflightBusy(busy) {
         storagePreflightBusy = !!busy;
-        const pickBtn = document.getElementById('storage-location-pick-btn');
-        if (pickBtn) {
-            pickBtn.disabled = !!busy;
-        }
         renderStorageRestartButton();
     }
 
@@ -3694,18 +4132,24 @@
         storagePreflightState = null;
         setStoragePreflightBusy(false);
         setStoragePreflightResult('', '');
+        if (storageRestartInFlight) sayStorageRestartSlow();
         renderStorageRestartButton();
+        syncStorageTargetLandsHint();
         storageLocationModalOpener = opener;
-        modal.hidden = false;
+        showMemorySurface(modal);
         document.body.classList.add('storage-location-memory-modal-open');
         (input || document.getElementById('storage-location-modal-close'))?.focus({ preventScroll: true });
     }
 
+    // 「取消」、右上角的关闭、点遮罩、Escape 走这里
+    function requestCloseStorageLocationManager() {
+        if (storageRestartRequested) return;
+        closeStorageLocationManager();
+    }
+
     function closeStorageLocationManager(restoreFocus = true) {
-        const modal = document.getElementById('storage-location-modal');
-        if (modal) {
-            modal.hidden = true;
-        }
+        storageLocationSession = {};
+        hideMemorySurface(document.getElementById('storage-location-modal'));
         document.body.classList.remove('storage-location-memory-modal-open');
         const input = document.getElementById('storage-target-root-input');
         if (input) {
@@ -3717,7 +4161,7 @@
 
     function openStorageLocationFromHash() {
         if (window.location.hash !== '#change-storage-location') return;
-        if (pendingMemorySelection || pendingMemoryClose) return;
+        if (isMemoryUnsavedSwitchPending()) return;
         if (activeMemoryAuxiliaryPanel !== 'settings') openMemoryAuxiliaryPanel('settings');
         if (activeMemoryAuxiliaryPanel !== 'settings') return;
         window.history.replaceState(window.history.state, '', window.location.pathname + window.location.search);
@@ -3728,13 +4172,16 @@
         document.getElementById('storage-location-open-btn')?.addEventListener('click', openCurrentStorageRoot);
         const manageButton = document.getElementById('storage-location-manage-btn');
         manageButton?.addEventListener('click', () => openStorageLocationManager(manageButton));
-        document.getElementById('storage-location-modal-close')?.addEventListener('click', () => closeStorageLocationManager());
+        document.getElementById('storage-location-modal-close')?.addEventListener('click', requestCloseStorageLocationManager);
+        document.getElementById('storage-location-cancel-btn')?.addEventListener('click', requestCloseStorageLocationManager);
         const modal = document.getElementById('storage-location-modal');
         modal?.addEventListener('click', function (event) {
-            if (event.target === modal) closeStorageLocationManager();
+            if (event.target === modal) requestCloseStorageLocationManager();
         });
         document.getElementById('storage-location-pick-btn')?.addEventListener('click', pickStorageTargetDirectory);
         document.getElementById('storage-target-root-input')?.addEventListener('input', function () {
+            syncStorageTargetLandsHint();
+            if (storageRestartInFlight) return;
             storagePreflightState = null;
             setStoragePreflightResult('', '');
             renderStorageRestartButton();
@@ -3825,6 +4272,7 @@
             return null;
         }
         selectedRoot = applyStorageTargetRootDisplay(selectedRoot);
+        const session = storageLocationSession;
         setStoragePreflightBusy(true);
         setStoragePreflightResult(translate('memory.storagePreflightRunning', '正在预检...'), 'success');
         try {
@@ -3837,6 +4285,7 @@
                 })
             });
             const payload = await readJsonResponse(resp);
+            if (session !== storageLocationSession) return null;
             if (!resp.ok || !payload || payload.ok !== true) {
                 throw new Error(storageErrorMessage(payload, translate('memory.storagePreflightFailed', '预检失败')));
             }
@@ -3847,6 +4296,7 @@
             return payload;
         } catch (e) {
             console.warn('[MemoryBrowser] storage location preflight failed:', e);
+            if (session !== storageLocationSession) return null;
             storagePreflightState = null;
             setStoragePreflightResult(String(e && e.message ? e.message : translate('memory.storagePreflightFailed', '预检失败')), 'error');
             renderStorageRestartButton();
@@ -3875,9 +4325,11 @@
         if (storagePreflightState.requires_existing_target_confirmation) {
             const message = storagePreflightState.existing_target_confirmation_message
                 || translate('memory.storageExistingTargetWarning', '目标位置已经包含现有数据，后续确认迁移前需要二次确认。');
-            if (!window.confirm(message)) {
-                return false;
-            }
+            const session = storageLocationSession;
+            const confirmed = await window.showConfirm(message, translate('memory.storageManagementTitle', '更改存储位置'), {
+                okText: translate('memory.storageConfirmRestart', '确认并重启')
+            });
+            if (!confirmed || session !== storageLocationSession) return false;
             confirmExistingTargetContent = true;
         }
 
@@ -3887,7 +4339,18 @@
         }
         let restartAccepted = false;
         setStoragePreflightBusy(true);
+        setStorageRestartRequested(true);
+        storageRestartInFlight = true;
         setStoragePreflightResult(translate('memory.storageRestartStarting', '正在准备重启...'), 'success');
+        const letGo = window.setTimeout(function () {
+            setStorageRestartRequested(false);
+            sayStorageRestartSlow();
+        }, STORAGE_RESTART_PATIENCE_MS);
+        const answered = function () {
+            window.clearTimeout(letGo);
+            storageRestartInFlight = false;
+            setStorageRestartRequested(false);
+        };
         try {
             const resp = await fetch('/api/storage/location/restart', {
                 method: 'POST',
@@ -3903,6 +4366,7 @@
                 throw new Error(storageErrorMessage(payload, translate('memory.storageRestartFailed', '重启请求失败')));
             }
             restartAccepted = true;
+            answered();
             setStoragePreflightResult(translate('memory.storageRestartInitiated', '已请求重启。应用即将进入维护状态，请等待重启完成。'), 'success');
             notifyStorageRestartInitiated(payload, selectedRoot);
             storagePreflightState = null;
@@ -3915,7 +4379,11 @@
             return true;
         } catch (e) {
             console.warn('[MemoryBrowser] storage location restart failed:', e);
-            setStoragePreflightResult(String(e && e.message ? e.message : translate('memory.storageRestartFailed', '重启请求失败')), 'error');
+            answered();
+            const reason = String(e && e.message ? e.message : translate('memory.storageRestartFailed', '重启请求失败'));
+            setStoragePreflightResult(reason, 'error');
+            // 等得太久、弹窗已经关掉了：写在设置里「存储位置」那一行，不让人一直以为会重启
+            if (!document.body.classList.contains('storage-location-memory-modal-open')) setElementText('storage-location-status', reason);
             renderStorageRestartButton();
             return false;
         } finally {
@@ -3926,7 +4394,10 @@
     }
 
     async function preflightAndRestartWithStorageLocation() {
+        const session = storageLocationSession;
         const payload = await runStorageLocationPreflight({ keepBusy: true });
+        // 等结果的时候人已经取消了（也许又打开了一次）：到此为止，不重启，也不碰后来那一次的样子
+        if (session !== storageLocationSession) return;
         if (
             !payload
             || payload.result !== 'restart_required'
@@ -3934,13 +4405,22 @@
             || payload.blocking_error_message
         ) {
             setStoragePreflightBusy(false);
+            focusStorageRestartButton();
             return;
         }
 
         const restartAccepted = await restartWithStorageLocation({ keepBusy: true });
-        if (!restartAccepted) {
+        if (!restartAccepted && session === storageLocationSession) {
             setStoragePreflightBusy(false);
+            focusStorageRestartButton();
         }
+    }
+
+    // 忙的时候「确认并重启」是禁用的，点它的焦点会掉到页面上：没成，按钮又能点了，把焦点放回去（人自己走开了就不动）
+    function focusStorageRestartButton() {
+        const button = document.getElementById('storage-location-restart-btn');
+        const active = document.activeElement;
+        if (button && !button.disabled && (!active || active === document.body)) button.focus({ preventScroll: true });
     }
 
     function buildStorageRestartMessage(payload, selectedRoot) {
@@ -4078,21 +4558,18 @@
         if (list) {
             list.innerHTML = '';
             const item = document.createElement('li');
-            item.style.cssText = 'color:#40C5F1; padding: 8px; line-height: 1.5;';
+            item.className = 'memory-role-note is-limited';
             item.textContent = describeStorageState(state);
             list.appendChild(item);
         }
 
         const editDiv = document.getElementById('memory-chat-edit');
         if (editDiv) {
-            editDiv.textContent = '';
-            const placeholder = document.createElement('div');
-            placeholder.className = 'memory-limited-state';
-            placeholder.textContent = translate(
-                'memory.storageMemoryLimitedState',
-                '当前存储位置还未就绪。请先完成存储位置选择、恢复或等待迁移完成，然后再查看记忆。'
-            );
-            editDiv.appendChild(placeholder);
+            dropRecentEdits();
+            recentReloading = false;
+            recentBaseline = new Map();
+            setRecentState('limited');
+            syncRecentDirty();
             window.__nekoMemoryStorageReady = false;
             window.__nekoMemoryLimitedMode = true;
             if (window.nekoMemoryImprint && typeof window.nekoMemoryImprint.setActiveTab === 'function') {
@@ -4197,24 +4674,82 @@
         return !!metadata && typeof metadata === 'object' && metadata.source === THEATER_MEMORY_SOURCE;
     }
 
-    function formatRecentMemoryTime(item) {
-        let metadata = item.metadata;
-        if (!metadata || typeof metadata !== 'object') {
-            metadata = item.data && typeof item.data === 'object' ? item.data.metadata : null;
-        }
-        const raw = metadata && metadata.recent_memory_time;
-        if (typeof raw !== 'string' || !/^[0-9]{1,16}$/.test(raw)) return '';
-        const millis = Number(raw);
-        if (!Number.isSafeInteger(millis)) return '';
-        const date = new Date(millis);
-        if (!Number.isFinite(date.getTime())) return '';
-        const pad = value => String(value).padStart(2, '0');
-        const weekday = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'][date.getDay()];
-        return `[${date.getFullYear()}${pad(date.getMonth() + 1)}${pad(date.getDate())} ${weekday} ${pad(date.getHours())}:${pad(date.getMinutes())}]`;
+    // ── 近期对话：时间 ──
+    // 角色的话开头有 [20261210 Thu 08:35] 这样一段。写进文件的只有这一种写法（main_logic/cross_server.py，星期跟着系统的语言走）；
+    // 别的方括号，哪怕里面带着钟点（「[Meet at 12:30]」），都是那句话本身。
+    const RECENT_TIME_PREFIX_RE = /^\[(\d{4})(\d{2})(\d{2}) [^\]\s]+ (\d{2}):(\d{2})\]/;
+
+    // 开头那一段时间：原样的字（prefix）和它说的那一刻（date）。不是这种写法、或者没有这样一天一刻，就是 null。
+    function readRecentTimePrefix(text) {
+        const head = text.match(RECENT_TIME_PREFIX_RE);
+        if (!head) return null;
+        const [year, month, day, hour, minute] = head.slice(1).map(Number);
+        const date = new Date(year, month - 1, day, hour, minute);
+        // 2 月 30 日、25 点这种，Date 会自己往后推到别的日子上
+        const real = date.getFullYear() === year && date.getMonth() === month - 1 && date.getDate() === day
+            && hour < 24 && minute < 60;
+        return real ? { prefix: head[0], date: date, clock: head[4] + ':' + head[5] } : null;
     }
 
+    function recentItemMetadata(item) {
+        if (item.metadata && typeof item.metadata === 'object') return item.metadata;
+        const nested = item.data && typeof item.data === 'object' ? item.data.metadata : null;
+        return nested && typeof nested === 'object' ? nested : {};
+    }
+
+    // 同步来的对话把时间放在元数据里（毫秒数，写成一串数字）。只拿来看，保存时不写回去。
+    function readRecentMemoryTime(item) {
+        const raw = recentItemMetadata(item).recent_memory_time;
+        if (typeof raw !== 'string' || !/^[0-9]{1,16}$/.test(raw)) return null;
+        const millis = Number(raw);
+        if (!Number.isSafeInteger(millis)) return null;
+        return Number.isFinite(new Date(millis).getTime()) ? millis : null;
+    }
+
+    // 一句话拆成：开头那段时间（原样）、正文、哪一天（不知道就是 null）、几点几分（不知道就是空的）。
+    function recentLineParts(msg) {
+        const text = String(msg.text || '');
+        const hers = msg.role === 'ai';
+        const head = hers ? readRecentTimePrefix(text) : null;
+        const rest = head ? text.slice(head.prefix.length).trim() : '';
+        if (rest) return { prefix: head.prefix, body: rest, date: head.date, clock: head.clock };
+        const known = Number.isFinite(msg.at) ? new Date(msg.at) : null;
+        const pad = value => String(value).padStart(2, '0');
+        return {
+            prefix: '',
+            body: hers ? text.trim() : text,
+            date: known,
+            // 用户说的话不写时间，知道的话只用来认日子
+            clock: known && hers ? pad(known.getHours()) + ':' + pad(known.getMinutes()) : '',
+        };
+    }
+
+    // 日子的写法，近期对话和历史对话用同一套：「12月10日 周四」，不是今年的带上年份，各语言照自己的习惯排。
+    function formatMemoryDay(date, fields) {
+        const language = (window.i18next && window.i18next.language) || document.documentElement.lang || 'zh-CN';
+        let parts;
+        try {
+            parts = new Intl.DateTimeFormat(language, fields).formatToParts(date);
+        } catch (_error) {
+            parts = new Intl.DateTimeFormat(undefined, fields).formatToParts(date);
+        }
+        // 中文会连成「12月10日周四」，星期前面空一格
+        return parts.map(function (part, index) {
+            const before = index > 0 ? parts[index - 1].value : '';
+            return part.type === 'weekday' && before.endsWith('日') ? ' ' + part.value : part.value;
+        }).join('');
+    }
+
+    function memoryDayLabel(date) {
+        const fields = { month: 'long', day: 'numeric', weekday: 'short' };
+        if (date.getFullYear() !== new Date().getFullYear()) fields.year = 'numeric';
+        return formatMemoryDay(date, fields);
+    }
+
+    window.nekoMemoryDay = { format: formatMemoryDay, label: memoryDayLabel };
+
     function setMemoryRowDeleteButtonsEnabled(enabled) {
-        document.querySelectorAll('#memory-chat-edit .delete-btn').forEach(btn => {
+        document.querySelectorAll('#memory-chat-edit .recent-act').forEach(btn => {
             btn.disabled = !enabled;
         });
     }
@@ -4262,10 +4797,11 @@
     function captureMemoryRowPositions(excludedItems) {
         const excluded = new Set(excludedItems || []);
         const positions = new Map();
-        document.querySelectorAll('#memory-chat-edit .chat-item').forEach(item => {
+        document.querySelectorAll('#memory-chat-edit [data-chat-row-key]').forEach(item => {
             if (excluded.has(item)) return;
             const key = item.getAttribute('data-chat-row-key');
-            if (key) positions.set(key, item.getBoundingClientRect().top);
+            // 日子来回交错时，同一天的标题不止一个，分不清谁是谁：这几个不参加补位的动画
+            positions.set(key, positions.has(key) ? null : item.getBoundingClientRect().top);
         });
         return positions;
     }
@@ -4273,9 +4809,9 @@
     function animateMemoryRowReflow(previousPositions) {
         if (!previousPositions || !previousPositions.size || !Element.prototype.animate) return [];
         const animations = [];
-        document.querySelectorAll('#memory-chat-edit .chat-item').forEach(item => {
+        document.querySelectorAll('#memory-chat-edit [data-chat-row-key]').forEach(item => {
             const key = item.getAttribute('data-chat-row-key');
-            if (!key || !previousPositions.has(key)) return;
+            if (!Number.isFinite(previousPositions.get(key))) return;
             const deltaY = previousPositions.get(key) - item.getBoundingClientRect().top;
             if (Math.abs(deltaY) < 0.5) return;
             item.classList.add('is-reflowing');
@@ -4360,19 +4896,12 @@
             const delay = batchExit
                 ? (index / Math.max(1, targets.length - 1)) * batchStaggerSpan
                 : 0;
-            const keyframes = batchExit
-                ? [
-                    { opacity: 1, transform: 'translateY(0)' },
-                    { offset: 0.55, opacity: 0.48, transform: 'translateY(-4px)' },
-                    { opacity: 0, transform: 'translateY(-10px)' }
-                ]
-                : [
-                    { opacity: 1, transform: 'translateX(0) scale(1)' },
-                    { offset: 0.55, opacity: 0.42, transform: 'translateX(4px) scale(0.995)' },
-                    { opacity: 0, transform: 'translateX(10px) scale(0.985)' }
-                ];
             item.classList.add('is-exit-ready', 'is-leaving');
-            return trackMemoryRowAnimation(item.animate(keyframes, {
+            // 气泡朝说它的那一侧收起来（从哪个角收由样式表定）
+            return trackMemoryRowAnimation(item.animate([
+                { opacity: 1, transform: 'scale(1)' },
+                { opacity: 0, transform: 'scale(0.86)' }
+            ], {
                 duration: MEMORY_ROW_EXIT_MS,
                 delay,
                 easing: 'cubic-bezier(0.4, 0, 1, 1)',
@@ -4521,7 +5050,7 @@
     async function loadMemoryFileList() {
         const roleListRequestId = ++memoryRoleListRequestId;
         const ul = document.getElementById('memory-file-list');
-        ul.innerHTML = `<li style="color:#888; padding: 8px;">${window.t ? window.t('memory.loading') : '加载中...'}</li>`;
+        ul.innerHTML = `<li class="memory-role-note">${window.t ? window.t('memory.loading') : '加载中...'}</li>`;
         try {
             const resp = await fetch('/api/memory/recent_files');
             const data = await resp.json();
@@ -4601,50 +5130,168 @@
                     applyMemoryRoleSources(cardMetas, roleListRequestId);
                 });
             } else {
-                ul.innerHTML = `<li style="color:#888; padding: 8px;">${window.t ? window.t('memory.noFiles') : '无文件'}</li>`;
+                ul.innerHTML = `<li class="memory-role-note">${window.t ? window.t('memory.noFiles') : '无文件'}</li>`;
             }
         } catch (e) {
-            ul.innerHTML = `<li style="color:#e74c3c; padding: 8px;">${window.t ? window.t('memory.loadFailed') : '加载失败'}</li>`;
+            ul.innerHTML = `<li class="memory-role-note is-error">${window.t ? window.t('memory.loadFailed') : '加载失败'}</li>`;
         } finally {
             syncRepetitionInsightsCharacterSelect();
         }
     }
 
+    // 「导入外部记忆」面板：来源格式那个下拉（样式库的工厂建的），选中的是什么问它要
+    let externalImportFormat = null;
+    // 按钮左边那一行现在写的是不是过程和结果；不是的时候写的是提示（还没选文件、点了以后会先给你看）
+    let externalImportStatusKind = '';
+    const EXTERNAL_IMPORT_FILE_ICON = [
+        'M5 4.5A1.5 1.5 0 0 1 6.5 3H19v15H6.5A1.5 1.5 0 0 0 5 19.5v-15ZM5 19.5A1.5 1.5 0 0 0 6.5 21H19',
+        'M12 7.5c.3 1.6 1.2 2.5 2.8 2.8-1.6.3-2.5 1.2-2.8 2.8-.3-1.6-1.2-2.5-2.8-2.8 1.6-.3 2.5-1.2 2.8-2.8Z'
+    ];
+
     function setExternalImportStatus(message, kind) {
         const status = document.getElementById('external-memory-import-status');
         if (!status) return;
-        status.textContent = message || '';
-        status.className = 'external-memory-import-status' + (kind ? ' is-' + kind : '');
+        externalImportStatusKind = message ? (kind || 'note') : '';
+        status.textContent = message || (externalImportFiles().length
+            ? translate('memory.externalImportReadyHint', '先给你看会导入几条，确认了才写进去')
+            : translate('memory.externalImportNoSelection', '还没选文件'));
+        status.className = 'external-memory-import-status' + (message && kind ? ' is-' + kind : '');
     }
 
-    function setExternalMemoryFormatOpen(open) {
-        const cascader = document.getElementById('external-memory-format-cascader');
-        if (!cascader) return;
-        const popup = cascader.querySelector('.external-memory-format-popup');
-        const trigger = cascader.querySelector('.external-memory-format-trigger');
-        if (popup) popup.hidden = !open;
-        if (trigger) {
-            trigger.setAttribute('aria-expanded', open ? 'true' : 'false');
-            trigger.classList.toggle('is-open', !!open);
-        }
+    function externalImportFiles() {
+        const input = document.getElementById('external-memory-files');
+        return Array.from((input && input.files) || []);
     }
 
-    function syncExternalMemoryFormatDropdown() {
-        const select = document.getElementById('external-memory-format');
-        const cascader = document.getElementById('external-memory-format-cascader');
-        if (!select || !cascader) return;
-        const selectedValue = String(select.value || 'auto');
-        const valueEl = cascader.querySelector('.external-memory-format-value');
-        if (valueEl) {
-            valueEl.textContent = selectedValue === 'auto'
-                ? translate('memory.externalImportAuto', 'Auto detect')
-                : (selectedValue === 'openclaw' ? 'OpenClaw' : selectedValue === 'molili' ? 'Molili' : 'Hermes');
-        }
-        cascader.querySelectorAll('[data-external-memory-format]').forEach(function (option) {
-            const selected = option.dataset.externalMemoryFormat === selectedValue;
-            option.classList.toggle('is-selected', selected);
-            option.setAttribute('aria-selected', selected ? 'true' : 'false');
+    function formatFileSize(bytes) {
+        if (bytes < 1024 * 1024) return Math.max(1, Math.round(bytes / 1024)) + ' KB';
+        return (bytes / (1024 * 1024)).toFixed(1) + ' MB';
+    }
+
+    // 还没选：选文件的那一块；选好了：换成「选好了 N 个文件」和一份清单（名字太长的移上去滚动着露出后半截）
+    function renderExternalImportFiles() {
+        const files = externalImportFiles();
+        const drop = document.getElementById('external-memory-drop');
+        const picked = document.getElementById('external-memory-picked');
+        const list = document.getElementById('external-memory-file-list');
+        if (!drop || !picked || !list) return;
+        drop.hidden = files.length > 0;
+        picked.hidden = !files.length;
+        setElementText('external-memory-selection', files.length
+            ? translate('memory.externalImportPicked', '选好了 {{count}} 个文件', { count: files.length })
+            : '');
+        list.textContent = '';
+        files.forEach(function (file) {
+            const row = document.createElement('li');
+            const icon = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+            icon.setAttribute('class', 'nk-icon');
+            icon.setAttribute('viewBox', '0 0 24 24');
+            icon.setAttribute('aria-hidden', 'true');
+            EXTERNAL_IMPORT_FILE_ICON.forEach(function (d) {
+                const path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+                path.setAttribute('d', d);
+                icon.appendChild(path);
+            });
+            const name = document.createElement('span');
+            name.className = 'memory-import-file-name';
+            name.textContent = file.name;
+            const size = document.createElement('span');
+            size.className = 'memory-panel-note';
+            size.textContent = formatFileSize(file.size);
+            row.append(icon, name, size);
+            list.appendChild(row);
+            if (window.NekoUI && typeof window.NekoUI.attachMarquee === 'function') {
+                window.NekoUI.attachMarquee(name, row);
+            }
         });
+    }
+
+    // 导给谁：她的小圆像。和页头下面那一条问的是同一处，没有图就是一颗星
+    let externalImportFaceName = null;
+    function renderExternalImportFace() {
+        const face = document.getElementById('external-memory-face');
+        if (!face || externalImportFaceName === currentCatName) return;
+        const name = currentCatName;
+        externalImportFaceName = name;
+        face.querySelector('img')?.remove();
+        if (!name || !window.nekoMemoryHer || typeof window.nekoMemoryHer.image !== 'function') return;
+        Promise.resolve(window.nekoMemoryHer.image(name)).then(function (url) {
+            if (!url || externalImportFaceName !== name) return;
+            const image = document.createElement('img');
+            image.alt = '';
+            image.draggable = false;
+            image.addEventListener('error', function () { image.remove(); });
+            image.src = url;
+            face.appendChild(image);
+        }).catch(function () {
+            // 取不到图就留着那颗星
+        });
+    }
+
+    // 换了语言：下拉框里显示的、按钮和提示里写的都重来一遍。正在说过程和结果的那一句不动
+    function renderExternalImportPanel() {
+        if (externalImportFormat) externalImportFormat.setValue(externalImportFormat.getValue());
+        renderExternalImportFiles();
+        updateExternalImportButton();
+        if (!externalImportStatusKind) setExternalImportStatus('', '');
+    }
+
+    function initExternalImport() {
+        const input = document.getElementById('external-memory-files');
+        const drop = document.getElementById('external-memory-drop');
+        const formatRow = document.getElementById('external-memory-format-row');
+        if (formatRow && window.NekoUI && typeof window.NekoUI.createSelect === 'function') {
+            externalImportFormat = window.NekoUI.createSelect({
+                options: [
+                    { value: 'auto', label: '自动识别', labelKey: 'memory.externalImportAuto' },
+                    { value: 'openclaw', label: 'OpenClaw' },
+                    { value: 'hermes', label: 'Hermes' },
+                    { value: 'molili', label: 'Molili' }
+                ],
+                value: 'auto',
+                ariaLabel: '来源格式',
+                ariaLabelKey: 'memory.externalImportFormat',
+                className: 'memory-import-format-select'
+            });
+            externalImportFormat.element.id = 'external-memory-format';
+            formatRow.appendChild(externalImportFormat.element);
+        }
+        if (input) {
+            ['external-memory-pick-btn', 'external-memory-repick-btn'].forEach(function (id) {
+                document.getElementById(id)?.addEventListener('click', function () { input.click(); });
+            });
+            input.addEventListener('change', function () {
+                const adrift = drop && drop.contains(document.activeElement);
+                setExternalImportStatus('', '');
+                renderExternalImportFiles();
+                updateExternalImportButton();
+                // 「选择文件」那一块换成了清单：焦点交给接下来要点的那一颗
+                if (adrift && externalImportFiles().length) {
+                    document.getElementById('external-memory-import-btn')?.focus({ preventScroll: true });
+                }
+            });
+        }
+        if (input && drop) {
+            // 拖进来的文件和选的一样：交给同一个文件框，后面的检查都一样
+            ['dragenter', 'dragover'].forEach(function (type) {
+                drop.addEventListener(type, function (event) {
+                    event.preventDefault();
+                    drop.classList.add('is-over');
+                });
+            });
+            drop.addEventListener('dragleave', function (event) {
+                if (!drop.contains(event.relatedTarget)) drop.classList.remove('is-over');
+            });
+            drop.addEventListener('drop', function (event) {
+                event.preventDefault();
+                drop.classList.remove('is-over');
+                if (window._memoryImportInProgress || !event.dataTransfer || !event.dataTransfer.files.length) return;
+                input.files = event.dataTransfer.files;
+                input.dispatchEvent(new Event('change', { bubbles: true }));
+            });
+        }
+        document.getElementById('external-memory-import-btn')?.addEventListener('click', importExternalMemory);
+        renderExternalImportPanel();
     }
 
     function updateExternalImportButton() {
@@ -4661,12 +5308,19 @@
             button.disabled = !!window._memoryImportInProgress
                 || !(currentCatName && input && input.files && input.files.length);
         }
+        const label = button && button.querySelector('span');
+        if (label) {
+            label.textContent = currentCatName
+                ? translate('memory.externalImportAction', '导入到{{name}}', { name: currentCatName })
+                : translate('memory.openExternalImport', '导入记忆');
+        }
         setElementText(
             'external-memory-target',
             currentCatName
-                ? translate('memory.externalImportTarget', 'Target character: {{name}}', { name: currentCatName })
-                : translate('memory.externalImportSelectCharacter', 'Select a target character first.')
+                ? translate('memory.externalImportTarget', '导给{{name}}', { name: currentCatName })
+                : translate('memory.externalImportSelectCharacter', '请先选择目标角色')
         );
+        renderExternalImportFace();
     }
 
     function bytesToBase64(buffer) {
@@ -4687,9 +5341,8 @@
     }
 
     async function buildExternalImportPayload(targetCharacter) {
-        const input = document.getElementById('external-memory-files');
-        const format = document.getElementById('external-memory-format');
-        const selected = Array.from((input && input.files) || []);
+        const selected = externalImportFiles();
+        const formatValue = externalImportFormat ? externalImportFormat.getValue() : 'auto';
         if (!targetCharacter) {
             throw new Error(translate('memory.externalImportSelectCharacter', 'Select a target character first.'));
         }
@@ -4704,7 +5357,6 @@
             // 上限与后端 _decode_external_archive 的 archive_cap 对齐：auto/molili
             // 放行到 MAX_ZIP_BYTES（64 MiB，Molili 导出本体就带几 MB 图片附件），
             // 其余格式仍按 Markdown 预算 8 MiB。
-            const formatValue = format ? String(format.value || 'auto') : 'auto';
             const zipCapBytes = (formatValue === 'molili' || formatValue === 'auto')
                 ? 64 * 1024 * 1024 : 8 * 1024 * 1024;
             if (zipFiles[0].size > zipCapBytes) {
@@ -4712,7 +5364,7 @@
             }
             const payload = {
                 character_name: targetCharacter,
-                source_format: format ? format.value : 'auto',
+                source_format: formatValue,
                 archive_b64: bytesToBase64(await zipFiles[0].arrayBuffer())
             };
             return payload;
@@ -4734,7 +5386,7 @@
         }
         const payload = {
             character_name: targetCharacter,
-            source_format: format ? format.value : 'auto',
+            source_format: formatValue,
             files: files
         };
         return payload;
@@ -4784,7 +5436,10 @@
         );
         if (!button) return;
         const listItem = button.closest('li');
-        if (memoryHasUnsavedChanges) {
+        // 等列表的这一会儿打开的输入框也算：先留着，收了手再读
+        const writing = Boolean(recentEdit || recentMemoEdit);
+        if (writing) recentRefreshDue = true;
+        if (memoryHasUnsavedChanges || writing) {
             Array.from(document.getElementById('memory-file-list').children).forEach(function (item) {
                 setRoleSelected(item, item === listItem);
             });
@@ -4828,10 +5483,14 @@
         syncRepetitionInsightsControls();
         // 冻结文件 / 格式选择：payload 在预览前已快照，期间若改选，commit 仍发旧
         // payload，会导入与界面所示不同的 workspace（Codex P2）。finally 复原。
-        const fileInput = document.getElementById('external-memory-files');
-        const formatSelect = document.getElementById('external-memory-format');
-        if (fileInput) fileInput.disabled = true;
-        if (formatSelect) formatSelect.disabled = true;
+        const freezeChoices = function (frozen) {
+            ['external-memory-files', 'external-memory-pick-btn', 'external-memory-repick-btn'].forEach(function (id) {
+                const control = document.getElementById(id);
+                if (control) control.disabled = frozen;
+            });
+            if (externalImportFormat) externalImportFormat.setDisabled(frozen);
+        };
+        freezeChoices(true);
         // 融合期间每秒刷新「已用 Ns」的计时器；try/catch 任一出口都要清（finally 兜底）。
         let etaTimer = null;
         let persistedCharacterName = '';
@@ -4876,7 +5535,12 @@
                 }).join('\n');
                 confirmation += `\n\n${warningDetails}`;
             }
-            if (!window.confirm(confirmation)) {
+            const confirmed = await window.showConfirm(
+                confirmation,
+                translate('memory.externalImportTitle', '导入外部记忆'),
+                { okText: translate('memory.externalImportAction', '导入到{{name}}', { name: targetCharacter }) }
+            );
+            if (!confirmed) {
                 setExternalImportStatus(translate('memory.externalImportCancelled', 'Import cancelled.'), '');
                 return;
             }
@@ -5011,57 +5675,955 @@
                 console.error('Failed to refresh imported memory view:', refreshError);
             } finally {
                 window._memoryImportInProgress = false;
-                if (fileInput) fileInput.disabled = false;
-                if (formatSelect) formatSelect.disabled = false;
+                freezeChoices(false);
                 updateExternalImportButton();
+                // 导入期间按钮是禁用的，点它的焦点会掉到页面上：面板还开着、人也没走开，就放回按钮上
+                const active = document.activeElement;
+                if (button && !button.disabled && activeMemoryAuxiliaryPanel === 'import'
+                    && (!active || active === document.body)) {
+                    button.focus({ preventScroll: true });
+                }
                 syncRepetitionInsightsControls();
                 openStorageLocationFromHash();
             }
         }
     }
 
-    // 让备忘录 textarea 随内容撑高，把滚动权交还给外层列表。CSS 侧用 max-height
-    // 封顶，超过封顶才由 textarea 自己滚——常规长度不会再出现两条并排的滚动条。
-    function autoGrowMemoTextarea(textarea) {
-        if (!textarea) return;
-        // 必须先归零：否则内容变短时 scrollHeight 仍是旧高度，高度只涨不落。
-        textarea.style.height = 'auto';
-        const contentHeight = textarea.scrollHeight;
-        if (contentHeight > 0) {
-            textarea.style.height = contentHeight + 'px';
+    // ── 近期对话：界面 ──
+    // 左边是她的备忘录（一张便签），右边是聊天，底下那一条只在有没保存的改动时出现。
+    // 改的都是页面里的这一份 chatData，点了「保存」才写盘。
+    const RECENT_NARROW_QUERY = '(max-width: 1079px)';
+    const RECENT_SVG_NS = 'http://www.w3.org/2000/svg';
+    const RECENT_ICONS = {
+        pencil: ['M4.5 19.5l.9-4.2L16.2 4.5a1.6 1.6 0 0 1 2.3 0l1 1a1.6 1.6 0 0 1 0 2.3L8.7 18.6l-4.2.9z', 'M14.5 6.2l3.3 3.3'],
+        trash: ['M5 7.2h14M9.4 7.2V5.5A1.5 1.5 0 0 1 10.9 4h2.2a1.5 1.5 0 0 1 1.5 1.5v1.7', 'M6.7 7.2l.8 11a1.9 1.9 0 0 0 1.9 1.8h5.2a1.9 1.9 0 0 0 1.9-1.8l.8-11M10.3 11v5.2M13.7 11v5.2'],
+        refresh: ['M19.2 12a7.2 7.2 0 1 1-2.1-5.1L19.2 9', 'M19.2 4.6V9h-4.4'],
+        theater: ['M4.5 6.2c3 1 6.3 1 9.3 0v5.3a4.65 4.65 0 0 1-9.3 0V6.2Z', 'M7.3 9.3v.1M11 9.3v.1M7.4 12.3c1 .9 2.5.9 3.5 0', 'M16.3 9.3c1.1 0 2.2-.2 3.2-.5v5.3a4.65 4.65 0 0 1-8.3 2.9'],
+    };
+    // loading、ready、error、limited（存储位置没就绪）、none（还没选是哪一位）
+    let recentState = 'loading';
+    // 正在重新读文件：读完整份换掉，这一会儿不让改，免得刚改的字被换没
+    let recentReloading = false;
+    // 正改着一处时主窗口说有新的对话：先记下，等这一处收了手再去读
+    let recentRefreshDue = false;
+    // 停在最近一句上：新的一份换上来、底下那一条浮出来、窗口变大变小，都还停在最近一句
+    let recentStickToEnd = true;
+    let recentLastTop = 0;
+    let recentEndWatch = null;
+    let recentPointerDown = false;
+    // 每一条在文件里的原文。「有几处改动」对着它数，改回原样就不算
+    let recentBaseline = new Map();
+    // 正在存的那一份是什么字（{ selection, texts }），没在存就是 null
+    let recentSubmitted = null;
+    let recentEdit = null;
+    let recentMemoEdit = null;
+    let recentOlderFolded = false;
+    let recentNoteOpen = false;
+    const recentFace = { name: '', url: '', loaded: false };
+
+    function recentNode(tag, attrs, children) {
+        const node = document.createElement(tag);
+        Object.keys(attrs || {}).forEach(function (key) {
+            const value = attrs[key];
+            if (value === null || value === undefined || value === false) return;
+            if (key === 'className') node.className = value;
+            else if (key === 'textContent') node.textContent = value;
+            else if (key.startsWith('on')) node.addEventListener(key.slice(2).toLowerCase(), value);
+            else node.setAttribute(key, value === true ? '' : String(value));
+        });
+        (children || []).forEach(function (child) { if (child) node.append(child); });
+        return node;
+    }
+
+    function recentIcon(name) {
+        const svg = document.createElementNS(RECENT_SVG_NS, 'svg');
+        svg.setAttribute('viewBox', '0 0 24 24');
+        svg.setAttribute('class', 'nk-icon nk-icon--sm');
+        svg.setAttribute('aria-hidden', 'true');
+        RECENT_ICONS[name].forEach(function (d) {
+            const path = document.createElementNS(RECENT_SVG_NS, 'path');
+            path.setAttribute('d', d);
+            svg.appendChild(path);
+        });
+        return svg;
+    }
+
+    // 输入框下面的「改好了」「取消」
+    function recentEditButton(kind, label, focusKey, onClick) {
+        return recentNode('button', {
+            type: 'button',
+            className: 'nk-btn nk-btn--' + kind + ' nk-btn--sm',
+            'data-recent-focus': focusKey,
+            // 按下去时光标还留在输入框里：不然输入框先失焦收起来，这一下就点空了
+            onMousedown: function (event) { event.preventDefault(); },
+            onClick: onClick,
+        }, [recentNode('span', { textContent: label })]);
+    }
+
+    function isRecentNarrow() {
+        return window.matchMedia(RECENT_NARROW_QUERY).matches;
+    }
+
+    function focusRecent(key) {
+        const panel = document.getElementById('memory-panel-recent');
+        const target = panel && Array.from(panel.querySelectorAll('[data-recent-focus]')).find(function (node) {
+            return node.getAttribute('data-recent-focus') === key && !node.disabled;
+        });
+        if (target) target.focus({ preventScroll: true });
+        return target || null;
+    }
+
+    // 重画一块：焦点放回同一样东西上（按 data-recent-focus 认），输入框里的光标位置也放回去。
+    // 那样东西没了就落在这一块自己身上（它能接焦点的话），不掉回页面顶上。
+    function keepRecentFocus(container, paint) {
+        const active = document.activeElement;
+        const holder = active && container.contains(active) ? active.closest('[data-recent-focus]') : null;
+        const caret = holder && holder === active && active.tagName === 'TEXTAREA'
+            ? [active.selectionStart, active.selectionEnd]
+            : null;
+        paint();
+        if (!holder) return;
+        const again = focusRecent(holder.getAttribute('data-recent-focus'));
+        if (again && caret) again.setSelectionRange(caret[0], caret[1]);
+        if (!again && container.hasAttribute('tabindex')) container.focus({ preventScroll: true });
+    }
+
+    // 光标放在末尾：来改的多半是补一句或换几个字，不是整段重写
+    function focusRecentInput(key) {
+        const input = focusRecent(key);
+        if (!input) return;
+        input.setSelectionRange(input.value.length, input.value.length);
+        input.parentNode.scrollIntoView({ block: 'nearest' });
+    }
+
+    // ── 有几处改动 ──
+
+    function isRecentMemo(msg) {
+        return msg.role === 'system' && !msg.theater;
+    }
+
+    function recentMemos() {
+        return chatData.filter(isRecentMemo);
+    }
+
+    // 聊天里的每一条：你说的、她说的、小剧场
+    function recentConversation() {
+        return chatData.filter(function (msg) { return !isRecentMemo(msg); });
+    }
+
+    function isRecentChanged(msg) {
+        const text = recentBaseline.get(msg);
+        return text !== undefined && msg.text !== text;
+    }
+
+    function countMemoChanges(before, after) {
+        return Number(trimMemoBody(before.body) !== trimMemoBody(after.body))
+            + Number(trimMemoOlder(before.older) !== trimMemoOlder(after.older));
+    }
+
+    // 改过的一句、删掉的一句、备忘录的两段，各算一处。
+    function countRecentChanges() {
+        const count = countChangesSince(recentBaseline);
+        // 正存着的时候又改回了原样：存成以后文件里是交出去的那一份，和它不一样，就还是没保存的改动
+        if (count || !recentSubmitted || recentSubmitted.selection !== memoryFileRequestId) return count;
+        return countChangesSince(recentSubmitted.texts);
+    }
+
+    function countChangesSince(baseline) {
+        const current = new Set(chatData);
+        let count = 0;
+        baseline.forEach(function (text, msg) {
+            if (!current.has(msg)) {
+                count += 1;
+            } else if (msg.text !== text) {
+                count += isRecentMemo(msg) ? countMemoChanges(recentMemoParts(text), recentMemoParts(msg.text)) : 1;
+            }
+        });
+        // 原来没有备忘录、这次新写的
+        chatData.forEach(function (msg) {
+            if (baseline.has(msg)) return;
+            count += countMemoChanges({ body: '', older: '' }, recentMemoParts(msg.text));
+        });
+        return count;
+    }
+
+    function noteRecentChange() {
+        memoryEditRevision += 1;
+        syncRecentDirty();
+    }
+
+    function syncRecentDirty() {
+        const count = countRecentChanges();
+        memoryHasUnsavedChanges = count > 0;
+        const bar = document.getElementById('memory-save-bar');
+        const save = document.getElementById('save-memory-btn');
+        if (bar && save) {
+            // 这一条要收走了，焦点还在它的按钮上：交给聊天，不掉到页面上
+            if (!count && bar.contains(document.activeElement)) {
+                document.getElementById('memory-chat-edit').focus({ preventScroll: true });
+            }
+            bar.hidden = !count;
+            if (count) save.setAttribute('aria-describedby', 'memory-unsaved-status');
+            else save.removeAttribute('aria-describedby');
+        }
+        paintRecentChangeText(count);
+        const rows = new Map();
+        document.querySelectorAll('#memory-chat-edit .chat-item').forEach(function (row) {
+            rows.set(row.getAttribute('data-chat-row-key'), row);
+        });
+        chatData.forEach(function (msg) {
+            const row = rows.get(getMemoryChatRowKey(msg));
+            if (row) row.classList.toggle('is-changed', isRecentChanged(msg));
+        });
+        syncRecentTools();
+    }
+
+    function isRecentSaving() {
+        return Boolean(memorySaveInFlight) && memorySaveInFlight.selectionId === memoryFileRequestId;
+    }
+
+    function paintRecentChangeText(count) {
+        const text = document.getElementById('memory-unsaved-count');
+        // 收走的那一下还看得见上面的字，不改成「有 0 处」
+        if (!text || !count) return;
+        text.textContent = isRecentSaving()
+            ? translate('memory.recentSaving', '正在保存…')
+            : translate('memory.recentChanges', '有 {{count}} 处改动还没保存', { count: count });
+    }
+
+    function paintRecentSaving() {
+        const bar = document.getElementById('memory-save-bar');
+        if (bar) bar.setAttribute('aria-busy', isRecentSaving() ? 'true' : 'false');
+        paintRecentChangeText(countRecentChanges());
+    }
+
+    // ── 她的备忘录 ──
+
+    // 备忘录在文件里带着一句开头（「先前对话的备忘录: 」），按写它时的语言来：这一页写的、后端收拢对话时写的，各语言都有。
+    // 看和改的时候都不带它，保存时换成现在这门语言的。
+    const RECENT_MEMO_PREFIXES = [
+        '先前对话的备忘录: ',
+        'Previous conversation memo: ',
+        '前回の会話のメモ: ',
+        '先前對話的備忘錄: ',
+        '前回の会話メモ: ',
+        '이전 대화 메모:',
+        'Заметка из предыдущего разговора: ',
+        'Nota de conversación anterior:',
+        'Memorando de conversa anterior:',
+        'Memo from prior conversations: ',
+        '以前の会話のメモ: ',
+        '이전 대화의 메모: ',
+        'Заметки из предыдущих разговоров: ',
+        'Notas de conversaciones previas: ',
+        'Notas de conversas anteriores: ',
+    ];
+    // 没有备忘录时文件里写的是「无。」，不是她记下的话
+    const RECENT_MEMO_NONE = ['无。', '無。', 'None.', 'なし。', '없음.', 'Нет.', 'нет.', 'Ninguno.', 'ninguna.', 'Nenhum.', 'nenhuma.'];
+
+    function stripMemoPrefix(text) {
+        const prefix = RECENT_MEMO_PREFIXES.find(function (known) { return text.startsWith(known); });
+        return prefix ? text.slice(prefix.length) : text;
+    }
+
+    // 备忘录正文里 LLM 按 SUMMARY_STALE_HINT 约定，用 `---` 单独占行的分隔符
+    // 把"较久前"尾段从主体切开。这里识别"`---` 单独成行（前后都换行了）"——
+    // 前后空行数量都不强求，吃下 LLM 漏空行 / 多空行 / 多输几个连字符的常见漂移；
+    // 切成 body / older 两段后 composeMemo 再统一拼回规范 `\n\n---\n\n`。
+    // 整段里出现多次匹配（违反 prompt 约束）只取第一次。
+    // 一行一行找，从头到尾只走一遍：每敲一个字都要找一次，写成一条跨行的正则，碰上一大段空行会慢到卡住输入。
+    const MEMO_DIVIDER_LINE_RE = /^[ \t]*-{3,}[ \t]*\r?$/;
+
+    function splitMemoOnDivider(text) {
+        const src = String(text == null ? '' : text);
+        // 第一行前面没有换行、最后一行后面没有换行，都不算分隔线
+        let start = src.indexOf('\n') + 1;
+        let end = start ? src.indexOf('\n', start) : -1;
+        while (end >= 0 && !MEMO_DIVIDER_LINE_RE.test(src.slice(start, end))) {
+            start = end + 1;
+            end = src.indexOf('\n', start);
+        }
+        if (end < 0) return { body: src, older: '' };
+        // 紧挨着它的空行，前后的都跟它一起拿走
+        let before = start;
+        while (src[before - 1] === '\n') before -= src[before - 2] === '\r' ? 2 : 1;
+        let after = end + 1;
+        while (src[after] === '\n' || (src[after] === '\r' && src[after + 1] === '\n')) after += src[after] === '\r' ? 2 : 1;
+        return { body: src.slice(0, before), older: src.slice(after) };
+    }
+
+    // body 的尾部 / older 的首部都只去掉"整行空白"——也就是 trailing blank
+    // lines / leading blank lines——保留段内有意义的前导缩进（用户在 older
+    // 那一段里手写嵌套列表 / 代码片段时不被吃）。
+    // 从末尾往前走，也只走一遍（理由同上面找分隔线）。
+    function trimMemoBody(body) {
+        const text = String(body == null ? '' : body);
+        let end = text.length;
+        while (text[end - 1] === '\n') {
+            end -= text[end - 2] === '\r' ? 2 : 1;
+            while (text[end - 1] === ' ' || text[end - 1] === '\t') end -= 1;
+        }
+        return text.slice(0, end);
+    }
+
+    function trimMemoOlder(older) {
+        return String(older == null ? '' : older).replace(/^(?:[ \t]*\r?\n)+/, '');
+    }
+
+    function composeMemo(body, older) {
+        // 拼回时用规范 `\n\n---\n\n` 形式，splitter 端会容忍换行漂移。
+        const cleanBody = trimMemoBody(body);
+        const cleanOlder = trimMemoOlder(older);
+        if (!cleanOlder) return cleanBody;
+        return cleanBody + '\n\n---\n\n' + cleanOlder;
+    }
+
+    function recentMemoParts(text) {
+        const parts = splitMemoOnDivider(stripMemoPrefix(String(text || '')));
+        if (!parts.older && RECENT_MEMO_NONE.includes(parts.body.trim())) return { body: '', older: '' };
+        return parts;
+    }
+
+    // 存储时先去掉任何现有的开头，再加上当前语言的
+    function updateSystemContent(msg, value) {
+        const memoPrefix = window.t ? window.t('memory.previousMemo') : '先前对话的备忘录: ';
+        msg.text = memoPrefix + stripMemoPrefix(value);
+    }
+
+    // 正在改的那一段，每敲一个字就写进 chatData：关窗口、换角色的提醒随时都算数。
+    function writeMemoEdit(edit) {
+        if (!edit.msg) {
+            // 原来没有备忘录：写了第一个字才真的多出这一条
+            if (!edit.parts.body.trim()) return;
+            edit.msg = { role: 'system', text: '', theater: false };
+            chatData.unshift(edit.msg);
+        } else if (edit.before === null && !edit.parts.body.trim()) {
+            chatData.splice(chatData.indexOf(edit.msg), 1);
+            edit.msg = null;
+            return;
+        }
+        const original = recentBaseline.get(edit.msg);
+        if (original !== undefined && !countMemoChanges(recentMemoParts(original), edit.parts)) {
+            edit.msg.text = original;
+        } else {
+            updateSystemContent(edit.msg, composeMemo(edit.parts.body, edit.parts.older));
         }
     }
 
-    // 空态复用已有的 i18n key（noChatContent + tip1），不新增 8 份语言包条目。
-    function renderMemoryEmptyState(container) {
-        if (!container) return;
-        while (container.firstChild) container.removeChild(container.firstChild);
+    function beginMemoEdit(msg, part) {
+        if (recentReloading) return;
+        finishMemoEdit(true, false);
+        recentMemoEdit = {
+            msg: msg,
+            part: part,
+            before: msg ? msg.text : null,
+            parts: msg ? recentMemoParts(msg.text) : { body: '', older: '' },
+        };
+        if (isRecentNarrow()) recentNoteOpen = true;
+        renderRecentNote();
+        focusRecentInput('memo:input');
+    }
 
-        const wrapper = document.createElement('div');
-        wrapper.className = 'memory-empty-state';
+    // commit：true 是「改好了」（字已经写进去了），false 是「取消」，回到打开这一格之前的样子。
+    function finishMemoEdit(commit, moveFocus) {
+        const edit = recentMemoEdit;
+        if (!edit) return;
+        recentMemoEdit = null;
+        if (!commit && edit.msg) {
+            if (edit.before === null) chatData.splice(chatData.indexOf(edit.msg), 1);
+            else edit.msg.text = edit.before;
+            noteRecentChange();
+        }
+        renderRecentNote();
+        if (moveFocus) focusRecent('memo:' + Math.max(0, recentMemos().indexOf(edit.msg)) + ':' + edit.part);
+        window.setTimeout(flushRecentRefresh, 0);
+    }
 
-        const icon = document.createElement('img');
-        icon.className = 'memory-empty-state-icon';
-        icon.src = '/static/icons/exclamation.png';
-        icon.alt = '';
-        icon.draggable = false;
-        icon.setAttribute('aria-hidden', 'true');
-        wrapper.appendChild(icon);
+    function renderMemoInput(label) {
+        const edit = recentMemoEdit;
+        const input = recentNode('textarea', {
+            className: 'nk-textarea recent-hand recent-note-input memo-textarea'
+                + (edit.part === 'older' ? ' memo-textarea--older' : ''),
+            rows: '3',
+            'aria-label': label,
+            'data-recent-focus': 'memo:input',
+            onInput: function () {
+                edit.parts[edit.part] = input.value;
+                writeMemoEdit(edit);
+                noteRecentChange();
+            },
+            onKeydown: function (event) {
+                if (event.isComposing) return;
+                const done = event.key === 'Enter' && (event.ctrlKey || event.metaKey);
+                if (!done && event.key !== 'Escape') return;
+                event.preventDefault();
+                event.stopPropagation();
+                finishMemoEdit(done, true);
+            },
+        });
+        input.value = edit.parts[edit.part];
+        return recentNode('div', { className: 'recent-note-edit' }, [
+            input,
+            recentNode('div', { className: 'recent-edit-acts' }, [
+                recentEditButton('tonal', translate('memory.recentEditDone', '改好了'), 'memo:done', function () { finishMemoEdit(true, true); }),
+                recentEditButton('ghost', translate('memory.cancel', '取消'), 'memo:cancel', function () { finishMemoEdit(false, true); }),
+            ]),
+        ]);
+    }
 
-        const title = document.createElement('div');
-        title.className = 'memory-empty-state-title';
-        title.textContent = translate('memory.noChatContent', '无聊天内容');
-        wrapper.appendChild(title);
+    function renderMemoPen(msg, index, part, label) {
+        return recentNode('button', {
+            type: 'button',
+            className: 'recent-note-pen',
+            title: label,
+            'aria-label': label,
+            'data-recent-focus': 'memo:' + index + ':' + part,
+            onClick: function () { beginMemoEdit(msg, part); },
+        }, [recentIcon('pencil')]);
+    }
 
-        const hint = document.createElement('div');
-        hint.className = 'memory-empty-state-hint';
-        hint.textContent = translate(
-            'memory.tip1',
-            '刚刚结束的对话内容要稍等片刻才会载入，可以重新点击猫娘名称刷新。'
+    function renderMemoText(msg, part, text) {
+        return recentNode('p', {
+            className: 'recent-note-text nk-voice' + (part === 'older' ? ' is-older' : ''),
+            textContent: text,
+            onClick: function () {
+                // 拖选了一段字是要复制，不是要改
+                const selection = window.getSelection();
+                if (selection && !selection.isCollapsed) return;
+                beginMemoEdit(msg, part);
+            },
+        });
+    }
+
+    // 一条备忘录：主要的一段，下面是更早的一段（能收起来）。平时是读的样子，点铅笔或者点正文原地变成输入框。
+    function renderMemoSection(msg, index) {
+        const editing = recentMemoEdit && (recentMemoEdit.msg === msg || !msg) ? recentMemoEdit : null;
+        const parts = editing ? editing.parts : msg ? recentMemoParts(msg.text) : { body: '', older: '' };
+        const title = translate('memory.recentMemoTitle', '先前的备忘录');
+        const editLabel = translate('memory.recentEditMemo', '修改备忘录');
+        const editingBody = Boolean(editing) && editing.part === 'body';
+        const editingOlder = Boolean(editing) && editing.part === 'older';
+        const section = [
+            recentNode('header', { className: 'recent-note-head' }, [
+                recentNode('h3', { id: index ? null : 'memory-recent-note-title', className: 'recent-note-title', textContent: title }),
+                editingBody ? null : renderMemoPen(msg, index, 'body', editLabel),
+            ]),
+        ];
+        if (editingBody) {
+            section.push(renderMemoInput(title));
+        } else if (parts.body.trim()) {
+            section.push(renderMemoText(msg, 'body', parts.body));
+        } else {
+            section.push(recentNode('p', {
+                className: 'recent-note-text is-empty nk-voice',
+                textContent: translate('memory.recentMemoEmpty', '还没有要记的，等我们多聊几句'),
+            }));
+        }
+        if (!editingOlder && !parts.older.trim()) return section;
+        const olderLabel = translate('memory.olderSection', '较久前');
+        const open = editingOlder || !recentOlderFolded;
+        section.push(recentNode('div', { className: 'recent-note-older' }, [
+            recentNode('button', {
+                type: 'button',
+                className: 'recent-note-fold',
+                'aria-expanded': open ? 'true' : 'false',
+                'data-recent-focus': 'memo:' + index + ':fold',
+                onClick: function () {
+                    if (editingOlder) return;
+                    recentOlderFolded = !recentOlderFolded;
+                    renderRecentNote();
+                },
+            }, [
+                recentNode('span', { className: 'memo-older-label', textContent: olderLabel }),
+                recentNode('i', { className: 'recent-caret', 'aria-hidden': 'true' }),
+            ]),
+            open && !editingOlder ? renderMemoPen(msg, index, 'older', editLabel + ' · ' + olderLabel) : null,
+        ]));
+        if (editingOlder) section.push(renderMemoInput(olderLabel));
+        else if (open) section.push(renderMemoText(msg, 'older', parts.older));
+        return section;
+    }
+
+    // 便签在宽窗口里一直摊开；窗口窄时折成一行，点了整张从这一行下面落下来，盖在对话上面。
+    function renderRecentNote() {
+        const host = document.getElementById('memory-recent-note');
+        if (!host) return;
+        const memos = recentMemos();
+        const empty = translate('memory.recentMemoEmpty', '还没有要记的，等我们多聊几句');
+        const sheet = recentNode('div', { className: 'recent-note-sheet' });
+        (memos.length ? memos : [null]).forEach(function (msg, index) {
+            sheet.append(...renderMemoSection(msg, index));
+        });
+        const strip = recentNode('button', {
+            type: 'button',
+            className: 'recent-note-strip',
+            'aria-expanded': recentNoteOpen ? 'true' : 'false',
+            'data-recent-focus': 'memo:strip',
+            onClick: function () { setRecentNoteOpen(!recentNoteOpen); },
+        }, [
+            recentNode('i', { className: 'recent-note-mini', 'aria-hidden': 'true' }),
+            recentNode('span', { className: 'recent-note-strip-name', textContent: translate('memory.recentMemoTitle', '先前的备忘录') }),
+            recentNode('span', {
+                className: 'recent-note-strip-text nk-voice',
+                textContent: (memos.length && recentMemoParts(memos[0].text).body.trim()) || empty,
+            }),
+            recentNode('i', { className: 'recent-caret', 'aria-hidden': 'true' }),
+        ]);
+        const before = host.querySelector('.recent-note-sheet');
+        const top = before ? before.scrollTop : 0;
+        keepRecentFocus(host, function () { host.replaceChildren(strip, sheet); });
+        sheet.scrollTop = top;
+        host.classList.toggle('is-open', recentNoteOpen);
+    }
+
+    function setRecentNoteOpen(open) {
+        if (recentNoteOpen === open) return;
+        recentNoteOpen = open;
+        // 收起来时正改着的那一段算改好了（字本来就写进去了）
+        if (!open && recentMemoEdit) finishMemoEdit(true, false);
+        else renderRecentNote();
+    }
+
+    // ── 聊天 ──
+
+    // 哪一条前面要放日子、谁说的第几句、是不是接着上一句。
+    function layoutRecentLines() {
+        const entries = recentConversation().map(function (msg) {
+            return { msg: msg, parts: recentLineParts(msg), day: null, follow: false, position: 0 };
+        });
+        let day = '';
+        let waiting = null;
+        entries.forEach(function (entry) {
+            if (entry.msg.theater) return;
+            const date = entry.parts.date;
+            if (!date) {
+                // 用户说的话没有时间。紧接着她就回了的，和她回的那一句是同一天：日子放到它前面去，
+                // 不然每天先开口的那一句都会落在前一天底下
+                if (entry.msg.role !== 'human') waiting = null;
+                else if (!waiting) waiting = entry;
+                return;
+            }
+            if (date.toDateString() !== day) {
+                day = date.toDateString();
+                (waiting || entry).day = date;
+            }
+            waiting = null;
+        });
+        let position = 0;
+        entries.forEach(function (entry, index) {
+            if (entry.msg.theater) return;
+            position += 1;
+            entry.position = position;
+            const previous = index > 0 ? entries[index - 1].msg : null;
+            entry.follow = Boolean(previous) && !entry.day && !previous.theater && previous.role === entry.msg.role;
+        });
+        return entries;
+    }
+
+    function recentSpeakerName(msg) {
+        const name = msg.role === 'ai'
+            ? currentCatName || 'AI'
+            : window.t ? window.t('memory.me') : '我：';
+        return String(name).trim().replace(/[：:]\s*$/, '');
+    }
+
+    function renderRecentFace(large) {
+        const node = recentNode('span', { className: 'recent-face' + (large ? ' is-large' : ''), 'aria-hidden': 'true' }, [
+            recentNode('i', { className: 'nk-star' }),
+        ]);
+        showRecentFace(node);
+        return node;
+    }
+
+    function showRecentFace(node) {
+        if (!recentFace.url || recentFace.name !== currentCatName || node.querySelector('img')) return;
+        const img = recentNode('img', { alt: '', draggable: 'false' });
+        // 已经加载过一次的图直接露出来，重画时不闪一下星
+        if (recentFace.loaded) node.classList.add('has-image');
+        img.addEventListener('load', function () {
+            if (img.getAttribute('src') === recentFace.url) recentFace.loaded = true;
+            node.classList.add('has-image');
+        });
+        img.src = recentFace.url;
+        node.append(img);
+    }
+
+    // 她的小圆像：和页头下面那一条的是同一张图。没有图是一颗星。
+    function loadRecentFace(name) {
+        if (!name || recentFace.name === name) return;
+        recentFace.name = name;
+        recentFace.url = '';
+        recentFace.loaded = false;
+        Promise.resolve(window.nekoMemoryHer.image(name)).then(function (url) {
+            if (recentFace.name !== name || !url) return;
+            recentFace.url = String(url);
+            document.querySelectorAll('#memory-panel-recent .recent-face').forEach(showRecentFace);
+        }).catch(function () {
+            // 名单没取到就留着那颗星，下一次换到这一位时再问
+            if (recentFace.name === name) recentFace.name = '';
+        });
+    }
+
+    // 剧场胶囊只读：不可编辑、不可删除，清空对话时也保留。
+    function renderRecentTheater(entry, key) {
+        return recentNode('article', {
+            className: 'chat-item recent-theater',
+            'data-role': 'theater',
+            'data-chat-row-key': key,
+        }, [
+            recentNode('p', { className: 'recent-theater-cap' }, [
+                recentIcon('theater'),
+                recentNode('span', { textContent: window.t ? window.t('theater.title', '小剧场') : '小剧场' }),
+                entry.msg.title ? recentNode('b', { textContent: '《' + entry.msg.title + '》' }) : null,
+                recentNode('em', { textContent: translate('memory.recentReadOnly', '只能看') }),
+            ]),
+            recentNode('p', { className: 'chat-bubble recent-theater-text', textContent: entry.msg.text }),
+        ]);
+    }
+
+    function renderRecentAct(key, name, icon, title, label, onClick) {
+        return recentNode('button', {
+            type: 'button',
+            className: 'nk-iconbtn nk-iconbtn--sm recent-act ' + name,
+            title: title,
+            'aria-label': label,
+            'data-recent-focus': 'line:' + key + ':' + name,
+            onClick: onClick,
+        }, [recentIcon(icon)]);
+    }
+
+    function renderRecentRow(entry) {
+        const msg = entry.msg;
+        const key = getMemoryChatRowKey(msg);
+        if (msg.theater) return renderRecentTheater(entry, key);
+        const hers = msg.role === 'ai';
+        const editing = Boolean(recentEdit) && recentEdit.msg === msg;
+        const speaker = recentSpeakerName(msg);
+        const row = recentNode('article', {
+            className: 'chat-item ' + (hers ? 'is-her' : 'is-you')
+                + (entry.follow ? ' is-follow' : '')
+                + (editing ? ' is-editing' : '')
+                + (isRecentChanged(msg) ? ' is-changed' : ''),
+            'data-role': msg.role,
+            'data-chat-row-key': key,
+        }, [
+            !hers ? null : entry.follow
+                ? recentNode('span', { className: 'recent-face-gap', 'aria-hidden': 'true' })
+                : renderRecentFace(),
+            // 谁说的，看左右和小圆像就知道；这几个字只给读屏
+            entry.follow ? null : recentNode('span', { className: 'chat-speaker', textContent: speaker }),
+        ]);
+        if (editing) {
+            row.append(renderRecentInput(entry, key));
+            return row;
+        }
+        const aria = { speaker: speaker, position: entry.position };
+        row.append(
+            recentNode('p', {
+                className: 'chat-bubble' + (hers ? ' nk-voice' : ''),
+                textContent: entry.parts.body,
+                tabindex: '0',
+                title: translate('memory.doubleClickToEditBubble', '双击可编辑本条内容'),
+                'data-recent-focus': 'line:' + key + ':text',
+                onDblclick: function () { beginLineEdit(msg); },
+                onKeydown: function (event) {
+                    if (event.key !== 'Enter' && event.key !== 'F2') return;
+                    event.preventDefault();
+                    beginLineEdit(msg);
+                },
+            }),
+            recentNode('span', { className: 'recent-meta' }, [
+                recentNode('span', { className: 'recent-changed', textContent: translate('memory.recentChanged', '改过') }),
+                entry.parts.clock ? recentNode('time', { className: 'chat-time', textContent: entry.parts.clock }) : null,
+            ]),
+            // 平时看不见，指到这一句、键盘走到这一句才露出来（样式表管）
+            recentNode('span', { className: 'recent-acts' }, [
+                renderRecentAct(key, 'edit-btn', 'pencil', translate('memory.recentEditLine', '修改'),
+                    translate('memory.recentEditLineAria', '修改 {{speaker}} 的第 {{position}} 条', aria),
+                    function () { beginLineEdit(msg); }),
+                renderRecentAct(key, 'delete-btn', 'trash', translate('common.delete', '删除'),
+                    translate('memory.deleteEntryAria', '删除 {{speaker}} 的第 {{position}} 条记忆', aria),
+                    function () { deleteRecentLine(msg); }),
+            ])
         );
-        wrapper.appendChild(hint);
+        return row;
+    }
 
-        container.appendChild(wrapper);
+    function renderRecentInput(entry, key) {
+        const edit = recentEdit;
+        const input = recentNode('textarea', {
+            className: 'nk-textarea chat-bubble-inline-input' + (entry.msg.role === 'ai' ? ' recent-hand' : ''),
+            rows: '2',
+            'aria-label': translate('memory.recentEditLine', '修改'),
+            'data-recent-focus': 'line:' + key + ':input',
+            onInput: function () {
+                edit.value = input.value;
+                writeLineEdit(edit);
+                noteRecentChange();
+            },
+            onKeydown: function (event) {
+                if (event.isComposing) return;
+                const done = event.key === 'Enter' && (event.ctrlKey || event.metaKey);
+                if (!done && event.key !== 'Escape') return;
+                event.preventDefault();
+                event.stopPropagation();
+                finishLineEdit(done, true);
+            },
+        });
+        input.value = edit.value;
+        const box = recentNode('div', {
+            className: 'recent-edit',
+            onFocusout: function (event) {
+                if (recentEdit !== edit || box.contains(event.relatedTarget)) return;
+                // 切到别的窗口去看一眼：光标还算在这一格里，回来接着改
+                if (box.contains(document.activeElement)) return;
+                const settle = function () {
+                    if (recentEdit === edit) finishLineEdit(true, false);
+                };
+                // 点了别处才失焦的：等这一下点完再收起输入框，不然下面的东西挪了位置，这一下就点空了
+                if (recentPointerDown) window.addEventListener('pointerup', function () { window.setTimeout(settle, 0); }, { once: true });
+                else settle();
+            },
+        }, [
+            input,
+            recentNode('div', { className: 'recent-edit-acts' }, [
+                recentEditButton('tonal', translate('memory.recentEditDone', '改好了'), 'line:' + key + ':done', function () { finishLineEdit(true, true); }),
+                recentEditButton('ghost', translate('memory.cancel', '取消'), 'line:' + key + ':cancel', function () { finishLineEdit(false, true); }),
+            ]),
+        ]);
+        return box;
+    }
+
+    function findRecentRow(msg) {
+        const key = getMemoryChatRowKey(msg);
+        return Array.from(document.querySelectorAll('#memory-chat-edit .chat-item')).find(function (row) {
+            return row.getAttribute('data-chat-row-key') === key;
+        }) || null;
+    }
+
+    // 只换这一句，别的不动
+    function repaintRecentRow(msg) {
+        const row = findRecentRow(msg);
+        const entry = row && layoutRecentLines().find(function (item) { return item.msg === msg; });
+        if (entry) keepRecentFocus(document.getElementById('memory-chat-edit'), function () { row.replaceWith(renderRecentRow(entry)); });
+    }
+
+    function beginLineEdit(msg) {
+        if (recentReloading || chatData.indexOf(msg) < 0) return;
+        if (recentEdit && recentEdit.msg === msg) return;
+        finishLineEdit(true, false);
+        recentEdit = { msg: msg, before: msg.text, value: recentLineParts(msg).body };
+        repaintRecentRow(msg);
+        focusRecentInput('line:' + getMemoryChatRowKey(msg) + ':input');
+    }
+
+    // 和备忘录一样，敲一个字就写进 chatData。改成空的、和原来一样的，都算没改。
+    function writeLineEdit(edit) {
+        const role = edit.msg.role;
+        const next = edit.value.trim();
+        const before = recentLineParts({ role: role, text: edit.before });
+        const original = recentBaseline.get(edit.msg);
+        if (!next || next === before.body.trim()) {
+            edit.msg.text = edit.before;
+        } else if (original !== undefined && next === recentLineParts({ role: role, text: original }).body.trim()) {
+            edit.msg.text = original;
+        } else {
+            // 她的话：开头那段时间原样接回去
+            edit.msg.text = role === 'ai' ? before.prefix + ' ' + next : next;
+        }
+    }
+
+    function finishLineEdit(commit, moveFocus) {
+        const edit = recentEdit;
+        if (!edit) return;
+        recentEdit = null;
+        if (!commit && edit.msg.text !== edit.before) {
+            edit.msg.text = edit.before;
+            noteRecentChange();
+        }
+        repaintRecentRow(edit.msg);
+        if (moveFocus) focusRecent('line:' + getMemoryChatRowKey(edit.msg) + ':text');
+        window.setTimeout(flushRecentRefresh, 0);
+    }
+
+    // 正改着的都收起来，字留着：保存之前、重新读之前
+    function commitRecentEdits() {
+        finishLineEdit(true, false);
+        finishMemoEdit(true, false);
+    }
+
+    function deleteRecentLine(msg) {
+        if (recentReloading || memoryRowExitInProgress) return;
+        const row = findRecentRow(msg);
+        if (!row || chatData.indexOf(msg) < 0) return;
+        finishLineEdit(true, false);
+        const lines = recentConversation().filter(function (item) { return !item.theater; });
+        const at = lines.indexOf(msg);
+        const next = lines[at + 1] || lines[at - 1];
+        const hadFocus = row.contains(document.activeElement);
+        chatData.splice(chatData.indexOf(msg), 1);
+        noteRecentChange();
+        exitChatItems([row], function () {
+            renderChatEdit();
+            // 按钮跟着这一句没了：焦点交给顶上来的那一句，再没有就交给聊天这一块
+            if (!hadFocus) return;
+            if (next) focusRecent('line:' + getMemoryChatRowKey(next) + ':text');
+            else document.getElementById('memory-chat-edit').focus({ preventScroll: true });
+        });
+    }
+
+    function clearRecentLines() {
+        if (recentReloading || memoryRowExitInProgress) return;
+        commitRecentEdits();
+        const sayCleared = function () {
+            showSaveStatus(translate('memory.clearedChatKeptMemo', '已清空对话记录，备忘录已保留'), 'info', 3200);
+        };
+        const rows = Array.from(
+            document.querySelectorAll('#memory-chat-edit .chat-item[data-role="human"], #memory-chat-edit .chat-item[data-role="ai"]')
+        );
+        if (!rows.length) {
+            sayCleared();
+            return;
+        }
+        // 只清空对话轮次（用户 / AI）；备忘录和小剧场一律保留
+        chatData = chatData.filter(function (msg) { return msg.theater || isRecentMemo(msg); });
+        noteRecentChange();
+        exitChatItems(rows, function () {
+            renderChatEdit();
+            sayCleared();
+        }, { batch: true });
+    }
+
+    // ── 舞台的几种样子 ──
+
+    function renderRecentStageNote(kind, message, action) {
+        return recentNode('div', {
+            className: 'memory-stage-note is-' + kind + (kind === 'limited' ? ' memory-limited-state' : ''),
+            role: kind === 'error' ? 'alert' : 'status',
+        }, [
+            kind !== 'loading' ? null : recentNode('span', { className: 'memory-stage-note-stars', 'aria-hidden': 'true' }, [
+                recentNode('i', { className: 'nk-star' }),
+                recentNode('i', { className: 'nk-star' }),
+                recentNode('i', { className: 'nk-star' }),
+            ]),
+            recentNode('p', { className: 'memory-stage-note-text', textContent: message }),
+            action || null,
+        ]);
+    }
+
+    function renderRecentStageButton(label, onClick, icon) {
+        return recentNode('button', {
+            type: 'button',
+            className: 'nk-btn nk-btn--secondary',
+            'data-recent-focus': 'stage:action',
+            onClick: onClick,
+        }, [icon ? recentIcon(icon) : null, recentNode('span', { textContent: label })]);
+    }
+
+    function renderRecentEmpty() {
+        const removed = Array.from(recentBaseline.keys()).some(function (msg) { return !isRecentMemo(msg); });
+        if (removed) {
+            return recentNode('div', { className: 'recent-empty' }, [
+                recentNode('h2', { className: 'recent-empty-title', textContent: translate('memory.recentClearedTitle', '对话都清掉了') }),
+                recentNode('p', { className: 'recent-empty-hint', textContent: translate('memory.recentClearedHint', '还没保存，点「放弃」就都回来') }),
+            ]);
+        }
+        return recentNode('div', { className: 'recent-empty' }, [
+            recentNode('h2', { className: 'recent-empty-title', textContent: translate('memory.recentEmptyTitle', '最近还没有聊过') }),
+            recentNode('div', { className: 'recent-empty-say' }, [
+                renderRecentFace(true),
+                recentNode('p', { className: 'nk-bubble', textContent: translate('memory.recentEmptySay', '要是刚刚才聊完，等我一小会儿就记好了') }),
+            ]),
+            renderRecentStageButton(translate('memory.recentLookAgain', '再看一次'), requestRecentRefresh, 'refresh'),
+        ]);
+    }
+
+    function renderRecentStage() {
+        if (recentState === 'error') {
+            return renderRecentStageNote('error', translate('memory.recentLoadError', '近期对话没读出来'),
+                renderRecentStageButton(translate('memory.retry', '重试'), function () { reloadRecentFile(true); }));
+        }
+        if (recentState === 'limited') {
+            return renderRecentStageNote('limited', translate(
+                'memory.storageMemoryLimitedState',
+                '当前存储位置还未就绪。请先完成存储位置选择、恢复或等待迁移完成，然后再查看记忆。'
+            ), renderRecentStageButton(translate('memory.memorySettings', '记忆设置'), function (event) {
+                openMemoryAuxiliaryPanel('settings', event.currentTarget);
+            }));
+        }
+        if (recentState === 'none') {
+            return renderRecentStageNote('none', translate('memory.recentPickCharacter', '点左上角的名字，选一位来看'));
+        }
+        return renderRecentStageNote('loading', translate('memory.loading', '加载中...'));
+    }
+
+    function renderChatEdit() {
+        const host = document.getElementById('memory-chat-edit');
+        if (!host) return;
+        const top = host.scrollTop;
+        let content;
+        if (recentState !== 'ready') {
+            content = renderRecentStage();
+        } else {
+            const entries = layoutRecentLines();
+            content = entries.length ? recentNode('div', { className: 'recent-chat' }) : renderRecentEmpty();
+            entries.forEach(function (entry) {
+                if (entry.day) {
+                    content.append(recentNode('h3', {
+                        className: 'recent-day',
+                        'data-chat-row-key': 'day-' + entry.day.toDateString(),
+                    }, [recentNode('span', { textContent: memoryDayLabel(entry.day) })]));
+                }
+                content.append(renderRecentRow(entry));
+            });
+        }
+        keepRecentFocus(host, function () { host.replaceChildren(content); });
+        if (recentStickToEnd) scrollRecentToEnd();
+        else host.scrollTop = top;
+        syncRecentTools();
+        syncMemoryChatScrollMask();
+        if (recentEndWatch) {
+            recentEndWatch.disconnect();
+            recentEndWatch.observe(host);
+            recentEndWatch.observe(content);
+        }
+    }
+
+    function setRecentState(state) {
+        recentState = state;
+        const shell = document.getElementById('memory-recent-shell');
+        if (shell) shell.setAttribute('data-recent-state', state);
+        if (state === 'ready') renderRecentNote();
+        renderChatEdit();
+    }
+
+    // 左栏底下那两样是管对话的：前面写明是对话、有几句，「清空」就不会看成是清备忘录。
+    function syncRecentTools() {
+        const tools = document.getElementById('memory-recent-tools');
+        const label = document.getElementById('memory-recent-count');
+        if (!tools || !label) return;
+        const count = recentConversation().filter(function (msg) { return !msg.theater; }).length;
+        label.textContent = translate('memory.recentLineCount', '对话 {{count}} 句', { count: count });
+        tools.hidden = recentState !== 'ready';
+        const clear = document.getElementById('clear-memory-btn');
+        // 一句都没有了就没得清。刚点完它焦点还在上面：交给聊天，不掉到页面上
+        if (!count && document.activeElement === clear) {
+            document.getElementById('memory-chat-edit').focus({ preventScroll: true });
+        }
+        clear.disabled = !count;
+        // 一句都没得清、也没有等着保存的：「清空」收起来，「再看一次」一直在（只剩小剧场的时候，舞台上没有别的地方能重新读）
+        clear.hidden = !count && !memoryHasUnsavedChanges;
+    }
+
+    // ── 滚动 ──
+
+    function isRecentAtEnd(host) {
+        return host.scrollTop + host.clientHeight >= host.scrollHeight - 2;
+    }
+
+    function scrollRecentToEnd() {
+        const host = document.getElementById('memory-chat-edit');
+        if (host) host.scrollTop = host.scrollHeight;
     }
 
     // 滚到底时撤掉底部渐隐，否则最后一条气泡会一直半透明，看起来像没渲染完。
@@ -5069,355 +6631,218 @@
         const editor = document.getElementById('memory-chat-edit');
         if (!editor) return;
         const scrollable = editor.scrollHeight - editor.clientHeight > 1;
-        const atEnd = editor.scrollTop + editor.clientHeight >= editor.scrollHeight - 1;
         editor.classList.toggle('is-not-scrollable', !scrollable);
-        editor.classList.toggle('is-scrolled-to-end', scrollable && atEnd);
+        editor.classList.toggle('is-scrolled-to-end', scrollable && isRecentAtEnd(editor));
     }
 
-    function createDeleteButton(index, speaker, position) {
-        const speakerLabel = String(speaker || 'AI').trim().replace(/[：:]\s*$/, '');
-        const label = translate(
-            'memory.deleteEntryAria',
-            '删除 {{speaker}} 的第 {{position}} 条记忆',
-            { speaker: speakerLabel, position: position }
-        );
-        const button = document.createElement('button');
-        button.className = 'delete-btn';
-        button.type = 'button';
-        button.setAttribute('aria-label', label);
-        const icon = document.createElement('img');
-        icon.src = '/static/icons/delete.png';
-        icon.alt = '';
-        icon.draggable = false;
-        icon.setAttribute('aria-hidden', 'true');
-        button.appendChild(icon);
-        button.addEventListener('click', function () { deleteChat(index); });
-        return button;
-    }
-
-    function renderChatEdit() {
-        const div = document.getElementById('memory-chat-edit');
-        // 清空并使用 DOM API 渲染每一条消息，避免将未转义的用户数据插入到 HTML 中
-        while (div.firstChild) div.removeChild(div.firstChild);
-        if (!chatData.length) {
-            renderMemoryEmptyState(div);
-            syncMemoryChatScrollMask();
-            return;
+    // 往上滚了才算离开最近一句。底下那一条浮出来时这一块变矮，滚动位置没动、却也不在底了：那不是人滚的
+    function onRecentScroll() {
+        const host = document.getElementById('memory-chat-edit');
+        if (host.clientHeight) {
+            if (isRecentAtEnd(host)) recentStickToEnd = true;
+            else if (host.scrollTop < recentLastTop - 1) recentStickToEnd = false;
+            recentLastTop = host.scrollTop;
         }
-        let conversationPosition = 0;
-        chatData.forEach((msg, i) => {
-            const container = document.createElement('div');
-            container.className = 'chat-item';
-            container.setAttribute('data-chat-index', String(i));
-            container.setAttribute('data-chat-row-key', getMemoryChatRowKey(msg));
-            container.setAttribute('data-role', msg.theater ? 'theater' : (msg.role || ''));
-
-            if (msg.theater) {
-                // 剧场胶囊只读：不可编辑、不可删除，清空对话时也保留。
-                const contentWrapper = document.createElement('div');
-                contentWrapper.className = 'chat-item-content';
-                container.appendChild(contentWrapper);
-
-                const label = document.createElement('span');
-                label.className = 'memo-label';
-                label.textContent = window.t ? window.t('theater.title', '小剧场') : '小剧场';
-                contentWrapper.appendChild(label);
-
-                const bubble = document.createElement('div');
-                bubble.className = 'chat-bubble';
-                bubble.textContent = typeof msg.text === 'string'
-                    ? msg.text
-                    : extractDataContent({ content: msg.text });
-                contentWrapper.appendChild(bubble);
-            } else if (msg.role === 'system') {
-                let text = msg.text;
-                if (typeof text !== 'string') {
-                    text = extractDataContent({ content: text });
-                } else {
-                    text = text || '';
-                }
-                // 去掉任何现有的前缀（支持多语言切换时的旧前缀）
-                // 定义已知的备忘录前缀列表
-                const knownPrefixes = [
-                    '先前对话的备忘录: ',
-                    'Previous conversation memo: ',
-                    '前回の会話のメモ: ',
-                    '先前對話的備忘錄: '
-                ];
-                // 尝试移除已知前缀
-                for (const prefix of knownPrefixes) {
-                    if (text.startsWith(prefix)) {
-                        text = text.slice(prefix.length);
-                        break;
-                    }
-                }
-
-                const contentWrapper = document.createElement('div');
-                contentWrapper.className = 'chat-item-content';
-                container.appendChild(contentWrapper);
-
-                const memoPrefix = window.t ? window.t('memory.previousMemo') : '先前对话的备忘录: ';
-                const label = document.createElement('span');
-                label.className = 'memo-label';
-                label.textContent = memoPrefix;
-                contentWrapper.appendChild(label);
-
-                // LLM 在压缩时按 SUMMARY_STALE_HINT 要求，把"较久前"段用单独
-                // 一行 `---` 与主体分隔。这里识别该分隔符并拆成两块独立 textarea
-                // 渲染，让阅读 / 编辑时能清楚区分"当前进行中"和"已归档"。
-                // 保存时再用 composeMemo 拼回 `\n\n---\n\n` 单一规范形式。
-                let bodyValue;
-                let olderValue;
-                ({ body: bodyValue, older: olderValue } = splitMemoOnDivider(text));
-                const commitMemo = function () {
-                    updateSystemContent(i, composeMemo(bodyValue, olderValue));
-                };
-
-                const ta = document.createElement('textarea');
-                ta.className = 'memo-textarea';
-                ta.value = bodyValue;
-                ta.addEventListener('input', function () {
-                    bodyValue = this.value;
-                    commitMemo();
-                    setMemoryDirty(true);
-                    autoGrowMemoTextarea(this);
-                });
-                contentWrapper.appendChild(ta);
-                autoGrowMemoTextarea(ta);
-
-                if (olderValue) {
-                    const olderLabel = document.createElement('span');
-                    olderLabel.className = 'memo-older-label';
-                    olderLabel.textContent = window.t
-                        ? window.t('memory.olderSection', '较久前')
-                        : '较久前';
-                    contentWrapper.appendChild(olderLabel);
-
-                    const olderTa = document.createElement('textarea');
-                    olderTa.className = 'memo-textarea memo-textarea--older';
-                    olderTa.value = olderValue;
-                    olderTa.addEventListener('input', function () {
-                        olderValue = this.value;
-                        commitMemo();
-                        setMemoryDirty(true);
-                        autoGrowMemoTextarea(this);
-                    });
-                    contentWrapper.appendChild(olderTa);
-                    autoGrowMemoTextarea(olderTa);
-                }
-            } else if (msg.role === 'ai') {
-                conversationPosition += 1;
-                // 提取时间戳和正文，健壮处理
-                const m = msg.text.match(/^(\[[^\]]+\])([\s\S]*)$/);
-                const timeStr = m ? m[1] : msg.displayTime || '';
-                const content = (m && m[2]) ? (m[2] || '').trim() : msg.text;
-
-                const contentWrapper = document.createElement('div');
-                contentWrapper.className = 'chat-item-content';
-                container.appendChild(contentWrapper);
-
-                const catLabel = currentCatName ? currentCatName : 'AI';
-                const speaker = document.createElement('div');
-                speaker.className = 'chat-speaker';
-                speaker.textContent = catLabel;
-                contentWrapper.appendChild(speaker);
-
-                const bubble = document.createElement('div');
-                bubble.className = 'chat-bubble';
-                bubble.textContent = content;
-                bubble.tabIndex = 0;
-                bubble.title = translate('memory.doubleClickToEditBubble', '双击可编辑本条内容');
-                bubble.addEventListener('dblclick', function () {
-                    beginBubbleInlineEdit(bubble, msg, 'ai');
-                });
-                bubble.addEventListener('keydown', function (ev) {
-                    if (ev.target !== bubble) return;
-                    if ((ev.key === 'Enter' || ev.key === 'F2') && !bubble.classList.contains('is-inline-editing')) {
-                        ev.preventDefault();
-                        beginBubbleInlineEdit(bubble, msg, 'ai');
-                    }
-                });
-                contentWrapper.appendChild(bubble);
-
-                if (timeStr) {
-                    const timeDiv = document.createElement('div');
-                    timeDiv.className = 'chat-time';
-                    timeDiv.textContent = timeStr;
-                    contentWrapper.appendChild(timeDiv);
-                }
-
-                const deleteWrapper = document.createElement('div');
-                deleteWrapper.className = 'delete-btn-wrapper';
-                deleteWrapper.appendChild(createDeleteButton(i, catLabel, conversationPosition));
-                container.appendChild(deleteWrapper);
-            } else {
-                conversationPosition += 1;
-                const contentWrapper = document.createElement('div');
-                contentWrapper.className = 'chat-item-content';
-                container.appendChild(contentWrapper);
-
-                const speaker = document.createElement('div');
-                speaker.className = 'chat-speaker';
-                const meLabel = window.t ? window.t('memory.me') : '我：';
-                speaker.textContent = meLabel;
-                contentWrapper.appendChild(speaker);
-
-                const bubble = document.createElement('div');
-                bubble.className = 'chat-bubble';
-                bubble.textContent = msg.text;
-                bubble.tabIndex = 0;
-                bubble.title = translate('memory.doubleClickToEditBubble', '双击可编辑本条内容');
-                bubble.addEventListener('dblclick', function () {
-                    beginBubbleInlineEdit(bubble, msg, 'human');
-                });
-                bubble.addEventListener('keydown', function (ev) {
-                    if (ev.target !== bubble) return;
-                    if ((ev.key === 'Enter' || ev.key === 'F2') && !bubble.classList.contains('is-inline-editing')) {
-                        ev.preventDefault();
-                        beginBubbleInlineEdit(bubble, msg, 'human');
-                    }
-                });
-                contentWrapper.appendChild(bubble);
-
-                const deleteWrapper = document.createElement('div');
-                deleteWrapper.className = 'delete-btn-wrapper';
-                deleteWrapper.appendChild(createDeleteButton(i, meLabel, conversationPosition));
-                container.appendChild(deleteWrapper);
-            }
-
-            div.appendChild(container);
-        });
         syncMemoryChatScrollMask();
     }
 
-    function deleteChat(idx) {
-        if (memoryRowExitInProgress) return;
-        const item = document.querySelector(`#memory-chat-edit .chat-item[data-chat-index="${idx}"]`);
-        if (!item || idx < 0 || idx >= chatData.length) return;
-        chatData.splice(idx, 1);
-        setMemoryDirty(true);
-        exitChatItems([item], renderChatEdit);
-    }
-    // 新增：AI输入框内容变更时，自动拼接时间戳
-    function updateAIContent(idx, value) {
-        const msg = chatData[idx];
-        const m = msg.text.match(/^(\[[^\]]+\])/);
-        if (m) {
-            chatData[idx].text = m[1] + value;
-        } else {
-            chatData[idx].text = value;
+    // 换上新读到的一份，眼前的那一句不挪地方。最上面的旧对话可能被收进备忘录、少掉几句，
+    // 所以认着眼前第一句的内容，不认滚了多少。
+    function keepRecentPlace(paint) {
+        const host = document.getElementById('memory-chat-edit');
+        if (!host || recentStickToEnd) {
+            paint();
+            return;
         }
+        const rowsOf = function () { return Array.from(host.querySelectorAll('.chat-item')); };
+        const textOf = function (row) {
+            const bubble = row.querySelector('.chat-bubble');
+            return row.getAttribute('data-role') + ':' + (bubble ? bubble.textContent : '');
+        };
+        const edge = host.getBoundingClientRect().top;
+        const first = rowsOf().find(function (row) { return row.getBoundingClientRect().bottom > edge + 24; });
+        const mark = first ? { text: textOf(first), top: first.getBoundingClientRect().top } : null;
+        paint();
+        const again = mark && rowsOf().reverse().find(function (row) { return textOf(row) === mark.text; });
+        if (again) host.scrollTop += again.getBoundingClientRect().top - mark.top;
     }
 
-    function beginBubbleInlineEdit(bubbleEl, msgRef, role) {
-        if (!bubbleEl || bubbleEl.classList.contains('is-inline-editing')) return;
-        const rowEl = bubbleEl.closest('.chat-item');
-        if (rowEl && rowEl.classList.contains('is-leaving')) return;
-        const currentIdx = chatData.indexOf(msgRef);
-        if (currentIdx < 0) return;
-        const msg = chatData[currentIdx];
-        if (!msg) return;
-        const originalText = role === 'ai'
-            ? (function () {
-                const m = String(msg.text || '').match(/^(\[[^\]]+\])([\s\S]*)$/);
-                return (m && m[2]) ? m[2].trim() : String(msg.text || '');
-            })()
-            : String(msg.text || '');
+    // ── 读文件 ──
 
-        bubbleEl.classList.add('is-inline-editing');
-        bubbleEl.textContent = '';
-        const textarea = document.createElement('textarea');
-        textarea.className = 'chat-bubble-inline-input';
-        textarea.value = originalText;
-        bubbleEl.appendChild(textarea);
-        textarea.focus();
-        textarea.select();
-
-        let committed = false;
-        function finish(commit) {
-            if (committed) return;
-            committed = true;
-            const nextVal = textarea.value.trim();
-            bubbleEl.classList.remove('is-inline-editing');
-            const liveIdx = chatData.indexOf(msgRef);
-            if (commit && nextVal && nextVal !== originalText && liveIdx >= 0) {
-                if (role === 'ai') {
-                    updateAIContent(liveIdx, ' ' + nextVal);
-                } else {
-                    chatData[liveIdx].text = nextVal;
-                }
-                setMemoryDirty(true);
-                bubbleEl.textContent = nextVal;
-            } else {
-                bubbleEl.textContent = originalText;
+    // 内容坏了（不是 JSON、不是一个列表）就抛出去，按没读出来算：说成「没有对话」的话，屏上好好的一份会被换成空的
+    function parseRecentFile(content) {
+        const items = content ? JSON.parse(content) : [];
+        if (!Array.isArray(items)) throw new Error('recent_file_not_a_list');
+        const toChatItem = function (item) {
+            if (!item || typeof item !== 'object') return null;
+            if (item.type === 'system' || item.type === 'ai' || item.type === 'human') {
+                return { role: item.type, text: extractDataContent(item.data) };
             }
+            const role = { system: 'system', user: 'human', assistant: 'ai' }[item.role];
+            return role ? { role: role, text: extractDataContent({ content: item.content }) } : null;
+        };
+        return items.map(function (item, index) {
+            const chatItem = toChatItem(item);
+            if (!chatItem) return null;
+            // source_index 指向本次快照里的原始条目，服务端据此原样保留剧场胶囊。
+            chatItem.source_index = index;
+            chatItem.theater = isTheaterMemoryItem(item);
+            // 下面两样只拿来看，保存时不带
+            if (chatItem.theater) {
+                chatItem.title = String(recentItemMetadata(item).story_title || '').trim();
+            } else if (chatItem.role !== 'system') {
+                const at = readRecentMemoryTime(item);
+                if (at !== null) chatItem.at = at;
+            }
+            return chatItem;
+        }).filter(Boolean);
+    }
+
+    // 读这一位的近期对话文件。keep：新的一份到之前，屏上的照旧摆着；dropChanges：屏上的改动用户说了不要，
+    // 这时读不出来就不能再把它们摆回去。
+    async function loadRecentFile(filename, requestId, options) {
+        const keep = Boolean(options && options.keep);
+        const dropChanges = Boolean(options && options.dropChanges);
+        recentReloading = true;
+        if (!keep) setRecentState('loading');
+        let rows = null;
+        let data = null;
+        try {
+            const resp = await fetch('/api/memory/recent_file?filename=' + encodeURIComponent(filename));
+            data = await resp.json();
+            if (!resp.ok) throw new Error('recent_file_http_' + resp.status);
+            rows = parseRecentFile(data.content);
+        } catch (_error) {
+            rows = null;
         }
+        if (requestId !== memoryFileRequestId) return;
+        recentReloading = false;
+        if (!rows && keep && !dropChanges) {
+            showSaveStatus(translate('memory.recentLoadError', '近期对话没读出来'), 'error', 5000);
+            return;
+        }
+        currentMemoryFingerprint = rows && typeof data.fingerprint === 'string' ? data.fingerprint : null;
+        currentMemoryIdentityToken = rows && typeof data.identity_token === 'string' ? data.identity_token : null;
+        keepRecentPlace(function () {
+            chatData = rows || [];
+            recentBaseline = new Map(chatData.map(function (msg) { return [msg, msg.text]; }));
+            setRecentState(rows ? 'ready' : 'error');
+        });
+        // 读成了：上一次「没读出来」「没保存成」的那一句不再作数
+        if (rows && document.getElementById('save-status').classList.contains('is-error')) dismissSaveStatus(true);
+        syncRecentDirty();
+    }
 
-        textarea.addEventListener('blur', function () { finish(true); });
-        textarea.addEventListener('keydown', function (ev) {
-            if (ev.key === 'Escape') {
-                ev.preventDefault();
-                finish(false);
-            } else if (ev.key === 'Enter' && (ev.ctrlKey || ev.metaKey)) {
-                ev.preventDefault();
-                finish(true);
-            }
+    function dropRecentEdits() {
+        recentEdit = null;
+        recentMemoEdit = null;
+        recentRefreshDue = false;
+    }
+
+    // 只重读对话这一份，别的页签不跟着动
+    function reloadRecentFile(dropChanges) {
+        if (!currentMemoryFile) return Promise.resolve();
+        const requestId = ++memoryFileRequestId;
+        dropRecentEdits();
+        return loadRecentFile(currentMemoryFile, requestId, {
+            keep: recentState === 'ready',
+            dropChanges: dropChanges,
         });
     }
-    // 备忘录正文里 LLM 按 SUMMARY_STALE_HINT 约定，用 `---` 单独占行的分隔符
-    // 把"较久前"尾段从主体切开。这里识别"`---` 单独成行（前后都换行了）"——
-    // 前后空行数量都不强求，吃下 LLM 漏空行 / 多空行 / 多输几个连字符的常见漂移；
-    // 切成 body / older 两段后 composeMemo 再统一拼回规范 `\n\n---\n\n`。
-    // 整段里出现多次匹配（违反 prompt 约束）只取第一次。
-    const MEMO_DIVIDER_RE = /(?:\r?\n)+[ \t]*-{3,}[ \t]*(?:\r?\n)+/;
 
-    function splitMemoOnDivider(text) {
-        const src = String(text == null ? '' : text);
-        const m = MEMO_DIVIDER_RE.exec(src);
-        if (!m) return { body: src, older: '' };
-        return {
-            body: src.slice(0, m.index),
-            older: src.slice(m.index + m[0].length),
-        };
+    function flushRecentRefresh() {
+        if (!recentRefreshDue || recentEdit || recentMemoEdit) return;
+        recentRefreshDue = false;
+        if (memoryHasUnsavedChanges || memorySaveInFlight || memoryRowExitInProgress || window._memoryImportInProgress) return;
+        refreshImportedMemoryView(currentCatName).catch(function () {});
     }
 
-    function composeMemo(body, older) {
-        // body 的尾部 / older 的首部都只去掉"整行空白"——也就是 trailing blank
-        // lines / leading blank lines——保留段内有意义的前导缩进（用户在 older
-        // textarea 里手写嵌套列表 / 代码片段时不被吃）。
-        // 拼回时再用规范 `\n\n---\n\n` 形式，splitter 端会容忍换行漂移。
-        const cleanBody = String(body == null ? '' : body).replace(/(?:[ \t]*\r?\n)+$/, '');
-        const cleanOlder = String(older == null ? '' : older).replace(/^(?:[ \t]*\r?\n)+/, '');
-        if (!cleanOlder) return cleanBody;
-        return cleanBody + '\n\n---\n\n' + cleanOlder;
-    }
-
-    function updateSystemContent(idx, value) {
-        // 存储时先移除任何现有的前缀，然后加上当前语言的前缀
-        // 定义已知的备忘录前缀列表
-        const knownPrefixes = [
-            '先前对话的备忘录: ',
-            'Previous conversation memo: ',
-            '前回の会話のメモ: ',
-            '先前對話的備忘錄: '
-        ];
-        // 尝试移除已知前缀
-        for (const prefix of knownPrefixes) {
-            if (value.startsWith(prefix)) {
-                value = value.slice(prefix.length);
-                break;
-            }
+    // 「刷新」「再看一次」。有没保存的改动就先问，和换角色、关窗口是同一个问法
+    function requestRecentRefresh() {
+        if (recentReloading || isRecentSaving() || memoryUnsavedSwitchBusy || window._memoryImportInProgress) return;
+        commitRecentEdits();
+        if (memoryHasUnsavedChanges) {
+            openMemoryUnsavedRefreshDialog();
+            return;
         }
-        const memoPrefix = window.t ? window.t('memory.previousMemo') : '先前对话的备忘录: ';
-        chatData[idx].text = memoPrefix + value;
+        document.getElementById('memory-recent-refresh').classList.add('is-turning');
+        reloadRecentFile(false);
+    }
+
+    async function discardRecentChanges() {
+        if (!memoryHasUnsavedChanges || isRecentSaving() || recentReloading) return;
+        const selection = memoryFileRequestId;
+        const confirmed = await window.showConfirm(
+            translate('memory.recentDiscardMessage', '{{count}} 处改动都不要了，回到上次保存时的样子。', { count: countRecentChanges() }),
+            translate('memory.recentDiscardTitle', '放弃这些改动？'),
+            {
+                danger: true,
+                okText: translate('memory.discardAndSwitch', '放弃修改'),
+                cancelText: translate('memory.recentKeepEditing', '接着改'),
+            }
+        );
+        if (!confirmed || selection !== memoryFileRequestId || isRecentSaving()) return;
+        dismissSaveStatus(true);
+        await reloadRecentFile(true);
+    }
+
+    function initRecentPanel() {
+        const host = document.getElementById('memory-chat-edit');
+        const note = document.getElementById('memory-recent-note');
+        const refresh = document.getElementById('memory-recent-refresh');
+        if (!host || !note || !refresh) return;
+        host.addEventListener('scroll', onRecentScroll, { passive: true });
+        // 换到这一页签、窗口变大变小、底下那一条浮出来，都会改这一块的高度
+        recentEndWatch = new ResizeObserver(function () {
+            if (recentStickToEnd) scrollRecentToEnd();
+            syncMemoryChatScrollMask();
+        });
+        refresh.append(recentIcon('refresh'));
+        refresh.addEventListener('click', requestRecentRefresh);
+        refresh.addEventListener('animationend', function () { refresh.classList.remove('is-turning'); });
+        document.getElementById('discard-memory-btn').addEventListener('click', discardRecentChanges);
+        document.addEventListener('pointerdown', function (event) {
+            recentPointerDown = true;
+            // 窄窗口里落下来的便签盖在对话上：点了别处就收回去。正改着就不收，免得以为字没了
+            if (recentNoteOpen && !recentMemoEdit && isRecentNarrow() && !note.contains(event.target)) setRecentNoteOpen(false);
+        }, true);
+        ['pointerup', 'pointercancel'].forEach(function (name) {
+            document.addEventListener(name, function () { recentPointerDown = false; }, true);
+        });
+        note.addEventListener('keydown', function (event) {
+            if (event.key !== 'Escape' || !recentNoteOpen || !isRecentNarrow()) return;
+            event.preventDefault();
+            event.stopPropagation();
+            setRecentNoteOpen(false);
+            focusRecent('memo:strip');
+        });
+        window.matchMedia(RECENT_NARROW_QUERY).addEventListener('change', function () {
+            // 正改着的那一段跟着窗口换地方，不收起来
+            recentNoteOpen = Boolean(recentMemoEdit) && isRecentNarrow();
+            if (recentState === 'ready') renderRecentNote();
+        });
+        window.addEventListener('localechange', function () {
+            if (recentState === 'ready') renderRecentNote();
+            renderChatEdit();
+            paintRecentChangeText(countRecentChanges());
+        });
+        renderChatEdit();
     }
 
     function getMemoryUnsavedSwitchTargetButton() {
         if (pendingMemoryClose) {
             return document.querySelector('.close-page-btn');
         }
+        if (pendingMemoryRefresh) {
+            return document.getElementById('memory-recent-refresh');
+        }
         if (!pendingMemorySelection) return null;
         return findMemoryRoleButton(pendingMemorySelection.filename);
+    }
+
+    // 正问着：换角色、关窗口、重新读一遍，三样里的一样
+    function isMemoryUnsavedSwitchPending() {
+        return Boolean(pendingMemorySelection) || pendingMemoryClose || pendingMemoryRefresh;
     }
 
     function findMemoryRoleButton(filename) {
@@ -5435,12 +6860,14 @@
 
     function updateMemoryUnsavedSwitchCopy() {
         const dialog = document.getElementById('memory-unsaved-switch-dialog');
-        if (!dialog || dialog.hidden || (!pendingMemorySelection && !pendingMemoryClose)) return;
+        if (!dialog || dialog.hidden || !isMemoryUnsavedSwitchPending()) return;
         setElementText(
             'memory-unsaved-switch-title',
             pendingMemoryClose
                 ? translate('memory.closeUnsavedConfirmTitle', '关闭记忆整理？')
-                : translate('memory.switchCharacterConfirmTitle', '切换角色？')
+                : pendingMemoryRefresh
+                    ? translate('memory.refreshUnsavedConfirmTitle', '重新读一遍？')
+                    : translate('memory.switchCharacterConfirmTitle', '切换角色？')
         );
         const message = memoryUnsavedSwitchSaveError || translate(
             'memory.switchCharacterUnsaved',
@@ -5465,7 +6892,9 @@
             'memory-unsaved-switch-save',
             pendingMemoryClose
                 ? translate('memory.saveAndClose', '保存并关闭')
-                : translate('memory.saveAndSwitch', '保存并切换')
+                : pendingMemoryRefresh
+                    ? translate('memory.saveAndRefresh', '保存并刷新')
+                    : translate('memory.saveAndSwitch', '保存并切换')
         );
     }
 
@@ -5505,7 +6934,7 @@
     }
 
     function scheduleMemoryUnsavedSwitchPosition() {
-        if ((!pendingMemorySelection && !pendingMemoryClose) || memoryUnsavedSwitchPositionFrame) return;
+        if (!isMemoryUnsavedSwitchPending() || memoryUnsavedSwitchPositionFrame) return;
         memoryUnsavedSwitchPositionFrame = window.requestAnimationFrame(syncMemoryUnsavedSwitchPosition);
     }
 
@@ -5543,6 +6972,7 @@
         memoryUnsavedSwitchSaveError = '';
         pendingMemorySelection = null;
         pendingMemoryClose = false;
+        pendingMemoryRefresh = false;
         const focusTarget = memoryUnsavedSwitchRestoreFocus;
         memoryUnsavedSwitchRestoreFocus = null;
         if (restoreFocus && focusTarget && focusTarget.isConnected) {
@@ -5577,13 +7007,29 @@
     }
 
     function openMemoryUnsavedCloseDialog() {
+        return openMemoryUnsavedQuestion(function () { pendingMemoryClose = true; });
+    }
+
+    function openMemoryUnsavedRefreshDialog() {
+        return openMemoryUnsavedQuestion(function () { pendingMemoryRefresh = true; });
+    }
+
+    // 关窗口、重新读一遍：同一个问法，贴着触发它的那颗按钮（markPending 写明问的是哪一样）
+    function openMemoryUnsavedQuestion(markPending) {
         const dialog = document.getElementById('memory-unsaved-switch-dialog');
         const blocker = document.getElementById('memory-unsaved-switch-blocker');
-        const target = document.querySelector('.close-page-btn');
-        if (!dialog || !blocker || !target) return false;
+        if (!dialog || !blocker) return false;
 
         pendingMemorySelection = null;
-        pendingMemoryClose = true;
+        pendingMemoryClose = false;
+        pendingMemoryRefresh = false;
+        markPending();
+        const target = getMemoryUnsavedSwitchTargetButton();
+        if (!target) {
+            pendingMemoryClose = false;
+            pendingMemoryRefresh = false;
+            return false;
+        }
         memoryUnsavedSwitchSaveError = '';
         memoryUnsavedSwitchRestoreFocus = document.activeElement && document.activeElement.isConnected
             ? document.activeElement
@@ -5623,7 +7069,15 @@
     }
 
     function finishMemoryUnsavedSwitch(selection, closeRequested, suppressUnsavedPrompt) {
-        closeMemoryUnsavedSwitchDialog(false);
+        if (pendingMemoryRefresh) {
+            closeMemoryUnsavedSwitchDialog(true);
+            reloadRecentFile(true);
+            openStorageLocationFromHash();
+            return;
+        }
+        // 换角色：焦点先还给列表里要换过去的那一行，和没弹过这一问、直接选它时一样；
+        // 下面收起列表时，键盘走过来的焦点会由 setMemoryRolePanelOpen 交回名字那颗按钮
+        closeMemoryUnsavedSwitchDialog(!closeRequested);
         if (closeRequested) {
             performCloseMemoryBrowser(suppressUnsavedPrompt);
             return;
@@ -5641,16 +7095,17 @@
 
         cancel.addEventListener('click', cancelMemoryUnsavedSwitch);
         discard.addEventListener('click', function () {
-            if (memoryUnsavedSwitchBusy || (!pendingMemorySelection && !pendingMemoryClose)) return;
+            if (memoryUnsavedSwitchBusy || !isMemoryUnsavedSwitchPending()) return;
             finishMemoryUnsavedSwitch(pendingMemorySelection, pendingMemoryClose, true);
         });
         save.addEventListener('click', async function () {
-            if (memoryUnsavedSwitchBusy || (!pendingMemorySelection && !pendingMemoryClose)) return;
+            if (memoryUnsavedSwitchBusy || !isMemoryUnsavedSwitchPending()) return;
             const selection = pendingMemorySelection;
             const closeRequested = pendingMemoryClose;
             memoryUnsavedSwitchSaveError = '';
             updateMemoryUnsavedSwitchCopy();
             setMemoryUnsavedSwitchBusy(true);
+            commitRecentEdits();
             const saved = await saveCurrentMemory();
             if (!saved) {
                 const statusMessage = document.querySelector('#save-status .memory-save-toast-message');
@@ -5690,6 +7145,9 @@
         }, true);
         window.addEventListener('resize', scheduleMemoryUnsavedSwitchPosition);
         document.addEventListener('scroll', scheduleMemoryUnsavedSwitchPosition, true);
+        // 角色列表展开时自己会往下落一小段：弹窗在它落到一半时就打开的，等它落定再对齐一次
+        const rolePanel = document.getElementById('memory-role-panel');
+        if (rolePanel) rolePanel.addEventListener('animationend', scheduleMemoryUnsavedSwitchPosition);
         window.addEventListener('localechange', updateMemoryUnsavedSwitchCopy);
         window.addEventListener('pagehide', function () {
             closeMemoryUnsavedSwitchDialog(false);
@@ -5701,13 +7159,24 @@
         // 放行切换只会让侧栏与正在导入的选择不一致（Codex P2）。
         const allowDuringImport = !!(options && options.allowDuringImport);
         if (window._memoryImportInProgress && !allowDuringImport) return;
-        const repeatsCurrentSelection = currentMemoryFile === filename
+        const sameFile = currentMemoryFile === filename;
+        const hadChanges = memoryHasUnsavedChanges;
+        const repeatsCurrentSelection = sameFile
             && !!li
             && li.classList.contains('selected');
         const requestId = ++memoryFileRequestId;
         currentMemoryFile = filename;
-        currentMemoryFingerprint = null;
-        currentMemoryIdentityToken = null;
+        dropRecentEdits();
+        if (!sameFile) {
+            currentMemoryFingerprint = null;
+            currentMemoryIdentityToken = null;
+            chatData = [];
+            recentBaseline = new Map();
+            recentStickToEnd = true;
+            recentNoteOpen = false;
+            setRecentState('loading');
+            syncRecentDirty();
+        }
         const previousTarget = repetitionInsightsTarget();
         currentCatName = catName || (li ? li.getAttribute('data-catname') : '');
         // Opening a file re-couples the panel to the editor: an override set by
@@ -5721,8 +7190,7 @@
         } else {
             syncRepetitionInsightsControls();
         }
-        setMemoryDirty(false);
-        dismissSaveStatus(true);
+        if (!sameFile || hadChanges) dismissSaveStatus(true);
         updateExternalImportButton();
         if (!repeatsCurrentSelection) {
             Array.from(document.getElementById('memory-file-list').children).forEach(function (item) {
@@ -5730,7 +7198,11 @@
             });
         }
         setMemoryCurrentRoleName(currentCatName);
-        setMemoryRolePanelOpen(false, false);
+        // 用户在列表里点了一位才收起列表。页面刚打开时的自动选中不是用户点的：
+        // 这时用户如果已经点开了列表，不替他收起来。
+        if (!(options && options.keepInsightsTarget)) {
+            setMemoryRolePanelOpen(false, false);
+        }
         window.dispatchEvent(new CustomEvent('neko:memory-character-selected', {
             detail: {
                 catName: currentCatName,
@@ -5738,84 +7210,18 @@
                 autoSelect: Boolean(options && options.keepInsightsTarget),
             },
         }));
-        const editDiv = document.getElementById('memory-chat-edit');
-
-        // 清空并使用 textContent 设置加载中状态
-        editDiv.textContent = '';
-        const loadingDiv = document.createElement('div');
-        loadingDiv.style.cssText = 'color:#888; padding: 20px; text-align: center;';
-        loadingDiv.textContent = window.t ? window.t('memory.loading') : '加载中...';
-        editDiv.appendChild(loadingDiv);
-
         const saveRow = document.getElementById('save-row');
         if (saveRow) {
             saveRow.style.display = 'flex';
         }
-        try {
-            // 直接获取原始JSON内容
-            const resp = await fetch('/api/memory/recent_file?filename=' + encodeURIComponent(filename));
-            const data = await resp.json();
-            if (requestId !== memoryFileRequestId) {
-                return;
-            }
-            currentMemoryFingerprint = typeof data.fingerprint === 'string'
-                ? data.fingerprint
-                : null;
-            currentMemoryIdentityToken = typeof data.identity_token === 'string'
-                ? data.identity_token
-                : null;
-            if (data.content) {
-                let arr = [];
-                try { arr = JSON.parse(data.content); } catch (e) { arr = []; }
-                if (requestId !== memoryFileRequestId) {
-                    return;
-                }
-                const toChatItem = item => {
-                    if (!item || typeof item !== 'object') {
-                        return null;
-                    }
-                    if (item.type === 'system') {
-                        return { role: 'system', text: extractDataContent(item.data) };
-                    }
-                    if (item.type === 'ai' || item.type === 'human') {
-                        return { role: item.type, text: extractDataContent(item.data) };
-                    }
-                    if (item.role === 'system') {
-                        return { role: 'system', text: extractDataContent({ content: item.content }) };
-                    }
-                    if (item.role === 'user' || item.role === 'assistant') {
-                        const role = item.role === 'assistant' ? 'ai' : 'human';
-                        return { role, text: extractDataContent({ content: item.content }) };
-                    }
-                    return null;
-                };
-                chatData = arr.map((item, index) => {
-                    const chatItem = toChatItem(item);
-                    if (!chatItem) return null;
-                    // source_index 指向本次快照里的原始条目，服务端据此原样保留剧场胶囊。
-                    chatItem.source_index = index;
-                    chatItem.theater = isTheaterMemoryItem(item);
-                    if (chatItem.role === 'ai' && !chatItem.theater) {
-                        chatItem.displayTime = formatRecentMemoryTime(item);
-                    }
-                    return chatItem;
-                }).filter(Boolean);
-                renderChatEdit();
-            } else {
-                if (requestId !== memoryFileRequestId) {
-                    return;
-                }
-                chatData = [];
-                renderMemoryEmptyState(editDiv);
-            }
-        } catch (e) {
-            if (requestId !== memoryFileRequestId) {
-                return;
-            }
-            chatData = [];
-            editDiv.innerHTML = '<div style="color:#e74c3c; padding: 20px; text-align: center;">' + (window.t ? window.t('memory.loadFailed') : '加载失败') + '</div>';
-        }
+        loadRecentFace(currentCatName);
+        // 再选一次同一位是刷新：新的一份到之前照旧摆着；改动已经问过、不要了的，读不出来也不摆回去
+        await loadRecentFile(filename, requestId, {
+            keep: sameFile && recentState === 'ready',
+            dropChanges: hadChanges,
+        });
     }
+
     async function saveCurrentMemory() {
         const requestedFile = currentMemoryFile;
         const requestedSelectionId = memoryFileRequestId;
@@ -5848,12 +7254,17 @@
             promise
         };
         memorySaveInFlight = activeSave;
+        paintRecentSaving();
         try {
             return await promise;
         } finally {
             if (memorySaveInFlight === activeSave) {
                 memorySaveInFlight = null;
+                // 存成了就对着新的原样数，没存成文件还是老样子
+                recentSubmitted = null;
+                syncRecentDirty();
             }
+            paintRecentSaving();
         }
     }
 
@@ -5863,17 +7274,12 @@
             return false;
         }
         if (!currentMemoryFingerprint || !currentMemoryIdentityToken) {
-            const loadFailed = window.t ? window.t('memory.loadFailed') : '加载失败';
-            const refreshTip = window.t
-                ? window.t('memory.tip1')
-                : '请重新点击角色名加载后再保存';
-            showSaveStatus(loadFailed + '。' + refreshTip, false);
+            showSaveStatus(translate('memory.recentNotRead', '这份对话没读全，先刷新再保存'), false);
             return false;
         }
         const saveFile = currentMemoryFile;
         const saveSelectionId = memoryFileRequestId;
         const saveRequestId = ++memorySaveRequestId;
-        const saveContentRevision = memoryEditRevision;
         const saveFingerprint = currentMemoryFingerprint;
         const saveIdentityToken = currentMemoryIdentityToken;
         const stillTargetsSavedSelection = () => (
@@ -5881,14 +7287,15 @@
             && memoryFileRequestId === saveSelectionId
             && memorySaveRequestId === saveRequestId
         );
-        const stillMatchesSavedRevision = () => (
-            stillTargetsSavedSelection()
-            && memoryEditRevision === saveContentRevision
-        );
         const savedRows = chatData.slice();
+        // 这一次交出去的每一条是什么字：存成了以后，「有几处改动」就对着它数
+        const savedTexts = new Map(chatData.map(msg => [msg, msg.text]));
+        recentSubmitted = { selection: saveSelectionId, texts: savedTexts };
         const saveChat = chatData.map(msg => {
             const saved = { ...msg };
-            delete saved.displayTime;
+            // 时间和剧目名只拿来看，不写回文件
+            delete saved.at;
+            delete saved.title;
             return saved;
         });
         // 处理备忘录为空的情况
@@ -5930,10 +7337,13 @@
                     currentMemoryIdentityToken = typeof data.identity_token === 'string'
                         ? data.identity_token
                         : null;
-                }
-                if (stillMatchesSavedRevision()) {
-                    setMemoryDirty(false);
-                    showSaveStatus(window.t ? window.t('memory.saveSuccess') : '保存成功', 'success', 3000);
+                    recentBaseline = savedTexts;
+                    syncRecentDirty();
+                    // 存的这一会儿又改了别的：还有没保存的，先不说「保存成功」
+                    if (!memoryHasUnsavedChanges) {
+                        if (!recentConversation().length) renderChatEdit();
+                        showSaveStatus(window.t ? window.t('memory.saveSuccess') : '保存成功', 'success', 3000);
+                    }
                 }
 
                 // 通知父窗口刷新对话上下文
@@ -5998,51 +7408,13 @@
             return false;
         }
     }
-    document.getElementById('save-memory-btn').onclick = saveCurrentMemory;
-    document.getElementById('clear-memory-btn').onclick = function () {
-        if (memoryRowExitInProgress) return;
-        const itemsToDissolve = Array.from(
-            document.querySelectorAll('#memory-chat-edit .chat-item[data-role="human"], #memory-chat-edit .chat-item[data-role="ai"]')
-        );
-        if (!itemsToDissolve.length) {
-            showSaveStatus(
-                window.t ? window.t('memory.clearedChatKeptMemo') : '已清空对话记录，备忘录已保留',
-                'info',
-                3200
-            );
-            return;
-        }
-        // 只清空对话轮次（用户 / AI）；system＝先前对话的备忘录，一律保留
-        chatData = chatData.filter(msg => msg && (msg.theater || (msg.role !== 'human' && msg.role !== 'ai')));
-        setMemoryDirty(true);
-        exitChatItems(itemsToDissolve, function () {
-            renderChatEdit();
-            showSaveStatus(
-                window.t ? window.t('memory.clearedChatKeptMemo') : '已清空对话记录，备忘录已保留',
-                'info',
-                3200
-            );
-        }, { batch: true });
+    document.getElementById('save-memory-btn').onclick = function () {
+        // 正在重新读文件：屏上的改动是刚说了不要的那些
+        if (recentReloading) return false;
+        commitRecentEdits();
+        return saveCurrentMemory();
     };
-    function setMemoryDirty(dirty) {
-        if (dirty) memoryEditRevision++;
-        memoryHasUnsavedChanges = Boolean(dirty);
-        const indicator = document.getElementById('memory-unsaved-status');
-        const saveButton = document.getElementById('save-memory-btn');
-        if (!indicator || !saveButton) return;
-        const indicatorText = indicator.querySelector('[data-i18n="memory.unsavedChanges"]');
-        if (indicatorText) {
-            indicatorText.textContent = translate('memory.unsavedChanges', '未保存');
-        }
-        indicator.hidden = !memoryHasUnsavedChanges;
-        indicator.classList.toggle('is-visible', memoryHasUnsavedChanges);
-        saveButton.classList.toggle('is-dirty', memoryHasUnsavedChanges);
-        if (memoryHasUnsavedChanges) {
-            saveButton.setAttribute('aria-describedby', 'memory-unsaved-status');
-        } else {
-            saveButton.removeAttribute('aria-describedby');
-        }
-    }
+    document.getElementById('clear-memory-btn').onclick = clearRecentLines;
     function clearSaveStatusTimers() {
         if (memorySaveStatusTimer) {
             window.clearTimeout(memorySaveStatusTimer);
@@ -6176,8 +7548,6 @@
         }
         teardownMemoryRowExit();
     });
-    window.addEventListener('pagehide', teardownMemoryLayoutTransitionAndCommit);
-    window.addEventListener('beforeunload', teardownMemoryLayoutTransitionAndCommit);
     window.addEventListener('pagehide', teardownMemoryRolePanelPositionSync);
     window.addEventListener('beforeunload', teardownMemoryRolePanelPositionSync);
     // 页面加载时隐藏保存按钮
@@ -6206,18 +7576,14 @@
             renderMemoryToggle(setting);
         });
         initMemoryExportLogs();
-        initMemoryLayoutMode();
         initMemoryRolePanel();
+        initMemoryManageMenu();
         initMemoryUnsavedSwitchDialog();
         initRepetitionInsights();
         initVisitMemoryPanel();
         initMemoryAuxiliaryPanels();
         initStorageLocationControls();
-        const chatEditor = document.getElementById('memory-chat-edit');
-        if (chatEditor) {
-            chatEditor.addEventListener('scroll', syncMemoryChatScrollMask, { passive: true });
-            window.addEventListener('resize', syncMemoryChatScrollMask);
-        }
+        initRecentPanel();
         const storagePanelState = await initStorageLocationPanel();
         window.addEventListener('hashchange', openStorageLocationFromHash);
         openStorageLocationFromHash();
@@ -6254,6 +7620,11 @@
             }));
         }
         document.getElementById('save-row').style.display = 'none';
+        // 当前这位没有对话文件、或者一份文件都没有：不会自动选中谁，别一直停在「加载中」
+        if (!document.querySelector('#memory-file-list .cat-btn[data-catname="' + CSS.escape(currentCatName) + '"]')
+                && recentState === 'loading' && !currentMemoryFile) {
+            setRecentState('none');
+        }
 
         // 监听i18n语言变化
         if (window.i18n) {
@@ -6263,9 +7634,9 @@
                 if (storageLocationState && storageLocationState.limited) {
                     renderMemoryBrowserLimitedState(storageLocationState);
                 }
-                refreshTutorialCascaderDayLabels();
-                syncTutorialResetCascader();
-                syncExternalMemoryFormatDropdown();
+                syncTutorialDayLabels();
+                renderTutorialPersonaTitle();
+                renderExternalImportPanel();
                 renderVisitMemoryPanel();
                 syncMemoryRoleTriggerLabel();
                 if (!repetitionInsightsLanguageTouched && !repetitionInsightsReport) {
@@ -6278,9 +7649,9 @@
             });
         }
         window.addEventListener('localechange', function () {
-            refreshTutorialCascaderDayLabels();
-            syncTutorialResetCascader();
-            syncExternalMemoryFormatDropdown();
+            syncTutorialDayLabels();
+            renderTutorialPersonaTitle();
+            renderExternalImportPanel();
             renderVisitMemoryPanel();
             syncMemoryRoleTriggerLabel();
             syncMemoryRoleSourceCopies();
@@ -6293,114 +7664,8 @@
             syncRepetitionInsightsControls();
         });
 
-        const externalFiles = document.getElementById('external-memory-files');
-        const externalPick = document.getElementById('external-memory-pick-btn');
-        const externalImport = document.getElementById('external-memory-import-btn');
-        const externalFormatSelect = document.getElementById('external-memory-format');
-        const externalFormatCascader = document.getElementById('external-memory-format-cascader');
-        if (externalFormatSelect && externalFormatCascader) {
-            const externalFormatTrigger = externalFormatCascader.querySelector('.external-memory-format-trigger');
-            const externalFormatPopup = externalFormatCascader.querySelector('.external-memory-format-popup');
-            syncExternalMemoryFormatDropdown();
-            if (externalFormatTrigger) {
-                externalFormatTrigger.addEventListener('click', function () {
-                    if (window._memoryImportInProgress) return;  // 导入期间冻结格式选择 (Codex P2)
-                    setExternalMemoryFormatOpen(!(externalFormatPopup && !externalFormatPopup.hidden));
-                });
-            }
-            if (externalFormatPopup) {
-                externalFormatPopup.addEventListener('click', function (event) {
-                    if (window._memoryImportInProgress) return;  // 导入期间冻结格式选择 (Codex P2)
-                    const option = event.target.closest('[data-external-memory-format]');
-                    if (!option) return;
-                    externalFormatSelect.value = option.dataset.externalMemoryFormat || 'auto';
-                    externalFormatSelect.dispatchEvent(new Event('change', { bubbles: true }));
-                    syncExternalMemoryFormatDropdown();
-                    setExternalMemoryFormatOpen(false);
-                    if (externalFormatTrigger) externalFormatTrigger.focus();
-                });
-            }
-            document.addEventListener('click', function (event) {
-                if (!externalFormatCascader.contains(event.target)) {
-                    setExternalMemoryFormatOpen(false);
-                }
-            });
-            externalFormatCascader.addEventListener('keydown', function (event) {
-                if (event.key === 'Escape') {
-                    setExternalMemoryFormatOpen(false);
-                    if (externalFormatTrigger) externalFormatTrigger.focus();
-                }
-            });
-        }
-        if (externalPick && externalFiles) {
-            externalPick.addEventListener('click', function () { externalFiles.click(); });
-            externalFiles.addEventListener('change', function () {
-                const names = Array.from(externalFiles.files || []).map(file => file.name);
-                setElementText(
-                    'external-memory-selection',
-                    names.length
-                        ? names.join(', ')
-                        : translate('memory.externalImportNoSelection', 'No files selected')
-                );
-                setExternalImportStatus('', '');
-                updateExternalImportButton();
-            });
-        }
-        if (externalImport) {
-            externalImport.addEventListener('click', importExternalMemory);
-        }
-        updateExternalImportButton();
-
-        // 监听新手引导重置级联选择器变化
-        const tutorialSelect = document.getElementById('tutorial-reset-select');
-        const tutorialResetBtn = document.getElementById('tutorial-reset-btn');
-        const tutorialCascader = document.getElementById('tutorial-reset-cascader');
-        if (tutorialSelect && tutorialResetBtn && tutorialCascader) {
-            refreshTutorialCascaderDayLabels();
-            syncTutorialResetCascader();
-            const trigger = tutorialCascader.querySelector(':scope > .tutorial-cascader-trigger');
-            const popup = tutorialCascader.querySelector(':scope > .tutorial-cascader-popup');
-            if (trigger) {
-                trigger.addEventListener('click', function () {
-                    setTutorialCascaderOpen(!(popup && !popup.hidden));
-                });
-            }
-            if (popup) {
-                popup.addEventListener('click', function (event) {
-                    const pageOption = event.target.closest('[data-tutorial-page]');
-                    if (pageOption) {
-                        tutorialSelect.value = pageOption.dataset.tutorialPage || '';
-                        if (tutorialSelect.value !== 'home') {
-                            selectedTutorialDay = 0;
-                            selectedTutorialHomeAll = false;
-                            setTutorialCascaderOpen(false);
-                        }
-                        syncTutorialResetCascader();
-                        return;
-                    }
-                    const homeAllOption = event.target.closest('[data-tutorial-home-all]');
-                    if (homeAllOption) {
-                        selectedTutorialHomeAll = true;
-                        selectedTutorialDay = 0;
-                        syncTutorialResetCascader();
-                        setTutorialCascaderOpen(false);
-                        return;
-                    }
-                    const dayOption = event.target.closest('[data-tutorial-day]');
-                    if (dayOption) {
-                        selectedTutorialHomeAll = false;
-                        selectedTutorialDay = Number(dayOption.dataset.tutorialDay || 0);
-                        syncTutorialResetCascader();
-                        setTutorialCascaderOpen(false);
-                    }
-                });
-            }
-            document.addEventListener('click', function (event) {
-                if (!tutorialCascader.contains(event.target)) {
-                    setTutorialCascaderOpen(false);
-                }
-            });
-        }
+        initExternalImport();
+        initTutorialGuide();
 
         // Electron白屏修复
         if (document.body) {
@@ -6435,8 +7700,8 @@
         checkbox.checked = !limited && (setting.phase === 'saving'
             ? setting.pendingEnabled : setting.enabled === true);
         checkbox.setAttribute('aria-busy', String(busy));
-        const control = checkbox.nextElementSibling;
-        if (control) control.classList.toggle('is-disabled', disabled);
+        const row = checkbox.closest('.memory-setting');
+        if (row) row.classList.toggle('is-disabled', disabled);
 
         let statusKey = '';
         if (!limited) {
@@ -6448,7 +7713,7 @@
         const valueKey = checkbox.checked ? 'memory.enabled' : 'memory.disabled';
         const statusFallback = statusKey === 'common.loading' ? '加载中...'
             : statusKey === 'common.loadFailed' ? '加载失败'
-            : statusKey === 'memory.invalidToggleValue' ? '此设置的值无效，请选择开启或关闭以修复。' : '保存失败';
+            : statusKey === 'memory.invalidToggleValue' ? '此设置的值无效，请选择开启或关闭来修复' : '保存失败';
         const textKey = setting.phase === 'ready' || limited ? valueKey
             : setting.repairable && setting.phase === 'error' ? 'common.loadFailed' : statusKey;
         const text = document.getElementById(`${setting.id}-toggle-text`);
@@ -6469,6 +7734,9 @@
                 status.textContent = '';
             }
             status.parentElement.hidden = !statusKey;
+            // 说明和状态占的是同一行：有状态要说的时候，说明让开
+            const hint = document.getElementById(`${setting.id}-toggle-hint`);
+            if (hint) hint.hidden = !!statusKey;
         }
         if (retry) retry.hidden = memoryStorageLimited || setting.phase !== 'error';
         if (repair) repair.hidden = memoryStorageLimited || setting.phase !== 'error' || !setting.repairable;
@@ -6554,7 +7822,6 @@
         }
     }
 
-    window.resetSelectedTutorial = resetSelectedTutorial;
     window.resetClickGuide = resetClickGuide;
     window.showTutorialResetNotice = showTutorialResetNotice;
 

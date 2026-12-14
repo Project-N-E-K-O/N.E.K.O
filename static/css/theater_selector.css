@@ -428,10 +428,12 @@ min-height:0}
 }
 
 .theater-empty-state {
-  min-height: 220px;
+  flex: 0 1 220px;
+  min-height: 0;
+  overflow-y: auto;
   padding: var(--nk-s-6);
   display: grid;
-  place-content: center;
+  place-content: safe center;
   justify-items: center;
   gap: var(--nk-s-3);
   text-align: center;
@@ -961,14 +963,26 @@ min-height:0}
 }
 
 .theater-modal.theater-transcript-modal {
+  display: flex;
+  flex-direction: column;
+  box-sizing: border-box;
   width: min(720px, 100%);
+  max-height: calc(100vh - 2 * var(--nk-s-5));
+}
+
+.theater-transcript-modal > * {
+  flex: none;
 }
 
 .theater-transcript-modal #theater-modal-body {
+  flex: 0 1 auto;
+  min-height: 0;
   max-height: min(60vh, 560px);
   overflow: auto;
   padding-right: var(--nk-s-2);
   white-space: pre-wrap;
+  -webkit-user-select: text;
+  user-select: text;
 }
 
 .theater-modal-actions {
@@ -1025,6 +1039,18 @@ min-height:0}
   .theater-role-card + .theater-role-card {
     border-inline-start: 0;
     border-top: 1px solid var(--nk-line);
+  }
+}
+
+/* 又窄又矮：上下两块一起滚，详情按内容排开，不再只剩一条缝 */
+@media (max-width: 760px) and (max-height: 600px) {
+  .theater-selector-layout {
+    grid-template-rows: 220px max-content;
+    overflow-y: auto;
+  }
+
+  .theater-story-detail {
+    overflow: visible;
   }
 }
 

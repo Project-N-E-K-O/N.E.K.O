@@ -610,7 +610,10 @@
                 && !element.classList.contains('neko-terminal-queue-card')
             ) return items;
             if (!shouldIncludeCompactGeometryElement(element)) return items;
-            var compactGeometryItem = element.getAttribute('data-compact-geometry-item');
+            // 聊天条外面挂着的按钮、候选面板用 group，不用 item：桌面壳给触屏画输入区域时，会把带 item 的元素整块算进去，
+            // 圆钮之间的空隙就点不穿了。这里两种一样收：整块只用来撑窗口大小，能点的是里面带 hit-region 的那些
+            var compactGeometryItem = element.getAttribute('data-compact-geometry-item')
+                || element.getAttribute('data-compact-geometry-group');
             if (compactGeometryItem === 'input') {
                 return items.concat(collectCompactInputSurfaceGeometryItems(element));
             }
@@ -791,7 +794,10 @@
         document.documentElement.style.setProperty('--compact-surface-top', Math.round(target.top) + 'px');
         document.documentElement.style.setProperty('--compact-surface-width', Math.round(target.width) + 'px');
         document.documentElement.style.setProperty('--compact-surface-height', Math.round(target.height || I.COMPACT_SURFACE_DEFAULT_HEIGHT) + 'px');
-        if (layoutOverride && layoutOverride.surface) {
+        // 桌面聊天窗里 --desktop-compact-surface-* 这一组也跟着更新，条件和 seedCompactSurfaceAnchorForRender 一样。
+        // 那边在没有壳给的布局时也会写这一组（开头那一次）；这里要是只在有壳的布局时才写，聊天条之后长高、
+        // 变矮，这一组就停在开头的值上，样式里它又排在 --compact-surface-* 前面，按它摆的东西（历史把手等）就留在原处
+        if (I.isElectronChatWindow() || (layoutOverride && layoutOverride.surface)) {
             shell.style.setProperty('--desktop-compact-surface-left', Math.round(target.left) + 'px');
             shell.style.setProperty('--desktop-compact-surface-top', Math.round(target.top) + 'px');
             shell.style.setProperty('--desktop-compact-surface-width', Math.round(target.width) + 'px');
@@ -1481,6 +1487,8 @@
             onAvatarInteraction: I.handleAvatarInteraction,
             onAvatarToolStateChange: I.handleAvatarToolStateChange,
             onJukeboxClick: I.handleJukeboxClick,
+            onMiniGameLaunch: I.handleMiniGameLaunch,
+            onWatchTogetherLaunch: I.handleWatchTogetherLaunch,
             onAvatarGeneratorClick: I.handleAvatarGeneratorClick,
             onExportConversationClick: I.handleExportConversationClick,
             onTranslateToggle: I.handleTranslateToggle,

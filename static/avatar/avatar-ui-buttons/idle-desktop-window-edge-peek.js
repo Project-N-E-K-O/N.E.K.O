@@ -620,6 +620,7 @@
         clearCue(state);
         clearOwnClasses(state);
         state.phase = 'leaving';
+        window.NekoEdgePeekController?.setPhase(state.button, state.phase);
         setContainerPosition(state.container, rect.left, rect.top + LEAVE_DISTANCE_PX);
         state.container.classList.add(LEAVING_CLASS);
         const duration = shouldReduceMotion() ? 0 : LEAVE_DURATION_MS;

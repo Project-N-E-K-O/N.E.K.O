@@ -2304,6 +2304,7 @@ function _refreshNekoIdleCat1Observer(button) {
 
 function _syncNekoIdleCat1Journey(button, tier) {
     if (!button) return;
+    if (window.NekoCatArtInput?.isLifting?.(button)) return;
     if (_isNekoIdleCat1PlaygroundDropActive(button)) {
         _syncNekoIdleCat1PlaygroundJourney(button);
         return;
@@ -2821,6 +2822,12 @@ function _syncNekoIdleReturnCurrentArt(button, tier) {
 function _applyNekoIdleReturnPresentation(button, tier) {
     if (!button) return;
     const normalizedTier = _normalizeNekoIdleReturnTier(tier);
+    // An emotional look (the hiss's angry tail) belongs to the tier it began in.
+    if (typeof _clearNekoIdleCatAppearanceStateUnlessTier === 'function') {
+        _clearNekoIdleCatAppearanceStateUnlessTier(
+            _isNekoGoodbyeIdleBallButton(button) ? _NEKO_IDLE_TIER_NONE : normalizedTier
+        );
+    }
     if (_isNekoGoodbyeIdleBallButton(button)) {
         _setNekoGoodbyeIdleAppearanceForButton(button, _NEKO_GOODBYE_IDLE_APPEARANCE_BALL);
         button.setAttribute('data-neko-idle-tier', _NEKO_IDLE_TIER_NONE);
@@ -3084,6 +3091,10 @@ function _ensureNekoIdleReturnPresentationBridge() {
         }
         if (detail.reason === 'return-ball-drag-motion') {
             _handleNekoIdleCat1RapidDragMotionForContainer(detail.container, detail);
+            return;
+        }
+        if (detail.reason === 'return-ball-edge-pull') {
+            _cancelNekoIdleCat1JourneyForContainer(detail.container, { resetArt: false, preserveObservers: true });
             return;
         }
         if (!playgroundGesture) _cancelNekoIdleCat1JourneyForContainer(detail.container);

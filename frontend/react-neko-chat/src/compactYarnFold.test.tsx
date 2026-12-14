@@ -42,6 +42,54 @@ function loneFold() {
   return { els, fold, onFolded, done: () => { fold.dispose(); els.shell.remove(); } };
 }
 
+// 多行的条（她的话展开着、抽屉开着）收成小球：先用 --nk-t-base 的兜底 360ms 收成一行，再收成小球
+const FOLD_TALL_MS = FOLD_MS + 360;
+const ANCHOR_Y = 700;   // 锚线（文字那一行的底边）在视口里的位置
+
+// 按浏览器的规矩给控制器要量的几样东西摆位置（jsdom 不排版）：外框的高度是 --compact-frame-h，底边在锚线下面
+// --compact-down，所以外框变矮时上沿往下走；球钉在文字那一行不动；描边那层 SVG 的原点是外框的左上角。
+// 外框钉住时（data-compact-yarn-pinned）样式表里带 !important 的那条规则压过 App.tsx 写在行内的数。
+function laidOutFold() {
+  const lone = loneFold();
+  const { els } = lone;
+  const px = (name: string) => parseFloat(els.shell.style.getPropertyValue(name)) || 0;
+  const pinned = () => els.shell.hasAttribute('data-compact-yarn-pinned');
+  const frameH = () => px(pinned() ? '--compact-fold-frame-h' : '--compact-frame-h');
+  const down = () => px(pinned() ? '--compact-fold-down' : '--compact-down');
+  const frameTop = () => ANCHOR_Y + down() - frameH();
+  const rect = (left: number, top: number, width: number, height: number) => (
+    { left, top, width, height, right: left + width, bottom: top + height, x: left, y: top, toJSON() {} } as DOMRect
+  );
+  vi.spyOn(els.frame, 'getBoundingClientRect').mockImplementation(() => rect(100, frameTop(), 430, frameH()));
+  vi.spyOn(els.under, 'getBoundingClientRect').mockImplementation(() => rect(100, frameTop(), 1, 1));
+  vi.spyOn(els.ball, 'getBoundingClientRect').mockImplementation(() => rect(104, ANCHOR_Y - 50, 46, 46));
+  vi.spyOn(els.tail, 'getBoundingClientRect').mockImplementation(() => rect(104, ANCHOR_Y - 50, 1, 1));
+  vi.spyOn(els.icon, 'getBoundingClientRect').mockImplementation(() => rect(108, ANCHOR_Y - 46, 38, 38));
+  vi.spyOn(els.orb, 'getBoundingClientRect').mockImplementation(() => rect(482, ANCHOR_Y - 48, 42, 42));
+  const inset = () => {
+    const m = /inset\(([-\d.]+)px ([-\d.]+)px ([-\d.]+)px/.exec(els.shell.style.getPropertyValue('--compact-fold-clip'));
+    return m ? { top: Number(m[1]), bottom: Number(m[3]) } : null;
+  };
+  return {
+    ...lone,
+    // 玻璃（外框的底按 --compact-fold-clip 裁完剩下的那一块）在视口里的上下沿
+    glass: () => {
+      const clip = inset();
+      return clip ? { top: frameTop() + clip.top, bottom: frameTop() + frameH() - clip.bottom } : null;
+    },
+    // 线（球到线头末端小圈的那一段）在视口里的上下沿
+    line: () => {
+      const g = els.under.querySelector('.compact-chat-yarn-fold-line');
+      const d = g?.querySelector('path')?.getAttribute('d') ?? '';
+      const shift = /translate\(([-\d.]+) ([-\d.]+)\)/.exec(g?.getAttribute('transform') ?? '');
+      const ys = (d.match(/-?\d+(?:\.\d+)?/g) ?? []).map(Number).filter((_, i) => i % 2 === 1);
+      if (!ys.length || !shift) return null;
+      const origin = frameTop() + Number(shift[2]);
+      return { top: origin + Math.min(...ys), bottom: origin + Math.max(...ys) };
+    },
+  };
+}
+
 function reduceMotion() {
   vi.stubGlobal('matchMedia', (query: string) => ({
     matches: query.includes('prefers-reduced-motion'),
@@ -191,6 +239,161 @@ describe('compact yarn fold', () => {
     } finally {
       done();
     }
+  });
+
+  it.each([
+    ['her expanded line folds back (the frame gets shorter from the top)', { h: '164px', down: '0px' }, { h: '54px', down: '0px' }],
+    ['the drawer that opened upward closes', { h: '122px', down: '0px' }, { h: '54px', down: '0px' }],
+    ['the drawer that opened downward closes', { h: '122px', down: '68px' }, { h: '54px', down: '0px' }],
+    ['her line is still growing', { h: '120px', down: '0px' }, { h: '164px', down: '0px' }],
+  ])('keeps the line and the glass on the ball when %s in the middle of the fold', async (_what, start, later) => {
+    const { els, fold, onFolded, glass, line, done } = laidOutFold();
+    try {
+      // 请宿主换成小球的那一刻外框钉在哪：桌面壳在这一刻量聊天条
+      let boxAtHandover = { h: '', down: '' };
+      onFolded.mockImplementation(() => {
+        boxAtHandover = { h: els.shell.style.getPropertyValue('--compact-fold-frame-h'), down: els.shell.style.getPropertyValue('--compact-fold-down') };
+      });
+      els.shell.style.setProperty('--compact-frame-h', start.h);
+      els.shell.style.setProperty('--compact-down', start.down);
+      fold.toggle();
+      await advance(120);
+      // 收到一半 App.tsx 把新的几何写上来（点球那一下收回的全文、关掉的抽屉；她还在说时行数在变）
+      els.shell.style.setProperty('--compact-frame-h', later.h);
+      els.shell.style.setProperty('--compact-down', later.down);
+      const rowCenter = ANCHOR_Y - 27;
+      let lineSeen = 0;
+      for (let t = 120; t < FOLD_TALL_MS - 40; t += 40) {
+        await advance(40);
+        const g = glass();
+        expect(g).not.toBeNull();
+        // 先从整块收到一行（约 360ms），之后玻璃一直是以球那一行为中心的一条
+        if (t >= 400 && Number(els.shell.style.getPropertyValue('--compact-fold-glass-a')) > 0) {
+          expect(Math.abs((g!.top + g!.bottom) / 2 - rowCenter)).toBeLessThan(1);
+          expect(g!.bottom - g!.top).toBeGreaterThan(0);
+        }
+        const l = line();
+        if (l) {
+          lineSeen += 1;
+          // 线在球那一行里（松弛时往下垂一点），不会掉到这一行下面去
+          expect(l.top).toBeGreaterThan(ANCHOR_Y - 54 - 6);
+          expect(l.bottom).toBeLessThan(ANCHOR_Y + 6);
+        }
+        // 没收到头之前外框一直钉在点球那一刻的样子
+        if (!onFolded.mock.calls.length) {
+          expect(els.shell.style.getPropertyValue('--compact-fold-frame-h')).toBe(start.h);
+          expect(els.shell.style.getPropertyValue('--compact-fold-down')).toBe(start.down);
+        }
+      }
+      expect(lineSeen).toBeGreaterThan(5);
+      await advance(200);
+      expect(onFolded).toHaveBeenCalledTimes(1);
+      // 收到头、交给宿主之前换到条眼下的样子
+      expect(boxAtHandover).toEqual(later);
+    } finally {
+      done();
+    }
+  });
+
+  it('turned around once the glass is inside one row: unfolds straight into the bar as it is now, the line staying on the ball', async () => {
+    const { els, fold, onFolded, glass, line, done } = laidOutFold();
+    try {
+      els.shell.style.setProperty('--compact-frame-h', '164px');
+      els.shell.style.setProperty('--compact-down', '0px');
+      fold.toggle();
+      expect(els.shell).toHaveAttribute('data-compact-yarn-pinned');
+      expect(els.shell.style.getPropertyValue('--compact-fold-frame-h')).toBe('164px');
+      await advance(120);
+      els.shell.style.setProperty('--compact-frame-h', '54px');
+      await advance(480);
+      const before = { glass: glass(), line: line() };
+      expect(before.line).not.toBeNull();
+      // 掉头：钉子当场换到一行高，画面不动（玻璃和线还在原来的地方）
+      fold.toggle();
+      expect(els.shell.style.getPropertyValue('--compact-fold-frame-h')).toBe('54px');
+      expect(Math.abs(glass()!.top - before.glass!.top)).toBeLessThan(0.5);
+      expect(Math.abs(glass()!.bottom - before.glass!.bottom)).toBeLessThan(0.5);
+      expect(Math.abs(line()!.top - before.line!.top)).toBeLessThan(0.5);
+      expect(Math.abs(line()!.bottom - before.line!.bottom)).toBeLessThan(0.5);
+      // 一路放回去：玻璃不会长过一行（不先长回点球前的高度），线一直在球那一行
+      for (let t = 0; t < FOLD_MS; t += 40) {
+        await advance(40);
+        const g = glass();
+        if (g) expect(g.bottom - g.top).toBeLessThan(54.5);
+        const l = line();
+        if (l) {
+          expect(l.top).toBeGreaterThan(ANCHOR_Y - 54 - 6);
+          expect(l.bottom).toBeLessThan(ANCHOR_Y + 6);
+        }
+      }
+      // 放到头：钉子拔掉，什么都不留
+      await advance(400);
+      expect(onFolded).not.toHaveBeenCalled();
+      expect(fold.busy).toBe(false);
+      expect(els.shell).not.toHaveAttribute('data-compact-yarn-pinned');
+      expect(els.shell.style.getPropertyValue('--compact-fold-frame-h')).toBe('');
+      expect(els.shell.style.getPropertyValue('--compact-fold-down')).toBe('');
+    } finally {
+      done();
+    }
+  });
+
+  it('turned around while it is still shrinking to one row: goes back to the box it started from, then lets go', async () => {
+    const { els, fold, done } = laidOutFold();
+    try {
+      els.shell.style.setProperty('--compact-frame-h', '164px');
+      els.shell.style.setProperty('--compact-down', '0px');
+      fold.toggle();
+      await advance(120);
+      els.shell.style.setProperty('--compact-frame-h', '54px');
+      // 过了「双击只算一下」的 320ms、还没收成一行（360ms）
+      await advance(215);
+      fold.toggle();
+      expect(els.shell.style.getPropertyValue('--compact-fold-frame-h')).toBe('164px');
+      await advance(200);
+      expect(els.shell).toHaveAttribute('data-compact-yarn-pinned');
+      expect(els.shell.style.getPropertyValue('--compact-fold-frame-h')).toBe('164px');
+      await advance(400);
+      expect(fold.busy).toBe(false);
+      expect(els.shell).not.toHaveAttribute('data-compact-yarn-pinned');
+      expect(els.shell.style.getPropertyValue('--compact-fold-frame-h')).toBe('');
+    } finally {
+      done();
+    }
+  });
+
+  it('lets go of the frame when the host interrupts a fold (closing the window)', async () => {
+    const { els, fold, done } = laidOutFold();
+    try {
+      els.shell.style.setProperty('--compact-frame-h', '164px');
+      els.shell.style.setProperty('--compact-down', '0px');
+      fold.toggle();
+      await advance(200);
+      expect(els.shell).toHaveAttribute('data-compact-yarn-pinned');
+      fold.reset();
+      expect(els.shell).not.toHaveAttribute('data-compact-yarn-pinned');
+      expect(els.shell.style.getPropertyValue('--compact-fold-frame-h')).toBe('');
+      expect(els.shell.style.getPropertyValue('--compact-fold-down')).toBe('');
+    } finally {
+      done();
+    }
+  });
+
+  it('lets the pinned frame box win over the geometry App.tsx writes inline, and takes the frame box out of transitions while folding', () => {
+    // App.tsx 把 --compact-frame-h / --compact-down 写在外框的行内样式上：样式表里要带 !important 才压得过
+    const css = chatStyles.replace(/\/\*[\s\S]*?\*\//g, '');
+    const rule = css.match(/\.compact-chat-surface-shell\[data-compact-yarn-pinned\]\s*\{[^}]*\}/)?.[0] ?? '';
+    expect(rule).toMatch(/--compact-frame-h:\s*var\(--compact-fold-frame-h\)\s*!important;/);
+    expect(rule).toMatch(/--compact-down:\s*var\(--compact-fold-down\)\s*!important;/);
+    // 收放期间这两个变量不走过渡：换钉子、重新量快照的那一下，量到的要是当场的数，不是过渡刚起步时的旧数。
+    // 平时它们是走过渡的（她的全文展开、抽屉开合都靠它）
+    const shellRule = css.match(/\n\.compact-chat-surface-shell\s*\{[^}]*?transition:([^;]*);/)?.[1] ?? '';
+    expect(shellRule).toContain('--compact-frame-h');
+    expect(shellRule).toContain('--compact-down');
+    const rolling = css.match(/\.compact-chat-surface-shell\[data-compact-yarn-rolling\]\s*\{[^}]*?transition:([^;]*);/)?.[1] ?? '';
+    expect(rolling.trim()).not.toBe('');
+    expect(rolling).not.toContain('--compact-frame-h');
+    expect(rolling).not.toContain('--compact-down');
   });
 
   it('leans the bar ball while the whole bar is dragged from rest', async () => {

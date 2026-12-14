@@ -597,6 +597,27 @@ def test_openai_focus_turn_with_tools_does_not_think_on_chat_completions(model, 
         client.close()
 
 
+def test_nodecode_focus_turn_with_tools_keeps_low_reasoning_effort():
+    """Nodecode takes tools together with reasoning_effort=low (measured 2026-12-12).
+
+    The OpenAI rule above must not reach it: a Focus turn with tools keeps thinking there.
+    """
+    from config.providers import EXTRA_BODY_OPENAI_NATIVE, MODELS_EXTRA_BODY_MAP, focus_extra_body
+    from utils.llm_client import create_chat_llm
+
+    model, url, provider = "nodecode-cyber-v1", "https://api.nodecode.ai/v1", "nodecode"
+    assert MODELS_EXTRA_BODY_MAP[model] is not EXTRA_BODY_OPENAI_NATIVE
+    tools = [{"type": "function", "function": {"name": "look", "parameters": {"type": "object", "properties": {}}}}]
+    focus = focus_extra_body(model, provider)
+    client = create_chat_llm(model, url, "test-key", api_protocol=provider)
+    try:
+        assert client._params([], extra_body=focus)["extra_body"] == {"reasoning_effort": "low"}
+        assert client._params([], extra_body=focus, tools=tools)["extra_body"] == {"reasoning_effort": "low"}
+        assert focus == {"reasoning_effort": "low"}
+    finally:
+        client.close()
+
+
 def test_step_reasoning_effort_stays_low():
     """Step flash / step-5-preview reject reasoning_effort=none.
 

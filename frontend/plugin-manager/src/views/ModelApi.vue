@@ -1059,6 +1059,8 @@ onMounted(() => { void loadSlots(); void loadUsage() })
   line-height: 1.45;
   color: var(--nk-ink);
   overflow-wrap: anywhere;
+  -webkit-user-select: text;
+  user-select: text;
 }
 
 .slot-host-issue {
@@ -1092,6 +1094,8 @@ onMounted(() => { void loadSlots(); void loadUsage() })
   line-height: 1.45;
   color: var(--nk-ink-2);
   overflow-wrap: anywhere;
+  -webkit-user-select: text;
+  user-select: text;
 }
 
 /* Pure typography capability strip (de-pilled) */
@@ -1518,6 +1522,8 @@ onMounted(() => { void loadSlots(); void loadUsage() })
   letter-spacing: 0;
   color: var(--nk-ink);
   overflow-wrap: anywhere;
+  -webkit-user-select: text;
+  user-select: text;
 }
 
 .cell-slot {
@@ -1567,6 +1573,8 @@ onMounted(() => { void loadSlots(); void loadUsage() })
   letter-spacing: 0;
   color: var(--nk-ink-2);
   overflow-wrap: anywhere;
+  -webkit-user-select: text;
+  user-select: text;
 }
 
 .attempt-row {

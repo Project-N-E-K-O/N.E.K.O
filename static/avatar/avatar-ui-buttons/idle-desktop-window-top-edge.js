@@ -459,6 +459,7 @@
             return false;
         }
         state.phase = 'dropping';
+        window.NekoEdgePeekController?.setPhase(state.button, state.phase);
         setContainerPosition(state.container, rect.left, rect.top + DROP_DISTANCE_PX);
         setOwnClasses(state);
         const duration = shouldReduceMotion() ? 0 : DROP_DURATION_MS;

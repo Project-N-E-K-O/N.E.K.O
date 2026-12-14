@@ -93,6 +93,7 @@ const groups = computed(() => [
       page('runs', 'signal', '/runs', 'dev-center-runs'),
       page('logs', 'screen', '/logs/_server', 'dev-center-server-logs'),
       page('overview', 'bolt', '/plugins/_overview'),
+      page('runtimeScheduler', 'sliders', '/plugins/_runtime?view=developer'),
     ],
   },
   {

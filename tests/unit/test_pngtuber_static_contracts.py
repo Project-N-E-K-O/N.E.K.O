@@ -543,7 +543,7 @@ def test_pngtuber_transform_and_interactions_use_active_layout_fields():
     assert "'translate(-100%, -100%)'" in transform_block
     assert "renderPlacement.scale" in transform_block
     assert "renderPlacement.offsetX" in transform_block
-    assert "renderPlacement.offsetY + bounce.y" in transform_block
+    assert "renderPlacement.offsetY + this._appliedAnimOffsetY" in transform_block
     assert "this.config.offset_x}px" not in transform_block
     assert "this.config.scale * bounce" not in transform_block
 

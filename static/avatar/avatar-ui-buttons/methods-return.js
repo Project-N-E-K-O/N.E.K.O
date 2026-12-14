@@ -191,6 +191,59 @@ function _handleNekoIdleSleepTierScaredContextMenu(button, event) {
     return true;
 }
 
+// A CAT1 right-button press on the cat body is a poke for Cat Mind's
+// short-lived harassment counter. Returns true when that poke left the hiss
+// due, so the caller can skip the petting/acceptance presentation and let the
+// queued Cat Mind decision take the action slot.
+function _reportNekoIdleCat1BodyPoke(button, event) {
+    if (!button || !event || event.button !== 2) return false;
+    if (_isNekoIdleThoughtBubbleEventHit(button, event)) return false;
+    if (_isNekoGoodbyeIdleBallButton(button)) return false;
+    const tier = _normalizeNekoIdleReturnTier(button.getAttribute('data-neko-idle-tier'));
+    if (tier !== _NEKO_IDLE_TIER_CAT1) return false;
+    const timestamp = Date.now();
+    _dispatchNekoCatIdleObservationSource(_NEKO_CAT_IDLE_OBSERVATION_TYPES.CAT1_BODY_POKE, {
+        source: 'return-ball-contextmenu',
+        tier,
+        timestamp,
+        reason: 'cat1-body-poke'
+    });
+    try {
+        const mind = window.nekoCatMind;
+        const due = !!(mind && typeof mind.isCat1HarassHissDue === 'function' && mind.isCat1HarassHissDue(timestamp));
+        return due && _canNekoIdleCat1HissTakeSlot(button);
+    } catch (_) {
+        return false;
+    }
+}
+
+// Read-only check that the hiss can actually run once the poke stops this
+// button's current visual-only presentation. The full provider still runs
+// every other check (resources, other actions, Playground, desktop window
+// interactions, edge peek, visibility, art), so a hiss that cannot start
+// never swallows the poke or cuts the presentation short.
+function _canNekoIdleCat1HissTakeSlot(button) {
+    if (_isNekoIdleCat1VisualActionActive(button, 'hiss')) return false;
+    const providers = window.NekoCatMindActionProviders;
+    if (!providers || typeof providers.dryRun !== 'function') return false;
+    // Cat Mind's own runtime gates that the provider does not cover (chat
+    // surface drag, yarn drag / settling). The return / drag gates are left
+    // to the hiss retry, which fires as soon as they clear.
+    const gates = typeof providers.getRuntimeGateSnapshot === 'function'
+        ? providers.getRuntimeGateSnapshot()
+        : null;
+    if (!gates || !gates.validCatRuntime || gates.chatSurfaceDragging ||
+        gates.yarnDragActive || gates.yarnSettling) {
+        return false;
+    }
+    const decision = providers.dryRun('cat1_harass_hiss', {
+        source: 'cat1-body-poke-preflight',
+        button,
+        ignoreOwnVisualAction: true
+    }) || {};
+    return decision.allowed === true;
+}
+
 function _handleNekoIdleCat1VisualActionRandomContextMenu(button, event) {
     if (!button || !event || event.button !== 2) return false;
     if (_isNekoIdleThoughtBubbleEventHit(button, event)) return false;
@@ -350,6 +403,17 @@ Object.assign(AvatarButtonMixin.methods, {
 
             returnBtn.addEventListener('contextmenu', (event) => {
                 if (_handleNekoIdleSleepTierScaredContextMenu(returnBtn, event)) return;
+                if (_reportNekoIdleCat1BodyPoke(returnBtn, event)) {
+                    // The hiss is due: stop the short visual presentation the
+                    // earlier pokes started (as a drag would) so the queued
+                    // Cat Mind decision can give the slot to the hiss.
+                    if (!_isNekoIdleCat1VisualActionActive(returnBtn, 'hiss')) {
+                        _cancelNekoIdleCat1VisualAction(returnBtn, { reason: 'cat1-harass-hiss-preempt' });
+                    }
+                    event.preventDefault();
+                    event.stopPropagation();
+                    return;
+                }
                 _handleNekoIdleCat1VisualActionRandomContextMenu(returnBtn, event);
             });
 
@@ -400,6 +464,7 @@ Object.assign(AvatarButtonMixin.methods, {
                     _clearNekoIdleCat1QuestionMark(returnBtn);
                     _cancelNekoIdleCat1EatAction(returnBtn, { restoreArt: false });
                     _cancelNekoIdleCat1VisualAction(returnBtn, { restoreArt: false, reason: 'return-click' });
+                    _clearNekoIdleCatAppearanceStateUnlessTier(_NEKO_IDLE_TIER_NONE);
                     _cancelNekoIdleCat1StretchAction(returnBtn, { restoreArt: false });
                     _cancelNekoIdleCat1PlayAction(returnBtn, { restoreArt: false });
                     _finishNekoIdleReturnDragAction(returnBtn, { restoreArt: false });
@@ -456,10 +521,16 @@ Object.assign(AvatarButtonMixin.methods, {
             thoughtBubble.appendChild(thoughtBubbleBg);
             thoughtBubble.appendChild(thoughtBubbleItem);
 
+            const hitArea = document.createElement('div');
+            hitArea.className = 'neko-idle-return-hit-area';
+            hitArea.setAttribute('aria-hidden', 'true');
+
             returnBtn.appendChild(returnArt);
+            returnBtn.appendChild(hitArea);
             returnBtn.appendChild(thoughtBubble);
             returnButtonContainer.appendChild(returnBtn);
             document.body.appendChild(returnButtonContainer);
+            window.NekoCatArtInput?.attach(returnBtn, hitArea);
             this._returnButtonContainer = returnButtonContainer;
             _applyNekoIdleReturnPresentation(returnBtn, currentTier);
             // Keep the DOM drag owner available on every platform. The native
@@ -1088,7 +1159,12 @@ Object.assign(AvatarButtonMixin.methods, {
                 scheduleDragCursorPollFrame();
             };
 
+            const canBypassEdgePeekLock = (button, containerNode) =>
+                window.NekoEdgePeekController?.isCatOnWindowEdge?.(button)
+                || window.NekoCatArtInput?.canRedragDuringEdgeEntry?.(containerNode);
+
             const isEdgePeekLockedForDrag = (button, containerNode = container) => {
+                if (canBypassEdgePeekLock(button, containerNode)) return false;
                 const controller = typeof window !== 'undefined' ? window.NekoEdgePeekController : null;
                 if (controller && typeof controller.shouldBlockReturnBallDrag === 'function' && controller.shouldBlockReturnBallDrag(button, containerNode)) return true;
                 if (containerNode && containerNode.getAttribute('data-edge-peek-locked') === 'true') return true;
@@ -1259,9 +1335,10 @@ Object.assign(AvatarButtonMixin.methods, {
                         || name === 'is-cat1-desktop-window-edge-peek-walking'
                         || name === 'is-cat1-desktop-window-top-edge-active'
                         || name === 'is-cat1-desktop-window-top-edge-walking');
-                if (container.getAttribute('data-edge-peek-locked') === 'true'
+                const edgeLocked = container.getAttribute('data-edge-peek-locked') === 'true'
                     || (window.edgePeekLockEnabled === true
-                        && (edgeVisual || edgeContainerVisual || legacyEdgePeekVisual))) {
+                        && (edgeVisual || edgeContainerVisual || legacyEdgePeekVisual));
+                if (edgeLocked && !canBypassEdgePeekLock(button, container)) {
                     e.preventDefault();
                     e.stopImmediatePropagation();
                     return;
@@ -1387,9 +1464,10 @@ Object.assign(AvatarButtonMixin.methods, {
                     || name === 'is-cat1-desktop-window-edge-peek-walking'
                     || name === 'is-cat1-desktop-window-top-edge-active'
                     || name === 'is-cat1-desktop-window-top-edge-walking');
-                if (container.getAttribute('data-edge-peek-locked') === 'true'
+                const edgeLocked = container.getAttribute('data-edge-peek-locked') === 'true'
                     || (window.edgePeekLockEnabled === true
-                        && (edgeVisual || edgeContainerVisual || legacyEdgePeekVisual))) {
+                        && (edgeVisual || edgeContainerVisual || legacyEdgePeekVisual));
+                if (edgeLocked && !canBypassEdgePeekLock(button, container)) {
                     e.stopImmediatePropagation();
                     return;
                 }

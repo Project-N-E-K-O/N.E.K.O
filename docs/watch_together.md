@@ -1,14 +1,15 @@
 # Watch together
 
-The built-in `/watch_together` scene uses the mini-game SDK exclusively. The
-shared React chat surfaces expose a manual entry; the existing proactive
-mini-game invitation policy also offers this scene. Accepting an invitation
-opens the scene. In manual mode, only pressing Play starts audible playback.
-Enabling Automatic watching may start audible playback once a selected or
-discovered video is ready, subject to browser autoplay restrictions.
-The manual button is in the expanded chat title bar. Compact mode retains its
-existing seven-slot tool wheel and tutorial indices; use the direct scene URL
-or an accepted invitation while remaining in that layout.
+The built-in `/watch_together` scene uses the mini-game SDK exclusively. In
+compact chat mode, users can add the "Watch together" button to the hanging
+toolbar from its arrange panel to open the scene (optionally passing a Bilibili
+link, a discovery topic, or letting the companion pick); the slash command and
+proactive mini-game invitation policy can also open it. In manual mode, only
+pressing Play starts audible playback. Enabling Automatic watching may start
+audible playback once a selected or discovered video is ready, subject to
+browser autoplay restrictions. Manual links handed off from the toolbar use a
+short-lived, single-use, session-bound same-origin launch token and still go
+through the same over-five-minute confirmation guard before analysis starts.
 
 ## Storage and migration
 

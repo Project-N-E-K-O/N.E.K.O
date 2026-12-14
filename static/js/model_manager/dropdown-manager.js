@@ -408,6 +408,11 @@ class DropdownManager {
         this.dropdown.style.display = 'block';
         this.button?.parentElement?.classList.add('is-open');
         this.button?.setAttribute('aria-expanded', 'true');
+        // 侧栏会裁切、会滚：菜单画到最上层，按按钮上下剩的高度封顶
+        this._stopFloat = window.NekoUI?.floatMenu?.(this.dropdown, this.button, {
+            maxHeight: 228,
+            onLost: () => this.hideDropdown()
+        }) || null;
 
         const isLegacyHidden = Boolean(this.button?.closest?.('.mm-legacy-type-bridge'));
         if (options?.focus !== false && !isLegacyHidden) {
@@ -444,6 +449,8 @@ class DropdownManager {
             this._scrollbarRafId = null;
         }
         const wasOpen = Boolean(this.dropdown && this.dropdown.style.display === 'block');
+        this._stopFloat?.();
+        this._stopFloat = null;
         if (this.dropdown) {
             this.dropdown.style.display = 'none';
             this.dropdown.classList.remove('has-scrollbar');

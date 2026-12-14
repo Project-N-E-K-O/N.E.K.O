@@ -82,6 +82,7 @@ export default {
     installed: 'Installed',
     marketTab: 'Market',
     privacyTab: 'Permissions overview',
+    runtimeTab: 'Runtime',
     diagnoseTitle: 'Plugin diagnosis',
     familiarsStatus: 'They get things done for you and ask when unsure',
     familiarsStatusOff: 'Everyone is asleep',

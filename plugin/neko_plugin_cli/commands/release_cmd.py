@@ -23,7 +23,12 @@ from ..plugin_import_alias import PLUGIN_ID_ENV, PLUGIN_SOURCE_ENV
 from ..repo_state import committed_file_sizes, git_output, ignored_untracked_paths, worktree_dirty_paths
 from ..templates import agent_kit
 from ._resolve import parse_github_repository_remote, resolve_plugin_dir_candidate
-from .validate_cmd import SYMLINK_ERROR, collect_advisory_issues, validate_plugin_dir
+from .validate_cmd import (
+    SYMLINK_ERROR,
+    collect_advisory_issues,
+    collect_runtime_advisory_issues,
+    validate_plugin_dir,
+)
 
 
 Issue = tuple[str, str]
@@ -68,36 +73,35 @@ def _tri(english: str, chinese: str, japanese: str) -> str:
     return f"{english} / {chinese} / {japanese}"
 
 
+def _validate_source(plugin_dir: Path, defaults: CliDefaults, *, strict: bool, release: bool) -> list[Issue]:
+    ignored_paths = _link_scan_ignored_paths(plugin_dir, defaults)
+    issues = validate_plugin_dir(
+        plugin_dir,
+        strict=strict,
+        release=release,
+        require_matching_directory_name=_is_builtin_source_plugin_dir(plugin_dir, defaults),
+        ignored_paths=ignored_paths or (),
+    )
+    if ignored_paths is None and any(message.startswith(SYMLINK_ERROR) for _, message in issues):
+        issues.append(
+            ("warning", "could not read gitignored paths from git, so links inside them are reported as errors")
+        )
+    return issues
+
+
 def handle_check(args: argparse.Namespace) -> int:
     command_label = getattr(args, "_command_label", "check")
     try:
         defaults = args._defaults.with_plugins_root(getattr(args, "plugins_root", None))
         plugin_dir = resolve_plugin_dir_candidate(args.plugin, defaults=defaults)
         source = load_plugin_source(plugin_dir)
-        # Plain check only: the release build packages the working tree,
-        # ignored paths included, and copy2 follows a link into it.
-        ignored_paths = _link_scan_ignored_paths(plugin_dir, defaults)
-        issues = validate_plugin_dir(
-            plugin_dir,
-            strict=args.strict,
-            require_matching_directory_name=_is_builtin_source_plugin_dir(
-                plugin_dir,
-                defaults,
-            ),
-            ignored_paths=ignored_paths or (),
-        )
-        # Only when it matters: some link was reported as an error.
-        if ignored_paths is None and any(
-            message.startswith(SYMLINK_ERROR) for _, message in issues
-        ):
-            issues.append(
-                ("warning", "could not read gitignored paths from git, so links inside them are reported as errors")
-            )
+        issues = _validate_source(plugin_dir, defaults, strict=args.strict, release=False)
         issues.extend(_diagnose_repository(plugin_dir, defaults=defaults))
         issues.extend(_diagnose_agent_kit(plugin_dir))
         # Advisory only: printed, never counted toward the exit code. Release
         # checks (and thus precheck and Market CI) do not run them.
         issues.extend(collect_advisory_issues(plugin_dir))
+        issues.extend(collect_runtime_advisory_issues(plugin_dir))
     except Exception as exc:
         print(f"[FAIL] {command_label}: {exc}", file=sys.stderr)
         return 1
@@ -127,14 +131,7 @@ def handle_release_check(args: argparse.Namespace) -> int:
         defaults = args._defaults.with_plugins_root(getattr(args, "plugins_root", None))
         plugin_dir = resolve_plugin_dir_candidate(args.plugin, defaults=defaults)
         source = load_plugin_source(plugin_dir)
-        issues = validate_plugin_dir(
-            plugin_dir,
-            strict=True,
-            require_matching_directory_name=_is_builtin_source_plugin_dir(
-                plugin_dir,
-                defaults,
-            ),
-        )
+        issues = _validate_source(plugin_dir, defaults, strict=True, release=True)
         # Both Market workflows reject such an ID before anything else runs.
         issues.extend(_diagnose_market_plugin_id(source.plugin_id))
         # CI builds the pushed commit, not the working tree.
@@ -233,13 +230,14 @@ def _repository_root(plugin_dir: Path, defaults: CliDefaults) -> Path | None:
 
 
 def _link_scan_ignored_paths(plugin_dir: Path, defaults: CliDefaults) -> list[str] | None:
-    """What git ignores in the plugin's own repository, for plain check's link scan.
-
-    Empty without such a repository (including the built-in root, where
-    Market CI mounts a fresh checkout); None when git cannot list them. In
-    both cases everything is scanned.
-    """
-    if _repository_root(plugin_dir, defaults) is None:
+    """Read ignored paths only from a plugin checkout, never the host repository."""
+    if _is_builtin_source_plugin_dir(plugin_dir, defaults):
+        # A nested checkout can identify local dependencies even though the
+        # built-in root skips repository readiness checks for CI mounts.
+        toplevel = git_output(plugin_dir, "rev-parse", "--show-toplevel")
+        if not toplevel or Path(toplevel).resolve() != plugin_dir.resolve():
+            return []
+    elif _repository_root(plugin_dir, defaults) is None:
         return []
     return ignored_untracked_paths(plugin_dir)
 

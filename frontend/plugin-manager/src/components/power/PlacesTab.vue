@@ -1414,7 +1414,7 @@ defineExpose({ load })
 .item-title { color: var(--nk-ink); font: var(--nk-type-hint); font-weight: 500; letter-spacing: var(--nk-type-hint-track); overflow-wrap: anywhere; }
 .item-meta { display: flex; flex-wrap: wrap; gap: 2px 10px; color: var(--nk-ink-2); font: var(--nk-type-note); letter-spacing: var(--nk-type-note-track); }
 .meta-warn { color: var(--nk-warn); }
-.item-path, .path { color: var(--nk-ink-2); font-family: var(--nk-font-mono); font-size: var(--nk-fs-xs); letter-spacing: 0; overflow-wrap: anywhere; }
+.item-path, .path { color: var(--nk-ink-2); font-family: var(--nk-font-mono); font-size: var(--nk-fs-xs); letter-spacing: 0; overflow-wrap: anywhere; -webkit-user-select: text; user-select: text; }
 .item-aside { display: flex; flex-direction: column; align-items: flex-end; gap: 8px; flex-shrink: 0; }
 .item-size { font: var(--nk-type-value); font-variant-numeric: tabular-nums; white-space: nowrap; }
 .item-actions { display: flex; align-items: center; justify-content: flex-end; flex-wrap: wrap; gap: 6px; }
@@ -1431,7 +1431,7 @@ defineExpose({ load })
 .confirm-list li { padding: 8px 10px; border-top: 1px solid var(--nk-card-edge); }
 .confirm-list li:first-child { border-top: 0; }
 .confirm-list__row { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: var(--nk-fs-sm); }
-.confirm-list__path { font-family: var(--nk-font-mono); letter-spacing: 0; font-size: var(--nk-fs-xs); color: var(--nk-ink-2); overflow-wrap: anywhere; margin-top: 2px; }
+.confirm-list__path { font-family: var(--nk-font-mono); letter-spacing: 0; font-size: var(--nk-fs-xs); color: var(--nk-ink-2); overflow-wrap: anywhere; margin-top: 2px; -webkit-user-select: text; user-select: text; }
 
 @media (max-width: 760px) {
   .item-row { flex-wrap: wrap; }

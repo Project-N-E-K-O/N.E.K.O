@@ -829,6 +829,8 @@ body {
   font: var(--nk-type-hint);
   letter-spacing: var(--nk-type-hint-track);
   overflow-wrap: anywhere;
+  -webkit-user-select: text;
+  user-select: text;
 }
 
 .container-content .result:empty {
@@ -1047,6 +1049,8 @@ body {
   font: 400 var(--nk-fs-xs)/1.5 var(--nk-font-mono);
   letter-spacing: 0;
   overflow-wrap: anywhere;
+  -webkit-user-select: text;
+  user-select: text;
 }
 
 .voice-date {
@@ -1238,6 +1242,9 @@ body {
 }
 
 .no-api-modal {
+  box-sizing: border-box;
+  max-height: 100%;
+  overflow-y: auto;
   background: var(--nk-surface-solid);
   border: var(--nk-stroke) solid var(--nk-line-strong);
   border-radius: var(--nk-r-panel);
@@ -1282,6 +1289,11 @@ body {
 }
 
 .silence-modal {
+  /* 窗口矮时只有正文自己滚，标题、关闭和下面的按钮一直露着 */
+  display: flex;
+  flex-direction: column;
+  box-sizing: border-box;
+  max-height: 100%;
   background: var(--nk-surface-solid);
   border: var(--nk-stroke) solid var(--nk-line-strong);
   border-radius: var(--nk-r-panel);
@@ -1307,6 +1319,7 @@ body {
 }
 
 .silence-modal-header {
+  flex: none;
   background: var(--nk-page-sky-layers);
   background-blend-mode: normal, multiply, normal;
   border-bottom: 1px solid var(--nk-line);
@@ -1346,6 +1359,9 @@ body {
 }
 
 .silence-modal-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
   padding: var(--nk-s-5);
 }
 
@@ -1439,9 +1455,12 @@ body {
   letter-spacing: 0;
   color: var(--nk-ink-3);
   word-break: break-all;
+  -webkit-user-select: text;
+  user-select: text;
 }
 
 .silence-modal-footer {
+  flex: none;
   display: flex;
   gap: var(--nk-s-3);
   padding: var(--nk-s-4) var(--nk-s-5);
@@ -1923,6 +1942,8 @@ body {
   font: 400 var(--nk-fs-xs)/1.5 var(--nk-font-mono);
   letter-spacing: 0;
   color: var(--nk-ink-2);
+  -webkit-user-select: text;
+  user-select: text;
 }
 
 .remote-voice-table .remote-voice-id,

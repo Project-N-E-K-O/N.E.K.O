@@ -180,6 +180,8 @@
         </div>
       </template>
     </section>
+
+    <DeveloperAdvisoryList v-if="project.plugin_id" :plugin-id="project.plugin_id" compact />
   </div>
 </template>
 
@@ -198,6 +200,7 @@ import {
   type PluginProjectMetadata,
 } from '@/api/pluginProjects'
 import AuthoringFamiliarTags from '@/components/authoring/AuthoringFamiliarTags.vue'
+import DeveloperAdvisoryList from '@/components/runtime/DeveloperAdvisoryList.vue'
 import { useProjectErrorMessage, projectDirectoryName } from '@/composables/useAuthoringProjects'
 import { formatHttpError } from '@/utils/request'
 

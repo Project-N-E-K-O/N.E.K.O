@@ -1337,7 +1337,6 @@ const messages: PowerMessages = {
       proactivePersonalChatEnabled: '개인 주제 먼저 말 걸기',
       proactiveMusicEnabled: '음악 먼저 말 걸기',
       proactiveMemeEnabled: '밈 먼저 말 걸기',
-      proactiveMiniGameInviteEnabled: '미니게임 초대',
       proactiveTheaterInviteEnabled: '소극장 초대',
       proactiveChatInterval: '먼저 말 걸기 간격',
       proactiveVisionInterval: '화면 확인 간격',

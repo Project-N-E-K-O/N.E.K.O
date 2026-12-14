@@ -76,9 +76,10 @@ def test_a_slot_saved_with_a_panel_only_provider_keeps_it_with_a_hint():
     """Nightly builds let ChatGPT be chosen per slot; loading such a slot keeps it read-only."""
     settings = (ROOT / "static/js/api_key_settings.js").read_text(encoding="utf-8")
     load = settings.index("keepsPanelOnlyChoice(data[providerField], mt)")
-    fallback = settings.index("!isProviderCapableForModelType(data[providerField], mt)) {")
+    saved_provider = settings.index("const savedProvider = String(data[providerField] || '').trim();")
+    fallback = settings.index("(!isProviderCapableForModelType(savedProvider, mt) || isHiddenTtsProvider)) {")
     # Checked before the branch that drops slots to their default provider.
-    assert load < fallback
+    assert load < saved_provider < fallback
     assert "option.disabled = true;" in settings
     assert "sel.removeEventListener('change', drop);" in settings
     # Only where the slot could use it otherwise; a text provider saved on speech slots still drops.

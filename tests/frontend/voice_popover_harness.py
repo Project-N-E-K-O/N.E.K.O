@@ -56,6 +56,18 @@ def extract_voice_popover_sources() -> tuple[str, str]:
     return permission_source, render_expression[:-1]
 
 
+def extract_mic_popup_lookup_source() -> str:
+    """Module-level helpers renderFloatingMicList uses to find the open menu.
+
+    The toolbar calls renderFloatingMicList() without an argument, so the render
+    function resolves the popup through these helpers instead of being handed one.
+    """
+    source = APP_AUDIO_CAPTURE.read_text(encoding="utf-8")
+    start = source.index("var MIC_POPUP_IDS")
+    end = source.index("// 时域采样 buffer", start)
+    return source[start:end].strip()
+
+
 def extract_device_change_source() -> str:
     source = APP_AUDIO_CAPTURE.read_text(encoding="utf-8")
     start = source.index("async function enumerateAndCacheMediaDevices()")
@@ -351,6 +363,7 @@ def install_voice_popover_harness(
     let disposeVoiceRecognitionPopover = null;
     let voiceRecognitionPopoverRenderGeneration = 0;
 
+    __MIC_POPUP_LOOKUP_SOURCE__
     __PERMISSION_SOURCE__
     window.renderFloatingMicList = __RENDER_EXPRESSION__;
 
@@ -427,6 +440,9 @@ def install_voice_popover_harness(
     )
     harness = harness.replace(
         "__DESKTOP_BRIDGE__", "true" if desktop_bridge else "false"
+    )
+    harness = harness.replace(
+        "__MIC_POPUP_LOOKUP_SOURCE__", extract_mic_popup_lookup_source()
     )
     harness = harness.replace("__PERMISSION_SOURCE__", permission_source)
     harness = harness.replace("__RENDER_EXPRESSION__", render_expression)

@@ -157,11 +157,11 @@ def test_what_dsh_holds_of_the_sessions_a_directory_had_before_is_removed_with_t
 async def test_a_host_that_sends_more_than_the_file_is_cut_off_and_its_file_refused(
     tmp_path: Path, release, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from nekopower.dsh import install
+    from nekopower.dsh import download
 
     data = release(_release())
     # The file arrives whole in one piece, and the host goes on sending.
-    monkeypatch.setattr(install, "_CHUNK_BYTES", len(data))
+    monkeypatch.setattr(download, "CHUNK_BYTES", len(data))
     sent: list[int] = []
 
     class Endless(httpx.AsyncByteStream):
@@ -635,11 +635,11 @@ def test_the_plugins_the_user_added_are_listed_from_the_profile(tmp_path: Path) 
         encoding="utf-8",
     )
 
-    assert dsh.plugins() == [
-        {"name": "dsh-plugin-notes", "version": "^1.2.0", "enabled": True},
+    assert [(plugin["name"], plugin["version"], plugin["enabled"]) for plugin in dsh.plugins()] == [
+        ("dsh-plugin-notes", "^1.2.0", True),
         # Installed but not a bundle of the profile: not switched on.
-        {"name": "left-pad", "version": "1.3.0", "enabled": False},
-        {"name": "linked-bundle", "version": "", "enabled": True},
+        ("left-pad", "1.3.0", False),
+        ("linked-bundle", "", True),
     ]
     (profile / "package.json").write_text("{not json", encoding="utf-8")
     assert dsh.plugins() == []
