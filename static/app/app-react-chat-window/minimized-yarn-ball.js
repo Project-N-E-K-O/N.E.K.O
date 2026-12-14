@@ -422,6 +422,8 @@
         } else if (detail.phase === 'end' || detail.phase === 'cancel') {
             st.dragging = false;
             st.lastDrag = null;
+            // 拖动结束也就是松手了：换屏后由桌面端发现松手时，本页收不到 pointerup，按下的挤压在这里放开。
+            st.pressed = false;
         } else {
             st.lastDrag = { x: x, y: y, t: t };
         }
