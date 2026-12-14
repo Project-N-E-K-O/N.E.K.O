@@ -23,14 +23,15 @@ from utils.market_config import get_market_web_url
 from utils.storage_location_bootstrap import get_storage_startup_blocking_reason_readonly
 
 from .catalog import public_result
-from .market import Launches, PackageStream
+from .market import DESCRIPTOR_TIMEOUT, PACKAGE_HEADER_TIMEOUT, Launches, PackageStream
 from .paths import WorkshopError
 from .runtime import get_service
 from .tasks import _drain_sync
 
 
 def _client(base):
-    return httpx.Client(base_url=base, timeout=httpx.Timeout(20, connect=3),
+    # The local relay checks the descriptor before opening the verified upstream body.
+    return httpx.Client(base_url=base, timeout=httpx.Timeout(20, connect=3, read=DESCRIPTOR_TIMEOUT + PACKAGE_HEADER_TIMEOUT + 5),
                         follow_redirects=False, trust_env=False, proxy=None,
                         event_hooks=internal_service_event_hooks(sync=True))
 
@@ -157,14 +158,17 @@ class ConnectedDownloads:
                 raise
             raise WorkshopError("model_market_unavailable") from None
 
-    async def select(self, config, request_id, model_id, digest, size, operation_id):
+    async def select(self, config, request_id, model_id=None, digest=None, size=None, operation_id=None, *, publishedfileid=None):
         if self.closed:
             raise WorkshopError("model_workshop_closed")
         _ready(config)
         # Coordinate admission with the original role-save lock; the per-role
         # limit also covers the saved callback while its runtime refresh is pending.
         async with character_config_mutation_lock:
-            row, fresh = self.launches.select(config, request_id, model_id, digest, size, operation_id)
+            if publishedfileid is None:
+                row, fresh = self.launches.select(config, request_id, model_id, digest, size, operation_id)
+            else:
+                row, fresh = self.launches.select_steam(config, request_id, publishedfileid, operation_id)
         if fresh:
             job = asyncio.create_task(self._run(config, row))
             key = (row.request_id, row.operation_id)
@@ -187,12 +191,28 @@ class ConnectedDownloads:
         try:
             if self.closed or row.cancel.is_set():
                 raise WorkshopError("model_market_cancelled")
-            fetch = asyncio.create_task(self._metadata(row))
+            if row.steam_id:
+                from .steam import _check_catalog_item, observe_selection
+                query = _check_catalog_item(row.steam_id)
+            else:
+                query = self._metadata(row)
+            fetch = asyncio.create_task(query)
             self.metadata_jobs[key] = fetch
             try:
-                metadata = await fetch
+                if row.steam_id:
+                    # HTTP read timeouts reset per chunk. Bound the entire lookup by the pairing lifetime.
+                    try:
+                        async with asyncio.timeout(min(DESCRIPTOR_TIMEOUT, row.expires - time.monotonic())):
+                            await fetch
+                    except TimeoutError:
+                        raise WorkshopError("model_market_expired" if time.monotonic() >= row.expires else "model_market_timeout") from None
+                else:
+                    metadata = await fetch
             finally:
                 self.metadata_jobs.pop(key, None)
+            if row.steam_id:
+                await observe_selection(config, row)
+                return
             await _drain_sync(lambda: self._receive(config, row, metadata))
         except asyncio.CancelledError:
             if not self.closed and not row.cancel.is_set():
@@ -354,6 +374,8 @@ class ConnectedDownloads:
         # Never claim cancellation rolled back a role-save commit.
         if row.phase not in {"applying", "saved", "completed"}:
             row.cancel.set()
+            if fetch := self.metadata_jobs.get((request_id, operation_id)):
+                fetch.cancel()
             if row.phase in {"browsing", "installed", "blocked"}:
                 row.phase, row.error = "cancelled", "model_market_cancelled"
         return row.public()
@@ -390,7 +412,7 @@ class ConnectedDownloads:
     async def close(self):
         self.closed = True
         for row in list(self.launches.items.values()):
-            if row.phase in {"downloading", "installing", "installed"}:
+            if row.phase in {"waiting_steam", "waiting_subscription", "downloading", "installing", "installed"}:
                 row.cancel.set()
         for fetch in list(self.metadata_jobs.values()):
             fetch.cancel()

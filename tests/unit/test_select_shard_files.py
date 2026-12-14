@@ -21,6 +21,7 @@ main catches that after merge; these tests pin the forms used today before it.
 from __future__ import annotations
 
 import importlib.util
+import json
 import re
 import subprocess
 import sys
@@ -327,6 +328,94 @@ def test_frontend_node_job_installs_the_jsdom_the_moved_suites_load():
     assert len(install) == 1
     first_moved = next(i for i, s in enumerate(steps) if "click-guide.test.cjs" in s.get("run", ""))
     assert install[0] < first_moved
+
+
+def _parse_node_major(version: object) -> int:
+    """Return the integer major version from a setup-node ``node-version`` value."""
+    match = re.match(r"^(\d+)(?:\.|$)", str(version).strip())
+    assert match is not None, f"expected numeric Node major version, got {version!r}"
+    return int(match.group(1))
+
+
+def _npm_script_runs_node_test(package_dir: Path, script_name: str, seen: set[str] | None = None) -> bool:
+    """Return True if an npm script directly or transitively invokes ``node --test``."""
+    seen = seen if seen is not None else set()
+    if script_name in seen:
+        return False
+    seen.add(script_name)
+    pkg_json = package_dir / "package.json"
+    if not pkg_json.is_file():
+        return False
+    scripts = json.loads(pkg_json.read_text(encoding="utf-8")).get("scripts") or {}
+    command = str(scripts.get(script_name) or "")
+    if re.search(r"\bnode\s+--test\b", command):
+        return True
+    for nested in re.findall(r"\bnpm\s+run\s+([\w:.-]+)", command):
+        if _npm_script_runs_node_test(package_dir, nested, seen):
+            return True
+    return False
+
+
+def _step_runs_node_test(step: dict) -> bool:
+    """Return True if a workflow step invokes ``node --test`` directly or via npm scripts."""
+    run = str(step.get("run") or "")
+    if re.search(r"\bnode\s+--test\b", run):
+        return True
+    workdir = step.get("working-directory")
+    if not workdir:
+        return False
+    package_dir = REPO_ROOT / workdir
+    invoked: list[str] = []
+    if re.search(r"\bnpm\s+test\b", run):
+        invoked.append("test")
+    invoked.extend(re.findall(r"\bnpm\s+run\s+([\w:.-]+)", run))
+    return any(_npm_script_runs_node_test(package_dir, name) for name in invoked)
+
+
+def test_node_test_runner_ci_jobs_use_node_24_or_newer():
+    """Guard every CI job invoking ``node --test`` against the Node 22 framing crash.
+
+    Node 22's ``FileTest.#processRawBuffer`` does not re-check the V8 frame
+    header after consuming a message and reads the size with signed ``<< 24``.
+    Coalesced UTF-8 stdout bytes with bit 7 set at offset 2 (common in Chinese
+    logs) yield a negative length and crash ``deserializer.readHeader()`` with
+    ``ERR_TEST_FAILURE`` (fixed in Node 24 by nodejs/node#64706 and #66273;
+    unfixed in v22.x; issue #4865).
+    """
+    discovered: set[tuple[str, str]] = set()
+    workflow_dir = REPO_ROOT / ".github" / "workflows"
+    workflow_paths = sorted(p for p in workflow_dir.iterdir() if p.suffix in {".yml", ".yaml"})
+    assert len(workflow_paths) >= 5, "workflow discovery unexpectedly found too few workflows"
+    for workflow_path in workflow_paths:
+        jobs = (yaml.safe_load(workflow_path.read_text(encoding="utf-8")) or {}).get("jobs") or {}
+        for job_id, job in jobs.items():
+            steps = job.get("steps") or []
+            test_step_indices = [i for i, s in enumerate(steps) if _step_runs_node_test(s)]
+            if not test_step_indices:
+                continue
+            discovered.add((workflow_path.name, job_id))
+            setup_indices = [
+                i for i, s in enumerate(steps) if str(s.get("uses") or "").startswith("actions/setup-node@")
+            ]
+            assert len(setup_indices) == 1, f"{workflow_path.name}:{job_id} must configure setup-node exactly once"
+            assert setup_indices[0] < test_step_indices[0], (
+                f"{workflow_path.name}:{job_id} must set up Node before running node --test"
+            )
+            node_version = (steps[setup_indices[0]].get("with") or {}).get("node-version")
+            major = _parse_node_major(node_version)
+            assert major >= 24, (
+                f"{workflow_path.name}:{job_id} runs `node --test` on Node {node_version!r}; "
+                "require Node 24+ to avoid Node 22's #processRawBuffer framing crash (#4865)"
+            )
+
+    assert discovered >= {
+        ("unit-test-shards.yml", "frontend-node"),
+        ("unit-tests.yml", "react-neko-chat-checks"),
+        ("unit-tests.yml", "plugin-manager-vitest"),
+        ("docs-check.yml", "build"),
+        ("docs.yml", "build"),
+        ("dataforseo.yml", "test"),
+    }, f"unexpected node --test job discovery set: {discovered!r}"
 
 
 def _unit_workflow_runs() -> str:

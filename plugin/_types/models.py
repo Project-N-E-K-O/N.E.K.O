@@ -144,6 +144,7 @@ class PluginMeta(BaseModel):
     author: Optional[PluginAuthor] = None
     dependencies: List[PluginDependency] = Field(default_factory=list)
     plugin_ui: Optional[Dict[str, Any]] = None
+    toolbar: Optional[Dict[str, Any]] = None
     service: Optional[Dict[str, Any]] = None
     i18n: Optional[Dict[str, Any]] = None
 

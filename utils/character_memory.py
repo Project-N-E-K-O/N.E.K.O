@@ -35,6 +35,7 @@ from utils.recent_file import (
     activate_recent_paths,
     fence_recent_deletions_and_clear_redirects,
     get_recent_pending_unlocked,
+    legacy_boundary_anchor,
     read_recent_text_unlocked,
     recent_file_lock,
     recent_file_locks,
@@ -261,6 +262,7 @@ def retire_character_runtime_caches(*character_names: str) -> None:
 LEGACY_CHARACTER_MEMORY_FILE_MAP = {
     "recent_{name}.json": "recent.json",
     ".recent_{name}.json.write-receipts.json": ".recent.json.write-receipts.json",
+    ".recent_{name}.json.persona-context.json": ".recent.json.persona-context.json",
     "settings_{name}.json": "settings.json",
     "facts_{name}.json": "facts.json",
     "facts_archive_{name}.json": "facts_archive.json",
@@ -913,11 +915,26 @@ def _rewrite_recent_file_character_name_unlocked(
     if not isinstance(payload, list):
         return False
     changed = False
-    for item in payload:
+    pending = get_recent_pending_unlocked(recent_path)
+    for index, item in enumerate(payload):
         if isinstance(item, dict):
-            changed = _rewrite_recent_message_character_name(item, old_name, new_name) or changed
+            # The same transaction renames text in legacy rows with no sync ID.
+            data = item.get("data")
+            anchored = False
+            if (pending.disk_boundary_anchor or "").startswith("row:") and isinstance(data, dict):
+                metadata = data.get("metadata") or {}
+                anchored = isinstance(metadata, dict) and pending.disk_boundary_anchor == legacy_boundary_anchor(
+                    index, item.get("type"), data.get("content"), metadata,
+                )
+            if _rewrite_recent_message_character_name(item, old_name, new_name):
+                changed = True
+                if anchored:
+                    pending.disk_boundary_anchor = legacy_boundary_anchor(
+                        index, item.get("type"), data.get("content"), metadata,
+                    )
     if changed:
         write_recent_payload_unlocked(recent_path, payload)
+        set_recent_pending_unlocked(recent_path, pending)
     return changed
 
 
@@ -1100,13 +1117,10 @@ def rename_character_memory_storage(
                     target_path = runtime_target_dir / "semantic_memory_legacy"
                     changed = _move_path(source_path, target_path) or changed
 
-        changed = _rewrite_recent_file_character_name_unlocked(
-            target_recent, old_name, new_name,
-        ) or changed
-
         target_pending = get_recent_pending_unlocked(target_recent)
         if old_name != new_name:
-            target_pending = [
+            # Keep the batch's disk-only settlement even when there are no messages.
+            target_pending[:] = [
                 _rewrite_pending_message_character_name(message, old_name, new_name)
                 for message in target_pending
             ]
@@ -1123,7 +1137,13 @@ def rename_character_memory_storage(
                 _rewrite_pending_message_character_name(message, old_name, new_name)
                 for message in source_pending
             )
+            # A later message marker also supersedes an earlier disk-only boundary.
+            if source_pending.replaces_boundary:
+                target_pending.copy_disk_boundary_from(source_pending)
         set_recent_pending_unlocked(target_recent, target_pending)
+        changed = _rewrite_recent_file_character_name_unlocked(
+            target_recent, old_name, new_name,
+        ) or changed
         redirect_recent_paths(pending_sources, target_recent)
 
         # Publication: the move has happened and this call is about to

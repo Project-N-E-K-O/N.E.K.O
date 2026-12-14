@@ -760,15 +760,14 @@ class NotifyMixin:
         self._register_builtin_tools()
         self._fire_task(self._sync_tools_to_active_session())
 
-    def _voice_owner_socket(self):
+    def _voice_owner_socket(self, *, pinned_socket=None):
         """Return the socket holding the voice lease, when it is not the current one.
 
         ``self.websocket`` is reassigned to every newly accepted socket, so the
         window that is actually recording can be superseded by a newer chat
-        window while keeping the microphone. Mic control-plane messages have to
-        reach that window or its teardown never runs. Returns None whenever the
-        lease holder IS the current socket, so single-window behaviour is
-        bit-identical.
+        window while keeping the microphone. By default skip the current
+        display. For a recorder pinned before an earlier display send,
+        deduplication already used the original display.
 
         Note ``sync_message_queue`` is NOT an alternative: it feeds
         ``cross_server`` (memory ingest and turn checks), not app WebSocket
@@ -776,7 +775,12 @@ class NotifyMixin:
         """
 
         socket = getattr(self, "_voice_input_websocket", None)
-        if socket is None or socket is self.websocket:
+        if socket is None:
+            return None
+        if pinned_socket is not None:
+            if socket is not pinned_socket:
+                return None
+        elif socket is self.websocket:
             return None
         if not getattr(self, "_voice_lease_connection_id", ""):
             return None
@@ -785,7 +789,7 @@ class NotifyMixin:
             return None
         return socket
 
-    async def _send_to_voice_owner(self, payload: dict):
+    async def _send_to_voice_owner(self, payload: dict, *, pinned_socket=None):
         """Best-effort push to the voice-lease holder; never raises.
 
         Returns the socket it actually reached, or None. Callers that need to
@@ -795,7 +799,9 @@ class NotifyMixin:
         one that just got the payload absent from the "already sent" set.
         """
 
-        socket = self._voice_owner_socket()
+        socket = self._voice_owner_socket() if pinned_socket is None else self._voice_owner_socket(
+            pinned_socket=pinned_socket,
+        )
         if socket is None:
             return None
         try:
@@ -1247,6 +1253,11 @@ class NotifyMixin:
         """Notify the frontend that the session was terminated server-side (e.g. API disconnect), so it resets the session state"""
         payload = {"type": "session_ended_by_server", "input_mode": self.input_mode}
         try:
+            # Pin the distinct recorder before the display send can yield. A
+            # new lease or session must never inherit this microphone stop.
+            recorder = self._voice_owner_socket()
+            connection_id = getattr(self, "_voice_lease_connection_id", None)
+            generation = getattr(self, "_session_generation", None)
             if (
                 self.websocket
                 and hasattr(self.websocket, "client_state")
@@ -1269,8 +1280,13 @@ class NotifyMixin:
             # not swallow the lease holder's copy. Game owner exempt -- the
             # galgame gate owns the mic through the built-in game consumer and
             # tears down via GAME_ROUTE_ENDED.
-            if getattr(self, "_voice_lease_owner", "none") != "game":
-                await self._send_to_voice_owner(payload)
+            if (
+                recorder is not None
+                and connection_id == getattr(self, "_voice_lease_connection_id", None)
+                and generation == getattr(self, "_session_generation", None)
+                and getattr(self, "_voice_lease_owner", "none") != "game"
+            ):
+                await self._send_to_voice_owner(payload, pinned_socket=recorder)
         except WebSocketDisconnect:
             # Client disconnected mid-send; this push is best-effort.
             pass

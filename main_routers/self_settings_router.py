@@ -17,6 +17,7 @@
 
 Endpoints (no trailing slashes):
 - ``GET  /api/self-settings/changes``
+- ``POST /api/self-settings/changes/{change_id}/retry-backup-cleanup``
 - ``POST /api/self-settings/changes/{change_id}/rollback``
 - ``GET  /api/self-settings/questions``
 """
@@ -30,7 +31,13 @@ from fastapi.responses import JSONResponse
 
 from main_logic.self_settings import cards
 from main_logic.self_settings.ledger import get_default_ledger
-from main_logic.self_settings.service import configure_host, rollback_change
+from main_logic.self_settings.service import (
+    configure_host,
+    mutation_warning_flags,
+    persona_backup_cleanup_pending,
+    retry_persona_backup_cleanup,
+    rollback_change,
+)
 from main_routers.local_access import (
     is_local_or_instance_authorized_request,
     validate_local_browser_request,
@@ -143,6 +150,7 @@ def _install_self_settings_host_hooks() -> None:
         name: str,
         *,
         expected_generation: tuple[str, int] | None = None,
+        retire_context: str | None = None,
     ) -> None:
         from main_routers.characters_router import crud as _char_crud
 
@@ -150,6 +158,7 @@ def _install_self_settings_host_hooks() -> None:
             config_manager,
             name,
             expected_generation=expected_generation,
+            retire_context=retire_context,
         )
 
     def _append_rename_event(profile: dict[str, Any], old_name: str, new_name: str) -> None:
@@ -229,7 +238,27 @@ async def list_self_settings_changes(
         lanlan_name=(lanlan_name or "").strip() or None,
         status=(status or "").strip() or None,
     )
+    for change in changes:
+        if persona_backup_cleanup_pending(change):
+            change["recovery_backup_cleanup_pending"] = True
     return {"success": True, "changes": changes}
+
+
+@router.post("/changes/{change_id}/retry-backup-cleanup")
+async def retry_self_settings_backup_cleanup(change_id: str, request: Request):
+    """Retry a pending persona cleanup by change ID. The server owns the entire selection."""
+    denied = _guard_request(request, require_json=True)
+    if denied is not None:
+        return denied
+    try:
+        payload = await request.json()
+    except ValueError:
+        payload = None
+    if payload != {}:
+        return JSONResponse({"success": False, "code": "expected_empty_object"}, status_code=400)
+    result = await retry_persona_backup_cleanup(change_id)
+    status_code = result.pop("status_code", 200)
+    return JSONResponse(result, status_code=status_code)
 
 
 @router.get("/questions")
@@ -287,8 +316,7 @@ async def rollback_self_settings_change(change_id: str, request: Request):
             "change": result["change"],
             "reverted_change": result["reverted_change"],
         }
-        if result.get("runtime_sync_failed"):
-            resp["runtime_sync_failed"] = True
+        resp.update(mutation_warning_flags(result))
         return resp
     if status_code == 409 and result.get("code") == "setting_drifted":
         return JSONResponse(

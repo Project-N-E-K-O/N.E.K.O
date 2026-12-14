@@ -265,6 +265,20 @@ def test_gate_notification_is_optional_isolated_and_does_not_start_adapters():
         adapter.restore_connection.assert_not_awaited()
 
 
+def test_gate_prefers_enabled_subscription_notification_over_legacy_wake():
+    from unittest.mock import Mock
+
+    registry = PlatformAdapterRegistry()
+    adapter = transport()
+    adapter.notify_enabled_changed = Mock()
+    adapter.wake = Mock()
+    registry.register(descriptor("hooked"), adapter)
+    registry.notify_enabled_changed()
+    adapter.notify_enabled_changed.assert_called_once_with()
+    adapter.wake.assert_not_called()
+    adapter.start.assert_not_awaited()
+
+
 def test_gate_notification_does_not_build_a_cold_host(monkeypatch):
     from app.agent_server import nekopower_mount
     from nekopower.host import mount

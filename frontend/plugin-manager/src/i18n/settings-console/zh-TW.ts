@@ -74,6 +74,12 @@ const messages: SettingsMessages = {
     placesHint: '使魔的東西都放在哪',
   },
   changes: {
+    retryCleanup: '重試刪除復原副本',
+    cleanupHint: '只刪除這次變更時未能清理的副本。新對話和新副本都會保留。',
+    cleanupDone: '復原副本清理完成。',
+    cleanupFailed: '部分復原副本無法刪除。請稍後再試。',
+    cleanupExpired: '這次清理請求已過期，未刪除任何副本。',
+    cleanupIncomplete: '部分復原副本無法刪除。',
     hint: '在聊天裡改過的設定都記在這裡，隨時能換回去',
     pending: '等你確認（{count}）',
     older: '顯示更早的 {count} 條',

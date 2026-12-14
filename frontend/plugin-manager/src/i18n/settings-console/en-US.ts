@@ -77,6 +77,12 @@ const messages = {
     placesHint: 'Where everything is kept',
   },
   changes: {
+    retryCleanup: 'Retry deleting backups',
+    cleanupHint: 'Only backups from this change are affected. New conversations and backups are safe.',
+    cleanupDone: 'Backup cleanup complete.',
+    cleanupFailed: 'Some recovery backups could not be deleted. Try again later.',
+    cleanupExpired: 'This cleanup request has expired. No backups were deleted.',
+    cleanupIncomplete: 'Some recovery backups could not be deleted.',
     hint: 'What was changed while chatting; any of it can be put back',
     pending: 'Waiting for you ({count})',
     older: 'Show {count} older',

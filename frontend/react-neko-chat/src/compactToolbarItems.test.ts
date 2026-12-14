@@ -8,7 +8,10 @@ import {
   DAILY_GUIDE_TOOLBAR_IDS,
   DEFAULT_COMPACT_TOOLBAR_IDS,
   getInitialCompactToolbarIds,
+  isCompactPluginItemId,
+  makeCompactPluginItemId,
   mergeHiddenCompactToolbarIds,
+  parseCompactPluginId,
   readStoredCompactToolbarIds,
   resolveCompactToolbarGuide,
   sortCompactToolbarCandidates,
@@ -103,9 +106,29 @@ describe('changing the list', () => {
     expect(mergeHiddenCompactToolbarIds(swapped, [...twelve, LOCAL_A], twelve)).toEqual([...swapped, LOCAL_A]);
   });
 
-  it('lists what is left in a fixed order: tools, built-in props, then self-made ones', () => {
-    expect(sortCompactToolbarCandidates([LOCAL_B, 'rps', 'export', LOCAL_A, 'screenshot', 'lollipop']))
-      .toEqual(['screenshot', 'export', 'lollipop', 'rps', LOCAL_B, LOCAL_A]);
+  it('lists what is left in a fixed order: tools, built-in props, self-made props, then plugins in server order', () => {
+    expect(sortCompactToolbarCandidates([
+      'plugin:web_search', LOCAL_B, 'rps', 'plugin:lifekit', 'export', LOCAL_A, 'screenshot', 'lollipop',
+    ])).toEqual([
+      'screenshot', 'export', 'lollipop', 'rps', LOCAL_B, LOCAL_A, 'plugin:web_search', 'plugin:lifekit',
+    ]);
+  });
+
+  it('validates and preserves plugin toolbar ids in storage while rejecting unsafe ids', () => {
+    expect(makeCompactPluginItemId('lifekit')).toBe('plugin:lifekit');
+    expect(parseCompactPluginId('plugin:lifekit')).toBe('lifekit');
+    expect(parseCompactPluginId('screenshot')).toBeNull();
+    expect(isCompactPluginItemId('plugin:web_search')).toBe(true);
+    expect(isCompactPluginItemId('plugin:_internal')).toBe(false);
+    expect(isCompactPluginItemId('plugin:..')).toBe(false);
+    expect(isCompactPluginItemId('plugin:bad/id')).toBe(false);
+
+    window.localStorage.setItem(COMPACT_TOOLBAR_STORAGE_KEY, JSON.stringify([
+      'screenshot', 'plugin:lifekit', 'plugin:_secret', 'plugin:..', 'plugin:mcp_adapter', 'plugin:lifekit',
+    ]));
+    expect(readStoredCompactToolbarIds()).toEqual([
+      'screenshot', 'plugin:lifekit', 'plugin:mcp_adapter',
+    ]);
   });
 });
 

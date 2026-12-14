@@ -84,8 +84,9 @@ def _sync_preload_modules():
                 # Send a simple request to warm the SSL context
                 try:
                     await client.get("http://127.0.0.1:1", timeout=0.01)
-                except:  # noqa: E722
-                    pass  # Failure is expected; this only initializes SSL
+                except Exception:
+                    # Failure is expected; this only initializes SSL.
+                    pass
 
         # Run on the current thread's event loop, creating a temporary loop if needed
         try:

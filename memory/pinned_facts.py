@@ -833,7 +833,9 @@ def _parse_model_json(resp: Any) -> Any:
     raw = resp.content if isinstance(resp.content, str) else str(resp.content)
     raw = raw.strip()
     if raw.startswith("```"):
-        raw = raw.replace("```json", "").replace("```", "").strip()
+        # Review evidence may itself quote a fence and must stay verbatim.
+        raw = re.sub(r"^```(?:[ \t]*json)?", "", raw, flags=re.IGNORECASE)
+        raw = raw.removesuffix("```").strip()
     return robust_json_loads(raw)
 
 

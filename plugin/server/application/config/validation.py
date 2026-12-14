@@ -4,7 +4,7 @@ from collections.abc import Mapping
 
 from pydantic import ValidationError
 
-from plugin.config.schema import PluginDependencySchema
+from plugin.config.schema import PluginDependencySchema, PluginToolbarSchema
 from plugin.server.domain.errors import ServerDomainError
 
 
@@ -162,6 +162,19 @@ def _validate_plugin_dependency(plugin_section: Mapping[object, object]) -> None
             _raise_invalid_config(f"plugin.dependency item is invalid: {first_msg}")
 
 
+def _validate_plugin_toolbar(plugin_section: Mapping[object, object]) -> None:
+    toolbar_obj = plugin_section.get("toolbar")
+    if toolbar_obj is None:
+        return
+    toolbar_mapping = _ensure_mapping(toolbar_obj, field="plugin.toolbar")
+    try:
+        PluginToolbarSchema.model_validate(dict(toolbar_mapping))
+    except ValidationError as exc:
+        errors = exc.errors()
+        first_msg = str(errors[0].get("msg") or exc) if errors else str(exc)
+        _raise_invalid_config(f"plugin.toolbar is invalid: {first_msg}")
+
+
 def validate_config_updates(*, updates: object) -> dict[str, object]:
     updates_mapping = _ensure_mapping(updates, field="config")
     normalized_updates: dict[str, object] = {}
@@ -193,4 +206,5 @@ def validate_config_updates(*, updates: object) -> dict[str, object]:
     _validate_plugin_author(plugin_obj)
     _validate_plugin_sdk(plugin_obj)
     _validate_plugin_dependency(plugin_obj)
+    _validate_plugin_toolbar(plugin_obj)
     return normalized_updates

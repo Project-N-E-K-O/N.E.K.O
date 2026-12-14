@@ -177,6 +177,7 @@ async def test_desktop_keeps_locale_timeout_and_flush_order(
     manager._user_language_explicit = explicit
     manager.user_language = "zh-TW"
     manager._conversation_render_language = render
+    manager._memory_summary_boundary_id = "boundary"
     events = []
 
     async def flush(*args):
@@ -193,6 +194,8 @@ async def test_desktop_keeps_locale_timeout_and_flush_order(
     params = dict(expected)
     if foreground:
         params["preempt_summary"] = "true"
+    else:
+        params.update(wait_summary="true", until="boundary")
     kwargs = {"timeout": 5.0 if foreground else lifecycle._HOT_SWAP_NEW_DIALOG_TIMEOUT_S}
     if params:
         kwargs["params"] = params

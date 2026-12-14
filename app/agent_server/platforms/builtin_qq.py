@@ -103,8 +103,9 @@ class _InboundRetryExpired(Exception):
 
 class BuiltinQQ(OutboxTextDelivery, PlatformStateEvents):
     def __init__(self, root: Callable[[], Path], bridge: Any, *, factory: Any = None, enabled: Callable[[], bool] | None = None):
-        super().__init__(bridge, plugin_id=PLUGIN_ID, enabled=enabled)
         PlatformStateEvents.__init__(self)
+        super().__init__(bridge, plugin_id=PLUGIN_ID, enabled=enabled,
+                         subscribe_enabled=self.subscribe_changes)
         self.store = builtin_qq_settings(root)
         self.factory = factory
         self.lock = asyncio.Lock()
@@ -124,6 +125,10 @@ class BuiltinQQ(OutboxTextDelivery, PlatformStateEvents):
         self.inbound_pending = 0
         self.notify_changed()
         self.inbound_overloaded = 0
+
+    def notify_enabled_changed(self) -> None:
+        # The registry delivers master-switch changes through the same event stream.
+        self.notify_changed()
 
     def on_disabled_exit(self) -> None:
         # Restore must join this worker even while its fence release is pending.

@@ -20,7 +20,7 @@ from plugin.server.routes import market_bridge as auth
 from plugin.server.routes.knowledge_bridge import main_write_headers
 from plugin.settings import MARKET_ORIGINS
 from services.model_workshop.bundle import BundleLimits
-from services.model_workshop.market import HASH, OPERATION, REQUEST
+from services.model_workshop.market import DESCRIPTOR_TIMEOUT, HASH, OPERATION, PACKAGE_HEADER_TIMEOUT, REQUEST
 from utils.http.internal_client import internal_service_event_hooks
 from utils.http.knowledge_proxy import BodyTooLarge, capped_body, is_body_too_large
 
@@ -44,14 +44,14 @@ def _failure(code="model_market_unavailable", status=502):
     return HTTPException(status, detail={"code": code})
 
 
-async def _open(client, url):
+async def _open(client, url, *, read_timeout=20):
     """Use existing refresh/CAS machinery, once before any bytes are forwarded."""
     token = await auth._authenticated_market_token()
     for attempt in range(2):
         response = await client.send(client.build_request("GET", url, headers={
             "Authorization": "Bearer " + token["access_token"],
             "Accept-Encoding": "identity",
-        }), stream=True)
+        }, timeout=httpx.Timeout(20, connect=3, read=read_timeout)), stream=True)
         if response.status_code != 401 or attempt:
             if response.status_code != 200:
                 await response.aclose()
@@ -113,7 +113,12 @@ class _PackageResponse(StreamingResponse):
 
     async def chunks(self, size):
         received = 0
-        async for chunk in self.upstream.aiter_raw(64 * 1024):
+        chunks = self.upstream.aiter_raw()
+        while True:
+            async with asyncio.timeout(20):
+                chunk = await anext(chunks, None)
+            if chunk is None:
+                break
             received += len(chunk)
             if received > size:
                 raise OSError("model package length mismatch")
@@ -157,14 +162,16 @@ async def local_model_file(
     try:
         client = _client()
         # Metadata/refresh waits also have a total bound, independent of chunks.
-        async with asyncio.timeout(25):
+        async with asyncio.timeout(DESCRIPTOR_TIMEOUT):
             descriptor = await _descriptor(client, model_id)
             if (descriptor["file_sha256"], descriptor["byte_size"]) != (expected_sha256, byte_size):
                 raise _failure("model_market_package_changed", 409)
             if "/descriptor/" in request.url.path:
                 return JSONResponse(descriptor, headers={"Cache-Control": "no-store"})
-            base = auth._normalized_base_url(auth.MARKET_API_URL)
-            upstream = await _open(client, f"{base}/api/v1/models/{model_id}/download")
+        base = auth._normalized_base_url(auth.MARKET_API_URL)
+        async with asyncio.timeout(PACKAGE_HEADER_TIMEOUT):
+            upstream = await _open(client, f"{base}/api/v1/models/{model_id}/download",
+                                   read_timeout=PACKAGE_HEADER_TIMEOUT)
         if (upstream.headers.get("content-type", "").split(";", 1)[0] != "application/zip"
                 or upstream.headers.get("content-length") != str(byte_size)):
             await upstream.aclose()

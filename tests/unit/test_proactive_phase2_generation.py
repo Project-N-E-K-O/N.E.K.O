@@ -1,7 +1,7 @@
 """Focused compatibility tests for proactive Phase 2 streaming generation."""
 
 from types import SimpleNamespace
-from unittest.mock import ANY, AsyncMock
+from unittest.mock import ANY, AsyncMock, Mock
 
 import pytest
 
@@ -866,3 +866,76 @@ async def test_unified_phase1_withholds_window_text_after_revocation(monkeypatch
 
     assert parsed == {'web': None, 'music_keyword': None, 'meme_keyword': None}
     create.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("client_kind", ["openai", "anthropic"])
+@pytest.mark.parametrize("change", ["disable", "off-on", "privacy", "unreadable", "retired", "allow", "window"])
+async def test_phase2_cache_retry_rechecks_vision_consent(monkeypatch, change, client_kind):
+    """Reject the first marked request after changing consent, before the first chunk."""
+    from contextlib import asynccontextmanager
+    from tests.unit.test_prompt_cache_wave0_contract import DASHSCOPE_URL, _FakeAPIError, create_chat_llm
+
+    mgr = _FakeManager()
+    mgr._proactive_vision_enabled = True
+    mgr._proactive_vision_revocation_epoch = 7
+    requests = []
+
+    async def settings(*, strict):
+        assert strict
+        if requests and change == "unreadable":
+            raise OSError("settings unavailable")
+        return {"proactiveVisionEnabled": not (requests and change == "privacy")}
+
+    async def reject(**payload):
+        requests.append(payload)
+        if change in ("disable", "window"):
+            mgr._proactive_vision_enabled = False
+        if change == "off-on":
+            mgr._proactive_vision_revocation_epoch += 1
+        raise _FakeAPIError("Unsupported field: cache_control", status_code=400)
+
+    @asynccontextmanager
+    async def stream(**payload):
+        yield await reject(**payload)
+
+    async def make_client(*args, **kwargs):
+        if client_kind == "openai":
+            llm = create_chat_llm("qwen3.8-flash", DASHSCOPE_URL, "k", explicit_cache=True)
+            llm._aclient.chat.completions.create = reject
+        else:
+            llm = create_chat_llm(
+                "gateway-model", "https://gateway.example.com", "k", provider_type="anthropic",
+                explicit_cache=True,
+            )
+            llm._aclient.messages.stream = stream
+        return llm
+
+    monkeypatch.setattr("utils.preferences.aload_global_conversation_settings", settings)
+    monkeypatch.setattr(generation, "should_use_messenger_proactive", lambda *a, **kw: False)
+    monkeypatch.setattr(generation, "create_chat_llm_async", make_client)
+    reply = Mock()
+    output = await generation._run_phase2_generation(
+        mgr=mgr, proactive_sid="proactive-sid",
+        model_config=generation.ProactiveModelConfig(
+            conversation_model="fake-model", conversation_base_url=None,
+            conversation_api_key="fake-key", conversation_provider_type=None,
+            vision_model="fake-vision", vision_api_key="fake-key",
+        ),
+        lanlan_name="兰兰", proactive_lang="zh", master_name="博士", system_prompt="system",
+        dynamic_context="window title", screenshot_b64=None if change == "window" else "YWJj",
+        vision_consent_required=change == "window", focus_thinking=False, expects_source_tag=False,
+        active_channels=[], selected_music_link=None, selected_meme_link=None, music_content=None,
+        meme_content=None, is_playing_music=False, music_cooldown=False,
+        vision_consent_epoch=7, round_is_current=lambda: not (requests and change == "retired"),
+        on_model_reply=reply,
+    )
+    assert requests and "cache_control" in str(requests[0])
+    assert ("YWJj" in str(requests[0])) is (change != "window")
+    assert "window title" in str(requests[0])
+    assert len(requests) == (2 if change == "allow" else 1)
+    if change == "allow":
+        assert "cache_control" not in str(requests[1]) and "YWJj" in str(requests[1])
+    reply.assert_not_called()
+    assert output.result is not None
+    mgr.handle_new_message.assert_awaited_once()

@@ -556,15 +556,15 @@ function renderCharaCardsList(container, cards, currentCatgirl, hiddenKeys) {
 
 let _catgirlPanelOpen = false;
 const CATGIRL_PANEL_STEAM_COMPACT_WIDTH = 1280;
-let _catgirlPanelSteamLayoutRaf = null;
 
 function isCatgirlPanelSteamCompactWindow() {
     const width = window.innerWidth || document.documentElement.clientWidth || 0;
     return width > 0 && width < CATGIRL_PANEL_STEAM_COMPACT_WIDTH;
 }
 
-function refreshSteamPreviewAfterPanelLayoutChange() {
+function refreshSteamPreviewAfterPanelLayoutChange(panel) {
     requestAnimationFrame(function () {
+        if (!panel.isConnected || panel.closest('[data-closing="true"]') || !panel.querySelector('.panel-tab-steam.active')) return;
         if (typeof buildPreviewRing === 'function') buildPreviewRing();
         if (live2dPreviewManager && live2dPreviewManager.pixi_app) {
             const l2dContainer = document.getElementById('live2d-preview-content');
@@ -572,7 +572,9 @@ function refreshSteamPreviewAfterPanelLayoutChange() {
                 live2dPreviewManager.pixi_app.renderer.resize(l2dContainer.clientWidth, l2dContainer.clientHeight);
                 if (live2dPreviewManager.currentModel) {
                     live2dPreviewManager.applyModelSettings(live2dPreviewManager.currentModel, {});
-                    live2dPreviewManager.pixi_app.renderer.render(live2dPreviewManager.pixi_app.stage);
+                    if (live2dPreviewManager.pixi_app?.renderer) {
+                        live2dPreviewManager.pixi_app.renderer.render(live2dPreviewManager.pixi_app.stage);
+                    }
                 }
             }
         }
@@ -581,38 +583,20 @@ function refreshSteamPreviewAfterPanelLayoutChange() {
     });
 }
 
-function updateCatgirlPanelSteamCardLayout(wrapper) {
-    const panel = wrapper || document.getElementById('catgirl-panel-wrapper');
-    if (!panel) return;
-
+function updateCatgirlPanelSteamCardLayout(panel) {
     const activeTab = panel.querySelector('.panel-tab.active');
-    const shouldHideCardFace = !!(
-        activeTab
-        && activeTab.dataset.tab === 'steam'
-        && isCatgirlPanelSteamCompactWindow()
-    );
+    // 按钮在点击时就高亮，卡面布局要跟随实际显示的内容，避免淡出期间 resize 提前换布局。
+    const shouldHideCardFace = !!panel.querySelector('.panel-tab-steam.active') && isCatgirlPanelSteamCompactWindow();
     const wasHidden = panel.classList.contains('steam-compact-card-hidden');
     panel.classList.toggle('steam-compact-card-hidden', shouldHideCardFace);
+    panel.querySelector('.catgirl-panel-left').inert = shouldHideCardFace;
     const indicator = panel.querySelector('.panel-tabs-indicator');
     if (activeTab && indicator) {
         indicator.style.left = activeTab.offsetLeft + 'px';
         indicator.style.width = activeTab.offsetWidth + 'px';
     }
-    const changed = wasHidden !== shouldHideCardFace;
-    if (changed) {
-        setTimeout(refreshSteamPreviewAfterPanelLayoutChange, 430);
-    }
+    return wasHidden !== shouldHideCardFace;
 }
-
-function scheduleCatgirlPanelSteamCardLayoutUpdate() {
-    if (_catgirlPanelSteamLayoutRaf) cancelAnimationFrame(_catgirlPanelSteamLayoutRaf);
-    _catgirlPanelSteamLayoutRaf = requestAnimationFrame(function () {
-        _catgirlPanelSteamLayoutRaf = null;
-        updateCatgirlPanelSteamCardLayout();
-    });
-}
-
-window.addEventListener('resize', scheduleCatgirlPanelSteamCardLayoutUpdate);
 
 function openCatgirlPanel(card, originEl) {
     if (_catgirlPanelOpen) return;
@@ -898,6 +882,12 @@ function openCatgirlPanel(card, originEl) {
     wrapper.appendChild(rightSection);
     buildCatgirlDetailForm(name, rawData, isNew, settingsContent);
 
+    const resizeSettingsTextareas = () => {
+        // 提前切到发布时，隐藏表单的 scrollHeight 为 0，不能拿它覆盖多行字段的高度。
+        if (!settingsContent.classList.contains('active')) return;
+        settingsContent.querySelectorAll('form textarea').forEach(_panelResizeTextarea);
+    };
+
     // 标签指示器同步（含切语种与容器尺寸变化实时贴合文字宽度，面板关闭时清理）
     const updateIndicator = function () {
         const activeTab = tabsContainer.querySelector('.panel-tab.active');
@@ -915,13 +905,51 @@ function openCatgirlPanel(card, originEl) {
         tabResizeObserver.observe(tabsContainer);
         tabsContainer.querySelectorAll('.panel-tab').forEach(tabEl => tabResizeObserver.observe(tabEl));
     }
+    let activeSlide = null;
+    const cancelSlide = () => {
+        activeSlide?.animations.forEach(animation => animation.cancel());
+        activeSlide = null;
+    };
+    let resizeFrame = null;
+    const onPanelResize = () => {
+        if (resizeFrame !== null) return;
+        resizeFrame = requestAnimationFrame(() => {
+            resizeFrame = null;
+            // 面板宽度封顶后，拖动窗口不一定改变布局。避开正在补间的实际高度。
+            const slideLayoutChanged = activeSlide && (!isCatgirlPanelSteamCompactWindow()
+                || wrapper.clientWidth !== activeSlide.width
+                || getComputedStyle(wrapper).maxHeight !== activeSlide.maxHeight
+                || getComputedStyle(leftSection).flexDirection !== activeSlide.direction);
+            if (slideLayoutChanged) cancelSlide();
+            // resize 监听器可能量到滑动锁定的宽度，释放后按最终布局重测预览。
+            const cardVisibilityChanged = updateCatgirlPanelSteamCardLayout(wrapper);
+            if (cardVisibilityChanged || slideLayoutChanged) {
+                refreshSteamPreviewAfterPanelLayoutChange(wrapper);
+            }
+        });
+    };
+    window.addEventListener('resize', onPanelResize);
     window.addEventListener('localechange', scheduleIndicatorSync);
     overlay._tabIndicatorCleanup = function () {
+        cancelSlide();
+        if (resizeFrame !== null) cancelAnimationFrame(resizeFrame);
+        window.removeEventListener('resize', onPanelResize);
         if (tabResizeObserver) {
             tabResizeObserver.disconnect();
             tabResizeObserver = null;
         }
         window.removeEventListener('localechange', scheduleIndicatorSync);
+    };
+
+    // 提前点发布时也走同一次初始化，切页前就能量到完整内容的高度。
+    const ensureSteamTabContent = () => {
+        clearTimeout(overlay._steamTabInitTimer);
+        overlay._steamTabInitTimer = null;
+        if (overlay.dataset.closing === 'true' || !overlay.isConnected) return;
+        const steamContent = rightSection.querySelector('.panel-tab-steam');
+        if (!steamContent || steamContent.dataset.initialized) return;
+        steamContent.dataset.initialized = 'true';
+        buildSteamTabContent(name, rawData, card, steamContent);
     };
 
     // === 发布（Steam 工坊）标签内容 ===
@@ -930,148 +958,117 @@ function openCatgirlPanel(card, originEl) {
         steamContent.className = 'panel-tab-content panel-tab-steam';
         rightSection.appendChild(steamContent);
 
-        // 幕布转场特效
-        const CURTAIN_SCATTER_ICONS = [
-            '/static/icons/star.png',
-            '/static/icons/paw_ui.png',
-            '/static/icons/star.png',
-            '/static/icons/paw_ui.png'
-        ];
-        const spawnCurtainTransition = function (targetTabName, reverse, fullPanel) {
-            const curtain = document.createElement('div');
-            curtain.className = 'panel-transition-curtain'
-                + (reverse ? ' curtain-reverse' : '')
-                + (fullPanel ? ' full-panel' : '');
+        // 横排收左侧卡面，竖排收顶部卡面。先记录当前帧，反向点击时从当前位置接着滑。
+        const slideCard = (current, target, switchContent) => {
+            const before = rightSection.getBoundingClientRect();
+            const panelBefore = wrapper.getBoundingClientRect();
+            const oldWidth = current.offsetWidth;
+            const oldX = current.getBoundingClientRect().right - before.right;
+            cancelSlide();
 
-            // 幕布色块
-            const sweep = document.createElement('div');
-            sweep.className = 'curtain-sweep';
-            curtain.appendChild(sweep);
-
-            // 散落小图标（跟着幕布走）
-            for (let i = 0; i < 10; i++) {
-                const icon = document.createElement('img');
-                icon.className = 'curtain-icon';
-                icon.src = CURTAIN_SCATTER_ICONS[i % CURTAIN_SCATTER_ICONS.length];
-                const size = 18 + Math.random() * 20;
-                icon.style.width = size + 'px';
-                icon.style.height = size + 'px';
-                icon.style.top = (5 + Math.random() * 85) + '%';
-                icon.style.left = (5 + Math.random() * 85) + '%';
-                icon.style.animationDelay = (0.15 + i * 0.04) + 's';
-                sweep.appendChild(icon);
-            }
-
-            // 中央大图标 — 根据目标标签页显示不同图标
-            const centerIcon = document.createElement('img');
-            centerIcon.className = 'curtain-center-icon';
-            if (targetTabName === 'steam') {
-                centerIcon.src = '/static/icons/Steam_icon_logo.png';
-                centerIcon.classList.add('is-steam');
-            } else {
-                centerIcon.src = '/static/icons/set_on.png';
-                centerIcon.classList.add('is-settings');
-            }
-            centerIcon.style.animationDelay = '0.18s';
-            curtain.appendChild(centerIcon);
-
-            const curtainHost = fullPanel ? wrapper : rightSection;
-            curtainHost.appendChild(curtain);
-            setTimeout(function () { curtain.remove(); }, 900);
+            const hiding = target === steamContent;
+            const cardBefore = leftSection.getBoundingClientRect();
+            window.NekoUI.smoothSwap(wrapper, switchContent, { content: null });
+            const card = hiding ? cardBefore : leftSection.getBoundingClientRect();
+            const after = rightSection.getBoundingClientRect();
+            const panelAfter = wrapper.getBoundingClientRect();
+            const dx = before.left - panelBefore.left - (after.left - panelAfter.left);
+            const dy = before.top - panelBefore.top - (after.top - panelAfter.top);
+            const direction = getComputedStyle(leftSection).flexDirection;
+            const stacked = direction === 'row';
+            const endX = hiding && !stacked ? -card.width : 0;
+            const endY = hiding && stacked ? -card.height : 0;
+            const style = getComputedStyle(wrapper);
+            const timing = {
+                duration: parseFloat(style.getPropertyValue('--nk-t-base')),
+                easing: style.getPropertyValue('--nk-ease').trim(),
+            };
+            const newWidth = target.offsetWidth;
+            // 两页按右边缘对齐，始终相隔一个发布页的宽度，过渡中不会叠字或露底。
+            const distance = hiding ? newWidth : -oldWidth;
+            const cardSize = { display: 'flex', width: card.width + 'px', height: stacked ? card.height + 'px' : '100%' };
+            const outgoing = { display: 'block', width: oldWidth + 'px' };
+            const incoming = { alignSelf: 'flex-end', width: newWidth + 'px' };
+            const layout = { width: wrapper.clientWidth, maxHeight: style.maxHeight, direction };
+            const animations = [
+                leftSection.animate([
+                    { ...cardSize, translate: `${endX + dx}px ${endY + dy}px` },
+                    { ...cardSize, translate: `${endX}px ${endY}px` },
+                ], timing),
+                rightSection.animate({
+                    marginLeft: [dx + 'px', '0px'],
+                    marginTop: [dy + 'px', '0px'],
+                }, timing),
+                current.animate([
+                    { ...outgoing, translate: oldX + 'px' },
+                    { ...outgoing, translate: -distance + 'px' },
+                ], timing),
+                target.animate([
+                    { ...incoming, translate: (oldX + distance) + 'px' },
+                    { ...incoming, translate: '0px' },
+                ], timing),
+            ];
+            activeSlide = { animations, ...layout };
+            animations[0].onfinish = () => {
+                if (activeSlide?.animations === animations) activeSlide = null;
+            };
         };
 
-        let _tabSwitching = false;
+        let pendingLeave = null;
+        tabsContainer.querySelectorAll('.panel-tab').forEach(tab => {
+            tab.addEventListener('click', async () => {
+                if (tab.classList.contains('active') || overlay.dataset.closing === 'true') return;
+                const publishing = tab.dataset.tab === 'steam';
+                const target = publishing ? steamContent : settingsContent;
+                const current = rightSection.querySelector('.panel-tab-content.active');
 
-        // 初始化指示器位置（等 DOM 渲染后）
-        requestAnimationFrame(updateIndicator);
-
-        headerBar.querySelectorAll('.panel-tab').forEach(tab => {
-            tab.addEventListener('click', function () {
-                if (_tabSwitching) return;
-                const targetTab = this.dataset.tab;
-                const currentActive = rightSection.querySelector('.panel-tab-content.active');
-                const targetClass = 'panel-tab-' + targetTab;
-                const target = rightSection.querySelector('.' + targetClass);
-                if (!target || target === currentActive) return;
-
-                // 计算动画方向：点击位于当前激活 tab 左侧的则反向动画
-                const allTabs = Array.from(headerBar.querySelectorAll('.panel-tab'));
-                const currentActiveTabBtn = headerBar.querySelector('.panel-tab.active');
-                const currentIdx = currentActiveTabBtn ? allTabs.indexOf(currentActiveTabBtn) : -1;
-                const targetIdx = allTabs.indexOf(this);
-                const reverseDirection = (currentIdx >= 0 && targetIdx >= 0 && targetIdx < currentIdx);
-                const needsFullPanelCurtain = wrapper.classList.contains('steam-compact-card-hidden')
-                    || (targetTab === 'steam' && isCatgirlPanelSteamCompactWindow());
-
-                _tabSwitching = true;
-                headerBar.querySelectorAll('.panel-tab').forEach(t => t.classList.remove('active'));
-                this.classList.add('active');
+                tabsContainer.querySelector('.panel-tab.active').classList.remove('active');
+                tab.classList.add('active');
+                settingsIcon.src = publishing ? '/static/icons/set_off.png' : '/static/icons/set_on.png';
                 updateIndicator();
 
-                // 小窗口 Steam 切换会联动左侧卡面，幕布先覆盖整个面板再更新布局。
-                spawnCurtainTransition(targetTab, reverseDirection, needsFullPanelCurtain);
-                updateCatgirlPanelSteamCardLayout(wrapper);
+                // 淡出时点回原页，取消本次切换，保留表单和滚动位置。
+                if (pendingLeave) {
+                    pendingLeave.cancel();
+                    pendingLeave = null;
+                }
+                if (target === current) return;
+                if (publishing) ensureSteamTabContent();
 
-                // 根据当前激活状态切换设定齿轮图标 on/off
-                if (settingsIcon) {
-                    settingsIcon.src = (targetTab === 'settings')
-                        ? '/static/icons/set_on.png'
-                        : '/static/icons/set_off.png';
+                // 仅卡面需要收放时联动平移。宽窗口保留卡面和顶栏，只淡换正文。
+                const slide = isCatgirlPanelSteamCompactWindow() && window.NekoUI?.smoothSwap
+                    && wrapper.animate && !window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+                if (!slide) cancelSlide();
+                const leave = !slide && window.NekoUI?.beginSwapLeave?.(current);
+                if (leave) {
+                    pendingLeave = leave;
+                    await leave.done;
+                    if (pendingLeave !== leave || !overlay.isConnected || overlay.dataset.closing === 'true') return;
+                    pendingLeave = null;
                 }
 
-                // 退出当前页 — absolute定位防止撑高容器
-                if (currentActive) {
-                    currentActive.classList.remove('active');
-                    currentActive.classList.add('tab-exit');
-                    if (reverseDirection) currentActive.classList.add('tab-reverse');
+                const switchContent = () => {
+                    current.inert = true;
+                    target.inert = false;
+                    current.classList.remove('active');
+                    target.classList.add('active');
+                    updateCatgirlPanelSteamCardLayout(wrapper);
+                    if (!publishing) resizeSettingsTextareas();
+                };
+                if (slide) {
+                    slideCard(current, target, switchContent);
+                } else if (window.NekoUI?.smoothSwap) {
+                    window.NekoUI.smoothSwap(wrapper, switchContent, { content: target });
+                } else {
+                    leave?.cancel();
+                    switchContent();
                 }
-
-                // 幕布扫过中央时切入新页
-                setTimeout(function () {
-                    if (currentActive) {
-                        currentActive.classList.remove('tab-exit');
-                        currentActive.classList.remove('tab-reverse');
-                    }
-                    target.classList.add('active', 'tab-enter');
-                    if (reverseDirection) target.classList.add('tab-reverse');
-
-                    // Steam 标签变为可见后，强制刷新模型预览尺寸并重新计算模型位置
-                    if (targetTab === 'steam') {
-                        requestAnimationFrame(function () {
-                            // Live2D resize + 重新应用模型设置
-                            if (live2dPreviewManager && live2dPreviewManager.pixi_app) {
-                                const l2dContainer = document.getElementById('live2d-preview-content');
-                                if (l2dContainer && l2dContainer.clientWidth > 0 && l2dContainer.clientHeight > 0) {
-                                    live2dPreviewManager.pixi_app.renderer.resize(l2dContainer.clientWidth, l2dContainer.clientHeight);
-                                    // 重新计算模型缩放和位置（修复在隐藏标签中加载导致的0尺寸问题）
-                                    if (live2dPreviewManager.currentModel) {
-                                        live2dPreviewManager.applyModelSettings(live2dPreviewManager.currentModel, {});
-                                        if (live2dPreviewManager.pixi_app && live2dPreviewManager.pixi_app.renderer) {
-                                            live2dPreviewManager.pixi_app.renderer.render(live2dPreviewManager.pixi_app.stage);
-                                        }
-                                    }
-                                }
-                            }
-                            // VRM / MMD resize：同步 renderer、camera 和 OutlineEffect，避免只改 canvas 尺寸导致 3D 预览横向变形。
-                            syncWorkshop3DPreviewSize(workshopVrmManager, 'vrm-preview-canvas');
-                            syncWorkshop3DPreviewSize(workshopMmdManager, 'mmd-preview-canvas');
-                        });
-                    }
-
-                    // 入场动画结束后清理class
-                    setTimeout(function () {
-                        target.classList.remove('tab-enter');
-                        target.classList.remove('tab-reverse');
-                        _tabSwitching = false;
-                    }, 460);
-                }, 320);
+                if (publishing) refreshSteamPreviewAfterPanelLayoutChange(wrapper);
             });
         });
-    } else {
-        // 单标签模式也初始化指示器
-        requestAnimationFrame(updateIndicator);
     }
 
+    requestAnimationFrame(updateIndicator);
     overlay.appendChild(wrapper);
     document.body.appendChild(overlay);
     updateCatgirlPanelSteamCardLayout(wrapper);
@@ -1085,34 +1082,14 @@ function openCatgirlPanel(card, originEl) {
             wrapper.classList.remove('phase-center');
             wrapper.classList.add('phase-expand');
 
-            // 在展开动画刚开始时立即测量并调整 textarea 高度，
-            // 这样多行内容（>3 行）的输入框在展开过程中就直接呈现出
-            // 「带滚动条+左下圆角」的最终形态，不再出现展开后才变化的延迟感。
-            // 因为 phase-expand 仅做 opacity / translateX 过渡（宽度已是终态），
-            // textarea 的 scrollHeight 已可正确测量。
-            const _resizeAllPanelTextareas = () => {
-                const settingsForm = rightSection.querySelector('form');
-                if (!settingsForm) return;
-                settingsForm.querySelectorAll('textarea').forEach(_panelResizeTextarea);
-            };
-            // 双 rAF 等一次 layout flush，再做测量
-            requestAnimationFrame(() => requestAnimationFrame(_resizeAllPanelTextareas));
-            // 兜底：动画结束后再测量一次（处理字体延迟加载等情况）
-            setTimeout(_resizeAllPanelTextareas, 500);
+            // 展开时等一次布局完成就测量多行字段，动画结束后再兜底处理字体延迟加载。
+            requestAnimationFrame(() => requestAnimationFrame(resizeSettingsTextareas));
+            setTimeout(resizeSettingsTextareas, 500);
 
             // 延迟初始化 Steam 标签页内容（等待面板展开动画完成后）
             // 用 overlay 持有 timer id，关闭时统一 clearTimeout，避免在 closing 期间重建预览
             if (!isNew) {
-                const steamInitTimer = setTimeout(() => {
-                    overlay._steamTabInitTimer = null;
-                    if (overlay.dataset.closing === 'true' || !overlay.isConnected) return;
-                    const steamContainer = rightSection.querySelector('.panel-tab-steam');
-                    if (steamContainer && !steamContainer.dataset.initialized) {
-                        steamContainer.dataset.initialized = 'true';
-                        buildSteamTabContent(name, rawData, card, steamContainer);
-                    }
-                }, 500);
-                overlay._steamTabInitTimer = steamInitTimer;
+                overlay._steamTabInitTimer = setTimeout(ensureSteamTabContent, 500);
             }
         }, 500);
     });

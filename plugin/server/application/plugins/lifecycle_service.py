@@ -45,6 +45,7 @@ from plugin.core.entry_points import (
     normalize_plugin_entry_point,
 )
 from plugin.core.state import state
+from plugin.core.status import notify_plugin_status_available
 from plugin.logging_config import get_logger
 from plugin.server.domain import IO_RUNTIME_ERRORS, RUNTIME_ERRORS
 from plugin.server.domain.errors import ServerDomainError
@@ -102,11 +103,15 @@ from plugin.server.application.install_source import (
 from plugin.server.infrastructure.config_resolver import resolve_plugin_config_from_path
 from plugin.server.infrastructure.runtime_overrides import (
     RuntimeOverridePersistenceError,
+    RuntimeOverrideReadError,
     get_runtime_auto_start_override,
     get_runtime_override,
     get_runtime_override_entry,
     migrate_runtime_override,
+    read_start_preferences,
+    recheck_start_preferences,
     restore_runtime_override,
+    runtime_override_key,
     set_runtime_auto_start_override,
     set_runtime_override,
 )
@@ -609,7 +614,46 @@ def _remaining_step_budget(deadline: float | None) -> float | None:
     (CodeRabbit).
     """
     return None if deadline is None else deadline - time_module.monotonic()
+
+
 plugin_registry_service = PluginRegistryService()
+
+
+def _preference_key(plugin_id: str, meta: Mapping[str, object] | None) -> str:
+    # Older registrations omit this field. An explicitly empty key means
+    # discovery failed to read the source, so even reads must skip the bare ID.
+    key = (meta or {}).get("runtime_override_key", plugin_id)
+    return key if isinstance(key, str) else ""
+
+
+def _writable_preference_key(
+    plugin_id: str, meta: Mapping[str, object] | None, *, runtime_state_changed: bool = False,
+) -> str:
+    key = _preference_key(plugin_id, meta)
+    if not key:
+        raise ServerDomainError(
+            code="PLUGIN_RUNTIME_PREFERENCE_PERSIST_FAILED",
+            message="PLUGIN_RUNTIME_PREFERENCE_PERSIST_FAILED",
+            status_code=500,
+            details={
+                "plugin_id": plugin_id,
+                "error_type": "RuntimeOverrideReadError",
+                "runtime_state_changed": runtime_state_changed,
+            },
+            log_level="error",
+        )
+    return key
+
+
+def _preference_origin(key: str, meta: Mapping[str, object] | None) -> dict[str, str]:
+    # Remember only a hash for explicit, as-yet unscoped preferences. This
+    # lets discovery identify the original copy even after a process restart.
+    path = (meta or {}).get("config_path")
+    if ":" in key or not isinstance(path, (Path, str)) or not path or not (meta or {}).get("runtime_override_key"):
+        return {}
+    return {"preference_source": runtime_override_key(key, Path(path), conflicting=True)}
+
+
 def _persist_user_runtime_intent(
     plugin_id: str,
     enabled: bool,
@@ -625,7 +669,11 @@ def _persist_user_runtime_intent(
         return False
     try:
         auto_start = enabled if PLUGIN_SYNC_AUTO_START_ON_TOGGLE else None
-        if previous_plugin_ids:
+        meta = _get_plugin_meta_sync(plugin_id)
+        key = _writable_preference_key(plugin_id, meta, runtime_state_changed=runtime_state_changed)
+        # An alias can now belong to another manifest. Only the legacy
+        # ID-based path should migrate (and clear) old keys.
+        if previous_plugin_ids and key == plugin_id:
             migrate_runtime_override(
                 previous_plugin_ids,
                 plugin_id,
@@ -634,9 +682,10 @@ def _persist_user_runtime_intent(
             )
         else:
             set_runtime_override(
-                plugin_id,
+                key,
                 enabled,
                 auto_start=auto_start,
+                **_preference_origin(key, meta),
             )
     except RuntimeOverridePersistenceError as exc:
         raise ServerDomainError(
@@ -945,6 +994,7 @@ def _resolve_plugin_config_path_sync(
 
 def _register_or_replace_host_sync(plugin_id: str, host: PluginHostContract) -> int:
     rejected_by_shutdown_latch = False
+    notify_after_lock = False
     with state.acquire_plugin_hosts_write_lock():
         if _operations_shutting_down:
             # Authoritative latch checkpoint. The start_plugin entry check only fails fast, saving
@@ -962,6 +1012,7 @@ def _register_or_replace_host_sync(plugin_id: str, host: PluginHostContract) -> 
                 if existing_host is not None and existing_host is not host:
                     logger.warning("Plugin {} already exists in plugin_hosts, replacing host", plugin_id)
             state.plugin_hosts[plugin_id] = host
+            notify_after_lock = True
             current_count = len(state.plugin_hosts)
     if rejected_by_shutdown_latch:
         # Raise outside the lock: ServerDomainError is a frozen dataclass rejecting attribute assignment;
@@ -977,6 +1028,8 @@ def _register_or_replace_host_sync(plugin_id: str, host: PluginHostContract) -> 
             error_type="ServerShuttingDown",
         )
     state.invalidate_snapshot_cache("hosts")
+    if notify_after_lock:
+        notify_plugin_status_available()
     return current_count
 
 
@@ -1302,19 +1355,16 @@ class PluginLifecycleService:
                 error_type="PluginConsentDenied",
             )
         existing_host = await asyncio.to_thread(_get_plugin_host_sync, plugin_id)
-        if isinstance(existing_host, PluginHostContract) and existing_host.is_alive():
-            if not bool(getattr(existing_host, "is_freezing", False)):
-                return await self.start_plugin(
-                    plugin_id,
-                    restore_state,
-                    refresh_registry=refresh_registry,
-                )
-        still_standby = await asyncio.to_thread(
+        already_running = (
+            isinstance(existing_host, PluginHostContract)
+            and existing_host.is_alive()
+            and not bool(getattr(existing_host, "is_freezing", False))
+        )
+        if not already_running and not await asyncio.to_thread(
             lazy_service.is_standby_sync,
             plugin_id,
             allow_freezing_host=True,
-        )
-        if not still_standby:
+        ):
             raise _to_domain_error(
                 code="PLUGIN_NOT_STANDBY",
                 message=f"Plugin '{plugin_id}' is no longer eligible for standby wake",
@@ -1322,10 +1372,11 @@ class PluginLifecycleService:
                 plugin_id=plugin_id,
                 error_type="PluginNotStandby",
             )
-        return await self.start_plugin(
+        return await self._start_plugin_under_lock(
             plugin_id,
             restore_state,
             refresh_registry=refresh_registry,
+            autostart=True,
         )
 
     async def _start_plugin_under_lock(
@@ -1337,6 +1388,7 @@ class PluginLifecycleService:
         persist_user_intent: bool = False,
         start_deadline: float | None = None,
         operation_scope: _HeldPluginOperationLock | None = None,
+        autostart: bool = False,
         _waking_chain: frozenset[str] = frozenset(),
         _attempted_standby_providers: set[str] | None = None,
     ) -> dict[str, object]:
@@ -1557,18 +1609,40 @@ class PluginLifecycleService:
                     )
             if startup_timeout_value is not None:
                 _active_startup_timeouts[original_plugin_id] = startup_timeout_value
-            enabled_override = await asyncio.to_thread(
-                get_runtime_override,
-                current_plugin_id,
-            )
-            if enabled_override is not None:
-                enabled_value = enabled_override
-            auto_start_override = await asyncio.to_thread(
-                get_runtime_auto_start_override,
-                current_plugin_id,
-            )
-            if auto_start_override is not None:
-                auto_start_value = auto_start_override
+            preference_key = _preference_key(current_plugin_id, registered_meta)
+            if not persist_user_intent and (autostart or not preference_key):
+                # Batch starts and standby wakes need auto_start. Restoring a
+                # running plugin only needs enabled, even if a failed refresh
+                # supplied an auto_start default from the manifest.
+                try:
+                    if preference_key:
+                        enabled_value, auto_start_value = await asyncio.to_thread(
+                            read_start_preferences, preference_key,
+                            enabled=enabled_value, auto_start=auto_start_value,
+                        )
+                    else:
+                        enabled_value, auto_start_value = await asyncio.to_thread(
+                            recheck_start_preferences, pdata.get("id"), config_path,
+                            enabled=enabled_value, auto_start=auto_start_value,
+                            conflicting=bool((registered_meta or {}).get("runtime_override_conflicting")),
+                        )
+                except RuntimeOverrideReadError:
+                    enabled_value = False
+                if not enabled_value or (autostart and not auto_start_value):
+                    raise _to_domain_error(
+                        code="PLUGIN_DISABLED",
+                        message=f"Cannot confirm startup is enabled for plugin '{current_plugin_id}'",
+                        status_code=400,
+                        plugin_id=current_plugin_id,
+                        error_type="PluginDisabled",
+                    )
+            else:
+                enabled_override = await asyncio.to_thread(get_runtime_override, preference_key)
+                if enabled_override is not None:
+                    enabled_value = enabled_override
+                auto_start_override = await asyncio.to_thread(get_runtime_auto_start_override, preference_key)
+                if auto_start_override is not None:
+                    auto_start_value = auto_start_override
             if persist_user_intent:
                 # An explicit start request is the new enabled intent. Apply it
                 # in-memory for this attempt, but do not persist until startup
@@ -1776,6 +1850,7 @@ class PluginLifecycleService:
                             refresh_registry=False,
                             start_deadline=start_deadline,
                             operation_scope=operation_scope,
+                            autostart=True,
                             _waking_chain=next_waking_chain,
                             _attempted_standby_providers=attempted_providers,
                         )
@@ -2204,7 +2279,9 @@ class PluginLifecycleService:
         async def _start_serial(plugin_id: str) -> bool:
             if await _skip_denied(plugin_id):
                 return False
-            await self._start_plugin_under_lock(plugin_id, refresh_registry=refresh_registry)
+            await self._start_plugin_under_lock(
+                plugin_id, refresh_registry=refresh_registry, autostart=True,
+            )
             return True
 
         async def _start_one(
@@ -2221,6 +2298,7 @@ class PluginLifecycleService:
                             plugin_id,
                             refresh_registry=refresh_registry,
                             operation_scope=operation_scope,
+                            autostart=True,
                         )
                     )
                     await await_cancellation_safe(operation)
@@ -2514,9 +2592,10 @@ class PluginLifecycleService:
                 plugin_id=plugin_id,
                 error_type="PluginNotFound",
             )
+        preference_key = _writable_preference_key(plugin_id, meta)
         restore_enabled = auto_start and (
             meta.get("runtime_enabled") is False
-            or await asyncio.to_thread(get_runtime_override, plugin_id) is False
+            or await asyncio.to_thread(get_runtime_override, preference_key) is False
         )
         try:
             was_pending = auto_start and not await asyncio.to_thread(
@@ -2538,15 +2617,17 @@ class PluginLifecycleService:
         # The pending approval is the gate that keeps unapproved code from
         # running at launch, so it is lifted only after the preference is
         # durable. Every failure below therefore leaves the gate in place.
-        previous_override = await asyncio.to_thread(get_runtime_override_entry, plugin_id)
+        previous_override = await asyncio.to_thread(get_runtime_override_entry, preference_key)
         try:
             if restore_enabled:
                 await asyncio.to_thread(
-                    set_runtime_override, plugin_id, True, auto_start=True
+                    set_runtime_override, preference_key, True, auto_start=True,
+                    **_preference_origin(preference_key, meta),
                 )
             else:
                 await asyncio.to_thread(
-                    set_runtime_auto_start_override, plugin_id, auto_start
+                    set_runtime_auto_start_override, preference_key, auto_start,
+                    **_preference_origin(preference_key, meta),
                 )
         except RuntimeOverridePersistenceError as exc:
             raise ServerDomainError(
@@ -2564,11 +2645,11 @@ class PluginLifecycleService:
         if was_pending and not await asyncio.to_thread(clear_autostart_pending, plugin_id):
             # Undo the preference so the failed request changes nothing. If the
             # undo fails too, the plugin is still pending and cannot autostart.
-            written_override = await asyncio.to_thread(get_runtime_override_entry, plugin_id)
+            written_override = await asyncio.to_thread(get_runtime_override_entry, preference_key)
             try:
                 rolled_back = await asyncio.to_thread(
                     restore_runtime_override,
-                    plugin_id,
+                    preference_key,
                     previous_override,
                     expected_current=written_override,
                 )

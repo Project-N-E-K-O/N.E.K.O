@@ -17,6 +17,7 @@ import {
   type KeyboardEvent as ReactKeyboardEvent,
   type MouseEvent as ReactMouseEvent,
   type PointerEvent as ReactPointerEvent,
+  type ReactNode,
 } from 'react';
 import CompactToolHangerArt, { type CompactToolHangerPhase } from './CompactToolHangerArt';
 import {
@@ -39,29 +40,39 @@ import {
   type ToolbarPoint,
   type ToolbarSlot,
 } from './compactToolbarGeometry';
-import { COMPACT_TOOLBAR_MAX_ITEMS, type CompactToolbarItemId } from './compactToolbarItems';
+import { COMPACT_TOOLBAR_MAX_ITEMS, isCompactPluginItemId, type CompactToolbarItemId } from './compactToolbarItems';
 import { i18n } from './i18n';
 import { NekoIcon, type NekoIconName } from './NekoIcon';
 
 export type CompactToolbarEntry = {
   id: CompactToolbarItemId;
-  // 内置的用线描图标；自己做的道具用它自己的图
+  // 内置的用线描图标；自己做的道具用它自己的图；插件复用插件管理共享贴纸
   icon?: NekoIconName;
   imageUrl?: string;
+  customArt?: ReactNode;
   // 名字牌、候选格子里的短名
   label: string;
   ariaLabel: string;
   isProp: boolean;
+  isPlugin?: boolean;
   // 开关型的开着没有、道具拿着没有；一次性的不给
   pressed?: boolean;
+  // 异步执行中或需要控制台处理的轻态提示
+  busy?: boolean;
+  attention?: boolean;
+  // 候选面板搜索匹配文本（短名 + 插件 ID + 简介）
+  searchText?: string;
   // 带小面板的按钮声明 hasPopup，方便读屏与展开态
   hasPopup?: boolean;
   disabled?: boolean;
   extraClassName?: string;
   onActivate: (event: ReactMouseEvent<HTMLButtonElement>) => void;
+  onContextMenu?: (event: ReactMouseEvent<HTMLButtonElement>) => void;
+  onConfigureMode?: (fromKeyboard: boolean) => void;
 };
 
-type Hint = { key: number; text: string; warn: boolean };
+export type CompactToolbarHint = { key: number; text: string; warn: boolean };
+type Hint = CompactToolbarHint;
 
 type CompactToolHangersProps = {
   open: boolean;
@@ -83,6 +94,7 @@ type CompactToolHangersProps = {
   onManageProps: (anchor: DOMRect) => void;
   popover?: CompactToolPopoverSpec | null;
   onPopoverClose?: (reason: CompactToolPopoverCloseReason) => void;
+  externalHint?: CompactToolbarHint | null;
 };
 
 const TAIL = '__tail';
@@ -180,6 +192,13 @@ function acquireWindowPointerLease(): (() => void) | null {
 
 function EntryArt({ entry, className }: { entry: CompactToolbarEntry; className: string }) {
   const [failedUrl, setFailedUrl] = useState('');
+  if (entry.customArt) {
+    return (
+      <span className={`${className} compact-tool-custom-art`} aria-hidden="true">
+        {entry.customArt}
+      </span>
+    );
+  }
   if (entry.imageUrl && failedUrl !== entry.imageUrl) {
     return (
       <span className={`${className} compact-tool-photo`} aria-hidden="true">
@@ -206,6 +225,7 @@ export default function CompactToolHangers({
   onManageProps,
   popover = null,
   onPopoverClose,
+  externalHint = null,
 }: CompactToolHangersProps) {
   // ── 展开、收起 ──
   const [phase, setPhase] = useState<CompactToolHangerPhase>(open ? 'open' : 'closed');
@@ -264,13 +284,20 @@ export default function CompactToolHangers({
   const pendingGhostRef = useRef<{ id: CompactToolbarItemId; from: DOMRect; node: HTMLElement } | null>(null);
   const pendingFocusRef = useRef<string | null>(null);
 
-  // ── 一句提示：至少留一个、满了、拿着什么 ──
+  // ── 一句提示：至少留一个、满了、拿着什么、插件一键执行结果 ──
   const [hint, setHint] = useState<Hint | null>(null);
   const hintKeyRef = useRef(0);
   const showHint = useCallback((text: string, warn: boolean) => {
     hintKeyRef.current += 1;
     setHint({ key: hintKeyRef.current, text, warn });
   }, []);
+  const externalHintKey = externalHint?.key ?? null;
+  const lastExternalHintKeyRef = useRef<number | null>(null);
+  useEffect(() => {
+    if (!externalHint || externalHintKey === null || lastExternalHintKeyRef.current === externalHintKey) return;
+    lastExternalHintKeyRef.current = externalHintKey;
+    showHint(externalHint.text, externalHint.warn);
+  }, [externalHint, externalHintKey, showHint]);
   const hintKey = hint?.key ?? null;
   useEffect(() => {
     if (hintKey === null) return undefined;
@@ -724,9 +751,12 @@ export default function CompactToolHangers({
   // ── 候选面板、提示条的位置 ──
   const trayOpen = open && editing && !popoverOpen;
   const [trayMounted, setTrayMounted] = useState(false);
+  const [trayQuery, setTrayQuery] = useState('');
   if (trayOpen && !trayMounted) setTrayMounted(true);
   useEffect(() => {
-    if (trayOpen || !trayMounted) return undefined;
+    if (trayOpen) return undefined;
+    setTrayQuery('');
+    if (!trayMounted) return undefined;
     const timer = window.setTimeout(() => setTrayMounted(false), readCompactMotionMs('--nk-t-fast', 200));
     return () => window.clearTimeout(timer);
   }, [trayMounted, trayOpen]);
@@ -787,6 +817,7 @@ export default function CompactToolHangers({
   // （滑动途中量到的是半路的位置）。宿主比对过快照，没变就什么都不做
   const geometryKey = [
     phase, trayOpen, trayMounted, popoverOpen, activePopoverId ?? '', hintKey, order.join(), candidates.length,
+    trayQuery.trim(),
     layout.direction, layout.cols, layout.box.left, layout.box.top, layout.box.width, layout.box.height,
   ].join('|');
   useEffect(() => {
@@ -861,6 +892,36 @@ export default function CompactToolHangers({
     onBlur: () => hideTag(key),
   });
 
+  const hasPluginCandidates = useMemo(
+    () => candidates.some(isCompactPluginItemId) || stowedIds.some(isCompactPluginItemId),
+    [candidates, stowedIds],
+  );
+  const showTraySearch = hasPluginCandidates || candidates.length >= 10 || trayQuery.length > 0;
+  const normalizedTrayQuery = trayQuery.trim().toLowerCase();
+  const matchesTrayQuery = useCallback((id: CompactToolbarItemId) => {
+    if (!normalizedTrayQuery) return true;
+    const entry = entries.get(id);
+    if (!entry) return false;
+    const haystack = `${entry.label} ${entry.searchText ?? ''} ${id}`.toLowerCase();
+    return haystack.includes(normalizedTrayQuery);
+  }, [entries, normalizedTrayQuery]);
+  const filteredStowedIds = useMemo(
+    () => (normalizedTrayQuery ? stowedIds.filter(matchesTrayQuery) : stowedIds),
+    [matchesTrayQuery, normalizedTrayQuery, stowedIds],
+  );
+  const filteredCandidates = useMemo(
+    () => (normalizedTrayQuery ? candidates.filter(matchesTrayQuery) : candidates),
+    [candidates, matchesTrayQuery, normalizedTrayQuery],
+  );
+  const builtinCandidates = useMemo(
+    () => filteredCandidates.filter(id => !isCompactPluginItemId(id)),
+    [filteredCandidates],
+  );
+  const pluginCandidates = useMemo(
+    () => filteredCandidates.filter(isCompactPluginItemId),
+    [filteredCandidates],
+  );
+
   const renderTrayCell = (id: CompactToolbarItemId, stowed: boolean) => {
     const entry = entries.get(id);
     if (!entry) return null;
@@ -934,7 +995,9 @@ export default function CompactToolHangers({
               const isDragging = dragging?.id === id;
               const toolClassName = entry.isProp
                 ? 'compact-input-tool-item-avatar composer-emoji-btn'
-                : `compact-input-tool-item-${id}`;
+                : entry.isPlugin
+                  ? 'compact-input-tool-item-plugin'
+                  : `compact-input-tool-item-${id}`;
               return (
                 <div
                   key={id}
@@ -951,7 +1014,8 @@ export default function CompactToolHangers({
                     <button
                       className={`composer-tool-btn compact-tool-orb compact-input-tool-cell compact-input-tool-item ${toolClassName}${
                         entry.extraClassName ? ` ${entry.extraClassName}` : ''}${
-                        isActiveVisual ? ' is-active' : ''}${held && justLit ? ' is-just-lit' : ''}`}
+                        isActiveVisual ? ' is-active' : ''}${held && justLit ? ' is-just-lit' : ''}${
+                        entry.busy ? ' is-busy' : ''}${entry.attention ? ' is-attention' : ''}`}
                       type="button"
                       aria-label={editing && canRemove
                         ? i18n('chat.toolbarRemoveItem', 'Take off {{name}}', { name: entry.label })
@@ -959,6 +1023,7 @@ export default function CompactToolHangers({
                       aria-pressed={editing || entry.hasPopup ? undefined : entry.pressed}
                       aria-haspopup={editing || !entry.hasPopup ? undefined : 'dialog'}
                       aria-expanded={editing || !entry.hasPopup ? undefined : isPopoverAnchor}
+                      aria-busy={entry.busy || undefined}
                       disabled={(entry.disabled && !editing) || !open}
                       tabIndex={open ? 0 : -1}
                       data-compact-tool-id={id}
@@ -969,6 +1034,7 @@ export default function CompactToolHangers({
                       data-compact-hit-region-kind="input-tool"
                       onMouseDown={event => event.preventDefault()}
                       onClick={event => handleOrbClick(entry, event)}
+                      onContextMenu={editing ? undefined : entry.onContextMenu}
                       onKeyDown={event => handleOrbKeyDown(slot, id, event)}
                       {...focusProps(id)}
                     >
@@ -978,6 +1044,9 @@ export default function CompactToolHangers({
                     <svg className="compact-tool-orb-corner" viewBox="0 0 13 13" width="13" height="13" aria-hidden="true" focusable="false">
                       <path d={getStarPath(6.5, 6.5, 6.5)} />
                     </svg>
+                    {entry.attention && !editing ? (
+                      <span className="compact-tool-orb-attention" aria-hidden="true" />
+                    ) : null}
                     {/* 只是鼠标停上来、焦点走到时的记号；整颗圆钮点一下都是拿掉 */}
                     {editing && canRemove ? (
                       <span
@@ -993,6 +1062,25 @@ export default function CompactToolHangers({
                       >
                         <NekoIcon name="minus" />
                       </span>
+                    ) : null}
+                    {editing && entry.onConfigureMode ? (
+                      <button
+                        type="button"
+                        className="compact-tool-orb-gear"
+                        aria-label={i18n('chat.toolbarPluginConfigureMode', 'Configure {{name}} click action', { name: entry.label })}
+                        tabIndex={open ? 0 : -1}
+                        data-compact-hit-region="true"
+                        data-compact-hit-region-id={`input:tool-mode:${id}`}
+                        data-compact-hit-region-kind="input-tool"
+                        onMouseDown={event => event.preventDefault()}
+                        onPointerDown={event => event.stopPropagation()}
+                        onClick={(event) => {
+                          event.stopPropagation();
+                          entry.onConfigureMode?.(event.detail === 0);
+                        }}
+                      >
+                        <NekoIcon name="gear" />
+                      </button>
                     ) : null}
                   </div>
                 </div>
@@ -1096,15 +1184,66 @@ export default function CompactToolHangers({
                   {i18n('chat.toolbarManageProps', 'Manage, make props')}
                 </button>
               </div>
+              {showTraySearch ? (
+                <div className="nk-field compact-tool-tray-search">
+                  <NekoIcon name="search" className="compact-tool-tray-search-icon" />
+                  <input
+                    type="text"
+                    value={trayQuery}
+                    tabIndex={trayOpen ? 0 : -1}
+                    placeholder={i18n('chat.toolbarTraySearchPlaceholder', 'Search tools or plugins')}
+                    aria-label={i18n('chat.toolbarTraySearchPlaceholder', 'Search tools or plugins')}
+                    onChange={event => setTrayQuery(event.target.value)}
+                    onKeyDown={(event) => {
+                      if (event.key === 'Enter') {
+                        // 搜索框位于外层 <form className="composer"> 内，阻止 Enter 触发聊天草稿隐式提交
+                        event.preventDefault();
+                        return;
+                      }
+                      if (event.key === 'Escape' && trayQuery) {
+                        event.stopPropagation();
+                        setTrayQuery('');
+                      }
+                    }}
+                  />
+                  {trayQuery ? (
+                    <button
+                      type="button"
+                      className="compact-tool-tray-search-clear"
+                      tabIndex={trayOpen ? 0 : -1}
+                      aria-label={i18n('chat.toolbarTraySearchClear', 'Clear search')}
+                      onMouseDown={event => event.preventDefault()}
+                      onClick={() => setTrayQuery('')}
+                    >
+                      <NekoIcon name="x" />
+                    </button>
+                  ) : null}
+                </div>
+              ) : null}
               <div className="compact-tool-tray-scroll">
-                {stowedIds.length > 0 ? (
+                {filteredStowedIds.length > 0 ? (
                   <>
                     <div className="compact-tool-tray-note">{i18n('chat.toolbarTrayStowed', 'The bar is too narrow for these, so they wait here')}</div>
-                    <div className="compact-tool-tray-grid">{stowedIds.map(id => renderTrayCell(id, true))}</div>
+                    <div className="compact-tool-tray-grid">{filteredStowedIds.map(id => renderTrayCell(id, true))}</div>
                   </>
                 ) : null}
-                {candidates.length > 0 ? (
-                  <div className="compact-tool-tray-grid">{candidates.map(id => renderTrayCell(id, false))}</div>
+                {builtinCandidates.length > 0 ? (
+                  <div className="compact-tool-tray-grid">{builtinCandidates.map(id => renderTrayCell(id, false))}</div>
+                ) : null}
+                {pluginCandidates.length > 0 ? (
+                  <>
+                    {builtinCandidates.length > 0 ? (
+                      <div className="compact-tool-tray-note compact-tool-tray-section-note">
+                        {i18n('chat.toolbarTrayPluginsSection', 'Plugins')}
+                      </div>
+                    ) : null}
+                    <div className="compact-tool-tray-grid">{pluginCandidates.map(id => renderTrayCell(id, false))}</div>
+                  </>
+                ) : null}
+                {normalizedTrayQuery && filteredStowedIds.length === 0 && filteredCandidates.length === 0 ? (
+                  <div className="compact-tool-tray-note compact-tool-tray-no-match">
+                    {i18n('chat.toolbarTrayNoMatch', 'No matching tools or plugins')}
+                  </div>
                 ) : null}
               </div>
             </div>

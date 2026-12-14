@@ -39,7 +39,7 @@ import numpy as np
 from utils.knowledge_package import PROCESSING_VERSION
 
 from .chunking import MAX_EMBED_CHARS, MAX_HEADER_CHARS, KnowledgeChunk, derive_chunks
-from .models import KnowledgeEntry, KnowledgePack
+from .models import KnowledgeEntry, KnowledgePack, KnowledgePackError
 from .text import (
     fts_match_expression,
     is_cjk_token,
@@ -128,6 +128,10 @@ def _alnum_count(unit: str) -> int:
 
 class KnowledgeStoreError(Exception):
     """The index could not be used as it is; the caller rebuilds it."""
+
+
+class ChunkPlanMismatch(KnowledgePackError):
+    """The tokenizer changed the layout after the rebuild budget was checked."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -301,8 +305,8 @@ class KnowledgeStore:
     def reading(self) -> Iterator[None]:
         """Let this thread's reads inside the block share one connection.
 
-        Each read still sees the database as it is at its own statement;
-        the block only saves opening a connection per read.
+        Each statement can see a different revision unless the caller
+        also holds a read_snapshot().
         """
         if getattr(self._shared, "conn", None) is not None:
             yield
@@ -314,6 +318,20 @@ class KnowledgeStore:
         finally:
             self._shared.conn = None
             conn.close()
+
+    @contextmanager
+    def read_snapshot(self) -> Iterator[None]:
+        """Pin related reads to one SQLite revision, joining an existing transaction."""
+        with self.reading():
+            conn = self._shared.conn
+            if conn.in_transaction:
+                yield
+                return
+            conn.execute("BEGIN")
+            try:
+                yield
+            finally:
+                conn.rollback()
 
     @contextmanager
     def _write(self, *, names: bool = False) -> Iterator[sqlite3.Connection]:
@@ -419,22 +437,24 @@ class KnowledgeStore:
         ``enabled_only`` keeps only entries not disabled in the index, which
         are the few a stale registry snapshot still disables.
         """
+        return {entry_id for _, _, entry_id in self.entries_by_title(titles, enabled_only=enabled_only)}
+
+    def entries_by_title(
+        self, titles: Mapping[str, Iterable[str]], *, enabled_only: bool = False
+    ) -> Iterator[tuple[str, str, int]]:
+        """Yield pack, title key and index ID together for one snapshot of the requested cards."""
         flag = " AND disabled=0" if enabled_only else ""
-        ids: set[int] = set()
         with self._read() as conn:
             for pack_id, keys in titles.items():
                 keys = list(keys)
                 if not keys:
                     continue
-                ids.update(
-                    int(row[0])
-                    for row in conn.execute(
-                        "SELECT id FROM entries WHERE pack_id=?"
-                        f" AND title_key IN (SELECT value FROM json_each(?)){flag}",
-                        (pack_id, json.dumps(keys, ensure_ascii=False)),
-                    )
-                )
-        return ids
+                for row in conn.execute(
+                    "SELECT id, title_key FROM entries WHERE pack_id=?"
+                    f" AND title_key IN (SELECT value FROM json_each(?)){flag}",
+                    (pack_id, json.dumps(keys, ensure_ascii=False)),
+                ):
+                    yield pack_id, str(row[1]), int(row[0])
 
     def pack_versions(self) -> dict[str, str]:
         with self._read() as conn:
@@ -453,6 +473,7 @@ class KnowledgeStore:
         commit_gate: Callable[[], bool] | None = None,
         fit: Callable[[str], bool] | None = None,
         seed_vectors: Sequence[Mapping] = (),
+        expected_chunks: int | None = None,
     ) -> int:
         """Replace one pack's rows atomically; returns the number of chunks.
 
@@ -538,6 +559,10 @@ class KnowledgeStore:
                         ),
                     )
                 chunk_total += len(chunks)
+            # Check inside the transaction so a changed tokenizer cannot
+            # replace the last usable rows with an unbudgeted layout.
+            if expected_chunks is not None and chunk_total != expected_chunks:
+                raise ChunkPlanMismatch("chunk_count_mismatch")
             conn.execute(
                 "INSERT INTO packs (pack_id, pack_sha256, surfaces) VALUES (?, ?, ?)"
                 " ON CONFLICT(pack_id) DO UPDATE SET"

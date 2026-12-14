@@ -33,6 +33,7 @@ const selfSettingsApi = vi.hoisted(() => ({
   listSettingChanges: vi.fn(),
   listConsoleQuestions: vi.fn(),
   rollbackSettingChange: vi.fn(),
+  retryBackupCleanup: vi.fn(),
 }))
 
 vi.mock('@/api/selfSettings', async () => {
@@ -42,6 +43,7 @@ vi.mock('@/api/selfSettings', async () => {
     listSettingChanges: selfSettingsApi.listSettingChanges,
     listConsoleQuestions: selfSettingsApi.listConsoleQuestions,
     rollbackSettingChange: selfSettingsApi.rollbackSettingChange,
+    retryBackupCleanup: selfSettingsApi.retryBackupCleanup,
   }
 })
 
@@ -498,6 +500,41 @@ describe('SettingChangesTab.vue history, disruptive warning, and 409 drift flow'
     created_at: 1764676900,
   }
 
+  it('offers a separate retry only for the pending change and keeps it after a transient error', async () => {
+    const pending = { ...sampleDisruptiveChange, recovery_backup_cleanup_pending: true }
+    selfSettingsApi.listSettingChanges
+      .mockResolvedValueOnce({ success: true, changes: [pending, sampleLowChange] })
+      .mockResolvedValue({ success: true, changes: [sampleDisruptiveChange, sampleLowChange] })
+    selfSettingsApi.retryBackupCleanup
+      .mockRejectedValueOnce({ response: { status: 503, data: { code: 'backup_cleanup_failed' } } })
+      .mockResolvedValueOnce({ success: true })
+    const { container } = await mount(SettingChangesTab)
+    const retry = () => container.querySelector('[data-setting-cleanup="chg-persona-2"]')
+    expect(container.querySelectorAll('[data-setting-cleanup]')).toHaveLength(1)
+    await click(retry())
+    expect(container.querySelector('[role="alert"]')?.textContent).toContain('Try again')
+    await click(retry())
+    expect(selfSettingsApi.retryBackupCleanup).toHaveBeenCalledTimes(2)
+    expect(selfSettingsApi.retryBackupCleanup).toHaveBeenCalledWith('chg-persona-2')
+    expect(selfSettingsApi.rollbackSettingChange).not.toHaveBeenCalled()
+    expect(retry()).toBeNull()
+    expect(container.querySelector('[data-testid="settings-note"]')?.textContent).toContain('cleanup')
+  })
+
+  it('retires the retry when the server no longer owns the backup selection', async () => {
+    selfSettingsApi.listSettingChanges
+      .mockResolvedValueOnce({ success: true, changes: [{ ...sampleDisruptiveChange, recovery_backup_cleanup_pending: true }] })
+      .mockResolvedValue({ success: true, changes: [sampleDisruptiveChange] })
+    selfSettingsApi.retryBackupCleanup.mockRejectedValueOnce({
+      response: { status: 409, data: { code: 'backup_cleanup_unavailable' } },
+    })
+    const { container } = await mount(SettingChangesTab)
+    await click(container.querySelector('[data-setting-cleanup]'))
+    expect(container.querySelector('[data-setting-cleanup]')).toBeNull()
+    expect(container.querySelector('[role="alert"]')?.textContent).toContain('expired')
+    expect(selfSettingsApi.rollbackSettingChange).not.toHaveBeenCalled()
+  })
+
   it('lists setting changes and restores a non-disruptive change in one click', async () => {
     selfSettingsApi.listSettingChanges
       .mockResolvedValueOnce({ success: true, changes: [sampleLowChange, sampleRevertedChange] })
@@ -547,8 +584,11 @@ describe('SettingChangesTab.vue history, disruptive warning, and 409 drift flow'
   })
 
   it('warns before rolling back a change that restarts session or clears recent history', async () => {
-    selfSettingsApi.listSettingChanges.mockResolvedValue({ success: true, changes: [sampleDisruptiveChange] })
-    selfSettingsApi.rollbackSettingChange.mockResolvedValueOnce({ success: true })
+    const rollback = { ...sampleDisruptiveChange, change_id: 'chg-rb', via: 'rollback', recovery_backup_cleanup_pending: true }
+    selfSettingsApi.listSettingChanges
+      .mockResolvedValueOnce({ success: true, changes: [sampleDisruptiveChange] })
+      .mockResolvedValue({ success: true, changes: [rollback] })
+    selfSettingsApi.rollbackSettingChange.mockResolvedValueOnce({ success: true, recovery_backup_cleanup_failed: true })
 
     const { container } = await mount(SettingChangesTab)
     await click(container.querySelector('[data-setting-restore="chg-persona-2"]'))
@@ -560,6 +600,9 @@ describe('SettingChangesTab.vue history, disruptive warning, and 409 drift flow'
 
     await click(document.body.querySelector('[data-testid="settings-confirm-rollback"]'))
     expect(selfSettingsApi.rollbackSettingChange).toHaveBeenCalledWith('chg-persona-2', { force: false })
+    expect(container.querySelector('[data-testid="settings-note"]')?.textContent).toContain('recovery backups')
+    expect(container.querySelector('[data-setting-cleanup="chg-rb"]')).toBeTruthy()
+    expect(selfSettingsApi.retryBackupCleanup).not.toHaveBeenCalled()
   })
 
   it('shows drift confirmation dialog on 409 setting_drifted and supports force override', async () => {

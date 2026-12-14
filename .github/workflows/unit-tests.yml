@@ -437,9 +437,11 @@ jobs:
         with:
           python-version: '3.11'
 
+      # Runs `node --test` via test:hosted-script; keep on Node 24+ to avoid
+      # Node 22's #processRawBuffer framing crash on non-ASCII stdout (#4865).
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
-          node-version: '22'
+          node-version: '24'
           cache: npm
           cache-dependency-path: frontend/plugin-manager/package-lock.json
 
@@ -543,9 +545,12 @@ jobs:
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
 
+      # Runs `node --test` via npm test -> test:music (loads Chinese-logging
+      # static/app scripts); keep on Node 24+ to avoid Node 22's #processRawBuffer
+      # framing crash (nodejs/node#64706, #66273; see #4865).
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
-          node-version: '22'
+          node-version: '24'
           cache: npm
           cache-dependency-path: frontend/react-neko-chat/package-lock.json
 

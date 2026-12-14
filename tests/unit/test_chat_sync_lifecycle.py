@@ -14,6 +14,7 @@ import pytest
 from services.chat_sync import runtime as chat_sync_runtime
 from main_routers import proactive_feedback_router
 from main_logic.watch_together import maintenance as watch_together_maintenance
+from main_logic.self_settings import reconcile as self_settings_reconcile
 
 
 @pytest.mark.asyncio
@@ -70,6 +71,8 @@ def hooks(monkeypatch, *, blocked=False, fail_initialization=False):
     monkeypatch.setattr(chat_sync_runtime, "schedule_desktop_chat_sync_start", lambda _manager: order.append("chat_sync"))
     monkeypatch.setattr(proactive_feedback_router, "schedule_start", lambda: order.append("proactive_feedback"))
     monkeypatch.setattr(watch_together_maintenance, "schedule", lambda: order.append("watch_together_cleanup"))
+    # The real scheduler would leave a module-global task bound to this test's loop.
+    monkeypatch.setattr(self_settings_reconcile, "schedule_self_settings_reconciliation", lambda *_a, **_k: None)
     namespace = {
         "__package__": "app.main_server", "Any": Any, "asyncio": asyncio, "_IS_MAIN_PROCESS": True,
         "importlib": SimpleNamespace(import_module=lambda _: SimpleNamespace(runtime=SimpleNamespace())),

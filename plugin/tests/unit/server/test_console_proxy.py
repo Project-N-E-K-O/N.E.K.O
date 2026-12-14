@@ -384,6 +384,8 @@ async def test_self_settings_changes_rollback_questions_and_remote_exemptions(ap
                 return httpx.Response(200, json={"success": True, "changes": [{"change_id": "chg-1"}]})
             if request.url.path == "/api/self-settings/changes/chg-1/rollback":
                 return rollback_response
+            if request.url.path == "/api/self-settings/changes/chg-1/retry-backup-cleanup":
+                return httpx.Response(409, json={"success": False, "code": "backup_cleanup_unavailable"})
             if request.url.path == "/api/agent/questions":
                 return httpx.Response(
                     200,
@@ -428,6 +430,14 @@ async def test_self_settings_changes_rollback_questions_and_remote_exemptions(ap
                 "current_value": False,
                 "expected_value": True,
             }
+
+            cleanup = "/console/self-settings/changes/chg-1/retry-backup-cleanup"
+            before = len(seen)
+            denied = await client.post(cleanup, json={}, headers={"Origin": "https://external.example"})
+            assert denied.status_code == 403 and len(seen) == before
+            retry = await client.post(cleanup, json={}, headers=_page_changes())
+            assert retry.status_code == 409 and retry.json()["code"] == "backup_cleanup_unavailable"
+            assert seen[-1].url.port == config.MAIN_SERVER_PORT and json.loads(seen[-1].content) == {}
 
             # 3. GET /console/questions merges agent_server + main_server self-settings cards.
             r_q = await client.get("/console/questions", headers=_page_reads())
@@ -523,6 +533,7 @@ async def test_self_settings_changes_rollback_questions_and_remote_exemptions(ap
             for bad_rb in (
                 "/console/self-settings/changes/..%5Csecret/rollback",
                 "/console/self-settings/changes/chg%0A1/rollback",
+                "/console/self-settings/changes/chg%0A1/retry-backup-cleanup",
             ):
                 r_trav_rb = await client.post(bad_rb, json={"force": False}, headers=_page_changes())
                 assert r_trav_rb.status_code == 404, bad_rb

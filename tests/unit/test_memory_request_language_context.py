@@ -41,7 +41,7 @@ def foreground_route_runtime(monkeypatch):
     monkeypatch.setattr(
         routes.runtime,
         "time_manager",
-        SimpleNamespace(astore_conversation=AsyncMock()),
+        SimpleNamespace(astore_conversation=AsyncMock(), astore_conversation_strict=AsyncMock()),
     )
     monkeypatch.setattr(routes.runtime, "embedding_warmup_worker", None)
     monkeypatch.setattr(routes.runtime, "_get_settle_lock", lambda _name: asyncio.Lock())
@@ -110,7 +110,7 @@ async def test_process_requests_keep_language_task_local_across_awaits(monkeypat
     monkeypatch.setattr(
         routes.runtime,
         "time_manager",
-        SimpleNamespace(astore_conversation=AsyncMock()),
+        SimpleNamespace(astore_conversation=AsyncMock(), astore_conversation_strict=AsyncMock()),
     )
     monkeypatch.setattr(routes.runtime, "embedding_warmup_worker", None)
     monkeypatch.setattr(routes.gates, "_touch_activity", lambda: None)

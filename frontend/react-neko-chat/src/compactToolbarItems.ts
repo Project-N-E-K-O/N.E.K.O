@@ -21,7 +21,9 @@ export const COMPACT_TOOLBAR_TOOL_IDS = [
   'watch',
 ] as const;
 export type CompactToolbarToolId = typeof COMPACT_TOOLBAR_TOOL_IDS[number];
-export type CompactToolbarItemId = CompactToolbarToolId | AvatarToolId;
+export const COMPACT_PLUGIN_ID_PREFIX = 'plugin:' as const;
+export type CompactPluginToolbarItemId = `${typeof COMPACT_PLUGIN_ID_PREFIX}${string}`;
+export type CompactToolbarItemId = CompactToolbarToolId | AvatarToolId | CompactPluginToolbarItemId;
 
 export const COMPACT_TOOLBAR_STORAGE_KEY = 'neko.reactChatWindow.compactToolbar';
 // 看得见的最多 12 个（两排、每排 6 个）
@@ -38,13 +40,33 @@ export const DEFAULT_COMPACT_TOOLBAR_IDS: ReadonlyArray<CompactToolbarItemId> = 
 
 const TOOL_IDS = new Set<string>(COMPACT_TOOLBAR_TOOL_IDS);
 const BUILT_IN_PROP_IDS = new Set<string>(AVATAR_TOOL_DEFINITION_IDS);
+// 与后端 main_routers/toolbar_plugins.py 的 valid_toolbar_plugin_id 保持同一口径
+const SAFE_TOOLBAR_PLUGIN_ID_RE = /^(?!\.+$)(?!_)[A-Za-z0-9._-]{1,128}$/;
 
 export function isCompactToolbarToolId(value: unknown): value is CompactToolbarToolId {
   return typeof value === 'string' && TOOL_IDS.has(value);
 }
 
+export function isSafeToolbarPluginId(value: unknown): value is string {
+  return typeof value === 'string' && SAFE_TOOLBAR_PLUGIN_ID_RE.test(value);
+}
+
+export function isCompactPluginItemId(value: unknown): value is CompactPluginToolbarItemId {
+  if (typeof value !== 'string' || !value.startsWith(COMPACT_PLUGIN_ID_PREFIX)) return false;
+  return isSafeToolbarPluginId(value.slice(COMPACT_PLUGIN_ID_PREFIX.length));
+}
+
+export function makeCompactPluginItemId(pluginId: string): CompactPluginToolbarItemId {
+  return `${COMPACT_PLUGIN_ID_PREFIX}${pluginId}`;
+}
+
+export function parseCompactPluginId(value: unknown): string | null {
+  if (!isCompactPluginItemId(value)) return null;
+  return value.slice(COMPACT_PLUGIN_ID_PREFIX.length);
+}
+
 export function isCompactToolbarItemId(value: unknown): value is CompactToolbarItemId {
-  return isCompactToolbarToolId(value) || isAvatarToolId(value);
+  return isCompactToolbarToolId(value) || isAvatarToolId(value) || isCompactPluginItemId(value);
 }
 
 // 只按形状收：不认识的 id、重复的、不是字符串的丢掉。自制道具的 id 形状对就留着：道具列表是尽力而为的
@@ -110,11 +132,12 @@ export function mergeHiddenCompactToolbarIds(
   return [...nextVisible, ...hidden].slice(0, COMPACT_TOOLBAR_STORED_MAX_ITEMS);
 }
 
-// 候选的固定顺序：工具、内置道具、自己做的（跟着道具列表的先后）
+// 候选的固定顺序：工具、内置道具、自制道具、已安装插件（插件按服务端先后）
 export function sortCompactToolbarCandidates(ids: ReadonlyArray<CompactToolbarItemId>): CompactToolbarItemId[] {
   const rank = (id: CompactToolbarItemId) => {
     if (isCompactToolbarToolId(id)) return COMPACT_TOOLBAR_TOOL_IDS.indexOf(id);
     if (BUILT_IN_PROP_IDS.has(id)) return 100 + AVATAR_TOOL_DEFINITION_IDS.indexOf(id as typeof AVATAR_TOOL_DEFINITION_IDS[number]);
+    if (isCompactPluginItemId(id)) return 2000;
     return 1000;
   };
   return ids

@@ -219,6 +219,8 @@ def _make_manager():
         on_published = _kwargs.get("on_published")
         if on_published is not None:
             on_published(0.0)
+        # Like the real sender, reserve None for a rejected publication.
+        return True
 
     async def ensure_tts_pipeline_alive():
         return None

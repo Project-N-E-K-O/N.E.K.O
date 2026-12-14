@@ -121,6 +121,106 @@ assert.equal({source.count("ModelPathHelper.findVrmOption(vrmModelSelect.options
 """)
 
 
+def test_live3d_mmd_and_vrm_option_matching_rules():
+    source = Path("static/js/model_manager/page-controller.js").read_text(encoding="utf-8")
+    helpers = Path("static/js/model_manager/path-request-fullscreen.js").read_text(encoding="utf-8").split("const RequestHelper", 1)[0]
+    run_model_manager_node(f"""
+const assert = require('node:assert/strict');
+{helpers}
+const makeOpt = (subType, value, dataPath, filename) => ({{
+    value,
+    getAttribute: key => key === 'data-sub-type' ? subType
+        : key === 'data-path' ? dataPath
+        : key === 'data-filename' ? filename : null,
+}});
+
+// 1. MMD matching: raw paths, legacy encoded URLs, literal %20 vs space, no suffix/cross-item hijacking.
+const mmdOptions = [
+    makeOpt('vrm', '/workshop/200/Avatar.vrm', '/workshop/200/Avatar.vrm', 'Avatar.vrm'),
+    makeOpt('mmd', '/workshop/200/测试 model/Models/Avatar#1.pmx', '/workshop/200/测试 model/Models/Avatar#1.pmx', 'Avatar#1.pmx'),
+    makeOpt('mmd', '/workshop/200/Models/a b.pmx', '/workshop/200/Models/a b.pmx', 'a b.pmx'),
+    makeOpt('mmd', '/workshop/200/Models/a%2520b.pmx', '/workshop/200/Models/a%2520b.pmx', 'a%20b.pmx'),
+    makeOpt('mmd', '/workshop/300/Miku.pmx', '/workshop/300/Miku.pmx', 'Miku.pmx'),
+    makeOpt('mmd', '/user_mmd/Pack/foo_Miku.pmx', '/user_mmd/Pack/foo_Miku.pmx', 'foo_Miku.pmx'),
+    makeOpt('mmd', '/user_mmd/Pack/Miku.pmx', '/user_mmd/Pack/Miku.pmx', 'Miku.pmx'),
+];
+assert.equal(
+    ModelPathHelper.findMmdOption(mmdOptions, '/workshop/200/%E6%B5%8B%E8%AF%95%20model/Models/Avatar%231.pmx')?.value,
+    '/workshop/200/测试 model/Models/Avatar#1.pmx'
+);
+assert.equal(
+    ModelPathHelper.findMmdOption(mmdOptions, '/workshop/200/Models/a%2520b.pmx')?.value,
+    '/workshop/200/Models/a%2520b.pmx'
+);
+assert.equal(
+    ModelPathHelper.findMmdOption(mmdOptions, '/workshop/200/Models/a b.pmx')?.value,
+    '/workshop/200/Models/a b.pmx'
+);
+assert.equal(
+    ModelPathHelper.findMmdOption(mmdOptions, '/workshop/200/Miku.pmx'),
+    null,
+    'missing Workshop MMD must not hijack another Workshop item or local file'
+);
+assert.equal(
+    ModelPathHelper.findMmdOption(mmdOptions, 'Miku.pmx')?.value,
+    '/user_mmd/Pack/Miku.pmx',
+    'non-Workshop filename fallback must match whole filename segments, not foo_Miku.pmx'
+);
+const localRawPercentOptions = [
+    makeOpt('mmd', '/user_mmd/Pack/a%20b.pmx', '/user_mmd/Pack/a%20b.pmx', 'a%20b.pmx'),
+    makeOpt('mmd', '/user_mmd/Pack/Avatar#1.pmx', '/user_mmd/Pack/Avatar#1.pmx', 'Avatar#1.pmx'),
+    makeOpt('mmd', '/user_mmd/Other/a b.pmx', '/user_mmd/Other/a b.pmx', 'a b.pmx'),
+];
+assert.equal(
+    ModelPathHelper.findMmdOption(localRawPercentOptions, '/user_mmd/Pack/a b.pmx')?.value,
+    '/user_mmd/Other/a b.pmx',
+    'moved local raw space path must not alias literal %20 option before filename fallback'
+);
+assert.equal(
+    ModelPathHelper.findMmdOption(localRawPercentOptions, '/user_mmd/Pack/Avatar%231.pmx')?.value,
+    '/user_mmd/Pack/Avatar#1.pmx',
+    'legacy encoded local MMD URL must still match its raw catalog option'
+);
+assert.equal(
+    ModelPathHelper.findMmdOption(localRawPercentOptions, '/user_mmd/Pack/a%2520b.pmx')?.value,
+    '/user_mmd/Pack/a%20b.pmx',
+    'encoded literal %20 local MMD URL must match the literal %20 raw option'
+);
+
+// 2. VRM matching: encoded legacy Workshop URL fallback, literal %20 precedence, and no cross-item hijacking.
+const vrmOptions = [
+    makeOpt('mmd', '/workshop/200/Avatar.pmx', '/workshop/200/Avatar.pmx', 'Avatar.pmx'),
+    makeOpt('vrm', '/workshop/200/My%20Model.vrm', '/workshop/200/My Model.vrm', 'My Model.vrm'),
+    makeOpt('vrm', '/workshop/300/OnlyInOther.vrm', '/workshop/300/OnlyInOther.vrm', 'OnlyInOther.vrm'),
+    makeOpt('vrm', '/user_vrm/OnlyInOther.vrm', '/user_vrm/OnlyInOther.vrm', 'OnlyInOther.vrm'),
+];
+assert.equal(
+    ModelPathHelper.findVrmOption(vrmOptions, '/workshop/200/My%20Model.vrm')?.getAttribute('data-path'),
+    '/workshop/200/My Model.vrm'
+);
+assert.equal(
+    ModelPathHelper.findVrmOption(vrmOptions, '/workshop/200/OnlyInOther.vrm'),
+    null,
+    'missing Workshop VRM must not hijack another Workshop item'
+);
+assert.equal(
+    ModelPathHelper.findVrmOption(vrmOptions, 'OnlyInOther.vrm')?.getAttribute('data-path'),
+    '/user_vrm/OnlyInOther.vrm',
+    'non-Workshop filename fallback must prefer local VRM over Workshop VRM'
+);
+const vrmLiteralAndSpace = [
+    makeOpt('vrm', '/workshop/200/a%20b.vrm', '/workshop/200/a b.vrm', 'a b.vrm'),
+    makeOpt('vrm', '/workshop/200/a%2520b.vrm', '/workshop/200/a%20b.vrm', 'a%20b.vrm'),
+];
+assert.equal(
+    ModelPathHelper.findVrmOption(vrmLiteralAndSpace, '/workshop/200/a%20b.vrm')?.getAttribute('data-filename'),
+    'a%20b.vrm',
+    'raw data-path match for literal %20 must win over encoded space URL'
+);
+assert.equal({source.count("ModelPathHelper.findMmdOption(vrmModelSelect.options,")}, 2, 'both MMD selection and restoration must use the same identity rule');
+""")
+
+
 MODEL_MANAGER_PART_NAMES = (
     "named-window-registration.js",
     "runtime-loaders.js",
@@ -515,6 +615,117 @@ def test_vrm_catalog_hold_pose_remains_stoppable():
     )[1].split("// VRM动作选择按钮点击事件", 1)[0]
 
     assert "['loop', 'hold'].includes(" in playback
+
+
+def test_live2d_preview_ignores_stale_load_upload_and_persistent_list():
+    source = Path("static/js/model_manager/page-controller.js").read_text(encoding="utf-8")
+    load = source.split("async function loadModel(modelName, modelInfo, steam_id, options = {}) {", 1)[1]
+    load = load.split("// A Steam card can preview a different file from its catalog row.", 1)[0]
+    assert "if (currentModelType !== 'live2d') return false;" in load.split("const loadGeneration", 1)[0]
+    assert "const loadGeneration = ++live2dModelLoadGeneration;" in load
+    assert "live2dPreviewStillCurrent(loadGeneration)" in load
+    helper = source.split("const live2dPreviewStillCurrent", 1)[1].split("let pngtuberModelListSequence", 1)[0]
+    assert "loadGeneration === live2dModelLoadGeneration" in helper
+    assert "currentModelType === 'live2d'" in helper
+    assert load.count("if (!isCurrentSelection()) return false;") >= 6
+
+    play = source.split("playExpressionBtn.addEventListener('click', async () => {", 1)[1]
+    play = play.split("let savingInProgress = false;", 1)[0]
+    assert "decodeURIComponent(expressionName)" in play
+    assert "selectedFile.startsWith('../')" in play
+    assert "Live2DManager.workshopExpressionFile(selectedFile)" in play
+    assert "expressionManager.setExpression(expressionIndex)" in play
+    assert "file === previewFile" in play
+    assert "file === selectedFile" not in play
+
+    for marker, end in (
+        ("正在上传动作文件...", "motionFileUpload.value = '';"),
+        ("正在上传表情文件...", "expressionFileUpload.value = '';"),
+    ):
+        block = source.split(marker, 1)[1].split(end, 1)[0]
+        assert "const loadGeneration = live2dModelLoadGeneration;" in block
+        assert "const filesUrl = live2DLoadedModelFilesUrl();" in block
+        assert "if (!live2dPreviewStillCurrent(loadGeneration)) return;" in block
+        assert "if (live2dPreviewStillCurrent(loadGeneration))" in block
+        assert "if (live2dPreviewStillCurrent(loadGeneration)) setControlsDisabled(false);" in block
+
+    mapping = source.split("async function loadEmotionMappingForModel(modelName) {", 1)[1]
+    mapping = mapping.split("// 智能检测并修正 VRM 模型朝向", 1)[0]
+    assert "const loadGeneration = live2dModelLoadGeneration;" in mapping
+    assert mapping.count("if (!live2dPreviewStillCurrent(loadGeneration)) return;") == 2
+
+    add = source.split("persistentSelect.addEventListener('change', async () => {", 1)[1]
+    add = add.split("// 删除常驻表情", 1)[0]
+    assert "const loadGeneration = live2dModelLoadGeneration;" in add
+    assert "if (!live2dPreviewStillCurrent(loadGeneration)) return;" in add
+    assert "if (live2dPreviewStillCurrent(loadGeneration)) persistentSelect.disabled = false;" in add
+
+    remove = source.split("window.removePersistentExpression = async function (file) {", 1)[1]
+    remove = remove.split("// 保存按钮已移除", 1)[0]
+    assert "const loadGeneration = live2dModelLoadGeneration;" in remove
+    assert "if (!live2dPreviewStillCurrent(loadGeneration)) return;" in remove
+
+    persistent = source.split("async function loadPersistentExpressions() {", 1)[1]
+    persistent = persistent.split("// 添加常驻表情", 1)[0]
+    assert "const loadGeneration = live2dModelLoadGeneration;" in persistent
+    assert "if (!live2dPreviewStillCurrent(loadGeneration)) return;" in persistent
+    assert "if (!live2dPreviewStillCurrent(loadGeneration)) return;" in persistent.split("deleteBtn.addEventListener", 1)[1]
+
+    select = source.split("async function updatePersistentExpressionSelect() {", 1)[1]
+    select = select.split("// Keep each edit's read and write", 1)[0]
+    assert "Live2DManager.workshopExpressionFile(file)" in select
+    assert "persistentExpressionDisplayName(" in select
+    assert "Live2DManager.workshopExpressionFile(file)" in select.split("persistentExpressionDisplayName(", 1)[1]
+    restore = source.split("modelSelect.addEventListener('change', async (e) => {", 1)[1]
+    restore = restore.split("async function loadModel(modelName, modelInfo, steam_id, options = {}) {", 1)[0]
+    assert "restoringExactEntry" in restore
+    assert "modelSteamId = '';" in restore
+    assert "keepEmptyItemId: restoringExactEntry" in restore
+    leave = source.split("if (previousModelType === 'live2d' && type !== 'live2d'", 1)[1]
+    leave = leave.split("currentModelType = type;", 1)[0]
+    assert "keepEmptyItemId: true" in leave
+    assert "loaded.path" in leave
+    reload = source.split("async function reloadSelectedLive2DModelAfterModeSwitch() {", 1)[1]
+    reload = reload.split("// PNGTuber 预览世代号", 1)[0]
+    assert "findLive2DOptionForSelection(rememberedSelection)" in reload
+    assert "ensureLive2DOptionForModel(rememberedSelection)" in reload
+    exact = source.split("function findLive2DOptionForSelection(selection) {", 1)[1]
+    exact = exact.split("function findLive2DModelForSelection(selection) {", 1)[0]
+    assert "findExactLive2DPathMatch" in exact
+    assert "isExactLive2DEntrySelection(selection)" in exact
+    ensure = source.split("function ensureLive2DOptionForModel(model) {", 1)[1]
+    ensure = ensure.split("function createLive2DModelOption(model) {", 1)[0]
+    assert "availableModels.push" in ensure
+    assert "findLive2DModelForSelection(matchSelection)" in ensure
+    assert "live2DSelectionForMatch(selection, storedPath)" in ensure
+    assert "live2DStoredPath(model.path || selection.path)" in ensure
+    predicate = source.split("function isExactLive2DEntrySelection(selection) {", 1)[1]
+    predicate = predicate.split("function live2DSelectionForMatch(", 1)[0]
+    assert "isWorkshopLive2DPath(selection.path)" in predicate
+    remember = source.split("function rememberLive2DSelection(selection, characterName = '', options = {}) {", 1)[1]
+    remember = remember.split("function findLive2DOptionBySelection(selection) {", 1)[0]
+    assert "path: live2DStoredPath(selection.path || '')" in remember
+    option = source.split("function createLive2DModelOption(model) {", 1)[1]
+    option = option.split("async function loadLive2DModelOptions(", 1)[0]
+    assert "option.dataset.modelPath = live2DStoredPath(model.path || selection.path)" in option
+    persistent_list = source.split("async function loadPersistentExpressions() {", 1)[1]
+    persistent_list = persistent_list.split("// 添加常驻表情", 1)[0]
+    assert "persistentExpressionDisplayName(file, workshop)" in persistent_list
+    add_persistent = source.split("persistentSelect.addEventListener('change', async () => {", 1)[1]
+    add_persistent = add_persistent.split("// 删除常驻表情", 1)[0]
+    assert "samePersistentExpression(file, selectedFile, workshop)" in add_persistent
+
+    change = source.split("modelSelect.addEventListener('change', async (e) => {", 1)[1]
+    change = change.split("async function loadModel(modelName, modelInfo, steam_id, options = {}) {", 1)[0]
+    assert "const voiceStatus = await checkVoiceModeStatus();" in change
+    assert "if (currentModelType !== 'live2d') return;" in change.split("const voiceStatus = await checkVoiceModeStatus();", 1)[1]
+    assert "if (currentModelType !== 'live2d') return;" in change.split("await loadModel(", 1)[1]
+
+    boot = source.split("} else {\n                // Live2D 模型\n", 1)[1]
+    boot = boot.split("InitializationTouchSet(catgirlConfig);", 1)[0]
+    assert "currentModelType !== 'live2d'" in boot.split("await RequestHelper.fetchJson(apiUrl);", 1)[0]
+    assert "currentModelType !== 'live2d'" in boot.split("await RequestHelper.fetchJson(apiUrl);", 1)[1]
+    assert "currentModelType !== 'live2d'" in boot.split("await loadModel(model_name, model_info, model_info.item_id);", 1)[1]
 
 
 def test_static_asset_version_tracks_vrm_motion_player():

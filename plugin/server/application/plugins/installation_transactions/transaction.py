@@ -100,6 +100,12 @@ from plugin.server.infrastructure.host_state_store import (
     make_default_runtime_entry,
     make_install_key,
 )
+from plugin.server.infrastructure.runtime_overrides import (
+    clear_plugin_override_in_draft,
+    disable_installed_autostart_in_draft,
+    registered_preference_source,
+    runtime_override_key,
+)
 from plugin.settings import ensure_plugin_exec_state_roots_separated
 from plugin.utils.long_path import rmtree_long, to_long_path
 
@@ -315,6 +321,19 @@ async def _default_refresh_registry() -> None:
     from plugin.server.application.plugins.registry_service import PluginRegistryService
 
     await PluginRegistryService().refresh_registry()
+
+
+def _registered_generation_alias(plugin_id: str, manifest: Path) -> str | None:
+    from plugin.core.state import state
+
+    # A numeric suffix alone can also name an unrelated plugin. Both the
+    # generation and the registry store absolute, resolved manifest paths.
+    for runtime_id, meta in state.get_plugins_snapshot().items():
+        if runtime_id.startswith(f"{plugin_id}_") and isinstance(meta, dict):
+            path = meta.get("config_path")
+            if isinstance(path, (str, Path)) and Path(path) == manifest:
+                return runtime_id
+    return None
 
 
 def evict_replaced_plugin_modules(plugin_id: str) -> None:
@@ -684,6 +703,14 @@ class PluginInstallationTransaction:
             stage = "commit_flip"
             now_iso = _utc_now_iso()
             displaced_installs: list[tuple[str, dict[str, Any]]] = []
+            previous_entries = {plugin_id: old_entry}
+            track_alias_gate = request.autostart_approved is False and self._refresh_registry is not None
+            previous_alias_gates: dict[str, str] = {}
+            disable_autostart = request.disable_autostart_on_install and request.autostart_approved is False
+            registered_source = (
+                await asyncio.to_thread(registered_preference_source, plugin_id, store)
+                if disable_autostart else None
+            )
 
             def _apply_commit_flip(draft: dict[str, Any]) -> None:
                 nonlocal commit_perms_changed
@@ -766,8 +793,24 @@ class PluginInstallationTransaction:
                     entry["runtime"]["autostart_gate"] = (
                         "approved" if request.autostart_approved else "pending"
                     )
-                    if request.disable_autostart_on_install and not request.autostart_approved:
-                        entry["runtime"]["auto_start"] = False
+                    if track_alias_gate:
+                        # Refresh can copy the pending gate to a yet-unknown runtime ID.
+                        previous_alias_gates.update({
+                            key: item["runtime"]["autostart_gate"]
+                            for key, item in draft["plugins"].items()
+                            if key.startswith(f"{plugin_id}_")
+                        })
+                    if disable_autostart:
+                        source = runtime_override_key(plugin_id, new_manifest_path, conflicting=True)
+                        # The install can write a scoped switch, and registry refresh
+                        # can move the previous owner's bare switches before rollback.
+                        owner = entry["runtime"].get("preference_source") or registered_source
+                        for key in (source, owner):
+                            if isinstance(key, str) and key.startswith(f"{plugin_id}:source:"):
+                                previous_entries[key] = copy.deepcopy(draft["plugins"].get(key))
+                        disable_installed_autostart_in_draft(
+                            draft, plugin_id, source, registered_source=registered_source,
+                        )
 
                 if request.reset_permissions_on_channel_change:
                     if not isinstance(prev_install, Mapping):
@@ -957,6 +1000,11 @@ class PluginInstallationTransaction:
                     now_iso = _utc_now_iso()
                     rollback_flip_succeeded = False
                     rollback_perms_changed = False
+                    alias = None
+                    if track_alias_gate:
+                        alias = await asyncio.to_thread(
+                            _registered_generation_alias, plugin_id, new_manifest_path,
+                        )
 
                     def _apply_rollback_flip(draft: dict[str, Any]) -> None:
                         nonlocal rollback_perms_changed
@@ -973,10 +1021,17 @@ class PluginInstallationTransaction:
                         for disp_key, disp_inst in displaced_installs:
                             if disp_key != rollback_new_key and disp_key not in installs:
                                 installs[disp_key] = copy.deepcopy(disp_inst)
-                        if old_entry is not None:
-                            draft["plugins"][plugin_id] = copy.deepcopy(old_entry)
-                        else:
-                            draft["plugins"].pop(plugin_id, None)
+                        for key, previous in previous_entries.items():
+                            if previous is not None:
+                                draft["plugins"][key] = copy.deepcopy(previous)
+                            else:
+                                draft["plugins"].pop(key, None)
+                        if alias is not None:
+                            entry = draft["plugins"].get(alias)
+                            if entry and entry["runtime"]["autostart_gate"] == "pending":
+                                entry["runtime"]["autostart_gate"] = previous_alias_gates.get(alias, "none")
+                                if alias not in previous_alias_gates and entry == make_default_plugin_entry():
+                                    del draft["plugins"][alias]
                         after_perms = (
                             draft["plugins"][plugin_id].get("permissions")
                             if isinstance(draft["plugins"].get(plugin_id), Mapping)
@@ -1239,17 +1294,31 @@ class PluginInstallationTransaction:
                 for install_key in keys_to_remove:
                     installs.pop(install_key, None)
 
-                still_active_user_pids: set[str] = {
-                    str(inst.get("plugin_id") or "").strip()
-                    for _k, inst in iter_installs_in_doc(
-                        draft, root_id="user", include_removed=False
-                    )
-                    if str(inst.get("plugin_id") or "").strip()
-                }
+                still_active_user_pids: set[str] = set()
+                retained_sources: set[str] = set()
+                for _, inst in iter_installs_in_doc(draft, root_id="user", include_removed=False):
+                    pid = str(inst.get("plugin_id") or "").strip()
+                    if pid not in affected_ids:
+                        continue
+                    still_active_user_pids.add(pid)
+                    # A newer generation in this root shares the same preference key.
+                    try:
+                        active_dir = catalog.resolve_rel_code_path(inst["rel_code_path"])
+                    except ValueError:
+                        continue
+                    retained_sources.add(runtime_override_key(pid, active_dir / "plugin.toml", conflicting=True))
                 plugin_still_active = plugin_id in still_active_user_pids
 
                 for key in sorted(affected_ids):
+                    source = runtime_override_key(key, resolved_plugin_dir / "plugin.toml", conflicting=True)
+                    if source not in retained_sources:
+                        clear_plugin_override_in_draft(draft, source)
                     if key in still_active_user_pids:
+                        # A canonical copy can own the bare toggles even when
+                        # another directory declares the same ID.
+                        runtime = draft["plugins"].get(key, {}).get("runtime", {})
+                        if source not in retained_sources and runtime.get("preference_source") == source:
+                            clear_plugin_override_in_draft(draft, key)
                         continue
                     key_restores_builtin = (
                         restored_builtin
@@ -1267,7 +1336,21 @@ class PluginInstallationTransaction:
                     else:
                         entry = draft["plugins"].get(key)
                         if isinstance(entry, dict):
-                            entry["runtime"] = make_default_runtime_entry()
+                            runtime = entry["runtime"]
+                            if runtime.get("preference_source") in (None, source):
+                                # CLI installs in a subdirectory have a scoped
+                                # preference but no managed installation record.
+                                if runtime.get("autostart_gate") == "pending" and any(
+                                    other != source and other.startswith(f"{key}:source:")
+                                    for other in draft["plugins"]
+                                ):
+                                    clear_plugin_override_in_draft(draft, key)
+                                else:
+                                    entry["runtime"] = make_default_runtime_entry()
+                            elif runtime.get("autostart_gate") == "approved":
+                                # A pending gate can belong to the other copy.
+                                # Resetting it to "none" would allow autostart.
+                                runtime["autostart_gate"] = "none"
 
                     if _plugin_permissions.forget_permissions_in_draft(draft, key):
                         uninstall_perm_affected_ids.add(key)

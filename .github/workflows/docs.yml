@@ -29,10 +29,12 @@ jobs:
           fetch-depth: 0
           filter: blob:none
 
+      # Runs `node --test` via `docs/package.json` `npm test`; keep on Node 24+
+      # (in step with docs-check.yml) to avoid Node 22's #processRawBuffer crash (#4865).
       - name: Setup Node.js
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
-          node-version: '22'
+          node-version: '24'
           cache: npm
           cache-dependency-path: docs/package-lock.json
 

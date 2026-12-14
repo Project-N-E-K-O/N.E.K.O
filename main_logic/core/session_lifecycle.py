@@ -467,6 +467,10 @@ class SessionOwnershipMixin:
             return self._own_cleanup_task(asyncio.sleep(0))
         # Accept user intent even when teardown of these resources is already
         # owned by another end request. Starts waiting for that handoff must stop.
+        if not preserve_pending_input:
+            clear_stickers = getattr(self, "_clear_pending_stickers", None)
+            if callable(clear_stickers):
+                clear_stickers()
         if not by_server and reset_starting_count:
             self._user_session_abandon_epoch = getattr(self, "_user_session_abandon_epoch", 0) + 1
         tts = self._snapshot_tts_runtime()

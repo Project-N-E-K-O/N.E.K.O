@@ -7276,6 +7276,7 @@ def test_memory_browser_unsaved_role_switch_dialog_guards_discard_and_save(
     expect(dialog).to_be_hidden(timeout=5000)
     expect(current).to_have_attribute("aria-current", "true", timeout=5000)
     assert save_requests[-1]["filename"] == "recent_备用猫娘.json"
+    assert "clear_dialogue" not in save_requests[-1]
 
 
 @pytest.mark.frontend
@@ -9344,6 +9345,7 @@ def test_memory_browser_keeps_theater_capsule_read_only_on_save(
         mock_page.wait_for_timeout(100)
     assert save_requests
     chat = save_requests[0]["chat"]
+    assert save_requests[0]["clear_dialogue"] is True
     assert [(item["role"], item["source_index"], item["theater"]) for item in chat] == [
         ("system", 0, False),
         ("system", 2, True),
@@ -9416,6 +9418,10 @@ def test_memory_browser_edits_local_memory_without_chat_sync(
         expect(mock_page.locator('#memory-unsaved-status')).to_be_hidden()
         assert 'chat_sync' not in posts[0]
         assert 'chat_history_only' not in posts[0]
+        if operation == "clear":
+            assert posts[0]["clear_dialogue"] is True
+        else:
+            assert "clear_dialogue" not in posts[0]
         assert len(posts[0]['chat']) == (1 if operation == "clear" else 2)
         assert posts[0]['chat'][0]['role'] == 'system'
         assert all('chat_sync_kind' not in item and 'messageId' not in item for item in posts[0]['chat'])
@@ -15484,6 +15490,200 @@ def test_recent_older_memo_folds_and_a_foreign_prefix_is_not_shown(mock_page: Pa
     expect(fold).to_be_focused()
     fold.click()
     expect(note.locator(".recent-note-text")).to_have_count(2)
+
+
+@pytest.mark.frontend
+def test_recent_clear_survives_pending_save_and_warns_on_partial_cleanup(
+    mock_page: Page, running_server: str, seed_memory_file: Path,
+):
+    _open_recent_talk(mock_page, running_server, seed_memory_file, RECENT_TALK[:2])
+    held: list = []
+    mock_page.route("**/api/memory/recent_file/save", lambda route: held.append(route))
+    save = mock_page.locator("#save-memory-btn")
+    bar = mock_page.locator("#memory-save-bar")
+    _edit_memo(mock_page).fill("改过的备忘录")
+    save.click()
+    _wait_until(mock_page, lambda: held)
+    assert "clear_dialogue" not in _request_json(held[0])
+
+    mock_page.locator("#clear-memory-btn").click()
+    expect(mock_page.locator(RECENT_LINES)).to_have_count(0)
+    held[0].fulfill(json={"success": True, "fingerprint": "fp1", "identity_token": "token1"})
+    expect(bar).to_have_attribute("aria-busy", "false")
+    _unsaved(mock_page, 1)
+    save.click()
+    _wait_until(mock_page, lambda: len(held) == 2)
+    assert _request_json(held[1])["clear_dialogue"] is True
+    mock_page.evaluate("""() => {
+        const channel = new BroadcastChannel('neko_page_channel');
+        channel.onmessage = ({data}) => {
+            if (data.action !== 'memory_edited') return;
+            window.__refreshedCat = data.catgirl_name;
+            channel.close();
+        };
+    }""")
+    held[1].fulfill(json={
+        "success": True, "recovery_backup_cleanup_failed": True, "need_refresh": True,
+        "fingerprint": "fp2", "identity_token": "token2", "catgirl_name": "测试猫娘",
+    })
+    _unsaved(mock_page, 0)
+    status = mock_page.locator("#save-status")
+    expect(status).to_have_attribute("role", "alert")
+    expect(status).to_have_text("对话已清空，但恢复副本未能全部清理。")
+    mock_page.wait_for_function("window.__refreshedCat === '测试猫娘'")
+
+    _edit_memo(mock_page).fill("又改了备忘录")
+    save.click()
+    _wait_until(mock_page, lambda: len(held) == 3)
+    payload = _request_json(held[2])
+    assert "clear_dialogue" not in payload
+    assert (payload["fingerprint"], payload["identity_token"]) == ("fp2", "token2")
+    held[2].fulfill(json={"success": True, "fingerprint": "fp3", "identity_token": "token3"})
+    _unsaved(mock_page, 0)
+
+
+@pytest.mark.frontend
+def test_recent_backup_clear_remains_available_after_late_startup(
+    mock_page: Page, running_server: str, seed_memory_file: Path,
+):
+    # Hold the fallback lookup after the role list has scheduled its auto-selection.
+    mock_page.add_init_script("""
+        (() => {
+            const nativeFetch = window.fetch.bind(window);
+            const resume = new Promise(resolve => { window.__resumeMemoryStartup = resolve; });
+            window.fetch = async (input, init) => {
+                if (String(input).includes('/api/characters/current_catgirl')
+                        && document.querySelector('#memory-file-list .cat-btn')) {
+                    await resume;
+                }
+                return nativeFetch(input, init);
+            };
+            window.addEventListener('neko:memory-storage-ready', () => {
+                window.__memoryStartupFinished = true;
+            }, { once: true });
+        })();
+    """)
+    _open_recent_talk(mock_page, running_server, seed_memory_file, RECENT_TALK[:2])
+    saves = []
+
+    def save(route):
+        saves.append(_request_json(route))
+        route.fulfill(json={
+            "success": True, "recovery_backup_cleanup_failed": len(saves) == 1,
+            "fingerprint": "after-clear", "identity_token": "same-file",
+        })
+
+    mock_page.route("**/api/memory/recent_file/save", save)
+    clear = mock_page.locator("#clear-memory-btn")
+    submit = mock_page.locator("#save-memory-btn")
+    status = mock_page.locator("#save-status")
+    clear.click()
+    expect(mock_page.locator(RECENT_LINES)).to_have_count(0)
+    submit.click()
+    expect(status).to_have_text("对话已清空，但恢复副本未能全部清理。")
+    assert not mock_page.evaluate("Boolean(window.__memoryStartupFinished)")
+    mock_page.evaluate("window.__resumeMemoryStartup()")
+    mock_page.wait_for_function("window.__memoryStartupFinished")
+    expect(status).to_be_visible()
+    expect(clear).to_have_text("清理恢复副本")
+    clear.click()
+    _unsaved(mock_page, 1)
+    expect(status).to_have_text("点「保存」后，清理该角色当前的所有对话恢复副本。")
+    assert len(saves) == 1
+    submit.click()
+    _unsaved(mock_page, 0)
+    assert len(saves) == 2 and saves[1]["clear_dialogue"] is True
+    assert (saves[1]["fingerprint"], saves[1]["identity_token"]) == ("after-clear", "same-file")
+    expect(clear).to_be_hidden()
+
+
+@pytest.mark.frontend
+def test_recent_backup_clear_survives_refresh_and_discard_without_granting_permission(
+    mock_page: Page, running_server: str, seed_memory_file: Path,
+):
+    _open_recent_talk(mock_page, running_server, seed_memory_file, RECENT_TALK[:2])
+    saves = []
+
+    def save(route):
+        saves.append(_request_json(route))
+        route.fulfill(json={
+            "success": True, "recovery_backup_cleanup_failed": len(saves) == 1,
+            "fingerprint": "saved", "identity_token": saves[-1]["identity_token"],
+        })
+
+    mock_page.route("**/api/memory/recent_file/save", save)
+    clear = mock_page.locator("#clear-memory-btn")
+    submit = mock_page.locator("#save-memory-btn")
+    clear.click()
+    expect(mock_page.locator(RECENT_LINES)).to_have_count(0)
+    submit.click()
+    expect(clear).to_have_text("清理恢复副本")
+
+    seed_memory_file.write_text(json.dumps([{"type": "system", "data": {"content": "重读后的备忘录"}}]), encoding="utf-8")
+    mock_page.locator("#memory-recent-refresh").click()
+    expect(mock_page.locator(f"{RECENT_NOTE} .recent-note-text").first).to_have_text("重读后的备忘录")
+    expect(clear).to_have_text("清理恢复副本")
+    clear.click()
+    _unsaved(mock_page, 1)
+    mock_page.locator("#discard-memory-btn").click()
+    mock_page.locator(".modal-overlay").get_by_role("button", name="放弃修改").click()
+    _unsaved(mock_page, 0)
+    expect(clear).to_be_enabled()
+    expect(clear).to_have_text("清理恢复副本")
+
+    _edit_memo(mock_page).fill("只改备忘录")
+    submit.click()
+    _unsaved(mock_page, 0)
+    assert len(saves) == 2 and "clear_dialogue" not in saves[1]
+    clear.click()
+    submit.click()
+    _unsaved(mock_page, 0)
+    assert len(saves) == 3 and saves[2]["clear_dialogue"] is True
+    expect(clear).to_be_hidden()
+
+
+@pytest.mark.frontend
+def test_recent_clear_warns_before_switching_away_after_save(
+    mock_page: Page, running_server: str, seed_memory_file: Path,
+):
+    _open_recent_talk(
+        mock_page, running_server, seed_memory_file, RECENT_TALK[:2],
+        recent_files=["recent_测试猫娘.json", "recent_备用猫娘.json"], current_catgirl="测试猫娘",
+    )
+    mock_page.route("**/api/memory/recent_file/save", lambda route: route.fulfill(json={
+        "success": True, "recovery_backup_cleanup_failed": True,
+        "fingerprint": "fp1", "identity_token": "token1",
+    }))
+    mock_page.locator("#clear-memory-btn").click()
+    expect(mock_page.locator(RECENT_LINES)).to_have_count(0)
+    _open_role_list(mock_page)
+    target = mock_page.locator("#memory-file-list .cat-btn", has_text="备用猫娘")
+    target.click()
+    mock_page.locator("#memory-unsaved-switch-save").click()
+    expect(mock_page.locator(".modal-overlay .modal-body")).to_have_text("对话已清空，但恢复副本未能全部清理。")
+    expect(target).to_have_attribute("aria-current", "false")
+    mock_page.keyboard.press("Escape")
+    expect(target).to_have_attribute("aria-current", "true")
+    _unsaved(mock_page, 0)
+
+
+@pytest.mark.frontend
+def test_recent_clear_discard_does_not_mark_last_line_delete_as_clear(
+    mock_page: Page, running_server: str, seed_memory_file: Path,
+):
+    saves = _open_recent_talk(mock_page, running_server, seed_memory_file, RECENT_TALK[:2])
+    lines = mock_page.locator(RECENT_LINES)
+    mock_page.locator("#clear-memory-btn").click()
+    expect(lines).to_have_count(0)
+    mock_page.locator("#discard-memory-btn").click()
+    mock_page.locator(".modal-overlay").get_by_role("button", name="放弃修改").click()
+    expect(lines).to_have_count(1)
+    _unsaved(mock_page, 0)
+    _line_action(mock_page, lines.first, "delete-btn").click()
+    expect(lines).to_have_count(0)
+    mock_page.locator("#save-memory-btn").click()
+    _unsaved(mock_page, 0)
+    assert "clear_dialogue" not in saves[0]
 
 
 @pytest.mark.frontend

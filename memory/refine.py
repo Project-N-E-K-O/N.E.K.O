@@ -402,6 +402,12 @@ def _detect_refine_prompt_language(text: str) -> str:
     )
 
 
+def refine_timestamp_key(entry: dict) -> str:
+    """Treat non-string timestamps in persisted entries as missing when sorting."""
+    stamp = entry.get('last_refine_at')
+    return stamp if isinstance(stamp, str) else ''
+
+
 # ── Annotation helpers (manager-side use) ─────────────────────────────
 
 
@@ -769,12 +775,12 @@ class MemoryRefineEngine:
         """Cluster sort key: smallest non-fact last_refine_at first.
         Empty string sorts before any ISO timestamp, so unstamped members
         push the cluster to the front of the queue."""
-        timestamps = [
-            (e.get('last_refine_at') or '')
+        timestamps = (
+            refine_timestamp_key(e)
             for e in cluster
             if e.get(REFINE_TYPE_KEY) != 'fact'
-        ]
-        return min(timestamps) if timestamps else ''
+        )
+        return min(timestamps, default='')
 
     # ── LLM call + parse + delegate ────────────────────────────────
 

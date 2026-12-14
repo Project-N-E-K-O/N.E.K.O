@@ -1193,6 +1193,10 @@ body.nk-standalone-page.character-card-manager-page {
 
 .catgirl-panel-wrapper.steam-compact-card-hidden .catgirl-panel-left {
   display: none;
+  /* 滑出期间仍绘制原尺寸的卡面，但它不再占用网格。 */
+  position: absolute;
+  inset: 0 auto auto 0;
+  pointer-events: none;
 }
 
 /* 左侧身份侧栏：正宗晴空 / 星辉夜空玻璃（与 neko-page.css 晴空三层一致） */
@@ -1692,40 +1696,11 @@ body.nk-standalone-page.character-card-manager-page {
   display: block;
 }
 
-.panel-tab-content.tab-exit {
+/* 紧凑布局下旧页随卡面一起退场，新旧正文都保持原宽，避免文字和预览逐帧重排。 */
+.panel-tab-content:not(.active) {
   position: absolute;
-  inset: 52px 0 0;
-  display: block;
-  opacity: 0;
+  inset: 52px 0 0 auto;
   pointer-events: none;
-}
-
-/* 幕布切页过渡（简化为克制遮罩，使用主题变量） */
-.panel-transition-curtain {
-  position: absolute;
-  inset: 0;
-  z-index: 50;
-  pointer-events: none;
-  overflow: hidden;
-}
-
-.curtain-sweep {
-  position: absolute;
-  inset: 0;
-  background: var(--nk-page-sky-layers);
-  opacity: 0;
-  animation: ccm-curtain-fade 560ms var(--nk-ease) both;
-}
-
-.curtain-icon,
-.curtain-center-icon {
-  display: none;
-}
-
-@keyframes ccm-curtain-fade {
-  0% { opacity: 0; }
-  45% { opacity: 0.72; }
-  100% { opacity: 0; }
 }
 
 /* ---------- 8. 设定表单网格排版（角色卡面板 + 我的档案复用） ---------- */
@@ -4133,7 +4108,6 @@ body.nk-standalone-page.character-card-manager-page {
 
 @media (prefers-reduced-motion: reduce) {
   .tab-content.active,
-  .curtain-sweep,
   .ccm-toast-spinner,
   .ccm-loading-spinner,
   .card-companion-typing-dot,

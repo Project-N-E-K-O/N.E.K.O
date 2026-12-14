@@ -823,6 +823,17 @@ CARD_REPORT_NOTE = {
     "pt": "Também acrescentaram: \"{text}\".",
 }
 
+CARD_REPORT_BACKUP_CLEANUP_WARNING = {
+    "zh": "请提醒对方，对话已清空，仍可能有恢复副本残留。",
+    "zh-TW": "請提醒對方，對話已清空，仍可能有復原副本留存。",
+    "en": "Let them know the chat was cleared and some recovery backups may remain.",
+    "ja": "会話は消去されましたが、復元用のバックアップが一部残っている可能性があることを伝えてください。",
+    "ko": "대화는 지워졌지만 일부 복구용 백업이 남아 있을 수 있다고 알려 주세요.",
+    "ru": "Сообщите, что история чата очищена, но некоторые резервные копии могли сохраниться.",
+    "es": "Avisa de que se borró la conversación y es posible que queden copias de recuperación.",
+    "pt": "Avise que a conversa foi apagada e algumas cópias de recuperação podem ter ficado salvas.",
+}
+
 CARD_REPORT_RUNTIME_SYNC_WARNING = {
     "zh": "不过当前会话的实时刷新未能完成，可能需要重连或重启会话后生效；请如实提醒对方。",
     "zh-TW": "不過目前對話的即時重新整理未能完成，可能需要重新連線或重新啟動對話後生效；請如實提醒對方。",

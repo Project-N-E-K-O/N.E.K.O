@@ -66,19 +66,43 @@ LOCALE_VERSION_PATTERN = re.compile(r"^\d{4}-\d{2}-\d{2}-[a-z0-9][a-z0-9._-]*$")
 # When incrementing LOCALE_VERSION, append old value here.
 RETIRED_LOCALE_VERSIONS = frozenset(
     {
+        "2026-12-14-chat-toolbar-plugins",
+        "2026-12-14-watch-together-memory-recovery-merge",
+        "2026-12-14-watch-together-tts-clone-merge",
+        "2026-12-14-memory-recovery-tts-clone-merge",
         "2026-12-14-watch-together-qingchuang",
         "2026-12-13-tts-clone-provider-guidance",
+        "2026-12-13-retry-recent-backup-clear",
+        "2026-12-13-recent-clear-validation",
+        "2026-12-13-language-backup-retry",
+        "2026-12-13-recovery-warning-affected-voices",
+        "2026-12-13-recovery-backup-warning",
         "2026-12-13-affected-voices-no-minigame-toggle-merge",
+        "2026-12-13-memory-proactive-merge",
+        "2026-12-13-memory-recovery-cleanup",
+        "2026-12-13-chat-bar-memory-recovery",
+        "2026-12-13-memory-browser-write-merge",
         "2026-12-13-remove-minigame-proactive-toggle",
         "2026-12-13-affected-voices-play-watch-merge",
         "2026-12-13-affected-voices-memory-browser-merge",
         "2026-12-13-chat-bar-play-watch",
         "2026-12-13-memory-browser-rest-chat-bar-merge",
+        "2026-12-13-chat-buttons-memory-merge",
         "2026-12-13-chat-bar-hanging-buttons",
+        "2026-12-13-memory-write-unknown",
         "2026-12-13-memory-browser-rest",
         "2026-12-13-ai-service-affected-voices",
         "2026-12-13-memory-browser-profile-stage",
+        "2026-12-13-memory-browser-settlement-merge",
         "2026-12-13-memory-browser-spread-ai-service-merge",
+        "2026-12-12-ai-service-memory-merge",
+        "2026-12-12-nodecode-quick-panel-memory-merge",
+        "2026-12-12-memory-write-pending",
+        "2026-12-12-chat-inspiration-memory-merge",
+        "2026-12-12-ambient-memory-merge",
+        "2026-12-12-chat-drawer-memory-merge",
+        "2026-12-12-storage-accept-paused-target",
+        "2026-12-12-background-memory-write-error",
         "2026-12-12-ai-service-subscription-status",
         "2026-12-12-memory-browser-spread-nodecode-merge",
         "2026-12-12-nodecode-quick-panel-merge",
@@ -866,6 +890,7 @@ RETIRED_LOCALE_VERSIONS = frozenset(
         "2026-11-14-chat-audio-manual-unavailable",
         "2026-11-13-chat-audio-close-preview",
         "2026-12-12-quick-panel-power-row",
+        "2026-12-13-memory-profile-settlement-merge",
     }
 )
 
@@ -878,7 +903,7 @@ RETIRED_LOCALE_VERSIONS = frozenset(
 #
 # Arrays expand by index too, so appending badminton.lines.* dialogue also fails:
 # stale caches yield undefined, equivalent to missing keys.
-LOCALE_KEY_SIGNATURE = "de098248087ccb6bd152acb37d595e529251994b0f67e735e71219e1b616b4db"
+LOCALE_KEY_SIGNATURE = "00f185dc62bee637e8d5edca64450c2ddbfcc4ca155351baf8b7e3caad5f4109"
 
 
 _BUMP_INSTRUCTIONS = (

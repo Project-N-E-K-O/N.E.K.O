@@ -2377,10 +2377,11 @@ async def test_fully_subscribed_idle_delivery_exits_on_lifecycle_event(tmp_path,
     service.bridge.subscribe_outbound = subscribe_bridge
     original_park = service._park
 
-    async def park(delay):
+    async def park(delay, *, enabled_recheck=None):
+        assert enabled_recheck is None, "master switch must also be event-driven"
         assert delay is None, "both subscriptions must select an indefinite, timer-free wait"
         parked.set()
-        await original_park(delay)
+        await original_park(delay, enabled_recheck=enabled_recheck)
 
     monkeypatch.setattr(service, "_park", park)
     registry = PlatformAdapterRegistry()
@@ -2392,6 +2393,7 @@ async def test_fully_subscribed_idle_delivery_exits_on_lifecycle_event(tmp_path,
         await asyncio.wait_for(receiving.wait(), 2)
         connection, task = service.connection, service.task
         assert bridge_listeners and connect_listeners and not task.done()
+        assert service.wake in service._listeners
         service.bridge.pull_outbound.assert_awaited_once()
         if action == "master_off":
             enabled = False
@@ -2401,6 +2403,7 @@ async def test_fully_subscribed_idle_delivery_exits_on_lifecycle_event(tmp_path,
             await asyncio.wait_for(getattr(service, action)(), 2)
         assert task.done() and connection.disconnected
         assert not bridge_listeners and not connect_listeners
+        assert service.wake not in service._listeners
         service.bridge.pull_outbound.assert_awaited_once()
         connection.send_private_message_segments.assert_not_awaited()
         connection.send_group_message_segments.assert_not_awaited()
@@ -2440,10 +2443,11 @@ async def test_legacy_enable_restores_disconnected_qq_only_when_opted_in(tmp_pat
     service.factory = HookedConnection
     service.bridge.subscribe_outbound = lambda plugin, callback: lambda: None
     original_park = service._park
-    async def park(delay):
+    async def park(delay, *, enabled_recheck=None):
+        assert enabled_recheck is None, "master switch must also be event-driven"
         assert delay is None
         parked.set()
-        await original_park(delay)
+        await original_park(delay, enabled_recheck=enabled_recheck)
     monkeypatch.setattr(service, "_park", park)
     host = qq_host(service)
     monkeypatch.setattr(nekopower_mount, "peek_host", lambda: host)

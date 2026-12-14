@@ -23,7 +23,8 @@ import ssl
 import uuid
 import inspect
 import functools
-from typing import Any
+from collections import deque
+from typing import Any, Callable, NamedTuple
 from urllib.parse import quote
 
 import asyncio
@@ -45,14 +46,22 @@ from utils.internal_http_client import get_internal_http_client
 from utils.language_utils import is_supported_language_code
 from utils.llm_tool_leak_filter import strip_tool_call_leaks
 from utils.logger_config import get_module_logger
+from utils.recent_file import next_recent_context, queue_recent_context
 from main_logic.agent_event_bus import publish_turn_check_reliably
 from services.chat_sync.source import LATE_TEXT_GRACE_SECONDS, AssistantOriginalBuffer
 
 # Setup logger for this module
 logger = get_module_logger(__name__, "Main")
+_session_close_tasks: set[asyncio.Task[Any]] = set()
 AVATAR_INTERACTION_MEMORY_DEDUPE_WINDOW_MS = AVATAR_INTERACTION_DEDUPE_WINDOW_MS
 MEMORY_CACHE_SCOPE_AVATAR = "avatar interaction cache"
 MEMORY_CACHE_SCOPE_TURN_END = "turn end cache"
+_MEMORY_PRE_SEND_ERRORS = (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout, ConnectionRefusedError)
+_MEMORY_GUARD_CODES = ("character_publication_fenced", "storage_startup_blocked")
+_MEMORY_PRE_ADMISSION_CODES = (
+    "recent_pending_full", "recent_write_fenced", "recent_lock_unavailable", "recent_context_unavailable",
+    *_MEMORY_GUARD_CODES,
+)
 emoji_pattern = re.compile(r'[^\w\u4e00-\u9fff\s>][^\w\u4e00-\u9fff\s]{2,}[^\w\u4e00-\u9fff\s<]', flags=re.UNICODE)
 emoji_pattern2 = re.compile("["
         u"\U0001F600-\U0001F64F"  # emoticons
@@ -898,7 +907,9 @@ async def _slot_maintainer(
         if old_reader is not None:
             old_reader.cancel()
         if old_session is not None:
-            asyncio.create_task(_safe_close(old_session))
+            close_task = asyncio.create_task(_safe_close(old_session))
+            _session_close_tasks.add(close_task)
+            close_task.add_done_callback(_session_close_tasks.discard)
 
         new_session = aiohttp.ClientSession()
         slot.session = new_session
@@ -912,7 +923,9 @@ async def _slot_maintainer(
             raise
         except Exception as e:
             # Reap failed sessions in the background immediately to prevent lingering.
-            asyncio.create_task(_safe_close(new_session))
+            close_task = asyncio.create_task(_safe_close(new_session))
+            _session_close_tasks.add(close_task)
+            close_task.add_done_callback(_session_close_tasks.discard)
             slot.session = None
             logger.debug(
                 f"[{slot.lanlan_name}] {slot.name} ws_connect 失败: "
@@ -959,6 +972,9 @@ async def _post_memory_server(
     timeout_s: float,
     language: str | None = None,
     render_language: str | None = None,
+    summary_in_background: bool = False,
+    boundary_id: str | None = None,
+    recent_context: str | None = None,
 ) -> tuple[bool, str, dict]:
     """Post history payload to memory_server and treat only 2xx+valid JSON as success."""
     encoded_name = quote(lanlan_name, safe="")
@@ -975,6 +991,12 @@ async def _post_memory_server(
     request_payload = {
         "input_history": json.dumps(history, indent=2, ensure_ascii=False),
     }
+    if summary_in_background:
+        request_payload["summary_in_background"] = True
+    if boundary_id:
+        request_payload["boundary_id"] = boundary_id
+    if recent_context:
+        request_payload["recent_context"] = recent_context
     # Only a live explicit frontend/session locale is durable provenance.
     # A renderer locale is a request-local fallback, never a substitute for the
     # durable ``language`` field.  Keep the two wire fields mutually exclusive
@@ -992,7 +1014,17 @@ async def _post_memory_server(
     status_code = response.status_code
 
     if status_code < 200 or status_code >= 300:
-        return False, f"HTTP {status_code} (body_len={len(raw_body)})", {}
+        failure: dict = {"http_status": status_code}
+        if status_code == 409:
+            # Storage and publication guards run before the endpoint. Other conflicts
+            # may follow an append, so never forward arbitrary rejection codes.
+            try:
+                refusal = json.loads(raw_body)
+            except json.JSONDecodeError:
+                refusal = None
+            if isinstance(refusal, dict) and refusal.get("error_code") in _MEMORY_GUARD_CODES:
+                failure["error_code"] = refusal["error_code"]
+        return False, f"HTTP {status_code} (body_len={len(raw_body)})", failure
 
     try:
         result = json.loads(raw_body) if raw_body else {}
@@ -1010,6 +1042,35 @@ async def _post_memory_server(
 
 def _is_expected_memory_write_exception(exc: Exception) -> bool:
     return isinstance(exc, (asyncio.TimeoutError, aiohttp.ClientError, httpx.HTTPError, ConnectionError, OSError))
+
+
+class _DeferredMemoryWrite(NamedTuple):
+    endpoint: str
+    payload: list
+    options: dict
+    on_failure: Callable[[str], None] | None = None
+
+
+class _DeferredAvatarCache(NamedTuple):
+    messages: list
+    language: str | None
+    render_language: str | None
+    dedupe_key: str
+    written_entry: dict | None
+    prior_entry: dict | None
+
+
+def _memory_write_failure_code(result: dict | Exception) -> str:
+    # Request validation and routing refusals precede the append. A generic
+    # error (including a late 409 or an index failure) can follow it.
+    if isinstance(result, _MEMORY_PRE_SEND_ERRORS):
+        return "MEMORY_WRITE_FAILED"
+    if isinstance(result, dict) and (
+        result.get("error_code") in _MEMORY_PRE_ADMISSION_CODES
+        or result.get("http_status") in (400, 401, 403, 404, 405, 413, 415, 422)
+    ):
+        return "MEMORY_WRITE_FAILED"
+    return "MEMORY_WRITE_UNKNOWN"
 
 
 def _mark_memory_cache_success(lanlan_name: str, scope: str, health_state: dict[str, bool]) -> None:
@@ -1363,9 +1424,10 @@ async def run_sync_connector(
     # and the loop never waits for them (#3601): a hot-reset /renew summary or a slow /cache must
     # not hold up analyzer requests, bullet forwarding, or the next turn of a live conversation.
     memory_lane: asyncio.Queue = asyncio.Queue()
-    # Turn-end messages the memory server did not accept. The next ordinary write resends them,
-    # as the loop used to by leaving them past last_synced_index.
-    memory_carry: list = []
+    recent_context = queue_recent_context(message_queue)
+    # Undelivered caches, refused settlements and the turns held behind them
+    # drain in delivery order with their original language and boundary.
+    deferred_writes: deque[_DeferredMemoryWrite | _DeferredAvatarCache] = deque()
     # Avatar dedupe entries whose /cache failed while a later interaction already held the slot,
     # keyed by id (the tuple keeps the entry alive): {id(entry): (entry, its prior entry)}.
     avatar_unsaved_dedupe_entries: dict[int, tuple] = {}
@@ -1394,24 +1456,151 @@ async def run_sync_connector(
             logger.warning(f"[{lanlan_name}] 记忆写入积压 {backlog} 个，记忆服务可能响应缓慢")
 
     async def _resolve_memory_flush(done) -> None:
+        await _drain_memory_writes()
         if isinstance(done, asyncio.Future) and not done.done():
-            done.set_result(None)
+            # A refused head stays queued even though this flush job finished.
+            done.set_result(not deferred_writes)
 
-    def _take_memory_carry(messages: list) -> list:
-        payload = memory_carry + messages
-        memory_carry.clear()
-        return payload
+    def _notify_session_write(code: str) -> None:
+        if status_callback:
+            try:
+                status_callback(json.dumps({"code": code}))
+            except Exception:
+                pass  # A failed status push must not disrupt ordered writes.
+
+    def _discard_unsent_writes() -> None:
+        while deferred_writes:
+            write = deferred_writes.popleft()
+            if isinstance(write, _DeferredAvatarCache):
+                _finish_avatar_cache(write, failed=True)
+            elif write.on_failure:
+                write.on_failure("MEMORY_WRITE_FAILED")
+
+    async def _finish_memory_barrier(message, successor: str | None) -> None:
+        nonlocal recent_context
+        if successor:
+            # Even if preparing the terminal write raised, never carry the old
+            # context across a reset. Retry old requests only before this job.
+            _discard_unsent_writes()
+            recent_context = successor
+        await _complete_session_end_memory_barrier(message, lanlan_name)
+
+    def _take_memory_carry(messages, language, render_language) -> list:
+        # Only a compatible trailing cache can join this write. Older turns
+        # keep their own options and cannot jump across a settlement.
+        if deferred_writes:
+            previous = deferred_writes[-1]
+            if (
+                isinstance(previous, _DeferredMemoryWrite)
+                and previous.endpoint == "cache"
+                and previous.options["language"] == language
+                and previous.options["render_language"] == render_language
+            ):
+                deferred_writes.pop()
+                return previous.payload + messages
+        return messages
+
+    async def _drain_memory_writes() -> None:
+        # Only the ordered memory lane calls this. Stop at the first refusal
+        # instead of spinning while recent.json is still unavailable.
+        while deferred_writes:
+            write = deferred_writes[0]
+            if isinstance(write, _DeferredAvatarCache):
+                # A refused context read leaves this interaction unadmitted.
+                # Keep it isolated and ahead of later turns until a retry.
+                deferred_writes.popleft()
+                if await _send_avatar_cache(write, defer_context_refusal=True):
+                    deferred_writes.appendleft(write)
+                    return
+                continue
+            endpoint, payload, options, on_failure = write
+            if endpoint == "cache":
+                retry = await _send_turn_cache(payload, **options)
+                if retry:
+                    return
+                deferred_writes.popleft()
+                continue
+            try:
+                ok, detail, result = await _post_memory_server(
+                    endpoint, lanlan_name, payload, recent_context=recent_context, **options,
+                )
+            except _MEMORY_PRE_SEND_ERRORS:
+                return  # No request reached the server.
+            except asyncio.CancelledError:
+                # Shutdown interrupted an in-flight retry. Only subsequent
+                # entries are known to be unsent when the lane is discarded.
+                deferred_writes.popleft()
+                if on_failure:
+                    on_failure("MEMORY_WRITE_UNKNOWN")
+                raise
+            except Exception as exc:
+                ok, detail, result = False, type(exc).__name__, {}
+            if not ok and result.get("error_code") in _MEMORY_PRE_ADMISSION_CODES:
+                return
+            # Pending, a late index error or an ambiguous timeout may all
+            # follow admission. A second append would duplicate the turn.
+            deferred_writes.popleft()
+            if not ok:
+                logger.warning(f"[{lanlan_name}] 记忆结算重试失败 ({endpoint}): {detail}")
+                if on_failure:
+                    on_failure(_memory_write_failure_code(result))
+
+    async def _send_initial_settlement(endpoint, payload, options, on_failure):
+        try:
+            return await _post_memory_server(
+                endpoint, lanlan_name, payload, recent_context=recent_context, **options,
+            )
+        except asyncio.CancelledError:
+            # Even a terminal /cache may have reached the server before shutdown.
+            if on_failure:
+                on_failure("MEMORY_WRITE_UNKNOWN")
+            raise
+
+    async def _post_settlement(endpoint, payload, *, on_failure=None, **options):
+        if endpoint == "cache":  # The context-reset barrier forbids later replays.
+            return await _send_initial_settlement(endpoint, payload, options, on_failure)
+        try:
+            await _drain_memory_writes()
+        except asyncio.CancelledError:
+            # The drain owns the earlier requests. This settlement has neither
+            # started its own HTTP request nor joined the queue for cleanup.
+            if on_failure:
+                on_failure("MEMORY_WRITE_FAILED")
+            raise
+        if not deferred_writes:
+            try:
+                ok, detail, result = await _send_initial_settlement(endpoint, payload, options, on_failure)
+            except _MEMORY_PRE_SEND_ERRORS:
+                # No request reached the server. Even an empty /settle
+                # must retain the language for the session's summary check.
+                pass
+            else:
+                if ok or result.get("error_code") not in _MEMORY_PRE_ADMISSION_CODES:
+                    return ok, detail, result
+        # An empty /settle still carries the session's language and summary check.
+        deferred_writes.append(_DeferredMemoryWrite(endpoint, payload, options, on_failure))
+        has_dialogue = any(isinstance(write, _DeferredMemoryWrite) and write.payload for write in deferred_writes)
+        steps = ["recent"] if has_dialogue else ["settle"]
+        return True, "", {"status": "pending", "pending_steps": steps}
 
     async def _cache_avatar_turn(messages, language, render_language, dedupe_key, written_entry, prior_entry):
-        cache_persist_failed = False
+        deferred_writes.append(_DeferredAvatarCache(
+            messages, language, render_language, dedupe_key, written_entry, prior_entry,
+        ))
+        await _drain_memory_writes()
+
+    async def _send_avatar_cache(write: _DeferredAvatarCache, *, defer_context_refusal: bool = False) -> bool:
+        ok = False
+        retry = False
         try:
-            ok, err_detail, _ = await _post_memory_server(
+            ok, err_detail, result = await _post_memory_server(
                 "cache",
                 lanlan_name,
-                messages,
+                write.messages,
+                recent_context=recent_context,
                 timeout_s=10.0,
-                language=language,
-                render_language=render_language,
+                language=write.language,
+                render_language=write.render_language,
             )
             if ok:
                 _mark_memory_cache_success(
@@ -1420,26 +1609,33 @@ async def run_sync_connector(
                     memory_cache_health_state,
                 )
             else:
-                cache_persist_failed = True
                 _mark_memory_cache_business_failure(
                     lanlan_name,
                     MEMORY_CACHE_SCOPE_AVATAR,
                     err_detail,
                     memory_cache_health_state,
                 )
+                # Never replay an ambiguous write or carry it across a reset.
+                retry = defer_context_refusal and result.get("error_code") == "recent_context_unavailable"
         except Exception as e:
-            cache_persist_failed = True
             _mark_memory_cache_exception(
                 lanlan_name,
                 MEMORY_CACHE_SCOPE_AVATAR,
                 e,
                 memory_cache_health_state,
             )
+        finally:
+            if not retry:
+                _finish_avatar_cache(write, failed=not ok)
+        return retry
+
+    def _finish_avatar_cache(write: _DeferredAvatarCache, *, failed: bool):
+        dedupe_key, written_entry, prior_entry = write.dedupe_key, write.written_entry, write.prior_entry
         if not dedupe_key or written_entry is None:
             return
         # The next interaction on this key captured written_entry as its prior; once this
         # write is final, nothing else can restore prior_entry through it.
-        if not cache_persist_failed:
+        if not failed:
             avatar_unsaved_dedupe_entries.pop(id(prior_entry), None)
             return
         if avatar_interaction_memory_cache.get(dedupe_key) is not written_entry:
@@ -1461,57 +1657,73 @@ async def run_sync_connector(
             avatar_interaction_memory_cache.pop(dedupe_key, None)
 
     async def _cache_turn_end(messages, language, render_language):
-        payload = _take_memory_carry(messages)
+        # Combine an undelivered cache write with the next compatible
+        # turn. Keep held turns separate while an older settlement is blocked.
+        if len(deferred_writes) == 1:
+            messages = _take_memory_carry(messages, language, render_language)
+        deferred_writes.append(_DeferredMemoryWrite("cache", messages, {
+            "language": language, "render_language": render_language,
+        }))
+        await _drain_memory_writes()
+
+    async def _send_turn_cache(payload, language, render_language) -> bool:
+        """Return whether the whole batch is safe to retry."""
         try:
-            ok, err_detail, _ = await _post_memory_server(
+            ok, err_detail, result = await _post_memory_server(
                 "cache",
                 lanlan_name,
                 payload,
+                recent_context=recent_context,
                 timeout_s=10.0,
                 language=language,
                 render_language=render_language,
             )
         except Exception as e:
-            memory_carry[:0] = payload
             _mark_memory_cache_exception(
                 lanlan_name,
                 MEMORY_CACHE_SCOPE_TURN_END,
                 e,
                 memory_cache_health_state,
             )
-            return
+            # Reading the reply can fail after /cache has already appended the
+            # turn. A replay, even on flush or shutdown, would assign a new UID.
+            return isinstance(e, _MEMORY_PRE_SEND_ERRORS)
         if ok:
             _mark_memory_cache_success(
                 lanlan_name,
                 MEMORY_CACHE_SCOPE_TURN_END,
                 memory_cache_health_state,
             )
-        else:
-            memory_carry[:0] = payload
-            _mark_memory_cache_business_failure(
-                lanlan_name,
-                MEMORY_CACHE_SCOPE_TURN_END,
-                err_detail,
-                memory_cache_health_state,
-            )
+            return False
+        _mark_memory_cache_business_failure(
+            lanlan_name,
+            MEMORY_CACHE_SCOPE_TURN_END,
+            err_detail,
+            memory_cache_health_state,
+        )
+        # Only pre-admission refusals of this unkeyed, local endpoint are
+        # replayable. Malformed replies and late errors are ambiguous too.
+        return result.get("error_code") in _MEMORY_PRE_ADMISSION_CODES or result.get("http_status") in (409, 503)
 
-    async def _settle_hot_reset(messages, language, render_language):
-        # Failures are logged only: the conversation goes on in the new session, and its
-        # own writes are unaffected by this one.
-        payload = _take_memory_carry(messages)
+    async def _settle_hot_reset(messages, language, render_language, boundary_id):
+        # Hot-reset failures are logged without interrupting the live session.
+        payload = _take_memory_carry(messages, language, render_language)
         # Select /renew for new messages, otherwise /settle to complete summaries/timestamps.
         endpoint = "renew" if payload else "settle"
         try:
-            ok, err_detail, _ = await _post_memory_server(
+            ok, err_detail, result = await _post_settlement(
                 endpoint,
-                lanlan_name,
                 payload,
-                timeout_s=30.0,
+                timeout_s=10.0,
                 language=language,
                 render_language=render_language,
+                summary_in_background=True,
+                boundary_id=boundary_id,
             )
             if not ok:
                 logger.error(f"[{lanlan_name}] 热重置记忆处理失败 ({endpoint}): {err_detail}")
+            elif result.get("status") == "pending":
+                logger.warning(f"[{lanlan_name}] 热重置记忆等待补写 ({endpoint})")
             else:
                 logger.info(f"[{lanlan_name}] 热重置记忆已成功上传到 memory_server ({endpoint})")
         except RuntimeError as e:
@@ -1523,42 +1735,70 @@ async def run_sync_connector(
             logger.exception(f"[{lanlan_name}] 调用 /{endpoint} API 失败: {type(e).__name__}: {e}")
 
     async def _settle_session_end(messages, is_context_reset_barrier, language, render_language):
-        payload = _take_memory_carry(messages)
+        payload = _take_memory_carry(messages, language, render_language)
         # Ordinary-session settlement: /process with new messages, otherwise /settle.
         # The language-switch barrier authoritatively clears recent.json afterward, so skip
         # summaries destined for deletion; write only unsynced tails through lightweight /cache into
         # the time index/outbox. Without a tail, proceed directly to cleanup callbacks.
         if is_context_reset_barrier:
+            # This is the last permitted write of the old context. Never
+            # resurrect a refused turn after the isolation callback.
+            if payload:
+                # Let shutdown report this tail as unsent if an earlier batch
+                # is cancelled. Once dequeued, the HTTP call owns its status.
+                deferred_writes.append(_DeferredMemoryWrite("cache", payload, {
+                    "language": language, "render_language": render_language,
+                }, _notify_session_write))
+            held = []
+            while deferred_writes:
+                write = deferred_writes[0]
+                if isinstance(write, _DeferredAvatarCache):
+                    # Avatars must keep their own cache and rollback semantics
+                    # even when all earlier settlements become terminal writes.
+                    if held:
+                        await _send_session_end("cache", held, language, render_language)
+                        held = []
+                    deferred_writes.popleft()
+                    await _send_avatar_cache(write)
+                else:
+                    deferred_writes.popleft()
+                    held.extend(write.payload)
+            payload = held
             endpoint = "cache" if payload else None
         else:
             endpoint = "process" if payload else "settle"
         if endpoint is None:
             return
+        await _send_session_end(endpoint, payload, language, render_language)
+
+    async def _send_session_end(endpoint, payload, language, render_language):
+        # Decide after folding in undelivered turns. An empty settlement
+        # cannot fail to save text already accepted by a previous /cache.
+        on_failure = _notify_session_write if payload else None
         try:
-            ok, err_detail, _ = await _post_memory_server(
+            ok, err_detail, result = await _post_settlement(
                 endpoint,
-                lanlan_name,
                 payload,
-                timeout_s=10.0 if is_context_reset_barrier else 30.0,
+                timeout_s=10.0,
                 language=language,
                 render_language=render_language,
+                summary_in_background=endpoint != "cache",
+                on_failure=on_failure,
             )
-            if not ok:
-                logger.warning(f"[{lanlan_name}] session end 记忆结算失败 ({endpoint}): {err_detail}")
-                if status_callback:
-                    try:
-                        status_callback(f"⚠️ 记忆摘要失败: {err_detail}")
-                    except Exception:
-                        pass  # A failed status push must not mask the settlement result logged above.
-            else:
-                logger.info(f"[{lanlan_name}] session end 记忆结算完成（{endpoint}），{len(payload)} 条消息")
         except Exception as e:
-            logger.warning(f"[{lanlan_name}] session end 记忆结算失败 ({endpoint}): {e}")
-            if status_callback:
-                try:
-                    status_callback(f"⚠️ 记忆结算异常: {type(e).__name__}")
-                except Exception:
-                    pass  # A failed status push must not mask the settlement error logged above.
+            ok, err_detail, result = False, f"{type(e).__name__}: {e}", e
+        if not ok:
+            logger.warning(f"[{lanlan_name}] session end 记忆写入失败 ({endpoint}): {err_detail}")
+            if on_failure:
+                on_failure(_memory_write_failure_code(result))
+        elif result.get("status") == "pending":
+            steps = result.get("pending_steps")
+            logger.warning(f"[{lanlan_name}] session end 记忆等待补写 ({endpoint}): {steps}")
+            # An earlier turn may still be pending even on an empty settlement.
+            if isinstance(steps, list) and "recent" in steps:
+                _notify_session_write("MEMORY_WRITE_PENDING")
+        else:
+            logger.info(f"[{lanlan_name}] session end 记忆结算完成（{endpoint}），{len(payload)} 条消息")
 
     memory_lane_task = asyncio.create_task(
         _run_memory_lane(),
@@ -1755,11 +1995,12 @@ async def run_sync_connector(
                                     turn_checked_history_len = 0
                                     break
                                 
-                                # Send only remaining messages not covered by /cache, triggering LLM settlement.
+                                # Settle only remaining messages, handing any summary off to the memory server.
                                 remaining = chat_history[last_synced_index:]
                                 logger.info(f"[{lanlan_name}] 热重置：聊天历史 {len(chat_history)} 条，增量 {len(remaining)} 条")
                                 _enqueue_memory_write(functools.partial(
                                     _settle_hot_reset, remaining, *_current_memory_languages(),
+                                    boundary_id=message.get("boundary_id"),
                                 ))
                                 chat_history.clear()
                                 turn_checked_history_len = 0
@@ -1883,7 +2124,8 @@ async def run_sync_connector(
                                     )
                                     if should_persist_avatar_turn:
                                         avatar_memory_messages = [
-                                            {'role': 'user', 'content': [{'type': 'text', 'text': memory_note}]},
+                                            {'role': 'user', 'metadata': {'source': 'avatar_interaction'},
+                                             'content': [{'type': 'text', 'text': memory_note}]},
                                             {'role': 'assistant', 'content': [{'type': 'text', 'text': avatar_turn_assistant_text}]},
                                         ]
                                         _enqueue_memory_write(functools.partial(
@@ -1992,8 +2234,7 @@ async def run_sync_connector(
                                 # Lightweight turn-end cache: write recent history only, without LLM summarization/organization.
                                 # Do not cache proactive chat; persist with the next ordinary turn after the user's response.
                                 if had_user_input_this_turn and not shutdown_event.is_set() and last_synced_index < len(chat_history):
-                                    # Handed to the memory lane; one it fails to deliver is resent from
-                                    # memory_carry with the next write.
+                                    # The memory lane retains undelivered turns in order.
                                     new_messages = chat_history[last_synced_index:]
                                     last_synced_index = len(chat_history)
                                     _enqueue_memory_write(functools.partial(
@@ -2164,13 +2405,15 @@ async def run_sync_connector(
                         had_user_input_this_turn = False
                         current_turn_start_index = 0
                         pending_user_images = []
-                        # Behind the settlement on the memory lane, so the callback still follows
-                        # the terminal memory-server write without the loop waiting for it.
-                        _enqueue_memory_write(functools.partial(
-                            _complete_session_end_memory_barrier,
-                            message,
-                            lanlan_name,
-                        ))
+                        # The input queue has consumed the barrier. A restarted
+                        # connector must inherit the next context even if this
+                        # lane is cancelled before its terminal write finishes.
+                        successor = None
+                        if callable(message.get("_after_memory_settlement")):
+                            successor = message.get("_next_recent_context") or next_recent_context()
+                            message_queue._recent_context = successor
+                        # Advance the running lane only behind the terminal write.
+                        _enqueue_memory_write(functools.partial(_finish_memory_barrier, message, successor))
 
             # WS maintenance lives in independent _slot_maintainer tasks; the main loop no longer inspects it.
 
@@ -2197,15 +2440,21 @@ async def run_sync_connector(
         # is still queued after that is dropped, and a pending barrier falls back to its caller's
         # timeout (_wait_for_session_end_memory_barrier).
         try:
-            await asyncio.wait_for(memory_lane.join(), timeout=MEMORY_LANE_DRAIN_TIMEOUT_S)
+            async with asyncio.timeout(MEMORY_LANE_DRAIN_TIMEOUT_S):
+                await memory_lane.join()
+                # Give refused settlements and every turn held behind them
+                # one last attempt within the same bounded drain budget.
+                await _drain_memory_writes()
         except asyncio.TimeoutError:
             logger.warning(
                 f"[{lanlan_name}] 连接器退出时记忆写入未完成，已放弃："
-                f"执行中 {len(memory_lane_running)} 个，排队中 {memory_lane.qsize()} 个"
+                f"执行中 {len(memory_lane_running)} 个，排队中 {memory_lane.qsize()} 个，"
+                f"待补写 {len(deferred_writes)} 批"
             )
         finally:
             memory_lane_task.cancel()
             await asyncio.gather(memory_lane_task, return_exceptions=True)
+            _discard_unsent_writes()
         # Completed replies may still wait out their late-transcript grace.
         try:
             await original_output.flush_terminated()

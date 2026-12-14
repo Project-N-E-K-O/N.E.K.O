@@ -82,6 +82,8 @@ class PackRecord:
     enabled: bool = True
     origin: str = "builtin"
     archive_sha256: str = ""
+    # Identity of the import that published this revision, absent on older installs.
+    import_job_id: str = ""
 
     @property
     def effective_material_type(self) -> str:
@@ -117,6 +119,8 @@ class PackRecord:
             payload["origin"] = self.origin
         if self.archive_sha256:
             payload["archive_sha256"] = self.archive_sha256
+        if self.import_job_id:
+            payload["import_job_id"] = self.import_job_id
         return payload
 
 
@@ -192,6 +196,9 @@ def _parse_record(pack_id: str, raw: object) -> PackRecord:
         raise KnowledgeRegistryError("invalid_pack_record")
     if archive_sha256 and (len(archive_sha256) != 64 or not set(archive_sha256) <= _SHA_HEX):
         raise KnowledgeRegistryError("invalid_pack_record")
+    import_job_id = _str(raw.get("import_job_id", ""))
+    if import_job_id and (len(import_job_id) != 32 or not set(import_job_id) <= _SHA_HEX):
+        raise KnowledgeRegistryError("invalid_pack_record")
     return PackRecord(
         pack_id=pack_id,
         pack_sha256=sha,
@@ -213,6 +220,7 @@ def _parse_record(pack_id: str, raw: object) -> PackRecord:
         enabled=_bool(raw.get("enabled", True)),
         origin=origin,
         archive_sha256=archive_sha256,
+        import_job_id=import_job_id,
     )
 
 

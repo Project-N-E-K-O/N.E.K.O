@@ -1137,6 +1137,19 @@ class _SyncMessageQueue(asyncio.Queue):
     semantically equivalent.
     """
 
+    # A renewal must flush again if a turn ended behind its memory marker,
+    # even if the connector already took that turn off this queue.
+    turn_end_version = 0
+
+    def put_nowait(self, item) -> None:
+        super().put_nowait(item)
+        if (
+            isinstance(item, dict)
+            and item.get("type") == "system"
+            and item.get("data") in ("turn end", "turn end agent_callback")
+        ):
+            self.turn_end_version += 1
+
     def put(self, item):  # type: ignore[override]
         # Intentionally override synchronously: the original asyncio.Queue.put is a coroutine.
         self.put_nowait(item)
@@ -2587,6 +2600,16 @@ def _ensure_character_slots(k: str) -> bool:
     return False
 
 
+def _shutdown_character_session_manager(k: str, manager) -> None:
+    """Retire background tasks on both manager replacement and slot removal."""
+    if manager is None:
+        return
+    try:
+        manager.shutdown()
+    except Exception as e:
+        logger.warning(f"shutdown 旧 session_manager 失败 ({k}): {e}")
+
+
 async def _init_character_resources(
     k: str,
     is_new_character: bool,
@@ -2721,10 +2744,7 @@ async def _init_character_resources(
                     False,
                 )
                 await unregister_voice_identity_manager(rs.session_manager)
-                try:
-                    rs.session_manager.shutdown()
-                except Exception as e:
-                    logger.warning(f"shutdown 旧 session_manager 失败 ({k}): {e}")
+                _shutdown_character_session_manager(k, rs.session_manager)
             new_mgr = core.LLMSessionManager(
                 rs.sync_message_queue,
                 k,
@@ -2938,8 +2958,11 @@ async def _unregister_and_cleanup_character_slot(k: str) -> None:
         if role_state.get(k) is not rs:
             return
         await _stop_character_thread(k)
+        manager = rs.session_manager
         await _unregister_character_voice_identity_manager_locked(rs)
-        _cleanup_character_dicts(k)
+        _shutdown_character_session_manager(k, manager)
+        if role_state.get(k) is rs:
+            _cleanup_character_dicts(k)
 
 
 async def initialize_character_data():

@@ -53,8 +53,10 @@ from plugin.server.infrastructure.host_state_store import (
 )
 from plugin.server.infrastructure.runtime_overrides import (
     RuntimeOverridePersistenceError,
-    get_runtime_override_entry,
-    set_runtime_auto_start_override,
+    disable_installed_autostart_in_draft,
+    persist_first_install_autostart_off as _persist_first_install_autostart_off,
+    registered_preference_source,
+    runtime_override_key,
 )
 from plugin.server.application.plugin_cli.paths import PluginCliPathPolicy
 from plugin.server.application.plugins.code_catalog import (
@@ -2449,6 +2451,11 @@ class PluginCliService:
             if not registrations:
                 return
 
+            gate_targets = {
+                pid: registered_preference_source(pid, store)
+                for pid, _, _ in registrations
+                if not preserve_all_autostart and preserve_autostart_plugin_id != pid
+            }
             package_id = str(install_result.get("package_id") or "")
             now_iso = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
 
@@ -2485,12 +2492,17 @@ class PluginCliService:
                             new_inst["package_id"] = package_id
                         installs[install_key] = new_inst
 
-                    if not preserve_all_autostart and preserve_autostart_plugin_id != plugin_id:
+                    if plugin_id in gate_targets:
                         entry = plugins.setdefault(
                             plugin_id, make_default_plugin_entry()
                         )
                         entry["runtime"]["autostart_gate"] = "pending"
-                        entry["runtime"]["auto_start"] = False
+                        source = runtime_override_key(
+                            plugin_id, resolved_root / rel_code_path / "plugin.toml", conflicting=True,
+                        )
+                        disable_installed_autostart_in_draft(
+                            draft, plugin_id, source, registered_source=gate_targets[plugin_id],
+                        )
 
                     remove_pending_gc_in_draft(draft, rel_code_path)
 
@@ -3608,19 +3620,6 @@ def _installed_manifest_plugin_id(target_dir: object) -> str:
     return str(plugin_table.get("id") or "").strip()
 
 
-def _persist_first_install_autostart_off(plugin_id: str) -> tuple[object, object]:
-    """Turn auto-start off for a plugin that has just been installed locally.
-
-    The package manifest may declare ``auto_start = true``. That must not become
-    the switch state: the first local copy stays off until the user enables it.
-    Returns ``(previous entry, written entry)`` so a failed install can restore
-    the previous preference.
-    """
-    previous = get_runtime_override_entry(plugin_id)
-    set_runtime_auto_start_override(plugin_id, False)
-    return previous, get_runtime_override_entry(plugin_id)
-
-
 def _mark_new_install_awaiting_autostart(install_result: dict) -> list[str]:
     """Withhold autostart from a plugin the user has installed but never run.
 
@@ -3629,8 +3628,8 @@ def _mark_new_install_awaiting_autostart(install_result: dict) -> list[str]:
     only says ``"install"`` when nothing is installed under that id, and says
     ``reinstall`` or ``blocked`` otherwise.
 
-    It deliberately does *not* consult ``state.plugins``. That snapshot answers a
-    different question — "has a refresh seen this yet" — and a refresh that
+    Only legacy preference ownership depends on ``state.plugins``. The gate
+    must stay independent of that snapshot because a refresh that
     overlaps the install can register the freshly written directory before this
     runs, at which point the plugin looks pre-existing and skips the gate
     entirely (greptile); a stale registry produces the mirror error (codex).
@@ -3663,7 +3662,8 @@ def _mark_new_install_awaiting_autostart(install_result: dict) -> list[str]:
         pending_ok = mark_autostart_pending(plugin_id)
         preference_ok = True
         try:
-            _persist_first_install_autostart_off(plugin_id)
+            manifest = Path(str(target_dir)) / "plugin.toml" if target_dir else None
+            _persist_first_install_autostart_off(plugin_id, manifest)
         except RuntimeOverridePersistenceError:
             preference_ok = False
             logger.error(

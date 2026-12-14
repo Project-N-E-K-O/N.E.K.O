@@ -30,7 +30,7 @@ def test_interrupted_job_is_visible_when_startup_writeback_fails(tmp_path, monke
     (jobs / (uuid.uuid4().hex + ".json")).write_text("{broken")
     service = KnowledgeService(tmp_path)
 
-    def fail_writeback(target, _data):
+    def fail_writeback(target, _data, **_options):
         assert target == path
         raise OSError("private filesystem details")
 

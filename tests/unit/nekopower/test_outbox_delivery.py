@@ -8,6 +8,8 @@ import ast
 import asyncio
 import json
 import re
+import threading
+import time
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
@@ -992,6 +994,267 @@ async def test_a_failing_subscription_still_removes_the_earlier_one():
     with pytest.raises(RuntimeError, match="boom"):
         await service.deliver(transport)
     unsubscribe.assert_called_once()
+
+
+def _hooked_bridge_and_transport(*, connected: bool = True):
+    br = bridge()
+    bridge_unsub = Mock()
+    br.subscribe_outbound = Mock(return_value=bridge_unsub)
+    transport = Transport()
+    transport.connected = connected
+    transport_unsub = Mock()
+    transport.add_connect_listener = Mock(return_value=transport_unsub)
+    return br, bridge_unsub, transport, transport_unsub
+
+
+@pytest.mark.parametrize("state_case", ["disconnected", "idle", "long_backoff"])
+async def test_custom_enabled_without_subscribe_enabled_exits_via_recheck_fallback(monkeypatch, state_case):
+    from nekopower.host import outbox_delivery
+
+    monkeypatch.setattr(outbox_delivery, "_UNHOOKED_RECHECK_SECONDS", 0.05)
+    br, bridge_unsub, transport, transport_unsub = _hooked_bridge_and_transport(
+        connected=(state_case != "disconnected"),
+    )
+    if state_case == "long_backoff":
+        br.pull_outbound.return_value = {"items": [], "next_due_in": 3600.0}
+    else:
+        br.pull_outbound.return_value = {"items": [], "next_due_in": None}
+    state = {"on": True}
+    service = OutboxTextDelivery(br, plugin_id=PLUGIN_ID, enabled=lambda: state["on"])
+    parked = asyncio.Event()
+    real_park = service._park
+
+    async def tracked_park(*args, **kwargs):
+        parked.set()
+        return await real_park(*args, **kwargs)
+
+    service._park = tracked_park
+    worker = asyncio.create_task(service.deliver(transport))
+    try:
+        await asyncio.wait_for(parked.wait(), 1.0)
+        if state_case == "idle":
+            # Staying enabled across recheck slices must not trigger unnecessary bridge pulls.
+            await asyncio.sleep(0.12)
+            assert br.pull_outbound.await_count == 1
+        state["on"] = False
+        with pytest.raises(RuntimeError, match="nekopower_disabled"):
+            await asyncio.wait_for(worker, 1.0)
+    finally:
+        await stop_worker(worker)
+    bridge_unsub.assert_called_once()
+    transport_unsub.assert_called_once()
+    assert service._loop is None
+
+
+async def test_custom_enabled_with_subscribe_enabled_wakes_immediately_with_zero_polling(monkeypatch):
+    from nekopower.host import outbox_delivery
+
+    monkeypatch.setattr(outbox_delivery, "_UNHOOKED_RECHECK_SECONDS", 0.02)
+    br, bridge_unsub, transport, transport_unsub = _hooked_bridge_and_transport(connected=True)
+    br.pull_outbound.return_value = {"items": [], "next_due_in": None}
+    state = {"on": True, "checks": 0}
+    enabled_callbacks = []
+    enabled_unsub = Mock()
+
+    def is_enabled():
+        state["checks"] += 1
+        return state["on"]
+
+    def subscribe_enabled(callback):
+        enabled_callbacks.append(callback)
+        return enabled_unsub
+
+    service = OutboxTextDelivery(
+        br, plugin_id=PLUGIN_ID, enabled=is_enabled, subscribe_enabled=subscribe_enabled,
+    )
+    park_calls = []
+    parked = asyncio.Event()
+    real_park = service._park
+
+    async def tracked_park(timeout, *, enabled_recheck=None):
+        park_calls.append((timeout, enabled_recheck))
+        parked.set()
+        return await real_park(timeout, enabled_recheck=enabled_recheck)
+
+    service._park = tracked_park
+    worker = asyncio.create_task(service.deliver(transport))
+    try:
+        await asyncio.wait_for(parked.wait(), 1.0)
+        assert park_calls == [(None, None)]
+        assert len(enabled_callbacks) == 1
+        checks_before = state["checks"]
+        await asyncio.sleep(0.12)
+        assert br.pull_outbound.await_count == 1
+        assert state["checks"] == checks_before
+        state["on"] = False
+        enabled_callbacks[0]()
+        with pytest.raises(RuntimeError, match="nekopower_disabled"):
+            await asyncio.wait_for(worker, 1.0)
+    finally:
+        await stop_worker(worker)
+    enabled_unsub.assert_called_once()
+    bridge_unsub.assert_called_once()
+    transport_unsub.assert_called_once()
+    assert service._loop is None
+
+
+async def test_default_enabled_with_hooked_bridge_and_transport_uses_zero_polling(monkeypatch):
+    from nekopower.host import outbox_delivery
+
+    monkeypatch.setattr(outbox_delivery, "_UNHOOKED_RECHECK_SECONDS", 0.02)
+    br, bridge_unsub, transport, transport_unsub = _hooked_bridge_and_transport(connected=True)
+    br.pull_outbound.return_value = {"items": [], "next_due_in": None}
+    service = OutboxTextDelivery(br, plugin_id=PLUGIN_ID)
+    park_calls = []
+    parked = asyncio.Event()
+    real_park = service._park
+
+    async def tracked_park(timeout, *, enabled_recheck=None):
+        park_calls.append((timeout, enabled_recheck))
+        parked.set()
+        return await real_park(timeout, enabled_recheck=enabled_recheck)
+
+    service._park = tracked_park
+    worker = asyncio.create_task(service.deliver(transport))
+    try:
+        await asyncio.wait_for(parked.wait(), 1.0)
+        assert park_calls == [(None, None)]
+        await asyncio.sleep(0.12)
+        assert br.pull_outbound.await_count == 1
+    finally:
+        await stop_worker(worker)
+    bridge_unsub.assert_called_once()
+    transport_unsub.assert_called_once()
+    assert service._loop is None
+
+
+async def test_failing_subscribe_enabled_unsubscribes_earlier_listeners_and_clears_loop():
+    br, bridge_unsub, transport, transport_unsub = _hooked_bridge_and_transport(connected=True)
+    service = OutboxTextDelivery(
+        br,
+        plugin_id=PLUGIN_ID,
+        enabled=lambda: True,
+        subscribe_enabled=Mock(side_effect=RuntimeError("boom")),
+    )
+    with pytest.raises(RuntimeError, match="boom"):
+        await service.deliver(transport)
+    bridge_unsub.assert_called_once()
+    transport_unsub.assert_called_once()
+    assert service._loop is None
+
+
+async def test_cross_thread_wake_wakes_deliver_promptly():
+    br, _bridge_unsub, transport, _transport_unsub = _hooked_bridge_and_transport(connected=True)
+    br.pull_outbound.return_value = {"items": [], "next_due_in": None}
+    state = {"on": True}
+    service = OutboxTextDelivery(
+        br,
+        plugin_id=PLUGIN_ID,
+        enabled=lambda: state["on"],
+        subscribe_enabled=lambda _cb: (lambda: None),
+    )
+    parked = asyncio.Event()
+    real_park = service._park
+
+    async def tracked_park(timeout, *, enabled_recheck=None):
+        parked.set()
+        return await real_park(timeout, enabled_recheck=enabled_recheck)
+
+    service._park = tracked_park
+    worker = asyncio.create_task(service.deliver(transport))
+    gate = threading.Event()
+    thread_errors: list[Exception] = []
+
+    def wake_from_other_thread():
+        try:
+            # Delay briefly so the event loop is blocked inside selector wait before wake() fires.
+            gate.wait(0.05)
+            state["on"] = False
+            service.wake()
+        except Exception as exc:  # noqa: BLE001 - capture worker thread errors for assertion
+            thread_errors.append(exc)
+
+    thread = threading.Thread(target=wake_from_other_thread, daemon=True)
+    try:
+        await asyncio.wait_for(parked.wait(), 1.0)
+        await asyncio.sleep(0)
+        started = time.monotonic()
+        thread.start()
+        with pytest.raises(RuntimeError, match="nekopower_disabled"):
+            await asyncio.wait_for(worker, 2.0)
+        elapsed = time.monotonic() - started
+        assert elapsed < 1.0
+    finally:
+        gate.set()
+        if thread.is_alive():
+            await asyncio.to_thread(thread.join, 2.0)
+        await stop_worker(worker)
+    assert thread_errors == []
+    assert service._loop is None
+
+
+def test_cross_thread_wake_ignores_closed_event_loop_and_works_before_deliver():
+    service = make_service()
+    service.wake()
+    assert service._wake.is_set()
+    service._wake.clear()
+
+    closed_loop = asyncio.new_event_loop()
+    closed_loop.close()
+    service._loop = closed_loop
+    errors: list[Exception] = []
+
+    def call_wake():
+        try:
+            service.wake()
+        except Exception as exc:  # noqa: BLE001 - capture worker thread errors for assertion
+            errors.append(exc)
+
+    thread = threading.Thread(target=call_wake, daemon=True)
+    thread.start()
+    thread.join(timeout=2.0)
+    assert not thread.is_alive()
+    assert errors == []
+
+
+@pytest.mark.parametrize("mode", ["unhooked_enabled", "unhooked_bridge"])
+@pytest.mark.parametrize("cancel_timing", ["same_tick", "after_wake_step"])
+async def test_simultaneous_wake_and_cancel_still_cancels_deliver(mode, cancel_timing):
+    br, bridge_unsub, transport, transport_unsub = _hooked_bridge_and_transport(connected=True)
+    br.pull_outbound.return_value = {"items": [], "next_due_in": None}
+    if mode == "unhooked_bridge":
+        del br.subscribe_outbound
+        service = OutboxTextDelivery(br, plugin_id=PLUGIN_ID)
+    else:
+        service = OutboxTextDelivery(br, plugin_id=PLUGIN_ID, enabled=lambda: True)
+    parked = asyncio.Event()
+    real_park = service._park
+
+    async def tracked_park(timeout, *, enabled_recheck=None):
+        parked.set()
+        return await real_park(timeout, enabled_recheck=enabled_recheck)
+
+    service._park = tracked_park
+    worker = asyncio.create_task(service.deliver(transport))
+    try:
+        await asyncio.wait_for(parked.wait(), 1.0)
+        # Let _park enter its inner timed wait before racing wake() against cancel().
+        await asyncio.sleep(0)
+        await asyncio.sleep(0)
+        loop = asyncio.get_running_loop()
+        service.wake()
+        if cancel_timing == "same_tick":
+            worker.cancel()
+        else:
+            loop.call_soon(worker.cancel)
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(worker, 1.0)
+    finally:
+        await stop_worker(worker)
+    if mode == "unhooked_enabled":
+        bridge_unsub.assert_called_once()
+    transport_unsub.assert_called_once()
+    assert service._loop is None
 
 
 async def test_pull_reports_when_the_next_row_is_due(tmp_path):

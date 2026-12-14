@@ -46,6 +46,7 @@ _resolve_user_plugin_base = runtime.resolve_user_plugin_base
 app = runtime.app
 logger = runtime.logger
 _AVATAR_TOOL_ASSET_DIGEST_PATTERN = re.compile(r"^[0-9a-f]{64}$")
+_shutdown_tasks: set[asyncio.Task] = set()
 
 
 def _has_generated_asset_version(query_string: bytes) -> bool:
@@ -390,6 +391,7 @@ from main_routers.agent_router import (  # noqa
 )
 from main_routers.avatar_drop_router import router as avatar_drop_router  # noqa
 from main_routers.avatar_tool_router import router as avatar_tool_router  # noqa
+from main_routers.sticker_router import router as sticker_router  # noqa
 from main_routers.card_assist_router import router as card_assist_router  # noqa
 from main_routers.capture_router import router as capture_router  # noqa
 from main_routers.characters_router import router as characters_router  # noqa
@@ -783,7 +785,9 @@ async def beacon_shutdown():
         if current_config["browser_mode_enabled"]:
             logger.info("收到beacon信号，准备关闭服务器...")
             # Schedule server shutdown.
-            asyncio.create_task(runtime.shutdown_server_async())
+            shutdown_task = asyncio.create_task(runtime.shutdown_server_async())
+            _shutdown_tasks.add(shutdown_task)
+            shutdown_task.add_done_callback(_shutdown_tasks.discard)
             return {"success": True, "message": "服务器关闭信号已接收"}
     except Exception as e:
         logger.error(f"Beacon处理错误: {e}")
@@ -851,7 +855,9 @@ async def runtime_shutdown(request: Request):
             status_code=503,
         )
 
-    asyncio.create_task(shutdown(reason="desktop_owner_exit"))
+    shutdown_task = asyncio.create_task(shutdown(reason="desktop_owner_exit"))
+    _shutdown_tasks.add(shutdown_task)
+    shutdown_task.add_done_callback(_shutdown_tasks.discard)
     return JSONResponse(
         {
             "success": True,
@@ -1098,6 +1104,7 @@ app.include_router(agent_router)
 app.include_router(agent_internal_router)
 app.include_router(avatar_drop_router)
 app.include_router(avatar_tool_router)
+app.include_router(sticker_router)
 app.include_router(system_router)
 app.include_router(theme_packages_router)
 app.include_router(tool_router)

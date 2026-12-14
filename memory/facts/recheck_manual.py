@@ -42,6 +42,14 @@ from ._shared import (
 SYNTHESIS_CARRIED_KEY = 'synthesis_carried'
 
 
+def _marker_target_ids(fact_ids):
+    """Apply the same ID rules to requested markers and stored facts."""
+    return {
+        fid for raw_id in fact_ids
+        if (fid := _readable_fact_id({'id': raw_id})) is not None
+    }
+
+
 class RecheckManualMixin:
     def get_unabsorbed_facts(
         self,
@@ -184,19 +192,22 @@ class RecheckManualMixin:
         facts = self.load_facts(name)
         return [f for f in facts if isinstance(f, dict) and f.get('entity') == entity]
 
-    def mark_absorbed(self, name: str, fact_ids: list[str]) -> None:
-        """Mark facts as absorbed by a reflection."""
+    def _mark_fact_flag(self, name: str, fact_ids: list[str], flag: str) -> None:
         facts = self.load_facts(name)
-        id_set = set(fact_ids)
+        id_set = _marker_target_ids(fact_ids)
         changed = False
         for f in facts:
             if not isinstance(f, dict):
                 continue
-            if f.get('id') in id_set and not f.get('absorbed'):
-                f['absorbed'] = True
+            if _readable_fact_id(f) in id_set and not f.get(flag):
+                f[flag] = True
                 changed = True
         if changed:
             self.save_facts(name)
+
+    def mark_absorbed(self, name: str, fact_ids: list[str]) -> None:
+        """Mark facts as absorbed by a reflection."""
+        self._mark_fact_flag(name, fact_ids, 'absorbed')
 
     async def amark_absorbed(self, name: str, fact_ids: list[str]) -> None:
         await _facts_facade.asyncio.to_thread(self.mark_absorbed, name, fact_ids)
@@ -214,12 +225,12 @@ class RecheckManualMixin:
         (``memory.reflection.synthesis``), so the carry adds no synthesis call.
         """
         facts = self.load_facts(name)
-        id_set = set(fact_ids)
+        id_set = _marker_target_ids(fact_ids)
         changed = False
         for f in facts:
             if not isinstance(f, dict):
                 continue
-            if f.get('id') not in id_set or f.get('absorbed'):
+            if _readable_fact_id(f) not in id_set or f.get('absorbed'):
                 continue
             carried = f.get(SYNTHESIS_CARRIED_KEY)
             if carried == batch_id:
@@ -307,17 +318,7 @@ class RecheckManualMixin:
         treated as already processed (default=True) at read time, so
         re-flipping them here is a no-op.
         """
-        facts = self.load_facts(name)
-        id_set = set(fact_ids)
-        changed = False
-        for f in facts:
-            if not isinstance(f, dict):
-                continue
-            if f.get('id') in id_set and not f.get('signal_processed', False):
-                f['signal_processed'] = True
-                changed = True
-        if changed:
-            self.save_facts(name)
+        self._mark_fact_flag(name, fact_ids, 'signal_processed')
 
     async def amark_signal_processed(self, name: str, fact_ids: list[str]) -> None:
         await _facts_facade.asyncio.to_thread(self.mark_signal_processed, name, fact_ids)
@@ -696,18 +697,27 @@ class RecheckManualMixin:
             )
         return ok
 
-    def _load_facts_locked(self, name: str) -> list[dict]:
+    def _load_facts_locked(self, name: str, *, read_only: bool = False) -> list[dict]:
         """Load facts for ``name`` assuming caller ALREADY holds ``self._get_lock(name)``."""
         from memory.long_term_sync import require_consistent_views, consistent_view_read
         require_consistent_views(os.path.join(self._config_manager.memory_dir, name))
         if name in self._facts:
             return self._facts[name]
-        path = self._facts_path(name)
+        if read_only:
+            from memory import character_dir_is_within_memory_root
+            root = self._config_manager.memory_dir
+            if not character_dir_is_within_memory_root(root, name):
+                raise ValueError("Invalid character directory")
+            path = os.path.join(root, name, 'facts.json')
+        else:
+            path = self._facts_path(name)
         try:
             with consistent_view_read(path):
                 with open(path, encoding='utf-8') as f:
                     data = json.load(f)
         except FileNotFoundError:
+            if read_only:
+                return []
             self._facts[name] = []
             return self._facts[name]
         except (json.JSONDecodeError, UnicodeDecodeError, OSError, RecursionError) as e:
@@ -720,7 +730,10 @@ class RecheckManualMixin:
             raise RuntimeError(
                 f"Facts file {path} must contain a JSON list, got {type(data).__name__}"
             )
-        data = self._without_cold_copies(name, data)
+        data = self._without_cold_copies(name, data, read_directory=os.path.dirname(path) if read_only else None)
+        if read_only:
+            self._migrate_v1_entity_values(data)
+            return data
         if self._migrate_v1_entity_values(data):
             try:
                 _facts_facade.assert_cloudsave_writable(

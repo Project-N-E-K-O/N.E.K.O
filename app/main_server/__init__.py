@@ -123,7 +123,10 @@ from utils.cloudsave_runtime import (
 )
 from utils.config_manager import get_config_manager, get_reserved  # noqa
 from utils.root_state_lock import root_state_transaction
-from utils.storage_location_bootstrap import get_storage_startup_blocking_reason
+from utils.storage_location_bootstrap import (
+    STORAGE_STARTUP_BLOCKING_REASONS,
+    get_storage_startup_blocking_reason,
+)
 
 # Initialize logging early to persist import-time errors too.
 from utils.logger_config import install_httpx_filter, setup_logging  # noqa: E402
@@ -132,7 +135,10 @@ from utils.asyncio_executor import configure_default_executor  # noqa: E402
 from utils.asgi_body_limit import InboundBodySizeLimitMiddleware  # noqa: E402
 from utils.http.knowledge_proxy import PACK_BODY_MAX_BYTES  # noqa: E402
 from utils.avatar_tool_store import AVATAR_TOOL_MAX_MULTIPART_BODY_BYTES  # noqa: E402
+from utils.user_sticker_store import USER_STICKER_MAX_MULTIPART_BODY_BYTES  # noqa: E402
 from utils.host_origin_guard import HostOriginGuardMiddleware  # noqa: E402
+
+_heartbeat_tasks: set[asyncio.Task] = set()
 
 _main_log_level = getattr(
     logging, (os.environ.get("NEKO_LOG_LEVEL") or "INFO").upper(), logging.INFO
@@ -630,6 +636,14 @@ async def main_storage_limited_mode_guard(request: Request, call_next):
         return await call_next(request)
 
     if _is_main_limited_mode_allowed_path(request.url.path, request.method):
+        # A failed release still needs recovery even if root_state was repaired.
+        # Keep confirmation and /exit available without treating ordinary
+        # runtime initialization as a storage barrier.
+        storage_reason = _main_runtime_limited_mode_reason
+        if storage_reason == "runtime_initialization_failed":
+            storage_reason = "recovery_required"
+        request.state.storage_recovery_pending = storage_reason == "recovery_required"
+        request.state.storage_startup_blocked = storage_reason in STORAGE_STARTUP_BLOCKING_REASONS
         return await call_next(request)
 
     blocking_reason = _main_runtime_limited_mode_reason or "runtime_initializing"
@@ -668,6 +682,23 @@ def _avatar_tool_multipart_preflight(scope):
 # Work in the guard runs off-loop; Monitor only consumes read-only metadata.
 from app.model_workshop_static import ModelWorkshopRequestGate
 app.add_middleware(ModelWorkshopRequestGate, config_getter=lambda: _config_manager)
+
+
+def _sticker_multipart_preflight(scope):
+    rejected = _avatar_tool_multipart_preflight(scope)
+    if rejected is not None:
+        return rejected
+    content_types = [
+        value.strip().lower()
+        for key, value in (scope.get("headers") or ())
+        if key.lower() == b"content-type"
+    ]
+    if len(content_types) != 1 or not content_types[0].startswith(b"multipart/form-data"):
+        return JSONResponse(
+            status_code=415,
+            content={"detail": "Unsupported Media Type: expected multipart/form-data"},
+        )
+    return None
 
 
 def _emote_template_multipart_preflight(scope):
@@ -714,6 +745,14 @@ app.add_middleware(
     multipart_methods=("POST",),
     max_multipart_body_bytes=EMOTE_MAX_MULTIPART_BODY_BYTES,
     multipart_preflight=_emote_template_multipart_preflight,
+)
+app.add_middleware(
+    InboundBodySizeLimitMiddleware,
+    json_path_limits=_non_multipart_body_limits,
+    multipart_path_prefix="/api/stickers",
+    multipart_methods=("POST",),
+    max_multipart_body_bytes=USER_STICKER_MAX_MULTIPART_BODY_BYTES,
+    multipart_preflight=_sticker_multipart_preflight,
 )
 # Registered after the body guard so it is the outermost ASGI middleware and
 # rejects DNS-rebinding Host values before any HTTP or WebSocket route runs.
@@ -1408,7 +1447,9 @@ async def on_startup():
                         )
                     _last = _now
 
-            asyncio.create_task(_event_loop_heartbeat())
+            heartbeat_task = asyncio.create_task(_event_loop_heartbeat())
+            _heartbeat_tasks.add(heartbeat_task)
+            heartbeat_task.add_done_callback(_heartbeat_tasks.discard)
             logger.info("[asyncio] heartbeat enabled (stalls > 300ms will be logged)")
 
         # Health watchdog captures counters into the memory ring every 5 minutes,
@@ -1431,7 +1472,7 @@ async def on_startup():
         except Exception as _e:
             logger.warning("pending character operation journals could not be noted: %s", _e)
 
-        blocking_reason = get_storage_startup_blocking_reason(_config_manager)
+        blocking_reason = await asyncio.to_thread(get_storage_startup_blocking_reason, _config_manager)
         if blocking_reason:
             _enable_main_storage_limited_mode(blocking_reason)
             logger.info(

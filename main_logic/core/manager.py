@@ -221,6 +221,7 @@ class LLMSessionManager(
         self.use_tts = False
         self.generation_config = {}  # Currently unused for Qwen.
         self.message_cache_for_new_session = []
+        self._memory_summary_boundary_id = None
         self.next_session_context_messages: list[dict] = []
         self.is_preparing_new_session = False
         self.summary_triggered_time = None
@@ -430,7 +431,13 @@ class LLMSessionManager(
         # worker respawn. Entries are released by audio_done or session reset.
         self._tts_notified_error_keys: set[tuple[str, str]] = set()
         self._tts_done_queued_for_turn: bool = False  # Prevent duplicate TTS end signals within one turn.
+        self._tts_retry_waiting_for_text: str | None = None
         self._tts_done_pending_until_ready: bool = False  # If TTS not ready, enqueue end signal only after pending flush.
+        self._tts_audio_done_speech_id: Optional[str] = None  # Last speech_id whose TTS generation reached audio_done.
+        self._pending_sticker_items: list[dict] = []  # Non-interrupting stickers queued while assistant is speaking.
+        self._pending_sticker_meta: Optional[dict] = None  # Latest transport metadata for queued sticker batch.
+        self._pending_sticker_flush_scheduled: bool = False  # Prevent duplicate deferred sticker flush tasks.
+        self._pending_sticker_epoch: int = 0  # Monotonic generation bumped whenever pending stickers are cleared.
         # Text-idle soft flush: with realtime voice + custom TTS, transcription pauses ~1s while
         # provider response.done has not arrived; ask worker to synthesize buffered final phrase first.
         # Every queued text chunk resets timer; done enqueue / interruption / teardown cancels it.
@@ -626,6 +633,7 @@ class LLMSessionManager(
         self._focus_indicator_active = False
         self.state.subscribe(SessionEvent.FOCUS_ENTER, self._on_focus_transition)
         self.state.subscribe(SessionEvent.FOCUS_EXIT, self._on_focus_transition)
+        self.state.subscribe(SessionEvent.PROACTIVE_DONE, self._on_proactive_done_for_stickers)
 
         # User language, set by start_session or frontend set_user_language(), initially None.
         self.user_language = None

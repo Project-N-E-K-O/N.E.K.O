@@ -187,11 +187,24 @@ class TtsRuntimeMixin:
         """Settle rounds whose cached TTS text is discarded without synthesis.
 
         A completion waiter for such a round would otherwise sit out its
-        timeout, because no audio_done will ever arrive for it.
+        timeout, because no audio_done will ever arrive for it. Also release
+        any non-interrupting sticker queue waiting on those dropped rounds.
         """
+        current_sid = getattr(self, "current_speech_id", None)
+        dropped_current = False
         for speech_id in speech_ids:
             GAME_SPEECH_AUDIO_CACHE.fail_capture(self, speech_id)
             self._resolve_game_speech_completion_wait(speech_id, False)
+            if current_sid and speech_id == current_sid:
+                dropped_current = True
+        if getattr(self, "_tts_done_pending_until_ready", False):
+            self._tts_done_pending_until_ready = False
+            if current_sid:
+                dropped_current = True
+        if dropped_current:
+            note_done = getattr(self, "_note_tts_audio_generation_done", None)
+            if callable(note_done):
+                note_done(current_sid)
 
     def _resolve_game_speech_completion_wait(self, speech_id: object, completed: bool) -> None:
         slot = getattr(self, "_game_speech_completion_waiter", None)
@@ -2495,6 +2508,9 @@ class TtsRuntimeMixin:
             # lifecycle is over even when the client disconnected mid-batch.
             self.release_speech_playback_gain(speech_id)
             self._clear_game_speech_correlation(speech_id)
+            note_done = getattr(self, "_note_tts_audio_generation_done", None)
+            if callable(note_done):
+                note_done(speech_id)
 
     async def send_speech(self, tts_audio, speech_id: Optional[str] = None):
         """Send speech data to the frontend, sending the speech_id header first for precise interruption control"""
@@ -2597,6 +2613,9 @@ class TtsRuntimeMixin:
             if self._tts_output_is_current():
                 self.release_speech_playback_gain(speech_id)
                 self._clear_game_speech_correlation(speech_id)
+                note_done = getattr(self, "_note_tts_audio_generation_done", None)
+                if callable(note_done):
+                    note_done(speech_id)
 
     async def tts_response_handler(self):
         runtime = tts_output_runtime.get() or self._snapshot_tts_runtime()

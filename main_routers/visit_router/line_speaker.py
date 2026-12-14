@@ -795,9 +795,12 @@ async def drive(speaker: LineSpeaker, *, clock: Callable[[], float]) -> Optional
             delay = deadline - clock()
             if delay > 0:
                 try:
-                    await asyncio.wait_for(wake.wait(), delay)
-                except asyncio.TimeoutError:
-                    pass        # Deadline reached: handle in tick below
+                    # Use asyncio.timeout rather than wait_for so Python 3.11 never swallows cancellation.
+                    async with asyncio.timeout(delay):
+                        await wake.wait()
+                except TimeoutError:
+                    # Deadline reached: handle in tick below.
+                    pass
         speaker.tick()
     return speaker.result
 

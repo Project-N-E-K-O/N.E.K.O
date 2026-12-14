@@ -747,6 +747,32 @@ test('AgentHUD.openPowerWindow falls back to URL navigation once booting handsha
     }
 });
 
+test('AgentHUD.openPowerWindow supports plugin page deep link via redirect URL and ready postMessage', () => {
+    const { win, openedCalls, windowListeners } = loadHudAndAsk();
+
+    const opened = win.AgentHUD.openPowerWindow({ page: 'plugin', plugin: '  lifekit  ' });
+    assert.equal(openedCalls.length, 1);
+    const url = new URL(openedCalls[0].url);
+    assert.equal(url.pathname, '/api/agent/user_plugin/dashboard');
+    assert.equal(url.searchParams.get('page'), 'plugin');
+    assert.equal(url.searchParams.get('plugin'), 'lifekit');
+
+    for (const fn of windowListeners.get('message') || []) {
+        fn({ source: opened, origin: 'http://127.0.0.1:48916', data: { type: 'neko:power_dashboard_ready' } });
+    }
+    assert.deepEqual(JSON.parse(JSON.stringify(opened.posted)), [{
+        msg: { type: 'neko:navigate_power', ref: { page: 'plugin', plugin: 'lifekit' } },
+        origin: 'http://127.0.0.1:48916',
+    }]);
+
+    win.AgentHUD.openPowerWindow({ page: 'plugin', plugin: 'mcp_adapter' });
+    assert.equal(openedCalls.length, 1);
+    assert.deepEqual(JSON.parse(JSON.stringify(opened.posted[1])), {
+        msg: { type: 'neko:navigate_power', ref: { page: 'plugin', plugin: 'mcp_adapter' } },
+        origin: 'http://127.0.0.1:48916',
+    });
+});
+
 test('HUD rows show doing / outcome_brief, sticky terminal tasks persist until dismissed, and sub_questions bind child ID', async () => {
     const { win } = loadHudAndAsk();
     const openedRefs = [];

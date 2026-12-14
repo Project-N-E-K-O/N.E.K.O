@@ -99,6 +99,12 @@
         "handling": "Change signatures for the sync-state caches; never compared with 'now'. Long-term sync has no binding in a sandbox anyway."
       }
     },
+    "memory/recent.py": {
+      "file_mtime": {
+        "count": 1,
+        "handling": "The pending settlement compares the same recent.json revision across a read outage. Its mtime is part of a file identity check and is never compared with the simulated clock."
+      }
+    },
     "memory/user_directives.py": {
       "file_mtime": {
         "count": 1,
@@ -125,6 +131,10 @@
       "blocking_timeout": {
         "count": 3,
         "handling": "Lock acquisition with a deadline, in a worker thread. The deadline arithmetic uses time.monotonic (simulated) while the waits are real; a clock jump while a thread waits for the lock can end the wait early, and fast-forward does not jump while executor work is in flight."
+      },
+      "file_mtime": {
+        "count": 7,
+        "handling": "Recovery backups use file times as revision signatures. Reuse preserves atime and advances mtime past the previous revision even if the simulated clock moves backwards. No expiry depends on file age."
       }
     },
     "utils/token_tracker/_shared.py": {

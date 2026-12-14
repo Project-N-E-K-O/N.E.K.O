@@ -19,6 +19,7 @@ class _Queue:
     def __init__(self, order, delay):
         self.order = order
         self.delay = delay
+        self.drained = True
 
     def put(self, item):
         if item.get("data") != "memory flush":
@@ -30,7 +31,7 @@ class _Queue:
         async def resolve():
             await asyncio.sleep(self.delay)
             self.order.append("flush done")
-            item["_memory_flush_done"].set_result(None)
+            item["_memory_flush_done"].set_result(self.drained)
 
         asyncio.get_running_loop().create_task(resolve())
 
@@ -58,9 +59,11 @@ def _manager(monkeypatch, order, delay):
 
 
 @pytest.mark.asyncio
-async def test_new_dialog_waits_for_queued_memory_writes(monkeypatch):
+@pytest.mark.parametrize("drained", [True, False])
+async def test_new_dialog_waits_for_queued_memory_writes(monkeypatch, drained):
     order = []
     manager = _manager(monkeypatch, order, delay=0.05)
+    manager.sync_message_queue.drained = drained
 
     assert await manager._start_session_fetch_new_dialog("Neko", 48912) == "ctx"
     assert order == ["preempt Neko", "flush queued", "flush done", "new_dialog true"]

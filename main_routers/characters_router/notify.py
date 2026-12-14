@@ -189,6 +189,7 @@ async def release_memory_server_character(
     reason: str = "",
     hold_derived_task_admission: bool = False,
     derived_task_claim_token: str | None = None,
+    flush_recent_pending: bool = False,
 ) -> bool:
     from urllib.parse import quote
     from utils.internal_http_client import get_internal_http_client
@@ -209,6 +210,7 @@ async def release_memory_server_character(
                 ).lower(),
                 "derived_task_claim_token": claim_token,
                 "derived_task_claim_generation": claim_generation,
+                **({"flush_recent_pending": "true"} if flush_recent_pending else {}),
             },
             timeout=5.0,
         )
@@ -222,7 +224,10 @@ async def release_memory_server_character(
             return False
 
         payload = response.json()
-        if payload.get("status") == "success":
+        # An older Memory Server can ignore the query parameter and still return success.
+        if payload.get("status") == "success" and (
+            not flush_recent_pending or payload.get("recent_pending_flushed") is True
+        ):
             logger.info("✅ 已释放角色 %s 的记忆服务器句柄（%s）", character_name, reason or "角色文件操作前")
             return True
 

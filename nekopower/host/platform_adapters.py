@@ -145,13 +145,15 @@ class PlatformAdapterRegistry(PlatformStateEvents):
     def notify_enabled_changed(self) -> None:
         """Notify parked adapters on the owning loop; a changed predicate is not an event.
 
-        Event-driven adapters must expose wake() (or cancel their workers through
-        their own switch subscription). Do not start adapters or alter saved intent.
+        Prefer the adapter's enabled-event subscription; retain wake() for legacy
+        adapters. Do not start adapters or alter saved intent.
         """
         if self._closed:
             return
         for _descriptor, adapter in self._entries.values():
-            wake = getattr(adapter, "wake", None)
+            wake = getattr(adapter, "notify_enabled_changed", None)
+            if not callable(wake):
+                wake = getattr(adapter, "wake", None)
             if callable(wake):
                 try:
                     wake()

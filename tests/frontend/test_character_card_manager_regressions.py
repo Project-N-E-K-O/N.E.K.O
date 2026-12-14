@@ -605,17 +605,22 @@ def test_character_card_manager_open_voice_dropdown_stays_above_adjacent_rows(
 
 
 @pytest.mark.frontend
-def test_character_language_fallback_can_be_pinned_by_reselecting_it(
+@pytest.mark.parametrize(("cleanup_warning", "retryable"), [(False, False), (True, True), (True, False)])
+def test_character_language_reselect_pins_a_fallback_or_retries_cleanup(
     mock_page: Page,
     running_server: str,
+    cleanup_warning: bool,
+    retryable: bool,
 ):
     _open_character_card_manager(mock_page, running_server)
 
     state = mock_page.evaluate(
         """
-        async () => {
+        async ({cleanupWarning, retryable}) => {
             const originalFetch = window.fetch.bind(window);
             const saves = [];
+            const alerts = [];
+            window.showAlert = async text => alerts.push(text);
             window.getConversationLanguagePreference = () => '';
             window.getExplicitConversationLanguagePreference = () => '';
             window.clearConversationLanguagePreference = () => {};
@@ -629,8 +634,13 @@ def test_character_language_fallback_can_be_pinned_by_reselecting_it(
                 if (path === '/api/characters/character/Mimi/language-preference') {
                     if ((init.method || 'GET').toUpperCase() === 'PUT') {
                         saves.push(JSON.parse(init.body));
+                        const failed = cleanupWarning && saves.length === 1;
                         return new Response(JSON.stringify({
-                            success: true,
+                            success: !failed,
+                            partial_success: failed,
+                            recovery_backup_cleanup_failed: failed,
+                            recovery_backup_cleanup_pending: failed && retryable,
+                            recent_history_cleared: failed,
                             language: 'ja'
                         }), {
                             status: 200,
@@ -639,7 +649,7 @@ def test_character_language_fallback_can_be_pinned_by_reselecting_it(
                     }
                     return new Response(JSON.stringify({
                         success: true,
-                        language: '',
+                        language: cleanupWarning ? 'en' : '',
                         effective_language: 'ja'
                     }), {
                         status: 200,
@@ -670,7 +680,7 @@ def test_character_language_fallback_can_be_pinned_by_reselecting_it(
             const select = host.querySelector('[data-testid="character-language-preference"]');
             const customSelect = host.querySelector('.language-preference-custom-select');
             for (let attempt = 0; attempt < 50; attempt += 1) {
-                if (!select.disabled && select.dataset.durableLanguagePreference === '') break;
+                if (!select.disabled && select.dataset.durableLanguagePreference !== undefined) break;
                 await new Promise(resolve => setTimeout(resolve, 10));
             }
 
@@ -682,7 +692,7 @@ def test_character_language_fallback_can_be_pinned_by_reselecting_it(
                 disabled: select.disabled
             };
             customSelect.querySelector('.voice-select-header').click();
-            customSelect.querySelector('.voice-select-option.selected').click();
+            customSelect.querySelector('.voice-select-option[data-value="ja"]').click();
             for (let attempt = 0; attempt < 50 && saves.length < 1; attempt += 1) {
                 await new Promise(resolve => setTimeout(resolve, 10));
             }
@@ -690,7 +700,15 @@ def test_character_language_fallback_can_be_pinned_by_reselecting_it(
                 await new Promise(resolve => setTimeout(resolve, 10));
             }
 
-            // Once the same value is durable, selecting it again is a no-op.
+            // A failed scan warns too, but has no selection to retry.
+            if (cleanupWarning) {
+                customSelect.querySelector('.voice-select-header').click();
+                customSelect.querySelector('.voice-select-option.selected').click();
+                for (let attempt = 0; attempt < 50 && select.disabled; attempt += 1) {
+                    await new Promise(resolve => setTimeout(resolve, 10));
+                }
+            }
+            // No further reselect should write after success.
             customSelect.querySelector('.voice-select-header').click();
             customSelect.querySelector('.voice-select-option.selected').click();
             await new Promise(resolve => setTimeout(resolve, 20));
@@ -703,22 +721,28 @@ def test_character_language_fallback_can_be_pinned_by_reselecting_it(
                     saves,
                     disabled: select.disabled
                 },
-                optionValues
+                optionValues, alerts
             };
         }
-        """
+        """,
+        {"cleanupWarning": cleanup_warning, "retryable": retryable},
     )
 
     assert state["optionValues"] == [
         "zh-CN", "zh-TW", "en", "ja", "ko", "ru", "es", "pt"
     ]
+    assert len(state["alerts"]) == int(cleanup_warning)
     assert state["before"] == {
-        "value": "ja", "durable": "", "saves": 0, "disabled": False
+        "value": "en" if cleanup_warning else "ja", "durable": "en" if cleanup_warning else "",
+        "saves": 0, "disabled": False,
     }
+    expected = [{"language": "ja"}]
+    if retryable:
+        expected.append({"language": "ja", "retry_cleanup_only": True})
     assert state["after"] == {
         "value": "ja",
         "durable": "ja",
-        "saves": [{"language": "ja"}],
+        "saves": expected,
         "disabled": False,
     }
 

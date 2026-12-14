@@ -3496,12 +3496,20 @@ def test_select_list_stays_inside_the_area_that_clips_it(page: Page, value: str,
 
 @pytest.mark.frontend
 def test_a_page_menu_floats_out_of_the_panel_that_clips_it_and_leaves_no_trace(page: Page) -> None:
-    """floatMenu: whole in a low window wherever its button stands, gone with the button, its own styles back after."""
+    """floatMenu follows its button without resize errors and restores its styles on close."""
     page.set_viewport_size({"width": 500, "height": 360})
     _install(page)
     seen = page.evaluate(
         """async () => {
-            const frame = () => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)));
+            // Allow one frame for the resize notification and one for the repositioning it schedules.
+            const frame = () => new Promise((done) => {
+                requestAnimationFrame(() => requestAnimationFrame(() => requestAnimationFrame(done)));
+            });
+            const resizeErrors = [];
+            const onError = (event) => {
+                if (event.message?.includes('ResizeObserver loop')) resizeErrors.push(event.message);
+            };
+            window.addEventListener('error', onError);
             document.body.innerHTML = `<div id="panel" style="position:fixed;left:20px;top:20px;width:200px;height:300px;overflow:auto">
                 <div style="height:900px;position:relative"><button id="open" style="position:absolute;top:150px;left:10px;width:160px;height:30px">open</button>
                 <div id="menu" style="position:absolute;right:3px;margin-left:7px;width:90px;overflow:auto;transition:width .3s">${'<p style="margin:0;height:30px">item</p>'.repeat(12)}</div></div></div>`;
@@ -3513,6 +3521,7 @@ def test_a_page_menu_floats_out_of_the_panel_that_clips_it_and_leaves_no_trace(p
             const read = () => { const b = menu.getBoundingClientRect(), a = button.getBoundingClientRect();
                 return { inside: b.top >= 0 && b.bottom <= innerHeight, width: b.width === a.width, clear: b.bottom <= a.top || b.top >= a.bottom }; };
             const places = [read()];
+            button.style.width = '145px'; await frame(); places.push(read());
             for (const top of [100, 40]) { panel.scrollTop = top; await frame(); places.push(read()); }
             panel.scrollTop = 120; await frame();
             button.style.height = '70px'; await frame(); places.push(read());   // the chosen tags wrap onto more lines
@@ -3531,8 +3540,10 @@ def test_a_page_menu_floats_out_of_the_panel_that_clips_it_and_leaves_no_trace(p
             NekoUI.floatMenu(menu, button, { onLost: () => { gone++; } });
             await frame(); panel.remove(); await frame();
             window.dispatchEvent(new Event('resize'));   // nothing is left listening
-            return { places, reached, lost: lost > 0, restored, popover, gone };
+            window.removeEventListener('error', onError);
+            return { places, reached, lost: lost > 0, restored, popover, gone, resizeErrors };
         }"""
     )
     fine = {"inside": True, "width": True, "clear": True}
-    assert seen == {"places": [fine] * 5, "reached": True, "lost": True, "restored": True, "popover": False, "gone": 1}
+    assert seen.pop("resizeErrors") == []
+    assert seen == {"places": [fine] * 6, "reached": True, "lost": True, "restored": True, "popover": False, "gone": 1}

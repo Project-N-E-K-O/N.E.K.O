@@ -21,6 +21,7 @@ from utils.llm_client import (
     messages_to_dict,
 )
 from sqlalchemy import create_engine, text
+from sqlalchemy.exc import OperationalError
 from config import TIME_ORIGINAL_TABLE_NAME, TIME_COMPRESSED_TABLE_NAME
 from memory.stop_names import collect_stop_names, strip_stop_names
 from utils.cloudsave_runtime import MaintenanceModeError, assert_cloudsave_writable
@@ -31,9 +32,11 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from datetime import datetime
 import asyncio
+import errno
 import json
 import os
 import re
+import sqlite3
 import threading
 import unicodedata
 
@@ -69,6 +72,22 @@ FACT_NEAR_DUP_ENQUEUE_TIMEOUT_SECONDS = 5.0
 
 class CharacterEngineAdmissionError(RuntimeError):
     """The character identity is fenced for delete/rename publication."""
+
+
+class TimeIndexUnavailableError(RuntimeError):
+    """The time index could not be opened for this operation."""
+
+
+def is_structural_index_error(exc: Exception) -> bool:
+    """Separate invalid paths, SQL and database files from storage outages."""
+    cause = getattr(exc, "orig", exc)
+    if isinstance(cause, OSError):
+        return cause.errno in {errno.ENOTDIR, errno.EISDIR, errno.ENAMETOOLONG}
+    # SQLite extended result codes keep the primary error in the low byte.
+    code = getattr(cause, "sqlite_errorcode", None)
+    return isinstance(code, int) and (code & 0xFF) in {
+        sqlite3.SQLITE_ERROR, sqlite3.SQLITE_CORRUPT, sqlite3.SQLITE_NOTADB,
+    }
 
 
 @dataclass(frozen=True)
@@ -669,6 +688,8 @@ class TimeIndexedMemory:
         lanlan_name: str,
         db_path: str | None = None,
         readonly: bool = False,
+        *,
+        strict: bool = False,
     ) -> bool:
         """Serialize engine initialization per character.
 
@@ -685,6 +706,7 @@ class TimeIndexedMemory:
                 lanlan_name,
                 db_path=db_path,
                 readonly=readonly,
+                strict=strict,
             )
 
     def _ensure_engine_exists_unlocked(
@@ -692,6 +714,8 @@ class TimeIndexedMemory:
         lanlan_name: str,
         db_path: str | None = None,
         readonly: bool = False,
+        *,
+        strict: bool = False,
     ) -> bool:
         """Ensure the given character's database engine is initialized, meow~"""
         if (
@@ -753,8 +777,10 @@ class TimeIndexedMemory:
                     self._writable_bootstrapped.add(lanlan_name)
                     self._engine_readonly_flags[lanlan_name] = False
                     return True
-                except Exception:
+                except Exception as exc:
                     logger.exception(f"补跑角色数据库可写初始化失败: {lanlan_name}")
+                    if strict and is_structural_index_error(exc):
+                        raise
                     return False
 
         engine = None
@@ -785,7 +811,7 @@ class TimeIndexedMemory:
             self.engines[lanlan_name] = engine
             self._engine_readonly_flags[lanlan_name] = readonly
             return True
-        except Exception:
+        except Exception as exc:
             try:
                 if engine is not None:
                     engine.dispose()
@@ -819,6 +845,8 @@ class TimeIndexedMemory:
                             cleanup_exc,
                         )
             logger.exception(f"初始化角色数据库引擎失败: {lanlan_name}")
+            if strict and is_structural_index_error(exc):
+                raise
             return False
 
     async def _aensure_engine_exists(self, lanlan_name: str, db_path: str | None = None) -> bool:
@@ -960,16 +988,28 @@ class TimeIndexedMemory:
 
     def _check_and_migrate_schema(self, engine, lanlan_name: str) -> None:
         """Backfill timestamp columns and their read indexes table by table."""
+        def has_timestamp(conn, table):
+            rows = conn.execute(text(f"PRAGMA table_info({table})")).fetchall()
+            return any(row[1].lower() == "timestamp" for row in rows)
+
         migration_errors = []
         for table_name in [TIME_ORIGINAL_TABLE_NAME, TIME_COMPRESSED_TABLE_NAME]:
             table = self._validate_table_name(table_name)
             try:
                 with engine.connect() as conn:
-                    result = conn.execute(text(f"PRAGMA table_info({table})"))
-                    columns = [row[1] for row in result.fetchall()]
-                    if 'timestamp' not in columns:
-                        conn.execute(text(f"ALTER TABLE {table} ADD COLUMN timestamp DATETIME"))
-                        logger.info(f"[TimeIndexedMemory] 已为 {lanlan_name} 的表 {table} 补齐 timestamp 列")
+                    if not has_timestamp(conn, table):
+                        try:
+                            conn.execute(text(f"ALTER TABLE {table} ADD COLUMN timestamp DATETIME"))
+                        except OperationalError as exc:
+                            # Another process may have added the column since our probe.
+                            # Keep unrelated SQL errors on the bounded repair path.
+                            if (
+                                getattr(exc.orig, "sqlite_errorcode", None) != sqlite3.SQLITE_ERROR
+                                or not has_timestamp(conn, table)
+                            ):
+                                raise
+                        else:
+                            logger.info(f"[TimeIndexedMemory] 已为 {lanlan_name} 的表 {table} 补齐 timestamp 列")
                     # SQLite secondary indexes carry rowid as their implicit
                     # tie-breaker, matching ORDER BY timestamp, rowid in the
                     # paginated reader without requiring a redundant column.
@@ -981,22 +1021,30 @@ class TimeIndexedMemory:
                     conn.commit()
             except Exception as exc:
                 logger.exception(f"[TimeIndexedMemory] 迁移 {lanlan_name} 表 {table} 失败")
-                migration_errors.append(f"{table}: {exc}")
+                migration_errors.append((table, exc))
         if migration_errors:
-            raise RuntimeError(
-                f"[TimeIndexedMemory] 角色 {lanlan_name} schema 迁移失败: {'; '.join(migration_errors)}"
-            )
+            details = "; ".join(f"{table}: {error}" for table, error in migration_errors)
+            summary = f"[TimeIndexedMemory] 角色 {lanlan_name} schema 迁移失败: {details}"
+            # Attempt both tables, but keep the original SQLite code for the
+            # repair budget even if the other table had a transient failure.
+            for _, error in migration_errors:
+                if is_structural_index_error(error):
+                    error.add_note(summary)
+                    raise error
+            raise RuntimeError(summary)
 
-    def store_conversation(self, event_id, messages, lanlan_name, timestamp=None):
+    def store_conversation(self, event_id, messages, lanlan_name, timestamp=None, *, strict=False) -> bool:
         with self._get_engine_lock(lanlan_name):
             self._assert_timeindex_writable(lanlan_name)
-            # Ensure the database engine and path exist.
-            if not self._ensure_engine_exists(lanlan_name):
+            # Keep structural failures visible to the repair budget on writes as well as probes.
+            if not self._ensure_engine_exists(lanlan_name, strict=strict):
+                if strict:
+                    raise TimeIndexUnavailableError(f"time index of {lanlan_name!r} unavailable")
                 logger.error(f"严重错误：无法为角色 {lanlan_name} 创建任何数据库连接")
-                return
+                return False
 
             if not messages:
-                return
+                return True
 
             if timestamp is None:
                 timestamp = datetime.now()
@@ -1020,23 +1068,20 @@ class TimeIndexedMemory:
                     rows,
                 )
                 conn.commit()
+            return True
 
-    async def astore_conversation(self, event_id, messages, lanlan_name, timestamp=None):
-        await asyncio.to_thread(
+    async def astore_conversation(self, event_id, messages, lanlan_name, timestamp=None) -> bool:
+        return await asyncio.to_thread(
             self.store_conversation, event_id, messages, lanlan_name, timestamp
         )
 
     def store_conversation_strict(self, event_id, messages, lanlan_name, timestamp=None) -> None:
         """:meth:`store_conversation` that raises instead of logging when nothing can be stored.
 
-        Keyed ``/cache`` writes only: the lenient version returns normally when
-        no engine can be built, and the keyed write would then mark a key done
-        whose row never reached the database.
+        Keyed writes and settlement acknowledgements require a committed row.
+        Check the engine once, under the same lock as the insert.
         """
-        self._assert_timeindex_writable(lanlan_name)
-        if not self._ensure_engine_exists(lanlan_name):
-            raise RuntimeError(f"time index of {lanlan_name!r} unavailable")
-        self.store_conversation(event_id, messages, lanlan_name, timestamp)
+        self.store_conversation(event_id, messages, lanlan_name, timestamp, strict=True)
 
     async def astore_conversation_strict(self, event_id, messages, lanlan_name, timestamp=None) -> None:
         await asyncio.to_thread(
@@ -1051,8 +1096,10 @@ class TimeIndexedMemory:
         before answering True: timeframe readers filter on the timestamp, so
         such a row would otherwise count as stored while no reader sees it.
         """
-        if not self._ensure_engine_exists(lanlan_name):
-            raise RuntimeError(f"time index of {lanlan_name!r} unavailable")
+        # A repair probes for an ambiguous commit first. Preserve permanent
+        # errors here so the outbox can account for failed attempts.
+        if not self._ensure_engine_exists(lanlan_name, strict=True):
+            raise TimeIndexUnavailableError(f"time index of {lanlan_name!r} unavailable")
         original_table = self._validate_table_name(TIME_ORIGINAL_TABLE_NAME)
         with self.engines[lanlan_name].connect() as conn:
             row = conn.execute(

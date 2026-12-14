@@ -14,7 +14,7 @@ token bootstrap uses, so a page of another site cannot read the user's
 rules or settings through this server. With the backend deployed away from
 the user, task-agent mutations and ``nekopower-enable:`` stay blocked (501),
 as the agent there acts on the server's machine; ``self-settings:`` card
-answers and ``/console/self-settings/changes/{change_id}/rollback`` are
+answers, setting rollbacks and scoped backup cleanup retries are
 intentionally exempted and forwarded to ``main_server`` (matching
 ``self_settings_router`` and ``agent_router``), still requiring
 ``require_plugin_mutation_access``.
@@ -318,6 +318,13 @@ async def _forward_main(request: Request, main_path: str) -> JSONResponse:
 async def list_self_settings_changes(request: Request) -> JSONResponse:
     """Read the self-settings change ledger directly from main_server."""
     return await _forward_main(request, "/api/self-settings/changes")
+
+
+@router.post("/self-settings/changes/{change_id}/retry-backup-cleanup", dependencies=[Depends(require_plugin_mutation_access)])
+async def retry_self_settings_backup_cleanup(request: Request, change_id: str) -> JSONResponse:
+    """Retry only the recovery backups selected by the original change on main_server."""
+    encoded_id = _safe_segment(change_id)
+    return await _forward_main(request, f"/api/self-settings/changes/{encoded_id}/retry-backup-cleanup")
 
 
 @router.post("/self-settings/changes/{change_id}/rollback", dependencies=[Depends(require_plugin_mutation_access)])

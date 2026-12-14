@@ -726,6 +726,37 @@ def test_recheck_manual_sync_methods_survive_non_dict_dirty_rows(tmp_path):
     assert ok_row2["signal_processed"] is True
 
 
+@pytest.mark.parametrize("flag", ["absorbed", "signal_processed", "synthesis_carried"])
+@pytest.mark.parametrize("bad_id", [["f_ok"], {"id": "f_ok"}], ids=["list", "dict"])
+@pytest.mark.parametrize("include_bad_targets", [False, True], ids=["disk", "disk-and-batch"])
+def test_fact_markers_skip_unreadable_ids_and_persist_valid_rows(
+    tmp_path, flag, bad_id, include_bad_targets,
+):
+    store, _cm = _make_fact_store(tmp_path)
+    untouched = [
+        {"id": bad_id, "text": "unhashable ID"},
+        {"id": "", "text": "blank ID"},
+        {"text": "missing ID"},
+        {"id": "0", "text": "not the numeric ID"},
+    ]
+    targets = [{"id": "f_ok", flag: False}, {"id": 0, flag: False}]
+    path = _write_facts_json(tmp_path, "小天", untouched + targets)
+    ids = ["f_ok", 0]
+    if include_bad_targets:
+        # A batch built from the same file can contain those malformed IDs too.
+        ids.extend([bad_id, "", None])
+
+    if flag == "synthesis_carried":
+        store.mark_synthesis_leftover("小天", ids, "ref_batch_a")
+        expected = "ref_batch_a"
+    else:
+        getattr(store, f"mark_{flag}")("小天", ids)
+        expected = True
+
+    with open(path, encoding="utf-8") as fh:
+        assert json.load(fh) == untouched + [{**row, flag: expected} for row in targets]
+
+
 @pytest.mark.asyncio
 async def test_arecheck_one_legacy_fact_survives_non_dict_dirty_rows(tmp_path, monkeypatch):
     from config import MEMORY_SCHEMA_VERSION_CURRENT
