@@ -10,7 +10,10 @@ simulated by the ``case_insensitive_faces_dir`` fixture: under the card-face
 directory, a path that does not exist exactly is redirected to its existing
 case variant for ``os.stat`` / ``os.lstat``, ``open`` and the source of
 ``os.rename`` / ``os.replace``, which is what NTFS does for lookups,
-overwrites, reads and renames. Tests without the fixture run
+overwrites, reads and renames (an ``os.replace`` onto a differently-cased
+existing entry ends up under the new name). These behaviours, and the
+helper's resolve / normalize / case-only rename results, were also checked
+once on a real Windows 11 NTFS volume. Tests without the fixture run
 on the real (case-sensitive) filesystem.
 """
 from __future__ import annotations
@@ -243,12 +246,12 @@ def case_insensitive_faces_dir(stage, monkeypatch):
         return real_rename(variant(src), dst, *args, **kwargs)
 
     def fake_replace(src, dst, *args, **kwargs):
-        src = variant(src)
+        # Verified on Windows 11 NTFS: replacing a differently-cased existing
+        # entry leaves the entry under the new name, so only drop that entry.
         existing = variant(dst)
-        if os.fspath(existing) != os.fspath(dst) and os.fspath(existing) != os.fspath(src):
-            # Overwriting a differently-cased entry: NTFS keeps the old name.
-            dst = existing
-        return real_replace(src, dst, *args, **kwargs)
+        if os.fspath(existing) != os.fspath(dst) and os.fspath(existing) != os.fspath(variant(src)):
+            os.unlink(existing)
+        return real_replace(variant(src), dst, *args, **kwargs)
 
     monkeypatch.setattr(os, "stat", fake_stat)
     monkeypatch.setattr(os, "lstat", fake_lstat)
