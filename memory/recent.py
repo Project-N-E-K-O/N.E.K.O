@@ -2211,9 +2211,11 @@ class CompressedRecentHistoryManager:
                 # Split-server pending rows may also require the cutoff. Both
                 # reads precede admission, so the connector still owns this batch.
                 pending = recent_file.get_recent_pending_unlocked(file_path)
-            except OSError as exc:
+            except (OSError, ValueError) as exc:
+                # Malformed JSON, text or cutoff values cannot establish
+                # persona ownership either. Retry only before admission.
                 raise RecentHistoryContextUnavailableError(
-                    exc.errno, "Recent history context unavailable",
+                    exc.errno if isinstance(exc, OSError) else None, "Recent history context unavailable",
                 ) from exc
             if recent_context:
                 for message in new_messages:

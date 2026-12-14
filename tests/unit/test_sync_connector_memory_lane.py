@@ -289,6 +289,43 @@ async def test_recent_lock_refusal_replays_once_after_recovery(tmp_path, monkeyp
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("damaged", [b"{", b"\xff", b'"invalid-context"'])
+async def test_malformed_persona_cutoff_retries_cache_after_repair(tmp_path, monkeypatch, connector, damaged):
+    from app.memory_server import runtime
+    from main_logic import cross_server
+    from tests.unit.test_settle_summary_preemption import _read_recent
+    from utils import recent_file
+    from utils.cloudsave_runtime import fence
+
+    monkeypatch.setattr(fence, "get_root_mode", lambda _: fence.ROOT_MODE_NORMAL)
+    replies = []
+
+    async def capture(response):
+        await response.aread()
+        replies.append(response.json())
+
+    async with _memory_routes(tmp_path, monkeypatch, response=[capture]) as manager:
+        original = _read_recent(manager, "Lan")
+        marker = tmp_path / ".recent.json.persona-context.json"
+        cutoff = recent_file.next_recent_context()
+        marker.write_bytes(damaged)
+        queue, _ = connector(cross_server._post_memory_server)
+        for item in _turn("question", "answer"):
+            queue.put_nowait(item)
+        assert not await _flush_memory(queue)
+        assert [reply.get("error_code") for reply in replies] == ["recent_context_unavailable"] * 2
+        assert marker.read_bytes() == damaged
+        assert _read_recent(manager, "Lan") == original
+        runtime.time_manager.astore_conversation.assert_not_awaited()
+
+        marker.write_text(json.dumps(cutoff), encoding="utf-8")
+        assert await _flush_memory(queue)
+        assert await _flush_memory(queue)
+        assert len(_read_recent(manager, "Lan")) == len(original) + 2
+        runtime.time_manager.astore_conversation.assert_awaited_once()
+
+
+@pytest.mark.asyncio
 async def test_context_retry_checks_pending_and_respects_a_new_persona(tmp_path, monkeypatch, connector):
     """A failed second cutoff read must neither claim the batch nor bypass a later reset."""
     from app.memory_server import runtime
