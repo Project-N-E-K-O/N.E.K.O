@@ -199,22 +199,27 @@ def _mutate_host_state(fn: Any) -> Any:
         ) from exc
 
 
+def _load_host_snapshot() -> dict[str, Any]:
+    """Read the strict host snapshot under the caller's preference lock."""
+    store = _store()
+    try:
+        store.refresh_if_changed()
+        return store.snapshot()
+    except Exception as exc:
+        logger.error(
+            "Failed to load plugin runtime overrides from {}: {}",
+            HOST_STATE_FILENAME,
+            exc,
+        )
+        raise RuntimeOverrideReadError(
+            f"Failed to load plugin runtime overrides from {HOST_STATE_FILENAME}"
+        ) from exc
+
+
 def load_runtime_overrides() -> dict[str, RuntimeOverride]:
     """Return a fresh snapshot of the persisted overrides."""
     with _cache_lock:
-        store = _store()
-        try:
-            store.refresh_if_changed()
-            snap = store.snapshot()
-        except Exception as exc:
-            logger.error(
-                "Failed to load plugin runtime overrides from {}: {}",
-                HOST_STATE_FILENAME,
-                exc,
-            )
-            raise RuntimeOverrideReadError(
-                f"Failed to load plugin runtime overrides from {HOST_STATE_FILENAME}"
-            ) from exc
+        snap = _load_host_snapshot()
         result: dict[str, RuntimeOverride] = {}
         for plugin_id in snap.get("plugins") or {}:
             if isinstance(plugin_id, str):
@@ -318,31 +323,31 @@ def separate_conflicting_preferences(
     Return whether an unassigned legacy preference remains for discovery
     to check against the effective copies.
     """
-    if plugin_id not in load_runtime_overrides():
-        return False
-    # A canonical install with a differently named sibling commonly keeps
-    # the bare ID. Avoid taking a write lock on every such discovery.
-    owner = _store().get_runtime_record(plugin_id).get("preference_source", registered_source)
-    if not isinstance(owner, str):
-        return True
-    if owner not in sources:
-        return False
     with _cache_lock:
-        def _apply(draft: dict[str, Any]) -> None:
+        snap = _load_host_snapshot()
+        if _extract_single_override(snap, plugin_id) is None:
+            return False
+        owner = snap["plugins"][plugin_id]["runtime"].get("preference_source", registered_source)
+        if not isinstance(owner, str) or owner not in sources:
+            # Only discovery knows if a canonical copy still uses the bare
+            # ID. An owner outside this group may also have been removed.
+            return True
+
+        def _apply(draft: dict[str, Any]) -> bool:
             if _extract_single_override(draft, plugin_id) is None:
-                return
+                return False
             plugins = draft["plugins"]
             runtime = plugins[plugin_id]["runtime"]
             if runtime.get("preference_source", registered_source) != owner:
-                return
+                return True
             target = plugins.setdefault(owner, make_default_plugin_entry())["runtime"]
             for field in ("enabled", "auto_start"):
                 if target.get(field) is None:
                     target[field] = runtime.get(field)
             clear_plugin_override_in_draft(draft, plugin_id)
+            return False
 
-        _mutate_host_state(_apply)
-    return False
+        return _mutate_host_state(_apply)
 
 
 def set_runtime_override(

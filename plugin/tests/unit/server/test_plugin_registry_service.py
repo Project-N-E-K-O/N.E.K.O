@@ -913,7 +913,7 @@ async def test_unwritable_conflict_keeps_old_preferences_and_refreshes_other_plu
 
     with monkeypatch.context() as blocked:
         if failure == "read":
-            blocked.setattr(runtime_overrides, "load_runtime_overrides", unreadable)
+            blocked.setattr(runtime_overrides, "_load_host_snapshot", unreadable)
         else:
             blocked.setattr(runtime_overrides, "_mutate_host_state", unwritable)
         result = await registry.refresh_registry()
@@ -1006,8 +1006,17 @@ def test_conflicting_recheck_does_not_borrow_the_canonical_switches(tmp_path):
     ) == (False, False)
 
 
+def test_conflicting_owner_uses_the_same_snapshot_as_the_toggles(monkeypatch, tmp_path):
+    owner = runtime_overrides.runtime_override_key("demo", tmp_path / "demo/plugin.toml", conflicting=True)
+    runtime_overrides.set_runtime_override("demo", False, preference_source=owner)
+    store = runtime_overrides._store()
+    monkeypatch.setattr(store, "get_runtime_record", lambda _pid: pytest.fail("split owner read"))
+    assert not runtime_overrides.separate_conflicting_preferences("demo", {owner}, registered_source=None)
+    assert runtime_overrides.load_runtime_overrides() == {owner: False}
+
+
 @pytest.mark.asyncio
-@pytest.mark.parametrize("layout", ["two-roots", "two-renamed", "canonical-and-copy"])
+@pytest.mark.parametrize("layout", ["two-roots", "two-renamed", "canonical-and-copy", "removed-owner"])
 async def test_cold_conflict_warns_only_for_unused_legacy_preferences(monkeypatch, tmp_path, caplog, layout):
     first, second = tmp_path / "first", tmp_path / "second"
     for root in (first, second):
@@ -1017,7 +1026,12 @@ async def test_cold_conflict_warns_only_for_unused_legacy_preferences(monkeypatc
     monkeypatch.setattr(module, "PLUGIN_CONFIG_ROOTS", (first / "plugins", second / "plugins"))
     monkeypatch.setattr(module.state, "plugins", {})
     monkeypatch.setattr(module.state, "_snapshot_cache", {})
-    runtime_overrides.set_runtime_auto_start_override("demo", True)
+    owner = None
+    if layout == "removed-owner":
+        owner = runtime_overrides.runtime_override_key(
+            "demo", tmp_path / "deleted" / "demo" / "plugin.toml", conflicting=True,
+        )
+    runtime_overrides.set_runtime_auto_start_override("demo", True, preference_source=owner)
     runtime_overrides.reset_cache_for_testing()
 
     caplog.clear()
