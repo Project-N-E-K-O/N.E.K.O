@@ -39,6 +39,18 @@ def _service(monkeypatch, tmp_path, *, ready=False):
     return service
 
 
+def _loaded_service(monkeypatch, tmp_path):
+    tokenizers = pytest.importorskip("tokenizers")
+    service = _service(monkeypatch, tmp_path, ready=True)
+    native = tokenizers.Tokenizer(tokenizers.models.WordLevel({"[UNK]": 0, "x": 1}, unk_token="[UNK]"))
+    native.pre_tokenizer = tokenizers.pre_tokenizers.Whitespace()
+    native.save(service._tokenizer_file_path())
+    native.enable_truncation(max_length=embeddings.DEFAULT_VECTORS_MAX_LENGTH)
+    native.no_padding()
+    service._tokenizer = native
+    return service
+
+
 def test_token_fitted_chunks_cover_the_tail_without_slicing_final_inputs():
     content = "".join(chr(0x4E00 + index) for index in range(2500))
     entry = KnowledgeEntry(title="A long title", summary="summary", content=content)
@@ -158,6 +170,57 @@ def test_counting_tokenizer_is_not_cached_if_resource_changes_during_load(tmp_pa
     spec_module._tokenizers.clear()
     assert _SharedEmbedder(service).count_tokens(["private text"]) is None
     assert not spec_module._tokenizers
+
+
+def test_cold_resource_reads_and_tokenizer_checks_leave_cache_unlocked(tmp_path, monkeypatch):
+    service = _loaded_service(monkeypatch, tmp_path)
+    import tokenizers
+
+    shared = _SharedEmbedder(service)
+    native = service._tokenizer
+    path = Path(service._tokenizer_file_path())
+    open_file, parse = Path.open, tokenizers.Tokenizer.from_str
+    events = []
+
+    def observed_open(source, *args, **kwargs):
+        if source == path:
+            events.append(("read", spec_module._cache_lock.locked()))
+        return open_file(source, *args, **kwargs)
+
+    def observed_parse(text):
+        events.append(("parse", spec_module._cache_lock.locked()))
+        return parse(text)
+
+    class ObservedNative:
+        def to_str(self):
+            events.append(("compare", spec_module._cache_lock.locked()))
+            return native.to_str()
+
+    service._tokenizer = ObservedNative()
+    monkeypatch.setattr(Path, "open", observed_open)
+    monkeypatch.setattr(tokenizers, "Tokenizer", SimpleNamespace(from_str=observed_parse))
+    assert shared.spec()
+    assert events == [("read", False), ("parse", False), ("compare", False)]
+    events.clear()
+    assert shared.count_tokens(["x"]) == [3]
+    assert events == [("read", False), ("parse", False)]
+    events.clear()
+    assert shared.count_tokens(["x"]) == [3]
+    assert not events
+
+
+def test_swap_during_native_comparison_cannot_certify_a_stale_spec(tmp_path, monkeypatch):
+    service = _loaded_service(monkeypatch, tmp_path)
+    native = service._tokenizer
+
+    class ReplacingNative:
+        def to_str(self):
+            Path(service._tokenizer_file_path()).write_bytes(b"replacement")
+            return native.to_str()
+
+    service._tokenizer = ReplacingNative()
+    assert _SharedEmbedder(service).spec() is None
+    assert service.is_available()
 
 
 class _FakeService:
