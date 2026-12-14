@@ -77,6 +77,9 @@
             : null;
         I.dragState = {
             sameWindowView: sameWindowView,
+            // 同窗：过了点击阈值以后交给桌面端读光标挪视图（hostDrag），视图换到别的屏也跟得上。
+            hostDrag: false,
+            touch: opts.touch === true,
             startScreenX: sameWindowView ? opts.screenX : null,
             startScreenY: sameWindowView ? opts.screenY : null,
             pointerOffsetX: clientX - rect.left,
@@ -117,6 +120,22 @@
             }
             if (!I.dragState.moved) return;
             var api = typeof I.getSameWindowChatApi === 'function' ? I.getSameWindowChatApi() : null;
+            // 桌面端在挪视图：这里只甩线头（触屏时把触点报过去，桌面端读不到触点）。
+            if (I.dragState.hostDrag) {
+                if (I.dragState.touch && api && typeof api.moveHostDrag === 'function') {
+                    api.moveHostDrag({ clientX: clientX, clientY: clientY });
+                }
+                dispatchMinimizedYarnDragPhase('move', I.dragState, I.getShell());
+                return;
+            }
+            // 拖过屏时视图要换到那块屏的宿主窗，换窗以后这一页不一定还收得到 mousemove，
+            // 所以交给桌面端读光标挪；它不支持时（旧桌面端）退回本页按屏幕坐标挪视图。
+            if (api && typeof api.beginHostDrag === 'function'
+                && api.beginHostDrag({ clientX: clientX, clientY: clientY, touch: I.dragState.touch })) {
+                I.dragState.hostDrag = true;
+                dispatchMinimizedYarnDragPhase('move', I.dragState, I.getShell());
+                return;
+            }
             if (api) {
                 api.setBounds({
                     x: Math.round(sameWindowView.x + sdx),
@@ -156,6 +175,11 @@
         var wasMoved = I.dragState.moved;
         var wasCompactSurface = !!I.dragState.compactSurface;
         var completedDragState = I.dragState;
+        if (completedDragState.hostDrag) {
+            // 停掉桌面端挪视图（松手是桌面端先发现的话这里什么都不做），视图位置随之同步回来。
+            var hostDragApi = typeof I.getSameWindowChatApi === 'function' ? I.getSameWindowChatApi() : null;
+            if (hostDragApi && typeof hostDragApi.endHostDrag === 'function') hostDragApi.endHostDrag();
+        }
 
         var shell = I.getShell();
         if (shell) {
@@ -230,7 +254,8 @@
             if (!event.touches || event.touches.length === 0) return;
             startDrag(event.touches[0].clientX, event.touches[0].clientY, {
                 screenX: event.touches[0].screenX,
-                screenY: event.touches[0].screenY
+                screenY: event.touches[0].screenY,
+                touch: true
             });
         }, { passive: true });
 
@@ -277,6 +302,24 @@
                 width: Number(detail.bounds.width) || view.width,
                 height: Number(detail.bounds.height) || view.height
             };
+        });
+
+        // 同窗：桌面端挪视图途中，换到别的屏以后本页可能收不到 mousemove；视图每挪一次桌面端都会
+        // 同步几何，这里照样甩线头。松手由桌面端读主键发现，通知过来按一次 mouseup 收尾。
+        window.addEventListener('neko:same-window-chat-geometry', function () {
+            if (!I.dragState || !I.dragState.hostDrag) return;
+            dispatchMinimizedYarnDragPhase('move', I.dragState, I.getShell());
+        });
+        window.addEventListener('neko:same-window-chat-host-drag-release', function () {
+            if (!I.dragState || !I.dragState.hostDrag) return;
+            var shell = I.getShell();
+            var rect = shell ? shell.getBoundingClientRect() : null;
+            I.stopDrag({
+                type: 'mouseup',
+                button: 0,
+                clientX: rect ? rect.left + rect.width / 2 : 0,
+                clientY: rect ? rect.top + rect.height / 2 : 0
+            });
         });
 
         document.addEventListener('touchmove', function (event) {
