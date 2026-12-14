@@ -506,39 +506,74 @@ def _append_entries_from_preview(
         entries.append(entry_dict)
 
 
-_COMBINATOR_SCHEMA_KEYS = (
-    "$ref",
-    "allOf",
-    "anyOf",
-    "oneOf",
-    "not",
-    "if",
-    "then",
-    "else",
-    "dependentRequired",
-    "dependencies",
-)
+_BENIGN_EMPTY_OBJECT_ROOT_KEYS = frozenset({
+    "type",
+    "properties",
+    "required",
+    "additionalProperties",
+    "title",
+    "description",
+    "$schema",
+    "$id",
+    "$comment",
+    "$defs",
+    "definitions",
+    "default",
+    "examples",
+    "minProperties",
+    "maxProperties",
+    "propertyNames",
+    "patternProperties",
+    "unevaluatedProperties",
+})
 
 
 def _entry_has_required_params(input_schema: object) -> bool:
     """Return True when invoking an entry with empty args cannot be proven safe.
 
-    Placeholder schemas (``additionalProperties: true`` without ``properties``)
-    and root-level combinator/reference constraints (``allOf``, ``anyOf``,
-    ``oneOf``, ``not``, ``$ref``, ``minProperties > 0``, etc.) fail closed as
-    requiring parameters so unscanned or constrained entries are not offered as
-    one-click toolbar actions.
+    Uses a root-key allowlist so placeholder schemas (``additionalProperties: true``
+    without ``properties``), value-restricting root constraints (``enum``, ``const``,
+    non-object ``type``), and combinator/reference constraints (``allOf``, ``anyOf``,
+    ``oneOf``, ``not``, ``$ref``, ``minProperties > 0``, etc.) all fail closed as
+    requiring parameters while ordinary empty/optional ``properties`` schemas stay
+    eligible for one-click toolbar execution.
     """
     if not isinstance(input_schema, Mapping) or not input_schema:
         return False
+    if "type" in input_schema:
+        schema_type = input_schema.get("type")
+        if isinstance(schema_type, str):
+            if schema_type != "object":
+                return True
+        elif isinstance(schema_type, list):
+            if "object" not in schema_type:
+                return True
+        else:
+            return True
+    if "const" in input_schema:
+        const_val = input_schema.get("const")
+        if not isinstance(const_val, Mapping) or len(const_val) != 0:
+            return True
+    if "enum" in input_schema:
+        enum_values = input_schema.get("enum")
+        if not isinstance(enum_values, list) or not any(
+            isinstance(item, Mapping) and len(item) == 0 for item in enum_values
+        ):
+            return True
     required = input_schema.get("required")
-    if isinstance(required, list) and any(isinstance(item, str) for item in required):
-        return True
+    if required is not None:
+        if not isinstance(required, list) or any(isinstance(item, str) for item in required):
+            return True
     min_props = input_schema.get("minProperties")
-    if not isinstance(min_props, bool) and isinstance(min_props, (int, float)) and min_props > 0:
-        return True
-    for key in _COMBINATOR_SCHEMA_KEYS:
-        if key in input_schema and input_schema.get(key):
+    if min_props is not None:
+        if isinstance(min_props, bool) or not isinstance(min_props, (int, float)) or not (min_props <= 0):
+            return True
+    max_props = input_schema.get("maxProperties")
+    if max_props is not None:
+        if isinstance(max_props, bool) or not isinstance(max_props, (int, float)) or not (max_props >= 0):
+            return True
+    for key in input_schema:
+        if key not in _BENIGN_EMPTY_OBJECT_ROOT_KEYS and key not in {"const", "enum"}:
             return True
     properties = input_schema.get("properties")
     if not isinstance(properties, Mapping) and input_schema.get("additionalProperties") is True:

@@ -270,12 +270,18 @@ def test_real_builtin_lifekit_packaged_metadata_yields_six_zero_arg_quick_action
         # Whitespace-only required property names (e.g. Field(alias=" ")) still require arguments
         ({"type": "object", "properties": {" ": {"type": "string"}}, "required": [" "]}, True),
         ({"type": "object", "properties": {"": {"type": "string"}}, "required": [""]}, True),
-        # Root-level combinator / object constraints fail closed unless proven zero-arg
+        # Root-level combinator / value / object constraints fail closed unless {} is proven valid
         ({"type": "object", "properties": {}, "allOf": [{"required": ["city"]}]}, True),
         ({"type": "object", "properties": {}, "anyOf": [{"required": ["a"]}, {"required": ["b"]}]}, True),
         ({"type": "object", "properties": {}, "oneOf": [{"required": ["a"]}]}, True),
         ({"type": "object", "properties": {}, "$ref": "#/$defs/Payload"}, True),
         ({"type": "object", "properties": {}, "minProperties": 1}, True),
+        ({"type": "object", "properties": {"city": {"type": "string"}}, "enum": [{"city": "Paris"}]}, True),
+        ({"type": "object", "properties": {"city": {"type": "string"}}, "const": {"city": "Paris"}}, True),
+        ({"type": "object", "properties": {}, "const": None}, True),
+        ({"type": "object", "properties": {}, "enum": [{}, {"city": "Paris"}]}, False),
+        ({"type": "object", "properties": {}, "const": {}}, False),
+        ({"type": "array"}, True),
         # PLACEHOLDER_INPUT_SCHEMA from unscanned entries must fail closed
         ({"type": "object", "additionalProperties": True}, True),
     ],
