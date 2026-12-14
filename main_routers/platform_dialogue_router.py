@@ -29,6 +29,7 @@ class OwnerTextBody(BaseModel):
     memory_text: str | None = Field(default=None, max_length=settings.PLATFORM_CORE_MAX_TEXT_CHARS)
     recover_only: bool = False
     collect_only: bool = False
+    lease_token: str = Field(min_length=1, max_length=128)
 
 
 
@@ -41,7 +42,8 @@ async def _authorize(body):
         response = await get_internal_http_client().post(
             f"http://127.0.0.1:{TOOL_SERVER_PORT}{path}",
             json={"character": body.character, "platform": body.platform,
-                  "sender_id": body.sender_id, "chat_id": body.chat_id},
+                  "sender_id": body.sender_id, "chat_id": body.chat_id,
+                  "lease_token": body.lease_token, "request_id": body.request_id},
             headers={INTERNAL_SERVICE_HEADER: proof}, timeout=5.0,
         )
         response.raise_for_status()

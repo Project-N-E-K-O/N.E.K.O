@@ -2132,6 +2132,8 @@ class TurnMixin:
         # Recheck ownership after every await; takeover owners perform full cleanup.
         owns_shared_output = may_clear_shared_output()
         tts_interrupt = None
+        from main_logic.platform_turn import current_platform_turn
+        platform_turn = current_platform_turn(self)
         if owns_shared_output:
             if self._current_ai_turn_text:
                 # That text already reached cross_server, whose assistant turn
@@ -2139,8 +2141,6 @@ class TurnMixin:
                 # taken over now, the close must still send one.
                 self._discarded_turn_open = True
             self._reset_ai_turn_buffer()
-            from main_logic.platform_turn import current_platform_turn
-            platform_turn = current_platform_turn(self)
             if platform_turn is not None:
                 platform_turn.output.discard(active_request_id)
             if self.sync_message_queue:
@@ -2156,7 +2156,7 @@ class TurnMixin:
         # A request-bound discard is only relevant while that request still owns
         # the shared response. Emitting a stale A notification after B becomes
         # active would make the frontend clear B's bubble, buffers, and audio.
-        if owns_shared_output and may_clear_shared_output() and \
+        if owns_shared_output and platform_turn is None and may_clear_shared_output() and \
                 self.websocket and hasattr(self.websocket, 'client_state') and \
                 self.websocket.client_state == self.websocket.client_state.CONNECTED:
             try:
@@ -2305,7 +2305,7 @@ class TurnMixin:
                         publish_if=may_clear_shared_output,
                     ),
                 ]
-                if self.use_tts:
+                if self.use_tts and platform_turn is None:
                     # Feed TTS in character voice. Done signals also require
                     # expected_speech_id checks, or stale recovery endings terminate
                     # new TTS rounds, cutting first sentences or muting entire turns.

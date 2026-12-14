@@ -178,7 +178,7 @@ _CLAIM_COLUMNS_SQL = (
     "m.external_message_id, m.direction, m.sender_id, m.sender_name, m.text, m.content_json, m.trust_tier, "
     "m.is_owner, m.mentioned, m.chat_type, m.lanlan_name, m.prefilter_passed, m.attempts, "
     "m.interruptions, m.turn_approved_by, m.prefilter_approved_by, m.lease_token, "
-    "m.prompt_taken_session, m.execution_backend, m.media_batch_json "
+    "m.prompt_taken_session, m.execution_backend, m.media_batch_json, m.core_request_json "
     "FROM channel_messages m "
 )
 # The rows a channel runner can claim now (channel, now).
@@ -391,6 +391,7 @@ CREATE TABLE IF NOT EXISTS channel_messages (
     prompt_taken_session TEXT NOT NULL DEFAULT '',
     execution_backend TEXT NOT NULL DEFAULT '',
     media_batch_json TEXT NOT NULL DEFAULT '{}',
+    core_request_json TEXT NOT NULL DEFAULT '{}',
     UNIQUE (plugin_id, platform, external_chat_id, external_message_id)
 );
 CREATE INDEX IF NOT EXISTS channel_messages_by_slug ON channel_messages (channel_slug, created_at DESC, id DESC);
@@ -2405,6 +2406,10 @@ class ExternalChannelAdapter:
                 if prow is not None:
                     if str(prow["chat_type"]) != "dm" or int(prow["authorized"]) != 1:
                         return 0, False, "channel_disabled"
+                elif not owner_loaded and clean_plugin == f"@host:{platform}":
+                    # The default-character await can outlive the first trust
+                    # verdict. No explicit policy means an outage must be retried.
+                    return 0, False, "trust_store_unavailable"
                 elif not is_owner:
                     conn.execute(
                         "INSERT INTO channel_inbound_rejections "
@@ -2830,6 +2835,7 @@ class ExternalChannelAdapter:
                     "prompt_taken_session": str(r["prompt_taken_session"] or ""),
                     "execution_backend": str(r["execution_backend"] or ""),
                     "media_batch": json.loads(r["media_batch_json"] or "{}"),
+                    "core_request": json.loads(r["core_request_json"] or "{}"),
                 }
             )
         return items
@@ -4111,9 +4117,9 @@ class ExternalChannelAdapter:
         except Exception:
             return False
 
-    async def authorize_owner_core(self, *, character, platform, sender_id, chat_id):
+    async def authorize_owner_core(self, *, character, platform, sender_id, chat_id, lease_token="", request_id=""):
         """Check native binding, owner DM policy and character immediately before Core."""
-        if not self._owner_core_enabled():
+        if not self._owner_core_enabled() or not lease_token or not request_id:
             return False
         epoch_key = (platform, sender_id)
         epoch = self._owner_unbind_epoch.get(epoch_key, 0)
@@ -4151,6 +4157,26 @@ class ExternalChannelAdapter:
                     or self._owner_unbind_epoch.get(epoch_key, 0) != epoch):
                 return False
             if row["chat_type"] is not None and (row["chat_type"] != "dm" or not row["authorized"]):
+                return False
+            # Account replacement retires the old lease even if the same native
+            # binding, owner and character are subsequently enabled again.
+            rows = conn.execute(
+                "SELECT * FROM channel_messages WHERE lease_token = ? ORDER BY id", (lease_token,),
+            ).fetchall()
+            if not rows or any(
+                r["status"] != "running" or r["stage"] != "executing"
+                or r["lease_host"] != self._host_instance or r["next_attempt_at"] <= self._clock()
+                or r["plugin_id"] != f"@host:{platform}" or r["platform"] != platform
+                or r["external_chat_id"] != chat_id or r["sender_id"] != sender_id
+                or r["chat_type"] != "dm" or r["lanlan_name"] != character
+                or r["execution_backend"] != "core" for r in rows
+            ):
+                return False
+            identity = hashlib.sha256(json.dumps(
+                [("SYS" if r["direction"] == "system" else "M") + str(r["id"]) for r in rows],
+                ensure_ascii=False, separators=(",", ":"),
+            ).encode()).hexdigest()
+            if not secrets.compare_digest(identity, request_id):
                 return False
             bound_character = str(row["lanlan_name"] or "").strip()
             if not bound_character and not default:
@@ -5494,7 +5520,7 @@ class ExternalChannelAdapter:
                     result = await self._owner_core_turn(
                         character=plan.lanlan_name, platform=plan.platform,
                         sender_id=plan.peer_sender_id, chat_id=plan.external_chat_id,
-                        batch=claim.items,
+                        batch=claim.items, lease_token=claim.lease_token,
                     )
                 else:
                     # A busy retry may outlive channel authorization.
@@ -5613,6 +5639,25 @@ class ExternalChannelAdapter:
                 ok=False, fallback=False, session_id=result.session_id, reason="governance_unavailable"
             )
         charge = self._turn_charge(turn, result)
+        if result.core_pending is not None and self._execution_backend(plan) == "core":
+            # Persist exact collection input and the original batch before releasing
+            # its lease. The existing due-time scheduler wakes once per bounded
+            # backoff; no status polling and no new generation is allowed here.
+            checkpoint = json.dumps(result.core_pending, ensure_ascii=False)
+            remaining = max(0.0, result.core_pending["expires_at"] - time.time())
+            retry_at = min(self._retry_at(claim), self._clock() + remaining)
+
+            def defer_collection(conn):
+                self._require_lease_conn(conn, claim)
+                conn.execute(
+                    "UPDATE channel_messages SET core_request_json = ?, interruptions = MAX(1, interruptions) "
+                    "WHERE lease_token = ? AND status = 'running'", (checkpoint, claim.lease_token),
+                )
+                self._close_claim_conn(conn, claim, status=STATUS_PENDING, retry_at=retry_at,
+                                       plan=plan, charge=charge)
+
+            await self._run_transition(defer_collection)
+            return
         if not result.ok:
             reason = str(result.reason or "failed")
             if not result.tool_used and _is_retriable_pre_execution_reason(reason):

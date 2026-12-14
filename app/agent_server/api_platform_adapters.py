@@ -75,6 +75,8 @@ class PlatformAdmissionBody(BaseModel):
     platform: str = Field(min_length=1, max_length=64, pattern=r"^[a-z][a-z0-9_]*$")
     sender_id: str = Field(min_length=1, max_length=256)
     chat_id: str = Field(min_length=1, max_length=256)
+    lease_token: str = Field(min_length=1, max_length=128)
+    request_id: str = Field(min_length=1, max_length=256)
 
 
 

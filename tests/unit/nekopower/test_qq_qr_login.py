@@ -49,7 +49,7 @@ async def test_qr_roundtrip_saves_redacted_credentials_and_connects(tmp_path):
     assert result["state"] == "completed"
     assert result["owner_binding"] == "bound"
     service.bridge.bind_qq_qr_owner.assert_awaited_once_with("qr-owner")
-    assert result["status"]["config"] == {"app_id": "987654", "sandbox": False, "auto_connect": False, "revision": 3}
+    assert result["status"]["config"] == {"app_id": "987654", "sandbox": False, "auto_connect": False, "revision": 4}
     assert "qr-only-secret" not in json.dumps(result)
     config = await service.store.get()
     assert config["client_secret"] == "qr-only-secret"
@@ -198,7 +198,7 @@ def test_console_qr_contract_is_authenticated_and_redacted(tmp_path):
         assert result.json()["owner_binding"] == "bound"
         service.bridge.bind_qq_qr_owner.assert_awaited_once_with("qr-owner")
         service.bridge.bind_qq_qr_owner.reset_mock()
-        qr = client.post(prefix + "/start", json={"revision": 1}, headers=headers)
+        qr = client.post(prefix + "/start", json={"revision": result.json()["status"]["config"]["revision"]}, headers=headers)
         assert qr.status_code == 200
         result = client.post(prefix + "/poll", json={"session_id": qr.json()["session_id"]}, headers=headers)
         assert result.json()["owner_binding"] == "bound"
@@ -493,8 +493,11 @@ async def test_qr_account_retirement_failure_preserves_intent_and_recovers_befor
 
     service.factory = CheckedConnection
     try:
-        with pytest.raises(RuntimeError, match="retirement failed"):
-            await service.qr_poll(session_id=qr["session_id"])
+        result = await service.qr_poll(session_id=qr["session_id"])
+        assert result["state"] == "partial" and result["credentials_saved"]
+        assert result["owner_binding"] == "rescan_required" and result["rescan_required"]
+        assert result["status"]["owner_binding_required"]
+        assert "retirement failed" not in str(result)
         config = await service.store.get()
         assert config["app_id"] == "987654"
         assert config["client_secret"] == "qr-only-secret"
@@ -513,6 +516,13 @@ async def test_qr_account_retirement_failure_preserves_intent_and_recovers_befor
             ("connect", "987654", False),
         ]
         assert (await service.store.get())["account_switch_pending"] is False
+        assert (await service.snapshot())["owner_binding_required"] is True
         service.bridge.bind_qq_qr_owner.assert_not_awaited()
+        await service.stop()
+        fresh = await service.qr_start(revision=(await service.store.get())["revision"])
+        rebound = await service.qr_poll(session_id=fresh["session_id"])
+        assert rebound["owner_binding"] == "bound"
+        assert rebound["status"]["owner_binding_required"] is False
+        assert (await service.store.get())["qr_owner_binding_pending"] is False
     finally:
         await service.close()

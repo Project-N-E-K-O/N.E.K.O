@@ -589,7 +589,9 @@ async def test_long_body_does_not_starve_voice_in_400_token_fact_entries(tmp_pat
         assert "".join(entries) == body.strip() + "\n" + speech
         sources = [p["source_id"] for p in s.memory.extract_calls[0]["message_provenance"]]
         assert len(sources) == len(set(sources))
-        assert sources == [f"owner_dm:{s.slug}:M{mid}:S{i}" for i in range(len(entries))]
+        import hashlib
+        assert sources == [f"owner_dm:{s.slug}:M{mid}:S{i}:H{hashlib.sha256(text.encode()).hexdigest()}"
+                           for i, text in enumerate(entries)]
         assert (await s.cursor())["last_message_id"] == mid
 
 
@@ -614,7 +616,9 @@ async def test_segment_progress_does_not_advance_original_row_until_all_succeed(
         assert result["status"] == ("owner_extract_pending" if failure == "budget" else "owner_extract_failed")
         checkpoint = await s.cursor()
         assert checkpoint["last_message_id"] < mid and checkpoint["extracted_message_id"] < mid
-        assert json.loads(checkpoint["owner_extract_progress"]) == {"message_id": mid, "segments": 2}
+        progress = json.loads(checkpoint["owner_extract_progress"])
+        assert progress["message_id"] == mid and progress["segments"] == 2
+        assert progress["segmenter"].startswith("owner-facts-v1:") and len(progress["fingerprint"]) == 64
         s.memory.extract_owner_dm_facts = original
         for _ in range(4):
             result = await s.run()
@@ -636,15 +640,17 @@ async def test_old_ledger_migrates_execution_lane_and_fact_segment_progress(tmp_
     await ledger.close()
     with sqlite3.connect(path) as conn:
         conn.execute("ALTER TABLE channel_messages DROP COLUMN execution_backend")
+        conn.execute("ALTER TABLE channel_messages DROP COLUMN core_request_json")
         conn.execute("ALTER TABLE channel_consolidation_cursors DROP COLUMN owner_extract_progress")
     ledger = Ledger(path)
     await ledger.open()
     try:
         for table, column in (("channel_messages", "execution_backend"),
+                              ("channel_messages", "core_request_json"),
                               ("channel_consolidation_cursors", "owner_extract_progress")):
             rows = await ledger.run(lambda c: c.execute(f"PRAGMA table_info({table})").fetchall())
             migrated = next(row for row in rows if row[1] == column)
-            assert migrated[3] == 1 and migrated[4] == "''"
+            assert migrated[3] == 1 and migrated[4] == ("'{}'" if column == "core_request_json" else "''")
     finally:
         await ledger.close()
 
@@ -774,3 +780,36 @@ async def test_fact_batch_limit_recovers_after_large_prefix(tmp_path, monkeypatc
         assert len(s.memory.extract_calls) == 2
         assert [text for call in s.memory.extract_calls for text in call["messages"]] == texts
         assert (await s.cursor())["last_message_id"] == last
+
+
+@pytest.mark.parametrize("change", ["tokenizer", "boundaries", "legacy"])
+async def test_changed_segmenter_replays_instead_of_skipping_unextracted_prefix(tmp_path, monkeypatch, change):
+    from nekopower.host import channel_consolidation as module
+    from utils import tokenize
+    monkeypatch.setattr(module, "_OWNER_EXTRACT_BATCH_SIZE", 2)
+    monkeypatch.setattr(settings, "MESSENGER_OWNER_DM_EXTRACTION_MAX_BATCHES", 1)
+    monkeypatch.setattr(tokenize, "tokenizer_identity", lambda: "encoder-a")
+    text = "First fact. Second fact. Third fact. Fourth fact."
+    pieces = ["First fact. ", "Second fact. ", "Third fact. ", "Fourth fact."]
+    monkeypatch.setattr(module, "_owner_fact_segments", lambda _: list(pieces))
+    async with setup(tmp_path) as s:
+        mid = await s.seed(text)
+        assert (await s.run())["status"] == "owner_extract_pending"
+        assert (await s.cursor())["extracted_message_id"] < mid
+        previous = s.memory.extract_calls[0]["message_provenance"]
+        if change == "tokenizer":
+            monkeypatch.setattr(tokenize, "tokenizer_identity", lambda: "encoder-b")
+        elif change == "boundaries":
+            pieces[:] = ["First fact. Second", " fact. Third fact. ", "Fourth fact."]
+        else:
+            await s.ledger.run(lambda c: c.execute(
+                "UPDATE channel_consolidation_cursors SET owner_extract_progress=? WHERE channel_slug=?",
+                (json.dumps({"message_id": mid, "segments": 2}), s.slug)))
+        s.memory.extract_calls.clear()
+        monkeypatch.setattr(settings, "MESSENGER_OWNER_DM_EXTRACTION_MAX_BATCHES", 5)
+        assert (await s.run())["status"] == "consolidated"
+        calls = s.memory.extract_calls
+        assert "".join(t for call in calls for t in call["messages"]) == text
+        if change == "boundaries":
+            assert calls[0]["message_provenance"][0]["source_id"] != previous[0]["source_id"]
+        assert (await s.cursor())["extracted_message_id"] == mid

@@ -221,7 +221,7 @@ async def test_router_requires_signed_internal_proof_even_on_loopback(monkeypatc
     app.include_router(routes.router)
     app.state.platform_dialogue_gateway = SimpleNamespace(submit=AsyncMock(return_value={"ok": True}))
     transport = httpx.ASGITransport(app=app, client=("127.0.0.1", 12345))
-    body = request().__dict__
+    body = dict(request().__dict__, lease_token="active-lease")
     async with httpx.AsyncClient(transport=transport, base_url="http://127.0.0.1:48911") as client:
         assert (await client.post("/internal/platform/dialogue", json=body)).status_code == 403
         proof = internal_service_proof("test-key", "POST", "/internal/platform/dialogue", port=48911)

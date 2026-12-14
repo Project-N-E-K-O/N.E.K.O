@@ -5530,3 +5530,39 @@ async def test_independent_live_frame_keeps_its_arrival_consent_epoch(monkeypatc
 
     mgr._stage_independent_visual_frame.assert_called_once()
     assert mgr._stage_independent_visual_frame.call_args.kwargs["consent_epoch"] == 0
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+@pytest.mark.parametrize("platform", [True, False])
+@pytest.mark.parametrize("truncated", [True, False])
+async def test_platform_discard_recovery_does_not_clear_desktop_or_feed_tts(platform, truncated):
+    from contextlib import AsyncExitStack
+    from main_logic.platform_turn import bind_platform_turn, PlatformTurnOutput, OwnerTurnAccess
+    mgr = _make_manager()
+    mgr.websocket = _FakeConnectedWebSocket()
+    mgr.session = MagicMock(_conversation_history=[])
+    mgr._finalize_turn_after_emit = AsyncMock()
+    mgr._emit_turn_end = AsyncMock()
+    mgr._active_text_request_id = "req-A"
+    mgr._current_ai_turn_text = "discarded draft"
+    mgr.use_tts = True
+    mgr.feed_tts_chunk = AsyncMock()
+    mgr._request_tts_done_for_turn = AsyncMock()
+    port = PlatformTurnOutput("req-A")
+    port.parts.append("discarded draft")
+    async with AsyncExitStack() as stack:
+        if platform:
+            await stack.enter_async_context(bind_platform_turn(mgr, port, OwnerTurnAccess()))
+        await core_module.LLMSessionManager.handle_response_discarded(
+            mgr, "guard", 3, 3, not truncated,
+            '{"code":"RESPONSE_LENGTH_TRUNCATED","text":"recovered body"}' if truncated else "",
+            request_id="req-A")
+    notifications = [m for m in mgr.websocket.sent if m.get("type") == "response_discarded"]
+    assert bool(notifications) is (not platform)
+    assert mgr.feed_tts_chunk.await_count == int(truncated and not platform)
+    assert any(m.get("data") == "response_discarded_clear" for m in mgr.sync_message_queue.messages)
+    if platform:
+        assert "discarded draft" not in port.parts
+    if truncated:
+        mgr._emit_turn_end.assert_awaited_once()

@@ -1635,14 +1635,24 @@ async def run_sync_connector(
                         data = message["data"].get("data")
                         input_type = message["data"].get("input_type")
                         if input_type == "transcript": # Handle only audio for now; images still need recording later.
-                            for source_value in _iter_source_values(message["data"].get("source")):
-                                user_input_sources.add(source_value)
+                            incoming_sources = set(_iter_source_values(message["data"].get("source")))
                             transcript_metadata = message["data"].get("metadata")
                             if isinstance(transcript_metadata, dict):
-                                for source_value in _iter_source_values(transcript_metadata.get("source")):
-                                    user_input_sources.add(source_value)
-                                for source_value in _iter_source_values(transcript_metadata.get("sources")):
-                                    user_input_sources.add(source_value)
+                                incoming_sources.update(_iter_source_values(transcript_metadata.get("source")))
+                                incoming_sources.update(_iter_source_values(transcript_metadata.get("sources")))
+                            # A textless platform turn leaves its user buffer pending.
+                            # Keep its ledger-backed copy separate from desktop facts.
+                            if user_input_cache and (("platform_owner" in incoming_sources)
+                                                     != ("platform_owner" in user_input_sources)):
+                                _append_user_input_cache_to_history(
+                                    chat_history, user_input_cache, user_input_sources, user_input_proof,
+                                    live_vision=user_input_live_vision, playing_game=user_input_playing_game,
+                                )
+                                user_input_cache = ''
+                                user_input_proof = None
+                                user_input_live_vision = False
+                                user_input_playing_game = None
+                            user_input_sources.update(incoming_sources)
                             if message["data"].get("live_vision") is True or _live_frame_recent(
                                 user_input_live_frame_at, time.monotonic(),
                             ):

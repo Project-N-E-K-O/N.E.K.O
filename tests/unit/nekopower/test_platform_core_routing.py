@@ -10,6 +10,20 @@ from tests.unit.nekopower.test_platform_owner_memory import setup, send
 pytestmark = [pytest.mark.unit, pytest.mark.asyncio]
 
 
+async def admission_args(host, source):
+    import hashlib
+    from tests.unit.nekopower.messenger_dispatch_helpers import store_message
+    adapter = host.channel_adapter
+    mid = await store_message(host.ledger, channel_slug="admission", plugin_id=source.binding_id,
+        platform=source.platform, chat_type="dm", external_chat_id="owner", external_message_id="admission",
+        sender_id="owner", text="hello", lanlan_name="Neko", created_at=adapter._clock(),
+        status="running", stage="executing", lease_token="admission-lease", lease_host=adapter._host_instance,
+        execution_backend="core", next_attempt_at=adapter._clock() + 300, trust_tier="T1", is_owner=True)
+    return dict(character="Neko", platform=source.platform, sender_id="owner", chat_id="owner",
+                lease_token="admission-lease", request_id=hashlib.sha256(json.dumps([f"M{mid}"],
+                ensure_ascii=False, separators=(",", ":")).encode()).hexdigest())
+
+
 @pytest.mark.parametrize("platform", ["qq_official", "second_platform"])
 async def test_native_owner_goes_to_core_and_uses_existing_owner_only_outbox(tmp_path, platform):
     async with setup(tmp_path, platform=platform) as (host, memory, source):
@@ -81,7 +95,7 @@ async def test_recovered_native_claim_keeps_request_identity_apart_from_new_pend
         post = AsyncMock(return_value=httpx.Response(200, json={"ok": True, "started": True, "text": "reply"},
             request=httpx.Request("POST", "http://test")))
         monkeypatch.setattr(client, "get_internal_http_client", lambda: SimpleNamespace(post=post))
-        args = dict(character="Neko", platform=source.platform, sender_id="owner", chat_id="owner")
+        args = dict(character="Neko", platform=source.platform, sender_id="owner", chat_id="owner", lease_token=recovered.lease_token)
         await client.run_owner_core_turn(**args, batch=[{"id": first, "event_id": f"M{first}", "text": "message"}])
         await client.run_owner_core_turn(**args, batch=recovered.items)
         assert post.call_args_list[0].kwargs["json"]["request_id"] == post.call_args_list[1].kwargs["json"]["request_id"]
@@ -130,7 +144,7 @@ async def test_unknown_ingress_verdict_is_sealed_on_first_definitive_dispatch(tm
 async def test_owner_core_admission_checks_live_host_policy(tmp_path, change):
     async with setup(tmp_path) as (host, memory, source):
         adapter = host.channel_adapter
-        args = dict(character="Neko", platform=source.platform, sender_id="owner", chat_id="owner")
+        args = await admission_args(host, source)
         assert await adapter.authorize_owner_core(**args) is True
         if change in {"channel", "character", "default"}:
             await adapter.set_channel_policy(platform=source.platform, external_chat_id="owner", chat_type="dm",
@@ -160,7 +174,7 @@ async def test_signed_admission_round_trip_rejects_console_and_wrong_path(tmp_pa
         monkeypatch.setattr(main_routes, "instance_key", lambda: "test-key")
         app = FastAPI()
         app.include_router(routes.build_platform_internal_router(AsyncMock(return_value=host)))
-        body = dict(character="Neko", platform=source.platform, sender_id="owner", chat_id="owner")
+        body = await admission_args(host, source)
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app),
                                     base_url=f"http://127.0.0.1:{TOOL_SERVER_PORT}") as client:
             monkeypatch.setattr(main_routes, "get_internal_http_client", lambda: client)
@@ -168,7 +182,7 @@ async def test_signed_admission_round_trip_rejects_console_and_wrong_path(tmp_pa
             wrong = internal_service_proof("test-key", "POST", "/other", port=TOOL_SERVER_PORT)
             assert (await client.post("/internal/platform/authorize", json=body,
                                      headers={INTERNAL_SERVICE_HEADER: wrong})).status_code == 403
-            request = OwnerDialogueRequest(**body, request_id="request", text="hello")
+            request = OwnerDialogueRequest(**body, text="hello")
             assert await main_routes._authorize(request) is True
             await host.channel_adapter.set_channel_policy(platform=source.platform, external_chat_id="owner",
                 chat_type="dm", authorized=True, lanlan_name="Other")
@@ -178,9 +192,9 @@ async def test_signed_admission_round_trip_rejects_console_and_wrong_path(tmp_pa
 async def test_owner_core_authorization_fences_unbind_across_every_await(tmp_path, monkeypatch, stage):
     async with setup(tmp_path) as (host, memory, source):
         adapter = host.channel_adapter
+        args = await admission_args(host, source)
         if stage == "default":
             await host.ledger.run(lambda c: c.execute("UPDATE channel_policies SET lanlan_name=''"))
-        args = dict(character="Neko", platform=source.platform, sender_id="owner", chat_id="owner")
         async def revoke():
             memory.owner = False
             await adapter.expire_outbox_for_owner_unbind(source.platform + ":owner")
@@ -308,6 +322,7 @@ async def test_owner_core_admission_rechecks_live_master_switch(tmp_path, monkey
         return state["on"]
     async with setup(tmp_path, enabled=enabled) as (host, memory, source):
         adapter = host.channel_adapter
+        args = await admission_args(host, source)
         if stage == "default":
             await host.ledger.run(lambda c: c.execute("UPDATE channel_policies SET lanlan_name=''"))
         async def default():
@@ -329,8 +344,7 @@ async def test_owner_core_admission_rechecks_live_master_switch(tmp_path, monkey
                 state["on"] = False
             return result
         monkeypatch.setattr(host.ledger, "run", run)
-        assert await adapter.authorize_owner_core(character="Neko", platform=source.platform,
-            sender_id="owner", chat_id="owner") is False
+        assert await adapter.authorize_owner_core(**args) is False
 
 
 
@@ -340,11 +354,11 @@ async def test_owner_core_admission_rechecks_live_master_switch(tmp_path, monkey
 async def test_default_lookup_unavailable_is_not_revocation(tmp_path, default, explicit):
     async with setup(tmp_path) as (host, memory, source):
         adapter = host.channel_adapter
+        args = await admission_args(host, source)
         if not explicit:
             await host.ledger.run(lambda conn: conn.execute("DELETE FROM channel_policies"))
         adapter._default_lanlan_provider = lambda: default
-        result = await adapter.authorize_owner_core(character="Neko", platform=source.platform,
-                                                    sender_id="owner", chat_id="owner")
+        result = await adapter.authorize_owner_core(**args)
         assert result is (True if explicit or default == "Neko" else False if default else None)
 
 
@@ -437,7 +451,7 @@ async def test_explicit_owner_character_never_waits_on_default(tmp_path):
         default = AsyncMock(side_effect=lambda: asyncio.Event().wait())
         host.channel_adapter._default_lanlan_provider = default
         result = await asyncio.wait_for(host.channel_adapter.authorize_owner_core(
-            character="Neko", platform=source.platform, sender_id="owner", chat_id="owner"), 1)
+            **await admission_args(host, source)), 1)
         assert result is True
         default.assert_not_called()
 
@@ -591,7 +605,9 @@ async def test_owner_unbind_retires_fenced_reply_without_losing_delivery_ack(tmp
 
 async def test_cached_core_collection_reaches_real_outbox_exactly_once(tmp_path, monkeypatch):
     import httpx
+    from contextlib import AsyncExitStack
     from fastapi import FastAPI
+    from unittest.mock import Mock
     from main_routers import platform_dialogue_router as routes
     from main_logic.platform_gateway import OwnerDialogueGateway
     from nekopower.host import platform_core_client as client
@@ -599,33 +615,122 @@ async def test_cached_core_collection_reaches_real_outbox_exactly_once(tmp_path,
     from utils import instance_access
     monkeypatch.setattr(instance_access, "instance_key", lambda: "test-key")
     monkeypatch.setattr(routes, "instance_key", lambda: "test-key")
+    from nekopower.host.channel_adapter import ExternalChannelAdapter
+    monkeypatch.setattr(ExternalChannelAdapter, "_kick_channel", Mock())
     manager = Manager()
-    auth = AsyncMock(return_value=True)
-    original = manager._process_stream_input
-    async def generate(message):
-        await original(message)
-        auth.return_value = None
-    manager._process_stream_input = generate
-    gateway = OwnerDialogueGateway(lambda: {"Neko": manager}, auth)
-    original_submit = gateway.submit
-    requests = []
-    async def submit(request):
-        requests.append(request)
-        if request.collect_only:
-            auth.return_value = True
-        return await original_submit(request)
-    gateway.submit = submit
-    app = FastAPI()
-    app.include_router(routes.router)
-    app.state.platform_dialogue_gateway = gateway
-    async with setup(tmp_path) as (host, memory, source):
-        host.channel_adapter._owner_core_turn = client.run_owner_core_turn
+    async with AsyncExitStack() as stack:
+        host, memory, source = await stack.enter_async_context(setup(tmp_path))
+        adapter = host.channel_adapter
+        original = manager._process_stream_input
+        async def generate(message):
+            await original(message)
+            memory.loaded = False
+        manager._process_stream_input = generate
+        async def authorize(request):
+            return await adapter.authorize_owner_core(**{key: getattr(request, key) for key in
+                ("character", "platform", "sender_id", "chat_id", "lease_token", "request_id")})
+        gateway = OwnerDialogueGateway(lambda: {"Neko": manager}, authorize)
+        original_submit = gateway.submit
+        requests = []
+        async def submit(request):
+            requests.append(request)
+            memory.loaded = not request.collect_only or len(requests) >= 7
+            return await original_submit(request)
+        gateway.submit = submit
+        app = FastAPI()
+        app.include_router(routes.router)
+        app.state.platform_dialogue_gateway = gateway
+        adapter._owner_core_turn = client.run_owner_core_turn
         host.channels.run_dialogue_turn = AsyncMock()
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app, client=("127.0.0.1", 12345))) as http:
             monkeypatch.setattr(client, "get_internal_http_client", lambda: http)
             await send(host, source, 1)
-        assert manager.calls == 1 and len(requests) == 2
-        assert requests[1].collect_only and requests[0].request_id == requests[1].request_id
+            slug = await host.ledger.run(lambda c: c.execute("SELECT channel_slug FROM channel_messages WHERE direction='in'").fetchone()[0])
+            first = (await adapter._claim_next_batch(slug, debounced=True)).claim
+            await adapter._process_claim(first)
+            row = await host.ledger.run(lambda c: dict(c.execute("SELECT * FROM channel_messages WHERE direction='in'").fetchone()))
+            checkpoint = json.loads(row["core_request_json"])
+            assert row["status"] == "pending" and checkpoint["payload"]["request_id"] == requests[0].request_id
+            memory.loaded = True
+            await send(host, source, 2)  # Must not join the already generated batch.
+            for attempt in range(6):
+                # Simulate a restarted Host over the durable rows. Main retains its cached result.
+                if attempt == 2:
+                    await host.shutdown()
+                    host, memory, source = await stack.enter_async_context(setup(tmp_path))
+                    adapter = host.channel_adapter
+                    adapter._owner_core_turn = client.run_owner_core_turn
+                    monkeypatch.setattr(adapter, "_kick_channel", Mock())
+                    host.channels.run_dialogue_turn = AsyncMock()
+                memory.loaded = True
+                adapter._clock = lambda due=row["next_attempt_at"]: due + 0.01
+                claim = (await adapter._claim_next_batch(row["channel_slug"], debounced=True)).claim
+                assert claim.ids == [row["id"]] and claim.items[0]["core_request"] == checkpoint
+                await adapter._process_claim(claim)
+                row = await host.ledger.run(lambda c: dict(c.execute("SELECT * FROM channel_messages WHERE id=?", (row["id"],)).fetchone()))
+                assert row["status"] == ("done" if attempt == 5 else "pending"), (attempt, row["outcome"], len(requests))
+        assert manager.calls == 1 and len(requests) == 7
+        assert all(r.collect_only and r.request_id == requests[0].request_id for r in requests[1:])
+        assert len({r.lease_token for r in requests}) == 7
         host.channels.run_dialogue_turn.assert_not_awaited()
-        items = (await host.channel_adapter.pull_outbound(source.binding_id, {"limit": 10}))["items"]
+        items = (await adapter.pull_outbound(source.binding_id, {"limit": 10}))["items"]
         assert len(items) == 1 and "Remember my favorite drink?" in items[0]["text"]
+        later = await host.ledger.run(lambda c: dict(c.execute("SELECT * FROM channel_messages WHERE external_message_id='message-2'").fetchone()))
+        assert later["status"] == "pending" and not json.loads(later["core_request_json"])
+
+
+@pytest.mark.parametrize("explicit", [False, True])
+async def test_second_owner_lookup_unavailable_is_not_quarantined(tmp_path, monkeypatch, explicit):
+    from unittest.mock import Mock
+    async with setup(tmp_path) as (host, memory, source):
+        adapter = host.channel_adapter
+        monkeypatch.setattr(adapter, "_kick_channel", Mock())
+        if not explicit:
+            await host.ledger.run(lambda c: c.execute("DELETE FROM channel_policies"))
+        else:
+            await host.ledger.run(lambda c: c.execute("UPDATE channel_policies SET lanlan_name=''"))
+        async def default():
+            memory.loaded = False
+            return "Neko"
+        adapter._default_lanlan_provider = default
+        payload = dict(platform=source.platform, chat_type="dm", external_chat_id="owner", sender_id="owner",
+                       external_message_id="transient-owner", text="private fact", mentioned=True)
+        result = await adapter.handle_platform_inbound(source, payload)
+        rejected = await host.ledger.run(lambda c: c.execute("SELECT COUNT(*) FROM channel_inbound_rejections").fetchone()[0])
+        assert rejected == 0
+        if not explicit:
+            assert not result["accepted"] and result["reason"] == "trust_store_unavailable"
+            assert await host.ledger.run(lambda c: c.execute("SELECT COUNT(*) FROM channel_messages").fetchone()[0]) == 0
+            memory.loaded = True
+            adapter._default_lanlan_provider = lambda: "Neko"
+            assert (await adapter.handle_platform_inbound(source, payload))["accepted"]
+        else:
+            assert result["accepted"]
+            row = await host.ledger.run(lambda c: dict(c.execute("SELECT * FROM channel_messages").fetchone()))
+            assert row["trust_tier"] == "T2" and not row["is_owner"]
+
+
+@pytest.mark.parametrize("invalid", ["retired", "expired", "wrong_request", "wrong_host"])
+async def test_core_admission_rejects_stale_lease_after_binding_reenabled(tmp_path, invalid):
+    async with setup(tmp_path) as (host, memory, source):
+        adapter = host.channel_adapter
+        args = await admission_args(host, source)
+        assert await adapter.authorize_owner_core(**args) is True
+        if invalid == "retired":
+            await adapter.bind_plugin_platform(source.binding_id, source.platform, enabled=False, retire_inbound=True)
+            await adapter.bind_plugin_platform(source.binding_id, source.platform)
+        elif invalid == "expired":
+            await host.ledger.run(lambda c: c.execute("UPDATE channel_messages SET next_attempt_at=0"))
+        elif invalid == "wrong_host":
+            await host.ledger.run(lambda c: c.execute("UPDATE channel_messages SET lease_host='old-process'"))
+        else:
+            args["request_id"] = "wrong-request"
+        assert await adapter.authorize_owner_core(**args) is False
+        from main_logic.platform_gateway import OwnerDialogueGateway, OwnerDialogueRequest
+        from tests.unit.test_platform_core_gateway import Manager
+        manager = Manager()
+        async def authorize(request):
+            return await adapter.authorize_owner_core(**args)
+        result = await OwnerDialogueGateway(lambda: {"Neko": manager}, authorize).submit(
+            OwnerDialogueRequest(**args, text="must not execute"))
+        assert result["reason"] == "owner_not_authorized" and manager.calls == 0

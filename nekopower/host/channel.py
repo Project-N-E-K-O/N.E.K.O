@@ -144,6 +144,7 @@ class DialogueTurnResult:
     reason: str = ""
     tokens_used: int = 0
     duration_seconds: float = 0.0
+    core_pending: dict[str, Any] | None = None  # Host-only collection checkpoint, never a public payload.
 
     def to_dict(self) -> dict[str, Any]:
         """Return the JSON-serializable HTTP payload shape."""

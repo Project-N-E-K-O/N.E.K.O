@@ -62,7 +62,7 @@ logger = logging.getLogger(__name__)
 def builtin_qq_settings(root: Callable[[], Path]) -> LocalSettings:
     return LocalSettings(lambda: root() / "qq_official.json", {
         "app_id": "", "client_secret": "", "sandbox": False, "auto_connect": False,
-        "account_switch_pending": False,
+        "account_switch_pending": False, "qr_owner_binding_pending": False,
     })
 
 
@@ -141,6 +141,7 @@ class BuiltinQQ(OutboxTextDelivery, PlatformStateEvents):
             "inbound_pending": self.inbound_pending, "inbound_overloaded": self.inbound_overloaded,
             "received": self.received, "sent": self.sent, "last_delivery": self.last_delivery,
             "config": {key: config[key] for key in ("app_id", "sandbox", "auto_connect", "revision")},
+            "owner_binding_required": bool(config["qr_owner_binding_pending"]),
             "secret_configured": bool(config["client_secret"]),
             "configured": bool(config["app_id"] and config["client_secret"]),
         }
@@ -197,13 +198,15 @@ class BuiltinQQ(OutboxTextDelivery, PlatformStateEvents):
             self.qr_login.cancel()
             return await self.snapshot()
 
-    async def _save_credentials(self, current, changes, revision):
+    async def _save_credentials(self, current, changes, revision, *, defer_retirement=False):
         """Persist the switch intent before irreversibly retiring old-bot work."""
         switching = bool(current["app_id"] and current["app_id"] != changes["app_id"])
         config = await self.store.update({**changes, "account_switch_pending":
             current["account_switch_pending"] or switching}, revision)
-        await self._complete_account_switch(config)
         self.notify_changed()
+        if not defer_retirement:
+            config = await self._complete_account_switch(config)
+        return config
 
     async def _complete_account_switch(self, config):
         # A crash or ledger failure leaves a durable intent. No connection may
@@ -236,7 +239,22 @@ class BuiltinQQ(OutboxTextDelivery, PlatformStateEvents):
                 revision = credentials.pop("revision")
                 user_openid = credentials.pop("user_openid", None)
                 current = await self.store.get()
-                await self._save_credentials(current, credentials, revision)
+                config = await self._save_credentials(
+                    current, {**credentials, "qr_owner_binding_pending": True}, revision,
+                    defer_retirement=True,
+                )
+                try:
+                    config = await self._complete_account_switch(config)
+                except Exception:
+                    # The official QR task was consumed, but retirement did not
+                    # complete. Do not connect now or reuse this identity on a later start.
+                    self.error = "qq_account_switch_pending"
+                    self.state = "error"
+                    self.notify_changed()
+                    return {**result, "state": "partial", "credentials_saved": True,
+                            "owner_binding": "rescan_required", "rescan_required": True,
+                            "status": await self.snapshot()}
+
                 # QR onboarding binds only the identity returned by this task.
                 # Bind before starting receive workers so the first DM sees it.
                 try:
@@ -245,6 +263,9 @@ class BuiltinQQ(OutboxTextDelivery, PlatformStateEvents):
                     # A timeout can occur after persistence; never claim refusal
                     # or success, and never expose identity/transport bodies.
                     result["owner_binding"] = "unknown"
+                if result["owner_binding"] == "bound":
+                    await self.store.update({"qr_owner_binding_pending": False}, config["revision"])
+                    self.notify_changed()
                 # Save and start in the same critical section: never let another
                 # configuration replace the credentials between these operations.
                 try:

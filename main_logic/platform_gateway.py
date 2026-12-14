@@ -24,6 +24,7 @@ class OwnerDialogueRequest:
     memory_text: str | None = None
     recover_only: bool = False
     collect_only: bool = False
+    lease_token: str = ""
 
 
 def outcome(reason="", *, text="", started=False):

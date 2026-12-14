@@ -318,3 +318,29 @@ async def test_discard_retry_retains_platform_owner_memory_source(connector):
     assert "final reply" in assistants[0]["content"][0]["text"]
     assert assistants[0]["metadata"]["source"] == "platform_owner"
     assert len([m for m in history if m["role"] == "user"]) == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("platform_first", [True, False])
+@pytest.mark.parametrize("source_form", ["source", "metadata"])
+async def test_textless_turn_preserves_platform_desktop_source_boundary(connector, platform_first, source_form):
+    from memory.message_sources import is_platform_owner_memory_message
+    memory = _Memory()
+    queue, _ = connector(memory)
+    qq = _user("QQ owner fact")
+    qq["data"][source_form] = "platform_owner" if source_form == "source" else {"sources": ["platform_owner"]}
+    desktop = _user("desktop fact")
+    first, second = (qq, desktop) if platform_first else (desktop, qq)
+    reply = _reply("answer")
+    if not platform_first:
+        reply["data"]["metadata"] = {"source": "platform_owner"}
+    for item in [first, {"type": "system", "data": "turn end"}, second, reply,
+                 {"type": "system", "data": "turn end"}]:
+        queue.put_nowait(item)
+    done = asyncio.get_running_loop().create_future()
+    queue.put_nowait({"type": "system", "data": "memory flush", "_memory_flush_done": done})
+    await asyncio.wait_for(done, 1)
+    users = [m for m in memory.posts[-1][1] if m["role"] == "user"]
+    assert len(users) == 2
+    assert _texts(users) == (["QQ owner fact", "desktop fact"] if platform_first else ["desktop fact", "QQ owner fact"])
+    assert [is_platform_owner_memory_message(m) for m in users] == [platform_first, not platform_first]

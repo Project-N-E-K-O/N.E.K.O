@@ -925,18 +925,31 @@ class ChannelConsolidator:
             progress = json.loads(progress_row[0]) if progress_row and progress_row[0] else {}
 
             def pack_segments():
+                from utils.tokenize import tokenizer_identity
+
+                def fingerprint(pieces):
+                    return hashlib.sha256(json.dumps(pieces, ensure_ascii=False).encode()).hexdigest()
+
                 packed = []
                 for mid, txt, ts in owner_inbound_msgs:
                     if mid <= extracted_done_id:
                         continue
                     pieces = _owner_fact_segments(txt) if native_platform else [txt]
+                    identity = f"owner-facts-v1:{_OWNER_EXTRACT_MESSAGE_TOKENS}:{tokenizer_identity()}"
+                    committed = progress.get("segments", 0)
+                    resume = (mid == progress.get("message_id")
+                              and type(committed) is int and 0 <= committed <= len(pieces)
+                              and progress.get("segmenter") == identity
+                              and progress.get("fingerprint") == fingerprint(pieces[:committed]))
                     for index, piece in enumerate(pieces):
-                        if mid == progress.get("message_id") and index < progress.get("segments", 0):
+                        if resume and index < committed:
                             continue
                         source = f"owner_dm:{channel_slug}:M{mid}"
                         if len(pieces) > 1:
-                            source += f":S{index}"
-                        packed.append((mid, piece, ts, source, index + 1, index + 1 == len(pieces)))
+                            source += f":S{index}:H{hashlib.sha256(piece.encode()).hexdigest()}"
+                        checkpoint = {"message_id": mid, "segments": index + 1,
+                                      "segmenter": identity, "fingerprint": fingerprint(pieces[:index + 1])}
+                        packed.append((mid, piece, ts, source, index + 1, index + 1 == len(pieces), checkpoint))
                 return packed
 
             pending_owner_msgs = await asyncio.to_thread(pack_segments)
@@ -957,11 +970,11 @@ class ChannelConsolidator:
                 chunk_texts = [pair[1] for pair in chunk_pairs]
                 chunk_prov = [
                     {"source_id": source, "created_at": int(round(ts * 1000.0))}
-                    for _, _, ts, source, _, _ in chunk_pairs
+                    for _, _, ts, source, _, _, _ in chunk_pairs
                 ]
                 chunk_last_id = max((pair[0] for pair in chunk_pairs if pair[5]), default=extracted_done_id)
                 last = chunk_pairs[-1]
-                segment_progress = ("" if last[5] else json.dumps({"message_id": last[0], "segments": last[4]}))
+                segment_progress = ("" if last[5] else json.dumps(last[6]))
                 ext_res = await self._memory_bridge.extract_owner_dm_facts(
                     lanlan_name,
                     platform=platform,
