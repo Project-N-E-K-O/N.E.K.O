@@ -83,10 +83,6 @@ export function getCurrentUiLanguage(): string {
   return String(lang).trim() || 'zh-CN';
 }
 
-export function isBuiltinCatSticker(stickerId: string | null | undefined): boolean {
-  return typeof stickerId === 'string' && stickerId.startsWith('builtin-cat-');
-}
-
 export function resolveStickerDisplayLabel(item: Pick<UserStickerItem, 'label' | 'labelKey'>): string {
   if (item.labelKey) {
     return i18n(item.labelKey, item.label || '');
@@ -98,18 +94,29 @@ export function clampStickerLabel(raw: string, maxChars = STICKER_LABEL_MAX_CHAR
   return Array.from(String(raw || '').replace(/[\r\n\t]+/g, ' ').trim()).slice(0, maxChars).join('');
 }
 
+export function clampStickerDescription(raw: string, maxChars = STICKER_DESCRIPTION_MAX_CHARS): string {
+  return Array.from(String(raw || '')).slice(0, maxChars).join('');
+}
+
 export function formatStickerErrorMessage(code?: string, fallback?: string): string {
   switch (code) {
     case 'image_too_large':
       return i18n('chat.stickerErrImageTooLarge', 'Image exceeds the 4 MB limit');
     case 'unsupported_image_format':
+    case 'image_invalid':
+    case 'image_empty':
       return i18n('chat.stickerErrUnsupportedFormat', 'Please choose a PNG, GIF, WebP, or JPEG image');
     case 'image_too_large_dimensions':
+    case 'image_too_large_pixels':
+    case 'animation_too_many_pixels':
       return i18n('chat.stickerErrDimensions', 'Image dimensions are too large');
     case 'gif_too_many_frames':
+    case 'animation_too_many_frames':
       return i18n('chat.stickerErrGifTooLong', 'Animated GIF has too many frames');
+    case 'sticker_limit_reached':
     case 'too_many_stickers':
       return i18n('chat.stickerErrTooMany', 'Custom sticker limit reached (64)');
+    case 'sticker_quota_exceeded':
     case 'storage_quota_exceeded':
       return i18n('chat.stickerErrQuotaExceeded', 'Sticker storage space is full');
     case 'label_empty':
@@ -200,18 +207,25 @@ function normalizeCatalogPayload(data: Record<string, unknown>): UserStickerCata
 }
 
 async function parseJsonResponse(response: Response): Promise<Record<string, unknown>> {
-  let payload: Record<string, unknown> = {};
+  let payload: Record<string, unknown> | null = null;
   try {
     const parsed = await response.json();
-    if (parsed && typeof parsed === 'object') payload = parsed as Record<string, unknown>;
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+      payload = parsed as Record<string, unknown>;
+    }
   } catch {
-    // Non-JSON error body
+    payload = null;
   }
-  if (!response.ok || payload.ok === false) {
-    const code = typeof payload.error_code === 'string'
+  if (!response.ok) {
+    const code = typeof payload?.error_code === 'string'
       ? payload.error_code
       : (response.status === 413 ? 'image_too_large' : (response.status === 409 ? 'maintenance_mode' : 'request_failed'));
-    const fallback = typeof payload.error === 'string' ? payload.error : undefined;
+    const fallback = typeof payload?.error === 'string' ? payload.error : undefined;
+    throw new StickerApiError(code, formatStickerErrorMessage(code, fallback), response.status);
+  }
+  if (!payload || payload.ok === false) {
+    const code = typeof payload?.error_code === 'string' ? payload.error_code : 'invalid_response';
+    const fallback = typeof payload?.error === 'string' ? payload.error : undefined;
     throw new StickerApiError(code, formatStickerErrorMessage(code, fallback), response.status);
   }
   return payload;
@@ -226,6 +240,9 @@ export async function fetchStickerCatalog(language?: string, signal?: AbortSigna
     signal,
   });
   const payload = await parseJsonResponse(response);
+  if (!Array.isArray(payload.items)) {
+    throw new StickerApiError('invalid_response', formatStickerErrorMessage('invalid_response'), response.status);
+  }
   return normalizeCatalogPayload(payload);
 }
 
@@ -293,7 +310,10 @@ export async function deleteUserSticker(stickerId: string): Promise<string> {
     method: 'DELETE',
     credentials: 'same-origin',
   });
-  await parseJsonResponse(response);
+  const payload = await parseJsonResponse(response);
+  if (payload.ok !== true || payload.deletedId !== stickerId) {
+    throw new StickerApiError('invalid_response', formatStickerErrorMessage('invalid_response'), response.status);
+  }
   notifyStickersCatalogUpdated();
   return stickerId;
 }
@@ -315,6 +335,9 @@ export async function updateUserStickerPreferences(patch: {
     body: JSON.stringify(body),
   });
   const payload = await parseJsonResponse(response);
+  if (!Array.isArray(payload.items)) {
+    throw new StickerApiError('invalid_response', formatStickerErrorMessage('invalid_response'), response.status);
+  }
   notifyStickersCatalogUpdated();
   return normalizeCatalogPayload(payload);
 }

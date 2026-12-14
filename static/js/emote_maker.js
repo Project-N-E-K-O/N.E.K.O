@@ -107,6 +107,7 @@
     const future = [];
     let historyBusy = false;
     let toastTimer = null;
+    let stickerSaveInFlight = false;
     let spineRenderer = null;
     let spineRendererGeneration = 0;
     let captureEditorView = null;
@@ -8118,9 +8119,9 @@
         renderAnimations();
         applyZoom();
         const exportButton = $('#export-png-btn');
-        if (exportButton) exportButton.disabled = !hasSpineRenderer();
+        if (exportButton) exportButton.disabled = !hasSpineRenderer() || stickerSaveInFlight;
         const saveStickerButton = $('#save-sticker-btn');
-        if (saveStickerButton) saveStickerButton.disabled = !hasSpineRenderer();
+        if (saveStickerButton) saveStickerButton.disabled = !hasSpineRenderer() || stickerSaveInFlight;
         const exportLabel = exportButton?.querySelector('span');
         if (exportLabel) {
             // 出什么格式由上面的「格式」下拉说了算，按钮只管说"导哪一张"：现在是两颗
@@ -8651,10 +8652,12 @@
     }
 
     async function saveCurrentToMyStickers() {
+        if (stickerSaveInFlight) return;
         if (!hasSpineRenderer()) {
             showToast(t('emoteMaker.noTemplates'));
             return;
         }
+        stickerSaveInFlight = true;
         const saveBtn = $('#save-sticker-btn');
         const exportBtn = $('#export-png-btn');
         if (saveBtn) saveBtn.disabled = true;
@@ -8695,7 +8698,7 @@
             });
             const data = await res.json().catch(() => ({}));
             if (!res.ok || data.ok === false) {
-                if (data && data.error_code === 'too_many_stickers') {
+                if (data && (data.error_code === 'sticker_limit_reached' || data.error_code === 'too_many_stickers')) {
                     showToast(t('emoteMaker.saveToStickersLimitReached'));
                 } else {
                     showToast(t('emoteMaker.saveToStickersFailed'));
@@ -8705,13 +8708,12 @@
             notifyChatStickersUpdated();
             const label = data?.item?.label || '';
             showToast(label
-                ? t('emoteMaker.saveToStickersSuccessNamed', { label })
+                ? interpolate(t('emoteMaker.saveToStickersSuccessNamed'), { label })
                 : t('emoteMaker.saveToStickersSuccess'));
         } catch (_) {
             showToast(t('emoteMaker.saveToStickersFailed'));
         } finally {
-            if (saveBtn) saveBtn.disabled = !hasSpineRenderer();
-            if (exportBtn) exportBtn.disabled = !hasSpineRenderer();
+            stickerSaveInFlight = false;
             renderAll();
         }
     }

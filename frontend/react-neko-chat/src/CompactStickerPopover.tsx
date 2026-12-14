@@ -14,9 +14,9 @@ import {
   STICKER_DESCRIPTION_MAX_CHARS,
   STICKER_LABEL_MAX_CHARS,
   STICKER_MAX_IMAGE_BYTES,
+  clampStickerDescription,
   clampStickerLabel,
   formatStickerErrorMessage,
-  isBuiltinCatSticker,
   resolveStickerDisplayLabel,
   type UserStickerItem,
   type UserStickerLimits,
@@ -57,6 +57,7 @@ export type CompactStickerPopoverContentProps = {
   onMoveSticker: (stickerId: string, delta: -1 | 1) => Promise<void>;
   onToggleBuiltinHidden: (stickerId: string) => Promise<void>;
   onShowNotice: (tone: CompactStickerNotice['tone'], text: string, editStickerId?: string) => void;
+  onFilePickerActiveChange?: (active: boolean) => void;
 };
 
 const SUPPORTED_IMAGE_TYPES = new Set(['image/png', 'image/gif', 'image/webp', 'image/jpeg']);
@@ -88,10 +89,67 @@ export function CompactStickerPopoverContent({
   onMoveSticker,
   onToggleBuiltinHidden,
   onShowNotice,
+  onFilePickerActiveChange,
 }: CompactStickerPopoverContentProps) {
   const tileButtonsRef = useRef<Array<HTMLButtonElement | null>>([]);
+  const gridRef = useRef<HTMLDivElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const manageListRef = useRef<HTMLDivElement | null>(null);
+  const viewRef = useRef(view);
+  viewRef.current = view;
+  const appliedInitialEditIdRef = useRef<string | null>(null);
+  const onFilePickerActiveChangeRef = useRef(onFilePickerActiveChange);
+  onFilePickerActiveChangeRef.current = onFilePickerActiveChange;
+  const filePickerCleanupRef = useRef<(() => void) | null>(null);
+
+  const releaseFilePickerSuppression = () => {
+    filePickerCleanupRef.current?.();
+    filePickerCleanupRef.current = null;
+    onFilePickerActiveChangeRef.current?.(false);
+  };
+
+  const openNativeFileChooser = () => {
+    const input = fileInputRef.current;
+    if (!input) return;
+    filePickerCleanupRef.current?.();
+    onFilePickerActiveChangeRef.current?.(true);
+    let releaseTimer: number | null = null;
+    const handleWindowFocus = () => {
+      if (releaseTimer !== null) window.clearTimeout(releaseTimer);
+      releaseTimer = window.setTimeout(() => {
+        releaseTimer = null;
+        releaseFilePickerSuppression();
+      }, 350);
+    };
+    const handleCancel = () => {
+      releaseFilePickerSuppression();
+    };
+    window.addEventListener('focus', handleWindowFocus, { once: true });
+    input.addEventListener('cancel', handleCancel, { once: true });
+    filePickerCleanupRef.current = () => {
+      window.removeEventListener('focus', handleWindowFocus);
+      input.removeEventListener('cancel', handleCancel);
+      if (releaseTimer !== null) {
+        window.clearTimeout(releaseTimer);
+        releaseTimer = null;
+      }
+    };
+    input.click();
+  };
+
+  useEffect(() => () => {
+    filePickerCleanupRef.current?.();
+    filePickerCleanupRef.current = null;
+    onFilePickerActiveChangeRef.current?.(false);
+  }, []);
+
+  useEffect(() => {
+    if (view !== 'add') {
+      filePickerCleanupRef.current?.();
+      filePickerCleanupRef.current = null;
+      onFilePickerActiveChangeRef.current?.(false);
+    }
+  }, [view]);
 
   // Add view draft state
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
@@ -106,6 +164,7 @@ export function CompactStickerPopoverContent({
   const [editLabel, setEditLabel] = useState('');
   const [editDescription, setEditDescription] = useState('');
   const [editError, setEditError] = useState<string | null>(null);
+  const [manageError, setManageError] = useState<string | null>(null);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
 
   useEffect(() => {
@@ -118,24 +177,31 @@ export function CompactStickerPopoverContent({
     return () => URL.revokeObjectURL(url);
   }, [selectedFile]);
 
-  // 跳转至管理视图并直达刚添加的贴纸编辑态
+  // 跳转至管理视图并直达刚添加的贴纸编辑态（同一跳转请求仅首次命中时初始化，后续后台目录刷新不覆盖用户未保存草稿）
   useEffect(() => {
-    if (view !== 'manage' || !initialEditId) return;
+    if (view !== 'manage' || !initialEditId) {
+      appliedInitialEditIdRef.current = null;
+      return;
+    }
+    if (appliedInitialEditIdRef.current === initialEditId) return;
     const target = items.find(entry => entry.id === initialEditId && entry.kind === 'custom');
     if (target) {
+      appliedInitialEditIdRef.current = initialEditId;
       setEditingId(target.id);
       setEditLabel(target.label);
       setEditDescription(target.description);
       setEditError(null);
+      setManageError(null);
       setConfirmDeleteId(null);
     }
   }, [initialEditId, items, view]);
 
-  // 切回网格时清理临时草稿
+  // 切回网格时清理临时草稿与管理页报错
   useEffect(() => {
     if (view === 'grid') {
       setAddError(null);
       setEditError(null);
+      setManageError(null);
       setConfirmDeleteId(null);
       setEditingId(null);
     }
@@ -171,6 +237,7 @@ export function CompactStickerPopoverContent({
   };
 
   const handleFileInputChange = (event: ReactChangeEvent<HTMLInputElement>) => {
+    releaseFilePickerSuppression();
     acceptCandidateFile(event.target.files?.[0]);
     event.target.value = '';
   };
@@ -194,7 +261,7 @@ export function CompactStickerPopoverContent({
     if (!selectedFile || mutating) return;
     setAddError(null);
     const trimmedLabel = clampStickerLabel(draftLabel, limits.maxLabelChars || STICKER_LABEL_MAX_CHARS);
-    const trimmedDesc = draftDescription.trim();
+    const trimmedDesc = clampStickerDescription(draftDescription.trim(), limits.maxDescriptionChars || STICKER_DESCRIPTION_MAX_CHARS);
     try {
       const result = await onUploadSticker(selectedFile, {
         filename: selectedFile.name,
@@ -210,15 +277,36 @@ export function CompactStickerPopoverContent({
         ? i18n('chat.stickerAddedAutoVision', 'Added "{{label}}" (auto-captioned)', { label: createdLabel })
         : i18n('chat.stickerAddedManual', 'Added "{{label}}"', { label: createdLabel });
       onShowNotice('ok', noticeText, result.item.id);
-      onChangeView('grid');
+      if (viewRef.current === 'add') {
+        onChangeView('grid');
+      }
     } catch (err) {
       setAddError(err instanceof Error ? err.message : formatStickerErrorMessage());
+    }
+  };
+
+  const handleCancelAdd = () => {
+    setSelectedFile(null);
+    setDraftLabel('');
+    setDraftDescription('');
+    setAddError(null);
+    onChangeView('grid');
+  };
+
+  const runManageAction = async (action: () => Promise<void>, onSuccess?: () => void) => {
+    setManageError(null);
+    try {
+      await action();
+      onSuccess?.();
+    } catch (err) {
+      setManageError(err instanceof Error ? err.message : formatStickerErrorMessage());
     }
   };
 
   const beginEdit = (item: UserStickerItem) => {
     setConfirmDeleteId(null);
     setEditError(null);
+    setManageError(null);
     setEditingId(item.id);
     setEditLabel(item.label);
     setEditDescription(item.description);
@@ -231,10 +319,15 @@ export function CompactStickerPopoverContent({
       return;
     }
     setEditError(null);
+    setManageError(null);
+    const cleanDesc = clampStickerDescription(
+      editDescription.trim(),
+      limits.maxDescriptionChars || STICKER_DESCRIPTION_MAX_CHARS,
+    );
     try {
       await onEditSticker(stickerId, {
         label: cleanLabel,
-        description: editDescription.trim() || cleanLabel,
+        description: cleanDesc || cleanLabel,
       });
       setEditingId(null);
     } catch (err) {
@@ -242,20 +335,48 @@ export function CompactStickerPopoverContent({
     }
   };
 
+  const resolveGridColumns = (): number => {
+    const gridEl = gridRef.current;
+    if (!gridEl || typeof window === 'undefined') return 4;
+    const raw = window.getComputedStyle(gridEl).gridTemplateColumns || '';
+    const count = raw.trim().split(/\s+/).filter(Boolean).length;
+    return count > 0 ? count : 4;
+  };
+
+  const focusNextEnabledTile = (start: number, step: number, total: number, wrap: boolean) => {
+    if (total <= 0) return;
+    let cursor = start + step;
+    let guard = 0;
+    while (guard < total) {
+      guard += 1;
+      if (wrap) {
+        cursor = ((cursor % total) + total) % total;
+      } else if (cursor < 0 || cursor >= total) {
+        return;
+      }
+      const candidate = tileButtonsRef.current[cursor];
+      if (candidate && !candidate.disabled) {
+        candidate.focus();
+        return;
+      }
+      cursor += step;
+    }
+  };
+
   const handleGridKeyDown = (index: number, total: number, event: ReactKeyboardEvent<HTMLButtonElement>) => {
     if (total <= 1) return;
     if (event.key === 'ArrowRight') {
       event.preventDefault();
-      tileButtonsRef.current[(index + 1) % total]?.focus();
+      focusNextEnabledTile(index, 1, total, true);
     } else if (event.key === 'ArrowLeft') {
       event.preventDefault();
-      tileButtonsRef.current[(index - 1 + total) % total]?.focus();
+      focusNextEnabledTile(index, -1, total, true);
     } else if (event.key === 'ArrowDown') {
       event.preventDefault();
-      tileButtonsRef.current[Math.min(total - 1, index + 4)]?.focus();
+      focusNextEnabledTile(index, resolveGridColumns(), total, false);
     } else if (event.key === 'ArrowUp') {
       event.preventDefault();
-      tileButtonsRef.current[Math.max(0, index - 4)]?.focus();
+      focusNextEnabledTile(index, -resolveGridColumns(), total, false);
     }
   };
 
@@ -296,7 +417,7 @@ export function CompactStickerPopoverContent({
                   className="nk-btn nk-btn--ghost nk-btn--sm compact-sticker-change-btn"
                   data-compact-hit-region="true"
                   disabled={mutating}
-                  onClick={() => fileInputRef.current?.click()}
+                  onClick={openNativeFileChooser}
                 >
                   {i18n('chat.stickerChangeImage', 'Change image')}
                 </button>
@@ -309,7 +430,7 @@ export function CompactStickerPopoverContent({
               data-compact-hit-region="true"
               data-sticker-action="pick-file"
               disabled={mutating || atLimit}
-              onClick={() => fileInputRef.current?.click()}
+              onClick={openNativeFileChooser}
             >
               <NekoIcon name="image-add" className="compact-sticker-pick-icon" />
               <span className="compact-sticker-pick-title">
@@ -337,10 +458,15 @@ export function CompactStickerPopoverContent({
             data-compact-no-drag="true"
             data-compact-hit-region="true"
             data-sticker-input="label"
-            maxLength={maxLabelChars}
             value={draftLabel}
             disabled={mutating}
             placeholder={i18n('chat.stickerLabelPlaceholder', 'Auto-generated if empty (max 6 chars)')}
+            onKeyDown={(event) => {
+              if (event.key === 'Enter' && !event.nativeEvent.isComposing) {
+                event.preventDefault();
+                event.stopPropagation();
+              }
+            }}
             onChange={event => setDraftLabel(clampStickerLabel(event.target.value, maxLabelChars))}
           />
         </label>
@@ -351,7 +477,7 @@ export function CompactStickerPopoverContent({
               {i18n('chat.stickerDescInput', 'Meaning for her (optional)')}
             </span>
             <span className="compact-sticker-field-count">
-              {draftDescription.length}/{maxDescChars}
+              {Array.from(draftDescription).length}/{maxDescChars}
             </span>
           </span>
           <textarea
@@ -360,7 +486,6 @@ export function CompactStickerPopoverContent({
             data-compact-no-drag="true"
             data-compact-hit-region="true"
             data-sticker-input="description"
-            maxLength={maxDescChars}
             value={draftDescription}
             disabled={mutating}
             placeholder={
@@ -368,7 +493,7 @@ export function CompactStickerPopoverContent({
                 ? i18n('chat.stickerDescPlaceholderVision', 'Leave blank to auto-caption with vision')
                 : i18n('chat.stickerDescPlaceholderManual', 'Describe the vibe or expression so she gets it')
             }
-            onChange={event => setDraftDescription(event.target.value.slice(0, maxDescChars))}
+            onChange={event => setDraftDescription(clampStickerDescription(event.target.value, maxDescChars))}
           />
         </label>
 
@@ -396,7 +521,7 @@ export function CompactStickerPopoverContent({
             className="nk-btn nk-btn--secondary nk-btn--sm"
             data-compact-hit-region="true"
             disabled={mutating}
-            onClick={() => onChangeView('grid')}
+            onClick={handleCancelAdd}
           >
             {i18n('chat.stickerCancel', 'Cancel')}
           </button>
@@ -424,12 +549,16 @@ export function CompactStickerPopoverContent({
     const maxDescChars = limits.maxDescriptionChars || STICKER_DESCRIPTION_MAX_CHARS;
     return (
       <div className="compact-sticker-view compact-sticker-view--manage" data-sticker-popover-view="manage">
+        {manageError ? (
+          <div className="compact-sticker-banner is-warn" role="alert">
+            <span className="compact-sticker-banner-text">{manageError}</span>
+          </div>
+        ) : null}
         <div ref={manageListRef} className="compact-sticker-manage-list" role="list">
           {items.map((item, index) => {
             const displayLabel = resolveStickerDisplayLabel(item);
             const isEditing = editingId === item.id;
             const isConfirmingDelete = confirmDeleteId === item.id;
-            const builtinCat = isBuiltinCatSticker(item.id);
             return (
               <div
                 key={item.id}
@@ -440,7 +569,7 @@ export function CompactStickerPopoverContent({
                 <div className="compact-sticker-manage-main">
                   <span className="compact-sticker-manage-thumb-wrap">
                     <img
-                      className={`compact-sticker-manage-thumb${builtinCat ? ' is-builtin-cat' : ''}`}
+                      className="compact-sticker-manage-thumb"
                       src={item.url}
                       alt=""
                       loading="lazy"
@@ -468,7 +597,7 @@ export function CompactStickerPopoverContent({
                       aria-label={i18n('chat.stickerMoveUp', 'Move up')}
                       title={i18n('chat.stickerMoveUp', 'Move up')}
                       disabled={mutating || index === 0}
-                      onClick={() => void onMoveSticker(item.id, -1)}
+                      onClick={() => void runManageAction(() => onMoveSticker(item.id, -1))}
                     >
                       <NekoIcon name="arrow-up" className="compact-sticker-ctrl-icon" />
                     </button>
@@ -480,7 +609,7 @@ export function CompactStickerPopoverContent({
                       aria-label={i18n('chat.stickerMoveDown', 'Move down')}
                       title={i18n('chat.stickerMoveDown', 'Move down')}
                       disabled={mutating || index === items.length - 1}
-                      onClick={() => void onMoveSticker(item.id, 1)}
+                      onClick={() => void runManageAction(() => onMoveSticker(item.id, 1))}
                     >
                       <NekoIcon name="arrow-down" className="compact-sticker-ctrl-icon" />
                     </button>
@@ -516,10 +645,13 @@ export function CompactStickerPopoverContent({
                           disabled={mutating}
                           onClick={() => {
                             if (isConfirmingDelete) {
-                              setConfirmDeleteId(null);
-                              void onDeleteSticker(item.id);
+                              void runManageAction(
+                                () => onDeleteSticker(item.id),
+                                () => setConfirmDeleteId(null),
+                              );
                             } else {
                               setEditingId(null);
+                              setManageError(null);
                               setConfirmDeleteId(item.id);
                             }
                           }}
@@ -544,7 +676,7 @@ export function CompactStickerPopoverContent({
                             : i18n('chat.stickerHideBuiltin', 'Hide from picker')
                         }
                         disabled={mutating}
-                        onClick={() => void onToggleBuiltinHidden(item.id)}
+                        onClick={() => void runManageAction(() => onToggleBuiltinHidden(item.id))}
                       >
                         <NekoIcon name={item.hidden ? 'eye-off' : 'eye'} className="compact-sticker-ctrl-icon" />
                       </button>
@@ -560,10 +692,16 @@ export function CompactStickerPopoverContent({
                       data-compact-no-drag="true"
                       data-compact-hit-region="true"
                       data-sticker-edit-input="label"
-                      maxLength={maxLabelChars}
                       value={editLabel}
                       disabled={mutating}
                       aria-label={i18n('chat.stickerLabelInput', 'Short tag (optional)')}
+                      onKeyDown={(event) => {
+                        if (event.key === 'Enter' && !event.nativeEvent.isComposing) {
+                          event.preventDefault();
+                          event.stopPropagation();
+                          void saveEdit(item.id);
+                        }
+                      }}
                       onChange={event => setEditLabel(clampStickerLabel(event.target.value, maxLabelChars))}
                     />
                     <textarea
@@ -572,11 +710,10 @@ export function CompactStickerPopoverContent({
                       data-compact-no-drag="true"
                       data-compact-hit-region="true"
                       data-sticker-edit-input="description"
-                      maxLength={maxDescChars}
                       value={editDescription}
                       disabled={mutating}
                       aria-label={i18n('chat.stickerDescInput', 'Meaning for her (optional)')}
-                      onChange={event => setEditDescription(event.target.value.slice(0, maxDescChars))}
+                      onChange={event => setEditDescription(clampStickerDescription(event.target.value, maxDescChars))}
                     />
                     {editError ? <div className="compact-sticker-inline-err">{editError}</div> : null}
                     <div className="compact-sticker-inline-actions">
@@ -677,6 +814,7 @@ export function CompactStickerPopoverContent({
         </div>
       ) : (
         <div
+          ref={gridRef}
           className="compact-sticker-grid"
           role="group"
           aria-label={i18n('chat.toolDrawerSticker', 'Stickers')}
@@ -700,7 +838,7 @@ export function CompactStickerPopoverContent({
               >
                 <span className="compact-sticker-thumb-wrap">
                   <img
-                    className={`compact-sticker-thumb${isBuiltinCatSticker(item.id) ? ' is-builtin-cat' : ''}`}
+                    className="compact-sticker-thumb"
                     src={item.url}
                     alt=""
                     draggable={false}

@@ -853,6 +853,10 @@
 
     I.handleStickerOptimisticDiscard = function handleStickerOptimisticDiscard(messageId) {
         if (!messageId) return;
+        if (typeof I.discardVisitStickerBubble === 'function') {
+            I.discardVisitStickerBubble(String(messageId));
+            return;
+        }
         if (window.reactChatWindowHost && typeof window.reactChatWindowHost.removeMessage === 'function') {
             window.reactChatWindowHost.removeMessage(String(messageId));
         }
@@ -865,6 +869,9 @@
         }
         if (window.appButtons && typeof window.appButtons.sendStickerBatchPayload === 'function') {
             return window.appButtons.sendStickerBatchPayload(detail);
+        }
+        if (detail.messageId) {
+            I.handleStickerOptimisticDiscard(String(detail.messageId));
         }
         return false;
     };

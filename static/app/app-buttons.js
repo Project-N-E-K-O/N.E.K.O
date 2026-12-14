@@ -4037,25 +4037,20 @@
                         }
                     }
 
-                    // Send sticker batch (non-interrupting; backend resolves full descriptions & queues if speaking)
-                    if (isStickerPayload) {
-                        var stickerMessage = {
-                            action: 'stream_data',
-                            data: '',
-                            input_type: 'text',
-                            input_kind: 'sticker',
-                            sticker_items: stickerItems,
-                            request_id: requestId,
-                            source: messageSource || 'react-chat-window'
-                        };
-                        S.socket.send(JSON.stringify(stickerMessage));
-                        sentUserContent = true;
-                        markFirstUserInputForAchievement();
-                    }
-
-                    // Then send text (if any)
-                    if (text) {
-                        if (!isReactWindowSource && window.appChat && typeof window.appChat.ensureUserDisplayName === 'function') {
+                    // Then send text (if any) or sticker batch through the single stream_data sender
+                    if (text || isStickerPayload) {
+                        if (isStickerPayload
+                                && typeof options.expectedLanlanName === 'string' && options.expectedLanlanName
+                                && !(window.lanlan_config && window.lanlan_config.lanlan_name === options.expectedLanlanName)) {
+                            if (reactOptimisticMessageId && window.reactChatWindowHost
+                                    && typeof window.reactChatWindowHost.removeMessage === 'function') {
+                                window.reactChatWindowHost.removeMessage(reactOptimisticMessageId);
+                            } else {
+                                updateReactOptimisticMessageStatus('failed');
+                            }
+                            return false;
+                        }
+                        if (text && !isReactWindowSource && window.appChat && typeof window.appChat.ensureUserDisplayName === 'function') {
                             try {
                                 await window.appChat.ensureUserDisplayName();
                             } catch (nameError) {
@@ -4075,35 +4070,43 @@
                             input_type: 'text',
                             request_id: requestId
                         };
-                        if (memoryText) {
-                            textMessage.memory_text = memoryText;
-                        }
-                        var currentListeningContext = window.nekoListeningContext
-                            ? window.nekoListeningContext.forMessage(listeningContext) : null;
-                        if (currentListeningContext) {
-                            textMessage.listening_context = currentListeningContext;
-                        }
-                        if (messageSource) {
-                            textMessage.source = messageSource;
-                        }
-                        // 串门台词带上发起时的场次：后端对不上当前那一场就拒，不会发给另一场的客人
-                        if (isVisitLine && typeof options.visitId === 'string' && options.visitId) {
-                            textMessage.visit_id = options.visitId;
+                        if (isStickerPayload) {
+                            textMessage.input_kind = 'sticker';
+                            textMessage.sticker_items = stickerItems;
+                            textMessage.source = messageSource || 'react-chat-window';
+                        } else {
+                            if (memoryText) {
+                                textMessage.memory_text = memoryText;
+                            }
+                            var currentListeningContext = window.nekoListeningContext
+                                ? window.nekoListeningContext.forMessage(listeningContext) : null;
+                            if (currentListeningContext) {
+                                textMessage.listening_context = currentListeningContext;
+                            }
+                            if (messageSource) {
+                                textMessage.source = messageSource;
+                            }
+                            // 串门台词带上发起时的场次：后端对不上当前那一场就拒，不会发给另一场的客人
+                            if (isVisitLine && typeof options.visitId === 'string' && options.visitId) {
+                                textMessage.visit_id = options.visitId;
+                            }
                         }
                         S.socket.send(JSON.stringify(textMessage));
 
-                        if (!options.preserveInputValue && textInputBox) {
-                            textInputBox.value = '';
-                        }
-                        if (shouldAppendLegacyUserMessage()) {
-                            window.appendMessage(displayText, 'user', true, {
-                                skipReactSync: sentImageUrls.length > 0
-                            });
+                        if (text) {
+                            if (!options.preserveInputValue && textInputBox) {
+                                textInputBox.value = '';
+                            }
+                            if (shouldAppendLegacyUserMessage()) {
+                                window.appendMessage(displayText, 'user', true, {
+                                    skipReactSync: sentImageUrls.length > 0
+                                });
+                            }
                         }
                         sentUserContent = true;
 
                         // Achievement: meow detection
-                        if (window.incrementAchievementCounter && options.countTextForMeowAchievement !== false) {
+                        if (text && window.incrementAchievementCounter && options.countTextForMeowAchievement !== false) {
                             var meowPattern = /\u55B5|miao|meow|nya[no]?|\u306B\u3083|\uB0E5|\u043C\u044F\u0443/i;
                             if (meowPattern.test(text)) {
                                 try {
@@ -4271,7 +4274,17 @@
         window.sendTextPayload = sendTextPayload;
 
         async function sendStickerBatchPayload(detail) {
-            if (!detail || !Array.isArray(detail.items) || detail.items.length === 0) return false;
+            var optimisticMessageId = detail && detail.messageId ? String(detail.messageId) : '';
+            function discardEarlyOptimistic() {
+                if (optimisticMessageId && window.reactChatWindowHost
+                        && typeof window.reactChatWindowHost.removeMessage === 'function') {
+                    window.reactChatWindowHost.removeMessage(optimisticMessageId);
+                }
+            }
+            if (!detail || !Array.isArray(detail.items) || detail.items.length === 0) {
+                discardEarlyOptimistic();
+                return false;
+            }
             var normalized = detail.items.slice(0, 16).map(function (item) {
                 return {
                     id: String(item.id || '').trim(),
@@ -4281,19 +4294,27 @@
             }).filter(function (item) {
                 return Boolean(item.id || item.label || item.description);
             });
-            if (normalized.length === 0) return false;
+            if (normalized.length === 0) {
+                discardEarlyOptimistic();
+                return false;
+            }
             if (isOrdinaryChatBlockedByTheater()) {
                 showTheaterChatUnavailableToast();
+                discardEarlyOptimistic();
                 return false;
             }
             if (isHomeTutorialInteractionLocked()) {
                 showHomeTutorialLockedToast();
+                discardEarlyOptimistic();
                 return false;
             }
+            var expectedLanlanName = (window.lanlan_config && window.lanlan_config.lanlan_name)
+                ? String(window.lanlan_config.lanlan_name) : '';
             return sendTextPayloadInternal('', {
                 source: 'react-chat-window',
                 requestId: detail.requestId ? String(detail.requestId) : undefined,
-                optimisticMessageId: detail.messageId ? String(detail.messageId) : undefined,
+                optimisticMessageId: optimisticMessageId || undefined,
+                expectedLanlanName: expectedLanlanName || undefined,
                 stickerItems: normalized,
                 ignoreComposerAttachments: true,
                 skipAvatarInteractionDeferral: true,

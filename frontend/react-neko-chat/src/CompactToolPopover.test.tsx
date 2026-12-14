@@ -316,6 +316,26 @@ describe('CompactToolPopover shell', () => {
     unmount();
     Object.defineProperty(window, 'innerHeight', { configurable: true, value: originalInnerHeight });
   });
+
+  it('suppresses window-blur dismissal while suppressBlurCloseRef.current is true', () => {
+    const onClose = vi.fn();
+    const suppressBlurCloseRef = { current: true };
+    const spec: CompactToolPopoverSpec = {
+      id: 'sticker',
+      title: 'Stickers',
+      ariaLabel: 'Stickers',
+      suppressBlurCloseRef,
+      content: <div>Upload form</div>,
+    };
+
+    render(<PopoverHost open spec={spec} onClose={onClose} />);
+    fireEvent(window, new Event('blur'));
+    expect(onClose).not.toHaveBeenCalled();
+
+    suppressBlurCloseRef.current = false;
+    fireEvent(window, new Event('blur'));
+    expect(onClose).toHaveBeenCalledWith('blur');
+  });
 });
 
 describe('PlayTogetherPopoverContent', () => {

@@ -36,6 +36,8 @@ export type CompactToolPopoverSpec = {
   autoFocus?: 'none' | 'first' | 'input';
   /** Changes trigger desktop hit-region refresh without remounting or replaying enter animation. */
   layoutVersion?: string;
+  /** Ref whose `.current === true` suppresses window-blur dismissal (e.g. while a native file chooser is open). */
+  suppressBlurCloseRef?: RefObject<boolean>;
   content: ReactNode;
 };
 
@@ -153,6 +155,8 @@ export function CompactToolPopover({
     lastAnchorElementRef.current = anchorElement;
   }
   const suppressFocusRestoreRef = useRef(false);
+  const suppressBlurCloseSpecRef = useRef<RefObject<boolean> | undefined>(undefined);
+  suppressBlurCloseSpecRef.current = isOpen ? spec?.suppressBlurCloseRef : undefined;
 
   // 退场过渡播完后卸载 DOM；开启减少动效时立刻卸掉
   useEffect(() => {
@@ -208,6 +212,7 @@ export function CompactToolPopover({
       onCloseRef.current('outside');
     };
     const handleWindowBlur = () => {
+      if (suppressBlurCloseSpecRef.current?.current) return;
       suppressFocusRestoreRef.current = true;
       onCloseRef.current('blur');
     };
@@ -304,7 +309,9 @@ export function CompactToolPopover({
       const aboveExtent = Math.max(0, Math.ceil((origin.top + glassTop) - absTop) + 10);
       emitReserve({ above: aboveExtent, below: 0 });
     } else {
-      const belowExtent = Math.max(0, Math.ceil((absTop + effectiveHeight) - origin.top) + 8);
+      // 历史区的 --compact-stack-glass-extra 已含附件高度，向下展开时从玻璃底边计量，避免重复扣减
+      const glassDown = layout.direction === 'down' ? layout.glassEdge : 0;
+      const belowExtent = Math.max(0, Math.ceil((absTop + effectiveHeight) - (origin.top + glassDown)) + 8);
       emitReserve({ above: 0, below: belowExtent });
     }
   };

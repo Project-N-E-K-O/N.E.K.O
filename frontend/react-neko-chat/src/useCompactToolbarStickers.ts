@@ -41,6 +41,7 @@ export type UseCompactToolbarStickersOptions = {
   popoverOpen: boolean;
   assistantSpeaking: boolean;
   visitActive: boolean;
+  visitRecipient?: string;
   voiceActive: boolean;
   characterKey: string;
   onOptimisticUpdate?: (payload: StickerOptimisticUpdatePayload) => void;
@@ -73,6 +74,7 @@ export function useCompactToolbarStickers({
   popoverOpen,
   assistantSpeaking,
   visitActive,
+  visitRecipient = '',
   voiceActive,
   characterKey,
   onOptimisticUpdate,
@@ -193,14 +195,27 @@ export function useCompactToolbarStickers({
     }
     pendingRef.current = null;
     syncPendingUiState();
-    void Promise.resolve(
-      onFlushBatchRef.current?.({
+    const flushFn = onFlushBatchRef.current;
+    if (!flushFn) {
+      onOptimisticDiscardRef.current?.(current.messageId);
+      return false;
+    }
+    try {
+      const result = flushFn({
         requestId: current.requestId,
         messageId: current.messageId,
         items: current.items,
         visitMode: current.visitMode,
-      }),
-    );
+      });
+      if (result && typeof (result as Promise<boolean | void>).then === 'function') {
+        void (result as Promise<boolean | void>).catch(() => {
+          onOptimisticDiscardRef.current?.(current.messageId);
+        });
+      }
+    } catch {
+      onOptimisticDiscardRef.current?.(current.messageId);
+      return false;
+    }
     return true;
   }, [clearBurstTimer, syncPendingUiState]);
 
@@ -253,8 +268,30 @@ export function useCompactToolbarStickers({
     }
   }, [discardPending, visitActive]);
 
+  // 串门中切换收件人（发给自家猫 ↔ 发给客人猫）时，先把当前待发批次按原收件人立即送出，避免错发或跨收件人合并
+  const prevVisitRecipientRef = useRef(visitRecipient);
+  useEffect(() => {
+    if (prevVisitRecipientRef.current !== visitRecipient) {
+      prevVisitRecipientRef.current = visitRecipient;
+      if (pendingRef.current?.visitMode) {
+        flushPending();
+      }
+    }
+  }, [flushPending, visitRecipient]);
+
+  useEffect(() => {
+    if (!enabled) {
+      discardPending();
+    }
+  }, [discardPending, enabled]);
+
   useEffect(() => () => {
     clearBurstTimer();
+    const pending = pendingRef.current;
+    if (pending) {
+      pendingRef.current = null;
+      onOptimisticDiscardRef.current?.(pending.messageId);
+    }
   }, [clearBurstTimer]);
 
   const queueStickerSend = useCallback((item: UserStickerItem): boolean => {

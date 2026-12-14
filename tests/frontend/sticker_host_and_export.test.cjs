@@ -86,6 +86,23 @@ test('app-chat-export formats sticker blocks for Markdown, plain text, and image
   assert.equal(entry.mediaDescriptors.length, 1);
   assert.equal(entry.mediaDescriptors[0].isSticker, true);
   assert.equal(entry.mediaDescriptors[0].source, '/api/stickers/builtin-cat-happy/file');
+
+  // Trailing backslash in sticker label is escaped so Markdown image syntax stays valid
+  const backslashEntry = internal.buildExportEntry({
+    id: 'm-sticker-2',
+    role: 'user',
+    author: 'Me',
+    time: '12:01',
+    blocks: [
+      {
+        type: 'sticker',
+        stickerId: 'sticker-bs',
+        url: '/api/stickers/sticker-bs/file',
+        label: 'cat\\',
+      },
+    ],
+  });
+  assert.equal(backslashEntry.markdownContent, '![Sticker: cat\\\\](/api/stickers/sticker-bs/file)');
 });
 
 test('app-chat-adapter upserts optimistic user sticker messages and preserves custom sticker blocks on visit lines', () => {
@@ -185,4 +202,14 @@ test('emote_maker exposes one-click save-to-stickers button targeting /api/stick
   assert.match(js, /fetch\(['"]\/api\/stickers['"]/);
   assert.doesNotMatch(js, /fetch\(['"]\/api\/stickers\/['"]/);
   assert.match(js, /neko-user-stickers-sync/);
+  assert.match(js, /stickerSaveInFlight/);
+  assert.match(js, /sticker_limit_reached/);
+  assert.match(js, /interpolate\(t\('emoteMaker\.saveToStickersSuccessNamed'\),\s*\{\s*label\s*\}\)/);
+});
+
+test('visit-chat captures recipient when creating optimistic sticker bubbles and uses it on submit', () => {
+  const js = readRepo('static/app/app-react-chat-window/visit-chat.js');
+  assert.match(js, /pendingStickerRecipients\.set\(messageId,\s*capturedRecipient\)/);
+  assert.match(js, /var capturedRecipient = pendingStickerRecipients\.get\(messageId\) \|\| visit\.recipient;/);
+  assert.match(js, /source:\s*'neko_visit:'\s*\+\s*targetRecipient/);
 });

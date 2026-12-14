@@ -1937,6 +1937,7 @@
         // response_discarded / socket_close / user_activity_cancel 路径调用，
         // 等于把 marker 接进了完整的 turn 生命周期收尾。
         S.pendingTextTurnSubmitAt = 0;
+        notifyStickerTurnState();
     }
 
     function clearPendingRollbackForRequest(requestId) {
@@ -2354,6 +2355,19 @@
         try {
             window.dispatchEvent(new CustomEvent('neko-sticker-turn-state'));
         } catch (_) { /* noop */ }
+    }
+
+    function handleStickerDeferred(reason, requestId) {
+        if (requestId && window.appButtons && typeof window.appButtons.markTextSubmissionRefused === 'function') {
+            window.appButtons.markTextSubmissionRefused(requestId);
+        }
+        notifyStickerTurnState();
+        if (reason === 'voice_session_active' && typeof window.showStatusToast === 'function') {
+            window.showStatusToast(
+                window.t ? window.t('chat.stickerDisabledInVoice') : 'Stickers are paused during voice calls',
+                3000
+            );
+        }
     }
 
     function applyUserActivityCancel(interruptedSpeechId, source) {
@@ -4567,6 +4581,13 @@
                         }
                     }
 
+                // -------- sticker_queued / sticker_deferred --------
+                } else if (response.type === 'sticker_queued') {
+                    // 后端已在当前发言结束后排队合并本批贴纸，无需弹窗打扰
+
+                } else if (response.type === 'sticker_deferred') {
+                    handleStickerDeferred(response.reason, response.request_id);
+
                 // -------- status --------
                 } else if (response.type === 'status') {
                     var statusCode = null;
@@ -4589,13 +4610,10 @@
                         return;
                     }
                     if (statusCode === 'sticker_deferred') {
-                        if (statusDetails && statusDetails.reason === 'voice_session_active'
-                                && typeof window.showStatusToast === 'function') {
-                            window.showStatusToast(
-                                window.t ? window.t('chat.stickerDisabledInVoice') : 'Stickers are paused during voice calls',
-                                3000
-                            );
-                        }
+                        handleStickerDeferred(
+                            statusDetails && statusDetails.reason,
+                            (statusDetails && statusDetails.request_id) || response.request_id
+                        );
                         return;
                     }
 
@@ -6319,6 +6337,7 @@
                     }
                     clearPendingAssistantTurnStart();
                     S.assistantTurnRequestId = null;
+                    notifyStickerTurnState();
 
                     // 主动消息 / 热切换回调也产生了 AI 文本（来自 send_lanlan_response），
                     // 与正常 'turn end' 走同一套收尾（emotion + 字幕）。不在此调
@@ -6368,6 +6387,7 @@
                     }
                     clearPendingAssistantTurnStart();
                     S.assistantTurnRequestId = null;
+                    notifyStickerTurnState();
 
                     // Emotion analysis & subtitle on turn completion —— 与
                     // agent_callback 路径共用 finalizeAssistantTurn；正常轮启用 music。

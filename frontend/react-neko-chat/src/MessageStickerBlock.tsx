@@ -1,5 +1,4 @@
 import { useState } from 'react';
-import { isBuiltinCatSticker } from './compactToolbarStickers';
 import { i18n } from './i18n';
 import type { StickerBlock } from './message-schema';
 
@@ -11,7 +10,6 @@ export default function MessageStickerBlock({
   const [failed, setFailed] = useState(false);
   const label = (block.label || '').trim();
   const fallbackText = label || i18n('chat.stickerFallbackLabel', 'Sticker');
-  const builtinCat = isBuiltinCatSticker(block.stickerId);
 
   if (failed) {
     return (
@@ -33,7 +31,7 @@ export default function MessageStickerBlock({
     >
       <span className="message-sticker-frame">
         <img
-          className={`message-sticker-img${builtinCat ? ' is-builtin-cat' : ''}`}
+          className="message-sticker-img"
           src={block.url}
           alt={fallbackText}
           loading="lazy"

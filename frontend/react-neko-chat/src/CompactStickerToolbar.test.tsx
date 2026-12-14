@@ -1,10 +1,15 @@
+import type { FormEvent as ReactFormEvent } from 'react';
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { CompactStickerPopoverContent } from './CompactStickerPopover';
 import {
   DEFAULT_STICKER_LIMITS,
   STICKER_BURST_MERGE_MS,
+  clampStickerDescription,
   clampStickerLabel,
+  deleteUserSticker,
+  fetchStickerCatalog,
+  formatStickerErrorMessage,
   type UserStickerItem,
 } from './compactToolbarStickers';
 import {
@@ -53,6 +58,7 @@ const SAMPLE_ITEMS: UserStickerItem[] = [
 function HookHarness({
   assistantSpeaking,
   visitActive = false,
+  visitRecipient = '',
   voiceActive = false,
   characterKey = 'Yui',
   onOptimisticUpdate,
@@ -61,6 +67,7 @@ function HookHarness({
 }: {
   assistantSpeaking: boolean;
   visitActive?: boolean;
+  visitRecipient?: string;
   voiceActive?: boolean;
   characterKey?: string;
   onOptimisticUpdate: (payload: StickerOptimisticUpdatePayload) => void;
@@ -72,6 +79,7 @@ function HookHarness({
     popoverOpen: false,
     assistantSpeaking,
     visitActive,
+    visitRecipient,
     voiceActive,
     characterKey,
     onOptimisticUpdate,
@@ -261,6 +269,44 @@ describe('useCompactToolbarStickers burst merge and non-interrupting queue', () 
     expect(screen.getByTestId('pending-count').textContent).toBe('0');
     expect(onFlushBatch).not.toHaveBeenCalled();
   });
+
+  it('flushes pending visit sticker batch immediately when visitRecipient switches', () => {
+    const onOptimisticUpdate = vi.fn();
+    const onOptimisticDiscard = vi.fn();
+    const onFlushBatch = vi.fn();
+
+    const { rerender } = render(
+      <HookHarness
+        assistantSpeaking={false}
+        visitActive
+        visitRecipient="to_own"
+        onOptimisticUpdate={onOptimisticUpdate}
+        onOptimisticDiscard={onOptimisticDiscard}
+        onFlushBatch={onFlushBatch}
+      />,
+    );
+
+    fireEvent.click(screen.getByText('send-0'));
+    expect(screen.getByTestId('pending-count').textContent).toBe('1');
+    expect(onFlushBatch).not.toHaveBeenCalled();
+
+    rerender(
+      <HookHarness
+        assistantSpeaking={false}
+        visitActive
+        visitRecipient="to_guest"
+        onOptimisticUpdate={onOptimisticUpdate}
+        onOptimisticDiscard={onOptimisticDiscard}
+        onFlushBatch={onFlushBatch}
+      />,
+    );
+
+    expect(onFlushBatch).toHaveBeenCalledTimes(1);
+    expect(onFlushBatch.mock.calls[0][0].visitMode).toBe(true);
+    expect(onFlushBatch.mock.calls[0][0].items).toHaveLength(1);
+    expect(onOptimisticDiscard).not.toHaveBeenCalled();
+    expect(screen.getByTestId('pending-count').textContent).toBe('0');
+  });
 });
 
 describe('CompactStickerPopoverContent views', () => {
@@ -321,5 +367,117 @@ describe('CompactStickerPopoverContent views', () => {
     expect(onDeleteSticker).not.toHaveBeenCalled();
     fireEvent.click(delBtn);
     await waitFor(() => expect(onDeleteSticker).toHaveBeenCalledWith(SAMPLE_ITEMS[1].id));
+  });
+
+  it('notifies file picker active state before triggering native chooser and releases on cancel', () => {
+    const pickerStates: boolean[] = [];
+    const commonProps = {
+      items: SAMPLE_ITEMS,
+      visibleItems: SAMPLE_ITEMS,
+      customCount: 1,
+      limits: DEFAULT_STICKER_LIMITS,
+      visionAvailable: true,
+      loading: false,
+      mutating: false,
+      loadError: null,
+      voiceActive: false,
+      visitActive: false,
+      pendingCount: 0,
+      pendingWaitingSpeech: false,
+      notice: null,
+      onChangeView: vi.fn(),
+      onClearNotice: vi.fn(),
+      onRetryLoad: vi.fn(),
+      onSelectSticker: vi.fn(),
+      onFlushPendingNow: vi.fn(),
+      onUploadSticker: vi.fn(async () => ({ item: SAMPLE_ITEMS[1], visionStatus: 'ok' })),
+      onEditSticker: vi.fn(async () => SAMPLE_ITEMS[1]),
+      onDeleteSticker: vi.fn(async () => undefined),
+      onMoveSticker: vi.fn(async () => undefined),
+      onToggleBuiltinHidden: vi.fn(async () => undefined),
+      onShowNotice: vi.fn(),
+      onFilePickerActiveChange: (active: boolean) => pickerStates.push(active),
+    };
+
+    const { container } = render(<CompactStickerPopoverContent {...commonProps} view="add" />);
+    const fileInput = container.querySelector<HTMLInputElement>('input[type="file"]')!;
+    const clickSpy = vi.spyOn(fileInput, 'click').mockImplementation(() => {});
+
+    fireEvent.click(container.querySelector('[data-sticker-action="pick-file"]')!);
+    expect(clickSpy).toHaveBeenCalledTimes(1);
+    expect(pickerStates[pickerStates.length - 1]).toBe(true);
+
+    fireEvent(fileInput, new Event('cancel'));
+    expect(pickerStates[pickerStates.length - 1]).toBe(false);
+    clickSpy.mockRestore();
+  });
+
+  it('prevents Enter in sticker short-label input from submitting outer composer form and clears draft on cancel', () => {
+    const onOuterSubmit = vi.fn((e: ReactFormEvent) => e.preventDefault());
+    const onChangeView = vi.fn();
+    const commonProps = {
+      items: SAMPLE_ITEMS,
+      visibleItems: SAMPLE_ITEMS,
+      customCount: 1,
+      limits: DEFAULT_STICKER_LIMITS,
+      visionAvailable: true,
+      loading: false,
+      mutating: false,
+      loadError: null,
+      voiceActive: false,
+      visitActive: false,
+      pendingCount: 0,
+      pendingWaitingSpeech: false,
+      notice: null,
+      onChangeView,
+      onClearNotice: vi.fn(),
+      onRetryLoad: vi.fn(),
+      onSelectSticker: vi.fn(),
+      onFlushPendingNow: vi.fn(),
+      onUploadSticker: vi.fn(async () => ({ item: SAMPLE_ITEMS[1], visionStatus: 'ok' })),
+      onEditSticker: vi.fn(async () => SAMPLE_ITEMS[1]),
+      onDeleteSticker: vi.fn(async () => undefined),
+      onMoveSticker: vi.fn(async () => undefined),
+      onToggleBuiltinHidden: vi.fn(async () => undefined),
+      onShowNotice: vi.fn(),
+    };
+
+    const { container, rerender } = render(
+      <form onSubmit={onOuterSubmit}>
+        <CompactStickerPopoverContent {...commonProps} view="add" />
+      </form>,
+    );
+    const labelInput = container.querySelector<HTMLInputElement>('[data-sticker-input="label"]')!;
+    fireEvent.change(labelInput, { target: { value: '😀😁😂😃😄😅😆' } });
+    // 6 Unicode code points allowed, 7th clamped
+    expect(Array.from(labelInput.value)).toHaveLength(6);
+    expect(clampStickerDescription('😀😁😂', 2)).toBe('😀😁');
+
+    const enterEvent = new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true });
+    labelInput.dispatchEvent(enterEvent);
+    expect(enterEvent.defaultPrevented).toBe(true);
+    expect(onOuterSubmit).not.toHaveBeenCalled();
+
+    // Cancel clears draft
+    fireEvent.click(screen.getByText('Cancel'));
+    expect(onChangeView).toHaveBeenCalledWith('grid');
+    rerender(
+      <form onSubmit={onOuterSubmit}>
+        <CompactStickerPopoverContent {...commonProps} view="add" />
+      </form>,
+    );
+    expect(container.querySelector<HTMLInputElement>('[data-sticker-input="label"]')!.value).toBe('');
+  });
+
+  it('rejects truncated HTTP 200 JSON responses instead of wiping catalog or confirming delete', async () => {
+    const fetchMock = vi.fn(async () => ({
+      ok: true,
+      status: 200,
+      json: async () => { throw new TypeError('Unexpected end of JSON input'); },
+    }));
+    vi.stubGlobal('fetch', fetchMock);
+    await expect(fetchStickerCatalog('zh-CN')).rejects.toThrow();
+    await expect(deleteUserSticker('sticker-1')).rejects.toThrow();
+    expect(formatStickerErrorMessage('sticker_limit_reached')).toContain('64');
   });
 });

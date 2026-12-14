@@ -1150,7 +1150,15 @@
             if (S.assistantSpeechActiveTurnId) {
                 S.assistantSpeechActiveTurnId = null;
             }
+            clearActiveAudioSpeechGeneration();
         }, STUCK_SPEAKING_FALLBACK_MS);
+    }
+
+    function clearActiveAudioSpeechGeneration(expectedSpeechId) {
+        if (!S.activeAudioSpeechGenerationId) return;
+        if (expectedSpeechId && S.activeAudioSpeechGenerationId !== expectedSpeechId) return;
+        S.activeAudioSpeechGenerationId = null;
+        try { window.dispatchEvent(new CustomEvent('neko-sticker-turn-state')); } catch (_) { /* noop */ }
     }
 
     function clearAssistantTurnCompletion() {
@@ -1373,6 +1381,9 @@
         // isAssistantTextResponseInFlight 会一直把"已说完的轮"误判成在路上 → 切语音
         // 干等 15s。这里在清空之后再标 settled，记下"turnId 这轮已收尾"。
         S.assistantTurnSettledId = normalizedTurnId;
+        if (header && header.speechId) {
+            clearActiveAudioSpeechGeneration(header.speechId);
+        }
         logAudioLifecycle('maybeFinalizeAssistantSpeech:completed', {
             requestedTurnId: normalizedTurnId,
             completionSource: completionSource
@@ -1450,6 +1461,12 @@
             const cancelledTurnId = normalizeAssistantTurnId(event.detail && event.detail.turnId);
             if (_live2dLipSyncSession && _live2dLipSyncSession.turnId && cancelledTurnId &&
                 _live2dLipSyncSession.turnId !== cancelledTurnId) return;
+            const cancelHeader = cancelledTurnId ? audioStreamHeaders.get(cancelledTurnId) : null;
+            if (cancelHeader && cancelHeader.speechId) {
+                clearActiveAudioSpeechGeneration(cancelHeader.speechId);
+            } else if (!cancelledTurnId) {
+                clearActiveAudioSpeechGeneration();
+            }
             clearAssistantTurnCompletion();
             clearStuckSpeakingFallback();
             // [BUGFIX] 切换猫娘后语音模式 mic 永远 skip=focus 的根因：
@@ -1507,6 +1524,7 @@
         invalidateIncomingAudioReceives();
         audioStreamHeaders.clear();
         dispatchAssistantSpeechCancel('clear_audio_queue');
+        clearActiveAudioSpeechGeneration();
         clearAssistantTurnCompletion();
         clearPendingAudioMetaStallTimer();
         clearScheduleAudioChunksTimer();
@@ -1548,6 +1566,7 @@
         // speech can arrive without the websocket's user_activity reset latch.
         if (typeof invalidateOggOpusDecoder === 'function') invalidateOggOpusDecoder();
         dispatchAssistantSpeechCancel('clear_audio_queue_without_decoder_reset');
+        clearActiveAudioSpeechGeneration();
         clearAssistantTurnCompletion();
         clearPendingAudioMetaStallTimer();
         clearScheduleAudioChunksTimer();

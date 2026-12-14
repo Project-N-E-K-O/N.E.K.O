@@ -1167,11 +1167,13 @@ function CompactChatApp({
     hasPinnedPlugins: initialHasPinnedPlugins,
     lanlanName: assistantName || undefined,
   });
+  const stickerFilePickerActiveRef = useRef(false);
   const [hostStickerTurnFlags, setHostStickerTurnFlags] = useState(() => ({
     speaking: false,
     voiceActive: false,
   }));
   useEffect(() => {
+    let deferredTimer: number | null = null;
     const readHostFlags = () => {
       if (typeof window === 'undefined') return;
       const win = window as typeof window & {
@@ -1184,30 +1186,66 @@ function CompactChatApp({
         prev.speaking === speaking && prev.voiceActive === voiceActive ? prev : { speaking, voiceActive }
       ));
     };
+    const handleHostTurnSignal = () => {
+      readHostFlags();
+      // 部分宿主标志（如 clearPendingAssistantTurnStart / assistantTurnCompletedId）在事件同拍后半段更新，下一拍再核对一次
+      if (deferredTimer !== null) window.clearTimeout(deferredTimer);
+      deferredTimer = window.setTimeout(() => {
+        deferredTimer = null;
+        readHostFlags();
+      }, 0);
+    };
     readHostFlags();
     const events = [
       'neko-sticker-turn-state',
       'neko-audio-stream-closed',
-      'neko:assistant-turn-end',
+      'neko-assistant-turn-start',
+      'neko-assistant-turn-end',
+      'neko-assistant-speech-cancel',
       'neko:user-content-sent',
       'voice-input-lifecycle-changed',
     ];
-    events.forEach(name => window.addEventListener(name, readHostFlags));
+    events.forEach(name => window.addEventListener(name, handleHostTurnSignal));
     return () => {
-      events.forEach(name => window.removeEventListener(name, readHostFlags));
+      if (deferredTimer !== null) window.clearTimeout(deferredTimer);
+      events.forEach(name => window.removeEventListener(name, handleHostTurnSignal));
     };
   }, [compactToolPopoverId]);
+  // 宿主 speaking 标志依赖 15s freshness 兜底：若期间未收到结束事件，在 speaking 期间轻量复查宿主状态避免贴纸无限排队
+  useEffect(() => {
+    if (!hostStickerTurnFlags.speaking) return undefined;
+    const interval = window.setInterval(() => {
+      const win = window as typeof window & {
+        appState?: { isRecording?: boolean };
+        appButtons?: { isAssistantSpeakingForSticker?: () => boolean };
+      };
+      const speaking = Boolean(win.appButtons?.isAssistantSpeakingForSticker?.());
+      const voiceActive = Boolean(win.appState?.isRecording);
+      setHostStickerTurnFlags(prev => (
+        prev.speaking === speaking && prev.voiceActive === voiceActive ? prev : { speaking, voiceActive }
+      ));
+    }, 2000);
+    return () => window.clearInterval(interval);
+  }, [hostStickerTurnFlags.speaking]);
   const assistantStreamingForSticker = useMemo(
     () => messages.some(message => message.role === 'assistant' && message.status === 'streaming'),
     [messages],
   );
   const assistantSpeakingForSticker = assistantStreamingForSticker || hostStickerTurnFlags.speaking;
   const visitActiveForSticker = Boolean(visitBar && visitBar.tone === 'active');
+  const visitRecipientForSticker = useMemo(() => {
+    if (!visitActiveForSticker || !visitBar?.actions) return '';
+    const pressed = visitBar.actions.find(
+      action => (action.id === 'to_guest' || action.id === 'to_own') && action.pressed,
+    );
+    return pressed ? pressed.id : '';
+  }, [visitActiveForSticker, visitBar]);
   const compactToolbarStickers = useCompactToolbarStickers({
     enabled: chatSurfaceMode !== 'full' && !catLocalTextOnly && !theaterPresentation.active,
     popoverOpen: compactToolPopoverId === 'sticker' && compactToolDrawerOpen,
     assistantSpeaking: assistantSpeakingForSticker,
     visitActive: visitActiveForSticker,
+    visitRecipient: visitRecipientForSticker,
     voiceActive: hostStickerTurnFlags.voiceActive,
     characterKey: assistantName || '',
     onOptimisticUpdate: onStickerOptimisticUpdate,
@@ -5581,6 +5619,7 @@ function CompactChatApp({
       ariaLabel: stickerTitle,
       className: 'compact-tool-pop--sticker',
       autoFocus: compactToolPopoverFromKeyboard ? 'first' : 'none',
+      suppressBlurCloseRef: stickerFilePickerActiveRef,
       layoutVersion: [
         compactStickerPopoverView,
         compactToolbarStickers.items.length,
@@ -5660,6 +5699,9 @@ function CompactChatApp({
           onMoveSticker={compactToolbarStickers.moveSticker}
           onToggleBuiltinHidden={compactToolbarStickers.toggleBuiltinHidden}
           onShowNotice={compactToolbarStickers.showNotice}
+          onFilePickerActiveChange={(active) => {
+            stickerFilePickerActiveRef.current = active;
+          }}
         />
       ),
     };

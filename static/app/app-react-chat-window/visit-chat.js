@@ -699,6 +699,7 @@
     // ── 亲人打字 ────────────────────────────────────────────────────
 
     var pendingLocal = [];   // [{requestId, messageId, text, submitSeq}] 已发出、还没等到回显的本地气泡（先进先出）
+    var pendingStickerRecipients = new Map(); // messageId → 创建乐观气泡时锁定的收件人（own_cat / guest_cat）
     var submitSeq = 0;       // 每次交出去一句 +1：被拒那句之后又提交过，就不把旧文字塞回输入框
     var visitAckedTextSession = false;
     var lateEchoBubbles = new Map();   // request_id → 收尾时标了「未送达」的本地气泡（等迟到的回显认领）   // 「文本会话已开」是串门路由的 ack 给的（没有真的普通会话）
@@ -737,8 +738,9 @@
         if (typeof I.rollbackLastDraft === 'function') I.rollbackLastDraft(requestId);
     }
 
-    function localBubbleMessage(messageId, text, status, customBlocks) {
-        var to = visit.recipient === 'own_cat' ? ownCatName() : peerCatName();
+    function localBubbleMessage(messageId, text, status, customBlocks, recipientOverride) {
+        var recipient = recipientOverride || visit.recipient;
+        var to = recipient === 'own_cat' ? ownCatName() : peerCatName();
         var author = t('visit.speaker.toArrow', '{{from}} → {{to}}', { from: userName(), to: to });
         var blocks = (Array.isArray(customBlocks) && customBlocks.length > 0)
             ? customBlocks.slice()
@@ -809,16 +811,30 @@
             return true;
         }
         if (typeof host.appendMessage === 'function') {
-            host.appendMessage(localBubbleMessage(messageId, '', 'sending', blocks));
+            var capturedRecipient = visit.recipient;
+            pendingStickerRecipients.set(messageId, capturedRecipient);
+            host.appendMessage(localBubbleMessage(messageId, '', 'sending', blocks, capturedRecipient));
             return true;
         }
         return false;
+    };
+
+    I.discardVisitStickerBubble = function discardVisitStickerBubble(messageId) {
+        if (!messageId) return;
+        var key = String(messageId);
+        pendingStickerRecipients.delete(key);
+        var host = getHost();
+        if (host && typeof host.removeMessage === 'function') {
+            host.removeMessage(key);
+        }
     };
 
     I.submitVisitStickers = function submitVisitStickers(detail) {
         var rawItems = detail && Array.isArray(detail.items) ? detail.items : [];
         var requestId = detail && detail.requestId ? String(detail.requestId) : ('req-' + now());
         var messageId = detail && detail.messageId ? String(detail.messageId) : ('visit-local-' + requestId);
+        var capturedRecipient = pendingStickerRecipients.get(messageId) || visit.recipient;
+        pendingStickerRecipients.delete(messageId);
         var blocks = buildVisitStickerBlocks(rawItems);
         if (blocks.length === 0) return false;
         var refused = blockReason();
@@ -835,7 +851,8 @@
         var lineText = formatVisitStickerLineText(rawItems);
         return dispatchVisitLine(send, lineText, requestId, 'button', undefined, {
             messageId: messageId,
-            stickerBlocks: blocks
+            stickerBlocks: blocks,
+            recipient: capturedRecipient
         }).then(function (ok) {
             if (!ok) markNotDelivered(requestId, false);
             return ok;
@@ -890,6 +907,7 @@
         extra = extra || {};
         var messageId = extra.messageId ? String(extra.messageId) : ('visit-local-' + requestId);
         var stickerBlocks = Array.isArray(extra.stickerBlocks) && extra.stickerBlocks.length > 0 ? extra.stickerBlocks : null;
+        var targetRecipient = extra.recipient || visit.recipient;
         var appState = window.appState;
         // 页面还没有普通文本会话：这句会先发开会话请求，串门路由只回 ack、并不起普通会话
         if (appState && appState.isTextSessionActive !== true) visitAckedTextSession = true;
@@ -903,7 +921,7 @@
                     status: 'sending'
                 });
             } else if (typeof host.appendMessage === 'function') {
-                host.appendMessage(localBubbleMessage(messageId, text.trim(), 'sending', stickerBlocks));
+                host.appendMessage(localBubbleMessage(messageId, text.trim(), 'sending', stickerBlocks, targetRecipient));
             }
         }
         submitSeq += 1;
@@ -915,7 +933,7 @@
             stickerBlocks: stickerBlocks
         });
         var options = {
-            source: 'neko_visit:' + visit.recipient,
+            source: 'neko_visit:' + targetRecipient,
             visitId: visit.visitId || '',
             requestId: requestId,
             // 串门只收文字：待发截图留在输入区，不上传、不清掉
@@ -1237,8 +1255,15 @@
             // 本侧亲人句：认领发送时的本地气泡，原地换成后端清洗后的那一句。快照重放的行只按 request_id 认领
             // （不带 id 的历史行按顺序猜会占掉刚发出的那句的气泡）
             claimed = claimLocalBubble(entry);
-            if (claimed) entry.messageId = claimed.messageId;
+            if (claimed) {
+                entry.messageId = claimed.messageId;
+                if (Array.isArray(claimed.stickerBlocks) && claimed.stickerBlocks.length > 0) {
+                    entry.stickerBlocks = claimed.stickerBlocks.slice();
+                }
+            }
         }
+        var lineBlocks = Array.isArray(entry.stickerBlocks) && entry.stickerBlocks.length > 0
+            ? entry.stickerBlocks : undefined;
         adapter.renderVisitLine({
             messageId: entry.messageId,
             // 第一次上屏（含认领本地气泡）时按全序键落位；之后的分片 / 终稿原地更新，不再挪
@@ -1247,8 +1272,7 @@
             author: speakerAuthor(entry.speaker, entry.addressee, entry),
             avatarUrl: entry.speaker && entry.speaker.self !== true && entry.speaker.kind === 'cat' ? peerAvatarUrl : '',
             text: visibleText,
-            blocks: claimed && Array.isArray(claimed.stickerBlocks) && claimed.stickerBlocks.length > 0
-                ? claimed.stickerBlocks : undefined,
+            blocks: lineBlocks,
             notice: notice,
             replace: !!claimed
         });
@@ -1410,6 +1434,7 @@
         lines.clear();
         endedVisitPeers.clear();
         pendingLocal = [];
+        pendingStickerRecipients.clear();
         visit = blankVisit();
         typing = null;
         peerAvatarUrl = '';
@@ -1435,6 +1460,7 @@
             lines.delete(key);
         });
         pendingLocal = [];
+        pendingStickerRecipients.clear();
     }
 
     // guest 侧的状态帧不带对端身份：出门确认时预览到的显示名 / 短码按场次带进来
