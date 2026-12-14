@@ -916,13 +916,16 @@ function openCatgirlPanel(card, originEl) {
         resizeFrame = requestAnimationFrame(() => {
             resizeFrame = null;
             // 面板宽度封顶后，拖动窗口不一定改变布局。避开正在补间的实际高度。
-            if (activeSlide && (!isCatgirlPanelSteamCompactWindow()
+            const slideLayoutChanged = activeSlide && (!isCatgirlPanelSteamCompactWindow()
                 || wrapper.clientWidth !== activeSlide.width
                 || getComputedStyle(wrapper).maxHeight !== activeSlide.maxHeight
-                || getComputedStyle(leftSection).flexDirection !== activeSlide.direction)) {
-                cancelSlide();
+                || getComputedStyle(leftSection).flexDirection !== activeSlide.direction);
+            if (slideLayoutChanged) cancelSlide();
+            // resize 监听器可能量到滑动锁定的宽度，释放后按最终布局重测预览。
+            const cardVisibilityChanged = updateCatgirlPanelSteamCardLayout(wrapper);
+            if (cardVisibilityChanged || slideLayoutChanged) {
+                refreshSteamPreviewAfterPanelLayoutChange(wrapper);
             }
-            if (updateCatgirlPanelSteamCardLayout(wrapper)) refreshSteamPreviewAfterPanelLayoutChange(wrapper);
         });
     };
     window.addEventListener('resize', onPanelResize);

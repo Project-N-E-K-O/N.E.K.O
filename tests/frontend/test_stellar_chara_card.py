@@ -1500,10 +1500,10 @@ def test_character_card_panel_can_reverse_a_pending_tab_switch(page: Page, width
 
 
 @pytest.mark.frontend
-@pytest.mark.parametrize("change", ["resize", "reduce-motion"])
-def test_character_card_panel_mid_slide_layout_change(page: Page, change: str):
+@pytest.mark.parametrize(("change", "width"), [("resize", 1150), ("resize-preview", 800), ("reduce-motion", 1150)])
+def test_character_card_panel_mid_slide_layout_change(page: Page, change: str, width: int):
     page.emulate_media(reduced_motion="no-preference")
-    _mount_character_card_manager(page, viewport=(1150, 720))
+    _mount_character_card_manager(page, viewport=(width, 720))
     page.locator(".chara-card-item").first.click()
     panel = page.locator(".catgirl-panel-wrapper.phase-expand")
     panel.locator("#character-card-layout").wait_for(state="attached")
@@ -1526,13 +1526,31 @@ def test_character_card_panel_mid_slide_layout_change(page: Page, change: str):
         page.set_viewport_size({"width": 1280, "height": 720})
         page.wait_for_selector(".catgirl-panel-wrapper:not(.steam-compact-card-hidden)")
         assert panel.locator(".panel-tab-steam.active").is_visible()
+    elif change == "resize-preview":
+        # Keep the real resize listener and record the dimensions passed to the renderer.
+        page.evaluate(
+            """async () => {
+                window.Live2DManager ??= class {};
+                live2dPreviewManager = { pixi_app: { renderer: {
+                    resize(w, h) { window.previewSize = [w, h]; }
+                } } };
+                await initLive2DPreview();
+                if (!live2dPreviewManager?._previewResizeHandlerBound) throw Error('Missing resize listener');
+            }"""
+        )
+        page.set_viewport_size({"width": 720, "height": 720})
+        card.wait_for(state="hidden")
+        page.evaluate("() => new Promise(requestAnimationFrame)")
+        preview = panel.locator("#live2d-preview-content")
+        assert preview.is_visible()
+        assert page.evaluate("window.previewSize") == preview.evaluate("el => [el.clientWidth, el.clientHeight]")
     else:
         page.emulate_media(reduced_motion="reduce")
         panel.locator('[data-tab="settings"]').dispatch_event("click")
         assert panel.locator(".panel-tab-settings.active").is_visible()
         assert panel.locator(".panel-tab-steam").is_hidden()
     assert card.evaluate("el => el.getAnimations().length") == 0
-    assert card.is_visible()
+    assert card.is_visible() == (change != "resize-preview")
 
 
 @pytest.mark.frontend
