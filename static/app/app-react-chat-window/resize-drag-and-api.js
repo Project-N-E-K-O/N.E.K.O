@@ -77,7 +77,7 @@
             : null;
         I.dragState = {
             sameWindowView: sameWindowView,
-            // 同窗：过了点击阈值以后交给桌面端读光标挪视图（hostDrag），视图换到别的屏也跟得上。
+            // 同窗：光标拖出视图所在那块屏时交给桌面端读光标挪视图（hostDrag），视图换到那块屏的宿主窗。
             hostDrag: false,
             touch: opts.touch === true,
             startScreenX: sameWindowView ? opts.screenX : null,
@@ -101,6 +101,19 @@
             I.scheduleCompactMinimizeBallTracking();
         }
         dispatchMinimizedYarnDragPhase('start', I.dragState, shell);
+    }
+
+    // 光标是不是已经离开视图所在那块屏（宿主窗盖住的范围）。视图里事件的 screenX 按宿主窗原点算、
+    // 不含视图偏移，所以用视图的屏幕原点加页面坐标。
+    function isPointerOffSameWindowHost(api, clientX, clientY) {
+        if (!Number.isFinite(clientX) || !Number.isFinite(clientY)) return false;
+        var view = typeof api.getBounds === 'function' ? api.getBounds() : null;
+        var area = (typeof api.getHostBounds === 'function' && api.getHostBounds())
+            || (typeof api.getWorkArea === 'function' && api.getWorkArea());
+        if (!view || !area) return false;
+        var x = view.x + clientX;
+        var y = view.y + clientY;
+        return x < area.x || y < area.y || x >= area.x + area.width || y >= area.y + area.height;
     }
 
     function updateDrag(clientX, clientY, screenX, screenY) {
@@ -128,9 +141,11 @@
                 dispatchMinimizedYarnDragPhase('move', I.dragState, I.getShell());
                 return;
             }
-            // 拖过屏时视图要换到那块屏的宿主窗，换窗以后这一页不一定还收得到 mousemove，
-            // 所以交给桌面端读光标挪；它不支持时（旧桌面端）退回本页按屏幕坐标挪视图。
+            // 同一块屏里照常由本页按屏幕坐标挪视图。光标离开视图所在那块屏（拖过屏）时才交给桌面端：
+            // 视图要换到那块屏的宿主窗，换窗以后这一页不一定还收得到 mousemove，之后由桌面端读光标挪、
+            // 发现松手。旧桌面端没有这个接口时一直由本页挪（拖不过屏）。
             if (api && typeof api.beginHostDrag === 'function'
+                && isPointerOffSameWindowHost(api, clientX, clientY)
                 && api.beginHostDrag({ clientX: clientX, clientY: clientY, touch: I.dragState.touch })) {
                 I.dragState.hostDrag = true;
                 dispatchMinimizedYarnDragPhase('move', I.dragState, I.getShell());
