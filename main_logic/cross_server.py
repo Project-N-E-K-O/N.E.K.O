@@ -1461,6 +1461,32 @@ async def run_sync_connector(
             except Exception:
                 pass  # A failed status push must not disrupt ordered writes.
 
+    last_seen_summary_alert_seq = 0
+
+    def _forward_summary_alert(result: object) -> None:
+        nonlocal last_seen_summary_alert_seq
+        if not isinstance(result, dict):
+            return
+        alert = result.get("summary_alert")
+        if not isinstance(alert, dict):
+            return
+        seq = alert.get("seq")
+        code = alert.get("code")
+        if not _is_plain_int(seq) or seq <= last_seen_summary_alert_seq:
+            return
+        if not isinstance(code, str) or not code.strip():
+            return
+        last_seen_summary_alert_seq = seq
+        if status_callback:
+            payload: dict[str, Any] = {"code": code.strip()}
+            details = alert.get("details")
+            if isinstance(details, dict) and details:
+                payload["details"] = details
+            try:
+                status_callback(json.dumps(payload, ensure_ascii=False))
+            except Exception:
+                pass  # A failed status push must not disrupt ordered writes.
+
     def _discard_unsent_writes() -> None:
         while deferred_writes:
             write = deferred_writes.popleft()
@@ -1533,7 +1559,9 @@ async def run_sync_connector(
             # Pending, a late index error or an ambiguous timeout may all
             # follow admission. A second append would duplicate the turn.
             deferred_writes.popleft()
-            if not ok:
+            if ok:
+                _forward_summary_alert(result)
+            else:
                 logger.warning(f"[{lanlan_name}] 记忆结算重试失败 ({endpoint}): {detail}")
                 if on_failure:
                     on_failure(_memory_write_failure_code(result))
@@ -1569,6 +1597,8 @@ async def run_sync_connector(
                 pass
             else:
                 if ok or result.get("error_code") not in _MEMORY_PRE_ADMISSION_CODES:
+                    if ok:
+                        _forward_summary_alert(result)
                     return ok, detail, result
         # An empty /settle still carries the session's language and summary check.
         deferred_writes.append(_DeferredMemoryWrite(endpoint, payload, options, on_failure))

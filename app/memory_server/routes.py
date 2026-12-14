@@ -1654,6 +1654,40 @@ async def _write_settlement_history(request, lanlan_name, messages, *, detailed=
         )
 
 
+async def _attach_split_process_summary_alert(payload: dict) -> dict:
+    """Attach the active summary alert to settlement responses in split-process mode only."""
+    from utils.memory_summary_alerts import (
+        aget_memory_config_signature,
+        get_split_process_summary_alert,
+        has_notice_sink,
+        has_summary_failure_state,
+    )
+
+    if has_notice_sink() or not has_summary_failure_state():
+        return payload
+    config_sig = await aget_memory_config_signature(
+        getattr(runtime, "_config_manager", None),
+    )
+    alert = get_split_process_summary_alert(config_signature=config_sig)
+    if alert is not None:
+        payload["summary_alert"] = alert
+    return payload
+
+
+@app.get("/summary_health")
+async def get_summary_health():
+    """Return a read-only, secret-free health snapshot for background summary compression."""
+    from utils.memory_summary_alerts import (
+        aget_memory_config_signature,
+        get_summary_health as _build_summary_health,
+    )
+
+    config_sig = await aget_memory_config_signature(
+        getattr(runtime, "_config_manager", None),
+    )
+    return _build_summary_health(config_signature=config_sig)
+
+
 async def _record_settlement(
     request, lanlan_name, uid, messages, *,
     endpoint: Literal["process", "renew", "settle"], locale_admission_order: int | None,
@@ -1727,11 +1761,15 @@ async def _record_settlement(
     if pending_steps:
         # The batch was accepted. An auxiliary repair alone says nothing
         # about recent.json durability and must not trigger a whole-turn retry.
-        return {"status": "pending", "pending_steps": pending_steps}
+        return await _attach_split_process_summary_alert(
+            {"status": "pending", "pending_steps": pending_steps}
+        )
 
     # Phase C: the gates keep an existing review alive while new turns arrive.
     await review.maybe_spawn_review(lanlan_name)
-    return {"status": "settled" if cached else "processed"}
+    return await _attach_split_process_summary_alert(
+        {"status": "settled" if cached else "processed"}
+    )
 
 
 @app.post("/process/{lanlan_name}")

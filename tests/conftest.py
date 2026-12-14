@@ -197,6 +197,18 @@ from tests.xdist_crash_guard import (  # noqa: E402
 )
 
 
+@pytest.fixture(autouse=True)
+def _reset_memory_summary_alerts_state():
+    """Keep process-level memory summary alert state isolated across tests."""
+    mod = _sys.modules.get("utils.memory_summary_alerts")
+    if mod is not None:
+        mod._reset_for_tests()
+    yield
+    mod = _sys.modules.get("utils.memory_summary_alerts")
+    if mod is not None:
+        mod._reset_for_tests()
+
+
 @pytest.fixture
 def real_root_resolution():
     """Restore ConfigManager's genuine directory resolution for this test.

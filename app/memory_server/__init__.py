@@ -274,6 +274,7 @@ from .routes import (  # noqa: F401
     get_prompt_locale_preference,
     get_recent_history,
     get_settings,
+    get_summary_health,
     forget_theater_memory,
     import_external_markdown,
     last_conversation_gap,

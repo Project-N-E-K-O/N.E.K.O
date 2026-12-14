@@ -52,6 +52,17 @@ from .gates import (
 from memory.message_sources import is_theater_memory_message
 from utils import cloudsave_runtime
 from utils.language_utils import get_global_language_full, language_context
+from utils.memory_summary_alerts import (
+    REASON_INVALID_OUTPUT,
+    REASON_PERSIST_FAILED,
+    aget_memory_config_signature,
+    capture_summary_failure,
+    classify_summary_exception,
+    has_summary_failure_state,
+    record_hard_cap_trimmed,
+    record_summary_failure,
+    record_summary_success,
+)
 from utils.recent_file import capture_recent_generation
 
 
@@ -867,6 +878,15 @@ def _mutate_clear_compress_backup_failure_for_generation(
     return _mutate_clear_compress_backup_failure(state)
 
 
+async def _record_model_summary_success() -> None:
+    if not has_summary_failure_state():
+        return
+    config_sig = await aget_memory_config_signature(
+        getattr(runtime, "_config_manager", None),
+    )
+    record_summary_success(config_signature=config_sig)
+
+
 async def _clear_compress_backup_failure(
     lanlan_name: str, admission_generation=None,
 ) -> None:
@@ -881,6 +901,7 @@ async def _clear_compress_backup_failure(
     # until the next compression success, without corrupting state.
     if not _generation_is_current(admission_generation):
         return
+    await _record_model_summary_success()
     view = gates._maint_view(lanlan_name)
     if not (view.get('compress_backup_fail_attempts') or view.get('compress_backup_fail_fp')):
         return
@@ -1062,10 +1083,16 @@ async def _trim_backup_if_current(
     pending = (snapshot, trim_gate, failed_options)
     _pending_backup_trims[lanlan_name] = pending
     try:
-        return await runtime.recent_history_manager.enforce_hard_cap(
+        trim_status = await runtime.recent_history_manager.enforce_hard_cap(
             lanlan_name, expected_generation=admission_generation, expected_prefix=snapshot,
             trim_gate=trim_gate,
         )
+        if trim_status == 'committed':
+            config_sig = await aget_memory_config_signature(
+                getattr(runtime, "_config_manager", None),
+            )
+            record_hard_cap_trimmed(lanlan_name, config_signature=config_sig)
+        return trim_status
     finally:
         if _pending_backup_trims.get(lanlan_name) is pending:
             del _pending_backup_trims[lanlan_name]
@@ -1171,17 +1198,25 @@ async def _compress_backup_snapshot(lanlan_name, snapshot, options, admission_ge
         ]
         if not compression_input:
             return
+        failure_info: dict = {}
         if result is None:
-            try:
-                result = await runtime.recent_history_manager.compress_history(
-                    compression_input,
-                    lanlan_name,
-                    detailed,
-                )
-            except asyncio.CancelledError:
-                raise
-            except Exception as e:
-                logger.warning(f"[CompressBackup] {lanlan_name} 后台压缩抛异常，按失败处理: {e}")
+            with capture_summary_failure(failure_info):
+                try:
+                    result = await runtime.recent_history_manager.compress_history(
+                        compression_input,
+                        lanlan_name,
+                        detailed,
+                    )
+                except asyncio.CancelledError:
+                    raise
+                except Exception as e:
+                    failure_info.clear()
+                    failure_info.update({
+                        "reason": classify_summary_exception(e),
+                        "stage": "compress_history",
+                        "error_type": type(e).__name__,
+                    })
+                    logger.warning(f"[CompressBackup] {lanlan_name} 后台压缩抛异常，按失败处理: {e}")
         if not _backup_is_current(lanlan_name, admission_generation):
             return
         # A foreground commit can supersede this call while the model runs.
@@ -1197,7 +1232,26 @@ async def _compress_backup_snapshot(lanlan_name, snapshot, options, admission_ge
             )
             if attempts is None:
                 return
-            logger.warning(f"[CompressBackup] {lanlan_name} 后台压缩失败，退避计数 → {attempts}")
+            from config import MEMORY_LIVENESS_MAX_ATTEMPTS
+            if not failure_info:
+                getter = getattr(runtime.recent_history_manager, "get_last_compress_failure", None)
+                if callable(getter):
+                    last_fail = getter(lanlan_name)
+                    if isinstance(last_fail, dict):
+                        failure_info.update(last_fail)
+            reason = str(failure_info.get("reason") or REASON_INVALID_OUTPUT)
+            config_sig = await aget_memory_config_signature(
+                getattr(runtime, "_config_manager", None),
+            )
+            record_summary_failure(
+                lanlan_name,
+                reason,
+                entered_dead_letter=attempts >= MEMORY_LIVENESS_MAX_ATTEMPTS,
+                config_signature=config_sig,
+            )
+            logger.warning(
+                f"[CompressBackup] {lanlan_name} 后台压缩失败，退避计数 → {attempts} (reason={reason})"
+            )
             try:
                 await _trim_failed_backup(lanlan_name, snapshot, admission_generation, failed_options=options)
             except Exception as exc:
@@ -1227,6 +1281,16 @@ async def _compress_backup_snapshot(lanlan_name, snapshot, options, admission_ge
             )
             if attempts is None:
                 return
+            from config import MEMORY_LIVENESS_MAX_ATTEMPTS
+            config_sig = await aget_memory_config_signature(
+                getattr(runtime, "_config_manager", None),
+            )
+            record_summary_failure(
+                lanlan_name,
+                REASON_PERSIST_FAILED,
+                entered_dead_letter=attempts >= MEMORY_LIVENESS_MAX_ATTEMPTS,
+                config_signature=config_sig,
+            )
             logger.warning(f"[CompressBackup] {lanlan_name} 后台压缩合并落盘失败，退避计数 → {attempts}")
             return 'failed'
         # 'merged' and 'moot' both mean backlog handled or obsolete; clear backoff counts.
@@ -1276,6 +1340,7 @@ async def _on_compress_done(
     from memory.recent import CompressionSnapshot
 
     if ok:
+        await _record_model_summary_success()
         merged_prefix = None
         if isinstance(snapshot, CompressionSnapshot):
             merged_prefix = snapshot.merged_prefix

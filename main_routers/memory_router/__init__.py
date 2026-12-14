@@ -158,6 +158,7 @@ from .settings import (  # noqa: F401
     _InvalidMemoryToggleValue,
     _load_memory_toggle_config,
     _load_memory_toggle_enabled,
+    get_summary_health,
     get_farewell_summary,
     get_review_config,
     update_review_config,

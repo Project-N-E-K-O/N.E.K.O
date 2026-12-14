@@ -714,6 +714,21 @@ async def reload_memory_components(
                     reconcile_exc,
                 )
             
+            try:
+                from utils.memory_summary_alerts import (
+                    aget_memory_config_signature,
+                    reconcile_config_signature,
+                )
+
+                reconcile_config_signature(
+                    await aget_memory_config_signature(_config_manager),
+                )
+            except Exception as alert_exc:
+                logger.debug(
+                    "[MemoryServer] reload: summary alert config reconciliation skipped: %s",
+                    alert_exc,
+                )
+
             logger.info("[MemoryServer] ✅ 记忆组件配置重新加载完成")
             return True
         except Exception as e:

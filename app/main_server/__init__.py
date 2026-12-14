@@ -1381,6 +1381,7 @@ async def on_startup():
         )
         set_steamworks_initializer(ensure_steamworks_initialized)
         _register_legacy_vision_notice(role_state)
+        _register_memory_summary_alert_notice(role_state)
         try:
             from .voice_identity_runtime import initialize_voice_identity_runtime
 
@@ -2046,6 +2047,45 @@ def _register_legacy_vision_notice(role_state) -> None:
                 delivered = bool(await send_status(message)) or delivered
             except Exception as exc:  # noqa: BLE001 - one closed page must not block the rest
                 logger.debug("legacy vision notice not delivered: %s", exc)
+        return delivered
+
+    register_notice_sink(_broadcast)
+
+
+def _register_memory_summary_alert_notice(role_state) -> None:
+    """Broadcast background summary failure alerts, falling back to prominent notice when offline."""
+    import json
+    from main_logic.core.notices import enqueue_prominent_notice
+    from utils.memory_summary_alerts import (
+        ALERT_FALLBACK_MESSAGES,
+        register_notice_sink,
+    )
+
+    async def _broadcast(message: str) -> bool:
+        delivered = False
+        for rs in list(role_state.values()):
+            manager = getattr(rs, "session_manager", None)
+            send_status = getattr(manager, "send_status", None)
+            if send_status is None:
+                continue
+            try:
+                delivered = bool(await send_status(message)) or delivered
+            except Exception as exc:  # noqa: BLE001 - one closed page must not block the rest
+                logger.debug("memory summary alert not delivered: %s", exc)
+        if not delivered:
+            try:
+                parsed = json.loads(message)
+            except (TypeError, ValueError):
+                parsed = {}
+            code = str(parsed.get("code") or "").strip() if isinstance(parsed, dict) else ""
+            raw_details = parsed.get("details") if isinstance(parsed, dict) else None
+            details = dict(raw_details) if isinstance(raw_details, dict) else {}
+            if code:
+                enqueue_prominent_notice({
+                    "code": f"errors.{code}",
+                    "message": ALERT_FALLBACK_MESSAGES.get(code, ""),
+                    "details": details,
+                })
         return delivered
 
     register_notice_sink(_broadcast)
