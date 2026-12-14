@@ -191,7 +191,7 @@ describe('toolbar plugin proxy requests and CSRF retry', () => {
     });
   });
 
-  it('handles 202 pending, 409 nekopower_disabled, toggle, and enableNekoPowerMaster', async () => {
+  it('handles 202 pending, backend code errors (nekopower_disabled/plugin_not_running), toggle, and enableNekoPowerMaster', async () => {
     (window as unknown as { nekoLocalMutationSecurity?: unknown }).nekoLocalMutationSecurity = {
       getMutationHeaders: async () => ({ 'X-CSRF-Token': 'tok-1' }),
     };
@@ -200,6 +200,13 @@ describe('toolbar plugin proxy requests and CSRF retry', () => {
       const url = String(input);
       if (url.includes('/run/slow')) {
         return new Response(JSON.stringify({ success: true, run_id: 'r2', pending: true }), { status: 202 });
+      }
+      if (url.includes('/run/stopped')) {
+        return new Response(JSON.stringify({
+          success: false,
+          code: 'plugin_not_running',
+          error: 'Plugin is stopped',
+        }), { status: 409 });
       }
       if (url.includes('/toggle')) {
         return new Response(JSON.stringify({
@@ -212,9 +219,10 @@ describe('toolbar plugin proxy requests and CSRF retry', () => {
       if (url === '/api/agent/flags') {
         return new Response(JSON.stringify({ success: true }), { status: 200 });
       }
+      // Match main_routers/agent_router.py contract: error code is returned under `code`.
       return new Response(JSON.stringify({
         success: false,
-        error_code: 'nekopower_disabled',
+        code: 'nekopower_disabled',
         error: 'NekoPower disabled',
       }), { status: 409 });
     });
@@ -225,6 +233,11 @@ describe('toolbar plugin proxy requests and CSRF retry', () => {
       status: 'pending',
       runId: 'r2',
       summary: '',
+    });
+    expect(await runToolbarPluginQuickAction('lifekit', 'stopped')).toMatchObject({
+      ok: false,
+      statusCode: 409,
+      errorCode: 'plugin_not_running',
     });
     expect(await runToolbarPluginQuickAction('lifekit', 'blocked')).toMatchObject({
       ok: false,
@@ -238,5 +251,50 @@ describe('toolbar plugin proxy requests and CSRF retry', () => {
       status: 'running',
     });
     expect(await enableNekoPowerMaster({ lanlanName: 'Xiao8' })).toEqual({ ok: true });
+  });
+
+  it('reads backend `code` field on toggle errors and blocks cross-origin framed mutations', async () => {
+    (window as unknown as { nekoLocalMutationSecurity?: unknown }).nekoLocalMutationSecurity = {
+      getMutationHeaders: async () => ({ 'X-CSRF-Token': 'tok-1' }),
+    };
+    const fetchMock = vi.fn(async () => new Response(JSON.stringify({
+      success: false,
+      code: 'nekopower_disabled',
+      error: 'NekoPower is disabled',
+    }), { status: 409 }));
+    vi.stubGlobal('fetch', fetchMock);
+
+    expect(await toggleToolbarPlugin('web_search', true)).toMatchObject({
+      ok: false,
+      statusCode: 409,
+      errorCode: 'nekopower_disabled',
+    });
+
+    // Simulate cross-origin framing (accessing window.top.location throws SecurityError).
+    const topDescriptor = Object.getOwnPropertyDescriptor(window, 'top');
+    const crossOriginTop = {
+      get location() {
+        throw new DOMException('Blocked cross-origin frame access', 'SecurityError');
+      },
+    };
+    Object.defineProperty(window, 'top', { configurable: true, get: () => crossOriginTop });
+    try {
+      fetchMock.mockClear();
+      expect(await toggleToolbarPlugin('web_search', true)).toMatchObject({
+        ok: false,
+        statusCode: 403,
+        errorCode: 'framed_context_blocked',
+      });
+      expect(await runToolbarPluginQuickAction('lifekit', 'weather')).toMatchObject({
+        ok: false,
+        statusCode: 403,
+        errorCode: 'framed_context_blocked',
+      });
+      expect(fetchMock).not.toHaveBeenCalled();
+    } finally {
+      if (topDescriptor) {
+        Object.defineProperty(window, 'top', topDescriptor);
+      }
+    }
   });
 });

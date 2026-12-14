@@ -293,6 +293,54 @@ export function resetCachedToolbarCsrfTokenForTest(): void {
   cachedFallbackCsrfToken = '';
 }
 
+/**
+ * Defense-in-depth against clickjacking: reject toolbar plugin mutations when
+ * rendered inside a cross-origin iframe (pairs with server-side frame-ancestors 'self').
+ */
+export function isCrossOriginFramed(): boolean {
+  if (typeof window === 'undefined') return false;
+  try {
+    if (window.top === window.self) return false;
+    const topOrigin = window.top?.location?.origin;
+    const selfOrigin = window.location?.origin;
+    return !topOrigin || !selfOrigin || topOrigin === 'null' || topOrigin !== selfOrigin;
+  } catch {
+    return true;
+  }
+}
+
+function extractApiErrorCode(payload: Record<string, unknown>, status: number): string {
+  const candidates: unknown[] = [payload.code, payload.error_code];
+  const detail = payload.detail;
+  if (detail && typeof detail === 'object' && !Array.isArray(detail)) {
+    const detailRec = detail as Record<string, unknown>;
+    candidates.push(detailRec.code, detailRec.error_code);
+  }
+  for (const candidate of candidates) {
+    if (typeof candidate === 'string' && candidate.trim()) {
+      return candidate.trim();
+    }
+  }
+  return `http_${status}`;
+}
+
+function extractApiErrorMessage(payload: Record<string, unknown>): string {
+  const candidates: unknown[] = [payload.error, payload.message];
+  const detail = payload.detail;
+  if (typeof detail === 'string') {
+    candidates.push(detail);
+  } else if (detail && typeof detail === 'object' && !Array.isArray(detail)) {
+    const detailRec = detail as Record<string, unknown>;
+    candidates.push(detailRec.detail, detailRec.error, detailRec.message);
+  }
+  for (const candidate of candidates) {
+    if (typeof candidate === 'string' && candidate.trim()) {
+      return candidate.trim();
+    }
+  }
+  return '';
+}
+
 async function resolveMutationCsrfHeaders(forceRefresh: boolean): Promise<Record<string, string>> {
   const security = typeof window !== 'undefined'
     ? (window as unknown as { nekoLocalMutationSecurity?: LocalMutationSecurityGlobal }).nekoLocalMutationSecurity
@@ -383,6 +431,9 @@ export async function runToolbarPluginQuickAction(
   entryId: string,
   options?: { lanlanName?: string },
 ): Promise<ToolbarQuickActionRunResult> {
+  if (isCrossOriginFramed()) {
+    return { ok: false, statusCode: 403, errorCode: 'framed_context_blocked', message: '' };
+  }
   const url = `/api/agent/user_plugin/plugins/${encodeURIComponent(pluginId)}/run/${encodeURIComponent(entryId)}`;
   const body = options?.lanlanName ? { lanlan_name: options.lanlanName } : {};
   try {
@@ -400,12 +451,8 @@ export async function runToolbarPluginQuickAction(
     if (response.ok && payload.success !== false) {
       return { ok: true, status: 'succeeded', runId, summary };
     }
-    const errorCode = typeof payload.error_code === 'string' && payload.error_code.trim()
-      ? payload.error_code.trim()
-      : `http_${response.status}`;
-    const message = typeof payload.error === 'string' && payload.error.trim()
-      ? payload.error.trim()
-      : '';
+    const errorCode = extractApiErrorCode(payload, response.status);
+    const message = extractApiErrorMessage(payload);
     return {
       ok: false,
       statusCode: response.status,
@@ -429,6 +476,9 @@ export async function toggleToolbarPlugin(
   enabled: boolean,
   options?: { lanlanName?: string },
 ): Promise<ToolbarPluginToggleResult> {
+  if (isCrossOriginFramed()) {
+    return { ok: false, statusCode: 403, errorCode: 'framed_context_blocked', message: '' };
+  }
   const url = `/api/agent/user_plugin/plugins/${encodeURIComponent(pluginId)}/toggle`;
   const body: Record<string, unknown> = { enabled };
   if (options?.lanlanName) body.lanlan_name = options.lanlanName;
@@ -447,12 +497,8 @@ export async function toggleToolbarPlugin(
         status: typeof payload.status === 'string' ? payload.status : (enabled ? 'running' : 'stopped'),
       };
     }
-    const errorCode = typeof payload.error_code === 'string' && payload.error_code.trim()
-      ? payload.error_code.trim()
-      : `http_${response.status}`;
-    const message = typeof payload.error === 'string' && payload.error.trim()
-      ? payload.error.trim()
-      : '';
+    const errorCode = extractApiErrorCode(payload, response.status);
+    const message = extractApiErrorMessage(payload);
     return { ok: false, statusCode: response.status, errorCode, message };
   } catch (err) {
     return {
@@ -465,6 +511,9 @@ export async function toggleToolbarPlugin(
 }
 
 export async function enableNekoPowerMaster(options?: { lanlanName?: string }): Promise<EnableNekoPowerResult> {
+  if (isCrossOriginFramed()) {
+    return { ok: false, statusCode: 403, errorCode: 'framed_context_blocked', message: '' };
+  }
   const body: Record<string, unknown> = {
     flags: {
       agent_enabled: true,
@@ -485,12 +534,8 @@ export async function enableNekoPowerMaster(options?: { lanlanName?: string }): 
       } catch { /* ignore */ }
       return { ok: true };
     }
-    const errorCode = typeof payload.error_code === 'string' && payload.error_code.trim()
-      ? payload.error_code.trim()
-      : `http_${response.status}`;
-    const message = typeof payload.error === 'string' && payload.error.trim()
-      ? payload.error.trim()
-      : '';
+    const errorCode = extractApiErrorCode(payload, response.status);
+    const message = extractApiErrorMessage(payload);
     return { ok: false, statusCode: response.status, errorCode, message };
   } catch (err) {
     return {

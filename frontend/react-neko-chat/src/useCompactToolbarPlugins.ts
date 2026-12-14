@@ -190,13 +190,13 @@ export function useCompactToolbarPlugins({
     void refreshPlugins({ force: editing });
   }, [drawerOpen, editing, refreshPlugins, shouldLoad]);
 
-  // 插件启停广播或语言切换时刷新投影列表
+  // 插件启停广播或语言切换（static/i18n-i18next.js 派发 localechange）时刷新投影列表
   useEffect(() => {
     if (!shouldLoad) return undefined;
     const handleRefresh = () => {
       void refreshPlugins({ force: true });
     };
-    const events = ['neko:plugin-status-changed', 'i18nextLanguageChanged', 'languageChanged'];
+    const events = ['neko:plugin-status-changed', 'localechange'];
     events.forEach(name => window.addEventListener(name, handleRefresh));
     return () => {
       events.forEach(name => window.removeEventListener(name, handleRefresh));

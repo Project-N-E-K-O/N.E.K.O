@@ -1,5 +1,5 @@
 import { useRef, useState } from 'react';
-import { fireEvent, render, screen } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { CompactPluginMotif } from './CompactPluginMotif';
 import { CompactPluginPopoverContent, type CompactPluginPopoverView } from './CompactPluginPopover';
@@ -8,6 +8,7 @@ import { CompactToolPopover, type CompactToolPopoverSpec } from './CompactToolPo
 import { getCompactToolbarLayout, getCompactToolbarVisibleLimit } from './compactToolbarGeometry';
 import type { CompactToolbarItemId } from './compactToolbarItems';
 import type { ToolbarPluginOverride, ToolbarPluginSummary } from './compactToolbarPlugins';
+import { useCompactToolbarPlugins } from './useCompactToolbarPlugins';
 
 const LIFEKIT: ToolbarPluginSummary = {
   id: 'lifekit',
@@ -323,5 +324,46 @@ describe('CompactToolHangers plugin integration', () => {
     expect(container.querySelector('[data-tray-id="plugin:mcp_adapter"]')).toBeInTheDocument();
     expect(container.querySelector('[data-tray-id="plugin:web_search"]')).toBeNull();
     expect(container.querySelector('[data-tray-id="import"]')).toBeNull();
+  });
+});
+
+describe('useCompactToolbarPlugins localechange refresh', () => {
+  it('refetches toolbar plugins with the new locale when window dispatches localechange', async () => {
+    let activeLocale = 'en';
+    (window as unknown as { getCurrentLocale?: () => string }).getCurrentLocale = () => activeLocale;
+    const requestedUrls: string[] = [];
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      requestedUrls.push(url);
+      const name = activeLocale === 'zh-CN' ? '生活助手' : 'LifeKit';
+      return new Response(JSON.stringify({
+        success: true,
+        nekopower_enabled: true,
+        plugins: [{ ...LIFEKIT, name }],
+      }), { status: 200 });
+    }));
+
+    function Harness() {
+      const state = useCompactToolbarPlugins({
+        enabled: true,
+        drawerOpen: true,
+        editing: false,
+        hasPinnedPlugins: false,
+      });
+      return <div data-testid="plugin-name">{state.plugins[0]?.name ?? ''}</div>;
+    }
+
+    render(<Harness />);
+    await waitFor(() => expect(screen.getByTestId('plugin-name')).toHaveTextContent('LifeKit'));
+
+    activeLocale = 'zh-CN';
+    act(() => {
+      window.dispatchEvent(new CustomEvent('localechange'));
+    });
+
+    await waitFor(() => expect(screen.getByTestId('plugin-name')).toHaveTextContent('生活助手'));
+    expect(requestedUrls.some(url => url.includes('locale=en'))).toBe(true);
+    expect(requestedUrls.some(url => url.includes('locale=zh-CN'))).toBe(true);
+    delete (window as unknown as { getCurrentLocale?: () => string }).getCurrentLocale;
   });
 });
