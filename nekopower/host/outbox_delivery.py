@@ -18,6 +18,8 @@ from utils.connection.base import OutboundNotSentError, TextDeliveryTransport
 logger = logging.getLogger(__name__)
 
 _SAFE_DIAGNOSTIC_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_.-]{0,63}")
+# Recheck interval for a bridge or transport that offers no change notification.
+_UNHOOKED_RECHECK_SECONDS = 5.0
 
 
 def _safe_diagnostic(exc: BaseException) -> str:
@@ -65,15 +67,22 @@ class OutboxTextDelivery:
         The loop never polls. It parks until the bridge reports an outbox change or the
         transport reports a (re)connection, and otherwise sleeps exactly until the bridge's
         ``next_due_in`` (a retry backoff or an expiring lease). A bridge or transport
-        without the subscription hooks still works, but then only a due timer wakes it.
+        without the subscription hooks is rechecked on a slow timer instead, so it can never
+        be left parked forever.
         """
         unsubscribers: list[Callable[[], None]] = []
         subscribe_bridge = getattr(self.bridge, "subscribe_outbound", None)
-        if callable(subscribe_bridge):
+        bridge_hooked = callable(subscribe_bridge)
+        if bridge_hooked:
             unsubscribers.append(subscribe_bridge(self.plugin_id, self.wake))
         subscribe_transport = getattr(transport, "add_connect_listener", None)
-        if callable(subscribe_transport):
+        transport_hooked = callable(subscribe_transport)
+        if transport_hooked:
             unsubscribers.append(subscribe_transport(self.wake))
+        # Without a hook nothing would ever wake the loop for that signal, so a side that cannot
+        # notify is rechecked on a slow timer instead of being left parked forever.
+        connect_recheck = None if transport_hooked else _UNHOOKED_RECHECK_SECONDS
+        outbox_recheck = None if bridge_hooked else _UNHOOKED_RECHECK_SECONDS
         zero_waits = 0
         try:
             while True:
@@ -83,7 +92,7 @@ class OutboxTextDelivery:
                     raise RuntimeError("nekopower_disabled")
                 if not transport.is_connected():
                     zero_waits = 0
-                    await self._wake.wait()
+                    await self._park(connect_recheck)
                     continue
                 result = await self._bridge_retry(self.bridge.pull_outbound, self.plugin_id, {"limit": 1})
                 if not self.enabled():
@@ -99,7 +108,7 @@ class OutboxTextDelivery:
                 next_due_in = result.get("next_due_in")
                 if next_due_in is None:
                     zero_waits = 0
-                    await self._wake.wait()
+                    await self._park(outbox_recheck)
                     continue
                 delay = max(0.0, float(next_due_in))
                 if delay == 0.0:
@@ -122,6 +131,16 @@ class OutboxTextDelivery:
                     unsubscribe()
                 except Exception:  # noqa: BLE001 - cleanup must never mask the loop's outcome
                     pass
+
+    async def _park(self, timeout: float | None) -> None:
+        """Sleep until woken; with a timeout, also return when it runs out."""
+        if timeout is None:
+            await self._wake.wait()
+            return
+        try:
+            await asyncio.wait_for(self._wake.wait(), timeout=timeout)
+        except asyncio.TimeoutError:
+            pass
 
     async def send_item(self, transport: TextDeliveryTransport, item: dict) -> None:
         """Fence, send and acknowledge one leased outbox item."""

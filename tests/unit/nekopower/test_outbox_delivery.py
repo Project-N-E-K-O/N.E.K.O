@@ -865,6 +865,67 @@ async def test_outbox_listener_lifecycle_and_isolation(tmp_path):
         await host.shutdown()
 
 
+async def test_a_deduplicated_enqueue_still_wakes_the_sender(tmp_path):
+    host, adapter = await bound_host(tmp_path)
+    try:
+        woken = asyncio.Event()
+        adapter.subscribe_outbound(PLUGIN_ID, woken.set)
+        await enqueue(adapter, "same-key")
+        woken.clear()
+        again = await enqueue(adapter, "same-key")
+        assert again["deduped"] is True and woken.is_set()
+    finally:
+        await host.shutdown()
+
+
+async def test_a_cancelled_enqueue_still_wakes_the_sender(tmp_path):
+    host, adapter = await bound_host(tmp_path)
+    pulls = count_pulls(adapter)
+    transport = Transport()
+    transport.connected = True
+    service = OutboxTextDelivery(adapter, plugin_id=PLUGIN_ID)
+    worker = asyncio.create_task(service.deliver(transport))
+    real_run = adapter._ledger.run
+    try:
+        await until(lambda: len(pulls) == 1)
+        gate = asyncio.Event()
+
+        async def gated_run(*args, **kwargs):
+            await gate.wait()
+            return await real_run(*args, **kwargs)
+
+        adapter._ledger.run = gated_run
+        caller = asyncio.create_task(enqueue(adapter, "cancelled"))
+        await asyncio.sleep(0.05)
+        caller.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await caller
+        adapter._ledger.run = real_run
+        gate.set()
+        # The row commits after its caller is gone; the parked sender must still hear about it.
+        await until(lambda: service.sent == 1)
+    finally:
+        adapter._ledger.run = real_run
+        await stop_worker(worker)
+        await host.shutdown()
+
+
+async def test_a_transport_and_bridge_without_hooks_are_rechecked(monkeypatch):
+    from nekopower.host import outbox_delivery
+
+    monkeypatch.setattr(outbox_delivery, "_UNHOOKED_RECHECK_SECONDS", 0.05)
+    service = make_service()
+    transport = Transport()
+    worker = asyncio.create_task(service.deliver(transport))
+    try:
+        await asyncio.sleep(0.15)
+        service.bridge.pull_outbound.assert_not_awaited()
+        transport.connected = True  # nothing calls wake(): only the recheck can notice
+        await until(lambda: service.bridge.pull_outbound.await_count >= 3)
+    finally:
+        await stop_worker(worker)
+
+
 async def test_pull_reports_when_the_next_row_is_due(tmp_path):
     import time
 

@@ -5207,7 +5207,7 @@ class ExternalChannelAdapter:
             )
             return inserted
 
-        inserted = await self._ledger.run(work)
+        inserted = await self._run_outbox_insert(work, prepared.plugin_id if prepared is not None else None)
         if prepared is not None and inserted is not None and not inserted[2]:
             return prepared, inserted
         return None
@@ -5293,6 +5293,21 @@ class ExternalChannelAdapter:
             initial_next_attempt=now + self._outbox_lease_seconds if allow_push else now,
             initial_lease_token=secrets.token_hex(8) if allow_push else "",
         )
+
+    async def _run_outbox_insert(self, work: Callable[[sqlite3.Connection], Any], plugin_id: str | None) -> Any:
+        """Run a ledger transaction that may store an outbox row, then wake that plugin's sender.
+
+        The wake belongs to a tracked task, so a caller cancelled after the row committed still
+        notifies, and a retry that only dedupes onto an already stored row wakes the sender too.
+        """
+
+        async def _commit_then_notify() -> Any:
+            result = await self._ledger.run(work)
+            if plugin_id:
+                self._notify_outbound(plugin_id)
+            return result
+
+        return await self._run_tracked(_commit_then_notify())
 
     def _insert_outbox_conn(self, conn: sqlite3.Connection, prep: _PreparedOutbound) -> tuple[int, bool, str, bool]:
         """Re-check binding, policy and character in the transaction and store the reply (idempotent).
@@ -5475,8 +5490,6 @@ class ExternalChannelAdapter:
                         outbox_id,
                         type(exc).__name__,
                     )
-        if not deduped:
-            self._notify_outbound(prep.plugin_id)
         return {
             "queued": True,
             "outbox_id": outbox_id,
@@ -5515,8 +5528,8 @@ class ExternalChannelAdapter:
         )
         if isinstance(prep, str):
             return {"queued": False, "reason": prep}
-        outbox_id, deduped, reject_reason, used_unconfigured_dm = await self._ledger.run(
-            lambda conn: self._insert_outbox_conn(conn, prep)
+        outbox_id, deduped, reject_reason, used_unconfigured_dm = await self._run_outbox_insert(
+            lambda conn: self._insert_outbox_conn(conn, prep), prep.plugin_id
         )
         if reject_reason:
             return {"queued": False, "reason": reject_reason}
