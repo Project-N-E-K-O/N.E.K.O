@@ -602,12 +602,12 @@ def test_host_side_normalize_waits_indefinitely_for_a_slot(
     payload_in = _png_bytes()
     finished = threading.Event()
     results: list[bytes] = []
-    errors: list[BaseException] = []
+    errors: list[Exception] = []
 
     def _worker() -> None:
         try:
             results.append(images_mod.normalize_image_to_jpeg(payload_in))
-        except BaseException as exc:  # pragma: no cover - surfaced below
+        except Exception as exc:  # pragma: no cover - surfaced below
             errors.append(exc)
         finally:
             finished.set()
