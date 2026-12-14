@@ -1887,3 +1887,18 @@ test('an old close animation finishing does not hide a same-window preview that 
     assert.equal(frame.hasAttribute('data-preview-open'), true);
     assert.deepEqual(calls, ['preview-open']);
 });
+
+test('a same-window reply stays unread when its deferred preview is dismissed before it opens', () => {
+    const { h, api, viewportCatchesUp } = openSameWindowPreviewHarness();
+    h.parts.handleMinimizedChatMessageChange({ key: 'reply-1', text: '新的回复' });
+    assert.equal(h.shell.hasAttribute('data-minimized-message-unread'), true);
+    h.header.dispatchEvent({ type: 'pointerenter', pointerType: 'mouse', buttons: 0 });
+    h.win.dispatchEvent({ type: 'pointerdown', target: h.document.body, pointerType: 'mouse', button: 0 });
+    assert.equal(h.shell.hasAttribute('data-minimized-message-unread'), true, 'never shown, so still unread');
+
+    api.bounds = { x: 900, y: 600, width: 88, height: 88 };
+    h.header.dispatchEvent({ type: 'pointerenter', pointerType: 'mouse', buttons: 0 });
+    assert.equal(h.shell.hasAttribute('data-minimized-message-unread'), true, 'still waiting to open');
+    viewportCatchesUp();
+    assert.equal(h.shell.hasAttribute('data-minimized-message-unread'), false, 'read once actually shown');
+});
