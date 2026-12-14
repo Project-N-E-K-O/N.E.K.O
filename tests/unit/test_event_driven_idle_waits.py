@@ -79,6 +79,7 @@ async def finish_tts(task, request_queue):
         try:
             await asyncio.wait_for(asyncio.shield(task), 2)
         except (asyncio.TimeoutError, Exception):
+            # Cleanup only: a loop that fails or hangs is cancelled just below.
             pass
     if not task.done():
         await stop(task)
@@ -454,3 +455,40 @@ async def test_closing_the_runtime_ends_the_idle_timer_without_waiting_for_it():
     await runtime.close()
     assert timer.done()
     assert time.monotonic() - started < 1.0
+
+
+async def test_extended_deadline_does_not_inherit_a_stale_capture_block_origin():
+    runtime, clock = await active_runtime()
+    pending = [None]
+    runtime.set_capture_progress_provider(lambda: pending[0])
+    try:
+        first_deadline = runtime.idle_deadline
+        # Capture lags: input older than the deadline is still unprocessed when it passes.
+        pending[0] = first_deadline - 0.5
+        clock[0] = first_deadline + 0.1
+        runtime._idle_wake.set()
+        await until(lambda: runtime._capture_blocked_since is not None)
+
+        # The lagging input is then processed and extends the deadline. Output is paused so
+        # the output drain (which also re-evaluates the block) cannot clear the origin; only
+        # the idle timer is left to do it.
+        assert await runtime.pause_output(
+            object(), deadline=asyncio.get_running_loop().time() + 5.0
+        )
+        late = AudioFrame(
+            15, 15 * 1600, 16 * 1600, first_deadline - 0.2, 16000, b"\0" * 3200, GENERATION,
+        )
+        await runtime.feed(late, voice_activity=True)
+        second_deadline = runtime.idle_deadline
+        assert second_deadline > clock[0]
+        runtime._idle_wake.set()
+        await until(lambda: runtime._capture_blocked_since is None)
+
+        # New input waits at the new deadline; it must get its own full 5 seconds.
+        pending[0] = second_deadline - 0.3
+        clock[0] = second_deadline + 0.01
+        runtime._idle_wake.set()
+        await until(lambda: runtime._capture_blocked_since is not None)
+        assert runtime.state is ActivationState.ACTIVE
+    finally:
+        await runtime.close()

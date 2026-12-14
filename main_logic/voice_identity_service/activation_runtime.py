@@ -1155,6 +1155,7 @@ class VoiceSessionActivationRuntime:
                     deadline = self._controller.idle_deadline
                     if deadline is None:
                         self._idle_wake.clear()
+                        self._capture_blocked_since = None
                         self._idle_waiting_indefinitely = True
                         wait_seconds = None
                     else:
@@ -1162,6 +1163,9 @@ class VoiceSessionActivationRuntime:
                         wall_now = self._controller.monotonic_now()
                         if wall_now < deadline:
                             self._idle_wake.clear()
+                            # The old per-second tick cleared a stale block origin here; a
+                            # deadline extended in the meantime must not inherit it.
+                            self._capture_blocked_since = None
                             wait_seconds = deadline - wall_now
                         else:
                             current_time = self._qualification_now_locked(wall_now)
@@ -1187,6 +1191,7 @@ class VoiceSessionActivationRuntime:
                     try:
                         await asyncio.wait_for(self._idle_wake.wait(), timeout=wait_seconds)
                     except asyncio.TimeoutError:
+                        # Timeout is the normal wake-up: look at the deadline again.
                         pass
         finally:
             self._idle_waiting_indefinitely = False

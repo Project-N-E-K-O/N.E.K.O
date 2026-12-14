@@ -730,6 +730,7 @@ async def _non_bistream_tts_main_loop(
         try:
             await asyncio.wait_for(_all_drained.wait(), timeout=2.0)
         except asyncio.TimeoutError:
+            # The ceiling expired; the return value below reports what is left.
             pass
         return not _slot_buffers
 

@@ -2316,6 +2316,7 @@ class QQOpenPlatformConnection(QQOpenPlatformMediaMixin, ConnectionBase):
             try:
                 callback()
             except Exception:
+                # A failing listener must never affect the shutdown.
                 pass
 
     async def _wait_connected_or_closing(self) -> None:
@@ -2342,6 +2343,7 @@ class QQOpenPlatformConnection(QQOpenPlatformMediaMixin, ConnectionBase):
             try:
                 await asyncio.wait_for(wake.wait(), timeout=self._heartbeat_interval)
             except asyncio.TimeoutError:
+                # The interval elapsed without a close: a heartbeat is due.
                 pass
         finally:
             unsubscribe()
