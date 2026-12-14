@@ -25,7 +25,6 @@ import io
 import json
 import logging
 import os
-import pathlib
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
@@ -96,6 +95,27 @@ def test_resolve_and_normalize_on_disk(tmp_path):
     assert normalize_card_asset_path(canonical, "Yui", ["Yui"]) == canonical
     assert sorted(os.listdir(tmp_path)) == ["Yui.png"]
     assert canonical.read_bytes() == b"face"
+
+
+def _fs_ignores_case(directory: Path) -> bool:
+    probe = directory / ".case-probe-a"
+    probe.write_bytes(b"")
+    try:
+        return (directory / ".CASE-PROBE-A").exists()
+    finally:
+        probe.unlink()
+
+
+# Two names differing only in case cannot both exist on disk where the
+# filesystem ignores case (the Windows CI runner), so these scenarios only
+# apply to case-sensitive filesystems.
+case_sensitive_only = pytest.mark.usefixtures("_require_case_sensitive_fs")
+
+
+@pytest.fixture
+def _require_case_sensitive_fs(tmp_path):
+    if _fs_ignores_case(tmp_path):
+        pytest.skip("needs a case-sensitive filesystem")
 
 
 def _boom():
@@ -204,7 +224,7 @@ def case_insensitive_faces_dir(stage, monkeypatch):
     """Make lookups under the card-face directory ignore case like NTFS does."""
     faces = os.path.normcase(os.fspath(stage.faces))
     real_stat = os.stat
-    real_open = pathlib.Path.open
+    real_open = Path.open
 
     def variant(path):
         try:
@@ -255,7 +275,7 @@ def case_insensitive_faces_dir(stage, monkeypatch):
 
     monkeypatch.setattr(os, "stat", fake_stat)
     monkeypatch.setattr(os, "lstat", fake_lstat)
-    monkeypatch.setattr(pathlib.Path, "open", fake_open)
+    monkeypatch.setattr(Path, "open", fake_open)
     monkeypatch.setattr(builtins, "open", fake_builtin_open)
     monkeypatch.setattr(os, "rename", fake_rename)
     monkeypatch.setattr(os, "replace", fake_replace)
@@ -338,6 +358,7 @@ def test_put_card_meta_normalizes_case_variant_sidecar(stage):
 
 
 @pytest.mark.unit
+@case_sensitive_only
 def test_characters_differing_only_in_case_keep_separate_faces(stage, caplog):
     """Case-sensitive filesystems: each character keeps its own file, nothing crosses over."""
     cm, cards, faces = stage.cm, stage.cards, stage.faces
@@ -427,6 +448,7 @@ def test_rename_carries_case_variant_face_of_the_source(stage):
 
 
 @pytest.mark.unit
+@case_sensitive_only
 def test_rename_leaves_face_of_character_differing_only_in_case(stage):
     cm, crud, faces = stage.cm, stage.crud, stage.faces
     _only_characters(cm, "YUI", "Yui")
@@ -538,6 +560,7 @@ def _nekocfg(name: str) -> bytes:
 
 
 @pytest.mark.unit
+@case_sensitive_only
 @pytest.mark.parametrize("own_face", [False, True], ids=["case-variant-only", "exact-face-present"])
 def test_import_saves_carrier_png_over_case_variant_but_keeps_exact_face(stage, own_face):
     from PIL import Image
@@ -596,3 +619,74 @@ def test_hidden_temporary_files_are_not_listed_as_orphans(stage, caplog):
         listed = _body(asyncio.run(cards.list_card_faces()))
     assert listed["names"] == ["Yui"]
     assert "孤儿卡面文件" not in caplog.text
+
+
+@pytest.mark.unit
+@case_sensitive_only
+def test_rename_recovery_moves_the_files_the_rename_resolved(stage):
+    """Recovery must not re-resolve the source: once Yui.png moved, the orphan YUI.png is not Yui's."""
+    from services.character_operation_journal import recover_pending_character_operations
+
+    cm, crud, faces = stage.cm, stage.crud, stage.faces
+    _only_characters(cm, "Yui")
+    (faces / "Yui.png").write_bytes(b"own")
+    (faces / "Yui.json").write_text(json.dumps({"author": "own"}), encoding="utf-8")
+    (faces / "YUI.png").write_bytes(b"orphan")
+
+    real_migrate = crud._migrate_renamed_card_file_sync
+    calls = []
+
+    def migrate_then_die(old, new, backup):
+        calls.append(old)
+        result = real_migrate(old, new, backup)
+        if len(calls) == 1:
+            raise _ProcessKilled
+        return result
+
+    with (
+        patch.object(crud, "_migrate_renamed_card_file_sync", migrate_then_die),
+        pytest.raises(_ProcessKilled),
+    ):
+        asyncio.run(_rename(crud, "Yui", "Mio"))
+    assert (faces / "Mio.png").read_bytes() == b"own"
+
+    reports = recover_pending_character_operations(cm)
+
+    assert [report["outcome"] for report in reports] == ["completed"]
+    assert _files(faces) == ["Mio.json", "Mio.png", "YUI.png"]
+    assert (faces / "Mio.png").read_bytes() == b"own"
+    assert (faces / "YUI.png").read_bytes() == b"orphan"
+
+
+class _JsonRequest:
+    def __init__(self, payload):
+        self._payload = payload
+
+    async def json(self):
+        return self._payload
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("endpoint", ["card-meta", "card-face"])
+def test_card_writers_wait_for_the_character_mutation_lock(stage, endpoint):
+    from utils.character_memory import character_config_mutation_lock
+
+    cm, cards, faces = stage.cm, stage.cards, stage.faces
+    _only_characters(cm, "Yui")
+    (faces / "YUI.json").write_text(json.dumps({"author": "", "origin": "self"}), encoding="utf-8")
+
+    async def scenario():
+        async with character_config_mutation_lock:
+            if endpoint == "card-meta":
+                task = asyncio.ensure_future(cards.put_card_meta("Yui", _JsonRequest({"author": "me"})))
+            else:
+                task = asyncio.ensure_future(cards.put_card_face("Yui", _png_upload()))
+            for _ in range(50):
+                await asyncio.sleep(0.01)
+            assert not task.done()
+            assert _files(faces) == ["YUI.json"]
+        return await task
+
+    response = asyncio.run(scenario())
+    assert response.status_code == 200
+    assert "Yui.json" in _files(faces)

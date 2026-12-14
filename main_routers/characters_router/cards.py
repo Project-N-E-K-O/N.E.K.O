@@ -820,10 +820,8 @@ async def export_catgirl_card(name: str):
             if not _existing_created_at:
                 try:
                     _config_manager.ensure_card_faces_directory()
-                    _sidecar_meta_path = await asyncio.to_thread(
-                        normalize_card_asset_path,
-                        _config_manager.card_face_meta_path(name), name, _roster_names,
-                    )
+                    # Written back to the file that was read (possibly differing
+                    # only in case); export does not rename card files.
                     _new_meta = dict(_sidecar_meta)
                     _new_meta['created_at'] = _created_at
                     if not _new_meta.get('updated_at'):
@@ -1682,29 +1680,36 @@ async def put_card_meta(name: str, request: Request):
         if len(new_author) > 64:
             return JSONResponse({'success': False, 'error': '作者名称过长（最长64字符）'}, status_code=400)
 
-    _config_manager.ensure_card_faces_directory()
-    meta_path = await asyncio.to_thread(
-        normalize_card_asset_path,
-        _config_manager.card_face_meta_path(name), name, list(characters['猫娘'].keys()),
-    )
-    existing = await asyncio.to_thread(_read_card_meta, meta_path)
-    if not meta_path.exists() or existing.get('origin') is None:
-        existing['origin'] = _detect_card_origin_from_character(characters['猫娘'][name])
+    # Serialized with other character/card writers: the case-normalizing
+    # rename briefly moves the sidecar away, and a concurrent read-modify-write
+    # must not see it missing.
+    async with character_config_mutation_lock:
+        characters = await _config_manager.aload_characters()
+        if name not in characters.get('猫娘', {}):
+            return JSONResponse({'success': False, 'error': '猫娘不存在'}, status_code=404)
+        _config_manager.ensure_card_faces_directory()
+        meta_path = await asyncio.to_thread(
+            normalize_card_asset_path,
+            _config_manager.card_face_meta_path(name), name, list(characters['猫娘'].keys()),
+        )
+        existing = await asyncio.to_thread(_read_card_meta, meta_path)
+        if not meta_path.exists() or existing.get('origin') is None:
+            existing['origin'] = _detect_card_origin_from_character(characters['猫娘'][name])
 
-    if existing.get('origin') not in ('self', 'molili'):
-        return JSONResponse({'success': False, 'error': '仅本地创作的卡面可修改元数据'}, status_code=403)
+        if existing.get('origin') not in ('self', 'molili'):
+            return JSONResponse({'success': False, 'error': '仅本地创作的卡面可修改元数据'}, status_code=403)
 
-    if new_author is not None:
-        existing['author'] = new_author
-    if new_origin is not None and existing.get('origin') != 'molili':
-        existing['origin'] = 'molili'
-    now_iso = datetime.now().isoformat(timespec='seconds')
-    existing['updated_at'] = now_iso
-    if not existing.get('created_at'):
-        existing['created_at'] = now_iso
+        if new_author is not None:
+            existing['author'] = new_author
+        if new_origin is not None and existing.get('origin') != 'molili':
+            existing['origin'] = 'molili'
+        now_iso = datetime.now().isoformat(timespec='seconds')
+        existing['updated_at'] = now_iso
+        if not existing.get('created_at'):
+            existing['created_at'] = now_iso
 
-    _config_manager.ensure_card_faces_directory()
-    await asyncio.to_thread(_write_card_meta, meta_path, existing)
+        _config_manager.ensure_card_faces_directory()
+        await asyncio.to_thread(_write_card_meta, meta_path, existing)
     return JSONResponse({'success': True, 'meta': existing})
 
 
@@ -1822,34 +1827,41 @@ async def put_card_face(name: str, image: UploadFile = File(...)):
     if len(png_bytes) > MAX_CARD_FACE_SIZE:
         return JSONResponse({'success': False, 'error': '文件过大（重编码后超过10MB）'}, status_code=413)
 
-    # Ensure the directory exists
-    _config_manager.ensure_card_faces_directory()
+    # Serialized with other character/card writers (rename, delete, card-meta):
+    # the case-normalizing rename briefly moves the files away.
+    async with character_config_mutation_lock:
+        characters = await _config_manager.aload_characters()
+        if name not in characters.get('猫娘', {}):
+            return JSONResponse({'success': False, 'error': '猫娘不存在'}, status_code=404)
 
-    # On case-insensitive filesystems a file differing only in case (YUI.png
-    # for Yui) would swallow the write and keep its old name; rename it first.
-    face_path, meta_path = await asyncio.to_thread(
-        normalize_card_face_files, _config_manager, name, list(characters['猫娘'].keys()),
-    )
-    await asyncio.to_thread(face_path.write_bytes, png_bytes)
+        # Ensure the directory exists
+        _config_manager.ensure_card_faces_directory()
 
-    # Update sidecar metadata together
-    try:
-        meta = await asyncio.to_thread(_read_card_meta, meta_path)
-        now_iso = datetime.now().isoformat(timespec='seconds')
-        # Upload means local creation; refresh creation time if previously imported
-        previous_origin = meta.get('origin')
-        meta['origin'] = 'self'
-        if previous_origin != 'self' or not meta.get('created_at'):
-            meta['created_at'] = now_iso
-        meta['updated_at'] = now_iso
-        await asyncio.to_thread(_write_card_meta, meta_path, meta)
-    except Exception as meta_err:
-        logger.warning(f"[上传卡面] 写入 sidecar 元数据失败: {meta_err}")
-        return JSONResponse({
-            'success': True,
-            'partial_success': True,
-            'error': f"卡面已保存，但元数据写入失败: {meta_err}",
-        }, status_code=200)
+        # On case-insensitive filesystems a file differing only in case (YUI.png
+        # for Yui) would swallow the write and keep its old name; rename it first.
+        face_path, meta_path = await asyncio.to_thread(
+            normalize_card_face_files, _config_manager, name, list(characters['猫娘'].keys()),
+        )
+        await asyncio.to_thread(face_path.write_bytes, png_bytes)
+
+        # Update sidecar metadata together
+        try:
+            meta = await asyncio.to_thread(_read_card_meta, meta_path)
+            now_iso = datetime.now().isoformat(timespec='seconds')
+            # Upload means local creation; refresh creation time if previously imported
+            previous_origin = meta.get('origin')
+            meta['origin'] = 'self'
+            if previous_origin != 'self' or not meta.get('created_at'):
+                meta['created_at'] = now_iso
+            meta['updated_at'] = now_iso
+            await asyncio.to_thread(_write_card_meta, meta_path, meta)
+        except Exception as meta_err:
+            logger.warning(f"[上传卡面] 写入 sidecar 元数据失败: {meta_err}")
+            return JSONResponse({
+                'success': True,
+                'partial_success': True,
+                'error': f"卡面已保存，但元数据写入失败: {meta_err}",
+            }, status_code=200)
 
     return JSONResponse({'success': True})
 

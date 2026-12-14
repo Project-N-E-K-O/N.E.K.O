@@ -1875,6 +1875,7 @@ async def _rename_catgirl_transaction(
                 new_name=new_name,
                 roster=characters_snapshot["猫娘"],
                 character_id=renamed_character_id,
+                card_sources={"face": old_face.name, "meta": old_meta.name},
             )
 
             # to_thread: recent.json reads/writes in rename acquire file locks, never on the event-loop
