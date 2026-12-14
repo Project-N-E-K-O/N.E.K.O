@@ -13,13 +13,13 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Recent-history review + best-effort backup compression pipeline.
+"""Recent-history review + unified background summary compression pipeline.
 
 Owns the review/correction task registries (``correction_tasks`` /
 ``correction_cancel_flags`` / ``compress_backup_tasks``) and the per-name
 spawn locks, co-located with the unified ``maybe_spawn_review`` gate chain
-(Phase C), the background review runner and the compression-failure backup
-path.
+(Phase C), the background review runner and the unified background summary
+compression pipeline.
 
 Failure-backoff bookkeeping lives in ``idle_maintenance_state.json``. Every
 update in this module goes through ``gates._amutate_maint_state`` with a

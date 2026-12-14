@@ -1417,7 +1417,7 @@ async def run_sync_connector(
     }
 
     # Memory-server writes run one at a time on this lane, in the order the loop produced them,
-    # and the loop never waits for them (#3601): a hot-reset /renew summary or a slow /cache must
+    # and the loop never waits for them (#3601): a hot-reset /settle or a slow /cache must
     # not hold up analyzer requests, bullet forwarding, or the next turn of a live conversation.
     memory_lane: asyncio.Queue = asyncio.Queue()
     recent_context = queue_recent_context(message_queue)

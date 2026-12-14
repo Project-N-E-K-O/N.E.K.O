@@ -79,7 +79,7 @@ Unified settlement endpoint. When `input_history` is empty, it settles turns alr
 { "status": "settled" }
 ```
 
-Failure returns `{"status":"error","message":"..."}`.
+When auxiliary steps are queued for repair, it returns `{"status": "pending", "pending_steps": [...]}`. Failure returns `{"status":"error","message":"..."}`.
 
 ## Context and recall endpoints
 

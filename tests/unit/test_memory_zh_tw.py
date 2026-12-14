@@ -4068,15 +4068,23 @@ async def test_idle_history_tasks_use_durable_character_locale(
         observed.append(("review", name, get_global_language_full()))
 
     locale_path = tmp_path / "prompt_locale.json"
-    monkeypatch.setattr(locale_state, "_locale_path", lambda _name: str(locale_path))
+    locale_resolve_locks = []
+
+    def resolve_locale_path(_name):
+        locale_resolve_locks.append(runtime._get_settle_lock(_name).locked())
+        return str(locale_path)
+
+    monkeypatch.setattr(locale_state, "_locale_path", resolve_locale_path)
     monkeypatch.setattr(locale_state, "_locale_cache", {})
     monkeypatch.setattr(runtime, "_settle_locks", {})
     monkeypatch.setattr(runtime, "recent_history_manager", RecentHistoryManager())
     monkeypatch.setattr(review, "maybe_spawn_review", maybe_spawn_review)
     locale_state.record_character_prompt_locale("Neko", "zh-TW")
     locale_state._locale_cache.clear()
+    locale_resolve_locks.clear()
 
     await evidence_loops._compress_recent_history("Neko")
+    assert locale_resolve_locks == [False]
     await evidence_loops._spawn_review_with_character_language("Neko")
 
     assert observed == [

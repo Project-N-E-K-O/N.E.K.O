@@ -79,7 +79,7 @@
 { "status": "settled" }
 ```
 
-失败返回 `{"status":"error","message":"..."}`。
+存在待补写步骤时返回 `{"status": "pending", "pending_steps": [...]}`。失败返回 `{"status":"error","message":"..."}`。
 
 ## 上下文与召回端点
 

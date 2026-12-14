@@ -79,7 +79,7 @@ Memory Server は、メインサーバー、チャットランタイム、プロ
 { "status": "settled" }
 ```
 
-失敗時は `{"status":"error","message":"..."}` です。
+補助ステップが再試行待ちの場合は `{"status": "pending", "pending_steps": [...]}` を返します。失敗時は `{"status":"error","message":"..."}` です。
 
 ## コンテキストと想起のエンドポイント
 

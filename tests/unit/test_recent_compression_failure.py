@@ -163,14 +163,27 @@ def test_update_history_preserves_existing_memo_when_compression_fails(tmp_path)
         HumanMessage(content="old user 3"),
     ]
     _write_recent(mgr.log_file_path[name], old_messages)
+    compress_calls = 0
+    compressed_inputs = []
 
     async def _failed_compress(*args, **kwargs):
+        nonlocal compress_calls
+        compress_calls += 1
         return None
 
     setattr(mgr, "compress_history", _failed_compress)
 
-    _run(mgr.update_history([AIMessage(content="new ai")], name, compress=True))
+    _run(
+        mgr.update_history(
+            [AIMessage(content="new ai")],
+            name,
+            compress=True,
+            on_compress_done=_background_compress_callback(mgr, compressed_inputs),
+        )
+    )
 
+    assert compress_calls == 1
+    assert len(compressed_inputs) == 1
     final = _read_recent(mgr.log_file_path[name])
     assert len(final) == len(old_messages) + 1
     assert isinstance(final[0], SystemMessage)
@@ -325,24 +338,6 @@ def test_merge_backup_memo_moot_when_batch_gone(tmp_path):
 
     assert status == "moot"
     assert mgr.user_histories[name][0].content == "已压缩"  # Leave current unchanged.
-
-
-def test_update_history_callback_ok_false_on_failure(tmp_path):
-    mgr, name = _make_manager(tmp_path)
-    msgs = [HumanMessage(content=f"m{i}") for i in range(7)]
-    _write_recent(mgr.log_file_path[name], msgs)
-
-    async def _fail(*a, **k):
-        return None
-    setattr(mgr, "compress_history", _fail)
-
-    calls = []
-
-    async def _cb(ln, snap, ok, detailed, admission_generation):
-        calls.append((ln, ok))
-
-    _run(mgr.update_history([HumanMessage(content="new")], name, on_compress_done=_cb))
-    assert calls == [(name, False)]
 
 
 def test_update_history_always_defers_summary_to_callback(tmp_path):
