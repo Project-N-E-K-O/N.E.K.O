@@ -212,11 +212,7 @@
             var state = await api('/status');
             var role = state.characters.find(function (item) { return item.displayName === name; });
             if (!role || !role.binding) {
-                // Saving an unbound role still asks about upload, but consent
-                // cannot silently enable sync or invent an account/role binding.
-                if (await promptProfile(text('profileUploadConfirm', {name: name}), true)) {
-                    await promptProfile(text('profileNeedsBinding'), false);
-                }
+                // Unbound roles stay local without interrupting the completed save.
                 return;
             }
             var candidate = await api('/characters/' + role.characterSyncId + '/profile/local', {});

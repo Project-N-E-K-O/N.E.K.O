@@ -65,14 +65,14 @@ def test_declined_save_records_divergence_without_queueing_upload():
     """)
 
 
-def test_unbound_save_asks_and_explains_manual_binding_without_enabling():
+def test_unbound_save_keeps_local_without_prompting_or_enabling_sync():
     run_script(r"""
         (async()=>{
             response=()=>({characters:[{displayName:'Synthetic',characterSyncId:uid,binding:null}]});
-            const pending=window.nekoCharacterProfileSync.afterSave('Synthetic');await answerPrompt(true);
+            const pending=window.nekoCharacterProfileSync.afterSave('Synthetic');
             await new Promise(resolve=>setImmediate(resolve));
-            const notice=body.children[0];assert(flatten(notice).some(node=>node.textContent==='chatSync.profileNeedsBinding'));
-            await button(notice,'chatSync.close').events.click();await pending;assert.deepEqual(alerts,[]);
+            assert.equal(body.children.length,0,'unbound local saves must not open a sync dialog');
+            await pending;assert.deepEqual(alerts,[]);
             assert.equal(calls.length,1);assert.equal(calls[0].path,'/api/chat-sync/status');
         })().catch(e=>{console.error(e);process.exitCode=1;});
     """)
