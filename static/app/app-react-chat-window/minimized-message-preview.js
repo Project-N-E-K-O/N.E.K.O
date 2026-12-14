@@ -412,7 +412,14 @@
         if ((touch || suppressTouchEnd) && handle?.contains(event.target)) event.preventDefault();
     }, true);
     window.addEventListener('keydown', event => {
-        if (event.key === 'Escape' && view?.isOpen()) view.escape();
+        if (event.key !== 'Escape') return;
+        if (sameWindowViewportWait?.open && !view?.isOpen()) {
+            // 同窗时还在等视口跟上、没打开：Esc 直接取消这次打开。
+            hovering = false;
+            closePreview();
+            return;
+        }
+        if (view?.isOpen()) view.escape();
     });
     function onViewportResize() {
         if (settleSameWindowViewport()) return;

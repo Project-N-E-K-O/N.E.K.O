@@ -1922,3 +1922,14 @@ test('a same-window task replaced while the preview waited to open stays unread'
     h.parts.syncAgentTaskBadge([failedA]);
     assert.equal(h.shell.getAttribute('data-neko-ball-badge-mode'), 'failed', 'A was never shown, so it is still unread');
 });
+
+test('Escape cancels a same-window preview that is still waiting to open', () => {
+    const { h, calls, viewportCatchesUp } = openSameWindowPreviewHarness();
+    h.header.dispatchEvent({ type: 'pointerenter', pointerType: 'mouse', buttons: 0 });
+    const frame = h.overlay.querySelector('.neko-minimized-message-frame');
+    h.win.dispatchEvent({ type: 'keydown', key: 'Escape' });
+    assert.ok(calls.includes('preview-closed'));
+    viewportCatchesUp();
+    assert.equal(frame.hasAttribute('data-preview-open'), false, 'Escape is not ignored while waiting');
+    assert.ok(!calls.includes('preview-open'));
+});
