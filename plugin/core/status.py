@@ -68,9 +68,16 @@ class PluginStatusManager:
     # Status-consumer task resources.
     _status_consumer_task: Optional[asyncio.Task] = field(default=None, init=False)
     _shutdown_event: Optional[asyncio.Event] = field(default=None, init=False)
-    _status_event: Optional[asyncio.Event] = field(default=None, init=False)
-    _owner_loop: Optional[asyncio.AbstractEventLoop] = field(default=None, init=False)
+    _wake_target: Optional[tuple[asyncio.AbstractEventLoop, asyncio.Event]] = field(
+        default=None, init=False
+    )
     _plugin_hosts_getter: Optional[callable] = field(default=None, init=False)
+
+    @property
+    def _status_event(self) -> Optional[asyncio.Event]:
+        """Current consumer wake event, or ``None`` when no consumer is bound."""
+        target = self._wake_target
+        return target[1] if target is not None else None
     
     def __post_init__(self):
         """Initialize async resources lazily, creating Event on the correct event loop."""
@@ -83,23 +90,25 @@ class PluginStatusManager:
             self._shutdown_event = asyncio.Event()
 
     def _ensure_status_event(self) -> asyncio.Event:
-        if self._status_event is None:
-            self._status_event = asyncio.Event()
-            self._owner_loop = asyncio.get_running_loop()
-        return self._status_event
+        target = self._wake_target
+        if target is None:
+            event = asyncio.Event()
+            self._wake_target = (asyncio.get_running_loop(), event)
+            return event
+        return target[1]
 
     def notify_status_available(self) -> None:
         """Wake the status consumer; callable from any thread."""
-        event = self._status_event
-        loop = self._owner_loop
-        if event is None:
+        target = self._wake_target
+        if target is None:
             return
+        loop, event = target
         try:
             running = asyncio.get_running_loop()
         except RuntimeError:
             # Called from a plain thread: hand over through the owner loop below.
             running = None
-        if loop is None or loop is running:
+        if running is loop:
             event.set()
             return
         if loop.is_closed():
@@ -199,8 +208,7 @@ class PluginStatusManager:
             return
         # Recreate each startup; reusing a set event would exit tasks immediately.
         self._shutdown_event = asyncio.Event()
-        self._status_event = asyncio.Event()
-        self._owner_loop = asyncio.get_running_loop()
+        self._wake_target = (asyncio.get_running_loop(), asyncio.Event())
         self._status_consumer_task = asyncio.create_task(self._consume_status())
         self.logger.debug("Started status consumer task")
 
@@ -234,8 +242,9 @@ class PluginStatusManager:
             await status_event.wait()
             return
         try:
-            await asyncio.wait_for(status_event.wait(), timeout=timeout)
-        except asyncio.TimeoutError:
+            async with asyncio.timeout(timeout):
+                await status_event.wait()
+        except TimeoutError:
             # Timed fallback expired for a host that does not push wake signals.
             pass
 
@@ -253,9 +262,9 @@ class PluginStatusManager:
             await self._consume_status_loop(status_event)
         finally:
             _unregister_active_status_manager(self)
-            if self._status_event is status_event:
-                self._status_event = None
-                self._owner_loop = None
+            target = self._wake_target
+            if target is not None and target[1] is status_event:
+                self._wake_target = None
 
     async def _consume_status_loop(self, status_event: asyncio.Event) -> None:
         while not self._shutdown_event.is_set():

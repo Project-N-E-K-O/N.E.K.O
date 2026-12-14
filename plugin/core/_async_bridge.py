@@ -54,8 +54,9 @@ class AsyncBridgeEvent(threading.Event):
                 if self.is_set():
                     return True
                 try:
-                    await asyncio.wait_for(wake.wait(), timeout=remaining)
-                except asyncio.TimeoutError:
+                    async with asyncio.timeout(remaining):
+                        await wake.wait()
+                except TimeoutError:
                     # Out of time for this round; the loop re-checks the flag and budget.
                     pass
             finally:

@@ -1,21 +1,27 @@
 """Tests for event-driven plugin status consumption and downlink readiness.
 
-Each test spies on ``asyncio.sleep`` / ``asyncio.wait_for`` so a regression to a timer
-shows up as a recorded poll, and also verifies real wake signals and safety fallbacks.
+Each test spies on ``asyncio.sleep`` / ``asyncio.timeout`` / ``asyncio.wait_for`` so a
+regression to a timer shows up as a recorded poll, and also verifies real wake signals,
+same-tick cancellation propagation, thread-safe wake publication, lock ordering, and
+safety fallbacks.
 """
 from __future__ import annotations
 
 import asyncio
+import copy
 import gc
+from pathlib import Path
 import threading
 import time
 from types import SimpleNamespace
 
 import pytest
 
+from plugin.core import registry as registry_module
 from plugin.core._async_bridge import AsyncBridgeEvent
 from plugin.core.communication import PluginCommunicationResourceManager
 from plugin.core.context import _wait_for_downlink_ready
+from plugin.core.state import state as plugin_state
 from plugin.core.status import (
     _ACTIVE_STATUS_MANAGERS,
     _ACTIVE_STATUS_MANAGERS_LOCK,
@@ -25,6 +31,8 @@ from plugin.core.status import (
     notify_plugin_status_available,
 )
 from plugin.core.zmq_transport import CH_STS
+from plugin.server.application.plugins import lifecycle_service as lifecycle_service_module
+from plugin.server.domain.errors import ServerDomainError
 from plugin.settings import STATUS_CONSUMER_SLEEP_INTERVAL, STATUS_MESSAGE_DEFAULT_MAX_COUNT
 
 pytestmark = pytest.mark.asyncio
@@ -35,14 +43,19 @@ REAL_SLEEP = asyncio.sleep
 
 @pytest.fixture
 def waits(monkeypatch):
-    """Record every ``asyncio.sleep`` delay and every ``wait_for`` / ``wait`` timeout."""
+    """Record every ``asyncio.sleep`` delay and every ``timeout`` / ``wait_for`` / ``wait`` timeout."""
     record = SimpleNamespace(sleeps=[], timeouts=[])
+    real_timeout = asyncio.timeout
     real_wait_for = asyncio.wait_for
     real_wait = asyncio.wait
 
     async def sleep_spy(delay, *args, **kwargs):
         record.sleeps.append(delay)
         return await REAL_SLEEP(delay, *args, **kwargs)
+
+    def timeout_spy(delay):
+        record.timeouts.append(delay)
+        return real_timeout(delay)
 
     async def wait_for_spy(awaitable, timeout=None, **kwargs):
         record.timeouts.append(timeout)
@@ -53,6 +66,7 @@ def waits(monkeypatch):
         return await real_wait(fs, **kwargs)
 
     monkeypatch.setattr(asyncio, "sleep", sleep_spy)
+    monkeypatch.setattr(asyncio, "timeout", timeout_spy)
     monkeypatch.setattr(asyncio, "wait_for", wait_for_spy)
     monkeypatch.setattr(asyncio, "wait", wait_spy)
     return record
@@ -194,8 +208,9 @@ async def test_active_status_managers_concurrent_register_and_notify_is_thread_s
     finally:
         stop_flag.set()
         for t in threads:
-            t.join(timeout=5.0)
+            await asyncio.to_thread(t.join, 5.0)
 
+    assert all(not t.is_alive() for t in threads)
     assert not errors, f"Concurrent status manager registry raised: {errors!r}"
     gc.collect()
     notify_plugin_status_available()
@@ -330,6 +345,7 @@ async def test_downlink_gate_times_out_with_the_given_message():
         await _wait_for_downlink_ready(
             gate, deadline=loop.time() + 0.1, timeout_message="gate stayed closed", now_fn=loop.time,
         )
+    assert asyncio.current_task().cancelling() == 0
 
 
 async def test_a_gate_pulsed_open_and_shut_still_releases_its_waiter():
@@ -352,3 +368,418 @@ async def test_a_plain_threading_event_keeps_the_timed_fallback(waits):
         gate, deadline=loop.time() + 5, timeout_message="late", now_fn=loop.time,
     )
     assert 0.02 in waits.sleeps
+
+
+# ── Python 3.11 same-tick cancellation regressions ───────────────────────────────
+
+
+async def test_downlink_gate_bridge_event_same_tick_cancel_propagates():
+    """Outer cancel racing with ``AsyncBridgeEvent.set()`` on the same tick must propagate."""
+    gate = AsyncBridgeEvent()
+    loop = asyncio.get_running_loop()
+    waiter = asyncio.create_task(
+        _wait_for_downlink_ready(
+            gate,
+            deadline=loop.time() + 5.0,
+            timeout_message="late",
+            now_fn=loop.time,
+        )
+    )
+    try:
+        await REAL_SLEEP(0)
+        await REAL_SLEEP(0)
+        assert len(gate._bridge_waiters) == 1
+        # Schedule gate wake and task cancellation onto the exact same event-loop turn.
+        gate.set()
+        loop.call_soon(waiter.cancel)
+        with pytest.raises(asyncio.CancelledError):
+            await waiter
+        assert waiter.cancelled()
+        assert not gate._bridge_waiters
+    finally:
+        await stop(waiter)
+
+
+async def test_downlink_gate_asyncio_event_same_tick_cancel_propagates():
+    """Outer cancel racing with ``asyncio.Event.set()`` on the same tick must propagate."""
+    gate = asyncio.Event()
+    loop = asyncio.get_running_loop()
+    waiter = asyncio.create_task(
+        _wait_for_downlink_ready(
+            gate,
+            deadline=loop.time() + 5.0,
+            timeout_message="late",
+            now_fn=loop.time,
+        )
+    )
+    try:
+        await REAL_SLEEP(0)
+        await REAL_SLEEP(0)
+        gate.set()
+        waiter.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await waiter
+        assert waiter.cancelled()
+    finally:
+        await stop(waiter)
+
+    # Normal timeout expiry on the asyncio.Event branch must not leak cancelling count.
+    closed_gate = asyncio.Event()
+    with pytest.raises(TimeoutError, match="asyncio gate stayed closed"):
+        await _wait_for_downlink_ready(
+            closed_gate,
+            deadline=loop.time() + 0.02,
+            timeout_message="asyncio gate stayed closed",
+            now_fn=loop.time,
+        )
+    assert asyncio.current_task().cancelling() == 0
+
+
+async def test_status_wait_same_tick_cancel_propagates():
+    """Direct task cancellation racing with status wake on the same tick must propagate."""
+    manager = PluginStatusManager()
+    status_event = asyncio.Event()
+    waiter = asyncio.create_task(manager._wait_status_event(status_event, 5.0))
+    try:
+        await REAL_SLEEP(0)
+        await REAL_SLEEP(0)
+        status_event.set()
+        waiter.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await waiter
+        assert waiter.cancelled()
+    finally:
+        await stop(waiter)
+
+    # Normal timeout expiry must return cleanly without leaking task.cancelling().
+    await manager._wait_status_event(asyncio.Event(), 0.01)
+    assert asyncio.current_task().cancelling() == 0
+
+    # Also verify a live status consumer task in timed wait cancels cleanly on same-tick race.
+    comm = FakeComm()
+    comm._notifies_status_manager = False
+    await manager.start_status_consumer(lambda: {"p": SimpleNamespace(comm_manager=comm)})
+    try:
+        await REAL_SLEEP(0.05)
+        consumer_task = manager._status_consumer_task
+        assert consumer_task is not None
+        manager.notify_status_available()
+        consumer_task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(consumer_task, timeout=1.0)
+        assert consumer_task.cancelled()
+        assert manager._status_event is None
+        assert manager._wake_target is None
+    finally:
+        await manager.shutdown_status_consumer(timeout=2)
+
+
+# ── atomic wake target / cross-thread notification safety ──────────────────────
+
+
+async def test_status_notify_from_worker_thread_never_bare_sets_event(monkeypatch):
+    """Worker-thread notifications must never bare-call ``event.set()`` during bind/clear."""
+    owner_thread = threading.get_ident()
+    real_event_cls = asyncio.Event
+    real_get_running_loop = asyncio.get_running_loop
+    foreign_thread_sets: list[int] = []
+    owner_thread_sets: list[int] = []
+
+    class ThreadCheckedEvent(real_event_cls):
+        def set(self) -> None:
+            caller = threading.get_ident()
+            if caller != owner_thread:
+                foreign_thread_sets.append(caller)
+            else:
+                owner_thread_sets.append(caller)
+            super().set()
+
+    probe_armed = False
+    probe_errors: list[Exception] = []
+
+    def _run_probe() -> None:
+        try:
+            manager.notify_status_available()
+        except Exception as exc:
+            probe_errors.append(exc)
+
+    def get_running_loop_spy():
+        nonlocal probe_armed
+        if probe_armed and threading.get_ident() == owner_thread:
+            probe_armed = False
+            # Simulate a worker thread calling notify_status_available() mid-bind.
+            probe = threading.Thread(target=_run_probe)
+            probe.start()
+            probe.join(timeout=2.0)
+            assert not probe.is_alive()
+        return real_get_running_loop()
+
+    monkeypatch.setattr(asyncio, "Event", ThreadCheckedEvent)
+    monkeypatch.setattr(asyncio, "get_running_loop", get_running_loop_spy)
+
+    manager = PluginStatusManager()
+    assert manager._status_event is None
+
+    # Unset manager: worker thread notify is a safe no-op.
+    await asyncio.to_thread(manager.notify_status_available)
+    assert not foreign_thread_sets
+
+    # Bind window: worker thread must not observe a torn (event, None) state.
+    probe_armed = True
+    await manager.start_status_consumer(lambda: {"p": SimpleNamespace(comm_manager=FakeComm())})
+    try:
+        assert not probe_armed
+        assert not probe_errors
+        assert not foreign_thread_sets
+        assert manager._wake_target is not None
+        assert manager._wake_target[0] is real_get_running_loop()
+        assert manager._status_event is manager._wake_target[1]
+
+        # Steady-state cross-thread notify routes via call_soon_threadsafe to the owner thread.
+        before_owner_sets = len(owner_thread_sets)
+        await asyncio.to_thread(manager.notify_status_available)
+        await REAL_SLEEP(0.05)
+        assert not foreign_thread_sets
+        assert len(owner_thread_sets) > before_owner_sets
+    finally:
+        await manager.shutdown_status_consumer(timeout=2)
+
+    assert manager._status_event is None
+    assert manager._wake_target is None
+
+    # Closed owner loop must never trigger a bare event.set() from any thread.
+    closed_loop = asyncio.new_event_loop()
+    closed_loop.close()
+    closed_event = ThreadCheckedEvent()
+    manager._wake_target = (closed_loop, closed_event)
+    try:
+        await asyncio.to_thread(manager.notify_status_available)
+        manager.notify_status_available()
+        assert not closed_event.is_set()
+        assert not foreign_thread_sets
+    finally:
+        manager._wake_target = None
+
+    # Concurrent start/shutdown churn while a worker thread notifies continuously.
+    stop_flag = threading.Event()
+    worker_errors: list[Exception] = []
+
+    def worker_notifier() -> None:
+        try:
+            while not stop_flag.is_set():
+                manager.notify_status_available()
+        except Exception as exc:
+            worker_errors.append(exc)
+
+    notifier_thread = threading.Thread(target=worker_notifier)
+    notifier_thread.start()
+    try:
+        for _ in range(5):
+            await manager.start_status_consumer(
+                lambda: {"p": SimpleNamespace(comm_manager=FakeComm())}
+            )
+            await REAL_SLEEP(0.01)
+            await manager.shutdown_status_consumer(timeout=2)
+    finally:
+        stop_flag.set()
+        await asyncio.to_thread(notifier_thread.join, 5.0)
+
+    assert not notifier_thread.is_alive()
+    assert not worker_errors
+    assert not foreign_thread_sets
+
+
+# ── lock ordering: notify strictly outside plugin_hosts write lock ─────────────
+
+
+async def test_register_or_replace_host_sync_notifies_outside_write_lock(monkeypatch):
+    """``_register_or_replace_host_sync`` must notify only after releasing the write lock."""
+    hosts_backup = dict(plugin_state.plugin_hosts)
+    cache_backup = copy.deepcopy(plugin_state._snapshot_cache)
+    shutting_down_backup = lifecycle_service_module._operations_shutting_down
+    notify_checks: list[bool] = []
+
+    def notify_probe() -> None:
+        with plugin_state.acquire_plugin_hosts_read_lock(timeout=0.05):
+            present = "lock_order_plugin" in plugin_state.plugin_hosts
+        with plugin_state.acquire_plugin_hosts_write_lock(timeout=0.05):
+            pass
+        notify_checks.append(present)
+
+    monkeypatch.setattr(lifecycle_service_module, "notify_plugin_status_available", notify_probe)
+
+    try:
+        lifecycle_service_module._operations_shutting_down = False
+        host = SimpleNamespace(plugin_id="lock_order_plugin")
+        count = lifecycle_service_module._register_or_replace_host_sync("lock_order_plugin", host)
+        assert count >= 1
+        assert notify_checks == [True]
+
+        # Shutdown latch rejection must not notify.
+        notify_checks.clear()
+        lifecycle_service_module._operations_shutting_down = True
+        with pytest.raises(ServerDomainError):
+            lifecycle_service_module._register_or_replace_host_sync("lock_order_rejected", host)
+        assert notify_checks == []
+    finally:
+        lifecycle_service_module._operations_shutting_down = shutting_down_backup
+        with plugin_state.acquire_plugin_hosts_write_lock():
+            plugin_state.plugin_hosts.clear()
+            plugin_state.plugin_hosts.update(hosts_backup)
+        with plugin_state._snapshot_cache_lock:
+            plugin_state._snapshot_cache = cache_backup
+
+
+async def test_registry_migrate_plugin_id_notifies_outside_write_lock(monkeypatch):
+    """``_migrate_plugin_id`` must call ``notify_plugin_status_available`` after releasing the lock."""
+    hosts_backup = dict(plugin_state.plugin_hosts)
+    handlers_backup = dict(plugin_state.event_handlers)
+    senders_backup = dict(plugin_state._plugin_downlink_senders)
+    method_map_backup = dict(registry_module.plugin_entry_method_map)
+    observed_keys: list[set[str]] = []
+
+    def notify_probe() -> None:
+        with plugin_state.acquire_plugin_hosts_read_lock(timeout=0.05):
+            keys = set(plugin_state.plugin_hosts.keys())
+        with plugin_state.acquire_plugin_hosts_write_lock(timeout=0.05):
+            pass
+        observed_keys.append(keys)
+
+    monkeypatch.setattr(registry_module, "notify_plugin_status_available", notify_probe)
+
+    try:
+        # Branch 1: existing host migrated from old_pid to new_pid.
+        existing_host = SimpleNamespace(plugin_id="mig_old_1")
+        with plugin_state.acquire_plugin_hosts_write_lock():
+            plugin_state.plugin_hosts["mig_old_1"] = existing_host
+        registry_module._migrate_plugin_id("mig_old_1", "mig_new_1", None, Logger())
+        assert len(observed_keys) == 1
+        assert "mig_new_1" in observed_keys[0] and "mig_old_1" not in observed_keys[0]
+        assert existing_host.plugin_id == "mig_new_1"
+
+        # Branch 2: old_pid absent, fallback host provided.
+        observed_keys.clear()
+        fallback_host = SimpleNamespace(plugin_id="mig_old_2")
+        registry_module._migrate_plugin_id("mig_old_2", "mig_new_2", fallback_host, Logger())
+        assert len(observed_keys) == 1
+        assert "mig_new_2" in observed_keys[0]
+        assert fallback_host.plugin_id == "mig_new_2"
+
+        # Branch 3: old_pid absent and host is None -> no notification.
+        observed_keys.clear()
+        registry_module._migrate_plugin_id("mig_missing", "mig_unused", None, Logger())
+        assert observed_keys == []
+    finally:
+        with plugin_state.acquire_plugin_hosts_write_lock():
+            plugin_state.plugin_hosts.clear()
+            plugin_state.plugin_hosts.update(hosts_backup)
+        with plugin_state._plugin_downlink_senders_lock:
+            plugin_state._plugin_downlink_senders.clear()
+            plugin_state._plugin_downlink_senders.update(senders_backup)
+        with plugin_state.acquire_event_handlers_write_lock():
+            plugin_state.event_handlers.clear()
+            plugin_state.event_handlers.update(handlers_backup)
+        registry_module.plugin_entry_method_map.clear()
+        registry_module.plugin_entry_method_map.update(method_map_backup)
+
+
+async def test_registry_load_plugins_from_roots_notifies_outside_write_lock(monkeypatch):
+    """``load_plugins_from_roots`` must notify only after releasing ``plugin_hosts`` write lock."""
+    plugins_backup = copy.deepcopy(plugin_state.plugins)
+    hosts_backup = dict(plugin_state.plugin_hosts)
+    handlers_backup = dict(plugin_state.event_handlers)
+    method_map_backup = dict(registry_module.plugin_entry_method_map)
+    cache_backup = copy.deepcopy(plugin_state._snapshot_cache)
+    notify_seen_host: list[bool] = []
+
+    class _DummyPlugin:
+        pass
+
+    class _DummyHost:
+        def __init__(self) -> None:
+            self.process = SimpleNamespace(pid=9876, is_alive=lambda: True)
+
+        def is_alive(self) -> bool:
+            return True
+
+    def notify_probe() -> None:
+        with plugin_state.acquire_plugin_hosts_read_lock(timeout=0.05):
+            present = "lock_order_loaded" in plugin_state.plugin_hosts
+        with plugin_state.acquire_plugin_hosts_write_lock(timeout=0.05):
+            pass
+        notify_seen_host.append(present)
+
+    ctx = registry_module.PluginContext(
+        pid="lock_order_loaded",
+        conf={},
+        pdata={
+            "id": "lock_order_loaded",
+            "name": "Lock Order Loaded",
+            "type": "plugin",
+            "description": "desc",
+            "version": "0.1.0",
+        },
+        toml_path=Path("/tmp/lock_order_loaded/plugin.toml"),
+        entry="tests.fake_plugin:DummyPlugin",
+        sdk_supported_str=">=0.1.0,<0.3.0",
+        sdk_recommended_str=">=0.1.0,<0.2.0",
+        sdk_untested_str=None,
+        sdk_conflicts_list=[],
+        dependencies=[],
+        enabled=True,
+        auto_start=True,
+    )
+
+    monkeypatch.setattr(registry_module, "notify_plugin_status_available", notify_probe)
+    monkeypatch.setattr(
+        registry_module,
+        "_import_plugin_entry_module",
+        lambda *args, **kwargs: SimpleNamespace(DummyPlugin=_DummyPlugin),
+    )
+    monkeypatch.setattr(
+        registry_module,
+        "_collect_plugin_contexts_from_roots",
+        lambda roots, logger: ([ctx], {ctx.pid: ctx}),
+    )
+    monkeypatch.setattr(
+        registry_module,
+        "_topological_sort_plugins",
+        lambda contexts, pid_to_context, logger: [ctx.pid],
+    )
+    monkeypatch.setattr(registry_module, "_prepare_plugin_import_roots", lambda roots, logger: None)
+    monkeypatch.setattr(registry_module, "_check_plugin_already_loaded", lambda pid, toml_path, logger: False)
+    monkeypatch.setattr(registry_module, "_check_plugin_already_registered", lambda pid, toml_path, logger: False)
+    monkeypatch.setattr(
+        registry_module,
+        "_resolve_plugin_id_conflict",
+        lambda pid, logger, config_path=None, entry_point=None, plugin_data=None, purpose="load", enable_rename=None: pid,
+    )
+    monkeypatch.setattr(
+        registry_module,
+        "register_plugin",
+        lambda plugin_meta, logger=None, config_path=None, entry_point=None: plugin_meta.id,
+    )
+
+    try:
+        with plugin_state.acquire_plugin_hosts_write_lock():
+            plugin_state.plugin_hosts.pop("lock_order_loaded", None)
+        registry_module.load_plugins_from_roots(
+            [Path("/tmp/plugins")],
+            logger=Logger(),
+            process_host_factory=lambda *args, **kwargs: _DummyHost(),
+        )
+        assert notify_seen_host == [True]
+    finally:
+        with plugin_state.acquire_plugins_write_lock():
+            plugin_state.plugins.clear()
+            plugin_state.plugins.update(plugins_backup)
+        with plugin_state.acquire_plugin_hosts_write_lock():
+            plugin_state.plugin_hosts.clear()
+            plugin_state.plugin_hosts.update(hosts_backup)
+        with plugin_state.acquire_event_handlers_write_lock():
+            plugin_state.event_handlers.clear()
+            plugin_state.event_handlers.update(handlers_backup)
+        registry_module.plugin_entry_method_map.clear()
+        registry_module.plugin_entry_method_map.update(method_map_backup)
+        with plugin_state._snapshot_cache_lock:
+            plugin_state._snapshot_cache = cache_backup

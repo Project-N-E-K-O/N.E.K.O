@@ -946,6 +946,7 @@ def _resolve_plugin_config_path_sync(
 
 def _register_or_replace_host_sync(plugin_id: str, host: PluginHostContract) -> int:
     rejected_by_shutdown_latch = False
+    notify_after_lock = False
     with state.acquire_plugin_hosts_write_lock():
         if _operations_shutting_down:
             # Authoritative latch checkpoint. The start_plugin entry check only fails fast, saving
@@ -963,7 +964,7 @@ def _register_or_replace_host_sync(plugin_id: str, host: PluginHostContract) -> 
                 if existing_host is not None and existing_host is not host:
                     logger.warning("Plugin {} already exists in plugin_hosts, replacing host", plugin_id)
             state.plugin_hosts[plugin_id] = host
-            notify_plugin_status_available()
+            notify_after_lock = True
             current_count = len(state.plugin_hosts)
     if rejected_by_shutdown_latch:
         # Raise outside the lock: ServerDomainError is a frozen dataclass rejecting attribute assignment;
@@ -979,6 +980,8 @@ def _register_or_replace_host_sync(plugin_id: str, host: PluginHostContract) -> 
             error_type="ServerShuttingDown",
         )
     state.invalidate_snapshot_cache("hosts")
+    if notify_after_lock:
+        notify_plugin_status_available()
     return current_count
 
 
