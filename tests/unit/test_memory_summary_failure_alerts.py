@@ -193,6 +193,10 @@ def _history(prefix: str, count: int = 6):
             alerts.REASON_AUTH_OR_QUOTA,
         ),
         (
+            _StatusError("billing service timed out", status_code=408),
+            alerts.REASON_RATE_LIMIT_OR_NETWORK,
+        ),
+        (
             _StatusError("billing service temporarily unavailable", status_code=503),
             alerts.REASON_RATE_LIMIT_OR_NETWORK,
         ),

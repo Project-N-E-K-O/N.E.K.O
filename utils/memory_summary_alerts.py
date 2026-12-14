@@ -454,10 +454,11 @@ def classify_summary_exception(exc: BaseException) -> str:
     if status in (401, 402, 403) or cls_name in _AUTH_CLASS_NAMES:
         return REASON_AUTH_OR_QUOTA
 
-    # Explicit HTTP 5xx responses (e.g. 503 "billing service temporarily unavailable"
-    # or 503 "missing model") must retain transient retryable semantics instead of
-    # matching broad missing-config/billing/model substrings.
-    if status is not None and 500 <= status < 600:
+    # Explicit HTTP 408 / 5xx responses (e.g. 408 "billing service timed out",
+    # 503 "billing service temporarily unavailable", or 503 "missing model")
+    # must retain transient retryable semantics instead of matching broad
+    # missing-config/billing/model substrings.
+    if status == 408 or (status is not None and 500 <= status < 600):
         return REASON_RATE_LIMIT_OR_NETWORK
 
     # For HTTP 429 (and explicit RateLimitError), prefer structured error codes
@@ -485,9 +486,6 @@ def classify_summary_exception(exc: BaseException) -> str:
 
     if any(fragment in text for fragment in _MODEL_OR_ENDPOINT_FRAGMENTS):
         return REASON_MODEL_OR_ENDPOINT
-
-    if status == 408:
-        return REASON_RATE_LIMIT_OR_NETWORK
 
     if isinstance(exc, (TimeoutError, asyncio.TimeoutError, ConnectionError)):
         return REASON_RATE_LIMIT_OR_NETWORK
