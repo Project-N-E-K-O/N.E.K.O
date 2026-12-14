@@ -1738,6 +1738,13 @@ def peek_host() -> Any:
     return mount.peek_host()
 
 
+def notify_platform_enabled_changed() -> None:
+    """Wake existing platform workers after the master gate changes; never build a host."""
+    host = peek_host()
+    if host is not None:
+        host.platform_adapters.notify_enabled_changed()
+
+
 # Stops of everything that found no host and are on their way to one (they
 # look for the record first, which takes a moment), and the hosts whose
 # hand-overs are held for them. Whoever builds the host meanwhile (a page

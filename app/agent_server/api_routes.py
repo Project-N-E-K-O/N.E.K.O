@@ -761,6 +761,11 @@ async def agent_command(payload: Dict[str, Any]):
                 })
         else:
             Modules.analyzer_enabled = False
+            # Before teardown can await: idle outbox workers need a signal to
+            # observe the gate. end_all stops commissions, not the host itself.
+            from .nekopower_mount import notify_platform_enabled_changed
+
+            notify_platform_enabled_changed()
             Modules.analyzer_profile = {}
             # Nothing of the main dialogue is kept for task agents while it is off.
             forget_turns_for_task_agents()
@@ -1322,6 +1327,9 @@ async def admin_control(payload: Dict[str, Any]):
         return {"success": True, "analyzer_enabled": True, "profile": Modules.analyzer_profile}
     elif action == "disable_analyzer":
         Modules.analyzer_enabled = False
+        from .nekopower_mount import notify_platform_enabled_changed
+
+        notify_platform_enabled_changed()
         Modules.analyzer_profile = {}
         forget_turns_for_task_agents()
         # cascade end_all

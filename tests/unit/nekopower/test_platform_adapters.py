@@ -245,3 +245,33 @@ def test_events_endpoint_requires_console_auth():
     with TestClient(app) as client:
         assert client.get("/console/platform-adapters/events").status_code == 403
     get_host.assert_not_awaited()
+
+
+def test_gate_notification_is_optional_isolated_and_does_not_start_adapters():
+    from unittest.mock import Mock
+
+    registry = PlatformAdapterRegistry()
+    broken, passive, healthy = transport(), transport(), transport()
+    broken.wake = Mock(side_effect=RuntimeError("private diagnostic"))
+    healthy.wake = Mock()
+    for name, adapter in [("broken", broken), ("passive", passive), ("healthy", healthy)]:
+        registry.register(descriptor(name), adapter)
+    registry.notify_enabled_changed()
+    broken.wake.assert_called_once_with()
+    healthy.wake.assert_called_once_with()
+    for adapter in [broken, passive, healthy]:
+        adapter.start.assert_not_awaited()
+        adapter.stop.assert_not_awaited()
+        adapter.restore_connection.assert_not_awaited()
+
+
+def test_gate_notification_does_not_build_a_cold_host(monkeypatch):
+    from app.agent_server import nekopower_mount
+    from nekopower.host import mount
+    from unittest.mock import Mock
+
+    monkeypatch.setattr(nekopower_mount, "peek_host", lambda: None)
+    build = Mock(side_effect=AssertionError("must not build"))
+    monkeypatch.setattr(mount, "get_host", build)
+    nekopower_mount.notify_platform_enabled_changed()
+    build.assert_not_called()

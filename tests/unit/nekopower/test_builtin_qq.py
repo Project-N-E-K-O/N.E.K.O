@@ -2345,3 +2345,64 @@ async def test_idle_ingress_waits_once_until_cancelled(tmp_path):
         worker.cancel()
         await asyncio.gather(worker, return_exceptions=True)
         await service.close()
+
+
+@pytest.mark.parametrize("action", ["master_off", "stop", "close"])
+async def test_fully_subscribed_idle_delivery_exits_on_lifecycle_event(tmp_path, monkeypatch, action):
+    from app.agent_server import nekopower_mount
+    from nekopower.host.platform_adapters import PlatformAdapterRegistry
+
+    enabled = True
+    service = await configured(tmp_path, enabled=lambda: enabled)
+    parked, receiving = asyncio.Event(), asyncio.Event()
+    bridge_listeners, connect_listeners = set(), set()
+
+    def subscribe_bridge(plugin_id, callback):
+        assert plugin_id == PLUGIN_ID
+        bridge_listeners.add(callback)
+        return lambda: bridge_listeners.discard(callback)
+
+    class HookedConnection(Connection):
+        def add_connect_listener(self, callback):
+            connect_listeners.add(callback)
+            return lambda: connect_listeners.discard(callback)
+
+        async def receive_message(self, *, timeout):
+            assert timeout is None
+            receiving.set()
+            return await self.messages.get()
+
+    service.factory = HookedConnection
+    service.bridge.subscribe_outbound = subscribe_bridge
+    original_park = service._park
+
+    async def park(delay):
+        assert delay is None, "both subscriptions must select an indefinite, timer-free wait"
+        parked.set()
+        await original_park(delay)
+
+    monkeypatch.setattr(service, "_park", park)
+    registry = PlatformAdapterRegistry()
+    registry.register(QQ_DESCRIPTOR, service)
+    monkeypatch.setattr(nekopower_mount, "peek_host", lambda: SimpleNamespace(platform_adapters=registry))
+    try:
+        await service.start()
+        await asyncio.wait_for(parked.wait(), 2)
+        await asyncio.wait_for(receiving.wait(), 2)
+        connection, task = service.connection, service.task
+        assert bridge_listeners and connect_listeners and not task.done()
+        service.bridge.pull_outbound.assert_awaited_once()
+        if action == "master_off":
+            enabled = False
+            nekopower_mount.notify_platform_enabled_changed()
+            await asyncio.wait_for(asyncio.shield(task), 2)
+        else:
+            await asyncio.wait_for(getattr(service, action)(), 2)
+        assert task.done() and connection.disconnected
+        assert not bridge_listeners and not connect_listeners
+        service.bridge.pull_outbound.assert_awaited_once()
+        connection.send_private_message_segments.assert_not_awaited()
+        connection.send_group_message_segments.assert_not_awaited()
+        assert service.state == ("error" if action == "master_off" else "stopped")
+    finally:
+        await registry.close()

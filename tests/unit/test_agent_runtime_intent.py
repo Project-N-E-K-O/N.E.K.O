@@ -1440,3 +1440,52 @@ async def test_master_saved_intent_starts_qq_restore_once(agent_state_isolation,
     await srv.agent_command(payload)
     await asyncio.sleep(0)
     restore.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_master_off_notifies_platforms_before_awaiting_teardown(agent_state_isolation, monkeypatch):
+    from app.agent_server import nekopower_mount
+
+    srv = agent_state_isolation
+    events = []
+    srv.Modules.analyzer_enabled = True
+
+    def notify():
+        assert srv.Modules.analyzer_enabled is False
+        events.append("platforms")
+
+    async def teardown(payload):
+        assert payload == {"action": "end_all"}
+        assert events == ["platforms"]
+        events.append("teardown")
+
+    monkeypatch.setattr(nekopower_mount, "notify_platform_enabled_changed", notify)
+    monkeypatch.setattr(srv, "admin_control", teardown)
+    await srv.agent_command({"command": "set_agent_enabled", "enabled": False, "_persist_intent": False})
+    assert events == ["platforms", "teardown"]
+
+
+@pytest.mark.asyncio
+async def test_legacy_disable_notifies_platforms_before_teardown(monkeypatch):
+    from app.agent_server import api_routes, nekopower_mount
+
+    command = api_routes.admin_control
+    modules = SimpleNamespace(analyzer_enabled=True, analyzer_profile={})
+    events = []
+    monkeypatch.setattr(api_routes, "Modules", modules)
+    monkeypatch.setattr(api_routes, "forget_turns_for_task_agents", lambda: None)
+
+    def notify():
+        assert modules.analyzer_enabled is False
+        events.append("platforms")
+
+    async def teardown(payload):
+        assert payload == {"action": "end_all"}
+        assert events == ["platforms"]
+        events.append("teardown")
+
+    monkeypatch.setattr(nekopower_mount, "notify_platform_enabled_changed", notify)
+    monkeypatch.setattr(api_routes, "admin_control", teardown)
+    result = await command({"action": "disable_analyzer"})
+    assert result["analyzer_enabled"] is False
+    assert events == ["platforms", "teardown"]
