@@ -2055,7 +2055,7 @@ async def test_idle_maint_compress_recent_history_queues_extended_prefix_on_infl
     monkeypatch.setattr(long_term_sync, "queue_capture", MagicMock())
     locale_path = tmp_path / "prompt_locale.json"
     monkeypatch.setattr(locale_state, "_locale_path", lambda _name: str(locale_path))
-    locale_state._locale_cache.clear()
+    monkeypatch.setattr(locale_state, "_locale_cache", {})
     locale_state.record_character_prompt_locale(name, "zh-CN")
     locale_state._locale_cache.clear()
 

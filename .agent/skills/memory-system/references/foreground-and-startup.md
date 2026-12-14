@@ -14,7 +14,7 @@
 
 ### 现在是怎么做的（后台唯一结算 + 统一 `/settle`）
 
-结算端点（`/settle` 为统一入口，`/process`、`/renew` 为薄向后兼容转发路由）和 `memory/recent.py::update_history` **永远不在前台同步调用摘要 LLM**：所有摘要压缩都由 `update_history` 落盘后通过 `on_compress_done` 交给后台压缩 worker（`review._run_backup_compress`）执行。因此 settle 锁只保护快速的本地落盘与 SQLite 时间索引写入，不需要任何打断（preemption）状态机或 `/preempt_summary` 端点。
+结算端点（`/settle` 为统一入口，`/process`、`/renew` 为薄向后兼容转发路由）和 `memory/recent.py::update_history` **永远不在前台同步调用摘要 LLM**：所有摘要模型调用都由 `update_history` 落盘后通过 `on_compress_done` 交给后台压缩 worker（`review._run_backup_compress`）执行（`dead-letter` 兜底分支会在回调中等待本地硬上限裁剪，但不调用模型）。因此 settle 锁只覆盖本地落盘、回调交接（含 `dead-letter` 本地裁剪）与 SQLite 时间索引写入，不持有任何摘要 LLM 调用，不再需要打断（preemption）状态机或 `/preempt_summary` 端点。
 
 冷启动一侧（`main_logic/core/lifecycle.py`）：
 
@@ -26,7 +26,7 @@
 - `/settle/{角色}` 是统一的结算实现（`/process` 默认 `detailed=False`，`/renew` 和 `/settle` 默认 `detailed=True`，显式传 `detailed` 字段时以请求为准；`summary_in_background` 字段保留向后兼容但服务端始终走后台摘要）。
 - 三个路由都会持每角色的 settle 锁执行 `recent.json` 落盘 + `timeindex` 写入，并通知 `embedding_warmup_worker.notify_first_process()`；非空 `input_history` 同时落盘、入时间索引并登记轮后信号，空 `input_history` 仅结算已缓存对话（不写空时间索引行）。
 - `update_history` 落盘后若普通消息数超过阈值，直接将持久化快照通过 `on_compress_done` 交给后台压缩 worker，**绝不在 `update_history` 里同步调 `compress_history`**。
-- 摘要模型调用与失败回调都在文件锁和 settle 锁之外执行（失败回调的 dead-letter 路径会同步去拿同一把不可重入的文件锁）。
+- 摘要模型调用在文件锁和 settle 锁之外执行；交接回调（`_notify_compress_done` / `_on_compress_done`）在文件锁之外执行，但结算请求此时仍持有 settle 锁（交接回调必须留在文件锁外，因为其 `dead-letter` 分支会等待本地硬上限裁剪并重新获取同一把不可重入的文件锁，不能将其视为纯后台操作）。
 
 热重置一侧：
 
