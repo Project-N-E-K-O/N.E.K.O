@@ -1263,6 +1263,11 @@ class PluginInstallationTransaction:
                     if source not in retained_sources:
                         clear_plugin_override_in_draft(draft, source)
                     if key in still_active_user_pids:
+                        # A canonical copy can own the bare toggles even when
+                        # another directory declares the same ID.
+                        runtime = draft["plugins"].get(key, {}).get("runtime", {})
+                        if source not in retained_sources and runtime.get("preference_source") == source:
+                            clear_plugin_override_in_draft(draft, key)
                         continue
                     key_restores_builtin = (
                         restored_builtin

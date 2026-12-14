@@ -252,12 +252,43 @@ async def test_uninstall_leaves_toggles_shared_with_an_active_generation(tmp_pat
     def seed(draft):
         entry = draft["plugins"][scoped] = make_default_plugin_entry()
         entry["runtime"].update(enabled=False, auto_start=False)
+        draft["plugins"]["demo"]["runtime"]["preference_source"] = scoped
 
     harness.store.mutate(seed)
     await harness.build_tx().uninstall("demo", plugin_dir=old)
     assert not old.exists() and newer.exists()
     assert harness.store.get_runtime_record(scoped)["enabled"] is False
     assert harness.store.get_runtime_record(scoped)["auto_start"] is False
+    assert harness.store.get_runtime_record("demo")["preference_source"] == scoped
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("owner", ["removed", "sibling", "legacy"])
+async def test_uninstall_with_tracked_sibling_clears_only_owned_bare_toggles(tmp_path, owner):
+    harness = _UninstallHarness(tmp_path)
+    sibling = harness.exec_root / "demo-copy"
+    sibling.mkdir()
+    (sibling / "plugin.toml").write_text('[plugin]\nid = "demo"\n', encoding="utf-8")
+    source_dir = harness.plugin_dir if owner == "removed" else sibling
+    source = runtime_override_key("demo", source_dir / "plugin.toml", conflicting=True)
+
+    def seed(draft):
+        original = draft["installs"][make_install_key("user", harness.rel_code_paths["demo"])]
+        draft["installs"][make_install_key("user", sibling.name)] = {
+            **original, "rel_code_path": sibling.name,
+        }
+        runtime = draft["plugins"]["demo"]["runtime"]
+        runtime["autostart_gate"] = "pending"
+        if owner != "legacy":
+            runtime["preference_source"] = source
+
+    harness.store.mutate(seed)
+    before = harness.store.get_plugin_entry("demo")
+    await harness.build_tx().uninstall("demo", plugin_dir=harness.plugin_dir)
+    assert sibling.is_dir() and not harness.plugin_dir.exists()
+    if owner == "removed":
+        before["runtime"] = {"enabled": None, "auto_start": None, "autostart_gate": "pending"}
+    assert harness.store.get_plugin_entry("demo") == before
 
 
 @pytest.mark.asyncio
