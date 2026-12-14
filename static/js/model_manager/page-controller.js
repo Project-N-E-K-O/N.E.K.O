@@ -2300,7 +2300,7 @@ document.addEventListener('DOMContentLoaded', async () => {
                         || (currentModelInfo && currentModelInfo.path)
                         || modelName;
                     if (mmdPath && typeof mmdPath === 'string') {
-                        const urlMatch = mmdPath.match(/^(?:http|https):\/\/[^/]+(\/user_mmd\/.*|\/static\/mmd\/.*)/);
+                        const urlMatch = mmdPath.match(/^(?:http|https):\/\/[^/]+(\/user_mmd\/.*|\/static\/mmd\/.*|\/workshop\/.*)/);
                         if (urlMatch) mmdPath = urlMatch[1];
                     }
                     modelData.mmd = mmdPath;
@@ -2319,13 +2319,13 @@ document.addEventListener('DOMContentLoaded', async () => {
                         || (selectedOpt && selectedOpt.getAttribute('data-sub-type') !== 'mmd' && selectedOpt.getAttribute('data-path'))
                         || modelName;
                     if (vrmPath && typeof vrmPath === 'string') {
-                        const urlMatch = vrmPath.match(/^(?:http|https):\/\/[^/]+(\/user_vrm\/.*|\/static\/vrm\/.*)/);
+                        const urlMatch = vrmPath.match(/^(?:http|https):\/\/[^/]+(\/user_vrm\/.*|\/static\/vrm\/.*|\/workshop\/.*)/);
                         if (urlMatch) vrmPath = urlMatch[1];
-                        if (!vrmPath.startsWith('/user_vrm/') && !vrmPath.startsWith('/static/vrm/')) {
+                        if (!vrmPath.startsWith('/user_vrm/') && !vrmPath.startsWith('/static/vrm/') && !vrmPath.startsWith('/workshop/')) {
                             if (currentModelInfo && currentModelInfo.path) {
-                                const infoPathMatch = currentModelInfo.path.match(/^(?:http|https):\/\/[^/]+(\/user_vrm\/.*|\/static\/vrm\/.*)/);
+                                const infoPathMatch = currentModelInfo.path.match(/^(?:http|https):\/\/[^/]+(\/user_vrm\/.*|\/static\/vrm\/.*|\/workshop\/.*)/);
                                 if (infoPathMatch) vrmPath = infoPathMatch[1];
-                                else if (currentModelInfo.path.startsWith('/user_vrm/') || currentModelInfo.path.startsWith('/static/vrm/')) {
+                                else if (currentModelInfo.path.startsWith('/user_vrm/') || currentModelInfo.path.startsWith('/static/vrm/') || currentModelInfo.path.startsWith('/workshop/')) {
                                     vrmPath = currentModelInfo.path;
                                 }
                             }
@@ -3462,25 +3462,23 @@ document.addEventListener('DOMContentLoaded', async () => {
                         const catgirlConfig = charactersData['猫娘']?.[lanlanName];
                         if (vrmModelSelect) {
                             // 使用 live3d_sub_type 决定优先匹配哪种模型；新用户无配置时沿用当前入口子类型。
-                            const activeSubType = String(catgirlConfig?.live3d_sub_type || currentLive3dSubType || '').toLowerCase();
+                            const activeSubType = String(
+                                catgirlConfig?._reserved?.avatar?.live3d_sub_type
+                                || catgirlConfig?.live3d_sub_type
+                                || currentLive3dSubType
+                                || ''
+                            ).toLowerCase();
 
-                            const _mmdPathSwitch = catgirlConfig && catgirlConfig.mmd
-                                ? (typeof catgirlConfig.mmd === 'string' ? catgirlConfig.mmd : catgirlConfig.mmd.model_path)
-                                : '';
-                            const _vrmPathSwitch = catgirlConfig?.vrm || '';
+                            const _mmdPathSwitch = catgirlConfig?._reserved?.avatar?.mmd?.model_path
+                                || (catgirlConfig && catgirlConfig.mmd
+                                    ? (typeof catgirlConfig.mmd === 'string' ? catgirlConfig.mmd : catgirlConfig.mmd.model_path)
+                                    : '');
+                            const _vrmPathSwitch = catgirlConfig?._reserved?.avatar?.vrm?.model_path || catgirlConfig?.vrm || '';
 
                             // 根据 live3d_sub_type 决定优先匹配顺序
                             const tryMatchMmd = () => {
                                 if (!_mmdPathSwitch) return false;
-                                const mmdPath = _mmdPathSwitch;
-                                const mmdFilename = mmdPath.split(/[/\\]/).pop();
-                                const matchedOption = Array.from(vrmModelSelect.options).find(opt => {
-                                    if (!opt.value || opt.getAttribute('data-sub-type') !== 'mmd') return false;
-                                    return opt.value === mmdPath;
-                                }) || Array.from(vrmModelSelect.options).find(opt => {
-                                    if (!opt.value || opt.getAttribute('data-sub-type') !== 'mmd') return false;
-                                    return opt.value.endsWith(mmdFilename);
-                                });
+                                const matchedOption = ModelPathHelper.findMmdOption(vrmModelSelect.options, _mmdPathSwitch);
                                 if (matchedOption) {
                                     vrmModelSelect.value = matchedOption.value;
                                     dispatchModelManagerChange(vrmModelSelect);
@@ -10931,16 +10929,11 @@ document.addEventListener('DOMContentLoaded', async () => {
 
                 if (live3dSubType === 'mmd' && hasValidMMDPath && vrmModelSelect) {
                     // MMD 模型：在合并列表中查找 [MMD] 选项
-                    const mmdPath = typeof catgirlConfig.mmd === 'string' ? catgirlConfig.mmd : catgirlConfig.mmd.model_path;
-                    const mmdFilename = mmdPath.split(/[/\\]/).pop();
-                    // 优先完整路径匹配，其次文件名匹配
-                    const matchedOption = Array.from(vrmModelSelect.options).find(opt => {
-                        if (!opt.value || opt.getAttribute('data-sub-type') !== 'mmd') return false;
-                        return opt.value === mmdPath;
-                    }) || Array.from(vrmModelSelect.options).find(opt => {
-                        if (!opt.value || opt.getAttribute('data-sub-type') !== 'mmd') return false;
-                        return opt.value.endsWith(mmdFilename);
-                    });
+                    const rawMmdConfig = _isValidPath(catgirlConfig._reserved?.avatar?.mmd?.model_path)
+                        ? catgirlConfig._reserved.avatar.mmd.model_path
+                        : (typeof catgirlConfig.mmd === 'string' ? catgirlConfig.mmd : catgirlConfig.mmd?.model_path);
+                    const mmdPath = typeof rawMmdConfig === 'string' ? rawMmdConfig.trim() : '';
+                    const matchedOption = ModelPathHelper.findMmdOption(vrmModelSelect.options, mmdPath);
                     if (matchedOption) {
                         vrmModelSelect.value = matchedOption.value;
                         await suppressModelManagerChange(() => dispatchModelManagerChange(vrmModelSelect));
@@ -10951,8 +10944,11 @@ document.addEventListener('DOMContentLoaded', async () => {
                 } else if (live3dSubType === 'vrm' && hasValidVRMPath && vrmModelSelect) {
                     // VRM 模型：安全获取路径并在合并列表中查找 [VRM] 选项
                     let vrmModelPath = null;
-                    if (catgirlConfig.vrm !== undefined && catgirlConfig.vrm !== null) {
-                        const rawValue = catgirlConfig.vrm;
+                    const rawVrmConfig = _isValidPath(catgirlConfig._reserved?.avatar?.vrm?.model_path)
+                        ? catgirlConfig._reserved.avatar.vrm.model_path
+                        : catgirlConfig.vrm;
+                    if (rawVrmConfig !== undefined && rawVrmConfig !== null) {
+                        const rawValue = rawVrmConfig;
                         if (typeof rawValue === 'string') {
                             const trimmed = rawValue.trim();
                             if (trimmed !== '' &&

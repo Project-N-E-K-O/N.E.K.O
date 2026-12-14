@@ -313,3 +313,27 @@ async def test_f0210_delete_subdir_model_keeps_dir_when_hidden_subdir_cannot_be_
     assert pack_dir.exists()
     assert skin.exists()
     assert hidden_sibling.exists()
+
+
+@pytest.mark.asyncio
+async def test_delete_local_mmd_preserves_mapping_shared_with_second_steam_library(monkeypatch, tmp_path):
+    """Deleting a local MMD must retain emotion mappings shared by a second Steam library item."""
+    mmd_dir = _setup_mmd_env(monkeypatch, tmp_path)
+    second_lib = tmp_path / "LibraryB" / "steamapps" / "workshop" / "content" / "4099310"
+    shared_workshop = second_lib / "200" / "Nested" / "Shared.pmx"
+    shared_workshop.parent.mkdir(parents=True)
+    shared_workshop.write_bytes(b"workshop-pmx")
+
+    cm = mmd_router.get_config_manager()
+    cm.get_steam_workshop_library_roots = lambda: [str(second_lib)]
+
+    local_model = mmd_dir / "Shared.pmx"
+    local_model.write_bytes(b"local-pmx")
+    mapping = mmd_dir / "emotion_config" / "Shared.json"
+    mapping.parent.mkdir(parents=True, exist_ok=True)
+    mapping.write_text('{"happy":["笑い"]}', encoding="utf-8")
+
+    resp = await mmd_router.delete_mmd_model(_DummyRequest({"url": "/user_mmd/Shared.pmx"}))
+    assert resp.status_code == 200
+    assert not local_model.exists()
+    assert mapping.read_text(encoding="utf-8") == '{"happy":["笑い"]}'

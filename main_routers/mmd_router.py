@@ -37,6 +37,7 @@ import tempfile
 import traceback
 import zipfile
 from pathlib import Path
+from urllib.parse import quote, unquote
 
 import charset_normalizer
 from fastapi import APIRouter, File, Request, UploadFile
@@ -81,6 +82,43 @@ def _file_check(path: Path) -> bool | None:
         return path.is_file()
     except OSError:
         return None
+
+
+def _format_workshop_mmd_url(item_id: str, rel_posix: str) -> str:
+    """Keep raw Workshop MMD paths unless a literal %xx sequence requires URL escaping.
+
+    MMD preferences and catalog entries use raw paths by default, while MMDCore.toRequestUrl
+    decodes valid %xx sequences once before encoding. Escaping paths where unquote(rel) != rel
+    matches model_market_application so literal percent filenames load and round-trip cleanly.
+    """
+    if unquote(rel_posix) != rel_posix:
+        return f"/workshop/{item_id}/{quote(rel_posix, safe='/')}"
+    return f"/workshop/{item_id}/{rel_posix}"
+
+
+def _decode_workshop_mmd_relative(relative: str) -> str | None:
+    """Single-decode each path segment without allowing encoded separators or traversal."""
+    decoded_parts: list[str] = []
+    for segment in relative.split("/"):
+        try:
+            decoded = unquote(segment, errors="strict")
+        except UnicodeDecodeError:
+            return None
+        if not decoded or decoded in (".", "..") or "/" in decoded or "\\" in decoded or "\x00" in decoded:
+            return None
+        if os.name == "nt" and ":" in decoded:
+            return None
+        decoded_parts.append(decoded)
+    return "/".join(decoded_parts)
+
+
+def _is_valid_mmd_mapping_relative(relative: str, model_name: str) -> bool:
+    if (any(part in ("", ".", "..") for part in relative.split("/"))
+            or any(char in relative for char in ("\\", "\x00"))
+            or (os.name == "nt" and ":" in relative)):
+        return False
+    path = Path(relative)
+    return path.stem == model_name and path.suffix.lower() in ALLOWED_MODEL_EXTENSIONS
 
 
 def _iter_model_files(root: Path):
@@ -750,6 +788,10 @@ async def get_mmd_models():
                     if installed_folder and os.path.exists(installed_folder) and os.path.isdir(installed_folder) and item_id:
                         # Recursively search installation directory for PMX/PMD.
                         installed_path = Path(installed_folder)
+                        try:
+                            installed_root = installed_path.resolve()
+                        except (OSError, RuntimeError):
+                            continue
                         for model_file in _iter_model_files(installed_path):
                             # Dangling or looping link, or type cannot be checked.
                             is_file = _file_check(model_file)
@@ -758,13 +800,17 @@ async def get_mmd_models():
                                     unchecked += 1
                                 continue
                             try:
+                                resolved_model = model_file.resolve()
+                                if not resolved_model.is_relative_to(installed_root):
+                                    continue
                                 rel_path = model_file.relative_to(installed_path)
-                            except ValueError:
+                            except (OSError, RuntimeError, ValueError):
                                 continue
-                            if not is_utf8_text(rel_path.as_posix()):
+                            rel_posix = rel_path.as_posix()
+                            if not is_utf8_text(rel_posix):
                                 skipped += 1
                                 continue
-                            url = f"/workshop/{item_id}/{rel_path.as_posix()}"
+                            url = _format_workshop_mmd_url(str(item_id), rel_posix)
                             if url in seen_urls:
                                 continue
                             seen_urls.add(url)
@@ -772,7 +818,7 @@ async def get_mmd_models():
                                 "name": model_file.stem,
                                 "filename": model_file.name,
                                 "url": url,
-                                "rel_path": rel_path.as_posix(),
+                                "rel_path": rel_posix,
                                 "type": model_file.suffix.lower().lstrip('.'),
                                 "size": model_file.stat().st_size,
                                 "location": "steam_workshop",
@@ -979,14 +1025,21 @@ async def _resolve_mmd_mapping_model(config, model_name, model_url):
         root = Path(folder)
     else:
         return None
-    path = Path(relative)
-    if (any(part in ("", ".", "..") for part in relative.split("/"))
-            or any(char in relative for char in ("\\", "\x00"))
-            or (os.name == "nt" and ":" in relative)
-            or path.stem != model_name or path.suffix.lower() not in ALLOWED_MODEL_EXTENSIONS):
+    raw_path = None
+    if _is_valid_mmd_mapping_relative(relative, model_name):
+        raw_path, _ = await _drain_sync(lambda: safe_mmd_path(root, relative))
+        if raw_path is not None and (not model_url.startswith("/workshop/") or "%" not in relative):
+            return raw_path
+        if raw_path is not None and await _drain_sync(lambda: bool(_file_check(raw_path))):
+            return raw_path
+    if model_url.startswith("/workshop/") and "%" in relative:
+        decoded_relative = _decode_workshop_mmd_relative(relative)
+        if decoded_relative and _is_valid_mmd_mapping_relative(decoded_relative, model_name):
+            decoded_path, _ = await _drain_sync(lambda: safe_mmd_path(root, decoded_relative))
+            if decoded_path is not None:
+                return decoded_path
         return None
-    model_path, _ = await _drain_sync(lambda: safe_mmd_path(root, relative))
-    return model_path
+    return raw_path
 
 
 @router.post('/emotion_mapping')
@@ -1121,6 +1174,11 @@ def _remove_unused_emotion_mapping(config_mgr, mmd_dir: Path, model_name: str) -
         for folder in (config_mgr.get_steam_workshop_path(), config_mgr.get_workshop_path()):
             if folder:
                 roots.append(Path(folder))
+        get_library_roots = getattr(config_mgr, "get_steam_workshop_library_roots", None)
+        if callable(get_library_roots):
+            for folder in get_library_roots():
+                if folder:
+                    roots.append(Path(folder))
         for root in dict.fromkeys(roots):
             if not root.is_dir():
                 continue

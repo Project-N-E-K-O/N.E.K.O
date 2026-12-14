@@ -279,7 +279,7 @@ def test_deleting_last_uppercase_model_removes_mapping(vrm_api, by_url):
 
 
 @pytest.mark.parametrize('by_url', [False, True])
-@pytest.mark.parametrize('subdir', ['', 'nested'])
+@pytest.mark.parametrize('subdir', ['', 'nested', 'nested/deep'])
 def test_deleting_user_model_preserves_workshop_mapping(vrm_api, tmp_path, monkeypatch, by_url, subdir):
     client, config = vrm_api
     item = tmp_path / 'workshop' / '123'
@@ -474,15 +474,21 @@ async def test_workshop_model_urls_encode_each_filename_segment(vrm_async_api, t
     workshop_root = tmp_path / "workshop"
     item = workshop_root / "123"
     subdirectory = item / "Folder#20%"
+    deep_subdirectory = item / "Group #1" / "Sub%20Dir"
     subdirectory.mkdir(parents=True)
-    for directory, filename in [(item, "Avatar#100%.vrm"), (subdirectory, "a%20b.VRM")]:
+    deep_subdirectory.mkdir(parents=True)
+    for directory, filename in [
+        (item, "Avatar#100%.vrm"),
+        (subdirectory, "a%20b.VRM"),
+        (deep_subdirectory, "100%20 Deep..v2.vrm"),
+    ]:
         (directory / filename).write_bytes(filename.encode())
     app.mount("/workshop", StaticFiles(directory=workshop_root))
     monkeypatch.setattr(vrm_router, "get_subscribed_workshop_items", AsyncMock(return_value={
         "success": True, "items": [{"installedFolder": str(item), "publishedFileId": "123"}],
     }))
     models = (await client.get(f"{API}/models")).json()["models"]
-    assert len(models) == 2
+    assert len(models) == 3
     for model in models:
         fetched = await client.get(model["url"])
         assert fetched.status_code == 200
@@ -585,18 +591,33 @@ def test_workshop_model_emotion_mapping_roundtrip(vrm_api, tmp_path, monkeypatch
     assert vrm_router._get_model_path(model_name) == ((directory / f"{model_name}.VRM").resolve(), "/workshop")
 
 
-def test_workshop_lookup_matches_listing_depth_only(vrm_api, tmp_path, monkeypatch):
+def test_workshop_lookup_recursively_scans_item_folders_only(vrm_api, tmp_path, monkeypatch):
+    """Recursive item scans match Steam install validation while still rejecting non-item folders."""
     client, config = vrm_api
     workshop_root = tmp_path / "workshop"
-    (workshop_root / "123" / "a" / "b").mkdir(parents=True)
-    (workshop_root / "123" / "a" / "b" / "Deep.vrm").write_bytes(b"glTF")
+    deep_file = workshop_root / "123" / "a" / "b" / "Deep.vrm"
+    deep_file.parent.mkdir(parents=True)
+    deep_file.write_bytes(b"glTF")
     (workshop_root / "not-an-item").mkdir()
     (workshop_root / "not-an-item" / "Loose.vrm").write_bytes(b"glTF")
     monkeypatch.setattr(vrm_router, "_resolve_workshop_search_dir", lambda: str(workshop_root))
-    for model_name in ("Deep", "Loose"):
-        response = client.post(f"{API}/emotion_mapping/{model_name}", json={"happy": ["smile"]})
-        assert response.status_code == 404
-    assert not (config.project_root / "static" / "vrm" / "configs").exists()
+    monkeypatch.setattr(vrm_router, "get_subscribed_workshop_items", AsyncMock(return_value={
+        "success": True, "items": [{"installedFolder": str(workshop_root / "123"), "publishedFileId": "123"}],
+    }))
+
+    listed = client.get(f"{API}/models").json()["models"]
+    assert any(m["name"] == "Deep" and m["path"] == "/workshop/123/a/b/Deep.vrm"
+               and m["url"] == "/workshop/123/a/b/Deep.vrm" for m in listed)
+    assert not any(m["name"] == "Loose" for m in listed)
+
+    loose = client.post(f"{API}/emotion_mapping/Loose", json={"happy": ["smile"]})
+    assert loose.status_code == 404
+    assert not (config.project_root / "static" / "vrm" / "configs" / "Loose_emotion.json").exists()
+
+    deep = client.post(f"{API}/emotion_mapping/Deep", json={"happy": ["deep smile"]})
+    assert deep.status_code == 200
+    assert client.get(f"{API}/emotion_mapping/Deep").json()["config"] == {"happy": ["deep smile"]}
+    assert vrm_router._get_model_path("Deep") == (deep_file.resolve(), "/workshop")
 
 
 def test_workshop_lookup_rejects_items_that_escape_their_folder(vrm_api, tmp_path, monkeypatch):
@@ -652,7 +673,7 @@ def test_unreadable_workshop_item_does_not_hide_later_items(vrm_api, tmp_path, m
     assert response.status_code == 200
 
 
-@pytest.mark.parametrize("linked", ["item", "subdir"])
+@pytest.mark.parametrize("linked", ["item", "subdir", "nested_subdir"])
 def test_workshop_folder_symlinks_cannot_widen_the_boundary(vrm_api, tmp_path, monkeypatch, linked):
     client, config = vrm_api
     workshop_root = tmp_path / "workshop"
@@ -663,12 +684,21 @@ def test_workshop_folder_symlinks_cannot_widen_the_boundary(vrm_api, tmp_path, m
     try:
         if linked == "item":
             (workshop_root / "123").symlink_to(outside, target_is_directory=True)
-        else:
+        elif linked == "subdir":
             (workshop_root / "123").mkdir()
             (workshop_root / "123" / "linked").symlink_to(outside, target_is_directory=True)
+        else:
+            (workshop_root / "123" / "a").mkdir(parents=True)
+            (workshop_root / "123" / "a" / "linked").symlink_to(outside, target_is_directory=True)
     except OSError as exc:
         pytest.skip(f"symlinks unavailable: {exc}")
     monkeypatch.setattr(vrm_router, "_resolve_workshop_search_dir", lambda: str(workshop_root))
+    monkeypatch.setattr(vrm_router, "get_subscribed_workshop_items", AsyncMock(return_value={
+        "success": True, "items": [{"installedFolder": str(workshop_root / "123"), "publishedFileId": "123"}],
+    }))
+    if linked != "item":
+        listed = client.get(f"{API}/models").json()["models"]
+        assert not any(model["name"] == "Escape" for model in listed)
     assert vrm_router._get_model_path("Escape") == (None, "")
     response = client.post(f"{API}/emotion_mapping/Escape", json={"happy": ["smile"]})
     assert response.status_code == 404

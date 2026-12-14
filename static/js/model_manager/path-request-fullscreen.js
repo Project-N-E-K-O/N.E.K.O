@@ -1,12 +1,45 @@
 const ModelPathHelper = {
-    /** Match persisted raw paths before comparing complete raw filenames. */
+    /** Canonicalize local/Workshop MMD paths like MMDCore.toRequestUrl so encoded legacy saves match raw catalog rows without aliasing literal %xx names. */
+    canonicalMmdUrl(modelUrl) {
+        if (typeof window !== 'undefined' && window.MMDCore && typeof window.MMDCore.toRequestUrl === 'function') {
+            return window.MMDCore.toRequestUrl(modelUrl);
+        }
+        if (typeof modelUrl !== 'string') return '';
+        const normalized = modelUrl.trim().replace(/\\/g, '/');
+        if (!['/user_mmd/', '/static/mmd/', '/workshop/'].some(prefix => normalized.startsWith(prefix))) {
+            return normalized;
+        }
+        let path = normalized;
+        let suffix = '';
+        if (!/\.(?:vmd|pmx|pmd)$/i.test(normalized)) {
+            const match = normalized.match(/^(.*\.(?:vmd|pmx|pmd))([?#].*)$/is);
+            if (match) [, path, suffix] = match;
+        }
+        return path.split('/').map(segment => encodeURIComponent(
+            segment.replace(/(?:%[0-9a-f]{2})+/gi, encoded => {
+                try { return decodeURIComponent(encoded); }
+                catch (_) { return encoded; }
+            })
+        )).join('/') + suffix;
+    },
+
+    /** Match persisted raw paths before comparing encoded URLs or complete raw filenames. */
     findVrmOption(options, rawPath) {
-        const candidates = Array.from(options).filter(option => option.value);
+        const target = String(rawPath || '').trim().replace(/\\/g, '/');
+        if (!target) return null;
+        const candidates = Array.from(options).filter(option => {
+            if (!option.value) return false;
+            const subType = option.getAttribute('data-sub-type');
+            return !subType || subType === 'vrm';
+        });
         const exact = candidates.find(option =>
-            (option.getAttribute('data-path') || option.value) === rawPath);
+            (option.getAttribute('data-path') || option.value) === target);
         if (exact) return exact;
-        const filename = rawPath.split(/[/\\]/).pop();
-        return candidates.find(option => {
+        const encoded = candidates.find(option => option.value === target);
+        if (encoded) return encoded;
+        if (target.startsWith('/workshop/')) return null;
+        const filename = target.split('/').pop();
+        const matchesFilename = option => {
             let rawFilename = option.getAttribute('data-filename');
             if (!rawFilename) {
                 const path = option.getAttribute('data-path');
@@ -17,7 +50,42 @@ const ModelPathHelper = {
                 }
             }
             return rawFilename === filename;
+        };
+        const nonWorkshop = candidates.find(option =>
+            !(option.getAttribute('data-path') || option.value).startsWith('/workshop/')
+            && matchesFilename(option));
+        return nonWorkshop || candidates.find(matchesFilename) || null;
+    },
+
+    /** Match persisted MMD paths by exact value, canonical request URL, or non-Workshop filename segment. */
+    findMmdOption(options, rawPath) {
+        const target = String(rawPath || '').trim().replace(/\\/g, '/');
+        if (!target) return null;
+        const candidates = Array.from(options).filter(option => {
+            if (!option.value) return false;
+            const subType = option.getAttribute('data-sub-type');
+            return !subType || subType === 'mmd';
         });
+        const exact = candidates.find(option =>
+            (option.getAttribute('data-path') || option.value) === target || option.value === target);
+        if (exact) return exact;
+        const targetCanonical = this.canonicalMmdUrl(target);
+        if (targetCanonical) {
+            const canonical = candidates.find(option =>
+                this.canonicalMmdUrl(option.getAttribute('data-path') || option.value) === targetCanonical);
+            if (canonical) return canonical;
+        }
+        if (target.startsWith('/workshop/')) return null;
+        const filename = target.split('/').pop();
+        const matchesFilename = option => {
+            const rawFilename = option.getAttribute('data-filename')
+                || (option.getAttribute('data-path') || option.value).split('/').pop();
+            return rawFilename === filename;
+        };
+        const nonWorkshop = candidates.find(option =>
+            !(option.getAttribute('data-path') || option.value).startsWith('/workshop/')
+            && matchesFilename(option));
+        return nonWorkshop || candidates.find(matchesFilename) || null;
     },
 
     /** Get the original VRM stem, decoding a URL segment only when no filename is available. */
