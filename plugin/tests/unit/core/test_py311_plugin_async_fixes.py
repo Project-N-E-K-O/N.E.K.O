@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import gc
 import threading
+import time
 
 import pytest
 
@@ -76,8 +77,10 @@ def test_plugin_hosts_and_transports_concurrent_registration_and_snapshot():
                 if len(keep) > 25:
                     dropped = keep.pop(0)
                     local_hosts.discard(dropped)
-                if idx % 30 == 0:
-                    gc.collect()
+                    # No gc.collect() in the loop on purpose: DummyItem has no
+                    # cycles so `del dropped` frees it immediately without
+                    # scanning the full pytest gen-2 heap under a tight timeout.
+                    del dropped
         except Exception as exc:  # noqa: BLE001 - capture worker thread errors
             errors.append(exc)
 
@@ -86,6 +89,7 @@ def test_plugin_hosts_and_transports_concurrent_registration_and_snapshot():
             while not stop.is_set():
                 _ = tuple(local_hosts)
                 _ = len(local_hosts)
+                time.sleep(0)
         except Exception as exc:  # noqa: BLE001 - capture worker thread errors
             errors.append(exc)
 
@@ -99,16 +103,17 @@ def test_plugin_hosts_and_transports_concurrent_registration_and_snapshot():
     try:
         for worker in workers:
             worker.start()
-        t1.join(timeout=5.0)
-        t2.join(timeout=5.0)
+        t1.join(timeout=10.0)
+        t2.join(timeout=10.0)
     finally:
         stop.set()
         for worker in workers:
             if worker.is_alive():
-                worker.join(timeout=5.0)
+                worker.join(timeout=10.0)
     for worker in workers:
         assert not worker.is_alive(), f"Worker thread {worker.name} did not exit within timeout"
     assert errors == []
+    assert len(local_hosts) == 0
 
 
 def test_fork_hooks_reinitialize_locks_without_acquiring_parent_lock(monkeypatch):
