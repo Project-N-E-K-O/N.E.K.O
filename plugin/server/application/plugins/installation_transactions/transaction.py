@@ -323,6 +323,19 @@ async def _default_refresh_registry() -> None:
     await PluginRegistryService().refresh_registry()
 
 
+def _registered_generation_alias(plugin_id: str, manifest: Path) -> str | None:
+    from plugin.core.state import state
+
+    # A numeric suffix alone can also name an unrelated plugin. Both the
+    # generation and the registry store absolute, resolved manifest paths.
+    for runtime_id, meta in state.get_plugins_snapshot().items():
+        if runtime_id.startswith(f"{plugin_id}_") and isinstance(meta, dict):
+            path = meta.get("config_path")
+            if isinstance(path, (str, Path)) and Path(path) == manifest:
+                return runtime_id
+    return None
+
+
 def evict_replaced_plugin_modules(plugin_id: str) -> None:
     """Evict cached host modules and i18n cache entries for *plugin_id*."""
     from plugin.core.host import evict_cached_plugin_modules
@@ -691,6 +704,8 @@ class PluginInstallationTransaction:
             now_iso = _utc_now_iso()
             displaced_installs: list[tuple[str, dict[str, Any]]] = []
             previous_entries = {plugin_id: old_entry}
+            track_alias_gate = request.autostart_approved is False and self._refresh_registry is not None
+            previous_alias_gates: dict[str, str] = {}
             disable_autostart = request.disable_autostart_on_install and request.autostart_approved is False
             registered_source = (
                 await asyncio.to_thread(registered_preference_source, plugin_id, store)
@@ -778,6 +793,13 @@ class PluginInstallationTransaction:
                     entry["runtime"]["autostart_gate"] = (
                         "approved" if request.autostart_approved else "pending"
                     )
+                    if track_alias_gate:
+                        # Refresh can copy the pending gate to a yet-unknown runtime ID.
+                        previous_alias_gates.update({
+                            key: item["runtime"]["autostart_gate"]
+                            for key, item in draft["plugins"].items()
+                            if key.startswith(f"{plugin_id}_")
+                        })
                     if disable_autostart:
                         source = runtime_override_key(plugin_id, new_manifest_path, conflicting=True)
                         # The install can write a scoped switch, and registry refresh
@@ -978,6 +1000,11 @@ class PluginInstallationTransaction:
                     now_iso = _utc_now_iso()
                     rollback_flip_succeeded = False
                     rollback_perms_changed = False
+                    alias = None
+                    if track_alias_gate:
+                        alias = await asyncio.to_thread(
+                            _registered_generation_alias, plugin_id, new_manifest_path,
+                        )
 
                     def _apply_rollback_flip(draft: dict[str, Any]) -> None:
                         nonlocal rollback_perms_changed
@@ -999,6 +1026,12 @@ class PluginInstallationTransaction:
                                 draft["plugins"][key] = copy.deepcopy(previous)
                             else:
                                 draft["plugins"].pop(key, None)
+                        if alias is not None:
+                            entry = draft["plugins"].get(alias)
+                            if entry and entry["runtime"]["autostart_gate"] == "pending":
+                                entry["runtime"]["autostart_gate"] = previous_alias_gates.get(alias, "none")
+                                if alias not in previous_alias_gates and entry == make_default_plugin_entry():
+                                    del draft["plugins"][alias]
                         after_perms = (
                             draft["plugins"][plugin_id].get("permissions")
                             if isinstance(draft["plugins"].get(plugin_id), Mapping)

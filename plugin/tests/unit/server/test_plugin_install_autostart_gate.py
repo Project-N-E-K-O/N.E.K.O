@@ -1592,6 +1592,71 @@ async def test_install_rollback_releases_an_id_it_left_clean(
     assert not list((env.user / ".g").glob("*/demo"))
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("alias_state", ["absent", "pending", "approved", "new_toggle"])
+async def test_rollback_restores_only_the_new_generations_renamed_gate(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, alias_state: str,
+) -> None:
+    from plugin.server.application.plugins import registry_service
+    from plugin.server.application.plugins.installation_transactions.transaction import (
+        InstallTransactionError,
+        InstallTransactionRequest,
+        PluginInstallationTransaction,
+    )
+    from plugin.server.infrastructure import autostart_approvals, host_state_store, runtime_overrides
+
+    env = _setup_real_cli_env(tmp_path, monkeypatch)
+    store = host_state_store.get_host_state_store()
+    other = tmp_path / "other"
+    _write_test_plugin(other, "demo")
+    _write_test_plugin(other, "demo_2")
+    monkeypatch.setattr(registry_service, "PLUGIN_CONFIG_ROOTS", (env.user, other))
+    monkeypatch.setattr(registry_service.state, "plugins", {})
+    monkeypatch.setattr(registry_service.state, "_snapshot_cache", {})
+    registry = registry_service.PluginRegistryService()
+    assert (await registry.refresh_registry())["failed"] == []
+    assert autostart_approvals.mark_autostart_pending("demo")
+    assert autostart_approvals.clear_autostart_pending("demo")
+    if alias_state in ("pending", "approved"):
+        assert autostart_approvals.mark_autostart_pending("demo_1")
+        if alias_state == "approved":
+            assert autostart_approvals.clear_autostart_pending("demo_1")
+    before = store.snapshot()["plugins"]
+
+    async def prepare(new_dir: Path) -> dict:
+        _write_test_plugin(new_dir.parent, "demo")
+        return {}
+
+    async def reject(new_dir: Path) -> None:
+        registered = registry_service.state.get_plugins_snapshot()
+        assert Path(registered["demo_1"]["config_path"]) == new_dir / "plugin.toml"
+        assert not autostart_approvals.is_autostart_approved("demo_1")
+        assert autostart_approvals.mark_autostart_pending("demo_2")
+        if alias_state == "new_toggle":
+            runtime_overrides.set_runtime_override("demo_1", False)
+        raise RuntimeError("validation rejected the new generation")
+
+    with pytest.raises(InstallTransactionError, match="validation rejected") as error:
+        await PluginInstallationTransaction().install_or_replace(
+            InstallTransactionRequest(
+                plugin_id="demo", channel="imported", autostart_approved=False,
+                disable_autostart_on_install=True,
+            ),
+            prepare_payload=prepare,
+            post_commit_validate=reject,
+        )
+
+    assert error.value.rollback_status == "completed"
+    assert not autostart_approvals.is_autostart_approved("demo_2")
+    after = store.snapshot()["plugins"]
+    del after["demo_2"]
+    if alias_state == "new_toggle":
+        assert after.pop("demo_1")["runtime"] == {
+            "enabled": False, "auto_start": None, "autostart_gate": "none",
+        }
+    assert after == before
+
+
 def test_a_failed_probe_removes_metadata_copied_from_the_source_tree(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
