@@ -928,12 +928,24 @@ async def test_a_transport_and_bridge_without_hooks_are_rechecked(monkeypatch):
 
 async def test_failed_downlink_push_lease_release_wakes_sender_immediately(tmp_path):
     host, adapter = await bound_host(tmp_path)
-    pulls = count_pulls(adapter)
+    completed = []
+    saw_leased = asyncio.Event()
+    real_pull = adapter.pull_outbound
+
+    async def tracking_pull(*args, **kwargs):
+        result = await real_pull(*args, **kwargs)
+        completed.append(result)
+        if result["items"] == [] and (result["next_due_in"] or 0) > 30:
+            saw_leased.set()
+        return result
+
+    adapter.pull_outbound = tracking_pull
 
     async def pusher(_plugin_id, _wire_item):
-        # Hold the push until the sender has seen the freshly leased row and gone back to sleep.
-        await until(lambda: len(pulls) >= 2)
-        await asyncio.sleep(0.1)
+        # Hold the push until a pull has finished and reported the leased row as not due yet:
+        # from then on only the lease release can make the sender look again.
+        await asyncio.wait_for(saw_leased.wait(), 2.0)
+        await asyncio.sleep(0)
         return False
 
     # As in the running host: a downlink pusher exists, so a new row is first leased for the push.
@@ -943,7 +955,7 @@ async def test_failed_downlink_push_lease_release_wakes_sender_immediately(tmp_p
     service = OutboxTextDelivery(adapter, plugin_id=PLUGIN_ID)
     worker = asyncio.create_task(service.deliver(transport))
     try:
-        await until(lambda: len(pulls) == 1)
+        await until(lambda: len(completed) == 1)
         await enqueue(adapter, "pushed-then-released")
         # Releasing that lease must wake the sender instead of leaving it asleep until it expires.
         await asyncio.wait_for(until(lambda: service.sent == 1), 2.0)

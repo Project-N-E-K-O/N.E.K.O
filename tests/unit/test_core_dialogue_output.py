@@ -4,6 +4,7 @@ These tests verify delivery only, not an authorized external-input ingress. They
 never connect to a provider or memory service, and retain Core's sync lane.
 """
 import asyncio
+import time
 from copy import deepcopy
 from queue import Queue
 from unittest.mock import AsyncMock
@@ -112,6 +113,42 @@ async def test_explicit_output_does_not_require_a_desktop_socket(make_manager):
     assert await publish(manager)
     await manager._emit_turn_end("request-A")
     assert [frame[0] for frame in port.frames] == ["text", "end"]
+
+
+async def test_cooldown_turn_end_uses_the_configured_output(make_manager):
+    port = RecordingOutput()
+    manager = make_manager(port)
+    manager.send_status = AsyncMock()
+    manager._memory_error_retry_after = time.time() + 60
+    manager._last_cooldown_turn_end_time = 0
+    assert manager._emit_cooldown_turn_end_if_needed() is True
+    await asyncio.gather(*list(manager._bg_tasks))
+    assert [frame[0] for frame in port.frames] == ["end"]
+    assert manager.websocket.messages == []
+    assert list(manager.sync_message_queue.queue)[-1]["data"] == "turn end"
+
+
+async def test_cooldown_turn_end_failure_never_falls_back_to_desktop(make_manager):
+    port = RecordingOutput(error=RuntimeError("private payload"))
+    manager = make_manager(port)
+    manager.send_status = AsyncMock()
+    manager._memory_error_retry_after = time.time() + 60
+    manager._last_cooldown_turn_end_time = 0
+    assert manager._emit_cooldown_turn_end_if_needed() is True
+    await asyncio.gather(*list(manager._bg_tasks))
+    assert [frame[0] for frame in port.frames] == ["end"]
+    assert manager.websocket.messages == []
+    assert list(manager.sync_message_queue.queue)[-1]["data"] == "turn end"
+
+
+async def test_cooldown_turn_end_keeps_the_legacy_desktop_frame(make_manager):
+    manager = make_manager()
+    manager.send_status = AsyncMock()
+    manager._memory_error_retry_after = time.time() + 60
+    manager._last_cooldown_turn_end_time = 0
+    assert manager._emit_cooldown_turn_end_if_needed() is True
+    await asyncio.gather(*list(manager._bg_tasks))
+    assert manager.websocket.messages == [{"type": "system", "data": "turn end"}]
 
 
 async def test_independent_managers_keep_outputs_and_request_ids_separate(make_manager):
