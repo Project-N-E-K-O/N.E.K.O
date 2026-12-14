@@ -373,6 +373,56 @@ describe('CompactToolHangers plugin integration', () => {
     expect(enterEvent.defaultPrevented).toBe(true);
     expect(onSubmit).not.toHaveBeenCalled();
   });
+
+  it('keeps the search input visible after bringing back the last stowed plugin while a query is active', () => {
+    const entries = new Map<CompactToolbarItemId, CompactToolbarEntry>([
+      ['screenshot', { id: 'screenshot', icon: 'screenshot', label: 'Screenshot', ariaLabel: 'Screenshot', isProp: false, onActivate: () => {} }],
+      ['import', { id: 'import', icon: 'image-add', label: 'Image', ariaLabel: 'Image', isProp: false, onActivate: () => {} }],
+      ['jukebox', { id: 'jukebox', icon: 'music', label: 'Music', ariaLabel: 'Music', isProp: false, onActivate: () => {} }],
+      ['galgame', { id: 'galgame', icon: 'choices', label: 'Ideas', ariaLabel: 'Ideas', isProp: false, onActivate: () => {} }],
+      ['play', { id: 'play', icon: 'play', label: 'Play', ariaLabel: 'Play', isProp: false, onActivate: () => {} }],
+      ['watch', { id: 'watch', icon: 'watch', label: 'Watch', ariaLabel: 'Watch', isProp: false, onActivate: () => {} }],
+      ['plugin:lifekit', { id: 'plugin:lifekit', customArt: <CompactPluginMotif pluginId="lifekit" />, label: 'LifeKit', ariaLabel: 'LifeKit', isProp: false, isPlugin: true, searchText: 'lifekit', onActivate: () => {} }],
+    ]);
+
+    function Harness() {
+      const [ids, setIds] = useState<CompactToolbarItemId[]>([
+        'screenshot', 'import', 'jukebox', 'galgame', 'plugin:lifekit',
+      ]);
+      // 180px width shows 4 items; 5th item (plugin:lifekit) starts stowed
+      const visibleLimit = getCompactToolbarVisibleLimit(180);
+      expect(visibleLimit).toBeLessThan(ids.length);
+      const layout = getCompactToolbarLayout({ width: 180, count: visibleLimit, direction: 'down', glassEdge: 0 });
+      return (
+        <CompactToolHangers
+          open
+          layout={layout}
+          glassTop={-54}
+          entries={entries}
+          ids={ids}
+          candidates={['play', 'watch']}
+          heldId={null}
+          editing
+          editable
+          focusFirstOnOpen={() => false}
+          onIdsChange={setIds}
+          onEditingChange={() => {}}
+          onManageProps={() => {}}
+        />
+      );
+    }
+
+    render(<Harness />);
+    const searchInput = screen.getByPlaceholderText('Search tools or plugins');
+    fireEvent.change(searchInput, { target: { value: 'lifekit' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Bring back LifeKit' }));
+
+    // LifeKit is now in the visible slots and no plugin remains in candidates or stowedIds,
+    // yet the non-empty query must keep the search box visible so the user can clear it.
+    expect(screen.getByPlaceholderText('Search tools or plugins')).toHaveValue('lifekit');
+    fireEvent.change(screen.getByPlaceholderText('Search tools or plugins'), { target: { value: '' } });
+    expect(screen.queryByPlaceholderText('Search tools or plugins')).toBeNull();
+  });
 });
 
 describe('useCompactToolbarPlugins localechange refresh', () => {
@@ -517,5 +567,143 @@ describe('useCompactToolbarPlugins localechange refresh', () => {
       window.dispatchEvent(new Event('focus'));
     });
     await waitFor(() => expect(screen.getByTestId('status')).toHaveTextContent('stopped'));
+  });
+
+  it('preserves newer plugin_not_running feedback written while an older running catalog GET is in flight', async () => {
+    let resolveSecondCatalog: ((value: Response) => void) | null = null;
+    let catalogCalls = 0;
+    (window as unknown as { nekoLocalMutationSecurity?: unknown }).nekoLocalMutationSecurity = {
+      getMutationHeaders: async () => ({ 'X-CSRF-Token': 'tok' }),
+    };
+
+    vi.stubGlobal('fetch', vi.fn((input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes('/toolbar_plugins')) {
+        catalogCalls += 1;
+        if (catalogCalls === 1) {
+          return Promise.resolve(new Response(JSON.stringify({
+            success: true,
+            nekopower_enabled: true,
+            plugins: [{ ...LIFEKIT, status: 'running' }],
+          }), { status: 200 }));
+        }
+        return new Promise<Response>((resolve) => {
+          resolveSecondCatalog = resolve;
+        });
+      }
+      if (url.includes('/run/weather')) {
+        return Promise.resolve(new Response(JSON.stringify({
+          success: false,
+          code: 'plugin_not_running',
+          error: 'Stopped',
+        }), { status: 409 }));
+      }
+      return Promise.resolve(new Response('{}', { status: 404 }));
+    }));
+
+    function Harness() {
+      const state = useCompactToolbarPlugins({
+        enabled: true,
+        drawerOpen: true,
+        editing: false,
+        hasPinnedPlugins: false,
+      });
+      return (
+        <div>
+          <div data-testid="fb-code">{state.feedbackByPlugin.lifekit?.code ?? ''}</div>
+          <button type="button" onClick={() => { void state.refreshPlugins({ force: true }); }}>refresh</button>
+          <button type="button" onClick={() => { void state.runQuickAction('lifekit', 'weather'); }}>run</button>
+        </div>
+      );
+    }
+
+    render(<Harness />);
+    await waitFor(() => expect(catalogCalls).toBe(1));
+
+    // Start a slow catalog GET that eventually resolves with stale `running`
+    fireEvent.click(screen.getByRole('button', { name: 'refresh' }));
+    await waitFor(() => expect(resolveSecondCatalog).not.toBeNull());
+
+    // While that GET is still in flight, quick action fails with plugin_not_running
+    fireEvent.click(screen.getByRole('button', { name: 'run' }));
+    await waitFor(() => expect(screen.getByTestId('fb-code')).toHaveTextContent('plugin_not_running'));
+
+    // Now the older GET resolves with `running`; it must NOT wipe the newer failure feedback
+    await act(async () => {
+      resolveSecondCatalog?.(new Response(JSON.stringify({
+        success: true,
+        nekopower_enabled: true,
+        plugins: [{ ...LIFEKIT, status: 'running' }],
+      }), { status: 200 }));
+    });
+    expect(screen.getByTestId('fb-code')).toHaveTextContent('plugin_not_running');
+
+    delete (window as unknown as { nekoLocalMutationSecurity?: unknown }).nekoLocalMutationSecurity;
+  });
+
+  it('aborts and supersedes an in-flight catalog GET when invalidated while closed', async () => {
+    let activeLocale = 'en';
+    let firstAborted = false;
+    let resolveFirstCatalog: ((value: Response) => void) | null = null;
+    const requestedUrls: string[] = [];
+    (window as unknown as { getCurrentLocale?: () => string }).getCurrentLocale = () => activeLocale;
+
+    vi.stubGlobal('fetch', vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      requestedUrls.push(url);
+      if (requestedUrls.length === 1) {
+        init?.signal?.addEventListener('abort', () => {
+          firstAborted = true;
+        });
+        return new Promise<Response>((resolve) => {
+          resolveFirstCatalog = resolve;
+        });
+      }
+      return Promise.resolve(new Response(JSON.stringify({
+        success: true,
+        nekopower_enabled: true,
+        plugins: [{ ...LIFEKIT, name: '生活助手' }],
+      }), { status: 200 }));
+    }));
+
+    function Harness({ drawerOpen }: { drawerOpen: boolean }) {
+      const state = useCompactToolbarPlugins({
+        enabled: true,
+        drawerOpen,
+        editing: false,
+        hasPinnedPlugins: false,
+      });
+      return <div data-testid="name">{state.plugins[0]?.name ?? ''}</div>;
+    }
+
+    const { rerender } = render(<Harness drawerOpen />);
+    await waitFor(() => expect(resolveFirstCatalog).not.toBeNull());
+
+    // Close drawer and switch locale while the initial English GET is still in flight
+    rerender(<Harness drawerOpen={false} />);
+    activeLocale = 'zh-CN';
+    act(() => {
+      window.dispatchEvent(new CustomEvent('localechange'));
+    });
+    expect(firstAborted).toBe(true);
+    // Still no fetch while closed
+    expect(requestedUrls).toHaveLength(1);
+
+    // Even if the superseded promise resolves anyway, it must not write stale English or refresh cache timestamp
+    await act(async () => {
+      resolveFirstCatalog?.(new Response(JSON.stringify({
+        success: true,
+        nekopower_enabled: true,
+        plugins: [{ ...LIFEKIT, name: 'LifeKit' }],
+      }), { status: 200 }));
+    });
+    expect(screen.getByTestId('name')).toHaveTextContent('');
+
+    // Reopening immediately must fetch the new zh-CN catalog
+    rerender(<Harness drawerOpen />);
+    await waitFor(() => expect(screen.getByTestId('name')).toHaveTextContent('生活助手'));
+    expect(requestedUrls.some(url => url.includes('locale=zh-CN'))).toBe(true);
+
+    delete (window as unknown as { getCurrentLocale?: () => string }).getCurrentLocale;
   });
 });

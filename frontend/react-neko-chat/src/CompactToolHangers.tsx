@@ -896,7 +896,7 @@ export default function CompactToolHangers({
     () => candidates.some(isCompactPluginItemId) || stowedIds.some(isCompactPluginItemId),
     [candidates, stowedIds],
   );
-  const showTraySearch = hasPluginCandidates || candidates.length >= 10;
+  const showTraySearch = hasPluginCandidates || candidates.length >= 10 || trayQuery.length > 0;
   const normalizedTrayQuery = trayQuery.trim().toLowerCase();
   const matchesTrayQuery = useCallback((id: CompactToolbarItemId) => {
     if (!normalizedTrayQuery) return true;

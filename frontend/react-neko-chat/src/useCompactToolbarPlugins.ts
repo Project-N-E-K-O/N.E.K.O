@@ -148,15 +148,35 @@ export function useCompactToolbarPlugins({
   const [feedbackByPlugin, setFeedbackByPlugin] = useState<Record<string, CompactPluginFeedback>>({});
 
   const abortRef = useRef<AbortController | null>(null);
+  const catalogEpochRef = useRef(0);
   const lastFetchedAtRef = useRef(0);
   const loadedRef = useRef(false);
   loadedRef.current = loaded;
+  const feedbackSeqRef = useRef(0);
+  const feedbackSeqByPluginRef = useRef(new Map<string, number>());
   const busyPluginsRef = useRef(busyPlugins);
   busyPluginsRef.current = busyPlugins;
   const busyEntriesRef = useRef(busyEntries);
   busyEntriesRef.current = busyEntries;
   const enablingRef = useRef(enablingNekoPower);
   enablingRef.current = enablingNekoPower;
+
+  const writeFeedback = useCallback((pluginId: string, feedback: CompactPluginFeedback) => {
+    const nextSeq = feedbackSeqRef.current + 1;
+    feedbackSeqRef.current = nextSeq;
+    feedbackSeqByPluginRef.current.set(pluginId, nextSeq);
+    setFeedbackByPlugin(current => ({ ...current, [pluginId]: feedback }));
+  }, []);
+
+  const invalidateCatalog = useCallback(() => {
+    catalogEpochRef.current += 1;
+    lastFetchedAtRef.current = 0;
+    if (abortRef.current) {
+      abortRef.current.abort();
+      abortRef.current = null;
+      setLoading(false);
+    }
+  }, []);
 
   const refreshPlugins = useCallback(async (options?: { force?: boolean; staleMs?: number }) => {
     const now = Date.now();
@@ -167,24 +187,31 @@ export function useCompactToolbarPlugins({
     abortRef.current?.abort();
     const controller = new AbortController();
     abortRef.current = controller;
+    const requestEpoch = catalogEpochRef.current;
+    const refreshStartedFeedbackSeq = feedbackSeqRef.current;
     setLoading(true);
     try {
       const response = await fetchToolbarPlugins({
         lanlanName,
         signal: controller.signal,
       });
-      if (controller.signal.aborted) return;
+      if (controller.signal.aborted || catalogEpochRef.current !== requestEpoch) return;
       if (response) {
         setPlugins(response.plugins);
         setNekopowerEnabled(response.nekopowerEnabled);
         setLoaded(true);
         lastFetchedAtRef.current = Date.now();
-        // 按新目录状态协调旧状态型提示（例如在控制台启动/修复后清除过期的未运行/需处理提示），保留有效执行结果
+        // 按新目录状态协调请求开始前已存在的旧状态型提示，保留请求期间新写入的动作反馈与有效执行结果
         const statusById = new Map(response.plugins.map(item => [item.id, item.status]));
         setFeedbackByPlugin((current) => {
           let changed = false;
           const next: Record<string, CompactPluginFeedback> = {};
           for (const [id, fb] of Object.entries(current)) {
+            const fbSeq = feedbackSeqByPluginRef.current.get(id) ?? 0;
+            if (fbSeq > refreshStartedFeedbackSeq) {
+              next[id] = fb;
+              continue;
+            }
             const latestStatus = statusById.get(id);
             const staleNekoPower = fb.code === 'nekopower_disabled' && response.nekopowerEnabled;
             const staleNotRunning = fb.code === 'plugin_not_running'
@@ -221,7 +248,7 @@ export function useCompactToolbarPlugins({
   useEffect(() => {
     if (!enabled) return undefined;
     const handleInvalidate = () => {
-      lastFetchedAtRef.current = 0;
+      invalidateCatalog();
       if (shouldLoadRef.current) {
         void refreshPlugins({ force: true });
       }
@@ -229,7 +256,7 @@ export function useCompactToolbarPlugins({
     const handleReturnToWindow = () => {
       if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
       if (!shouldLoadRef.current) {
-        lastFetchedAtRef.current = 0;
+        invalidateCatalog();
         return;
       }
       void refreshPlugins({ staleMs: FOCUS_REFRESH_COOLDOWN_MS });
@@ -243,9 +270,10 @@ export function useCompactToolbarPlugins({
       window.removeEventListener('focus', handleReturnToWindow);
       document.removeEventListener('visibilitychange', handleReturnToWindow);
     };
-  }, [enabled, refreshPlugins]);
+  }, [enabled, invalidateCatalog, refreshPlugins]);
 
   useEffect(() => () => {
+    catalogEpochRef.current += 1;
     abortRef.current?.abort();
     abortRef.current = null;
   }, []);
@@ -269,6 +297,7 @@ export function useCompactToolbarPlugins({
   }, []);
 
   const clearFeedback = useCallback((pluginId: string) => {
+    feedbackSeqByPluginRef.current.delete(pluginId);
     setFeedbackByPlugin((current) => {
       if (!(pluginId in current)) return current;
       const next = { ...current };
@@ -320,7 +349,7 @@ export function useCompactToolbarPlugins({
         }
         feedback = formatRunFailureFeedback(result);
       }
-      setFeedbackByPlugin(current => ({ ...current, [pluginId]: feedback }));
+      writeFeedback(pluginId, feedback);
       return { result, feedback };
     } finally {
       setBusyEntries((current) => {
@@ -330,7 +359,7 @@ export function useCompactToolbarPlugins({
         return next;
       });
     }
-  }, [lanlanName]);
+  }, [lanlanName, writeFeedback]);
 
   const togglePlugin = useCallback(async (
     pluginId: string,
@@ -367,20 +396,14 @@ export function useCompactToolbarPlugins({
             : i18n('chat.toolbarPluginStopped', 'Stopped'),
           timestamp: Date.now(),
         };
-        setFeedbackByPlugin((current) => {
-          const prev = current[pluginId];
-          if (result.enabled && prev?.code === 'plugin_not_running') {
-            return { ...current, [pluginId]: feedback };
-          }
-          return { ...current, [pluginId]: feedback };
-        });
+        writeFeedback(pluginId, feedback);
         void refreshPlugins({ force: true });
       } else {
         if (result.errorCode === 'nekopower_disabled') {
           setNekopowerEnabled(false);
         }
         feedback = formatToggleFailureFeedback(result);
-        setFeedbackByPlugin(current => ({ ...current, [pluginId]: feedback }));
+        writeFeedback(pluginId, feedback);
       }
       return { result, feedback };
     } finally {
@@ -391,7 +414,7 @@ export function useCompactToolbarPlugins({
         return next;
       });
     }
-  }, [lanlanName, refreshPlugins]);
+  }, [lanlanName, refreshPlugins, writeFeedback]);
 
   const enableNekoPower = useCallback(async (pluginId?: string): Promise<EnableNekoPowerResult> => {
     if (enablingRef.current) {
@@ -412,21 +435,18 @@ export function useCompactToolbarPlugins({
         await refreshPlugins({ force: true });
       } else if (pluginId) {
         // 写入可见错误反馈，同时保持 nekopowerEnabled 为 false 以便按钮继续支持重试
-        setFeedbackByPlugin(current => ({
-          ...current,
-          [pluginId]: {
-            tone: 'error',
-            code: 'nekopower_disabled',
-            message: result.message || i18n('chat.toolbarPluginToggleFailed', 'Could not switch plugin state'),
-            timestamp: Date.now(),
-          },
-        }));
+        writeFeedback(pluginId, {
+          tone: 'error',
+          code: 'nekopower_disabled',
+          message: result.message || i18n('chat.toolbarPluginToggleFailed', 'Could not switch plugin state'),
+          timestamp: Date.now(),
+        });
       }
       return result;
     } finally {
       setEnablingNekoPower(false);
     }
-  }, [lanlanName, refreshPlugins]);
+  }, [lanlanName, refreshPlugins, writeFeedback]);
 
   return {
     plugins,
