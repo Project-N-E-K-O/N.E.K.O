@@ -166,6 +166,30 @@ test('partial relief that changes the winning mood refreshes the idle loop', asy
   assert.equal(r.art.src, base.replace('cat-idle-cat1.webp', 'cat-idle-cat1-angry.webp'));
 });
 
+test('a mood change hidden by a playing reaction refreshes the idle loop when it ends', async () => {
+  const r = setup(false);
+  const m = r.window.nekoCatMind;
+  const base = r.art.src;
+  for (let i = 1; i <= 2; i++) {
+    const detail = {activityId: 'rapid-' + i, pathDistancePx: 160};
+    for (const type of ['drag_start', 'rapid_drag', 'drag_end']) m.observe({type, tier: 'cat1', detail});
+    await r.flush();
+    r.context._discardNekoCatReaction(r.button);
+  }
+  m.recordCatImpact(2400);
+  await r.flush();
+  const reaction = r.button.__nekoCatReaction;
+  assert.ok(reaction, 'sad reaction is playing');
+  r.load(reaction.image);
+  assert.deepEqual({...m.getState().emotions}, {happy: 0, angry: 28, sad: 30});
+  m.recordYarnInteraction(false, r.now());
+  assert.equal(m.getAppearanceState().name, 'angry');
+  assert.equal(r.button.__nekoCatReaction, reaction);
+  await r.advance(10000);
+  assert.ok(!r.button.__nekoCatReaction);
+  assert.equal(r.art.src, base.replace('cat-idle-cat1.webp', 'cat-idle-cat1-angry.webp'));
+});
+
 function drag(r, activityId, { rapid = false, distance = 50, interruptedYarn = false } = {}) {
   const mind = r.window.nekoCatMind;
   const detail = {activityId, pathDistancePx: distance};

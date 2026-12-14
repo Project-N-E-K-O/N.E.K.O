@@ -2598,9 +2598,15 @@ function _showNekoCatReaction(button, causes) {
     const reaction = { art, image, timer: 0, opacity: '' };
     button.__nekoCatReaction = reaction;
     const finish = () => {
+        if (button.__nekoCatReaction !== reaction) return;
+        _clearNekoCatReaction(button);
+        // Mood refreshes skipped while the reaction covered the idle loop.
+        _refreshNekoCat1IdleMood(button);
+    };
+    // A new art owner ends the reaction itself; never refresh over its source.
+    art.__nekoEndReaction = () => {
         if (button.__nekoCatReaction === reaction) _clearNekoCatReaction(button);
     };
-    art.__nekoEndReaction = finish;
     image.onerror = finish;
     image.onload = () => {
         if (button.__nekoCatReaction !== reaction) return;
