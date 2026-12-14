@@ -2573,7 +2573,11 @@
         var hiss = moved && tier === TIERS.CAT1 &&
             runtimeState.hiss.record(observationAt, true, !!(rapid || gesture?.interruptedYarn));
         if (moved && gesture) {
-            if (gesture.interruptedYarn || (rapid && runtimeState.fields.energy <= 20)) {
+            // Include CAT1 drain accrued since the last clock or rest sync, so
+            // the tired threshold does not depend on tick or listener order.
+            var energyAtRelease = runtimeState.fields.energy +
+                (rapid && runtimeState.tier === TIERS.CAT1 ? cat1EnergyDeltaAt(observationAt) : 0);
+            if (gesture.interruptedYarn || (rapid && energyAtRelease <= 20)) {
                 applyEmotionFeedback(observationAt, EMOTION_FEEDBACK.tiredOrInterrupted);
             } else if (rapid) applyEmotionFeedback(observationAt, EMOTION_FEEDBACK.rapid);
         }

@@ -3163,6 +3163,8 @@ function _ensureNekoIdleReturnPresentationBridge() {
     window.addEventListener('neko:cat-mind:emotion-feedback', event => {
         syncIdleMoodTimer(event);
         if (event.detail?.cause) _handleNekoCatEmotionFeedback(event);
+        // Partial relief has no cause but can still change the winning mood.
+        else _forEachNekoIdleReturnButton(button => _refreshNekoCat1IdleMood(button));
     });
     window.addEventListener('neko:cat-mind:hiss', event =>
         _handleNekoCatEmotionFeedback(event, 'hiss'));

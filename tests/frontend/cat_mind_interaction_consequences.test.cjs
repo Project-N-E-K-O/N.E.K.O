@@ -930,6 +930,24 @@ test('repeated rapid drags cost real energy and can reach the tired drag respons
   assert.equal(r.requests.length, 0);
 });
 
+test('rapid drag fatigue includes drain accrued since the last clock tick', () => {
+  const r = createProbe();
+  r.rest(false);
+  for (let i = 0; i < 11; i++) r.mind.settleBodyActivity({
+    activityId: 'walk-' + i, kind: 'walk', startedAt: 1000, pathDistancePx: 160,
+  });
+  r.mind.settleBodyActivity({ activityId: 'walk-partial', kind: 'walk', startedAt: 1000, pathDistancePx: 85 });
+  r.observe('drag_start', { activityId: 'slow-rapid' });
+  r.observe('rapid_drag', { activityId: 'slow-rapid' });
+  r.advanceTime(20000);
+  r.observe('drag_end', { activityId: 'slow-rapid', durationMs: 20000, pathDistancePx: 160 });
+  // The stored post-path energy is still above 20; the 20s drain is not synced yet.
+  assert.ok(r.getState().fields.energy > 20);
+  assert.equal(r.getState().emotions.angry, 16);
+  r.rest(true);
+  assert.ok(r.getState().fields.energy <= 20);
+});
+
 test('one play activity has one terminal across local and scheduler reports, including cancellation', () => {
   for (const first of ['play_done', 'cat1_local_play_done', 'play_cancelled', 'cat1_local_play_cancelled']) {
     const r = createProbe();
