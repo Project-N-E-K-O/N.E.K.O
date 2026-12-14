@@ -2216,7 +2216,7 @@ def test_stale_hard_cap_trim_keeps_healthy_new_config_b_healthy():
 
 @pytest.mark.unit
 @pytest.mark.asyncio
-async def test_split_process_historical_hard_cap_trim_expires_after_ttl():
+async def test_split_process_historical_hard_cap_trim_expires_after_ttl(monkeypatch):
     from app import memory_server
 
     sig = "sig-ttl"
@@ -2235,20 +2235,29 @@ async def test_split_process_historical_hard_cap_trim_expires_after_ttl():
     assert alerts.has_split_process_summary_alerts(now_monotonic=705.0) is False
     assert alerts.get_split_process_summary_alerts(config_signature=sig, now_monotonic=705.0) == []
 
-    # Real-clock expiry with short cooldown_seconds through routes._attach_split_process_summary_alert.
-    alerts._reset_for_tests(cooldown_seconds=0.05, instance_id="inst-ttl-real")
+    # Controllable monotonic clock through routes._attach_split_process_summary_alert
+    # (zero wall-clock flakiness): attached before boundary, evicted at boundary.
+    from tests.fake_clock import patch_module_clock
+
+    fake_clock = {"t": 1000.0}
+    patch_module_clock(monkeypatch, alerts, monotonic=lambda: fake_clock["t"])
+    alerts._reset_for_tests(cooldown_seconds=600.0, instance_id="inst-ttl-clock")
     alerts.record_hard_cap_trimmed("Lan", dropped_count=2, config_signature=sig)
-    assert alerts.has_split_process_summary_alerts() is True
-    await asyncio.sleep(0.06)
-    assert alerts.has_split_process_summary_alerts() is False
     fake_cfg = MagicMock()
     fake_cfg.aget_model_api_config = AsyncMock(
         return_value={"model": "m1", "base_url": "https://api.example/v1", "api_key": "sk-1"}
     )
     with patch.object(memory_server.runtime, "_config_manager", fake_cfg):
-        attached = await memory_server.routes._attach_split_process_summary_alert({"status": "settled"})
-    assert "summary_alerts" not in attached
-    assert "summary_alert" not in attached
+        fake_clock["t"] = 1599.0
+        assert alerts.has_split_process_summary_alerts() is True
+        attached_before = await memory_server.routes._attach_split_process_summary_alert({"status": "settled"})
+        assert [a["code"] for a in attached_before["summary_alerts"]] == [alerts.ALERT_HARD_CAP_TRIMMED]
+
+        fake_clock["t"] = 1600.0
+        assert alerts.has_split_process_summary_alerts() is False
+        attached_after = await memory_server.routes._attach_split_process_summary_alert({"status": "settled"})
+    assert "summary_alerts" not in attached_after
+    assert "summary_alert" not in attached_after
 
 
 @pytest.mark.unit
@@ -2667,3 +2676,327 @@ async def test_free_api_protocol_config_and_clear_backup_failure_config_sig_fast
         assert memory_server.gates._maint_state[name]["compress_backup_config_sig"] is None
     finally:
         memory_server.gates._maint_state.pop(name, None)
+
+
+# ---------------------------------------------------------------------------
+# 9. CodeRabbit R4 regressions (strict-read failure stale guard, source_unknown
+#    historical-only trim, 429 quota-over-rate-limit text, fallback epoch race &
+#    stranded epoch=0 replacement, pre-commit config-change abort, reset_for_tests)
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.unit
+def test_strict_read_failure_empty_current_sig_protects_known_config_b_from_late_config_a():
+    # Config B is confirmed active and has an active 401 failure.
+    alerts.record_summary_failure(
+        "CharB",
+        alerts.REASON_AUTH_OR_QUOTA,
+        config_signature="sig-B",
+        current_config_signature="sig-B",
+        now_monotonic=100.0,
+    )
+    assert alerts.get_summary_health()["consecutive_failures"] == 1
+
+    # Strict config read fails (returns "") when a late Config A failure arrives ->
+    # MUST NOT clear or overwrite Config B's fault state!
+    late_fail = alerts.record_summary_failure(
+        "CharA",
+        alerts.REASON_MODEL_OR_ENDPOINT,
+        config_signature="sig-A",
+        current_config_signature="",
+        now_monotonic=110.0,
+    )
+    assert late_fail is None
+    health_after_a_fail = alerts.get_summary_health()
+    assert health_after_a_fail["healthy"] is False
+    assert health_after_a_fail["consecutive_failures"] == 1
+    assert health_after_a_fail["reason"] == alerts.REASON_AUTH_OR_QUOTA
+    assert health_after_a_fail["affected_characters"] == ["CharB"]
+
+    # Strict config read fails (returns "") when a late Config A success arrives ->
+    # MUST NOT clear Config B's active 401 outage!
+    cleared_by_a = alerts.record_summary_success(
+        config_signature="sig-A",
+        current_config_signature="",
+    )
+    assert cleared_by_a is False
+    assert alerts.get_summary_health()["healthy"] is False
+    assert alerts.get_summary_health()["consecutive_failures"] == 1
+
+    # Matching Config B failure/success still settles normally even during a transient read error!
+    alerts.record_summary_failure(
+        "CharB2",
+        alerts.REASON_AUTH_OR_QUOTA,
+        config_signature="sig-B",
+        current_config_signature="",
+        now_monotonic=120.0,
+    )
+    assert alerts.get_summary_health()["consecutive_failures"] == 2
+    cleared_by_b = alerts.record_summary_success(
+        config_signature="sig-B",
+        current_config_signature="",
+    )
+    assert cleared_by_b is True
+    assert alerts.get_summary_health()["healthy"] is True
+
+
+@pytest.mark.unit
+def test_source_unknown_hard_cap_trim_is_historical_only_for_both_healthy_and_faulted_configs():
+    emitted: list[dict] = []
+    alerts.register_notice_sink(lambda msg: emitted.append(json.loads(msg)))
+
+    # 1. Active config B has a 401 fault -> source_unknown trim emits historical alert
+    # without adding old character to affected_characters or overwriting B's 401 active_alert.
+    alerts.record_summary_failure(
+        "CharB",
+        alerts.REASON_AUTH_OR_QUOTA,
+        config_signature="sig-B",
+        current_config_signature="sig-B",
+        now_monotonic=100.0,
+    )
+    trim1 = alerts.record_hard_cap_trimmed(
+        "LegacyCharA", dropped_count=6, config_signature="", source_unknown=True, now_monotonic=110.0,
+    )
+    assert trim1 is not None and trim1["code"] == alerts.ALERT_HARD_CAP_TRIMMED
+    assert trim1["details"] == {"dropped_count": 6}
+    health_faulted = alerts.get_summary_health(config_signature="sig-B")
+    assert health_faulted["active_alert"]["code"] == alerts.ALERT_CONFIG_ERROR
+    assert health_faulted["affected_characters"] == ["CharB"]
+    assert health_faulted["hard_cap_trimmed_at"] is not None
+
+    # 2. Active config B is healthy -> source_unknown trim still reports trim while keeping B healthy.
+    alerts._reset_for_tests()
+    emitted.clear()
+    alerts.register_notice_sink(lambda msg: emitted.append(json.loads(msg)))
+    alerts.reconcile_config_signature("sig-B")
+    trim2 = alerts.record_hard_cap_trimmed(
+        "LegacyCharA", dropped_count=3, config_signature="", source_unknown=True, now_monotonic=200.0,
+    )
+    assert trim2 is not None and trim2["code"] == alerts.ALERT_HARD_CAP_TRIMMED
+    assert len(emitted) == 1
+    health_ok = alerts.get_summary_health(config_signature="sig-B")
+    assert health_ok["healthy"] is True
+    assert health_ok["active_alert"] is None
+    assert health_ok["affected_characters"] == []
+    assert health_ok["hard_cap_trimmed_at"] is not None
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    ("exc", "expected_reason"),
+    [
+        (
+            _StatusError("Rate limit reached: you exceeded your current quota", status_code=429),
+            alerts.REASON_AUTH_OR_QUOTA,
+        ),
+        (
+            _StatusError("Too many requests: quota exceeded, please top up", status_code=429),
+            alerts.REASON_AUTH_OR_QUOTA,
+        ),
+        (
+            _StatusError("Rate limit exceeded (RPM). Upgrade your billing plan.", status_code=429),
+            alerts.REASON_RATE_LIMIT_OR_NETWORK,
+        ),
+    ],
+)
+def test_429_unstructured_explicit_quota_precedes_rate_limit_while_billing_upgrade_stays_retryable(
+    exc, expected_reason,
+):
+    assert alerts.classify_summary_exception(exc) == expected_reason
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+async def test_cross_server_fallback_rechecks_epoch_after_ws_wait_and_replaces_stranded_epoch0(monkeypatch):
+    from main_logic import cross_server
+    from main_logic.core import notices
+
+    _, cur = notices.peek_prominent_notices()
+    if cur:
+        notices.drain_prominent_notices(cur)
+
+    # Case 1: While awaiting status_callback for epoch=0 recoverable alert (seq=1),
+    # config-save reconciliation advances clear_epoch to 1. When status_callback returns False,
+    # fallback MUST drop seq=1 (no prominent notice, watermark NOT advanced), while seq=2
+    # historical hard-cap trim in the same batch still enqueues!
+    async def _ws_fails_after_reconcile(raw_msg: str) -> bool:
+        code = json.loads(raw_msg)["code"]
+        if code == alerts.ALERT_CONFIG_ERROR:
+            cross_server.reconcile_split_process_recoverable_notices("inst-cb-race", 1)
+        return False
+
+    batch = {
+        "status": "settled",
+        "summary_alert_instance_id": "inst-cb-race",
+        "summary_alert_clear_epoch": 0,
+        "summary_alerts": [
+            {
+                "instance_id": "inst-cb-race",
+                "seq": 1,
+                "code": alerts.ALERT_CONFIG_ERROR,
+                "details": {"reason": "auth_or_quota"},
+            },
+            {
+                "instance_id": "inst-cb-race",
+                "seq": 2,
+                "code": alerts.ALERT_HARD_CAP_TRIMMED,
+                "details": {"dropped_count": 3},
+            },
+        ],
+    }
+    monkeypatch.setattr(cross_server, "_post_memory_server", AsyncMock(return_value=(True, "", batch)))
+    monkeypatch.setattr(cross_server, "_publish_turn_check_with_fallback", AsyncMock(return_value=True))
+
+    q: asyncio.Queue = asyncio.Queue()
+    t = asyncio.create_task(
+        cross_server.run_sync_connector(q, "Lan", config={"bullet": False}, status_callback=_ws_fails_after_reconcile)
+    )
+    try:
+        q.put_nowait({"type": "system", "data": "renew session"})
+        done = asyncio.get_running_loop().create_future()
+        q.put_nowait({"type": "system", "data": "memory flush", "_memory_flush_done": done})
+        await asyncio.wait_for(done, timeout=2.0)
+    finally:
+        t.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await t
+
+    pending1, cur1 = notices.peek_prominent_notices()
+    assert [n["code"] for n in pending1] == [f"errors.{alerts.ALERT_HARD_CAP_TRIMMED}"]
+    notices.drain_prominent_notices(cur1)
+
+    # Case 2: Unacked epoch=0 recoverable notice is replaced BEFORE enqueueing a newer epoch=1
+    # recoverable alert (preserving historical trim & unrelated notices), so epoch=0 is never
+    # stranded behind tracked_epoch=1!
+    cross_server.reset_split_process_summary_alert_state()
+    notices.enqueue_prominent_notice({"code": "notice.unrelated", "message": "keep"})
+    notices.enqueue_prominent_notice({"code": f"errors.{alerts.ALERT_HARD_CAP_TRIMMED}", "message": "trim"})
+
+    responses = [
+        (
+            True,
+            "",
+            {
+                "status": "settled",
+                "summary_alert_instance_id": "inst-replace",
+                "summary_alert_clear_epoch": 0,
+                "summary_alerts": [
+                    {
+                        "instance_id": "inst-replace",
+                        "seq": 1,
+                        "code": alerts.ALERT_CONFIG_ERROR,
+                        "details": {"reason": "auth_or_quota"},
+                    }
+                ],
+            },
+        ),
+        (
+            True,
+            "",
+            {
+                "status": "settled",
+                "summary_alert_instance_id": "inst-replace",
+                "summary_alert_clear_epoch": 1,
+                "summary_alerts": [
+                    {
+                        "instance_id": "inst-replace",
+                        "seq": 2,
+                        "code": alerts.ALERT_FAILED_REPEATEDLY,
+                        "details": {"reason": "rate_limit_or_network"},
+                    }
+                ],
+            },
+        ),
+    ]
+    monkeypatch.setattr(cross_server, "_post_memory_server", AsyncMock(side_effect=lambda *a, **kw: responses.pop(0)))
+    q2: asyncio.Queue = asyncio.Queue()
+    t2 = asyncio.create_task(
+        cross_server.run_sync_connector(q2, "Lan", config={"bullet": False}, status_callback=lambda _raw: False)
+    )
+    try:
+        q2.put_nowait({"type": "system", "data": "renew session"})
+        q2.put_nowait({"type": "system", "data": "renew session"})
+        done2 = asyncio.get_running_loop().create_future()
+        q2.put_nowait({"type": "system", "data": "memory flush", "_memory_flush_done": done2})
+        await asyncio.wait_for(done2, timeout=2.0)
+    finally:
+        t2.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await t2
+
+    pending2, cur2 = notices.peek_prominent_notices()
+    codes2 = [n["code"] for n in pending2]
+    assert f"errors.{alerts.ALERT_CONFIG_ERROR}" not in codes2
+    assert f"errors.{alerts.ALERT_FAILED_REPEATEDLY}" in codes2
+    assert f"errors.{alerts.ALERT_HARD_CAP_TRIMMED}" in codes2
+    assert "notice.unrelated" in codes2
+    notices.drain_prominent_notices(cur2)
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+async def test_enforce_hard_cap_aborts_when_config_changes_during_tokenization_and_notify_cancels_trim_gate(
+    tmp_path, monkeypatch,
+):
+    from concurrent.futures import Future
+    from app import memory_server
+    import memory.recent as recent_module
+
+    name = "PreCommitAbortChar"
+    cfg_a = {"model": "m-old", "base_url": "https://api.example/v1", "api_key": "sk-old-A"}
+    cfg_b = {"model": "m-new", "base_url": "https://api.example/v1", "api_key": "sk-new-B"}
+    sig_a = alerts.compute_memory_config_signature(cfg_a)
+    sig_b = alerts.compute_memory_config_signature(cfg_b)
+    active_cfg = dict(cfg_a)
+
+    mgr, path = _make_recent_manager(tmp_path, name, api_config=cfg_a)
+    mgr._config_manager.aget_model_api_config = AsyncMock(side_effect=lambda _tier: dict(active_cfg))
+    monkeypatch.setattr(recent_module, "RECENT_HARD_CAP_TOKENS", 10)
+
+    def _switch_config_during_writable_check(*_a, **_kw):
+        # Simulate user saving config B while enforce_hard_cap finished tokenization / write check.
+        active_cfg.clear()
+        active_cfg.update(cfg_b)
+
+    monkeypatch.setattr(recent_module, "assert_cloudsave_writable", _switch_config_during_writable_check)
+    history = [HumanMessage(content="word " * 12) for _ in range(8)]
+    Path(path).parent.mkdir(parents=True, exist_ok=True)
+    raw_before = json.dumps(messages_to_dict(history), ensure_ascii=False)
+    Path(path).write_text(raw_before, encoding="utf-8")
+
+    emitted: list[dict] = []
+    alerts.register_notice_sink(lambda msg: emitted.append(json.loads(msg)))
+
+    status = await mgr.enforce_hard_cap(
+        name,
+        notify_alert=True,
+        alert_config_signature=sig_a,
+        abort_on_config_change=True,
+    )
+    assert status == "skipped"
+    assert Path(path).read_text(encoding="utf-8") == raw_before
+    assert emitted == []
+
+    # notify_memory_config_changed cancels active pending backup trim_gate futures when config changes.
+    alerts._reset_for_tests()
+    alerts.reconcile_config_signature(sig_a)
+    gate = Future()
+    memory_server.review._pending_backup_trims[name] = ([], gate, None)
+    try:
+        with patch.object(memory_server.runtime, "_config_manager", mgr._config_manager):
+            resp = await memory_server.routes.notify_memory_config_changed()
+        assert resp["changed"] is True
+        assert resp["instance_id"] == alerts.get_instance_id()
+        assert gate.cancelled() is True
+    finally:
+        memory_server.review._pending_backup_trims.pop(name, None)
+    assert sig_a != sig_b
+
+
+@pytest.mark.unit
+def test_reset_for_tests_restores_default_process_instance_id():
+    default_id = alerts._PROCESS_INSTANCE_ID
+    alerts._reset_for_tests(instance_id="custom-restart-id")
+    assert alerts.get_instance_id() == "custom-restart-id"
+    alerts._reset_for_tests()
+    assert alerts.get_instance_id() == default_id

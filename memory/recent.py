@@ -96,6 +96,7 @@ from utils.memory_summary_alerts import (
     record_captured_summary_config_signature,
     record_captured_summary_failure,
     record_hard_cap_trimmed,
+    reconcile_config_signature,
 )
 from config import (
     LLM_OUTPUT_GUARD_MAX_TOKENS,
@@ -3791,6 +3792,7 @@ class CompressedRecentHistoryManager:
     async def enforce_hard_cap(
         self, lanlan_name, expected_generation=None, *, expected_prefix=None, trim_gate: Future | None = None,
         notify_alert: bool = False, alert_config_signature: str | None = None,
+        abort_on_config_change: bool = False,
     ) -> Literal['committed', 'skipped', 'failed']:
         """Keep recent-history prompt size bounded as a final fallback.
 
@@ -3915,14 +3917,23 @@ class CompressedRecentHistoryManager:
             dropped = len(history) - len(new_history)
             config_sig = ""
             source_unknown = False
-            if notify_alert and dropped > 0:
-                if alert_config_signature is not None:
-                    config_sig = str(alert_config_signature).strip()
-                    source_unknown = not bool(config_sig)
-                else:
-                    config_sig = await aget_memory_config_signature(
-                        getattr(self, "_config_manager", None),
+            if alert_config_signature is not None:
+                config_sig = str(alert_config_signature).strip()
+                source_unknown = not bool(config_sig)
+            elif notify_alert and dropped > 0:
+                config_sig = await aget_memory_config_signature(
+                    getattr(self, "_config_manager", None),
+                )
+            if abort_on_config_change and config_sig:
+                live_sig = await aget_memory_config_signature(
+                    getattr(self, "_config_manager", None),
+                )
+                if live_sig and live_sig != config_sig:
+                    reconcile_config_signature(live_sig)
+                    logger.info(
+                        f"[RecentHistory] {lanlan_name} 硬裁剪提交前检测到配置变更，放弃裁剪并保留原文"
                     )
+                    return 'skipped'
 
             def _on_hard_cap_commit(status: str) -> None:
                 if status != 'committed':

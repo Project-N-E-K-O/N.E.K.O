@@ -45,7 +45,7 @@
 | `POST` | `/internal/storage/startup/continue` | 可选 `{"reason":"..."}` | 存储就绪后释放 limited mode：`{"ok":true,"initialized":true|false}`；仍受阻时返回 `409` |
 | `POST` | `/internal/storage/startup/block` | 可选 `{"reason":"..."}` | 上游启动失败后恢复 limited mode：`{"ok":true,"limited_mode":true,"reason":"..."}` |
 | `POST` | `/internal/memory/reset_confirmed_at` | 无 | 强力记忆 `ON` → `OFF` 迁移：`{"ok":true,"count":N}`，或 `{"ok":false,"error":"...","count":0}` |
-| `POST` | `/internal/memory/notify_config_changed` | 无 | 轻量配置保存对账：重新对账 `memory` 档配置签名并重置过期的后台压缩 dead-letter 退避（不重建组件），返回 `{"ok":true,"changed":true|false,"instance_id":"...","clear_epoch":N}` |
+| `POST` | `/internal/memory/notify_config_changed` | 无 | 轻量配置保存对账：重新对账 `memory` 档配置签名并重置过期的后台压缩 dead-letter 退避（不重建组件），返回 `{"ok":true,"changed":true\|false,"instance_id":"...","clear_epoch":N}` |
 
 四个 `/internal/*` 端点是主进程与记忆进程之间的控制面调用，不应暴露为面向用户的管理路由。
 

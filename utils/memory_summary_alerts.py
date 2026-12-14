@@ -242,6 +242,34 @@ _MISSING_CONFIG_FRAGMENTS = (
     "url has no host",
 )
 
+_EXPLICIT_QUOTA_EXHAUSTED_FRAGMENTS = (
+    "insufficient_quota",
+    "insufficient quota",
+    "exceeded your current quota",
+    "quota has been exhausted",
+    "quota exceeded",
+    "free allocated quota exceeded",
+    "allocationquota",
+    "insufficient_balance",
+    "insufficient balance",
+    "balance is insufficient",
+    "credit balance is too low",
+    "out of credits",
+    "billing_hard_limit",
+    "billing hard limit",
+    "billing_not_active",
+    "billing not active",
+    "billing disabled",
+    "billing_disabled",
+    "arrearage",
+    "arrears",
+    "account overdue",
+    "欠费",
+    "余额不足",
+    "额度不足",
+    "配额不足",
+)
+
 _AUTH_OR_QUOTA_FRAGMENTS = (
     "insufficient_quota",
     "insufficient quota",
@@ -490,14 +518,17 @@ def classify_summary_exception(exc: BaseException) -> str:
         return REASON_RATE_LIMIT_OR_NETWORK
 
     # For HTTP 429 (and explicit RateLimitError), prefer structured error codes
-    # and explicit rate-limit phrasing over broad body substrings so transient
-    # throttling mentioning "Upgrade your billing tier" or a billing docs link
-    # stays retryable while structured/explicit quota exhaustion still aborts early.
+    # first; without a structured code, check explicit quota-exhaustion phrasing
+    # before rate-limit phrasing so "Rate limit reached: you exceeded your current
+    # quota" aborts early, while transient rate-limit messages merely suggesting a
+    # billing plan upgrade remain retryable.
     if status == 429 or cls_name == "RateLimitError":
         if structured_codes & _STRUCTURED_QUOTA_OR_AUTH_CODES:
             return REASON_AUTH_OR_QUOTA
         if structured_codes & _STRUCTURED_RATE_LIMIT_CODES:
             return REASON_RATE_LIMIT_OR_NETWORK
+        if any(fragment in text for fragment in _EXPLICIT_QUOTA_EXHAUSTED_FRAGMENTS):
+            return REASON_AUTH_OR_QUOTA
         if (
             any(fragment in text for fragment in _RATE_LIMIT_429_TEXT_FRAGMENTS)
             or _RATE_LIMIT_429_UNIT_RE.search(text)
@@ -935,18 +966,22 @@ def record_summary_failure(
     *,
     entered_dead_letter: bool = False,
     config_signature: str = "",
-    current_config_signature: str = "",
+    current_config_signature: Optional[str] = None,
     now_monotonic: Optional[float] = None,
 ) -> Optional[dict[str, Any]]:
     """Record one background summary failure across fingerprints and emit alert if due.
 
     When ``current_config_signature`` is provided alongside ``config_signature``
     (the config actually used by the failed LLM call), a stale failure from an
-    older config is ignored instead of blaming the newly saved config.
+    older config is ignored instead of blaming the newly saved config. When a
+    strict live config read failed (``current_config_signature == ""``) while an
+    active config signature is already known, mismatched late requests are also
+    rejected as stale instead of wiping the active config's fault state.
     """
     normalized = reason if reason in VALID_FAILURE_REASONS else REASON_INVALID_OUTPUT
     req_sig = str(config_signature or "").strip()
-    cur_sig = str(current_config_signature or "").strip()
+    has_current_check = current_config_signature is not None
+    cur_sig = str(current_config_signature or "").strip() if has_current_check else ""
     now_iso = _utc_now_iso()
     emit_payload: Optional[dict[str, Any]] = None
     clear_cb: Optional[Callable[[], Any]] = None
@@ -960,6 +995,23 @@ def record_summary_failure(
                 req_sig and (req_sig != cur_sig or (_state.config_signature and req_sig != _state.config_signature))
             )
             if not stale_request:
+                emit_payload = _record_summary_failure_body_locked(
+                    lanlan_name,
+                    normalized,
+                    entered_dead_letter=entered_dead_letter,
+                    now_iso=now_iso,
+                    now_monotonic=now_monotonic,
+                )
+        elif has_current_check:
+            # Strict current-config read failed (returned ""): if we already know
+            # an active config signature, never let a mismatched late request replace
+            # or clear that active state; matching requests still settle normally.
+            stale_request = bool(
+                _state.config_signature and req_sig and req_sig != _state.config_signature
+            )
+            if not stale_request:
+                if not _state.config_signature and req_sig:
+                    _state.config_signature = req_sig
                 emit_payload = _record_summary_failure_body_locked(
                     lanlan_name,
                     normalized,
@@ -1042,10 +1094,11 @@ def record_hard_cap_trimmed(
     emit_payload: Optional[dict[str, Any]] = None
     with _lock:
         is_stale_sig = bool(sig and _state.config_signature and sig != _state.config_signature)
+        historical_only = is_stale_sig or bool(source_unknown)
         _state.hard_cap_trimmed_at = now_iso
-        if lanlan_name and not is_stale_sig:
+        if lanlan_name and not historical_only:
             _state.affected_characters.add(str(lanlan_name))
-        reason_key = "" if (is_stale_sig or source_unknown) else (_state.reason or "")
+        reason_key = "" if historical_only else (_state.reason or "")
         details: dict[str, Any] = {}
         if reason_key:
             details["reason"] = reason_key
@@ -1056,7 +1109,7 @@ def record_hard_cap_trimmed(
             reason_key,
             details,
             now_monotonic=now_monotonic,
-            update_active_alert=not is_stale_sig,
+            update_active_alert=not historical_only,
         )
 
     if emit_payload is not None:
@@ -1067,16 +1120,18 @@ def record_hard_cap_trimmed(
 def record_summary_success(
     *,
     config_signature: str = "",
-    current_config_signature: str = "",
+    current_config_signature: Optional[str] = None,
 ) -> bool:
     """Clear active failure, dead-letter, and cooldown state after a matching-config summary succeeds.
 
     Returns ``True`` when the active failure state was cleared for the current
     config (or when config changed), and ``False`` when a stale success from an
-    older config was ignored to protect a newer config's active outage state.
+    older config was ignored to protect a newer config's active outage state
+    (including when a strict live config read failed and returned ``""``).
     """
     req_sig = str(config_signature or "").strip()
-    cur_sig = str(current_config_signature or "").strip()
+    has_current_check = current_config_signature is not None
+    cur_sig = str(current_config_signature or "").strip() if has_current_check else ""
     clear_cb: Optional[Callable[[], Any]] = None
     cleared = False
     with _lock:
@@ -1091,6 +1146,20 @@ def record_summary_success(
             else:
                 clear_cb = _clear_failure_state_locked()
                 _state.config_signature = cur_sig
+                cleared = True
+        elif has_current_check:
+            # Strict current-config read failed (""): reject mismatched late successes
+            # against a known active config while letting matching successes recover.
+            stale_success = bool(
+                _state.config_signature and req_sig and req_sig != _state.config_signature
+            )
+            if stale_success:
+                clear_cb = None
+                cleared = False
+            else:
+                clear_cb = _clear_failure_state_locked()
+                if not _state.config_signature and req_sig:
+                    _state.config_signature = req_sig
                 cleared = True
         else:
             clear_cb = _clear_failure_state_locked()
@@ -1179,6 +1248,5 @@ def _reset_for_tests(
         _state.clear_epoch = 0
         _state.notice_sink = None
         _state.clear_notice_sink = None
-        if instance_id is not None:
-            _state.instance_id = str(instance_id)
+        _state.instance_id = _PROCESS_INSTANCE_ID if instance_id is None else str(instance_id)
     _pending_notice_tasks.clear()

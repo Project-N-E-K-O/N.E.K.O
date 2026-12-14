@@ -45,7 +45,7 @@ The standalone entry point binds to `127.0.0.1`; the launcher can host the same 
 | `POST` | `/internal/storage/startup/continue` | optional `{"reason":"..."}` | Releases limited mode after storage is ready: `{"ok":true,"initialized":true|false}`; still-blocked storage returns `409` |
 | `POST` | `/internal/storage/startup/block` | optional `{"reason":"..."}` | Restores limited mode after an upstream startup failure: `{"ok":true,"limited_mode":true,"reason":"..."}` |
 | `POST` | `/internal/memory/reset_confirmed_at` | none | Powerful-memory `ON` to `OFF` migration: `{"ok":true,"count":N}` or `{"ok":false,"error":"...","count":0}` |
-| `POST` | `/internal/memory/notify_config_changed` | none | Lightweight config-save reconciliation: reconciles the `memory` tier signature, resets stale backup-compression dead-letter backoff without rebuilding components, and returns `{"ok":true,"changed":true|false,"instance_id":"...","clear_epoch":N}` |
+| `POST` | `/internal/memory/notify_config_changed` | none | Lightweight config-save reconciliation: reconciles the `memory` tier signature, resets stale backup-compression dead-letter backoff without rebuilding components, and returns `{"ok":true,"changed":true\|false,"instance_id":"...","clear_epoch":N}` |
 
 The four `/internal/*` endpoints are control-plane calls between the main and memory processes. They must not be exposed as user-facing administration routes.
 

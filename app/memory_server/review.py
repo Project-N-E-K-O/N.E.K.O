@@ -1131,6 +1131,15 @@ def _mutate_check_backup_dead_letter(
     return False, (still_blocked, prev_sig)
 
 
+def cancel_pending_backup_trims() -> int:
+    """Cancel any in-flight background hard-cap trims after a memory model config change."""
+    cancelled = 0
+    for _failed_prefix, trim_gate, _failed_options in list(_pending_backup_trims.values()):
+        if trim_gate.cancel():
+            cancelled += 1
+    return cancelled
+
+
 async def _trim_backup_if_current(
     lanlan_name, snapshot, admission_generation, *, dead_letter, failed_options=None,
     request_config_signature: str = "",
@@ -1183,6 +1192,7 @@ async def _trim_backup_if_current(
             lanlan_name, expected_generation=admission_generation, expected_prefix=snapshot,
             trim_gate=trim_gate, notify_alert=True,
             alert_config_signature=trim_config_sig,
+            abort_on_config_change=bool(trim_config_sig),
         )
     finally:
         if _pending_backup_trims.get(lanlan_name) is pending:

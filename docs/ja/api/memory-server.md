@@ -45,7 +45,7 @@ Memory Server は、メインサーバー、チャットランタイム、プロ
 | `POST` | `/internal/storage/startup/continue` | 任意の `{"reason":"..."}` | ストレージ準備完了後に limited mode を解除: `{"ok":true,"initialized":true|false}`。まだブロック中なら `409` |
 | `POST` | `/internal/storage/startup/block` | 任意の `{"reason":"..."}` | 上流の起動失敗後に limited mode を復元: `{"ok":true,"limited_mode":true,"reason":"..."}` |
 | `POST` | `/internal/memory/reset_confirmed_at` | なし | Powerful Memory の `ON` → `OFF` 移行: `{"ok":true,"count":N}` または `{"ok":false,"error":"...","count":0}` |
-| `POST` | `/internal/memory/notify_config_changed` | なし | 軽量な設定保存後の整合処理: コンポーネントを再構築せずに `memory` ティアの設定署名を照合し、古いバックグラウンド圧縮の dead-letter バックオフをリセットして `{"ok":true,"changed":true|false,"instance_id":"...","clear_epoch":N}` を返します |
+| `POST` | `/internal/memory/notify_config_changed` | なし | 軽量な設定保存後の整合処理: コンポーネントを再構築せずに `memory` ティアの設定署名を照合し、古いバックグラウンド圧縮の dead-letter バックオフをリセットして `{"ok":true,"changed":true\|false,"instance_id":"...","clear_epoch":N}` を返します |
 
 4 つの `/internal/*` エンドポイントは、メインプロセスと Memory Server プロセス間の制御プレーンです。ユーザー向け管理ルートとして公開しないでください。
 
