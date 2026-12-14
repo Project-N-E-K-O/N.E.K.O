@@ -143,13 +143,13 @@ class MentionsMixin:
     async def aupdate_suppressions(self, name: str) -> None:
         """P2.a.2: persona.json write-back must happen under the character lock,
         avoiding races with aadd_fact / arecord_mentions / aresolve_corrections."""
-        from memory.render_writes import render_write
+        from memory.render_writes import await_render_io, render_write
 
         async with self._get_alock(name):
             with render_write(name) as admitted:
                 if not admitted:
                     return
-                persona = await self._aensure_persona_locked(name)
+                persona = await await_render_io(self._aensure_persona_locked(name))
                 if self._apply_update_suppressions(persona):
                     await self.asave_persona(name, persona)
 

@@ -1,9 +1,11 @@
 """Request-local admission for optional JSON updates performed during rendering."""
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from contextlib import AbstractContextManager, contextmanager, nullcontext
 from contextvars import ContextVar
+from typing import TypeVar
 
 
+_T = TypeVar("_T")
 _Guard = Callable[[str], AbstractContextManager[bool]]
 _guard: ContextVar[_Guard | None] = ContextVar("memory_render_write_guard", default=None)
 
@@ -27,3 +29,11 @@ def render_write(name: str) -> AbstractContextManager[bool]:
 def guarding_render_writes() -> bool:
     """Whether this read participates in the server's publication drain."""
     return _guard.get() is not None
+
+
+async def await_render_io(operation: Awaitable[_T]) -> _T:
+    """Keep an admitted render's lock and request count until its workers finish."""
+    if not guarding_render_writes():
+        return await operation
+    from utils.asyncio_retirement import await_retirement
+    return await await_retirement(operation)

@@ -1,6 +1,8 @@
 """Character publication must preserve reads without recreating old JSON files."""
 import asyncio
+import json
 import threading
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -315,3 +317,104 @@ async def test_hold_while_waiting_for_persona_lock_skips_the_write(
         review._publication_held_derived_task_names.add(character)
     assert "cats" in await task
     assert not (tmp_path / character / "persona.json").exists()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stage", [
+    "reflection-read", "reflection-archive", "persona-read", "persona-migration", "persona-cold",
+])
+async def test_cancelled_render_keeps_admission_and_lock_until_worker_finishes(
+    monkeypatch, character, stores, tmp_path, stage,
+):
+    from app.memory_server import runtime
+    from memory.archive_shards import REFLECTION_ARCHIVE_DIRNAME
+    from memory.render_writes import guard_render_writes
+    from utils import file_utils
+
+    persona, reflection = stores
+    directory = tmp_path / character
+    directory.mkdir()
+    owner, method = file_utils, "read_json"
+    if stage.startswith("reflection"):
+        manager = reflection
+        render = reflection.aupdate_suppressions
+        (directory / "reflections.json").write_text(json.dumps([
+            {"id": "active", "status": "confirmed", "recent_mentions": ["2000-01-01"]},
+            {"id": "old", "status": "denied", "denied_at": "2000-01-01"},
+        ]), encoding="utf-8")
+        if stage == "reflection-archive":
+            method = "atomic_write_json"
+    else:
+        manager = persona
+        render = persona.aensure_persona
+        (directory / "persona.json").write_text("{}", encoding="utf-8")
+        if stage == "persona-migration":
+            owner, method = persona, "_resolve_settings_path"
+        elif stage == "persona-cold":
+            owner, method = persona, "_drop_cold_copies"
+            render = persona.aupdate_suppressions
+
+    loop = asyncio.get_running_loop()
+    started, stopped = asyncio.Event(), asyncio.Event()
+    finish = threading.Event()
+    original = getattr(owner, method)
+
+    def block_worker(*args, **kwargs):
+        if stage == "reflection-archive" and Path(args[0]).parent.name != REFLECTION_ARCHIVE_DIRNAME:
+            return original(*args, **kwargs)
+        loop.call_soon_threadsafe(started.set)
+        try:
+            assert finish.wait(5)
+            return original(*args, **kwargs)
+        finally:
+            loop.call_soon_threadsafe(stopped.set)
+
+    monkeypatch.setattr(owner, method, block_worker)
+    with guard_render_writes(runtime._optional_character_write):
+        task = asyncio.create_task(render(character))
+    try:
+        await asyncio.wait_for(started.wait(), timeout=3)
+        assert runtime._active_character_requests[character] == 1
+        task.cancel()
+        await asyncio.sleep(0)
+        task.cancel()
+        assert not await runtime._wait_for_character_requests(character, loop.time() + 0.02)
+        assert manager._get_alock(character).locked() and not task.done()
+    finally:
+        finish.set()
+        await asyncio.gather(task, return_exceptions=True)
+        if started.is_set():
+            await asyncio.wait_for(stopped.wait(), timeout=3)
+    assert task.cancelled()
+    assert not manager._get_alock(character).locked()
+    assert not runtime._active_character_requests.get(character)
+    if stage == "reflection-read":
+        assert not (directory / REFLECTION_ARCHIVE_DIRNAME).exists()
+        active = json.loads((directory / "reflections.json").read_text(encoding="utf-8"))
+        assert active[0]["recent_mentions"] == ["2000-01-01"]
+    elif stage == "reflection-archive":
+        shard, = (directory / REFLECTION_ARCHIVE_DIRNAME).glob("*.json")
+        assert [row["id"] for row in json.loads(shard.read_text(encoding="utf-8"))] == ["old"]
+        active = json.loads((directory / "reflections.json").read_text(encoding="utf-8"))
+        assert [row["id"] for row in active] == ["active"]
+
+
+@pytest.mark.asyncio
+async def test_persona_load_outside_render_remains_cancellable(monkeypatch, character, stores):
+    persona, _ = stores
+    started, finish = asyncio.Event(), asyncio.Event()
+
+    async def load(name):
+        started.set()
+        await finish.wait()
+
+    monkeypatch.setattr(persona, "_aensure_persona_locked", load)
+    task = asyncio.create_task(persona.aensure_persona(character))
+    try:
+        await asyncio.wait_for(started.wait(), timeout=3)
+        task.cancel()
+        done, _ = await asyncio.wait({task}, timeout=1)
+        assert task in done and task.cancelled()
+    finally:
+        finish.set()
+        await asyncio.gather(task, return_exceptions=True)
