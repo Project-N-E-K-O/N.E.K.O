@@ -5689,6 +5689,59 @@ async def test_round5_character_uid_identity_guards_cards_and_rollback(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("key", ["character.language_preference", "ui.language"])
+@pytest.mark.parametrize("other_failure", [None, "session_sync_failed", "freshness_unverified"])
+async def test_language_backup_warning_on_confirmation_and_rollback(isolated_env, key, other_failure):
+    sm, mgr = isolated_env["sm"], isolated_env["mgr"]
+    ledger = isolated_env["ledger"]
+    languages = isolated_env["char_langs"]
+
+    async def apply_language(name, language, **kwargs):
+        previous, languages[name] = languages[name], language
+        return {
+            "success": False, "partial_success": True, "language": language,
+            "previous_language": previous, "recent_history_cleared": True,
+            "recovery_backup_cleanup_failed": True,
+            "recovery_backup_cleanup_pending": language == "ja",
+            **({other_failure: True} if other_failure else {}),
+        }
+
+    async def persist_ui(language):
+        isolated_env["prefs"].ui_language = language
+        return {
+            "success": True, "partial_success": True, "character_name": "Lanlan",
+            "conversation_sync": await apply_language("Lanlan", language),
+        }
+
+    configure_host(
+        apply_character_language_preference=apply_language,
+        persist_ui_language_and_sync=persist_ui,
+    )
+    spec = SETTING_SPECS[key]
+    _, emitted, card = await service._emit_confirmation_card(
+        spec=spec, lanlan_name="Lanlan", lang="en", via="tool", target_value="ja",
+        state=await service._read_current_setting_state(spec, "Lanlan", session_manager=sm),
+        conflict_warnings=[], websocket=mgr.websocket, session_manager=sm, ledger=ledger,
+    )
+    assert emitted and card is not None
+    accepted = await cards.answer_card(
+        card.task_id, question_id=card.question_id, choice="once", session_manager=sm,
+    )
+    assert accepted["outcome"] == cards.ACCEPTED and languages["Lanlan"] == "ja"
+    rollback = await rollback_change(accepted["change"]["change_id"], session_manager=sm, ledger=ledger)
+    assert languages["Lanlan"] == "zh-CN"
+    for result in (accepted, rollback):
+        assert result["success"] and result.get("partial_success")
+        assert result["recovery_backup_cleanup_failed"]
+        assert bool(result.get("runtime_sync_failed")) is bool(other_failure)
+    assert accepted["recovery_backup_cleanup_pending"]
+    assert not rollback.get("recovery_backup_cleanup_pending")
+    summary = mgr.callbacks[-1]["summary"]
+    assert pss.CARD_REPORT_BACKUP_CLEANUP_WARNING["en"] in summary
+    assert (pss.CARD_REPORT_RUNTIME_SYNC_WARNING["en"] in summary) is bool(other_failure)
+
+
+@pytest.mark.asyncio
 async def test_round5_char_language_partial_success_and_low_tool_undo_runtime_sync_warning(
     isolated_env,
     monkeypatch: pytest.MonkeyPatch,

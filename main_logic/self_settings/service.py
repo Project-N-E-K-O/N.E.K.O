@@ -1310,6 +1310,22 @@ def mutation_warning_flags(result: Mapping[str, Any]) -> dict[str, bool]:
     }
 
 
+def _partial_language_warnings(sync: Mapping[str, Any], lang: str) -> dict[str, Any]:
+    """Distinguish leftover backups from a failed session refresh after a committed write."""
+    if not sync.get("recovery_backup_cleanup_failed"):
+        # Older hooks report a partial refresh without a more specific flag.
+        return {"runtime_sync_failed": True}
+    warnings: dict[str, Any] = {
+        "partial_success": True,
+        "recovery_backup_cleanup_failed": True,
+        "recovery_backup_cleanup_pending": bool(sync.get("recovery_backup_cleanup_pending")),
+        "notes": loc_self_settings(CARD_REPORT_BACKUP_CLEANUP_WARNING, lang),
+    }
+    if sync.get("session_sync_failed") or sync.get("freshness_unverified"):
+        warnings["runtime_sync_failed"] = True
+    return warnings
+
+
 async def _apply_setting_mutation(
     spec: SettingSpec,
     target_value: Any,
@@ -1683,7 +1699,7 @@ async def _apply_setting_mutation(
         lock = _get_ui_language_lock()
 
         async def _commit_ui_language_unit() -> dict[str, Any]:
-            partial_sync_failed = False
+            warnings: dict[str, Any] = {}
             pending_cid: str | None = None
 
             async def _begin_ui_change(
@@ -1973,7 +1989,7 @@ async def _apply_setting_mutation(
                             sync_res.get("partial_success") is True
                             or sync_res.get("success") is not True
                         ):
-                            partial_sync_failed = True
+                            warnings = _partial_language_warnings(sync_res, lang)
                         synced_char_name = target_char
                         synced_char_from = (
                             sync_res.get("previous_language")
@@ -2067,7 +2083,9 @@ async def _apply_setting_mutation(
                                 )
                             )
                         ):
-                            partial_sync_failed = True
+                            warnings = _partial_language_warnings(
+                                conv_sync if isinstance(conv_sync, dict) else res, lang,
+                            )
                         reported_char = (
                             str(res.get("character_name") or "").strip()
                             if isinstance(res, dict)
@@ -2137,7 +2155,6 @@ async def _apply_setting_mutation(
                 _UI_LANGUAGE_BROADCAST_REVISION += 1
                 ui_lang_rev = _UI_LANGUAGE_BROADCAST_REVISION
 
-            runtime_sync_failed = partial_sync_failed
             try:
                 snap = await aload_global_conversation_settings_snapshot()
                 await _notify_settings_changed(
@@ -2147,19 +2164,17 @@ async def _apply_setting_mutation(
                     ui_language_revision=ui_lang_rev,
                 )
             except Exception as sync_exc:
-                runtime_sync_failed = True
+                warnings["runtime_sync_failed"] = True
                 logger.warning("self_settings ui_language post-commit broadcast failed: %s", sync_exc)
             new_display = target_value if target_value is not None else _format_value_display(spec, None, lang)
-            ui_result: dict[str, Any] = {
+            return {
                 "success": True,
                 "change": change,
                 "old_value": prev_override,
                 "new_value": target_value,
                 "summary": f"{old_display} -> {new_display}",
+                **warnings,
             }
-            if runtime_sync_failed:
-                ui_result["runtime_sync_failed"] = True
-            return ui_result
 
         return await _run_cancellation_shielded(_commit_ui_language_unit())
 
@@ -2209,7 +2224,7 @@ async def _apply_setting_mutation(
                 )
                 effective_target = target_value or get_global_language_full()
                 apply_hook = _HOST_HOOKS.get("apply_character_language_preference")
-                runtime_sync_failed = False
+                warnings: dict[str, Any] = {}
                 written_uid = current_uid
                 # Record the intent first. ``previous_explicit_durable`` lets startup
                 # reconciliation tell "never written" from "written" for this setting.
@@ -2279,7 +2294,7 @@ async def _apply_setting_mutation(
                             {"success": False, "error": str((res or {}).get("error") or "language_apply_failed")},
                         )
                     if res.get("success") is not True and res.get("partial_success") is True:
-                        runtime_sync_failed = True
+                        warnings = _partial_language_warnings(res, lang)
                     res_uid = str(res.get("character_uid") or "").strip() or None
                     if res_uid is not None:
                         written_uid = res_uid
@@ -2321,16 +2336,14 @@ async def _apply_setting_mutation(
                 )
                 if ledger_err:
                     return {"success": False, "error": ledger_err}
-                lang_result: dict[str, Any] = {
+                return {
                     "success": True,
                     "change": change,
                     "old_value": old_lang,
                     "new_value": effective_target,
                     "summary": f"{old_lang or '-'} -> {effective_target}",
+                    **warnings,
                 }
-                if runtime_sync_failed:
-                    lang_result["runtime_sync_failed"] = True
-                return lang_result
             finally:
                 char_lang_lock.release()
 
