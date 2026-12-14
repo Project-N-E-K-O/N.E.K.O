@@ -183,6 +183,7 @@ def record_captured_summary_failure(
     stage: Optional[str] = None,
     status_code: Optional[int] = None,
     error_type: Optional[str] = None,
+    config_signature: Optional[str] = None,
     failure_out: Optional[dict[str, Any]] = None,
 ) -> dict[str, Any]:
     """Write structured failure metadata to explicit ``failure_out`` and active capture context."""
@@ -194,6 +195,9 @@ def record_captured_summary_failure(
         payload["status_code"] = status_code
     if error_type:
         payload["error_type"] = error_type
+    sig = str(config_signature or "").strip()
+    if sig:
+        payload["config_signature"] = sig
     if failure_out is not None:
         failure_out.clear()
         failure_out.update(payload)
@@ -339,6 +343,67 @@ def extract_http_status(exc: BaseException) -> Optional[int]:
     return None
 
 
+_STRUCTURED_QUOTA_OR_AUTH_CODES = frozenset(
+    {
+        "insufficient_quota",
+        "billing_hard_limit_reached",
+        "billing_not_active",
+        "account_deactivated",
+        "insufficient_balance",
+        "arrearage",
+        "throttling.allocationquota",
+        "allocationquota",
+        "allocationquota.freetieronly",
+        "invalid_api_key",
+        "authentication_error",
+        "permission_error",
+        "permission_denied",
+    }
+)
+
+_STRUCTURED_RATE_LIMIT_CODES = frozenset(
+    {
+        "rate_limit_exceeded",
+        "rate_limit",
+        "rate_limit_error",
+        "too_many_requests",
+        "throttling",
+        "throttling.ratequota",
+        "throttling.burstrate",
+        "requests_per_minute_limit_exceeded",
+        "tokens_per_minute_limit_exceeded",
+    }
+)
+
+
+def _extract_structured_error_codes(exc: BaseException) -> set[str]:
+    codes: set[str] = set()
+
+    def _add(val: Any) -> None:
+        if isinstance(val, str):
+            norm = val.strip().lower()
+            if norm:
+                codes.add(norm)
+
+    for attr in ("code", "type"):
+        _add(getattr(exc, attr, None))
+
+    body = getattr(exc, "body", None)
+    if isinstance(body, str) and body.lstrip().startswith("{"):
+        try:
+            body = json.loads(body)
+        except (TypeError, ValueError):
+            body = None
+    if isinstance(body, dict):
+        for key in ("code", "type", "error_code"):
+            _add(body.get(key))
+        nested = body.get("error")
+        if isinstance(nested, dict):
+            for key in ("code", "type", "error_code"):
+                _add(nested.get(key))
+    return codes
+
+
 def _extract_error_text(exc: BaseException) -> str:
     parts = [str(exc)]
     for attr in ("code", "type"):
@@ -384,6 +449,7 @@ def classify_summary_exception(exc: BaseException) -> str:
     cls_name = type(exc).__name__
     status = extract_http_status(exc)
     text = _extract_error_text(exc)
+    structured_codes = _extract_structured_error_codes(exc)
 
     if status in (401, 402, 403) or cls_name in _AUTH_CLASS_NAMES:
         return REASON_AUTH_OR_QUOTA
@@ -394,11 +460,23 @@ def classify_summary_exception(exc: BaseException) -> str:
     if status is not None and 500 <= status < 600:
         return REASON_RATE_LIMIT_OR_NETWORK
 
+    # For HTTP 429 (and explicit RateLimitError), prefer structured error codes
+    # over broad body substrings so transient throttling mentioning "billing
+    # settings for higher limits" stays retryable while structured quota codes
+    # (e.g. insufficient_quota, Throttling.AllocationQuota) still abort early.
+    if status == 429 or cls_name == "RateLimitError":
+        if structured_codes & _STRUCTURED_QUOTA_OR_AUTH_CODES:
+            return REASON_AUTH_OR_QUOTA
+        if structured_codes & _STRUCTURED_RATE_LIMIT_CODES:
+            return REASON_RATE_LIMIT_OR_NETWORK
+        if any(fragment in text for fragment in _AUTH_OR_QUOTA_FRAGMENTS):
+            return REASON_AUTH_OR_QUOTA
+        return REASON_RATE_LIMIT_OR_NETWORK
+
     if any(fragment in text for fragment in _MISSING_CONFIG_FRAGMENTS):
         return REASON_MODEL_OR_ENDPOINT
 
-    # Check quota/billing/auth fragments before HTTP 429 because some providers
-    # (notably OpenAI and DashScope) report quota/billing exhaustion using status 429 or 400.
+    # Check quota/billing/auth fragments for non-429 errors (e.g. HTTP 400 Arrearage).
     if any(fragment in text for fragment in _AUTH_OR_QUOTA_FRAGMENTS):
         return REASON_AUTH_OR_QUOTA
 
@@ -408,7 +486,7 @@ def classify_summary_exception(exc: BaseException) -> str:
     if any(fragment in text for fragment in _MODEL_OR_ENDPOINT_FRAGMENTS):
         return REASON_MODEL_OR_ENDPOINT
 
-    if status in (408, 429):
+    if status == 408:
         return REASON_RATE_LIMIT_OR_NETWORK
 
     if isinstance(exc, (TimeoutError, asyncio.TimeoutError, ConnectionError)):
@@ -694,6 +772,7 @@ def _maybe_arm_alert_locked(
     details: dict[str, Any],
     *,
     now_monotonic: Optional[float] = None,
+    preserve_active_recoverable: bool = False,
 ) -> Optional[dict[str, Any]]:
     mono = time.monotonic() if now_monotonic is None else float(now_monotonic)
     dedupe_key = (alert_code, reason_key)
@@ -708,7 +787,12 @@ def _maybe_arm_alert_locked(
         "code": alert_code,
         "details": dict(details),
     }
-    _state.active_alert = alert
+    if not (
+        preserve_active_recoverable
+        and _state.active_alert is not None
+        and _state.active_alert.get("code") in RECOVERABLE_ALERT_CODES
+    ):
+        _state.active_alert = alert
     _state.split_process_alerts.append(_copy_alert(alert))
     return _copy_alert(alert)
 
@@ -843,17 +927,21 @@ def record_hard_cap_trimmed(
     config_signature: str = "",
     now_monotonic: Optional[float] = None,
 ) -> Optional[dict[str, Any]]:
-    """Record that hard-cap fallback dropped uncompressed messages and emit a dedicated alert."""
+    """Record that hard-cap fallback dropped uncompressed messages and emit a dedicated alert.
+
+    Decoupled from active-config reconciliation so a committed trim carrying an
+    older ``config_signature`` still reports the historical data loss without
+    clearing or replacing a newer config's failure count or recoverable alert.
+    """
     now_iso = _utc_now_iso()
+    sig = str(config_signature or "").strip()
     emit_payload: Optional[dict[str, Any]] = None
-    clear_cb: Optional[Callable[[], Any]] = None
-    reconciled_changed = False
     with _lock:
-        reconciled_changed, clear_cb = _reconcile_config_locked(config_signature)
+        is_stale_sig = bool(sig and _state.config_signature and sig != _state.config_signature)
         _state.hard_cap_trimmed_at = now_iso
         if lanlan_name:
             _state.affected_characters.add(str(lanlan_name))
-        reason_key = _state.reason or ""
+        reason_key = "" if is_stale_sig else (_state.reason or "")
         details: dict[str, Any] = {}
         if reason_key:
             details["reason"] = reason_key
@@ -864,10 +952,9 @@ def record_hard_cap_trimmed(
             reason_key,
             details,
             now_monotonic=now_monotonic,
+            preserve_active_recoverable=is_stale_sig,
         )
 
-    if reconciled_changed:
-        _invoke_clear_notice_sink(clear_cb)
     if emit_payload is not None:
         _dispatch_to_notice_sink(emit_payload)
     return emit_payload

@@ -53,6 +53,20 @@ from services.chat_sync.source import LATE_TEXT_GRACE_SECONDS, AssistantOriginal
 # Setup logger for this module
 logger = get_module_logger(__name__, "Main")
 _session_close_tasks: set[asyncio.Task[Any]] = set()
+_SUMMARY_ALERT_SEND_TIMEOUT_S = 2.0
+_summary_alert_send_tasks: set[asyncio.Task[Any]] = set()
+
+
+def _on_summary_alert_send_done(task: asyncio.Task[Any]) -> None:
+    _summary_alert_send_tasks.discard(task)
+    if task.cancelled():
+        return
+    try:
+        exc = task.exception()
+    except Exception:
+        return
+    if exc is not None:
+        logger.debug("summary alert status_callback failed: %s", exc)
 AVATAR_INTERACTION_MEMORY_DEDUPE_WINDOW_MS = AVATAR_INTERACTION_DEDUPE_WINDOW_MS
 MEMORY_CACHE_SCOPE_AVATAR = "avatar interaction cache"
 MEMORY_CACHE_SCOPE_TURN_END = "turn end cache"
@@ -1495,6 +1509,7 @@ async def run_sync_connector(
                 # Best-effort withdrawal of stale prominent notices must not disrupt ordered writes.
                 logger.debug("summary notice cleanup skipped: %s", clear_exc)
 
+        failed_instances: set[str] = set()
         for alert in alerts:
             seq = alert.get("seq")
             code = alert.get("code")
@@ -1505,6 +1520,8 @@ async def run_sync_connector(
             code_str = code.strip()
             inst_raw = alert.get("instance_id")
             inst_key = str(inst_raw).strip() if isinstance(inst_raw, str) else ""
+            if inst_key in failed_instances:
+                continue
             if seq <= last_seen_summary_alert_seq.get(inst_key, 0):
                 continue
 
@@ -1520,7 +1537,22 @@ async def run_sync_connector(
                 try:
                     cb_result = status_callback(payload_str)
                     if inspect.isawaitable(cb_result):
-                        cb_result = await cb_result
+                        if isinstance(cb_result, asyncio.Future):
+                            send_future: asyncio.Future[Any] = cb_result
+                        elif inspect.iscoroutine(cb_result):
+                            send_future = asyncio.ensure_future(cb_result)
+                        else:
+                            async def _await_cb(awaitable: Any) -> Any:
+                                return await awaitable
+
+                            send_future = asyncio.ensure_future(_await_cb(cb_result))
+                        if isinstance(send_future, asyncio.Task):
+                            _summary_alert_send_tasks.add(send_future)
+                            send_future.add_done_callback(_on_summary_alert_send_done)
+                        # Shield the in-flight send so a deadline miss never cancels a mid-frame
+                        # WebSocket write, while bounding how long the memory lane can stall.
+                        async with asyncio.timeout(_SUMMARY_ALERT_SEND_TIMEOUT_S):
+                            cb_result = await asyncio.shield(send_future)
                     # A callback returning explicit False signals a disconnected socket / failed send.
                     delivered = cb_result is not False
                 except asyncio.CancelledError:
@@ -1552,6 +1584,10 @@ async def run_sync_connector(
                 while len(last_seen_summary_alert_seq) > 16:
                     oldest_key = next(iter(last_seen_summary_alert_seq))
                     del last_seen_summary_alert_seq[oldest_key]
+            else:
+                # Stop processing later alerts for this instance in this batch so a subsequent
+                # success cannot advance the single watermark past an undelivered seq.
+                failed_instances.add(inst_key)
 
     def _discard_unsent_writes() -> None:
         while deferred_writes:

@@ -3487,18 +3487,27 @@ class CompressedRecentHistoryManager:
         """
         self._set_last_compress_failure(lanlan_name, None)
 
-        def _publish_failure(captured: dict, default_stage: str) -> None:
+        def _publish_failure(
+            captured: dict,
+            default_stage: str,
+            *,
+            config_signature: str = "",
+        ) -> None:
             info = dict(captured) if captured else {"reason": REASON_INVALID_OUTPUT, "stage": default_stage}
             if "reason" not in info:
                 info["reason"] = REASON_INVALID_OUTPUT
             if "stage" not in info:
                 info["stage"] = default_stage
+            sig = str(config_signature or info.get("config_signature") or "").strip()
+            if sig:
+                info["config_signature"] = sig
             self._set_last_compress_failure(lanlan_name, info)
             record_captured_summary_failure(
                 info["reason"],
                 stage=info.get("stage"),
                 status_code=info.get("status_code"),
                 error_type=info.get("error_type"),
+                config_signature=sig or None,
                 failure_out=failure_out,
             )
 
@@ -3574,13 +3583,18 @@ class CompressedRecentHistoryManager:
         summary = None
         experience_ops = []
         stage2_failure: dict = {}
+        stage2_sig = ""
+        fallback_sig = ""
         for attempt in range(2):
             # One dict per attempt: the experiences kept are those of the
             # Stage-1 answer that ends up adopted, never of a discarded one.
             extras = {} if wants_experiences else None
             captured = {}
-            # Without experiences the call is made exactly as before.
-            with capture_summary_failure(captured):
+            adopted_sig = ""
+            # Isolate each sub-call's captured config signature so a later
+            # fallback Stage-1 call under a newly saved config cannot overwrite
+            # the source signature of an earlier Stage-2 failure.
+            with capture_summary_failure(captured), capture_summary_config_signature() as s1_sig_box:
                 s = await (
                     self._invoke_summary_llm(prompt, extras=extras) if wants_experiences
                     else self._invoke_summary_llm(prompt)
@@ -3588,23 +3602,30 @@ class CompressedRecentHistoryManager:
             if s is None:
                 # Repeated stage-1 failure: never generate empty memo, protecting existing memo/uncompressed originals.
                 logger.warning(f"[RecentHistory] {lanlan_name} 摘要连续失败，跳过本轮压缩")
-                _publish_failure(captured, "stage1")
+                record_captured_summary_config_signature(s1_sig_box[0])
+                _publish_failure(captured, "stage1", config_signature=s1_sig_box[0])
                 return None
             if await acount_tokens(s) <= MAX_SUMMARY_TOKENS:
                 summary = s
+                adopted_sig = s1_sig_box[0]
             elif attempt == 0:
                 captured = {}
-                with capture_summary_failure(captured):
+                with capture_summary_failure(captured), capture_summary_config_signature() as s2_sig_box:
                     reduced = await self.further_compress(s)
                 if reduced is not None:
                     summary = reduced if isinstance(reduced, str) else json.dumps(reduced, ensure_ascii=False)
+                    adopted_sig = s2_sig_box[0] or s1_sig_box[0]
                 else:
                     stage2_failure = (
                         dict(captured)
                         if captured
                         else {"reason": REASON_INVALID_OUTPUT, "stage": "stage2"}
                     )
+                    stage2_sig = s2_sig_box[0] or s1_sig_box[0]
+            else:
+                fallback_sig = s1_sig_box[0]
             if summary is not None:
+                record_captured_summary_config_signature(adopted_sig)
                 if extras:
                     # A malformed list costs the cards only; the summary stands.
                     experience_ops = await asyncio.to_thread(
@@ -3614,7 +3635,23 @@ class CompressedRecentHistoryManager:
             # Stage-2 failed on attempt 0 → try Stage-1 once more hoping for ≤MAX summary.
         if summary is None:
             logger.warning(f"[RecentHistory] {lanlan_name} 二次压缩连续失败，跳过本轮压缩")
-            _publish_failure(stage2_failure, "stage2")
+            if fallback_sig and stage2_sig and fallback_sig != stage2_sig:
+                # Config switched between Stage-2 (config A) and fallback Stage-1
+                # (config B): never attribute A's Stage-2 failure (e.g. 401) to B.
+                # Report B's own oversized output failure paired with B's signature.
+                record_captured_summary_config_signature(fallback_sig)
+                _publish_failure(
+                    {
+                        "reason": REASON_INVALID_OUTPUT,
+                        "stage": "stage1",
+                        "error_type": "SummaryTooLong",
+                    },
+                    "stage1",
+                    config_signature=fallback_sig,
+                )
+            else:
+                record_captured_summary_config_signature(stage2_sig)
+                _publish_failure(stage2_failure, "stage2", config_signature=stage2_sig)
             return None
 
         # Advance past-block update anchor best effort: first compression establishes baseline;

@@ -1299,7 +1299,12 @@ async def _compress_backup_snapshot(
                         logger.warning(f"[CompressBackup] {lanlan_name} 后台压缩抛异常，按失败处理: {e}")
                 if not sig_box[0]:
                     sig_box[0] = pre_call_config_sig
-            request_config_sig = sig_box[0]
+            if result is None:
+                request_config_sig = str(failure_info.get("config_signature") or sig_box[0] or "")
+                if request_config_sig:
+                    sig_box[0] = request_config_sig
+            else:
+                request_config_sig = sig_box[0]
             if not _backup_is_current(lanlan_name, admission_generation):
                 return
             # A foreground commit can supersede this call while the model runs.
@@ -1369,16 +1374,27 @@ async def _compress_backup_snapshot(
                     # No splice occurred. A read-only window is not a model failure.
                     return _FencedMerge(result, request_config_sig)
             if status == 'failed':
-                # Merge persistence fails → not truly saved; bump backoff rather than clearing, and retry later.
+                # Merge persistence fails → not truly saved; reject stale-config results
+                # before bumping backoff so an outdated config cannot pollute a newly saved one.
+                current_config_sig = await aget_memory_config_signature(
+                    getattr(runtime, "_config_manager", None),
+                )
+                if (
+                    request_config_sig
+                    and current_config_sig
+                    and request_config_sig != current_config_sig
+                ):
+                    reconcile_config_signature(current_config_sig)
+                    logger.info(
+                        f"[CompressBackup] {lanlan_name} 忽略旧配置下的后台压缩落盘失败，避免污染新配置退避计数"
+                    )
+                    return 'failed'
                 attempts = await _record_compress_backup_failure(
                     lanlan_name, snapshot, admission_generation,
                 )
                 if attempts is None:
                     return
                 from config import MEMORY_LIVENESS_MAX_ATTEMPTS
-                current_config_sig = await aget_memory_config_signature(
-                    getattr(runtime, "_config_manager", None),
-                )
                 record_summary_failure(
                     lanlan_name,
                     REASON_PERSIST_FAILED,

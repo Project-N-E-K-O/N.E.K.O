@@ -22,10 +22,20 @@ LOCALE_FILES = ("en.json", "zh-CN.json", "zh-TW.json", "ja.json", "ko.json", "ru
 
 
 class _StatusError(Exception):
-    def __init__(self, message: str, *, status_code: int | None = None, body: object = None):
+    def __init__(
+        self,
+        message: str,
+        *,
+        status_code: int | None = None,
+        body: object = None,
+        code: str | None = None,
+        err_type: str | None = None,
+    ):
         super().__init__(message)
         self.status_code = status_code
         self.body = body
+        self.code = code
+        self.type = err_type
 
 
 class AuthenticationError(_StatusError):
@@ -143,6 +153,45 @@ def _history(prefix: str, count: int = 6):
         (RuntimeError("URL has no host"), alerts.REASON_MODEL_OR_ENDPOINT),
         (alerts.SummaryConfigError("missing memory model name"), alerts.REASON_MODEL_OR_ENDPOINT),
         (_StatusError("Rate limit reached", status_code=429), alerts.REASON_RATE_LIMIT_OR_NETWORK),
+        (
+            _StatusError(
+                "Rate limit reached; check billing settings for higher limits",
+                status_code=429,
+                code="rate_limit_exceeded",
+            ),
+            alerts.REASON_RATE_LIMIT_OR_NETWORK,
+        ),
+        (
+            _StatusError(
+                "Rate limit reached; check billing settings for higher limits",
+                status_code=429,
+                body={
+                    "error": {
+                        "code": "rate_limit_exceeded",
+                        "type": "requests",
+                        "message": "Rate limit reached; check billing settings for higher limits",
+                    }
+                },
+            ),
+            alerts.REASON_RATE_LIMIT_OR_NETWORK,
+        ),
+        (
+            _StatusError(
+                "Throttled; check billing settings to raise QPS",
+                status_code=429,
+                body={"code": "Throttling.RateQuota"},
+            ),
+            alerts.REASON_RATE_LIMIT_OR_NETWORK,
+        ),
+        (
+            _StatusError(
+                "Quota exhausted",
+                status_code=429,
+                code="insufficient_quota",
+                err_type="rate_limit_error",
+            ),
+            alerts.REASON_AUTH_OR_QUOTA,
+        ),
         (
             _StatusError("billing service temporarily unavailable", status_code=503),
             alerts.REASON_RATE_LIMIT_OR_NETWORK,
@@ -1442,3 +1491,485 @@ def test_summary_alert_codes_in_all_8_locales_and_websocket_handler():
     crit_line = next(line for line in ws_source.splitlines() if "var criticalErrorCodes =" in line)
     for code in alert_codes:
         assert code not in crit_line
+
+
+# ---------------------------------------------------------------------------
+# 7. Round-2 review regressions (config attribution, 429 retry, trim isolation,
+#    mid-broadcast epoch, persist staleness, bounded timeout, batch watermark)
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+async def test_429_structured_rate_limit_retries_while_insufficient_quota_aborts_early(tmp_path, monkeypatch):
+    mgr, _ = _make_recent_manager(tmp_path)
+    monkeypatch.setattr("memory.recent.asyncio.sleep", AsyncMock())
+
+    rate_limit_exc = _StatusError(
+        "Rate limit reached; check billing settings for higher limits",
+        status_code=429,
+        body={
+            "error": {
+                "code": "rate_limit_exceeded",
+                "message": "Rate limit reached; check billing settings for higher limits",
+            }
+        },
+    )
+    llm_retry = _StubLLM([rate_limit_exc, rate_limit_exc, rate_limit_exc])
+    monkeypatch.setattr("memory.recent.create_chat_llm", lambda *_a, **_kw: llm_retry)
+    failure_out: dict = {}
+    res = await mgr.compress_history([HumanMessage(content="hi")], "Lan", False, failure_out=failure_out)
+    assert res is None
+    assert llm_retry.calls == 3
+    assert failure_out["reason"] == alerts.REASON_RATE_LIMIT_OR_NETWORK
+
+    quota_exc = _StatusError(
+        "You exceeded your current quota, please check your plan and billing details",
+        status_code=429,
+        code="insufficient_quota",
+    )
+    llm_quota = _StubLLM([quota_exc, quota_exc, quota_exc])
+    monkeypatch.setattr("memory.recent.create_chat_llm", lambda *_a, **_kw: llm_quota)
+    failure_out_q: dict = {}
+    res_q = await mgr.compress_history([HumanMessage(content="hi")], "Lan", False, failure_out=failure_out_q)
+    assert res_q is None
+    assert llm_quota.calls == 1
+    assert failure_out_q["reason"] == alerts.REASON_AUTH_OR_QUOTA
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+async def test_stage2_401_under_config_a_not_attributed_to_config_b_on_fallback_stage1(tmp_path, monkeypatch):
+    from app import memory_server
+
+    name = "Stage2ConfigSwitchChar"
+    memory_server.gates._maint_state.pop(name, None)
+    cfg_a = {"model": "m-old", "base_url": "https://api.example/v1", "api_key": "sk-old-A"}
+    cfg_b = {"model": "m-new", "base_url": "https://api.example/v1", "api_key": "sk-new-B"}
+    sig_a = alerts.compute_memory_config_signature(cfg_a)
+    sig_b = alerts.compute_memory_config_signature(cfg_b)
+    active_cfg = dict(cfg_a)
+
+    mgr, _ = _make_recent_manager(tmp_path, name, api_config=cfg_a)
+    mgr._config_manager.get_model_api_config.side_effect = lambda _tier: dict(active_cfg)
+    mgr._config_manager.aget_model_api_config = AsyncMock(side_effect=lambda _tier: dict(active_cfg))
+    monkeypatch.setattr("memory.recent.asyncio.sleep", AsyncMock())
+
+    # Oversized text triggers Stage-2; short text is accepted directly.
+    async def _fake_acount_tokens(text: str) -> int:
+        return 10_000 if "OVERLONG" in str(text) else 10
+
+    monkeypatch.setattr("memory.recent.acount_tokens", _fake_acount_tokens)
+
+    # Case 1: Stage-1 (A) returns OVERLONG -> Stage-2 (A) fails with 401 and switches
+    # active config to B -> fallback Stage-1 (B) returns OVERLONG.
+    # A's 401 MUST NOT be attributed to B; B may only record its own invalid_output.
+    call_idx = {"n": 0}
+
+    class _Stage2AuthThenFallbackOverlongLLM:
+        async def ainvoke(self, _prompt: str, **_kwargs):
+            call_idx["n"] += 1
+            if call_idx["n"] == 1:
+                return SimpleNamespace(content=json.dumps({"summary": "OVERLONG-A"}))
+            if call_idx["n"] == 2:
+                active_cfg.clear()
+                active_cfg.update(cfg_b)
+                raise _StatusError("Unauthorized", status_code=401)
+            return SimpleNamespace(content=json.dumps({"summary": "OVERLONG-B"}))
+
+        async def aclose(self):
+            return None
+
+    monkeypatch.setattr("memory.recent.create_chat_llm", lambda *_a, **_kw: _Stage2AuthThenFallbackOverlongLLM())
+    mgr.enforce_hard_cap = AsyncMock(return_value="skipped")
+
+    with patch.object(memory_server.runtime, "recent_history_manager", mgr), patch.object(
+        memory_server.runtime, "_config_manager", mgr._config_manager,
+    ), patch.object(memory_server.gates, "_persist_maint_state_locked", MagicMock()):
+        await memory_server.review._compress_backup_snapshot(name, _history("s2-overlong", 6), (False, "en"), None)
+
+    health_b = alerts.get_summary_health(config_signature=sig_b)
+    assert health_b["reason"] == alerts.REASON_INVALID_OUTPUT
+    assert health_b["reason"] != alerts.REASON_AUTH_OR_QUOTA
+    assert health_b["active_alert"] is None
+    assert mgr.get_last_compress_failure(name)["config_signature"] == sig_b
+
+    # Case 2: Stage-1 (A) returns OVERLONG -> Stage-2 (A) fails with 401 and switches
+    # active config to B (which currently has an active failure) -> fallback Stage-1 (B)
+    # returns a short summary -> recovers cleanly under B!
+    alerts._reset_for_tests()
+    alerts.record_summary_failure(
+        "OtherChar", alerts.REASON_AUTH_OR_QUOTA, config_signature=sig_b, current_config_signature=sig_b,
+    )
+    active_cfg.clear()
+    active_cfg.update(cfg_a)
+    call_idx["n"] = 0
+
+    class _Stage2AuthThenFallbackShortLLM:
+        async def ainvoke(self, _prompt: str, **_kwargs):
+            call_idx["n"] += 1
+            if call_idx["n"] == 1:
+                return SimpleNamespace(content=json.dumps({"summary": "OVERLONG-A"}))
+            if call_idx["n"] == 2:
+                active_cfg.clear()
+                active_cfg.update(cfg_b)
+                raise _StatusError("Unauthorized", status_code=401)
+            return SimpleNamespace(content=json.dumps({"summary": "concise summary from B"}))
+
+        async def aclose(self):
+            return None
+
+    monkeypatch.setattr("memory.recent.create_chat_llm", lambda *_a, **_kw: _Stage2AuthThenFallbackShortLLM())
+    mgr.merge_backup_memo = AsyncMock(return_value="moot")
+
+    with patch.object(memory_server.runtime, "recent_history_manager", mgr), patch.object(
+        memory_server.runtime, "_config_manager", mgr._config_manager,
+    ), patch.object(memory_server.gates, "_persist_maint_state_locked", MagicMock()):
+        await memory_server.review._compress_backup_snapshot(name, _history("s2-recover", 6), (False, "en"), None)
+
+    recovered_b = alerts.get_summary_health(config_signature=sig_b)
+    assert recovered_b["healthy"] is True
+    assert recovered_b["consecutive_failures"] == 0
+    assert sig_a != sig_b
+    memory_server.gates._maint_state.pop(name, None)
+
+
+@pytest.mark.unit
+def test_stale_hard_cap_trim_reports_trim_while_preserving_new_config_failure():
+    emitted: list[dict] = []
+    alerts.register_notice_sink(lambda msg: emitted.append(json.loads(msg)))
+
+    # New config B already failed with 401.
+    alerts.record_summary_failure(
+        "CharB",
+        alerts.REASON_AUTH_OR_QUOTA,
+        config_signature="sig-B",
+        current_config_signature="sig-B",
+        now_monotonic=100.0,
+    )
+    assert len(emitted) == 1
+    assert emitted[0]["code"] == alerts.ALERT_CONFIG_ERROR
+
+    # An older trim that captured sig-A commits on disk now.
+    trim_alert = alerts.record_hard_cap_trimmed(
+        "CharA", dropped_count=4, config_signature="sig-A", now_monotonic=110.0,
+    )
+    assert trim_alert is not None
+    assert trim_alert["code"] == alerts.ALERT_HARD_CAP_TRIMMED
+    assert trim_alert["details"] == {"dropped_count": 4}
+    assert len(emitted) == 2
+    assert emitted[1]["code"] == alerts.ALERT_HARD_CAP_TRIMMED
+
+    # Config B's active failure count, reason, and recoverable alert stay intact.
+    health_b = alerts.get_summary_health(config_signature="sig-B")
+    assert health_b["healthy"] is False
+    assert health_b["consecutive_failures"] == 1
+    assert health_b["reason"] == alerts.REASON_AUTH_OR_QUOTA
+    assert health_b["active_alert"]["code"] == alerts.ALERT_CONFIG_ERROR
+    assert health_b["hard_cap_trimmed_at"] is not None
+    assert set(health_b["affected_characters"]) == {"CharA", "CharB"}
+
+    # Split-process mode also retains both alerts without wiping sig-B.
+    alerts._reset_for_tests()
+    alerts.record_summary_failure(
+        "CharB",
+        alerts.REASON_AUTH_OR_QUOTA,
+        config_signature="sig-B",
+        current_config_signature="sig-B",
+        now_monotonic=200.0,
+    )
+    alerts.record_hard_cap_trimmed("CharA", dropped_count=4, config_signature="sig-A", now_monotonic=210.0)
+    pending = alerts.get_split_process_summary_alerts(config_signature="sig-B")
+    assert [a["code"] for a in pending] == [alerts.ALERT_CONFIG_ERROR, alerts.ALERT_HARD_CAP_TRIMMED]
+    assert alerts.get_summary_health(config_signature="sig-B")["consecutive_failures"] == 1
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+async def test_mid_broadcast_recovery_stops_subsequent_managers_but_keeps_hard_cap_trim():
+    from app.main_server import _register_memory_summary_alert_notice
+
+    sent_a: list[dict] = []
+    sent_b: list[dict] = []
+
+    async def _send_a(message: str) -> bool:
+        parsed = json.loads(message)
+        sent_a.append(parsed)
+        # Simulate recovery completing while manager A's socket write is in flight.
+        alerts.record_summary_success(config_signature="sig-mid", current_config_signature="sig-mid")
+        await asyncio.sleep(0)
+        return True
+
+    async def _send_b(message: str) -> bool:
+        sent_b.append(json.loads(message))
+        return True
+
+    role_state = {
+        "CharA": SimpleNamespace(session_manager=SimpleNamespace(send_status=_send_a)),
+        "CharB": SimpleNamespace(session_manager=SimpleNamespace(send_status=_send_b)),
+    }
+    _register_memory_summary_alert_notice(role_state)
+
+    # 1. Recoverable alert: recovery during CharA's send stops CharB from receiving it.
+    alerts.record_summary_failure(
+        "CharA",
+        alerts.REASON_AUTH_OR_QUOTA,
+        config_signature="sig-mid",
+        current_config_signature="sig-mid",
+    )
+    await asyncio.sleep(0)
+    await asyncio.sleep(0)
+    assert [m["code"] for m in sent_a] == [alerts.ALERT_CONFIG_ERROR]
+    assert sent_b == []
+
+    # 2. Historical hard-cap trim is unaffected by recovery and still reaches CharB.
+    alerts.record_hard_cap_trimmed("CharA", dropped_count=3, config_signature="sig-mid")
+    await asyncio.sleep(0)
+    await asyncio.sleep(0)
+    assert [m["code"] for m in sent_a] == [alerts.ALERT_CONFIG_ERROR, alerts.ALERT_HARD_CAP_TRIMMED]
+    assert [m["code"] for m in sent_b] == [alerts.ALERT_HARD_CAP_TRIMMED]
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+async def test_stale_config_persist_failure_rejected_before_bumping_backoff(tmp_path, monkeypatch):
+    from app import memory_server
+
+    name = "PersistStaleChar"
+    memory_server.gates._maint_state.pop(name, None)
+    cfg_a = {"model": "m-old", "base_url": "https://api.example/v1", "api_key": "sk-old-A"}
+    cfg_b = {"model": "m-new", "base_url": "https://api.example/v1", "api_key": "sk-new-B"}
+    sig_a = alerts.compute_memory_config_signature(cfg_a)
+    sig_b = alerts.compute_memory_config_signature(cfg_b)
+    active_cfg = dict(cfg_a)
+
+    mgr, _ = _make_recent_manager(tmp_path, name, api_config=cfg_a)
+    mgr._config_manager.get_model_api_config.side_effect = lambda _tier: dict(active_cfg)
+    mgr._config_manager.aget_model_api_config = AsyncMock(side_effect=lambda _tier: dict(active_cfg))
+    monkeypatch.setattr("memory.recent.asyncio.sleep", AsyncMock())
+    monkeypatch.setattr(
+        "memory.recent.create_chat_llm",
+        lambda *_a, **_kw: _StubLLM([json.dumps({"summary": "ok summary"})]),
+    )
+
+    # Case 1: Summary generated under config A, then config switches to B (which already
+    # has a recorded state) before merge_backup_memo returns 'failed'.
+    async def _fail_merge_after_switch(*_args, **_kwargs):
+        active_cfg.clear()
+        active_cfg.update(cfg_b)
+        alerts.record_summary_failure(
+            "OtherChar", alerts.REASON_AUTH_OR_QUOTA, config_signature=sig_b, current_config_signature=sig_b,
+        )
+        return "failed"
+
+    mgr.merge_backup_memo = AsyncMock(side_effect=_fail_merge_after_switch)
+
+    with patch.object(memory_server.runtime, "recent_history_manager", mgr), patch.object(
+        memory_server.runtime, "_config_manager", mgr._config_manager,
+    ), patch.object(memory_server.gates, "_persist_maint_state_locked", MagicMock()):
+        status = await memory_server.review._compress_backup_snapshot(
+            name, _history("persist-stale", 6), (False, "en"), None,
+        )
+
+    assert status == "failed"
+    assert name not in memory_server.gates._maint_state
+    health_b = alerts.get_summary_health(config_signature=sig_b)
+    assert health_b["consecutive_failures"] == 1
+    assert health_b["reason"] == alerts.REASON_AUTH_OR_QUOTA
+
+    # Case 2: Same-config persist failure STILL increments backoff and records persist_failed.
+    alerts._reset_for_tests()
+    assert active_cfg["api_key"] == "sk-new-B"
+    mgr.merge_backup_memo = AsyncMock(return_value="failed")
+
+    with patch.object(memory_server.runtime, "recent_history_manager", mgr), patch.object(
+        memory_server.runtime, "_config_manager", mgr._config_manager,
+    ), patch.object(memory_server.gates, "_persist_maint_state_locked", MagicMock()):
+        status2 = await memory_server.review._compress_backup_snapshot(
+            name, _history("persist-same", 6), (False, "en"), None,
+        )
+
+    assert status2 == "failed"
+    assert memory_server.gates._maint_state[name]["compress_backup_fail_attempts"] == 1
+    health_same = alerts.get_summary_health(config_signature=sig_b)
+    assert health_same["consecutive_failures"] == 1
+    assert health_same["reason"] == alerts.REASON_PERSIST_FAILED
+    assert sig_a != sig_b
+    memory_server.gates._maint_state.pop(name, None)
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+async def test_cross_server_slow_status_callback_times_out_shielded_and_falls_back(monkeypatch):
+    from main_logic import cross_server
+    from main_logic.core import notices
+
+    _, cur = notices.peek_prominent_notices()
+    if cur:
+        notices.drain_prominent_notices(cur)
+
+    monkeypatch.setattr(cross_server, "_SUMMARY_ALERT_SEND_TIMEOUT_S", 0.05)
+
+    release_send = asyncio.Event()
+    send_cancelled = False
+    send_started = 0
+    send_tasks: list[asyncio.Task] = []
+
+    def _slow_status_cb(_msg: str) -> asyncio.Task[bool]:
+        async def _deliver() -> bool:
+            nonlocal send_started, send_cancelled
+            send_started += 1
+            try:
+                await release_send.wait()
+                return True
+            except asyncio.CancelledError:
+                send_cancelled = True
+                raise
+
+        t = asyncio.create_task(_deliver())
+        send_tasks.append(t)
+        return t
+
+    alert_resp = (
+        True,
+        "",
+        {
+            "status": "settled",
+            "summary_alerts": [
+                {
+                    "instance_id": "inst-timeout",
+                    "seq": 1,
+                    "code": alerts.ALERT_CONFIG_ERROR,
+                    "details": {"reason": "auth_or_quota"},
+                }
+            ],
+        },
+    )
+    responses = [alert_resp, alert_resp]
+    monkeypatch.setattr(cross_server, "_post_memory_server", AsyncMock(side_effect=lambda *a, **kw: responses.pop(0)))
+    monkeypatch.setattr(cross_server, "_publish_turn_check_with_fallback", AsyncMock(return_value=True))
+
+    queue: asyncio.Queue = asyncio.Queue()
+    task = asyncio.create_task(
+        cross_server.run_sync_connector(
+            queue,
+            "Lan",
+            config={"bullet": False},
+            status_callback=_slow_status_cb,
+        )
+    )
+    try:
+        # 1st settlement times out waiting for _slow_status_cb -> falls back to prominent notice
+        # and advances watermark; 2nd settlement deduplicates seq=1 without calling _slow_status_cb again.
+        queue.put_nowait({"type": "system", "data": "renew session"})
+        queue.put_nowait({"type": "system", "data": "renew session"})
+        done = asyncio.get_running_loop().create_future()
+        queue.put_nowait({"type": "system", "data": "memory flush", "_memory_flush_done": done})
+        await asyncio.wait_for(done, timeout=2.0)
+    finally:
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+
+    assert send_started == 1
+    assert send_cancelled is False
+    assert len(send_tasks) == 1 and not send_tasks[0].cancelled()
+    release_send.set()
+    assert await asyncio.wait_for(send_tasks[0], timeout=1.0) is True
+
+    pending, cur2 = notices.peek_prominent_notices()
+    assert len(pending) == 1
+    assert pending[0]["code"] == f"errors.{alerts.ALERT_CONFIG_ERROR}"
+    notices.drain_prominent_notices(cur2)
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+async def test_cross_server_failed_seq1_does_not_skip_to_seq2_and_retries_batch_in_order(monkeypatch):
+    from main_logic import cross_server
+    from main_logic.core import notices
+
+    _, cur = notices.peek_prominent_notices()
+    if cur:
+        notices.drain_prominent_notices(cur)
+
+    batch_resp = (
+        True,
+        "",
+        {
+            "status": "settled",
+            "summary_alerts": [
+                {
+                    "instance_id": "inst-batch",
+                    "seq": 1,
+                    "code": alerts.ALERT_CONFIG_ERROR,
+                    "details": {"reason": "auth_or_quota"},
+                },
+                {
+                    "instance_id": "inst-batch",
+                    "seq": 2,
+                    "code": alerts.ALERT_HARD_CAP_TRIMMED,
+                    "details": {"dropped_count": 4},
+                },
+            ],
+        },
+    )
+    responses = [batch_resp, batch_resp, batch_resp]
+
+    ws_delivered: list[str] = []
+    batch_call = {"settlement": 0}
+    enqueue_calls = 0
+
+    def _flaky_ws_cb(msg: str) -> bool:
+        code = json.loads(msg)["code"]
+        if batch_call["settlement"] == 1:
+            # First settlement: WS fails for seq=1; seq=2 must NOT even be attempted.
+            ws_delivered.append(f"fail:{code}")
+            return False
+        ws_delivered.append(f"ok:{code}")
+        return True
+
+    def _flaky_enqueue(_item):
+        nonlocal enqueue_calls
+        enqueue_calls += 1
+        # First call (seq=1) fails; subsequent calls would succeed if seq=2 were wrongly tried!
+        if enqueue_calls == 1:
+            raise RuntimeError("transient prominent notice store error")
+
+    async def _post_stub(*_args, **_kwargs):
+        batch_call["settlement"] += 1
+        return responses.pop(0)
+
+    monkeypatch.setattr(notices, "enqueue_prominent_notice", _flaky_enqueue)
+    monkeypatch.setattr(cross_server, "_post_memory_server", _post_stub)
+    monkeypatch.setattr(cross_server, "_publish_turn_check_with_fallback", AsyncMock(return_value=True))
+
+    queue: asyncio.Queue = asyncio.Queue()
+    task = asyncio.create_task(
+        cross_server.run_sync_connector(
+            queue,
+            "Lan",
+            config={"bullet": False},
+            status_callback=_flaky_ws_cb,
+        )
+    )
+    try:
+        # 1: seq=1 fails both WS & fallback -> seq=2 skipped, watermark stays at 0.
+        # 2: both seq=1 and seq=2 retried and delivered in order -> watermark advances to 2.
+        # 3: both seq=1 and seq=2 deduplicated.
+        for _ in range(3):
+            queue.put_nowait({"type": "system", "data": "renew session"})
+        done = asyncio.get_running_loop().create_future()
+        queue.put_nowait({"type": "system", "data": "memory flush", "_memory_flush_done": done})
+        await asyncio.wait_for(done, timeout=2.0)
+    finally:
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+
+    assert enqueue_calls == 1
+    assert ws_delivered == [
+        f"fail:{alerts.ALERT_CONFIG_ERROR}",
+        f"ok:{alerts.ALERT_CONFIG_ERROR}",
+        f"ok:{alerts.ALERT_HARD_CAP_TRIMMED}",
+    ]
