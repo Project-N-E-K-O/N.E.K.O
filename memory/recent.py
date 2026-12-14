@@ -1127,7 +1127,7 @@ def _pending_boundary_target(history, pending, file_path):
         target = _last_dialogue_index(history)
         if target is None:
             # The original revision was empty or contained only memos.
-            pending.disk_boundary_id = pending.disk_boundary_anchor = None
+            pending.clear_disk_boundary()
         else:
             pending.disk_boundary_anchor = _dialogue_anchor(history[target], target)
         return target
@@ -1173,7 +1173,7 @@ def _prepare_boundary_rewrite_unlocked(file_path, current):
     boundary_id = pending.disk_boundary_id
     target = _pending_boundary_target(current, pending, file_path)
     if target is not None:
-        pending.disk_boundary_id = pending.disk_boundary_anchor = None
+        pending.clear_disk_boundary()
     elif (pending.disk_boundary_anchor or "").startswith("row:"):
         # The old row was already unconfirmed. An identical later turn may
         # now occupy its position, so never retry that positional match.
@@ -2182,7 +2182,7 @@ class CompressedRecentHistoryManager:
                     # Sync or trimming may have removed the only matching turn.
                     # Rename ends this session. Retire the unverified marker on
                     # this copy and clear the ledger only after persisting any text.
-                    pending.disk_boundary_id = pending.disk_boundary_anchor = None
+                    pending.clear_disk_boundary()
                 payload = messages_to_dict(history)
                 if time.monotonic() >= worker_deadline:
                     raise TimeoutError
@@ -2240,15 +2240,16 @@ class CompressedRecentHistoryManager:
             if boundary_id and boundary_id != pending.disk_boundary_id:
                 target = _last_dialogue_index(pending)
                 _stamp_summary_boundary(pending, boundary_id, target)
-                pending.disk_boundary_id = pending.disk_boundary_anchor = None
+                pending.clear_disk_boundary()
                 if target is None:
                     disk_target = _last_dialogue_index(history)
-                    if status == RECENT_READ_UNREADABLE:
+                    if status == RECENT_READ_UNREADABLE or disk_target is not None:
                         pending.disk_boundary_id = boundary_id
-                        pending.disk_boundary_anchor = _disk_revision(file_path)
-                    elif disk_target is not None:
-                        pending.disk_boundary_id = boundary_id
-                        pending.disk_boundary_anchor = _dialogue_anchor(history[disk_target], disk_target)
+                        pending.disk_boundary_context = recent_context
+                        pending.disk_boundary_anchor = (
+                            _disk_revision(file_path) if status == RECENT_READ_UNREADABLE
+                            else _dialogue_anchor(history[disk_target], disk_target)
+                        )
             if not pending and not pending.disk_boundary_id:
                 # An empty settlement can summarize already cached turns. No
                 # rewrite is needed and there is no batch to promise to retry.
@@ -2296,7 +2297,7 @@ class CompressedRecentHistoryManager:
             if resume_boundary_id and remaining.disk_boundary_id == resume_boundary_id:
                 # The original row is gone. Retire its intent under the same
                 # lock so a later identical turn cannot inherit the lost ID.
-                remaining.disk_boundary_id = remaining.disk_boundary_anchor = None
+                remaining.clear_disk_boundary()
             self._set_pending_batches(lanlan_name, remaining, file_path)
             self._cache_history_view(file_path, lanlan_name, merged)
             return (merged, not (boundary_id and remaining.disk_boundary_id))

@@ -3743,6 +3743,7 @@ def test_download_rollback_restores_pending_disk_boundary(tmp_path, tail, confir
     atomic_write_json(path, [{"role": "user", "content": "settled"}])
     pending = recent_file.RecentPending(HumanMessage(content=text) for text in tail)
     pending.disk_boundary_id = "B"
+    pending.disk_boundary_context = recent_file.next_recent_context()
     if confirmed:
         pending.disk_boundary_anchor = recent_file.legacy_boundary_anchor(0, "human", "settled", {})
     with recent_file.recent_file_locks([path]):
@@ -3760,13 +3761,16 @@ def test_download_rollback_restores_pending_disk_boundary(tmp_path, tail, confir
 
     assert restored.disk_boundary_id == "B"
     assert restored.disk_boundary_anchor == pending.disk_boundary_anchor
+    assert restored.disk_boundary_context == pending.disk_boundary_context
     disk = messages_from_dict(json.loads(path.read_text(encoding="utf-8")))
     history = _history_with_pending(disk, restored)
     assert [message.content for message in history] == ["settled", *tail]
     key = recent_file.RECENT_SUMMARY_BOUNDARY_META_KEY
     expected = ["B" if confirmed else None] + [None] * len(tail)
     assert [message_metadata(message).get(key) for message in history] == expected
-    assert restored.after_flush(history).disk_boundary_id == (None if confirmed else "B")
+    remaining = restored.after_flush(history)
+    assert remaining.disk_boundary_id == (None if confirmed else "B")
+    assert remaining.disk_boundary_context == (None if confirmed else pending.disk_boundary_context)
 
 
 @pytest.mark.unit

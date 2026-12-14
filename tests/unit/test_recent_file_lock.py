@@ -1196,6 +1196,76 @@ def test_clear_reports_backup_unlink_failure_without_replaying_cleared_pending(t
     assert not backup.exists()
 
 
+def _refuse_recent_io(*args, **kwargs):
+    raise PermissionError("history busy")
+
+
+async def _clear_persona_in_other_process(path, cutoff):
+    from tests.process_isolation import child_process_env
+
+    await asyncio.to_thread(subprocess.run, [
+        sys.executable, "-c",
+        "import sys\nfrom utils.recent_file import write_recent_payload\n"
+        "write_recent_payload(sys.argv[1], [], retire_context=sys.argv[2])",
+        path, cutoff,
+    ], check=True, timeout=15, env=child_process_env(Path(path).parent))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failure", ["read", "write"])
+async def test_persona_clear_retires_split_server_disk_only_settlement(tmp_path, monkeypatch, failure):
+    """A repeated greeting in the next persona must not inherit the old settlement."""
+    from memory.recent import RecentHistoryPendingError
+
+    mgr, name, path = _make_manager(tmp_path)
+    old = recent_file.next_recent_context()
+    cutoff = recent_file.next_recent_context()
+    live = recent_file.next_recent_context()
+    await mgr.update_history([HumanMessage("hello")], name, compress=False, recent_context=old)
+
+    with monkeypatch.context() as fault:
+        operation = "read_recent_text_unlocked" if failure == "read" else "write_recent_payload_unlocked"
+        fault.setattr(recent_file, operation, _refuse_recent_io)
+        with pytest.raises(RecentHistoryPendingError):
+            await mgr.update_history([], name, defer_summary=True, boundary_id="old", recent_context=old)
+    pending = recent_file.get_recent_pending(path)
+    assert not pending and pending.disk_boundary_id == "old"
+    assert pending.disk_boundary_anchor.startswith("file:" if failure == "read" else "row:")
+
+    await _clear_persona_in_other_process(path, cutoff)
+    await mgr.update_history([HumanMessage("hello")], name, compress=False, recent_context=live)
+    await mgr.update_history([AIMessage("live")], name, compress=False, recent_context=live)
+    assert json.loads(Path(path).read_bytes()) == messages_to_dict([HumanMessage("hello"), AIMessage("live")])
+    assert not recent_file.get_recent_pending(path).replaces_boundary
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("retired", [True, False])
+async def test_failed_persona_clear_filters_disk_boundary_separately_from_tail(tmp_path, monkeypatch, retired):
+    """The cutoff can commit before a clear fails to replace the file."""
+    from memory.recent import RecentHistoryPendingError
+
+    mgr, name, path = _make_manager(tmp_path)
+    _write_disk(path, [HumanMessage("hello")])
+    old = recent_file.next_recent_context()
+    cutoff = recent_file.next_recent_context()
+    context = old if retired else recent_file.next_recent_context()
+
+    with monkeypatch.context() as fault:
+        fault.setattr(recent_file, "write_recent_payload_unlocked", _refuse_recent_io)
+        with pytest.raises(RecentHistoryPendingError):
+            await mgr.update_history([], name, defer_summary=True, boundary_id="mark", recent_context=context)
+        await mgr.update_history([AIMessage("separate")], name, compress=False)
+        with pytest.raises(PermissionError):
+            await asyncio.to_thread(recent_file.write_recent_payload, path, [], retire_context=cutoff)
+
+    pending = recent_file.get_recent_pending(path)
+    assert [row.content for row in pending] == ["separate"]
+    assert pending.disk_boundary_id == (None if retired else "mark")
+    assert (pending.disk_boundary_anchor is None) == retired
+    assert pending.disk_boundary_context == (None if retired else context)
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("action", ["cache", "renew", "settle"])
 async def test_persona_clear_retires_split_server_pending_without_dropping_new_rows(tmp_path, monkeypatch, action):
@@ -1208,10 +1278,7 @@ async def test_persona_clear_retires_split_server_pending_without_dropping_new_r
     cutoff = recent_file.next_recent_context()
     live = recent_file.next_recent_context()
     with monkeypatch.context() as fault:
-        def refuse(*args, **kwargs):
-            raise PermissionError("history busy")
-
-        fault.setattr(recent_file, "write_recent_payload_unlocked", refuse)
+        fault.setattr(recent_file, "write_recent_payload_unlocked", _refuse_recent_io)
         await mgr.update_history([HumanMessage("old")], name, compress=False, recent_context=old)
         if action != "cache":
             tail = [AIMessage("old reply")] if action == "renew" else []
@@ -1224,12 +1291,7 @@ async def test_persona_clear_retires_split_server_pending_without_dropping_new_r
         before = ["old", "old reply", "separate"] if action == "renew" else ["old", "separate"]
         assert [row.content for row in recent_file.get_recent_pending(path)] == before
 
-    await asyncio.to_thread(subprocess.run, [
-        sys.executable, "-c",
-        "import sys\nfrom utils.recent_file import write_recent_payload\n"
-        "write_recent_payload(sys.argv[1], [], retire_context=sys.argv[2])",
-        path, cutoff,
-    ], check=True, timeout=15)
+    await _clear_persona_in_other_process(path, cutoff)
     assert [row.content for row in recent_file.get_recent_pending(path)] == ["separate"]
     await mgr.update_history([HumanMessage("live")], name, compress=False, recent_context=live)
     expected = messages_to_dict([HumanMessage("separate"), HumanMessage("live")])
@@ -1914,6 +1976,7 @@ def test_character_rename_preserves_pending_disk_boundary(tmp_path, monkeypatch,
     disk.parent.mkdir()
     manager, _, _ = _make_manager(tmp_path, owner, path=str(disk))
     key = recent_file.RECENT_SUMMARY_BOUNDARY_META_KEY
+    context = recent_file.next_recent_context()
     _write_disk(str(disk), [HumanMessage("Old说：disk", metadata={key: "previous"})])
 
     def fail_write(*args, **kwargs):
@@ -1922,12 +1985,15 @@ def test_character_rename_preserves_pending_disk_boundary(tmp_path, monkeypatch,
     with monkeypatch.context() as fault:
         fault.setattr(recent_file, "write_recent_payload_unlocked", fail_write)
         with pytest.raises(RecentHistoryPendingError):
-            asyncio.run(manager.update_history([], owner, defer_summary=True, boundary_id="settled"))
+            asyncio.run(manager.update_history(
+                [], owner, defer_summary=True, boundary_id="settled", recent_context=context,
+            ))
     pending = recent_file.get_recent_pending(disk)
     assert pending == [] and pending.disk_boundary_id == "settled"
 
     rename_character_memory_storage(_RenameConfig(), "Old", "New")
     target = tmp_path / "New" / "recent.json"
+    assert recent_file.get_recent_pending(target).disk_boundary_context == context
     fresh, name, _ = _make_manager(tmp_path, "New", path=str(target))
     asyncio.run(fresh.update_history([AIMessage("next")], name, compress=False))
     history = _read_disk(str(target))
@@ -1948,9 +2014,11 @@ def test_character_rename_merges_boundaries_and_restores_both_on_rollback(tmp_pa
     key = recent_file.RECENT_SUMMARY_BOUNDARY_META_KEY
     target = recent_file.RecentPending()
     target.disk_boundary_id = "previous"
+    target.disk_boundary_context = recent_file.next_recent_context()
     source = recent_file.RecentPending()
     if source_boundary == "disk":
         source.disk_boundary_id = "current"
+        source.disk_boundary_context = recent_file.next_recent_context()
     else:
         source.append(HumanMessage("Old说：pending", metadata={key: "current"} if source_boundary else {}))
     with recent_file.recent_file_locks([old, new]):
@@ -1962,6 +2030,7 @@ def test_character_rename_merges_boundaries_and_restores_both_on_rollback(tmp_pa
         merged = recent_file.get_recent_pending_unlocked(new)
         expected = {None: "previous", "disk": "current", "message": None}
         assert merged.disk_boundary_id == expected[source_boundary]
+        assert merged.disk_boundary_context == (source if source_boundary else target).disk_boundary_context
         if source_boundary != "disk":
             assert [message.content for message in merged] == ["New说：pending"]
         if source_boundary == "message":
@@ -1970,8 +2039,10 @@ def test_character_rename_merges_boundaries_and_restores_both_on_rollback(tmp_pa
         rollback_character_recent_rename(result)
 
     assert recent_file.get_recent_pending(new).disk_boundary_id == "previous"
+    assert recent_file.get_recent_pending(new).disk_boundary_context == target.disk_boundary_context
     restored = recent_file.get_recent_pending(old)
     assert restored.disk_boundary_id == source.disk_boundary_id
+    assert restored.disk_boundary_context == source.disk_boundary_context
     assert restored == source
 
 

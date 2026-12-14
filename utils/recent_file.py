@@ -487,12 +487,20 @@ class RecentPending(list[Any]):
 
     def __init__(self, messages=()):
         super().__init__(messages)
-        self.disk_boundary_id: str | None = getattr(messages, "disk_boundary_id", None)
-        self.disk_boundary_anchor: str | None = getattr(messages, "disk_boundary_anchor", None)
+        self.copy_disk_boundary_from(messages)
         # Count ordinary append attempts against one confirmed malformed revision.
         # This follows the pending batch and is discarded on flush or replacement.
         self.corrupt_revision: tuple[str, str] | None = getattr(messages, "corrupt_revision", None)
         self.corrupt_appends: int = getattr(messages, "corrupt_appends", 0)
+
+    def copy_disk_boundary_from(self, source) -> None:
+        """Keep the settlement's owner with its target, independent of any queued rows."""
+        self.disk_boundary_id: str | None = getattr(source, "disk_boundary_id", None)
+        self.disk_boundary_anchor: str | None = getattr(source, "disk_boundary_anchor", None)
+        self.disk_boundary_context: str | None = getattr(source, "disk_boundary_context", None)
+
+    def clear_disk_boundary(self) -> None:
+        self.disk_boundary_id = self.disk_boundary_anchor = self.disk_boundary_context = None
 
     def after_flush(self, history) -> RecentPending:
         """Consume persisted text even if the original disk turn could not be confirmed."""
@@ -501,8 +509,7 @@ class RecentPending(list[Any]):
             meta.get(RECENT_SUMMARY_BOUNDARY_META_KEY) == self.disk_boundary_id
             for message in history for meta in _message_metadata_maps(message)
         ):
-            remaining.disk_boundary_id = self.disk_boundary_id
-            remaining.disk_boundary_anchor = self.disk_boundary_anchor
+            remaining.copy_disk_boundary_from(self)
         return remaining
 
     @property
@@ -793,19 +800,22 @@ def get_recent_pending_unlocked(path: Any) -> RecentPending:
     """Return a copy of the unpersisted batch while the path lock is held."""
     with _PENDING_GUARD:
         pending = RecentPending(_PENDING.get(_lock_key(path), ()))
-    # In split mode a main-server clear cannot directly drop this process's
-    # pending rows. Never replay a retired turn alongside the next live one.
-    if any(getattr(row, "_recent_context", None) for row in pending):
+    # A clear in another process cannot drop this batch directly. Even an
+    # empty settlement can still target an identical row in the new persona.
+    if pending.disk_boundary_context or any(getattr(row, "_recent_context", None) for row in pending):
         cutoff = _retired_context_unlocked(path)
         if cutoff:
+            retire_boundary = _retired(pending.disk_boundary_context, cutoff)
+            if retire_boundary:
+                pending.clear_disk_boundary()
             kept = [row for row in pending if not _retired(getattr(row, "_recent_context", None), cutoff)]
-            if len(kept) != len(pending):
+            if retire_boundary or len(kept) != len(pending):
                 pending[:] = kept
                 set_recent_pending_unlocked(path, pending)
     return pending
 
 
-def get_recent_pending(path: Any) -> list[Any]:
+def get_recent_pending(path: Any) -> RecentPending:
     """Return a copy of the unpersisted batch under the path lock."""
     with recent_file_access(path) as resolved_path:
         return get_recent_pending_unlocked(resolved_path)
@@ -837,8 +847,7 @@ def merge_recent_pending_snapshot(snapshot: dict[Any, list[Any]]) -> None:
             restored = RecentPending(messages)
             restored.extend(current)
             if current.replaces_boundary:
-                restored.disk_boundary_id = current.disk_boundary_id
-                restored.disk_boundary_anchor = current.disk_boundary_anchor
+                restored.copy_disk_boundary_from(current)
             set_recent_pending_unlocked(path, restored)
 
 

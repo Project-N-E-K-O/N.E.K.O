@@ -1139,8 +1139,7 @@ def rename_character_memory_storage(
             )
             # A later message marker also supersedes an earlier disk-only boundary.
             if source_pending.replaces_boundary:
-                target_pending.disk_boundary_id = source_pending.disk_boundary_id
-                target_pending.disk_boundary_anchor = source_pending.disk_boundary_anchor
+                target_pending.copy_disk_boundary_from(source_pending)
         set_recent_pending_unlocked(target_recent, target_pending)
         changed = _rewrite_recent_file_character_name_unlocked(
             target_recent, old_name, new_name,
