@@ -633,7 +633,7 @@ class CoreConfigMixin:
 
         failures = 0
         try:
-            while ConfigManager._ip_check_cache is None:
+            while ConfigManager._ip_check_cache is None and not ConfigManager._ip_probe_stopping:
                 # Recheck eligibility **before** the request: users may leave free routing for custom APIs during backoff.
                 # Checking afterward would make the loop wake and needlessly contact ip-api.com once
                 # before stopping, exposing precisely the IP it should protect. Skip the first recheck: the caller just

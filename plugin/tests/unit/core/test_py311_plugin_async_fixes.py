@@ -138,6 +138,15 @@ def test_fork_hooks_reinitialize_locks_without_acquiring_parent_lock(monkeypatch
     fake_transport = FakeTransport()
     hosts_ws.add(fake_host)
     transports_ws.add(fake_transport)
+    # Simulate an orphaned _IterationGuard left behind by a parent thread that died at fork,
+    # plus a dead weakref queued into _pending_removals while the guard was active.
+    hosts_ws._iterating.add(object())
+    ephemeral_host = FakeHost()
+    hosts_ws.add(ephemeral_host)
+    del ephemeral_host
+    gc.collect()
+    assert hosts_ws._iterating
+    assert hosts_ws._pending_removals
 
     monkeypatch.setattr(host_module, "_PLUGIN_HOSTS_LOCK", host_lock)
     monkeypatch.setattr(host_module, "_PLUGIN_HOSTS", hosts_ws)
@@ -188,10 +197,21 @@ def test_fork_hooks_reinitialize_locks_without_acquiring_parent_lock(monkeypatch
         assert fake_transport.cleared is True
         assert not host_module._PLUGIN_HOSTS
         assert not zmq_transport._HOST_TRANSPORTS
+        assert not hosts_ws._iterating
+        assert not hosts_ws._pending_removals
         assert host_module._PLUGIN_HOSTS_LOCK is not host_lock
         assert zmq_transport._HOST_TRANSPORTS_LOCK is not transport_lock
         assert hosts_ws._lock is host_module._PLUGIN_HOSTS_LOCK
         assert transports_ws._lock is zmq_transport._HOST_TRANSPORTS_LOCK
+
+        # Verify dead weakref auto-eviction commits directly instead of piling up in _pending_removals.
+        post_fork_host = FakeHost()
+        hosts_ws.add(post_fork_host)
+        assert len(hosts_ws) == 1
+        del post_fork_host
+        gc.collect()
+        assert len(hosts_ws) == 0
+        assert not hosts_ws._pending_removals
     finally:
         release_old.set()
         holder.join(timeout=2.0)

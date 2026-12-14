@@ -95,8 +95,6 @@ import mimetypes  # noqa
 
 mimetypes.add_type("application/javascript", ".js")
 import asyncio  # noqa
-
-_heartbeat_tasks: set[asyncio.Task] = set()
 import importlib  # noqa
 import inspect  # noqa
 import logging  # noqa
@@ -135,6 +133,8 @@ from utils.asgi_body_limit import InboundBodySizeLimitMiddleware  # noqa: E402
 from utils.http.knowledge_proxy import PACK_BODY_MAX_BYTES  # noqa: E402
 from utils.avatar_tool_store import AVATAR_TOOL_MAX_MULTIPART_BODY_BYTES  # noqa: E402
 from utils.host_origin_guard import HostOriginGuardMiddleware  # noqa: E402
+
+_heartbeat_tasks: set[asyncio.Task] = set()
 
 _main_log_level = getattr(
     logging, (os.environ.get("NEKO_LOG_LEVEL") or "INFO").upper(), logging.INFO

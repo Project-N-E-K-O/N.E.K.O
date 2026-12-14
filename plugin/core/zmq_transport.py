@@ -349,8 +349,14 @@ class _ThreadSafeWeakSet(weakref.WeakSet):
         super().__init__(data)
 
     def reset_lock_after_fork(self, lock: threading.RLock | None = None) -> None:
-        """Install a fresh lock in a fork child without acquiring the parent's lock."""
+        """Install a fresh lock in a fork child and clear orphaned iteration guards."""
         self._lock = lock if lock is not None else threading.RLock()
+        with self._lock:
+            # A parent thread mid-iteration never runs _IterationGuard.__exit__ in the child;
+            # clear orphaned guards so future GC removals commit instead of piling up.
+            self._iterating.clear()
+            if self._pending_removals:
+                self._commit_removals()
 
     def add(self, item: Any) -> None:
         with self._lock:

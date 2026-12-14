@@ -81,6 +81,44 @@ async def test_onebot_client_retains_and_cleans_up_login_info_task():
     assert len(client._background_tasks) == 0
 
 
+async def test_onebot_client_dial_forward_retains_and_cleans_up_login_info_task(monkeypatch):
+    from utils.connection.onebot import onebot_client
+
+    started = asyncio.Event()
+    release = asyncio.Event()
+
+    client = onebot_client.OneBotClient(
+        onebot_url="ws://127.0.0.1:1", token="secret", direction="forward",
+    )
+
+    async def fake_fetch_login_info():
+        started.set()
+        await release.wait()
+
+    class FakeForwardSocket:
+        close_code = None
+
+    async def fake_connect(*_args, **_kwargs):
+        return FakeForwardSocket()
+
+    client._fetch_login_info_async = fake_fetch_login_info
+    monkeypatch.setattr(onebot_client.websockets, "connect", fake_connect)
+
+    try:
+        ok = await client._dial_forward()
+        assert ok is True
+        await asyncio.wait_for(started.wait(), 1.0)
+        assert len(client._background_tasks) == 1
+        gc.collect()
+        assert len(client._background_tasks) == 1
+        release.set()
+        await asyncio.gather(*tuple(client._background_tasks))
+        await asyncio.sleep(0)
+        assert len(client._background_tasks) == 0
+    finally:
+        release.set()
+
+
 async def test_visit_host_port_retains_and_cleans_up_owed_wrap_up_task():
     from main_routers.visit_router import host_port
 
@@ -218,9 +256,11 @@ async def test_web_app_shutdown_tasks_retained_and_cleaned_up(monkeypatch):
 
 
 async def test_cross_server_and_postgame_and_main_server_task_sets_exist():
+    import app.main_server as main_server_pkg
     from main_logic import cross_server
     from main_routers.game_router import postgame
 
+    assert isinstance(main_server_pkg._heartbeat_tasks, set)
     assert isinstance(cross_server._session_close_tasks, set)
     assert isinstance(postgame._postgame_nudge_tasks, set)
 
@@ -274,6 +314,54 @@ async def test_cross_server_and_postgame_and_main_server_task_sets_exist():
         await asyncio.gather(maintainer, return_exceptions=True)
         cross_server._safe_close = orig_safe_close
         cross_server.aiohttp.ClientSession = orig_client_session
+
+
+async def test_postgame_realtime_nudge_task_retained_and_cleaned_up(monkeypatch):
+    from main_routers.game_router import postgame
+
+    started = asyncio.Event()
+    release = asyncio.Event()
+    nudge_task_holder: list[asyncio.Task] = []
+
+    async def fake_nudge(*_args, **_kwargs):
+        current = asyncio.current_task()
+        assert current is not None
+        nudge_task_holder.append(current)
+        started.set()
+        await release.wait()
+
+    fake_session = object()
+
+    async def fake_append_context(**_kwargs):
+        return SimpleNamespace(appended=True, deduped=False)
+
+    fake_mgr = SimpleNamespace(
+        append_context=fake_append_context,
+        trigger_voice_proactive_nudge=lambda *_args, **_kwargs: None,
+    )
+
+    monkeypatch.setattr(postgame, "_active_realtime_session", lambda _mgr: fake_session)
+    monkeypatch.setattr(postgame, "_is_gemini_realtime_session", lambda _s: False)
+    monkeypatch.setattr(postgame, "_build_game_postgame_context_text", lambda _a: "postgame summary")
+    monkeypatch.setattr(postgame, "_run_postgame_realtime_nudge_task", fake_nudge)
+
+    archive = {"game_type": "test", "session_id": "s1", "lanlan_name": "cat", "ended_at": "1"}
+    try:
+        res = await postgame._deliver_postgame_to_realtime(fake_mgr, archive, {"trigger_voice": True})
+        assert res["ok"] is True
+        assert res["nudge_scheduled"] is True
+        await asyncio.wait_for(started.wait(), 1.0)
+        assert len(nudge_task_holder) == 1
+        nudge_task = nudge_task_holder[0]
+        assert nudge_task in postgame._postgame_nudge_tasks
+        gc.collect()
+        assert nudge_task in postgame._postgame_nudge_tasks
+        release.set()
+        await nudge_task
+        await asyncio.sleep(0)
+        assert nudge_task not in postgame._postgame_nudge_tasks
+    finally:
+        release.set()
 
 
 # ── Part II: asyncio.timeout preserves cancellation on simultaneous wake+cancel ─
@@ -538,7 +626,8 @@ def test_master_emotion_tracker_registry_thread_safety_and_fork_lock_reset():
             hook_thread.join(timeout=2.0)
 
 
-def test_core_config_ip_probe_loop_exits_when_stop_races_wake_clear(monkeypatch):
+@pytest.mark.parametrize("race_mode", ["wake_clear", "wait_timeout"])
+def test_core_config_ip_probe_loop_exits_when_stop_races_wake_clear(monkeypatch, race_mode):
     from utils.config_manager import ConfigManager
 
     probe_calls = 0
@@ -555,6 +644,10 @@ def test_core_config_ip_probe_loop_exits_when_stop_races_wake_clear(monkeypatch)
             self._ev.set()
 
         def wait(self, timeout=None) -> bool:
+            if race_mode == "wait_timeout":
+                # Simulate stop flag being set right as backoff wait times out and returns False.
+                ConfigManager._ip_probe_stopping = True
+                return False
             return self._ev.wait(timeout)
 
         def clear(self) -> None:
@@ -568,7 +661,7 @@ def test_core_config_ip_probe_loop_exits_when_stop_races_wake_clear(monkeypatch)
     def fake_probe_once():
         nonlocal probe_calls
         probe_calls += 1
-        if probe_calls == 1:
+        if race_mode == "wake_clear" and probe_calls == 1:
             # Wake immediately so _ip_probe_wake.wait(wait) returns True and calls clear().
             wake.set()
         return None
@@ -585,6 +678,7 @@ def test_core_config_ip_probe_loop_exits_when_stop_races_wake_clear(monkeypatch)
     thread.start()
     thread.join(timeout=2.0)
 
-    assert not thread.is_alive(), "Probe loop ignored _ip_probe_stopping set before wake.clear()"
-    assert clear_entered.is_set()
+    assert not thread.is_alive(), "Probe loop ignored _ip_probe_stopping during backoff race"
+    if race_mode == "wake_clear":
+        assert clear_entered.is_set()
     assert probe_calls == 1
