@@ -39,9 +39,9 @@ concurrency:
 #                            banned imports, startup import cost, and
 #                            requirements.txt drifting from uv.lock)
 #
-# The diff-based steps (i18n-sync, docstring-cjk, zh-TW, non-ASCII baseline)
-# need full history; the checkout is a blobless full-history clone for all of
-# them.
+# The diff-based steps (i18n-sync, docstring-cjk, zh-TW, non-ASCII baseline,
+# py311-async-pitfalls) need full history; the checkout is a blobless
+# full-history clone for all of them.
 # ─────────────────────────────────────────────────────────────────────────────
 
 jobs:
@@ -52,12 +52,12 @@ jobs:
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
-          # i18n-sync / docstring-cjk / zh-TW / non-ASCII-baseline are
-          # diff-based and need full history to diff against the merge-base of
-          # origin/main. The other steps don't care. filter: blob:none keeps
-          # the full commit graph but skips the historical binary assets
-          # (hundreds of MB); git show/diff lazily fetch the few old blobs the
-          # checks actually read.
+          # i18n-sync / docstring-cjk / zh-TW / non-ASCII-baseline /
+          # py311-async-pitfalls are diff-based and need full history to diff
+          # against the merge-base of origin/main. The other steps don't care.
+          # filter: blob:none keeps the full commit graph but skips the
+          # historical binary assets (hundreds of MB); git show/diff lazily
+          # fetch the few old blobs the checks actually read.
           #
           # The checkout@v5 bump also fixes a credential-handling regression the
           # old @v4 tripped against the runner's git 2.54 on the full-history
@@ -294,6 +294,25 @@ jobs:
         #     above, called directly from async, is also flagged.
         if: ${{ !cancelled() && steps.setup-python.outcome == 'success' }}
         run: python scripts/check_async_blocking.py
+
+      - name: Forbid Python 3.11 async pitfalls in new/modified code (PR-only)
+        # Diff-only AST ratchet complementing check_async_blocking.py for two
+        # Python 3.11 asyncio hazards:
+        #   * ASYNC_WAIT_FOR_LOOP: asyncio.wait_for(x.wait()/.get()/.recv(), ...)
+        #     inside a `while` loop can swallow outer Task.cancel() in 3.11 when
+        #     the inner awaitable completes on the same event-loop turn; use
+        #     `async with asyncio.timeout(...):` instead.
+        #   * ASYNC_FIRE_AND_FORGET: bare asyncio.create_task() /
+        #     loop.create_task() / asyncio.ensure_future() statements drop the
+        #     Task reference, allowing GC to destroy the task mid-flight under
+        #     3.11's weak-reference task registry; retain tasks in a set with
+        #     `add_done_callback(tasks.discard)`.
+        # Skipped on direct push to main — nothing to diff against.
+        if: ${{ !cancelled() && steps.setup-python.outcome == 'success' && github.event_name == 'pull_request' }}
+        env:
+          # Same zizmor template-injection indirection as the other diff steps.
+          BASE_REF: ${{ github.base_ref }}
+        run: python scripts/check_py311_async_pitfalls.py --base "origin/${BASE_REF}"
 
       - name: Forbid loguru / structlog / logbook imports
         # Logging is unified through utils.logger_config (RobustLoggerConfig).
