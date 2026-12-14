@@ -121,6 +121,7 @@ def note_availability(payload: object) -> None:
             _revoke_resident(cards=frozenset(revoked))
         if isinstance(pack_id, str) and pack_id and (
             payload.get("pack_enabled") is False or payload.get("auto_context") is False
+            or payload.get("effective_material_type") == "corpus"
             or (payload.get("disabled") is True and not revoked)
             or (isinstance(payload.get("removed_entries"), int) and payload["removed_entries"] > 0)
         ):

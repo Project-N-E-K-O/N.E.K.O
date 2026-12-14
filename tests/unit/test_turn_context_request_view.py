@@ -296,7 +296,7 @@ def test_an_earlier_block_the_new_one_covers_is_dropped():
 
 
 @pytest.mark.parametrize("provider", ["openai", "gemini"])
-@pytest.mark.parametrize("action", ["global", "pack", "auto", "entry", "remove", "missed-reply"])
+@pytest.mark.parametrize("action", ["global", "pack", "auto", "corpus", "entry", "remove", "missed-reply"])
 async def test_knowledge_revocation_reaches_the_next_request(tmp_path, provider, action, monkeypatch):
     from main_logic import public_knowledge, turn_context
     from tests.knowledge_fixtures import _import, _pack, _started
@@ -336,6 +336,8 @@ async def test_knowledge_revocation_reaches_the_next_request(tmp_path, provider,
             changed = await service.set_pack_enabled("lore", False)
         elif action == "auto":
             changed = await service.set_pack_auto_context("lore", False)
+        elif action == "corpus":
+            changed = await service.set_pack_material_type("lore", "corpus")
         elif action in ("entry", "missed-reply"):
             changed = await service.set_entry_disabled("lore", "Asterlake", True)
         else:
@@ -418,11 +420,12 @@ def test_only_confirmed_revocations_drop_the_affected_blocks():
 
 
 @pytest.mark.parametrize("provider", ["openai", "gemini"])
-async def test_disable_between_tool_rounds_applies_before_the_follow_up(provider):
+@pytest.mark.parametrize("change", [{"pack_enabled": False}, {"effective_material_type": "corpus"}])
+async def test_disable_between_tool_rounds_applies_before_the_follow_up(provider, change):
     from main_logic import public_knowledge
 
     async def disable(call):
-        public_knowledge.note_availability({"ok": True, "pack_id": "pack", "pack_enabled": False})
+        public_knowledge.note_availability({"ok": True, "pack_id": "pack", **change})
         return ToolResult(call_id=call.call_id, name=call.name, output={"ok": True})
 
     client = _client(provider, handler=disable)
