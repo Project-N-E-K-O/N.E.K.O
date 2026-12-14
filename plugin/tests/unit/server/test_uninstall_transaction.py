@@ -317,6 +317,26 @@ async def test_uninstall_clears_only_the_removed_generations_preferences(tmp_pat
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("gate", ["pending", "approved", "none"])
+async def test_uninstall_preserves_pending_autostart_for_other_source(tmp_path, monkeypatch, gate):
+    from plugin.server.infrastructure import autostart_approvals
+
+    harness = _UninstallHarness(tmp_path)
+    monkeypatch.setattr(autostart_approvals, "get_host_state_store", lambda: harness.store)
+    sibling = runtime_override_key("demo", tmp_path / "another" / "demo" / "plugin.toml", conflicting=True)
+
+    def seed(draft):
+        draft["plugins"]["demo"]["runtime"].update(preference_source=sibling, autostart_gate=gate)
+
+    harness.store.mutate(seed)
+    await harness.build_tx().uninstall("demo")
+    assert autostart_approvals.is_autostart_approved("demo") is (gate != "pending")
+    runtime = harness.store.get_runtime_record("demo")
+    assert runtime["autostart_gate"] == ("pending" if gate == "pending" else "none")
+    assert runtime["preference_source"] == sibling and runtime["auto_start"] is True
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("use_generation", [True, False], ids=["gen", "legacy_flat"])
 async def test_uninstall_success_commits_atomically_cleans_caches_and_preserves_state(
     tmp_path: Path,

@@ -1288,9 +1288,9 @@ class PluginInstallationTransaction:
                             runtime = entry["runtime"]
                             if runtime.get("preference_source") in (None, source):
                                 entry["runtime"] = make_default_runtime_entry()
-                            else:
-                                # Another copy owns these toggles, but approvals
-                                # for the removed installation must still go.
+                            elif runtime.get("autostart_gate") == "approved":
+                                # A pending gate can belong to the other copy.
+                                # Resetting it to "none" would allow autostart.
                                 runtime["autostart_gate"] = "none"
 
                     if _plugin_permissions.forget_permissions_in_draft(draft, key):
