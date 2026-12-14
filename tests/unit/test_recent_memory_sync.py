@@ -85,6 +85,61 @@ def row(role, text, **metadata):
     return {"type": role, "data": {"content": text, "metadata": metadata}}
 
 
+def test_sync_replaces_boundary_in_both_metadata_locations(devices, monkeypatch):
+    from utils import recent_file
+    from utils.llm_client import messages_from_dict
+
+    monkeypatch.setattr(recent_file, "_PENDING", {})
+    key = recent_file.RECENT_SUMMARY_BOUNDARY_META_KEY
+    arrival = recent_file.RECENT_SYNC_ARRIVAL_META_KEY
+    old = row("human", "old", **{key: "old", arrival: True})
+    old["metadata"] = {key: "old", arrival: True}
+    target = row("ai", "settled")
+    target["metadata"] = {}
+    sync, path, _, _ = devices("mixed-metadata", [old, target])
+    pending = recent_file.RecentPending()
+    pending.disk_boundary_id = "new"
+    pending.disk_boundary_anchor = recent_file.legacy_boundary_anchor(1, "ai", "settled", {})
+    with recent_file.recent_file_access(path) as locked:
+        recent_file.set_recent_pending_unlocked(locked, pending)
+
+    sync.adapter.read("Role")
+    saved = json.loads(path.read_text())
+    assert [item["metadata"].get(key) for item in saved] == [None, "new"]
+    assert [message.metadata.get(key) for message in messages_from_dict(saved)] == [None, "new"]
+    assert saved[0]["metadata"][arrival] and saved[0]["data"]["metadata"][arrival]
+    assert not recent_file.get_recent_pending(path).replaces_boundary
+
+
+@pytest.mark.parametrize("keyed", [False, True], ids=["legacy", "identified"])
+def test_download_does_not_move_unconfirmed_boundary_to_an_identical_turn(devices, monkeypatch, keyed):
+    from memory.recent import _dialogue_anchor, _history_with_pending
+    from utils import recent_file
+    from utils.llm_client import HumanMessage, messages_from_dict
+
+    monkeypatch.setattr(recent_file, "_PENDING", {})
+    # The original row was replaced after settlement failed. An unrelated
+    # local turn with identical text will take its place on remote deletion.
+    sync, path, _, _ = devices("shifted", [row("human", "edited"), row("human", "same")])
+    pending = recent_file.RecentPending()
+    pending.disk_boundary_id = "lost"
+    original = HumanMessage("same", metadata={"recent_memory_id": "a" * 32} if keyed else {})
+    pending.disk_boundary_anchor = _dialogue_anchor(original, 0)
+    with recent_file.recent_file_access(path) as locked:
+        recent_file.set_recent_pending_unlocked(locked, pending)
+
+    local = sync.adapter.read("Role")
+    assert sync.adapter.apply("Role", local["entries"], local["fingerprint"])
+    assert recent_file.get_recent_pending(path).disk_boundary_anchor == pending.disk_boundary_anchor
+    assert sync.adapter.apply("Role", local["entries"][1:], local["fingerprint"])
+    remaining = recent_file.get_recent_pending(path)
+    history = _history_with_pending(messages_from_dict(json.loads(path.read_text())), remaining)
+    assert [message.content for message in history] == ["same"]
+    assert recent_file.RECENT_SUMMARY_BOUNDARY_META_KEY not in history[0].metadata
+    assert remaining.disk_boundary_id == "lost"
+    assert remaining.disk_boundary_anchor == (pending.disk_boundary_anchor if keyed else None)
+
+
 def test_recent_projection_reuses_the_sent_media_identity_without_reading_archives(devices):
     identity = "e" * 32
     sync, path, archive, digest = devices("media", [row("human", "sent image",

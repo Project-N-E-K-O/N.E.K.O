@@ -77,6 +77,7 @@ __all__ = [
     "read_keyed_payload",
     "strip_idempotency_metadata",
     "strip_summary_boundary_metadata",
+    "replace_stored_summary_boundary",
     "read_retired_keys",
     "read_retired_keys_unlocked",
     "retire_removed_keyed_entries",
@@ -1327,6 +1328,20 @@ def strip_summary_boundary_metadata(messages: Any) -> None:
     """Remove caller-supplied hot-swap boundary and sync markers before storing messages."""
     _strip_message_metadata(messages, RECENT_SUMMARY_BOUNDARY_META_KEY)
     _strip_message_metadata(messages, RECENT_SYNC_ARRIVAL_META_KEY)
+
+
+def replace_stored_summary_boundary(rows: list, target: int | None, boundary_id: str | None) -> None:
+    """Restamp stored rows without discarding trusted sync arrival markers."""
+    _strip_message_metadata(rows, RECENT_SUMMARY_BOUNDARY_META_KEY)
+    if target is not None and boundary_id:
+        row = rows[target]
+        # Legacy deserialization reads data.metadata even when sync sees a
+        # top-level metadata map. Both must describe the same settled turn.
+        data = row["data"] if "type" in row else row
+        if not isinstance(data.get("metadata"), dict):
+            data["metadata"] = {}
+        for meta in _message_metadata_maps(row):
+            meta[RECENT_SUMMARY_BOUNDARY_META_KEY] = boundary_id
 
 
 def _message_metadata_maps(message: Any) -> Iterator[dict]:

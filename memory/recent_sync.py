@@ -12,7 +12,7 @@ from utils.character_memory import list_character_recent_paths
 from utils.cloudsave_runtime import assert_cloudsave_writable
 from utils.llm_client import message_metadata, messages_from_dict, messages_to_dict
 from utils.recent_file import (
-    RECENT_SUMMARY_BOUNDARY_META_KEY, RECENT_SYNC_ARRIVAL_META_KEY,
+    RECENT_SYNC_ARRIVAL_META_KEY, replace_stored_summary_boundary,
     RecentFileDeletedError, get_recent_pending_unlocked, read_recent_text_unlocked, recent_file_access,
     read_recent_write_receipt_unlocked, set_recent_pending_unlocked, write_recent_payload_unlocked,
 )
@@ -41,10 +41,7 @@ def _payload(path):
         ]
         target = _pending_boundary_target(history, pending, path)
         if target is not None or not pending.disk_boundary_id:
-            for row in rows:
-                message_metadata(row).pop(RECENT_SUMMARY_BOUNDARY_META_KEY, None)
-            if target is not None:
-                _writable_metadata(rows[target])[RECENT_SUMMARY_BOUNDARY_META_KEY] = pending.disk_boundary_id
+            replace_stored_summary_boundary(rows, target, pending.disk_boundary_id)
     return rows + messages_to_dict(pending), pending
 
 
@@ -204,5 +201,10 @@ class RecentMemoryAdapter:
             # a base holding rows the file lacks would upload them as user deletions.
             if receipt is not None and not read_recent_write_receipt_unlocked(resolved, *receipt):
                 return False
-            set_recent_pending_unlocked(resolved, pending.after_flush(projected))
+            remaining = pending.after_flush(projected)
+            # An identical local turn can move into a lost legacy row's slot.
+            # Keep the unresolved intent, but never retry that position.
+            if (remaining.disk_boundary_anchor or "").startswith("row:"):
+                remaining.disk_boundary_anchor = None
+            set_recent_pending_unlocked(resolved, remaining)
             return True
