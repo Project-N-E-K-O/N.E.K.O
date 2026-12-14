@@ -9,7 +9,7 @@ import json
 import os
 import time
 from collections import deque
-from typing import Any, Literal, Optional
+from typing import Any, Callable, Literal, Optional
 
 import re as _re
 import httpx
@@ -743,6 +743,7 @@ class QQOpenPlatformConnection(QQOpenPlatformMediaMixin, ConnectionBase):
 
     async def disconnect(self) -> None:
         self._closing = True
+        self._notify_closing()
         # Unpin: the next connect() samples the toggle again, so switching environments
         # is "stop, then start" -- deterministic, never a mid-flight split.
         self._pinned_api_base = None
@@ -837,7 +838,7 @@ class QQOpenPlatformConnection(QQOpenPlatformMediaMixin, ConnectionBase):
     async def _receive_loop(self) -> None:
         while not self._closing:
             if not self._ws:
-                await asyncio.sleep(1)
+                await self._wait_connected_or_closing()
                 continue
             try:
                 raw = await self._ws.recv()
@@ -2284,12 +2285,75 @@ class QQOpenPlatformConnection(QQOpenPlatformMediaMixin, ConnectionBase):
         data = await self._api("GET", "/gateway/bot")
         return str(data.get("url") or f"{self._API_BASE}/websocket")
 
+    # ==========================================
+    # connection state waits (event-driven, no polling)
+    # ==========================================
+
+    _CLOSE_LISTENERS_ATTR = "_close_listeners"
+
+    def _add_close_listener(self, callback: Callable[[], Any]) -> Callable[[], None]:
+        """Register a callback fired by ``disconnect()``; returns an idempotent remover.
+
+        Created lazily because some callers build the object without ``__init__``.
+        """
+        listeners = getattr(self, self._CLOSE_LISTENERS_ATTR, None)
+        if listeners is None:
+            listeners = set()
+            setattr(self, self._CLOSE_LISTENERS_ATTR, listeners)
+        listeners.add(callback)
+
+        def _unsubscribe() -> None:
+            current = getattr(self, self._CLOSE_LISTENERS_ATTR, None)
+            if current is not None:
+                current.discard(callback)
+
+        return _unsubscribe
+
+    def _notify_closing(self) -> None:
+        """Fire the close listeners; a failing listener never affects the shutdown."""
+        listeners = getattr(self, self._CLOSE_LISTENERS_ATTR, None)
+        for callback in list(listeners or ()):
+            try:
+                callback()
+            except Exception:
+                pass
+
+    async def _wait_connected_or_closing(self) -> None:
+        """Sleep until a connection is (re)established or ``disconnect()`` starts."""
+        wake = asyncio.Event()
+        unsubscribers = []
+        try:
+            unsubscribers.append(self.add_connect_listener(wake.set))
+            unsubscribers.append(self._add_close_listener(wake.set))
+            if self._closing or self._ws is not None:
+                return
+            await wake.wait()
+        finally:
+            for unsubscribe in unsubscribers:
+                unsubscribe()
+
+    async def _wait_heartbeat_interval(self) -> None:
+        """Sleep one heartbeat interval, ending early when ``disconnect()`` starts."""
+        wake = asyncio.Event()
+        unsubscribe = self._add_close_listener(wake.set)
+        try:
+            if self._closing:
+                return
+            try:
+                await asyncio.wait_for(wake.wait(), timeout=self._heartbeat_interval)
+            except asyncio.TimeoutError:
+                pass
+        finally:
+            unsubscribe()
+
     async def _heartbeat_loop(self) -> None:
         while not self._closing:
             if not self._ws:
-                await asyncio.sleep(1)
+                await self._wait_connected_or_closing()
                 continue
-            await asyncio.sleep(self._heartbeat_interval)
+            await self._wait_heartbeat_interval()
+            if self._closing:
+                break
             if self._ws:
                 try:
                     await self._ws.send(json.dumps({"op": 1, "d": self._last_seq}))

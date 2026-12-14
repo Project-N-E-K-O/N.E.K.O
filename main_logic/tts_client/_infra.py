@@ -525,6 +525,11 @@ async def _non_bistream_tts_main_loop(
     _tasks: dict[int, asyncio.Task] = {}                # seq_id → synth task
     _sentence_enqueued_at: dict[int, float] = {}        # seq_id → enqueue monotonic time
     _slot_sentences: dict[int, tuple[str, str]] = {}    # seq_id → (speech_id, sentence)
+    # Wakes the drain loop when a slot is allocated for the sequence it is waiting on.
+    _slot_ready = asyncio.Event()
+    # Set while no slot is outstanding; ``_drain_remaining`` waits on it instead of polling.
+    _all_drained = asyncio.Event()
+    _all_drained.set()
     _sem = asyncio.Semaphore(max_concurrent)
     _drain_seq: int = 0                                 # Sequence number currently being drained
     _drain_task: asyncio.Task | None = None
@@ -548,6 +553,8 @@ async def _non_bistream_tts_main_loop(
         _slot_buffers[seq] = []
         _slot_done[seq] = asyncio.Event()
         _slot_new_data[seq] = asyncio.Event()
+        _all_drained.clear()
+        _slot_ready.set()
         return seq
 
     def _free_slot(seq: int) -> None:
@@ -557,6 +564,8 @@ async def _non_bistream_tts_main_loop(
         _tasks.pop(seq, None)
         _sentence_enqueued_at.pop(seq, None)
         _slot_sentences.pop(seq, None)
+        if not _slot_buffers:
+            _all_drained.set()
 
     def _slot_put(seq: int, gen_id: int, item) -> None:
         """Write one chunk into the given slot's buffer (called back by the proxy)."""
@@ -625,16 +634,27 @@ async def _non_bistream_tts_main_loop(
 
     async def _drain_loop(gen_id: int) -> None:
         """Forward audio from slot buffers to the real response_queue in seq_id order."""
+        try:
+            await _drain_slots(gen_id)
+        finally:
+            # A drain that ends (normally, cancelled or crashed) must not leave
+            # ``_drain_remaining`` waiting for a delivery that can no longer happen.
+            if gen_id == _generation_id:
+                _all_drained.set()
+
+    async def _drain_slots(gen_id: int) -> None:
         nonlocal _drain_seq
         while gen_id == _generation_id:
+            # Clear before looking, so an allocation made after the look re-arms the wait.
+            _slot_ready.clear()
             seq = _drain_seq
             buf = _slot_buffers.get(seq)
             done_evt = _slot_done.get(seq)
             new_data_evt = _slot_new_data.get(seq)
 
             if buf is None or done_evt is None or new_data_evt is None:
-                # Slot for the current sequence has not been allocated yet; yield control
-                await asyncio.sleep(0.01)
+                # Slot for the current sequence has not been allocated yet; sleep until one is
+                await _slot_ready.wait()
                 continue
 
             cursor = 0
@@ -673,14 +693,12 @@ async def _non_bistream_tts_main_loop(
                     _drain_seq = seq + 1
                     break
 
-                # Wait for new data or completion signal
+                # Wait for new data or completion signal. Every producer sets this event
+                # (chunk written, synthesis finished or cancelled), so no timeout is needed.
                 new_data_evt.clear()
                 if cursor < len(buf) or done_evt.is_set():
                     continue
-                try:
-                    await asyncio.wait_for(new_data_evt.wait(), timeout=0.1)
-                except asyncio.TimeoutError:
-                    pass
+                await new_data_evt.wait()
 
     def _ensure_drain() -> None:
         nonlocal _drain_task
@@ -706,10 +724,13 @@ async def _non_bistream_tts_main_loop(
         tasks = list(_tasks.values())
         if tasks:
             await asyncio.gather(*tasks, return_exceptions=True)
-        for _ in range(200):  # Wait at most 2 seconds
-            if not _slot_buffers:
-                return True
-            await asyncio.sleep(0.01)
+        if not _slot_buffers:
+            return True
+        # Wait for the drain to free the last slot, up to the same 2 second ceiling.
+        try:
+            await asyncio.wait_for(_all_drained.wait(), timeout=2.0)
+        except asyncio.TimeoutError:
+            pass
         return not _slot_buffers
 
     async def _cancel_all() -> None:
@@ -738,6 +759,7 @@ async def _non_bistream_tts_main_loop(
         _slot_buffers.clear()
         _slot_done.clear()
         _slot_new_data.clear()
+        _all_drained.set()
         _tasks.clear()
         _sentence_enqueued_at.clear()
         _slot_sentences.clear()
