@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import asyncio
-import functools
 import inspect
 import json
 import re
@@ -4052,6 +4051,7 @@ async def test_idle_history_tasks_use_durable_character_locale(
             *,
             detailed,
             on_compress_done,
+            defer_summary=False,
         ):
             observed.append((
                 "compress",
@@ -4059,6 +4059,8 @@ async def test_idle_history_tasks_use_durable_character_locale(
                 name,
                 detailed,
                 on_compress_done,
+                defer_summary,
+                runtime._get_settle_lock(name).locked(),
                 get_global_language_full(),
             ))
 
@@ -4067,29 +4069,30 @@ async def test_idle_history_tasks_use_durable_character_locale(
 
     locale_path = tmp_path / "prompt_locale.json"
     monkeypatch.setattr(locale_state, "_locale_path", lambda _name: str(locale_path))
+    monkeypatch.setattr(locale_state, "_locale_cache", {})
+    monkeypatch.setattr(runtime, "_settle_locks", {})
     monkeypatch.setattr(runtime, "recent_history_manager", RecentHistoryManager())
     monkeypatch.setattr(review, "maybe_spawn_review", maybe_spawn_review)
-    locale_state._locale_cache.clear()
     locale_state.record_character_prompt_locale("Neko", "zh-TW")
     locale_state._locale_cache.clear()
 
     await evidence_loops._compress_recent_history("Neko")
     await evidence_loops._spawn_review_with_character_language("Neko")
 
-    assert len(observed) == 2
-    compress_tag, compress_messages, compress_name, compress_detailed, compress_cb, compress_lang = observed[0]
-    assert (compress_tag, compress_messages, compress_name, compress_detailed, compress_lang) == (
-        "compress",
-        [],
-        "Neko",
-        True,
-        "zh-TW",
-    )
-    assert isinstance(compress_cb, functools.partial)
-    assert compress_cb.func is review._on_compress_done
-    assert compress_cb.args == ()
-    assert compress_cb.keywords == {"deferred": True}
-    assert observed[1] == ("review", "Neko", "zh-TW")
+    assert observed == [
+        (
+            "compress",
+            [],
+            "Neko",
+            True,
+            review._on_compress_done,
+            True,
+            True,
+            "zh-TW",
+        ),
+        ("review", "Neko", "zh-TW"),
+    ]
+    assert not runtime._get_settle_lock("Neko").locked()
 
 
 @pytest.mark.asyncio

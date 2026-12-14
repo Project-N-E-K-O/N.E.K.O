@@ -18,7 +18,7 @@
 
 冷启动一侧（`main_logic/core/lifecycle.py`）：
 
-1. `_flush_memory_writes` 往同步队列放一个 `memory flush` 屏障，等连接器把已排队的写入发出去，最多 `_MEMORY_FLUSH_WAIT_S`（因为结算端点已不再等摘要 LLM，排队写入只受本地落盘/索引耗时约束）。尽力而为：超时只意味着开场上下文可能缺最近几轮，这几轮之后照常入库。
+1. `_wait_queued_memory_writes` 往同步队列放一个 `memory flush` 屏障，等连接器把已排队的写入发出去，最多 `_MEMORY_FLUSH_WAIT_S`（因为结算端点已不再等摘要 LLM，排队写入只受本地落盘/索引耗时约束）。尽力而为：超时只意味着开场上下文可能缺最近几轮，这几轮之后照常入库。
 2. `GET /new_dialog/{角色}`（不带 `wait_summary=true`）。前台调用的超时很短（5s），直接读盘返回，不等后台摘要 worker；超时或失败就是开会话失败并报错，**不降级**。
 
 记忆服务一侧（`app/memory_server/routes.py`、`review.py`、`memory/recent.py`）：

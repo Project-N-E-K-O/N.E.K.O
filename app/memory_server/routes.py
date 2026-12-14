@@ -34,7 +34,6 @@ import os
 import re
 import time
 from datetime import datetime, timedelta
-from functools import partial
 from typing import Annotated, Literal, NamedTuple
 from uuid import uuid4
 from fastapi import Depends, HTTPException, Query, Request
@@ -1074,7 +1073,7 @@ async def _repair_summary(name: str, payload: dict) -> None:
         else:
             with language_context(payload["language"]):
                 await review._on_compress_done(
-                    name, snapshot, False, payload["detailed"], generation, deferred=True,
+                    name, snapshot, False, payload["detailed"], generation,
                 )
 
 
@@ -1641,7 +1640,7 @@ from .theater_visit_routes import (  # noqa: F401, E402
 async def _write_settlement_history(request, lanlan_name, messages, *, detailed=False):
     await runtime.recent_history_manager.update_history(
         messages, lanlan_name, detailed=detailed,
-        on_compress_done=partial(review._on_compress_done, deferred=True),
+        on_compress_done=review._on_compress_done,
         defer_summary=True, boundary_id=request.boundary_id,
         recent_context=request.recent_context,
     )
@@ -2600,7 +2599,7 @@ async def _resume_pending_hot_summary(name: str, pending: _PendingHotSummary) ->
                 await runtime.recent_history_manager.update_history(
                     [], name, detailed=pending.detailed, defer_summary=True,
                     resume_boundary_id=boundary_id,
-                    on_compress_done=partial(review._on_compress_done, deferred=True),
+                    on_compress_done=review._on_compress_done,
                 )
         except (RecentSummaryBoundaryLostError, RecentFileDeletedError):
             return retire_boundary()
@@ -3034,9 +3033,10 @@ async def _new_dialog(
     # no cacheable opportunities and pollute per_char distribution.
     _new_dialog_qps_counter[lanlan_name] = _new_dialog_qps_counter.get(lanlan_name, 0) + 1
 
-    # Retain settle_lock: wait for /renew /settle first summary, ensuring consistent reads.
+    # Retain settle_lock: serialize against in-flight settlement writes/indices
+    # and background memo merges, ensuring consistent reads.
     # Review does not hold this lock; persistence atomically replaces whole references plus fingerprint patch,
-    # without racing these reads. Phase C makes review a background task concurrent with /process;
+    # without racing these reads. Phase C makes review a background task concurrent with settlement;
     # /new_dialog no longer cancels running reviews (old cancellation was Phase A
     # residue, making reviews almost never finish in active sessions).
     async with AsyncExitStack() as stack:

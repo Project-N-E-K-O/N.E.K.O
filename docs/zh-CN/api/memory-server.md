@@ -278,7 +278,7 @@
 
 ## 主要调用方
 
-- `main_logic/cross_server.py` 驱动 `/cache`、`/process`、`/renew` 和 `/settle`。
+- `main_logic/cross_server.py` 驱动 `/cache` 和 `/settle`（`/process` 与 `/renew` 仅保留为向后兼容的结算别名）。
 - 聊天生命周期和内置渠道读取 `/new_dialog`；模型工具处理器调用 `/query_memory`。
 - 主动聊天读取 `/followup_topics`，并通过 `/record_surfaced` 记录实际使用的反思。
 - 角色管理使用 `/reload` 和 `/release_character`；公开记忆浏览器手动编辑近期历史后使用 `/cancel_correction`。

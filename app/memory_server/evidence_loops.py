@@ -119,14 +119,16 @@ async def _auto_promote_character(name: str, powerful: bool):
 
 
 async def _compress_recent_history(name: str):
-    return await run_with_character_prompt_locale(
-        name,
-        runtime.recent_history_manager.update_history,
-        [],
-        name,
-        detailed=True,
-        on_compress_done=functools.partial(review._on_compress_done, deferred=True),
-    )
+    async with runtime._get_settle_lock(name):
+        return await run_with_character_prompt_locale(
+            name,
+            runtime.recent_history_manager.update_history,
+            [],
+            name,
+            detailed=True,
+            on_compress_done=review._on_compress_done,
+            defer_summary=True,
+        )
 
 
 # idle_maintenance_state.json key: when the idle loop last looked at this

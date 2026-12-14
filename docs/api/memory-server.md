@@ -279,7 +279,7 @@ These are implementation defaults, not API guarantees. Operators configure the u
 
 ## Main callers
 
-- `main_logic/cross_server.py` drives `/cache`, `/process`, `/renew`, and `/settle`.
+- `main_logic/cross_server.py` drives `/cache` and `/settle` (`/process` and `/renew` remain available as backward-compatible settlement aliases).
 - Chat lifecycle and bundled channels fetch `/new_dialog`; the model tool handler calls `/query_memory`.
 - Proactive chat reads `/followup_topics` and records used reflections through `/record_surfaced`.
 - Character administration uses `/reload` and `/release_character`; the public memory browser uses `/cancel_correction` after manual recent-history edits.

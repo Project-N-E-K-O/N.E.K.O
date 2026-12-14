@@ -279,7 +279,7 @@ reflection の合成を要求し、適用される自動昇格経路をスケジ
 
 ## 主な呼び出し側
 
-- `main_logic/cross_server.py` が `/cache`、`/process`、`/renew`、`/settle` を駆動します。
+- `main_logic/cross_server.py` が `/cache` と `/settle` を駆動します（`/process` と `/renew` は後方互換の settlement エイリアスとして残しています）。
 - チャットライフサイクルと同梱チャネルが `/new_dialog` を取得し、モデルのツールハンドラーが `/query_memory` を呼びます。
 - プロアクティブチャットは `/followup_topics` を読み、実際に使用した reflections を `/record_surfaced` で記録します。
 - キャラクター管理は `/reload` と `/release_character` を使用し、公開メモリブラウザーは最近の履歴を手動編集した後に `/cancel_correction` を使用します。

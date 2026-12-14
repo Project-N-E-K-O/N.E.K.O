@@ -3041,7 +3041,7 @@ def test_enforce_hard_cap_tokenizes_outside_the_lock(tmp_path, monkeypatch):
     assert len(_read_disk(path)) < len(history), "裁剪结果必须落盘"
 
 
-def test_compression_splice_repeated_anchor_keeps_uncompressed_tail(tmp_path):
+def test_compression_merge_repeated_anchor_keeps_uncompressed_tail(tmp_path):
     """A repeated K-message anchor must not redirect CS-2 into appended data."""
     mgr, name, path = _make_manager(tmp_path)
     snapshot = [HumanMessage(content="same") for _ in range(3)]
@@ -3049,7 +3049,7 @@ def test_compression_splice_repeated_anchor_keeps_uncompressed_tail(tmp_path):
     appended = [HumanMessage(content="same") for _ in range(3)]
     _write_disk(path, snapshot + uncompressed_tail + appended)
 
-    status = mgr._splice_compressed_locked(
+    status, _, _ = mgr._merge_backup_memo_locked(
         path, name, snapshot, SystemMessage(content="memo"),
     )
 

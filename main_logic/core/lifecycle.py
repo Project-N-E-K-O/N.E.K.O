@@ -1757,19 +1757,14 @@ class LifecycleMixin:
             and payload.get("boundary_id") == boundary_id
         )
 
-    async def _flush_memory_writes(self, client, lanlan_name, port) -> None:
-        """Let this character's queued memory writes reach the memory server before /new_dialog.
+    async def _wait_queued_memory_writes(self, lanlan_name) -> bool:
+        """Wait briefly for the connector to drain its queued memory writes.
 
         Settlement endpoints always defer summary LLM calls to the background
         worker, so queued writes only wait on fast local disk/DB operations.
-        Wait, bounded, for the connector to send everything queued so far. Best
-        effort: on a timeout /new_dialog may only miss those latest turns, which
-        still land later.
+        Best effort: on a timeout /new_dialog may only miss those latest turns,
+        which still land later.
         """
-        await self._wait_queued_memory_writes(lanlan_name)
-
-    async def _wait_queued_memory_writes(self, lanlan_name) -> bool:
-        """Wait briefly for the connector to drain its queued memory writes."""
         queue = getattr(self, "sync_message_queue", None)
         if queue is None:
             return False
@@ -1789,7 +1784,7 @@ class LifecycleMixin:
         deliberately avoiding the GIL contention window during TTS worker startup."""
         from utils.internal_http_client import get_internal_http_client
         _mem_client = get_internal_http_client()
-        await self._flush_memory_writes(_mem_client, lanlan_name, port)
+        await self._wait_queued_memory_writes(lanlan_name)
         try:
             resp = await _mem_client.get(
                 f"http://127.0.0.1:{port}/new_dialog/{lanlan_name}",
@@ -3174,8 +3169,9 @@ class LifecycleMixin:
 
         if not await drop_preparation():
             return False
-        # A single flush can time out before the renewal does. Retry without
-        # preempting the running summary, even when the lane refuses immediately.
+        # A single flush can time out before the renewal does. Retry boundedly
+        # without disturbing the running background summary, even when the lane
+        # refuses immediately.
         queue = getattr(self, "sync_message_queue", None)
         retry_delay = 0.2
         try:

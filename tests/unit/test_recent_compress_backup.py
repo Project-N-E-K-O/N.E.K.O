@@ -1609,17 +1609,21 @@ async def test_on_compress_done_failure_spawns_backup():
 
 @pytest.mark.unit
 @pytest.mark.asyncio
-async def test_on_compress_done_success_cancels_backup():
+async def test_on_compress_done_ignores_legacy_ok_and_has_no_deferred_flag():
+    import inspect
     from app import memory_server
+
+    assert "deferred" not in inspect.signature(memory_server._on_compress_done).parameters
     name = "测试角色C"
     task = MagicMock()
     task.done.return_value = False
     memory_server.compress_backup_tasks[name] = task
 
     with patch.object(memory_server.gates, "_persist_maint_state_locked", MagicMock()):
-        await memory_server._on_compress_done(name, [], ok=True, detailed=False)
+        await memory_server._on_compress_done(name, _history(6), ok=True, detailed=False)
 
-    task.cancel.assert_called_once()  # Main-path success cancels running background work.
+    task.cancel.assert_not_called()
+    assert memory_server.compress_backup_tasks[name] is task
     memory_server.compress_backup_tasks.pop(name, None)
     memory_server.gates._maint_state.pop(name, None)
 
@@ -1633,6 +1637,7 @@ async def test_on_compress_done_in_flight_guard():
 
     existing = MagicMock()
     existing.done.return_value = False
+    existing.cancelling.return_value = 0
     memory_server.compress_backup_tasks[name] = existing
 
     fake_mgr = MagicMock()
@@ -1801,17 +1806,16 @@ def deferred_history(tmp_path, monkeypatch):
     monkeypatch.setattr(long_term_sync, "queue_capture", MagicMock())
     settle = partial(
         manager.update_history, lanlan_name=name, defer_summary=True,
-        on_compress_done=partial(review._on_compress_done, deferred=True),
+        on_compress_done=review._on_compress_done,
     )
     return name, manager, settle
 
 
 @pytest.mark.unit
 @pytest.mark.asyncio
-@pytest.mark.parametrize("backup", [False, True], ids=["foreground", "backup"])
 @pytest.mark.parametrize("target", ["retained", "unconfirmed", "summarized"])
 async def test_compression_resolves_pending_boundary_before_moving_tail(
-    tmp_path, monkeypatch, deferred_history, backup, target,
+    tmp_path, monkeypatch, deferred_history, target,
 ):
     from memory.recent import RecentHistoryPendingError
     from utils import recent_file
@@ -1837,10 +1841,7 @@ async def test_compression_resolves_pending_boundary_before_moving_tail(
 
     def merge():
         snapshot = history[:4] if target == "summarized" else history[:2]
-        args = (path, name, snapshot, SystemMessage("memo"))
-        if backup:
-            return manager._merge_backup_memo_locked(*args)[0]
-        return manager._splice_compressed_locked(*args)
+        return manager._merge_backup_memo_locked(path, name, snapshot, SystemMessage("memo"))[0]
 
     before = path.read_bytes()
     with patch.object(recent_file, "write_recent_payload_unlocked", side_effect=OSError("busy")):
@@ -1872,14 +1873,12 @@ async def test_compression_resolves_pending_boundary_before_moving_tail(
 
 @pytest.mark.unit
 @pytest.mark.asyncio
-@pytest.mark.parametrize("work", ["queued", "active", "covered", "moot"])
-async def test_foreground_splice_preserves_uncovered_settlement(
-    tmp_path, monkeypatch, deferred_history, work,
+async def test_background_merge_preserves_capsule_and_uncovered_follow_up_settlement(
+    tmp_path, monkeypatch, deferred_history,
 ):
-    from app.memory_server import review, runtime
-    from memory.recent import CompressionSnapshot
+    from app.memory_server import review
     from utils.language_utils import get_global_language_full, language_context
-    from utils.recent_file import RECENT_SUMMARY_BOUNDARY_META_KEY, capture_recent_generation
+    from utils.recent_file import RECENT_SUMMARY_BOUNDARY_META_KEY
 
     name, manager, settle = deferred_history
     monkeypatch.delenv("NEKO_LANGUAGE", raising=False)
@@ -1892,9 +1891,7 @@ async def test_foreground_splice_preserves_uncovered_settlement(
         if len(calls) == 1:
             backup_started.set()
             await finish_backup.wait()
-            if work == "active":
-                # The obsolete request and its replacement have the same tail fingerprint.
-                return None
+            return SystemMessage("primary"), "primary"
         return SystemMessage("follow-up"), "follow-up"
 
     manager.compress_history = compress
@@ -1905,36 +1902,16 @@ async def test_foreground_splice_preserves_uncovered_settlement(
     initial = _history(6)
     initial.insert(1, capsule)
     await manager.update_history(initial, name, compress=False)
-    generation = capture_recent_generation(tmp_path / "recent.json")
     worker = None
     try:
-        if work == "moot":
-            assert await manager.merge_backup_memo(
-                name, initial[:5], SystemMessage("winner"), preserved_messages=[capsule],
-            ) == "merged"
-        if work in {"queued", "covered"}:
+        with language_context("en"):
             await settle([])
-            await asyncio.wait_for(backup_started.wait(), 2)
-        with language_context("zh-TW"):
-            await settle([] if work == "covered" else _history(10)[6:], detailed=True, boundary_id="last")
         worker = review.compress_backup_tasks[name]
         await asyncio.wait_for(backup_started.wait(), 2)
+        with language_context("zh-TW"):
+            await settle(_history(10)[6:], detailed=True, boundary_id="last")
+        assert review.compress_backup_tasks.get(name) is worker
         await manager.update_history([HumanMessage("live")], name, compress=False)
-        async with runtime._get_settle_lock(name):
-            primary_snapshot = CompressionSnapshot(initial[:5])
-            primary_memo = SystemMessage("primary")
-            splice_status = manager._splice_compressed_locked(
-                tmp_path / "recent.json", name, primary_snapshot, primary_memo, generation, [capsule],
-            )
-            if splice_status == "merged":
-                primary_snapshot.merged_prefix = [primary_memo, capsule]
-            await review._on_compress_done(
-                name, primary_snapshot, splice_status != "failed", False, generation,
-            )
-        if work == "covered":
-            assert worker.cancelling()
-        else:
-            assert review.compress_backup_tasks.get(name) is worker and not worker.cancelling()
         finish_backup.set()
         await asyncio.wait_for(review.wait_for_background_summary(name), 2)
         assert worker.done()
@@ -1943,14 +1920,10 @@ async def test_foreground_splice_preserves_uncovered_settlement(
         await _cleanup_task(worker or review.compress_backup_tasks.get(name))
 
     history = messages_from_dict(json.loads((tmp_path / "recent.json").read_text(encoding="utf-8")))
-    if work == "covered":
-        assert len(calls) == 1
-        assert [m.content for m in history] == ["primary", "episode", "u4", "a5", "live"]
-    else:
-        assert len(calls) == (1 if work == "moot" else 2)
-        memo = "winner" if work == "moot" else "primary"
-        assert calls[-1] == ([memo, "u4", "a5", "u6", "a7"], True, "zh-TW")
-        assert [m.content for m in history] == ["follow-up", "episode", "u8", "a9", "live"]
+    assert len(calls) == 2
+    assert calls[0] == (["u0", "a1", "u2", "a3"], False, "en")
+    assert calls[1] == (["primary", "u4", "a5", "u6", "a7"], True, "zh-TW")
+    assert [m.content for m in history] == ["follow-up", "episode", "u8", "a9", "live"]
     assert history[-2].metadata[RECENT_SUMMARY_BOUNDARY_META_KEY] == "last"
 
 
@@ -2005,7 +1978,7 @@ async def test_dead_letter_trim_rechecks_backoff_and_disk_prefix(
 
                 def replace_before_commit(*args):
                     manager._commit_hard_cap_locked = commit
-                    manager._splice_compressed_locked(path, name, _history(2), SystemMessage("new"), generation)
+                    manager._merge_backup_memo_locked(path, name, _history(2), SystemMessage("new"), generation)
                     return commit(*args)
 
                 manager._commit_hard_cap_locked = replace_before_commit
@@ -2641,7 +2614,7 @@ async def test_same_settlement_prefix_refreshes_only_queued_options(deferred_his
             await settle([], detailed=True)
         if queued:
             with language_context("en"):
-                await review._on_compress_done(*delayed.await_args.args, deferred=True)
+                await review._on_compress_done(*delayed.await_args.args)
         assert review.compress_backup_tasks[name] is worker
         release.set()
         await asyncio.wait_for(worker, 2)
@@ -2789,7 +2762,7 @@ async def test_fenced_merge_preserves_untried_summary_options(deferred_history, 
                 result = await read(*args, **kwargs)
                 if kwargs.get("include_admission"):
                     with language_context("ja"):
-                        await review._on_compress_done(name, _history(4), False, True, result[1], deferred=True)
+                        await review._on_compress_done(name, _history(4), False, True, result[1])
                 return result
 
             manager.aget_recent_history = refresh_options

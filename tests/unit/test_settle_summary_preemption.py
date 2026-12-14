@@ -163,7 +163,7 @@ async def test_unified_settlement_endpoints_defer_summary_under_settle_lock_and_
             lanlan_name,
             detailed,
             defer_summary,
-            getattr(on_compress_done, "keywords", {}),
+            on_compress_done,
             runtime._get_settle_lock(lanlan_name).locked(),
         ))
 
@@ -187,7 +187,7 @@ async def test_unified_settlement_endpoints_defer_summary_under_settle_lock_and_
         reply = await getattr(memory_server, endpoint)(request, "测试角色")
 
     assert reply == {"status": expected_status}
-    assert seen == [(["hello"], "测试角色", expected_detailed, True, {"deferred": True}, True)]
+    assert seen == [(["hello"], "测试角色", expected_detailed, True, memory_server.review._on_compress_done, True)]
     assert index_locks == [True]
     assert not runtime._get_settle_lock("测试角色").locked()
     warmup.notify_first_process.assert_called_once_with()
@@ -259,8 +259,8 @@ async def test_settle_with_non_empty_payload_writes_recent_timeindex_and_signals
     manager.compress_threshold = 4
     compress_calls = []
 
-    async def capture_compress(character, snapshot, ok, is_detailed, _generation, *, deferred=False):
-        compress_calls.append((character, len(snapshot), ok, is_detailed, deferred))
+    async def capture_compress(character, snapshot, ok, is_detailed, _generation):
+        compress_calls.append((character, len(snapshot), ok, is_detailed))
 
     monkeypatch.setattr(memory_server.review, "_on_compress_done", capture_compress)
     request = memory_server.HistoryRequest(
@@ -276,7 +276,7 @@ async def test_settle_with_non_empty_payload_writes_recent_timeindex_and_signals
         runtime.time_manager.astore_conversation_strict.assert_awaited_once()
         assert runtime.time_manager.astore_conversation_strict.await_args.args[1][0].content == "unsynced tail"
         memory_server.post_turn._spawn_outbox_post_turn_signals.assert_awaited_once()
-        assert compress_calls == [(name, 3, False, detailed, True)]
+        assert compress_calls == [(name, 3, False, detailed)]
 
 
 @pytest.mark.asyncio
@@ -424,8 +424,6 @@ async def test_background_settlement_releases_next_cache_write(tmp_path, runtime
 @pytest.mark.asyncio
 @pytest.mark.parametrize("mode", ["extended", "synced", "failed", "duplicate", "cancel"])
 async def test_overlapping_deferred_summaries_share_one_worker(tmp_path, runtime, monkeypatch, mode):
-    from functools import partial
-
     from app.memory_server import gates, long_term_sync, review
     from utils.language_utils import get_global_language_full, language_context
     from utils.recent_file import RECENT_SUMMARY_BOUNDARY_META_KEY
@@ -456,7 +454,7 @@ async def test_overlapping_deferred_summaries_share_one_worker(tmp_path, runtime
         await manager.update_history(
             [HumanMessage(turn)] if turn else [], name, detailed=detailed,
             defer_summary=True, boundary_id=turn or "duplicate",
-            on_compress_done=partial(review._on_compress_done, deferred=True),
+            on_compress_done=review._on_compress_done,
         )
 
     manager.compress_history = compress
@@ -1465,8 +1463,8 @@ async def test_hot_dialog_repairs_the_accepted_boundary_once(tmp_path, runtime, 
     monkeypatch.setattr(routes, "_new_dialog", read)
     calls = []
 
-    async def register(character, snapshot, ok, detailed, generation, *, deferred):
-        calls.append(([m.content for m in snapshot], get_global_language_full(), detailed, deferred))
+    async def register(character, snapshot, ok, detailed, generation):
+        calls.append(([m.content for m in snapshot], get_global_language_full(), detailed))
 
         async def finish():
             async with runtime._get_settle_lock(character):
@@ -1496,7 +1494,7 @@ async def test_hot_dialog_repairs_the_accepted_boundary_once(tmp_path, runtime, 
         assert await asyncio.wait_for(readers, 2) == ["ready", "ready"]
         assert review.compress_backup_tasks[name].result() is None
         assert await routes.new_dialog(name, wait_summary=True, until="retry") == "ready"
-        assert calls == [(["old user 0", "old ai 1", "old user 2"], "ja", True, True)]
+        assert calls == [(["old user 0", "old ai 1", "old user 2"], "ja", True)]
         saved = _read_recent(manager, name)
         assert [m.content for m in saved[5:]] == ["settled"] + (["later"] if later_cache else [])
         key = recent_file.RECENT_SUMMARY_BOUNDARY_META_KEY
@@ -1940,6 +1938,8 @@ async def test_cold_start_new_dialog_is_not_blocked_by_background_summary_and_pr
     from app import memory_server
     from app.memory_server import long_term_sync, review, routes
     from main_logic.core import _shared as core_shared
+    from main_logic.core.lifecycle import LifecycleMixin
+    from memory.recent import CompressionSnapshot
 
     for removed_attr in (
         "_summary_preemption",
@@ -1954,7 +1954,10 @@ async def test_cold_start_new_dialog_is_not_blocked_by_background_summary_and_pr
     assert not hasattr(routes, "PREEMPT_SUMMARY_WINDOW_S")
     assert not hasattr(routes, "preempt_summary")
     assert not hasattr(CompressedRecentHistoryManager, "_compress_unless_preempted")
+    assert not hasattr(CompressedRecentHistoryManager, "_splice_compressed_locked")
+    assert not hasattr(CompressionSnapshot, "merged_prefix")
     assert not hasattr(core_shared, "_PREEMPT_SUMMARY_TIMEOUT_S")
+    assert not hasattr(LifecycleMixin, "_flush_memory_writes")
 
     name = "Neko"
     manager = _make_manager(tmp_path, name)
@@ -2022,10 +2025,8 @@ async def test_cold_start_new_dialog_is_not_blocked_by_background_summary_and_pr
 async def test_idle_maint_compress_recent_history_queues_extended_prefix_on_inflight_worker(
     tmp_path, runtime, monkeypatch,
 ):
-    """IdleMaint _compress_recent_history passes deferred=True so an extended prefix
-    is queued onto an in-flight background worker rather than silently dropped."""
-    import functools
-
+    """IdleMaint _compress_recent_history queues an extended prefix onto an
+    in-flight background worker rather than silently dropping it."""
     from app.memory_server import evidence_loops, gates, locale_state, long_term_sync, review
 
     name = "Neko"
@@ -2064,7 +2065,7 @@ async def test_idle_maint_compress_recent_history_queues_extended_prefix_on_infl
         # Start an in-flight non-detailed background compression on the initial 5-message history.
         await manager.update_history(
             [], name, detailed=False,
-            on_compress_done=functools.partial(review._on_compress_done, deferred=True),
+            on_compress_done=review._on_compress_done,
         )
         await asyncio.wait_for(first_started.wait(), 1)
         backup = review.compress_backup_tasks[name]
@@ -2097,3 +2098,74 @@ async def test_idle_maint_compress_recent_history_queues_extended_prefix_on_infl
         if backup is not None and not backup.done():
             backup.cancel()
             await asyncio.gather(backup, return_exceptions=True)
+
+
+@pytest.mark.asyncio
+async def test_idle_maint_compress_recent_history_holds_settle_lock_and_propagates_dead_letter_trim_error(
+    tmp_path, runtime, monkeypatch,
+):
+    """IdleMaint _compress_recent_history holds settle_lock and propagates dead-letter
+    hard-cap trim errors instead of swallowing them as success."""
+    from app.memory_server import evidence_loops, gates, locale_state, review
+    from config import MEMORY_LIVENESS_MAX_ATTEMPTS
+    from memory.recent import RecentSummaryPendingError, build_review_fingerprint
+    from utils.recent_file import capture_recent_generation
+
+    name = "Neko"
+    manager = _make_manager(tmp_path, name)
+    manager.compress_threshold = 4
+    snapshot = _read_recent(manager, name)[:2]
+    generation = capture_recent_generation(tmp_path / "recent.json")
+
+    seen_lock_held = []
+    real_enforce = AsyncMock(return_value="failed")
+
+    async def fail_trim(*args, **kwargs):
+        seen_lock_held.append(runtime._get_settle_lock(name).locked())
+        return await real_enforce(*args, **kwargs)
+
+    manager.enforce_hard_cap = fail_trim
+    monkeypatch.setattr(runtime, "recent_history_manager", manager)
+    monkeypatch.setattr(review, "compress_backup_tasks", {})
+    monkeypatch.setattr(review, "compress_backup_task_generations", {})
+    monkeypatch.setattr(review, "_queued_summaries", {})
+    monkeypatch.setattr(review, "_pending_backup_trims", {})
+    monkeypatch.setattr(gates, "_maint_state", {
+        name: {
+            "compress_backup_fail_attempts": MEMORY_LIVENESS_MAX_ATTEMPTS,
+            "compress_backup_fail_fp": build_review_fingerprint(snapshot),
+            "compress_backup_generation": list(generation),
+        },
+    })
+    monkeypatch.setattr(gates, "_persist_maint_state_locked", MagicMock())
+    locale_path = tmp_path / "prompt_locale.json"
+    monkeypatch.setattr(locale_state, "_locale_path", lambda _name: str(locale_path))
+    monkeypatch.setattr(locale_state, "_locale_cache", {})
+    locale_state.record_character_prompt_locale(name, "zh-CN")
+    locale_state._locale_cache.clear()
+
+    with pytest.raises(RecentSummaryPendingError):
+        await asyncio.wait_for(evidence_loops._compress_recent_history(name), 2)
+
+    assert seen_lock_held == [True]
+    assert not runtime._get_settle_lock(name).locked()
+
+
+@pytest.mark.asyncio
+async def test_update_history_warns_when_compress_threshold_exceeded_without_callback(
+    tmp_path, monkeypatch,
+):
+    """Over-threshold update_history(compress=True) without on_compress_done logs a
+    warning without leaking user dialogue text."""
+    from memory import recent as recent_mod
+
+    mgr = _make_manager(tmp_path)
+    warnings = []
+    monkeypatch.setattr(recent_mod.logger, "warning", lambda msg, *a, **kw: warnings.append(str(msg)))
+
+    secret_text = "PRIVATE_USER_DIALOGUE_DO_NOT_LOG"
+    await mgr.update_history([HumanMessage(content=secret_text)], "Neko", compress=True)
+
+    assert len(warnings) == 1
+    assert "on_compress_done" in warnings[0]
+    assert secret_text not in warnings[0]

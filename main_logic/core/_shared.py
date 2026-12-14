@@ -49,7 +49,7 @@ _PASSIVE_MEDIA_SESSION_UPDATE_ACK_TIMEOUT_S = 5.0
 # and a timeout only discards the pending session until the next turn retries.
 _HOT_SWAP_NEW_DIALOG_TIMEOUT_S = 60.0
 # Before a foreground /new_dialog: how long to wait for the connector to send the memory writes
-# queued so far (best effort, see _flush_memory_writes).
+# queued so far (best effort, see _wait_queued_memory_writes).
 _MEMORY_FLUSH_WAIT_S = 1.5
 _TEXT_SESSION_INPUT_TYPES = frozenset({"text", "avatar_drop_image", "user_image"})
 _IMAGE_INPUT_TYPES = frozenset({"screen", "camera", "avatar_drop_image", "user_image"})
