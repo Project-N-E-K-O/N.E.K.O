@@ -6,6 +6,7 @@ import ast
 import asyncio
 import gc
 import threading
+import time
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -540,27 +541,70 @@ def test_no_bare_except_clauses_remain_in_fixed_files(rel_path):
     assert bare_lines == [], f"Bare except found in {rel_path} at lines {bare_lines}"
 
 
-def test_master_emotion_tracker_registry_thread_safety_and_fork_lock_reset():
+def test_master_emotion_tracker_registry_thread_safety_and_fork_lock_reset(monkeypatch):
     from main_logic.activity import master_emotion
+
+    # Deterministic lock-usage check: both registration and lookup must acquire
+    # _TRACKERS_BY_LANLAN_LOCK, and dropping the last reference must evict the
+    # tracker immediately without relying on full-heap gc.collect().
+    real_lock = master_emotion._TRACKERS_BY_LANLAN_LOCK
+    lock_entries = 0
+
+    class _TrackingLock:
+        def __enter__(self):
+            nonlocal lock_entries
+            real_lock.acquire()
+            lock_entries += 1
+            return self
+
+        def __exit__(self, exc_type, exc, tb):
+            real_lock.release()
+            return False
+
+    monkeypatch.setattr(master_emotion, "_TRACKERS_BY_LANLAN_LOCK", _TrackingLock())
+    try:
+        audit_key = "cat-lock-audit"
+        audit_tracker = master_emotion.MasterEmotionTracker(audit_key)
+        assert lock_entries == 1
+        assert audit_key in master_emotion._TRACKERS_BY_LANLAN
+        assert master_emotion.gate_signal_for(audit_key, "hello") is None
+        assert lock_entries == 2
+        del audit_tracker
+        assert audit_key not in master_emotion._TRACKERS_BY_LANLAN
+    finally:
+        monkeypatch.undo()
 
     errors: list[Exception] = []
     stop = threading.Event()
+    writer_keys = [f"cat-0-{idx}" for idx in range(10)] + [f"cat-1-{idx}" for idx in range(10)]
+    shared_keys = [f"cat-shared-{idx}" for idx in range(5)]
+    reader_keys = [f"cat-0-{idx}" for idx in range(10)] + shared_keys
 
     def writer(worker_id: int) -> None:
         try:
             for idx in range(150):
-                tracker = master_emotion.MasterEmotionTracker(f"cat-{worker_id}-{idx % 10}")
+                # No gc.collect() in the loop on purpose: in a long-lived xdist
+                # worker holding tens of thousands of collected tests, each full
+                # gen-2 collection can take ~0.5-1.5s, so 16 calls across two
+                # threads easily blow past the thread join timeout.
+                # MasterEmotionTracker has no reference cycles, so `del tracker`
+                # drops its refcount to 0 immediately and fires WeakValueDictionary
+                # removal on every iteration.
+                key = shared_keys[idx % len(shared_keys)] if idx % 3 == 0 else f"cat-{worker_id}-{idx % 10}"
+                tracker = master_emotion.MasterEmotionTracker(key)
                 _ = tracker.lanlan_name
-                if idx % 20 == 0:
-                    gc.collect()
+                del tracker
         except Exception as exc:  # noqa: BLE001 - capture worker errors for assertion
             errors.append(exc)
 
     def reader() -> None:
         try:
             while not stop.is_set():
-                for idx in range(10):
-                    master_emotion.gate_signal_for(f"cat-0-{idx}", "hello")
+                for key in reader_keys:
+                    master_emotion.gate_signal_for(key, "hello")
+                # Yield once per sweep so a tight reader loop cannot starve
+                # writer threads under GIL contention on loaded Windows CI runners.
+                time.sleep(0)
         except Exception as exc:  # noqa: BLE001 - capture worker errors for assertion
             errors.append(exc)
 
@@ -572,16 +616,18 @@ def test_master_emotion_tracker_registry_thread_safety_and_fork_lock_reset():
     try:
         for t in threads:
             t.start()
-        threads[0].join(timeout=5.0)
-        threads[1].join(timeout=5.0)
+        threads[0].join(timeout=10.0)
+        threads[1].join(timeout=10.0)
     finally:
         stop.set()
         for t in threads:
             if t.is_alive():
-                t.join(timeout=5.0)
+                t.join(timeout=10.0)
     for t in threads:
         assert not t.is_alive(), f"Thread {t.name} did not exit within timeout"
     assert errors == []
+    for key in (*writer_keys, *shared_keys):
+        assert key not in master_emotion._TRACKERS_BY_LANLAN
 
     # Fork-safety: even if a parent thread held the old lock, _reset_trackers_lock_after_fork
     # installs a fresh unlocked lock without acquiring the old one.
@@ -609,9 +655,9 @@ def test_master_emotion_tracker_registry_thread_safety_and_fork_lock_reset():
     hook_thread = threading.Thread(target=run_fork_reset, daemon=True)
     holder.start()
     try:
-        assert held.wait(2.0)
+        assert held.wait(5.0)
         hook_thread.start()
-        hook_thread.join(timeout=2.0)
+        hook_thread.join(timeout=5.0)
         assert not hook_thread.is_alive(), "Fork reset deadlocked on parent lock"
         assert holder.is_alive(), "Holder unexpectedly released lock before fork reset finished"
         assert hook_errors == []
@@ -621,9 +667,10 @@ def test_master_emotion_tracker_registry_thread_safety_and_fork_lock_reset():
         new_lock.release()
     finally:
         release_old.set()
-        holder.join(timeout=2.0)
+        holder.join(timeout=5.0)
         if hook_thread.is_alive():
-            hook_thread.join(timeout=2.0)
+            hook_thread.join(timeout=5.0)
+    assert not holder.is_alive(), "Lock holder thread did not exit cleanly"
 
 
 @pytest.mark.parametrize("race_mode", ["wake_clear", "wait_timeout"])
