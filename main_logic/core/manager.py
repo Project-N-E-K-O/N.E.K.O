@@ -420,6 +420,10 @@ class LLMSessionManager(
         self._tts_notified_error_keys: set[tuple[str, str]] = set()
         self._tts_done_queued_for_turn: bool = False  # Prevent duplicate TTS end signals within one turn.
         self._tts_done_pending_until_ready: bool = False  # If TTS not ready, enqueue end signal only after pending flush.
+        self._tts_audio_done_speech_id: Optional[str] = None  # Last speech_id whose TTS generation reached audio_done.
+        self._pending_sticker_items: list[dict] = []  # Non-interrupting stickers queued while assistant is speaking.
+        self._pending_sticker_meta: Optional[dict] = None  # Latest transport metadata for queued sticker batch.
+        self._pending_sticker_flush_scheduled: bool = False  # Prevent duplicate deferred sticker flush tasks.
         # Text-idle soft flush: with realtime voice + custom TTS, transcription pauses ~1s while
         # provider response.done has not arrived; ask worker to synthesize buffered final phrase first.
         # Every queued text chunk resets timer; done enqueue / interruption / teardown cancels it.

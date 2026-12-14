@@ -1993,6 +1993,14 @@ class TurnMixin:
         if self.pending_agent_callbacks:
             self._fire_task(self.trigger_agent_callbacks())
 
+        # Flush any non-interrupting stickers queued during this turn once TTS
+        # generation is also complete (or immediately when TTS is disabled/unused).
+        if getattr(self, "_pending_sticker_items", None):
+            is_speaking = getattr(self, "_is_speaking_for_sticker", None)
+            schedule_flush = getattr(self, "_schedule_deferred_sticker_flush", None)
+            if callable(schedule_flush) and (not callable(is_speaking) or not is_speaking()):
+                schedule_flush()
+
     async def handle_response_discarded(
         self,
         reason: str,

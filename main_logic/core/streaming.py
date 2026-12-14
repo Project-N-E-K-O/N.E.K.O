@@ -28,7 +28,7 @@ from utils.screenshot_utils import overlay_avatar_annotation
 from main_logic.omni_realtime_client import OmniRealtimeClient
 from main_logic.omni_offline_client import OmniOfflineClient
 from main_logic.music_context import bind_listening_packet, reset_listening_packet
-from main_logic.session_state import SessionEvent
+from main_logic.session_state import SessionEvent, session_reply_in_progress
 from services.chat_sync.source import is_chat_input_source, mark_turn_origin
 from utils.external_route_registry import RouteClaim
 from utils.language_utils import get_global_language_full
@@ -62,10 +62,210 @@ class StreamingMixin:
             return float(captured_at)
         return time.time()
 
+    @staticmethod
+    def _is_sticker_stream_message(message: dict) -> bool:
+        """Whether a ``stream_data`` text frame represents user-sent chat stickers."""
+        if not isinstance(message, dict) or message.get("input_type") != "text":
+            return False
+        if message.get("input_kind") == "sticker":
+            return True
+        raw_items = message.get("sticker_items")
+        return isinstance(raw_items, list) and len(raw_items) > 0
+
+    @staticmethod
+    def _extract_sticker_items(message: dict) -> list[dict]:
+        """Extract bounded sticker descriptors from a sticker ``stream_data`` frame."""
+        raw_items = message.get("sticker_items")
+        out: list[dict] = []
+        if isinstance(raw_items, list):
+            for entry in raw_items[:16]:
+                if isinstance(entry, str) and entry.strip():
+                    out.append({"id": entry.strip()})
+                elif isinstance(entry, dict):
+                    sid = str(entry.get("id") or entry.get("sticker_id") or "").strip()
+                    label = str(entry.get("label") or "").strip()
+                    desc = str(entry.get("description") or "").strip()
+                    if sid or label or desc:
+                        out.append({"id": sid, "label": label, "description": desc})
+        if not out:
+            fallback_label = str(message.get("memory_text") or "").strip()
+            fallback_desc = str(message.get("data") or "").strip()
+            if fallback_label or fallback_desc:
+                out.append({"id": "", "label": fallback_label, "description": fallback_desc})
+        return out
+
+    def _is_speaking_for_sticker(self, *, in_own_setup: bool = False) -> bool:
+        """True while the assistant is still generating text or TTS audio for a turn.
+
+        Once TTS generation emits ``audio_done`` (or immediately at turn end when
+        TTS is disabled / unused for the turn), the assistant is considered done
+        speaking so queued stickers flush promptly without waiting for client
+        speaker playback to drain.
+        """
+        if session_reply_in_progress(getattr(self, "session", None)):
+            return True
+        setup_depth = int(getattr(self, "_reply_setup_depth", 0) or 0)
+        if setup_depth > (1 if in_own_setup else 0):
+            return True
+        tts_thread = getattr(self, "tts_thread", None)
+        current_sid = getattr(self, "current_speech_id", None)
+        if (
+            bool(getattr(self, "use_tts", False))
+            and tts_thread is not None
+            and tts_thread.is_alive()
+            and current_sid
+            and getattr(self, "_tts_replay_speech_id", None) == current_sid
+            and getattr(self, "_tts_audio_done_speech_id", None) != current_sid
+        ):
+            return True
+        return False
+
+    def _clear_pending_stickers(self) -> None:
+        """Drop any queued non-interrupting stickers on session end or reset."""
+        pending = getattr(self, "_pending_sticker_items", None)
+        if isinstance(pending, list):
+            pending.clear()
+        self._pending_sticker_meta = None
+        self._pending_sticker_flush_scheduled = False
+
+    def _enqueue_deferred_stickers(self, message: dict) -> int:
+        """Merge a sticker batch into the non-interrupting queue while she speaks."""
+        pending = getattr(self, "_pending_sticker_items", None)
+        if not isinstance(pending, list):
+            pending = []
+            self._pending_sticker_items = pending
+        incoming = self._extract_sticker_items(message)
+        if incoming:
+            room = max(0, 24 - len(pending))
+            if room > 0:
+                pending.extend(incoming[:room])
+        self._pending_sticker_meta = {
+            "source": str(message.get("source") or "").strip(),
+            "request_id": message.get("request_id"),
+            "_user_input_ingress_time": self._user_input_ingress_time(message),
+        }
+        return len(pending)
+
+    async def _resolve_sticker_items_text(self, items: list[dict]) -> tuple[str, str, int]:
+        """Resolve sticker items to ``(prompt_text, memory_text, count)`` off-loop."""
+        if not items:
+            return "", "", 0
+        language = getattr(self, "user_language", None)
+        cm = getattr(self, "_config_manager", None)
+        if cm is not None and getattr(cm, "user_stickers_dir", None) is not None:
+            from utils.user_sticker_store import get_user_sticker_store
+
+            store = get_user_sticker_store(cm)
+            return await asyncio.to_thread(
+                store.resolve_stickers_for_prompt,
+                items,
+                language=language,
+            )
+        from config.prompts.prompts_sticker import build_sticker_turn_text
+
+        prompt_text, memory_text = build_sticker_turn_text(items, language=language)
+        return prompt_text, memory_text, len(items) if prompt_text else 0
+
+    def _note_tts_audio_generation_done(self, speech_id: str | None) -> None:
+        """Mark TTS audio generation done for ``speech_id`` and release queued stickers."""
+        if speech_id:
+            self._tts_audio_done_speech_id = speech_id
+        pending = getattr(self, "_pending_sticker_items", None)
+        if pending and not self._is_speaking_for_sticker():
+            self._schedule_deferred_sticker_flush()
+
+    def _schedule_deferred_sticker_flush(self) -> None:
+        """Schedule one GC-safe background task to flush merged queued stickers."""
+        pending = getattr(self, "_pending_sticker_items", None)
+        if not pending or getattr(self, "_pending_sticker_flush_scheduled", False):
+            return
+        self._pending_sticker_flush_scheduled = True
+        fire = getattr(self, "_fire_task", None)
+        if callable(fire):
+            fire(self._flush_deferred_stickers())
+        else:
+            bg = getattr(self, "_bg_tasks", None)
+            if not isinstance(bg, set):
+                bg = set()
+                self._bg_tasks = bg
+            task = asyncio.create_task(self._flush_deferred_stickers())
+            bg.add(task)
+            task.add_done_callback(bg.discard)
+
+    async def _flush_deferred_stickers(self) -> None:
+        """Flush all stickers queued during the previous reply as one merged turn."""
+        try:
+            # Yield once so finalize/audio_done bookkeeping settles cleanly before starting.
+            await asyncio.sleep(0)
+            if not getattr(self, "is_active", False) or not isinstance(
+                getattr(self, "session", None), OmniOfflineClient
+            ):
+                return
+            if self._is_speaking_for_sticker():
+                return
+            from utils.external_route_registry import get_active_external_route
+            from utils.theater_activity import is_theater_active
+
+            lanlan = getattr(self, "lanlan_name", "")
+            if lanlan and (is_theater_active(lanlan) or get_active_external_route(lanlan) is not None):
+                self._clear_pending_stickers()
+                return
+            pending = getattr(self, "_pending_sticker_items", None)
+            if not pending:
+                return
+            batch = list(pending)
+            meta = dict(getattr(self, "_pending_sticker_meta", None) or {})
+            pending.clear()
+            self._pending_sticker_meta = None
+            merged_message = {
+                "action": "stream_data",
+                "input_type": "text",
+                "input_kind": "sticker",
+                "no_interrupt": True,
+                "sticker_items": batch,
+                "data": "",
+                **{k: v for k, v in meta.items() if v is not None and v != ""},
+            }
+            logger.debug("[%s] Flushing %d deferred stickers as one merged turn", lanlan, len(batch))
+            await self._process_stream_input(merged_message)
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            logger.warning(
+                "[%s] Failed to flush deferred stickers: %s",
+                getattr(self, "lanlan_name", ""),
+                type(exc).__name__,
+            )
+        finally:
+            self._pending_sticker_flush_scheduled = False
+            # If new stickers arrived while this flush was running and she is idle again, re-arm.
+            if getattr(self, "_pending_sticker_items", None) and not self._is_speaking_for_sticker():
+                self._schedule_deferred_sticker_flush()
+
+    async def _send_sticker_status_ack(self, status_type: str, *, reason: str, request_id=None, queued_count: int = 0) -> None:
+        """Best-effort WebSocket notice for deferred or voice-blocked stickers."""
+        ws = getattr(self, "websocket", None)
+        if not ws or not hasattr(ws, "client_state"):
+            return
+        try:
+            if ws.client_state != ws.client_state.CONNECTED:
+                return
+            payload: dict = {"type": status_type, "reason": reason}
+            if request_id:
+                payload["request_id"] = request_id
+            if queued_count > 0:
+                payload["queued_count"] = queued_count
+            await ws.send_json(payload)
+        except Exception:
+            pass
+
     def note_stream_input_ingress(self, message: dict) -> bool:
         """Record nonblank text/image input before fallible staging."""
         input_type = message.get("input_type")
         if input_type == "text":
+            if self._is_sticker_stream_message(message) and self._extract_sticker_items(message):
+                self.note_user_engagement(at=self._user_input_ingress_time(message))
+                return True
             memory_text = self._clean_frontend_memory_text(
                 message.get("memory_text")
             )
@@ -396,7 +596,11 @@ class StreamingMixin:
         # Slash mini-game shortcuts (/一起看, /足球, etc.) need no LLM session; handle before session-readiness
         # checks, automatic creation, and realtime→offline handoff. Otherwise creation failure
         # disables commands, and typing /一起看 in a voice session would first tear it down.
-        if input_type == "text" and await self._maybe_handle_mini_game_magic_command(message):
+        if (
+            input_type == "text"
+            and not self._is_sticker_stream_message(message)
+            and await self._maybe_handle_mini_game_magic_command(message)
+        ):
             return
         # Check whether session is ready.
         async with self.input_cache_lock:
@@ -707,8 +911,20 @@ class StreamingMixin:
         defer_pending_flush = False
         try:
             validated_one_shot_image_b64 = None
+            is_sticker_msg = self._is_sticker_stream_message(message)
+            if input_type == "text" and is_sticker_msg and data is None:
+                data = ""
             if input_type == "text" and not isinstance(data, str):
                 logger.error(f"💥 Stream: Invalid text data type: {type(data)}")
+                return
+            if is_sticker_msg and isinstance(self.session, OmniRealtimeClient):
+                # Stickers must never tear down an active live voice session.
+                logger.debug("[%s] Sticker skipped while realtime voice session is active", self.lanlan_name)
+                await self._send_sticker_status_ack(
+                    "sticker_deferred",
+                    reason="voice_session_active",
+                    request_id=message.get("request_id"),
+                )
                 return
             if input_type in {"avatar_drop_image", "user_image"}:
                 if self._should_drop_magic_command_image(message.get("request_id")):
@@ -756,6 +972,63 @@ class StreamingMixin:
             if input_type == 'text':
                 # Text mode: send text directly.
                 if isinstance(data, str):
+                    no_interrupt = is_sticker_msg or bool(message.get("no_interrupt"))
+                    if is_sticker_msg:
+                        if self._is_speaking_for_sticker(in_own_setup=True):
+                            queued_count = self._enqueue_deferred_stickers(message)
+                            logger.debug(
+                                "[%s] Assistant busy; queued sticker without interrupting (queued=%d)",
+                                self.lanlan_name,
+                                queued_count,
+                            )
+                            await self._send_sticker_status_ack(
+                                "sticker_queued",
+                                reason="assistant_speaking",
+                                request_id=message.get("request_id"),
+                                queued_count=queued_count,
+                            )
+                            return
+                        combined_items: list[dict] = []
+                        pending_stickers = getattr(self, "_pending_sticker_items", None)
+                        if isinstance(pending_stickers, list) and pending_stickers:
+                            combined_items.extend(pending_stickers)
+                            pending_stickers.clear()
+                            self._pending_sticker_meta = None
+                        combined_items.extend(self._extract_sticker_items(message))
+                        if combined_items:
+                            resolved_prompt, resolved_memory, resolved_count = (
+                                await self._resolve_sticker_items_text(combined_items)
+                            )
+                            if resolved_count > 0 and resolved_prompt:
+                                data = resolved_prompt
+                                if resolved_memory:
+                                    message = {**message, "memory_text": resolved_memory}
+                        if not data.strip():
+                            return
+                    else:
+                        # Ordinary interrupting text absorbs any stickers queued while she spoke
+                        # so chronological order is preserved inside one turn.
+                        pending_stickers = getattr(self, "_pending_sticker_items", None)
+                        if isinstance(pending_stickers, list) and pending_stickers:
+                            absorbed = list(pending_stickers)
+                            pending_stickers.clear()
+                            self._pending_sticker_meta = None
+                            sticker_prompt, sticker_memory, sticker_count = (
+                                await self._resolve_sticker_items_text(absorbed)
+                            )
+                            if sticker_count > 0 and sticker_prompt:
+                                data = f"{sticker_prompt}\n{data}" if data.strip() else sticker_prompt
+                                existing_mem = self._clean_frontend_memory_text(message.get("memory_text"))
+                                if sticker_memory:
+                                    combined_mem = (
+                                        f"{sticker_memory}\n{existing_mem}"
+                                        if existing_mem
+                                        else f"{sticker_memory}\n{str(message.get('data') or '').strip()}"
+                                        if str(message.get("data") or "").strip()
+                                        else sticker_memory
+                                    )
+                                    message = {**message, "memory_text": combined_mem}
+
                     memory_text = self._clean_frontend_memory_text(message.get("memory_text"))
                     message_source = str(message.get("source") or "").strip()
                     record_data = memory_text or data
@@ -802,39 +1075,40 @@ class StreamingMixin:
                     if hasattr(self.session, 'update_max_response_length'):
                         self.session.update_max_response_length(self._get_text_guard_max_length())
 
-                    # First interrupt currently playing speech (old speech_id), avoiding interruption of the new response.
-                    async with self.lock:
-                        interrupted_speech_id = self.current_speech_id
+                    if not no_interrupt:
+                        # First interrupt currently playing speech (old speech_id), avoiding interruption of the new response.
+                        async with self.lock:
+                            interrupted_speech_id = self.current_speech_id
 
-                    # Then stop the **producer**: an offline session may be running an independent-ASR
-                    # external turn (_external_voice_submit_task), or an ordinary text response not yet
-                    # fully received. speech_id rotates below; without cancellation that stream
-                    # continues emitting deltas attached to the new message's sid. Both streams also share
-                    # _is_responding; whichever finishes first sets False and truncates the other.
-                    # Same criterion as handle_interruption() before preparing an independent-ASR turn.
-                    try:
-                        await self._interrupt_offline_reply(self.session)
-                    except asyncio.CancelledError:
-                        raise
-                    except Exception as _interrupt_error:
-                        # Interruption is best effort: a broken session must not swallow the user's newly typed message
-                        # too. On failure the old stream may keep emitting deltas (the issue this code addresses),
-                        # but that is less harmful than losing the message.
-                        logger.warning(
-                            "[%s] text input could not interrupt the session: %s",
-                            self.lanlan_name,
-                            _interrupt_error,
-                        )
-                    # Interrupted responses no longer reach turn end (cancelled generations skip
-                    # on_response_done). _interrupt_offline_reply finalizes when something was actually
-                    # interrupted (record AI turn + synchronize turn end); pending renewal checks
-                    # and callback delivery become debt, unpaid during this input's processing (_process_stream_input),
-                    # settled by the new response's _finalize_turn_after_emit; if no new response occurs, settle after input processing
-                    # when the session becomes idle.
+                        # Then stop the **producer**: an offline session may be running an independent-ASR
+                        # external turn (_external_voice_submit_task), or an ordinary text response not yet
+                        # fully received. speech_id rotates below; without cancellation that stream
+                        # continues emitting deltas attached to the new message's sid. Both streams also share
+                        # _is_responding; whichever finishes first sets False and truncates the other.
+                        # Same criterion as handle_interruption() before preparing an independent-ASR turn.
+                        try:
+                            await self._interrupt_offline_reply(self.session)
+                        except asyncio.CancelledError:
+                            raise
+                        except Exception as _interrupt_error:
+                            # Interruption is best effort: a broken session must not swallow the user's newly typed message
+                            # too. On failure the old stream may keep emitting deltas (the issue this code addresses),
+                            # but that is less harmful than losing the message.
+                            logger.warning(
+                                "[%s] text input could not interrupt the session: %s",
+                                self.lanlan_name,
+                                _interrupt_error,
+                            )
+                        # Interrupted responses no longer reach turn end (cancelled generations skip
+                        # on_response_done). _interrupt_offline_reply finalizes when something was actually
+                        # interrupted (record AI turn + synchronize turn end); pending renewal checks
+                        # and callback delivery become debt, unpaid during this input's processing (_process_stream_input),
+                        # settled by the new response's _finalize_turn_after_emit; if no new response occurs, settle after input processing
+                        # when the session becomes idle.
 
-                    self.audio_resampler.clear()
-                    await self._clear_tts_pipeline()
-                    await self.send_user_activity(interrupted_speech_id)
+                        self.audio_resampler.clear()
+                        await self._clear_tts_pipeline()
+                        await self.send_user_activity(interrupted_speech_id)
 
                     # Then generate a new speech_id for this response (TTS and lipsync).
                     async with self.lock:

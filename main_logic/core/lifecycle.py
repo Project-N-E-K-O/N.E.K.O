@@ -2675,6 +2675,9 @@ class LifecycleMixin:
             self._check_start_operation()
             self.pending_input_data.clear()
             self._clear_pending_context_appends(release_durable_cached=True)
+            clear_stickers = getattr(self, "_clear_pending_stickers", None)
+            if callable(clear_stickers):
+                clear_stickers()
         # Synchronously bump conversation generation and revoke old staged card
         # eligibility before dispatching bounded-timeout withdraw frames in the
         # background so slow WebSockets never stall new-dialog startup. Skip if
@@ -4933,6 +4936,10 @@ class LifecycleMixin:
         preserve_pending_input=False,
     ):
         """Wait for safe handoff with bounded cleanup grace; retain slow resources."""
+        if not preserve_pending_input:
+            clear_stickers = getattr(self, "_clear_pending_stickers", None)
+            if callable(clear_stickers):
+                clear_stickers()
         task = self.request_end_session(
             by_server=by_server, expected_session=expected_session,
             reset_starting_count=reset_starting_count,

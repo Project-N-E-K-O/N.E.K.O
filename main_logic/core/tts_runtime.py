@@ -2495,6 +2495,9 @@ class TtsRuntimeMixin:
             # lifecycle is over even when the client disconnected mid-batch.
             self.release_speech_playback_gain(speech_id)
             self._clear_game_speech_correlation(speech_id)
+            note_done = getattr(self, "_note_tts_audio_generation_done", None)
+            if callable(note_done):
+                note_done(speech_id)
 
     async def send_speech(self, tts_audio, speech_id: Optional[str] = None):
         """Send speech data to the frontend, sending the speech_id header first for precise interruption control"""
@@ -2597,6 +2600,9 @@ class TtsRuntimeMixin:
             if self._tts_output_is_current():
                 self.release_speech_playback_gain(speech_id)
                 self._clear_game_speech_correlation(speech_id)
+                note_done = getattr(self, "_note_tts_audio_generation_done", None)
+                if callable(note_done):
+                    note_done(speech_id)
 
     async def tts_response_handler(self):
         runtime = tts_output_runtime.get() or self._snapshot_tts_runtime()
