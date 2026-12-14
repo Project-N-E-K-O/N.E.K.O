@@ -6,37 +6,37 @@
 
 原则：**无论什么情况，后台的慢操作都不能卡住正在进行或正要开始的对话。** 落到记忆服务上是三句话：
 
-1. **冷启动**（开会话、Offline VLM 交接）可以等记忆服务，但记忆服务必须能**打断**占着锁的慢操作，让 `/new_dialog` 先过。
+1. **冷启动**（开会话、Offline VLM 交接）直接读盘拼上下文，**不等待**后台摘要模型；结算端点也不允许在持锁路径上同步跑摘要模型。
 2. **热重置**时记忆服务超时，不可以影响正在进行的对话。
 3. ⚠️ **「`/new_dialog` 超时就先不带记忆开会话、后台再补注入」这种降级是被拒绝的方案。** 不要再提，也不要在评审建议下加回来。要的是前台路径对后台慢操作有结构上的免疫，而不是牺牲记忆上下文。
 
-设计这类修复时的方向：前台请求可以抢占后台持锁的工作，被打断的工作稍后重做；热重置失败就保留旧会话继续。只修某一个占锁来源是治标。
+设计这类修复时的方向：把慢模型调用彻底移出前台请求与 settle 锁，统一交由后台压缩 worker 执行；热重置失败就保留旧会话继续。
 
-### 现在是怎么做的（#3601）
+### 现在是怎么做的（后台唯一结算 + 统一 `/settle`）
 
-问题形态：`/renew`、`/settle`、`/process` 持着每角色的 settle 锁跑摘要模型，带重试可以跑几分钟；`/new_dialog` 要等这把锁；主服务这边的记忆写入又是逐条发的，最新几轮可能排在那次摘要后面。
+结算端点（`/settle` 为统一入口，`/process`、`/renew` 为薄向后兼容转发路由）和 `memory/recent.py::update_history` **永远不在前台同步调用摘要 LLM**：所有摘要压缩都由 `update_history` 落盘后通过 `on_compress_done` 交给后台压缩 worker（`review._run_backup_compress`）执行。因此 settle 锁只保护快速的本地落盘与 SQLite 时间索引写入，不需要任何打断（preemption）状态机或 `/preempt_summary` 端点。
 
 冷启动一侧（`main_logic/core/lifecycle.py`）：
 
-1. `_flush_memory_writes` 先 `POST /preempt_summary/{角色}`：打断该角色正在跑的摘要，并开一个窗口（`PREEMPT_SUMMARY_WINDOW_S`），窗口内新开始的摘要一上来就是被打断状态。
-2. 往同步队列放一个 `memory flush` 屏障，等连接器把已排队的写入发出去，最多 `_MEMORY_FLUSH_WAIT_S`。尽力而为：超时只意味着开场上下文可能缺最近几轮，这几轮之后照常入库。
-3. `GET /new_dialog?preempt_summary=true`。前台调用的超时很短；超时或失败就是开会话失败并报错，**不降级**。
+1. `_flush_memory_writes` 往同步队列放一个 `memory flush` 屏障，等连接器把已排队的写入发出去，最多 `_MEMORY_FLUSH_WAIT_S`（因为结算端点已不再等摘要 LLM，排队写入只受本地落盘/索引耗时约束）。尽力而为：超时只意味着开场上下文可能缺最近几轮，这几轮之后照常入库。
+2. `GET /new_dialog/{角色}`（不带 `wait_summary=true`）。前台调用的超时很短（5s），直接读盘返回，不等后台摘要 worker；超时或失败就是开会话失败并报错，**不降级**。
 
-记忆服务一侧（`app/memory_server/runtime.py`、`routes.py`、`memory/recent.py`）：
+记忆服务一侧（`app/memory_server/routes.py`、`review.py`、`memory/recent.py`）：
 
-- 三个会产出摘要的端点用 `runtime._summary_preemption(角色)` 包住摘要调用，把得到的 future 传给 `update_history(preempted=...)`。future 一完成，进行中的摘要调用被取消。
-- **被打断按「摘要失败」处理**：消息本身已经落盘，快照经 `on_compress_done` 交给已有的后台压缩去补。排在冷启动前面、刚拿到锁的摘要也直接跳过模型调用。
-- 冷启动的 `/new_dialog` 结束时关窗口。打断只影响同一个角色。
-- 摘要模型调用本来就在文件锁之外跑；不要把它挪进任何临界区。失败回调也必须在所有临界区之外（它会同步去拿同一把不可重入的文件锁）。
+- `/settle/{角色}` 是统一的结算实现（`/process` 默认 `detailed=False`，`/renew` 和 `/settle` 默认 `detailed=True`，显式传 `detailed` 字段时以请求为准；`summary_in_background` 字段保留向后兼容但服务端始终走后台摘要）。
+- 三个路由都会持每角色的 settle 锁执行 `recent.json` 落盘 + `timeindex` 写入，并通知 `embedding_warmup_worker.notify_first_process()`；非空 `input_history` 同时落盘、入时间索引并登记轮后信号，空 `input_history` 仅结算已缓存对话（不写空时间索引行）。
+- `update_history` 落盘后若普通消息数超过阈值，直接将持久化快照通过 `on_compress_done` 交给后台压缩 worker，**绝不在 `update_history` 里同步调 `compress_history`**。
+- 摘要模型调用与失败回调都在文件锁和 settle 锁之外执行（失败回调的 dead-letter 路径会同步去拿同一把不可重入的文件锁）。
 
 热重置一侧：
 
-- 准备热重置的 `/new_dialog`（`_new_dialog_request_kwargs(foreground=False)`）**不打断**摘要，改用更长的超时 `_HOT_SWAP_NEW_DIALOG_TIMEOUT_S`：旧会话还在服务，新会话应该从做完的摘要开始。超时只是丢掉这次准备好的会话，下一轮再试，不弹错误提示。
+- 准备热重置时，连接器调用 `POST /settle/{角色}`（`detailed=True`、`boundary_id=...`）；普通会话结束调用 `POST /settle/{角色}`（`detailed=False`，保持 500 字摘要提示词、不增加 token 消耗）；语言切换重置屏障在有尾消息时仍走轻量 `/cache`。
+- 准备热重置的 `/new_dialog`（`_new_dialog_request_kwargs(foreground=False)`）传 `wait_summary=true` 和 `until=<boundary_id>`，并使用更长的超时 `_HOT_SWAP_NEW_DIALOG_TIMEOUT_S`：旧会话还在服务，新会话等待后台摘要 worker 完成再从最新摘要开始。超时只是丢掉这次准备好的会话，下一轮再试，不弹错误提示。
 - 这些常量放在 `main_logic/core/_shared.py`（core 下各 mixin 模块的形状由 `scripts/check_core_contracts.py` 管着）。
 
 主服务到记忆服务的写入（`main_logic/cross_server.py::run_sync_connector`）：
 
-- 每个角色一条串行的 `memory_lane`，所有记忆写入（cache / renew / settle / process / 屏障回调）都进它，转发循环本身不等记忆服务。
+- 每个角色一条串行的 `memory_lane`，所有记忆写入（cache / settle / 屏障回调）都进它，转发循环本身不等记忆服务。
 - 回合结束的 `/cache` 被拒时，内容放进 `memory_carry`，随下一次写入重发。
 - 连接器停止时先等 `memory_lane` 排空，最多 `MEMORY_LANE_DRAIN_TIMEOUT_S`，之后取消；还没发出的写入放弃。
 
@@ -44,13 +44,12 @@
 
 ### 同类评审意见
 
-- 「打断应该计入摘要的失败退避」：不采纳。打断不是摘要模型的失败；退避只在后台压缩自己失败时计数。
-- 「冷启动读不到还在排队的写入」：先打断、再等屏障（上面第 1、2 步）解决的是「写入还排在队列里没发」。屏障完成只表示排在它前面的写入都发出过一次，不表示都已入库；屏障超时则连发都未必发完。两种情况开场都可能缺最近几轮，是已知限制，评审提到时按此回复，不靠延长等待去修。发出去之后失败的写入怎么处理，各条路径不一样：回合结束的 `/cache` 失败会放回 `memory_carry`，随下一次写入重发；热重置和会话结束的结算失败只记日志，不重发。以 `main_logic/cross_server.py` 里各个写入函数为准。
+- 「冷启动读不到还在排队的写入」：等屏障解决的是「写入还排在队列里没发」。屏障完成只表示排在它前面的写入都发出过一次，不表示都已入库；屏障超时则连发都未必发完。两种情况开场都可能缺最近几轮，是已知限制，评审提到时按此回复，不靠延长等待去修。发出去之后失败的写入怎么处理，各条路径不一样：回合结束的 `/cache` 失败会放回 `memory_carry`，随下一次写入重发；热重置和会话结束的结算失败只记日志，不重发。以 `main_logic/cross_server.py` 里各个写入函数为准。
 - 「超时后无记忆开场」：见上，拒绝。
 
 ### 新加记忆服务端点或后台任务时
 
-- 会持 settle 锁、角色锁跑模型调用的新路径，先想清楚冷启动的 `/new_dialog` 撞上它会等多久；等得久就接入打断，或者把模型调用挪到锁外、锁内只做读盘和拼接。
+- **不要**在 settle 锁、角色锁或任何前台请求路径内跑模型调用；慢模型工作一律放到后台任务里，锁内只做读盘、落盘和拼接。
 - 回复前的检索类调用要有硬预算，超时就丢（被动注入共用 1 秒预算是现成例子）。不要为了「结果更全」让回复等。
 - 后台任务不要现场占用回复路径共用的资源（例：合成前查重只读已经回填好的向量，不现场算 embedding）。
 - 入队等锁之类发生在请求路径上的旁路操作，要有短超时并允许放弃（例：`FACT_NEAR_DUP_ENQUEUE_TIMEOUT_SECONDS`）。

@@ -62,7 +62,6 @@ from ._shared import (
     _ORPHAN_SESSION_REAPER_TASKS,
     _PASSIVE_MEDIA_SESSION_UPDATE_ACK_TIMEOUT_S,
     _HOT_SWAP_NEW_DIALOG_TIMEOUT_S,
-    _PREEMPT_SUMMARY_TIMEOUT_S,
     _MEMORY_FLUSH_WAIT_S,
 )
 from .callback_render import (
@@ -1719,10 +1718,11 @@ class LifecycleMixin:
     def _new_dialog_request_kwargs(self, *, foreground: bool = True) -> dict:
         """Share explicit-locale provenance across initial and hot-swap bootstrap.
 
-        A foreground caller (session start, Offline VLM handoff) holds up the conversation
-        until /new_dialog returns, so it asks the memory server to preempt a summary running
-        under the settle lock (#3601). Hot-swap preparation runs beside the live session: it
-        waits for the summary instead, with a longer timeout, because a failure there only
+        A foreground caller (session start, Offline VLM handoff) reads recent
+        history directly from disk without waiting on background summaries.
+        Hot-swap preparation runs beside the live session: it passes
+        ``wait_summary=true`` (plus ``until``) with a longer timeout so the new
+        session starts from the finished summary, because a failure there only
         postpones the swap.
         """
         params = {}
@@ -1730,9 +1730,7 @@ class LifecycleMixin:
             params["language"] = self.user_language
         elif getattr(self, "_conversation_render_language", None):
             params["render_language"] = self._conversation_render_language
-        if foreground:
-            params["preempt_summary"] = "true"
-        else:
+        if not foreground:
             params["wait_summary"] = "true"
             boundary_id = getattr(self, "_memory_summary_boundary_id", None)
             if boundary_id:
@@ -1762,22 +1760,16 @@ class LifecycleMixin:
     async def _flush_memory_writes(self, client, lanlan_name, port) -> None:
         """Let this character's queued memory writes reach the memory server before /new_dialog.
 
-        The connector sends them one at a time, so the latest turns may wait behind a /renew,
-        /settle or /process summary taking minutes (#3601). Preempt the summaries first, then
-        wait, bounded, for the connector to send everything queued so far. Best effort: on a
-        failure or timeout /new_dialog may only miss those latest turns, which still land later.
+        Settlement endpoints always defer summary LLM calls to the background
+        worker, so queued writes only wait on fast local disk/DB operations.
+        Wait, bounded, for the connector to send everything queued so far. Best
+        effort: on a timeout /new_dialog may only miss those latest turns, which
+        still land later.
         """
-        try:
-            await client.post(
-                f"http://127.0.0.1:{port}/preempt_summary/{lanlan_name}",
-                timeout=_PREEMPT_SUMMARY_TIMEOUT_S,
-            )
-        except Exception as e:
-            logger.debug(f"[{lanlan_name}] 打断摘要请求失败，继续开会话: {type(e).__name__}: {e}")
         await self._wait_queued_memory_writes(lanlan_name)
 
     async def _wait_queued_memory_writes(self, lanlan_name) -> bool:
-        """Wait briefly for the connector to drain its queue, without preempting summaries."""
+        """Wait briefly for the connector to drain its queued memory writes."""
         queue = getattr(self, "sync_message_queue", None)
         if queue is None:
             return False

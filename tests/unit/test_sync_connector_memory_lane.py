@@ -68,6 +68,7 @@ class _Memory:
     def __init__(self, *, blocked=(), results=None):
         self.posts: list[tuple[str, list]] = []
         self.options: list[tuple[float, bool, str | None]] = []
+        self.detaileds: list[bool | None] = []
         self.languages: list[tuple[str | None, str | None]] = []
         self.blocked = set(blocked)
         self.release = asyncio.Event()
@@ -75,10 +76,11 @@ class _Memory:
 
     async def __call__(
         self, endpoint, name, payload, *, timeout_s, language=None, render_language=None,
-        summary_in_background=False, boundary_id=None, recent_context=None,
+        detailed=None, summary_in_background=False, boundary_id=None, recent_context=None,
     ):
         self.posts.append((endpoint, list(payload)))
         self.options.append((timeout_s, summary_in_background, boundary_id))
+        self.detaileds.append(detailed)
         self.languages.append((language, render_language))
         if endpoint in self.blocked:
             await self.release.wait()
@@ -118,7 +120,7 @@ def connector(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_hot_reset_does_not_hold_up_the_live_conversation(connector):
-    memory = _Memory(blocked={"renew"})
+    memory = _Memory(blocked={"settle"})
     queue, turn_check = connector(memory)
 
     for item in _turn("u1", "a1"):
@@ -126,18 +128,19 @@ async def test_hot_reset_does_not_hold_up_the_live_conversation(connector):
     await _until(lambda: memory.endpoints() == ["cache"])
     queue.put_nowait({"type": "user", "data": {"data": "u2", "input_type": "transcript"}})
     queue.put_nowait({"type": "system", "data": "renew session", "boundary_id": "boundary-1"})
-    await _until(lambda: memory.endpoints() == ["cache", "renew"])
+    await _until(lambda: memory.endpoints() == ["cache", "settle"])
     assert memory.options[1] == (10.0, True, "boundary-1")
+    assert memory.detaileds[1] is True
 
-    # The renew summary is still running; the next turn is processed meanwhile.
+    # The hot-reset settlement is still running; the next turn is processed meanwhile.
     for item in _turn("u3", "a3"):
         queue.put_nowait(item)
     await _until(lambda: turn_check.await_count == 2)
-    assert memory.endpoints() == ["cache", "renew"]
+    assert memory.endpoints() == ["cache", "settle"]
 
-    # Its /cache reaches the memory server only after the renew, as before.
+    # Its /cache reaches the memory server only after the settlement, as before.
     memory.release.set()
-    await _until(lambda: memory.endpoints() == ["cache", "renew", "cache"])
+    await _until(lambda: memory.endpoints() == ["cache", "settle", "cache"])
     assert _texts(memory.posts[1][1]) == ["u2"]
     assert _texts(memory.posts[2][1]) == ["u3", "a3"]
 
@@ -145,7 +148,7 @@ async def test_hot_reset_does_not_hold_up_the_live_conversation(connector):
 @pytest.mark.asyncio
 @pytest.mark.parametrize("failure", [(False, "HTTP 503", {}), httpx.ReadTimeout("slow summary")])
 async def test_hot_reset_memory_failure_is_not_shown_to_the_user(connector, failure):
-    memory = _Memory(results={"renew": failure})
+    memory = _Memory(results={"settle": failure})
     status = []
     queue, _ = connector(memory, status_callback=status.append)
 
@@ -154,7 +157,8 @@ async def test_hot_reset_memory_failure_is_not_shown_to_the_user(connector, fail
     for item in _turn("u2", "a2"):
         queue.put_nowait(item)
 
-    await _until(lambda: memory.endpoints() == ["renew", "cache"])
+    await _until(lambda: memory.endpoints() == ["settle", "cache"])
+    assert memory.detaileds == [True, None]
     assert status == []
 
 
@@ -171,9 +175,10 @@ async def test_rejected_turn_end_cache_is_resent_with_the_next_write(connector):
 
     queue.put_nowait({"type": "system", "data": "renew session"})
     await _until(lambda: len(memory.posts) == 3)
-    # Everything was accepted, so the hot reset only settles.
+    # Everything was accepted, so the hot reset settles with empty payload and detailed=True.
     assert memory.posts[2] == ("settle", [])
     assert memory.options[2] == (10.0, True, None)
+    assert memory.detaileds[2] is True
 
 
 @pytest.mark.asyncio
@@ -184,7 +189,8 @@ async def test_undelivered_cache_is_carried_into_the_hot_reset(connector):
     for item in _turn("u1", "a1"):
         queue.put_nowait(item)
     queue.put_nowait({"type": "system", "data": "renew session"})
-    await _until(lambda: memory.endpoints() == ["cache", "renew"])
+    await _until(lambda: memory.endpoints() == ["cache", "settle"])
+    assert memory.detaileds == [None, True]
     assert _texts(memory.posts[1][1]) == ["u1", "a1"]
 
 
@@ -220,9 +226,9 @@ async def _flush_memory(queue):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("endpoint", ["cache", "process", "renew", "settle"])
+@pytest.mark.parametrize("mode", ["cache", "session_end", "hot_reset_tail", "hot_reset_empty"])
 @pytest.mark.parametrize("refusal", ["recent_lock_unavailable", "recent_context_unavailable"])
-async def test_recent_lock_refusal_replays_once_after_recovery(tmp_path, monkeypatch, connector, endpoint, refusal):
+async def test_recent_lock_refusal_replays_once_after_recovery(tmp_path, monkeypatch, connector, mode, refusal):
     from app import memory_server
     from app.memory_server import runtime
     from main_logic import cross_server
@@ -257,13 +263,13 @@ async def test_recent_lock_refusal_replays_once_after_recovery(tmp_path, monkeyp
             failure = patch.object(lock, "_acquire_file", side_effect=PermissionError("lock unavailable"))
         queue, _ = connector(cross_server._post_memory_server, user_language_provider=lambda: "ja")
         with failure:
-            if endpoint == "cache":
+            if mode == "cache":
                 for item in _turn("question", "answer"):
                     queue.put_nowait(item)
             else:
-                if endpoint != "settle":
+                if mode != "hot_reset_empty":
                     queue.put_nowait(_user("tail"))
-                action = "session end" if endpoint == "process" else "renew session"
+                action = "session end" if mode == "session_end" else "renew session"
                 queue.put_nowait({"type": "system", "data": action, "boundary_id": "old"})
             # The first attempt and the queued retry are both refused.
             assert not await _flush_memory(queue)
@@ -277,14 +283,15 @@ async def test_recent_lock_refusal_replays_once_after_recovery(tmp_path, monkeyp
         assert not recent_file.get_recent_pending(path)
         assert await _flush_memory(queue)
         assert await _flush_memory(queue)
-        assert requests == [(f"/{endpoint}/Lan", requests[0][1])] * 3
-        assert replies[-1]["status"] == {"cache": "cached", "settle": "settled"}.get(endpoint, "processed")
+        expected_endpoint = "cache" if mode == "cache" else "settle"
+        assert requests == [(f"/{expected_endpoint}/Lan", requests[0][1])] * 3
+        assert replies[-1]["status"] == ("cached" if mode == "cache" else "settled")
         saved = _read_recent(manager, "Lan")
-        assert len(saved) == len(original) + {"settle": 0, "cache": 2}.get(endpoint, 1)
-        if endpoint in {"renew", "settle"}:
+        assert len(saved) == len(original) + {"hot_reset_empty": 0, "cache": 2}.get(mode, 1)
+        if mode in {"hot_reset_tail", "hot_reset_empty"}:
             assert saved[-1].metadata[recent_file.RECENT_SUMMARY_BOUNDARY_META_KEY] == "old"
-        assert runtime.time_manager.astore_conversation.await_count == int(endpoint == "cache")
-        assert runtime.time_manager.astore_conversation_strict.await_count == int(endpoint in {"process", "renew"})
+        assert runtime.time_manager.astore_conversation.await_count == int(mode == "cache")
+        assert runtime.time_manager.astore_conversation_strict.await_count == int(mode in {"session_end", "hot_reset_tail"})
         memory_server.post_turn._spawn_outbox_post_turn_signals.assert_awaited_once()
 
 
@@ -390,45 +397,57 @@ async def test_foreground_context_read_refusal_precedes_admission(tmp_path, monk
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("endpoint", ["process", "renew", "settle"])
-@pytest.mark.parametrize("failure", ["initial", "splice"])
-async def test_foreground_lock_refusal_only_precedes_append(tmp_path, monkeypatch, endpoint, failure):
+@pytest.mark.parametrize("has_payload", [False, True])
+async def test_settlement_lock_refusal_precedes_append_and_never_runs_foreground_splice(
+    tmp_path, monkeypatch, endpoint, has_payload,
+):
     from app import memory_server
     from app.memory_server import runtime
     from main_logic import cross_server
     from tests.unit.test_settle_summary_preemption import _read_recent
     from utils import recent_file
     from utils.cloudsave_runtime import fence
-    from utils.llm_client import SystemMessage
 
     monkeypatch.setattr(fence, "get_root_mode", lambda _: fence.ROOT_MODE_NORMAL)
     async with _memory_routes(tmp_path, monkeypatch) as manager:
         original = _read_recent(manager, "Lan")
         manager.compress_threshold = 3
-        manager.compress_history = AsyncMock(return_value=(SystemMessage("memo"), "memo"))
-        batch = [] if endpoint == "settle" else [{"role": "user", "content": "once"}]
+        manager.compress_history = AsyncMock(side_effect=AssertionError("foreground summary must not run"))
+        batch = [{"role": "user", "content": "once"}] if has_payload else []
         lock = recent_file.recent_file_lock(manager.log_file_path["Lan"])
         acquire = lock._acquire_file
         attempts = 0
 
-        def fail_once(timeout):
+        def fail_first(timeout):
             nonlocal attempts
             attempts += 1
-            if attempts == (1 if failure == "initial" else 2):
+            if attempts == 1:
                 raise PermissionError("private lock path")
             return acquire(timeout)
 
-        with patch.object(lock, "_acquire_file", fail_once):
+        with patch.object(lock, "_acquire_file", fail_first):
             ok, _, result = await cross_server._post_memory_server(endpoint, "Lan", batch, timeout_s=3)
+        assert not ok and result["error_code"] == "recent_lock_unavailable"
+        assert _read_recent(manager, "Lan") == original
+        runtime.time_manager.astore_conversation_strict.assert_not_awaited()
+        memory_server.post_turn._spawn_outbox_post_turn_signals.assert_not_awaited()
+
+        # On retry without fault, only the single append/read lock acquisition happens;
+        # summary compression is deferred to background without any CS-2 foreground splice.
+        attempts = 0
+
+        def count_acquire(timeout):
+            nonlocal attempts
+            attempts += 1
+            return acquire(timeout)
+
+        with patch.object(lock, "_acquire_file", count_acquire):
+            ok, _, result = await cross_server._post_memory_server(endpoint, "Lan", batch, timeout_s=3)
+        assert ok and attempts == 1 and "error_code" not in result
         saved = _read_recent(manager, "Lan")
-        if failure == "initial":
-            assert not ok and result["error_code"] == "recent_lock_unavailable"
-            assert saved == original
-            runtime.time_manager.astore_conversation_strict.assert_not_awaited()
-            memory_server.post_turn._spawn_outbox_post_turn_signals.assert_not_awaited()
-        else:
-            assert attempts == 2 and ok and "error_code" not in result
-            assert [m.content for m in saved[len(original):]] == (["once"] if batch else [])
-            assert memory_server.post_turn._spawn_outbox_post_turn_signals.await_count == int(bool(batch))
+        assert [m.content for m in saved[len(original):]] == (["once"] if batch else [])
+        assert memory_server.post_turn._spawn_outbox_post_turn_signals.await_count == int(bool(batch))
+        manager.compress_history.assert_not_awaited()
 
 
 @pytest.mark.asyncio
@@ -497,14 +516,14 @@ async def test_cache_maintenance_retries_only_before_admission(tmp_path, monkeyp
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("endpoint", ["process", "renew", "settle"])
+@pytest.mark.parametrize("mode", ["session_end", "hot_reset_tail", "hot_reset_empty"])
 @pytest.mark.parametrize("queued", [False, True], ids=["first", "queued"])
 @pytest.mark.parametrize("outcome", [
     "fence", "publication", "migration_pending", "runtime_initializing", "after_append", "hard_cap",
     "late_409", "read_timeout",
 ])
 async def test_settlement_maintenance_retries_only_before_admission(
-    tmp_path, monkeypatch, connector, endpoint, queued, outcome,
+    tmp_path, monkeypatch, connector, mode, queued, outcome,
 ):
     from app import memory_server
     from app.memory_server import runtime
@@ -513,8 +532,8 @@ async def test_settlement_maintenance_retries_only_before_admission(
     from utils.cloudsave_runtime import fence
     from utils.recent_file import RECENT_SUMMARY_BOUNDARY_META_KEY
 
-    mode = fence.ROOT_MODE_MAINTENANCE_READONLY if outcome == "fence" else fence.ROOT_MODE_NORMAL
-    monkeypatch.setattr(fence, "get_root_mode", lambda _: mode)
+    fence_mode = fence.ROOT_MODE_MAINTENANCE_READONLY if outcome == "fence" else fence.ROOT_MODE_NORMAL
+    monkeypatch.setattr(fence, "get_root_mode", lambda _: fence_mode)
     held = {"Lan"} if outcome == "publication" else set()
     monkeypatch.setattr(memory_server.review, "_publication_held_derived_task_names", held)
     startup_blocked = outcome in {"migration_pending", "runtime_initializing"}
@@ -555,9 +574,9 @@ async def test_settlement_maintenance_retries_only_before_admission(
         queue, _ = connector(
             cross_server._post_memory_server, status_callback=statuses.append, user_language_provider=lambda: language,
         )
-        if endpoint != "settle":
+        if mode != "hot_reset_empty":
             queue.put_nowait(_user("tail"))
-        if endpoint == "process":
+        if mode == "session_end":
             queue.put_nowait({"type": "system", "data": "session end"})
         else:
             queue.put_nowait({"type": "system", "data": "renew session", "boundary_id": "old"})
@@ -568,7 +587,7 @@ async def test_settlement_maintenance_retries_only_before_admission(
             assert len(_read_recent(manager, "Lan")) == original
             runtime.time_manager.astore_conversation_strict.assert_not_awaited()
             memory_server.post_turn._spawn_outbox_post_turn_signals.assert_not_awaited()
-        language, mode = "en", fence.ROOT_MODE_NORMAL
+        language, fence_mode = "en", fence.ROOT_MODE_NORMAL
         held.clear()
         if startup_blocked:
             monkeypatch.setattr(runtime, "_memory_runtime_init_completed", True)
@@ -580,16 +599,17 @@ async def test_settlement_maintenance_retries_only_before_admission(
         # Only the ordinary session end reports to the UI. Both the late
         # conflict and the lost reply here follow a successful append.
         expected = []
-        if endpoint == "process":
+        if mode == "session_end":
             if queued or refused:
                 expected.append("MEMORY_WRITE_PENDING")
             if outcome in {"late_409", "read_timeout"}:
                 expected.append("MEMORY_WRITE_UNKNOWN")
         assert [json.loads(message)["code"] for message in statuses] == expected
         path, payload = requests[0]
-        assert path == f"/{endpoint}/Lan"
+        assert path == "/settle/Lan"
         assert payload["language"] == "ja" and payload["summary_in_background"] is True
-        assert payload.get("boundary_id") == (None if endpoint == "process" else "old")
+        assert payload["detailed"] is (mode != "session_end")
+        assert payload.get("boundary_id") == (None if mode == "session_end" else "old")
         assert replies[0][0] == (409 if startup_blocked or outcome in {"publication", "late_409"} else 200)
         if startup_blocked:
             assert replies[0][1]["error_code"] == "storage_startup_blocked"
@@ -601,13 +621,13 @@ async def test_settlement_maintenance_retries_only_before_admission(
             assert replies[0][1]["error_code"] == "recent_write_fenced"
         if outcome in {"after_append", "hard_cap"}:
             assert replies[0][1] == {"status": "pending", "pending_steps": ["summary"]}
-            assert runtime.time_manager.astore_conversation_strict.await_count == int(endpoint != "settle")
+            assert runtime.time_manager.astore_conversation_strict.await_count == int(mode != "hot_reset_empty")
         else:
-            assert replies[-1][1]["status"] == ("settled" if endpoint == "settle" else "processed")
+            assert replies[-1][1]["status"] == "settled"
         memory_server.post_turn._spawn_outbox_post_turn_signals.assert_awaited_once()
         rows = _read_recent(manager, "Lan")
-        assert len(rows) == original + int(endpoint != "settle")
-        if endpoint != "process":
+        assert len(rows) == original + int(mode != "hot_reset_empty")
+        if mode != "session_end":
             assert rows[-1].metadata[RECENT_SUMMARY_BOUNDARY_META_KEY] == "old"
 
 
@@ -726,7 +746,7 @@ async def test_cache_replay_requires_known_non_delivery(monkeypatch, finish, out
     if finish == "turn":
         assert sent == [first, ("cache", carry + ["B", "b"])]
     elif finish == "renew":
-        assert sent == [first, ("renew" if refused else "settle", carry)]
+        assert sent == [first, ("settle", carry)]
     else:
         assert sent == [first] * (2 if refused else 1)
 
@@ -788,7 +808,7 @@ async def test_avatar_action_survives_the_live_cache_boundary(connector):
 @pytest.mark.parametrize("refusals", [2, 4])
 async def test_avatar_waits_for_an_earlier_settlement_without_joining_a_renewal(connector, refusals):
     offline = httpx.ConnectError("offline")
-    memory = _Memory(results={"process": [offline] * refusals + [(True, "", {})]})
+    memory = _Memory(results={"settle": [offline] * refusals + [(True, "", {})] * 2})
     language = "en"
     queue, _ = connector(memory, user_language_provider=lambda: language)
     queue.put_nowait(_user("A"))
@@ -804,9 +824,10 @@ async def test_avatar_waits_for_an_earlier_settlement_without_joining_a_renewal(
     queue.put_nowait({"type": "system", "data": "renew session", "boundary_id": "after-C"})
     assert await _flush_memory(queue)
     assert await _flush_memory(queue)
-    assert memory.endpoints() == ["process"] * (refusals + 1) + ["cache", "renew"]
+    assert memory.endpoints() == ["settle"] * (refusals + 1) + ["cache", "settle"]
     assert [_texts(payload) for _, payload in memory.posts] == [["A"]] * (refusals + 1) + [["摸头", "喵"], ["C"]]
     assert memory.languages == [("en", None)] * (refusals + 1) + [("ja", None), ("es", None)]
+    assert memory.detaileds == [False] * (refusals + 1) + [None, True]
     assert memory.options[-1] == (10.0, True, "after-C")
 
 
@@ -830,7 +851,7 @@ async def test_avatar_context_refusal_keeps_its_dedupe_slot_until_admission(conn
 async def test_held_avatar_cache_rolls_back_dedupe_without_replaying_an_ambiguous_write(connector):
     refused = (False, "full", {"error_code": "recent_pending_full"})
     memory = _Memory(results={
-        "process": [refused, refused, (True, "", {})],
+        "settle": [refused, refused, (True, "", {})],
         "cache": [httpx.ReadTimeout("lost reply"), (True, "", {})],
     })
     queue, _ = connector(memory)
@@ -840,19 +861,19 @@ async def test_held_avatar_cache_rolls_back_dedupe_without_replaying_an_ambiguou
         queue.put_nowait(item)
     assert await _flush_memory(queue)
     assert await _flush_memory(queue)
-    assert memory.endpoints() == ["process"] * 3 + ["cache"]
+    assert memory.endpoints() == ["settle"] * 3 + ["cache"]
     for item in _avatar_turn(1):
         queue.put_nowait(item)
     assert await _flush_memory(queue)
     for item in _avatar_turn(1):
         queue.put_nowait(item)
     assert await _flush_memory(queue)
-    assert memory.endpoints() == ["process"] * 3 + ["cache"] * 2
+    assert memory.endpoints() == ["settle"] * 3 + ["cache"] * 2
 
 
 @pytest.mark.asyncio
 async def test_held_avatar_stays_separate_and_cannot_replay_after_language_reset(connector):
-    memory = _Memory(results={"process": httpx.ConnectError("offline")})
+    memory = _Memory(results={"settle": httpx.ConnectError("offline")})
     queue, _ = connector(memory)
     queue.put_nowait(_user("A"))
     queue.put_nowait({"type": "system", "data": "session end"})
@@ -863,7 +884,7 @@ async def test_held_avatar_stays_separate_and_cannot_replay_after_language_reset
     queue.put_nowait({"type": "system", "data": "session end", "_after_memory_settlement": reset.set})
     await asyncio.wait_for(reset.wait(), 1)
     assert await _flush_memory(queue)
-    assert memory.endpoints() == ["process"] * 2 + ["cache"] * 3
+    assert memory.endpoints() == ["settle"] * 2 + ["cache"] * 3
     assert [_texts(payload) for _, payload in memory.posts[2:]] == [["A"], ["摸头", "喵"], ["C"]]
 
 
@@ -876,7 +897,7 @@ async def test_held_avatar_stays_separate_and_cannot_replay_after_language_reset
 async def test_cancelled_language_reset_reports_the_held_tail_once(monkeypatch, blocked_batch, expected):
     from main_logic import cross_server
 
-    memory = _Memory(results={"process": httpx.ConnectError("offline")})
+    memory = _Memory(results={"settle": httpx.ConnectError("offline")})
 
     async def post(endpoint, *args, **kwargs):
         if endpoint == "cache" and memory.endpoints().count("cache") + 1 == blocked_batch:
@@ -902,7 +923,7 @@ async def test_cancelled_language_reset_reports_the_held_tail_once(monkeypatch, 
         task.cancel()
         with pytest.raises(asyncio.CancelledError):
             await asyncio.wait_for(task, 3)
-    assert memory.endpoints() == ["process"] * 3 + ["cache"] * blocked_batch
+    assert memory.endpoints() == ["settle"] * 3 + ["cache"] * blocked_batch
     assert [json.loads(message)["code"] for message in statuses] == ["MEMORY_WRITE_PENDING", *expected]
 
 
@@ -931,7 +952,7 @@ async def test_stopping_connector_sends_queued_settlement(monkeypatch):
     """A session end queued behind a slow write still goes out if the lane drains in time."""
     from main_logic import cross_server
 
-    memory = _Memory(blocked={"renew"})
+    memory = _Memory(blocked={"settle"})
     monkeypatch.setattr(cross_server, "_post_memory_server", memory)
     monkeypatch.setattr(cross_server, "_publish_turn_check_with_fallback", AsyncMock(return_value=True))
     queue = asyncio.Queue()
@@ -943,7 +964,7 @@ async def test_stopping_connector_sends_queued_settlement(monkeypatch):
     queue.put_nowait(_user("u2"))
     queue.put_nowait(_reply("a2"))
     queue.put_nowait({"type": "system", "data": "session end"})
-    await _until(lambda: memory.endpoints() == ["renew"] and queue.empty())
+    await _until(lambda: memory.endpoints() == ["settle"] and queue.empty())
     await asyncio.sleep(0.02)
 
     task.cancel()
@@ -951,7 +972,8 @@ async def test_stopping_connector_sends_queued_settlement(monkeypatch):
     memory.release.set()
     await asyncio.wait_for(asyncio.gather(task, return_exceptions=True), 3)
 
-    assert memory.endpoints() == ["renew", "process"]
+    assert memory.endpoints() == ["settle", "settle"]
+    assert memory.detaileds == [True, False]
     assert _texts(memory.posts[1][1]) == ["u2", "a2"]
     assert memory.options[1] == (10.0, True, None)
 
@@ -964,7 +986,7 @@ async def test_drain_delivers_held_turns_in_order_with_their_original_languages(
     refused = (False, "full", {"status": "error", "error_code": "recent_pending_full"})
     rejections = 4 if finish == "renew" else 3
     memory = _Memory(blocked={"cache"} if finish == "stop_timeout" else (), results={
-        "process": [refused] * rejections + [(True, "", {"status": "pending"})],
+        "settle": [refused] * rejections + [(True, "", {"status": "pending"})] + ([(True, "", {"status": "settled"})] if finish == "renew" else []),
         "cache": ([refused] if finish == "retry_cache" else []) + [(True, "", {})] * 2,
     })
     if finish == "stop_timeout":
@@ -1003,17 +1025,18 @@ async def test_drain_delivers_held_turns_in_order_with_their_original_languages(
         task.cancel()
         await asyncio.wait_for(asyncio.gather(task, return_exceptions=True), 1)
     if finish == "stop_timeout":
-        assert memory.endpoints() == ["process"] * 4 + ["cache"]
+        assert memory.endpoints() == ["settle"] * 4 + ["cache"]
         return
     attempts = 2 if finish == "retry_cache" else 1
-    last = "renew" if finish == "renew" else "cache"
-    assert memory.endpoints() == ["process"] * (rejections + 1) + ["cache"] * attempts + [last]
+    last = "settle" if finish == "renew" else "cache"
+    assert memory.endpoints() == ["settle"] * (rejections + 1) + ["cache"] * attempts + [last]
     assert [_texts(batch) for _, batch in memory.posts] == (
         [["A"]] * (rejections + 1) + [["B", "b"]] * attempts + [["C", "c"]]
     )
     assert memory.languages == [("en", None)] * (rejections + 1) + [("ja", None)] * attempts + [(None, "ko")]
     if finish == "renew":
         assert memory.options[-1] == (10.0, True, "end-C")
+        assert memory.detaileds[-1] is True
 
 
 @pytest.mark.asyncio
@@ -1024,8 +1047,8 @@ async def test_stopping_connector_retries_a_refused_final_batch_during_drain(mon
     from main_logic import cross_server
 
     refused = (False, "full", {"status": "error", "error_code": "recent_pending_full"})
-    last = refused if final == "refused" else (True, "", {"status": "processed"})
-    memory = _Memory(results={"process": [refused, last]})
+    last = refused if final == "refused" else (True, "", {"status": "settled"})
+    memory = _Memory(results={"settle": [refused, last]})
     monkeypatch.setattr(cross_server, "_post_memory_server", memory)
     monkeypatch.setattr(cross_server, "_publish_turn_check_with_fallback", AsyncMock(return_value=True))
     queue = asyncio.Queue()
@@ -1039,7 +1062,7 @@ async def test_stopping_connector_retries_a_refused_final_batch_during_drain(mon
         await _until(lambda: len(memory.posts) == 1)
         if final == "timeout" or final.startswith("retry_before_"):
             monkeypatch.setattr(cross_server, "MEMORY_LANE_DRAIN_TIMEOUT_S", 0.1)
-            memory.blocked.add("process")
+            memory.blocked.add("settle")
         if final.startswith("retry_before_"):
             # The second settlement is draining the first. Only the retry is in flight.
             if final != "retry_before_empty":
@@ -1051,7 +1074,7 @@ async def test_stopping_connector_retries_a_refused_final_batch_during_drain(mon
         task.cancel()
         with pytest.raises(asyncio.CancelledError):
             await asyncio.wait_for(task, 3)
-    assert memory.endpoints() == ["process", "process"]
+    assert memory.endpoints() == ["settle", "settle"]
     assert memory.posts[1] == memory.posts[0]
     expected = ["MEMORY_WRITE_PENDING"]
     if final != "accepted":
@@ -1063,12 +1086,12 @@ async def test_stopping_connector_retries_a_refused_final_batch_during_drain(mon
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(("terminal", "endpoint"), [("session end", "process"), ("renew session", "renew")])
-async def test_capacity_refusal_retries_the_original_settlement_before_the_next_turn(connector, terminal, endpoint):
+@pytest.mark.parametrize(("terminal", "expected_detailed"), [("session end", False), ("renew session", True)])
+async def test_capacity_refusal_retries_the_original_settlement_before_the_next_turn(connector, terminal, expected_detailed):
     refused = (False, "full", {"status": "error", "error_code": "recent_pending_full"})
     memory = _Memory(results={
         "cache": [httpx.ConnectError("offline")] * 33 + [(True, "", {})],
-        endpoint: [refused, (True, "", {"status": "processed"})],
+        "settle": [refused, (True, "", {"status": "settled"})],
     })
     queue, _ = connector(memory)
     expected = []
@@ -1084,7 +1107,8 @@ async def test_capacity_refusal_retries_the_original_settlement_before_the_next_
     queue.put_nowait({"type": "system", "data": "memory flush", "_memory_flush_done": done})
     await asyncio.wait_for(done, 5)
     assert _texts(memory.posts[33][1]) == expected
-    assert memory.endpoints()[33:] == [endpoint, endpoint, "cache"]
+    assert memory.endpoints()[33:] == ["settle", "settle", "cache"]
+    assert memory.detaileds[33:35] == [expected_detailed, expected_detailed]
     assert memory.posts[34] == memory.posts[33]
     assert memory.options[34] == memory.options[33]
     assert _texts(memory.posts[-1][1]) == ["later", "answer"]
@@ -1092,21 +1116,21 @@ async def test_capacity_refusal_retries_the_original_settlement_before_the_next_
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("retry_on", ["flush", "turn"])
-@pytest.mark.parametrize(("endpoint", "failure"), [
-    ("process", httpx.ConnectError("offline")),
-    ("process", ConnectionRefusedError("offline")),
-    ("renew", httpx.ConnectTimeout("offline")),
-    ("settle", httpx.PoolTimeout("busy")),
-    ("settle", (False, "full", {"error_code": "recent_pending_full"})),
+@pytest.mark.parametrize(("mode", "failure"), [
+    ("session_end", httpx.ConnectError("offline")),
+    ("session_end", ConnectionRefusedError("offline")),
+    ("hot_reset_tail", httpx.ConnectTimeout("offline")),
+    ("hot_reset_empty", httpx.PoolTimeout("busy")),
+    ("hot_reset_empty", (False, "full", {"error_code": "recent_pending_full"})),
 ])
-async def test_initial_settlement_retries_undelivered_tail_or_boundary(connector, endpoint, failure, retry_on):
-    memory = _Memory(results={endpoint: [failure, (True, "", {"status": "pending"})]})
+async def test_initial_settlement_retries_undelivered_tail_or_boundary(connector, mode, failure, retry_on):
+    memory = _Memory(results={"settle": [failure, (True, "", {"status": "pending"})]})
     statuses = []
     language = "ja"
     queue, _ = connector(memory, status_callback=statuses.append, user_language_provider=lambda: language)
-    if endpoint != "settle":
+    if mode != "hot_reset_empty":
         queue.put_nowait(_user("tail"))
-    if endpoint == "process":
+    if mode == "session_end":
         queue.put_nowait({"type": "system", "data": "session end"})
     else:
         queue.put_nowait({"type": "system", "data": "renew session", "boundary_id": "old-end"})
@@ -1119,32 +1143,34 @@ async def test_initial_settlement_retries_undelivered_tail_or_boundary(connector
     queue.put_nowait({"type": "system", "data": "memory flush", "_memory_flush_done": done})
     await asyncio.wait_for(done, 1)
 
-    assert memory.endpoints() == [endpoint, endpoint] + (["cache"] if retry_on == "turn" else [])
+    assert memory.endpoints() == ["settle", "settle"] + (["cache"] if retry_on == "turn" else [])
     assert memory.posts[1] == memory.posts[0]
-    assert _texts(memory.posts[1][1]) == ([] if endpoint == "settle" else ["tail"])
-    assert memory.options[:2] == [(10.0, True, None if endpoint == "process" else "old-end")] * 2
+    assert _texts(memory.posts[1][1]) == ([] if mode == "hot_reset_empty" else ["tail"])
+    assert memory.options[:2] == [(10.0, True, None if mode == "session_end" else "old-end")] * 2
+    assert memory.detaileds[:2] == [mode != "session_end"] * 2
     assert memory.languages[:2] == [("ja", None)] * 2
     if retry_on == "turn":
         assert memory.languages[2] == ("en", None)
         assert _texts(memory.posts[2][1]) == ["later", "reply"]
-    expected = ["MEMORY_WRITE_PENDING"] if endpoint == "process" else []
+    expected = ["MEMORY_WRITE_PENDING"] if mode == "session_end" else []
     assert [json.loads(message)["code"] for message in statuses] == expected
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(("endpoint", "failure"), [
-    ("process", httpx.ReadTimeout("reply lost")),
-    ("settle", httpx.ReadTimeout("reply lost")),
+@pytest.mark.parametrize(("mode", "failure"), [
+    ("session_end_tail", httpx.ReadTimeout("reply lost")),
+    ("session_end_empty", httpx.ReadTimeout("reply lost")),
     ("cache", httpx.ConnectError("offline")),
 ])
-async def test_initial_settlement_does_not_retry_ambiguous_or_isolated_writes(connector, endpoint, failure):
+async def test_initial_settlement_does_not_retry_ambiguous_or_isolated_writes(connector, mode, failure):
+    endpoint = "cache" if mode == "cache" else "settle"
     memory = _Memory(results={endpoint: [failure, (True, "", {})]})
     statuses = []
     queue, _ = connector(memory, status_callback=statuses.append)
-    if endpoint != "settle":
+    if mode != "session_end_empty":
         queue.put_nowait(_user("old"))
     end = {"type": "system", "data": "session end"}
-    if endpoint == "cache":
+    if mode == "cache":
         end["_after_memory_settlement"] = lambda: None
     queue.put_nowait(end)
     for item in _turn("new", "reply"):
@@ -1154,8 +1180,8 @@ async def test_initial_settlement_does_not_retry_ambiguous_or_isolated_writes(co
     await asyncio.wait_for(done, 1)
     assert memory.endpoints() == [endpoint, "cache"]
     assert _texts(memory.posts[1][1]) == ["new", "reply"]
-    expected = {"process": ["MEMORY_WRITE_UNKNOWN"], "settle": [], "cache": ["MEMORY_WRITE_FAILED"]}
-    assert [json.loads(message)["code"] for message in statuses] == expected[endpoint]
+    expected = {"session_end_tail": ["MEMORY_WRITE_UNKNOWN"], "session_end_empty": [], "cache": ["MEMORY_WRITE_FAILED"]}
+    assert [json.loads(message)["code"] for message in statuses] == expected[mode]
 
 
 @pytest.mark.asyncio
@@ -1166,7 +1192,7 @@ async def test_initial_settlement_does_not_retry_ambiguous_or_isolated_writes(co
     (httpx.ReadTimeout("lost after append"), "MEMORY_WRITE_UNKNOWN"),
 ])
 async def test_deferred_session_end_reports_terminal_result_once_without_replay(connector, failure, expected):
-    memory = _Memory(results={"process": [
+    memory = _Memory(results={"settle": [
         httpx.ConnectError("offline"),
         (False, "full", {"error_code": "recent_pending_full"}),
         failure,
@@ -1188,7 +1214,8 @@ async def test_deferred_session_end_reports_terminal_result_once_without_replay(
     assert await _flush_memory(queue)
     assert await _flush_memory(queue)
     assert statuses == [{"code": "MEMORY_WRITE_PENDING"}, {"code": expected}]
-    assert memory.endpoints() == ["process"] * 3 + ["cache"]
+    assert memory.endpoints() == ["settle"] * 3 + ["cache"]
+    assert memory.detaileds == [False] * 3 + [None]
     assert [_texts(payload) for _, payload in memory.posts] == [["original"]] * 3 + [["later", "reply"]]
 
 
@@ -1234,7 +1261,7 @@ async def test_deferred_empty_settlement_does_not_report_a_failed_conversation_w
 async def test_flush_retries_only_confirmed_refusals_and_stops_after_an_index_error(connector):
     refused = (False, "full", {"status": "error", "error_code": "recent_pending_full"})
     accepted = (False, "time index unavailable", {"status": "error"})
-    memory = _Memory(results={"process": [refused, refused, accepted]})
+    memory = _Memory(results={"settle": [refused, refused, accepted]})
     queue, _ = connector(memory)
     queue.put_nowait(_user("original"))
     queue.put_nowait({"type": "system", "data": "session end"})
@@ -1242,15 +1269,16 @@ async def test_flush_retries_only_confirmed_refusals_and_stops_after_an_index_er
         done = asyncio.get_running_loop().create_future()
         queue.put_nowait({"type": "system", "data": "memory flush", "_memory_flush_done": done})
         await asyncio.wait_for(done, 1)
-    assert memory.endpoints() == ["process"] * 3
+    assert memory.endpoints() == ["settle"] * 3
     assert all(_texts(payload) == ["original"] for _, payload in memory.posts)
 
 
 @pytest.mark.asyncio
 async def test_repeated_refusal_does_not_reorder_or_duplicate_later_turns(connector):
     refused = (False, "full", {"status": "error", "error_code": "recent_pending_full"})
-    memory = _Memory(results={"process": [
-        refused, refused, httpx.ConnectError("offline"), (True, "", {"status": "pending"}),
+    memory = _Memory(results={"settle": [
+        refused, refused, httpx.ConnectError("offline"),
+        (True, "", {"status": "pending"}), (True, "", {"status": "settled"}),
     ]})
     queue, _ = connector(memory)
     queue.put_nowait(_user("first"))
@@ -1263,7 +1291,8 @@ async def test_repeated_refusal_does_not_reorder_or_duplicate_later_turns(connec
     done = asyncio.get_running_loop().create_future()
     queue.put_nowait({"type": "system", "data": "memory flush", "_memory_flush_done": done})
     await asyncio.wait_for(done, 2)
-    assert memory.endpoints() == ["process"] * 4 + ["renew", "cache"]
+    assert memory.endpoints() == ["settle"] * 5 + ["cache"]
+    assert memory.detaileds == [False] * 4 + [True, None]
     assert [_texts(batch) for _, batch in memory.posts] == [["first"]] * 4 + [["second", "reply"], ["third", "answer"]]
     assert memory.options[-2] == (10.0, True, "second-end")
 
@@ -1271,7 +1300,7 @@ async def test_repeated_refusal_does_not_reorder_or_duplicate_later_turns(connec
 @pytest.mark.asyncio
 async def test_refused_settlement_does_not_cross_a_language_reset(connector):
     refused = (False, "full", {"status": "error", "error_code": "recent_pending_full"})
-    memory = _Memory(results={"process": refused, "cache": [refused, (True, "", {})]})
+    memory = _Memory(results={"settle": refused, "cache": [refused, (True, "", {})]})
     queue, _ = connector(memory)
     queue.put_nowait(_user("old"))
     queue.put_nowait({"type": "system", "data": "session end"})
@@ -1282,7 +1311,7 @@ async def test_refused_settlement_does_not_cross_a_language_reset(connector):
     for item in _turn("new", "reply"):
         queue.put_nowait(item)
     await _until(lambda: len(memory.posts) >= 3)
-    assert memory.endpoints() == ["process", "cache", "cache"]
+    assert memory.endpoints() == ["settle", "cache", "cache"]
     assert _texts(memory.posts[1][1]) == ["old", "tail"]
     assert _texts(memory.posts[2][1]) == ["new", "reply"]
 
@@ -1291,7 +1320,7 @@ async def test_refused_settlement_does_not_cross_a_language_reset(connector):
 @pytest.mark.parametrize("turns", [("refused",), ("refused", "behind it")])
 async def test_empty_session_end_reports_pending_while_earlier_writes_are_queued(connector, turns):
     refused = (False, "full", {"status": "error", "error_code": "recent_pending_full"})
-    memory = _Memory(results={"process": refused})
+    memory = _Memory(results={"settle": refused})
     statuses = []
     queue, _ = connector(memory, status_callback=statuses.append)
     for text in turns:
@@ -1304,11 +1333,12 @@ async def test_empty_session_end_reports_pending_while_earlier_writes_are_queued
     assert [_texts(payload) for _, payload in memory.posts] == [["refused"]] * attempts
 
     # The empty settlement follows the queued turns without repeating their messages.
-    memory.results["process"] = (True, "", {"status": "processed"})
+    memory.results["settle"] = (True, "", {"status": "settled"})
     done = asyncio.get_running_loop().create_future()
     queue.put_nowait({"type": "system", "data": "memory flush", "_memory_flush_done": done})
     await asyncio.wait_for(done, 1)
-    assert memory.endpoints() == ["process"] * (attempts + len(turns)) + ["settle"]
+    assert memory.endpoints() == ["settle"] * (attempts + len(turns) + 1)
+    assert all(d is False for d in memory.detaileds)
     assert [_texts(payload) for _, payload in memory.posts[attempts:]] == [[text] for text in turns] + [[]]
 
 
@@ -1370,7 +1400,7 @@ async def test_session_end_reports_only_unpersisted_history_without_resending_it
     reply = {"status": "pending"}
     if steps is not None:
         reply["pending_steps"] = steps
-    memory = _Memory(results={"process": (True, "", reply)})
+    memory = _Memory(results={"settle": (True, "", reply)})
     statuses = []
     queue, _ = connector(memory, status_callback=statuses.append)
     queue.put_nowait(_user("queued"))
@@ -1379,7 +1409,8 @@ async def test_session_end_reports_only_unpersisted_history_without_resending_it
         queue.put_nowait(item)
 
     await _until(lambda: len(memory.posts) >= 2)
-    assert memory.endpoints() == ["process", "cache"]
+    assert memory.endpoints() == ["settle", "cache"]
+    assert memory.detaileds == [False, None]
     assert _texts(memory.posts[1][1]) == ["later", "reply"]
     expected = [{"code": "MEMORY_WRITE_PENDING"}] if steps and "recent" in steps else []
     assert [json.loads(message) for message in statuses] == expected
@@ -1396,8 +1427,7 @@ async def test_session_end_status_reports_only_writes_with_dialogue(connector, m
 
     warnings = []
     monkeypatch.setattr(cross_server.logger, "warning", lambda msg, *a, **k: warnings.append(msg))
-    endpoint = "settle" if source == "cached" else "process"
-    memory = _Memory(results={endpoint: failure})
+    memory = _Memory(results={"settle": failure})
     if source == "undelivered":
         memory.results["cache"] = httpx.ConnectError("offline")
     statuses = []
@@ -1410,9 +1440,10 @@ async def test_session_end_status_reports_only_writes_with_dialogue(connector, m
     queue.put_nowait({"type": "system", "data": "session end"})
 
     assert await _flush_memory(queue)
-    assert memory.endpoints() == ([] if source == "tail" else ["cache"]) + [endpoint]
+    assert memory.endpoints() == ([] if source == "tail" else ["cache"]) + ["settle"]
+    assert memory.detaileds[-1] is False
     assert _texts(memory.posts[-1][1]) == {"tail": ["u1"], "cached": [], "undelivered": ["u1", "a1"]}[source]
-    assert any(f"session end 记忆写入失败 ({endpoint})" in warning for warning in warnings)
+    assert any("session end 记忆写入失败 (settle)" in warning for warning in warnings)
     assert [json.loads(message)["code"] for message in statuses] == ([] if source == "cached" else [expected])
 
 
@@ -1434,10 +1465,11 @@ async def test_memory_write_backlog_is_logged(connector, monkeypatch):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("endpoint", ["renew", "process", "settle", "cache"])
-async def test_drain_timeout_reports_the_write_in_flight(monkeypatch, endpoint):
+@pytest.mark.parametrize("mode", ["hot_reset", "session_end_tail", "session_end_empty", "cache"])
+async def test_drain_timeout_reports_the_write_in_flight(monkeypatch, mode):
     from main_logic import cross_server
 
+    endpoint = "cache" if mode == "cache" else "settle"
     monkeypatch.setattr(cross_server, "MEMORY_LANE_DRAIN_TIMEOUT_S", 0.1)
     warnings = []
     monkeypatch.setattr(cross_server.logger, "warning", lambda msg, *a, **k: warnings.append(msg))
@@ -1450,11 +1482,11 @@ async def test_drain_timeout_reports_the_write_in_flight(monkeypatch, endpoint):
         queue, "Lan", config={"bullet": False}, status_callback=statuses.append,
     ))
     try:
-        if endpoint != "settle":
+        if mode != "session_end_empty":
             queue.put_nowait(_user("u1"))
-        terminal = "renew session" if endpoint == "renew" else "session end"
+        terminal = "renew session" if mode == "hot_reset" else "session end"
         end = {"type": "system", "data": terminal}
-        if endpoint == "cache":
+        if mode == "cache":
             end["_after_memory_settlement"] = lambda: None
         queue.put_nowait(end)
         await _until(lambda: memory.endpoints() == [endpoint])
@@ -1463,16 +1495,16 @@ async def test_drain_timeout_reports_the_write_in_flight(monkeypatch, endpoint):
         with pytest.raises(asyncio.CancelledError):
             await asyncio.wait_for(task, 2)
     assert memory.endpoints() == [endpoint]
-    expected = ["MEMORY_WRITE_UNKNOWN"] if endpoint in {"process", "cache"} else []
+    expected = ["MEMORY_WRITE_UNKNOWN"] if mode in {"session_end_tail", "cache"} else []
     assert [json.loads(message)["code"] for message in statuses] == expected
     # Only the language reset has a cleanup barrier queued behind the write.
-    queued = int(endpoint == "cache")
+    queued = int(mode == "cache")
     assert any(f"执行中 1 个，排队中 {queued} 个，待补写 0 批" in w for w in warnings)
 
 
 @pytest.mark.asyncio
 async def test_memory_flush_resolves_after_the_writes_queued_before_it(connector):
-    memory = _Memory(blocked={"renew"})
+    memory = _Memory(blocked={"settle"})
     queue, _ = connector(memory)
     done = asyncio.get_running_loop().create_future()
 
@@ -1481,32 +1513,34 @@ async def test_memory_flush_resolves_after_the_writes_queued_before_it(connector
     for item in _turn("u2", "a2"):
         queue.put_nowait(item)
     queue.put_nowait({"type": "system", "data": "memory flush", "_memory_flush_done": done})
-    await _until(lambda: memory.endpoints() == ["renew"])
+    await _until(lambda: memory.endpoints() == ["settle"])
     await asyncio.sleep(0.02)
     assert not done.done()
 
     memory.release.set()
     assert await asyncio.wait_for(done, 1) is True
-    assert memory.endpoints() == ["renew", "cache"]
+    assert memory.endpoints() == ["settle", "cache"]
+    assert memory.detaileds == [True, None]
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("endpoint", ["renew", "settle"])
+@pytest.mark.parametrize("has_tail", [True, False])
 @pytest.mark.parametrize("refusal", [
     (False, "read-only", {"error_code": "recent_write_fenced"}),
     (False, "full", {"error_code": "recent_pending_full"}),
     httpx.ConnectError("offline"),
 ])
-async def test_memory_flush_reports_blocked_renewal_until_sent(connector, endpoint, refusal):
-    memory = _Memory(results={endpoint: [refusal, refusal, (True, "", {})]})
+async def test_memory_flush_reports_blocked_renewal_until_sent(connector, has_tail, refusal):
+    memory = _Memory(results={"settle": [refusal, refusal, (True, "", {})]})
     queue, _ = connector(memory)
-    if endpoint == "renew":
+    if has_tail:
         queue.put_nowait(_user("tail"))
     queue.put_nowait({"type": "system", "data": "renew session", "boundary_id": "old"})
 
     assert await _flush_memory(queue) is False
-    assert memory.endpoints() == [endpoint, endpoint]
+    assert memory.endpoints() == ["settle", "settle"]
     assert await _flush_memory(queue) is True
     assert await _flush_memory(queue) is True
     assert memory.posts == [memory.posts[0]] * 3
     assert memory.options == [(10.0, True, "old")] * 3
+    assert memory.detaileds == [True] * 3

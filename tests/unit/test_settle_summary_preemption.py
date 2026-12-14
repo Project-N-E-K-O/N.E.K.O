@@ -1,10 +1,11 @@
 # -*- coding: utf-8 -*-
-"""A cold-start /new_dialog preempts the summary LLM held under the settle lock (#3601).
+"""Unified background-only settlement and non-blocking cold-start /new_dialog invariants.
 
-Starting a conversation waits for /new_dialog, which takes the per-character settle lock;
-/renew and /settle hold that lock across the summary LLM (30 s timeout x 3 retries, up to
-three rounds). The summary is abandoned like a failed one instead: its messages are already
-persisted and background compression takes over.
+Settlement endpoints (/settle, plus backward-compatible /process and /renew) always
+persist messages and hand summary compression off to the background worker without
+ever invoking the summary LLM synchronously or holding the settle lock across model
+calls. Cold-start /new_dialog reads directly from disk without waiting on background
+summaries and never calls /preempt_summary; hot-swap /new_dialog passes wait_summary=true.
 """
 from __future__ import annotations
 
@@ -41,9 +42,6 @@ def runtime(monkeypatch):
     from app.memory_server import runtime as memory_runtime
 
     monkeypatch.setattr(memory_runtime, "_settle_locks", {})
-    monkeypatch.setattr(memory_runtime, "_summary_preemption_waiters", {})
-    monkeypatch.setattr(memory_runtime, "_preemptible_summaries", {})
-    monkeypatch.setattr(memory_runtime, "_summary_preemption_windows", {})
     return memory_runtime
 
 
@@ -95,144 +93,23 @@ class _CompressDone:
 
 
 @pytest.mark.asyncio
-async def test_preempted_summary_is_abandoned_to_background_compression(tmp_path):
+@pytest.mark.parametrize("defer_summary", [False, True])
+async def test_update_history_never_calls_compress_history_synchronously(tmp_path, defer_summary):
     mgr = _make_manager(tmp_path)
     summary = _HangingSummary()
     mgr.compress_history = summary
     done = _CompressDone()
-    preempted = asyncio.get_running_loop().create_future()
-
-    task = asyncio.create_task(mgr.update_history(
-        [AIMessage(content="new ai")], "Neko", detailed=True,
-        on_compress_done=done, preempted=preempted,
-    ))
-    await asyncio.wait_for(summary.started.wait(), 1)
-    preempted.set_result(None)
-    await asyncio.wait_for(task, 1)
-
-    assert summary.cancelled
-    # Handed to background compression the way a failed summary is.
-    assert done.calls == [("Neko", 3, False, True)]
-    # The new message was persisted before the summary started and is not lost.
-    assert [m.content for m in _read_recent(mgr)][-1] == "new ai"
-    assert len(_read_recent(mgr)) == 6
-
-
-@pytest.mark.asyncio
-async def test_summary_entered_after_preemption_never_calls_the_llm(tmp_path):
-    mgr = _make_manager(tmp_path)
-    summary = _HangingSummary()
-    mgr.compress_history = summary
-    done = _CompressDone()
-    preempted = asyncio.get_running_loop().create_future()
-    preempted.set_result(None)
 
     await asyncio.wait_for(mgr.update_history(
         [AIMessage(content="new ai")], "Neko", detailed=True,
-        on_compress_done=done, preempted=preempted,
+        on_compress_done=done, defer_summary=defer_summary,
     ), 1)
 
     assert summary.calls == 0
     assert done.calls == [("Neko", 3, False, True)]
-
-
-@pytest.mark.asyncio
-async def test_unpreempted_summary_is_spliced_as_before(tmp_path):
-    mgr = _make_manager(tmp_path)
-
-    async def _summary(*_args, **_kwargs):
-        return SystemMessage(content="memo"), "memo"
-
-    mgr.compress_history = _summary
-    done = _CompressDone()
-    preempted = asyncio.get_running_loop().create_future()
-
-    await mgr.update_history(
-        [AIMessage(content="new ai")], "Neko", detailed=True,
-        on_compress_done=done, preempted=preempted,
-    )
-
-    assert done.calls == [("Neko", 3, True, True)]
-    assert _read_recent(mgr)[0].content == "memo"
-
-
-@pytest.mark.asyncio
-async def test_cold_start_takes_the_settle_lock_without_waiting_for_the_summary(tmp_path, runtime):
-    mgr = _make_manager(tmp_path)
-    summary = _HangingSummary()
-    mgr.compress_history = summary
-    done = _CompressDone()
-    lock = runtime._get_settle_lock("Neko")
-
-    async def renew():
-        async with lock:
-            with runtime._summary_preemption("Neko") as preempted:
-                await mgr.update_history(
-                    [AIMessage(content="new ai")], "Neko", detailed=True,
-                    on_compress_done=done, preempted=preempted,
-                )
-
-    renew_task = asyncio.create_task(renew())
-    await asyncio.wait_for(summary.started.wait(), 1)
-
-    # A hot-swap /new_dialog does not preempt: it waits for the summary.
-    with pytest.raises(asyncio.TimeoutError):
-        await asyncio.wait_for(lock.acquire(), 0.1)
-
-    with runtime._preempting_summaries("Neko"):
-        await asyncio.wait_for(lock.acquire(), 1)
-        lock.release()
-
-    await asyncio.wait_for(renew_task, 1)
-    assert summary.cancelled
-    assert done.calls == [("Neko", 3, False, True)]
-    assert runtime._summary_preemption_waiters == {}
-    assert runtime._preemptible_summaries == {}
-
-
-@pytest.mark.asyncio
-async def test_summary_queued_ahead_of_a_cold_start_starts_preempted(tmp_path, runtime):
-    """A /renew already waiting for the lock when the cold start arrives gets it first
-    (FIFO), so its summary must skip the LLM too, not only one already running."""
-    mgr = _make_manager(tmp_path)
-    summary = _HangingSummary()
-    mgr.compress_history = summary
-    lock = runtime._get_settle_lock("Neko")
-    await lock.acquire()  # e.g. a /cache in progress
-
-    async def renew():
-        async with lock:
-            with runtime._summary_preemption("Neko") as preempted:
-                await mgr.update_history(
-                    [AIMessage(content="new ai")], "Neko", detailed=True,
-                    on_compress_done=_CompressDone(), preempted=preempted,
-                )
-
-    acquired = asyncio.Event()
-
-    async def cold_start():
-        with runtime._preempting_summaries("Neko"):
-            async with lock:
-                acquired.set()
-
-    renew_task = asyncio.create_task(renew())
-    await asyncio.sleep(0)
-    cold_task = asyncio.create_task(cold_start())
-    await asyncio.sleep(0)
-    lock.release()
-
-    await asyncio.wait_for(asyncio.gather(renew_task, cold_task), 1)
-    assert acquired.is_set()
-    assert summary.calls == 0
-
-
-@pytest.mark.asyncio
-async def test_other_characters_summaries_are_not_preempted(runtime):
-    with runtime._summary_preemption("Other") as preempted:
-        with runtime._preempting_summaries("Neko"):
-            assert not preempted.done()
-        with runtime._preempting_summaries("Other"):
-            assert preempted.done()
+    # The new message was persisted before handing off compression.
+    assert [m.content for m in _read_recent(mgr)][-1] == "new ai"
+    assert len(_read_recent(mgr)) == 6
 
 
 def _route_patches(memory_server, update_history):
@@ -264,34 +141,113 @@ def _assert_indexed_once(time_manager, endpoint):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("endpoint, under_settle_lock", [
-    ("process_conversation_for_renew", True),
-    ("settle_conversation", True),
-    # /process holds no settle lock, but a starting session waits for it to come back.
-    ("process_conversation", False),
+@pytest.mark.parametrize("endpoint, request_detailed, expected_detailed, expected_status", [
+    ("settle_conversation", None, True, "settled"),
+    ("settle_conversation", True, True, "settled"),
+    ("settle_conversation", False, False, "settled"),
+    ("process_conversation", None, False, "processed"),
+    ("process_conversation", True, True, "processed"),
+    ("process_conversation_for_renew", None, True, "processed"),
+    ("process_conversation_for_renew", False, False, "processed"),
 ])
-async def test_summary_endpoints_are_preemptible(runtime, endpoint, under_settle_lock):
+async def test_unified_settlement_endpoints_defer_summary_under_settle_lock_and_notify_warmup(
+    runtime, endpoint, request_detailed, expected_detailed, expected_status,
+):
     from app import memory_server
 
     seen = []
 
-    async def update_history(*_args, preempted=None, **_kwargs):
-        seen.append(preempted)
-        assert preempted in runtime._preemptible_summaries["测试角色"]
-        assert runtime._get_settle_lock("测试角色").locked() is under_settle_lock
+    async def update_history(messages, lanlan_name, *, detailed=False, defer_summary=False, on_compress_done=None, **_kwargs):
+        seen.append((
+            [m.content for m in messages],
+            lanlan_name,
+            detailed,
+            defer_summary,
+            getattr(on_compress_done, "keywords", {}),
+            runtime._get_settle_lock(lanlan_name).locked(),
+        ))
 
+    index_locks = []
+
+    async def strict_store(_uid, _messages, lanlan_name):
+        index_locks.append(runtime._get_settle_lock(lanlan_name).locked())
+
+    warmup = MagicMock()
+    # Wire summary_in_background=False is accepted for compatibility, yet summary still defers.
+    request = memory_server.HistoryRequest(
+        input_history=json.dumps([{"role": "user", "content": "hello"}]),
+        detailed=request_detailed,
+        summary_in_background=False,
+    )
+    async with AsyncExitStack() as stack:
+        for p in _route_patches(memory_server, update_history):
+            stack.enter_context(p)
+        stack.enter_context(patch.object(runtime, "embedding_warmup_worker", warmup))
+        runtime.time_manager.astore_conversation_strict.side_effect = strict_store
+        reply = await getattr(memory_server, endpoint)(request, "测试角色")
+
+    assert reply == {"status": expected_status}
+    assert seen == [(["hello"], "测试角色", expected_detailed, True, {"deferred": True}, True)]
+    assert index_locks == [True]
+    assert not runtime._get_settle_lock("测试角色").locked()
+    warmup.notify_first_process.assert_called_once_with()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("endpoint, expected_status", [
+    ("settle_conversation", "settled"),
+    ("process_conversation", "processed"),
+    ("process_conversation_for_renew", "processed"),
+])
+async def test_empty_settlement_does_not_write_empty_timeindex_row(runtime, endpoint, expected_status):
+    from app import memory_server
+
+    update_history = AsyncMock(return_value=None)
     request = memory_server.HistoryRequest(input_history=json.dumps([]))
-    patches = _route_patches(memory_server, update_history)
-    for p in patches:
-        p.start()
-    try:
-        await getattr(memory_server, endpoint)(request, "测试角色")
-    finally:
-        for p in reversed(patches):
-            p.stop()
+    async with AsyncExitStack() as stack:
+        for p in _route_patches(memory_server, update_history):
+            stack.enter_context(p)
+        reply = await getattr(memory_server, endpoint)(request, "测试角色")
+        assert reply == {"status": expected_status}
+        update_history.assert_awaited_once()
+        assert update_history.await_args.args[0] == []
+        runtime.time_manager.astore_conversation.assert_not_awaited()
+        runtime.time_manager.astore_conversation_strict.assert_not_awaited()
+        memory_server.post_turn._spawn_outbox_post_turn_signals.assert_not_awaited()
 
-    assert len(seen) == 1 and isinstance(seen[0], asyncio.Future)
-    assert runtime._preemptible_summaries == {}
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("detailed", [False, True])
+async def test_settle_with_non_empty_payload_writes_recent_timeindex_and_signals(
+    tmp_path, runtime, monkeypatch, detailed,
+):
+    """Unified /settle with non-empty input_history persists to recent.json, indexes timeindex,
+    and forwards explicit detailed to background summary registration."""
+    from app import memory_server
+
+    name = "测试角色"
+    manager = _make_manager(tmp_path, name)
+    manager.compress_threshold = 4
+    compress_calls = []
+
+    async def capture_compress(character, snapshot, ok, is_detailed, _generation, *, deferred=False):
+        compress_calls.append((character, len(snapshot), ok, is_detailed, deferred))
+
+    monkeypatch.setattr(memory_server.review, "_on_compress_done", capture_compress)
+    request = memory_server.HistoryRequest(
+        input_history=json.dumps([{"role": "user", "content": "unsynced tail"}]),
+        detailed=detailed,
+    )
+    async with AsyncExitStack() as stack:
+        for p in _route_patches(memory_server, manager.update_history):
+            stack.enter_context(p)
+        reply = await memory_server.settle_conversation(request, name)
+        assert reply == {"status": "settled"}
+        assert [m.content for m in _read_recent(manager, name)][-1] == "unsynced tail"
+        runtime.time_manager.astore_conversation_strict.assert_awaited_once()
+        assert runtime.time_manager.astore_conversation_strict.await_args.args[1][0].content == "unsynced tail"
+        memory_server.post_turn._spawn_outbox_post_turn_signals.assert_awaited_once()
+        assert compress_calls == [(name, 3, False, detailed, True)]
 
 
 @pytest.mark.asyncio
@@ -1135,8 +1091,6 @@ async def test_index_failure_does_not_discard_settlement(
         return await append(*args)
 
     monkeypatch.setattr(cache_outbox, "aappend_pending", track_append)
-    if endpoint == "settle_conversation":
-        await manager.update_history([HumanMessage("tail")], name, compress=False)
     request = memory_server.HistoryRequest(
         input_history=json.dumps([{"role": "user", "content": "tail"}]),
         summary_in_background=True, boundary_id="index-failed", language="zh-TW", render_language="ja",
@@ -1215,8 +1169,6 @@ async def test_pending_settlement_indexes_and_enqueues_each_turn_once(tmp_path, 
 
     name = "测试角色"
     manager = _make_manager(tmp_path, name)
-    if endpoint == "settle_conversation":
-        await manager.update_history([HumanMessage("saved on retry")], name, compress=False)
     request = memory_server.HistoryRequest(
         input_history=json.dumps([{"role": "user", "content": "saved on retry"}]),
         summary_in_background=True, boundary_id="pending", language="zh-TW", render_language="ja",
@@ -1574,7 +1526,7 @@ async def test_hot_summary_retry_does_not_capture_a_replacement_tail(tmp_path, r
     assert _read_recent(manager) == saved and all(key not in m.metadata for m in saved)
     with recent_file.recent_file_access(path) as locked:
         assert recent_file.get_recent_pending_unlocked(locked).disk_boundary_id is None
-    assert await routes.new_dialog("Neko", preempt_summary=True, wait_summary=True, until="lost") == "ready"
+    assert await routes.new_dialog("Neko", until="lost") == "ready"
     assert "Neko" in routes._pending_hot_summaries
     if loss == "hard-cap":
         fresh = routes.HistoryRequest(input_history="[]", summary_in_background=True, boundary_id="fresh")
@@ -1857,7 +1809,7 @@ async def test_hot_dialog_history_read_uses_remaining_budget(tmp_path, runtime, 
     read.assert_awaited_once()
 
     read.reset_mock()
-    response = await routes.new_dialog(name, preempt_summary=True)
+    response = await routes.new_dialog(name)
     assert response.status_code == 200
     read.assert_awaited_once_with(name)
 
@@ -1924,7 +1876,7 @@ async def test_hot_new_dialog_waits_without_cancelling_shared_summary(runtime, m
     try:
         await asyncio.sleep(0)
         read.assert_not_awaited()
-        assert await routes.new_dialog("Neko", preempt_summary=True, wait_summary=True) == "context"
+        assert await routes.new_dialog("Neko") == "context"
         read.reset_mock()
 
         waiting.cancel()
@@ -1947,53 +1899,83 @@ async def test_hot_new_dialog_waits_without_cancelling_shared_summary(runtime, m
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("preempt_summary, expected", [(True, 1), (False, None)])
-async def test_new_dialog_preempts_only_when_asked(runtime, monkeypatch, preempt_summary, expected):
-    from app.memory_server import routes
+async def test_cold_start_new_dialog_is_not_blocked_by_background_summary_and_preemption_is_removed(
+    tmp_path, runtime, monkeypatch,
+):
+    """Cold-start /new_dialog reads disk directly while background summary is hung,
+    and neither /preempt_summary nor the legacy preemption state machine exists."""
+    from app import memory_server
+    from app.memory_server import long_term_sync, review, routes
 
-    seen = []
+    for removed_attr in (
+        "_summary_preemption",
+        "_preempting_summaries",
+        "_summary_preemption_waiters",
+        "_summary_preemption_windows",
+        "_summary_preemption_active",
+        "_open_summary_preemption_window",
+    ):
+        assert not hasattr(runtime, removed_attr)
+    assert not hasattr(routes, "PREEMPT_SUMMARY_WINDOW_S")
+    assert not hasattr(routes, "preempt_summary")
 
-    async def fake_new_dialog(name, *_args):
-        seen.append(runtime._summary_preemption_waiters.get(name))
-        return "ok"
+    name = "Neko"
+    manager = _make_manager(tmp_path, name)
+    manager.compress_threshold = 4
+    summary = _HangingSummary()
+    manager.compress_history = summary
+    manager.acommit_compression_experiences = AsyncMock()
+    monkeypatch.setattr(review, "compress_backup_tasks", {})
+    monkeypatch.setattr(review, "compress_backup_task_generations", {})
+    monkeypatch.setattr(review, "_clear_compress_backup_failure", AsyncMock())
+    monkeypatch.setattr(memory_server.gates, "_maint_view", lambda _: {})
+    monkeypatch.setattr(long_term_sync, "queue_capture", MagicMock())
+    monkeypatch.setattr(long_term_sync, "consume_for_name", AsyncMock())
+    monkeypatch.setattr(runtime, "_memory_runtime_init_completed", True)
+    monkeypatch.setattr(runtime, "_memory_storage_blocked_after_init", False)
+    monkeypatch.setattr(routes, "_arender_behavior_notes", AsyncMock(return_value=""))
+    monkeypatch.setattr(
+        "memory.introspection.arender_injected_memory",
+        AsyncMock(return_value=SimpleNamespace(pinned_prefix="", persona="profile")),
+    )
 
-    monkeypatch.setattr(routes, "_new_dialog", fake_new_dialog)
-    assert await routes.new_dialog("Neko", preempt_summary=preempt_summary) == "ok"
-    assert seen == [expected]
-    assert runtime._summary_preemption_waiters == {}
+    async with AsyncExitStack() as stack:
+        for p in _route_patches(memory_server, manager.update_history):
+            stack.enter_context(p)
+        runtime.recent_history_manager = manager
+        runtime.time_manager.aget_last_conversation_time = AsyncMock(return_value=None)
+        runtime._config_manager.aload_characters = AsyncMock(return_value={"猫娘": {name: {}}})
+        runtime._config_manager.aget_character_data = AsyncMock(return_value=(
+            "Master", None, None, None, manager.name_mapping.copy(), None, None, None, {},
+        ))
+        client = await stack.enter_async_context(httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=runtime.app), base_url="http://127.0.0.1",
+        ))
+        try:
+            assert (await client.post(f"/preempt_summary/{name}")).status_code == 404
+            settle_resp = await asyncio.wait_for(client.post(
+                f"/settle/{name}",
+                json={
+                    "input_history": json.dumps([{"role": "user", "content": "fresh turn"}]),
+                    "detailed": True,
+                    "boundary_id": "b1",
+                },
+            ), 1)
+            assert settle_resp.status_code == 200
+            assert settle_resp.json() == {"status": "settled"}
+            await asyncio.wait_for(summary.started.wait(), 1)
+            backup = review.compress_backup_tasks[name]
+            assert not backup.done()
 
-
-@pytest.mark.asyncio
-async def test_preempt_summary_window_covers_running_and_later_summaries(runtime, monkeypatch):
-    from app.memory_server import routes
-
-    with runtime._summary_preemption("Neko") as running:
-        assert await routes.preempt_summary("Neko") == {"status": "ok"}
-        assert running.done()
-    # A summary starting while the main server flushes its queued writes is preempted too.
-    with runtime._summary_preemption("Neko") as later:
-        assert later.done()
-    with runtime._summary_preemption("Other") as unrelated:
-        assert not unrelated.done()
-
-    # The cold-start /new_dialog that follows closes the window.
-    async def fake_new_dialog(name, *_args):
-        return "ok"
-
-    monkeypatch.setattr(routes, "_new_dialog", fake_new_dialog)
-    await routes.new_dialog("Neko", preempt_summary=True)
-    with runtime._summary_preemption("Neko") as after:
-        assert not after.done()
-    assert runtime._summary_preemption_windows == {}
-
-
-@pytest.mark.asyncio
-async def test_preempt_summary_window_expires(runtime, monkeypatch):
-    from app.memory_server import routes
-
-    monkeypatch.setattr(routes, "PREEMPT_SUMMARY_WINDOW_S", 0.05)
-    await routes.preempt_summary("Neko")
-    await asyncio.sleep(0.1)
-    with runtime._summary_preemption("Neko") as later:
-        assert not later.done()
-    assert runtime._summary_preemption_windows == {}
+            # Cold-start /new_dialog (wait_summary=False) returns immediately from disk
+            # without blocking on or cancelling the running background summary worker.
+            cold = await asyncio.wait_for(client.get(f"/new_dialog/{name}"), 1)
+            assert cold.status_code == 200
+            assert "fresh turn" in cold.text
+            assert not backup.done()
+            assert not summary.cancelled
+        finally:
+            backup = review.compress_backup_tasks.get(name)
+            if backup is not None:
+                backup.cancel()
+                await asyncio.gather(backup, return_exceptions=True)

@@ -957,19 +957,35 @@ def test_compression_splice_keeps_messages_appended_during_compression(tmp_path)
     setattr(mgr_a, "compress_history", _blocking_compress)
 
     async def _go():
-        task = asyncio.create_task(
-            mgr_a.update_history([HumanMessage(content="trigger")], name, compress=True)
-        )
-        # update_history passes two real asyncio.to_thread calls (cloud-save fence +
-        # CS-1 persistence) before compress_history, measured at about 3000 event-loop ticks.
-        # sleep(0) yields one tick and provides no handshake: thread-pool scheduling determines
-        # which write wins. Under load after all tests/unit, mgr_b may win,
-        # placing trigger after Z and intermittently failing the final assertion.
-        await asyncio.wait_for(compressing.wait(), timeout=5)
-        await mgr_b.update_history([HumanMessage(content="Z")], name, compress=False)
-        assert [m.content for m in _read_disk(path)][-1] == "Z"
-        gate.set()
-        await asyncio.wait_for(task, timeout=5)
+        captured = []
+
+        async def _background_worker(ln, snapshot, ok, detailed, admission_generation):
+            assert ok is False
+            result = await mgr_a.compress_history(snapshot, ln, detailed)
+            assert result is not None
+            status = await mgr_a.merge_backup_memo(
+                ln, snapshot, result[0], expected_generation=admission_generation,
+            )
+            captured.append(status)
+
+        async def _run_deferred():
+            background_tasks = []
+
+            async def _on_done(*args):
+                background_tasks.append(asyncio.create_task(_background_worker(*args)))
+
+            await mgr_a.update_history(
+                [HumanMessage(content="trigger")], name, compress=True, on_compress_done=_on_done,
+            )
+            assert len(background_tasks) == 1
+            await asyncio.wait_for(compressing.wait(), timeout=5)
+            await mgr_b.update_history([HumanMessage(content="Z")], name, compress=False)
+            assert [m.content for m in _read_disk(path)][-1] == "Z"
+            gate.set()
+            await asyncio.wait_for(background_tasks[0], timeout=5)
+
+        await _run_deferred()
+        assert captured == ["merged"]
 
     asyncio.run(_go())
 
@@ -3062,16 +3078,15 @@ def test_review_anchor_rejects_same_prefix_with_different_full_content():
     assert _compute_review_capacity(snapshot, current) == (0, None)
 
 
-def test_splice_write_failure_notifies_compression_failure(tmp_path, monkeypatch):
-    """A failed CS-2 commit must not clear backup-compression backoff as success."""
+def test_update_history_notifies_deferred_compression_without_foreground_splice(tmp_path, monkeypatch):
+    """update_history never runs foreground compression or splice; it hands off with ok=False."""
     mgr, name, path = _make_manager(tmp_path)
     _write_disk(path, [HumanMessage(content=f"m{i}") for i in range(7)])
 
-    async def _compress(*args, **kwargs):
-        return (SystemMessage(content="memo"), "memo")
+    async def _forbid_compress(*_args, **_kwargs):
+        raise AssertionError("foreground compress_history must not run")
 
-    setattr(mgr, "compress_history", _compress)
-    monkeypatch.setattr(mgr, "_splice_compressed_locked", lambda *args: "failed")
+    setattr(mgr, "compress_history", _forbid_compress)
     observed = []
 
     async def _callback(_name, _snapshot, ok, _detailed, _admission_generation):

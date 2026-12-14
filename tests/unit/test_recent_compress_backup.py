@@ -126,13 +126,15 @@ async def test_release_drains_inflight_process_and_fences_engine_recreation():
         order.append("write_finished")
 
     fake_time_manager = MagicMock()
-    fake_time_manager.astore_conversation = AsyncMock(side_effect=_astore)
+    fake_time_manager.astore_conversation_strict = AsyncMock(side_effect=_astore)
     fake_time_manager.dispose_engine.side_effect = lambda _name, **_kw: order.append("disposed") or True
     fake_recent = MagicMock()
     fake_recent.update_history = AsyncMock(return_value=None)
     fake_config = MagicMock()
     fake_config.aload_characters = AsyncMock(return_value={"猫娘": {name: {}}})
-    request = memory_server.HistoryRequest(input_history="[]")
+    request = memory_server.HistoryRequest(
+        input_history='[{"role": "user", "content": "in-flight turn"}]',
+    )
 
     memory_server.review._retired_derived_task_names.discard(name)
     memory_server.review._publication_held_derived_task_names.discard(name)
@@ -184,7 +186,7 @@ async def test_release_drains_inflight_process_and_fences_engine_recreation():
             assert order == ["write_started", "write_finished", "disposed"]
 
             assert memory_server.runtime._begin_character_request(name) is None
-            assert fake_time_manager.astore_conversation.await_count == 1
+            assert fake_time_manager.astore_conversation_strict.await_count == 1
     finally:
         if context_token is not None:
             memory_server.runtime._end_character_request(name, context_token)
@@ -423,9 +425,6 @@ def test_every_character_scoped_route_is_classified_for_the_fence():
         # persistence already has durable outbox retries. A deferrable write is not worth a visible
         # hard session-start failure. Include in the JSON-side-write follow-up.
         ("/new_dialog/{lanlan_name}", "GET"),
-        # Cold-start control: only marks in-memory summary preemption for the character; writes
-        # nothing and must not fail a session start while the character is being published.
-        ("/preempt_summary/{lanlan_name}", "POST"),
         # Cancels tasks without writing character files, particularly needed during deletion.
         ("/cancel_correction/{lanlan_name}", "POST"),
         # It establishes the fence itself and cannot be blocked by its own fence.
@@ -1878,23 +1877,19 @@ async def test_foreground_splice_preserves_uncovered_settlement(
     tmp_path, monkeypatch, deferred_history, work,
 ):
     from app.memory_server import review, runtime
+    from memory.recent import CompressionSnapshot
     from utils.language_utils import get_global_language_full, language_context
-    from utils.recent_file import RECENT_SUMMARY_BOUNDARY_META_KEY
+    from utils.recent_file import RECENT_SUMMARY_BOUNDARY_META_KEY, capture_recent_generation
 
     name, manager, settle = deferred_history
     monkeypatch.delenv("NEKO_LANGUAGE", raising=False)
     monkeypatch.setattr("config.MEMORY_LIVENESS_MAX_ATTEMPTS", 1)
-    primary_started, finish_primary = asyncio.Event(), asyncio.Event()
     backup_started, finish_backup = asyncio.Event(), asyncio.Event()
     calls = []
 
     async def compress(messages, _, detailed):
         calls.append(([m.content for m in messages], detailed, get_global_language_full()))
         if len(calls) == 1:
-            primary_started.set()
-            await finish_primary.wait()
-            return SystemMessage("primary"), "primary"
-        if len(calls) == 2:
             backup_started.set()
             await finish_backup.wait()
             if work == "active":
@@ -1909,12 +1904,10 @@ async def test_foreground_splice_preserves_uncovered_settlement(
     })
     initial = _history(6)
     initial.insert(1, capsule)
-    primary = asyncio.create_task(manager.update_history(
-        initial, name, on_compress_done=review._on_compress_done,
-    ))
+    await manager.update_history(initial, name, compress=False)
+    generation = capture_recent_generation(tmp_path / "recent.json")
     worker = None
     try:
-        await asyncio.wait_for(primary_started.wait(), 2)
         if work == "moot":
             assert await manager.merge_backup_memo(
                 name, initial[:5], SystemMessage("winner"), preserved_messages=[capsule],
@@ -1928,8 +1921,16 @@ async def test_foreground_splice_preserves_uncovered_settlement(
         await asyncio.wait_for(backup_started.wait(), 2)
         await manager.update_history([HumanMessage("live")], name, compress=False)
         async with runtime._get_settle_lock(name):
-            finish_primary.set()
-            await asyncio.wait_for(primary, 2)
+            primary_snapshot = CompressionSnapshot(initial[:5])
+            primary_memo = SystemMessage("primary")
+            splice_status = manager._splice_compressed_locked(
+                tmp_path / "recent.json", name, primary_snapshot, primary_memo, generation, [capsule],
+            )
+            if splice_status == "merged":
+                primary_snapshot.merged_prefix = [primary_memo, capsule]
+            await review._on_compress_done(
+                name, primary_snapshot, splice_status != "failed", False, generation,
+            )
         if work == "covered":
             assert worker.cancelling()
         else:
@@ -1938,17 +1939,15 @@ async def test_foreground_splice_preserves_uncovered_settlement(
         await asyncio.wait_for(review.wait_for_background_summary(name), 2)
         assert worker.done()
     finally:
-        finish_primary.set()
         finish_backup.set()
-        await _cleanup_task(primary)
         await _cleanup_task(worker or review.compress_backup_tasks.get(name))
 
     history = messages_from_dict(json.loads((tmp_path / "recent.json").read_text(encoding="utf-8")))
     if work == "covered":
-        assert len(calls) == 2
+        assert len(calls) == 1
         assert [m.content for m in history] == ["primary", "episode", "u4", "a5", "live"]
     else:
-        assert len(calls) == (2 if work == "moot" else 3)
+        assert len(calls) == (1 if work == "moot" else 2)
         memo = "winner" if work == "moot" else "primary"
         assert calls[-1] == ([memo, "u4", "a5", "u6", "a7"], True, "zh-TW")
         assert [m.content for m in history] == ["follow-up", "episode", "u8", "a9", "live"]
@@ -1973,7 +1972,7 @@ def _observe_dead_letter(monkeypatch):
 
 @pytest.mark.unit
 @pytest.mark.asyncio
-@pytest.mark.parametrize("change", ["foreground", "cleared", "replaced", "during-trim", "append"])
+@pytest.mark.parametrize("change", ["cleared", "replaced", "during-trim", "append"])
 async def test_dead_letter_trim_rechecks_backoff_and_disk_prefix(
     deferred_history, tmp_path, monkeypatch, change,
 ):
@@ -1997,9 +1996,7 @@ async def test_dead_letter_trim_rechecks_backoff_and_disk_prefix(
         async with review._get_review_spawn_lock(name):
             callback = asyncio.create_task(settle([]))
             await asyncio.wait_for(decided.wait(), 2)
-            if change == "foreground":
-                await manager.update_history([], name, on_compress_done=review._on_compress_done)
-            elif change == "cleared":
+            if change == "cleared":
                 await review._clear_compress_backup_failure(name, generation)
             elif change == "replaced":
                 assert await manager.merge_backup_memo(name, _history(2), SystemMessage("new")) == "merged"
@@ -2016,11 +2013,11 @@ async def test_dead_letter_trim_rechecks_backoff_and_disk_prefix(
         await asyncio.wait_for(callback, 2)
 
     assert name not in review.compress_backup_tasks
-    assert manager.compress_history.await_count == (1 if change == "foreground" else 0)
+    assert manager.compress_history.await_count == 0
     history = messages_from_dict(json.loads(path.read_text(encoding="utf-8")))
-    if change in {"foreground", "cleared"}:
+    if change == "cleared":
         manager.enforce_hard_cap.assert_not_awaited()
-        expected = [SystemMessage("primary"), *_history(12)[6:]] if change == "foreground" else _history(12)
+        expected = _history(12)
     else:
         manager.enforce_hard_cap.assert_awaited_once()
         expected = _history(12)[-3:] if change == "append" else [SystemMessage("new"), *_history(12)[2:]]
@@ -2224,7 +2221,7 @@ async def test_ordinary_summary_repair_keeps_the_accepted_range(deferred_history
 
 @pytest.mark.unit
 @pytest.mark.asyncio
-@pytest.mark.parametrize("arrival", ["release", "commit", "newer", "trim-error", "replaced", "foreground"])
+@pytest.mark.parametrize("arrival", ["release", "commit", "newer", "trim-error", "replaced"])
 async def test_dead_letter_trim_allows_release_and_new_settlements(
     deferred_history, tmp_path, monkeypatch, arrival,
 ):
@@ -2264,8 +2261,6 @@ async def test_dead_letter_trim_allows_release_and_new_settlements(
     monkeypatch.setattr("utils.tokenize.count_tokens", count_tokens)
     monkeypatch.setattr(recent_file, "write_recent_payload_unlocked", write_trim)
     manager.compress_history = AsyncMock(return_value=(SystemMessage("memo"), "memo"))
-    if arrival == "foreground":
-        manager.compress_history.side_effect = [None, (SystemMessage("memo"), "memo")]
     retiring = None
     async with runtime._get_settle_lock(name):
         callback = asyncio.create_task(settle([]))
@@ -2273,12 +2268,8 @@ async def test_dead_letter_trim_allows_release_and_new_settlements(
             await asyncio.wait_for(entered.wait(), 2)
             assert not review._get_review_spawn_lock(name).locked()
             worker = review.compress_backup_tasks[name]
-            if arrival == "foreground":
-                await asyncio.wait_for(manager.update_history(
-                    _history(10)[8:], name, detailed=True, on_compress_done=review._on_compress_done,
-                ), 2)
-            elif arrival in {"newer", "trim-error", "replaced"}:
-                # /process registers its longer prefix before taking this settle lock.
+            if arrival in {"newer", "trim-error", "replaced"}:
+                # A newer settlement registers its longer prefix before taking this settle lock.
                 await asyncio.wait_for(settle(_history(10)[8:], detailed=True), 2)
                 if arrival == "replaced":
                     recent_file.activate_recent_paths([path])
@@ -2306,8 +2297,8 @@ async def test_dead_letter_trim_allows_release_and_new_settlements(
     assert name not in review._pending_backup_trims
     assert name not in review.compress_backup_tasks
     history = messages_from_dict(json.loads(path.read_text(encoding="utf-8")))
-    if arrival in {"newer", "trim-error", "foreground"}:
-        assert manager.compress_history.await_count == (2 if arrival == "foreground" else 1)
+    if arrival in {"newer", "trim-error"}:
+        assert manager.compress_history.await_count == 1
         manager.compress_history.assert_awaited_with(_history(8), name, True)
         assert [m.content for m in history] == ["memo", "u8", "a9"]
     else:

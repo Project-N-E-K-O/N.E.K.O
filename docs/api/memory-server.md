@@ -65,27 +65,15 @@ An empty message list returns `count: 0`. Failure returns `{"status":"error","me
 
 ### `POST /process/{lanlan_name}`
 
-Processes an increment of conversation history, allowing normal recent-history compression, writing raw chronological rows, scheduling post-turn work, and offering the history-review task to its gates.
-
-```json
-{ "status": "processed" }
-```
-
-Failure returns `{"status":"error","message":"..."}`.
+Backward-compatible forwarding alias for `/settle/{lanlan_name}` whose `detailed` option defaults to `false` when omitted. Returns `{"status": "processed"}` (or `{"status": "pending", "pending_steps": [...]}` when auxiliary steps are queued for repair). Failure returns `{"status":"error","message":"..."}`.
 
 ### `POST /renew/{lanlan_name}`
 
-Processes the first increment of a renewed session. It uses detailed compression while holding the per-character settle lock so `/new_dialog` cannot read a half-settled context. The remaining background work matches `/process`.
-
-```json
-{ "status": "processed" }
-```
-
-Failure returns `{"status":"error","message":"..."}`.
+Backward-compatible forwarding alias for `/settle/{lanlan_name}` whose `detailed` option defaults to `true` when omitted. Returns `{"status": "processed"}` (or `{"status": "pending", "pending_steps": [...]}`). Failure returns `{"status":"error","message":"..."}`.
 
 ### `POST /settle/{lanlan_name}`
 
-Completes a conversation that was already written through `/cache`. It runs detailed recent-history settlement even when `input_history` contains an empty list. If the request does contain uncached messages, those are also written to the time index and registered for post-turn processing.
+Unified settlement endpoint. When `input_history` is empty, it settles turns already persisted through `/cache` without repeating time-index writes or post-turn signals (an explicit `language` still updates the durable locale). When `input_history` is non-empty, it appends to `recent.json`, indexes `time_indexed.db`, and queues post-turn signals. Summary compression is always deferred to the background worker; `detailed` defaults to `true` when omitted (`true` for hot-reset, `false` for session-end).
 
 ```json
 { "status": "settled" }
@@ -97,11 +85,7 @@ Failure returns `{"status":"error","message":"..."}`.
 
 ### `GET /new_dialog/{lanlan_name}`
 
-Returns `text/plain` context for a new model session. For a valid character it renders the persona, active pending and confirmed reflections, dynamic inner-thought context, recent history, chat-gap hints, and holiday context. It waits for any in-progress `/renew` or `/settle` operation for the same character. With `preempt_summary=true` (used when starting a session or handing off to an Offline VLM, where the conversation waits for this response) it instead abandons that character's running summary LLM calls to background compression. An unknown character returns an empty string.
-
-### `POST /preempt_summary/{lanlan_name}`
-
-Abandons the character's summary LLM calls (`/renew`, `/settle`, `/process`) to background compression, now and for the next 10 seconds or until a `preempt_summary=true` `/new_dialog` finishes. The main server calls it before a cold start so its own queued memory writes, which may sit behind a summary, can reach the memory server before `/new_dialog` reads the recent history. This is best effort: the main server waits at most 1.5 seconds for those writes and then requests `/new_dialog` anyway, so writes still queued at that point land after the read. Returns `{"status":"ok"}`.
+Returns `text/plain` context for a new model session. For a valid character it renders the persona, active pending and confirmed reflections, dynamic inner-thought context, recent history, chat-gap hints, and holiday context. Cold-start callers leave `wait_summary=false` (default) and read directly from disk without waiting on background summary workers. Hot-swap preparation passes `wait_summary=true` (with `until=<boundary_id>`) so the new session waits for the background summary worker to finish. An unknown character returns an empty string.
 
 This endpoint does not perform semantic fact recall. Semantic or temporal recall is requested separately through `/query_memory` by the model's `recall_memory` tool.
 

@@ -2849,14 +2849,17 @@ class CompressedRecentHistoryManager:
 
     async def update_history(
         self, new_messages, lanlan_name, detailed=False, compress=True, on_compress_done=None,
-        preempted=None, *, defer_summary=False, boundary_id=None, resume_boundary_id=None,
+        *, defer_summary=False, boundary_id=None, resume_boundary_id=None,
         recent_context=None,
     ):
-        """``preempted``: optional future; once it resolves, a summary in progress is abandoned
-        like a failed one (the messages are already persisted and ``on_compress_done`` hands
-        the snapshot to background compression). Callers holding the settle lock pass it so a
-        cold-start /new_dialog does not wait for the summary LLM (#3601).
-        ``defer_summary`` hands off a persisted snapshot before calling the model.
+        """Append ``new_messages`` to recent history and hand off compression to background.
+
+        Summary LLM calls never run synchronously inside ``update_history``: when the
+        ordinary-message count exceeds ``compress_threshold``, a persisted prefix
+        snapshot is handed to ``on_compress_done`` for the background compression worker.
+        ``defer_summary=True`` opts into strict error reporting (raising
+        ``RecentHistoryPendingError`` / ``RecentSummaryPendingError`` when disk
+        persistence or summary registration fails).
         ``boundary_id`` stamps the last dialogue in the same transaction as the append.
         ``resume_boundary_id`` limits a server-side retry to an already admitted prefix.
         """
@@ -2883,15 +2886,13 @@ class CompressedRecentHistoryManager:
             )
         except MaintenanceModeError as exc:
             # Only this check proves the batch was never admitted. A later fence
-            # (for example during compression) can follow a successful append.
+            # (for example during hard-cap trim) can follow a successful append.
             raise RecentHistoryWriteFencedError(exc.mode, operation=exc.operation, target=exc.target) from exc
 
         persisted = False
         retry_cutoff = None
         try:
             # CS-1: read disk + merge pending batches + append + persist in one critical section.
-            # Persist uncompressed state before expensive compress_history: LLM takes seconds to
-            # tens of seconds; process crash/task cancellation during it would lose new_messages.
             history, persisted = await _await_recent_mutation_to_completion(
                 self._append_and_persist_locked,
                 file_path,
@@ -2909,8 +2910,7 @@ class CompressedRecentHistoryManager:
             if not persisted:
                 if defer_summary:
                     raise RecentHistoryPendingError("Recent history could not be persisted")
-                # Like pre-refactor, first persistence failure skips compression (previously exception skipped
-                # the whole section). Batch is in _pending; next update_history writes it together
+                # Batch is parked in _pending; the next update_history writes it together
                 # with disk contents.
                 return
 
@@ -2937,11 +2937,6 @@ class CompressedRecentHistoryManager:
                     else len(history)
                 )
                 snapshot = CompressionSnapshot(history[:cutoff])
-                preserved_theater = [
-                    message
-                    for message in snapshot
-                    if is_theater_memory_message(message)
-                ]
                 compression_input = [
                     message
                     for message in snapshot
@@ -2953,12 +2948,6 @@ class CompressedRecentHistoryManager:
                 ):
                     # Compressible prefix contains only theater capsules (or existing memo); another summary call only
                     # rewrites memo repeatedly. Use capsule-preserving hard-cap trimming instead.
-                    # Unreachable with the shipped constants (threshold 20, keep 10:
-                    # the head holds >= threshold - keep + 2 = 12 ordinary messages),
-                    # but reachable whenever max_history_length > compress_threshold
-                    # (the head shrinks to at most one message, e.g. the memo) or
-                    # max_history_length == 1 (the
-                    # [:-max_history_length+1] slice is [:0], so the head is empty).
                     trim_status = await self.enforce_hard_cap(
                         lanlan_name,
                         admission_generation,
@@ -2966,68 +2955,22 @@ class CompressedRecentHistoryManager:
                     if defer_summary and trim_status == 'failed':
                         raise OSError("Could not persist the recent history trim")
                     return
-                if defer_summary:
-                    retry_cutoff = cutoff
-                    await self._notify_compress_done(
-                        on_compress_done, lanlan_name, snapshot, False, detailed, admission_generation,
-                        require_registration=True,
-                    )
-                    return
-                # Compression LLM runs **outside lock**: seconds to tens of seconds inside critical section would
-                # also block /cache.
-                compressed_result = await self._compress_unless_preempted(
-                    compression_input,
+                # Always hand off compression to the background worker so no foreground
+                # request or settle lock ever blocks on a summary LLM call.
+                # Warning: this callback **must** remain outside every file-lock critical
+                # section; dead-letter synchronously calls enforce_hard_cap, which takes
+                # the same non-reentrant threading.Lock.
+                retry_cutoff = cutoff
+                await self._notify_compress_done(
+                    on_compress_done,
                     lanlan_name,
+                    snapshot,
+                    False,
                     detailed,
-                    preempted,
+                    admission_generation,
+                    require_registration=bool(defer_summary),
                 )
-                if compressed_result is None:
-                    logger.warning(
-                        f"[RecentHistory] {lanlan_name} 摘要失败，跳过本轮压缩以保留原始历史"
-                    )
-                    # Best effort: notify upper layer to launch protected background compression after primary failure.
-                    # Do **not** hard-trim here: otherwise any transient failure above cap
-                    # immediately discards oldest original, while backup uses pre-trim snapshot → mismatched merge
-                    # moot → dialogue permanently lost without summary. Trim only after background best effort fails too
-                    # (memory_server._run_backup_compress / dead-letter branch),
-                    # allowing temporary failures to recover into retained summaries.
-                    #
-                    # Warning: this callback **must** remain outside every critical section; dead-letter synchronously
-                    # calls enforce_hard_cap, which needs same file lock, and threading.Lock
-                    # is not reentrant. Moving inside either section deadlocks the worker indefinitely.
-                    # Background commit locates using full snapshot, sending only ordinary messages to summary model.
-                    await self._notify_compress_done(
-                        on_compress_done,
-                        lanlan_name,
-                        snapshot,
-                        False,
-                        detailed,
-                        admission_generation,
-                    )
-                else:
-                    # CS-2: read disk + locate + splice + persist in one critical section.
-                    splice_status = await _await_recent_mutation_to_completion(
-                        self._splice_compressed_locked,
-                        file_path, lanlan_name, snapshot, compressed_result[0],
-                        admission_generation, preserved_theater,
-                    )
-                    # Only a committed replacement can shorten another settlement's snapshot.
-                    if splice_status == 'merged':
-                        snapshot.merged_prefix = [compressed_result[0], *preserved_theater]
-                    # merged / moot both need no repeat background summary; only read/write failures trigger backup.
-                    await self._notify_compress_done(
-                        on_compress_done,
-                        lanlan_name,
-                        snapshot,
-                        splice_status != 'failed',
-                        detailed,
-                        admission_generation,
-                    )
-                    if splice_status == 'merged':
-                        # The memo is on disk and the file lock is released.
-                        await self.acommit_compression_experiences(
-                            lanlan_name, snapshot, compressed_result, admission_generation,
-                        )
+                return
         except (recent_file.RecentFileDeletedError, RecentHistoryPendingError, RecentSummaryBoundaryLostError):
             raise
         except Exception as e:
@@ -3035,8 +2978,7 @@ class CompressedRecentHistoryManager:
             # append. Let the caller finish indexing and signaling this turn.
             if defer_summary and persisted:
                 raise RecentSummaryPendingError(SummaryRetry.capture(admission_generation, history, retry_cutoff)) from e
-            # Foreground settlement also has to distinguish refusal at the
-            # append lock from a failed splice after the text was saved.
+            # Distinguish refusal at the append lock from later failures.
             if not persisted and isinstance(
                 e, (recent_file.RecentLockDirectoryError, RecentHistoryContextUnavailableError),
             ):
@@ -3565,29 +3507,6 @@ class CompressedRecentHistoryManager:
             logger.info(f"[RecentHistory] {lanlan_name} 云存档维护中，本轮共同经历未写入")
         except Exception as e:
             logger.warning(f"[RecentHistory] {lanlan_name} 写入共同经历失败: {type(e).__name__}: {e}")
-
-    async def _compress_unless_preempted(self, messages, lanlan_name, detailed, preempted):
-        """Run compress_history, returning None if ``preempted`` resolves first."""
-        if preempted is None:
-            return await self.compress_history(messages, lanlan_name, detailed)
-        if preempted.done():
-            logger.info(f"[RecentHistory] {lanlan_name} 有新会话在等待，本轮摘要转后台")
-            return None
-        compress_task = asyncio.ensure_future(
-            self.compress_history(messages, lanlan_name, detailed)
-        )
-        try:
-            await asyncio.wait({compress_task, preempted}, return_when=asyncio.FIRST_COMPLETED)
-        finally:
-            # Cancellation of this caller (or a preemption) must not leave the LLM call running.
-            if not compress_task.done():
-                compress_task.cancel()
-                with suppress(asyncio.CancelledError):
-                    await compress_task
-        if compress_task.cancelled():
-            logger.info(f"[RecentHistory] {lanlan_name} 有新会话在等待，本轮摘要中断并转后台")
-            return None
-        return compress_task.result()
 
     async def _notify_compress_done(
         self, callback, lanlan_name, snapshot, ok, detailed, admission_generation,

@@ -94,12 +94,14 @@ def run_connector(monkeypatch):
             timeout_s,
             language=None,
             render_language=None,
+            detailed=None,
             summary_in_background=False,
             boundary_id=None,
             recent_context=None,
         ):
             assert timeout_s > 0
             assert summary_in_background is (endpoint != "cache")
+            assert detailed is (False if endpoint != "cache" else None)
             assert boundary_id is None
             events.append(
                 ("memory", endpoint, name, payload, language, render_language)
@@ -2130,7 +2132,7 @@ async def test_connector_memory_locale_provenance(run_connector, provider_mode, 
         turn_check_result=False,
     )
     memory = next(event for event in events if event[0] == "memory")
-    assert memory[1:3] == ("process", "Mimi")
+    assert memory[1:3] == ("settle", "Mimi")
     assert memory[3][0]["role"] == "user"
     assert memory[4:] == expected
 
@@ -2198,7 +2200,7 @@ async def test_connector_turn_check_uses_visible_locale_without_promoting_render
         ("second turn", expected_turn_check),
     ]
     memory = [event for event in events if event[0] == "memory"]
-    assert [event[1] for event in memory] == ["cache", "process"]
+    assert [event[1] for event in memory] == ["cache", "settle"]
     assert [event[4:] for event in memory] == [expected_memory, expected_memory]
     if provider_mode == "explicit":
         assert render_provider_calls == 0

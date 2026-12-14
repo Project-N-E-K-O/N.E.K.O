@@ -65,27 +65,15 @@ Memory Server は、メインサーバー、チャットランタイム、プロ
 
 ### `POST /process/{lanlan_name}`
 
-会話履歴の増分を処理し、通常の最近の履歴圧縮、生の時系列行の保存、ターン後処理のスケジュール、履歴レビュータスクのゲート判定を行います。
-
-```json
-{ "status": "processed" }
-```
-
-失敗時は `{"status":"error","message":"..."}` です。
+`/settle/{lanlan_name}` への後方互換転送エイリアスです。`detailed` 省略時は `false` になります。`{"status": "processed"}`（補助ステップが再試行待ちの場合は `{"status": "pending", "pending_steps": [...]}`）を返します。失敗時は `{"status":"error","message":"..."}` です。
 
 ### `POST /renew/{lanlan_name}`
 
-更新されたセッションの最初の履歴増分を処理します。キャラクター単位の settle lock を保持して詳細圧縮を行うため、`/new_dialog` が中途半端なコンテキストを読みません。残りのバックグラウンド処理は `/process` と同じです。
-
-```json
-{ "status": "processed" }
-```
-
-失敗時は `{"status":"error","message":"..."}` です。
+`/settle/{lanlan_name}` への後方互換転送エイリアスです。`detailed` 省略時は `true` になります。`{"status": "processed"}`（補助ステップが再試行待ちの場合は `{"status": "pending", "pending_steps": [...]}`）を返します。失敗時は `{"status":"error","message":"..."}` です。
 
 ### `POST /settle/{lanlan_name}`
 
-すでに `/cache` で保存済みの会話を確定します。`input_history` が空の配列でも、最近の履歴の詳細な確定処理を実行します。未キャッシュのメッセージが含まれる場合は、時間インデックスへの保存とターン後処理の登録も行います。
+統合された会話確定エンドポイントです。`input_history` が空配列の場合は、すでに `/cache` で保存済みの会話を時間インデックスやターン後処理を繰り返さずに確定します（明示的な `language` がある場合はロケール更新を行います）。空でない場合は `recent.json` への追記、時間インデックスへの保存、ターン後処理の登録をまとめて実行します。要約圧縮は常にバックグラウンドワーカーへ委譲され、`detailed` 省略時は `true` です（ホットリセット時は `true`、通常セッション終了時は `false`）。
 
 ```json
 { "status": "settled" }
@@ -97,11 +85,7 @@ Memory Server は、メインサーバー、チャットランタイム、プロ
 
 ### `GET /new_dialog/{lanlan_name}`
 
-新しいモデルセッション用の `text/plain` コンテキストを返します。有効なキャラクターでは、persona、アクティブな pending/confirmed reflections、動的な内面コンテキスト、最近の履歴、会話間隔のヒント、祝日コンテキストをレンダリングします。同じキャラクターの `/renew` または `/settle` が進行中なら待機します。`preempt_summary=true` を付けた場合（セッション開始や Offline VLM への引き継ぎなど、会話がこの応答を待つ場面）は待たずに、そのキャラクターで実行中の要約 LLM 呼び出しを中断してバックグラウンド圧縮に回します。未知のキャラクターは空文字列です。
-
-### `POST /preempt_summary/{lanlan_name}`
-
-キャラクターの要約 LLM 呼び出し（`/renew`、`/settle`、`/process`）を中断してバックグラウンド圧縮に回します。対象は実行中のものと、その後 10 秒以内（または `preempt_summary=true` の `/new_dialog` が終わるまで）に始まるものです。メインサーバーはコールドスタートの前にこれを呼び、要約の後ろで待っている自分の記憶書き込みを、`/new_dialog` が最近の履歴を読む前に届けようとします。これはベストエフォートです。メインサーバーはその書き込みを最大 1.5 秒だけ待ち、その後は `/new_dialog` を要求するため、その時点でまだ待っている書き込みは読み取りの後に届きます。`{"status":"ok"}` を返します。
+新しいモデルセッション用の `text/plain` コンテキストを返します。有効なキャラクターでは、persona、アクティブな pending/confirmed reflections、動的な内面コンテキスト、最近の履歴、会話間隔のヒント、祝日コンテキストをレンダリングします。コールドスタートでは `wait_summary=false`（既定）のままバックグラウンド要約ワーカーを待たずにディスクから直接読み込みます。ホットスワップ準備では `wait_summary=true`（および `until=<boundary_id>`）を渡し、バックグラウンド要約の完了を待ちます。未知のキャラクターは空文字列です。
 
 このエンドポイントは事実のセマンティック想起を実行しません。セマンティックまたは時間指定の想起は、モデルの `recall_memory` ツールが `/query_memory` を別途呼び出します。
 

@@ -549,11 +549,10 @@ async def test_new_dialog_request_preserves_locale_provenance(
     manager._conversation_render_language = render_language
 
     assert await manager._start_session_fetch_new_dialog("Neko", 48912) == "ok"
-    # Session start waits for /new_dialog, so it preempts a summary holding the settle lock.
-    expected_kwargs = {
-        "timeout": 5.0,
-        "params": {**(expected_params or {}), "preempt_summary": "true"},
-    }
+    # Cold start reads disk directly without waiting on background summaries.
+    expected_kwargs = {"timeout": 5.0}
+    if expected_params:
+        expected_kwargs["params"] = dict(expected_params)
     assert calls == [expected_kwargs]
     assert manager._new_dialog_request_kwargs() == expected_kwargs
     # Hot-swap preparation runs beside the live session: it waits for the summary instead.
@@ -1385,7 +1384,7 @@ async def test_new_dialog_locale_order_precedes_summary_wait(monkeypatch, tmp_pa
             if republished:
                 routes._replace_locale_identity(name)
             newer = await asyncio.wait_for(
-                client.get(path, params={"language": "zh-TW", "preempt_summary": "true"}), 3,
+                client.get(path, params={"language": "zh-TW"}), 3,
             )
             assert newer.status_code == 200
             assert prompts_memory.PERSONA_HEADER["zh-TW"].format(name=name) in newer.text
