@@ -2730,6 +2730,7 @@ async def test_same_prefix_retries_changed_options_only_after_failure(
 ])
 async def test_fenced_merge_preserves_untried_summary_options(deferred_history, monkeypatch, case):
     from app.memory_server import gates, review, routes, runtime
+    from memory.recent import CompressionResult
     from utils import cloudsave_runtime
     from utils.language_utils import get_global_language_full, language_context
 
@@ -2744,12 +2745,16 @@ async def test_fenced_merge_preserves_untried_summary_options(deferred_history, 
     settle_lock = runtime._get_settle_lock(name)
     probes = []
     calls = []
+    results = []
 
     async def compress(messages, _, detailed):
         calls.append((messages, detailed, get_global_language_full(), len(probes)))
         started.set()
         await release.wait()
-        return SystemMessage("memo"), "memo"
+        memo = f"memo-{len(calls)}"
+        result = CompressionResult(SystemMessage(memo), memo)
+        results.append(result)
+        return result
 
     def fenced(_):
         probes.append(settle_lock.locked())
@@ -2850,7 +2855,9 @@ async def test_fenced_merge_preserves_untried_summary_options(deferred_history, 
             assert calls[1:] == [(_history(6 if case == "longer" else 4), detailed, locale, len(probes))]
         assert writable.call_count == 2
         manager.acommit_compression_experiences.assert_awaited_once()
-        assert history == (["memo", "u6", "a7", "live"] if case == "longer" else ["memo", "u4", "a5", "live"])
+        assert manager.acommit_compression_experiences.await_args.args[2] is results[-1]
+        tail = ["u6", "a7"] if case == "longer" else ["u4", "a5"]
+        assert history == [results[-1][0].content, *tail, "live"]
     assert not gates._maint_view(name).get("compress_backup_fail_attempts")
     manager.enforce_hard_cap.assert_not_awaited()
     assert name not in review.compress_backup_tasks
