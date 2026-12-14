@@ -48,7 +48,7 @@ from memory.event_log import (
 from memory.facts import FactExtractionFailed
 from memory.long_term_sync import FactEvidenceUnavailable
 
-from . import gates, review, runtime
+from . import gates, outbox_infra, review, runtime
 from ._shared import logger
 from .gates import _INITIAL_DELAY_SIGNAL
 from .rows import (
@@ -75,7 +75,7 @@ Schema:
     # Successful mark_done clears the corresponding path's counter. Resetting on restart is an intentional soft fallback:
     # retry MEMORY_LIVENESS_MAX_ATTEMPTS times after restart before dead-lettering, preventing memory
     # counters from permanently abandoning transient failures.
-    'a_extract_failures': dict[str, int],  # path A cursor (last_check_ts) → fail count
+    'a_extract_failures': dict[str, int],  # current path A window start → fail count
     'b_extract_failures': dict[str, int],  # path B cursor (last_b_check_ts) → fail count
   }
 """
@@ -184,13 +184,15 @@ def _stage1_path_a_bump_failure(
     of N × interval (≈ 3 minutes) — far better than "0 facts forever".
     """
     from config import MEMORY_LIVENESS_MAX_ATTEMPTS
-    fails = state.setdefault('a_extract_failures', {})
-    fails[cursor_key] = int(fails.get(cursor_key, 0) or 0) + 1
-    if fails[cursor_key] < MEMORY_LIVENESS_MAX_ATTEMPTS:
+    # The cold-start window slides even on failure. Retain only the current
+    # window's count so stale keys cannot accumulate between successful runs.
+    attempts = int(state.get('a_extract_failures', {}).get(cursor_key, 0) or 0) + 1
+    state['a_extract_failures'] = {cursor_key: attempts}
+    if attempts < MEMORY_LIVENESS_MAX_ATTEMPTS:
         return False
     logger.warning(
         f"[SignalLoop] {name}: Stage-1 path A 在 cursor {cursor_key!r} "
-        f"累计失败 {fails[cursor_key]} 次 ≥ {MEMORY_LIVENESS_MAX_ATTEMPTS}，"
+        f"累计失败 {attempts} 次 ≥ {MEMORY_LIVENESS_MAX_ATTEMPTS}，"
         f"强推 cursor 到 {now.isoformat(timespec='seconds')} "
         f"放弃该窗口（dead-letter）。Why: 毒窗口 liveness 兜底。"
     )
@@ -775,6 +777,14 @@ async def _periodic_signal_extraction_loop():
                 # permanent skips of messages older than 10 minutes in long chats (section 3.4.3 cursor advancement).
                 # Fall back to IDLE_MINUTES*2 on cold start / missing cursor.
                 start_time = _signal_check_window_start(name, now)
+                if not await outbox_infra._cache_index_ready(name):
+                    # Do not drain the turn counter or slide a cold-start
+                    # window forward while an older batch is missing.
+                    if review.is_character_periodic_write_admitted(name):
+                        state = _signal_check_state.setdefault(name, {"turns_since": processed_turns})
+                        if not state.get("last_check_ts"):
+                            state["last_check_ts"] = start_time.isoformat()
+                    return
                 rows = await runtime.time_manager.aretrieve_original_by_timeframe(
                     name, start_time, now,
                 )

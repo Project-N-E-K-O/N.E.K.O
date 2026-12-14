@@ -74,6 +74,12 @@ const messages: SettingsMessages = {
     placesHint: 'Dónde se guarda todo',
   },
   changes: {
+    retryCleanup: 'Reintentar borrar copias',
+    cleanupHint: 'Solo se borrarán las copias pendientes de este cambio. Se conservarán las conversaciones y copias nuevas.',
+    cleanupDone: 'Limpieza de copias completada.',
+    cleanupFailed: 'No se pudieron borrar todas las copias de recuperación. Inténtalo más tarde.',
+    cleanupExpired: 'La solicitud de limpieza ha caducado. No se ha borrado ninguna copia.',
+    cleanupIncomplete: 'No se pudieron borrar todas las copias de recuperación.',
     hint: 'Lo que se cambió al charlar; todo se puede deshacer',
     pending: 'Esperan tu respuesta ({count})',
     older: 'Ver {count} anteriores',

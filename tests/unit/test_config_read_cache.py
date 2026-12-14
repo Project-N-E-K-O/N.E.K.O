@@ -91,6 +91,19 @@ def test_no_background_checks_when_nobody_reads(tmp_path, cache):
     assert counts == {"stat": 1, "read": 1}
 
 
+@pytest.mark.parametrize("enabled", ["0", "1"])
+def test_core_generation_only_tracks_core_or_global_invalidations(tmp_path, monkeypatch, enabled):
+    monkeypatch.setenv("NEKO_CONFIG_READ_CACHE", enabled)
+    before = read_cache.core_config_generation()
+    read_cache.invalidate(tmp_path / "preferences.json")
+    assert read_cache.core_config_generation() == before
+    read_cache.invalidate(tmp_path / "core_config.json")
+    saved = read_cache.core_config_generation()
+    assert saved > before
+    read_cache.invalidate()
+    assert read_cache.core_config_generation() > saved
+
+
 def test_invalidate_makes_the_next_read_fresh(tmp_path, cache):
     _, counts = cache
     path = tmp_path / "core_config.json"

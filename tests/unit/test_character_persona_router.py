@@ -796,9 +796,24 @@ async def test_update_catgirl_voice_id_ends_active_session_without_reload_page()
         assert saved_characters["猫娘"][current_name]["_reserved"]["voice_id"] == "new-voice"
 
 
+def _seed_recent_recovery_copy(recent_path: Path) -> Path:
+    from utils import recent_file
+
+    recent_path.parent.mkdir(parents=True, exist_ok=True)
+    damaged = b'{"incomplete"'
+    recent_path.write_bytes(damaged)
+    with recent_file.recent_file_access(recent_path) as locked:
+        assert recent_file.backup_corrupt_recent_unlocked(locked, damaged)
+    [backup] = recent_path.parent.glob("recent.json.corrupt.*.bak")
+    return backup
+
+
 @pytest.mark.unit
 @pytest.mark.asyncio
-async def test_update_catgirl_profile_fields_refreshes_active_context():
+@pytest.mark.parametrize("backup_busy", [False, True])
+async def test_update_catgirl_profile_fields_refreshes_active_context(backup_busy):
+    from utils import recent_file
+
     with TemporaryDirectory() as td:
         config_manager = _make_config_manager(Path(td))
         bootstrap_local_cloudsave_environment(config_manager)
@@ -808,7 +823,14 @@ async def test_update_catgirl_profile_fields_refreshes_active_context():
 
         current_name = config_manager.load_characters()["当前猫娘"]
         recent_path = Path(config_manager.memory_dir) / current_name / "recent.json"
-        recent_path.parent.mkdir(parents=True, exist_ok=True)
+        backup = _seed_recent_recovery_copy(recent_path)
+        unlink = recent_file.os.unlink
+
+        def unlink_backup(path, *args, **kwargs):
+            if backup_busy and Path(path) == backup:
+                raise PermissionError("backup busy")
+            return unlink(path, *args, **kwargs)
+
         atomic_write_json(
             recent_path,
             [{"type": "ai", "data": {"content": "旧设定下的回复"}}],
@@ -842,18 +864,26 @@ async def test_update_catgirl_profile_fields_refreshes_active_context():
             )
 
             crud_module, cards_module, notify_module, router_module = _reload_persona_modules()
-            with patch.object(router_module, "send_reload_page_notice", AsyncMock(return_value=True)) as reload_notice, patch.object(crud_module, "send_reload_page_notice", reload_notice):
+            with (
+                patch.object(router_module, "send_reload_page_notice", AsyncMock(return_value=True)) as reload_notice,
+                patch.object(crud_module, "send_reload_page_notice", reload_notice),
+                patch.object(recent_file.os, "unlink", unlink_backup),
+            ):
                 result = await crud_module.update_catgirl(
                     current_name,
                     _DummyRequest({"档案名": current_name, "性格": "认真可靠"}),
                 )
 
+        assert config_manager.load_characters()["猫娘"][current_name]["性格"] == "认真可靠"
+        assert json.loads(recent_path.read_text(encoding="utf-8")) == []
+        assert backup.exists() is backup_busy
         assert result["success"] is True
         assert result["context_refreshed"] is True
         assert result["recent_history_cleared"] is True
+        assert result.get("recovery_backup_cleanup_failed", False) is backup_busy
+        assert result.get("partial_success", False) is backup_busy
         assert result["session_restarted"] is True
         assert result["reload_notified"] is True
-        assert json.loads(recent_path.read_text(encoding="utf-8")) == []
         reload_notice.assert_awaited_once_with(current_session, "角色设定已更新，页面即将刷新")
         current_session.end_session.assert_awaited_once_with(
             by_server=True,
@@ -1482,6 +1512,7 @@ async def test_persona_selection_real_change_still_clears_recent(second_preset, 
                 name,
                 _DummyRequest({"preset_id": "frail_younger_sister", "source": "settings", "i18n_language": "zh-CN"}),
             )
+            backup = _seed_recent_recovery_copy(recent_path)
             _seed_recent(recent_path)
             init_one_catgirl.reset_mock()
 
@@ -1493,6 +1524,7 @@ async def test_persona_selection_real_change_still_clears_recent(second_preset, 
             assert result["success"] is True
             assert result["selection"]["preset_id"] == second_preset
             assert json.loads(recent_path.read_text(encoding="utf-8")) == []
+            assert backup.exists()
             init_one_catgirl.assert_awaited_once_with(name, is_new=False)
 
 
@@ -2138,6 +2170,7 @@ async def test_failed_persona_change_after_recent_clear_restores_recent_history(
                     },
                 },
             ]
+            backup = _seed_recent_recovery_copy(recent_path)
             atomic_write_json(recent_path, seeded_recent, ensure_ascii=False, indent=2)
             init_one_catgirl.reset_mock()
             recent_seen_on_init = []
@@ -2178,8 +2211,86 @@ async def test_failed_persona_change_after_recent_clear_restores_recent_history(
             assert recent_seen_on_init == [[], seeded_recent]
             assert json.loads(recent_path.read_text(encoding="utf-8")) == seeded_recent
             assert keyed_id not in read_retired_keys(recent_path)
+            assert backup.exists()
             override = config_manager.load_characters()["猫娘"][name]["_reserved"]["persona_override"]
             assert override["preset_id"] == "frail_younger_sister"
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+@pytest.mark.parametrize("tail", ["empty", "forgotten", "mixed", "delta"])
+async def test_failed_persona_refresh_preserves_pending_settlement(tmp_path, tail):
+    from memory.recent import CompressedRecentHistoryManager, RecentHistoryPendingError
+    from utils import recent_file
+    from utils.llm_client import AIMessage, HumanMessage, messages_from_dict
+
+    config_manager = _make_config_manager(tmp_path)
+    with patch("utils.config_manager._config_manager", config_manager):
+        router, init, name, path = await _setup_persona_recent_case(config_manager)
+        manager = CompressedRecentHistoryManager()
+        await manager.update_history([HumanMessage("before")], name, compress=False, boundary_id="old")
+        delta = [AIMessage("settled")] if tail == "delta" else []
+        with patch.object(recent_file, "write_recent_payload_unlocked", side_effect=OSError("disk busy")):
+            with pytest.raises(RecentHistoryPendingError):
+                await manager.update_history(delta, name, defer_summary=True, boundary_id="new")
+            if tail in ("forgotten", "mixed"):
+                queued = [AIMessage("capsule", metadata={"source": "theater_numeric_v2", "story_id": "s"})]
+                if tail == "mixed":
+                    queued.append(HumanMessage("queued"))
+                await manager.update_history(queued, name, compress=False)
+
+        async def fail_first_refresh(*args, **kwargs):
+            if init.await_count == 1:
+                if tail in ("forgotten", "mixed"):
+                    atomic_write_json(path.parent / "theater_retractions.json", {
+                        "forgotten_stories": [{"story_id": "s", "forgotten_at": 100.0}],
+                    })
+                raise RuntimeError("refresh failed")
+
+        init.side_effect = fail_first_refresh
+        with pytest.raises(RuntimeError, match="refresh failed"):
+            await router.update_character_persona_selection(
+                name, _DummyRequest({"preset_id": "empathetic_older_sister", "source": "settings"}),
+            )
+
+        await manager.update_history([HumanMessage("later")], name, compress=False)
+        saved = messages_from_dict(json.loads(path.read_text(encoding="utf-8")))
+        expected = ["before"] + [m.content for m in delta]
+        if tail == "mixed":
+            expected.append("queued")
+        assert [m.content for m in saved] == expected + ["later"]
+        key = recent_file.RECENT_SUMMARY_BOUNDARY_META_KEY
+        assert [(m.content, m.metadata[key]) for m in saved if key in m.metadata] == [
+            ("settled" if delta else "before", "new"),
+        ]
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+@pytest.mark.parametrize("newer", [False, True])
+async def test_persona_rollback_respects_boundary_only_pending_batches(tmp_path, newer):
+    from utils import recent_file
+
+    config_manager = _make_config_manager(tmp_path)
+    with patch("utils.config_manager._config_manager", config_manager):
+        router, _, name, path = await _setup_persona_recent_case(config_manager)
+        atomic_write_json(path, _SYNTHETIC_RECENT if newer else [])
+        batch = recent_file.RecentPending()
+        batch.disk_boundary_id = "settled"
+        try:
+            if not newer:
+                with recent_file.recent_file_access(path) as locked:
+                    recent_file.set_recent_pending_unlocked(locked, batch)
+            snapshot = await router._clear_character_recent_history_with_snapshot(config_manager, name)
+            if newer:
+                with recent_file.recent_file_access(path) as locked:
+                    recent_file.set_recent_pending_unlocked(locked, batch)
+            await router._restore_character_recent_history(config_manager, name, snapshot)
+            assert json.loads(path.read_text(encoding="utf-8")) == []
+            assert recent_file.get_recent_pending(path).disk_boundary_id == "settled"
+        finally:
+            with recent_file.recent_file_access(path) as locked:
+                recent_file.set_recent_pending_unlocked(locked, [])
 
 
 @pytest.mark.unit

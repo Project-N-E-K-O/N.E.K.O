@@ -108,16 +108,19 @@ class TurnContextMixin:
                 "[%s] turn context collection failed: %s", self.lanlan_name, type(exc).__name__,
             )
             return None
-        elapsed_ms = int((time.monotonic() - job.started) * 1000)
         if self.session is not job.session or not still_current():
             # Another turn took over while the providers ran: whatever came
             # back answers a message that is no longer the one being replied to.
             logger.info(
                 "[%s] turn context dropped: turn superseded after %dms",
-                self.lanlan_name, elapsed_ms,
+                self.lanlan_name, int((time.monotonic() - job.started) * 1000),
             )
             return None
-        context = _providers.build_turn_context(results, job.language)
+        context = await _providers.abuild_turn_context(results, job.language)
+        if self.session is not job.session or not still_current():
+            # Tokenization can yield while the user starts another turn.
+            return None
+        elapsed_ms = int((time.monotonic() - job.started) * 1000)
         logger.info(
             "[%s] turn context %s (%dms)",
             self.lanlan_name, _providers.describe(results, context), elapsed_ms,

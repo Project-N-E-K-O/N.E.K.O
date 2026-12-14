@@ -1237,6 +1237,16 @@ async def _run_phase2_generation(
     if generated is None:
         messenger_used_output = False
         messenger_used_image = False
+
+        async def before_cache_retry() -> bool:
+            # The client is about to resend the original payload, without
+            # rebuilding the messages or passing through make_llm again.
+            try:
+                await _check_proactive_vision_consent(live_consent_check)
+            except Exception:
+                return False
+            return round_is_current is None or round_is_current()
+
         generated = await _generate_phase2_stream(
             mgr=mgr,
             proactive_sid=proactive_sid,
@@ -1254,6 +1264,7 @@ async def _run_phase2_generation(
             log=active_logger,
             on_model_reply=on_model_reply,
             on_image_refused=_chat_image_refusal_hook(model_config),
+            before_cache_retry=before_cache_retry if use_vision or vision_consent_required else None,
         )
     if generated.result is not None:
         return Phase2GuardedOutput(result=generated.result)
@@ -1378,6 +1389,7 @@ async def _generate_phase2_stream(
     log: logging.Logger | None = None,
     on_model_reply: Callable[[], None] | None = None,
     on_image_refused: Callable[[], None] | None = None,
+    before_cache_retry: Callable[[], Awaitable[bool]] | None = None,
 ) -> Phase2Generation:
     """Run the guarded Phase 2 stream and preserve its legacy abort semantics.
 
@@ -1449,7 +1461,8 @@ async def _generate_phase2_stream(
                 use_vision=phase2_use_vision,
                 disable_thinking=phase2_disable_thinking,
             ) as llm:
-                async with aclosing(llm.astream(messages)) as stream:
+                retry_guard = {"before_cache_retry": before_cache_retry} if before_cache_retry else {}
+                async with aclosing(llm.astream(messages, **retry_guard)) as stream:
                     async for chunk in stream:
                         # LLMStreamChunk carries the stop reason on the chunk
                         # itself; response_metadata only holds token usage.

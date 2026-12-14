@@ -886,6 +886,83 @@ async def test_rename_theater_preflight_scans_off_the_event_loop(tmp_path):
 
 @pytest.mark.unit
 @pytest.mark.asyncio
+@pytest.mark.parametrize("layout", ["first_write", "legacy", "existing"])
+async def test_rename_rollback_restores_history_flushed_during_release(tmp_path, monkeypatch, layout):
+    from main_routers.characters_router import crud
+    from memory.recent import CompressedRecentHistoryManager, RecentHistoryPendingError
+    from utils import recent_file
+    from utils.llm_client import HumanMessage, messages_from_dict, messages_to_dict
+
+    cm = _make_config_manager(tmp_path)
+    bootstrap_local_cloudsave_environment(cm)
+    characters = cm.load_characters()
+    characters.setdefault("猫娘", {})["Old"] = {"昵称": "Old"}
+    cm.save_characters(characters, bypass_write_fence=True)
+    root = Path(cm.memory_dir)
+    recent = root / "Old" / "recent.json"
+    if layout == "legacy":
+        recent = cm.project_memory_dir / "recent_Old.json"
+        data = (*cm.get_character_data()[:-1], {"Old": str(recent)})
+        monkeypatch.setattr(cm, "get_character_data", lambda **kwargs: data)
+    if layout == "existing":
+        recent_file.write_recent_payload(recent, messages_to_dict([HumanMessage("prior")]))
+
+    monkeypatch.setattr("memory.recent.get_config_manager", lambda: cm)
+    manager = CompressedRecentHistoryManager()
+    with patch.object(recent_file, "write_recent_payload_unlocked", side_effect=OSError("disk busy")):
+        with pytest.raises(RecentHistoryPendingError):
+            await manager.update_history(
+                [HumanMessage("Old说：tail")], "Old", defer_summary=True, boundary_id="settled",
+            )
+    assert len(recent_file.get_recent_pending(recent)) == 1
+    if layout == "first_write":
+        assert not recent.parent.exists()
+    if layout == "legacy":
+        assert not recent.exists()
+
+    flushed = None
+
+    async def release(name, *, flush_recent_pending, **kwargs):
+        nonlocal flushed
+        assert flush_recent_pending and name == "Old"
+        await manager.flush_pending_for_rename(name, deadline=asyncio.get_running_loop().time() + 2)
+        assert not recent_file.get_recent_pending(recent)
+        flushed = recent.read_bytes()
+        return True
+
+    save = cm.save_characters
+
+    def fail_rename(data, **kwargs):
+        if "New" in data["猫娘"]:
+            assert not recent.exists()
+            assert (root / "New" / "recent.json").is_file()
+            raise OSError("config publish failed")
+        return save(data, **kwargs)
+
+    monkeypatch.setattr(crud, "get_config_manager", lambda: cm)
+    monkeypatch.setattr(crud, "get_session_manager", lambda: {})
+    monkeypatch.setattr(crud, "get_initialize_character_data", lambda: AsyncMock())
+    monkeypatch.setattr(crud, "release_memory_server_character", release)
+    monkeypatch.setattr(crud, "notify_memory_server_reload", AsyncMock(return_value=True))
+    monkeypatch.setattr(cm, "save_characters", fail_rename)
+    with _isolated_sidecar_stores(root):
+        response = await crud.rename_catgirl("Old", _DummyRequest({"new_name": "New"}))
+
+    assert response.status_code == 500
+    assert "config publish failed" in json.loads(response.body)["error"]
+    saved = cm.load_characters()["猫娘"]
+    assert "Old" in saved and "New" not in saved
+    assert not (root / "New").exists()
+    assert not recent_file.get_recent_pending(recent)
+    assert recent.is_file() and recent.read_bytes() == flushed
+    restored = messages_from_dict(json.loads(flushed))
+    expected = ["prior"] if layout == "existing" else []
+    assert [message.content for message in restored] == [*expected, "Old说：tail"]
+    assert restored[-1].metadata[recent_file.RECENT_SUMMARY_BOUNDARY_META_KEY] == "settled"
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
 async def test_rename_cancellation_waits_for_config_worker_before_rollback(tmp_path):
     """A late config publish must not overwrite the cancellation rollback."""
     cm = _make_config_manager(tmp_path)
@@ -2940,7 +3017,7 @@ async def test_rename_catgirl_moves_runtime_and_legacy_memory_storage(monkeypatc
             fake_response = type(
                 "Resp",
                 (),
-                {"status_code": 200, "json": lambda self: {"status": "success"}},
+                {"status_code": 200, "json": lambda self: {"status": "success", "recent_pending_flushed": True}},
             )()
             fake_client = AsyncMock()
             fake_client.__aenter__.return_value = fake_client
@@ -3307,7 +3384,7 @@ async def test_rename_catgirl_rolls_back_memory_and_suppresses_switch_notice_on_
             fake_response = type(
                 "Resp",
                 (),
-                {"status_code": 200, "json": lambda self: {"status": "success"}},
+                {"status_code": 200, "json": lambda self: {"status": "success", "recent_pending_flushed": True}},
             )()
             fake_client = AsyncMock()
             fake_client.__aenter__.return_value = fake_client
@@ -3380,7 +3457,8 @@ async def test_rename_catgirl_rolls_back_memory_and_suppresses_switch_notice_on_
 
 @pytest.mark.unit
 @pytest.mark.asyncio
-async def test_rename_catgirl_returns_503_and_keeps_disk_unchanged_when_memory_release_fails():
+@pytest.mark.parametrize("release_status", [503, 200], ids=["failed", "legacy-without-flush-ack"])
+async def test_rename_catgirl_returns_503_and_keeps_disk_unchanged_when_memory_release_fails(release_status):
     with TemporaryDirectory() as td:
         cm = _make_config_manager(Path(td))
         bootstrap_local_cloudsave_environment(cm)
@@ -3446,11 +3524,11 @@ async def test_rename_catgirl_returns_503_and_keeps_disk_unchanged_when_memory_r
             )
 
             resume_memory = AsyncMock(return_value=True)
-            with patch.object(
-                characters_router_module,
-                "release_memory_server_character",
-                AsyncMock(return_value=False),
-            ) as mock_release, patch.object(
+            fake_client.post.reset_mock()
+            fake_response.status_code = release_status
+            with patch(
+                "utils.internal_http_client.get_internal_http_client", return_value=fake_client,
+            ), patch.object(
                 characters_router_module,
                 "notify_memory_server_reload",
                 resume_memory,
@@ -3464,10 +3542,10 @@ async def test_rename_catgirl_returns_503_and_keeps_disk_unchanged_when_memory_r
             payload = json.loads(rename_result.body.decode("utf-8"))
             assert payload["success"] is False
             assert payload["code"] == "MEMORY_SERVER_RELEASE_FAILED"
-            mock_release.assert_awaited_once()
-            claim_token = mock_release.await_args.kwargs[
-                "derived_task_claim_token"
-            ]
+            fake_client.post.assert_awaited_once()
+            params = fake_client.post.await_args.kwargs["params"]
+            assert params["hold_derived_task_admission"] == params["flush_recent_pending"] == "true"
+            claim_token = params["derived_task_claim_token"]
             resume_memory.assert_awaited_once_with(
                 reason="角色重命名 release 失败补偿: 旧角色 -> 新角色",
                 release_derived_task_claims={

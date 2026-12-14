@@ -2327,6 +2327,7 @@ function _createManagerModal({ title, message, variant = 'info', buttons = [], d
 
         const close = (value) => {
             if (overlay.parentNode) overlay.parentNode.removeChild(overlay);
+            document.removeEventListener('keydown', escHandler);
             resolve(value);
         };
 
@@ -2343,7 +2344,7 @@ function _createManagerModal({ title, message, variant = 'info', buttons = [], d
         }
         // ESC 关闭
         const escHandler = (e) => {
-            if (e.key === 'Escape') { document.removeEventListener('keydown', escHandler); close(null); }
+            if (e.key === 'Escape') close(null);
         };
         document.addEventListener('keydown', escHandler);
 

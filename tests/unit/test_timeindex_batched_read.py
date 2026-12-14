@@ -1,16 +1,20 @@
 from __future__ import annotations
 
+import errno
 import gc
 import importlib.util
 import json
+import sqlite3
 import sys
 import threading
 import tracemalloc
 import types
+from contextlib import closing
 from pathlib import Path
 
 import pytest
 from sqlalchemy import create_engine, event, text
+from sqlalchemy.exc import OperationalError
 
 
 _START = "0001-01-01 00:00:00.000000"
@@ -959,6 +963,102 @@ async def test_async_later_page_exception_propagates_after_closing_connection(
     assert tracker["exits"] == 2
 
 
+@pytest.fixture
+def restored_index(timeindex_module, tmp_path, monkeypatch):
+    path = tmp_path / "restored.db"
+    engine = create_engine(f"sqlite:///{path}")
+    manager = timeindex_module.TimeIndexedMemory(recent_history_manager=None)
+    manager._resolve_expected_db_path = lambda *_a, **_kw: str(path)
+    # The restored tables already exist, so skip the history constructor stub.
+    manager._ensure_tables_exist_with = lambda *_args: None
+    monkeypatch.setattr(timeindex_module, "create_engine", lambda _url: engine)
+    try:
+        with engine.begin() as conn:
+            for table in (_TABLE, timeindex_module.TIME_COMPRESSED_TABLE_NAME):
+                conn.execute(text(f"CREATE TABLE {table} (session_id TEXT, message TEXT)"))
+        yield manager, engine
+    finally:
+        engine.dispose()
+
+
+def test_index_repair_accepts_concurrent_timestamp_migration(timeindex_module, restored_index):
+    manager, engine = restored_index
+    migrated = []
+
+    @event.listens_for(engine, "before_cursor_execute")
+    def migrate_after_probe(_conn, _cursor, statement, *_args):
+        if statement.startswith("ALTER TABLE"):
+            # A second process committed the same migration after table_info.
+            with closing(sqlite3.connect(engine.url.database)) as other:
+                other.execute(statement)
+                other.commit()
+            migrated.append(statement)
+
+    assert manager.has_conversation("turn", "cat") is False
+    assert len(migrated) == 2
+    with engine.connect() as conn:
+        for table in (_TABLE, timeindex_module.TIME_COMPRESSED_TABLE_NAME):
+            indexes = {row[1] for row in conn.execute(text(f"PRAGMA index_list({table})"))}
+            assert f"idx_{table}_timestamp" in indexes
+
+
+def test_index_repair_rejects_duplicate_unwritable_timestamp(timeindex_module, restored_index):
+    manager, engine = restored_index
+    with engine.begin() as conn:
+        # Generated columns are absent from table_info and cannot accept the turn time.
+        conn.execute(text(f"ALTER TABLE {_TABLE} ADD COLUMN timestamp AS (session_id)"))
+
+    with pytest.raises(OperationalError, match="duplicate column name") as failure:
+        manager.has_conversation("turn", "cat")
+    assert timeindex_module.is_structural_index_error(failure.value)
+
+
+@pytest.mark.parametrize("operation", ["probe", "store"])
+def test_index_repair_preserves_schema_collision(timeindex_module, restored_index, operation):
+    manager, engine = restored_index
+    with engine.begin() as conn:
+        conn.execute(text(f"CREATE TABLE idx_{_TABLE}_timestamp (id INTEGER)"))
+
+    with pytest.raises(OperationalError) as failure:
+        if operation == "store":
+            manager.store_conversation_strict("turn", [{"type": "human"}], "cat")
+        else:
+            manager.has_conversation("turn", "cat")
+    assert failure.value.orig.sqlite_errorcode == sqlite3.SQLITE_ERROR
+    assert timeindex_module.is_structural_index_error(failure.value)
+    # A failure in one table must not skip migration of the other.
+    compressed = timeindex_module.TIME_COMPRESSED_TABLE_NAME
+    with engine.connect() as conn:
+        indexes = {row[1] for row in conn.execute(text(f"PRAGMA index_list({compressed})"))}
+    assert f"idx_{compressed}_timestamp" in indexes
+    assert manager._ensure_engine_exists("cat") is False
+    assert manager.store_conversation("turn", [{"type": "human"}], "cat") is False
+
+
+@pytest.mark.parametrize("outage", ["permission", "full", "maintenance"])
+def test_index_repair_defers_migration_outages(timeindex_module, restored_index, outage):
+    manager, engine = restored_index
+    failure = {
+        "permission": PermissionError(errno.EACCES, "permission denied"),
+        "full": OSError(errno.ENOSPC, "disk full"),
+        "maintenance": timeindex_module.MaintenanceModeError("maintenance"),
+    }[outage]
+    attempted = []
+
+    @event.listens_for(engine, "before_cursor_execute")
+    def block_indexes(_conn, _cursor, statement, *_args):
+        if statement.startswith("CREATE INDEX"):
+            attempted.append(statement)
+            raise failure
+
+    with pytest.raises(timeindex_module.TimeIndexUnavailableError) as unavailable:
+        manager.has_conversation("turn", "cat")
+    assert len(attempted) == 2
+    assert not timeindex_module.is_structural_index_error(unavailable.value)
+    with pytest.raises(timeindex_module.TimeIndexUnavailableError):
+        manager.store_conversation_strict("turn", [{"type": "human"}], "cat")
+
+
 def test_schema_migration_adds_timestamp_indexes(timeindex_module, tmp_path):
     engine = create_engine(f"sqlite:///{tmp_path / 'migration.db'}")
     tables = [_TABLE, "time_indexed_compressed"]
@@ -1209,7 +1309,7 @@ def test_engine_initialization_is_serialized_per_character(timeindex_module):
     call_count = 0
     errors: list[BaseException] = []
 
-    def fake_ensure(_name, db_path=None, readonly=False):
+    def fake_ensure(_name, db_path=None, readonly=False, *, strict=False):
         nonlocal call_count
         with call_lock:
             call_count += 1
@@ -1271,7 +1371,7 @@ def test_engine_disposal_shares_the_initialization_lock(timeindex_module):
     release = threading.Event()
     disposed = threading.Event()
 
-    def hold_initialization(_name, db_path=None, readonly=False):
+    def hold_initialization(_name, db_path=None, readonly=False, *, strict=False):
         entered.set()
         release.wait(2)
         return True

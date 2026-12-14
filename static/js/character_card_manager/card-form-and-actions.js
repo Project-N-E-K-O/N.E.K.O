@@ -86,6 +86,9 @@ function _isCharacterLanguageHydrationCurrent(select, hydrationId) {
 
 function _setCharacterLanguageDurableEvidence(select, language) {
     const normalizedLanguage = String(language || '').trim();
+    if (select.dataset.cleanupRetryLanguage !== normalizedLanguage) {
+        delete select.dataset.cleanupRetryLanguage;
+    }
     if (
         normalizedLanguage
         && !CHARACTER_LANGUAGE_OPTIONS.some(option => option.code === normalizedLanguage)
@@ -100,8 +103,9 @@ function _setCharacterLanguageDurableEvidence(select, language) {
 }
 
 function _canPersistDisplayedCharacterLanguage(select, language) {
-    return select.dataset.durableLanguagePreference === ''
-        && select.value === language
+    const durable = select.dataset.durableLanguagePreference;
+    return select.value === language
+        && (durable === '' || (durable === language && select.dataset.cleanupRetryLanguage === language))
         && CHARACTER_LANGUAGE_OPTIONS.some(option => option.code === language);
 }
 
@@ -161,6 +165,11 @@ async function _hydrateCharacterLanguagePreference(name, select, selectUi) {
         }
         const language = payload.language || payload.effective_language;
         _setCharacterLanguageDurableEvidence(select, payload.language);
+        if (payload.recovery_backup_cleanup_pending === true && payload.language) {
+            select.dataset.cleanupRetryLanguage = payload.language;
+        } else {
+            delete select.dataset.cleanupRetryLanguage;
+        }
         if (!payload.language && typeof window.clearConversationLanguagePreference === 'function') {
             // A successful empty response is authoritative even if a malformed
             // effective fallback cannot be shown by the control.
@@ -215,6 +224,8 @@ function _distrustCachedLanguageBeforeRehydration(name) {
 async function _saveCharacterLanguagePreference(name, select, selectUi) {
     const previous = select.dataset.previousValue || select.value;
     const language = select.value;
+    const retryCleanup = select.dataset.cleanupRetryLanguage === language
+        && select.dataset.durableLanguagePreference === language;
     const saveId = String((Number(select.dataset.languageSaveId) || 0) + 1);
     let rolledBack = false;
     select.dataset.languageSaveId = saveId;
@@ -226,13 +237,26 @@ async function _saveCharacterLanguagePreference(name, select, selectUi) {
             {
                 method: 'PUT',
                 headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ language })
+                body: JSON.stringify(retryCleanup ? { language, retry_cleanup_only: true } : { language })
             }
         );
         const payload = await response.json().catch(() => ({}));
         // A cross-window event or a newer local request may have superseded this
         // response while it was in flight. Never roll back or cache stale data.
         if (select.dataset.languageSaveId !== saveId || select.value !== language) return;
+        if (
+            retryCleanup && response.status === 409
+            && payload.error_code === 'recovery_backup_cleanup_unavailable'
+        ) {
+            delete select.dataset.cleanupRetryLanguage;
+            const warning = _characterLanguageT(
+                'memory.recoveryBackupCleanupUnavailable',
+                '未找到可重试的清理记录，无法确认恢复副本是否已全部清理。'
+            );
+            if (typeof showAlert === 'function') await showAlert(warning);
+            else showMessage(warning, 'warning');
+            return;
+        }
         // Only this endpoint's causal-order conflict means "re-read the state".
         // Both servers also answer 409 for storage-limited startup and for the
         // cloudsave maintenance fence; those persisted nothing, so they must
@@ -260,35 +284,44 @@ async function _saveCharacterLanguagePreference(name, select, selectUi) {
         const durableSave = response.ok && (
             payload.success === true || payload.partial_success === true
         );
+        const cleanupFailed = durableSave && payload.recovery_backup_cleanup_failed === true;
+        if (cleanupFailed && payload.recovery_backup_cleanup_pending === true) {
+            select.dataset.cleanupRetryLanguage = language;
+        } else if (durableSave) {
+            delete select.dataset.cleanupRetryLanguage;
+        }
+        const warnings = [];
         if (durableSave && payload.freshness_unverified === true) {
             // The write landed, but the server could not confirm it is still the
             // durable value. Publishing it to the cross-window cache could pin a
             // stale preference that a later session would re-persist, so re-read
             // instead of caching this response.
-            showMessage(
-                _characterLanguageT(
-                    'character.languagePreferenceUnverified',
-                    '语言偏好已保存，但暂时无法确认是否为最新'
-                ),
-                'warning'
-            );
+            warnings.push(_characterLanguageT(
+                'character.languagePreferenceUnverified',
+                '语言偏好已保存，但暂时无法确认是否为最新'
+            ));
             _distrustCachedLanguageBeforeRehydration(name);
             await _hydrateCharacterLanguagePreference(name, select, selectUi);
-            return;
-        }
-        if (durableSave && payload.language === language) {
+        } else if (durableSave && payload.language === language) {
             select.dataset.previousValue = language;
             select.dataset.durableLanguagePreference = language;
             _cacheCharacterLanguagePreference(name, language, 'character-card-manager');
         }
-        if (partialSave) {
-            showMessage(
-                _characterLanguageT(
-                    'character.languagePreferencePartiallySaved',
-                    '语言偏好已保存，但当前会话同步未完全完成'
-                ),
-                'warning'
-            );
+        if (cleanupFailed) {
+            warnings.push(payload.recent_history_cleared === true
+                ? _characterLanguageT('memory.recoveryBackupCleanupFailed', '对话已清空，但恢复副本未能全部清理。')
+                : _characterLanguageT('memory.recoveryBackupCleanupIncomplete', '恢复副本未能全部清理。'));
+        }
+        if (partialSave && (payload.session_sync_failed === true || !warnings.length)) {
+            warnings.push(_characterLanguageT(
+                'character.languagePreferencePartiallySaved',
+                '语言偏好已保存，但当前会话同步未完全完成'
+            ));
+        }
+        if (warnings.length) {
+            const message = warnings.join('\n');
+            if (cleanupFailed && typeof showAlert === 'function') await showAlert(message);
+            else showMessage(message, 'warning');
             return;
         }
         if (!response.ok || payload.success !== true) {
@@ -2937,7 +2970,13 @@ async function saveCatgirlFromPanel(form, originalName, isNew) {
             }
         }
 
-        if (!shouldSelectAfterSave || selectedAfterSave) {
+        if (result.recovery_backup_cleanup_failed) {
+            // Show the warning before refresh requests can stall, without waiting for dismissal.
+            void showAlertDialog(
+                window.t ? window.t('memory.recoveryBackupCleanupFailed') : '对话已清空，但恢复副本未能全部清理。',
+                { type: 'warning' }
+            );
+        } else if (!shouldSelectAfterSave || selectedAfterSave) {
             showMessage(isNew
                 ? (window.t ? window.t('character.newCatgirlSuccess') : '新猫娘创建成功')
                 : (window.t ? window.t('character.saveSuccess') : '保存成功'), 'success');

@@ -1,10 +1,12 @@
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 
 import pytest
 import utils.config_manager as config_manager_module
+from utils import plugin_host_state
 
 from plugin.server.infrastructure import host_state_store as hss
 from plugin.server.infrastructure import runtime_overrides as ro
@@ -16,6 +18,51 @@ def host_state_path(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Path:
     monkeypatch.setenv(hss.ENV_HOST_STATE_PATH, str(state_path))
     ro.reset_cache_for_testing()
     return state_path
+
+
+@pytest.mark.parametrize("root_name", ["插件", "2026"])
+@pytest.mark.parametrize("case_sensitive", [False, True])
+def test_runtime_override_key_survives_move_to_generation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, root_name: str, case_sensitive: bool,
+) -> None:
+    # Model D:\插件 or D:\2026. Once the flat directory is gone, no
+    # ancestor below the drive has a letter the case probe can swap.
+    root = tmp_path / "D" / root_name
+    flat = root / "demo"
+    flat.mkdir(parents=True)
+    (flat / "plugin.toml").touch()
+    native_probe = plugin_host_state.filesystem_is_case_insensitive
+
+    def probe(path: Path) -> bool:
+        if case_sensitive or not path.is_dir() or path == root:
+            return False
+        return native_probe(path) if os.name == "nt" else True
+
+    monkeypatch.setattr(plugin_host_state, "filesystem_is_case_insensitive", probe)
+    before = ro.runtime_override_key("demo", flat / "plugin.toml", conflicting=True)
+    assert before == f"demo:source:{plugin_host_state.compute_exec_root_scope(flat)}"
+    generation = root / ".g" / "a1b2c3d4" / "demo"
+    generation.parent.mkdir(parents=True)
+    flat.rename(generation)
+
+    assert ro.runtime_override_key("demo", generation / "plugin.toml", conflicting=True) == before
+
+
+def test_separating_preferences_preserves_approval_and_newer_explicit_choices(host_state_path, tmp_path):
+    from plugin.server.infrastructure.autostart_approvals import is_autostart_approved, mark_autostart_pending
+
+    source = ro.runtime_override_key("demo", tmp_path / "original" / "plugin.toml", conflicting=True)
+    other = ro.runtime_override_key("demo", tmp_path / "copy" / "plugin.toml", conflicting=True)
+    ro.set_runtime_override("demo", False, auto_start=False, preference_source=source)
+    ro.set_runtime_auto_start_override(source, True)
+    assert mark_autostart_pending("demo")
+    ro.separate_conflicting_preferences("demo", {source, other}, registered_source=other)
+    assert ro.get_runtime_override_entry("demo") is None
+    assert ro.get_runtime_override_entry(other) is None
+    assert ro.get_runtime_override_entry(source) == {"enabled": False, "auto_start": True}
+    assert not is_autostart_approved("demo")
+    assert is_autostart_approved(source)
+    assert str(tmp_path) not in host_state_path.read_text(encoding="utf-8")
 
 
 def test_runtime_preferences_do_not_request_unrelated_application_migrations(
@@ -201,6 +248,10 @@ def test_runtime_override_getters_fall_back_when_file_is_unreadable(host_state_p
 
     assert ro.get_runtime_override("demo") is None
     assert ro.get_runtime_auto_start_override("demo") is None
+    # A display default is safe to read but cannot identify a write target.
+    manifest = host_state_path.parent / "demo" / "plugin.toml"
+    with pytest.raises(ro.RuntimeOverrideReadError):
+        ro.runtime_override_key("demo", manifest, conflicting=False)
 
 
 @pytest.mark.plugin_unit

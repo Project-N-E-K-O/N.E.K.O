@@ -123,7 +123,10 @@ from utils.cloudsave_runtime import (
 )
 from utils.config_manager import get_config_manager, get_reserved  # noqa
 from utils.root_state_lock import root_state_transaction
-from utils.storage_location_bootstrap import get_storage_startup_blocking_reason
+from utils.storage_location_bootstrap import (
+    STORAGE_STARTUP_BLOCKING_REASONS,
+    get_storage_startup_blocking_reason,
+)
 
 # Initialize logging early to persist import-time errors too.
 from utils.logger_config import install_httpx_filter, setup_logging  # noqa: E402
@@ -632,6 +635,14 @@ async def main_storage_limited_mode_guard(request: Request, call_next):
         return await call_next(request)
 
     if _is_main_limited_mode_allowed_path(request.url.path, request.method):
+        # A failed release still needs recovery even if root_state was repaired.
+        # Keep confirmation and /exit available without treating ordinary
+        # runtime initialization as a storage barrier.
+        storage_reason = _main_runtime_limited_mode_reason
+        if storage_reason == "runtime_initialization_failed":
+            storage_reason = "recovery_required"
+        request.state.storage_recovery_pending = storage_reason == "recovery_required"
+        request.state.storage_startup_blocked = storage_reason in STORAGE_STARTUP_BLOCKING_REASONS
         return await call_next(request)
 
     blocking_reason = _main_runtime_limited_mode_reason or "runtime_initializing"
@@ -1435,7 +1446,7 @@ async def on_startup():
         except Exception as _e:
             logger.warning("pending character operation journals could not be noted: %s", _e)
 
-        blocking_reason = get_storage_startup_blocking_reason(_config_manager)
+        blocking_reason = await asyncio.to_thread(get_storage_startup_blocking_reason, _config_manager)
         if blocking_reason:
             _enable_main_storage_limited_mode(blocking_reason)
             logger.info(

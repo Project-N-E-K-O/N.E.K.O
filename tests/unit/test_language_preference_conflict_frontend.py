@@ -173,6 +173,46 @@ def test_unverified_freshness_rehydrates_instead_of_caching(node_path):
     assert not any(call[0] == "alert" for call in outcome["calls"])
 
 
+@pytest.mark.parametrize("cleared", [True, False])
+def test_cleanup_warning_only_claims_history_cleared_on_this_save(node_path, cleared):
+    outcome = _run(node_path, 200, {
+        "success": False, "partial_success": True, "language": "ja",
+        "recent_history_cleared": cleared, "recovery_backup_cleanup_failed": True,
+    })
+    alerts = [call[1] for call in outcome["calls"] if call[0] == "alert"]
+    assert len(alerts) == 1 and "恢复副本" in alerts[0]
+    assert ("对话已清空" in alerts[0]) is cleared
+    assert "会话同步" not in alerts[0]
+    assert outcome["previousValue"] == "ja"
+
+
+def test_unverified_save_keeps_cleanup_warning_when_rehydrating(node_path):
+    outcome = _run(node_path, 200, {
+        "success": False, "partial_success": True, "language": "ja",
+        "freshness_unverified": True, "recovery_backup_cleanup_failed": True,
+        "recent_history_cleared": True,
+    })
+    assert _kinds(outcome).count("hydrate") == 1
+    assert _kinds(outcome).index("distrust") < _kinds(outcome).index("hydrate")
+    assert "cache" not in _kinds(outcome)
+    alerts = [call[1] for call in outcome["calls"] if call[0] == "alert"]
+    assert len(alerts) == 1 and "恢复副本" in alerts[0] and "最新" in alerts[0]
+    assert "会话同步" not in alerts[0]
+
+
+@pytest.mark.parametrize("unverified", [True, False])
+def test_cleanup_warning_includes_independent_session_failure(node_path, unverified):
+    outcome = _run(node_path, 200, {
+        "success": False, "partial_success": True, "language": "ja",
+        "session_sync_failed": True, "recovery_backup_cleanup_failed": True,
+        "freshness_unverified": unverified, "recent_history_cleared": True,
+    })
+    alerts = [call[1] for call in outcome["calls"] if call[0] == "alert"]
+    assert len(alerts) == 1 and "会话同步" in alerts[0] and "恢复副本" in alerts[0]
+    assert ("最新" in alerts[0]) is unverified
+    assert ("cache" in _kinds(outcome)) is not unverified
+
+
 def test_successful_save_still_caches_and_reports(node_path):
     outcome = _run(node_path, 200, {"success": True, "language": "ja"})
 

@@ -5715,6 +5715,11 @@
     let recentBaseline = new Map();
     // 正在存的那一份是什么字（{ selection, texts }），没在存就是 null
     let recentSubmitted = null;
+    // 只有明确按过「清空对话」才清理恢复副本。逐句删到空也不算。
+    let recentClearSelection = null;
+    // 对话已经存空，副本没删完。这里只开放再次清理的入口，不让下一次普通保存替用户决定。
+    let recentBackupClearSelection = null;
+    let recentBackupClearIdentityToken = null;
     let recentEdit = null;
     let recentMemoEdit = null;
     let recentOlderFolded = false;
@@ -5823,7 +5828,9 @@
 
     // 改过的一句、删掉的一句、备忘录的两段，各算一处。
     function countRecentChanges() {
-        const count = countChangesSince(recentBaseline);
+        // 单独清理副本也要点保存，这时对话和备忘录可能一个字都没变。
+        const count = countChangesSince(recentBaseline)
+            + Number(recentBackupClearSelection === memoryFileRequestId && recentClearSelection === memoryFileRequestId);
         // 正存着的时候又改回了原样：存成以后文件里是交出去的那一份，和它不一样，就还是没保存的改动
         if (count || !recentSubmitted || recentSubmitted.selection !== memoryFileRequestId) return count;
         return countChangesSince(recentSubmitted.texts);
@@ -6475,6 +6482,13 @@
     function clearRecentLines() {
         if (recentReloading || memoryRowExitInProgress) return;
         commitRecentEdits();
+        if (recentBackupClearSelection === memoryFileRequestId && !recentConversation().some(msg => !msg.theater)) {
+            if (recentClearSelection === memoryFileRequestId) return;
+            recentClearSelection = memoryFileRequestId;
+            noteRecentChange();
+            showSaveStatus(translate('memory.recentClearBackupsHint', '点「保存」后，清理该角色当前的所有对话恢复副本。'), 'info');
+            return;
+        }
         const sayCleared = function () {
             showSaveStatus(translate('memory.clearedChatKeptMemo', '已清空对话记录，备忘录已保留'), 'info', 3200);
         };
@@ -6487,10 +6501,13 @@
         }
         // 只清空对话轮次（用户 / AI）；备忘录和小剧场一律保留
         chatData = chatData.filter(function (msg) { return msg.theater || isRecentMemo(msg); });
+        recentClearSelection = memoryFileRequestId;
         noteRecentChange();
+        const saveRequestId = memorySaveRequestId;
         exitChatItems(rows, function () {
             renderChatEdit();
-            sayCleared();
+            // 动画过程中就按了保存时，不盖掉保存结果。
+            if (saveRequestId === memorySaveRequestId) sayCleared();
         }, { batch: true });
     }
 
@@ -6606,13 +6623,23 @@
         label.textContent = translate('memory.recentLineCount', '对话 {{count}} 句', { count: count });
         tools.hidden = recentState !== 'ready';
         const clear = document.getElementById('clear-memory-btn');
+        const backups = !count && recentBackupClearSelection === memoryFileRequestId;
+        const titleKey = backups ? 'memory.recentClearBackupsHint' : 'memory.recentClearHint';
+        if (clear.dataset.i18nTitle !== titleKey) {
+            const text = clear.querySelector('span');
+            text.dataset.i18n = backups ? 'memory.recentClearBackups' : 'memory.recentClear';
+            text.textContent = translate(text.dataset.i18n, backups ? '清理恢复副本' : '清空对话');
+            clear.dataset.i18nTitle = titleKey;
+            clear.title = translate(titleKey, backups ? '点「保存」后，清理该角色当前的所有对话恢复副本。' : '只清对话，备忘录和小剧场会留着');
+        }
         // 一句都没有了就没得清。刚点完它焦点还在上面：交给聊天，不掉到页面上
-        if (!count && document.activeElement === clear) {
+        const disabled = !count && (!backups || recentClearSelection === memoryFileRequestId);
+        if (disabled && document.activeElement === clear) {
             document.getElementById('memory-chat-edit').focus({ preventScroll: true });
         }
-        clear.disabled = !count;
+        clear.disabled = disabled;
         // 一句都没得清、也没有等着保存的：「清空」收起来，「再看一次」一直在（只剩小剧场的时候，舞台上没有别的地方能重新读）
-        clear.hidden = !count && !memoryHasUnsavedChanges;
+        clear.hidden = !count && !backups && !memoryHasUnsavedChanges;
     }
 
     // ── 滚动 ──
@@ -6698,6 +6725,14 @@
         }).filter(Boolean);
     }
 
+    // 同名文件可能已换了身份。只有仍是原来那份，才把待清理提示交给新选择。
+    // 有了新对话时照常按句计数，逐句删空也不算请求清理副本。
+    function bindRecentBackupClear(rows) {
+        if (recentBackupClearIdentityToken !== currentMemoryIdentityToken) recentBackupClearIdentityToken = null;
+        recentBackupClearSelection = recentBackupClearIdentityToken && !rows.some(msg => !isRecentMemo(msg) && !msg.theater)
+            ? memoryFileRequestId : null;
+    }
+
     // 读这一位的近期对话文件。keep：新的一份到之前，屏上的照旧摆着；dropChanges：屏上的改动用户说了不要，
     // 这时读不出来就不能再把它们摆回去。
     async function loadRecentFile(filename, requestId, options) {
@@ -6718,6 +6753,7 @@
         if (requestId !== memoryFileRequestId) return;
         recentReloading = false;
         if (!rows && keep && !dropChanges) {
+            bindRecentBackupClear(chatData);
             showSaveStatus(translate('memory.recentLoadError', '近期对话没读出来'), 'error', 5000);
             return;
         }
@@ -6725,6 +6761,7 @@
         currentMemoryIdentityToken = rows && typeof data.identity_token === 'string' ? data.identity_token : null;
         keepRecentPlace(function () {
             chatData = rows || [];
+            if (rows) bindRecentBackupClear(rows);
             recentBaseline = new Map(chatData.map(function (msg) { return [msg, msg.text]; }));
             setRecentState(rows ? 'ready' : 'error');
         });
@@ -6733,9 +6770,12 @@
         syncRecentDirty();
     }
 
-    function dropRecentEdits() {
+    function dropRecentEdits(sameFile) {
         recentEdit = null;
         recentMemoEdit = null;
+        recentClearSelection = null;
+        recentBackupClearSelection = null;
+        if (!sameFile) recentBackupClearIdentityToken = null;
         recentRefreshDue = false;
     }
 
@@ -6743,7 +6783,7 @@
     function reloadRecentFile(dropChanges) {
         if (!currentMemoryFile) return Promise.resolve();
         const requestId = ++memoryFileRequestId;
-        dropRecentEdits();
+        dropRecentEdits(true);
         return loadRecentFile(currentMemoryFile, requestId, {
             keep: recentState === 'ready',
             dropChanges: dropChanges,
@@ -7120,7 +7160,7 @@
             finishMemoryUnsavedSwitch(selection, closeRequested, false);
         });
         document.addEventListener('keydown', function (event) {
-            if (dialog.hidden) return;
+            if (dialog.hidden || document.querySelector('.modal-overlay')) return;
             if (event.key === 'Escape') {
                 event.preventDefault();
                 event.stopImmediatePropagation();
@@ -7166,7 +7206,7 @@
             && li.classList.contains('selected');
         const requestId = ++memoryFileRequestId;
         currentMemoryFile = filename;
-        dropRecentEdits();
+        dropRecentEdits(sameFile);
         if (!sameFile) {
             currentMemoryFingerprint = null;
             currentMemoryIdentityToken = null;
@@ -7288,6 +7328,7 @@
             && memorySaveRequestId === saveRequestId
         );
         const savedRows = chatData.slice();
+        const clearDialogue = recentClearSelection === saveSelectionId;
         // 这一次交出去的每一条是什么字：存成了以后，「有几处改动」就对着它数
         const savedTexts = new Map(chatData.map(msg => [msg, msg.text]));
         recentSubmitted = { selection: saveSelectionId, texts: savedTexts };
@@ -7319,12 +7360,14 @@
                 body: JSON.stringify({
                     filename: saveFile,
                     chat: saveChat,
+                    ...(clearDialogue ? { clear_dialogue: true } : {}),
                     fingerprint: saveFingerprint,
                     identity_token: saveIdentityToken
                 })
             });
             const data = await resp.json();
             if (data.success) {
+                const cleanupFailed = data.recovery_backup_cleanup_failed === true;
                 if (stillTargetsSavedSelection()) {
                     // 保存后的文件与本次提交逐条对应；把 source_index 对齐到新快照，
                     // 否则删除过条目后再次保存会让下标指向错误的原始条目。
@@ -7338,11 +7381,19 @@
                         ? data.identity_token
                         : null;
                     recentBaseline = savedTexts;
+                    // 旧的保存请求可能在点「清空」后才完成，只消费本次交出去的清空请求。
+                    if (clearDialogue) {
+                        recentClearSelection = null;
+                        recentBackupClearIdentityToken = cleanupFailed ? currentMemoryIdentityToken : null;
+                    }
+                    bindRecentBackupClear(savedRows);
                     syncRecentDirty();
                     // 存的这一会儿又改了别的：还有没保存的，先不说「保存成功」
                     if (!memoryHasUnsavedChanges) {
                         if (!recentConversation().length) renderChatEdit();
-                        showSaveStatus(window.t ? window.t('memory.saveSuccess') : '保存成功', 'success', 3000);
+                        if (!cleanupFailed) {
+                            showSaveStatus(window.t ? window.t('memory.saveSuccess') : '保存成功', 'success', 3000);
+                        }
                     }
                 }
 
@@ -7379,6 +7430,12 @@
                         console.log('[MemoryBrowser] 已通过 postMessage 发送 memory_edited 消息（后备方案）');
                     }
                 }
+                if (cleanupFailed && stillTargetsSavedSelection()) {
+                    const warning = translate('memory.recoveryBackupCleanupFailed', '对话已清空，但恢复副本未能全部清理。');
+                    // 保存后马上切换、刷新或关闭会带走提示条，先让用户看完再继续。
+                    if (memoryUnsavedSwitchBusy) await window.showAlert(warning);
+                    else showSaveStatus(warning, 'error');
+                }
                 return true;
             } else {
                 const code = data && typeof data.code === 'string' ? data.code : '';
@@ -7387,6 +7444,11 @@
                     errorMsg = translate(
                         'memory.recentFileConflict',
                         data.error || '近期记忆已在其他任务中更新，请重新加载并合并后再保存'
+                    );
+                } else if (code === 'RECENT_FILE_CLEAR_INVALID') {
+                    errorMsg = translate(
+                        'memory.recentClearInvalid',
+                        data.error || '清空对话时请移除全部对话，保留所有备忘录。'
                     );
                 } else if (code === 'RECENT_FILE_THEATER_READONLY') {
                     errorMsg = translate(
@@ -7550,7 +7612,7 @@
     });
     window.addEventListener('pagehide', teardownMemoryRolePanelPositionSync);
     window.addEventListener('beforeunload', teardownMemoryRolePanelPositionSync);
-    // 页面加载时隐藏保存按钮
+    // 保存区初始由模板隐藏。自动选中文件后，异步初始化不能再把保存按钮和清理警告藏起来。
     document.addEventListener('DOMContentLoaded', async function () {
         document.addEventListener('focusin', () => {
             // A user who moved elsewhere must not be pulled back when a request finishes.
@@ -7619,7 +7681,6 @@
                 detail: { currentCatName: currentCatName || '' },
             }));
         }
-        document.getElementById('save-row').style.display = 'none';
         // 当前这位没有对话文件、或者一份文件都没有：不会自动选中谁，别一直停在「加载中」
         if (!document.querySelector('#memory-file-list .cat-btn[data-catname="' + CSS.escape(currentCatName) + '"]')
                 && recentState === 'loading' && !currentMemoryFile) {

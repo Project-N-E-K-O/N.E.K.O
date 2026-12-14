@@ -942,9 +942,12 @@ def atomic_write_json(
     ensure_ascii: bool = False,
     indent: int | None = 2,
     strict_dir_sync: bool = False,
+    max_bytes: int | None = None,
     **json_kwargs: Any,
 ) -> None:
     """Serialize JSON and atomically replace the destination file.
+
+    If max_bytes is set, reject oversized output before touching the file.
 
     ``NaN`` / ``Infinity`` are rejected by default (M-001 / P0-1b). They are not
     valid JSON, ``json.load`` accepts them again, and the failure then surfaces
@@ -963,6 +966,13 @@ def atomic_write_json(
         indent=indent,
         **json_kwargs,
     )
+    if max_bytes is not None:
+        # Match text-mode newline translation and write exactly what we measured.
+        raw = content.replace("\n", os.linesep).encode(encoding)
+        if len(raw) > max_bytes:
+            raise OSError(errno.EFBIG, "JSON exceeds the file size limit")
+        atomic_write_bytes(path, raw, strict_dir_sync=strict_dir_sync)
+        return
     atomic_write_text(
         path,
         content,

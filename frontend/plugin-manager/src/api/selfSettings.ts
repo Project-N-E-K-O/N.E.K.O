@@ -47,6 +47,7 @@ export interface SettingChange {
   new_value: unknown
   restarts_session: boolean
   clears_recent_history: boolean
+  recovery_backup_cleanup_pending?: boolean
   status: SettingChangeStatus
   reverted_by_change_id: string | null
   created_at: string | number
@@ -69,6 +70,7 @@ export interface RollbackSettingChangeOptions {
 
 export interface RollbackSettingChangeResponse {
   success: boolean
+  recovery_backup_cleanup_failed?: boolean
   change?: SettingChange
   reverted_change?: SettingChange
 }
@@ -100,6 +102,12 @@ export function listConsoleQuestions(): Promise<ListConsoleQuestionsResponse> {
   return request.get<ListConsoleQuestionsResponse, ListConsoleQuestionsResponse>('/console/questions', {
     ...quiet,
   }) as Promise<ListConsoleQuestionsResponse>
+}
+
+export function retryBackupCleanup(changeId: string): Promise<{ success: boolean }> {
+  return request.post<{ success: boolean }, { success: boolean }>(
+    `/console/self-settings/changes/${encodeURIComponent(changeId)}/retry-backup-cleanup`, {}, quiet,
+  )
 }
 
 export function rollbackSettingChange(

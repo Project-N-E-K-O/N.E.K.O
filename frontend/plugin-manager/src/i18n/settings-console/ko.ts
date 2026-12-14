@@ -74,6 +74,12 @@ const messages: SettingsMessages = {
     placesHint: '사역마의 물건이 있는 곳',
   },
   changes: {
+    retryCleanup: '복구 사본 삭제 재시도',
+    cleanupHint: '이번 변경 시 삭제하지 못한 사본만 삭제합니다. 새 대화와 새 사본은 유지됩니다.',
+    cleanupDone: '복구 사본 정리가 완료되었습니다.',
+    cleanupFailed: '일부 복구 사본을 삭제하지 못했습니다. 나중에 다시 시도해 주세요.',
+    cleanupExpired: '정리 요청이 만료되어 사본을 삭제하지 않았습니다.',
+    cleanupIncomplete: '일부 복구 사본을 삭제하지 못했습니다.',
     hint: '대화하며 바꾼 설정은 여기에 남고, 언제든 되돌릴 수 있어요',
     pending: '확인 대기({count})',
     older: '이전 {count}개 보기',
