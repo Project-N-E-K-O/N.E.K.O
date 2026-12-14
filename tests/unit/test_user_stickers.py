@@ -168,8 +168,12 @@ def test_build_sticker_turn_text_large_batch_preserves_tail_stickers():
 
 
 def test_build_sticker_turn_text_monotonic_with_label_prefixed_desc_and_emoji_memory_summary(monkeypatch):
+    import tiktoken
     from utils.tokenize import count_tokens, truncate_to_tokens
 
+    # Pin real o200k_base encoder deterministically so this test always exercises the BPE path.
+    enc = tiktoken.get_encoding("o200k_base")
+    monkeypatch.setattr("utils.tokenize._get_encoder", lambda _encoding="o200k_base": enc)
     monkeypatch.setattr("config._runtime._truncate_to_tokens", truncate_to_tokens)
 
     emoji_label = "🦄🦥🪸🪼开心"
@@ -190,6 +194,24 @@ def test_build_sticker_turn_text_monotonic_with_label_prefixed_desc_and_emoji_me
     assert "(+" in heavy_mem
     assert "🦄🦥🪸🪼🪻🫏" in heavy_mem
     assert count_tokens(heavy_mem) <= prompts_sticker.STICKER_MEMORY_MAX_TOKENS
+
+
+def test_build_sticker_turn_text_heuristic_fallback_respects_budget(monkeypatch):
+    from utils.tokenize import count_tokens, truncate_to_tokens
+
+    # Force byte-heuristic fallback (encoder unavailable) and confirm strict budget compliance.
+    monkeypatch.setattr("utils.tokenize._get_encoder", lambda _encoding="o200k_base": None)
+    monkeypatch.setattr("config._runtime._truncate_to_tokens", truncate_to_tokens)
+
+    items = [
+        {"label": f"图{i:02d}", "description": f"第{i:02d}张表情包描述内容" * 4}
+        for i in range(1, 12)
+    ]
+    prompt_text, mem_text = prompts_sticker.build_sticker_turn_text(items, language="zh-CN")
+    assert count_tokens(prompt_text) <= prompts_sticker.STICKER_TURN_MAX_TOKENS
+    assert count_tokens(mem_text) <= prompts_sticker.STICKER_MEMORY_MAX_TOKENS
+    assert "(11) 图11" in prompt_text
+    assert prompt_text.endswith("]")
 
 
 # ── Local store tests ───────────────────────────────────────────────────────
@@ -378,7 +400,7 @@ def test_prepare_sticker_upload_rejects_oversized_gif_frame_excess_frames_and_tr
     with pytest.raises(UserStickerStoreError) as exc_info:
         prepare_sticker_upload(base_gif)
     assert exc_info.value.code == "animation_too_many_pixels"
-    assert load_count["n"] < 8
+    assert load_count["n"] == 7
 
 
 def test_store_manifest_isolates_corrupted_numeric_fields_and_sweeps_orphans(tmp_path, monkeypatch):
@@ -389,14 +411,17 @@ def test_store_manifest_isolates_corrupted_numeric_fields_and_sweeps_orphans(tmp
     created1 = store.create_sticker(prepare_sticker_upload(_make_png()), label="正常一", description="描述一")
     created2 = store.create_sticker(prepare_sticker_upload(_make_png()), label="正常二", description="描述二")
 
-    # Corrupt numeric fields in one manifest entry -> catalog still loads cleanly without crashing.
+    # Corrupt numeric fields (including non-finite 1e999 -> inf) in one manifest entry -> catalog still loads cleanly.
     manifest_path = cm.user_stickers_dir / "manifest.json"
     raw = json.loads(manifest_path.read_text(encoding="utf-8"))
     raw["items"][created1["id"]]["width"] = "abc"
     raw["items"][created1["id"]]["height"] = -5
     raw["items"][created1["id"]]["sizeBytes"] = "bad"
-    raw["items"][created1["id"]]["createdAt"] = None
-    manifest_path.write_text(json.dumps(raw), encoding="utf-8")
+    raw["items"][created1["id"]]["createdAt"] = float("inf")
+    manifest_path.write_text(
+        json.dumps(raw).replace("Infinity", "1e999"),
+        encoding="utf-8",
+    )
 
     listing = store.list_stickers(language="zh-CN")
     by_id = {it["id"]: it for it in listing["items"]}
@@ -404,9 +429,10 @@ def test_store_manifest_isolates_corrupted_numeric_fields_and_sweeps_orphans(tmp
     assert by_id[created1["id"]]["width"] == 0
     assert by_id[created1["id"]]["height"] == 0
 
-    # Simulate unlink failing transiently during delete_sticker -> orphan file stays counted in quota
-    # and is retried & cleaned up on subsequent store operation once unlocked.
+    # Simulate unlink failing transiently during delete_sticker -> tracked in pendingCleanup,
+    # counts toward maxTotalBytes as the SOLE reason for rejection, and sweeps once unlocked.
     deleted_file = cm.user_stickers_dir / "files" / f"{created2['id']}.png"
+    surviving_file = cm.user_stickers_dir / "files" / f"{created1['id']}.png"
     orig_unlink = Path.unlink
     block_unlink = {"active": True}
 
@@ -419,17 +445,31 @@ def test_store_manifest_isolates_corrupted_numeric_fields_and_sweeps_orphans(tmp
     store.delete_sticker(created2["id"])
     assert deleted_file.exists()
 
-    # While still locked, orphan bytes count toward maxTotalBytes.
-    monkeypatch.setitem(USER_STICKER_LIMITS, "maxTotalBytes", deleted_file.stat().st_size + 10)
+    next_prepared = prepare_sticker_upload(_make_png())
+    exact_cap = surviving_file.stat().st_size + len(next_prepared.data) + deleted_file.stat().st_size - 1
+    monkeypatch.setitem(USER_STICKER_LIMITS, "maxTotalBytes", exact_cap)
+    # With deleted_file still locked, surviving + pendingCleanup + next_prepared == exact_cap + 1 -> rejected.
     with pytest.raises(UserStickerStoreError) as exc_info:
-        store.create_sticker(prepare_sticker_upload(_make_png()), label="超配额", description="测试")
+        store.create_sticker(next_prepared, label="超配额", description="测试")
     assert exc_info.value.code == "sticker_quota_exceeded"
 
-    # Once lock releases, next create_sticker sweeps & deletes the orphan file and succeeds!
+    # Once lock releases, retrying under the EXACT SAME exact_cap sweeps deleted_file and succeeds!
     block_unlink["active"] = False
-    monkeypatch.setitem(USER_STICKER_LIMITS, "maxTotalBytes", 128 * 1024 * 1024)
-    store.create_sticker(prepare_sticker_upload(_make_png()), label="恢复后", description="成功入库")
+    store.create_sticker(next_prepared, label="恢复后", description="成功入库")
     assert not deleted_file.exists()
+
+    # Corrupted manifest.json must refuse mutating calls instead of overwriting or deleting existing images!
+    assert surviving_file.exists()
+    manifest_path.write_text("{corrupted json", encoding="utf-8")
+    # Read-only listing still degrades cleanly to built-ins.
+    degraded = store.list_stickers(language="zh-CN")
+    assert len(degraded["items"]) == 5
+    # Mutating create_sticker refuses and leaves surviving_file untouched!
+    with pytest.raises(UserStickerStoreError) as exc_info:
+        store.create_sticker(prepare_sticker_upload(_make_png()), label="不误删", description="保护旧图")
+    assert exc_info.value.code == "manifest_corrupted"
+    assert exc_info.value.status_code == 503
+    assert surviving_file.exists()
 
 
 # ── Auto-vision tests ───────────────────────────────────────────────────────
@@ -648,37 +688,13 @@ async def test_sticker_multipart_middleware_enforces_limit_preflight_and_multich
         multipart_methods=("POST",),
         multipart_preflight=_preflight,
     )
-    client = TestClient(app)
-
-    # 1. Preflight rejects unauthorized upload before reading body or entering handler.
-    r_unauth = client.post(
-        "/api/stickers",
-        files={"file": ("a.png", _make_png(), "image/png")},
-    )
-    assert r_unauth.status_code == 403
-    assert handler_called["count"] == 0
-
-    # 2. Non-multipart POST is rejected with 415 before Starlette reads chunked body.
-    preflight_allowed["allow"] = True
-    r_wrong_ct = client.post(
-        "/api/stickers",
-        data={"field": "value"},
-        headers={"content-type": "application/x-www-form-urlencoded"},
-    )
-    assert r_wrong_ct.status_code == 415
-    assert handler_called["count"] == 0
-
-    # 3. Valid small multipart upload succeeds and executes the handler once.
-    r_ok = client.post(
-        "/api/stickers",
-        files={"file": ("ok.png", _make_png(), "image/png")},
-    )
-    assert r_ok.status_code == 200
-    assert handler_called["count"] == 1
-
-    # 4. Direct ASGI multi-message harness: each chunk < limit, cumulative > limit -> 413 without running handler;
-    #    and multi-chunk cumulative <= limit -> 200 and handler runs once.
-    async def _invoke_asgi(chunks: list[bytes]) -> int:
+    # Direct ASGI harness returning (status, receive_call_count) so preflight and
+    # multi-chunk cumulative limits are verified without TestClient collapsing chunks.
+    async def _invoke_asgi(
+        chunks: list[bytes],
+        *,
+        content_type: bytes = b"multipart/form-data; boundary=b",
+    ) -> tuple[int, int]:
         scope = {
             "type": "http",
             "asgi": {"version": "3.0"},
@@ -688,13 +704,14 @@ async def test_sticker_multipart_middleware_enforces_limit_preflight_and_multich
             "path": "/api/stickers",
             "raw_path": b"/api/stickers",
             "query_string": b"",
-            "headers": [(b"content-type", b"multipart/form-data; boundary=b")],
+            "headers": [(b"content-type", content_type)],
             "client": ("127.0.0.1", 12345),
             "server": ("127.0.0.1", 48911),
         }
-        idx = {"i": 0}
+        idx = {"i": 0, "calls": 0}
 
         async def _receive():
+            idx["calls"] += 1
             i = idx["i"]
             idx["i"] += 1
             if i < len(chunks):
@@ -712,7 +729,32 @@ async def test_sticker_multipart_middleware_enforces_limit_preflight_and_multich
                 status_holder["status"] = int(message["status"])
 
         await app(scope, _receive, _send)
-        return status_holder["status"]
+        return status_holder["status"], idx["calls"]
+
+    # 1. Preflight rejects unauthorized upload with 403 BEFORE reading any ASGI body chunk.
+    st_unauth, recv_unauth = await _invoke_asgi([b"never-read"])
+    assert st_unauth == 403
+    assert recv_unauth == 0
+    assert handler_called["count"] == 0
+
+    # 2. Non-multipart POST is rejected with 415 BEFORE reading any ASGI body chunk.
+    preflight_allowed["allow"] = True
+    st_wrong_ct, recv_wrong_ct = await _invoke_asgi(
+        [b"field=value" * 1000],
+        content_type=b"application/x-www-form-urlencoded",
+    )
+    assert st_wrong_ct == 415
+    assert recv_wrong_ct == 0
+    assert handler_called["count"] == 0
+
+    # 3. Valid small multipart upload succeeds and executes the handler once.
+    client = TestClient(app)
+    r_ok = client.post(
+        "/api/stickers",
+        files={"file": ("ok.png", _make_png(), "image/png")},
+    )
+    assert r_ok.status_code == 200
+    assert handler_called["count"] == 1
 
     # 4a. 5 chunks of 1 MiB each (each < 4.25 MiB cap, cumulative 5 MiB > cap) -> 413, handler NOT called.
     over_chunks = [
@@ -723,7 +765,9 @@ async def test_sticker_multipart_middleware_enforces_limit_preflight_and_multich
         b"x" * (1024 * 1024),
         (b"x" * (1024 * 1024)) + b"\r\n--b--\r\n",
     ]
-    assert await _invoke_asgi(over_chunks) == 413
+    st_over, recv_over = await _invoke_asgi(over_chunks)
+    assert st_over == 413
+    assert recv_over >= 2
     assert handler_called["count"] == 1
 
     # 4b. Multi-chunk valid upload under cap -> 200, handler runs once more.
@@ -734,5 +778,7 @@ async def test_sticker_multipart_middleware_enforces_limit_preflight_and_multich
         + png_bytes[:mid],
         png_bytes[mid:] + b"\r\n--b--\r\n",
     ]
-    assert await _invoke_asgi(ok_chunks) == 200
+    st_ok, recv_ok = await _invoke_asgi(ok_chunks)
+    assert st_ok == 200
+    assert recv_ok >= 2
     assert handler_called["count"] == 2

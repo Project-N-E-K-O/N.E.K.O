@@ -524,3 +524,77 @@ async def test_in_flight_stickers_are_discarded_when_session_ends_during_resolut
     await mgr._flush_deferred_stickers()
     assert mgr._pending_sticker_flush_scheduled is False
     assert len(mgr._bg_tasks) == 0
+
+
+@pytest.mark.asyncio
+async def test_buffered_tts_pending_chunks_keep_sticker_deferred_until_audio_done(tmp_path):
+    offline = OmniOfflineClient.__new__(OmniOfflineClient)
+    offline._is_responding = False
+    mgr = _make_manager(tmp_path, session=offline, use_tts=True)
+    # Reply finished before TTS worker became ready: replay speech_id is not set yet,
+    # but text is buffered in tts_pending_chunks awaiting synthesis.
+    mgr._tts_replay_speech_id = None
+    mgr.tts_pending_chunks = [("speech-1", "还没合成完的话")]
+    mgr._tts_done_pending_until_ready = True
+    mgr._ensure_offline_session_for_text_input = AsyncMock(return_value=True)
+
+    assert mgr._is_speaking_for_sticker() is True
+
+    await mgr._process_stream_data_internal(
+        {
+            "action": "stream_data",
+            "input_type": "text",
+            "input_kind": "sticker",
+            "sticker_items": [{"id": "builtin-cat-happy"}],
+            "request_id": "req-pending-tts",
+        }
+    )
+    assert len(mgr._pending_sticker_items) == 1
+    assert any(msg.get("type") == "sticker_queued" for msg in mgr._sent_ws)
+
+    # Once audio_done arrives for speech-1, speaking clears cleanly.
+    mgr._tts_audio_done_speech_id = "speech-1"
+    assert mgr._is_speaking_for_sticker() is False
+
+
+@pytest.mark.asyncio
+async def test_same_conversation_hot_swap_keeps_ordinary_text_and_absorbed_stickers(tmp_path):
+    offline1 = OmniOfflineClient.__new__(OmniOfflineClient)
+    offline1._is_responding = False
+    offline2 = OmniOfflineClient.__new__(OmniOfflineClient)
+    offline2._is_responding = False
+
+    mgr = _make_manager(tmp_path, session=offline1, use_tts=False)
+    captured: list[dict] = []
+    _wire_minimal_stream_text_stubs(mgr, captured)
+    offline2.update_max_response_length = lambda *_a, **_kw: None
+
+    async def _fake_stream_text2(text: str, **kwargs):
+        captured.append({"session": "offline2", "text": text, "kwargs": kwargs})
+
+    offline2.stream_text = _fake_stream_text2
+    mgr._pending_sticker_items = [{"id": "builtin-cat-happy"}]
+
+    orig_resolve = mgr._resolve_sticker_items_text
+
+    async def _hot_swap_during_resolve(items):
+        res = await orig_resolve(items)
+        # Same-conversation hot swap replaces self.session with another active OmniOfflineClient
+        # WITHOUT bumping _pending_sticker_epoch.
+        mgr.session = offline2
+        return res
+
+    mgr._resolve_sticker_items_text = _hot_swap_during_resolve
+
+    await mgr._process_stream_input(
+        {
+            "action": "stream_data",
+            "input_type": "text",
+            "data": "热切换时发出的普通文字",
+            "source": "chat",
+        }
+    )
+    assert len(captured) == 1
+    assert captured[0]["session"] == "offline2"
+    assert "热切换时发出的普通文字" in captured[0]["text"]
+    assert "粉色小花" in captured[0]["text"]

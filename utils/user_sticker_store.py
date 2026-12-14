@@ -170,7 +170,7 @@ def _safe_nonneg_int(value: Any, fallback: int = 0, *, positive: bool = False) -
         return fallback
     try:
         parsed = int(value)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return fallback
     if positive and parsed <= 0:
         return fallback
@@ -458,21 +458,42 @@ class UserStickerStore:
             "items": {},
             "order": [spec.sticker_id for spec in BUILTIN_CAT_STICKERS],
             "hiddenBuiltins": [],
+            "pendingCleanup": [],
         }
 
-    def _read_manifest_locked(self) -> dict[str, Any]:
+    def _read_manifest_locked(self, *, allow_fallback: bool = True) -> dict[str, Any]:
         if not self._manifest_path.is_file():
             return self._default_manifest()
         try:
             stat_size = self._manifest_path.stat().st_size
             if stat_size > _MAX_MANIFEST_BYTES:
                 logger.warning("user_stickers manifest exceeds size cap (%d bytes); using empty fallback", stat_size)
+                if not allow_fallback:
+                    raise UserStickerStoreError(
+                        "manifest_corrupted",
+                        "Sticker manifest exceeds safety size limit; refusing destructive update",
+                        status_code=503,
+                    )
                 return self._default_manifest()
             raw = json.loads(self._manifest_path.read_text(encoding="utf-8"))
+        except UserStickerStoreError:
+            raise
         except (OSError, ValueError, json.JSONDecodeError) as exc:
             logger.warning("Failed to load user_stickers manifest (%s); using default", type(exc).__name__)
+            if not allow_fallback:
+                raise UserStickerStoreError(
+                    "manifest_corrupted",
+                    "Sticker manifest could not be read safely; refusing destructive update",
+                    status_code=503,
+                ) from exc
             return self._default_manifest()
         if not isinstance(raw, dict):
+            if not allow_fallback:
+                raise UserStickerStoreError(
+                    "manifest_corrupted",
+                    "Sticker manifest format is invalid; refusing destructive update",
+                    status_code=503,
+                )
             return self._default_manifest()
 
         raw_items = raw.get("items")
@@ -530,62 +551,78 @@ class UserStickerStore:
                 if is_builtin_sticker_id(sid) and sid not in hidden:
                     hidden.append(sid)
 
+        raw_pending = raw.get("pendingCleanup")
+        pending_cleanup: list[str] = []
+        if isinstance(raw_pending, list):
+            for name in raw_pending:
+                if (
+                    isinstance(name, str)
+                    and "/" not in name
+                    and "\\" not in name
+                    and (name.startswith("sticker-") or name.startswith(".sticker-"))
+                    and name not in pending_cleanup
+                ):
+                    pending_cleanup.append(name)
+
         return {
             "version": 1,
             "items": items,
             "order": order,
             "hiddenBuiltins": hidden,
+            "pendingCleanup": pending_cleanup,
         }
 
     def _write_manifest_locked(self, manifest: dict[str, Any]) -> None:
         self._ensure_dirs()
         atomic_write_json(self._manifest_path, manifest)
 
-    def _sweep_orphan_files_locked(self, active_items: Mapping[str, Mapping[str, Any]]) -> int:
-        """Retry deleting orphaned sticker/temp files and return remaining bytes on disk.
+    def _sweep_pending_cleanup_locked(self, manifest: dict[str, Any]) -> tuple[int, bool]:
+        """Retry deleting only explicitly tracked pending-cleanup files.
 
-        Covers files left behind when a previous ``delete_sticker`` or rollback
-        ``unlink()`` failed transiently (e.g. a temporary Windows file handle)
-        so those bytes continue counting against ``maxTotalBytes`` until removed.
+        Never sweeps arbitrary files from ``files/`` so a transient ``stat()``
+        failure or unreadable manifest can never authorize deleting live user
+        sticker images. Returns ``(remaining_bytes, manifest_changed)``.
         """
-        if not self._files_dir.is_dir():
-            return 0
+        pending = manifest.get("pendingCleanup")
+        if not isinstance(pending, list) or not pending:
+            return 0, False
         active_names = {
             f"{sid}.{str(rec.get('ext') or '').lower()}"
-            for sid, rec in active_items.items()
+            for sid, rec in (manifest.get("items") or {}).items()
             if is_custom_sticker_id(sid) and isinstance(rec, Mapping)
         }
-        remaining_orphan_bytes = 0
-        try:
-            entries = list(self._files_dir.iterdir())
-        except OSError:
-            return 0
-        for entry in entries:
-            name = entry.name
+        remaining: list[str] = []
+        remaining_bytes = 0
+        changed = False
+        for name in pending:
             if name in active_names:
+                changed = True
                 continue
-            if not (name.startswith("sticker-") or name.startswith(".sticker-")):
+            entry = self._files_dir / name
+            if not entry.exists():
+                changed = True
                 continue
             try:
-                if not entry.is_file():
-                    continue
                 entry.unlink()
+                changed = True
             except OSError as exc:
                 logger.debug(
-                    "Orphan sticker file %s still locked (%s); keeping in quota accounting",
+                    "Pending-cleanup sticker file %s still locked (%s); keeping in quota accounting",
                     name,
                     type(exc).__name__,
                 )
+                remaining.append(name)
                 try:
-                    remaining_orphan_bytes += entry.stat().st_size
+                    remaining_bytes += entry.stat().st_size
                 except OSError as stat_exc:
-                    # File may have disappeared concurrently after unlink failed.
                     logger.debug(
-                        "Failed to stat orphan sticker file %s: %s",
+                        "Failed to stat pending-cleanup sticker file %s: %s",
                         name,
                         type(stat_exc).__name__,
                     )
-        return remaining_orphan_bytes
+        if changed:
+            manifest["pendingCleanup"] = remaining
+        return remaining_bytes, changed
 
     def _project_custom_item(self, rec: Mapping[str, Any]) -> dict[str, Any]:
         sid = str(rec["id"])
@@ -664,7 +701,7 @@ class UserStickerStore:
     ) -> dict[str, Any]:
         assert_cloudsave_writable(self._config_manager, operation="create_sticker", target="user_stickers")
         with _STORE_LOCK:
-            manifest = self._read_manifest_locked()
+            manifest = self._read_manifest_locked(allow_fallback=False)
             custom_items: dict[str, dict[str, Any]] = manifest["items"]
             if len(custom_items) >= USER_STICKER_LIMITS["maxStickers"]:
                 raise UserStickerStoreError(
@@ -673,8 +710,10 @@ class UserStickerStore:
                     status_code=409,
                 )
             total_bytes = sum(int(item.get("sizeBytes") or 0) for item in custom_items.values())
-            orphan_bytes = self._sweep_orphan_files_locked(custom_items)
-            if total_bytes + orphan_bytes + len(prepared.data) > USER_STICKER_LIMITS["maxTotalBytes"]:
+            pending_bytes, pending_changed = self._sweep_pending_cleanup_locked(manifest)
+            if pending_changed:
+                self._write_manifest_locked(manifest)
+            if total_bytes + pending_bytes + len(prepared.data) > USER_STICKER_LIMITS["maxTotalBytes"]:
                 raise UserStickerStoreError(
                     "sticker_quota_exceeded",
                     "Total sticker storage quota exceeded",
@@ -714,15 +753,31 @@ class UserStickerStore:
                 manifest["order"] = [sticker_id] + [sid for sid in manifest["order"] if sid != sticker_id]
                 self._write_manifest_locked(manifest)
             except Exception:
+                custom_items.pop(sticker_id, None)
+                manifest["order"] = [sid for sid in manifest["order"] if sid != sticker_id]
+                stuck_files: list[str] = []
                 for cleanup in (tmp_path, target_path):
                     try:
                         if cleanup.exists():
                             cleanup.unlink()
                     except OSError as cleanup_exc:
+                        stuck_files.append(cleanup.name)
                         logger.debug(
                             "Best-effort sticker temp cleanup failed for %s: %s",
                             cleanup,
                             type(cleanup_exc).__name__,
+                        )
+                if stuck_files:
+                    pending = manifest.setdefault("pendingCleanup", [])
+                    for name in stuck_files:
+                        if name not in pending:
+                            pending.append(name)
+                    try:
+                        self._write_manifest_locked(manifest)
+                    except OSError as persist_exc:
+                        logger.debug(
+                            "Could not persist pendingCleanup after rollback: %s",
+                            type(persist_exc).__name__,
                         )
                 raise
             return self._project_custom_item(record)
@@ -750,7 +805,7 @@ class UserStickerStore:
                 field="sticker_id",
             )
         with _STORE_LOCK:
-            manifest = self._read_manifest_locked()
+            manifest = self._read_manifest_locked(allow_fallback=False)
             rec = manifest["items"].get(sticker_id)
             if rec is None:
                 raise UserStickerStoreError("sticker_not_found", "Sticker not found", status_code=404)
@@ -784,7 +839,7 @@ class UserStickerStore:
         if not is_custom_sticker_id(sticker_id):
             raise UserStickerStoreError("sticker_not_found", "Sticker not found", status_code=404)
         with _STORE_LOCK:
-            manifest = self._read_manifest_locked()
+            manifest = self._read_manifest_locked(allow_fallback=False)
             rec = manifest["items"].pop(sticker_id, None)
             if rec is None:
                 raise UserStickerStoreError("sticker_not_found", "Sticker not found", status_code=404)
@@ -792,12 +847,21 @@ class UserStickerStore:
             self._write_manifest_locked(manifest)
             ext = str(rec.get("ext") or "png")
             file_path = self._files_dir / f"{sticker_id}.{ext}"
+            unlink_failed = False
             try:
                 if file_path.exists():
                     file_path.unlink()
             except OSError:
-                logger.warning("Could not unlink deleted sticker file for %s; will retry on subsequent sweeps", sticker_id)
-            self._sweep_orphan_files_locked(manifest["items"])
+                unlink_failed = True
+                logger.warning("Could not unlink deleted sticker file for %s; queued in pendingCleanup", sticker_id)
+            _, pending_changed = self._sweep_pending_cleanup_locked(manifest)
+            if unlink_failed:
+                pending = manifest.setdefault("pendingCleanup", [])
+                if file_path.name not in pending:
+                    pending.append(file_path.name)
+                    pending_changed = True
+            if pending_changed:
+                self._write_manifest_locked(manifest)
             return sticker_id
 
     def update_preferences(
@@ -809,7 +873,7 @@ class UserStickerStore:
     ) -> dict[str, Any]:
         assert_cloudsave_writable(self._config_manager, operation="update_sticker_order", target="user_stickers")
         with _STORE_LOCK:
-            manifest = self._read_manifest_locked()
+            manifest = self._read_manifest_locked(allow_fallback=False)
             valid_ids = set(manifest["items"].keys()) | set(BUILTIN_STICKER_BY_ID.keys())
             if order is not None:
                 next_order: list[str] = []
@@ -842,7 +906,7 @@ class UserStickerStore:
             raise UserStickerStoreError("sticker_not_found", "Sticker not found", status_code=404)
 
         with _STORE_LOCK:
-            manifest = self._read_manifest_locked()
+            manifest = self._read_manifest_locked(allow_fallback=False)
             rec = manifest["items"].get(sticker_id)
             if rec is None:
                 raise UserStickerStoreError("sticker_not_found", "Sticker not found", status_code=404)

@@ -130,6 +130,18 @@ class StreamingMixin:
             return True
         tts_thread = getattr(self, "tts_thread", None)
         current_sid = getattr(self, "current_speech_id", None)
+        pending_tts_chunks = getattr(self, "tts_pending_chunks", None) or ()
+        has_pending_tts_for_sid = bool(current_sid) and (
+            any(
+                isinstance(entry, tuple) and len(entry) >= 1 and entry[0] == current_sid
+                for entry in pending_tts_chunks
+            )
+            or bool(getattr(self, "_tts_done_pending_until_ready", False))
+        )
+        tts_active_for_sid = (
+            getattr(self, "_tts_replay_speech_id", None) == current_sid
+            or has_pending_tts_for_sid
+        )
         if (
             bool(getattr(self, "use_tts", False))
             and bool(getattr(self, "_tts_completion_supported", True))
@@ -137,7 +149,7 @@ class StreamingMixin:
             and tts_thread is not None
             and tts_thread.is_alive()
             and current_sid
-            and getattr(self, "_tts_replay_speech_id", None) == current_sid
+            and tts_active_for_sid
             and getattr(self, "_tts_audio_done_speech_id", None) != current_sid
         ):
             return True
@@ -176,14 +188,11 @@ class StreamingMixin:
         message: dict,
         *,
         expected_epoch: int | None = None,
-        expected_session: object | None = None,
     ) -> int:
         """Return already-extracted sticker items to the front of the deferred queue."""
         if not getattr(self, "is_active", False) or not isinstance(
             getattr(self, "session", None), OmniOfflineClient
         ):
-            return 0
-        if expected_session is not None and getattr(self, "session", None) is not expected_session:
             return 0
         if (
             expected_epoch is not None
@@ -1055,13 +1064,14 @@ class StreamingMixin:
                     no_interrupt = is_sticker_msg
                     memory_text = self._clean_frontend_memory_text(message.get("memory_text"))
                     combined_items: list[dict] = []
-                    sticker_session = self.session
                     sticker_epoch = int(getattr(self, "_pending_sticker_epoch", 0) or 0)
 
                     def _sticker_turn_invalidated() -> bool:
+                        # Explicit session end / pause / new dialog bumps _pending_sticker_epoch;
+                        # same-conversation hot swap replaces self.session with another active
+                        # OmniOfflineClient without bumping epoch and must keep processing.
                         return (
                             not getattr(self, "is_active", False)
-                            or self.session is not sticker_session
                             or not isinstance(self.session, OmniOfflineClient)
                             or int(getattr(self, "_pending_sticker_epoch", 0) or 0) != sticker_epoch
                         )
@@ -1105,7 +1115,6 @@ class StreamingMixin:
                                     combined_items,
                                     message,
                                     expected_epoch=sticker_epoch,
-                                    expected_session=sticker_session,
                                 )
                                 logger.debug(
                                     "[%s] Assistant became busy during sticker resolution; re-queued (queued=%d)",
@@ -1250,7 +1259,6 @@ class StreamingMixin:
                                     combined_items,
                                     message,
                                     expected_epoch=sticker_epoch,
-                                    expected_session=sticker_session,
                                 )
                             sticker_requeued = True
                         else:
@@ -1574,7 +1582,6 @@ class StreamingMixin:
                                     combined_items,
                                     message,
                                     expected_epoch=sticker_epoch,
-                                    expected_session=sticker_session,
                                 )
                             logger.debug(
                                 "[%s] Sticker turn superseded before dispatch; re-queued %d item(s)",
@@ -1618,7 +1625,6 @@ class StreamingMixin:
                                         combined_items,
                                         message,
                                         expected_epoch=sticker_epoch,
-                                        expected_session=sticker_session,
                                     )
                                 logger.debug(
                                     "[%s] Sticker turn superseded before stream_text; re-queued %d item(s)",
