@@ -33,6 +33,7 @@ from plugin.core.status import (
 from plugin.core.zmq_transport import CH_STS
 from plugin.server.application.plugins import lifecycle_service as lifecycle_service_module
 from plugin.server.domain.errors import ServerDomainError
+from plugin.server.messaging import lifecycle_events as lifecycle_events_module
 from plugin.settings import STATUS_CONSUMER_SLEEP_INTERVAL, STATUS_MESSAGE_DEFAULT_MAX_COUNT
 
 pytestmark = pytest.mark.asyncio
@@ -194,10 +195,10 @@ async def test_active_status_managers_concurrent_register_and_notify_is_thread_s
             errors.append(exc)
 
     threads = [
-        threading.Thread(target=mutator),
-        threading.Thread(target=mutator),
-        threading.Thread(target=notifier),
-        threading.Thread(target=notifier),
+        threading.Thread(target=mutator, daemon=True),
+        threading.Thread(target=mutator, daemon=True),
+        threading.Thread(target=notifier, daemon=True),
+        threading.Thread(target=notifier, daemon=True),
     ]
     for t in threads:
         t.start()
@@ -508,7 +509,7 @@ async def test_status_notify_from_worker_thread_never_bare_sets_event(monkeypatc
         if probe_armed and threading.get_ident() == owner_thread:
             probe_armed = False
             # Simulate a worker thread calling notify_status_available() mid-bind.
-            probe = threading.Thread(target=_run_probe)
+            probe = threading.Thread(target=_run_probe, daemon=True)
             probe.start()
             probe.join(timeout=2.0)
             assert not probe.is_alive()
@@ -538,9 +539,8 @@ async def test_status_notify_from_worker_thread_never_bare_sets_event(monkeypatc
         # Steady-state cross-thread notify routes via call_soon_threadsafe to the owner thread.
         before_owner_sets = len(owner_thread_sets)
         await asyncio.to_thread(manager.notify_status_available)
-        await REAL_SLEEP(0.05)
+        await until(lambda: len(owner_thread_sets) > before_owner_sets, timeout=2.0)
         assert not foreign_thread_sets
-        assert len(owner_thread_sets) > before_owner_sets
     finally:
         await manager.shutdown_status_consumer(timeout=2)
 
@@ -562,30 +562,40 @@ async def test_status_notify_from_worker_thread_never_bare_sets_event(monkeypatc
 
     # Concurrent start/shutdown churn while a worker thread notifies continuously.
     stop_flag = threading.Event()
+    notified_round = threading.Event()
     worker_errors: list[Exception] = []
+    worker_notifications = 0
 
     def worker_notifier() -> None:
+        nonlocal worker_notifications
         try:
             while not stop_flag.is_set():
                 manager.notify_status_available()
+                worker_notifications += 1
+                notified_round.set()
         except Exception as exc:
             worker_errors.append(exc)
+            notified_round.set()
 
-    notifier_thread = threading.Thread(target=worker_notifier)
+    notifier_thread = threading.Thread(target=worker_notifier, daemon=True)
     notifier_thread.start()
     try:
         for _ in range(5):
             await manager.start_status_consumer(
                 lambda: {"p": SimpleNamespace(comm_manager=FakeComm())}
             )
-            await REAL_SLEEP(0.01)
+            notified_round.clear()
+            assert await asyncio.to_thread(notified_round.wait, 2.0)
             await manager.shutdown_status_consumer(timeout=2)
+            notified_round.clear()
+            assert await asyncio.to_thread(notified_round.wait, 2.0)
     finally:
         stop_flag.set()
         await asyncio.to_thread(notifier_thread.join, 5.0)
 
     assert not notifier_thread.is_alive()
     assert not worker_errors
+    assert worker_notifications >= 10
     assert not foreign_thread_sets
 
 
@@ -730,6 +740,7 @@ async def test_registry_load_plugins_from_roots_notifies_outside_write_lock(monk
         auto_start=True,
     )
 
+    monkeypatch.setattr(lifecycle_events_module, "emit_lifecycle_event", lambda _event: None)
     monkeypatch.setattr(registry_module, "notify_plugin_status_available", notify_probe)
     monkeypatch.setattr(
         registry_module,
