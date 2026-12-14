@@ -11,6 +11,8 @@
         "importSummary": "파일 {{total}}개 중 {{imported}}개를 가져왔습니다.",
         "importDone": "가져옴",
         "importRetryFailed": "다시 시도하려면 실패한 파일만 끌어다 놓으세요.",
+        "workdeskFull": "캔버스의 콘텐츠 용량이 한도에 도달했습니다.",
+        "draftNoSpace": "캔버스 공간이 부족합니다. 변경 사항을 보관하려면 사본을 내보내세요.",
         "draftTooLarge": "초안이 너무 커서 캔버스에 보관할 수 없습니다. 변경 사항을 남기려면 사본을 내보내세요.",
         "saveFailed": "저장하지 못했습니다. 변경 사항은 유지됩니다.",
         "editorFailed": "편집기를 열 수 없습니다. 원본 파일은 유지됩니다.",

@@ -11,6 +11,8 @@
         "importSummary": "Se importaron {{imported}} de {{total}} archivos.",
         "importDone": "Importado",
         "importRetryFailed": "Para volver a intentarlo, arrastra solo los archivos que fallaron.",
+        "workdeskFull": "Se ha alcanzado el límite de contenido del lienzo.",
+        "draftNoSpace": "El lienzo está lleno. Exporta una copia para conservar los cambios.",
         "draftTooLarge": "Este borrador es demasiado grande para guardarlo en el lienzo. Exporta una copia para conservar tus cambios.",
         "saveFailed": "No se pudo guardar. Los cambios se conservan.",
         "editorFailed": "No se pudo abrir el editor. El archivo original se conserva.",

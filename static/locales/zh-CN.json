@@ -11,6 +11,8 @@
         "importSummary": "已导入 {{imported}} 项，共 {{total}} 项。",
         "importDone": "已导入",
         "importRetryFailed": "重试时，只需拖入失败的文件。",
+        "workdeskFull": "画布材料总量已达上限。",
+        "draftNoSpace": "画布空间不足，无法保留本次更改。请导出副本。",
         "draftTooLarge": "当前稿太大，无法保留在画布中。请导出副本以保留更改。",
         "saveFailed": "保存失败，修改仍保留。",
         "editorFailed": "编辑器未能打开，原文件仍保留。",

@@ -1,8 +1,24 @@
 import { afterEach, expect, it, vi } from 'vitest';
 import { waitFor } from '@testing-library/react';
-import { mountWord } from './content-adapters';
+import { EDITOR_REQUEST_TIMEOUT_MS, loadCodeEditor, mountWord } from './content-adapters';
 
 afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals(); document.body.replaceChildren(); });
+
+it('expires one shared CodeMirror load, removes the script and allows a fresh retry', async () => {
+  vi.useFakeTimers();
+  const first = loadCodeEditor(), script = document.head.querySelector('script[src*="codemirror.js"]')!;
+  expect(loadCodeEditor()).toBe(first);
+  const expired = expect(first).rejects.toThrow('timed out');
+  await vi.advanceTimersByTimeAsync(EDITOR_REQUEST_TIMEOUT_MS); await expired;
+  expect(script.isConnected).toBe(false);
+  const retry = loadCodeEditor();
+  script.dispatchEvent(new Event('load'));
+  const next = document.head.querySelector('script[src*="codemirror.js"]')!;
+  expect(next).not.toBe(script);
+  next.dispatchEvent(new Event('error'));
+  await expect(retry).rejects.toThrow('could not be loaded');
+  expect(next.isConnected).toBe(false); expect(vi.getTimerCount()).toBe(0);
+});
 
 it('accepts only the opaque editor frame and its own token/request, and releases pending operations on destroy', async () => {
   vi.stubGlobal('fetch', vi.fn(async () => ({ ok: true, text: async () => '// trusted vendor fixture' })));
@@ -97,6 +113,18 @@ it('discards delayed pre-resize reports and retains the fractional column on con
   report(5, 0);
   expect(h.callbacks.onRegions).toHaveBeenCalledTimes(3);
   h.session.destroy();
+});
+
+it('aborts a shared checkpoint even after the response reached an unfinished callback', async () => {
+  const h = await mockEditor(true);
+  let complete!: () => void;
+  h.callbacks.onCheckpoint!.mockImplementation(() => new Promise<void>(resolve => { complete = resolve; }));
+  const pending = Promise.allSettled([h.session.checkpoint(), h.session.checkpoint()]);
+  h.reply(h.last(), { data: { bytes: new Uint8Array([1]).buffer, session: viewState } });
+  await waitFor(() => expect(h.callbacks.onCheckpoint).toHaveBeenCalledOnce());
+  h.session.destroy();
+  for (const result of await pending) expect(result).toMatchObject({ status: 'rejected', reason: { name: 'AbortError' } });
+  complete(); await Promise.resolve(); expect(h.callbacks.onError).not.toHaveBeenCalled();
 });
 
 it('serializes Word checkpoints and discards an old export when a newer user change arrives', async () => {

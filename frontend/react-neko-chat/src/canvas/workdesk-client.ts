@@ -9,7 +9,7 @@ export interface MaterialEditor {
 }
 type Writer = { claimId?: string; ready?: boolean; revision: number; changed: number; committed: number;
   /** The `changed` count of the latest text edit; anything newer is reading state only. */
-  edit: number; edited: boolean; /** `changed` covered by a rescue copy awaiting its save result. */ exported?: number; running?: Promise<void>; claiming?: Promise<CanvasMaterial>; timer?: ReturnType<typeof setTimeout> };
+  edit: number; edited: boolean; clearFailure?: () => void; /** `changed` covered by a rescue copy awaiting its save result. */ exported?: number; running?: Promise<void>; claiming?: Promise<CanvasMaterial>; timer?: ReturnType<typeof setTimeout> };
 /** Longest an activation waits for editor focus before replaying input. */
 const FOCUS_WAIT_MS = 1000;
 type Layout = { position?: { x: number; y: number }; width?: number; height?: number };
@@ -26,14 +26,14 @@ export class WorkdeskClient {
   private listeners = new Set<() => void>();
   private unsubscribe: Array<() => void> = [];
   private api?: CanvasDesk;
-  private report: (error: unknown) => void;
+  private report: (error: unknown) => void | (() => void);
   private generation = 0;
   private inputGeneration = 0;
   private activations = new Map<string, { pending: number; tail: Promise<void> }>();
   initialized = false;
   error?: unknown;
 
-  constructor(report: (error: unknown) => void) { this.report = report; }
+  constructor(report: WorkdeskClient['report']) { this.report = report; }
   subscribe = (listener: () => void) => { this.listeners.add(listener); return () => { this.listeners.delete(listener); }; };
   private notify() { for (const listener of this.listeners) listener(); }
   material(id: string) { return this.state.materials.find(material => material.id === id); }
@@ -92,11 +92,20 @@ export class WorkdeskClient {
   /** Reading state (scroll, selection, zoom) is not a draft: once the claim is lost it is dropped instead of conflicting. */
   private dropReadingState(writer: Writer) {
     if (writer.edit > writer.committed) return false;
-    writer.committed = writer.changed; this.notify(); return true;
+    writer.committed = writer.changed; this.finishRetention(writer); return true;
+  }
+  private finishRetention(writer: Writer) {
+    if (writer.committed >= writer.changed) { writer.clearFailure?.(); writer.clearFailure = undefined; }
+    this.notify();
+  }
+  private checkEditor(writer: Writer) {
+    // A remount starts from acknowledged bytes. It cannot supply the previous editor's draft.
+    if (!writer.ready && writer.edit > writer.committed) throw Error('editor-unavailable');
   }
   async claim(id: string, focus = false, canFocus = () => true): Promise<CanvasMaterial> {
     const writer = this.writer(id);
-    if (this.pending(id) && (!writer.claimId || (this.material(id)?.contentRevision ?? 0) > writer.revision)
+    this.checkEditor(writer);
+    if (this.pending(id) && (!writer.ready || !writer.claimId || (this.material(id)?.contentRevision ?? 0) > writer.revision)
       && !this.dropReadingState(writer)) throw Error('draft_conflict');
     if (writer.claiming) {
       const material = await writer.claiming;
@@ -113,6 +122,7 @@ export class WorkdeskClient {
       const current = this.material(id);
       if ((this.state.ownerRevision || 0) > ownerRevision && current?.editingOwner && current.editingOwner !== this.state.clientId)
         throw Error('stale_claim');
+      this.checkEditor(writer);
       const reacquired = writer.claimId !== result.claimId;
       writer.claimId = result.claimId;
       const merged = { ...result.material, ...current,
@@ -159,8 +169,8 @@ export class WorkdeskClient {
     this.notify();
     if (writer.timer) clearTimeout(writer.timer);
     // Text input is retained immediately; frequent reading/selection changes are coalesced.
-    if (edited) void this.flush(id).catch(this.report);
-    else writer.timer = setTimeout(() => { writer.timer = undefined; void this.flush(id).catch(this.report); }, 120);
+    if (edited) void this.flush(id).catch(() => {});
+    else writer.timer = setTimeout(() => { writer.timer = undefined; void this.flush(id).catch(() => {}); }, 120);
   }
   async flush(id: string): Promise<void> {
     const writer = this.writer(id);
@@ -171,6 +181,8 @@ export class WorkdeskClient {
     const requireCurrent = () => { if (!api || this.api !== api || this.generation !== generation) throw Error('client-stopped'); };
     writer.running = (async () => {
       if (writer.claiming) await writer.claiming;
+      this.checkEditor(writer);
+      if (!writer.ready && this.dropReadingState(writer)) return;
       if (!writer.claimId) { if (this.dropReadingState(writer)) return; throw Error('draft_conflict'); }
       while (writer.changed > writer.committed) {
         requireCurrent();
@@ -178,14 +190,18 @@ export class WorkdeskClient {
         if (!editor || !material || !this.api) throw Error('editor-unavailable');
         const claim = { claimId: writer.claimId!, baseRevision: writer.revision };
         let result;
-        if (writer.edit <= writer.committed && api!.updateReadingState && editor.readingState) {
+        if (writer.edit <= writer.committed) {
+          // Older hosts cannot retain metadata separately. Never write the document as a fallback.
+          if (!api!.updateReadingState || !editor.readingState) { this.dropReadingState(writer); return; }
           const editorState = await editor.readingState();
           requireCurrent();
           if (writer.edit > version) continue;
+          if (this.editors.get(id) !== editor) { this.dropReadingState(writer); return; }
           result = await api!.updateReadingState(id, { ...claim, editorState });
         } else {
           const content = await editor.snapshot();
           requireCurrent();
+          if (this.editors.get(id) !== editor) throw Error('editor-unavailable');
           const limit = this.state.maxMaterialBytes;
           if (limit !== undefined && content.bytes.byteLength > limit) throw Error('canvas_material_too_large');
           result = await api!.updateContent(id, { ...claim,
@@ -202,10 +218,15 @@ export class WorkdeskClient {
         }
         this.accept(result.state);
         writer.revision = Math.max(writer.revision, result.material?.contentRevision ?? this.material(id)!.contentRevision);
-        writer.committed = Math.max(writer.committed, version); this.notify();
+        writer.committed = Math.max(writer.committed, version); this.finishRetention(writer);
       }
     })();
-    try { await writer.running; } finally { writer.running = undefined; }
+    // Report once per operation, even when input, release and a native checkpoint share it.
+    try { await writer.running; }
+    catch (error) {
+      if (this.generation === generation) writer.clearFailure = this.report(error) || undefined;
+      throw error;
+    } finally { writer.running = undefined; }
   }
   async create(content: CanvasContent, point: { x: number; y: number }) {
     const api = this.api, generation = this.generation;
@@ -230,9 +251,9 @@ export class WorkdeskClient {
     this.layouts.set(id, { ...this.layouts.get(id), ...next });
     this.layoutVersions.set(id, (this.layoutVersions.get(id) || 0) + 1); this.notify();
     const old = this.layoutTimers.get(id); if (old) clearTimeout(old);
-    if (immediate) void this.flushLayout(id).catch(this.report);
+    if (immediate) void this.flushLayout(id).catch(() => {});
     else this.layoutTimers.set(id, setTimeout(() => {
-      this.layoutTimers.delete(id); void this.flushLayout(id).catch(this.report);
+      this.layoutTimers.delete(id); void this.flushLayout(id).catch(() => {});
     }, 50));
   }
   async flushLayout(id: string): Promise<void> {
@@ -254,7 +275,9 @@ export class WorkdeskClient {
       }
     })();
     this.layoutRuns.set(id, operation);
-    try { await operation; } finally { this.layoutRuns.delete(id); }
+    try { await operation; }
+    catch (error) { if (this.generation === generation) this.report(error); throw error; }
+    finally { this.layoutRuns.delete(id); }
   }
   async flushAll() {
     await Promise.all([...this.writers.keys()].map(id => this.flush(id)));
@@ -265,6 +288,7 @@ export class WorkdeskClient {
     const generation = this.generation, api = this.api;
     const editor = this.editors.get(id);
     if (!api || !editor) throw Error('editor-unavailable');
+    this.checkEditor(this.writer(id));
     const rescue = this.pending(id) && !this.writer(id).claimId;
     if (!rescue && await editor.available?.() === false) {
       const state = await api.getState();
@@ -281,7 +305,7 @@ export class WorkdeskClient {
     if (!rescue && !this.owns(id)) await this.claim(id);
     const current = () => this.api === api && this.generation === generation
       && (rescue ? this.pending(id) && !this.writer(id).claimId : this.owns(id));
-    if (!current()) throw Error('stale_claim');
+    if (!current() || this.editors.get(id) !== editor) throw Error('stale_claim');
     const writer = this.writer(id), version = writer.changed;
     const content = await editor.snapshot();
     if (!current() || this.editors.get(id) !== editor)
@@ -301,10 +325,10 @@ export class WorkdeskClient {
     if (writer.claimId) return;
     // The editor still shows the rescued draft, so the next claim must restore the desk content
     // even when the desk revision and last writer did not change.
-    writer.committed = Math.max(writer.committed, version); writer.ready = false;
+    writer.committed = Math.max(writer.committed, version);
     // The restored desk content is clean unless input arrived after the exported version.
-    if (version >= writer.edit) writer.edited = false;
-    this.notify();
+    if (version >= writer.edit) { writer.edited = false; writer.ready = false; }
+    this.finishRetention(writer);
   }
   activating(id: string) { return (this.activations.get(id)?.pending || 0) > 0; }
   cancelInput() { this.inputGeneration++; }

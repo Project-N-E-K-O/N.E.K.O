@@ -20,6 +20,32 @@ it('retains reading metadata without retransmitting the file and never hides an 
   expect(client.pending('one-material')).toBe(true); client.stop();
 });
 
+it('skips reading-only retention on an older host but still commits the next edit', async () => {
+  const api = fakeNativeDesk().api('a'), client = new WorkdeskClient(vi.fn());
+  delete api.updateReadingState;
+  const snapshot = vi.fn(async () => ({ name: 'note.txt', mime: 'text/plain', bytes: new Uint8Array(textBytes('draft')) }));
+  await client.start(api); client.register('one-material', { apply: vi.fn(), snapshot, readingState: vi.fn() });
+  await client.claim('one-material'); client.changed('one-material', false); await client.flushAll();
+  expect(snapshot).not.toHaveBeenCalled(); expect(api.updateContent).not.toHaveBeenCalled();
+  expect(client.pending('one-material')).toBe(false);
+  client.changed('one-material'); await client.flushAll();
+  expect(api.updateContent).toHaveBeenCalledOnce(); client.stop();
+});
+
+it('never acknowledges or exports a failed draft from a replacement editor', async () => {
+  const native = fakeNativeDesk(), api = native.api('a'), client = new WorkdeskClient(vi.fn());
+  const id = 'one-material', snapshot = vi.fn();
+  await client.start(api);
+  client.register(id, { apply: vi.fn(), snapshot: vi.fn().mockRejectedValue(Error('frame failed')) });
+  await client.claim(id); client.changed(id); await expect(client.flushAll()).rejects.toThrow('frame failed');
+  client.register(id, null); client.register(id, { apply: vi.fn(), snapshot });
+  await expect(native.checkpoint('a')).rejects.toThrow('editor-unavailable');
+  await expect(client.claim(id)).rejects.toThrow('editor-unavailable');
+  await expect(client.exportCurrent(id)).rejects.toThrow('editor-unavailable');
+  expect(snapshot).not.toHaveBeenCalled(); expect(api.updateContent).not.toHaveBeenCalled();
+  expect(client.pending(id)).toBe(true); expect(client.owns(id)).toBe(false); client.stop();
+});
+
 it('recovers when a prior write reached the host but the acknowledgement was lost', async () => {
   const native = fakeNativeDesk(), api = native.api('a'), client = new WorkdeskClient(vi.fn());
   await client.start(api);
@@ -119,7 +145,7 @@ it('does not mark restored clean desk content unsaved after a saved rescue copy'
   const native = fakeNativeDesk(), api = native.api('a'), client = new WorkdeskClient(vi.fn());
   await client.start(api);
   let text = 'rescued draft';
-  client.register('one-material', { apply: vi.fn(async () => { text = 'original'; }),
+  client.register('one-material', { apply: vi.fn(async () => { text = 'original'; }), readingState: vi.fn(),
     snapshot: async () => ({ name: 'note.txt', mime: 'text/plain', bytes: new Uint8Array(textBytes(text)) }) });
   await client.claim('one-material');
   await native.api('b').claim('one-material');
@@ -129,7 +155,8 @@ it('does not mark restored clean desk content unsaved after a saved rescue copy'
   await client.claim('one-material');
   const update = vi.mocked(api.updateContent); update.mockClear();
   client.changed('one-material', false); await client.flush('one-material');
-  expect(update).toHaveBeenCalledOnce(); expect(update.mock.calls[0][1]).toMatchObject({ dirty: false });
+  expect(update).not.toHaveBeenCalled(); expect(api.updateReadingState).toHaveBeenCalledOnce();
+  expect(native.state().materials[0].dirty).toBe(false);
   client.stop();
 });
 
@@ -154,15 +181,15 @@ it('drops reading-state-only changes on a lost claim instead of raising a draft 
   const native = fakeNativeDesk(), api = native.api('a'), report = vi.fn(), client = new WorkdeskClient(report);
   await client.start(api);
   const apply = vi.fn();
-  client.register('one-material', { apply, snapshot: async () => ({ name: 'note.txt', mime: 'text/plain', bytes: new Uint8Array(textBytes('original')) }) });
+  client.register('one-material', { apply, readingState: vi.fn(), snapshot: vi.fn() });
   await client.claim('one-material');
-  api.updateContent = vi.fn(async () => ({ status: 'failed' as const, error: 'stale_claim' }));
+  api.updateReadingState = vi.fn(async () => ({ status: 'failed' as const, error: 'stale_claim' }));
   client.changed('one-material', false); await client.flush('one-material');
-  expect(api.updateContent).toHaveBeenCalledOnce(); expect(client.pending('one-material')).toBe(false);
+  expect(api.updateReadingState).toHaveBeenCalledOnce(); expect(client.pending('one-material')).toBe(false);
   const remote = sampleMaterial({ bytes: textBytes('newer remote'), contentRevision: 2, editingOwner: 'b', lastContentWriter: 'b' });
   client.accept({ revision: 2, ownerRevision: 3, clientId: 'a', materials: [remote] });
   client.changed('one-material', false); await client.flushAll();
-  expect(api.updateContent).toHaveBeenCalledOnce();
+  expect(api.updateReadingState).toHaveBeenCalledOnce(); expect(api.updateContent).not.toHaveBeenCalled();
   await client.claim('one-material');
   expect(client.owns('one-material')).toBe(true); expect(report).not.toHaveBeenCalled(); client.stop();
 });
@@ -271,12 +298,15 @@ it('serializes edits and does not let an independent layout acknowledgement over
 it('a failed checkpoint preserves pending input and can retry without leaving a running lock', async () => {
   const native = fakeNativeDesk(), api = native.api('a'), report = vi.fn(), client = new WorkdeskClient(report);
   await client.start(api);
+  const clear = vi.fn(); report.mockReturnValue(clear);
   const snapshot = vi.fn().mockRejectedValueOnce(Error('export failed')).mockResolvedValue({ name: 'note.txt', mime: 'text/plain', bytes: new Uint8Array(textBytes('retained')) });
   client.register('one-material', { snapshot, apply: vi.fn() }); await client.claim('one-material');
   client.changed('one-material');
   await expect(client.flush('one-material')).rejects.toThrow('export failed');
+  expect(report).toHaveBeenCalledOnce(); expect(clear).not.toHaveBeenCalled();
   expect(client.pending('one-material')).toBe(true);
   await client.flush('one-material');
+  expect(clear).toHaveBeenCalledOnce();
   expect(new TextDecoder().decode(native.state().materials[0].bytes)).toBe('retained');
   expect(client.pending('one-material')).toBe(false); client.stop();
 });

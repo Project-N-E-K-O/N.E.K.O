@@ -57,8 +57,14 @@ function TextContent({ data }: { data: MaterialData }) {
       if (element.setSession) element.setSession(session); else element.querySelector('textarea')!.value = value;
       applied.current = material.contentRevision;
       setFailed(false); clearFailure.current?.(); clearFailure.current = undefined;
-    })();
-    const initial = apply(latest.current.material);
+    })().catch(error => {
+      if (!disposed) {
+        setFailed(true);
+        clearFailure.current = latest.current.report(t('editorFailed', 'The editor could not be opened. The original file is retained.'));
+      }
+      throw error;
+    });
+    void apply(latest.current.material).catch(() => {});
     const editor: MaterialEditor = { apply, available: () => applying.then(() => true, () => false), focus: async canFocus => {
       await loaded;
       if (disposed || !canFocus() || !element) return;
@@ -76,7 +82,6 @@ function TextContent({ data }: { data: MaterialData }) {
       return { name: material.name, mime: 'text/plain;charset=utf-8', bytes: encodeText(element.value, latest.current.material), editorState: element.getSession?.() };
     } };
     binding.current = editor; client.register(material.id, editor);
-    void initial.catch(() => { if (!disposed) { setFailed(true); clearFailure.current = latest.current.report(t('editorFailed', 'The editor could not be opened. The original file is retained.')); } });
     return () => {
       disposed = true; element?.removeEventListener('input', edited); element?.removeEventListener('sessionchange', sessionChanged);
       element?.remove(); code.current = undefined; client.register(material.id, null); binding.current = null;
@@ -86,7 +91,7 @@ function TextContent({ data }: { data: MaterialData }) {
   useEffect(() => {
     if (applied.current === data.material.contentRevision || data.client.pending(data.material.id)) return;
     if (data.material.lastContentWriter === data.client.state.clientId && applied.current >= 0) { applied.current = data.material.contentRevision; return; }
-    void binding.current?.apply(data.material).catch(() => { clearFailure.current = data.report(t('editorFailed', 'The editor could not be opened. The original file is retained.')); });
+    void binding.current?.apply(data.material).catch(() => {});
   }, [data.material.contentRevision, data.material.editorState, data.client.pending(data.material.id)]);
   return <><div ref={host} className="nk-canvas-text nodrag nowheel" />
     {failed && <button type="button" className="nk-canvas-editor-retry nodrag" data-neko-canvas-surface={data.active ? '' : undefined}
@@ -138,12 +143,13 @@ function WordContent({ data }: { data: MaterialData }) {
   useEffect(() => {
     let disposed = false, controller: AbortController | undefined, load: Promise<WordSession> | undefined, loadingRevision = -1, loadGeneration = 0;
     const { material, client } = latest.current;
+    let openingState: unknown;
     const begin = (record: CanvasMaterial) => {
       if (load && loadingRevision === record.contentRevision) return load;
       let width: number;
       try { width = wordViewportWidth(record.editorState, record.width); }
       catch (error) { setFailed(true); return Promise.reject(error); }
-      loadingRevision = record.contentRevision;
+      loadingRevision = record.contentRevision; openingState = record.editorState;
       const generation = ++loadGeneration;
       const current = () => !disposed && generation === loadGeneration;
       setFailed(false);
@@ -162,7 +168,10 @@ function WordContent({ data }: { data: MaterialData }) {
           if (!current()) return;
           const previous = readingZoom.current; readingZoom.current = session.zoom;
           if (client.owns(material.id)) {
-            if (previous && previous !== session.zoom) client.layout(material.id, { width: latest.current.frame.width * session.zoom / previous });
+            if (previous && previous !== session.zoom) {
+              const width = client.layouts.get(material.id)?.width ?? latest.current.frame.width;
+              client.layout(material.id, { width: width * session.zoom / previous });
+            }
             client.changed(material.id, false);
           }
         },
@@ -210,7 +219,15 @@ function WordContent({ data }: { data: MaterialData }) {
       const width = wordViewportWidth(record.editorState, record.width);
       const bytes = new Uint8Array(record.bytes), previous = loadedBytes.current;
       const sameBytes = previous && previous.length === bytes.length && previous.every((value, index) => value === bytes[index]);
-      const session = sessionRef.current && sameBytes && load ? await load : await begin(record);
+      if (!sameBytes || !sessionRef.current || !load) {
+        // begin restores the opening revision. Only a newer reading state received
+        // during that same load still needs applying after it resolves.
+        const opening = begin(record);
+        await opening;
+        if (opening !== load) throw new DOMException('Superseded', 'AbortError');
+        if (openingState === record.editorState || JSON.stringify(openingState) === JSON.stringify(record.editorState)) return;
+      }
+      const session = await load;
       if (width !== viewportWidth.current) { viewportWidth.current = width; onGeometry({ ...geometryRef.current, viewportWidth: width }); }
       const reading = wordReadingState(record.editorState);
       if (session && reading) await session.restoreSession(reading);
@@ -248,7 +265,10 @@ function WordContent({ data }: { data: MaterialData }) {
   useEffect(() => { if (!owned && frame.current && document.activeElement === frame.current) frame.current.blur(); }, [owned]);
   const path = visible.map(rect => 'M' + rect.x + ' ' + rect.y + 'h' + rect.width + 'v' + rect.height + 'h' + -rect.width + 'Z').join(' ');
   return <>{failed && <button type="button" className="nk-canvas-editor-retry nodrag" data-neko-canvas-surface={data.active ? '' : undefined}
-    onClick={() => setRetry(value => value + 1)}>{t('retry', 'Retry')}</button>}
+    onClick={() => {
+      // Do not replace the only editor that may still hold an unacknowledged draft.
+      void data.client.flush(data.material.id).then(() => setRetry(value => value + 1), () => {});
+    }}>{t('retry', 'Retry')}</button>}
     {(owned ? visible : gates).map((rect, index) => owned
     ? <div key={index} aria-hidden="true" className="nk-canvas-word-region" data-neko-canvas-surface="" style={{ left: presentation.left + rect.x * scale, top: rect.y * scale, width: rect.width * scale, height: rect.height * scale }} />
     : <EditGate key={index} data={data} failure={inputFailure} surface focusable={index === 0} style={{ left: receiving.left + rect.x * receiving.scale, top: rect.y * receiving.scale, width: rect.width * receiving.scale, height: rect.height * receiving.scale }} />)}

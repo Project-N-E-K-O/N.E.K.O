@@ -22,7 +22,7 @@ export interface WordViewState {
   viewportWidth?: number;
 }
 export interface WordCheckpoint { bytes: Uint8Array; session: WordViewState; revision: number }
-export const WORD_REQUEST_TIMEOUT_MS = 15000;
+export const EDITOR_REQUEST_TIMEOUT_MS = 15000;
 export interface WordRegion { x: number; y: number; width: number; height: number }
 
 const loading = new Map<string, Promise<void>>();
@@ -38,8 +38,13 @@ export function loadCodeEditor(): Promise<void> {
     const promise = new Promise<void>((resolve, reject) => {
       const script = document.createElement('script');
       script.src = asset('codemirror/codemirror.js');
-      script.onload = () => customElements.get('neko-inline-code') ? resolve() : reject(new Error('Code editor unavailable'));
-      script.onerror = () => { script.remove(); reject(new Error('Code editor could not be loaded')); };
+      const finish = (error?: Error) => {
+        clearTimeout(timer); script.onload = script.onerror = null;
+        if (error) { script.remove(); reject(error); } else resolve();
+      };
+      const timer = setTimeout(() => finish(new Error('Code editor timed out')), EDITOR_REQUEST_TIMEOUT_MS);
+      script.onload = () => finish(customElements.get('neko-inline-code') ? undefined : new Error('Code editor unavailable'));
+      script.onerror = () => finish(new Error('Code editor could not be loaded'));
       document.head.append(script);
     }).catch(error => { loading.delete(key); throw error; });
     loading.set(key, promise);
@@ -217,7 +222,7 @@ export async function mountWord(frame: HTMLIFrameElement, bytes: Uint8Array, nam
     onNew?(content: CanvasContent): void | Promise<unknown> },
   signal: AbortSignal, options: { timeoutMs?: number } = {},
 ): Promise<WordSession> {
-  const timeoutMs = options.timeoutMs ?? WORD_REQUEST_TIMEOUT_MS;
+  const timeoutMs = options.timeoutMs ?? EDITOR_REQUEST_TIMEOUT_MS;
   if (!Number.isFinite(timeoutMs) || timeoutMs <= 0) throw new Error('Invalid document deadline');
   if (signal.aborted) throw new DOMException('Aborted', 'AbortError');
   const fetchController = new AbortController();
@@ -240,6 +245,7 @@ export async function mountWord(frame: HTMLIFrameElement, bytes: Uint8Array, nam
   let sequence = 0, lastEvent = 0, disposed = false, initialized = false, revision = 0;
   let latest: WordCheckpoint | undefined, draining: Promise<WordCheckpoint> | null = null;
   let cancelLoad: ((error: Error) => void) | undefined;
+  let cancelCheckpoint: ((error: Error) => void) | undefined;
   let layoutEpoch = 0, requestedSize = '';
   const size = () => frame.style.width + '/' + frame.style.height;
   const layoutObserver = new MutationObserver(() => {
@@ -324,6 +330,7 @@ export async function mountWord(frame: HTMLIFrameElement, bytes: Uint8Array, nam
       const deadline = Date.now() + timeoutMs;
       let timer: ReturnType<typeof setTimeout>;
       const remaining = () => {
+        if (disposed) throw new DOMException('Aborted', 'AbortError');
         const ms = deadline - Date.now();
         if (ms <= 0) throw new Error('Document operation timed out');
         return ms;
@@ -352,11 +359,13 @@ export async function mountWord(frame: HTMLIFrameElement, bytes: Uint8Array, nam
       draining = Promise.race([
         drain,
         new Promise<WordCheckpoint>((_, reject) => {
+          cancelCheckpoint = reject;
           timer = setTimeout(() => reject(new Error('Document operation timed out')), timeoutMs);
         }),
-      ]).finally(() => { clearTimeout(timer); draining = null; });
+      ]).finally(() => { clearTimeout(timer); cancelCheckpoint = undefined; draining = null; });
     }
     const result = await draining;
+    if (disposed) throw new DOMException('Aborted', 'AbortError');
     // All callers share the same deadline. Never deliver superseded bytes as current.
     if (result.revision !== revision) throw new Error('Document changed during export');
     return { ...result, bytes: result.bytes.slice() };
@@ -365,6 +374,7 @@ export async function mountWord(frame: HTMLIFrameElement, bytes: Uint8Array, nam
     if (disposed) return;
     disposed = true;
     cancelLoad?.(error);
+    cancelCheckpoint?.(error);
     window.removeEventListener('message', receive);
     frame.removeEventListener('load', navigation);
     frame.removeEventListener('error', frameError);

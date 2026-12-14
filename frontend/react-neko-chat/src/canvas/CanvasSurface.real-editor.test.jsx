@@ -34,6 +34,22 @@ it('can rescue retained bytes when real CodeMirror loads but cannot restore its 
   expect(api.claim).not.toHaveBeenCalled(); expect(native.state().materials[0].bytes).toEqual(material.bytes); view.unmount();
 });
 
+it('offers retry when a later remote revision fails real CodeMirror restoration', async () => {
+  const native = fakeNativeDesk(), remote = native.api('remote'); window.nekoCanvasDesk = native.api('local');
+  const view = render(<CanvasSurface state={{ context: 'viewport', active: true,
+    bounds: { x: 0, y: 0, width: 1000, height: 900 } }} />);
+  await waitFor(() => expect(view.container.querySelector('neko-inline-code')?.view).toBeTruthy());
+  await act(async () => {
+    const { claimId } = await remote.claim('one-material');
+    await remote.updateContent('one-material', { claimId, baseRevision: 0, bytes: new Uint8Array(textBytes('new')),
+      dirty: true, editorState: { version: 1, state: { doc: 'new', history: {} } } });
+  });
+  expect(await view.findByRole('button', { name: 'Retry' })).toBeInTheDocument();
+  expect(view.getByRole('status').textContent).toContain('could not be opened');
+  expect(window.nekoCanvasDesk.updateContent).not.toHaveBeenCalled();
+  view.unmount();
+});
+
 it('requires keyboard activation before real CodeMirror editing and relocks after another view takes ownership', async () => {
   const native = fakeNativeDesk(); window.nekoCanvasDesk = native.api('keyboard');
   const view = render(<CanvasSurface state={{ context: 'viewport', active: true,

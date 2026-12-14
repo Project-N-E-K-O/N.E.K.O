@@ -871,6 +871,7 @@ RETIRED_LOCALE_VERSIONS = frozenset(
         "2026-11-14-chat-audio-manual-unavailable",
         "2026-11-13-chat-audio-close-preview",
         "2026-12-12-quick-panel-power-row",
+        "2026-12-14-canvas-import-merge",
     }
 )
 
@@ -883,7 +884,7 @@ RETIRED_LOCALE_VERSIONS = frozenset(
 #
 # Arrays expand by index too, so appending badminton.lines.* dialogue also fails:
 # stale caches yield undefined, equivalent to missing keys.
-LOCALE_KEY_SIGNATURE = "6016ceac67e91632c4067b27a74be4b96ace201c8077fe23488369c2253fd173"
+LOCALE_KEY_SIGNATURE = "0bab06e21fb992d8c333112624c180728ac42e6a6da310dc518628821f8c5e98"
 
 
 _BUMP_INSTRUCTIONS = (

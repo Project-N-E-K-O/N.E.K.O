@@ -299,8 +299,10 @@ it.each([[1, true], [3, false]] as const)('restores the Word caret before first 
   expect(destination.replayGesture).toHaveBeenCalledWith('one-material', expect.objectContaining({ clickCount, modifiers: shiftKey ? ['shift'] : [], frame: true }));
   expect(session.restoreSession).toHaveBeenLastCalledWith(retained);
   expect(session.focus).toHaveBeenCalledOnce();
-  const restoreOrder = vi.mocked(session.focus).mock.invocationCallOrder.slice(-1)[0];
-  expect(restoreOrder).toBeLessThan(vi.mocked(destination.replayGesture!).mock.invocationCallOrder[0]);
+  const restoreOrder = vi.mocked(session.restoreSession).mock.invocationCallOrder.slice(-1)[0];
+  const focusOrder = vi.mocked(session.focus).mock.invocationCallOrder[0];
+  expect(restoreOrder).toBeLessThan(focusOrder);
+  expect(focusOrder).toBeLessThan(vi.mocked(destination.replayGesture!).mock.invocationCallOrder[0]);
   expect(vi.mocked(mountWord)).toHaveBeenCalledTimes(1);
 });
 
@@ -534,6 +536,15 @@ it('keeps restored Word zoom and reading position when hidden and shown, and avo
   });
   await waitFor(() => expect(session.restoreSession).toHaveBeenCalledWith(expect.objectContaining({ page: 4 })));
   expect(vi.mocked(mountWord)).toHaveBeenCalledTimes(1);
+  const replacement = wordSession(); vi.mocked(mountWord).mockResolvedValueOnce(replacement);
+  await act(async () => {
+    const owner = await remote.claim(material.id);
+    if (owner.status !== 'success') throw Error('fixture claim');
+    await remote.updateContent(material.id, { claimId: owner.claimId, baseRevision: 1,
+      bytes: new Uint8Array([9]), dirty: true, editorState: { ...saved, page: 5 } });
+  });
+  await waitFor(() => expect(replacement.restoreSession).toHaveBeenCalledExactlyOnceWith({ ...saved, page: 5 }));
+  view.unmount();
 });
 
 it('initial image fit uses the remaining visible area and does not clamp an existing user position', async () => {
@@ -593,6 +604,26 @@ it('removes keyboard focus from the Word frame when another view takes the claim
   await act(async () => { await native.api('other').claim('one-material'); });
   await waitFor(() => expect(frame.tabIndex).toBe(-1));
   expect(document.activeElement).not.toBe(frame); view.unmount();
+});
+
+it('does not reload acknowledged Word bytes over a failed checkpoint on retry or handoff', async () => {
+  const native = fakeNativeDesk([sampleMaterial({ name: 'test.docx', kind: 'word' })]);
+  const api = native.api('word'); window.nekoCanvasDesk = api;
+  const session = wordSession(); vi.mocked(session.checkpoint).mockRejectedValue(Error('frame failed'));
+  vi.mocked(mountWord).mockImplementation(async (_frame, _bytes, _name, callbacks) => {
+    callbacks.onRegions([{ x: 0, y: 0, width: 500, height: 300 }], { x: 0, y: 0, width: 500, height: 300 });
+    return session;
+  });
+  const view = render(<CanvasSurface state={state()} />);
+  await waitFor(() => expect(mountWord).toHaveBeenCalledOnce()); await claim(view.container);
+  const callbacks = vi.mocked(mountWord).mock.calls[0][3];
+  await act(async () => { callbacks.onChange(); });
+  await act(async () => { callbacks.onError(Object.assign(Error('frame failed'), { fatal: true })); });
+  await act(async () => { fireEvent.click(view.getByRole('button', { name: 'Retry' })); fireEvent.pointerUp(window); });
+  await act(async () => { await expect(native.api('next').claim('one-material')).rejects.toThrow('editor-unavailable'); });
+  expect(mountWord).toHaveBeenCalledOnce(); expect(api.updateContent).not.toHaveBeenCalled();
+  expect(view.getByRole('status')).toHaveTextContent('could not be retained');
+  view.unmount();
 });
 
 it('reloads the acknowledged Word document after a saved rescue copy instead of reusing the edited session', async () => {
@@ -959,9 +990,12 @@ it('routes a real component zoom change through the existing frame layout while 
   });
   const view = render(<CanvasSurface state={state()} />); await waitFor(() => expect(session.getSession).toHaveBeenCalled());
   expect(api.updateLayout).not.toHaveBeenCalled(); await claim(view.container);
-  await act(async () => { callbacks.onSessionChange?.({ ...current, zoom: .75 }); });
-  await waitFor(() => expect(native.state().materials[0].width).toBe(975));
-  expect(api.updateLayout).toHaveBeenCalledExactlyOnceWith('one-material', { width: 975 });
+  await act(async () => {
+    callbacks.onSessionChange?.({ ...current, zoom: .75 });
+    callbacks.onSessionChange?.({ ...current, zoom: 1 });
+  });
+  await waitFor(() => expect(native.state().materials[0].width).toBe(1300));
+  expect(api.updateLayout).toHaveBeenCalledExactlyOnceWith('one-material', { width: 1300 });
   expect(native.state().materials[0].height).toBe(680); expect(native.state().materials[0].position).toEqual({ x: 80, y: 72 });
   view.unmount();
 });
@@ -1035,6 +1069,24 @@ it('leaves the resident desk and its materials mounted without the add or drop t
   expect(view.container.querySelector('.nk-canvas-add')).toBeNull();
   expect(view.container.querySelector('.nk-canvas-tools')).not.toHaveAttribute('data-neko-canvas-surface');
   expect(view.getByRole('button', { name: 'Export copy…' })).toBeEnabled();
+});
+
+it.each([false, true])('clears only the matching retention error after retry (later message: %s)', async later => {
+  const api = fakeNativeDesk().api('full'); window.nekoCanvasDesk = api;
+  window.nekoCanvasFiles = { open: async () => ({ status: 'failed', error: 'workdesk_full' }), exportCopy: vi.fn() };
+  const view = render(<CanvasSurface showAdd state={state()} />);
+  const editor = await readyCode(view.container); await claim(view.container);
+  vi.mocked(api.updateContent).mockResolvedValueOnce({ status: 'failed', error: 'workdesk_full' });
+  await act(async () => { fireEvent.input(editor); });
+  expect(view.getByRole('status')).toHaveTextContent('Export a copy');
+  if (later) {
+    await act(async () => { fireEvent.click(view.getByRole('button', { name: 'Add material' })); });
+    expect(view.getByRole('status')).toHaveTextContent('content limit');
+  }
+  await act(async () => { fireEvent.pointerUp(window); });
+  expect(api.updateContent).toHaveBeenCalledTimes(2);
+  expect(view.getByRole('status').textContent).toBe(later ? 'The canvas has reached its content limit.' : '');
+  view.unmount();
 });
 
 it('does not clear a retention error raised while a successful drop is pending', async () => {

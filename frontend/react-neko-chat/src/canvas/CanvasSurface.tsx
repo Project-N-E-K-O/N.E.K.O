@@ -10,6 +10,7 @@ import { canvasBounds, screenToCanvas } from './canvas-view';
 const t = (key: string, fallback: string, vars?: Record<string, string>) => i18n('canvas.' + key, fallback, vars);
 const openFailed = () => t('openFailed', 'The file could not be opened.');
 function fileFailure(result: CanvasFileFailure) {
+  if (result.error === 'workdesk_full') return t('workdeskFull', 'The canvas has reached its content limit.');
   const maxBytes = result.maxBytes;
   if (result.error === 'canvas_material_too_large' && typeof maxBytes === 'number' && Number.isFinite(maxBytes) && maxBytes > 0) {
     return t('fileTooLarge', 'File exceeds the {{limit}} MiB limit.', { limit: String(maxBytes / (1024 * 1024)) });
@@ -71,6 +72,7 @@ export default function CanvasSurface({ state, onReady, showAdd = false }: { sta
   const reportFailure = useCallback((error: unknown) => {
     const code = error instanceof Error ? error.message : '';
     if (code === 'draft_conflict') return report(t('draftConflict', 'Another view has taken over this material. Export a copy to keep your local unsaved draft; the other view will not be overwritten.'));
+    if (code === 'workdesk_full') return report(t('draftNoSpace', 'The canvas is full. Export a copy to keep your changes.'));
     if (code === 'canvas_material_too_large') return report(t('draftTooLarge', 'This draft is too large to retain on the canvas. Export a copy to keep your changes.'));
     return report(t('retainFailed', 'Your draft could not be retained. Please retry.'));
   }, [report]);
@@ -117,8 +119,9 @@ export default function CanvasSurface({ state, onReady, showAdd = false }: { sta
     if (resize) redraw(value => value + 1);
     if (resize?.target.hasPointerCapture?.(resize.pointerId)) resize.target.releasePointerCapture(resize.pointerId);
     dispatchCanvasGesture(false);
-    void client.flushAll().catch(reportFailure);
-  }, [client, reportFailure, updateResize]);
+    // The client reports failures once for each shared write.
+    void client.flushAll().catch(() => {});
+  }, [client, updateResize]);
   useEffect(() => {
     for (const event of ['pointerup', 'pointercancel', 'lostpointercapture', 'blur', 'neko:canvas-input-cancelled']) window.addEventListener(event, release);
     return () => { for (const event of ['pointerup', 'pointercancel', 'lostpointercapture', 'blur', 'neko:canvas-input-cancelled']) window.removeEventListener(event, release); };
@@ -182,7 +185,11 @@ export default function CanvasSurface({ state, onReady, showAdd = false }: { sta
       style: { width: current.width, height: current.height },
       data: { material, frame: { position: current.position, width: current.width, height: current.height },
         active: state.active, visible, bounds, client, exportCopy, open, report, resize,
-        create: content => client.create(content, { x: current.position.x + 28, y: current.position.y + 28 }) } };
+        create: content => client.create(content, { x: current.position.x + 28, y: current.position.y + 28 })
+          .catch(error => {
+            if (error?.message !== 'workdesk_full') throw error;
+            report(fileFailure({ status: 'failed', error: error.message }));
+          }) } };
   });
   return <div className="nk-canvas-viewport" hidden={!state.active}>
     <ReactFlow<MaterialNode> nodes={rendered} edges={[]} nodeTypes={nodeTypes} onNodesChange={onNodesChange}

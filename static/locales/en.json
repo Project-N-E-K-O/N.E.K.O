@@ -11,6 +11,8 @@
         "importSummary": "Imported {{imported}} of {{total}} files.",
         "importDone": "Imported",
         "importRetryFailed": "To retry, drop only the files that failed.",
+        "workdeskFull": "The canvas has reached its content limit.",
+        "draftNoSpace": "The canvas is full. Export a copy to keep your changes.",
         "draftTooLarge": "This draft is too large to retain on the canvas. Export a copy to keep your changes.",
         "saveFailed": "Saving failed. Your changes are retained.",
         "editorFailed": "The editor could not be opened. The original file is retained.",
