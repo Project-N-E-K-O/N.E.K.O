@@ -95,7 +95,10 @@ test('happy is the default for every tier and missing variants keep the selected
           assert.equal(resolve(current), url);
           const base = current.getAppearance(pose === 'idle' ? 'idle.cat1' : 'click.cat1').url;
           assert.equal(current.getStatePoseBaseUrl(url + '?v=123'), base);
-          assert.equal(resolve(registryWithEmptySlot(slot)), '/selected');
+          const missing = registryWithEmptySlot(slot, group);
+          assert.equal(missing.getAppearance(slot).groupId, group);
+          assert.equal(missing.getAppearance(slot).available, false);
+          assert.equal(resolve(missing), '/selected');
         }
       }
     }
@@ -548,24 +551,18 @@ test('capability reads do not consume the random selection pool', () => {
   assert.equal(randomCalls, 1);
 });
 
-function registryWithEmptySlot(slot) {
+function registryWithEmptySlot(slot, group = 'dev_neko') {
   const source = fs.readFileSync(REGISTRY_PATH, 'utf8');
-  const escapedSlot = slot.replace(/[.*+?^${}()|[\\]\\]/g, '\\$&');
-  const arrayPattern = new RegExp(`(\\s*'${escapedSlot}'\\s*:\\s*)\\[[^\\]]*\\]`);
-  const objectUrlsPattern = new RegExp(`(\\s*'${escapedSlot}'\\s*:\\s*\\{\\s*urls:\\s*)\\[[^\\]]*\\]`);
-  let replacements = 0;
-  let updated = source.replace(arrayPattern, (_match, prefix) => {
-    replacements += 1;
-    return `${prefix}[]`;
-  });
-  if (replacements === 0) {
-    updated = source.replace(objectUrlsPattern, (_match, prefix) => {
-      replacements += 1;
-      return `${prefix}[]`;
-    });
-  }
-  assert.equal(replacements, 1, `registry slot ${slot} should be replaceable exactly once`);
-  return loadRegistry(updated);
+  const marker = 'const actionDependencies = {';
+  assert.ok(source.includes(marker));
+  // Clear only the requested group before the registry derives pose fallbacks.
+  const updated = source.replace(marker, `
+    const target = [appearanceGroups, voiceGroups]
+      .map(groups => groups[window.__nekoCatResourceGroup])
+      .find(slots => Object.hasOwn(slots, ${JSON.stringify(slot)}));
+    target[${JSON.stringify(slot)}] = [];
+    ${marker}`);
+  return loadRegistry(updated, {}, group);
 }
 
 test('missing action resources are rejected with a stable dependency reason', () => {

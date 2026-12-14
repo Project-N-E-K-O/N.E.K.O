@@ -1486,6 +1486,7 @@ def test_cat_mind_debug_overlay_is_absent_by_default_and_renders_when_enabled():
         enabled.win.dispatchEvent(new CustomEventLike('neko:cat-local-active-change', {{ detail: {{ active: true, source: 'manual-goodbye' }} }}));
         const panelBody = panel.children[2];
         assert.match(panelBody.textContent, /三维需求/);
+        assert.ok(panelBody.textContent.includes('开心 10 / 40  生气 0 / 100  伤心 0 / 100'));
         assert.match(panelBody.textContent, /状态：猫形态运行中/);
         assert.match(panelBody.textContent, /调度状态：/);
         assert.match(panelBody.textContent, /动作评分（需求余量＋节奏＋短时意图；冷却单独排序）/);

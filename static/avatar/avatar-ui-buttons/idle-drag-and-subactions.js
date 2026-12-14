@@ -15,7 +15,7 @@ const _NEKO_IDLE_RETURN_SUBACTION_CAT1_CHAT_FOLLOW = Object.freeze({
         targetKind: 'data-neko-cat1-target'
     }),
     assets: Object.freeze({
-        idle: () => _getNekoIdleReturnAssetUrl(_NEKO_IDLE_TIER_CAT1),
+        idle: button => _getNekoIdleReturnAssetUrl(_NEKO_IDLE_TIER_CAT1, button),
         walking: _getNekoIdleCat1WalkingAssetUrl,
         interactive: _getNekoIdleCat1InteractiveAssetUrl
     }),
@@ -520,13 +520,13 @@ function _getNekoIdleReturnCurrentArtUrl(button, tier) {
         const airborne = body ? !body.grounded : playground.phase === 'dropping';
         if (airborne) {
             return _getNekoCatAppearanceUrl(`playground.${normalizedTier}.air`, { random: false }) ||
-                _getNekoIdleReturnAssetUrl(normalizedTier);
+                _getNekoIdleReturnAssetUrl(normalizedTier, button);
         }
-        return _getNekoIdleReturnAssetUrl(normalizedTier);
+        return _getNekoIdleReturnAssetUrl(normalizedTier, button);
     }
     return normalizedTier === _NEKO_IDLE_TIER_CAT1
         ? _getNekoIdleCat1ArtSource(button)
-        : _getNekoIdleReturnAssetUrl(normalizedTier);
+        : _getNekoIdleReturnAssetUrl(normalizedTier, button);
 }
 
 function _getNekoIdleReturnButtonFromArt(art) {
@@ -1254,11 +1254,11 @@ function _getNekoIdleCat1ArtSource(button) {
         return _getNekoIdleCat1StretchAssetUrl();
     }
     const state = button && (button.__nekoIdleReturnSubactionState || button.__nekoIdleCat1Journey);
-    if (!state) return profile.assets.idle();
+    if (!state) return profile.assets.idle(button);
     if (state.substate === profile.walkingSubstate) {
         return profile.assets.walking();
     }
-    return profile.assets.idle();
+    return profile.assets.idle(button);
 }
 
 function _formatNekoIdleCat1WalkSpeedRate(rate) {
@@ -1768,7 +1768,7 @@ function _interruptNekoIdleCat1PairMoveForRetarget(button, state) {
         _setNekoIdleCat1Classes(button, state);
         const art = button.querySelector('.neko-idle-return-art');
         if (art) {
-            _setNekoIdleReturnArtSource(art, profile.assets.idle(), profile.tier, { animate: false });
+            _setNekoIdleReturnArtSource(art, profile.assets.idle(button), profile.tier, { animate: false });
         }
     }
     return true;
@@ -1930,7 +1930,7 @@ function _cancelNekoIdleCat1Journey(button, options = {}) {
         if (art) {
             _setNekoIdleReturnArtSource(
                 art,
-                profile.assets.idle(),
+                profile.assets.idle(button),
                 profile.tier,
                 { animate: false }
             );
@@ -2149,7 +2149,7 @@ function _dropNekoIdleCat1FromCompactTopEdge(button, target, nowMs) {
 
     const art = button.querySelector('.neko-idle-return-art');
     if (art) {
-        _setNekoIdleReturnArtSource(art, profile.assets.idle(), profile.tier, { animate: false });
+        _setNekoIdleReturnArtSource(art, profile.assets.idle(button), profile.tier, { animate: false });
     }
     _setNekoIdleCat1Classes(button, state);
     _dispatchNekoCatIdleObservationSource(_NEKO_CAT_IDLE_OBSERVATION_TYPES.CAT1_COMPACT_TOP_EDGE_DROP, {

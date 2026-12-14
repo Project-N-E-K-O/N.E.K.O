@@ -49,7 +49,7 @@
 - 只存 N、E、I，取值 0–100，结算后限幅，内部保留小数。新一轮按入口初始化，不跨轮保存。
 - 普通、重力、Visit 本机猫、catOnly 共用本轮数值。切模式不重置。按旧版入睡的体力和困意折算，进入 CAT2 时 E 取当前值和 57.65 中的较小值，进入 CAT3 时取当前值和 40.6 中的较小值。只在真正切入时结算一次。回 CAT1 时保留当时数值。
 - 活动、请求、手势各按原身份去重。退出前结清已发生的活动。镜像、转发和阶段动画都不再结算一次。
-- 普通和重力模式下，拖猫从按下到松手或取消共用一个活动编号。按下时的形态决定本次路径消耗和互动需求反馈，松手触发降级也不改用新形态的数值。仅收到带编号的终态时，采用终态上报的形态。
+- 普通和重力模式下，拖猫从按下到松手或取消共用一个活动编号。按下时的形态决定本次路径消耗和互动需求反馈，松手触发降级也不改用新形态的数值。CAT3 拖动降至 CAT2 时，先扣本次拖动的体力，再应用 57.65 上限，与通知抵达顺序无关。仅收到带编号的终态时，采用终态上报的形态。
 - 同一编号的长拖保留快速拖甩和打断玩球的事实。上一手势缺少终态时，新编号开始即接管，不继承旧手势的反馈，旧手势迟到的通知不再结算。
 - 正式玩球和局部玩球共用播放编号。每次进入猫形态后，同一次播放以首个完成或取消为准。切模式、切阶段和近期事件记录滚动都不重算，退出猫形态后清空。
 
@@ -71,7 +71,7 @@
 
 - L(x)=clamp(x,0,1)，M(d)=100d×(1−I/100)(1+0.008I)。每次用当时的 I 计算增量。
 - CAT1 普通拖动完成、快速拖甩终态按扣除路径消耗后的体力算 F=0.2579+0.7421L(E/60)。
-- CAT1 本地文字系数 W 在 E≥25 时为 1+0.018max(0,60−E)，在 E<25 时为 0.4+0.0492E。E≥60 时 W=1，E=25 时达到峰值 1.63，E=0 时仍为 0.4。W 只调整本次文字的互动剂量，实际增量按 M(d) 计算。聊天框回复与情绪反馈不受 W 影响。
+- CAT1 本地文字系数 W 在 E≥25 时为 1+0.018max(0,60−E)，在 E<25 时为 0.4+0.0492E。E≥60 时 W=1，E=25 时达到峰值 1.63，E=0 时仍为 0.4。计算 W 时按消息到达时刻估算当前体力，体力仍按原时钟结算。W 只调整本次文字的互动剂量，实际增量按 M(d) 计算。聊天框回复与情绪反馈不受 W 影响。
 - 回应满足 Q=max(29.0526×0.35, 29.0526−1.4228max(0,I−39)L((E−64)/12))。玩球满足 Y=min(28.3359,max(18,I−24.3918))。两项都使用该次反馈前的数值。
 
 | 互动 | CAT1 剂量 d | CAT2／CAT3 剂量 d | 体力变化，另计路径 |
@@ -408,7 +408,7 @@ H(t) = H
 | 满足既有可玩位置／路径／支撑条件的有效递球 | +4 | −2 | −4 |
 | 无效位移、普通拖远、仅按住、球自行移动或系统取消 | 0 | 0 | 0 |
 
-拿球不扣猫手动路径，D=0。普通模式和重力模式都先看是否真实打断。超过 5 px 的有效拖动即使不足 24 px，只要确实打断了走球或玩球，就只结算一次开心 −8、生气 +16。短拖动不产生递球意图，不新增调度机会。有效递球仍需满足原有 24 px 移动门槛和可玩条件。仅按住、未打断的短拖动和系统取消不改变情绪。
+拿球不扣猫手动路径，D=0。普通模式和重力模式都先看是否真实打断。若已打断，即使在猫旁松手也不新增玩球邀请。拖远仍按原规则撤回已有邀请。超过 5 px 的有效拖动即使不足 24 px，只要确实打断了走球或玩球，就只结算一次开心 −8、生气 +16。短拖动不产生递球意图，不新增调度机会。有效递球仍需满足原有 24 px 移动门槛和可玩条件。仅按住、未打断的短拖动和系统取消不改变情绪。
 
 普通模式在原来的两帧同步或后台超时后结算，重力模式按球的实际控制权和落稳结果结算。切换模式、退出或重进时丢弃旧手势和未完成的递球。普通模式切换阶段时，上一阶段尚未结清的拖球通知也失效。取消拖球既不给递球反馈，也不因球被收回而记生气。拖猫本身已发生的位移和快速拖甩仍按 G 处理。
 
@@ -519,7 +519,7 @@ H(t) = H
 | 伤心，40≤S<70 | 委屈流泪 `action.cat1.sad_2`（sad-2） | 6.04 秒 |
 | 伤心，70≤S≤100 | 大哭 `action.cat1.cry`（sad-3） | 5.04 秒 |
 
-- CAT1 伤心待机用 `idle.cat1.sad`，伤心悬停用 `click.cat1.sad`。生气待机用 `idle.cat1.angry`，生气悬停用 `click.cat1.angry`。四张图都是单轮 5 秒的 WebP。待机循环播放，悬停沿用原来的离开收尾规则。悬停事件、去重与收尾均沿用开心流程，有对应图时直接用，缺图或加载失败才按开心规则选图。生气悬停不触发独立哈气。安抚或自然恢复时，显示层按原消退进度刷新待机图，不请求新动作。
+- CAT1 伤心待机用 `idle.cat1.sad`，伤心悬停用 `click.cat1.sad`。生气待机用 `idle.cat1.angry`，生气悬停用 `click.cat1.angry`。四张图都是单轮 5 秒的 WebP。待机循环播放，悬停沿用原来的离开收尾规则。悬停事件、去重与收尾均沿用开心流程，有对应图时直接用，缺图或加载失败才按开心规则选图。生气悬停不触发独立哈气。安抚或自然恢复时，显示层按原消退进度刷新待机图，不请求新动作。切回 CAT1 的过渡结束时重新确认当前情绪。若情绪待机图加载失败，同一只猫在本次情绪内沿用开心待机图，情绪改变或资源版本更新后允许重试，悬停素材独立选择。
 - 三档伤心反应选定后只播该档一轮，不从第一档顺次播放。自然降档不切图、不重启。播完立即显示原流程当前应有的画面，数值照常消退。播放、结束或取消均不产生安抚、消耗、奖励、音效或气泡。
 - 缺槽、未注册、资源加载失败或几何不兼容时，保留本阶段、本姿态或本动作的默认素材。生气无图不能借伤心图，CAT2／CAT3 不借 CAT1 的图。回退不清空 H/A/S，不重抽资源，不令原动作失败。镜像只复用本机结果。
 - **取消随机待机中的伤心换图。** 随机组保持原有阶段、概率、成员、冷却、互斥、素材与原播放时长。不能在之后的随机动作中补播。保留 happy、sad、sad_2、cry 等显式验收 API，数值本身不点播这些 API。
@@ -873,9 +873,9 @@ H(t) = H
 | return_click | 0 | 0 | 0 | 0 | 0 | 0 | 结束本轮，不发返回奖励。 |
 | tier_changed | 0 | 按 2.3 | 0 | 0 | 0 | 0 | 只在切入新阶段时结算一次，动作和手势另算。 |
 | tier_demoted_by_drag | 0 | 0 | 0 | 0 | 0 | 0 | 阶段元数据不改当前阶段数值；G 和休息 T 已各自结算。 |
-| chat_yarn_drag_completed | 0 | 0 | 0 | u_H | u_A | u_S | 同代球实际打断优先，其次有效递球。取消不发。未达递球门槛的真实打断仅结算情绪，不发此通知。 |
+| chat_yarn_drag_completed | 0 | 0 | 0 | u_H | u_A | u_S | 同代球实际打断优先 (−8,+16,0)，否则有效递球 (+4,−2,−4)，其余为 0。取消不发。未达递球门槛的真实打断仅结算情绪，不发此通知。 |
 | chat_minimized_moved_far | 0 | 0 | 0 | 0 | 0 | 0 | 环境元数据，不直接改数值。 |
-| chat_yarn_drag_completed | 0 | 0 | 0 | u_H | u_A | u_S | U：真实拿球中断 (−8,+16,0)；否则有效递球 (+4,−2,−4)；否则 0。 |
+| chat_minimized_visible | 0 | 0 | 0 | 0 | 0 | 0 | 聊天框最小化可见，更新环境信息并触发调度检查，不直接改数值。 |
 | chat_compact_surface_visible | 0 | 0 | 0 | 0 | 0 | 0 | 环境元数据，不直接改数值。 |
 | chat_expanded | 0 | 0 | 0 | 0 | 0 | 0 | 环境元数据，不直接改数值。 |
 | chat_idle_docked_near_cat | 0 | 0 | 0 | 0 | 0 | 0 | 环境元数据，不直接改数值。 |
@@ -938,17 +938,17 @@ H(t) = H
 
 源码索引：
 
-- [资源与动作依赖、现有 idle／hover 情绪素材回退](../../static/avatar/avatar-ui-buttons/cat-resource-registry.js)
-- [情绪槽按阶段／姿态独立回退的现有测试](../../tests/frontend/cat_resource_registry.test.cjs)
-- [动作 runner 与独立表现](../../static/avatar/avatar-ui-buttons/idle-actions-and-audio.js)
-- [拖动与 rapid](../../static/avatar/avatar-ui-buttons/idle-drag-and-subactions.js)
-- [走球、小移动、表现协调](../../static/avatar/avatar-ui-buttons/idle-journey-and-presentation.js)
-- [气泡与动作适配](../../static/avatar/avatar-ui-buttons/idle-assets-and-question.js)
-- [重力、物件、手势](../../static/avatar/avatar-ui-buttons/idle-playground.js)
-- [返回、右键、原生拖动](../../static/avatar/avatar-ui-buttons/methods-return.js)
-- [现有数值与 observation](../../static/app/app-cat-mind.js)
-- [Visit 场景](../../static/visit/cat-scene.js)
-- [Visit 共享世界](../../static/visit/cat-world.js)
+- 资源与动作依赖、现有 idle／hover 情绪素材回退　`static/avatar/avatar-ui-buttons/cat-resource-registry.js`
+- 情绪槽按阶段／姿态独立回退的现有测试　`tests/frontend/cat_resource_registry.test.cjs`
+- 动作 runner 与独立表现　`static/avatar/avatar-ui-buttons/idle-actions-and-audio.js`
+- 拖动与 rapid　`static/avatar/avatar-ui-buttons/idle-drag-and-subactions.js`
+- 走球、小移动、表现协调　`static/avatar/avatar-ui-buttons/idle-journey-and-presentation.js`
+- 气泡与动作适配　`static/avatar/avatar-ui-buttons/idle-assets-and-question.js`
+- 重力、物件、手势　`static/avatar/avatar-ui-buttons/idle-playground.js`
+- 返回、右键、原生拖动　`static/avatar/avatar-ui-buttons/methods-return.js`
+- 现有数值与 observation　`static/app/app-cat-mind.js`
+- Visit 场景　`static/visit/cat-scene.js`
+- Visit 共享世界　`static/visit/cat-world.js`
 
 
 

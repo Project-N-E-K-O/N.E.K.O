@@ -193,7 +193,7 @@ const _NEKO_IDLE_RETURN_ART_RETRY_DELAYS_MS = Object.freeze([500, 1500, 4000]);
 // multi-MB animation) would otherwise leave Chromium's broken-image icon with
 // the alt text until some later action happens to change the source. Retry the
 // same source a few times; give up as soon as anything else changes it.
-function _installNekoIdleReturnArtLoadRetry(art) {
+function _installNekoIdleReturnArtLoadRetry(art, button) {
     if (!art || typeof art.addEventListener !== 'function' || art.__nekoIdleReturnArtRetryInstalled) return;
     art.__nekoIdleReturnArtRetryInstalled = true;
     art.__nekoIdleReturnArtRetrySrc = '';
@@ -222,6 +222,7 @@ function _installNekoIdleReturnArtLoadRetry(art) {
                 // An early mouseleave may already have scheduled the failed image's end.
                 if (art.__nekoIdleHoverTimer) _finishNekoIdleHoverArtAfterPlayback(art, art.__nekoIdleHoverTier);
             } else {
+                if (button) button.__nekoFailedIdleMoodSrc = failedSrc;
                 art.src = baseSrc;
             }
             return;
@@ -292,7 +293,7 @@ Object.assign(AvatarButtonMixin.methods, {
 
             const returnArt = document.createElement('img');
             returnArt.className = 'neko-idle-return-art';
-            _installNekoIdleReturnArtLoadRetry(returnArt);
+            _installNekoIdleReturnArtLoadRetry(returnArt, returnBtn);
             const initialReturnArtUrl = _getNekoIdleReturnAssetUrl(currentTier);
             if (initialReturnArtUrl) returnArt.src = initialReturnArtUrl;
             returnArt.alt = window.t ? window.t('buttons.return') : '请她回来';

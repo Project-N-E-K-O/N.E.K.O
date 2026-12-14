@@ -1308,7 +1308,7 @@ test('presentation sync preserves the active visual animation instead of restart
   assert.deepEqual(visualCancels, [{ restoreArt: false, reason: 'tier-change' }],
     'an external tier change releases a sleep action immediately');
   assert.deepEqual(writes.at(-1), {
-    src: 'cat1-idle.gif?v=1', tier: 'cat1', options: {},
+    src: 'cat1-idle.gif?v=1', tier: 'cat1', options: { idlePose: true },
   });
 });
 

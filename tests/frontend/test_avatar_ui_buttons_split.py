@@ -1736,6 +1736,72 @@ def test_cat1_mood_idle_hover_and_natural_recovery(
 
 
 @pytest.mark.parametrize("gravity", [False, True])
+def test_cat1_failed_mood_idle_skips_retry_until_mood_changes(playground_lifecycle_page: Page, gravity: bool):
+    page = playground_lifecycle_page
+    page.clock.install()
+    _install_cat_mind_for_harassment(page, False)
+    if gravity:
+        assert page.evaluate("enterPlayground()")
+        page.wait_for_function("catBody.grounded && session.frame === 0")
+    page.clock.pause_at((page.evaluate("Date.now()") + 250) / 1000)
+    # Keep random independent actions from replacing the idle pose during the clock jump.
+    page.evaluate("Math.random = () => 0.99")
+    failed = []
+
+    def fail_idle(route):
+        failed.append(route.request.url)
+        route.abort()
+
+    pattern = "**/cat-idle-cat1-angry.webp*"
+    page.route(pattern, fail_idle)
+
+    def provoke():
+        page.evaluate("for (let i = 0; i < 2; i++) nekoCatMind.recordYarnInteraction(true, Date.now())")
+        if gravity:
+            page.evaluate("_startNekoIdleCat1PlaygroundPhysics(cat)")
+        page.clock.run_for(100)
+
+    with page.expect_event("requestfailed", predicate=lambda req: "cat1-angry.webp" in req.url):
+        provoke()
+    page.wait_for_function("art.src.includes('/idle/cat-idle-cat1.webp') && art.naturalWidth > 0")
+    _point_at_return_cat(page)
+    page.clock.run_for(100)
+    assert page.evaluate("art.src.includes('click-angry.webp')")
+    page.mouse.move(0, 0)
+    page.clock.run_for(5200)
+    assert page.evaluate("art.src.includes('/idle/cat-idle-cat1.webp')")
+    assert len(failed) == 1
+    page.unroute(pattern, fail_idle)
+    page.clock.fast_forward(95000)
+    assert page.evaluate("nekoCatMind.getAppearanceState().name") == "happy"
+    provoke()
+    page.evaluate("art.decode()")
+    assert page.evaluate("art.src.includes('/idle/cat-idle-cat1-angry.webp')")
+
+
+def test_mood_expiring_during_cat2_to_cat1_transition_restores_happy_idle(playground_lifecycle_page: Page):
+    page = playground_lifecycle_page
+    page.clock.install()
+    _install_cat_mind_for_harassment(page, False)
+    page.clock.pause_at((page.evaluate("Date.now()") + 250) / 1000)
+    page.evaluate("""() => {
+        Math.random = () => 0.99;
+        changeTestTier('cat2');
+        nekoCatMind.observe({type: 'tier_changed', tier: 'cat2'});
+        nekoCatMind.recordCatImpact(2400);
+    }""")
+    page.clock.fast_forward(89700)
+    page.evaluate("""() => {
+        nekoCatMind.observe({type: 'tier_changed', tier: 'cat1'});
+        changeTestTier('cat1');
+    }""")
+    assert page.evaluate("art.__nekoIdleTransitionTo.includes('cat1-sad.webp')")
+    page.clock.run_for(900)
+    assert page.evaluate("nekoCatMind.getAppearanceState().name") == "happy"
+    assert page.evaluate("!art.__nekoIdleTransitionTo && art.src.includes('/idle/cat-idle-cat1.webp')")
+
+
+@pytest.mark.parametrize("gravity", [False, True])
 @pytest.mark.parametrize("playground_lifecycle_page", ["https://neko.test/"], indirect=True)
 def test_hiss_keeps_visible_feet_and_hit_area_on_idle_baseline(playground_lifecycle_page: Page, gravity: bool):
     page = playground_lifecycle_page
@@ -1823,9 +1889,19 @@ def test_cat_pixel_hit_area_tracks_reaction_and_hiss(playground_lifecycle_page: 
         page.wait_for_function("hasCatHit()", timeout=1200)
         page.mouse.click(*_cat_center(page), button="right")
         page.wait_for_timeout(80)
-    page.wait_for_function(
-        "hissStarts === 1 && !cat.__nekoCatReaction && art.hasAttribute('data-neko-cat-frame-rendered') && hasCatHit()",
-        timeout=3000,
-    )
+    # The first HTML image paint also sets frame-rendered. Check a second decoded silhouette.
+    page.wait_for_function("""() => {
+        if (hissStarts !== 1 || cat.__nekoCatReaction || !art.complete ||
+            !art.currentSrc.includes('cat1-hiss.webp') || art.currentSrc !== art.src ||
+            !art.hasAttribute('data-neko-cat-frame-rendered') || !NekoCatArtInput.hasMask(layer)) return false;
+        const canvas = layer.querySelector('canvas');
+        const path = layer.querySelector('path')?.getAttribute('d');
+        if (!canvas || !path || !hasCatHit()) return false;
+        if (window.hissCanvas !== canvas) {
+            window.hissCanvas = canvas;
+            window.firstHissPath = path;
+        }
+        return path !== window.firstHissPath;
+    }""", timeout=4000)
     assert page.evaluate("nekoCatMind.getAppearanceState().name") == "sad"
     assert page.evaluate("mindRequests") == []

@@ -1616,9 +1616,9 @@ function _finishNekoIdleCat1CompactTopEdgeWalk(button) {
     if (art) {
         _setNekoIdleReturnArtSource(
             art,
-            profile.assets.idle(),
+            profile.assets.idle(button),
             profile.tier,
-            { animate: true }
+            { animate: true, idlePose: true }
         );
     }
     setTimeout(() => {
@@ -2104,7 +2104,7 @@ function _finishNekoIdleCat1PairMove(button) {
         _setNekoIdleCat1Classes(button, state);
         const art = button.querySelector('.neko-idle-return-art');
         if (art) {
-            _setNekoIdleReturnArtSource(art, profile.assets.idle(), profile.tier, { animate: false });
+            _setNekoIdleReturnArtSource(art, profile.assets.idle(button), profile.tier, { animate: false });
         }
     }
     _reportNekoCatMindStateActionResult(state, _NEKO_CAT_MIND_ACTION_RESULTS.DONE, {
@@ -2573,7 +2573,7 @@ function _canShowNekoCatReaction(button, art) {
         art.__nekoIdleHoverSrc || art.__nekoIdleTransitionTo || _isNekoIdleReturnPending(button) ||
         _isNekoIdlePresentationTransitionActive(button) || _isNekoIdleReturnDragActionBlocking(button) ||
         _isNekoIdleCat1IndependentActionActive(button, 'idle-feedback') || _isNekoIdleCat1EdgePeekActive(container)) return false;
-    return _isNekoIdleAnimationRestartUrlForSource(art.getAttribute('src'), _getNekoIdleReturnAssetUrl('cat1'));
+    return _isNekoIdleAnimationRestartUrlForSource(art.getAttribute('src'), _getNekoIdleReturnAssetUrl('cat1', button));
 }
 
 function _showNekoCatReaction(button, causes) {
@@ -2635,7 +2635,7 @@ function _refreshNekoCat1IdleMood(button) {
     const current = art.getAttribute('src');
     const idle = _getNekoCatAppearanceUrl('idle.cat1', { random: false });
     if (!idle || (registry.getStatePoseBaseUrl(current) || (current || '').split(/[?#]/)[0]) !== idle) return;
-    const next = _getNekoIdleReturnAssetUrl('cat1');
+    const next = _getNekoIdleReturnAssetUrl('cat1', button);
     if (next && current !== next && _getNekoIdleReturnCurrentArtUrl(button, 'cat1') === next) {
         _setNekoIdleReturnArtSource(art, next, 'cat1', { animate: false });
     }
@@ -2655,6 +2655,7 @@ function _handleNekoCatEmotionFeedback(event, cause = event.detail?.cause) {
     const tier = event.detail?.tier;
     _forEachNekoIdleReturnButton(button => {
         if (cause === 'calm') {
+            button.__nekoFailedIdleMoodSrc = '';
             _discardNekoCatReaction(button);
             _refreshNekoCat1IdleMood(button);
             return;
@@ -2760,9 +2761,11 @@ function _setNekoIdleReturnArtSource(art, nextSrc, tier, options = {}) {
         if (!ownsTransition()) return;
         _clearNekoIdleGifPlaybackSource(art);
         art.removeAttribute(_NEKO_IDLE_CAT1_PLAY_FINISHING_ATTR);
-        art.src = playbackSrc;
+        // The mood timer may have expired while this idle pose was fading in.
+        const committedSrc = options.idlePose ? _getNekoIdleReturnAssetUrl(tier, button) : playbackSrc;
+        art.src = committedSrc;
         _cleanupNekoIdleArtTransition(art);
-        _syncNekoIdleCat1QuestionMarkKeyboardAvailabilityForArt(art, tier, playbackSrc);
+        _syncNekoIdleCat1QuestionMarkKeyboardAvailabilityForArt(art, tier, committedSrc);
         notifyTransitionEnd();
     };
     const finish = () => {
@@ -2998,7 +3001,7 @@ function _applyNekoIdleReturnPresentation(button, tier) {
             // 先于 app-ui 存下该 tier 的规范待机图快照：此刻 DOM src 可能是
             // hover/进食/玩耍的一次性 GIF，且下方 cancel 会抹掉瞬态标记，
             // app-ui 侧无法再分辨；带 tier 标签供恢复猫形态时校验
-            ballArt.dataset.nekoGoodbyeIdleCatSrc = _getNekoIdleReturnAssetUrl(normalizedTier);
+            ballArt.dataset.nekoGoodbyeIdleCatSrc = _getNekoIdleReturnAssetUrl(normalizedTier, button);
             ballArt.dataset.nekoGoodbyeIdleCatSrcTier = normalizedTier;
         }
         if (_isNekoIdleCat1PlaygroundEntryPending(button)) {
@@ -3111,7 +3114,8 @@ function _applyNekoIdleReturnPresentation(button, tier) {
             if (normalizedTier === _NEKO_IDLE_TIER_NONE) {
                 _finishNekoIdleReturnDragAction(button, { restoreArt: false });
             }
-            _setNekoIdleReturnArtSource(art, _getNekoIdleReturnAssetUrl(normalizedTier), normalizedTier);
+            _setNekoIdleReturnArtSource(art, _getNekoIdleReturnAssetUrl(normalizedTier, button), normalizedTier,
+                { idlePose: normalizedTier === _NEKO_IDLE_TIER_CAT1 });
         }
     }
     if (playgroundActive && previousTier !== normalizedTier) {
@@ -3149,7 +3153,10 @@ function _ensureNekoIdleReturnPresentationBridge() {
         clearTimeout(idleMoodTimer);
         const remaining = event.detail?.idleMoodUntil - Date.now();
         if (remaining > 0) {
-            idleMoodTimer = setTimeout(() => _forEachNekoIdleReturnButton(_refreshNekoCat1IdleMood), remaining);
+            idleMoodTimer = setTimeout(() => _forEachNekoIdleReturnButton(button => {
+                button.__nekoFailedIdleMoodSrc = '';
+                _refreshNekoCat1IdleMood(button);
+            }), remaining);
         }
     };
     window.addEventListener('neko:cat-mind:interaction-reset', syncIdleMoodTimer);
@@ -3159,8 +3166,9 @@ function _ensureNekoIdleReturnPresentationBridge() {
     });
     window.addEventListener('neko:cat-mind:hiss', event =>
         _handleNekoCatEmotionFeedback(event, 'hiss'));
-    window.addEventListener('neko:cat-mind:interaction-reset', () => _forEachNekoIdleReturnButton(button => {
+    window.addEventListener('neko:cat-mind:interaction-reset', event => _forEachNekoIdleReturnButton(button => {
         _discardNekoCatReaction(button);
+        if (!event.detail?.idleMoodUntil) button.__nekoFailedIdleMoodSrc = '';
         if (_getNekoIdleCat1ActiveVisualActionProfile(button)?.interaction) {
             _cancelNekoIdleCat1VisualAction(button, { restoreArt: false, reason: 'interaction-reset' });
         }

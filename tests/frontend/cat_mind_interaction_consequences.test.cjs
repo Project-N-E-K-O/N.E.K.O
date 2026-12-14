@@ -276,9 +276,10 @@ test('repeated real movement accumulates hunger and fatigue without creating act
     repeated.runtime.observe('drag_start', detail);
     repeated.runtime.observe('drag_end', detail);
   }
-  assert.ok(repeated.runtime.getState().fields.energy < 20);
-  assert.ok(scoreDelta(repeated, 'cat1_eat_snack') > 0);
-  assert.deepEqual(repeated.after.intents, {});
+  const after = repeated.runtime.snapshot();
+  assert.ok(after.fields.energy < 20);
+  assert.ok(after.scores.cat1_eat_snack > repeated.before.scores.cat1_eat_snack);
+  assert.deepEqual(after.intents, {});
 });
 
 test('duplicate drag terminals settle interaction and physical feedback only once', () => {
@@ -392,6 +393,29 @@ test('drag costs and interaction use the starting tier regardless of demotion li
         return r.snapshot().fields;
       };
       assert.deepEqual(run(true), run(false));
+    }
+  }
+});
+
+test('CAT3 drag settles travel before the CAT2 entry cap in either notification order', () => {
+  for (const source of ['return-ball', 'cat1-playground']) {
+    for (const demoteFirst of [false, true]) {
+      const r = createProbe();
+      r.tier('cat3');
+      r.mind.observe({ type: 'sleep_feedback_done', tier: 'cat3', detail: { runId: 'deep' } });
+      assertClose(r.getState().fields.energy, 65.9);
+      const drag = type => r.mind.observe({
+        type, source, tier: r.getState().tier,
+        detail: { activityId: source, pathDistancePx: type === 'drag_start' ? 0 : 160, durationMs: 2200 },
+      });
+      drag('drag_start');
+      if (demoteFirst) r.tier('cat2');
+      drag('drag_end');
+      if (!demoteFirst) r.tier('cat2');
+      drag('drag_end');
+      assertClose(r.getState().fields.energy, 57.65);
+      assertClose(r.getState().fields.satiety, 78 - 2 - 3.9);
+      assert.equal(r.getState().recentCatInteractionTimes.length, 1);
     }
   }
 });
@@ -704,9 +728,30 @@ test('normal CAT1 rest and chat keep their original rates above the fatigue rang
   r.tick();
   const before = r.getState().fields;
   assertClose(before.energy, 79.33333 - 90 * 0.5122);
-  r.observe('cat_local_text_received', { requestId: 'normal' });
+  r.mind.observe({ type: 'cat_local_text_received', detail: { requestId: 'normal' } });
   const dose = 0.109828 * (1 + 0.018 * (60 - before.energy));
   assertClose(r.getState().fields.interaction_need, mergeInteractionDose(before.interaction_need, dose));
+});
+
+test('local text reads energy at receipt without changing the tick or charging twice', () => {
+  const r = createProbe();
+  for (let i = 0; i < 4; i++) r.mind.settleBodyActivity({
+    activityId: 'walk-' + i, kind: 'walk', startedAt: 1000, pathDistancePx: 160,
+  });
+  r.advanceTime(30000);
+  r.tick();
+  const before = r.snapshot().fields;
+  assert.ok(before.energy > 60);
+  r.advanceTime(25000);
+  r.mind.observe({ type: 'cat_local_text_received', detail: { requestId: 'between-ticks' } });
+  const energy = before.energy - 0.5122 * 25 / 60;
+  assert.ok(energy < 60);
+  assertClose(r.getState().fields.energy, before.energy);
+  assertClose(r.getState().fields.interaction_need,
+    mergeInteractionDose(before.interaction_need, 0.109828 * (1 + 0.018 * (60 - energy))));
+  r.advanceTime(5000);
+  r.tick();
+  assertClose(r.getState().fields.energy, before.energy - 0.5122 / 2);
 });
 
 test('chat raises reply scores without refilling an exhausted cat', () => {
@@ -724,7 +769,7 @@ test('chat raises reply scores without refilling an exhausted cat', () => {
     let demand = before.interaction_need;
     const dose = 0.109828 * (0.4 + 0.0492 * before.energy);
     for (let i = 0; i < 5; i++) {
-      r.observe('cat_local_text_received', { requestId: 'chat-' + i });
+      r.mind.observe({ type: 'cat_local_text_received', detail: { requestId: 'chat-' + i } });
       demand = mergeInteractionDose(demand, dose);
     }
     assertClose(r.snapshot().fields.interaction_need, demand);
@@ -920,6 +965,21 @@ test('late play, yarn, and drag reports are inert after re-entry, even with a ne
   assert.deepEqual(r.getState().fields, before.fields);
   assert.deepEqual(r.getState().emotions, before.emotions);
   assert.equal(r.getState().recentEventCount, before.recentEventCount);
+  assert.deepEqual(r.snapshot().intents, {});
+});
+
+test('taking an owned ball never invites play, but dragging it away still revokes an offer', () => {
+  const r = createProbe();
+  const drag = (sessionId, detail) => r.observe('chat_yarn_drag_completed', {
+    sessionId, userInitiated: true, endedNearCat: true, playable: true, pathDistancePx: 40, ...detail,
+  });
+  drag('interrupted', { interruptedYarn: true });
+  assert.equal(r.getState().emotions.angry, 16);
+  assert.deepEqual(r.snapshot().intents, {});
+  assert.equal(r.getState().recentCatInteractionTimes.length, 0);
+  drag('offer', {});
+  assert.ok(r.snapshot().intents.cat1_play_yarn);
+  drag('away', { interruptedYarn: true, endedNearCat: false, startDistanceToCatPx: 5, endDistanceToCatPx: 45 });
   assert.deepEqual(r.snapshot().intents, {});
 });
 

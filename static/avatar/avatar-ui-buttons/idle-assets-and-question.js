@@ -101,13 +101,19 @@ function _resolveNekoCatMoodAsset(normal, tier, pose) {
     return variant;
 }
 
-function _getNekoIdleReturnAssetUrl(tier) {
+function _getNekoIdleReturnAssetUrl(tier, button) {
     const normalizedTier = _normalizeNekoIdleReturnTier(tier);
     const versionSuffix = _getNekoIdleReturnAssetVersionSuffix();
     const slot = normalizedTier === _NEKO_IDLE_TIER_CAT2 ? 'idle.cat2' :
         (normalizedTier === _NEKO_IDLE_TIER_CAT3 ? 'idle.cat3' : 'idle.cat1');
-    const src = _resolveNekoCatMoodAsset(_getNekoCatAppearanceUrl(slot, { random: false }), normalizedTier, 'idle');
-    return src ? `${src}${versionSuffix}` : '';
+    const normal = _getNekoCatAppearanceUrl(slot, { random: false });
+    const src = _resolveNekoCatMoodAsset(normal, normalizedTier, 'idle');
+    const url = src ? `${src}${versionSuffix}` : '';
+    if (button?.__nekoFailedIdleMoodSrc && normalizedTier === _NEKO_IDLE_TIER_CAT1) {
+        if (url === button.__nekoFailedIdleMoodSrc) return normal + versionSuffix;
+        button.__nekoFailedIdleMoodSrc = '';
+    }
+    return url;
 }
 
 const _NEKO_IDLE_CAT1_HOVER_ASSET_SLOTS = Object.freeze([

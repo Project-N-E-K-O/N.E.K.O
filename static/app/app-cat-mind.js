@@ -1244,7 +1244,7 @@
         var detail = observation && observation.detail && typeof observation.detail === 'object'
             ? observation.detail
             : {};
-        if (detail.userInitiated !== true || detail.endedNearCat !== true) return 0;
+        if (detail.interruptedYarn === true || detail.userInitiated !== true || detail.endedNearCat !== true) return 0;
         var startDistance = Number(detail.startDistanceToCatPx);
         var endDistance = Number(detail.endDistanceToCatPx);
         var directApproachDistance = Number(detail.directApproachDistancePx);
@@ -2469,7 +2469,8 @@
         } else if (awake && evidence === INTERACTION_FEEDBACK_POLICY.localText) {
             // Keep the usual response until fatigue is severe. Below 25, taper
             // continuously from the existing multiplier at 25 to 40% at zero.
-            var energy = runtimeState.fields.energy;
+            // Use energy at message arrival without advancing the scheduler's shared tick.
+            var energy = Math.max(0, runtimeState.fields.energy + cat1EnergyDeltaAt(runtimeState.updatedAt));
             dose *= energy < 25
                 ? 0.4 + (1.63 - 0.4) * energy / 25
                 : 1 + 0.018 * Math.max(0, 60 - energy);
@@ -2565,7 +2566,7 @@
         rememberAccountedInteractionActivity(activityId || gesture.activityId);
         // Demotion and release listeners can run in either order.
         var tier = gesture ? gesture.tier : observation.tier;
-        var moved = applyPhysicalActivity(detail, tier);
+        var moved = applyPhysicalActivity(detail, tier, gesture?.entryEnergyExcess);
         if (!moved && (cancelled || detail.pathDistancePx === 0)) return false;
         confirmInteractionMovement(gesture);
         var rapid = gesture && gesture.rapidApplied && gesture.tier === TIERS.CAT1;
@@ -2598,7 +2599,7 @@
         }
     }
 
-    function applyPhysicalActivity(detail, tier = runtimeState.tier) {
+    function applyPhysicalActivity(detail, tier = runtimeState.tier, entryEnergyExcess = 0) {
         var activityId = getInteractionActivityId(detail);
         if (!activityId || hasAccountedPhysicalActivity(activityId)) return false;
         // A measured zero takes precedence over any displacement or plan.
@@ -2612,7 +2613,7 @@
         var awake = tier === TIERS.CAT1;
         adjustMind({
             satiety: -(awake ? 4 : 3.9) * cost,
-            energy: -(awake ? 4.7214 : 2.09) * cost
+            energy: -Math.max(0, (awake ? 4.7214 : 2.09) * cost - entryEnergyExcess)
         });
         return true;
     }
@@ -2656,6 +2657,15 @@
         return -spent + (energy - spent - balance) * Math.expm1(-slope * (minutes - steadyMinutes));
     }
 
+    function cat1EnergyDeltaAt(timestamp) {
+        var clock = runtimeState.clock;
+        var minutes = Math.max(0, timestamp - clock.restCheckedAt) / 60000;
+        var rate = TIER_NEEDS[TIERS.CAT1];
+        return clock.resting
+            ? cat1RestDelta(runtimeState.fields.energy, minutes, rate)
+            : -(rate.energy + rate.rest) * minutes;
+    }
+
     // Rest boundaries never generate observations or move the autonomous tick.
     function syncRest(timestamp, flush) {
         if (!runtimeState.active) return;
@@ -2664,14 +2674,10 @@
         if (!flush && resting === clock.resting) return;
         var at = Math.max(clock.restCheckedAt, timestamp);
         var rate = TIER_NEEDS[runtimeState.tier];
-        var minutes = (at - clock.restCheckedAt) / 60000;
         if (runtimeState.tier === TIERS.CAT1) {
-            // Settle cost and recovery together, even at zero energy.
-            adjustMind({ energy: clock.resting
-                ? cat1RestDelta(runtimeState.fields.energy, minutes, rate)
-                : -(rate.energy + rate.rest) * minutes });
+            adjustMind({ energy: cat1EnergyDeltaAt(at) });
         } else if (clock.resting && rate) {
-            adjustMind({ energy: rate.rest * minutes });
+            adjustMind({ energy: rate.rest * ((at - clock.restCheckedAt) / 60000) });
         }
         clock.restCheckedAt = at;
         clock.resting = resting;
@@ -2721,7 +2727,13 @@
                 syncRest(observation.timestamp, true);
                 var fields = runtimeState.fields;
                 if (nextTier !== TIERS.CAT1) {
-                    fields.energy = Math.min(fields.energy, nextTier === TIERS.CAT2 ? 57.65 : 40.6);
+                    var cap = nextTier === TIERS.CAT2 ? 57.65 : 40.6;
+                    var gesture = runtimeState.interactionGesture;
+                    if (nextTier === TIERS.CAT2 && runtimeState.tier === TIERS.CAT3 && gesture?.tier === TIERS.CAT3) {
+                        // If demotion arrived first, the cap already absorbed this much of the pending drag cost.
+                        gesture.entryEnergyExcess = Math.max(0, fields.energy - cap);
+                    }
+                    fields.energy = Math.min(fields.energy, cap);
                 }
                 runtimeState.tier = nextTier;
                 clock.resting = isResting();

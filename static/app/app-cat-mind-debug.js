@@ -146,10 +146,10 @@
         return Number.isFinite(number) ? number.toFixed(2) : '-';
     }
 
-    function formatMindValue(value) {
+    function formatMindValue(value, maximum = 100) {
         var number = Number(value);
         if (!Number.isFinite(number)) return '-';
-        return String(Math.max(0, Math.min(100, Math.round(number)))) + ' / 100';
+        return String(Math.max(0, Math.min(maximum, Math.round(number)))) + ' / ' + maximum;
     }
 
     function formatAction(actionId) {
@@ -330,7 +330,7 @@
             '  体力（energy）：' + formatMindValue(fields.energy),
             '  互动需求（interaction_need）：' + formatMindValue(fields.interaction_need),
             '情绪（开心 0–40，生气和伤心 0–100）',
-            '  开心 ' + formatMindValue(state.emotions?.happy) + '  生气 ' + formatMindValue(state.emotions?.angry) +
+            '  开心 ' + formatMindValue(state.emotions?.happy, 40) + '  生气 ' + formatMindValue(state.emotions?.angry) +
                 '  伤心 ' + formatMindValue(state.emotions?.sad),
             '  当前情绪：' + (state.appearance?.name || 'happy'),
             '',

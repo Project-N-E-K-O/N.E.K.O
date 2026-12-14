@@ -100,7 +100,7 @@ CAT2/CAT3 复用同一随机入口时钟、硬门与唯一动作槽，分别以 
 |---|---:|---|
 | `desktop_occlusion_or_layer_change` | 0 | 更新桌面层级/遮挡事实；`source=desktop-window-sensing` 的正式原生窗口流只记录，其他来源仍排入下一轮异步判断 |
 | `return_click` | 0 | 冻结一次性 return 摘要并结束本轮 Cat Mind |
-| `tier_changed` | 0 | 切换当前合法动作池 |
+| `tier_changed` | 切入 CAT2 时体力最多 57.65，切入 CAT3 时最多 40.6，回 CAT1 不补体力 | 仅在阶段实际改变时结算一次，切换当前合法动作池 |
 | `tier_demoted_by_drag` | 0 | 记录既有拖拽降级表现，不成为主动候选 |
 
 这些事件不创建额外需求字段，也不直接映射动作。`return_click`、tier 变化与动作结果仍遵守异步边界，不能在旧入口同步启动下一动作。
