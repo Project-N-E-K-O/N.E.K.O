@@ -12,7 +12,8 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
-from fastapi import FastAPI
+from fastapi import FastAPI, File, UploadFile
+from fastapi.responses import JSONResponse
 from fastapi.testclient import TestClient
 from PIL import Image
 
@@ -164,6 +165,31 @@ def test_build_sticker_turn_text_large_batch_preserves_tail_stickers():
     assert "(20) 图20" in prompt_text
     assert prompt_text.endswith("]")
     assert "图20" in memory_text
+
+
+def test_build_sticker_turn_text_monotonic_with_label_prefixed_desc_and_emoji_memory_summary(monkeypatch):
+    from utils.tokenize import count_tokens, truncate_to_tokens
+
+    monkeypatch.setattr("config._runtime._truncate_to_tokens", truncate_to_tokens)
+
+    emoji_label = "🦄🦥🪸🪼开心"
+    items = [
+        {"label": emoji_label, "description": f"{emoji_label} 可爱的白猫正在开心地转圈"}
+        for _ in range(15)
+    ] + [{"label": emoji_label, "description": "可爱的白猫正在开心地转圈"}]
+    prompt_text, _ = prompts_sticker.build_sticker_turn_text(items, language="zh-CN")
+    assert "(16)" in prompt_text
+    assert prompt_text.endswith("]")
+    assert "白猫" in prompt_text
+    assert count_tokens(prompt_text) <= prompts_sticker.STICKER_TURN_MAX_TOKENS
+
+    # 24 multi-emoji labels exceed STICKER_MEMORY_MAX_TOKENS -> keep complete entries + (+N) suffix.
+    heavy_items = [{"label": "🦄🦥🪸🪼🪻🫏", "description": "desc"} for _ in range(24)]
+    _, heavy_mem = prompts_sticker.build_sticker_turn_text(heavy_items, language="zh-CN")
+    assert heavy_mem.endswith("]")
+    assert "(+" in heavy_mem
+    assert "🦄🦥🪸🪼🪻🫏" in heavy_mem
+    assert count_tokens(heavy_mem) <= prompts_sticker.STICKER_MEMORY_MAX_TOKENS
 
 
 # ── Local store tests ───────────────────────────────────────────────────────
@@ -334,6 +360,76 @@ def test_prepare_sticker_upload_rejects_oversized_gif_frame_excess_frames_and_tr
         prepare_sticker_upload(base_gif)
     assert exc_info.value.code == "image_too_large_pixels"
     assert load_called["frame2"] is False
+
+    # 4. Cumulative animated pixel budget rejects multi-frame high-res decode bombs BEFORE frame.load().
+    load_count = {"n": 0}
+
+    class _HeavyFrame:
+        size = (3000, 3000)  # 9M pixels per frame (< 16M single-frame cap), 8 frames = 72M > 64M total cap
+        tile = ()
+
+        def load(self):
+            load_count["n"] += 1
+
+    monkeypatch.setattr(
+        "utils.user_sticker_store.ImageSequence.Iterator",
+        lambda _img: iter([_HeavyFrame() for _ in range(8)]),
+    )
+    with pytest.raises(UserStickerStoreError) as exc_info:
+        prepare_sticker_upload(base_gif)
+    assert exc_info.value.code == "animation_too_many_pixels"
+    assert load_count["n"] < 8
+
+
+def test_store_manifest_isolates_corrupted_numeric_fields_and_sweeps_orphans(tmp_path, monkeypatch):
+    import json
+
+    cm = _make_config_manager(tmp_path)
+    store = UserStickerStore(cm)
+    created1 = store.create_sticker(prepare_sticker_upload(_make_png()), label="正常一", description="描述一")
+    created2 = store.create_sticker(prepare_sticker_upload(_make_png()), label="正常二", description="描述二")
+
+    # Corrupt numeric fields in one manifest entry -> catalog still loads cleanly without crashing.
+    manifest_path = cm.user_stickers_dir / "manifest.json"
+    raw = json.loads(manifest_path.read_text(encoding="utf-8"))
+    raw["items"][created1["id"]]["width"] = "abc"
+    raw["items"][created1["id"]]["height"] = -5
+    raw["items"][created1["id"]]["sizeBytes"] = "bad"
+    raw["items"][created1["id"]]["createdAt"] = None
+    manifest_path.write_text(json.dumps(raw), encoding="utf-8")
+
+    listing = store.list_stickers(language="zh-CN")
+    by_id = {it["id"]: it for it in listing["items"]}
+    assert created1["id"] in by_id and created2["id"] in by_id
+    assert by_id[created1["id"]]["width"] == 0
+    assert by_id[created1["id"]]["height"] == 0
+
+    # Simulate unlink failing transiently during delete_sticker -> orphan file stays counted in quota
+    # and is retried & cleaned up on subsequent store operation once unlocked.
+    deleted_file = cm.user_stickers_dir / "files" / f"{created2['id']}.png"
+    orig_unlink = Path.unlink
+    block_unlink = {"active": True}
+
+    def _flaky_unlink(self, *args, **kwargs):
+        if block_unlink["active"] and self == deleted_file:
+            raise OSError("temporarily locked")
+        return orig_unlink(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "unlink", _flaky_unlink)
+    store.delete_sticker(created2["id"])
+    assert deleted_file.exists()
+
+    # While still locked, orphan bytes count toward maxTotalBytes.
+    monkeypatch.setitem(USER_STICKER_LIMITS, "maxTotalBytes", deleted_file.stat().st_size + 10)
+    with pytest.raises(UserStickerStoreError) as exc_info:
+        store.create_sticker(prepare_sticker_upload(_make_png()), label="超配额", description="测试")
+    assert exc_info.value.code == "sticker_quota_exceeded"
+
+    # Once lock releases, next create_sticker sweeps & deletes the orphan file and succeeds!
+    block_unlink["active"] = False
+    monkeypatch.setitem(USER_STICKER_LIMITS, "maxTotalBytes", 128 * 1024 * 1024)
+    store.create_sticker(prepare_sticker_upload(_make_png()), label="恢复后", description="成功入库")
+    assert not deleted_file.exists()
 
 
 # ── Auto-vision tests ───────────────────────────────────────────────────────
@@ -521,23 +617,26 @@ def test_sticker_router_end_to_end(tmp_path, monkeypatch):
     assert r_del.json()["deletedId"] == created["id"]
 
 
-def test_sticker_multipart_middleware_enforces_limit_and_preflight():
-    from fastapi import File, UploadFile
-    from fastapi.responses import JSONResponse
+@pytest.mark.asyncio
+async def test_sticker_multipart_middleware_enforces_limit_preflight_and_multichunk():
     from utils.asgi_body_limit import InboundBodySizeLimitMiddleware
 
     handler_called = {"count": 0}
     preflight_allowed = {"allow": False}
 
-    def _preflight(_scope):
+    def _preflight(scope):
         if not preflight_allowed["allow"]:
             return JSONResponse(status_code=403, content={"detail": "forbidden"})
+        cts = [v.strip().lower() for k, v in (scope.get("headers") or ()) if k.lower() == b"content-type"]
+        if len(cts) != 1 or not cts[0].startswith(b"multipart/form-data"):
+            return JSONResponse(status_code=415, content={"detail": "expected multipart/form-data"})
         return None
 
     app = FastAPI()
 
     @app.post("/api/stickers")
     async def _dummy_upload(file: UploadFile = File(...)):
+        await file.read()
         await file.close()
         handler_called["count"] += 1
         return {"ok": True}
@@ -554,26 +653,86 @@ def test_sticker_multipart_middleware_enforces_limit_and_preflight():
     # 1. Preflight rejects unauthorized upload before reading body or entering handler.
     r_unauth = client.post(
         "/api/stickers",
-        content=b"--b\r\nContent-Disposition: form-data; name=\"file\"; filename=\"a.png\"\r\n\r\nhi\r\n--b--\r\n",
-        headers={"content-type": "multipart/form-data; boundary=b"},
+        files={"file": ("a.png", _make_png(), "image/png")},
     )
     assert r_unauth.status_code == 403
     assert handler_called["count"] == 0
 
-    # 2. Oversized chunked multipart body (no Content-Length) returns 413 before handler runs.
+    # 2. Non-multipart POST is rejected with 415 before Starlette reads chunked body.
     preflight_allowed["allow"] = True
-    oversize_chunk = b"x" * (1024 * 1024)
-
-    def _chunk_stream():
-        yield b"--b\r\nContent-Disposition: form-data; name=\"file\"; filename=\"big.png\"\r\nContent-Type: image/png\r\n\r\n"
-        for _ in range(5):  # 5 MiB > USER_STICKER_MAX_MULTIPART_BODY_BYTES (4.25 MiB)
-            yield oversize_chunk
-        yield b"\r\n--b--\r\n"
-
-    r_big = client.post(
+    r_wrong_ct = client.post(
         "/api/stickers",
-        content=_chunk_stream(),
-        headers={"content-type": "multipart/form-data; boundary=b"},
+        data={"field": "value"},
+        headers={"content-type": "application/x-www-form-urlencoded"},
     )
-    assert r_big.status_code == 413
+    assert r_wrong_ct.status_code == 415
     assert handler_called["count"] == 0
+
+    # 3. Valid small multipart upload succeeds and executes the handler once.
+    r_ok = client.post(
+        "/api/stickers",
+        files={"file": ("ok.png", _make_png(), "image/png")},
+    )
+    assert r_ok.status_code == 200
+    assert handler_called["count"] == 1
+
+    # 4. Direct ASGI multi-message harness: each chunk < limit, cumulative > limit -> 413 without running handler;
+    #    and multi-chunk cumulative <= limit -> 200 and handler runs once.
+    async def _invoke_asgi(chunks: list[bytes]) -> int:
+        scope = {
+            "type": "http",
+            "asgi": {"version": "3.0"},
+            "http_version": "1.1",
+            "method": "POST",
+            "scheme": "http",
+            "path": "/api/stickers",
+            "raw_path": b"/api/stickers",
+            "query_string": b"",
+            "headers": [(b"content-type", b"multipart/form-data; boundary=b")],
+            "client": ("127.0.0.1", 12345),
+            "server": ("127.0.0.1", 48911),
+        }
+        idx = {"i": 0}
+
+        async def _receive():
+            i = idx["i"]
+            idx["i"] += 1
+            if i < len(chunks):
+                return {
+                    "type": "http.request",
+                    "body": chunks[i],
+                    "more_body": i + 1 < len(chunks),
+                }
+            return {"type": "http.request", "body": b"", "more_body": False}
+
+        status_holder = {"status": 0}
+
+        async def _send(message):
+            if message.get("type") == "http.response.start":
+                status_holder["status"] = int(message["status"])
+
+        await app(scope, _receive, _send)
+        return status_holder["status"]
+
+    # 4a. 5 chunks of 1 MiB each (each < 4.25 MiB cap, cumulative 5 MiB > cap) -> 413, handler NOT called.
+    over_chunks = [
+        b'--b\r\nContent-Disposition: form-data; name="file"; filename="big.png"\r\nContent-Type: image/png\r\n\r\n'
+        + (b"x" * (1024 * 1024)),
+        b"x" * (1024 * 1024),
+        b"x" * (1024 * 1024),
+        b"x" * (1024 * 1024),
+        (b"x" * (1024 * 1024)) + b"\r\n--b--\r\n",
+    ]
+    assert await _invoke_asgi(over_chunks) == 413
+    assert handler_called["count"] == 1
+
+    # 4b. Multi-chunk valid upload under cap -> 200, handler runs once more.
+    png_bytes = _make_png()
+    mid = len(png_bytes) // 2
+    ok_chunks = [
+        b'--b\r\nContent-Disposition: form-data; name="file"; filename="small.png"\r\nContent-Type: image/png\r\n\r\n'
+        + png_bytes[:mid],
+        png_bytes[mid:] + b"\r\n--b--\r\n",
+    ]
+    assert await _invoke_asgi(ok_chunks) == 200
+    assert handler_called["count"] == 2

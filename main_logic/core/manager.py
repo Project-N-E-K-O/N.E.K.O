@@ -424,6 +424,7 @@ class LLMSessionManager(
         self._pending_sticker_items: list[dict] = []  # Non-interrupting stickers queued while assistant is speaking.
         self._pending_sticker_meta: Optional[dict] = None  # Latest transport metadata for queued sticker batch.
         self._pending_sticker_flush_scheduled: bool = False  # Prevent duplicate deferred sticker flush tasks.
+        self._pending_sticker_epoch: int = 0  # Monotonic generation bumped whenever pending stickers are cleared.
         # Text-idle soft flush: with realtime voice + custom TTS, transcription pauses ~1s while
         # provider response.done has not arrived; ask worker to synthesize buffered final phrase first.
         # Every queued text chunk resets timer; done enqueue / interruption / teardown cancels it.

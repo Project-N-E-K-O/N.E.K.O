@@ -36,6 +36,9 @@ from uuid import uuid4
 from ._shared import (
     _reply_observation_owner,
     _TEXT_SESSION_INPUT_TYPES,
+    _MAX_CLIENT_STICKER_ITEMS,
+    _MAX_QUEUED_STICKER_ITEMS,
+    _INTERNAL_STICKER_BATCH_TOKEN,
     _IMAGE_INPUT_TYPES,
     _LIVE_VISION_STREAM_INPUT_TYPES,
     _LIVE_VISION_RECENT_SECONDS,
@@ -72,22 +75,18 @@ class StreamingMixin:
         raw_items = message.get("sticker_items")
         return isinstance(raw_items, list) and len(raw_items) > 0
 
-    _MAX_CLIENT_STICKER_ITEMS = 16
-    _MAX_QUEUED_STICKER_ITEMS = 24
-    _INTERNAL_STICKER_BATCH_TOKEN = object()
-
     @staticmethod
     def _extract_sticker_items(message: dict, *, max_items: int | None = None) -> list[dict]:
         """Extract bounded sticker descriptors from a sticker ``stream_data`` frame."""
         if max_items is None:
             is_internal = (
                 message.get("_internal_sticker_batch")
-                is StreamingMixin._INTERNAL_STICKER_BATCH_TOKEN
+                is _INTERNAL_STICKER_BATCH_TOKEN
             )
             max_items = (
-                StreamingMixin._MAX_QUEUED_STICKER_ITEMS
+                _MAX_QUEUED_STICKER_ITEMS
                 if is_internal
-                else StreamingMixin._MAX_CLIENT_STICKER_ITEMS
+                else _MAX_CLIENT_STICKER_ITEMS
             )
         raw_items = message.get("sticker_items")
         out: list[dict] = []
@@ -151,6 +150,7 @@ class StreamingMixin:
             pending.clear()
         self._pending_sticker_meta = None
         self._pending_sticker_flush_scheduled = False
+        self._pending_sticker_epoch = int(getattr(self, "_pending_sticker_epoch", 0) or 0) + 1
 
     def _enqueue_deferred_stickers(self, message: dict) -> int:
         """Merge a sticker batch into the non-interrupting queue while she speaks."""
@@ -160,7 +160,7 @@ class StreamingMixin:
             self._pending_sticker_items = pending
         incoming = self._extract_sticker_items(message)
         if incoming:
-            room = max(0, self._MAX_QUEUED_STICKER_ITEMS - len(pending))
+            room = max(0, _MAX_QUEUED_STICKER_ITEMS - len(pending))
             if room > 0:
                 pending.extend(incoming[:room])
         self._pending_sticker_meta = {
@@ -170,15 +170,33 @@ class StreamingMixin:
         }
         return len(pending)
 
-    def _requeue_deferred_stickers_front(self, items: list[dict], message: dict) -> int:
+    def _requeue_deferred_stickers_front(
+        self,
+        items: list[dict],
+        message: dict,
+        *,
+        expected_epoch: int | None = None,
+        expected_session: object | None = None,
+    ) -> int:
         """Return already-extracted sticker items to the front of the deferred queue."""
+        if not getattr(self, "is_active", False) or not isinstance(
+            getattr(self, "session", None), OmniOfflineClient
+        ):
+            return 0
+        if expected_session is not None and getattr(self, "session", None) is not expected_session:
+            return 0
+        if (
+            expected_epoch is not None
+            and int(getattr(self, "_pending_sticker_epoch", 0) or 0) != expected_epoch
+        ):
+            return 0
         pending = getattr(self, "_pending_sticker_items", None)
         if not isinstance(pending, list):
             pending = []
             self._pending_sticker_items = pending
         if items:
             merged = list(items) + list(pending)
-            pending[:] = merged[: self._MAX_QUEUED_STICKER_ITEMS]
+            pending[:] = merged[:_MAX_QUEUED_STICKER_ITEMS]
         if getattr(self, "_pending_sticker_meta", None) is None:
             self._pending_sticker_meta = {
                 "source": str(message.get("source") or "").strip(),
@@ -218,7 +236,12 @@ class StreamingMixin:
     def _schedule_deferred_sticker_flush(self) -> None:
         """Schedule one GC-safe background task to flush merged queued stickers."""
         pending = getattr(self, "_pending_sticker_items", None)
-        if not pending or getattr(self, "_pending_sticker_flush_scheduled", False):
+        if (
+            not pending
+            or getattr(self, "_pending_sticker_flush_scheduled", False)
+            or not getattr(self, "is_active", False)
+            or not isinstance(getattr(self, "session", None), OmniOfflineClient)
+        ):
             return
         self._pending_sticker_flush_scheduled = True
         fire = getattr(self, "_fire_task", None)
@@ -263,7 +286,7 @@ class StreamingMixin:
                 "input_type": "text",
                 "input_kind": "sticker",
                 "no_interrupt": True,
-                "_internal_sticker_batch": self._INTERNAL_STICKER_BATCH_TOKEN,
+                "_internal_sticker_batch": _INTERNAL_STICKER_BATCH_TOKEN,
                 "sticker_items": batch,
                 "data": "",
                 **{k: v for k, v in meta.items() if v is not None and v != ""},
@@ -280,8 +303,14 @@ class StreamingMixin:
             )
         finally:
             self._pending_sticker_flush_scheduled = False
-            # If new stickers arrived while this flush was running and she is idle again, re-arm.
-            if getattr(self, "_pending_sticker_items", None) and not self._is_speaking_for_sticker():
+            # If new stickers arrived while this flush was running and the offline
+            # session is still active & idle again, re-arm one more flush.
+            if (
+                getattr(self, "_pending_sticker_items", None)
+                and getattr(self, "is_active", False)
+                and isinstance(getattr(self, "session", None), OmniOfflineClient)
+                and not self._is_speaking_for_sticker()
+            ):
                 self._schedule_deferred_sticker_flush()
 
     async def _send_sticker_status_ack(self, status_type: str, *, reason: str, request_id=None, queued_count: int = 0) -> None:
@@ -1026,6 +1055,17 @@ class StreamingMixin:
                     no_interrupt = is_sticker_msg
                     memory_text = self._clean_frontend_memory_text(message.get("memory_text"))
                     combined_items: list[dict] = []
+                    sticker_session = self.session
+                    sticker_epoch = int(getattr(self, "_pending_sticker_epoch", 0) or 0)
+
+                    def _sticker_turn_invalidated() -> bool:
+                        return (
+                            not getattr(self, "is_active", False)
+                            or self.session is not sticker_session
+                            or not isinstance(self.session, OmniOfflineClient)
+                            or int(getattr(self, "_pending_sticker_epoch", 0) or 0) != sticker_epoch
+                        )
+
                     if is_sticker_msg:
                         if self._is_speaking_for_sticker(in_own_setup=True):
                             queued_count = self._enqueue_deferred_stickers(message)
@@ -1047,18 +1087,25 @@ class StreamingMixin:
                             pending_stickers.clear()
                             self._pending_sticker_meta = None
                         combined_items.extend(self._extract_sticker_items(message))
-                        if len(combined_items) > self._MAX_QUEUED_STICKER_ITEMS:
-                            combined_items = combined_items[: self._MAX_QUEUED_STICKER_ITEMS]
+                        if len(combined_items) > _MAX_QUEUED_STICKER_ITEMS:
+                            combined_items = combined_items[:_MAX_QUEUED_STICKER_ITEMS]
                         if combined_items:
                             resolved_prompt, resolved_memory, resolved_count = (
                                 await self._resolve_sticker_items_text(combined_items)
                             )
-                            if (
-                                self._is_speaking_for_sticker(in_own_setup=True)
-                                or not isinstance(self.session, OmniOfflineClient)
-                            ):
+                            if _sticker_turn_invalidated():
+                                logger.debug(
+                                    "[%s] Session ended or sticker queue reset during resolution; discarding %d item(s)",
+                                    self.lanlan_name,
+                                    len(combined_items),
+                                )
+                                return
+                            if self._is_speaking_for_sticker(in_own_setup=True):
                                 queued_count = self._requeue_deferred_stickers_front(
-                                    combined_items, message
+                                    combined_items,
+                                    message,
+                                    expected_epoch=sticker_epoch,
+                                    expected_session=sticker_session,
                                 )
                                 logger.debug(
                                     "[%s] Assistant became busy during sticker resolution; re-queued (queued=%d)",
@@ -1089,6 +1136,12 @@ class StreamingMixin:
                             sticker_prompt, sticker_memory, sticker_count = (
                                 await self._resolve_sticker_items_text(absorbed)
                             )
+                            if _sticker_turn_invalidated():
+                                logger.debug(
+                                    "[%s] Session ended or sticker queue reset while resolving absorbed stickers",
+                                    self.lanlan_name,
+                                )
+                                return
                             if sticker_count > 0 and sticker_prompt:
                                 raw_user_text = data
                                 data = (
@@ -1187,13 +1240,18 @@ class StreamingMixin:
 
                     # Then generate a new speech_id for this response (TTS and lipsync).
                     sticker_requeued = False
+                    sticker_discarded = False
                     async with self.lock:
-                        if is_sticker_msg and (
-                            self._is_speaking_for_sticker(in_own_setup=True)
-                            or not isinstance(self.session, OmniOfflineClient)
-                        ):
+                        if is_sticker_msg and _sticker_turn_invalidated():
+                            sticker_discarded = True
+                        elif is_sticker_msg and self._is_speaking_for_sticker(in_own_setup=True):
                             if combined_items:
-                                self._requeue_deferred_stickers_front(combined_items, message)
+                                self._requeue_deferred_stickers_front(
+                                    combined_items,
+                                    message,
+                                    expected_epoch=sticker_epoch,
+                                    expected_session=sticker_session,
+                                )
                             sticker_requeued = True
                         else:
                             self.current_speech_id = str(uuid4())
@@ -1204,6 +1262,12 @@ class StreamingMixin:
                             # as writing sid, preventing prepare_proactive_delivery from intervening between lock
                             # release and fire() to overwrite the new user sid.
                             self.state.mark_user_input_preempt()
+                    if sticker_discarded:
+                        logger.debug(
+                            "[%s] Session ended or sticker queue reset before claiming speech_id; discarding",
+                            self.lanlan_name,
+                        )
+                        return
                     if sticker_requeued:
                         queued_count = len(getattr(self, "_pending_sticker_items", None) or ())
                         logger.debug(
@@ -1491,16 +1555,27 @@ class StreamingMixin:
                             stream_text_kwargs["history_replacement_text"] = memory_text
                         if _turn_context is not None:
                             stream_text_kwargs["turn_context"] = _turn_context
+                        if is_sticker_msg and _sticker_turn_invalidated():
+                            logger.debug(
+                                "[%s] Session ended or sticker queue reset before dispatch; discarding %d item(s)",
+                                self.lanlan_name,
+                                len(combined_items),
+                            )
+                            return
                         if is_sticker_msg and (
                             self.current_speech_id != new_user_sid
-                            or not isinstance(self.session, OmniOfflineClient)
                             or self._is_speaking_for_sticker(
                                 in_own_setup=True,
                                 own_reply_turn=reply_turn,
                             )
                         ):
                             if combined_items:
-                                self._requeue_deferred_stickers_front(combined_items, message)
+                                self._requeue_deferred_stickers_front(
+                                    combined_items,
+                                    message,
+                                    expected_epoch=sticker_epoch,
+                                    expected_session=sticker_session,
+                                )
                             logger.debug(
                                 "[%s] Sticker turn superseded before dispatch; re-queued %d item(s)",
                                 self.lanlan_name,
@@ -1524,16 +1599,27 @@ class StreamingMixin:
                                 # _focus_thinking_active set and notification queued,
                                 # but skips cleanup forever, leaving the bubble lit until some later turn happens to clear it.
                                 await self._push_focus_thinking(True)
+                            if is_sticker_msg and _sticker_turn_invalidated():
+                                logger.debug(
+                                    "[%s] Session ended or sticker queue reset before stream_text; discarding %d item(s)",
+                                    self.lanlan_name,
+                                    len(combined_items),
+                                )
+                                return
                             if is_sticker_msg and (
                                 self.current_speech_id != new_user_sid
-                                or not isinstance(self.session, OmniOfflineClient)
                                 or self._is_speaking_for_sticker(
                                     in_own_setup=True,
                                     own_reply_turn=reply_turn,
                                 )
                             ):
                                 if combined_items:
-                                    self._requeue_deferred_stickers_front(combined_items, message)
+                                    self._requeue_deferred_stickers_front(
+                                        combined_items,
+                                        message,
+                                        expected_epoch=sticker_epoch,
+                                        expected_session=sticker_session,
+                                    )
                                 logger.debug(
                                     "[%s] Sticker turn superseded before stream_text; re-queued %d item(s)",
                                     self.lanlan_name,

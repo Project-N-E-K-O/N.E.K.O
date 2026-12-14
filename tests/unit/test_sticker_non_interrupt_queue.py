@@ -51,6 +51,7 @@ def _make_manager(tmp_path: Path, *, session, use_tts: bool = True):
     mgr._pending_sticker_items = []
     mgr._pending_sticker_meta = None
     mgr._pending_sticker_flush_scheduled = False
+    mgr._pending_sticker_epoch = 0
     mgr._turn_wrap_up_owed = False
     mgr._voice_turn_wrap_up_hold = None
 
@@ -480,3 +481,46 @@ async def test_request_end_session_clears_queued_stickers_only_after_ownership_c
     end_task = mgr.request_end_session()
     await end_task
     assert mgr._pending_sticker_items == []
+
+
+@pytest.mark.asyncio
+async def test_in_flight_stickers_are_discarded_when_session_ends_during_resolution_no_spin(tmp_path):
+    offline = OmniOfflineClient.__new__(OmniOfflineClient)
+    offline._is_responding = False
+    mgr = _make_manager(tmp_path, session=offline, use_tts=False)
+    captured: list[dict] = []
+    _wire_minimal_stream_text_stubs(mgr, captured)
+
+    orig_resolve = mgr._resolve_sticker_items_text
+
+    async def _teardown_during_resolve(items):
+        res = await orig_resolve(items)
+        # Simulate user ending/pausing the session while resolution was awaiting.
+        mgr._clear_pending_stickers()
+        mgr.is_active = False
+        mgr.session = None
+        return res
+
+    mgr._resolve_sticker_items_text = _teardown_during_resolve
+
+    await mgr._process_stream_input(
+        {
+            "action": "stream_data",
+            "input_type": "text",
+            "input_kind": "sticker",
+            "sticker_items": [{"id": "builtin-cat-happy"}],
+            "request_id": "req-teardown",
+        }
+    )
+
+    # Stickers must be discarded cleanly, NOT requeued, and NO flush loop scheduled.
+    assert captured == []
+    assert mgr._pending_sticker_items == []
+    assert mgr._pending_sticker_flush_scheduled is False
+    assert len(mgr._bg_tasks) == 0
+
+    # Even if items existed while inactive, _flush_deferred_stickers must NOT reschedule itself.
+    mgr._pending_sticker_items = [{"id": "builtin-cat-sad"}]
+    await mgr._flush_deferred_stickers()
+    assert mgr._pending_sticker_flush_scheduled is False
+    assert len(mgr._bg_tasks) == 0

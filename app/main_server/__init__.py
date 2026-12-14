@@ -673,6 +673,23 @@ from app.model_workshop_static import ModelWorkshopRequestGate
 app.add_middleware(ModelWorkshopRequestGate, config_getter=lambda: _config_manager)
 
 
+def _sticker_multipart_preflight(scope):
+    rejected = _avatar_tool_multipart_preflight(scope)
+    if rejected is not None:
+        return rejected
+    content_types = [
+        value.strip().lower()
+        for key, value in (scope.get("headers") or ())
+        if key.lower() == b"content-type"
+    ]
+    if len(content_types) != 1 or not content_types[0].startswith(b"multipart/form-data"):
+        return JSONResponse(
+            status_code=415,
+            content={"detail": "Unsupported Media Type: expected multipart/form-data"},
+        )
+    return None
+
+
 def _emote_template_multipart_preflight(scope):
     if scope.get("path", "").rstrip("/") == "/api/emote-maker/export/file":
         from main_routers.emote_template_router import _reject_unscoped_export
@@ -724,7 +741,7 @@ app.add_middleware(
     multipart_path_prefix="/api/stickers",
     multipart_methods=("POST",),
     max_multipart_body_bytes=USER_STICKER_MAX_MULTIPART_BODY_BYTES,
-    multipart_preflight=_avatar_tool_multipart_preflight,
+    multipart_preflight=_sticker_multipart_preflight,
 )
 # Registered after the body guard so it is the outermost ASGI middleware and
 # rejects DNS-rebinding Host values before any HTTP or WebSocket route runs.

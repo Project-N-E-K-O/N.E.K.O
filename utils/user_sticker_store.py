@@ -69,6 +69,7 @@ USER_STICKER_LIMITS: dict[str, int] = {
     "maxTotalBytes": 128 * 1024 * 1024,
     "maxStaticEdgePx": 512,
     "maxAnimatedFrames": 240,
+    "maxAnimatedTotalPixels": 64_000_000,
 }
 
 # Aggregate multipart cap for POST /api/stickers (4 MiB image + bounded form metadata headroom).
@@ -163,6 +164,21 @@ class PreparedStickerImage:
     animated: bool
 
 
+def _safe_nonneg_int(value: Any, fallback: int = 0, *, positive: bool = False) -> int:
+    """Safely parse a non-negative (or positive) integer from untrusted manifest fields."""
+    if isinstance(value, bool) or value is None:
+        return fallback
+    try:
+        parsed = int(value)
+    except (TypeError, ValueError):
+        return fallback
+    if positive and parsed <= 0:
+        return fallback
+    if parsed < 0:
+        return fallback
+    return parsed
+
+
 def is_builtin_sticker_id(sticker_id: object) -> bool:
     return isinstance(sticker_id, str) and sticker_id in BUILTIN_STICKER_BY_ID
 
@@ -234,16 +250,18 @@ def prepare_sticker_upload(image_bytes: bytes) -> PreparedStickerImage:
             if animated:
                 max_frames = USER_STICKER_LIMITS["maxAnimatedFrames"]
                 max_pixels = USER_STICKER_LIMITS["maxImagePixels"]
+                max_total_pixels = USER_STICKER_LIMITS["maxAnimatedTotalPixels"]
                 if n_frames > max_frames:
                     raise UserStickerStoreError(
                         "animation_too_many_frames",
                         f"Animated sticker exceeds the {max_frames}-frame limit",
                         field="file",
                     )
-                # Verify every frame's dimensions and decode cleanly before accepting
-                # the original animated bytes intact.
+                # Verify every frame's dimensions, cumulative decode budget, and
+                # decode cleanly before accepting the original animated bytes intact.
                 max_w, max_h = width, height
                 frame_count = 0
+                total_pixels = 0
                 for frame in ImageSequence.Iterator(img):
                     frame_count += 1
                     if frame_count > max_frames:
@@ -259,7 +277,8 @@ def prepare_sticker_upload(image_bytes: bytes) -> PreparedStickerImage:
                             "Sticker frame dimensions are invalid",
                             field="file",
                         )
-                    if fw * fh > max_pixels:
+                    frame_pixels = fw * fh
+                    if frame_pixels > max_pixels:
                         raise UserStickerStoreError(
                             "image_too_large_pixels",
                             "Sticker frame resolution exceeds the safety limit",
@@ -270,12 +289,21 @@ def prepare_sticker_upload(image_bytes: bytes) -> PreparedStickerImage:
                         if isinstance(extents, tuple) and len(extents) == 4:
                             tw = max(0, int(extents[2]) - int(extents[0]))
                             th = max(0, int(extents[3]) - int(extents[1]))
-                            if tw * th > max_pixels or max(fw, int(extents[2])) * max(fh, int(extents[3])) > max_pixels:
+                            tile_canvas = max(fw, int(extents[2])) * max(fh, int(extents[3]))
+                            if tw * th > max_pixels or tile_canvas > max_pixels:
                                 raise UserStickerStoreError(
                                     "image_too_large_pixels",
                                     "Sticker frame resolution exceeds the safety limit",
                                     field="file",
                                 )
+                            frame_pixels = max(frame_pixels, tw * th, tile_canvas)
+                    total_pixels += frame_pixels
+                    if total_pixels > max_total_pixels:
+                        raise UserStickerStoreError(
+                            "animation_too_many_pixels",
+                            "Animated sticker total pixel budget exceeded",
+                            field="file",
+                        )
                     frame.load()
                     if fw > max_w:
                         max_w = fw
@@ -459,19 +487,23 @@ class UserStickerStore:
                 file_path = self._files_dir / f"{sid}.{ext}"
                 if not file_path.is_file():
                     continue
+                try:
+                    actual_size = file_path.stat().st_size
+                except OSError:
+                    continue
                 items[sid] = {
                     "id": sid,
                     "ext": ext,
                     "mime": _EXT_TO_MIME[ext],
                     "label": normalize_sticker_label(rec.get("label")),
                     "description": normalize_sticker_description(rec.get("description")),
-                    "width": int(rec.get("width") or 0),
-                    "height": int(rec.get("height") or 0),
+                    "width": _safe_nonneg_int(rec.get("width"), 0),
+                    "height": _safe_nonneg_int(rec.get("height"), 0),
                     "animated": bool(rec.get("animated", False)),
-                    "sizeBytes": int(rec.get("sizeBytes") or file_path.stat().st_size),
+                    "sizeBytes": _safe_nonneg_int(rec.get("sizeBytes"), actual_size, positive=True),
                     "visionStatus": str(rec.get("visionStatus") or "manual"),
-                    "createdAt": int(rec.get("createdAt") or 0),
-                    "updatedAt": int(rec.get("updatedAt") or 0),
+                    "createdAt": _safe_nonneg_int(rec.get("createdAt"), 0),
+                    "updatedAt": _safe_nonneg_int(rec.get("updatedAt"), 0),
                 }
 
         raw_order = raw.get("order")
@@ -508,6 +540,52 @@ class UserStickerStore:
     def _write_manifest_locked(self, manifest: dict[str, Any]) -> None:
         self._ensure_dirs()
         atomic_write_json(self._manifest_path, manifest)
+
+    def _sweep_orphan_files_locked(self, active_items: Mapping[str, Mapping[str, Any]]) -> int:
+        """Retry deleting orphaned sticker/temp files and return remaining bytes on disk.
+
+        Covers files left behind when a previous ``delete_sticker`` or rollback
+        ``unlink()`` failed transiently (e.g. a temporary Windows file handle)
+        so those bytes continue counting against ``maxTotalBytes`` until removed.
+        """
+        if not self._files_dir.is_dir():
+            return 0
+        active_names = {
+            f"{sid}.{str(rec.get('ext') or '').lower()}"
+            for sid, rec in active_items.items()
+            if is_custom_sticker_id(sid) and isinstance(rec, Mapping)
+        }
+        remaining_orphan_bytes = 0
+        try:
+            entries = list(self._files_dir.iterdir())
+        except OSError:
+            return 0
+        for entry in entries:
+            name = entry.name
+            if name in active_names:
+                continue
+            if not (name.startswith("sticker-") or name.startswith(".sticker-")):
+                continue
+            try:
+                if not entry.is_file():
+                    continue
+                entry.unlink()
+            except OSError as exc:
+                logger.debug(
+                    "Orphan sticker file %s still locked (%s); keeping in quota accounting",
+                    name,
+                    type(exc).__name__,
+                )
+                try:
+                    remaining_orphan_bytes += entry.stat().st_size
+                except OSError as stat_exc:
+                    # File may have disappeared concurrently after unlink failed.
+                    logger.debug(
+                        "Failed to stat orphan sticker file %s: %s",
+                        name,
+                        type(stat_exc).__name__,
+                    )
+        return remaining_orphan_bytes
 
     def _project_custom_item(self, rec: Mapping[str, Any]) -> dict[str, Any]:
         sid = str(rec["id"])
@@ -595,7 +673,8 @@ class UserStickerStore:
                     status_code=409,
                 )
             total_bytes = sum(int(item.get("sizeBytes") or 0) for item in custom_items.values())
-            if total_bytes + len(prepared.data) > USER_STICKER_LIMITS["maxTotalBytes"]:
+            orphan_bytes = self._sweep_orphan_files_locked(custom_items)
+            if total_bytes + orphan_bytes + len(prepared.data) > USER_STICKER_LIMITS["maxTotalBytes"]:
                 raise UserStickerStoreError(
                     "sticker_quota_exceeded",
                     "Total sticker storage quota exceeded",
@@ -717,7 +796,8 @@ class UserStickerStore:
                 if file_path.exists():
                     file_path.unlink()
             except OSError:
-                logger.warning("Could not unlink deleted sticker file for %s", sticker_id)
+                logger.warning("Could not unlink deleted sticker file for %s; will retry on subsequent sweeps", sticker_id)
+            self._sweep_orphan_files_locked(manifest["items"])
             return sticker_id
 
     def update_preferences(
