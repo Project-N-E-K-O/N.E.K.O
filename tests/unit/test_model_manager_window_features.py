@@ -166,6 +166,26 @@ assert.equal(
     '/user_mmd/Pack/Miku.pmx',
     'non-Workshop filename fallback must match whole filename segments, not foo_Miku.pmx'
 );
+const localRawPercentOptions = [
+    makeOpt('mmd', '/user_mmd/Pack/a%20b.pmx', '/user_mmd/Pack/a%20b.pmx', 'a%20b.pmx'),
+    makeOpt('mmd', '/user_mmd/Pack/Avatar#1.pmx', '/user_mmd/Pack/Avatar#1.pmx', 'Avatar#1.pmx'),
+    makeOpt('mmd', '/user_mmd/Other/a b.pmx', '/user_mmd/Other/a b.pmx', 'a b.pmx'),
+];
+assert.equal(
+    ModelPathHelper.findMmdOption(localRawPercentOptions, '/user_mmd/Pack/a b.pmx')?.value,
+    '/user_mmd/Other/a b.pmx',
+    'moved local raw space path must not alias literal %20 option before filename fallback'
+);
+assert.equal(
+    ModelPathHelper.findMmdOption(localRawPercentOptions, '/user_mmd/Pack/Avatar%231.pmx')?.value,
+    '/user_mmd/Pack/Avatar#1.pmx',
+    'legacy encoded local MMD URL must still match its raw catalog option'
+);
+assert.equal(
+    ModelPathHelper.findMmdOption(localRawPercentOptions, '/user_mmd/Pack/a%2520b.pmx')?.value,
+    '/user_mmd/Pack/a%20b.pmx',
+    'encoded literal %20 local MMD URL must match the literal %20 raw option'
+);
 
 // 2. VRM matching: encoded legacy Workshop URL fallback, literal %20 precedence, and no cross-item hijacking.
 const vrmOptions = [

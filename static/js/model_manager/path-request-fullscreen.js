@@ -57,6 +57,28 @@ const ModelPathHelper = {
         return nonWorkshop || candidates.find(matchesFilename) || null;
     },
 
+    /** Encode raw local/static MMD catalog paths per segment without decoding literal %xx sequences. */
+    encodeRawMmdPath(modelUrl) {
+        if (typeof modelUrl !== 'string') return '';
+        const normalized = modelUrl.trim().replace(/\\/g, '/');
+        if (!['/user_mmd/', '/static/mmd/', '/workshop/'].some(prefix => normalized.startsWith(prefix))) {
+            return normalized;
+        }
+        return normalized.split('/').map(segment => encodeURIComponent(segment)).join('/');
+    },
+
+    /** Compute the canonical request-URL identity for an MMD catalog option. */
+    canonicalMmdOptionUrl(optionPath) {
+        if (typeof optionPath !== 'string') return '';
+        const normalized = optionPath.trim().replace(/\\/g, '/');
+        // Local/static MMD catalog rows store raw disk paths where %xx is literal,
+        // while /workshop/ catalog rows already escape literal %xx as %25xx.
+        if (normalized.startsWith('/workshop/')) {
+            return this.canonicalMmdUrl(normalized);
+        }
+        return this.encodeRawMmdPath(normalized);
+    },
+
     /** Match persisted MMD paths by exact value, canonical request URL, or non-Workshop filename segment. */
     findMmdOption(options, rawPath) {
         const target = String(rawPath || '').trim().replace(/\\/g, '/');
@@ -72,7 +94,7 @@ const ModelPathHelper = {
         const targetCanonical = this.canonicalMmdUrl(target);
         if (targetCanonical) {
             const canonical = candidates.find(option =>
-                this.canonicalMmdUrl(option.getAttribute('data-path') || option.value) === targetCanonical);
+                this.canonicalMmdOptionUrl(option.getAttribute('data-path') || option.value) === targetCanonical);
             if (canonical) return canonical;
         }
         if (target.startsWith('/workshop/')) return null;

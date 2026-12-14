@@ -782,3 +782,124 @@ def test_looping_canonical_file_does_not_hide_a_case_variant(vrm_api, tmp_path, 
     assert vrm_router._get_model_path("Avatar")[0] == (directory / "Avatar.VRM").resolve()
     response = client.post(f"{API}/emotion_mapping/Avatar", json={"happy": ["smile"]})
     assert response.status_code == 200
+
+
+def test_workshop_listing_skips_unreadable_subdir_without_hiding_later_items(vrm_api, tmp_path, monkeypatch):
+    """A PermissionError while enumerating one nested Workshop directory must not hide later items."""
+    client, _ = vrm_api
+    workshop_root = tmp_path / "workshop"
+    locked_dir = workshop_root / "123" / "a" / "b"
+    locked_dir.mkdir(parents=True)
+    good_dir = workshop_root / "456"
+    good_dir.mkdir(parents=True)
+    (good_dir / "Good.vrm").write_bytes(b"glTF")
+
+    real_iter = vrm_router._iter_vrm_model_files
+
+    def flaky_iter(vrm_dir):
+        if vrm_dir.resolve() == locked_dir.resolve():
+            raise PermissionError("simulated unreadable directory")
+        return real_iter(vrm_dir)
+
+    monkeypatch.setattr(vrm_router, "_iter_vrm_model_files", flaky_iter)
+    monkeypatch.setattr(vrm_router, "get_subscribed_workshop_items", AsyncMock(return_value={
+        "success": True,
+        "items": [
+            {"installedFolder": str(workshop_root / "123"), "publishedFileId": "123"},
+            {"installedFolder": str(good_dir), "publishedFileId": "456"},
+        ],
+    }))
+
+    response = client.get(f"{API}/models")
+    assert response.status_code == 200
+    names = [model["name"] for model in response.json()["models"]]
+    assert "Good" in names
+
+
+def test_workshop_item_internal_symlink_matches_listing_and_emotion_lookup(vrm_api, tmp_path, monkeypatch):
+    """Item-internal symlinks stay valid in both /models and /emotion_mapping, while cross-item links stay rejected."""
+    client, _ = vrm_api
+    workshop_root = tmp_path / "workshop"
+    item_123 = workshop_root / "123"
+    (item_123 / "real").mkdir(parents=True)
+    (item_123 / "a" / "b").mkdir(parents=True)
+    actual = item_123 / "real" / "Actual.vrm"
+    actual.write_bytes(b"glTF")
+    item_456 = workshop_root / "456"
+    item_456.mkdir(parents=True)
+    other = item_456 / "Other.vrm"
+    other.write_bytes(b"glTF")
+    try:
+        (item_123 / "a" / "b" / "Alias.vrm").symlink_to(actual)
+        (item_123 / "a" / "b" / "CrossItem.vrm").symlink_to(other)
+    except OSError as exc:
+        pytest.skip(f"symlinks unavailable: {exc}")
+
+    monkeypatch.setattr(vrm_router, "_resolve_workshop_search_dir", lambda: str(workshop_root))
+    monkeypatch.setattr(vrm_router, "get_subscribed_workshop_items", AsyncMock(return_value={
+        "success": True,
+        "items": [{"installedFolder": str(item_123), "publishedFileId": "123"}],
+    }))
+
+    listed_names = [model["name"] for model in client.get(f"{API}/models").json()["models"]]
+    assert "Alias" in listed_names
+    assert "CrossItem" not in listed_names
+    assert client.post(f"{API}/emotion_mapping/Alias", json={"happy": ["smile"]}).status_code == 200
+    assert client.post(f"{API}/emotion_mapping/CrossItem", json={"happy": ["smile"]}).status_code == 404
+
+
+@pytest.mark.asyncio
+async def test_unreadable_workshop_folder_preserves_shared_vrm_configs(vrm_api, tmp_path, monkeypatch):
+    """Permission errors while checking Workshop folders must keep shared VRM configs intact."""
+    client, config = vrm_api
+    local_vrm = config.vrm_dir / "Shared.vrm"
+    local_vrm.write_bytes(b"glTF")
+    cfg_dir = config.project_root / "static" / "vrm" / "configs"
+    cfg_dir.mkdir(parents=True, exist_ok=True)
+    emotion_cfg = cfg_dir / "Shared_emotion.json"
+    physics_cfg = cfg_dir / "Shared_physics.json"
+    emotion_cfg.write_text('{"happy": ["smile"]}', encoding="utf-8")
+    physics_cfg.write_text('{"stiffness": 1}', encoding="utf-8")
+
+    workshop_item = tmp_path / "workshop" / "123"
+    workshop_item.mkdir(parents=True)
+    monkeypatch.setattr(vrm_router, "get_subscribed_workshop_items", AsyncMock(return_value={
+        "success": True,
+        "items": [{"installedFolder": str(workshop_item), "publishedFileId": "123"}],
+    }))
+
+    real_resolve = vrm_router._resolve_existing_dir
+
+    def denied_resolve(path, *, strict=False):
+        if path == workshop_item:
+            if strict:
+                raise PermissionError("simulated workshop access revoked")
+            return None
+        return real_resolve(path, strict=strict)
+
+    monkeypatch.setattr(vrm_router, "_resolve_existing_dir", denied_resolve)
+
+    deleted = client.delete(f"{API}/model/Shared")
+    assert deleted.status_code == 200
+    assert not local_vrm.exists()
+    assert emotion_cfg.is_file()
+    assert physics_cfg.is_file()
+
+    # Managed delete must also fail auxiliary cleanup without removing shared configs.
+    from services.model_workshop import runtime
+
+    recorded_result = []
+
+    class _FakeSnapshot:
+        def mutation_record_for(self, target, *, missing=False):
+            return {"target": str(target)}
+
+    def fake_remove(_config_mgr, _captured, auxiliary):
+        recorded_result.append(auxiliary())
+
+    monkeypatch.setattr(runtime, "snapshot_for_mutation", lambda _cfg: _FakeSnapshot())
+    monkeypatch.setattr(runtime, "remove_managed_model", fake_remove)
+    assert await vrm_router._delete_managed_vrm(config, local_vrm, missing=True) is True
+    assert recorded_result == [False]
+    assert emotion_cfg.is_file()
+    assert physics_cfg.is_file()

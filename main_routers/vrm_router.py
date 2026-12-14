@@ -383,7 +383,12 @@ async def get_vrm_models():
                     if item_root is None:
                         continue
                     for directory in _iter_workshop_item_dirs(item_root):
-                        for vrm_file in _iter_vrm_model_files(directory):
+                        try:
+                            vrm_files = list(_iter_vrm_model_files(directory))
+                        except OSError:
+                            unchecked += 1
+                            continue
+                        for vrm_file in vrm_files:
                             file_ok = _file_check(vrm_file)
                             if not file_ok:
                                 if file_ok is None:
@@ -804,9 +809,11 @@ def _get_model_path(model_name: str) -> tuple[Path | None, str]:
             return model_path, url_prefix
 
     # /models lists Workshop VRMs too, so the emotion manager can pick them (#3379).
+    workshop_roots = _workshop_roots()
     for item_dir in _iter_workshop_vrm_dirs():
+        allowed_root = _workshop_item_root_for_dir(item_dir, workshop_roots) or item_dir
         try:
-            model_path = _find_vrm_model_file(item_dir, model_name)
+            model_path = _find_vrm_model_file(item_dir, model_name, allowed_root=allowed_root)
         except (OSError, RuntimeError, ValueError):
             # An unreadable, looping or escaping entry must not hide models in later items.
             continue
@@ -853,22 +860,52 @@ def _workshop_roots() -> list[Path]:
     return roots
 
 
-def _resolve_existing_dir(path: Path) -> Path | None:
-    """Resolve a path to an existing directory, returning None on symlink loops or errors."""
+def _resolve_existing_dir(path: Path, *, strict: bool = False) -> Path | None:
+    """Resolve a path to an existing directory.
+
+    With ``strict=False`` (default), returns ``None`` on symlink loops or OSError.
+    With ``strict=True``, returns ``None`` only when ``path`` is confirmed absent
+    or not a directory; unreadable/looping directories propagate so cleanup keeps
+    potentially shared configs.
+    """
     try:
         resolved = path.resolve()
         if resolved.is_dir():
             return resolved
+        return None
+    except (FileNotFoundError, NotADirectoryError):
+        return None
     except (OSError, RuntimeError):
-        pass
+        if strict:
+            raise
+        return None
+
+
+def _workshop_item_root_for_dir(directory: Path, roots: list[Path]) -> Path | None:
+    """Return the resolved numeric Workshop item root enclosing ``directory``, if any."""
+    try:
+        resolved_dir = directory.resolve()
+    except (OSError, RuntimeError):
+        return None
+    for root in roots:
+        try:
+            rel = resolved_dir.relative_to(root)
+        except ValueError:
+            continue
+        if rel.parts and rel.parts[0].isascii() and rel.parts[0].isdigit():
+            item_root = _resolved_child_dir(root / rel.parts[0], root)
+            if item_root is not None and resolved_dir.is_relative_to(item_root):
+                return item_root
     return None
 
 
-def _iter_workshop_item_dirs(item_root: Path):
+def _iter_workshop_item_dirs(item_root: Path, *, strict: bool = False):
     """Yield a resolved Workshop item folder and its real nested subdirectories.
 
     Symlinked subdirectories and targets resolving outside ``item_root`` are skipped
     so recursive listing, emotion lookup, and cleanup stay bounded to the item folder.
+    With ``strict=True``, directory read/permission errors propagate instead of being
+    skipped so shared-config cleanup does not produce false negatives.
     """
     visited: set[Path] = {item_root}
     pending = [item_root]
@@ -878,14 +915,18 @@ def _iter_workshop_item_dirs(item_root: Path):
         try:
             children = sorted(current.iterdir())
         except OSError:
+            if strict:
+                raise
             continue
         for child in children:
             try:
                 if child.is_symlink():
                     continue
             except OSError:
+                if strict:
+                    raise
                 continue
-            resolved_child = _resolved_child_dir(child, item_root)
+            resolved_child = _resolved_child_dir(child, item_root, strict=strict)
             if resolved_child is not None and resolved_child not in visited:
                 visited.add(resolved_child)
                 pending.append(resolved_child)
@@ -912,24 +953,35 @@ def _iter_workshop_vrm_dirs():
             yield from _iter_workshop_item_dirs(item_dir)
 
 
-def _resolved_child_dir(path: Path, parent: Path) -> Path | None:
+def _resolved_child_dir(path: Path, parent: Path, *, strict: bool = False) -> Path | None:
     """Resolved directory path, or None if it is not a directory under ``parent``."""
     try:
         resolved = path.resolve()
         if resolved != parent and resolved.is_relative_to(parent) and resolved.is_dir():
             return resolved
+        return None
+    except (FileNotFoundError, NotADirectoryError):
+        return None
     except (OSError, RuntimeError):  # Python 3.11 raises RuntimeError on symlink loops
-        pass
-    return None
+        if strict:
+            raise
+        return None
 
 
-def _find_vrm_model_file(vrm_dir: Path, model_name: str, *, keep_links: bool = False) -> Path | None:
+def _find_vrm_model_file(
+    vrm_dir: Path,
+    model_name: str,
+    *,
+    keep_links: bool = False,
+    allowed_root: Path | None = None,
+) -> Path | None:
     """Resolved model file, or with ``keep_links`` the matching link itself.
 
     Deletion passes ``keep_links``: ``Path.unlink`` on the link does not follow
     it, so deleting never removes the file it points to (which may be another
     listed model, or one reached through an unsearchable ``locked/..``).
     """
+    boundary = (allowed_root or vrm_dir).resolve()
     canonical_path = vrm_dir / f"{model_name}.vrm"
     def candidates():
         yield canonical_path
@@ -941,7 +993,7 @@ def _find_vrm_model_file(vrm_dir: Path, model_name: str, *, keep_links: bool = F
         except (OSError, RuntimeError):
             # A looping link (RuntimeError on 3.11) must not hide a valid case variant.
             continue
-        if not resolved.is_relative_to(vrm_dir.resolve()):
+        if not resolved.is_relative_to(boundary):
             logger.warning(f"路径穿越尝试被阻止: {model_name!r}")
             raise ValueError("路径越界")
         # Type cannot be checked: try the next candidate instead of failing the lookup.
@@ -1013,9 +1065,9 @@ async def _cleanup_vrm_model_configs(model_name: str):
             installed_folder = item.get('installedFolder')
             if not installed_folder or not item.get('publishedFileId'):
                 continue
-            folder = _resolve_existing_dir(Path(installed_folder))
+            folder = _resolve_existing_dir(Path(installed_folder), strict=True)
             if folder is not None:
-                directories.extend(_iter_workshop_item_dirs(folder))
+                directories.extend(_iter_workshop_item_dirs(folder, strict=True))
 
         targets = []
         if has_emotion:
@@ -1073,11 +1125,15 @@ async def _delete_managed_vrm(config_mgr, target, *, missing=False):
             logger.warning("Steam ownership unknown; preserving shared VRM mappings")
             return True  # Best-effort config cleanup, as in the original route.
         directories = [config_mgr.project_root / 'static' / 'vrm', config_mgr.vrm_dir]
-        for item in workshop.get('items', []):
-            if item.get('installedFolder') and item.get('publishedFileId'):
-                folder = _resolve_existing_dir(Path(item['installedFolder']))
-                if folder is not None:
-                    directories.extend(_iter_workshop_item_dirs(folder))
+        try:
+            for item in workshop.get('items', []):
+                if item.get('installedFolder') and item.get('publishedFileId'):
+                    folder = _resolve_existing_dir(Path(item['installedFolder']), strict=True)
+                    if folder is not None:
+                        directories.extend(_iter_workshop_item_dirs(folder, strict=True))
+        except (OSError, RuntimeError):
+            logger.warning("Workshop directory unreadable during VRM delete; preserving shared mappings")
+            return False
         complete = True
         for config_path, suffix in current:
             try:

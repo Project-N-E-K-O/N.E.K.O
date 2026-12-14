@@ -138,3 +138,56 @@ async def test_workshop_mmd_emotion_mapping_accepts_encoded_urls_and_rejects_tra
         resp = await mmd_router.update_emotion_mapping(req)
         assert resp.status_code == 400, bad_url
         assert not (user_mmd / "emotion_config" / "Outside.json").exists()
+
+
+@pytest.mark.asyncio
+async def test_workshop_mmd_mapping_prefers_canonical_encoded_identity_over_literal_sibling(tmp_path, monkeypatch):
+    """Removing dir%20v1/Plain.pmx must return 404 even when dir%2520v1/Plain.pmx exists."""
+    project_root = tmp_path / "project"
+    (project_root / "static" / "mmd").mkdir(parents=True)
+    user_mmd = tmp_path / "user_mmd"
+    user_mmd.mkdir()
+    item = tmp_path / "workshop" / "200"
+    first = item / "dir%20v1" / "Plain.pmx"
+    sibling = item / "dir%2520v1" / "Plain.pmx"
+    first.parent.mkdir(parents=True)
+    sibling.parent.mkdir(parents=True)
+    first.write_bytes(b"first")
+    sibling.write_bytes(b"sibling")
+
+    config = SimpleNamespace(
+        project_root=project_root,
+        mmd_dir=user_mmd,
+        mmd_animation_dir=user_mmd / "animation",
+        app_docs_dir=tmp_path / "docs",
+    )
+    monkeypatch.setattr(mmd_router, "get_config_manager", lambda: config)
+    monkeypatch.setattr(mmd_router, "get_subscribed_workshop_items", AsyncMock(return_value={
+        "success": True, "items": [{"installedFolder": str(item), "publishedFileId": "200"}],
+    }))
+
+    listed = json.loads((await mmd_router.get_mmd_models()).body)["models"]
+    urls_by_rel = {model["rel_path"]: model["url"] for model in listed}
+    assert urls_by_rel["dir%20v1/Plain.pmx"] == "/workshop/200/dir%2520v1/Plain.pmx"
+    assert urls_by_rel["dir%2520v1/Plain.pmx"] == "/workshop/200/dir%252520v1/Plain.pmx"
+
+    first.unlink()
+
+    req = AsyncMock()
+    req.json.return_value = {
+        "model": "Plain",
+        "model_url": urls_by_rel["dir%20v1/Plain.pmx"],
+        "mapping": {"happy": ["笑い"]},
+    }
+    resp = await mmd_router.update_emotion_mapping(req)
+    assert resp.status_code == 404
+    assert not (user_mmd / "emotion_config" / "Plain.json").exists()
+
+    req_sibling = AsyncMock()
+    req_sibling.json.return_value = {
+        "model": "Plain",
+        "model_url": urls_by_rel["dir%2520v1/Plain.pmx"],
+        "mapping": {"happy": ["笑い"]},
+    }
+    resp_sibling = await mmd_router.update_emotion_mapping(req_sibling)
+    assert resp_sibling.status_code == 200
