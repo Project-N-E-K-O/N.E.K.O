@@ -1684,13 +1684,16 @@ async def _attach_split_process_summary_alert(payload: dict) -> dict:
     return payload
 
 
-@app.post("/internal/memory/notify_config_changed")
+@app.post("/internal/memory/notify_config_changed", dependencies=[Depends(_refuse_browsers)])
 async def notify_memory_config_changed():
     """Reconcile summary alerts and reset stale backup backoff after API/subscription saves."""
+    from utils.config_manager import read_cache
     from utils.memory_summary_alerts import areconcile_memory_config_signature
 
+    read_cache.invalidate()
     new_sig, changed, instance_id, clear_epoch, config_gen = await areconcile_memory_config_signature(
         getattr(runtime, "_config_manager", None),
+        clear_if_unknown=True,
     )
     if new_sig:
         review.cancel_pending_backup_trims(

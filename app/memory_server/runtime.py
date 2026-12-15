@@ -593,6 +593,9 @@ async def reload_memory_components(
                 routes._replace_locale_identity(name)
         old_time_manager = time_manager
         try:
+            from utils.config_manager import read_cache
+
+            read_cache.invalidate()
             locale_state.invalidate_prompt_locale_caches()
             # Create all replacement instances first.
             new_recent = CompressedRecentHistoryManager()
@@ -723,7 +726,7 @@ async def reload_memory_components(
                     from utils.memory_summary_alerts import areconcile_memory_config_signature
 
                     new_sig, changed, _instance_id, _clear_epoch, config_gen = (
-                        await areconcile_memory_config_signature(cfg_mgr)
+                        await areconcile_memory_config_signature(cfg_mgr, clear_if_unknown=True)
                     )
                     if new_sig:
                         review.cancel_pending_backup_trims(

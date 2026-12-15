@@ -425,7 +425,8 @@ _PARSE_MISS = object()
 
 def _is_non_retryable_client_error(exc: BaseException) -> bool:
     """True for deterministic 4xx provider errors (excluding 408/429) that must fail fast."""
-    if type(exc).__name__ == "ChatGPTAuthError":
+    cls_name = type(exc).__name__
+    if cls_name == "ChatGPTAuthError":
         auth_code = str(getattr(exc, "code", "") or "").strip().lower()
         if auth_code in TRANSIENT_CHATGPT_AUTH_CODES:
             return False
@@ -433,9 +434,14 @@ def _is_non_retryable_client_error(exc: BaseException) -> bool:
     if status is None:
         response = getattr(exc, 'response', None)
         status = getattr(response, 'status_code', None) if response is not None else None
+    if cls_name == "ChatGPTResponseError":
+        if status == 429:
+            return True
+        if status is None and "blocked the response" in str(exc).lower():
+            return True
     if isinstance(status, int) and not isinstance(status, bool):
         return 400 <= status < 500 and status not in (408, 429)
-    return type(exc).__name__ == "ChatGPTAuthError"
+    return cls_name == "ChatGPTAuthError"
 
 
 def _parse_llm_json_response(response_content: str):

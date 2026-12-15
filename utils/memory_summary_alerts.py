@@ -278,6 +278,35 @@ _EXPLICIT_QUOTA_EXHAUSTED_FRAGMENTS = (
     "配额不足",
 )
 
+_EXPLICIT_API_KEY_4XX_FRAGMENTS = (
+    "invalid_api_key",
+    "invalid api key",
+    "incorrect api key",
+    "incorect api key",
+    "api_key_invalid",
+    "api key not valid",
+)
+
+_EXPLICIT_MODEL_4XX_FRAGMENTS = (
+    "model_not_found",
+    "model not found",
+    "no such model",
+    "unknown model",
+    "invalid model",
+    "invalid_model",
+    "endpoint not found",
+    "deployment not found",
+    "deploymentnotfound",
+)
+
+_STRUCTURED_MODEL_OR_ENDPOINT_CODES = frozenset(
+    {
+        "model_not_found",
+        "invalid_model",
+        "deploymentnotfound",
+    }
+)
+
 _AUTH_OR_QUOTA_FRAGMENTS = (
     "insufficient_quota",
     "insufficient quota",
@@ -485,17 +514,17 @@ def classify_summary_config_error(api_config: Optional[dict[str, Any]]) -> Optio
     model = str(api_config.get("model") or "").strip()
     base_url = str(api_config.get("base_url") or "").strip()
     api_key = str(api_config.get("api_key") or "").strip()
-    provider_type = str(api_config.get("provider_type") or "").strip().lower()
     api_type = str(api_config.get("api_type") or "").strip().lower()
     api_protocol = str(api_config.get("api_protocol") or "").strip().lower()
     is_custom = bool(api_config.get("is_custom"))
+    is_chatgpt_oauth = _is_chatgpt_oauth_config(api_config)
 
     if not model:
         return "missing memory model name"
-    if provider_type != "chatgpt" and not base_url:
+    if not is_chatgpt_oauth and not base_url:
         return "missing memory model base_url"
     if (
-        provider_type != "chatgpt"
+        not is_chatgpt_oauth
         and api_type != "free"
         and api_protocol != "free"
         and not is_custom
@@ -559,6 +588,8 @@ def classify_summary_exception(exc: BaseException) -> str:
     # quota" aborts early, while transient rate-limit messages merely suggesting a
     # billing plan upgrade remain retryable.
     if status == 429 or cls_name == "RateLimitError":
+        if cls_name == "ChatGPTResponseError":
+            return REASON_AUTH_OR_QUOTA
         if structured_codes & _STRUCTURED_QUOTA_OR_AUTH_CODES:
             return REASON_AUTH_OR_QUOTA
         if structured_codes & _STRUCTURED_RATE_LIMIT_CODES:
@@ -580,6 +611,14 @@ def classify_summary_exception(exc: BaseException) -> str:
     # remain retryable as rate_limit_or_network.
     if cls_name == "ChatGPTAuthError":
         return REASON_AUTH_OR_QUOTA
+
+    if cls_name == "ChatGPTResponseError" and (
+        "blocked the response" in text
+        or "content_filter" in text
+        or "content_policy" in text
+        or "safety" in text
+    ):
+        return REASON_INVALID_REQUEST
 
     # Pure transport/timeout exception types (without an HTTP error status) must
     # precede broad text substring matching so a timeout/connect message mentioning
@@ -607,29 +646,44 @@ def classify_summary_exception(exc: BaseException) -> str:
             # Optional retry helper unavailable in stripped/test environments; fall back to class/text heuristics.
             logger.debug("chat_retry_error_types lookup failed while classifying summary error", exc_info=True)
 
+    if status == 404 or cls_name in _MODEL_ENDPOINT_CLASS_NAMES:
+        return REASON_MODEL_OR_ENDPOINT
+
+    # For explicit deterministic HTTP 4xx (e.g. 400 / 422), only allow high-confidence
+    # billing/key/model signals to override REASON_INVALID_REQUEST so ordinary content
+    # moderation or bad-parameter 400s ("forbidden content", "invalid token", "does not exist")
+    # never trigger false MEMORY_SUMMARY_CONFIG_ERROR alerts.
+    is_explicit_client_4xx = (
+        (status is not None and 400 <= status < 500 and status not in (401, 402, 403, 404, 408, 429))
+        or (status is None and cls_name in _INVALID_REQUEST_CLASS_NAMES)
+    )
+    if is_explicit_client_4xx:
+        if (
+            bool(structured_codes & _STRUCTURED_QUOTA_OR_AUTH_CODES)
+            or any(fragment in text for fragment in _MISSING_API_KEY_FRAGMENTS)
+            or any(fragment in text for fragment in _EXPLICIT_QUOTA_EXHAUSTED_FRAGMENTS)
+            or any(fragment in text for fragment in _EXPLICIT_API_KEY_4XX_FRAGMENTS)
+        ):
+            return REASON_AUTH_OR_QUOTA
+        if (
+            bool(structured_codes & _STRUCTURED_MODEL_OR_ENDPOINT_CODES)
+            or any(fragment in text for fragment in _MISSING_CONFIG_FRAGMENTS)
+            or any(fragment in text for fragment in _EXPLICIT_MODEL_4XX_FRAGMENTS)
+        ):
+            return REASON_MODEL_OR_ENDPOINT
+        return REASON_INVALID_REQUEST
+
     if any(fragment in text for fragment in _MISSING_API_KEY_FRAGMENTS):
         return REASON_AUTH_OR_QUOTA
 
     if any(fragment in text for fragment in _MISSING_CONFIG_FRAGMENTS):
         return REASON_MODEL_OR_ENDPOINT
 
-    # Check quota/billing/auth fragments for non-429 errors (e.g. HTTP 400 Arrearage).
     if any(fragment in text for fragment in _AUTH_OR_QUOTA_FRAGMENTS):
         return REASON_AUTH_OR_QUOTA
 
-    if status == 404 or cls_name in _MODEL_ENDPOINT_CLASS_NAMES:
-        return REASON_MODEL_OR_ENDPOINT
-
     if any(fragment in text for fragment in _MODEL_OR_ENDPOINT_FRAGMENTS):
         return REASON_MODEL_OR_ENDPOINT
-
-    # Deterministic non-retryable client errors (e.g. HTTP 400 context_length_exceeded
-    # or content moderation, HTTP 422) that are neither auth/quota nor model/endpoint.
-    if (
-        (status is not None and 400 <= status < 500 and status not in (408, 429))
-        or cls_name in _INVALID_REQUEST_CLASS_NAMES
-    ):
-        return REASON_INVALID_REQUEST
 
     if cls_name in _NETWORK_CLASS_NAMES or any(
         fragment in text for fragment in _RATE_LIMIT_OR_NETWORK_FRAGMENTS
@@ -953,7 +1007,11 @@ def _is_observation_stale_locked(
     )
 
 
-def _reconcile_config_locked(config_signature: str) -> tuple[bool, Optional[Callable[[], Any]]]:
+def _reconcile_config_locked(
+    config_signature: str,
+    *,
+    clear_if_unknown: bool = False,
+) -> tuple[bool, Optional[Callable[[], Any]]]:
     """Reset failure state and cooldowns immediately when the memory tier config changes."""
     sig = str(config_signature or "").strip()
     if not sig:
@@ -963,7 +1021,16 @@ def _reconcile_config_locked(config_signature: str) -> tuple[bool, Optional[Call
         _set_config_signature_locked(sig)
         return True, clear_cb
     if not _state.config_signature:
+        has_active_failure = bool(
+            _state.consecutive_failures > 0
+            or _state.active_alert is not None
+            or _state.affected_characters
+            or _state.dead_letter_characters
+        )
         _set_config_signature_locked(sig)
+        if clear_if_unknown and has_active_failure:
+            clear_cb = _clear_failure_state_locked()
+            return True, clear_cb
     return False, None
 
 
@@ -1030,6 +1097,7 @@ async def areconcile_memory_config_signature(
     config_manager: Any,
     *,
     max_attempts: int = 3,
+    clear_if_unknown: bool = False,
 ) -> tuple[str, bool, str, int, int]:
     """Serialize and monotonically reconcile the active memory-tier config signature.
 
@@ -1049,7 +1117,10 @@ async def areconcile_memory_config_signature(
             with _lock:
                 if _is_observation_stale_locked(observed_epoch, observed_gen):
                     continue
-                changed, clear_cb = _reconcile_config_locked(sig)
+                changed, clear_cb = _reconcile_config_locked(
+                    sig,
+                    clear_if_unknown=clear_if_unknown,
+                )
                 instance_id = _state.instance_id
                 clear_epoch = _state.clear_epoch
                 config_gen = _state.config_generation
@@ -1088,6 +1159,10 @@ async def aconfirm_summary_config_unchanged(
         return True
     attempts = max(1, int(max_attempts))
     for _ in range(attempts):
+        if config_manager is not None:
+            from utils.config_manager import read_cache
+
+            read_cache.invalidate()
         live_sig, observed_epoch, observed_gen = (
             await aread_memory_config_signature_with_observation(config_manager)
         )
@@ -1311,12 +1386,16 @@ def reconcile_config_signature(
     *,
     observed_clear_epoch: Optional[int] = None,
     observed_config_generation: Optional[int] = None,
+    clear_if_unknown: bool = False,
 ) -> bool:
     """Reset failure state immediately if the active memory config signature changed."""
     with _lock:
         if _is_observation_stale_locked(observed_clear_epoch, observed_config_generation):
             return False
-        changed, clear_cb = _reconcile_config_locked(config_signature)
+        changed, clear_cb = _reconcile_config_locked(
+            config_signature,
+            clear_if_unknown=clear_if_unknown,
+        )
     if changed:
         _invoke_clear_notice_sink(clear_cb)
     return changed

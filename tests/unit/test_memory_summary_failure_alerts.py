@@ -5179,3 +5179,343 @@ async def test_legacy_dead_letter_trim_after_external_disk_edit_reconciles_and_d
         )
     assert outcome == "committed"
     assert alerts.get_known_config_signature() == sig_b
+
+
+# ---------------------------------------------------------------------------
+# 15. Independent review R6 regressions (IC #7720789968):
+#     P1-1 read_cache.invalidate() under NEKO_CONFIG_READ_CACHE=1 across
+#          notify_memory_config_changed, reload_memory_components, and
+#          aconfirm_summary_config_unchanged;
+#     P1-2 clear_if_unknown=True on explicit config change vs healthy/passive;
+#     P1-3 Depends(_refuse_browsers) on POST /internal/memory/notify_config_changed;
+#     Item 4 HTTP 400 narrow overrides, ChatGPTResponseError, and config precheck
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+async def test_read_cache_invalidation_under_enabled_cache_for_notify_reload_and_trim_confirm(
+    tmp_path, monkeypatch, clean_user_data_dir,
+):
+    from app import memory_server
+    from utils.config_manager import get_config_manager, read_cache
+    from utils.subscriptions.store import SubscriptionStore
+
+    monkeypatch.setenv("NEKO_CONFIG_READ_CACHE", "1")
+    read_cache.invalidate()
+    cm = get_config_manager("N.E.K.O")
+    cm.config_dir.mkdir(parents=True, exist_ok=True)
+    cm.ensure_local_state_directory()
+    core_path = cm.config_dir / "core_config.json"
+    subs_path = cm.local_state_dir / "subscriptions.json"
+    saved = {p: (p.read_bytes() if p.exists() else None) for p in (core_path, subs_path)}
+    try:
+        def _write_raw(path: Path, data: dict) -> None:
+            path.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+
+        base_core = {
+            "coreApi": "qwen",
+            "assistApi": "qwen",
+            "assistApiKeyQwen": "sk-key-v1",
+            "assistApiKeyDoubao": "sk-doubao-sub",
+        }
+        _write_raw(core_path, base_core)
+        subs_path.unlink(missing_ok=True)
+
+        # Prime read_cache with v1 config and record an active fault on v1.
+        cfg_v1 = cm.get_model_api_config("memory")
+        assert cfg_v1["api_key"] == "sk-key-v1"
+        sig_v1 = await alerts.aget_memory_config_signature(cm)
+        assert sig_v1
+
+        alerts._reset_for_tests()
+        alerts.record_summary_failure(
+            "Lan", alerts.REASON_AUTH_OR_QUOTA, config_signature=sig_v1, current_config_signature=sig_v1,
+        )
+
+        # Simulate split-process save: another process rewrites core_config.json within the 2s TTL!
+        _write_raw(core_path, dict(base_core, assistApiKeyQwen="sk-key-v2"))
+        # Confirm cache IS actually stale before notify (proving test is non-vacuous).
+        assert cm.get_model_api_config("memory")["api_key"] == "sk-key-v1"
+
+        with patch.object(memory_server.runtime, "_config_manager", cm), patch.object(
+            memory_server.review, "reset_compress_backup_backoff_for_config_change", AsyncMock(),
+        ):
+            resp = await memory_server.routes.notify_memory_config_changed()
+        assert resp["ok"] is True
+        assert resp["changed"] is True
+        assert resp["clear_epoch"] == 1
+        assert cm.get_model_api_config("memory")["api_key"] == "sk-key-v2"
+        sig_v2 = alerts.get_known_config_signature()
+        assert sig_v2 and sig_v2 != sig_v1
+
+        # Re-prime cache with v2, then simulate another process writing subscriptions.json
+        # within the 2s TTL (writing via a separate staging path so read_cache is NOT invalidated):
+        # aconfirm_summary_config_unchanged MUST invalidate read_cache and detect the subscription change!
+        staged_subs = tmp_path / "external_subs.json"
+        ext_store = SubscriptionStore(staged_subs)
+        ext_store.set_tier("ark_coding_plan", "memory", "doubao-seed-2.1-pro")
+        ext_store.set_enabled("ark_coding_plan", True)
+        subs_path.write_bytes(staged_subs.read_bytes())
+
+        # Cached read still sees stale v2 before aconfirm_summary_config_unchanged runs.
+        assert cm.get_model_api_config("memory")["api_key"] == "sk-key-v2"
+        assert await alerts.aconfirm_summary_config_unchanged(cm, sig_v2) is False
+        sig_v3 = alerts.get_known_config_signature()
+        assert sig_v3 and sig_v3 != sig_v2
+        assert cm.get_model_api_config("memory")["subscription"] == "ark_coding_plan"
+
+        # Re-prime cache with v3, then simulate another process disabling subscription & changing key
+        # within the 2s TTL: reload_memory_components MUST invalidate read_cache and reconcile v4!
+        subs_path.unlink(missing_ok=True)
+        _write_raw(core_path, dict(base_core, assistApiKeyQwen="sk-key-v4"))
+        assert cm.get_model_api_config("memory")["subscription"] == "ark_coding_plan"
+
+        for attr in (
+            "recent_history_manager",
+            "settings_manager",
+            "time_manager",
+            "fact_store",
+            "persona_manager",
+            "reflection_engine",
+            "cursor_store",
+            "outbox",
+            "event_log",
+            "reconciler",
+            "fact_dedup_resolver",
+            "pinned_fact_store",
+            "experience_store",
+            "user_profile_store",
+        ):
+            monkeypatch.setattr(memory_server.runtime, attr, None)
+        monkeypatch.setattr(memory_server.runtime, "_defer_time_manager_cleanup", MagicMock())
+        monkeypatch.setattr(cm, "load_characters", MagicMock(return_value={"猫娘": {}}))
+
+        with patch.object(memory_server.runtime, "_config_manager", cm), patch.object(
+            memory_server.runtime, "CompressedRecentHistoryManager", MagicMock(),
+        ), patch.object(
+            memory_server.runtime, "ImportantSettingsManager", MagicMock(),
+        ), patch.object(
+            memory_server.runtime, "TimeIndexedMemory", MagicMock(),
+        ), patch.object(
+            memory_server.runtime, "FactStore", MagicMock(),
+        ), patch.object(
+            memory_server.runtime, "PersonaManager", MagicMock(),
+        ), patch.object(
+            memory_server.runtime, "ReflectionEngine", MagicMock(),
+        ), patch.object(
+            memory_server.runtime, "CursorStore", MagicMock(),
+        ), patch.object(
+            memory_server.runtime, "Outbox", MagicMock(),
+        ), patch.object(
+            memory_server.runtime, "EventLog", MagicMock(),
+        ), patch.object(
+            memory_server.runtime, "Reconciler", MagicMock(),
+        ), patch.object(
+            memory_server.runtime, "_register_evidence_handlers", MagicMock(),
+        ), patch.object(
+            memory_server.review, "reconcile_character_derived_task_admission", AsyncMock(),
+        ), patch.object(
+            memory_server.review, "reset_compress_backup_backoff_for_config_change", AsyncMock(),
+        ), patch("app.memory_server.long_term_sync.register_replay", MagicMock()), patch(
+            "app.memory_server.long_term_sync.resume_captures", MagicMock(),
+        ), patch("memory.analytics.snapshots.register_snapshot_restore_replay", MagicMock()):
+            ok = await memory_server.runtime.reload_memory_components()
+        assert ok is True
+        assert cm.get_model_api_config("memory")["api_key"] == "sk-key-v4"
+        sig_v4 = alerts.get_known_config_signature()
+        assert sig_v4 and sig_v4 != sig_v3
+    finally:
+        for p, data in saved.items():
+            if data is None:
+                p.unlink(missing_ok=True)
+            else:
+                p.write_bytes(data)
+        read_cache.invalidate()
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+async def test_explicit_config_change_clears_active_fault_recorded_with_empty_signature(monkeypatch):
+    from app import memory_server
+
+    cfg_fixed = {"model": "m-fixed", "base_url": "https://api.example/v1", "api_key": "sk-fixed"}
+    sig_fixed = alerts.compute_memory_config_signature(cfg_fixed)
+    fake_cfg = MagicMock()
+    fake_cfg.aget_model_api_config = AsyncMock(return_value=dict(cfg_fixed))
+
+    # Case A: active fault recorded while _state.config_signature == "" (e.g. strict read/lock timeout).
+    alerts._reset_for_tests()
+    cleared_calls: list[int] = []
+    alerts.register_notice_sink(lambda _msg: None, on_clear=lambda: cleared_calls.append(1))
+    first_alert = alerts.record_summary_failure(
+        "Lan", alerts.REASON_AUTH_OR_QUOTA, config_signature="", current_config_signature="",
+    )
+    assert first_alert is not None
+    assert alerts.get_known_config_signature() == ""
+    assert alerts.get_clear_epoch() == 0
+
+    with patch.object(memory_server.runtime, "_config_manager", fake_cfg), patch.object(
+        memory_server.review, "reset_compress_backup_backoff_for_config_change", AsyncMock(),
+    ):
+        resp = await memory_server.routes.notify_memory_config_changed()
+
+    assert resp["ok"] is True
+    assert resp["changed"] is True
+    assert resp["clear_epoch"] == 1
+    assert len(cleared_calls) == 1
+    assert alerts.get_known_config_signature() == sig_fixed
+    health = alerts.get_summary_health(config_signature=sig_fixed)
+    assert health["healthy"] is True
+    assert health["consecutive_failures"] == 0
+    assert health["active_alert"] is None
+
+    # Case B: healthy state with _state.config_signature == "" does NOT spuriously bump clear_epoch!
+    alerts._reset_for_tests()
+    cleared_calls.clear()
+    alerts.register_notice_sink(lambda _msg: None, on_clear=lambda: cleared_calls.append(1))
+    with patch.object(memory_server.runtime, "_config_manager", fake_cfg), patch.object(
+        memory_server.review, "reset_compress_backup_backoff_for_config_change", AsyncMock(),
+    ):
+        resp_healthy = await memory_server.routes.notify_memory_config_changed()
+
+    assert resp_healthy["ok"] is True
+    assert resp_healthy["changed"] is False
+    assert resp_healthy["clear_epoch"] == 0
+    assert cleared_calls == []
+    assert alerts.get_known_config_signature() == sig_fixed
+
+
+@pytest.mark.unit
+def test_notify_memory_config_changed_refuses_browser_origin_and_allows_internal_calls(monkeypatch):
+    from fastapi.testclient import TestClient
+    from app import memory_server
+
+    cfg = {"model": "m-csrf", "base_url": "https://api.example/v1", "api_key": "sk-csrf"}
+    fake_cfg = MagicMock()
+    fake_cfg.aget_model_api_config = AsyncMock(return_value=dict(cfg))
+    monkeypatch.setattr(memory_server.runtime, "_memory_runtime_init_completed", True)
+    monkeypatch.setattr(memory_server.runtime, "_memory_storage_blocked_after_init", False)
+    monkeypatch.setattr(memory_server.runtime, "_config_manager", fake_cfg)
+    monkeypatch.setattr(
+        memory_server.review, "reset_compress_backup_backoff_for_config_change", AsyncMock(),
+    )
+
+    client = TestClient(
+        memory_server.runtime.app,
+        base_url="http://127.0.0.1:48915",
+        client=("127.0.0.1", 50000),
+    )
+    try:
+        for browser_headers in (
+            {"Origin": "https://evil.example"},
+            {"Sec-Fetch-Site": "cross-site"},
+        ):
+            r_blocked = client.post(
+                "/internal/memory/notify_config_changed",
+                headers=browser_headers,
+            )
+            assert r_blocked.status_code == 403
+            assert r_blocked.json()["detail"]["reason"] == "untrusted_origin"
+
+        r_ok = client.post("/internal/memory/notify_config_changed")
+        assert r_ok.status_code == 200
+        assert r_ok.json()["ok"] is True
+    finally:
+        client.close()
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+async def test_http_400_narrow_overrides_chatgpt_response_error_and_config_precheck_symmetry(
+    tmp_path, monkeypatch,
+):
+    import memory.recent as recent_module
+    from utils.llm_client.chatgpt_client import ChatGPTResponseError
+
+    # 4a: Ordinary HTTP 400 content-moderation/parameter messages stay invalid_request
+    #     instead of triggering false MEMORY_SUMMARY_CONFIG_ERROR via broad substrings.
+    assert alerts.classify_summary_exception(
+        _StatusError("Request rejected: forbidden content detected", status_code=400)
+    ) == alerts.REASON_INVALID_REQUEST
+    assert alerts.classify_summary_exception(
+        _StatusError("Malformed payload: invalid token in JSON body", status_code=400)
+    ) == alerts.REASON_INVALID_REQUEST
+    assert alerts.classify_summary_exception(
+        _StatusError("Parameter error: requested tool does not exist", status_code=400)
+    ) == alerts.REASON_INVALID_REQUEST
+    assert alerts.classify_summary_exception(
+        _StatusError("Validation error: forbidden parameter value", status_code=422)
+    ) == alerts.REASON_INVALID_REQUEST
+
+    # High-confidence provider HTTP 400 billing/key/model signals still override accurately.
+    assert alerts.classify_summary_exception(
+        _StatusError("Access denied: Arrearage - account overdue", status_code=400, code="Arrearage")
+    ) == alerts.REASON_AUTH_OR_QUOTA
+    assert alerts.classify_summary_exception(
+        _StatusError("insufficient_balance on account", status_code=400)
+    ) == alerts.REASON_AUTH_OR_QUOTA
+    assert alerts.classify_summary_exception(
+        _StatusError("invalid_api_key provided", status_code=400)
+    ) == alerts.REASON_AUTH_OR_QUOTA
+    assert alerts.classify_summary_exception(
+        _StatusError("model_not_found: gpt-99", status_code=400, code="model_not_found")
+    ) == alerts.REASON_MODEL_OR_ENDPOINT
+
+    # 4b: ChatGPTResponseError 429 plan-usage limit classifies as auth_or_quota & aborts on attempt 1
+    #     in Stage 1 & Stage 2; content safety block classifies as invalid_request & aborts on attempt 1;
+    #     transient stream cutoff remains rate_limit_or_network & retryable.
+    plan_limit = ChatGPTResponseError(
+        "ChatGPT plan usage is unavailable or its limit was reached. Check ChatGPT Settings → Usage.",
+        status_code=429,
+    )
+    usage_limit = ChatGPTResponseError(
+        "ChatGPT usage limit reached. Check ChatGPT Settings → Usage and retry later.",
+        status_code=429,
+    )
+    safety_block = ChatGPTResponseError("ChatGPT blocked the response due to content_policy.")
+    stream_cutoff = ChatGPTResponseError("ChatGPT stream ended before completion. Please retry.")
+
+    for lim_exc in (plan_limit, usage_limit):
+        assert alerts.classify_summary_exception(lim_exc) == alerts.REASON_AUTH_OR_QUOTA
+        assert recent_module._is_non_retryable_client_error(lim_exc) is True
+
+    assert alerts.classify_summary_exception(safety_block) == alerts.REASON_INVALID_REQUEST
+    assert recent_module._is_non_retryable_client_error(safety_block) is True
+    assert alerts.classify_summary_exception(stream_cutoff) == alerts.REASON_RATE_LIMIT_OR_NETWORK
+    assert recent_module._is_non_retryable_client_error(stream_cutoff) is False
+
+    monkeypatch.setattr("memory.recent.asyncio.sleep", AsyncMock())
+    mgr, _ = _make_recent_manager(tmp_path)
+
+    llm_lim_s1 = _StubLLM([plan_limit, plan_limit, plan_limit])
+    mgr._get_llm = lambda: llm_lim_s1
+    out_s1: dict = {}
+    assert await mgr.compress_history([HumanMessage(content="hi")], "Lan", False, failure_out=out_s1) is None
+    assert llm_lim_s1.calls == 1
+    assert out_s1["reason"] == alerts.REASON_AUTH_OR_QUOTA
+
+    llm_lim_s2 = _StubLLM([usage_limit, usage_limit])
+    mgr._get_llm = lambda: llm_lim_s2
+    out_s2: dict = {}
+    assert await mgr.further_compress("previous summary", failure_out=out_s2) is None
+    assert llm_lim_s2.calls == 1
+    assert out_s2["reason"] == alerts.REASON_AUTH_OR_QUOTA
+
+    llm_safety = _StubLLM([safety_block, safety_block, safety_block])
+    mgr._get_llm = lambda: llm_safety
+    out_safety: dict = {}
+    assert await mgr.compress_history([HumanMessage(content="hi")], "Lan", False, failure_out=out_safety) is None
+    assert llm_safety.calls == 1
+    assert out_safety["reason"] == alerts.REASON_INVALID_REQUEST
+
+    # 4c: classify_summary_config_error reuses _is_chatgpt_oauth_config symmetrically.
+    assert alerts.classify_summary_config_error(
+        {"model": "gpt-5.4-mini", "api_protocol": "chatgpt", "base_url": "", "api_key": ""}
+    ) is None
+    assert alerts.classify_summary_config_error(
+        {"model": "gpt-5.4-mini", "subscription": "chatgpt", "base_url": "", "api_key": ""}
+    ) is None
+    assert alerts.classify_summary_config_error(
+        {"model": "gpt-4o-mini", "provider_type": "openai", "base_url": "https://api.openai.com/v1", "api_key": ""}
+    ) == "missing memory model api_key"
