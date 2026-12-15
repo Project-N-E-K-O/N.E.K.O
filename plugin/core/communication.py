@@ -942,7 +942,12 @@ class PluginCommunicationResourceManager:
             parent = msg.pop("_rpc_parent_request_id", None)
             from plugin.server.application.plugins import capability_gate
 
-            capability_gate.check(self.plugin_id, parent, capability_gate.MESSAGES_PUSH, "MESSAGE_PUSH")
+            verdict = capability_gate.check(self.plugin_id, parent, capability_gate.MESSAGES_PUSH, "MESSAGE_PUSH")
+            # A missing verdict must not reach either the message cache or the delivery plane.
+            if capability_gate.is_enforced(capability_gate.MESSAGES_PUSH) and (
+                verdict is None or not verdict.judged or not verdict.allowed
+            ):
+                return
         await self._forward_message(msg)
 
     def _publish_message_to_plane(self, msg: Dict[str, Any]) -> bool:

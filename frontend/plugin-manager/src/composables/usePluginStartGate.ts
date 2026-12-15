@@ -73,8 +73,8 @@ export async function readStartReview(
 }
 
 /**
- * A manual start from the plugin's own start button. The dialog never blocks
- * the start: "Start" is always there. Other starts call the store directly.
+ * Manual starts from a card, menu or plugin panel share permission review and
+ * dependency checks. Users can start once with decisions still pending.
  */
 export function usePluginStartGate() {
   const pluginStore = usePluginStore()

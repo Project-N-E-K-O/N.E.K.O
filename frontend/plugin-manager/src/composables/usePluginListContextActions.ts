@@ -8,6 +8,7 @@ import { usePluginStore } from '@/stores/plugin'
 import type { PluginListAction, PluginMeta } from '@/types/api'
 import { resolveLocalizedText } from '@/utils/i18nLabel'
 import { diagnoseLocation } from '@/components/plugin/detail/pluginRoutes'
+import { usePluginStartGate } from '@/composables/usePluginStartGate'
 import { isSafeAppRoute, isSafeSameTabUrl, openExternalUrl } from '@/utils/openExternal'
 
 type PluginListContextPlugin = PluginMeta & {
@@ -34,6 +35,7 @@ const BUILTIN_ACTION_IDS = [
 export function usePluginListContextActions() {
   const router = useRouter()
   const pluginStore = usePluginStore()
+  const startGate = usePluginStartGate()
   const { t, locale } = useI18n()
 
   function isRunning(plugin: PluginListContextPlugin): boolean {
@@ -238,7 +240,7 @@ export function usePluginListContextActions() {
         await router.push({ path: `/plugins/${safeId}`, query: { tab: 'guide' } })
         return
       case 'start':
-        await pluginStore.start(plugin.id)
+        if (!(await startGate.startWithReview(plugin.id))) return
         ElMessage.success(t('messages.pluginStarted'))
         return
       case 'stop':

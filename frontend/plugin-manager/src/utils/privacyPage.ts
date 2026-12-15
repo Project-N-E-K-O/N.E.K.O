@@ -20,7 +20,7 @@ import type {
   UsageHistory,
 } from '@/api/pluginPermissions'
 import dayjs from 'dayjs'
-import { formatUseTime, grantCondition, LISTED_TIERS, NOT_REFUSABLE, usageLine, type UsageLine } from '@/utils/permissionTab'
+import { formatUseTime, grantCondition, LISTED_TIERS, usageLine, type UsageLine } from '@/utils/permissionTab'
 
 /** Kinds of personal data: their count reads "N plugins can read". */
 export const PERSONAL_GROUPS = new Set(['memory', 'conversations'])
@@ -56,13 +56,14 @@ export function pendingParts(overview: PrivacyOverview): Array<{ key: PendingKey
 
 /**
  * The plugins that wait for the user: never decided, with more to decide after an update, or that
- * used something while it was undecided. What the scan only inferred for plugins that declare
- * nothing is left out: it is asked about before such a plugin is started.
+ * used something while it was undecided. Include scan-only items shown on the privacy page.
  */
 export function pendingPlugins(pending: PendingPermissions): string[] {
   const ids = [
     ...(Array.isArray(pending.to_confirm) ? pending.to_confirm : []),
     ...(Array.isArray(pending.upgraded) ? pending.upgraded : []),
+    ...(Array.isArray(pending.inferred) ? pending.inferred : []),
+    ...(Array.isArray(pending.inferred_high) ? pending.inferred_high : []),
     ...pending.first_use,
   ].map((entry) => entry?.plugin_id)
   return [...new Set(ids.filter((id): id is string => typeof id === 'string' && id !== ''))]
@@ -162,17 +163,12 @@ export function switchRequest(
   line: Pick<PluginLine, 'permission'>,
   on: boolean,
   row?: PanelRow,
-): { kind: 'decide'; state: 'granted' | 'denied'; condition: PermissionCondition } | { kind: 'clear' } {
+): { kind: 'decide'; state: 'granted' | 'denied'; condition: PermissionCondition } {
   if (on) return { kind: 'decide', state: 'granted', condition: row ? grantCondition(row) : 'in_use' }
-  if (NOT_REFUSABLE.has(line.permission)) return { kind: 'clear' }
   return { kind: 'decide', state: 'denied', condition: 'in_use' }
 }
 
-/**
- * Uses judged not allowed. The host only records them for now (no refusal
- * is carried out, so no ``blocked`` outcome is written): every one reads
- * "would be blocked", as on the permission tab.
- */
+/** Include refused uses and those only observed in the review filter. */
 export function wouldBlock(use: Pick<PrivacyUse, 'outcome'>): boolean {
   return use.outcome !== 'allowed'
 }
@@ -196,7 +192,7 @@ export interface UseRun {
   earliest: string
   latest: string
   count: number
-  wouldBlock: boolean
+  outcome: PrivacyUse['outcome']
   target: string | null
   /** Kept only when every use of the run has the same one. */
   originKind: string | null
@@ -205,7 +201,7 @@ export interface UseRun {
 /**
  * Merges uses next to each other in the list (newest first) into runs. A run
  * is broken by a use of another plugin or another permission between them,
- * by a change between allowed and "would be blocked", and by another network
+ * by any change in the permission outcome, and by another network
  * target. Filtering comes first: what is left after "only would be blocked"
  * is merged the same way. A run's count adds up the uses its records stand
  * for (a call's summary carries its total); a record without one counts 1.
@@ -214,13 +210,12 @@ export function mergeUses(uses: PrivacyUse[]): UseRun[] {
   const runs: UseRun[] = []
   let last: UseRun | null = null
   for (const use of uses) {
-    const blocked = wouldBlock(use)
     const target = use.target ?? null
     if (
       last
       && last.pluginId === use.plugin_id
       && last.permission === use.permission
-      && last.wouldBlock === blocked
+      && last.outcome === use.outcome
       && last.target === target
     ) {
       last.count += useCount(use)
@@ -235,7 +230,7 @@ export function mergeUses(uses: PrivacyUse[]): UseRun[] {
       earliest: use.at,
       latest: use.at,
       count: useCount(use),
-      wouldBlock: blocked,
+      outcome: use.outcome,
       target,
       originKind: use.origin_kind ?? null,
     }

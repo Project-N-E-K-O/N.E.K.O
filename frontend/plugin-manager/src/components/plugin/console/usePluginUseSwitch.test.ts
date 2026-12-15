@@ -18,7 +18,8 @@ const message = vi.hoisted(() => ({ success: vi.fn(), error: vi.fn() }))
 
 vi.mock('@/stores/plugin', () => ({ usePluginStore: () => store }))
 vi.mock('@/composables/usePluginStartGate', () => ({ usePluginStartGate: () => gate }))
-vi.mock('element-plus', () => ({ ElMessage: message }))
+const confirm = vi.hoisted(() => vi.fn())
+vi.mock('element-plus', () => ({ ElMessage: message, ElMessageBox: { confirm } }))
 vi.mock('./words', () => ({ usePluginConsoleWords: () => ({ w: (key: string) => key }) }))
 
 function useSwitch() {
@@ -32,6 +33,9 @@ const plugin = (over: Record<string, unknown> = {}) => ({ id: 'mail', name: 'Mai
 
 beforeEach(() => {
   vi.clearAllMocks()
+  confirm.mockImplementation(async (label) => {
+    label.children[0].props.onChange({ target: { checked: true } })
+  })
   gate.startWithReview.mockResolvedValue(true)
   store.setAutoStart.mockResolvedValue(undefined)
   store.stop.mockResolvedValue(undefined)
@@ -40,6 +44,16 @@ beforeEach(() => {
 })
 
 describe('the "use this plugin" switch', () => {
+  it('defaults to starting once and does nothing on cancel', async () => {
+    const { flip } = useSwitch()
+    confirm.mockRejectedValueOnce('cancel').mockResolvedValueOnce('confirm')
+    await expect(flip(plugin(), true)).resolves.toBe(false)
+    expect(gate.startWithReview).not.toHaveBeenCalled()
+    await expect(flip(plugin(), true)).resolves.toBe(true)
+    expect(gate.startWithReview).toHaveBeenCalledTimes(1)
+    expect(store.setAutoStart).not.toHaveBeenCalled()
+  })
+
   it('on: starts it through the start review, then lets it start with N.E.K.O', async () => {
     const { flip } = useSwitch()
     await expect(flip(plugin(), true)).resolves.toBe(true)
@@ -94,7 +108,7 @@ describe('the "use this plugin" switch', () => {
     store.setAutoStart.mockRejectedValue(new Error('refused'))
     const { flip } = useSwitch()
     await expect(flip(plugin({ autoStart: true, status: 'running' }), false)).resolves.toBe(false)
-    expect(store.start).toHaveBeenCalledWith('mail')
+    expect(gate.startWithReview).toHaveBeenCalledWith('mail')
     expect(message.error).toHaveBeenCalledWith('installed.switchOffFailed')
   })
 

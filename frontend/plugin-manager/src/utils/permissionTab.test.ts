@@ -48,10 +48,10 @@ describe('usageLine', () => {
   it('shows the last use and marks one that would have been blocked', () => {
     const last = { at: '2026-11-27T10:00:00Z', origin_kind: null, outcome: 'would_block' as const }
     expect(usageLine(row({ last_used: last }), covered, null)).toEqual({
-      kind: 'last', at: last.at, blocked: true, unused30d: false,
+      kind: 'last', at: last.at, outcome: 'would_block', unused30d: false,
     })
-    expect(usageLine(row({ last_used: { ...last, outcome: 'allowed' } }), covered, null)).toMatchObject({ blocked: false })
-    expect(usageLine(row({ last_used: { ...last, outcome: 'blocked' } }), covered, null)).toMatchObject({ blocked: true })
+    expect(usageLine(row({ last_used: { ...last, outcome: 'allowed' } }), covered, null)).toMatchObject({ outcome: 'allowed' })
+    expect(usageLine(row({ last_used: { ...last, outcome: 'blocked' } }), covered, null)).toMatchObject({ outcome: 'blocked' })
   })
 
   it('keeps the 30-day tag of an old last use', () => {

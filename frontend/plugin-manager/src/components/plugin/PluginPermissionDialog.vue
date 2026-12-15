@@ -55,7 +55,6 @@
                   {{ t('pluginConsent.tab.allow') }}
                 </el-button>
                 <el-button
-                  v-if="refusable(row)"
                   size="small"
                   :type="row.state === 'denied' ? 'primary' : undefined"
                   :plain="row.state === 'denied'"
@@ -120,7 +119,6 @@
       <template v-if="request.kind === 'firstUse'">
         <template v-if="usedRow">
           <el-button
-            v-if="refusable(usedRow)"
             :disabled="busy !== null"
             data-test="dialog-refuse"
             @click="decideUsed('denied')"
@@ -173,7 +171,6 @@ import {
   formatUseDate,
   formatUseTime,
   grantCondition,
-  NOT_REFUSABLE,
   partialBlock,
   validPanel,
 } from '@/utils/permissionTab'
@@ -352,16 +349,13 @@ const usedLine = computed(() => {
   return [
     t(uses.atLeast ? 'pluginConsent.tab.firstUseAtLeast' : 'pluginConsent.tab.firstUse', { n: uses.count }),
     t('pluginConsent.tab.lastUse', { time: formatUseTime(use.at, t) }),
-    t('pluginConsent.tab.wouldBlock'),
+    t(row.last_used?.outcome === 'blocked' ? 'pluginConsent.tab.blocked' : 'pluginConsent.tab.wouldBlock'),
   ].join(' · ')
 })
 
 function label(permission: string) {
   const key = capabilityMessageKey(permission, 'title')
   return hasConsentWord(key) ? t(key) : permission
-}
-function refusable(row: PanelRow) {
-  return !NOT_REFUSABLE.has(row.permission)
 }
 /** "The plugin says …", or for an item it did not declare, that it gives no reason. */
 function itemLine(row: PanelRow) {
@@ -374,6 +368,9 @@ function itemLine(row: PanelRow) {
   ]
   const tag = enforcementTag(row)
   if (tag) parts.push(t(`pluginConsent.tab.${tag}`))
+  else if (row.permission === 'system.env:read' || partialBlock(props.catalog ?? null, row.permission)) {
+    parts.push(t('pluginConsent.tab.partialBlock'))
+  }
   return parts.join(' · ')
 }
 

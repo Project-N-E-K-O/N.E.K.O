@@ -111,6 +111,7 @@ import PluginTile from '@/components/plugin/console/PluginTile.vue'
 import { installedHandoff } from '@/composables/useMarketHandoff'
 import { claimInstalledView, ERROR_STATUSES, installedView, refreshInstalled, releaseInstalledView, type RefreshMode } from '@/components/plugin/console/installedView'
 import { usePluginUseSwitch } from '@/components/plugin/console/usePluginUseSwitch'
+import { usePluginRuntimeChanges } from '@/composables/usePluginRuntimeChanges'
 import { usePluginConsoleWords } from '@/components/plugin/console/words'
 import { isRequestTimeout } from '@/utils/request'
 import { getPendingPermissions } from '@/api/pluginPermissions'
@@ -335,6 +336,11 @@ claimInstalledView()
 // This page's import dialog is a new one: a busy mark left by a page that went away is not its own.
 installedView.importing = false
 void refresh('initial-open')
+usePluginRuntimeChanges(() => {
+  if (installedView.pending) return
+  void pluginStore.fetchPluginStatus(undefined, true).catch(() => undefined)
+  void readPending()
+})
 
 onMounted(() => {
   window.addEventListener(TUTORIAL_ACTION_EVENT, handleTutorialAction)

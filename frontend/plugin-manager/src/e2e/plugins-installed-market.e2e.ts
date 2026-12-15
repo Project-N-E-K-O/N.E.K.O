@@ -104,6 +104,11 @@ appearanceTest('a card’s switch means using the plugin: on starts it for good,
   await expect(toggle).not.toBeChecked()
 
   await switchControl.click()
+  const remember = page.getByTestId('plugin-start-remember')
+  await expect(remember).not.toBeChecked()
+  expect(mutations).toEqual([])
+  await remember.check()
+  await page.locator('.el-message-box:visible .el-button--primary').click()
   await expect(toggle).toBeChecked()
   await expect.poll(() => mutations).toEqual([
     { action: 'start', body: null },
@@ -127,6 +132,8 @@ appearanceTest('when the second half of a switch fails, the first half is undone
   await page.goto(`${PREVIEW_ORIGIN}/ui/plugins`)
   const toggle = card(page, 'mail').getByRole('switch', { name: 'Use Mail helper' })
   await card(page, 'mail').getByTestId('plugin-tile-switch').click()
+  await page.getByTestId('plugin-start-remember').check()
+  await page.locator('.el-message-box:visible .el-button--primary').click()
   await expect.poll(() => mutations.map((entry) => entry.action)).toEqual(['start', 'auto-start', 'stop'])
   await expect(toggle).not.toBeChecked()
   await expect(page.locator('.el-message--error', { hasText: 'Could not turn on Mail helper; nothing was changed' })).toBeVisible()

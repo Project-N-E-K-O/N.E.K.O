@@ -131,8 +131,7 @@
                 @change="(value: PermissionState) => setState(row, value)"
               >
                 <el-option value="granted" :label="t('pluginConsent.tab.allow')" />
-                <!-- Disclosure only: it cannot be refused, but an approval can be taken back. -->
-                <el-option v-if="refusable(row)" value="denied" :label="t('pluginConsent.tab.refuse')" />
+                <el-option value="denied" :label="t('pluginConsent.tab.refuse')" />
                 <el-option value="undecided" :label="t('pluginConsent.tab.undecided')" />
               </el-select>
             </div>
@@ -281,7 +280,6 @@ import {
   reconcileMark,
   formatUseDate,
   formatUseTime,
-  NOT_REFUSABLE,
   scanFiles,
   scanNotice,
   scanPending,
@@ -460,9 +458,6 @@ function label(permission: string) {
 }
 function leftDeclared(row: PanelRow) {
   return controlSide(row, panel.value!.manifest) === 'left'
-}
-function refusable(row: PanelRow) {
-  return !NOT_REFUSABLE.has(row.permission)
 }
 function scanEmptyText(row: PanelRow) {
   switch (row.reconcile) {
@@ -678,10 +673,10 @@ function usageNode(row: PanelRow, usage: NonNullable<UsageLine>, hidden: boolean
   const unused = usage.kind === 'unused30d' || (usage.kind === 'last' && usage.unused30d)
   return h('p', lineAttrs(hidden ? `usage-slot-${row.permission}` : `usage-${row.permission}`, hidden), [
     text ? `${text} ` : '',
-    usage.kind === 'last' && usage.blocked
-      ? h('span', { class: 'perm-tag', 'data-test': hidden ? undefined : 'would-block' }, t('pluginConsent.tab.wouldBlock'))
+    usage.kind === 'last' && usage.outcome !== 'allowed'
+      ? h('span', { class: 'perm-tag', 'data-test': hidden ? undefined : 'would-block' }, t(usage.outcome === 'blocked' ? 'pluginConsent.tab.blocked' : 'pluginConsent.tab.wouldBlock'))
       : null,
-    unused && usage.kind === 'last' && usage.blocked ? ' ' : '',
+    unused && usage.kind === 'last' && usage.outcome !== 'allowed' ? ' ' : '',
     unused ? h('span', { class: 'perm-tag', 'data-test': hidden ? undefined : 'unused30d' }, t('pluginConsent.tab.unused30d')) : null,
   ])
 }
@@ -690,7 +685,7 @@ function firstUseNode(row: PanelRow, uses: FirstUse, hidden: boolean) {
   return h('p', lineAttrs(hidden ? `first-use-slot-${row.permission}` : `first-use-${row.permission}`, hidden), [
     t(uses.atLeast ? 'pluginConsent.tab.firstUseAtLeast' : 'pluginConsent.tab.firstUse', { n: uses.count }),
     ' ',
-    h('span', { class: 'perm-tag', 'data-test': hidden ? undefined : 'would-block' }, t('pluginConsent.tab.wouldBlock')),
+    h('span', { class: 'perm-tag', 'data-test': hidden ? undefined : 'would-block' }, t(row.last_used?.outcome === 'blocked' ? 'pluginConsent.tab.blocked' : 'pluginConsent.tab.wouldBlock')),
     ' ',
     hidden
       ? h('span', { class: 'perm-link' }, `${t('pluginConsent.dialogs.decideItems')} ›`)
@@ -729,8 +724,8 @@ const RowFacts = defineComponent({
       const uses = firstUse(pending.value, p.plugin_id, row)
       if (uses) {
         children.push(firstUseNode(row, uses, false))
-      } else if (lastFirstUse.has(row.permission) || !refusable(row)) {
-        // Once shown, or on the item that can go back to undecided (its count may come back).
+      } else if (lastFirstUse.has(row.permission) || row.permission === 'plugin_sdk.main_agent.messages:push') {
+        // Keep room for a first-use count when a push decision is cleared.
         children.push(firstUseNode(row, lastFirstUse.get(row.permission) ?? FIRST_USE_STAND_IN, true))
       }
       if (partialBlock(catalog.value, row.permission)) {

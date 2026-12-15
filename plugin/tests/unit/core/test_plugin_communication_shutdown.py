@@ -351,6 +351,18 @@ async def test_route_comm_does_not_expose_the_raw_uplink_token(
     assert "raw-uplink-secret" not in repr(routed)
 
 
+@pytest.fixture
+def push_granted(monkeypatch):
+    """Exercise delivery after the authenticated sender has opted in."""
+    from plugin.server.application.plugins import capability_gate
+
+    monkeypatch.setattr(
+        capability_gate, "granted_capabilities",
+        lambda plugin_id: (frozenset({capability_gate.MESSAGES_PUSH}), True),
+    )
+
+
+@pytest.mark.usefixtures("push_granted")
 @pytest.mark.asyncio
 async def test_message_route_overwrites_the_plugin_supplied_identity(
     monkeypatch: pytest.MonkeyPatch,
@@ -573,6 +585,7 @@ def _capture_plane(monkeypatch, *, accepted: bool = True) -> list[dict]:
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("push_granted")
 async def test_a_pushed_message_reaches_the_message_plane(monkeypatch) -> None:
     """The delivery path itself.
 
@@ -608,6 +621,7 @@ async def test_a_pushed_message_reaches_the_message_plane(monkeypatch) -> None:
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("push_granted")
 async def test_a_replayed_record_is_not_published_twice(monkeypatch) -> None:
     """``_bus_stored`` already marks a record as handled; honour it here too."""
     manager = PluginCommunicationResourceManager(
@@ -630,6 +644,7 @@ async def test_a_replayed_record_is_not_published_twice(monkeypatch) -> None:
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("push_granted")
 async def test_a_failing_plane_does_not_take_down_the_message_loop(monkeypatch) -> None:
     """A plane that raises must not kill the uplink consumer."""
     import plugin.server.messaging.plane_bridge as plane_bridge
@@ -667,6 +682,7 @@ async def test_a_failing_plane_does_not_take_down_the_message_loop(monkeypatch) 
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("push_granted")
 async def test_the_host_does_not_inflate_the_payload_the_sdk_measured(monkeypatch):
     """Measure the real drift, do not reason about it.
 

@@ -11,7 +11,7 @@ const messages: PluginDetailMessages = {
   use: {
     row: '用这个插件',
     busy: '切换中',
-    thenOn: '打开以后它会启动，以后随 N.E.K.O 一起启动。',
+    thenOn: '默认仅本次启动。需要时可勾选随 N.E.K.O 启动。',
     thenOff: '关掉以后它会停下，以后也不随 N.E.K.O 启动。',
     thenOffIdle: '关掉以后它不再随 N.E.K.O 启动。',
     thenOnOnce: '打开以后它会启动。',

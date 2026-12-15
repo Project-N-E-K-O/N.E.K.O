@@ -18,7 +18,8 @@
         </p>
         <div v-if="pending.length" class="privacy-notice privacy-notice--pending" data-test="pending">
           <span>
-            {{ t('pluginConsent.privacy.pending.label') }}
+            {{ waiting.length ? t('pluginConsent.privacy.pending.plugins', { n: waiting.length }) : t('pluginConsent.privacy.pending.label') }}
+            <br />
             <template v-for="(part, index) in pending" :key="part.key">
               <template v-if="index">{{ t('pluginConsent.privacy.pending.separator') }}</template>
               <span :data-test="`pending-${part.key}`">{{ t(`pluginConsent.privacy.pending.${part.key}`, { n: part.n }) }}</span>
@@ -27,13 +28,12 @@
           <!-- Where to decide: each plugin's own permissions. -->
           <template v-if="waiting.length">
             <router-link
-              v-for="id in waiting.slice(0, MAX_WAITING)"
+              v-for="id in waiting"
               :key="id"
               class="privacy-link"
               :to="{ path: `/plugins/${encodeURIComponent(id)}`, query: { tab: 'permissions' } }"
               :data-test="`pending-plugin-${id}`"
             >{{ nameOf(id) }}</router-link>
-            <span v-if="waiting.length > MAX_WAITING" class="perm-muted">{{ d('overview.more', { count: waiting.length - MAX_WAITING }) }}</span>
           </template>
           <router-link v-else class="privacy-link" to="/plugins" data-test="pending-go">
             {{ t('pluginConsent.privacy.pending.go') }}
@@ -89,7 +89,7 @@
                         <span v-if="line.condition && !line.legacyAny" data-test="condition">{{ t(`pluginConsent.tab.condition.${line.condition}`) }}</span>
                         <span v-if="line.noPermission" data-test="no-permission">{{ t('pluginConsent.privacy.detail.noPermission') }}</span>
                         <span v-if="usageText(line)" data-test="usage">{{ usageText(line) }}</span>
-                        <span v-if="line.usage?.kind === 'last' && line.usage.blocked" class="perm-tag" data-test="usage-would-block">{{ t('pluginConsent.tab.wouldBlock') }}</span>
+                        <span v-if="line.usage?.kind === 'last' && line.usage.outcome !== 'allowed'" class="perm-tag" data-test="usage-would-block">{{ t(line.usage.outcome === 'blocked' ? 'pluginConsent.tab.blocked' : 'pluginConsent.tab.wouldBlock') }}</span>
                       </p>
                     </div>
                     <el-switch
@@ -140,7 +140,7 @@
                   <span class="privacy-use__time" data-test="recent-time">{{ formatRunTime(run, t) }}</span>
                   <span class="privacy-use__text">
                     {{ useText(run) }}
-                    <span v-if="run.wouldBlock" class="perm-tag" data-test="recent-would-block">{{ t('pluginConsent.tab.wouldBlock') }}</span>
+                    <span v-if="run.outcome !== 'allowed'" class="perm-tag" data-test="recent-would-block">{{ t(run.outcome === 'blocked' ? 'pluginConsent.tab.blocked' : 'pluginConsent.tab.wouldBlock') }}</span>
                   </span>
                 </div>
                 <button v-if="recent.length > recentShown" type="button" class="privacy-link" data-test="recent-more" @click="recentShown += RECENT_STEP">
@@ -167,7 +167,6 @@ import { ElMessage } from 'element-plus'
 import { nkFlash, nkFlashOff } from '@/motion/nkFlash'
 import '@/assets/styles/permissionPalette.css'
 import {
-  clearPermission,
   decidePermission,
   getPermissionCatalog,
   getPendingPermissions,
@@ -228,7 +227,6 @@ const onlyWouldBlock = ref(false)
 const busy = ref<string | null>(null)
 /** Plugins with something to decide, shown by name (a few). */
 const waiting = ref<string[]>([])
-const MAX_WAITING = 6
 const RECENT_STEP = 40
 const recentShown = ref(RECENT_STEP)
 const detailRequests = new Map<string, number>()
@@ -419,8 +417,7 @@ async function toggle(group: string, line: PluginLine, on: boolean) {
   try {
     try {
       const request = switchRequest(line, on, on ? await panelRow(line) : undefined)
-      if (request.kind === 'clear') await clearPermission(line.pluginId, line.permission)
-      else await decidePermission(line.pluginId, line.permission, request.state, request.condition)
+      await decidePermission(line.pluginId, line.permission, request.state, request.condition)
     } catch (error) {
       // Not awaited: the handler goes on; the toast waits for its on-demand words.
       void messageKeyReady(decisionErrorKey(error)).then((key) => ElMessage.error(t(key)))

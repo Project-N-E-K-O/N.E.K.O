@@ -146,7 +146,7 @@ const messages: PowerMessages = {
   home: {
     power: 'NekoPower',
     on: 'Ativado: ela pode usar plugins e mandar familiares resolverem coisas para você.',
-    off: 'NekoPower está desativado; toque na estrela para acordar todos: plugins e familiares parados',
+    off: 'NekoPower está desativado. O chat e os plugins iniciados manualmente continuam disponíveis.',
     notReady: 'Ainda não está pronto: {reason}',
     working: 'Trabalhando: {count}',
     waiting: 'Esperando sua resposta: {count}',

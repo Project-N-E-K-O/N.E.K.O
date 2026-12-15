@@ -248,6 +248,7 @@ import PluginModelBindings from '@/components/plugin/PluginModelBindings.vue'
 import PluginPermissions from '@/components/plugin/PluginPermissions.vue'
 import { isStarting, pluginState } from '@/components/plugin/console/pluginState'
 import { inUse, usePluginUseSwitch } from '@/components/plugin/console/usePluginUseSwitch'
+import { usePluginRuntimeChanges } from '@/composables/usePluginRuntimeChanges'
 import { usePluginConsoleWords } from '@/components/plugin/console/words'
 import PluginDetailBar from '@/components/plugin/detail/PluginDetailBar.vue'
 import PluginDetailMenu from '@/components/plugin/detail/PluginDetailMenu.vue'
@@ -670,13 +671,14 @@ async function fetchSurfaces(): Promise<boolean> {
     if (!isCurrent()) return false
     surfaces.value = info.surfaces
     surfaceWarnings.value = info.warnings
-  } catch (caught: any) {
+  } catch (caught) {
     if (!isCurrent()) return false
     surfaces.value = []
-    const detail = caught?.response?.data?.detail
+    const error = caught as { response?: { data?: { detail?: unknown } }, message?: unknown } | null
+    const detail = error?.response?.data?.detail
     surfaceLoadError.value = typeof detail === 'string' && detail
       ? detail
-      : (caught?.message || String(caught))
+      : (typeof error?.message === 'string' && error.message ? error.message : String(caught))
     surfaceWarnings.value = [{ path: 'plugin.ui', code: 'surface_query_failed', message: surfaceLoadError.value }]
   } finally {
     if (surfaceController === controller) surfaceController = null
@@ -748,6 +750,40 @@ async function loadDetail() {
     await Promise.all([followAddress(true), fetchSurfaces()])
   } finally {
     if (isCurrent()) loading.value = false
+  }
+}
+
+// A second window may have started or stopped this plugin. Only refresh runtime
+// state here: reloading the full detail would discard unsaved panel input.
+let checkingRuntime = false
+let checkAgain = false
+usePluginRuntimeChanges((id) => {
+  if (!id || id === pluginId.value) void syncRuntime()
+})
+async function syncRuntime() {
+  if (checkingRuntime) {
+    checkAgain = true
+    return
+  }
+  if (!detailMounted || !isHere() || loading.value || switching.value ||
+      refreshing.value || removing.value || document.hidden) return
+  checkingRuntime = true
+  const previous = plugin.value?.status
+  try {
+    await pluginStore.fetchPluginStatus(pluginId.value)
+    if (!detailMounted || !isHere() || switching.value || previous === plugin.value?.status) return
+    if (plugin.value?.status === 'running') {
+      if (!tab.value && hasPanel.value) landing.value = 'panel'
+      void refreshHostedSurfaceContexts()
+    }
+  } catch {
+    // A temporary disconnect is retried on focus.
+  } finally {
+    checkingRuntime = false
+    if (checkAgain) {
+      checkAgain = false
+      void syncRuntime()
+    }
   }
 }
 

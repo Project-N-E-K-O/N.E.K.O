@@ -1,15 +1,15 @@
 /**
- * The switch on an installed plugin's card means "use this plugin": on = start it now and let it
- * start with N.E.K.O from now on; off = stop it now and no longer start it by itself. The server
+ * The card starts a plugin for this session. Users can explicitly opt in to future starts.
+ * Turning the switch off also cancels any existing opt-in. The server
  * keeps these as two settings, so the switch calls both; when the second call fails the first is
  * undone, and the user is told what state the plugin is left in.
  *
  * Starting goes through the same review as the plugin's own start button (permissions, missing
- * dependencies): turning the switch on is the user's consent to both. A workbench project never
+ * dependencies). A workbench project never
  * starts by itself, so for it the switch only starts and stops.
  */
-import { reactive } from 'vue'
-import { ElMessage } from 'element-plus'
+import { h, reactive } from 'vue'
+import { ElMessage, ElMessageBox } from 'element-plus'
 import { usePluginStore } from '@/stores/plugin'
 import { usePluginStartGate } from '@/composables/usePluginStartGate'
 import { usePluginConsoleWords } from './words'
@@ -62,6 +62,25 @@ export function usePluginUseSwitch() {
     const name = nameOf(plugin)
     // Already running (started from its page): only the "start with N.E.K.O" half is left to do.
     const starts = plugin.status !== 'running'
+    let remember = startsWithNeko(plugin)
+    if (keepsAutoStart(plugin) && !remember) {
+      try {
+        await ElMessageBox.confirm(
+          h('label', [
+            h('input', {
+              type: 'checkbox',
+              'data-testid': 'plugin-start-remember',
+              onChange: (event: Event) => { remember = (event.target as HTMLInputElement).checked },
+            }),
+            ' ' + w('installed.rememberStart'),
+          ]),
+          w('installed.confirmStart', { name }),
+          { confirmButtonText: w('installed.startNow'), closeOnClickModal: false },
+        )
+      } catch {
+        return false
+      }
+    }
     if (starts) {
       let started: boolean
       try {
@@ -74,7 +93,7 @@ export function usePluginUseSwitch() {
       // Turned down in the review (permissions, dependencies): nothing was changed.
       if (!started) return false
     }
-    if (!keepsAutoStart(plugin)) {
+    if (!remember) {
       ElMessage.success(w('installed.switchedOnOnce', { name }))
       return true
     }
@@ -127,7 +146,10 @@ export function usePluginUseSwitch() {
           return false
         }
         try {
-          await pluginStore.start(plugin.id)
+          if (!(await startGate.startWithReview(plugin.id))) {
+            ElMessage.error(w('installed.switchUndoOffFailed', { name }))
+            return false
+          }
           ElMessage.error(w('installed.switchOffFailed', { name }))
         } catch (undoError) {
           console.warn('[plugin-switch] undoing the stop failed', plugin.id, undoError)

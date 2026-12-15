@@ -578,6 +578,8 @@ test('没在运行的插件先看详情，顶上一句话说打开就能看面�
   const places = await page.evaluate(() => ['[data-testid="panel-hint"]', '[data-yui-guide-id="plugin-detail-card"]'].map((selector) => document.querySelector(selector)!.getBoundingClientRect().top))
   expect(places[0], '提示要在纸的上面').toBeLessThan(places[1]!)
   await page.getByTestId('panel-hint-on').click()
+  await expect(page.getByTestId('plugin-start-remember')).not.toBeChecked()
+  await page.locator('.el-message-box:visible .el-button--primary').click()
   await expect(page.locator(`${PANEL} iframe:visible`)).toBeVisible()
   await expect(page).toHaveURL(/\?tab=panel$/)
 })

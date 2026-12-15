@@ -124,6 +124,7 @@ export interface PendingPermissions {
    * before a manual start only (still listed with the inferred items on the
    * privacy page). Older servers omit it.
    */
+  inferred?: Array<{ plugin_id: string; permission: string }>
   inferred_high?: PendingPluginItems[]
   first_use: Array<{
     plugin_id: string

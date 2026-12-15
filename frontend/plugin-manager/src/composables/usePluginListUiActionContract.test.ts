@@ -9,6 +9,8 @@ import type { PluginListAction, PluginMeta } from '@/types/api'
 const mocks = vi.hoisted(() => ({
   openExternalUrl: vi.fn(),
   routerPush: vi.fn(),
+  startWithReview: vi.fn(),
+  start: vi.fn(),
 }))
 
 vi.mock('vue-router', () => ({
@@ -38,9 +40,13 @@ vi.mock('element-plus', () => ({
   ElMessageBox: { confirm: vi.fn() },
 }))
 
+vi.mock('./usePluginStartGate', () => ({
+  usePluginStartGate: () => ({ startWithReview: mocks.startWithReview }),
+}))
+
 vi.mock('@/stores/plugin', () => ({
   usePluginStore: () => ({
-    start: vi.fn(),
+    start: mocks.start,
     stop: vi.fn(),
     reload: vi.fn(),
   }),
@@ -69,6 +75,18 @@ beforeEach(() => {
 })
 
 describe('plugin list UI action navigation contract', () => {
+  it.each([false, true])('starts only through the shared review (accepted=%s)', async (accepted) => {
+    const plugin = { ...makePlugin({ id: 'open_detail', kind: 'builtin' }), status: 'stopped' as const }
+    mocks.startWithReview.mockResolvedValueOnce(accepted)
+    const { buildActions, executeAction } = usePluginListContextActions()
+    const action = buildActions(plugin).find((candidate) => candidate.id === 'start')
+    expect(action).toBeDefined()
+    await executeAction(action!, plugin)
+    expect(mocks.startWithReview).toHaveBeenCalledExactlyOnceWith(plugin.id)
+    expect(mocks.start).not.toHaveBeenCalled()
+    expect(ElMessage.success).toHaveBeenCalledTimes(accepted ? 1 : 0)
+  })
+
   it('uses openExternalUrl for the default new-tab path', async () => {
     const plugin = makePlugin({
       id: 'open_ui',

@@ -1,12 +1,12 @@
-"""The one host entry point for call-chain permission decisions (observe only).
+"""Host entry point for call-chain permission decisions.
 
 Judged uses (the RPC operations in ``CAPABILITY_BY_OPERATION`` and the
 MESSAGE_PUSH route) all go through ``check``. It reads only the host's call
 registry and the permission store (the same resolved states the plugin
 process is sent, see ``permission_service.resolved_states``), never
 plugin-supplied ``_ctx`` or views. It runs whatever the master switch says,
-and never refuses a call yet (``REFUSES_CALLS``); a failure in here is logged
-by type and ignored, so the caller sees exactly what it saw before.
+and the message router applies the verdict before forwarding a push.
+Other RPC decisions remain observational.
 Permission ids come from ``plugin.sdk.shared.permissions``.
 
 ``record_system_uses`` writes what a plugin process reports about its own
@@ -64,9 +64,7 @@ _last_written: dict[tuple, float] = {}
 _CONSENT_RETRY_SECONDS = 5.0
 _consent_failed_at = -_CONSENT_RETRY_SECONDS
 
-# Whether the gate refuses the uses it judges denied. Observe only for now:
-# every audit record says ``enforcing: False``. ``mode`` keeps its meaning
-# (what the master switch says), so it is not proof that a call was refused.
+# Other RPCs retain their existing policy. MESSAGE_PUSH is gated at the uplink.
 REFUSES_CALLS = False
 
 
@@ -245,7 +243,8 @@ def check(plugin_id: str, parent_request_id: object, capability: str, operation:
             _last_written[key] = now
             call_audit.record({
                 "kind": "decision", "mode": current_mode(),
-                "enforcing": _enforcing(not decision.allowed and is_enforced(capability)),
+                "enforcing": (capability == MESSAGES_PUSH or REFUSES_CALLS)
+                and not decision.allowed and is_enforced(capability),
                 "plugin": plugin_id, "operation": operation,
                 "capability": capability, "chain": list(chain), "verdict": verdict,
                 "reason": decision.reason, "blocked_by": list(decision.blocked_by), "flags": sorted(flags),
@@ -278,6 +277,7 @@ def capability_checked(capability: str, handler):
 SYSTEM_USE_PERMISSIONS = frozenset({
     PERMISSIONS["system.network:connect"].id,
     PERMISSIONS["system.process:spawn"].id,
+    PERMISSIONS["system.env:read"].id,
     PERMISSIONS["system.fs:read"].id,
     PERMISSIONS["system.fs:write"].id,
 })
@@ -327,7 +327,7 @@ def _system_use_entry(plugin_id: str, item: object, mode: str) -> dict | None:
         "enforcing": would_deny and item.get("enforcing") is True,
         "plugin": plugin_id, "capability": permission,
         "operation": _identifier(item.get("event")),
-        "target": _system_use_target(item.get("target")),
+        "target": None if permission == PERMISSIONS["system.env:read"].id else _system_use_target(item.get("target")),
         "verdict": "would_deny" if would_deny else "allow",
         "reason": reason if would_deny and isinstance(reason, str) and reason in _SYSTEM_USE_REASONS else None,
         "flags": sorted(flags) + ["plugin_reported"],

@@ -11,7 +11,7 @@ const messages: PluginDetailMessages = {
   use: {
     row: '用這個外掛',
     busy: '切換中',
-    thenOn: '打開以後它會啟動，以後隨 N.E.K.O 一起啟動。',
+    thenOn: '預設只啟動這次。可勾選隨 N.E.K.O 啟動。',
     thenOff: '關掉以後它會停下，以後也不隨 N.E.K.O 啟動。',
     thenOffIdle: '關掉以後它不再隨 N.E.K.O 啟動。',
     thenOnOnce: '打開以後它會啟動。',

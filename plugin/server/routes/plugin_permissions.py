@@ -186,7 +186,6 @@ async def put_permission_decision(
     """Allow or refuse one permission; returns the updated panel data."""
     try:
         _known_permission(permission)
-        permission_panel.check_refusable(permission, body.state)
         # Before the save: nothing after it may fail a decision already stored.
         shown_locale = _locale(locale)
         with bounded_operation_wait(20.0):

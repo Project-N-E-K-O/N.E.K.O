@@ -509,11 +509,11 @@ describe('dialog ① before the first start', () => {
     expect(closed).toEqual([{ start: true, changed: true }])
   })
 
-  it('offers no "Don\'t allow" for an item the server does not take a refusal for', async () => {
+  it('offers both decisions for message delivery', async () => {
     const p = panel({ rows: [row({ permission: PUSH, tier: 'low', state: 'undecided', declared: ask({ level: 'require' }) })] })
     const { root } = await mount({ panel: p, request: { kind: 'first', items: [PUSH] } })
     expect(q(root, `dialog-allow-${PUSH}`)).not.toBeNull()
-    expect(q(root, `dialog-refuse-${PUSH}`)).toBeNull()
+    expect(q(root, `dialog-refuse-${PUSH}`)).not.toBeNull()
   })
 
   it('opened from the tab: a review title and "Done", nothing about starting', async () => {

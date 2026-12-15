@@ -53,6 +53,13 @@ def test_allowed_use_and_master_switch(written, monkeypatch):
     assert entry["flags"] == ["loopback", "plugin_reported"]
 
 
+def test_environment_read_refusal_retains_no_target(written):
+    item = _item(permission="system.env:read", event="os.getenv", target="SENTINEL", enforcing=True)
+    assert capability_gate.record_system_uses("demo", {"items": [item]}) == 1
+    (entry,) = written
+    assert entry["enforcing"] is True and entry["target"] is None
+
+
 def test_refusal_reported_by_the_process_sets_enforcing(written):
     capability_gate.record_system_uses("demo", {"items": [_item(enforcing=True), _item(verdict="allow", enforcing=True)]})
     assert [entry["enforcing"] for entry in written] == [True, False]
@@ -61,7 +68,7 @@ def test_refusal_reported_by_the_process_sets_enforcing(written):
 @pytest.mark.parametrize(
     "item",
     [
-        _item(permission="system.env:read"),
+        _item(permission="system.unknown:read"),
         _item(permission="plugin_sdk.main_agent.memory:read"),
         "not a dict",
     ],

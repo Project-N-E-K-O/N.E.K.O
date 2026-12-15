@@ -16,14 +16,12 @@ import type {
   PendingPermissions,
   RiskTier,
   UsageHistory,
+  UseOutcome,
 } from '@/api/pluginPermissions'
 import { readErrorCode } from '@/utils/request'
 import { permissionErrorKey } from '@/utils/pluginPermissionErrors'
 
 export const LISTED_TIERS: RiskTier[] = ['high', 'medium', 'low']
-
-/** The server does not take "refuse" for these; switching off returns them to undecided. */
-export const NOT_REFUSABLE = new Set(['plugin_sdk.main_agent.messages:push'])
 
 /** A plugin.toml that was read but cannot be used counts as no declaration. */
 export function declarationUsable(manifest: ManifestStatus): boolean {
@@ -135,7 +133,7 @@ export function conditionLock(row: PanelRow, manifest: ManifestStatus): Conditio
 }
 
 export type UsageLine =
-  | { kind: 'last'; at: string; blocked: boolean; unused30d: boolean }
+  | { kind: 'last'; at: string; outcome: UseOutcome; unused30d: boolean }
   | { kind: 'unused30d' }
   | { kind: 'unusedSince'; since: string }
   | null
@@ -158,7 +156,7 @@ export function usageLine(
     return {
       kind: 'last',
       at: row.last_used.at,
-      blocked: row.last_used.outcome !== 'allowed',
+      outcome: row.last_used.outcome,
       unused30d: row.unused_30d === true,
     }
   }

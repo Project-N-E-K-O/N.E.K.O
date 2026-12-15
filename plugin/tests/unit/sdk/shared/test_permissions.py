@@ -63,11 +63,7 @@ def test_first_batch_vocabulary():
     )
     assert tuple(PERMISSIONS) == PERMISSION_IDS
     assert LOCK_PERMISSIONS == {MEMORY, "plugin_sdk.main_agent.conversations:read"}
-    assert UNENFORCED_PERMISSIONS == {
-        "system.network:listen",
-        "system.env:read",
-        "plugin_sdk.main_agent.messages:push",
-    }
+    assert UNENFORCED_PERMISSIONS == {"system.network:listen"}
     assert dict(LEGACY_PERMISSION_NAMES) == {
         "memory.read": MEMORY,
         "conversations.read": "plugin_sdk.main_agent.conversations:read",
@@ -217,9 +213,9 @@ def test_fake_permissions_states_and_changes():
     perms = FakePermissions({MEMORY: "denied"}, default="undecided")
     assert perms.get(MEMORY) == PermissionState("denied", enforced=True)
     assert perms.get("system.network:connect").status == "undecided"
-    assert perms.get("system.env:read") == PermissionState("undecided", enforced=False)
+    assert perms.get("system.env:read") == PermissionState("undecided", enforced=True)
     assert perms.get("system.network:listen") == PermissionState("undecided", enforced=False)
-    assert perms.get("plugin_sdk.main_agent.messages:push").enforced is False
+    assert perms.get("plugin_sdk.main_agent.messages:push").enforced is True
 
     seen = []
     handle = perms.on_change(lambda permission, state: seen.append((permission, state.status)))
@@ -253,7 +249,7 @@ def test_fake_permissions_denial_and_switch():
     error = perms.denial(MEMORY)
     assert isinstance(error, PermissionDeniedError) and (error.permission, error.reason) == (MEMORY, "denied")
     assert perms.denial("system.fs:read") is None  # default granted
-    assert perms.denial("plugin_sdk.main_agent.messages:push") is None  # disclosure only
+    assert perms.denial("plugin_sdk.main_agent.messages:push").reason == "undecided"
     switched = FakePermissions({MEMORY: PermissionState("denied", enforced=True)}, checks_disabled=True)
     assert switched.get(MEMORY).enforced is False and switched.denial(MEMORY) is None
     assert all(switched.get(p).enforced is False for p in PERMISSION_IDS)

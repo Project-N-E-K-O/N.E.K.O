@@ -64,6 +64,12 @@ vi.mock('@/components/console/NavPage.vue', async () => {
 })
 const updatesMock = vi.hoisted(() => ({ candidates: [] as Array<{ pluginId: string; latestVersion: string }>, openFromButton: vi.fn() }))
 vi.mock('@/stores/pluginUpdates', () => ({ usePluginUpdatesStore: () => updatesMock }))
+vi.mock('element-plus', async (original) => ({
+  ...await original<typeof import('element-plus')>(),
+  ElMessageBox: { confirm: vi.fn(async (label) => {
+    label.children[0].props.onChange({ target: { checked: true } })
+  }) },
+}))
 const gateMock = vi.hoisted(() => ({ startWithReview: vi.fn(async () => true) }))
 vi.mock('@/composables/usePluginStartGate', () => ({ usePluginStartGate: () => gateMock }))
 vi.mock('@/components/plugin/PluginPermissions.vue', async () => {
@@ -563,6 +569,26 @@ describe('PluginDetail: the two sides', () => {
     expect(mounted.container.querySelector(testId('permissions'))).toBeNull()
     expect(mounted.container.querySelector('[data-surface-id="main"]')!.getAttribute('data-active')).toBe('true')
     mounted.unmount()
+  })
+
+  it('picks up another window’s start on focus and stops listening after unmount', async () => {
+    const mounted = await mountDetail([panel()], { over: { status: 'stopped' } })
+    try {
+      expect(sideOf(mounted)).toBe('detail')
+      apiMocks.getPluginStatus.mockResolvedValue({
+        plugin_id: 'study_companion', source: 'main_process_synthetic', status: { status: 'running' },
+      })
+      window.dispatchEvent(new Event('focus'))
+      await settle()
+      expect(sideOf(mounted)).toBe('panel')
+      expect(mounted.container.querySelector('[data-surface-id="main"]')).not.toBeNull()
+    } finally {
+      mounted.unmount()
+    }
+    apiMocks.getPluginStatus.mockClear()
+    window.dispatchEvent(new Event('focus'))
+    await settle()
+    expect(apiMocks.getPluginStatus).not.toHaveBeenCalled()
   })
 
   it('opens one that does not run on its details, and says the panel is there once it is turned on', async () => {

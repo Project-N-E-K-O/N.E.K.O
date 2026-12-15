@@ -83,8 +83,8 @@ def test_switch_sources(switch, host, legacy, sources):
 
 def test_is_enforced(switch):
     assert capability_policy.is_enforced(MEMORY)
-    assert not capability_policy.is_enforced("plugin_sdk.main_agent.messages:push")
-    assert not capability_policy.is_enforced("system.env:read")
+    assert capability_policy.is_enforced("plugin_sdk.main_agent.messages:push")
+    assert capability_policy.is_enforced("system.env:read")
     assert not capability_policy.is_enforced("memory.read")  # only ids
     switch(host=True)
     assert not any(capability_policy.is_enforced(p) for p in PERMISSION_IDS)

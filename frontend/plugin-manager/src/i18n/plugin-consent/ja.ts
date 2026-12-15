@@ -84,6 +84,7 @@ const messages: PluginConsentMessages = {
     undecide: "未決定に戻す",
     lastUse: "最終使用：{time}",
     wouldBlock: "本来ならブロック（現在は記録のみ）",
+    blocked: "ブロック済み",
     unused30d: "30 日間未使用",
     unusedSince: "{date} 以降未使用",
     firstUse: "未決定のまま {n} 回使用",
@@ -185,6 +186,7 @@ const messages: PluginConsentMessages = {
     checksDisabled: "権限チェックがオフです：プラグインは権限で制限されません。記録できる権限の使用は引き続き記録されます。",
     incomplete: "{n} 件のプラグインの宣言を今は読み込めません。以下の数は不完全な場合があります。",
     pending: {
+      plugins: '権限の確認が必要なプラグイン（{n} 件）',
       label: "対応待ち：",
       to_confirm: "確認待ちのプラグイン {n} 件",
       upgraded: "まだ決めていない権限があるプラグイン {n} 件",
@@ -219,11 +221,11 @@ const messages: PluginConsentMessages = {
     },
     recent: {
       title: "最近の記録",
-      onlyWouldBlock: "本来ならブロックされるものだけ",
+      onlyWouldBlock: "ブロック済みとブロック対象のみ",
       use: "{plugin} が「{permission}」を使用",
       empty: "まだ記録はありません",
       emptySince: "{date} 以降の記録はありません",
-      emptyFiltered: "本来ならブロックされる記録はありません",
+      emptyFiltered: "該当する記録はありません",
       times: "少なくとも {n} 回",
       footer: "記録には内容そのものは一切保存されません",
       origin: {

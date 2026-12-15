@@ -11,7 +11,7 @@ const messages: PluginDetailMessages = {
   use: {
     row: '이 플러그인 사용',
     busy: '전환 중',
-    thenOn: '켜면 시작하고, 앞으로 N.E.K.O와 함께 시작해요.',
+    thenOn: '기본적으로 이번에만 시작합니다. N.E.K.O와 함께 시작하도록 선택할 수 있어요.',
     thenOff: '끄면 멈추고, 앞으로 N.E.K.O와 함께 시작하지 않아요.',
     thenOffIdle: '끄면 앞으로 N.E.K.O와 함께 시작하지 않아요.',
     thenOnOnce: '켜면 시작해요.',

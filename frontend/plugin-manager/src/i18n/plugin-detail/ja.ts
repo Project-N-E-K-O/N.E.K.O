@@ -11,7 +11,7 @@ const messages: PluginDetailMessages = {
   use: {
     row: 'このプラグインを使う',
     busy: '切り替え中',
-    thenOn: 'オンにすると起動し、以後は N.E.K.O と一緒に起動します。',
+    thenOn: '既定では今回のみ起動します。N.E.K.O と同時に起動することもできます。',
     thenOff: 'オフにすると停止し、N.E.K.O と一緒に起動しなくなります。',
     thenOffIdle: 'オフにすると、N.E.K.O と一緒に起動しなくなります。',
     thenOnOnce: 'オンにすると起動します。',

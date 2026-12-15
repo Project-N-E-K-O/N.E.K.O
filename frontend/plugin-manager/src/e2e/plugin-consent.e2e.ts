@@ -242,6 +242,8 @@ async function fixture(page: Page, options: Options = {}) {
 async function flipUse(page: Page) {
   await page.getByTestId('plugin-detail-state').click()
   await page.getByTestId('plugin-detail-switch').click()
+  await expect(page.getByTestId('plugin-start-remember')).not.toBeChecked()
+  await page.locator('.el-message-box:visible .el-button--primary').click()
 }
 /** The permission answered for one item: what is chosen in its row. */
 async function answer(page: Page, permission: string, choice: 'Allow' | "Don't allow" | 'Not decided yet') {

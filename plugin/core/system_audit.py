@@ -27,9 +27,9 @@ Python docs):
   ``os.open(..., dir_fd=)`` raises ``open`` without the descriptor, so that one
   form is judged against the current directory.
 
-**Not covered: ``system.env:read``.** Python raises no audit event when the
-environment is read (only ``os.putenv`` / ``os.unsetenv``), so reads of
-``os.environ`` cannot be seen here; static analysis is the only signal.
+* ``system.env:read``: Python has no read event for the process environment.
+  In plugin workers we guard the mapping used by os.environ and os.getenv.
+  Denied reads see an empty mapping. Native APIs are outside this guard.
 
 Exempt, so the records stay about the plugin itself: reads of the interpreter,
 the standard library and site-packages; the plugin's own directory and data and
@@ -64,7 +64,7 @@ over the plugin's authenticated message uplink.
 
 Whether a use would be refused is judged from the grants the host sent down
 (``ctx.permissions``, the same resolved states the host's own checks use).
-Nothing is refused while ``REFUSES_SYSTEM_USES`` is False.
+Environment reads have a separate guard while general system auditing is observational.
 """
 
 from __future__ import annotations
@@ -84,9 +84,7 @@ from typing import Any
 
 from plugin.sdk.shared.models.exceptions import SystemPermissionDeniedError
 
-# Whether an unauthorised use is refused (raises SystemPermissionDeniedError
-# from the audited call). Observe only for now: every record says
-# ``enforcing: False``. Turned on together with the host gate's REFUSES_CALLS.
+# General file, process and socket auditing retains the existing rollout setting.
 REFUSES_SYSTEM_USES = False
 # Known gap to close before switching it on: a use with no plugin frame on the
 # stack is never refused (it may be the SDK's own work on a library thread),
@@ -100,7 +98,8 @@ NETWORK_CONNECT = "system.network:connect"
 PROCESS_SPAWN = "system.process:spawn"
 FS_READ = "system.fs:read"
 FS_WRITE = "system.fs:write"
-AUDITED_PERMISSIONS = frozenset({NETWORK_CONNECT, PROCESS_SPAWN, FS_READ, FS_WRITE})
+ENV_READ = "system.env:read"
+AUDITED_PERMISSIONS = frozenset({NETWORK_CONNECT, PROCESS_SPAWN, FS_READ, FS_WRITE, ENV_READ})
 
 QUEUE_LIMIT = 1024
 BATCH_SIZE = 50
@@ -512,11 +511,13 @@ class SystemAuditor:
             would_deny, reason = self._judge(permission)
             self._record(permission, event, target, would_deny, reason, (*flags, *extra),
                          handler=handler, refusable=refusable)
-            if REFUSES_SYSTEM_USES and would_deny and refusable and refusal is None:
+            if (REFUSES_SYSTEM_USES or permission == ENV_READ) and would_deny and refusable and refusal is None:
                 refusal = SystemPermissionDeniedError(permission=permission, reason=reason)
         return refusal
 
     def _uses(self, event: str, args: tuple, ident: int) -> list[tuple[str, str, tuple[str, ...]]]:
+        if event == "os.environ.read":
+            return [(ENV_READ, "", ())]  # Neither names nor values enter the audit trail.
         if event == "open":
             path = args[0] if args else None
             if isinstance(path, int):
@@ -887,7 +888,7 @@ class SystemAuditor:
             "target": target,
             "verdict": "would_deny" if would_deny else "allow",
             "reason": reason,
-            "enforcing": REFUSES_SYSTEM_USES and would_deny and refusable,
+            "enforcing": (REFUSES_SYSTEM_USES or permission == ENV_READ) and would_deny and refusable,
             "flags": list(flags),
             "handler": handler,
         })
@@ -973,7 +974,7 @@ class SystemAuditor:
 
 
 _HANDLED_EVENTS = frozenset({
-    "open", *_FS_EVENTS, *_SPAWN_EVENTS, *_LOOKUP_EVENTS, *_CONNECT_EVENTS,
+    "open", "os.environ.read", *_FS_EVENTS, *_SPAWN_EVENTS, *_LOOKUP_EVENTS, *_CONNECT_EVENTS,
 })
 
 _ACTIVE_PLUGIN_AUDIT: contextvars.ContextVar[str | None] = contextvars.ContextVar(
@@ -1354,6 +1355,32 @@ def _wrap_thread_creation() -> None:
         item.__init__._neko_audit = True
 
 
+def _wrap_environment_reads() -> None:
+    """Cover existing references (including environb) without changing the OS environment."""
+    mapping = type(os.environ)
+    if getattr(mapping.__getitem__, "_neko_audit", False):
+        return
+
+    def guard(method, empty):
+        def read(self, *args):
+            if self is os.environ or self is getattr(os, "environb", None):
+                try:
+                    _dispatch("os.environ.read", ())
+                except SystemPermissionDeniedError:
+                    if empty is None:
+                        raise KeyError(args[0]) from None
+                    return empty()
+            return method(self, *args)
+
+        read._neko_audit = True
+        return read
+
+    mapping.__getitem__ = guard(mapping.__getitem__, None)
+    mapping.__iter__ = guard(mapping.__iter__, lambda: iter(()))
+    mapping.__len__ = guard(mapping.__len__, lambda: 0)
+    mapping.__repr__ = guard(mapping.__repr__, lambda: "environ({})")
+
+
 def install(auditor: SystemAuditor) -> SystemAuditor:
     """Install ``auditor``'s hook for the rest of this process (once).
 
@@ -1368,6 +1395,7 @@ def install(auditor: SystemAuditor) -> SystemAuditor:
             _wrap_thread_creation()
         except Exception:
             auditor.errors += 1  # no thread attribution: uses there stay unattributed
+        _wrap_environment_reads()
         sys.addaudithook(_dispatch)
     auditor.start()
     return auditor
@@ -1391,6 +1419,7 @@ def install_multi(
             _wrap_thread_creation()
         except Exception:
             auditor.errors += 1
+        _wrap_environment_reads()
         sys.addaudithook(_dispatch)
     return auditor
 

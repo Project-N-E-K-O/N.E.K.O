@@ -102,12 +102,12 @@ def test_unknown_ids_raise_value_error(make, permission):
         driver.perms.get(permission)
 
 
-def test_disclosure_only_permissions_are_not_enforced(make):
+def test_enforcement_matches_the_permission_catalog(make):
     driver = make({PUSH: "granted"})
     for permission in PERMISSIONS:
         assert driver.perms.get(permission).enforced is (permission not in UNENFORCED_PERMISSIONS)
-    assert driver.perms.get(PUSH) == PermissionState("granted", enforced=False)
-    assert driver.perms.get(ENV).enforced is False
+    assert driver.perms.get(PUSH) == PermissionState("granted", enforced=True)
+    assert driver.perms.get(ENV).enforced is True
     assert driver.perms.get(LISTEN) == PermissionState("undecided", enforced=False)
 
 
@@ -252,7 +252,7 @@ def test_before_any_snapshot_enforced_permissions_read_as_denied():
     perms = PluginPermissions()
     assert perms.revision is None
     assert perms.get(MEMORY) == PermissionState("denied", enforced=True)
-    assert perms.get(PUSH) == PermissionState("undecided", enforced=False)
+    assert perms.get(PUSH) == PermissionState("denied", enforced=True)
 
 
 def test_an_older_revision_is_ignored():

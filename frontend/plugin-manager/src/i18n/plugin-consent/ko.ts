@@ -84,6 +84,7 @@ const messages: PluginConsentMessages = {
     undecide: "결정 전으로 되돌리기",
     lastUse: "최근 사용: {time}",
     wouldBlock: "원래는 차단됨(지금은 기록만 함)",
+    blocked: "차단됨",
     unused30d: "30일간 사용 안 함",
     unusedSince: "{date} 이후 사용 안 함",
     firstUse: "결정 전 {n}회 사용",
@@ -185,6 +186,7 @@ const messages: PluginConsentMessages = {
     checksDisabled: "권한 검사가 꺼져 있습니다: 플러그인은 권한의 제한을 받지 않습니다. 기록할 수 있는 권한의 사용은 계속 기록됩니다.",
     incomplete: "플러그인 {n}개의 선언을 지금은 읽을 수 없어 아래 숫자가 불완전할 수 있습니다.",
     pending: {
+      plugins: '권한을 검토할 플러그인 {n}개',
       label: "처리 대기: ",
       to_confirm: "확인을 기다리는 플러그인 {n}개",
       upgraded: "아직 결정하지 않은 권한이 있는 플러그인 {n}개",
@@ -219,11 +221,11 @@ const messages: PluginConsentMessages = {
     },
     recent: {
       title: "최근 기록",
-      onlyWouldBlock: "원래 차단될 것만 보기",
+      onlyWouldBlock: "차단된 항목과 차단 대상만 보기",
       use: "{plugin}이(가) “{permission}” 사용",
       empty: "아직 기록이 없습니다",
       emptySince: "{date} 이후 기록이 없습니다",
-      emptyFiltered: "원래 차단될 기록이 없습니다",
+      emptyFiltered: "일치하는 기록이 없습니다",
       times: "최소 {n}회",
       footer: "기록에는 내용 원문을 전혀 저장하지 않습니다",
       origin: {

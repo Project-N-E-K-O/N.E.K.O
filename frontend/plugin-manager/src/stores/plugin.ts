@@ -5,6 +5,7 @@ import { defineStore } from 'pinia'
 import { ref, computed, reactive } from 'vue'
 import type { AxiosError } from 'axios'
 import { readErrorCode } from '@/utils/request'
+import { announcePluginRuntimeChange } from '@/composables/usePluginRuntimeChanges'
 import {
   getPlugins,
   getPlugin,
@@ -217,10 +218,14 @@ export const usePluginStore = defineStore('plugin', () => {
 
   const pluginSummariesWithStatus = computed(() => pluginSummaries.value.map(withDisplayState))
 
-  async function settleSupersededSummary(seq: number, selfPromise: Promise<void>): Promise<void> {
+  function responseStatus(error: unknown): unknown {
+    return (error as { response?: { status?: unknown } } | null)?.response?.status
+  }
+
+  async function settleSupersededSummary(seq: number): Promise<void> {
     const latest = latestSummariesRefresh
     if (latest.seq <= seq) return
-    if (latest.status === 'pending' && latest.promise !== selfPromise) {
+    if (latest.status === 'pending') {
       await latest.promise
       return
     }
@@ -239,8 +244,7 @@ export const usePluginStore = defineStore('plugin', () => {
     const savesBefore = autoStartSaveSeq
     pendingFetchSummariesLocale = requestLocale
     let settled = false
-    let request!: Promise<void>
-    request = (async () => {
+    const request = (async () => {
       let superseded = false
       try {
         const response = await getPluginSummaries(requestLocale, options.preserveMessagesOn404
@@ -277,7 +281,7 @@ export const usePluginStore = defineStore('plugin', () => {
         }
       }
       if (superseded) {
-        await settleSupersededSummary(seq, request)
+        await settleSupersededSummary(seq)
       }
     })()
     if (!settled && seq === fetchSummariesSeq) {
@@ -304,11 +308,10 @@ export const usePluginStore = defineStore('plugin', () => {
     const seq = (fetchDetailSeq.get(pluginId) || 0) + 1
     const statusTicket = ++statusReadSequence
     fetchDetailSeq.set(pluginId, seq)
-    let request!: Promise<void>
     // A locale switch or a summary that dropped this plugin bumps the fence.
     // The late response must not republish the detail it fetched.
     const stillCurrent = () => fetchDetailSeq.get(pluginId) === seq && getLocale() === requestLocale
-    request = (async () => {
+    const request: Promise<void> = (async () => {
       try {
         const detail = await getPlugin(pluginId, requestLocale)
         if (!stillCurrent()) return
@@ -316,8 +319,8 @@ export const usePluginStore = defineStore('plugin', () => {
         const saved = confirmedAutoStart.get(pluginId)
         pluginDetails.value = { ...pluginDetails.value, [pluginId]: saved && saved.seq > savesBefore
           ? withConfirmedAutoStart(detail, saved.value) : detail }
-      } catch (error: any) {
-        const status = error?.response?.status
+      } catch (error) {
+        const status = responseStatus(error)
         if (status !== 404 && status !== 405) throw error
         // Compatibility with older plugin servers: the old full list endpoint
         // remains a safe fallback when the single-plugin route is unavailable.
@@ -334,10 +337,10 @@ export const usePluginStore = defineStore('plugin', () => {
           delete rest[pluginId]
           pluginDetails.value = rest
         }
-      } finally {
-        if (pendingFetchDetails.get(pluginId) === request) pendingFetchDetails.delete(pluginId)
       }
-    })()
+    })().finally(() => {
+      if (pendingFetchDetails.get(pluginId) === request) pendingFetchDetails.delete(pluginId)
+    })
     pendingFetchDetails.set(pluginId, request)
     return request
   }
@@ -499,8 +502,8 @@ export const usePluginStore = defineStore('plugin', () => {
             ? i18n.global.t('messages.pluginListRefreshPartialMultiple', { count: response.failed.length, target, error: firstFailure.error })
             : i18n.global.t('messages.pluginListRefreshPartial', { target, error: firstFailure.error })
       }
-    } catch (err: any) {
-      const status = err?.response?.status
+    } catch (err) {
+      const status = responseStatus(err)
       if (status !== 401 && status !== 403 && status !== 404) throw err
       result = {
         registryRefreshed: false,
@@ -608,7 +611,7 @@ export const usePluginStore = defineStore('plugin', () => {
         }
         if (latestStatusRefresh.ticket === statusTicket) latestStatusRefresh.applied = true
         return 'applied'
-      } catch (err: any) {
+      } catch (err) {
         if ((!pluginId && seq !== fetchStatusSeq)
           || (pluginId && statusTicket < (runtimeStatusTickets.get(pluginId) ?? 0))) return supersededStatusResult(statusTicket)
         console.error('Failed to fetch plugin status:', err)
@@ -658,7 +661,7 @@ export const usePluginStore = defineStore('plugin', () => {
     try {
       raw = await getPluginConfigApplicationState(pluginId)
     } catch (error) {
-      const status = (error as { response?: { status?: unknown } } | null)?.response?.status
+      const status = responseStatus(error)
       // Older plugin servers do not expose application-state. A successful
       // lifecycle operation is the only compatibility evidence available there;
       // network errors remain conservative and keep the hint visible.
@@ -884,6 +887,7 @@ export const usePluginStore = defineStore('plugin', () => {
   // The mutation already succeeded; a failed follow-up refresh must not be
   // reported to the caller as a failed start/stop/reload.
   async function refreshAfterMutation(pluginId: string) {
+    announcePluginRuntimeChange(pluginId)
     await fetchPluginStatus(pluginId)
     try {
       await refreshLoadedPluginData()
