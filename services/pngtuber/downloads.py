@@ -11,11 +11,14 @@ import json
 import logging
 import re
 import shutil
-import uuid
 import threading
+import urllib.request
+import uuid
 from pathlib import Path
 from urllib.parse import urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
+
+from utils.http import PROXY_ENV_LOCK
 
 from .publish import publication_lock
 from .packages import _archive_parts, _safe_relative_path, unpack_private_model
@@ -30,12 +33,46 @@ _DOWNLOAD_HOSTS = {
 }
 
 
+class _DownloadProxyHandler(urllib.request.ProxyHandler):
+    def __init__(self):
+        # The manager outlives proxy mode changes. Resolve each HTTPS hop on use.
+        super().__init__({})
+
+    def https_open(self, req):
+        with PROXY_ENV_LOCK:
+            proxies = urllib.request.getproxies()
+            if any(host.strip() == "*" for host in proxies.get("no", "").split(",")):
+                return None
+
+            # The launcher adds loopback NO_PROXY entries. Even by themselves
+            # these suppress both system proxy discovery and OS bypass rules.
+            if proxies.keys() == {"no"}:
+                for source in ("registry", "macosx_sysconf"):
+                    lookup = getattr(urllib.request, f"getproxies_{source}", None)
+                    bypass = getattr(urllib.request, f"proxy_bypass_{source}", None)
+                    if lookup and bypass:
+                        if bypass(req.host):
+                            return None
+                        proxies = lookup()
+                        break
+
+            # urllib still applies NO_PROXY for the current host, including redirects.
+            if proxy := proxies.get("https"):
+                return self.proxy_open(req, proxy, "https")
+            return None
+
+
 class _SafeRedirect(HTTPRedirectHandler):
     def redirect_request(self, req, fp, code, msg, headers, newurl):
         parsed = urlsplit(newurl)
         if parsed.scheme != "https" or parsed.hostname not in _DOWNLOAD_HOSTS:
             raise ValueError("Untrusted resource download redirect")
-        return super().redirect_request(req, fp, code, msg, headers, newurl)
+        redirected = super().redirect_request(req, fp, code, msg, headers, newurl)
+        if redirected is not None:
+            # The next hop may go direct or use a different proxy. Let its
+            # proxy handler supply any required authentication independently.
+            redirected.remove_header("Proxy-authorization")
+        return redirected
 
 
 class DownloadCancelled(Exception):
@@ -58,7 +95,7 @@ class PNGTuberDownloads:
         self.catalog = catalog
         self.output_root = output_root
         self.builtin_root = builtin_root
-        self._open_url = open_url or build_opener(_SafeRedirect()).open
+        self._open_url = open_url or build_opener(_DownloadProxyHandler(), _SafeRedirect()).open
         self._lock = threading.Lock()
         self._jobs: dict[str, dict] = {}
         self._cancel: dict[str, threading.Event] = {}
