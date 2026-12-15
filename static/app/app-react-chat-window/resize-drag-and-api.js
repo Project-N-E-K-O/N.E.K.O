@@ -1235,6 +1235,8 @@
         },
         isGalgameModeEnabled: function () { return !!I.state.galgameModeEnabled; },
         getChatSurfaceMode: function () { return I.getCurrentChatSurfaceMode(); },
+        // 收放动画没放完时，新的模式请求先排着、放完才生效；没有排着的返回 null。
+        getPendingChatSurfaceMode: function () { return I.pendingChatSurfaceMode ? I.pendingChatSurfaceMode.mode : null; },
         isDesktopHomeCompactSurfaceRoute: I.isDesktopHomeCompactSurfaceRoute,
         getCompactSurfaceBaseRect: I.getCompactSurfaceBaseRect,
         republishCompactSurfaceLayoutChange: I.republishCompactSurfaceLayoutChange,

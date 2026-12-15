@@ -24,14 +24,25 @@ function windowFor(sameWindow) {
   return sameWindow ? { __NEKO_SAME_WINDOW_CHAT__: { enabled: true } } : {};
 }
 
-function createHost({ mode = 'compact', refuses = false } = {}) {
+function createHost({ mode = 'compact', refuses = false, animating = false, pending = null } = {}) {
   const host = {
     mode,
+    animating,
+    pending,
     calls: [],
     getChatSurfaceMode: () => host.mode,
+    getPendingChatSurfaceMode: () => host.pending,
+    // 和页面一样：动画没放完时先排着，再要回当前的模式就撤掉排着的。
     setChatSurfaceMode(next) {
       host.calls.push(next);
-      if (!refuses) host.mode = next;
+      if (refuses) return;
+      if (host.animating) host.pending = next === host.mode ? null : next;
+      else host.mode = next;
+    },
+    finishAnimation() {
+      host.animating = false;
+      if (host.pending) host.mode = host.pending;
+      host.pending = null;
     },
   };
   return host;
@@ -84,6 +95,32 @@ function testGameCollapsesAndReopensTheChatItself() {
   busy.mode = 'minimized';
   fourth.close();
   assert.deepEqual(busy.calls, ['minimized'], 'it refused to collapse; a later collapse is the user\'s own');
+
+  // 条还在展开就打开了游戏：收起的请求先排着，放完动画才收，关游戏时照样放开。
+  const unfolding = createHost({ animating: true });
+  const fifth = createGameContext(unfolding);
+  fifth.open();
+  unfolding.finishAnimation();
+  assert.equal(unfolding.mode, 'minimized');
+  fifth.close();
+  assert.equal(unfolding.mode, 'compact');
+
+  // 动画没放完游戏就关了：排着的要撤掉，不能关了游戏才收起来。
+  const brief = createHost({ animating: true });
+  const sixth = createGameContext(brief);
+  sixth.open();
+  sixth.close();
+  brief.finishAnimation();
+  assert.equal(brief.mode, 'compact');
+
+  // 排着的收起是用户自己点的：不算我们收的。
+  const ownClick = createHost({ animating: true, pending: 'minimized' });
+  const seventh = createGameContext(ownClick);
+  seventh.open();
+  ownClick.finishAnimation();
+  seventh.close();
+  assert.equal(ownClick.mode, 'minimized');
+  assert.deepEqual(ownClick.calls, []);
 
   const separate = createGameContext(createHost(), false);
   separate.open();

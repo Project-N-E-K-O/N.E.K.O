@@ -1289,17 +1289,23 @@
 
         function _minimizeSameWindowChatForGame() {
             var host = window.reactChatWindowHost;
-            if (!host || host.getChatSurfaceMode() === 'minimized') return;
+            if (!host || _isSameWindowChatCollapsing(host)) return;
             host.setChatSurfaceMode('minimized');
             // 正在放语音消息时它不收，那就不算我们收的。
-            _gameCollapsedSameWindowChat = host.getChatSurfaceMode() === 'minimized';
+            _gameCollapsedSameWindowChat = _isSameWindowChatCollapsing(host);
+        }
+
+        // 已经是球，或者展开动画还没放完、收起的请求正排着。
+        function _isSameWindowChatCollapsing(host) {
+            return host.getChatSurfaceMode() === 'minimized' || host.getPendingChatSurfaceMode() === 'minimized';
         }
 
         function _restoreSameWindowChatAfterGame() {
             if (!_gameCollapsedSameWindowChat) return;
             _gameCollapsedSameWindowChat = false;
             var host = window.reactChatWindowHost;
-            if (host && host.getChatSurfaceMode() === 'minimized') host.setChatSurfaceMode('compact');
+            // 请求还排着时，再要一次「条」会把它撤掉，不会在关了游戏以后才收起来。
+            if (host && _isSameWindowChatCollapsing(host)) host.setChatSurfaceMode('compact');
         }
 
         function _gameMinimizeForGame() {
