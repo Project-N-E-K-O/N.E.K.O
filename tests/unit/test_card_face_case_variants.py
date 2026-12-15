@@ -815,3 +815,83 @@ def test_cancelled_workshop_sync_keeps_the_lock_until_card_workers_finish(stage,
     finally:
         release.set()
     assert not character_config_mutation_lock.locked()
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("still_registered", [True, False], ids=["kept", "deleted-meanwhile"])
+def test_export_writes_sidecar_back_under_the_character_lock(stage, still_registered):
+    from utils.character_memory import character_config_mutation_lock
+
+    cm, cards, faces = stage.cm, stage.cards, stage.faces
+    _only_characters(cm, "Yui", "Mio")
+    (faces / "YUI.json").write_text(json.dumps({"author": "a", "origin": "self"}), encoding="utf-8")
+
+    async def scenario():
+        async with character_config_mutation_lock:
+            task = asyncio.ensure_future(cards.export_catgirl_card("Yui"))
+            for _ in range(50):
+                await asyncio.sleep(0.01)
+            assert not task.done()
+            assert "created_at" not in json.loads((faces / "YUI.json").read_text(encoding="utf-8"))
+            if not still_registered:
+                characters = cm.load_characters()
+                characters["猫娘"].pop("Yui")
+                characters["当前猫娘"] = "Mio"
+                cm.save_characters(characters, bypass_write_fence=True)
+        return await task
+
+    response = asyncio.run(scenario())
+    assert response.status_code == 200
+    assert _files(faces) == ["YUI.json"]  # export never renames card files
+    written = json.loads((faces / "YUI.json").read_text(encoding="utf-8"))
+    assert ("created_at" in written) is still_registered
+
+
+@pytest.mark.unit
+def test_interrupted_rename_leftovers_are_reported_apart_from_orphans(stage, caplog):
+    cm, cards, faces = stage.cm, stage.cards, stage.faces
+    _only_characters(cm, "Yui")
+    (faces / "Yui.png").write_bytes(b"face")
+    (faces / ".neko_rename_0123_MIO.png").write_bytes(b"tmp")
+    (faces / ".neko_rename_0123_MIO.json").write_text("{}", encoding="utf-8")
+    (faces / ".Carol.png").write_bytes(b"unowned")
+
+    with caplog.at_level(logging.INFO):
+        assert _body(asyncio.run(cards.list_card_faces()))["names"] == ["Yui"]
+        asyncio.run(cards.list_card_metas())
+    orphan_lines = [r.getMessage() for r in caplog.records if "孤儿卡面文件" in r.getMessage()]
+    assert orphan_lines == ["[list_card_faces] 孤儿卡面文件（无对应角色）: ['.Carol']"]
+    leftovers = [r for r in caplog.records if "改名临时文件" in r.getMessage()]
+    assert [r.levelno for r in leftovers] == [logging.WARNING, logging.WARNING]
+    assert ".neko_rename_0123_MIO.png" in leftovers[0].getMessage()
+    assert ".neko_rename_0123_MIO.json" in leftovers[1].getMessage()
+
+
+@pytest.mark.unit
+def test_rename_leftover_prefix_matches_two_step_rename(tmp_path, monkeypatch):
+    from utils import character_memory
+    from utils.card_face_files import is_card_rename_leftover
+
+    temp_names: list[str] = []
+    real_replace = os.replace
+
+    def recording_replace(src, dst):
+        temp_names.append(os.path.basename(str(dst)))
+        return real_replace(src, dst)
+
+    monkeypatch.setattr(character_memory.os, "replace", recording_replace)
+    (tmp_path / "YUI.png").write_bytes(b"face")
+    character_memory.two_step_samefile_rename(tmp_path / "YUI.png", tmp_path / "Yui.png")
+    assert is_card_rename_leftover(temp_names[0])
+    assert not is_card_rename_leftover("Yui.png") and not is_card_rename_leftover(".Carol.png")
+
+
+@pytest.mark.unit
+def test_refused_card_meta_update_does_not_rename_files(stage):
+    cm, cards, faces = stage.cm, stage.cards, stage.faces
+    _only_characters(cm, "Yui")
+    (faces / "YUI.json").write_text(json.dumps({"author": "", "origin": "steam"}), encoding="utf-8")
+
+    response = asyncio.run(cards.put_card_meta("Yui", _JsonRequest({"author": "me"})))
+    assert response.status_code == 403
+    assert _files(faces) == ["YUI.json"]

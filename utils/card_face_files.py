@@ -44,6 +44,15 @@ logger = get_module_logger(__name__)
 CharacterNames = Iterable[str] | Callable[[], Iterable[str]] | None
 
 
+# Prefix of the temporary name used by ``two_step_samefile_rename``.
+RENAME_TEMP_PREFIX = ".neko_rename_"
+
+
+def is_card_rename_leftover(file_name: str) -> bool:
+    """Whether ``file_name`` is the temporary file of an interrupted two-step rename."""
+    return str(file_name).startswith(RENAME_TEMP_PREFIX)
+
+
 def card_asset_key(file_name: str) -> str:
     """Comparison key for names that a case-insensitive filesystem treats as equal."""
     return unicodedata.normalize("NFC", str(file_name)).casefold()

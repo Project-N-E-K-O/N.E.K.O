@@ -59,6 +59,7 @@ from pathlib import Path
 from utils.card_face_files import (
     card_face_path,
     card_meta_path,
+    is_card_rename_leftover,
     match_card_asset_files,
     normalize_card_asset_path,
     normalize_card_face_files,
@@ -805,34 +806,41 @@ async def export_catgirl_card(name: str):
             model_added, model_type = await to_thread_through_cancellation(_write_card_archive)
 
             # 3. Read card-face metadata sidecar (author / creation time)
-            _roster_names = list((characters.get('猫娘') or {}).keys())
-            _sidecar_meta_path = await asyncio.to_thread(
-                card_meta_path, _config_manager, name, _roster_names,
-            )
-            _sidecar_existed = await asyncio.to_thread(_sidecar_meta_path.exists)
-            _sidecar_meta = await asyncio.to_thread(_read_card_meta, _sidecar_meta_path)
-            now_iso = datetime.now().isoformat(timespec='seconds')
-            # Prefer existing creation time; if absent, use current time and persist it in the sidecar,
-            # preventing repeated refreshes on subsequent exports.
-            _author = str(_sidecar_meta.get('author') or '').strip()[:64]
-            _existing_created_at = str(_sidecar_meta.get('created_at') or '').strip()
-            _created_at = _existing_created_at or now_iso
-            if not _existing_created_at:
-                try:
-                    _config_manager.ensure_card_faces_directory()
-                    # Written back to the file that was read (possibly differing
-                    # only in case); export does not rename card files.
-                    _new_meta = dict(_sidecar_meta)
-                    _new_meta['created_at'] = _created_at
-                    if not _new_meta.get('updated_at'):
-                        _new_meta['updated_at'] = now_iso
-                    # Infer origin only when the sidecar was absent and origin is default (None/empty/'self'),
-                    # preserving existing self defaults or user choices.
-                    if not _sidecar_existed and _new_meta.get('origin') in (None, '', 'self'):
-                        _new_meta['origin'] = _detect_card_origin_from_character(catgirl_data or {})
-                    await asyncio.to_thread(_write_card_meta, _sidecar_meta_path, _new_meta)
-                except Exception as _meta_persist_err:
-                    logger.warning(f"[导出角色卡] 回写创建时间到 sidecar 失败: {_meta_persist_err}")
+            # Under the character lock, like the other card writers: a concurrent
+            # case-normalizing rename briefly moves the sidecar away, and a
+            # read-then-write-back here must not see it missing.
+            async with character_config_mutation_lock:
+                # Re-read: the character may have been renamed or deleted while
+                # the archive was being written outside the lock.
+                _current_catgirls = (await _config_manager.aload_characters()).get('猫娘') or {}
+                _roster_names = list(_current_catgirls.keys())
+                _sidecar_meta_path = await asyncio.to_thread(
+                    card_meta_path, _config_manager, name, _roster_names,
+                )
+                _sidecar_existed = await asyncio.to_thread(_sidecar_meta_path.exists)
+                _sidecar_meta = await asyncio.to_thread(_read_card_meta, _sidecar_meta_path)
+                now_iso = datetime.now().isoformat(timespec='seconds')
+                # Prefer existing creation time; if absent, use current time and persist it in the sidecar,
+                # preventing repeated refreshes on subsequent exports.
+                _author = str(_sidecar_meta.get('author') or '').strip()[:64]
+                _existing_created_at = str(_sidecar_meta.get('created_at') or '').strip()
+                _created_at = _existing_created_at or now_iso
+                if not _existing_created_at and name in _current_catgirls:
+                    try:
+                        _config_manager.ensure_card_faces_directory()
+                        # Written back to the file that was read (possibly differing
+                        # only in case); export does not rename card files.
+                        _new_meta = dict(_sidecar_meta)
+                        _new_meta['created_at'] = _created_at
+                        if not _new_meta.get('updated_at'):
+                            _new_meta['updated_at'] = now_iso
+                        # Infer origin only when the sidecar was absent and origin is default (None/empty/'self'),
+                        # preserving existing self defaults or user choices.
+                        if not _sidecar_existed and _new_meta.get('origin') in (None, '', 'self'):
+                            _new_meta['origin'] = _detect_card_origin_from_character(catgirl_data or {})
+                        await to_thread_through_cancellation(_write_card_meta, _sidecar_meta_path, _new_meta)
+                    except Exception as _meta_persist_err:
+                        logger.warning(f"[导出角色卡] 回写创建时间到 sidecar 失败: {_meta_persist_err}")
 
             # 4. Add metadata file
             metadata = {
@@ -1567,6 +1575,7 @@ async def list_card_faces():
     faces_dir = _config_manager.card_faces_dir
     names: list[str] = []
     orphans: list[str] = []
+    rename_leftovers: list[str] = []
     try:
         characters = await _config_manager.aload_characters()
         valid_names = list(characters.get('猫娘', {}).keys())
@@ -1577,14 +1586,20 @@ async def list_card_faces():
             # the face by name even when the file on disk differs in case.
             names.extend(name for name in valid_names if name in owners)
             claimed = set(owners.values())
-            # Unclaimed dot-prefixed files are temporary files of atomic writes
-            # and case-only renames, not orphaned faces.
-            orphans.extend(
-                f[:-len('.png')] for f in png_files
-                if f not in claimed and not f.startswith('.')
-            )
+            for f in png_files:
+                if f in claimed:
+                    continue
+                # Temporary file of a two-step rename: either one in progress
+                # (listing is not locked) or one interrupted between its steps,
+                # which leaves the face hidden. Reported apart from orphans.
+                if is_card_rename_leftover(f):
+                    rename_leftovers.append(f)
+                else:
+                    orphans.append(f[:-len('.png')])
         if orphans:
             logger.info(f"[list_card_faces] 孤儿卡面文件（无对应角色）: {orphans}")
+        if rename_leftovers:
+            logger.warning(f"[list_card_faces] 卡面改名临时文件（改名进行中，或曾被中断、需手动改回原名）: {rename_leftovers}")
     except Exception:
         logger.exception("list_card_faces failed")
         return JSONResponse({'success': False, 'error': '读取卡面列表失败'}, status_code=500)
@@ -1611,6 +1626,10 @@ async def list_card_metas():
         if faces_dir.exists():
             json_files = await asyncio.to_thread(_list_card_asset_files, faces_dir, '.json')
             owners = match_card_asset_files(json_files, valid_names, '.json')
+            claimed = set(owners.values())
+            meta_leftovers = [f for f in json_files if f not in claimed and is_card_rename_leftover(f)]
+            if meta_leftovers:
+                logger.warning(f"[list_card_metas] 卡面元数据改名临时文件（改名进行中，或曾被中断、需手动改回原名）: {meta_leftovers}")
             for cname in valid_names:
                 if cname not in owners:
                     continue
@@ -1691,11 +1710,9 @@ async def put_card_meta(name: str, request: Request):
         characters = await _config_manager.aload_characters()
         if name not in characters.get('猫娘', {}):
             return JSONResponse({'success': False, 'error': '猫娘不存在'}, status_code=404)
-        _config_manager.ensure_card_faces_directory()
-        meta_path = await to_thread_through_cancellation(
-            normalize_card_asset_path,
-            _config_manager.card_face_meta_path(name), name, list(characters['猫娘'].keys()),
-        )
+        roster = list(characters['猫娘'].keys())
+        # Resolve read-only first: a request refused below must not touch the disk.
+        meta_path = await asyncio.to_thread(card_meta_path, _config_manager, name, roster)
         existing = await asyncio.to_thread(_read_card_meta, meta_path)
         if not meta_path.exists() or existing.get('origin') is None:
             existing['origin'] = _detect_card_origin_from_character(characters['猫娘'][name])
@@ -1713,6 +1730,9 @@ async def put_card_meta(name: str, request: Request):
             existing['created_at'] = now_iso
 
         _config_manager.ensure_card_faces_directory()
+        meta_path = await to_thread_through_cancellation(
+            normalize_card_asset_path, _config_manager.card_face_meta_path(name), name, roster,
+        )
         await to_thread_through_cancellation(_write_card_meta, meta_path, existing)
     return JSONResponse({'success': True, 'meta': existing})
 
