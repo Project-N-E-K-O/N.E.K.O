@@ -1657,28 +1657,35 @@ async def _write_settlement_history(request, lanlan_name, messages, *, detailed=
 async def _attach_split_process_summary_alert(payload: dict) -> dict:
     """Attach pending/active summary alerts and clear epoch in split-process mode only."""
     from utils.memory_summary_alerts import (
-        aget_memory_config_signature,
-        get_clear_epoch,
-        get_instance_id,
-        get_split_process_summary_alerts,
+        aread_memory_config_signature_with_observation,
+        get_split_process_alert_snapshot,
         has_notice_sink,
-        has_split_process_summary_alerts,
+        peek_split_process_alert_state,
     )
 
-    if has_notice_sink():
+    has_sink, has_alerts, instance_id, clear_epoch = peek_split_process_alert_state()
+    if has_sink:
         return payload
-    if not has_split_process_summary_alerts():
-        clear_epoch = get_clear_epoch()
+    if not has_alerts:
         if clear_epoch > 0:
-            payload["summary_alert_instance_id"] = get_instance_id()
+            payload["summary_alert_instance_id"] = instance_id
             payload["summary_alert_clear_epoch"] = clear_epoch
         return payload
-    config_sig = await aget_memory_config_signature(
-        getattr(runtime, "_config_manager", None),
+    config_sig, observed_epoch, observed_gen = (
+        await aread_memory_config_signature_with_observation(
+            getattr(runtime, "_config_manager", None),
+        )
     )
-    alerts = get_split_process_summary_alerts(config_signature=config_sig)
-    payload["summary_alert_instance_id"] = get_instance_id()
-    payload["summary_alert_clear_epoch"] = get_clear_epoch()
+    if has_notice_sink():
+        return payload
+    alerts, instance_id, clear_epoch = get_split_process_alert_snapshot(
+        config_signature=config_sig,
+        observed_clear_epoch=observed_epoch,
+        observed_config_generation=observed_gen,
+    )
+    if alerts or clear_epoch > 0:
+        payload["summary_alert_instance_id"] = instance_id
+        payload["summary_alert_clear_epoch"] = clear_epoch
     if alerts:
         payload["summary_alerts"] = alerts
         payload["summary_alert"] = alerts[-1]
@@ -1688,27 +1695,19 @@ async def _attach_split_process_summary_alert(payload: dict) -> dict:
 @app.post("/internal/memory/notify_config_changed")
 async def notify_memory_config_changed():
     """Reconcile summary alerts and reset stale backup backoff after API/subscription saves."""
-    from utils.memory_summary_alerts import (
-        aget_memory_config_signature,
-        get_clear_epoch,
-        get_instance_id,
-        reconcile_config_signature,
-    )
+    from utils.memory_summary_alerts import areconcile_memory_config_signature
 
-    new_sig = await aget_memory_config_signature(
+    new_sig, changed, instance_id, clear_epoch = await areconcile_memory_config_signature(
         getattr(runtime, "_config_manager", None),
     )
-    changed = reconcile_config_signature(new_sig)
     if new_sig:
         review.cancel_pending_backup_trims(new_sig, cancel_unknown=bool(changed))
         await review.reset_compress_backup_backoff_for_config_change(new_sig)
-    elif changed:
-        review.cancel_pending_backup_trims()
     return {
         "ok": True,
         "changed": bool(changed),
-        "instance_id": get_instance_id(),
-        "clear_epoch": get_clear_epoch(),
+        "instance_id": instance_id,
+        "clear_epoch": clear_epoch,
     }
 
 
@@ -1716,14 +1715,20 @@ async def notify_memory_config_changed():
 async def get_summary_health():
     """Return a read-only, secret-free health snapshot for background summary compression."""
     from utils.memory_summary_alerts import (
-        aget_memory_config_signature,
+        aread_memory_config_signature_with_observation,
         get_summary_health as _build_summary_health,
     )
 
-    config_sig = await aget_memory_config_signature(
-        getattr(runtime, "_config_manager", None),
+    config_sig, observed_epoch, observed_gen = (
+        await aread_memory_config_signature_with_observation(
+            getattr(runtime, "_config_manager", None),
+        )
     )
-    return _build_summary_health(config_signature=config_sig)
+    return _build_summary_health(
+        config_signature=config_sig,
+        observed_clear_epoch=observed_epoch,
+        observed_config_generation=observed_gen,
+    )
 
 
 async def _record_settlement(

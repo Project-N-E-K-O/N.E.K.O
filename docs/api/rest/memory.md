@@ -411,7 +411,7 @@ Read-only proxy to the memory server's `GET /summary_health` endpoint (see [Memo
 }
 ```
 
-When background summary compression encounters persistent errors, `healthy` becomes `false`, `reason` carries a stable machine-readable code (`auth_or_quota`, `model_or_endpoint`, `rate_limit_or_network`, `invalid_output`, or `persist_failed`), and `active_alert` holds the active alert descriptor (`instance_id`, `seq`, `code`, `details`). If the memory server is unreachable or returns a non-200 response, the proxy returns a degraded `200` snapshot with `healthy: false`, `reason: "memory_server_unavailable"`, `affected_characters: []`, and `active_alert: null`.
+When background summary compression encounters persistent errors, `healthy` becomes `false`, `reason` carries a stable machine-readable code (`auth_or_quota`, `model_or_endpoint`, `rate_limit_or_network`, `invalid_request`, `invalid_output`, or `persist_failed`), and `active_alert` holds the active alert descriptor (`instance_id`, `seq`, `code`, `details`). If the memory server is unreachable or returns a non-200 response, the proxy returns a degraded `200` snapshot with `healthy: false`, `reason: "memory_server_unavailable"`, `affected_characters: []`, and `active_alert: null`.
 
 ## Legacy memory cleanup
 

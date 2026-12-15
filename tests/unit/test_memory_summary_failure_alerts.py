@@ -148,10 +148,29 @@ def _history(prefix: str, count: int = 6):
         (_StatusError("Model not found", status_code=404), alerts.REASON_MODEL_OR_ENDPOINT),
         (
             RuntimeError("The api_key client option must be set either by passing api_key"),
-            alerts.REASON_MODEL_OR_ENDPOINT,
+            alerts.REASON_AUTH_OR_QUOTA,
         ),
         (RuntimeError("URL has no host"), alerts.REASON_MODEL_OR_ENDPOINT),
         (alerts.SummaryConfigError("missing memory model name"), alerts.REASON_MODEL_OR_ENDPOINT),
+        (alerts.SummaryConfigError("missing memory model api_key"), alerts.REASON_AUTH_OR_QUOTA),
+        (KeyError("api_key"), alerts.REASON_AUTH_OR_QUOTA),
+        (KeyError("model"), alerts.REASON_MODEL_OR_ENDPOINT),
+        (
+            _StatusError(
+                "This model's maximum context length is 128000 tokens",
+                status_code=400,
+                code="context_length_exceeded",
+            ),
+            alerts.REASON_INVALID_REQUEST,
+        ),
+        (
+            _StatusError("Request rejected by content moderation filter", status_code=400),
+            alerts.REASON_INVALID_REQUEST,
+        ),
+        (
+            _StatusError("Unprocessable request payload", status_code=422),
+            alerts.REASON_INVALID_REQUEST,
+        ),
         (_StatusError("Rate limit reached", status_code=429), alerts.REASON_RATE_LIMIT_OR_NETWORK),
         (
             _StatusError(
@@ -3343,3 +3362,802 @@ async def test_stale_observed_clear_epoch_and_config_gen_cannot_wipe_newer_confi
         fake_mgr.enforce_hard_cap.assert_not_awaited()
     finally:
         memory_server.gates._maint_state.pop("CharA", None)
+
+
+# ---------------------------------------------------------------------------
+# 10. Independent review R3 regressions:
+#     P1-1 monotonic routes/runtime observation + atomic split snapshot,
+#     P1-2 unified stale/read-failed guard before maint_state writes,
+#     P1-3 ChatGPT OAuth credential_revision + login/select/logout notify,
+#     P2-2 missing api_key / deterministic 4xx classification, P2-5 facade export
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+async def test_routes_monotonic_observation_prevents_sig_rollback_and_atomic_split_snapshot():
+    from app import memory_server
+
+    cfg_a = {"model": "m-old", "base_url": "https://api.example/v1", "api_key": "sk-old-A"}
+    cfg_b = {"model": "m-new", "base_url": "https://api.example/v1", "api_key": "sk-new-B"}
+    sig_a = alerts.compute_memory_config_signature(cfg_a)
+    sig_b = alerts.compute_memory_config_signature(cfg_b)
+    assert sig_a != sig_b
+
+    # --- Part A: GET /summary_health slow pre-save read (cfg_a) cannot roll back sig_b or clear sig_b's 401 ---
+    alerts._reset_for_tests()
+    alerts.reconcile_config_signature(sig_a)
+    active_cfg = dict(cfg_a)
+    read1_entered = asyncio.Event()
+    release_read1 = asyncio.Event()
+    call_count = 0
+
+    async def _get_cfg_a_then_b(_tier: str):
+        nonlocal call_count
+        call_count += 1
+        if call_count == 1:
+            snap = dict(active_cfg)  # captures cfg_a before save
+            read1_entered.set()
+            await release_read1.wait()
+            return snap
+        return dict(active_cfg)
+
+    fake_cfg = MagicMock()
+    fake_cfg.aget_model_api_config = AsyncMock(side_effect=_get_cfg_a_then_b)
+
+    with patch.object(memory_server.runtime, "_config_manager", fake_cfg):
+        health_task = asyncio.create_task(memory_server.routes.get_summary_health())
+        await asyncio.wait_for(read1_entered.wait(), timeout=2.0)
+
+        # User saves cfg_b, notify reconciles to sig_b, then sig_b immediately hits 401.
+        active_cfg.clear()
+        active_cfg.update(cfg_b)
+        notify_resp = await memory_server.routes.notify_memory_config_changed()
+        assert notify_resp["changed"] is True
+        epoch_after_b = notify_resp["clear_epoch"]
+        alerts.record_summary_failure(
+            "CharB",
+            alerts.REASON_AUTH_OR_QUOTA,
+            config_signature=sig_b,
+            current_config_signature=sig_b,
+        )
+
+        # Now slow pre-save /summary_health resumes with stale cfg_a!
+        release_read1.set()
+        health_resp = await asyncio.wait_for(health_task, timeout=2.0)
+
+    assert health_resp["healthy"] is False
+    assert health_resp["reason"] == alerts.REASON_AUTH_OR_QUOTA
+    assert health_resp["affected_characters"] == ["CharB"]
+    assert alerts.get_known_config_signature() == sig_b
+    assert alerts.get_clear_epoch() == epoch_after_b
+
+    # --- Part B: _attach_split_process_summary_alert slow pre-save read + atomic snapshot ---
+    alerts._reset_for_tests()
+    alerts.record_summary_failure(
+        "CharA",
+        alerts.REASON_AUTH_OR_QUOTA,
+        config_signature=sig_a,
+        current_config_signature=sig_a,
+    )
+    assert alerts.has_split_process_summary_alerts() is True
+
+    active_cfg = dict(cfg_a)
+    split_entered = asyncio.Event()
+    release_split = asyncio.Event()
+    split_calls = 0
+
+    async def _split_cfg_read(_tier: str):
+        nonlocal split_calls
+        split_calls += 1
+        if split_calls == 1:
+            snap = dict(active_cfg)
+            split_entered.set()
+            await release_split.wait()
+            return snap
+        return dict(active_cfg)
+
+    fake_cfg2 = MagicMock()
+    fake_cfg2.aget_model_api_config = AsyncMock(side_effect=_split_cfg_read)
+
+    with patch.object(memory_server.runtime, "_config_manager", fake_cfg2):
+        attach_task = asyncio.create_task(
+            memory_server.routes._attach_split_process_summary_alert({"status": "settled"})
+        )
+        await asyncio.wait_for(split_entered.wait(), timeout=2.0)
+
+        active_cfg.clear()
+        active_cfg.update(cfg_b)
+        notify_resp2 = await memory_server.routes.notify_memory_config_changed()
+        assert notify_resp2["changed"] is True
+        b_alert = alerts.record_summary_failure(
+            "CharB",
+            alerts.REASON_AUTH_OR_QUOTA,
+            config_signature=sig_b,
+            current_config_signature=sig_b,
+        )
+        assert b_alert is not None
+
+        release_split.set()
+        attached = await asyncio.wait_for(attach_task, timeout=2.0)
+
+    assert attached["summary_alert_instance_id"] == alerts.get_instance_id()
+    assert attached["summary_alert_clear_epoch"] == notify_resp2["clear_epoch"]
+    assert [a["seq"] for a in attached["summary_alerts"]] == [b_alert["seq"]]
+    assert attached["summary_alert"]["seq"] == b_alert["seq"]
+    assert alerts.get_known_config_signature() == sig_b
+
+    # Direct atomic get_split_process_alert_snapshot check.
+    epoch_now, gen_now = alerts.get_config_observation()
+    snap_alerts, snap_inst, snap_epoch = alerts.get_split_process_alert_snapshot(
+        config_signature=sig_a,
+        observed_clear_epoch=epoch_now - 1,
+        observed_config_generation=gen_now - 1,
+    )
+    assert snap_inst == alerts.get_instance_id()
+    assert snap_epoch == epoch_now
+    assert len(snap_alerts) == 1 and snap_alerts[0]["seq"] == b_alert["seq"]
+    assert alerts.get_known_config_signature() == sig_b
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+async def test_notify_memory_config_changed_retries_on_concurrent_init_and_serializes_overlap():
+    from app import memory_server
+
+    cfg_a = {"model": "m-old", "base_url": "https://api.example/v1", "api_key": "sk-old-A"}
+    cfg_b = {"model": "m-new", "base_url": "https://api.example/v1", "api_key": "sk-new-B"}
+    sig_a = alerts.compute_memory_config_signature(cfg_a)
+    sig_b = alerts.compute_memory_config_signature(cfg_b)
+
+    # Case 1: Empty state -> while notify reads cfg_b on attempt 1, a worker initializes "" -> sig_a.
+    # Bounded retry re-reads cfg_b and reconciles sig_a -> sig_b instead of dropping the save!
+    alerts._reset_for_tests()
+    attempts = 0
+
+    async def _cfg_with_concurrent_init(_tier: str):
+        nonlocal attempts
+        attempts += 1
+        if attempts == 1:
+            # Concurrent worker initializes "" -> sig_a and records a failure while notify is awaiting.
+            alerts.record_summary_failure(
+                "CharA",
+                alerts.REASON_AUTH_OR_QUOTA,
+                config_signature=sig_a,
+                current_config_signature=sig_a,
+            )
+        return dict(cfg_b)
+
+    fake_cfg = MagicMock()
+    fake_cfg.aget_model_api_config = AsyncMock(side_effect=_cfg_with_concurrent_init)
+
+    with patch.object(memory_server.runtime, "_config_manager", fake_cfg):
+        resp = await memory_server.routes.notify_memory_config_changed()
+
+    assert attempts == 2
+    assert resp["ok"] is True
+    assert resp["changed"] is True
+    assert resp["clear_epoch"] == 1
+    assert alerts.get_known_config_signature() == sig_b
+    assert alerts.get_summary_health()["healthy"] is True
+
+    # Case 2: Overlapping notify calls serialize via per-loop asyncio.Lock so save B always wins.
+    alerts._reset_for_tests()
+    first_in_read = asyncio.Event()
+    release_first = asyncio.Event()
+    active_cfg = dict(cfg_a)
+    read_idx = 0
+
+    async def _serialized_reads(_tier: str):
+        nonlocal read_idx
+        read_idx += 1
+        if read_idx == 1:
+            snap = dict(active_cfg)
+            first_in_read.set()
+            await release_first.wait()
+            return snap
+        return dict(active_cfg)
+
+    fake_cfg2 = MagicMock()
+    fake_cfg2.aget_model_api_config = AsyncMock(side_effect=_serialized_reads)
+
+    with patch.object(memory_server.runtime, "_config_manager", fake_cfg2):
+        t1 = asyncio.create_task(memory_server.routes.notify_memory_config_changed())
+        await asyncio.wait_for(first_in_read.wait(), timeout=2.0)
+
+        active_cfg.clear()
+        active_cfg.update(cfg_b)
+        t2 = asyncio.create_task(memory_server.routes.notify_memory_config_changed())
+        await asyncio.sleep(0)
+        # t2 must wait for t1's lock rather than completing out of order.
+        assert read_idx == 1
+        release_first.set()
+        r1, r2 = await asyncio.wait_for(asyncio.gather(t1, t2), timeout=2.0)
+
+    assert r1["changed"] is False  # "" -> sig_a
+    assert r2["changed"] is True   # sig_a -> sig_b
+    assert alerts.get_known_config_signature() == sig_b
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+async def test_compress_backup_snapshot_blocks_maint_state_pollution_on_empty_or_stale_observation():
+    from app import memory_server
+
+    cfg_a = {"model": "m-old", "base_url": "https://api.example/v1", "api_key": "sk-old-A"}
+    cfg_b = {"model": "m-new", "base_url": "https://api.example/v1", "api_key": "sk-new-B"}
+    sig_a = alerts.compute_memory_config_signature(cfg_a)
+    sig_b = alerts.compute_memory_config_signature(cfg_b)
+
+    # --- Case 1: Model failure + strict read returns "" while active is sig_b ---
+    alerts._reset_for_tests()
+    alerts.record_summary_failure(
+        "CharB", alerts.REASON_AUTH_OR_QUOTA, config_signature=sig_b, current_config_signature=sig_b,
+    )
+    name = "EmptyReadPolluteChar"
+    memory_server.gates._maint_state.pop(name, None)
+
+    class _FailingStrictCfg:
+        def get_core_config(self, *, strict: bool = False):
+            if strict:
+                raise OSError("disk hiccup")
+            return {}
+
+        async def aget_model_api_config(self, _tier: str, **_kw):
+            return dict(cfg_a)
+
+    async def _fail_with_sig_a(_msgs, _name, _detailed):
+        alerts.record_captured_summary_config_signature(sig_a)
+        alerts.record_captured_summary_failure(alerts.REASON_RATE_LIMIT_OR_NETWORK, stage="stage1")
+        return None
+
+    fake_mgr = MagicMock()
+    fake_mgr.compress_history = _fail_with_sig_a
+    fake_mgr.enforce_hard_cap = AsyncMock(return_value="committed")
+    persist_spy = MagicMock()
+
+    try:
+        with patch.object(memory_server.runtime, "recent_history_manager", fake_mgr), patch.object(
+            memory_server.runtime, "_config_manager", _FailingStrictCfg(),
+        ), patch.object(memory_server.gates, "_persist_maint_state_locked", persist_spy):
+            outcome = await memory_server.review._compress_backup_snapshot(
+                name, _history("empty-read", 6), (False, "en"), None,
+            )
+
+        assert outcome == "failed"
+        assert name not in memory_server.gates._maint_state
+        persist_spy.assert_not_called()
+        fake_mgr.enforce_hard_cap.assert_not_awaited()
+        assert alerts.get_summary_health()["affected_characters"] == ["CharB"]
+    finally:
+        memory_server.gates._maint_state.pop(name, None)
+
+    # --- Case 2: Model failure + stale observed_* (slow read returns sig_a after active moved to sig_b) ---
+    alerts._reset_for_tests()
+    alerts.reconcile_config_signature(sig_a)
+    name2 = "StaleReadModelFailChar"
+    memory_server.gates._maint_state.pop(name2, None)
+    post_read_entered = asyncio.Event()
+    release_post_read = asyncio.Event()
+    read_calls = 0
+
+    async def _slow_post_read(_tier: str):
+        nonlocal read_calls
+        read_calls += 1
+        if read_calls == 2:
+            # Post-failure read: pause while active transitions to sig_b, then return stale cfg_a!
+            post_read_entered.set()
+            await release_post_read.wait()
+        return dict(cfg_a)
+
+    fake_cfg_stale = MagicMock()
+    fake_cfg_stale.aget_model_api_config = AsyncMock(side_effect=_slow_post_read)
+    persist_spy2 = MagicMock()
+
+    try:
+        with patch.object(memory_server.runtime, "recent_history_manager", fake_mgr), patch.object(
+            memory_server.runtime, "_config_manager", fake_cfg_stale,
+        ), patch.object(memory_server.gates, "_persist_maint_state_locked", persist_spy2):
+            task = asyncio.create_task(
+                memory_server.review._compress_backup_snapshot(
+                    name2, _history("stale-model", 6), (False, "en"), None,
+                )
+            )
+            await asyncio.wait_for(post_read_entered.wait(), timeout=2.0)
+            alerts.reconcile_config_signature(sig_b)
+            alerts.record_summary_failure(
+                "CharB", alerts.REASON_AUTH_OR_QUOTA, config_signature=sig_b, current_config_signature=sig_b,
+            )
+            release_post_read.set()
+            outcome2 = await asyncio.wait_for(task, timeout=2.0)
+
+        assert outcome2 == "failed"
+        assert name2 not in memory_server.gates._maint_state
+        persist_spy2.assert_not_called()
+        assert alerts.get_known_config_signature() == sig_b
+        assert alerts.get_summary_health()["affected_characters"] == ["CharB"]
+    finally:
+        memory_server.gates._maint_state.pop(name2, None)
+
+    # --- Case 3: Persist failure (merge_backup_memo == 'failed') + empty read / stale observation ---
+    alerts._reset_for_tests()
+    alerts.record_summary_failure(
+        "CharB", alerts.REASON_AUTH_OR_QUOTA, config_signature=sig_b, current_config_signature=sig_b,
+    )
+    name3 = "PersistFailStaleChar"
+    memory_server.gates._maint_state.pop(name3, None)
+
+    async def _ok_with_sig_a(_msgs, _name, _detailed):
+        alerts.record_captured_summary_config_signature(sig_a)
+        return [SystemMessage(content="memo")]
+
+    fake_mgr_persist = MagicMock()
+    fake_mgr_persist.compress_history = _ok_with_sig_a
+    fake_mgr_persist.merge_backup_memo = AsyncMock(return_value="failed")
+    persist_spy3 = MagicMock()
+
+    try:
+        with patch.object(memory_server.runtime, "recent_history_manager", fake_mgr_persist), patch.object(
+            memory_server.runtime, "_config_manager", _FailingStrictCfg(),
+        ), patch.object(memory_server.gates, "_persist_maint_state_locked", persist_spy3):
+            outcome3 = await memory_server.review._compress_backup_snapshot(
+                name3, _history("persist-empty", 6), (False, "en"), None,
+            )
+
+        assert outcome3 == "failed"
+        assert name3 not in memory_server.gates._maint_state
+        persist_spy3.assert_not_called()
+        assert alerts.get_summary_health()["reason"] == alerts.REASON_AUTH_OR_QUOTA
+        assert alerts.get_summary_health()["affected_characters"] == ["CharB"]
+    finally:
+        memory_server.gates._maint_state.pop(name3, None)
+
+    # --- Case 4: Fresh external switch sig_a -> sig_b (req == cur == sig_b while tracked is sig_a) ---
+    # MUST NOT be rejected as stale; writes maint_state with sig_b and records B's failure!
+    alerts._reset_for_tests()
+    alerts.reconcile_config_signature(sig_a)
+    name4 = "FreshExternalSwitchChar"
+    memory_server.gates._maint_state.pop(name4, None)
+
+    async def _fail_with_sig_b(_msgs, _name, _detailed):
+        alerts.record_captured_summary_config_signature(sig_b)
+        alerts.record_captured_summary_failure(alerts.REASON_AUTH_OR_QUOTA, stage="stage1")
+        return None
+
+    fake_mgr_b = MagicMock()
+    fake_mgr_b.compress_history = _fail_with_sig_b
+    fake_mgr_b.enforce_hard_cap = AsyncMock(return_value="skipped")
+    fake_cfg_b = MagicMock()
+    fake_cfg_b.aget_model_api_config = AsyncMock(return_value=dict(cfg_b))
+
+    try:
+        with patch.object(memory_server.runtime, "recent_history_manager", fake_mgr_b), patch.object(
+            memory_server.runtime, "_config_manager", fake_cfg_b,
+        ), patch.object(memory_server.gates, "_persist_maint_state_locked", MagicMock()):
+            outcome4 = await memory_server.review._compress_backup_snapshot(
+                name4, _history("fresh-switch", 6), (False, "en"), None,
+            )
+
+        assert outcome4 == "failed"
+        assert memory_server.gates._maint_state[name4]["compress_backup_fail_attempts"] == 1
+        assert memory_server.gates._maint_state[name4]["compress_backup_config_sig"] == sig_b
+        assert alerts.get_known_config_signature() == sig_b
+        assert alerts.get_summary_health()["affected_characters"] == [name4]
+    finally:
+        memory_server.gates._maint_state.pop(name4, None)
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+async def test_chatgpt_credential_revision_and_config_signature_closure(tmp_path, monkeypatch):
+    from utils.chatgpt_auth import store as auth_store
+
+    oauth_path = tmp_path / "chatgpt_oauth.json"
+    store = auth_store.CredentialStore(oauth_path)
+
+    def _tokens(**kw):
+        return {
+            "access_token": "tok-access-secret",
+            "refresh_token": "tok-refresh-secret",
+            "id_token": "tok-id-secret",
+            "scope": auth_store.PLAN_SCOPE,
+            "token_type": "Bearer",
+            "expires_in": 3600,
+            **kw,
+        }
+
+    chatgpt_cfg = {
+        "model": "gpt-5-mini",
+        "api_key": "",
+        "base_url": "https://api.openai.com/v1",
+        "is_custom": True,
+        "provider_type": "chatgpt",
+        "api_protocol": "chatgpt",
+        "subscription": "chatgpt",
+    }
+
+    class _FakeCM:
+        local_state_dir = tmp_path
+
+        def get_model_api_config(self, _tier: str, **_kw):
+            return dict(chatgpt_cfg)
+
+        async def aget_model_api_config(self, _tier: str, **_kw):
+            return dict(chatgpt_cfg)
+
+    cm = _FakeCM()
+
+    # Before sign-in, file does not exist -> revision ":0".
+    sig_unconnected = await alerts.aget_memory_config_signature(cm)
+    assert sig_unconnected == alerts.get_memory_config_signature(cm)
+    assert sig_unconnected == alerts.compute_memory_config_signature_for_manager(chatgpt_cfg, cm)
+
+    # First sign-in increments credential_revision -> signature changes and exposes no secrets/PII.
+    store.save("acct-1", {"sub": "sub-1", "email": "alice@example.test"}, _tokens())
+    rev1 = store.auth_revision()
+    assert rev1 == "acct-1:1"
+    for forbidden in ("tok-access-secret", "tok-refresh-secret", "alice@example.test", "sub-1"):
+        assert forbidden not in rev1
+    sig_1 = await alerts.aget_memory_config_signature(cm)
+    assert sig_1 != sig_unconnected
+    assert sig_1 == alerts.get_memory_config_signature(cm)
+
+    # Silent access_token refresh MUST NOT change credential_revision or signature!
+    data = store._read()
+    data["accounts"]["acct-1"]["expires_at"] = 0
+    store._write(data)
+    monkeypatch.setattr(
+        auth_store,
+        "http_client",
+        lambda: httpx.Client(
+            transport=httpx.MockTransport(
+                lambda _req: httpx.Response(
+                    200,
+                    json=_tokens(access_token="tok-refreshed", refresh_token="tok-refresh-2"),
+                )
+            )
+        ),
+    )
+    assert store.access_token() == "tok-refreshed"
+    assert store.auth_revision() == rev1
+    assert await alerts.aget_memory_config_signature(cm) == sig_1
+
+    # invalid_grant during access_token() strips tokens but MUST NOT change auth_revision,
+    # so the first 401 failure is attributed to the current config and immediately alerts!
+    data = store._read()
+    data["accounts"]["acct-1"]["expires_at"] = 0
+    store._write(data)
+    monkeypatch.setattr(
+        auth_store,
+        "http_client",
+        lambda: httpx.Client(
+            transport=httpx.MockTransport(
+                lambda _req: httpx.Response(400, json={"error": "invalid_grant"})
+            )
+        ),
+    )
+    with pytest.raises(auth_store.ChatGPTAuthError) as exc_info:
+        store.access_token()
+    assert exc_info.value.code == "invalid_grant"
+    assert store.auth_revision() == rev1
+    assert await alerts.aget_memory_config_signature(cm) == sig_1
+
+    # Re-login on same account via save() increments credential_revision -> signature changes -> clears alert!
+    store.save("acct-1", {"sub": "sub-1", "email": "alice@example.test"}, _tokens())
+    rev2 = store.auth_revision()
+    assert rev2 == "acct-1:2"
+    sig_2 = await alerts.aget_memory_config_signature(cm)
+    assert sig_2 != sig_1
+
+    # Adding second account + switching via select() changes signature each time.
+    store.save("acct-2", {"sub": "sub-2", "email": "bob@example.test"}, _tokens())
+    sig_3 = await alerts.aget_memory_config_signature(cm)
+    assert sig_3 != sig_2
+    store.select("acct-1")
+    sig_4 = await alerts.aget_memory_config_signature(cm)
+    assert sig_4 != sig_3 and sig_4 != sig_2
+
+    # Sign out changes signature.
+    monkeypatch.setattr(
+        auth_store,
+        "http_client",
+        lambda: httpx.Client(
+            transport=httpx.MockTransport(
+                lambda req: httpx.Response(
+                    200,
+                    json={"revocation_endpoint": auth_store.ISSUER + "/revoke"}
+                    if req.method == "GET"
+                    else {},
+                )
+            )
+        ),
+    )
+    store.sign_out("acct-1")
+    sig_5 = await alerts.aget_memory_config_signature(cm)
+    assert sig_5 != sig_4
+
+    # Corrupt or malformed credential_revision in chatgpt_oauth.json raises ChatGPTAuthError
+    # and strictly resolves to "" (never leaks ValueError or clears an active fault).
+    for bad_rev in ("bad", True, -1):
+        bad_payload = {
+            "host_id": "urn:uuid:test-host",
+            "accounts": {},
+            "active": None,
+            "credential_revision": bad_rev,
+        }
+        oauth_path.write_text(json.dumps(bad_payload), encoding="utf-8")
+        with pytest.raises(auth_store.ChatGPTAuthError):
+            store.auth_revision()
+        assert alerts.compute_memory_config_signature_for_manager(chatgpt_cfg, cm) == ""
+        assert alerts.get_memory_config_signature(cm) == ""
+        assert await alerts.aget_memory_config_signature(cm) == ""
+
+    # Corrupt chatgpt_oauth.json returns "" (strict failure semantics, never clears an active fault).
+    oauth_path.write_text("{corrupt", encoding="utf-8")
+    assert await alerts.aget_memory_config_signature(cm) == ""
+    assert alerts.get_memory_config_signature(cm) == ""
+
+    # Non-ChatGPT config hash is completely unchanged when auth_revision is empty.
+    non_chatgpt = {
+        "model": "qwen-max",
+        "api_key": "sk-1",
+        "base_url": "https://example.invalid/v1",
+        "provider_type": "openai_compatible",
+    }
+    assert alerts.compute_memory_config_signature(non_chatgpt) == alerts.compute_memory_config_signature(
+        non_chatgpt, auth_revision="",
+    )
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+async def test_chatgpt_routes_and_login_complete_trigger_memory_server_notify(tmp_path, monkeypatch):
+    from main_routers.config_router import chatgpt, subscriptions
+    from utils.chatgpt_auth import login as login_module
+    from utils.chatgpt_auth.store import CredentialStore
+
+    memory_calls: list[str] = []
+    agent_calls: list[str] = []
+
+    async def _fake_notify_memory():
+        memory_calls.append("memory")
+
+    async def _fake_notify_agent():
+        agent_calls.append("agent")
+
+    monkeypatch.setattr(subscriptions, "_notify_memory_server", _fake_notify_memory)
+    monkeypatch.setattr(subscriptions, "_notify_agent_server", _fake_notify_agent)
+    monkeypatch.setattr(chatgpt, "_change_account", lambda action, account_id: True)
+
+    # 1. /chatgpt/select notifies memory_server.
+    res_sel = await chatgpt.chatgpt_select(chatgpt.AccountRequest(account_id="acct-1"))
+    assert res_sel == {"success": True}
+    assert memory_calls == ["memory"]
+
+    # 2. /chatgpt/logout notifies memory_server even when subscription stays ON (other account left).
+    memory_calls.clear()
+    agent_calls.clear()
+    monkeypatch.setattr(chatgpt, "_turn_off_subscription_without_accounts", lambda: False)
+    res_out1 = await chatgpt.chatgpt_logout(chatgpt.AccountRequest(account_id="acct-1"))
+    assert res_out1["subscription_turned_off"] is False
+    assert memory_calls == ["memory"]
+    assert agent_calls == []
+
+    # 3. /chatgpt/logout notifies BOTH agent_server and memory_server when subscription turns OFF.
+    memory_calls.clear()
+    agent_calls.clear()
+    monkeypatch.setattr(chatgpt, "_turn_off_subscription_without_accounts", lambda: True)
+    res_out2 = await chatgpt.chatgpt_logout(chatgpt.AccountRequest(account_id="acct-2"))
+    assert res_out2["subscription_turned_off"] is True
+    assert memory_calls == ["memory"]
+    assert agent_calls == ["agent"]
+
+    # 4. LoginAttempt.complete calls on_complete and swallows hook errors without failing sign-in.
+    store = CredentialStore(tmp_path / "chatgpt_oauth.json")
+    hook_called: list[str] = []
+    attempt = login_module.LoginAttempt(
+        store,
+        timeout=2,
+        on_complete=lambda: (hook_called.append("called"), (_ for _ in ()).throw(RuntimeError("hook boom"))),
+    )
+    try:
+        monkeypatch.setattr(
+            login_module,
+            "http_client",
+            lambda: httpx.Client(
+                transport=httpx.MockTransport(
+                    lambda req: httpx.Response(
+                        200,
+                        json={
+                            "access_token": "at",
+                            "refresh_token": "rt",
+                            "id_token": "it",
+                            "scope": "openid " + login_module.PLAN_SCOPE,
+                            "token_type": "Bearer",
+                            "expires_in": 3600,
+                        }
+                        if req.method == "POST"
+                        else {"keys": []},
+                    )
+                )
+            ),
+        )
+        monkeypatch.setattr(login_module, "verify_identity", lambda *_a, **_kw: {"sub": "u-1", "email": "u@test"})
+        attempt.complete({"client_id": "issued-new", "code": "auth-code"})
+        assert attempt.status == "connected"
+        assert hook_called == ["called"]
+        assert store.auth_revision() == "issued-new:1"
+    finally:
+        attempt.done.set()
+
+    # 5. chatgpt_login end-to-end wires on_complete -> schedules _notify_memory_server on the loop.
+    memory_calls.clear()
+    notify_done = asyncio.Event()
+
+    async def _signal_notify_memory():
+        memory_calls.append("memory")
+        notify_done.set()
+
+    monkeypatch.setattr(subscriptions, "_notify_memory_server", _signal_notify_memory)
+    store2 = CredentialStore(tmp_path / "chatgpt_oauth_e2e.json")
+    monkeypatch.setattr(chatgpt, "get_store", lambda: store2)
+    monkeypatch.setattr(chatgpt, "_attempt", None)
+    login_resp = await chatgpt.chatgpt_login(chatgpt.AccountRequest())
+    assert "url" in login_resp
+    active_attempt = chatgpt._attempt
+    assert active_attempt is not None
+    try:
+        active_attempt.complete({"client_id": "issued-e2e", "code": "auth-code-2"})
+        await asyncio.wait_for(notify_done.wait(), timeout=2.0)
+        assert memory_calls == ["memory"]
+        assert store2.auth_revision() == "issued-e2e:1"
+    finally:
+        active_attempt.done.set()
+        chatgpt._attempt = None
+
+    # 6. _get_llm captures ChatGPT OAuth auth_revision matching aget_memory_config_signature.
+    chatgpt_cfg = {
+        "model": "gpt-5-mini",
+        "api_key": "",
+        "base_url": "https://api.openai.com/v1",
+        "is_custom": True,
+        "provider_type": "chatgpt",
+        "api_protocol": "chatgpt",
+        "subscription": "chatgpt",
+    }
+    mgr_cg, _ = _make_recent_manager(tmp_path, api_config=chatgpt_cfg)
+    mgr_cg._config_manager.local_state_dir = tmp_path
+    # Point at oauth store file created above by renaming to chatgpt_oauth.json (already exists from step 4).
+    expected_cg_sig = await alerts.aget_memory_config_signature(mgr_cg._config_manager)
+    stub_llm = _StubLLM([_StatusError("expired", status_code=401)])
+    with patch("memory.recent.create_chat_llm", return_value=stub_llm):
+        with alerts.capture_summary_config_signature() as sig_box:
+            await mgr_cg.compress_history([HumanMessage(content="hi")], "Lan", False)
+    assert sig_box[0] == expected_cg_sig
+    assert expected_cg_sig != alerts.compute_memory_config_signature(chatgpt_cfg)
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+async def test_reload_memory_components_uses_monotonic_reconcile_and_cancels_stale_trims(monkeypatch):
+    from concurrent.futures import Future
+    from app import memory_server
+
+    for attr in (
+        "recent_history_manager",
+        "settings_manager",
+        "time_manager",
+        "fact_store",
+        "persona_manager",
+        "reflection_engine",
+        "cursor_store",
+        "outbox",
+        "event_log",
+        "reconciler",
+        "fact_dedup_resolver",
+        "pinned_fact_store",
+        "experience_store",
+        "user_profile_store",
+    ):
+        monkeypatch.setattr(memory_server.runtime, attr, None)
+    monkeypatch.setattr(memory_server.runtime, "_defer_time_manager_cleanup", MagicMock())
+
+    cfg_a = {"model": "m-old", "base_url": "https://api.example/v1", "api_key": "sk-old-A"}
+    cfg_b = {"model": "m-new", "base_url": "https://api.example/v1", "api_key": "sk-new-B"}
+    sig_a = alerts.compute_memory_config_signature(cfg_a)
+    sig_b = alerts.compute_memory_config_signature(cfg_b)
+
+    alerts._reset_for_tests()
+    alerts.record_summary_failure(
+        "CharA", alerts.REASON_AUTH_OR_QUOTA, config_signature=sig_a, current_config_signature=sig_a,
+    )
+    stale_gate = Future()
+    matching_gate = Future()
+    memory_server.review._pending_backup_trims["ReloadStale"] = ([], stale_gate, None, sig_a)
+    memory_server.review._pending_backup_trims["ReloadMatch"] = ([], matching_gate, None, sig_b)
+
+    fake_cfg = MagicMock()
+    fake_cfg.aget_model_api_config = AsyncMock(return_value=dict(cfg_b))
+    fake_cfg.load_characters = MagicMock(return_value={"猫娘": {}})
+    # Verify reload_memory_components invokes areconcile_memory_config_signature cleanly.
+    try:
+        reconcile_spy = AsyncMock(wraps=alerts.areconcile_memory_config_signature)
+        with patch.object(alerts, "areconcile_memory_config_signature", reconcile_spy), patch.object(
+            memory_server.runtime, "_config_manager", fake_cfg,
+        ), patch.object(
+            memory_server.runtime, "CompressedRecentHistoryManager", MagicMock(),
+        ), patch.object(
+            memory_server.runtime, "ImportantSettingsManager", MagicMock(),
+        ), patch.object(
+            memory_server.runtime, "TimeIndexedMemory", MagicMock(),
+        ), patch.object(
+            memory_server.runtime, "FactStore", MagicMock(),
+        ), patch.object(
+            memory_server.runtime, "PersonaManager", MagicMock(),
+        ), patch.object(
+            memory_server.runtime, "ReflectionEngine", MagicMock(),
+        ), patch.object(
+            memory_server.runtime, "CursorStore", MagicMock(),
+        ), patch.object(
+            memory_server.runtime, "Outbox", MagicMock(),
+        ), patch.object(
+            memory_server.runtime, "EventLog", MagicMock(),
+        ), patch.object(
+            memory_server.runtime, "Reconciler", MagicMock(),
+        ), patch.object(
+            memory_server.runtime, "_register_evidence_handlers", MagicMock(),
+        ), patch.object(
+            memory_server.review, "reconcile_character_derived_task_admission", AsyncMock(),
+        ), patch.object(
+            memory_server.review, "reset_compress_backup_backoff_for_config_change", AsyncMock(),
+        ), patch("app.memory_server.long_term_sync.register_replay", MagicMock()), patch(
+            "app.memory_server.long_term_sync.resume_captures", MagicMock(),
+        ), patch("memory.analytics.snapshots.register_snapshot_restore_replay", MagicMock()):
+            ok = await memory_server.runtime.reload_memory_components()
+        assert ok is True
+        assert reconcile_spy.await_count == 1
+        assert alerts.get_known_config_signature() == sig_b
+        assert alerts.get_summary_health()["healthy"] is True
+        assert stale_gate.cancelled() is True
+        assert matching_gate.cancelled() is False
+    finally:
+        memory_server.review._pending_backup_trims.pop("ReloadStale", None)
+        memory_server.review._pending_backup_trims.pop("ReloadMatch", None)
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+async def test_deterministic_400_classifies_invalid_request_and_memory_server_exports_notify(
+    tmp_path, monkeypatch,
+):
+    from app import memory_server
+
+    # P2-5: facade symmetry check.
+    assert memory_server.notify_memory_config_changed is memory_server.routes.notify_memory_config_changed
+
+    # P2-2: deterministic HTTP 400 (context_length_exceeded) fails fast (1 LLM call),
+    # does NOT fire CONFIG_ERROR on first failure, and alerts FAILED_REPEATEDLY with invalid_request at 3.
+    mgr, _ = _make_recent_manager(tmp_path)
+    exc_400 = _StatusError(
+        "This model's maximum context length is 128000 tokens",
+        status_code=400,
+        code="context_length_exceeded",
+    )
+    llm = _StubLLM([exc_400])
+    mgr._get_llm = lambda: llm
+    monkeypatch.setattr("memory.recent.asyncio.sleep", AsyncMock())
+
+    failure_out: dict = {}
+    res = await mgr.compress_history([HumanMessage(content="hi")], "Lan", False, failure_out=failure_out)
+    assert res is None
+    assert llm.calls == 1
+    assert failure_out["reason"] == alerts.REASON_INVALID_REQUEST
+
+    alerts._reset_for_tests()
+    assert alerts.record_summary_failure("Lan", alerts.REASON_INVALID_REQUEST) is None
+    assert alerts.record_summary_failure("Lan", alerts.REASON_INVALID_REQUEST) is None
+    third = alerts.record_summary_failure("Lan", alerts.REASON_INVALID_REQUEST)
+    assert third is not None
+    assert third["code"] == alerts.ALERT_FAILED_REPEATEDLY
+    assert third["details"]["reason"] == alerts.REASON_INVALID_REQUEST
+    assert alerts.get_summary_health()["reason"] == alerts.REASON_INVALID_REQUEST

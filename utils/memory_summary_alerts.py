@@ -46,10 +46,13 @@ import hashlib
 import inspect
 import json
 import logging
+import os
+from pathlib import Path
 import re
 import threading
 import time
 import uuid
+import weakref
 from datetime import datetime, timezone
 from typing import Any, Callable, Optional
 
@@ -61,6 +64,7 @@ logger = logging.getLogger(__name__)
 REASON_AUTH_OR_QUOTA = "auth_or_quota"
 REASON_MODEL_OR_ENDPOINT = "model_or_endpoint"
 REASON_RATE_LIMIT_OR_NETWORK = "rate_limit_or_network"
+REASON_INVALID_REQUEST = "invalid_request"
 REASON_INVALID_OUTPUT = "invalid_output"
 REASON_PERSIST_FAILED = "persist_failed"
 
@@ -69,6 +73,7 @@ VALID_FAILURE_REASONS = frozenset(
         REASON_AUTH_OR_QUOTA,
         REASON_MODEL_OR_ENDPOINT,
         REASON_RATE_LIMIT_OR_NETWORK,
+        REASON_INVALID_REQUEST,
         REASON_INVALID_OUTPUT,
         REASON_PERSIST_FAILED,
     }
@@ -82,6 +87,7 @@ NON_RETRYABLE_REASONS = frozenset(
 TRANSIENT_OR_OUTPUT_REASONS = frozenset(
     {
         REASON_RATE_LIMIT_OR_NETWORK,
+        REASON_INVALID_REQUEST,
         REASON_INVALID_OUTPUT,
         REASON_PERSIST_FAILED,
     }
@@ -218,7 +224,7 @@ def clear_captured_summary_failure(failure_out: Optional[dict[str, Any]] = None)
         sink.clear()
 
 
-_MISSING_CONFIG_FRAGMENTS = (
+_MISSING_API_KEY_FRAGMENTS = (
     "the api_key client option must be set",
     "api_key client option",
     "api_key must be set",
@@ -229,6 +235,9 @@ _MISSING_CONFIG_FRAGMENTS = (
     "api key is required",
     "api_key is required",
     "no api key",
+)
+
+_MISSING_CONFIG_FRAGMENTS = (
     "missing model",
     "empty model",
     "model is required",
@@ -360,6 +369,7 @@ _RATE_LIMIT_OR_NETWORK_FRAGMENTS = (
 
 _AUTH_CLASS_NAMES = frozenset({"AuthenticationError", "PermissionDeniedError"})
 _MODEL_ENDPOINT_CLASS_NAMES = frozenset({"NotFoundError", "InvalidURL", "UnsupportedProtocol"})
+_INVALID_REQUEST_CLASS_NAMES = frozenset({"BadRequestError", "UnprocessableEntityError"})
 _NETWORK_CLASS_NAMES = frozenset(
     {
         "RateLimitError",
@@ -498,9 +508,16 @@ def classify_summary_config_error(api_config: Optional[dict[str, Any]]) -> Optio
 def classify_summary_exception(exc: BaseException) -> str:
     """Classify an exception from summary LLM creation or invocation into a stable reason code."""
     if isinstance(exc, SummaryConfigError):
+        msg = str(exc).lower()
+        if "api_key" in msg or "api key" in msg:
+            return REASON_AUTH_OR_QUOTA
         return REASON_MODEL_OR_ENDPOINT
-    if isinstance(exc, KeyError) and exc.args and str(exc.args[0]) in {"model", "base_url", "api_key"}:
-        return REASON_MODEL_OR_ENDPOINT
+    if isinstance(exc, KeyError) and exc.args:
+        missing_key = str(exc.args[0])
+        if missing_key == "api_key":
+            return REASON_AUTH_OR_QUOTA
+        if missing_key in {"model", "base_url"}:
+            return REASON_MODEL_OR_ENDPOINT
 
     cls_name = type(exc).__name__
     status = extract_http_status(exc)
@@ -538,6 +555,9 @@ def classify_summary_exception(exc: BaseException) -> str:
             return REASON_AUTH_OR_QUOTA
         return REASON_RATE_LIMIT_OR_NETWORK
 
+    if any(fragment in text for fragment in _MISSING_API_KEY_FRAGMENTS):
+        return REASON_AUTH_OR_QUOTA
+
     if any(fragment in text for fragment in _MISSING_CONFIG_FRAGMENTS):
         return REASON_MODEL_OR_ENDPOINT
 
@@ -550,6 +570,14 @@ def classify_summary_exception(exc: BaseException) -> str:
 
     if any(fragment in text for fragment in _MODEL_OR_ENDPOINT_FRAGMENTS):
         return REASON_MODEL_OR_ENDPOINT
+
+    # Deterministic non-retryable client errors (e.g. HTTP 400 context_length_exceeded
+    # or content moderation, HTTP 422) that are neither auth/quota nor model/endpoint.
+    if (
+        (status is not None and 400 <= status < 500 and status not in (408, 429))
+        or cls_name in _INVALID_REQUEST_CLASS_NAMES
+    ):
+        return REASON_INVALID_REQUEST
 
     if isinstance(exc, (TimeoutError, asyncio.TimeoutError, ConnectionError)):
         return REASON_RATE_LIMIT_OR_NETWORK
@@ -586,7 +614,11 @@ def classify_summary_exception(exc: BaseException) -> str:
     return REASON_RATE_LIMIT_OR_NETWORK
 
 
-def compute_memory_config_signature(api_config: Optional[dict[str, Any]]) -> str:
+def compute_memory_config_signature(
+    api_config: Optional[dict[str, Any]],
+    *,
+    auth_revision: str = "",
+) -> str:
     """Compute a non-reversible hash of the current memory tier route."""
     if not isinstance(api_config, dict):
         return ""
@@ -596,12 +628,63 @@ def compute_memory_config_signature(api_config: Optional[dict[str, Any]]) -> str
     base_url = endpoint_identity(str(api_config.get("base_url") or ""))
     api_key = str(api_config.get("api_key") or "")
     is_custom = bool(api_config.get("is_custom"))
+    items: list[Any] = [provider_type, api_protocol, model, base_url, api_key, is_custom]
+    rev = str(auth_revision or "").strip()
+    if rev:
+        items.append(rev)
     payload = json.dumps(
-        [provider_type, api_protocol, model, base_url, api_key, is_custom],
+        items,
         ensure_ascii=False,
         separators=(",", ":"),
     )
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()[:24]
+
+
+def _is_chatgpt_oauth_config(api_config: Optional[dict[str, Any]]) -> bool:
+    if not isinstance(api_config, dict):
+        return False
+    return (
+        str(api_config.get("provider_type") or "").strip().lower() == "chatgpt"
+        or str(api_config.get("api_protocol") or "").strip().lower() == "chatgpt"
+        or str(api_config.get("subscription") or "").strip().lower() == "chatgpt"
+    )
+
+
+def _read_chatgpt_auth_revision(config_manager: Any) -> Optional[str]:
+    """Read a non-sensitive ChatGPT OAuth revision token, or ``None`` on read failure."""
+    local_state_dir = getattr(config_manager, "local_state_dir", None)
+    if not isinstance(local_state_dir, (str, os.PathLike)):
+        return ""
+    oauth_path = Path(local_state_dir) / "chatgpt_oauth.json"
+    if not oauth_path.exists():
+        return ":0"
+    try:
+        from filelock import Timeout as LockTimeout
+        from utils.chatgpt_auth.store import ChatGPTAuthError, CredentialStore
+
+        return CredentialStore(oauth_path).auth_revision()
+    except (ChatGPTAuthError, LockTimeout, OSError) as exc:
+        logger.debug(
+            "ChatGPT OAuth revision read failed while computing memory config signature: %s",
+            exc,
+        )
+        return None
+
+
+def compute_memory_config_signature_for_manager(
+    api_config: Optional[dict[str, Any]],
+    config_manager: Any = None,
+) -> str:
+    """Compute memory config signature, attaching ChatGPT OAuth revision when applicable."""
+    if not isinstance(api_config, dict):
+        return ""
+    auth_rev = ""
+    if _is_chatgpt_oauth_config(api_config) and config_manager is not None:
+        rev = _read_chatgpt_auth_revision(config_manager)
+        if rev is None:
+            return ""
+        auth_rev = rev
+    return compute_memory_config_signature(api_config, auth_revision=auth_rev)
 
 
 def _has_explicit_param(fn: Any, param_name: str) -> bool:
@@ -618,13 +701,56 @@ def _has_explicit_param(fn: Any, param_name: str) -> bool:
     )
 
 
+def get_memory_config_signature(config_manager: Any) -> str:
+    """Synchronously resolve the current memory-tier config signature using strict reads."""
+    if config_manager is None:
+        return ""
+    try:
+        get_core = getattr(config_manager, "get_core_config", None)
+        get = getattr(config_manager, "get_model_api_config", None)
+
+        if _has_explicit_param(get_core, "strict"):
+            strict_core_cfg = get_core(strict=True)
+            if not isinstance(strict_core_cfg, dict):
+                return ""
+            if _has_explicit_param(get, "_core_config"):
+                cfg = get("memory", _core_config=strict_core_cfg)
+                return compute_memory_config_signature_for_manager(
+                    cfg if isinstance(cfg, dict) else None,
+                    config_manager,
+                )
+
+        if callable(get):
+            cfg = get("memory")
+            return compute_memory_config_signature_for_manager(
+                cfg if isinstance(cfg, dict) else None,
+                config_manager,
+            )
+    except Exception:
+        return ""
+    return ""
+
+
+async def _acompute_memory_config_signature(cfg: Any, config_manager: Any) -> str:
+    if not isinstance(cfg, dict):
+        return ""
+    if _is_chatgpt_oauth_config(cfg) and config_manager is not None:
+        return await asyncio.to_thread(
+            compute_memory_config_signature_for_manager,
+            cfg,
+            config_manager,
+        )
+    return compute_memory_config_signature(cfg)
+
+
 async def aget_memory_config_signature(config_manager: Any) -> str:
     """Resolve the current memory-tier config signature without blocking the event loop.
 
     When ``config_manager`` exposes ``get_core_config(strict=True)``, reads
     ``core_config.json`` strictly first so a transient JSON/IO read failure
     returns ``""`` instead of hashing fallback defaults and clearing an active
-    failure state.
+    failure state. When the resolved ``memory`` tier uses ChatGPT OAuth, also
+    folds in the non-sensitive OAuth credential revision via a worker thread.
     """
     if config_manager is None:
         return ""
@@ -639,17 +765,17 @@ async def aget_memory_config_signature(config_manager: Any) -> str:
                 return ""
             if _has_explicit_param(aget, "core_config"):
                 cfg = await aget("memory", core_config=strict_core_cfg)
-                return compute_memory_config_signature(cfg if isinstance(cfg, dict) else None)
+                return await _acompute_memory_config_signature(cfg, config_manager)
             if _has_explicit_param(get, "_core_config"):
                 cfg = await asyncio.to_thread(get, "memory", _core_config=strict_core_cfg)
-                return compute_memory_config_signature(cfg if isinstance(cfg, dict) else None)
+                return await _acompute_memory_config_signature(cfg, config_manager)
 
         if callable(aget):
             cfg = await aget("memory")
-            return compute_memory_config_signature(cfg if isinstance(cfg, dict) else None)
+            return await _acompute_memory_config_signature(cfg, config_manager)
         if callable(get):
             cfg = await asyncio.to_thread(get, "memory")
-            return compute_memory_config_signature(cfg if isinstance(cfg, dict) else None)
+            return await _acompute_memory_config_signature(cfg, config_manager)
     except Exception:
         return ""
     return ""
@@ -687,6 +813,20 @@ class _SummaryAlertState:
 _lock = threading.Lock()
 _state = _SummaryAlertState()
 _pending_notice_tasks: set[asyncio.Task[Any]] = set()
+_reconcile_locks: weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, asyncio.Lock] = (
+    weakref.WeakKeyDictionary()
+)
+_reconcile_locks_guard = threading.Lock()
+
+
+def _get_reconcile_lock() -> asyncio.Lock:
+    loop = asyncio.get_running_loop()
+    with _reconcile_locks_guard:
+        lock = _reconcile_locks.get(loop)
+        if lock is None:
+            lock = asyncio.Lock()
+            _reconcile_locks[loop] = lock
+        return lock
 
 
 def _utc_now_iso() -> str:
@@ -825,6 +965,86 @@ def get_config_generation() -> int:
     """Return the monotonic generation incremented whenever the tracked config signature changes."""
     with _lock:
         return _state.config_generation
+
+
+def get_config_observation() -> tuple[int, int]:
+    """Atomically capture ``(clear_epoch, config_generation)`` before an async config read."""
+    with _lock:
+        return _state.clear_epoch, _state.config_generation
+
+
+async def aread_memory_config_signature_with_observation(
+    config_manager: Any,
+) -> tuple[str, int, int]:
+    """Capture ``(clear_epoch, config_generation)`` before reading the active memory-tier signature."""
+    observed_epoch, observed_gen = get_config_observation()
+    config_sig = await aget_memory_config_signature(config_manager)
+    return config_sig, observed_epoch, observed_gen
+
+
+async def areconcile_memory_config_signature(
+    config_manager: Any,
+    *,
+    max_attempts: int = 3,
+) -> tuple[str, bool, str, int]:
+    """Serialize and monotonically reconcile the active memory-tier config signature.
+
+    Retries a bounded number of times if a concurrent state transition
+    invalidates the pre-read observation so an explicit save always wins without
+    rolling back a fresher active config.
+    Returns ``(effective_signature, changed, instance_id, clear_epoch)``.
+    """
+    attempts = max(1, int(max_attempts))
+    async with _get_reconcile_lock():
+        for _ in range(attempts):
+            observed_epoch, observed_gen = get_config_observation()
+            sig = await aget_memory_config_signature(config_manager)
+            if not sig:
+                with _lock:
+                    return "", False, _state.instance_id, _state.clear_epoch
+            with _lock:
+                if _is_observation_stale_locked(observed_epoch, observed_gen):
+                    continue
+                changed, clear_cb = _reconcile_config_locked(sig)
+                instance_id = _state.instance_id
+                clear_epoch = _state.clear_epoch
+            if changed:
+                _invoke_clear_notice_sink(clear_cb)
+            return sig, changed, instance_id, clear_epoch
+        with _lock:
+            return _state.config_signature, False, _state.instance_id, _state.clear_epoch
+
+
+def is_stale_summary_config_observation(
+    *,
+    config_signature: str,
+    current_config_signature: str,
+    observed_clear_epoch: Optional[int] = None,
+    observed_config_generation: Optional[int] = None,
+) -> bool:
+    """Return whether ``config_signature`` is stale relative to a live config observation.
+
+    Matches ``record_summary_failure`` without mutating tracker state:
+    - Empty ``config_signature`` returns ``False``.
+    - When ``current_config_signature`` is non-empty and the observation is fresh,
+      compares ``config_signature != current_config_signature`` so a fresh
+      external config switch (``req == cur == B`` while tracked is ``A``) is not
+      treated as stale.
+    - When a strict read failed (``""``) or the observation became stale while
+      awaiting, compares ``config_signature`` against the active tracked
+      ``_state.config_signature``.
+    """
+    req_sig = str(config_signature or "").strip()
+    if not req_sig:
+        return False
+    cur_sig = str(current_config_signature or "").strip()
+    with _lock:
+        observation_stale = _is_observation_stale_locked(
+            observed_clear_epoch, observed_config_generation,
+        )
+        if cur_sig and not observation_stale:
+            return bool(req_sig != cur_sig)
+        return bool(_state.config_signature and req_sig != _state.config_signature)
 
 
 def get_known_config_signature() -> str:
@@ -1231,9 +1451,52 @@ def record_summary_success(
     return cleared
 
 
+def peek_split_process_alert_state(
+    *, now_monotonic: Optional[float] = None,
+) -> tuple[bool, bool, str, int]:
+    """Atomically inspect split-process fast-path state under a single lock.
+
+    Returns ``(has_notice_sink, has_split_process_alerts, instance_id, clear_epoch)``.
+    """
+    with _lock:
+        if _state.notice_sink is not None:
+            return True, False, _state.instance_id, _state.clear_epoch
+        _prune_expired_split_process_alerts_locked(now_monotonic=now_monotonic)
+        return False, bool(_state.split_process_alerts), _state.instance_id, _state.clear_epoch
+
+
+def get_split_process_alert_snapshot(
+    *,
+    config_signature: str = "",
+    observed_clear_epoch: Optional[int] = None,
+    observed_config_generation: Optional[int] = None,
+    now_monotonic: Optional[float] = None,
+) -> tuple[list[dict[str, Any]], str, int]:
+    """Atomically reconcile (unless observation is stale) and snapshot split-process alerts.
+
+    Returns ``(alerts, instance_id, clear_epoch)`` from a single ``_lock``
+    critical section. ``alerts`` is ``[]`` whenever an in-process notice sink is
+    registered (merged single-process desktop mode).
+    """
+    with _lock:
+        if _is_observation_stale_locked(observed_clear_epoch, observed_config_generation):
+            changed, clear_cb = False, None
+        else:
+            changed, clear_cb = _reconcile_config_locked(config_signature)
+        _prune_expired_split_process_alerts_locked(now_monotonic=now_monotonic)
+        alerts = [] if _state.notice_sink is not None else [_copy_alert(item) for item in _state.split_process_alerts]
+        instance_id = _state.instance_id
+        clear_epoch = _state.clear_epoch
+    if changed:
+        _invoke_clear_notice_sink(clear_cb)
+    return alerts, instance_id, clear_epoch
+
+
 def get_split_process_summary_alerts(
     *,
     config_signature: str = "",
+    observed_clear_epoch: Optional[int] = None,
+    observed_config_generation: Optional[int] = None,
     now_monotonic: Optional[float] = None,
 ) -> list[dict[str, Any]]:
     """Return ordered pending/active alerts for HTTP settlement replies in split-process mode.
@@ -1241,18 +1504,20 @@ def get_split_process_summary_alerts(
     Returns ``[]`` whenever an in-process notice sink is registered (merged
     single-process desktop mode) so users never receive duplicate toasts.
     """
-    with _lock:
-        changed, clear_cb = _reconcile_config_locked(config_signature)
-        _prune_expired_split_process_alerts_locked(now_monotonic=now_monotonic)
-        alerts = [] if _state.notice_sink is not None else [_copy_alert(item) for item in _state.split_process_alerts]
-    if changed:
-        _invoke_clear_notice_sink(clear_cb)
+    alerts, _instance_id, _clear_epoch = get_split_process_alert_snapshot(
+        config_signature=config_signature,
+        observed_clear_epoch=observed_clear_epoch,
+        observed_config_generation=observed_config_generation,
+        now_monotonic=now_monotonic,
+    )
     return alerts
 
 
 def get_split_process_summary_alert(
     *,
     config_signature: str = "",
+    observed_clear_epoch: Optional[int] = None,
+    observed_config_generation: Optional[int] = None,
     now_monotonic: Optional[float] = None,
 ) -> Optional[dict[str, Any]]:
     """Return the latest active alert for HTTP settlement replies only in split-process mode.
@@ -1262,15 +1527,25 @@ def get_split_process_summary_alert(
     """
     alerts = get_split_process_summary_alerts(
         config_signature=config_signature,
+        observed_clear_epoch=observed_clear_epoch,
+        observed_config_generation=observed_config_generation,
         now_monotonic=now_monotonic,
     )
     return alerts[-1] if alerts else None
 
 
-def get_summary_health(*, config_signature: str = "") -> dict[str, Any]:
+def get_summary_health(
+    *,
+    config_signature: str = "",
+    observed_clear_epoch: Optional[int] = None,
+    observed_config_generation: Optional[int] = None,
+) -> dict[str, Any]:
     """Return a read-only, secret-free summary health snapshot."""
     with _lock:
-        changed, clear_cb = _reconcile_config_locked(config_signature)
+        if _is_observation_stale_locked(observed_clear_epoch, observed_config_generation):
+            changed, clear_cb = False, None
+        else:
+            changed, clear_cb = _reconcile_config_locked(config_signature)
         active = _copy_alert(_state.active_alert) if _state.active_alert is not None else None
         dead_letter_count = len(_state.dead_letter_characters)
         healthy = (

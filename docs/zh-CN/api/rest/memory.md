@@ -387,7 +387,7 @@
 }
 ```
 
-当后台摘要压缩出现持续性故障时，`healthy` 为 `false`，`reason` 返回稳定的机器可读码（`auth_or_quota`、`model_or_endpoint`、`rate_limit_or_network`、`invalid_output` 或 `persist_failed`），`active_alert` 携带当前活动告警（含 `instance_id`、`seq`、`code`、`details`）。当记忆服务器不可达或返回非 `200` 状态时，代理返回统一降级 `200` 快照：`healthy: false`、`reason: "memory_server_unavailable"`、`affected_characters: []`、`active_alert: null`。
+当后台摘要压缩出现持续性故障时，`healthy` 为 `false`，`reason` 返回稳定的机器可读码（`auth_or_quota`、`model_or_endpoint`、`rate_limit_or_network`、`invalid_request`、`invalid_output` 或 `persist_failed`），`active_alert` 携带当前活动告警（含 `instance_id`、`seq`、`code`、`details`）。当记忆服务器不可达或返回非 `200` 状态时，代理返回统一降级 `200` 快照：`healthy: false`、`reason: "memory_server_unavailable"`、`affected_characters: []`、`active_alert: null`。
 
 ## 遗留记忆清理
 

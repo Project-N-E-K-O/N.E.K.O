@@ -279,6 +279,7 @@ from .routes import (  # noqa: F401
     import_external_markdown,
     last_conversation_gap,
     new_dialog,
+    notify_memory_config_changed,
     process_conversation,
     process_conversation_for_renew,
     query_memory,

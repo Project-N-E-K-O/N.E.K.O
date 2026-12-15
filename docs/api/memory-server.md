@@ -95,7 +95,7 @@ Completes a conversation that was already written through `/cache`. It runs deta
 
 Failure returns `{"status":"error","message":"..."}`.
 
-**Split-process summary alert metadata:** When running in split-process mode (no in-process notice sink registered), successful `/process`, `/renew`, and `/settle` responses may additionally carry `summary_alert_instance_id`, `summary_alert_clear_epoch`, `summary_alerts` (ordered pending/active alerts with `instance_id`, `seq`, `code`, `details`), and `summary_alert` (the latest entry) once an alert or recovery epoch has occurred. In merged single-process mode, these fields are omitted to avoid duplicate frontend toasts.
+**Summary alert delivery and split-process metadata:** In merged single-process desktop mode, an in-process notice sink pushes summary alerts to the frontend immediately and omits alert metadata from HTTP responses to avoid duplicate toasts. In split-process mode (no in-process notice sink registered), background compression alerts are piggybacked on subsequent successful `/process`, `/renew`, and `/settle` responses (not `/cache`), carrying `summary_alert_instance_id`, `summary_alert_clear_epoch`, `summary_alerts` (ordered pending/active alerts with `instance_id`, `seq`, `code`, `details`), and `summary_alert` (the latest entry); background failures spawned during a settlement are therefore observed on the next settlement call. Healthy responses with `clear_epoch == 0` intentionally omit alert metadata fields (if `memory_server` is restarted independently in split-process mode, saving API or subscription settings in-app reconciles and withdraws any stale offline recoverable notice).
 
 ## Context and recall endpoints
 

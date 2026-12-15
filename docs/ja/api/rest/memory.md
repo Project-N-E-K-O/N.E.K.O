@@ -387,7 +387,7 @@ Memory Server の `GET /summary_health` エンドポイント（[Memory Server A
 }
 ```
 
-バックグラウンド要約圧縮で継続的な障害が発生すると、`healthy` は `false` となり、`reason` に安定した機械判読コード（`auth_or_quota`、`model_or_endpoint`、`rate_limit_or_network`、`invalid_output`、または `persist_failed`）、`active_alert` にアクティブなアラート情報（`instance_id`、`seq`、`code`、`details`）が入ります。Memory Server に接続できないか `200` 以外の応答となった場合、プロキシは `healthy: false`、`reason: "memory_server_unavailable"`、`affected_characters: []`、`active_alert: null` の縮退 `200` スナップショットを返します。
+バックグラウンド要約圧縮で継続的な障害が発生すると、`healthy` は `false` となり、`reason` に安定した機械判読コード（`auth_or_quota`、`model_or_endpoint`、`rate_limit_or_network`、`invalid_request`、`invalid_output`、または `persist_failed`）、`active_alert` にアクティブなアラート情報（`instance_id`、`seq`、`code`、`details`）が入ります。Memory Server に接続できないか `200` 以外の応答となった場合、プロキシは `healthy: false`、`reason: "memory_server_unavailable"`、`affected_characters: []`、`active_alert: null` の縮退 `200` スナップショットを返します。
 
 ## 旧メモリのクリーンアップ
 

@@ -56,14 +56,13 @@ from utils.memory_summary_alerts import (
     REASON_INVALID_OUTPUT,
     REASON_PERSIST_FAILED,
     aget_memory_config_signature,
+    aread_memory_config_signature_with_observation,
     capture_summary_config_signature,
     capture_summary_failure,
     classify_summary_exception,
     get_captured_summary_config_signature,
-    get_clear_epoch,
-    get_config_generation,
-    get_known_config_signature,
     has_summary_failure_state,
+    is_stale_summary_config_observation,
     reconcile_config_signature,
     record_summary_failure,
     record_summary_success,
@@ -934,10 +933,10 @@ def _mutate_clear_compress_backup_failure_for_generation(
 async def _record_model_summary_success(*, request_config_signature: str = "") -> None:
     if not has_summary_failure_state():
         return
-    observed_epoch = get_clear_epoch()
-    observed_gen = get_config_generation()
-    current_config_sig = await aget_memory_config_signature(
-        getattr(runtime, "_config_manager", None),
+    current_config_sig, observed_epoch, observed_gen = (
+        await aread_memory_config_signature_with_observation(
+            getattr(runtime, "_config_manager", None),
+        )
     )
     record_summary_success(
         config_signature=request_config_signature,
@@ -1189,26 +1188,25 @@ async def _trim_backup_if_current(
         # Mirror stale-config rejection in _compress_backup_snapshot: if the user
         # saved a new memory model config while waiting for settle_lock, abort the
         # destructive trim so the new config can summarize these messages instead.
-        observed_epoch = get_clear_epoch()
-        observed_gen = get_config_generation()
-        current_config_sig = await aget_memory_config_signature(cfg_mgr)
-        if current_config_sig and trim_config_sig != current_config_sig:
-            reconcile_config_signature(
-                current_config_sig,
-                observed_clear_epoch=observed_epoch,
-                observed_config_generation=observed_gen,
-            )
+        current_config_sig, observed_epoch, observed_gen = (
+            await aread_memory_config_signature_with_observation(cfg_mgr)
+        )
+        if is_stale_summary_config_observation(
+            config_signature=trim_config_sig,
+            current_config_signature=current_config_sig,
+            observed_clear_epoch=observed_epoch,
+            observed_config_generation=observed_gen,
+        ):
+            if current_config_sig:
+                reconcile_config_signature(
+                    current_config_sig,
+                    observed_clear_epoch=observed_epoch,
+                    observed_config_generation=observed_gen,
+                )
             logger.info(
                 f"[CompressBackup] {lanlan_name} 配置已变更，取消旧配置触发的硬裁剪"
             )
             return None
-        if not current_config_sig:
-            known_sig = get_known_config_signature()
-            if known_sig and known_sig != trim_config_sig:
-                logger.info(
-                    f"[CompressBackup] {lanlan_name} 配置已变更，取消旧配置触发的硬裁剪"
-                )
-                return None
     # A settlement can queue more work while we wait for either lock or
     # the state check. Trimming the head would invalidate that snapshot.
     if (not _backup_is_current(lanlan_name, admission_generation)
@@ -1381,21 +1379,23 @@ async def _compress_backup_snapshot(
                 if not history_has_prefix(queued[0], snapshot):
                     return None
             if result is None:
-                observed_epoch = get_clear_epoch()
-                observed_gen = get_config_generation()
-                current_config_sig = await aget_memory_config_signature(
-                    getattr(runtime, "_config_manager", None),
-                )
-                if (
-                    request_config_sig
-                    and current_config_sig
-                    and request_config_sig != current_config_sig
-                ):
-                    reconcile_config_signature(
-                        current_config_sig,
-                        observed_clear_epoch=observed_epoch,
-                        observed_config_generation=observed_gen,
+                current_config_sig, observed_epoch, observed_gen = (
+                    await aread_memory_config_signature_with_observation(
+                        getattr(runtime, "_config_manager", None),
                     )
+                )
+                if is_stale_summary_config_observation(
+                    config_signature=request_config_sig,
+                    current_config_signature=current_config_sig,
+                    observed_clear_epoch=observed_epoch,
+                    observed_config_generation=observed_gen,
+                ):
+                    if current_config_sig:
+                        reconcile_config_signature(
+                            current_config_sig,
+                            observed_clear_epoch=observed_epoch,
+                            observed_config_generation=observed_gen,
+                        )
                     logger.info(
                         f"[CompressBackup] {lanlan_name} 忽略旧配置下的后台压缩失败，避免污染新配置或触发硬裁剪"
                     )
@@ -1456,21 +1456,23 @@ async def _compress_backup_snapshot(
             if status == 'failed':
                 # Merge persistence fails → not truly saved; reject stale-config results
                 # before bumping backoff so an outdated config cannot pollute a newly saved one.
-                observed_epoch = get_clear_epoch()
-                observed_gen = get_config_generation()
-                current_config_sig = await aget_memory_config_signature(
-                    getattr(runtime, "_config_manager", None),
-                )
-                if (
-                    request_config_sig
-                    and current_config_sig
-                    and request_config_sig != current_config_sig
-                ):
-                    reconcile_config_signature(
-                        current_config_sig,
-                        observed_clear_epoch=observed_epoch,
-                        observed_config_generation=observed_gen,
+                current_config_sig, observed_epoch, observed_gen = (
+                    await aread_memory_config_signature_with_observation(
+                        getattr(runtime, "_config_manager", None),
                     )
+                )
+                if is_stale_summary_config_observation(
+                    config_signature=request_config_sig,
+                    current_config_signature=current_config_sig,
+                    observed_clear_epoch=observed_epoch,
+                    observed_config_generation=observed_gen,
+                ):
+                    if current_config_sig:
+                        reconcile_config_signature(
+                            current_config_sig,
+                            observed_clear_epoch=observed_epoch,
+                            observed_config_generation=observed_gen,
+                        )
                     logger.info(
                         f"[CompressBackup] {lanlan_name} 忽略旧配置下的后台压缩落盘失败，避免污染新配置退避计数"
                     )

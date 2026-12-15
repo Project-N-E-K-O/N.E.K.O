@@ -121,6 +121,11 @@ class CredentialStore:
             value = json.loads(self.path.read_text(encoding="utf-8"))
             if not isinstance(value["accounts"], dict) or not value["host_id"]:
                 raise ValueError()
+            raw_rev = value.get("credential_revision")
+            if raw_rev is not None and (
+                isinstance(raw_rev, bool) or not isinstance(raw_rev, int) or raw_rev < 0
+            ):
+                raise ValueError()
             return value
         except (ValueError, KeyError, TypeError):
             raise ChatGPTAuthError(
@@ -171,7 +176,16 @@ class CredentialStore:
                 )
             value["accounts"][client_id] = account
             value["active"] = client_id
+            value["credential_revision"] = int(value.get("credential_revision") or 0) + 1
             self._write(value)
+
+    def auth_revision(self) -> str:
+        """Return a non-sensitive revision token for active ChatGPT credentials."""
+        with self.lock:
+            value = self._read()
+            active = str(value.get("active") or "")
+            rev = int(value.get("credential_revision") or 0)
+            return f"{active}:{rev}"
 
     def status(self):
         with self.lock:
@@ -195,6 +209,7 @@ class CredentialStore:
             if not account.get("refresh_token"):
                 raise ChatGPTAuthError("Sign in to this ChatGPT account first.")
             value["active"] = account_id
+            value["credential_revision"] = int(value.get("credential_revision") or 0) + 1
             self._write(value)
 
     def access_token(self):
@@ -295,6 +310,7 @@ class CredentialStore:
                      if key != account_id and saved.get("refresh_token")),
                     None,
                 )
+            value["credential_revision"] = int(value.get("credential_revision") or 0) + 1
             self._write(value)
         return confirmed
 

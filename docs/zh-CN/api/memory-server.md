@@ -95,7 +95,7 @@
 
 失败返回 `{"status":"error","message":"..."}`。
 
-**拆进程模式下的摘要告警元数据：** 当以拆进程模式运行（未注册进程内通知 sink）且存在待发告警或已发生过恢复/配置变更清零时，`/process`、`/renew` 和 `/settle` 的成功响应还可能附带 `summary_alert_instance_id`、`summary_alert_clear_epoch`、`summary_alerts`（按序排列的告警列表，每条含 `instance_id`、`seq`、`code`、`details`）以及 `summary_alert`（最新一条）。合并单进程模式下省略这些字段，避免前端重复弹窗。
+**摘要告警触达与拆进程元数据：** 在合并单进程桌面模式下，进程内通知 sink 会实时将摘要告警推送到前端，同时省略 HTTP 响应中的告警元数据以避免重复弹窗。在拆进程模式下（未注册进程内通知 sink），后台压缩告警会随后续成功的 `/process`、`/renew` 和 `/settle` 响应捎带返回（不挂载在 `/cache`），包含 `summary_alert_instance_id`、`summary_alert_clear_epoch`、`summary_alerts`（按序排列的告警列表，每条含 `instance_id`、`seq`、`code`、`details`）以及 `summary_alert`（最新一条）；因此某次结算期间异步派生的后台压缩失败会在下一次结算响应中触达主进程。健康且 `clear_epoch == 0` 的响应有意省略告警元数据字段（拆进程模式下若独立重启 `memory_server`，在应用内保存 API 或订阅配置即可触发对账并撤回遗留的离线可恢复弹窗）。
 
 ## 上下文与召回端点
 

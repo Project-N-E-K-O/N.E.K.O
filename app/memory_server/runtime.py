@@ -715,14 +715,13 @@ async def reload_memory_components(
                 )
             
             try:
-                from utils.memory_summary_alerts import (
-                    aget_memory_config_signature,
-                    reconcile_config_signature,
-                )
+                from utils.memory_summary_alerts import areconcile_memory_config_signature
 
-                new_sig = await aget_memory_config_signature(_config_manager)
-                reconcile_config_signature(new_sig)
+                new_sig, changed, _instance_id, _clear_epoch = (
+                    await areconcile_memory_config_signature(_config_manager)
+                )
                 if new_sig:
+                    review.cancel_pending_backup_trims(new_sig, cancel_unknown=bool(changed))
                     await review.reset_compress_backup_backoff_for_config_change(new_sig)
             except Exception as alert_exc:
                 logger.debug(

@@ -85,17 +85,16 @@ from utils.memory_summary_alerts import (
     REASON_INVALID_OUTPUT,
     SummaryConfigError,
     aget_memory_config_signature,
+    aread_memory_config_signature_with_observation,
     capture_summary_config_signature,
     capture_summary_failure,
     classify_summary_config_error,
     classify_summary_exception,
     clear_captured_summary_failure,
-    compute_memory_config_signature,
+    compute_memory_config_signature_for_manager,
     extract_http_status,
-    get_clear_epoch,
-    get_config_generation,
-    get_known_config_signature,
     has_summary_failure_state,
+    is_stale_summary_config_observation,
     record_captured_summary_config_signature,
     record_captured_summary_failure,
     record_hard_cap_trimmed,
@@ -2131,7 +2130,9 @@ class CompressedRecentHistoryManager:
         avoiding a 3× blow-up stacked on the business-level retry.
         """
         api_config = self._config_manager.get_model_api_config('memory')
-        record_captured_summary_config_signature(compute_memory_config_signature(api_config))
+        record_captured_summary_config_signature(
+            compute_memory_config_signature_for_manager(api_config, self._config_manager)
+        )
         config_error = classify_summary_config_error(api_config)
         if config_error is not None:
             raise SummaryConfigError(config_error)
@@ -2144,6 +2145,15 @@ class CompressedRecentHistoryManager:
             provider_type=api_config.get('provider_type'),
             api_protocol=api_config.get('api_protocol'),
         )
+
+    async def _aget_llm(self):
+        """Build the summary LLM without blocking the event loop on config/OAuth file I/O."""
+        if (
+            "_get_llm" in self.__dict__
+            or type(self)._get_llm is not CompressedRecentHistoryManager._get_llm
+        ):
+            return self._get_llm()
+        return await asyncio.to_thread(self._get_llm)
 
     def _get_review_llm(self, max_completion_tokens: int = MEMORY_THINKING_OUTPUT_MAX_TOKENS):
         """Fetch the review LLM instance dynamically to support config hot-reload.
@@ -3276,7 +3286,7 @@ class CompressedRecentHistoryManager:
             try:
                 # Try parsing response content as JSON.
                 set_call_type("memory_compression")
-                llm = self._get_llm()
+                llm = await self._aget_llm()
                 try:
                     response_content = (await llm.ainvoke(prompt)).content  # noqa: LLM_INPUT_BUDGET  # compression prompt built from RECENT_PER_MESSAGE_MAX_TOKENS-capped history.
                 finally:
@@ -3933,26 +3943,30 @@ class CompressedRecentHistoryManager:
                     if config_manager is not None
                     else getattr(self, "_config_manager", None)
                 )
-                observed_epoch = get_clear_epoch()
-                observed_gen = get_config_generation()
-                live_sig = await aget_memory_config_signature(cfg_mgr)
-                if live_sig and live_sig != config_sig:
-                    reconcile_config_signature(
-                        live_sig,
-                        observed_clear_epoch=observed_epoch,
-                        observed_config_generation=observed_gen,
-                    )
+                live_sig, observed_epoch, observed_gen = (
+                    await aread_memory_config_signature_with_observation(cfg_mgr)
+                )
+                if is_stale_summary_config_observation(
+                    config_signature=config_sig,
+                    current_config_signature=live_sig,
+                    observed_clear_epoch=observed_epoch,
+                    observed_config_generation=observed_gen,
+                ):
+                    if live_sig:
+                        reconcile_config_signature(
+                            live_sig,
+                            observed_clear_epoch=observed_epoch,
+                            observed_config_generation=observed_gen,
+                        )
                     logger.info(
                         f"[RecentHistory] {lanlan_name} 硬裁剪提交前检测到配置变更，放弃裁剪并保留原文"
                     )
                     return 'skipped'
-                if not live_sig:
-                    known_sig = get_known_config_signature()
-                    if cfg_mgr is not None or (known_sig and known_sig != config_sig):
-                        logger.info(
-                            f"[RecentHistory] {lanlan_name} 硬裁剪提交前无法确认当前配置仍匹配，暂缓裁剪并保留原文"
-                        )
-                        return 'skipped'
+                if not live_sig and cfg_mgr is not None:
+                    logger.info(
+                        f"[RecentHistory] {lanlan_name} 硬裁剪提交前无法确认当前配置仍匹配，暂缓裁剪并保留原文"
+                    )
+                    return 'skipped'
 
             def _on_hard_cap_commit(status: str) -> None:
                 if status != 'committed':
@@ -4066,7 +4080,7 @@ class CompressedRecentHistoryManager:
             try:
                 # Try parsing response content as JSON.
                 set_call_type("memory_compression")
-                llm = self._get_llm()
+                llm = await self._aget_llm()
                 try:
                     response_content = (await llm.ainvoke(
                         # Codex P2: interpolate % before .replace, or % in master_name crashes.

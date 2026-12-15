@@ -376,16 +376,22 @@ def test_signing_out_tells_the_agent_server_only_when_the_subscription_went_off(
     from main_routers.config_router import chatgpt, subscriptions
 
     told = []
+    memory_told = []
 
     async def notify():
         told.append(True)
 
+    async def notify_memory():
+        memory_told.append(True)
+
     monkeypatch.setattr(chatgpt, "_change_account", lambda action, account_id: True)
     monkeypatch.setattr(chatgpt, "_turn_off_subscription_without_accounts", lambda: turned_off)
     monkeypatch.setattr(subscriptions, "_notify_agent_server", notify)
+    monkeypatch.setattr(subscriptions, "_notify_memory_server", notify_memory)
     result = asyncio.run(chatgpt.chatgpt_logout(chatgpt.AccountRequest(account_id="issued-1")))
     assert result["subscription_turned_off"] is turned_off
     assert told == ([True] if turned_off else [])
+    assert memory_told == [True]
 
 
 def test_turning_chatgpt_off_after_sign_out_never_fails_the_sign_out(monkeypatch):
