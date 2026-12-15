@@ -15,6 +15,7 @@ keywords = [
 version = "0.1.0"
 id = "mcp_adapter"
 entry = "plugin.plugins.mcp_adapter:MCPAdapterPlugin"
+isolation = "dedicated"
 
 [plugin.author]
 name = "NEKO Team"

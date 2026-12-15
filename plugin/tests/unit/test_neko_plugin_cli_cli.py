@@ -4390,3 +4390,46 @@ def test_validate_plugin_dir_accepts_can_freeze_lifecycle_and_lazy_runtime_field
     bad_errors = [msg for level, msg in bad_issues if level == "error"]
     assert any("[plugin_runtime].activation" in msg for msg in bad_errors), bad_errors
     assert any("[plugin_runtime].idle_freeze_seconds" in msg for msg in bad_errors), bad_errors
+
+
+def test_validate_plugin_dir_supports_isolation_in_plugin_and_runtime_tables(
+    tmp_path: Path,
+) -> None:
+    plugin_dir = _make_plugin_dir(tmp_path)
+    manifest = plugin_dir / "plugin.toml"
+    base_toml = manifest.read_text(encoding="utf-8")
+    plugin_header = "[plugin]\n"
+    runtime_header = "[plugin_runtime]\n"
+    assert plugin_header in base_toml
+    assert runtime_header in base_toml
+
+    valid_toml = base_toml.replace(
+        plugin_header,
+        plugin_header + 'isolation = "dedicated"\n',
+        1,
+    ).replace(
+        runtime_header,
+        runtime_header + 'isolation = "AUTO"\n',
+        1,
+    )
+    manifest.write_text(valid_toml, encoding="utf-8")
+    issues = validate_plugin_dir(plugin_dir)
+    assert not [msg for level, msg in issues if level == "error"], issues
+    assert not [msg for _level, msg in issues if "isolation" in msg], issues
+
+    for bad_plugin_iso, bad_runtime_iso in [('"bogus"', '"bogus"'), ("true", "123")]:
+        bad_toml = base_toml.replace(
+            plugin_header,
+            plugin_header + f"isolation = {bad_plugin_iso}\n",
+            1,
+        ).replace(
+            runtime_header,
+            runtime_header + f"isolation = {bad_runtime_iso}\n",
+            1,
+        )
+        manifest.write_text(bad_toml, encoding="utf-8")
+        bad_issues = validate_plugin_dir(plugin_dir)
+        bad_errors = [msg for level, msg in bad_issues if level == "error"]
+        assert any("[plugin].isolation" in msg for msg in bad_errors), bad_errors
+        assert any("[plugin_runtime].isolation" in msg for msg in bad_errors), bad_errors
+

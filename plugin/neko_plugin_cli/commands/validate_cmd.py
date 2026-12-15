@@ -314,6 +314,7 @@ def _check_plugin_toml_schema(
         "dependencies",
         "previous_ids",
         "shared",
+        "isolation",
     }
     _warn_unknown_keys(plugin_table, allowed_plugin_keys, "[plugin]", issues)
 
@@ -331,6 +332,7 @@ def _check_plugin_toml_schema(
     _check_optional_string(plugin_table, "description", "[plugin].description", issues)
     _check_optional_string(plugin_table, "short_description", "[plugin].short_description", issues)
     _check_optional_bool(plugin_table, "passive", "[plugin].passive", issues)
+    _check_isolation_field(plugin_table, "[plugin].isolation", issues)
     _check_string_list(plugin_table.get("keywords"), "[plugin].keywords", issues, required=False)
     _check_plugin_dependency_id_list(plugin_table.get("dependencies"), "[plugin].dependencies", plugin_id, issues)
     _check_previous_plugin_ids(plugin_table.get("previous_ids"), plugin_id, issues)
@@ -1162,6 +1164,22 @@ def _check_ui_surface(
     _check_optional_bool(value, "available", f"{label}.available", issues)
 
 
+def _check_isolation_field(
+    table: dict[str, object],
+    label: str,
+    issues: list[tuple[str, str]],
+) -> None:
+    """Validate an optional ``isolation`` preference against auto/shared/dedicated."""
+    isolation = table.get("isolation")
+    if isolation is not None:
+        _check_enum(
+            isolation.strip().lower() if isinstance(isolation, str) else isolation,
+            label,
+            {"auto", "shared", "dedicated"},
+            issues,
+        )
+
+
 def _check_runtime_table(value: object, issues: list[tuple[str, str]]) -> None:
     if value is None:
         return
@@ -1170,7 +1188,7 @@ def _check_runtime_table(value: object, issues: list[tuple[str, str]]) -> None:
         return
     _warn_unknown_keys(
         value,
-        {"enabled", "auto_start", "priority", "timeout", "startup_failure", "activation", "idle_freeze_seconds"},
+        {"enabled", "auto_start", "priority", "timeout", "startup_failure", "isolation", "activation", "idle_freeze_seconds"},
         "[plugin_runtime]",
         issues,
     )
@@ -1189,6 +1207,7 @@ def _check_runtime_table(value: object, issues: list[tuple[str, str]]) -> None:
     startup_failure = value.get("startup_failure")
     if startup_failure is not None:
         _check_enum(startup_failure, "[plugin_runtime].startup_failure", {"warn", "fail", "ignore"}, issues)
+    _check_isolation_field(value, "[plugin_runtime].isolation", issues)
     activation = value.get("activation")
     if activation is not None:
         _check_enum(activation, "[plugin_runtime].activation", {"always", "on_demand"}, issues)
