@@ -11,6 +11,7 @@ import {
   type MarketInstallContext,
   type MarketInstallMode,
   type MarketInstallOwner,
+  type StoredMarketTask,
 } from '@/stores/marketInstallTask'
 import { useMarketInstalledStore } from '@/stores/marketInstalled'
 import { usePluginStore } from '@/stores/plugin'
@@ -370,11 +371,19 @@ export function useMarketInstallFlow(options: UseMarketInstallFlowOptions) {
     }
   }
 
-  async function resumeSubmission(submission = submissionIssue.value?.pending): Promise<void> {
+  async function resumeSubmission(
+    submission: MarketSubmission | StoredMarketTask | undefined = submissionIssue.value?.pending,
+    canResume?: () => Promise<boolean>,
+  ): Promise<void> {
     if (!submission || marketInstallBusy.value || !installTask.reserve(owner)) return
     marketInstallBusy.value = true
-    submitting.value = submission.context
     try {
+      if (canResume && !await canResume()) return
+      if (!('requestId' in submission)) {
+        await runInstallTask(submission.taskId, submission.context)
+        return
+      }
+      submitting.value = submission.context
       await followSubmission(submission, submissionIssue.value?.manualUrl)
     } finally {
       submitting.value = null
@@ -521,7 +530,6 @@ export function useMarketInstallFlow(options: UseMarketInstallFlowOptions) {
     marketInstallBusy,
     installingId,
     upgradingId,
-    runInstallTask,
     submitMarketInstall,
     handleCancelInstall,
     closeInstallTaskDialog,

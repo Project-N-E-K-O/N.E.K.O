@@ -232,13 +232,17 @@ export function storedMarketTask(): StoredMarketTask | null {
   }
 }
 
+function fetchTaskStatus(taskId: string) {
+  return fetchBridge(`/market/tasks/${taskId}`, { signal: AbortSignal.timeout(8000) }, { throwOnTransportError: true })
+}
+
 /**
  * Whether the server still has a kept task (asked before an old one is picked up). Gone, the record
  * goes without a word; anything else (still there, the bridge not answering) is left to the poll.
  */
 export async function storedTaskStillKnown(taskId: string): Promise<boolean> {
   try {
-    const res = await fetchBridge(`/market/tasks/${taskId}`, undefined, { throwOnTransportError: true })
+    const res = await fetchTaskStatus(taskId)
     if (res?.status === 404) {
       forgetTask(taskId)
       return false
@@ -606,7 +610,7 @@ export const useMarketInstallTaskStore = defineStore('marketInstallTask', () => 
       let res: Response | null = null
       let unreachable = false
       try {
-        res = await fetchBridge(`/market/tasks/${id}`, undefined, { throwOnTransportError: true })
+        res = await fetchTaskStatus(id)
       } catch (err) {
         unreachable = true
         log.warn('task poll threw', { taskId: id, err })

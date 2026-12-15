@@ -237,7 +237,6 @@ const {
   installingId,
   upgradingId,
   submitMarketInstall,
-  runInstallTask,
   handleCancelInstall,
   closeInstallTaskDialog,
   onInstallTaskDialogClosed,
@@ -658,40 +657,26 @@ async function resumeStoredTask(): Promise<void> {
   // A page that already left does not take the slot: the one shown next picks the task up.
   if (disposed) return
   waitingForSlot.value = false
-  const pending = storedHandoff('panel')
-  if (pending) {
-    if (pending.taskId && isStoredTaskOld(pending.savedAt)) {
-      const known = await storedTaskStillKnown(pending.taskId)
-      if (disposed || marketInstallBusy.value || storedHandoff('panel')?.requestId !== pending.requestId) return
-      if (!known) {
-        forgetHandoff(pending.requestId, 'panel')
-        return
-      }
-    }
-    if (installTask.reservation || installTask.running) {
-      waitingForSlot.value = true
-      return
-    }
-    await resumeSubmission(pending)
+  const saved = storedHandoff('panel') ?? storedMarketTask()
+  if (!saved) return
+  if (installTask.reservation || installTask.running) {
+    waitingForSlot.value = true
     return
   }
-  const stored = storedMarketTask()
-  if (!stored || marketInstallBusy.value) return
-  // Kept over an hour ago: the server may have let it go since, and then there is nothing to tell.
-  if (stored.old) {
-    if (!(await storedTaskStillKnown(stored.taskId))) return
-    if (disposed || marketInstallBusy.value || storedMarketTask()?.taskId !== stored.taskId) return
-  }
-  // Held like an install from a card: the finished task is kept until its outcome was told and the
-  // list caught up (with the slot free, the page would let the finished task go at once).
-  if (!installTask.reserve('panel')) return
-  marketInstallBusy.value = true
-  try {
-    await runInstallTask(stored.taskId, stored.context)
-  } finally {
-    marketInstallBusy.value = false
-    installTask.release('panel')
-  }
+  // Probe under the same reservation as tracking. A new card install must not
+  // overwrite either recovery record while the host is answering.
+  const old = 'requestId' in saved ? isStoredTaskOld(saved.savedAt) : saved.old
+  const taskId = saved.taskId
+  await resumeSubmission(saved, old && taskId ? async () => {
+    const known = await storedTaskStillKnown(taskId)
+    if (disposed) return false
+    if ('requestId' in saved) {
+      if (storedHandoff('panel')?.requestId !== saved.requestId) return false
+      if (!known) forgetHandoff(saved.requestId, 'panel')
+      return known
+    }
+    return known && storedMarketTask()?.taskId === taskId
+  } : undefined)
 }
 
 async function initialize() {

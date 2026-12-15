@@ -1046,6 +1046,9 @@ describe('market install task store — kept across a reload of the window', () 
 
     vi.mocked(fetchBridge).mockResolvedValueOnce(task({ task_id: 't', status: 'completed', stage: 'completed' }) as never)
     await expect(storedTaskStillKnown('t')).resolves.toBe(true)
+    expect(fetchBridge).toHaveBeenLastCalledWith(
+      '/market/tasks/t', { signal: expect.any(AbortSignal) }, { throwOnTransportError: true },
+    )
     expect(storedMarketTask()?.taskId).toBe('t')
     vi.mocked(fetchBridge).mockRejectedValueOnce(new TypeError('offline'))
     await expect(storedTaskStillKnown('t')).resolves.toBe(true)

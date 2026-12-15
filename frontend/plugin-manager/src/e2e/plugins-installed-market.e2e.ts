@@ -333,6 +333,48 @@ async function desktopHandoffs(page: Page) {
   return { open, confirm, expectPrompt, installs, lookups, running, failed }
 }
 
+appearanceTest('a new card install cannot displace an old task during a slow recovery check', async ({ page }) => {
+  const { installs, running } = await desktopHandoffs(page)
+  running.add(101)
+  await page.goto(`${PREVIEW_ORIGIN}/ui/market`)
+  const first = page.locator('.market-tile[data-market-id="101"]')
+  const second = page.locator('.market-tile[data-market-id="102"]').getByTestId('market-tile-action')
+  await first.getByTestId('market-tile-action').click()
+  await expect(first.getByTestId('market-tile-progress')).toContainText('40%')
+  const original = await page.evaluate(() => {
+    const id = sessionStorage.getItem('neko_market_panel_pending')!
+    const key = `neko_market_panel_pending:${id}`
+    const record = JSON.parse(sessionStorage.getItem(key)!)
+    sessionStorage.setItem(key, JSON.stringify({ ...record, savedAt: Date.now() - 61 * 60_000 }))
+    return id
+  })
+  let release!: () => void
+  const gate = new Promise<void>(resolve => { release = resolve })
+  let checking = false
+  await page.route('**/market/tasks/task-101', async route => {
+    checking = true
+    await gate
+    await route.fallback()
+  }, { times: 1 })
+  try {
+    await page.reload()
+    await expect.poll(() => checking).toBe(true)
+    await second.click()
+    await expect(page.getByText(/An installation is already in progress/)).toBeVisible()
+    expect(installs).toEqual(['101@1.0.0'])
+    const pending = () => page.evaluate(() => sessionStorage.getItem('neko_market_panel_pending'))
+    expect(await pending()).toBe(original)
+    release()
+    await expect(first.getByTestId('market-tile-progress')).toContainText('40%')
+    running.clear()
+    await expect.poll(pending).toBeNull()
+    await second.click()
+    await expect.poll(() => installs).toEqual(['101@1.0.0', '102@1.0.0'])
+  } finally {
+    release()
+  }
+})
+
 appearanceTest('a reload resumes both the market card and the delayed desktop dialog without resubmitting', async ({ page }) => {
   const { installs, running } = await desktopHandoffs(page)
   running.add(101)

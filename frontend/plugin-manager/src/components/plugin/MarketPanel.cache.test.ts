@@ -321,6 +321,35 @@ describe('the market head', () => {
 })
 
 describe('an install that was running when the window was reloaded', () => {
+  it.each(['resume', 'leave', 'superseded'])('reserves before probing an old submission and releases once (%s)', async action => {
+    const requestId = 'd'.repeat(32)
+    const replacement = 'e'.repeat(32)
+    const context = { pluginId: '1', name: 'Demo', mode: 'install' as const, toVersion: '2.0.0' }
+    saveHandoff({ requestId, taskId: 'old', context, savedAt: 0 }, 'panel')
+    let answer!: (known: boolean) => void
+    installTask.stillKnown.mockReturnValueOnce(new Promise(resolve => { answer = resolve }))
+    try {
+      mount()
+      await flush()
+      expect(installTask.stillKnown).toHaveBeenCalledWith('old')
+      expect(installTask.reserve).toHaveBeenCalledExactlyOnceWith('panel')
+      expect(installTask.release).not.toHaveBeenCalled()
+      expect(installTask.track).not.toHaveBeenCalled()
+      if (action === 'leave') cleanup()
+      if (action === 'superseded') saveHandoff({ requestId: replacement, context }, 'panel')
+      answer(true)
+      await flush()
+      if (action === 'resume') expect(installTask.track).toHaveBeenCalledExactlyOnceWith('old', context, 'panel')
+      else expect(installTask.track).not.toHaveBeenCalled()
+      expect(installTask.reserve).toHaveBeenCalledTimes(1)
+      expect(installTask.release).toHaveBeenCalledExactlyOnceWith('panel')
+      expect(storedHandoff('panel')?.requestId).toBe(action === 'superseded' ? replacement : requestId)
+    } finally {
+      forgetHandoff(requestId, 'panel')
+      forgetHandoff(replacement, 'panel')
+    }
+  })
+
   it.each([true, false])('checks an expired request before polling its task (known=%s)', async known => {
     const requestId = 'c'.repeat(32)
     const context = { pluginId: '1', name: 'Demo', mode: 'install' as const, toVersion: '2.0.0' }
@@ -331,6 +360,7 @@ describe('an install that was running when the window was reloaded', () => {
       mount()
       await flush()
       expect(installTask.stillKnown).toHaveBeenCalledExactlyOnceWith('old')
+      expect(installTask.release).toHaveBeenCalledExactlyOnceWith('panel')
       if (known) {
         expect(installTask.track).toHaveBeenCalledExactlyOnceWith('old', context, 'panel')
         expect(storedHandoff('panel')?.taskId).toBe('old')
@@ -422,7 +452,8 @@ describe('an install that was running when the window was reloaded', () => {
       mount()
       await flush()
       expect(installTask.stillKnown).toHaveBeenCalledWith('old')
-      expect(installTask.reserve).not.toHaveBeenCalled()
+      expect(installTask.reserve).toHaveBeenCalledExactlyOnceWith('panel')
+      expect(installTask.release).toHaveBeenCalledExactlyOnceWith('panel')
       expect(installTask.track).not.toHaveBeenCalled()
       cleanup()
 
@@ -434,7 +465,8 @@ describe('an install that was running when the window was reloaded', () => {
       cleanup()
       answer(true)
       await flush()
-      expect(installTask.reserve).not.toHaveBeenCalled()
+      expect(installTask.release).toHaveBeenCalledTimes(2)
+      expect(installTask.track).not.toHaveBeenCalled()
 
       installTask.stillKnown.mockResolvedValueOnce(true)
       mount()
