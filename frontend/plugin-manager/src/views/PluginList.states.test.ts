@@ -26,10 +26,13 @@ vi.mock('vue-router', () => ({
 }))
 vi.mock('@/components/plugin/MarketHandoffDialog.vue', () => ({ default: defineComponent({
   props: ['handoff'],
-  emits: ['installed'],
+  emits: ['installed', 'finished'],
   setup: (props, { emit }) => () => h('button', {
     'data-testid': 'finish-handoff',
-    onClick: () => emit('installed', { pluginId: 'demo' }),
+    onClick: () => {
+      emit('installed', { pluginId: 'demo' })
+      emit('finished', props.handoff.nonce)
+    },
   }, JSON.stringify(props.handoff)),
 }) }))
 vi.mock('@/api/plugins', () => ({ getPlugin: vi.fn(), getPlugins: vi.fn(), getPluginSummaries: vi.fn(), getPluginStatus: vi.fn(), refreshPluginsRegistry: vi.fn(), startPlugin: vi.fn(), stopPlugin: vi.fn(), reloadPlugin: vi.fn(), reloadAllPlugins: vi.fn(), setPluginAutoStart: vi.fn(), deletePlugin: vi.fn() }))
@@ -110,11 +113,12 @@ async function mount() {
   const root = document.createElement('div')
   document.body.append(root)
   const app = createApp({ setup() {
-    const request = useMarketHandoff()
+    const { handoff, finishHandoff } = useMarketHandoff()
     return () => h('div', [
       h('header', [h(InstalledHeadActions)]), h(PluginList),
-      request.value && h(MarketHandoffDialog, {
-        handoff: request.value,
+      handoff.value && h(MarketHandoffDialog, {
+        handoff: handoff.value,
+        onFinished: finishHandoff,
         onInstalled: (result: { pluginId: string | null }) => { installedHandoff.value = result },
       }),
     ])

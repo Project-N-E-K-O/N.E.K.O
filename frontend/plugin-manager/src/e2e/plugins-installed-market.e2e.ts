@@ -275,6 +275,146 @@ appearanceTest('old links to the plugins land where their things are now', async
   await expect(page.locator('.market-panel')).toBeVisible()
 })
 
+async function desktopHandoffs(page: Page) {
+  const { plugins } = await installedFixture(page, { latest: '1.0.0' })
+  const items = await installMarketCatalogFixture(page, 3)
+  const lookups: number[] = []
+  const installs: string[] = []
+  const running = new Set<number>()
+  const failed = new Set<number>()
+  for (const item of items) {
+    const endpoint = `**/market/catalog/api/v1/plugins/${item.id}`
+    await page.route(endpoint, route => {
+      lookups.push(item.id)
+      return route.fulfill({ json: item })
+    })
+    await page.route(`${endpoint}/versions?*`, route => route.fulfill({ json: [
+      item.latest_version, { ...item.latest_version, id: item.id * 10 + 1, version: '0.9.0' },
+    ] }))
+    await page.route(`**/market/tasks/task-${item.id}`, route => {
+      const status = running.has(item.id) ? 'downloading' : failed.has(item.id) ? 'failed' : 'completed'
+      if (status === 'completed' && !plugins.some(entry => entry.id === item.slug)) {
+        plugins.push(plugin(item.slug, item.name, { install_source: { source: 'market' } }))
+      }
+      return route.fulfill({ json: {
+        task_id: `task-${item.id}`, status, stage: status === 'downloading' ? 'download' : status,
+        progress: status === 'completed' ? 1 : 0.4,
+        result: status === 'completed' ? { install: { plugin_id: item.slug } } : null,
+      } })
+    })
+  }
+  await page.route('**/market/download-preferences', route => route.fulfill({ json: DOWNLOAD_PREFERENCES }))
+  await page.route('**/market/install', route => {
+    const { plugin_id, version } = route.request().postDataJSON()
+    installs.push(`${plugin_id}@${version}`)
+    return route.fulfill({ json: { task_id: `task-${plugin_id}` } })
+  })
+  await page.goto(`${PREVIEW_ORIGIN}/ui/plugins`)
+  await expect(page.getByTestId('installed-search')).toBeVisible()
+  const open = async (...targets: Array<[number, string?]>) => {
+    const results = await page.evaluate(requests => Promise.all(requests.map(detail => {
+      const event = new CustomEvent('neko:market-handoff', { detail }) as CustomEvent & {
+        navigationAccepted?: Promise<boolean>
+      }
+      window.dispatchEvent(event)
+      return event.navigationAccepted
+    })), targets.map(([pluginId, version = '1.0.0']) => ({ pluginId, version })))
+    expect(results).toEqual(targets.map(() => true))
+    await expect(page).toHaveURL(`${PREVIEW_ORIGIN}/ui/plugins`)
+  }
+  const confirm = page.getByRole('button', { name: 'Install to N.E.K.O.' })
+  const expectPrompt = async (name: string, version = '1.0.0') => {
+    await expect(page.locator('.market-handoff-dialog__name')).toHaveText(name)
+    await expect(page.locator('.market-handoff-dialog__versions')).toContainText(version)
+    await expect(confirm).toBeEnabled()
+    await expect(page.getByRole('dialog')).toHaveCount(1)
+  }
+  return { open, confirm, expectPrompt, installs, lookups, running, failed }
+}
+
+appearanceTest('desktop links arriving during a slow first load survive in order, with one prompt per version', async ({ page }) => {
+  const { open, expectPrompt, installs, lookups } = await desktopHandoffs(page)
+  let release!: () => void
+  const gate = new Promise<void>(resolve => { release = resolve })
+  await page.route('**/MarketHandoffDialog-*.js', async route => {
+    await gate
+    await route.continue()
+  })
+  try {
+    await open([101])
+    await expect(page.getByTestId('deferred-panel-loading')).toBeVisible()
+    await open([102])
+    await open([101])
+    await open([102])
+    await open([101, '0.9.0'])
+    expect(lookups).toEqual([])
+  } finally {
+    release()
+  }
+  await expectPrompt('Quick translate')
+  await page.keyboard.press('Escape')
+  await expectPrompt('Tea timer')
+  await page.keyboard.press('Escape')
+  await expectPrompt('Quick translate', '0.9.0')
+  await page.keyboard.press('Escape')
+  await expect(page.getByRole('dialog')).toHaveCount(0)
+  expect(lookups).toEqual([101, 102, 101])
+  expect(installs).toEqual([])
+})
+
+appearanceTest('three desktop installs require three confirmations even with links during progress and confirmation', async ({ page }) => {
+  const { open, confirm, expectPrompt, installs, lookups, running } = await desktopHandoffs(page)
+  running.add(101)
+  await open([101])
+  await expectPrompt('Quick translate')
+  await confirm.click()
+  const dialog = page.getByRole('dialog')
+  await expect(dialog).toContainText('40%')
+  await page.getByRole('button', { name: 'Install silently' }).click()
+  await expect(dialog).toBeHidden()
+  await open([102])
+  await open([101])
+  await expect(dialog).toContainText('40%')
+  expect(lookups).toEqual([101])
+  running.clear()
+  await expectPrompt('Tea timer')
+  await open([103])
+  await open([102])
+  await open([103])
+  await expectPrompt('Tea timer')
+  expect(lookups).toEqual([101, 102])
+  expect(installs).toEqual(['101@1.0.0'])
+  await confirm.click()
+  await expectPrompt('Board games')
+  expect(installs).toEqual(['101@1.0.0', '102@1.0.0'])
+  await confirm.click()
+  await expect(card(page, 'board_games')).toHaveClass(/installed__located/, { timeout: 10000 })
+  await expect(dialog).toHaveCount(0)
+  for (const id of ['quick_translate', 'tea_timer', 'board_games']) await expect(card(page, id)).toBeVisible()
+  expect(installs).toEqual(['101@1.0.0', '102@1.0.0', '103@1.0.0'])
+  expect(lookups).toEqual([101, 102, 103])
+})
+
+appearanceTest('a burst of desktop links preserves a failure until acknowledged and skips only the cancelled request', async ({ page }) => {
+  const { open, expectPrompt, confirm, installs, failed, lookups } = await desktopHandoffs(page)
+  failed.add(101)
+  await open([101], [101], [102], [103])
+  await expectPrompt('Quick translate')
+  await confirm.click()
+  const dialog = page.getByRole('dialog')
+  await expect(dialog).toContainText('Install failed')
+  await expect(dialog).toContainText('Quick translate')
+  expect(lookups).toEqual([101])
+  await dialog.locator('.el-dialog__footer').getByRole('button', { name: 'Close' }).click()
+  await expectPrompt('Tea timer')
+  await page.keyboard.press('Escape')
+  await expectPrompt('Board games')
+  await confirm.click()
+  await expect(card(page, 'board_games')).toHaveClass(/installed__located/, { timeout: 10000 })
+  expect(installs).toEqual(['101@1.0.0', '103@1.0.0'])
+  expect(lookups).toEqual([101, 102, 103])
+})
+
 appearanceTest('closing a slow handoff loader drops that lookup and allows a later link', async ({ page }) => {
   await installedFixture(page)
   const [first, second] = await installMarketCatalogFixture(page, 2)

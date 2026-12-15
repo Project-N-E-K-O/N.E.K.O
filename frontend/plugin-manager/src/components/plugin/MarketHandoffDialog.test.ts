@@ -273,6 +273,12 @@ describe('MarketHandoffDialog', () => {
     expect(image()).toBeNull()
     expect(root.querySelector('.market-handoff-dialog__monogram')?.textContent).toBe('D')
     expect(primary(root).textContent).toBe('market.handoff.confirmInstall')
+    handoff.value = { ...request }
+    await flush()
+    expect(image()).toBeNull()
+    expect(fetchMarketPluginDetailed).toHaveBeenCalledTimes(1)
+    root.querySelector('button')!.click()
+    await flush()
     handoff.value = { ...request, nonce: 2 }
     await flush()
     expect(image()).not.toBeNull()

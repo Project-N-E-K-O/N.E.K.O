@@ -8,7 +8,7 @@
   />
   <el-dialog
     v-model="handoffDialogVisible"
-    @closed="handoffClosing = false"
+    @closed="handleHandoffClosed"
     :title="handoffDialogTitle"
     width="min(440px, calc(100vw - 32px))"
     append-to-body
@@ -228,6 +228,7 @@ const props = withDefaults(defineProps<Props>(), {
 
 const emit = defineEmits<{
   installed: [payload: { pluginId: string | null; marketPlugin?: MarketPlugin }]
+  finished: [nonce: number]
 }>()
 
 const { t } = useI18n()
@@ -328,6 +329,11 @@ const handoffDialogVisible = ref(false)
 // Keep polling during the leave animation, but expose just one modal to the user.
 const handoffClosing = ref(false)
 watch(handoffDialogVisible, (visible) => { handoffClosing.value = !visible }, { flush: 'sync' })
+function handleHandoffClosed(): void {
+  // Escape and the title-bar close button emit closed before the v-model update.
+  handoffDialogVisible.value = false
+  handoffClosing.value = false
+}
 const handoffLoading = ref(false)
 const handoffError = ref('')
 const retryRequest = ref<{ pluginId: string; version: string } | null>(null)
@@ -566,32 +572,37 @@ async function confirmHandoffInstall(): Promise<void> {
 const stored = storedHandoff()
 if (stored) void resumeSubmission(stored)
 
-// Keep the current task's progress and errors attached to that task. Later links
-// must go through a fresh lookup and explicit confirmation after it finishes.
-const waiting = ref<MarketHandoffRequest[]>([])
-watch(() => props.handoff?.nonce, () => {
-  const request = props.handoff
+// The route owns the queue. Keep its head through lookup, confirmation, progress,
+// any recovery prompt and the dialog leave transitions.
+const occupied = computed(() => Boolean(
+  handoffDialogVisible.value || handoffClosing.value || marketInstallBusy.value ||
+  installTaskDialogShown.value || installTaskDialogVisible.value || submissionIssue.value,
+))
+let activeNonce: number | undefined
+
+function receiveHandoff(request: MarketHandoffRequest | null) {
   if (!request?.pluginId) return
-  if (marketInstallBusy.value || installTaskDialogShown.value || installTaskDialogVisible.value || submissionIssue.value) {
+  if (occupied.value) {
+    // A restored task may predate the first link in this window.
     const current = submissionIssue.value?.context ?? submitting.value ?? installTask.context
-    if (current?.pluginId.replace(/^market-/, '') === request.pluginId
-      && (!request.version || current.toVersion === request.version)) {
-      if (installTask.owner === 'handoff') installTaskDialogVisible.value = true
-      return
+    if (activeNonce === request.nonce || (current?.pluginId.replace(/^market-/, '') === request.pluginId
+      && (!request.version || current.toVersion === request.version))) {
+      activeNonce = request.nonce
+      if (showInstallResumeBar.value) installTaskDialogVisible.value = true
+    } else {
+      ElMessage.info(t('market.handoff.queued'))
     }
-    if (!waiting.value.some((item) => item.pluginId === request.pluginId && item.version === request.version)) {
-      waiting.value.push(request)
-    }
-    ElMessage.info(t('market.handoff.queued'))
     return
   }
+  activeNonce = request.nonce
   void openHandoffConfirm(request)
-}, { immediate: true })
+}
 
-watch([marketInstallBusy, installTaskDialogShown, handoffDialogVisible, submissionIssue], () => {
-  if (marketInstallBusy.value || installTaskDialogShown.value || handoffDialogVisible.value || submissionIssue.value) return
-  const next = waiting.value.shift()
-  if (next) void openHandoffConfirm(next)
+watch(() => props.handoff, receiveHandoff, { immediate: true })
+watch(occupied, (busy) => {
+  if (busy || !props.handoff) return
+  if (activeNonce === props.handoff.nonce) emit('finished', activeNonce)
+  else receiveHandoff(props.handoff)
 }, { flush: 'post' })
 
 onBeforeUnmount(() => {

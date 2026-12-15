@@ -67,7 +67,7 @@ it('gates initial locale loading but preserves route state on later language cha
   const counts = reactive({ mounts: 0 })
   const app = createApp(App)
   app.use(createPinia())
-  app.config.globalProperties.$t = (key: string) => key
+  app.use(createI18n({ legacy: false, locale: 'en', messages: { en: {} }, missingWarn: false, fallbackWarn: false }))
   app.component('el-config-provider', defineComponent({ setup: (_, { slots }) => () => slots.default?.() }))
   app.component('router-view', defineComponent({ setup() { counts.mounts++; return () => h('input') } }))
   const host = document.createElement('div')

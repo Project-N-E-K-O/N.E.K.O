@@ -13,6 +13,7 @@
         :handoff="handoff"
         :auto-close-on-success="$route.path === '/plugins'"
         @installed="installedHandoff = $event"
+        @finished="finishHandoff"
         @close="closeHandoffLoader"
       />
     </div>
@@ -42,7 +43,6 @@
 
 <script setup lang="ts">
 import { onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { useRouter } from 'vue-router'
 import { installedHandoff, MarketHandoffDialog, useMarketHandoff } from './composables/useMarketHandoff'
 import { storedHandoff } from './utils/marketInstallRecovery'
 import { elementLocale, localeLoadState } from './i18n'
@@ -72,13 +72,12 @@ interface MarketHandoffWindow extends Window {
   __nekoMarketHandoffReady?: boolean
 }
 
-const router = useRouter()
-const handoff = useMarketHandoff()
+const { handoff, finishHandoff, navigateToHandoff } = useMarketHandoff()
 const recoveringHandoff = ref(!!storedHandoff())
 function closeHandoffLoader() {
   // Closing an unresolved module must not discard a host-side task.
   recoveringHandoff.value = false
-  handoff.value = null
+  if (handoff.value) finishHandoff(handoff.value.nonce)
 }
 const ELEMENT_Z_INDEX = 12000
 const ELEMENT_MESSAGE_CONFIG = { offset: 54 }
@@ -103,11 +102,7 @@ function handleMarketHandoffEvent(event: Event) {
   if (!pluginId) return
   const query: Record<string, string> = { marketPluginId: pluginId }
   if (version) query.marketVersion = version
-  // A cancelled leave guard resolves with a NavigationFailure instead of rejecting.
-  handoff.navigationAccepted = router.push({ path: '/plugins', query }).then(
-    failure => !failure,
-    () => false,
-  )
+  handoff.navigationAccepted = navigateToHandoff(query)
 }
 
 onMounted(() => {
