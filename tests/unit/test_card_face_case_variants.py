@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import asyncio
 import builtins
+import contextlib
 import importlib
 import io
 import json
@@ -804,10 +805,9 @@ def test_cancelled_workshop_sync_keeps_the_lock_until_card_workers_finish(stage,
         await asyncio.sleep(0.05)
         held_while_working = character_config_mutation_lock.locked()
         release.set()
-        try:
+        # The sync was cancelled on purpose; whether it re-raises or returns is not under test.
+        with contextlib.suppress(asyncio.CancelledError):
             await task
-        except asyncio.CancelledError:
-            pass
         return held_while_working
 
     try:
