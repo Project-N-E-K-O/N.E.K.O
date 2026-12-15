@@ -1831,6 +1831,8 @@ function _resolveNekoIdleCat1PlaygroundBodyCollisionPair(state, first, second, c
     const cat = first.id === 'cat' ? first : second.id === 'cat' ? second : null;
     const other = cat === first ? second : first;
     const userImpulse = cat && state.userImpulse === other;
+    // A prop the user is moving, or has just thrown, ends the entry exemption on contact.
+    if (cat && (other.dragging || userImpulse)) state.entryFall = false;
     const recordImpact = (axis, direction, beforeFirst, beforeSecond) => {
         if (!cat || cat.dragging || state.entryFall) return;
         // Positional corrections of separating bodies are not new impacts.
@@ -2943,7 +2945,8 @@ function _handleNekoIdleCat1PlaygroundPointerMove(button, event) {
         : 1000 / 60;
     const dragStepDistance = Math.hypot(clampedX - body.x, clampedY - body.y);
     if (dragStepDistance > 0) {
-        state.entryFall = false;
+        // Moving an unrelated prop does not make the cat's entry landing user-caused.
+        if (body.id === 'cat') state.entryFall = false;
         if (firstDragSample) state.userImpulse = body;
         if (state.yarnGesture?.body === body) state.yarnGesture.distance += dragStepDistance;
     }

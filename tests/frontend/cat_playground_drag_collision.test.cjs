@@ -903,6 +903,34 @@ test('PG floor reflects the actual velocity change once, including reduced motio
   }
 });
 
+test('PG entry landing stays immune while the user drags an unrelated prop; contact ends it', () => {
+  for (const touch of [false, true]) {
+    const r = runtime();
+    const hits = [];
+    r.window.nekoCatMind = { recordCatImpact: value => hits.push(value) };
+    r.window.matchMedia = () => ({matches: true});
+    settleCat(r, 300);
+    const yarn = settleYarn(r, 700);
+    Object.assign(r.body, { grounded: false, vy: 1800, vx: 0 });
+    r.state.entryFall = true;
+    grab(r, yarn);
+    movePointer(r, yarn.x + 48 + 30, yarn.y + 48);
+    assert.equal(r.state.entryFall, true, 'a distant prop drag keeps the cat entry exemption');
+    if (touch) {
+      // The dragged prop reaches the cat: user contact ends the exemption.
+      yarn.dragging = true;
+      r.context._setNekoIdleCat1PlaygroundBodyPosition(yarn, r.body.x + 10, r.body.y);
+      r.context._resolveNekoIdleCat1PlaygroundBodyCollisions(r.state);
+      assert.equal(r.state.entryFall, false);
+      continue;
+    }
+    r.state.lastTickAt = 100;
+    r.context._stepNekoIdleCat1PlaygroundPhysics(r.button, 110);
+    r.context._stepNekoIdleCat1PlaygroundPhysics(r.button, 120);
+    assert.equal(hits.length, 0, 'the automatic landing is not a user impact');
+  }
+});
+
 test('PG repeated pair solver contacts charge the cat once until separation or a fresh user impulse', () => {
   const r = runtime();
   const hits = [];
