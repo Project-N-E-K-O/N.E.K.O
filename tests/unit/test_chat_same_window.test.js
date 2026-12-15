@@ -375,6 +375,19 @@ test('a chat that refuses to fold during a voice message is not reopened later',
   assert.ok(isBall(page), 'that fold was the user\'s own');
 });
 
+test('closing a chat the game had folded ends the game\'s claim on it', async (t) => {
+  const page = await openChat(t);
+  await page.game('opened');
+  assert.ok(isBall(page));
+  page.w.reactChatWindowHost.closeWindow();
+  await page.open();
+  await page.settle();
+  assert.ok(isBar(page), 'reopened in the same round: not folded again');
+  await page.setMode('minimized');
+  await page.game('closed');
+  assert.ok(isBall(page), 'that fold was the user\'s own');
+});
+
 test('a chat the user closed and reopens during a game stays open', async (t) => {
   const page = await openChat(t);
   page.w.reactChatWindowHost.closeWindow();

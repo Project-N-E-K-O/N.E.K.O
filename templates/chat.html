@@ -1294,6 +1294,10 @@
         window.addEventListener('react-chat-window:chat-surface-mode-change', function(ev) {
             if (ev && ev.detail && ev.detail.mode !== 'minimized') _gameCollapsedSameWindowChat = false;
         });
+        // 关掉聊天会直接换回条，不发上面那个事件；之后再收起就是用户自己收的。
+        window.addEventListener('react-chat-window:closed', function() {
+            _gameCollapsedSameWindowChat = false;
+        });
 
         // 聊天第一次打开时，游戏可能已经开着了（见下面 _minimizeSameWindowChatForGame 的第一个判断）。
         // 隔两帧再收：条画出来以后，球才能落在条上那颗球的位置。你画我猜期间整个聊天都藏着，不用收。
