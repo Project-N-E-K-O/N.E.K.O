@@ -495,7 +495,7 @@ export const usePluginUpdatesStore = defineStore('pluginUpdates', () => {
           // Matches the active lock entry: the backend looks up by plugin.toml
           // id first and only falls back to the Market id.
           expected_plugin_toml_id: candidate.pluginId,
-          ...(preview ? { expected_current_version: installedNow } : {}),
+          expected_current_version: installedNow,
           mode: 'upgrade',
           on_conflict: 'fail',
         }),

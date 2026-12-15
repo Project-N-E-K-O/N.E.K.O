@@ -23,6 +23,7 @@ import { fetchBridge } from '@/api/marketBridge'
 import { resolvePluginInstallErrorKey } from '@/utils/pluginInstallError'
 import { messageKeyReady } from '@/i18n'
 import { collectPluginInstallWarnings } from '@/utils/pluginInstallResult'
+import { isStoredTaskOld } from '@/utils/marketInstallRecovery'
 
 const LOG_PREFIX = '[market-install]'
 const POLL_INTERVAL_MS = 800
@@ -184,13 +185,6 @@ interface ByteSample {
  * mid-way that a resumed poll could not give.
  */
 const STORED_TASK_KEY = 'neko_market_install_task'
-/**
- * The server forgets a finished task an hour after it ended (plugin/server/routes/market_bridge.py
- * `_TASK_TTL_SECONDS`). A task kept longer ago than that may be gone, or may have ended only lately
- * and still be there: it is asked about first (`storedTaskStillKnown`), so a task the server let go
- * is not told of as a lost install (it most likely finished; the list says how it went).
- */
-const STORED_TASK_MAX_AGE_MS = 60 * 60 * 1000
 
 export interface StoredMarketTask {
   taskId: string
@@ -229,7 +223,7 @@ export function storedMarketTask(): StoredMarketTask | null {
     if (!value || typeof value.taskId !== 'string' || !value.taskId || !context
       || typeof context.pluginId !== 'string' || typeof context.name !== 'string'
       || !['install', 'upgrade', 'reinstall', 'override_builtin'].includes(String(context.mode))) return null
-    if (typeof value.savedAt !== 'number' || !(Date.now() - value.savedAt < STORED_TASK_MAX_AGE_MS)) {
+    if (isStoredTaskOld(value.savedAt)) {
       return { taskId: value.taskId, context, old: true }
     }
     return { taskId: value.taskId, context }

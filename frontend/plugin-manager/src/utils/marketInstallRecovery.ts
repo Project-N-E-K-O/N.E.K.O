@@ -5,6 +5,12 @@ export interface MarketSubmission {
   requestId: string
   taskId?: string
   context: MarketInstallContext
+  savedAt?: number
+}
+
+/** Completed tasks may be evicted by the host after one hour. */
+export function isStoredTaskOld(savedAt: unknown): boolean {
+  return typeof savedAt !== 'number' || !(Date.now() - savedAt < 60 * 60 * 1000)
 }
 
 const legacyKey = 'neko_market_handoff_submission'
@@ -34,7 +40,8 @@ export function saveHandoff(submission: MarketSubmission, owner: MarketInstallOw
   try {
     // Match the task store's window lifetime. Reloads retain the correlation,
     // closing a tab never leaves orphaned plugin names in shared storage.
-    sessionStorage.setItem(record(owner, submission.requestId), JSON.stringify(submission))
+    const saved = owner === 'panel' ? { ...submission, savedAt: submission.savedAt ?? Date.now() } : submission
+    sessionStorage.setItem(record(owner, submission.requestId), JSON.stringify(saved))
     sessionStorage.setItem(pointer(owner), submission.requestId)
     if (owner === 'handoff' && JSON.parse(localStorage.getItem(legacyKey) || 'null')?.requestId === submission.requestId) {
       localStorage.removeItem(legacyKey)

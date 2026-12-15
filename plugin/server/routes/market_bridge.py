@@ -353,6 +353,9 @@ class MarketInstallRequest(BaseModel):
     """
     package_url: str = Field(..., description="插件包下载 URL")
     client_request_id: str | None = Field(default=None, pattern=r"^[a-f0-9]{32}$")
+    # Optional for older clients. A direct replacement can bind the version
+    # shown to the user without entering the separate upgrade preview flow.
+    expected_current_version: str | None = None
     canonical_package_url: str | None = Field(
         default=None,
         description="Market 提供的原始插件包 URL；镜像传输时用于保留安装来源记录",
@@ -1090,11 +1093,11 @@ async def market_upgrade_preview(
             status_code=400,
             detail={"code": "invalid_mode", "message": "An upgrade preview requires mode=upgrade"},
         )
-    return await _queue_market_install(payload, expected_current_version=payload.expected_current_version)
+    return await _queue_market_install(payload, preview=True)
 
 
 async def _queue_market_install(
-    payload: MarketInstallRequest, *, expected_current_version: str | None = None,
+    payload: MarketInstallRequest, *, preview: bool = False,
 ) -> MarketInstallResponse:
     request_error = _market_release_request_error(payload)
     if request_error is not None:
@@ -1143,11 +1146,24 @@ async def _queue_market_install(
     # Replacement requires one exact active user candidate. A manual
     # candidate is accepted only with confirmation bound to its current
     # ownership and replaceable content snapshot.
-    preview_fingerprint = None
+    expected_current_version = payload.expected_current_version
+    base_fingerprint = None
     if payload.mode in ("upgrade", "reinstall"):
         mgr = get_install_source_manager()
         expected_plugin_id = payload.expected_plugin_toml_id or payload.plugin_id or ""
         entry = _find_active_user_entry(mgr, expected_plugin_id) if mgr is not None else None
+        if expected_current_version is not None:
+            recorded_version = getattr(getattr(entry, "source_detail", None), "version", None)
+            if (
+                getattr(entry, "channel", None) != "market"
+                or recorded_version != expected_current_version
+                or not expected_current_version.strip()
+            ):
+                raise HTTPException(
+                    status_code=409,
+                    detail={"code": "plugin_upgrade_plan_changed", "message": "The installed version changed"},
+                )
+            base_fingerprint = _market_entry_fingerprint(entry)
         if entry is None:
             raise HTTPException(
                 status_code=400,
@@ -1161,7 +1177,7 @@ async def _queue_market_install(
             )
         if is_manual_takeover_entry(entry):
             supplied_token = (payload.confirmation_token or "").strip()
-            if expected_current_version is not None or not supplied_token:
+            if not supplied_token:
                 raise HTTPException(
                     status_code=409,
                     detail={
@@ -1194,14 +1210,6 @@ async def _queue_market_install(
                     "message": "only Market or confirmed manual plugins can be replaced",
                 },
             )
-        if expected_current_version is not None:
-            recorded_version = getattr(entry.source_detail, "version", "")
-            if recorded_version != expected_current_version or not recorded_version.strip():
-                raise HTTPException(
-                    status_code=409,
-                    detail={"code": "plugin_upgrade_plan_changed", "message": "The installed version changed"},
-                )
-            preview_fingerprint = _market_entry_fingerprint(entry)
 
     _cleanup_tasks()
     # Keep the check and insertion together after all awaited preflight checks.
@@ -1210,7 +1218,7 @@ async def _queue_market_install(
     intent = (
         plugin_id, payload.version, payload.channel or "stable", payload.mode,
         payload.package_sha256, payload.payload_hash, payload.expected_plugin_toml_id,
-        expected_current_version,
+        expected_current_version, preview,
     )
     for existing in _tasks.values():
         previous = existing.get("_install_intent")
@@ -1242,8 +1250,9 @@ async def _queue_market_install(
         "rollback": None,
         "cancel_requested": False,
     }
-    if preview_fingerprint is not None:
-        _tasks[task_id]["_upgrade_base_fingerprint"] = preview_fingerprint
+    if base_fingerprint is not None:
+        _tasks[task_id]["_upgrade_base_fingerprint"] = base_fingerprint
+        _tasks[task_id]["_requires_upgrade_preview"] = preview
 
     # Run installation asynchronously.
     _task_workers[task_id] = asyncio.create_task(

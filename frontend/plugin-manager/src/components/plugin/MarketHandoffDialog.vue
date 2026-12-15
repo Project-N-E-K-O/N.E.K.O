@@ -259,6 +259,7 @@ function getMarketAction(plugin: MarketPlugin): MarketPluginAction {
 
 let pendingInstalledPayload: { pluginId: string | null; marketPlugin?: MarketPlugin } | null = null
 let autoCloseTimer: ReturnType<typeof setTimeout> | null = null
+let changedPlan: { pluginId: string; version: string } | null = null
 
 function clearAutoCloseTimer(): void {
   if (autoCloseTimer !== null) {
@@ -294,6 +295,9 @@ const {
 } = useMarketInstallFlow({
   owner: 'handoff',
   getLocalInstalledVersion,
+  onPlanChanged: context => {
+    changedPlan = { pluginId: context.pluginId.replace(/^market-/, ''), version: context.toVersion || '' }
+  },
   onInstalled: ({ plugin, installedPluginId, hadWarnings }) => {
     pendingInstalledPayload = {
       pluginId: installedPluginId,
@@ -569,13 +573,20 @@ async function confirmHandoffInstall(): Promise<void> {
   await submitMarketInstall(plugin, mode, release, effectiveSource)
 }
 
-const stored = storedHandoff()
-if (stored) void resumeSubmission(stored)
+// The panel may be resuming its own task when this lazy module loads.
+// Re-read the record on release, before allowing any fresh links to proceed.
+const waitingForRecovery = ref(!!storedHandoff())
+watch(() => !!(installTask.reservation || installTask.running), busy => {
+  if (busy || !waitingForRecovery.value) return
+  waitingForRecovery.value = false
+  const stored = storedHandoff()
+  if (stored) void resumeSubmission(stored)
+}, { immediate: true })
 
 // The route owns the queue. Keep its head through lookup, confirmation, progress,
 // any recovery prompt and the dialog leave transitions.
 const occupied = computed(() => Boolean(
-  handoffDialogVisible.value || handoffClosing.value || marketInstallBusy.value ||
+  waitingForRecovery.value || handoffDialogVisible.value || handoffClosing.value || marketInstallBusy.value ||
   installTaskDialogShown.value || installTaskDialogVisible.value || submissionIssue.value,
 ))
 let activeNonce: number | undefined
@@ -584,7 +595,8 @@ function receiveHandoff(request: MarketHandoffRequest | null) {
   if (!request?.pluginId) return
   if (occupied.value) {
     // A restored task may predate the first link in this window.
-    const current = submissionIssue.value?.context ?? submitting.value ?? installTask.context
+    const current = waitingForRecovery.value ? storedHandoff()?.context
+      : submissionIssue.value?.context ?? submitting.value ?? installTask.context
     if (activeNonce === request.nonce || (current?.pluginId.replace(/^market-/, '') === request.pluginId
       && (!request.version || current.toVersion === request.version))) {
       activeNonce = request.nonce
@@ -600,7 +612,16 @@ function receiveHandoff(request: MarketHandoffRequest | null) {
 
 watch(() => props.handoff, receiveHandoff, { immediate: true })
 watch(occupied, (busy) => {
-  if (busy || !props.handoff) return
+  if (busy) return
+  // Re-read the original target before handing the slot to the next link.
+  // A changed plan always needs a new user decision, never another POST.
+  if (changedPlan) {
+    const request = changedPlan
+    changedPlan = null
+    void openHandoffConfirm(request)
+    return
+  }
+  if (!props.handoff) return
   if (activeNonce === props.handoff.nonce) emit('finished', activeNonce)
   else receiveHandoff(props.handoff)
 }, { flush: 'post' })

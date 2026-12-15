@@ -37,6 +37,7 @@ export interface UseMarketInstallFlowOptions {
     hadWarnings: boolean
   }) => void | Promise<void>
   onSyncAfterInstall?: () => Promise<void>
+  onPlanChanged?: (context: MarketInstallContext) => void
 }
 
 // A lost response does not imply that the install was rejected.
@@ -250,6 +251,10 @@ export function useMarketInstallFlow(options: UseMarketInstallFlowOptions) {
     // The Market page displays progress on its tile. External links use the dialog.
     if (owner === 'handoff') installTaskDialogVisible.value = true
     const outcome = await installTask.track(taskIdValue, context, owner)
+    if (outcome.errorCode === 'plugin_upgrade_plan_changed') {
+      if (options.onPlanChanged) options.onPlanChanged(context)
+      else await marketInstalled.ensureFresh({ force: true })
+    }
     if (outcome.refused) {
       installTaskDialogVisible.value = false
       ElMessage.warning(t('market.installAlreadyRunning'))
@@ -430,6 +435,10 @@ export function useMarketInstallFlow(options: UseMarketInstallFlowOptions) {
         channel: payload.channel,
         published_at: payload.published_at,
         expected_plugin_toml_id: resolveExpectedTomlId(plugin),
+        // Capture the version at consent, before download preferences or
+        // release resolution can yield to a replacement in another window.
+        ...((mode === 'upgrade' || mode === 'reinstall') && effectiveSource === 'market'
+          ? { expected_current_version: context.fromVersion ?? '' } : {}),
         mode,
         on_conflict: 'fail',
       }
@@ -474,6 +483,14 @@ export function useMarketInstallFlow(options: UseMarketInstallFlowOptions) {
         return
       }
       const err = await res.json().catch(() => ({}))
+      if (readErrorCode(err) === 'plugin_upgrade_plan_changed') {
+        if (options.onPlanChanged) {
+          ElMessage.warning(t('market.confirmationChanged'))
+          options.onPlanChanged(context)
+          return
+        }
+        await marketInstalled.ensureFresh({ force: true })
+      }
       submissionIssue.value = {
         context,
         message: readErrorCode(err) === 'market_install_conflict'

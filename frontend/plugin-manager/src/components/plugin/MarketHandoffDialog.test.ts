@@ -367,6 +367,29 @@ describe('MarketHandoffDialog', () => {
     expect(storedHandoff()).toBeNull()
   })
 
+  it('recovers a handoff after the Market page releases the slot, ahead of a new link', async () => {
+    const context = { pluginId: '58', name: 'Demo', mode: 'install' as const, toVersion: '0.0.1' }
+    const requestId = 'b'.repeat(32)
+    saveHandoff({ requestId, context })
+    Object.assign(taskStoreState, { owner: 'panel', reservation: 'panel', running: true })
+    const { root } = mountDialog({ ...request, pluginId: '99' })
+    await flush()
+    expect(trackMock).not.toHaveBeenCalled()
+    expect(fetchMarketPluginDetailed).not.toHaveBeenCalled()
+    saveHandoff({ requestId, taskId: 'resolved-while-busy', context })
+    taskStoreState.running = false
+    await flush()
+    expect(trackMock).not.toHaveBeenCalled()
+    taskStoreState.reservation = null
+    await flush()
+    expect(trackMock).toHaveBeenCalledExactlyOnceWith('resolved-while-busy', context, 'handoff')
+    expect(fetchMarketPluginDetailed).not.toHaveBeenCalled()
+    primary(root).click()
+    await flush()
+    expect(fetchMarketPluginDetailed).toHaveBeenCalledExactlyOnceWith('99')
+    expect(vi.mocked(fetchBridge).mock.calls.some(([url]) => url === '/market/install')).toBe(false)
+  })
+
   it('adopts a saved task on reload, coalesces the same link and defers other requests until failure is acknowledged', async () => {
     const context = { pluginId: '58', name: '猫爪副驾', mode: 'install' as const, toVersion: '0.0.1' }
     saveHandoff({ requestId: 'a'.repeat(32), taskId: 'old-task', context })
@@ -435,6 +458,28 @@ describe('MarketHandoffDialog', () => {
 
     expect(root.querySelector('[data-testid="progress-body"]')).not.toBeNull()
     expect(installedEvents).toEqual([])
+  })
+
+  it('asks again after a queued upgrade loses its baseline, without replaying the install', async () => {
+    const context = { pluginId: 'market-58', name: '猫爪副驾', mode: 'upgrade' as const, fromVersion: '0.0.0', toVersion: '0.0.1' }
+    saveHandoff({ requestId: 'b'.repeat(32), taskId: 'queued', context })
+    trackMock.mockImplementationOnce(async () => {
+      Object.assign(taskStoreState, { context, task: { status: 'failed' }, owner: 'handoff', done: true })
+      return { ok: false, errorCode: 'plugin_upgrade_plan_changed' }
+    })
+    vi.mocked(fetchBridge).mockImplementation(async () => Response.json({ installed: [{
+      plugin_id: 'neko_pawpilot', effective_source: 'market', effective_version: '0.1.3',
+      latest_install_source: { plugin_market_id: '58', version: '0.1.3', channel: 'stable' },
+    }] }))
+
+    const { root } = mountDialog(request)
+    await flush()
+    expect(root.querySelector('[data-dialog]')?.getAttribute('data-dialog')).toBe('market.installFailedTitleUpgrade')
+    primary(root).click()
+    await flush()
+    expect(primary(root).textContent).toBe('market.handoff.confirmDowngrade')
+    expect(storedHandoff()).toBeNull()
+    expect(vi.mocked(fetchBridge).mock.calls.some(([url]) => url === '/market/install')).toBe(false)
   })
 
   it('warns on manual downgrade and uses downgrade label', async () => {

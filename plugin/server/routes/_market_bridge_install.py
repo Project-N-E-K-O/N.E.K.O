@@ -1099,6 +1099,11 @@ async def _do_upgrade(
         )
 
     entry = _mb._find_active_user_entry(mgr, expected_plugin_id)
+    base_fingerprint = task.get("_upgrade_base_fingerprint")
+    if base_fingerprint is not None and (entry is None or base_fingerprint != _mb._market_entry_fingerprint(entry)):
+        raise _mb._TaskError(
+            code="plugin_upgrade_plan_changed", message="The installed plugin changed before replacement",
+        )
     if entry is None:
         raise _mb._TaskError(
             code="plugin_not_installed_for_upgrade",
@@ -1123,11 +1128,6 @@ async def _do_upgrade(
         )
     installed_plugin_id = entry.plugin_id
     entry_fingerprint = _mb._market_entry_fingerprint(entry)
-    preview_fingerprint = task.get("_upgrade_base_fingerprint")
-    if preview_fingerprint is not None and preview_fingerprint != entry_fingerprint:
-        raise _mb._TaskError(
-            code="plugin_upgrade_plan_changed", message="The installed plugin changed before preview",
-        )
 
     path_policy = _mb.PluginCliPathPolicy.from_settings()
     mgr_store = getattr(mgr, "host_state_store", None)
@@ -1243,7 +1243,7 @@ async def _do_upgrade(
             )
 
         preview_inputs = None
-        if preview_fingerprint is not None:
+        if task.get("_requires_upgrade_preview"):
             user_plugins_root = await asyncio.to_thread(path_policy.user_plugins_root.resolve)
             resolved_plugin_dir = await asyncio.to_thread(plugin_dir.resolve)
             if (

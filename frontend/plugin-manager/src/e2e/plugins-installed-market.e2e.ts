@@ -3,6 +3,7 @@ import {
   PREVIEW_ORIGIN,
   appearanceTest,
   installMarketCatalogFixture,
+  isolateAppearanceApis,
 } from './plugin-manager-test-helpers'
 
 /**
@@ -331,6 +332,110 @@ async function desktopHandoffs(page: Page) {
   }
   return { open, confirm, expectPrompt, installs, lookups, running, failed }
 }
+
+appearanceTest('a reload resumes both the market card and the delayed desktop dialog without resubmitting', async ({ page }) => {
+  const { installs, running } = await desktopHandoffs(page)
+  running.add(101)
+  running.add(102)
+  await page.goto(`${PREVIEW_ORIGIN}/ui/market`)
+  const tile = page.locator('.market-tile[data-market-id="101"]')
+  await tile.getByTestId('market-tile-action').click()
+  await expect(tile.getByTestId('market-tile-progress')).toContainText('40%')
+  // An earlier desktop submission lost its tracker before the card install.
+  await page.evaluate(() => {
+    const requestId = 'a'.repeat(32)
+    const context = { pluginId: 'market-102', name: 'Tea timer', mode: 'install', toVersion: '1.0.0' }
+    sessionStorage.setItem('neko_market_handoff_pending', requestId)
+    sessionStorage.setItem(`neko_market_handoff_pending:${requestId}`, JSON.stringify({ requestId, taskId: 'task-102', context }))
+  })
+  let release!: () => void
+  const gate = new Promise<void>(resolve => { release = resolve })
+  await page.route('**/MarketHandoffDialog-*.js', async route => {
+    await gate
+    await route.continue()
+  })
+  try {
+    await page.reload({ waitUntil: 'domcontentloaded' })
+    await expect(tile.getByTestId('market-tile-progress')).toContainText('40%')
+    const loaded = page.waitForResponse('**/MarketHandoffDialog-*.js')
+    release()
+    await loaded
+    await expect(page.getByTestId('deferred-panel-loading')).toHaveCount(0)
+    await expect(page.getByRole('dialog')).toHaveCount(0)
+    running.delete(101)
+    const dialog = page.getByRole('dialog')
+    await expect(dialog).toContainText('Tea timer')
+    await expect(dialog).toContainText('40%')
+    running.delete(102)
+    await dialog.getByRole('button', { name: 'Close', exact: true }).click()
+    await expect(dialog).toHaveCount(0)
+    expect(installs).toEqual(['101@1.0.0'])
+  } finally {
+    release()
+  }
+})
+
+appearanceTest('an upgrade overtaken by another window needs fresh downgrade consent', async ({ page, context }) => {
+  const other = await context.newPage()
+  const unexpected = await isolateAppearanceApis(other)
+  let installed = '1.0.0'
+  const applied: string[] = []
+  const attempts: Array<[string, string, string]> = []
+  let release!: () => void
+  const delayed = new Promise<void>(resolve => { release = resolve })
+  const openWindow = async (win: Page, target: string) => {
+    await installedFixture(win, { latest: '1.0.0' })
+    const item = (await installMarketCatalogFixture(win, 1))[0]!
+    const latest = { ...item.latest_version, version: '3.0.0' }
+    const endpoint = `**/market/catalog/api/v1/plugins/${item.id}`
+    await win.route(endpoint, route => route.fulfill({ json: { ...item, latest_version: latest } }))
+    await win.route(`${endpoint}/versions?*`, route => route.fulfill({ json: [latest, { ...latest, version: '2.0.0' }] }))
+    await win.route('**/market/installed*', route => route.fulfill({ json: { installed: [{
+      plugin_id: item.slug, effective_version: installed, effective_source: 'market',
+      latest_install_source: { plugin_market_id: String(item.id), version: installed, channel: 'stable' },
+    }] } }))
+    await win.route('**/market/download-preferences', route => route.fulfill({ json: DOWNLOAD_PREFERENCES }))
+    await win.route('**/market/install', async route => {
+      const { mode, version, expected_current_version: expected } = route.request().postDataJSON()
+      attempts.push([mode, expected, version])
+      if (win === page) await delayed
+      if (expected !== installed) {
+        return route.fulfill({ status: 409, json: { detail: { code: 'plugin_upgrade_plan_changed' } } })
+      }
+      installed = version
+      applied.push(version)
+      return route.fulfill({ json: { task_id: 'accepted' } })
+    })
+    await win.route('**/market/tasks/accepted', route => route.fulfill({ json: {
+      task_id: 'accepted', status: 'completed', stage: 'completed', progress: 1,
+      result: { install: { plugin_id: item.slug } },
+    } }))
+    await win.goto(`${PREVIEW_ORIGIN}/ui/plugins?marketPluginId=${item.id}&marketVersion=${target}`)
+    await win.getByRole('button', { name: 'Confirm Upgrade' }).click()
+  }
+  try {
+    await openWindow(page, '2.0.0')
+    await expect.poll(() => attempts.length).toBe(1)
+    await openWindow(other, '3.0.0')
+    await expect.poll(() => applied).toEqual(['3.0.0'])
+    await expect(other.getByRole('dialog')).toHaveCount(0)
+    release()
+    const downgrade = page.getByRole('button', { name: 'Confirm Downgrade' })
+    await expect(downgrade).toBeEnabled()
+    await expect(page.locator('.market-handoff-dialog__versions')).toContainText('3.0.0')
+    await expect(page.locator('.market-handoff-dialog__versions')).toContainText('2.0.0')
+    expect(applied).toEqual(['3.0.0'])
+    expect(attempts).toEqual([['upgrade', '1.0.0', '2.0.0'], ['upgrade', '1.0.0', '3.0.0']])
+    await downgrade.click()
+    await expect.poll(() => applied).toEqual(['3.0.0', '2.0.0'])
+    expect(attempts[2]).toEqual(['reinstall', '3.0.0', '2.0.0'])
+    await expect(page.getByRole('dialog')).toHaveCount(0)
+    expect(unexpected).toEqual([])
+  } finally {
+    release()
+    await other.close()
+  }
+})
 
 appearanceTest('desktop links arriving during a slow first load survive in order, with one prompt per version', async ({ page }) => {
   const { open, expectPrompt, installs, lookups } = await desktopHandoffs(page)

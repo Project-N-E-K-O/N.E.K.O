@@ -153,7 +153,7 @@ import {
 import { useMarketWorkbench, type MarketWorkbenchItem } from '@/composables/useMarketWorkbench'
 import { ensureBridgeToken, MARKET_AUTH_CHANGED_EVENT } from '@/api/marketBridge'
 import { fetchMarketFeedback } from '@/api/marketFeedback'
-import { storedHandoff } from '@/utils/marketInstallRecovery'
+import { forgetHandoff, isStoredTaskOld, storedHandoff } from '@/utils/marketInstallRecovery'
 import {
   storedMarketTask,
   storedTaskStillKnown,
@@ -660,6 +660,14 @@ async function resumeStoredTask(): Promise<void> {
   waitingForSlot.value = false
   const pending = storedHandoff('panel')
   if (pending) {
+    if (pending.taskId && isStoredTaskOld(pending.savedAt)) {
+      const known = await storedTaskStillKnown(pending.taskId)
+      if (disposed || marketInstallBusy.value || storedHandoff('panel')?.requestId !== pending.requestId) return
+      if (!known) {
+        forgetHandoff(pending.requestId, 'panel')
+        return
+      }
+    }
     if (installTask.reservation || installTask.running) {
       waitingForSlot.value = true
       return

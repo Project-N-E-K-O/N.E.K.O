@@ -947,6 +947,47 @@ async def test_market_bundle_upgrade_stops_before_replacement(
     assert not package.exists()
 
 
+@pytest.mark.parametrize("mode", ["upgrade", "reinstall"])
+async def test_direct_install_binds_the_confirmed_version_without_starting_a_preview(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mode: str,
+) -> None:
+    entry = _entry(version="3.0.0")
+    _configure_paths(monkeypatch, plugins_root=tmp_path / "plugins", profiles_root=tmp_path / "profiles", entry=entry)
+    monkeypatch.setattr(market_bridge, "_tasks", {})
+    monkeypatch.setattr(market_bridge, "_task_workers", {})
+    execute = AsyncMock()
+    monkeypatch.setattr(market_bridge, "_execute_install", execute)
+    payload = market_bridge.MarketInstallRequest(
+        expected_current_version="1.0.0", expected_plugin_toml_id="demo", plugin_id="41",
+        mode=mode, version="2.0.0", package_url="https://market.test/demo.neko-plugin",
+        package_sha256="a" * 64, client_request_id="1" * 32,
+    )
+    token = market_bridge.get_bridge_token()
+    with pytest.raises(HTTPException) as rejected:
+        await market_bridge.market_install(payload, token=token)
+    assert rejected.value.status_code == 409
+    assert rejected.value.detail["code"] == "plugin_upgrade_plan_changed"
+    assert not market_bridge._tasks
+    execute.assert_not_called()
+
+    # Fresh consent can explicitly authorize a downgrade. A later change must
+    # still stop the worker, even if the installed version stays the same.
+    confirmed = payload.model_copy(update={"expected_current_version": "3.0.0"})
+    queued = await market_bridge.market_install(confirmed, token=token)
+    await market_bridge._task_workers[queued.task_id]
+    task = market_bridge._tasks[queued.task_id]
+    assert not task.get("_requires_upgrade_preview")
+    if mode == "upgrade":
+        preview = market_bridge.MarketUpgradePreviewRequest(**confirmed.model_dump())
+        with pytest.raises(HTTPException) as conflict:
+            await market_bridge.market_upgrade_preview(preview, token=token)
+        assert conflict.value.detail["code"] == "market_install_conflict"
+    entry.updated_at = "later"
+    with pytest.raises(market_bridge._TaskError) as changed:
+        await _market_bridge_install._do_upgrade(task, confirmed, {})
+    assert changed.value.code == "plugin_upgrade_plan_changed"
+
+
 @pytest.mark.parametrize(
     ("recorded_version", "expected_current_version"),
     [("2.0.0", "1.0.0"), (None, "1.0.0"), ("", "1.0.0"), ("  ", "  ")],

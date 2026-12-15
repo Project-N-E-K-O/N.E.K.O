@@ -321,6 +321,28 @@ describe('the market head', () => {
 })
 
 describe('an install that was running when the window was reloaded', () => {
+  it.each([true, false])('checks an expired request before polling its task (known=%s)', async known => {
+    const requestId = 'c'.repeat(32)
+    const context = { pluginId: '1', name: 'Demo', mode: 'install' as const, toVersion: '2.0.0' }
+    const savedAt = Date.now() - 61 * 60 * 1000
+    saveHandoff({ requestId, taskId: 'old', context, savedAt }, 'panel')
+    installTask.stillKnown.mockResolvedValueOnce(known)
+    try {
+      mount()
+      await flush()
+      expect(installTask.stillKnown).toHaveBeenCalledExactlyOnceWith('old')
+      if (known) {
+        expect(installTask.track).toHaveBeenCalledExactlyOnceWith('old', context, 'panel')
+        expect(storedHandoff('panel')?.taskId).toBe('old')
+      } else {
+        expect(installTask.track).not.toHaveBeenCalled()
+        expect(storedHandoff('panel')).toBeNull()
+      }
+    } finally {
+      forgetHandoff(requestId, 'panel')
+    }
+  })
+
   it('rechecks a pending request after the previous page releases its slot', async () => {
     const requestId = 'b'.repeat(32)
     const context = { pluginId: '1', name: 'Demo', mode: 'install' as const, toVersion: '2.0.0' }
