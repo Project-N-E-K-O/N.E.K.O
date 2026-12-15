@@ -469,7 +469,7 @@ def release_proxy_routes(tmp_path, monkeypatch):
     routes = []
 
     def respond(self, request):
-        routes.append(request.host)
+        routes.append((request.host, request.has_header("Proxy-authorization")))
         headers = Message()
         if len(routes) == 1:
             headers["Location"] = "https://release-assets.githubusercontent.com/part.zip"
@@ -481,12 +481,25 @@ def release_proxy_routes(tmp_path, monkeypatch):
     monkeypatch.setattr(urllib.request.HTTPSHandler, "https_open", respond)
     manager = downloads.PNGTuberDownloads(tmp_path / "catalog.json", tmp_path / "models")
 
-    def fetch():
+    def fetch(*, expected_proxy_auth=(False, False)):
         routes.clear()
         with manager._open_url(urllib.request.Request("https://github.com/part.zip"), timeout=20):
-            return list(routes)
+            assert tuple(auth for _, auth in routes) == expected_proxy_auth
+            return [host for host, _ in routes]
 
     return fetch
+
+
+def test_release_proxy_auth_is_scoped_to_each_hop(release_proxy_routes, monkeypatch):
+    system = {"https": "http://test:dummy@system.test:8080"}
+    monkeypatch.setattr(urllib.request, "getproxies_registry", lambda: system, raising=False)
+    monkeypatch.setattr(urllib.request, "proxy_bypass_registry", lambda host: False, raising=False)
+    monkeypatch.setenv("NO_PROXY", "release-assets.githubusercontent.com")
+    assert release_proxy_routes(expected_proxy_auth=(True, False)) == [
+        "system.test:8080", "release-assets.githubusercontent.com",
+    ]
+    monkeypatch.setenv("NO_PROXY", "localhost")
+    assert release_proxy_routes(expected_proxy_auth=(True, True)) == ["system.test:8080"] * 2
 
 
 @pytest.mark.parametrize("source", ["registry", "macosx_sysconf"])

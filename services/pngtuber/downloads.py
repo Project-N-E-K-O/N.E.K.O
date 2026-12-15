@@ -67,7 +67,12 @@ class _SafeRedirect(HTTPRedirectHandler):
         parsed = urlsplit(newurl)
         if parsed.scheme != "https" or parsed.hostname not in _DOWNLOAD_HOSTS:
             raise ValueError("Untrusted resource download redirect")
-        return super().redirect_request(req, fp, code, msg, headers, newurl)
+        redirected = super().redirect_request(req, fp, code, msg, headers, newurl)
+        if redirected is not None:
+            # The next hop may go direct or use a different proxy. Let its
+            # proxy handler supply any required authentication independently.
+            redirected.remove_header("Proxy-authorization")
+        return redirected
 
 
 class DownloadCancelled(Exception):
