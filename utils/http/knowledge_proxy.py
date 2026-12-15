@@ -73,6 +73,7 @@ WRITE_PATHS: dict[str, int] = {
 SERVICE_WRITE_PATHS: dict[str, int] = {
     "subscriptions/apply": PACK_BODY_MAX_BYTES,
     "subscriptions/remove": JSON_BODY_MAX_BYTES,
+    "subscriptions/notices": JSON_BODY_MAX_BYTES,
 }
 
 

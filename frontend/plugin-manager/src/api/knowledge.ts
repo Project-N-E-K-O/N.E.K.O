@@ -90,6 +90,8 @@ export const KNOWLEDGE_FAILURE_REASONS = [
   'market_publication_not_confirmed',
   'market_identity_mismatch',
   'market_publication_failed',
+  'share_knowledge_unchanged',
+  'market_update_conflict',
 ] as const
 
 export type KnowledgeFailureReason = (typeof KNOWLEDGE_FAILURE_REASONS)[number]
@@ -127,7 +129,7 @@ export function isKnownKnowledgeReason(reason: unknown): reason is KnowledgeFail
 
 export type KnowledgeMaterialType = 'knowledge' | 'corpus'
 export type KnowledgeServiceState = 'ready' | 'starting' | 'unavailable'
-export type KnowledgeEmbeddingState = 'ready' | 'loading' | 'disabled' | 'unavailable'
+export type KnowledgeEmbeddingState = 'ready' | 'loading' | 'model_missing' | 'disabled' | 'unavailable'
 export type KnowledgeVectorState =
   // Retained index rows of a broken pack are not pending vector work.
   | 'unavailable'
@@ -135,6 +137,9 @@ export type KnowledgeVectorState =
   | 'complete'
   | 'building'
   | 'waiting'
+  | 'model_missing'
+  | 'model_disabled'
+  | 'model_unavailable'
   | 'paused'
   | 'off'
   | 'partial'
@@ -265,10 +270,44 @@ export interface KnowledgePackJob {
   created_at: string
   updated_at: string
   kind?: 'pack_import' | 'import_commit' | 'pack_export'
+  is_update?: boolean
   result?: KnowledgeArtifact | null
 }
 
+export interface KnowledgeRelease {
+  release_number: number
+  release_notes: string | null
+  released_at: string | null
+  byte_size: number
+  entry_count: number
+}
+
+export interface KnowledgeUpdate extends KnowledgeRelease {
+  package_id: number
+  pack_id: string
+  title: string
+  author: string
+  version: string
+  sha256: string
+  installed_number: number
+  installed_sha256: string
+  installed_entries: number
+  install_id: string
+  unread: boolean
+}
+
+export interface PublicationTarget {
+  submission_revision?: number
+  id: number
+  title: string
+  revision: number
+  release_number: number | null
+  pending: boolean
+  reason?: string | null
+}
+
 export interface KnowledgeArtifact {
+  material_type?: string
   artifact_id: string
   sha256: string
   bytes: number
@@ -633,7 +672,28 @@ export const knowledgeApi = {
     }
     return { blob, filename }
   },
-  publish: (data: { pack_id: string; artifact_id: string; publish_confirmed: true; client_request_id: string; title: string; description: string }) =>
+  updateProgress: () => request<KnowledgeEnvelope & {
+    running: Record<string, string>; installed: Record<string, string>; failures: Record<string, string>
+  }>('updates/progress'),
+  updates: () => request<KnowledgeEnvelope & { items: KnowledgeUpdate[]; incomplete: boolean; unchecked?: string[]; running: Record<string, string> }>('updates', { timeout: 40000 }),
+  notices: (action: 'claim' | 'release' | 'shown' | 'manual', owner: string, updates: KnowledgeUpdate[]) =>
+    post<KnowledgeEnvelope & { pack_ids: string[] }>('updates/notices', { action, owner,
+      items: updates.map(({ pack_id, install_id, release_number, installed_sha256 }) =>
+        ({ pack_id, install_id, release_number, installed_sha256 })) }),
+  updateHistory: (package_id: number, after: number, before: number) =>
+    request<KnowledgeEnvelope & { items: KnowledgeRelease[]; next_before: number | null }>('updates/history', {
+      params: { package_id, after, before },
+    }),
+  installUpdates: (updates: KnowledgeUpdate[]) => post<KnowledgeEnvelope & { queued: string[] }>('updates/install', {
+    items: updates.map(({ package_id, pack_id, version, sha256, installed_sha256, install_id }) =>
+      ({ package_id, pack_id, version, sha256, installed_sha256, install_id })),
+  }),
+  publicationTargets: (pack_id: string, artifact: KnowledgeArtifact) =>
+    request<KnowledgeEnvelope & { items: PublicationTarget[] }>('publication-targets', {
+      params: { pack_id, artifact_id: artifact.artifact_id, material_type: artifact.material_type },
+      timeout: KNOWLEDGE_PUBLICATION_REQUEST_TIMEOUT_MS,
+    }),
+  publish: (data: { update?: { id: number; revision: number; submission_revision?: number; release_notes: string }; pack_id: string; artifact_id: string; publish_confirmed: true; client_request_id: string; title: string; description: string }) =>
     request<KnowledgeEnvelope & { share: { id: number } }>('publish', {
       method: 'POST', data, timeout: KNOWLEDGE_PUBLICATION_REQUEST_TIMEOUT_MS,
     }),

@@ -481,6 +481,8 @@ def build_plugin_server_app(
     app.include_router(knowledge_market_router)
     from plugin.server.routes.knowledge_publish import router as knowledge_publish_router
     app.include_router(knowledge_publish_router)
+    from plugin.server.routes.knowledge_updates import router as knowledge_updates_router
+    app.include_router(knowledge_updates_router)
     app.include_router(knowledge_bridge_router)
     app.include_router(market_bridge_router)
     from plugin.server.routes.theater_market import router as theater_market_router

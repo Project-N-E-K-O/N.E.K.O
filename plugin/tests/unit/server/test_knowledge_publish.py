@@ -40,6 +40,18 @@ async def setup(tmp_path, monkeypatch):
             events.append("artifact")
             return httpx.Response(200, content=raw)
         assert request.url.host == "market.test"
+        if request.method == "GET":
+            assert request.url.path == "/api/v1/me/knowledge-packages"
+            return httpx.Response(200, json={"items": [{"id": 7, "material_type": "knowledge"},
+                                                       {"id": 9, "material_type": "corpus"}]})
+        if request.method == "PUT":
+            assert request.url.path == "/api/v1/shares/7/file"
+            body = await request.aread()
+            assert b"release_notes" in body and b"New edition" in body and raw in body
+            assert b"client_request_id" in body and b'name="title"' not in body
+            assert b'submission_revision"\r\n\r\n2' in body
+            return httpx.Response(200, json={"id": 7, "kind": "knowledge", "file_sha256": "old",
+                                             "knowledge_update": {"file_sha256": digest}})
         assert request.method == "POST" and request.url.path == "/api/v1/shares"
         assert request.headers["authorization"] == "Bearer isolated-test-bearer"
         body = await request.aread()
@@ -75,6 +87,18 @@ async def setup(tmp_path, monkeypatch):
         for owner in owners:
             owner.cancel()
         await asyncio.gather(*owners, return_exceptions=True)
+
+
+async def test_publication_matches_and_updates_existing_work(setup):
+    client, data, _, _reply = setup
+    result = await client.get("/market/knowledge/publication-targets", params={
+        "token": "test", "pack_id": data["pack_id"], "artifact_id": data["artifact_id"]})
+    assert [item["id"] for item in result.json()["items"]] == [7]
+    data["update"] = {"id": 7, "revision": 2, "submission_revision": 2, "release_notes": "New edition"}
+    result = await client.post("/market/knowledge/publish?token=test", json=data)
+    assert result.json()["share"] == {"id": 7, "status": "pending_review"}
+    data["update"]["release_notes"] = "a" * 501
+    assert (await client.post("/market/knowledge/publish?token=test", json=data)).status_code == 400
 
 
 async def test_publication_streams_the_confirmed_artifact_to_existing_shares(setup):

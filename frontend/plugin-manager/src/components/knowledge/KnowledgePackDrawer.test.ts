@@ -7,7 +7,7 @@ import enUS from '@/i18n/locales/en-US'
 import { MARKET_AUTH_CHANGED_EVENT } from '@/api/marketBridge'
 import { KnowledgeApiError, type KnowledgePack, type KnowledgePackJob } from '@/api/knowledge'
 
-const api = vi.hoisted(() => ({ sources: vi.fn(), sourceVersions: vi.fn(), restoreSource: vi.fn(), removeSource: vi.fn(), exportPack: vi.fn(), deleteExport: vi.fn(), artifact: vi.fn(), publish: vi.fn() }))
+const api = vi.hoisted(() => ({ sources: vi.fn(), sourceVersions: vi.fn(), restoreSource: vi.fn(), removeSource: vi.fn(), exportPack: vi.fn(), deleteExport: vi.fn(), artifact: vi.fn(), publicationTargets: vi.fn(), publish: vi.fn() }))
 vi.mock('@/api/knowledge', async (original) => ({ ...(await original<typeof import('@/api/knowledge')>()), knowledgeApi: api }))
 import { provideKnowledgeExports, useKnowledgeExports } from '@/composables/useKnowledgeExports'
 import KnowledgeExportRows from './KnowledgeExportRows.vue'
@@ -34,10 +34,10 @@ async function openSection(id: 'settings' | 'documents' | 'exports') {
   await flush()
 }
 
-function mockMarketSession(authenticated: boolean) {
+function mockMarketSession(authenticated: boolean, id = 1) {
   const fetch = vi.fn(async (path: string) => {
     const data = path === '/market/bridge-token' ? { bridge_token: 'test-bridge' }
-      : path === '/market/oauth/status' ? { authenticated, market_state: authenticated ? 'ready' : null }
+      : path === '/market/oauth/status' ? { authenticated, user: { id }, market_web_url: 'https://market.test/', market_state: authenticated ? 'ready' : null }
       : path === '/market/oauth/account-summary' ? { authenticated, sources: {} }
       : path === '/market/oauth/start' ? { auth_url: 'https://example.test/authorize' } : {}
     return { ok: true, status: 200, json: async () => data }
@@ -92,6 +92,7 @@ beforeEach(() => {
   api.removeSource.mockResolvedValue({ ok: true })
   api.exportPack.mockResolvedValue({ ok: true, state: 'queued' })
   api.deleteExport.mockResolvedValue({ ok: true, artifact_retained: false })
+  api.publicationTargets.mockResolvedValue({ items: [] })
   api.publish.mockResolvedValue({ ok: true, share: { id: 10 } })
 })
 afterEach(async () => {
@@ -189,6 +190,55 @@ describe('pack documents, versions and publication', () => {
     expect(popup.location.href).toBe('https://example.test/authorize')
     expect(document.querySelector<HTMLInputElement>('.el-dialog input')!.value).toBe('My notes')
     expect(api.publish).toHaveBeenCalledTimes(expired ? 1 : 0)
+  })
+
+  it('unlocks a failed update when a different author opens the same export', async () => {
+    api.publicationTargets.mockResolvedValueOnce({ items: [{ id: 27, title: 'Notes', revision: 4 }] })
+      .mockResolvedValue({ items: [] })
+    api.publish.mockRejectedValueOnce(new KnowledgeApiError('knowledge_timeout'))
+    await mount([{ job_id: 'export', pack_id: 'imp.test', kind: 'pack_export', state: 'active',
+      result: { artifact_id: 'a'.repeat(64), format_version: 2, name: 'Notes' } } as KnowledgePackJob])
+    buttons('Publish to market')[0]!.click()
+    await flush()
+    document.querySelector<HTMLElement>('[data-testid="knowledge-publish-confirm"]')!.click()
+    await flush()
+    buttons(enUS.knowledge.submitUpdate)[0]!.click()
+    await flush()
+    buttons('Cancel').at(-1)!.click()
+    await flush()
+    mockMarketSession(true, 2)
+    buttons('Publish to market')[0]!.click()
+    await flush()
+    expect(document.querySelector<HTMLInputElement>('.el-dialog input')!.disabled).toBe(false)
+    expect(buttons('Publish to market').at(-1)!.disabled).toBe(true)
+    document.querySelector<HTMLElement>('[data-testid="knowledge-publish-confirm"]')!.click()
+    await flush()
+    expect(buttons('Publish to market').at(-1)!.disabled).toBe(false)
+  })
+
+  it('opens the pending work in the market editor without submitting a file', async () => {
+    const open = vi.spyOn(window, 'open').mockReturnValue(null)
+    api.publicationTargets.mockResolvedValue({ items: [{ id: 27, title: 'Notes', revision: 4, pending: true }] })
+    await mount([{ job_id: 'export', pack_id: 'imp.test', kind: 'pack_export', state: 'active',
+      result: { artifact_id: 'a'.repeat(64), format_version: 2, name: 'Notes' } } as KnowledgePackJob])
+    buttons('Publish to market')[0]!.click()
+    await flush()
+    buttons(enUS.market.openMarket)[0]!.click()
+    expect(open).toHaveBeenCalledWith('https://market.test/#/shares/27/edit?kind=knowledge', '_blank', 'noopener,noreferrer')
+    expect(api.publish).not.toHaveBeenCalled()
+  })
+
+  it('selects the only matching published work and sends its revision', async () => {
+    api.publicationTargets.mockResolvedValue({ items: [{ id: 27, title: 'Notes', revision: 4, release_number: 2 }] })
+    await mount([{ job_id: 'export', pack_id: 'imp.test', kind: 'pack_export', state: 'active',
+      result: { artifact_id: 'a'.repeat(64), format_version: 2, name: 'Notes' } } as KnowledgePackJob])
+    buttons('Publish to market')[0]!.click()
+    await flush()
+    document.querySelector<HTMLElement>('[data-testid="knowledge-publish-confirm"]')!.click()
+    await flush()
+    buttons(enUS.knowledge.submitUpdate)[0]!.click()
+    await flush()
+    expect(api.publish.mock.calls[0]![0].update).toEqual({ id: 27, revision: 4, release_notes: '' })
   })
 
   it('rechecks an open publication and clears consent after a market account change', async () => {
@@ -489,6 +539,16 @@ describe('pack documents, versions and publication', () => {
     expect(hint).toContain(missing ? enUS.knowledge.exportLocalVectorsOff : enUS.knowledge.exportVectorWaiting)
     button.click()
     expect(api.exportPack).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    ['model_missing', 'embeddingMissingHint'],
+    ['model_disabled', 'embeddingDisabledHint'],
+    ['model_unavailable', 'embeddingUnavailableHint'],
+  ] as const)('explains blocked exports when the model state is %s', async (vector_state, hint) => {
+    await mount([], { vector_state, export_ready: false, chunks_ready: 0 })
+    expect(document.querySelector('.export-readiness')?.textContent).toContain(enUS.knowledge[hint])
+    expect(buttons('Export data package')[0]!.disabled).toBe(true)
   })
 
   it.each(['paused', 'waiting', 'building'] as const)('keeps the existing readiness hint when local vectors are on and the state is %s', async vector_state => {

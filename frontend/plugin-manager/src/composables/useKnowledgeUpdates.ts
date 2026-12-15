@@ -1,0 +1,199 @@
+import { computed, inject, onUnmounted, provide, reactive, ref, watch, type InjectionKey } from 'vue'
+import { useI18n } from 'vue-i18n'
+import { ElMessage } from 'element-plus'
+import { knowledgeApi, createKnowledgePublicationId, type KnowledgePack, type KnowledgeUpdate } from '@/api/knowledge'
+
+function createUpdates(packs: () => KnowledgePack[], blocked: () => boolean, refresh: () => void) {
+  const { t } = useI18n()
+  const items = ref<KnowledgeUpdate[]>([])
+  const visible = ref(false)
+  const submitted = ref(false)
+  const incomplete = ref(false)
+  const shown = ref<KnowledgeUpdate[]>([])
+  const selected = ref<string[]>([])
+  const owner = createKnowledgePublicationId()
+  let disposed = false
+  let checking = false
+  let claiming = false
+  let automatic = false
+  let acknowledged = false
+  let lastCheck = -Infinity
+  const subscribed = computed(() => packs().some(p => p.subscription?.provider === 'plugin-market'))
+  // Valid pack IDs include "constructor". Only own keys represent jobs.
+  const running = ref<Record<string, string>>(Object.create(null))
+  const failed = ref<Record<string, string>>(Object.create(null))
+  const available = computed(() => items.value.filter(item => !running.value[item.pack_id] && packs().some(p =>
+    p.pack_id === item.pack_id && p.subscription?.artifact_sha256 === item.installed_sha256)))
+  const find = (key: string) => available.value.find(item => item.pack_id === key)
+  const waiting = ref(false)
+  const hidden = ref(document.hidden)
+  function visibility() { hidden.value = document.hidden }
+  document.addEventListener('visibilitychange', visibility)
+
+  function open(rows: KnowledgeUpdate[], auto = false) {
+    if (!rows.length || visible.value || disposed) return
+    automatic = auto
+    acknowledged = false
+    shown.value = rows
+    selected.value = rows.map(row => row.pack_id)
+    visible.value = true
+  }
+  async function retry(key: string) {
+    // The author may have published again since a failed download.
+    const result = await check(true)
+    if (result && (!result.incomplete || result.items.some(row => row.pack_id === key))) {
+      if (find(key)) open(available.value.filter(row => row.pack_id === key))
+      else ElMessage.info(t('knowledge.reasons.market_update_conflict'))
+    }
+  }
+  function manual(key?: string) {
+    waiting.value = false
+    if (key && failed.value[key]) { void retry(key); return }
+    open(available.value.filter(item => !key || item.pack_id === key))
+  }
+  function release(rows: KnowledgeUpdate[]) {
+    if (rows.length) void knowledgeApi.notices('release', owner, rows).catch(() => {})
+  }
+  function opened() {
+    if (!visible.value || disposed || acknowledged) return
+    if (automatic && (document.hidden || blocked())) { close(); return }
+    acknowledged = true
+    const rows = shown.value
+    void knowledgeApi.notices(automatic ? 'shown' : 'manual', owner, rows)
+      .then(({ pack_ids }) => {
+        for (const row of rows) if (pack_ids.includes(row.pack_id)) row.unread = false
+      }).catch(() => { incomplete.value = true })
+  }
+  function dismiss() {
+    // A click or Escape can beat the end of the enter animation.
+    opened()
+    close()
+  }
+  function close() {
+    if (automatic && !acknowledged) release(shown.value)
+    visible.value = false
+    automatic = false
+  }
+
+  // A late network result must not cover an import, publication or another window.
+  watch([waiting, blocked, hidden, visible], async () => {
+    if (!waiting.value || claiming || blocked() || hidden.value || visible.value) return
+    claiming = true
+    const unread = available.value.filter(item => item.unread)
+    try {
+      if (!unread.length) { waiting.value = false; return }
+      const { pack_ids } = await knowledgeApi.notices('claim', owner, unread)
+      const rows = unread.filter(row => pack_ids.includes(row.pack_id))
+      if (disposed || blocked() || hidden.value || visible.value || !waiting.value) release(rows)
+      else {
+        waiting.value = false
+        open(rows.filter(row => find(row.pack_id)), true)
+      }
+    } catch { waiting.value = false; incomplete.value = true }
+    finally { claiming = false }
+  })
+
+  let timer: number | undefined
+  let pollDelay = 1200
+  function poll() {
+    if (!disposed && timer === undefined && Object.keys(running.value).length) {
+      timer = window.setTimeout(reconcile, pollDelay)
+    }
+  }
+
+  async function reconcile() {
+    try {
+      const snapshot = Object.entries(running.value)
+      const state = await knowledgeApi.updateProgress()
+      if (disposed) return
+      let settled = false
+      let recover = false
+      for (const [key, target] of snapshot) {
+        if (Object.hasOwn(state.running, key)) continue
+        if (!Object.hasOwn(state.installed, key)) {
+          delete running.value[key]
+          settled = true
+          continue
+        }
+        const name = packs().find(p => p.pack_id === key)?.source?.name || key
+        if (state.installed[key] === target) {
+          ElMessage.success(name + ' · ' + t('knowledge.updatedPack'))
+          items.value = items.value.filter(item => item.pack_id !== key)
+          delete failed.value[key]
+        } else if (state.installed[key]) {
+          // A window opened mid-update has no catalogue row for the busy pack.
+          if (!items.value.some(item => item.pack_id === key)) recover = true
+          failed.value[key] = Object.hasOwn(state.failures, key) ? state.failures[key]! : 'operation_failed'
+          ElMessage.error(name + ' · ' + t(failed.value[key] === 'market_auth_required'
+            ? 'knowledge.reasons.market_auth_required' : 'knowledge.updateFailed'))
+        }
+        delete running.value[key]
+        settled = true
+      }
+      pollDelay = settled ? 1200 : Math.min(8000, pollDelay * 2)
+      if (settled) refresh()
+      if (recover) await check(true)
+    } catch {
+      incomplete.value = true
+      pollDelay = 8000
+    } finally { timer = undefined; poll() }
+  }
+
+  async function check(retrying = false) {
+    if (disposed || !subscribed.value || checking || visible.value || (!retrying && Date.now() - lastCheck < 1500)) return
+    checking = true
+    lastCheck = Date.now()
+    try {
+      const result = await knowledgeApi.updates()
+      if (disposed) return
+      // Keep manual entries only for batches we could not check. Never auto-prompt stale rows.
+      const retained = result.incomplete ? items.value.filter(row =>
+        result.unchecked?.includes(row.pack_id) ?? !result.items.some(item => item.pack_id === row.pack_id)) : []
+      items.value = [...result.items, ...retained.map(row => ({ ...row, unread: false }))]
+      incomplete.value = result.incomplete
+      Object.assign(running.value, result.running)
+      pollDelay = 1200
+      poll()
+      waiting.value = !retrying && result.items.some(item => item.unread)
+      return result
+    } catch { incomplete.value = true }
+    finally { checking = false }
+  }
+  async function install() {
+    const rows = shown.value.filter(row => selected.value.includes(row.pack_id))
+    if (!rows.length || submitted.value) return
+    opened()
+    submitted.value = true
+    try {
+      const { queued } = await knowledgeApi.installUpdates(rows)
+      if (disposed) return
+      for (const row of rows) {
+        if (queued.includes(row.pack_id)) {
+          running.value[row.pack_id] = row.sha256
+          delete failed.value[row.pack_id]
+        } else failed.value[row.pack_id] = 'pack_changed'
+      }
+      if (queued.length !== rows.length) ElMessage.warning(t('knowledge.reasons.market_update_conflict'))
+      close()
+      pollDelay = 1200
+      poll()
+      refresh()
+    } catch { ElMessage.error(t('knowledge.updateFailed')) }
+    finally { submitted.value = false }
+  }
+  onUnmounted(() => {
+    disposed = true
+    window.clearTimeout(timer)
+    close()
+    document.removeEventListener('visibilitychange', visibility)
+  })
+  return reactive({ check, retry, running, failed, manual, find, available, shown, selected, visible, opened, dismiss, install, submitted, incomplete })
+}
+
+const UPDATES: InjectionKey<ReturnType<typeof createUpdates>> = Symbol('knowledge updates')
+export function provideKnowledgeUpdates(...args: Parameters<typeof createUpdates>) {
+  const updates = createUpdates(...args)
+  provide(UPDATES, updates)
+  return updates
+}
+export const useKnowledgeUpdates = () => inject(UPDATES, null)

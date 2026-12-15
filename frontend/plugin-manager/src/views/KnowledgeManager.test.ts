@@ -12,6 +12,7 @@ const api = vi.hoisted(() => ({
   entries: vi.fn(),
   entry: vi.fn(),
   packs: vi.fn(),
+  updates: vi.fn(), notices: vi.fn(), updateHistory: vi.fn(), installUpdates: vi.fn(), updateProgress: vi.fn(),
   packJobs: vi.fn(),
   setEnabled: vi.fn(),
   setEntryDisabled: vi.fn(),
@@ -225,6 +226,93 @@ afterEach(async () => {
 })
 
 describe('KnowledgeManager overview', () => {
+  it('explains missing model files without reporting a damaged pack', async () => {
+    const response = readyStatus()
+    response.status.embedding = { state: 'model_missing', model_id: '' }
+    api.status.mockResolvedValue(response)
+    api.packs.mockResolvedValue({ packs: [{ ...pack(), vector_state: 'model_missing' }] })
+    const root = await mount()
+    expect(root.textContent).toContain(enUS.knowledge.embeddingMissing)
+    expect(root.querySelector('[data-testid="knowledge-index"]')?.getAttribute('title')).toBe(enUS.knowledge.embeddingMissingHint)
+    await openTab('packs')
+    expect(root.querySelector('.pack-row__meta')?.textContent).toContain(enUS.knowledge.embeddingMissing)
+    await openPack()
+    expect(document.querySelector('[data-testid="pack-drawer-index"]')?.textContent).toContain(enUS.knowledge.embeddingMissing)
+    expect(document.querySelector('.pack-drawer')?.textContent).toContain(enUS.knowledge.embeddingMissingHint)
+  })
+
+  it('does not treat a pack named constructor as an active job', async () => {
+    const row = { ...pack(false, 'constructor'), subscription: { provider: 'plugin-market', artifact_sha256: 'a' } }
+    api.packs.mockResolvedValue({ packs: [row] })
+    api.updates.mockResolvedValue({ items: [{ pack_id: row.pack_id, installed_sha256: 'a' }], running: {} })
+    await mount()
+    await openTab('packs')
+    expect(document.querySelector('.pack-row__meta button')?.textContent).toContain(enUS.knowledge.availableUpdates)
+  })
+
+  it('recovers a failed update after reopening and retries even if a different batch is offline', async () => {
+    const row = { ...pack(false, 'imp.a'), subscription: { provider: 'plugin-market', artifact_sha256: 'a' } }
+    const item = { pack_id: 'imp.a', title: 'Recovered', installed_sha256: 'a', sha256: 'b', unread: false }
+    api.packs.mockResolvedValue({ packs: [row] })
+    api.updates.mockResolvedValueOnce({ items: [], incomplete: false, running: { 'imp.a': 'b' } })
+      .mockResolvedValue({ items: [item], incomplete: true, unchecked: ['imp.other'], running: {} })
+    api.updateProgress.mockResolvedValue({ running: {}, installed: { 'imp.a': 'a' }, failures: {} })
+    api.notices.mockResolvedValue({ pack_ids: ['imp.a'] })
+    await mount()
+    await openTab('packs')
+    await vi.waitFor(() => expect(document.querySelector('.pack-row__meta button')).toBeTruthy(), { timeout: 2600 })
+    expect(api.updates).toHaveBeenCalledTimes(2)
+    document.querySelector<HTMLButtonElement>('.pack-row__meta button')!.click()
+    await vi.waitFor(() => expect(document.querySelector('.releases')?.textContent).toContain('Recovered'))
+    expect(api.installUpdates).not.toHaveBeenCalled()
+  })
+
+  it('shows one batch on entry, loads notes on demand and keeps the manual entry after later', async () => {
+    const rows = ['a', 'b'].map(key => ({
+      ...pack(false, 'imp.' + key), subscription: { provider: 'plugin-market', artifact_sha256: key },
+    }))
+    api.packs.mockResolvedValue({ packs: rows })
+    const items = rows.map(({ pack_id, subscription }, index) => ({
+      pack_id, package_id: 10 + index, title: 'Release ' + index, author: 'Author', unread: true,
+      installed_sha256: subscription.artifact_sha256, installed_entries: 2, entry_count: 3, sha256: String(index),
+      installed_number: 1, release_number: 3, release_notes: 'Latest changes', byte_size: 1024,
+    }))
+    api.updates.mockResolvedValue({ items, incomplete: false })
+    api.notices.mockResolvedValue({ pack_ids: rows.map(row => row.pack_id) })
+    api.updateHistory.mockResolvedValue({ items: [{ release_number: 2, release_notes: 'Older notes' }], next_before: null })
+    await mount()
+    await vi.waitFor(() => expect(api.notices).toHaveBeenCalledWith('shown', expect.any(String), items))
+    const button = (label: string) => [...document.querySelectorAll<HTMLButtonElement>('button')].find(b => b.textContent?.trim() === label)!
+    expect(document.querySelectorAll('.releases article')).toHaveLength(2)
+    expect(api.updateHistory).not.toHaveBeenCalled()
+    button(enUS.knowledge.missedReleases).click()
+    await flush()
+    expect(api.updateHistory).toHaveBeenCalledWith(10, 1, 3)
+    expect(document.body.textContent).toContain('Older notes')
+    for (const input of document.querySelectorAll<HTMLInputElement>('.releases input')) {
+      input.click()
+      await flush()
+    }
+    expect(button('Update selected (0)').disabled).toBe(true)
+    button(enUS.knowledge.later).click()
+    await flush()
+    await openTab('packs')
+    expect(document.querySelector('.pack-row__meta')?.textContent).toContain(enUS.knowledge.availableUpdates)
+    expect(api.updates).toHaveBeenCalledTimes(1)
+    expect(api.installUpdates).not.toHaveBeenCalled()
+    api.installUpdates.mockResolvedValue({ queued: ['imp.a'] })
+    api.updateProgress.mockResolvedValue({ running: {}, installed: { 'imp.a': '0' }, failures: {} })
+    await vi.waitFor(() => expect(document.querySelector('.releases')).toBeNull())
+    document.querySelector<HTMLButtonElement>('.pack-row__meta button')!.click()
+    await flush()
+    button('Update selected (1)').click()
+    await flush()
+    expect(api.installUpdates).toHaveBeenCalledWith([items[0]])
+    expect(document.body.textContent).toContain(enUS.knowledge.updatingPack)
+    expect(document.body.textContent).not.toContain(enUS.knowledge.updatedPack)
+    await vi.waitFor(() => expect(document.body.textContent).toContain(enUS.knowledge.updatedPack), { timeout: 2500 })
+  })
+
   it.each([true, false])('warns about retained content before removing an unavailable pack (confirm=%s)', async confirmed => {
     api.packs.mockResolvedValue({ packs: [{ ...pack(), broken: true, entries: 0, vector_state: 'unavailable' }] })
     let accept!: (value: Awaited<ReturnType<typeof ElMessageBox.confirm>>) => void
