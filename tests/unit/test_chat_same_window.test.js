@@ -333,6 +333,19 @@ test('a theater that starts while the chat is a ball unfolds it, and one click i
   await page.settle();
   assert.ok(isBar(page));
   assert.equal(page.view.width, 446, 'the view is opened up with it');
+  // 轮到用户说话时才收着：剧场先要了输入态再打开，第一次展开就得有输入框。
+  await page.setMode('minimized');
+  host.setViewProps({ ...theater, compactChatState: 'input' });
+  await page.open();
+  assert.equal(page.props.compactChatState, 'input');
+  await page.settle();
+  assert.ok(isBar(page));
+  // 收着时剧场结束了，再展开是默认态。
+  await page.setMode('minimized');
+  host.setViewProps({ ...theater, compactChatState: 'input' });
+  host.setViewProps({ theaterPresentation: { ...theater.theaterPresentation, active: false } });
+  await page.setMode('compact');
+  assert.equal(page.props.compactChatState, 'default');
   // 演着的时候用户收成球，剧场每个字都重新渲染一次。
   await page.setMode('minimized');
   host.setViewProps(theater);
@@ -780,6 +793,26 @@ test('the bubble still opens when the viewport never reports, whatever the refre
   }
 });
 
+test('a bubble placed before a late viewport arrived is laid out again, once', async (t) => {
+  const page = await openBubble(t, { text: { width: 200, height: 200 } });
+  const room = { ...page.view };
+  await page.clock.advance(120);
+  assert.ok(page.bubbleSize()[1] < 100, 'placed against the 92x92 viewport when time ran out');
+  await page.deliverViewport(room);
+  await page.quiet();
+  assert.deepEqual(page.bubbleSize(), [200, 226]);
+  await page.deliverViewport();
+  assert.deepEqual(page.fits, []);
+
+  // 视口一直跟不上：补摆一次就算了，不来回摆。
+  const stuck = await openBubble(t, { text: { width: 200, height: 200 } });
+  for (let i = 0; i < 6; i += 1) {
+    await stuck.clock.advance(120);
+    await stuck.deliverViewport({ width: 92, height: 92 });
+  }
+  assert.equal(stuck.fits.filter((reason) => reason === 'preview-room').length, 2);
+});
+
 test('a viewport that caught up without an event opens the bubble on the next frame', async (t) => {
   const page = await openBubble(t);
   page.w.innerWidth = page.view.width;
@@ -787,6 +820,9 @@ test('a viewport that caught up without an event opens the bubble on the next fr
   await page.clock.advance(16);
   assert.equal(page.isOpen(), true);
   assert.deepEqual(page.bubbleSize(), [200, 86]);
+  page.fits.length = 0;
+  await page.deliverViewport();
+  assert.deepEqual(page.fits, [], 'it was placed right, the tightened size needs no second go');
 });
 
 test('moving back onto the ball leaves an open bubble where it is', async (t) => {

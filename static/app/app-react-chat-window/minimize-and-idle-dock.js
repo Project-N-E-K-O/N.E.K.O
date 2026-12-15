@@ -2159,6 +2159,10 @@
             I.lastRestorableChatSurfaceMode = previousMode;
         }
 
+        // 同窗：收着期间小剧场可能已经要求了输入态（setViewProps），放出条时照它来。其他时候展开都是默认态。
+        var requestedCompactState = previousMinimized && isSameWindowHost() && I.isTheaterPresentationActive()
+            ? I.getCurrentCompactChatState()
+            : 'default';
         I.resetCompactChatState();
         I.syncGoodbyeComposerHidden('chat-surface-mode-change', { localOnly: true });
         I.requestGoodbyeComposerHiddenState('chat-surface-mode-change');
@@ -2200,6 +2204,8 @@
             I.seedCompactSurfaceAnchorForRender();
             if (typeof I.isCatLocalChatActive === 'function' && I.isCatLocalChatActive()) {
                 I.setCompactChatState('input');
+            } else if (requestedCompactState !== 'default') {
+                I.setCompactChatState(requestedCompactState);
             }
         }
         I.renderWindow();

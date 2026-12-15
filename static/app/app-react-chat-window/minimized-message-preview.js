@@ -17,6 +17,8 @@
     const SAME_WINDOW_VIEWPORT_WAIT_MS = 80;
     const SAME_WINDOW_HIDDEN_CHECK_MS = 500;
     let sameWindowViewportWait = null;
+    // 上次是等够了时间、按还没跟上的视口摆的。真跟上时重摆一次；只补一次，免得一直跟不上时来回摆。
+    let placedTooEarly = false;
     // 上次摆气泡时它有多宽，以及内容想要多高（上下放不下时，摆出来的比想要的矮）。
     let placedPanelWidth = 0;
     let placedPreferredHeight = 0;
@@ -135,6 +137,7 @@
 
     function closePreview() {
         window.clearTimeout(dismissTimer);
+        placedTooEarly = false;
         if (sameWindowViewportWait) {
             // 还在等视口跟上就关了：不再打开，视图缩回只包着球。
             const waitedToOpen = sameWindowViewportWait.open && !view?.isOpen();
@@ -265,7 +268,7 @@
         }
     }
 
-    function waitSameWindowViewport(reason, open) {
+    function waitSameWindowViewport(reason, open, retry = false) {
         if (sameWindowViewportWait) {
             sameWindowViewportWait.reason = reason;
             sameWindowViewportWait.open = sameWindowViewportWait.open || open;
@@ -280,7 +283,9 @@
             const api = I.getSameWindowChatApi();
             const waitedLongEnough = wait.frames >= SAME_WINDOW_VIEWPORT_WAIT_FRAMES
                 && now - wait.startedAt >= SAME_WINDOW_VIEWPORT_WAIT_MS;
-            if (waitedLongEnough || (api && isSameWindowViewportSettled(api))) {
+            const caughtUp = Boolean(api && isSameWindowViewportSettled(api));
+            if (waitedLongEnough || caughtUp) {
+                placedTooEarly = !caughtUp && !retry;
                 settleSameWindowViewport();
                 return;
             }
@@ -291,10 +296,10 @@
 
     // 开着的气泡内容变了（新回复更长、多了任务）：同窗时先按最大的样子腾地方再摆，摆好再收紧，
     // 免得按已经收紧的视图把气泡压窄压矮。
-    function replaceOpenPreview(reason) {
+    function replaceOpenPreview(reason, retry = false) {
         // 已经在等视口时一并等：地方已经按最大的腾好了，尺寸没变也不代表视口跟上了上一次的变化。
         if (sameWindowViewportWait || reserveSameWindowPreviewRoom()) {
-            waitSameWindowViewport(reason, false);
+            waitSameWindowViewport(reason, false, retry);
             return;
         }
         placePreview();
@@ -496,7 +501,12 @@
         if (api) {
             // 同窗：视口变化都是视图自己收放引起的。在等视口就等到它跟上；没在等时气泡在屏幕上的位置已经
             // 摆好，按收紧后的视口再摆一遍会把靠边的气泡挪开，和桌面端记着的可点范围对不上。
-            if (sameWindowViewportWait && isSameWindowViewportSettled(api)) settleSameWindowViewport();
+            if (sameWindowViewportWait) {
+                if (isSameWindowViewportSettled(api)) settleSameWindowViewport();
+            } else if (placedTooEarly) {
+                placedTooEarly = false;
+                replaceOpenPreview('preview-layout', true);
+            }
             return;
         }
         if (view?.isOpen()) placePreview();
