@@ -2662,7 +2662,14 @@ function _handleNekoCatEmotionFeedback(event, cause = event.detail?.cause) {
     _forEachNekoIdleReturnButton(button => {
         if (cause === 'calm') {
             button.__nekoFailedIdleMoodSrc = '';
-            _discardNekoCatReaction(button);
+            // Relief ends negative reactions only. A hiss pending since the
+            // gesture keeps waiting for its recovery point.
+            const pending = button.__nekoCatReactionCauses;
+            if (pending?.has('hiss')) {
+                pending.delete('sad');
+                pending.delete('angry');
+                _clearNekoCatReaction(button);
+            } else _discardNekoCatReaction(button);
             _refreshNekoCat1IdleMood(button);
             return;
         }
@@ -3157,13 +3164,20 @@ function _ensureNekoIdleReturnPresentationBridge() {
     let idleMoodTimer = 0;
     const syncIdleMoodTimer = event => {
         clearTimeout(idleMoodTimer);
-        const remaining = event.detail?.idleMoodUntil - Date.now();
-        if (remaining > 0) {
-            idleMoodTimer = setTimeout(() => _forEachNekoIdleReturnButton(button => {
-                button.__nekoFailedIdleMoodSrc = '';
-                _refreshNekoCat1IdleMood(button);
-            }), remaining);
-        }
+        const until = event.detail?.idleMoodUntil;
+        // The monotonic timer may wake before Date.now() reaches the end; re-arm then.
+        const arm = () => {
+            const remaining = until - Date.now();
+            if (!(remaining > 0)) return false;
+            idleMoodTimer = setTimeout(() => {
+                if (!arm()) _forEachNekoIdleReturnButton(button => {
+                    button.__nekoFailedIdleMoodSrc = '';
+                    _refreshNekoCat1IdleMood(button);
+                });
+            }, remaining);
+            return true;
+        };
+        arm();
     };
     window.addEventListener('neko:cat-mind:interaction-reset', syncIdleMoodTimer);
     window.addEventListener('neko:cat-mind:emotion-feedback', event => {

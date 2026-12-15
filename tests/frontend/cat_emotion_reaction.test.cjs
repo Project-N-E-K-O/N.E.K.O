@@ -190,6 +190,77 @@ test('a mood change hidden by a playing reaction refreshes the idle loop when it
   assert.equal(r.art.src, base.replace('cat-idle-cat1.webp', 'cat-idle-cat1-angry.webp'));
 });
 
+test('a failed sad idle falls back to the versioned base and later sad reactions still show', async () => {
+  const fs = require('node:fs');
+  const path = require('node:path');
+  const vm = require('node:vm');
+  const source = fs.readFileSync(path.join(__dirname, '..', '..',
+    'static/avatar/avatar-ui-buttons/methods-return.js'), 'utf8');
+  const start = source.indexOf('const _NEKO_IDLE_RETURN_ART_RETRY_DELAYS_MS');
+  const end = source.indexOf('Object.assign(AvatarButtonMixin.methods', start);
+  assert.ok(start >= 0 && end > start);
+  const r = setup(false);
+  vm.runInContext(source.slice(start, end), r.context);
+  r.context._installNekoIdleReturnArtLoadRetry(r.art, r.button);
+  const m = r.window.nekoCatMind;
+  const base = r.art.src;
+  m.recordCatImpact(2400);
+  await r.flush();
+  r.context._discardNekoCatReaction(r.button);
+  assert.equal(r.art.src, base.replace('cat-idle-cat1.webp', 'cat-idle-cat1-sad.webp'));
+  r.fail();
+  assert.equal(r.art.src, base);
+  m.recordCatImpact(2400);
+  await r.flush();
+  const reaction = r.button.__nekoCatReaction;
+  assert.ok(reaction, 'the fallback base still owns the idle loop');
+  r.load(reaction.image);
+  assert.equal(reaction.image.parentNode, r.button);
+});
+
+test('relief while already happy keeps a pending hiss; relief from sadness keeps it too', async () => {
+  for (const negative of [false, true]) {
+    const r = setup(true);
+    const m = r.window.nekoCatMind;
+    if (negative) {
+      m.recordCatImpact(2400);
+      await r.flush();
+      assert.equal(m.getAppearanceState().name, 'sad');
+    }
+    const causes = new Set(negative ? ['sad', 'hiss'] : ['hiss']);
+    r.button.__nekoCatReactionCauses = causes;
+    const seen = r.events.length;
+    m.recordYarnInteraction(false, r.now());
+    m.observe({type: 'cat_local_text_received', tier: 'cat1', detail: {requestId: 'chat'}});
+    assert.equal(m.getAppearanceState().name, 'happy');
+    // Only a relief that ends a negative mood reports 'calm'.
+    assert.deepEqual(r.events.slice(seen).filter(e => e.type === 'neko:cat-mind:emotion-feedback')
+      .map(e => e.detail.cause), negative ? ['', 'calm'] : ['', '']);
+    assert.equal(r.button.__nekoCatReactionCauses, causes);
+    assert.deepEqual([...causes], ['hiss']);
+  }
+});
+
+test('an idle mood timer that wakes 1ms early re-arms instead of leaving the mood art stuck', async () => {
+  const r = setup(false);
+  const m = r.window.nekoCatMind;
+  const base = r.art.src;
+  const setTimer = r.context.setTimeout;
+  let early = 0;
+  // A long monotonic timer may fire before Date.now() reaches its target.
+  r.context.setTimeout = (callback, ms, ...rest) =>
+    setTimer(callback, ms >= 60000 ? (early++, ms - 1) : ms, ...rest);
+  m.recordCatImpact(2400);
+  await r.flush();
+  r.context._discardNekoCatReaction(r.button);
+  assert.equal(r.art.src, base.replace('cat-idle-cat1.webp', 'cat-idle-cat1-sad.webp'));
+  await r.advance(90000 + 50);
+  assert.ok(early >= 1);
+  assert.equal(m.getAppearanceState().name, 'happy');
+  assert.equal(r.art.src, base);
+  r.context.setTimeout = setTimer;
+});
+
 function drag(r, activityId, { rapid = false, distance = 50, interruptedYarn = false } = {}) {
   const mind = r.window.nekoCatMind;
   const detail = {activityId, pathDistancePx: distance};

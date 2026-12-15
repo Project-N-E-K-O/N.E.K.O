@@ -213,7 +213,9 @@ function _installNekoIdleReturnArtLoadRetry(art, button) {
     art.addEventListener('error', () => {
         const failedSrc = art.getAttribute('src') || '';
         if (!failedSrc) return;
-        const baseSrc = window.NekoCatResourceRegistry?.getStatePoseBaseUrl?.(failedSrc);
+        const basePath = window.NekoCatResourceRegistry?.getStatePoseBaseUrl?.(failedSrc);
+        // Owners compare full asset URLs, including the version query.
+        const baseSrc = basePath ? basePath + _getNekoIdleReturnAssetVersionSuffix() : '';
         if (baseSrc) {
             if (art.__nekoIdleHoverSrc === failedSrc) {
                 const fallback = art.__nekoIdleHoverFallback?.() || baseSrc;

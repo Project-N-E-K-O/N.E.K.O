@@ -2340,6 +2340,7 @@
         function apply(timestamp, delta) {
             var at = Math.max(anchorAt, timestamp);
             var current = read(at);
+            var wasNegative = stepsToHappy(current) > 0;
             var next = {
                 happy: Math.max(0, Math.min(40, current.happy + delta.happy)),
                 angry: Math.max(0, Math.min(100, current.angry + delta.angry)),
@@ -2358,7 +2359,8 @@
             originalSteps = steps;
             var peak = Math.max(next.angry, next.sad);
             durationMs = !steps ? 0 : peak >= 70 ? 360000 : peak >= 40 ? 180000 : 90000;
-            return delta.angry > 0 ? 'angry' : delta.sad > 0 ? 'sad' : 'calm';
+            // 'calm' means relief restored happiness; an already happy cat has no change.
+            return delta.angry > 0 ? 'angry' : delta.sad > 0 ? 'sad' : wasNegative ? 'calm' : '';
         }
 
         // Expose the same end point used by read(), including partial relief.

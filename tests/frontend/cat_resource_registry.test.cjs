@@ -741,6 +741,7 @@ test('return button art retries a failed load of the same source, then gives up'
   });
   context.window = { NekoCatResourceRegistry: loadRegistry() };
   context._setNekoIdleHoverSource = (art, src) => { art.src = art.__nekoIdleHoverSrc = src; };
+  context._getNekoIdleReturnAssetVersionSuffix = () => '?v=1';
   vm.runInContext(`${source.slice(start, end)};this.install = _installNekoIdleReturnArtLoadRetry;`, context);
 
   const listeners = {};
@@ -817,7 +818,8 @@ test('return button art retries a failed load of the same source, then gives up'
   for (const slot of ['idle.cat1.sad', 'idle.cat1.angry']) {
     art.attrs.src = registry.getAppearance(slot).url + '?v=1';
     fire('error');
-    assert.equal(art.attrs.src, registry.getAppearance('idle.cat1').url);
+    // Keep the version query so idle owners still recognise their base image.
+    assert.equal(art.attrs.src, registry.getAppearance('idle.cat1').url + '?v=1');
   }
   for (const slot of ['click.cat1.sad', 'click.cat1.angry']) {
     art.attrs.src = art.__nekoIdleHoverSrc = registry.getAppearance(slot).url + '?v=1';
@@ -830,6 +832,9 @@ test('return button art retries a failed load of the same source, then gives up'
     assert.equal(art.__nekoIdleHoverSrc, fallback);
     assert.equal(art.__nekoIdleHoverFallback, null);
   }
+  art.attrs.src = art.__nekoIdleHoverSrc = registry.getAppearance('click.cat1.sad').url + '?v=1';
+  fire('error');
+  assert.equal(art.attrs.src, registry.getAppearance('click.cat1').url + '?v=1');
   assert.equal(timers.length, 0);
 });
 
