@@ -35,20 +35,28 @@ _prominent_notice_lock = threading.Lock()
 _prominent_notice_seq: int = 0  # Monotonically increasing; assigned when each notice is enqueued
 
 
-def enqueue_prominent_notice(notice: "str | dict"):
+def enqueue_prominent_notice(notice: "str | dict", *, deduplicate_by_code: bool = False):
     """Put a prominent notice into the buffer pool, awaiting frontend pickup.
 
     Accepts a string (automatically wrapped as {"message": ...}) or a structured
     dict (recommended fields: "code", "message", "details", where "code" maps to
     a frontend locale key and "message" is an optional single-language English
-    fallback).
+    fallback). When ``deduplicate_by_code`` is True and the notice carries a
+    non-empty ``code``, any older unacknowledged entries with the same ``code``
+    are atomically replaced under ``_prominent_notice_lock``.
     """
     global _prominent_notice_seq
     if isinstance(notice, str):
         item: dict = {"message": notice}
     else:
         item = dict(notice)
+    dedupe_code = item.get("code") if deduplicate_by_code else None
     with _prominent_notice_lock:
+        if dedupe_code:
+            remaining = [it for it in _prominent_notice_queue if it.get("code") != dedupe_code]
+            if len(remaining) != len(_prominent_notice_queue):
+                _prominent_notice_queue.clear()
+                _prominent_notice_queue.extend(remaining)
         _prominent_notice_seq += 1
         item["_nid"] = _prominent_notice_seq
         _prominent_notice_queue.append(item)

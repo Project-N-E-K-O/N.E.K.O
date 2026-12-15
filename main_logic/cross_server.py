@@ -1691,11 +1691,14 @@ async def run_sync_connector(
                                         remove_prominent_notices_by_codes(
                                             RECOVERABLE_PROMINENT_NOTICE_CODES
                                         )
-                            enqueue_prominent_notice({
-                                "code": f"errors.{code_str}",
-                                "message": ALERT_FALLBACK_MESSAGES.get(code_str, ""),
-                                "details": details_dict,
-                            })
+                            enqueue_prominent_notice(
+                                {
+                                    "code": f"errors.{code_str}",
+                                    "message": ALERT_FALLBACK_MESSAGES.get(code_str, ""),
+                                    "details": details_dict,
+                                },
+                                deduplicate_by_code=True,
+                            )
                             if is_recoverable:
                                 enqueued_epoch = resp_epoch if resp_epoch is not None else -1
                                 prev_epoch = _split_process_enqueued_recoverable_epoch.get(inst_key)

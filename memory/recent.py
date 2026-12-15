@@ -433,12 +433,9 @@ def _is_non_retryable_client_error(exc: BaseException) -> bool:
     if status is None:
         response = getattr(exc, 'response', None)
         status = getattr(response, 'status_code', None) if response is not None else None
-    return (
-        isinstance(status, int)
-        and not isinstance(status, bool)
-        and 400 <= status < 500
-        and status not in (408, 429)
-    )
+    if isinstance(status, int) and not isinstance(status, bool):
+        return 400 <= status < 500 and status not in (408, 429)
+    return type(exc).__name__ == "ChatGPTAuthError"
 
 
 def _parse_llm_json_response(response_content: str):
@@ -3538,14 +3535,17 @@ class CompressedRecentHistoryManager:
         # Oversized input (growing uncompressible backlog) → segmented map-reduce first to reduce
         # per-call input and avoid timeout. Normal input bypasses this path.
         if await acount_tokens(messages_text) > RECENT_COMPRESS_INPUT_BUDGET_TOKENS:
-            with capture_summary_failure(captured):
+            with capture_summary_failure(captured), capture_summary_config_signature() as seg_sig_box:
                 reduced = await self._segmented_compress(
                     messages, lanlan_name, detailed, locale_text=locale_text,
                 )
             if reduced is None:
                 logger.warning(f"[RecentHistory] {lanlan_name} 分段压缩失败，跳过本轮压缩")
-                _publish_failure(captured, "segmented")
+                record_captured_summary_config_signature(seg_sig_box[0])
+                _publish_failure(captured, "segmented", config_signature=seg_sig_box[0])
                 return None
+            if seg_sig_box[0]:
+                record_captured_summary_config_signature(seg_sig_box[0])
             messages_text = reduced
             was_segmented = True
 

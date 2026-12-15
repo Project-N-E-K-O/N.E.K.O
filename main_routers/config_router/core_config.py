@@ -1475,9 +1475,8 @@ async def _notify_memory_server_config_changed() -> bool:
     stale notices are withdrawn even if a concurrent health/settlement call reconciled
     first, while newer same-epoch failures remain protected.
     """
-    import httpx
     from config import MEMORY_SERVER_PORT
-    from utils.internal_http_client import internal_service_event_hooks
+    from utils.internal_http_client import get_internal_http_client
     from utils.memory_summary_alerts import has_notice_sink
 
     changed = False
@@ -1485,30 +1484,26 @@ async def _notify_memory_server_config_changed() -> bool:
     resp_inst = ""
     resp_epoch: int | None = None
     try:
-        async with httpx.AsyncClient(
+        client = get_internal_http_client()
+        notify_resp = await client.post(
+            f"http://127.0.0.1:{MEMORY_SERVER_PORT}/internal/memory/notify_config_changed",
             timeout=2.0,
-            proxy=None,
-            trust_env=False,
-            event_hooks=internal_service_event_hooks(),
-        ) as client:
-            notify_resp = await client.post(
-                f"http://127.0.0.1:{MEMORY_SERVER_PORT}/internal/memory/notify_config_changed"
-            )
-            if notify_resp is not None:
-                if not notify_resp.is_success:
-                    raise RuntimeError(f"HTTP {notify_resp.status_code}")
-                resp_ok = True
-                try:
-                    payload = notify_resp.json()
-                    if isinstance(payload, dict):
-                        changed = bool(payload.get("changed"))
-                        raw_inst = payload.get("instance_id")
-                        resp_inst = str(raw_inst).strip() if isinstance(raw_inst, str) else ""
-                        raw_epoch = payload.get("clear_epoch")
-                        if isinstance(raw_epoch, int) and not isinstance(raw_epoch, bool) and raw_epoch >= 0:
-                            resp_epoch = raw_epoch
-                except Exception:
-                    changed = False
+        )
+        if notify_resp is not None:
+            if not notify_resp.is_success:
+                raise RuntimeError(f"HTTP {notify_resp.status_code}")
+            resp_ok = True
+            try:
+                payload = notify_resp.json()
+                if isinstance(payload, dict):
+                    changed = bool(payload.get("changed"))
+                    raw_inst = payload.get("instance_id")
+                    resp_inst = str(raw_inst).strip() if isinstance(raw_inst, str) else ""
+                    raw_epoch = payload.get("clear_epoch")
+                    if isinstance(raw_epoch, int) and not isinstance(raw_epoch, bool) and raw_epoch >= 0:
+                        resp_epoch = raw_epoch
+            except Exception:
+                changed = False
     except Exception as notify_err:
         logger.warning(f"通知 memory_server 对账记忆模型配置失败 (非致命): {notify_err}")
 

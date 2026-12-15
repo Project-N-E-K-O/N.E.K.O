@@ -2123,11 +2123,14 @@ def _register_memory_summary_alert_notice(role_state) -> None:
             # preserve historical hard-cap trim notices unconditionally.
             if is_recoverable and get_clear_epoch() != epoch_at_start:
                 return False
-            enqueue_prominent_notice({
-                "code": f"errors.{code}",
-                "message": ALERT_FALLBACK_MESSAGES.get(code, ""),
-                "details": details,
-            })
+            enqueue_prominent_notice(
+                {
+                    "code": f"errors.{code}",
+                    "message": ALERT_FALLBACK_MESSAGES.get(code, ""),
+                    "details": details,
+                },
+                deduplicate_by_code=True,
+            )
         return delivered
 
     def _clear_stale_notices() -> None:

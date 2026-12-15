@@ -555,6 +555,39 @@ def classify_summary_exception(exc: BaseException) -> str:
             return REASON_AUTH_OR_QUOTA
         return REASON_RATE_LIMIT_OR_NETWORK
 
+    # ChatGPT OAuth auth errors (401/403 with status_code stripped by ChatChatGPT,
+    # invalid_grant, not signed in, missing plan scope) are non-retryable auth
+    # failures. Placed after 408/5xx/429 so transient 5xx auth-server outages
+    # remain retryable as rate_limit_or_network.
+    if cls_name == "ChatGPTAuthError":
+        return REASON_AUTH_OR_QUOTA
+
+    # Pure transport/timeout exception types (without an HTTP error status) must
+    # precede broad text substring matching so a timeout/connect message mentioning
+    # "model" or "quota" is never misclassified as a config error.
+    if status is None:
+        if isinstance(exc, (TimeoutError, asyncio.TimeoutError, ConnectionError)):
+            return REASON_RATE_LIMIT_OR_NETWORK
+        try:
+            import httpx
+
+            if isinstance(exc, (httpx.InvalidURL, httpx.UnsupportedProtocol)):
+                return REASON_MODEL_OR_ENDPOINT
+            if isinstance(exc, (httpx.TimeoutException, httpx.TransportError)):
+                return REASON_RATE_LIMIT_OR_NETWORK
+        except Exception:
+            # Optional httpx module unavailable; fall back to class-name and message heuristics.
+            logger.debug("httpx lookup failed while classifying summary error", exc_info=True)
+        try:
+            from utils.llm_client.retry import chat_retry_error_types
+
+            retry_types = chat_retry_error_types()
+            if retry_types and isinstance(exc, retry_types):
+                return REASON_RATE_LIMIT_OR_NETWORK
+        except Exception:
+            # Optional retry helper unavailable in stripped/test environments; fall back to class/text heuristics.
+            logger.debug("chat_retry_error_types lookup failed while classifying summary error", exc_info=True)
+
     if any(fragment in text for fragment in _MISSING_API_KEY_FRAGMENTS):
         return REASON_AUTH_OR_QUOTA
 
@@ -578,30 +611,6 @@ def classify_summary_exception(exc: BaseException) -> str:
         or cls_name in _INVALID_REQUEST_CLASS_NAMES
     ):
         return REASON_INVALID_REQUEST
-
-    if isinstance(exc, (TimeoutError, asyncio.TimeoutError, ConnectionError)):
-        return REASON_RATE_LIMIT_OR_NETWORK
-
-    try:
-        from utils.llm_client.retry import chat_retry_error_types
-
-        retry_types = chat_retry_error_types()
-        if retry_types and isinstance(exc, retry_types):
-            return REASON_RATE_LIMIT_OR_NETWORK
-    except Exception:
-        # Optional retry helper unavailable in stripped/test environments; fall back to class/text heuristics.
-        logger.debug("chat_retry_error_types lookup failed while classifying summary error", exc_info=True)
-
-    try:
-        import httpx
-
-        if isinstance(exc, (httpx.InvalidURL, httpx.UnsupportedProtocol)):
-            return REASON_MODEL_OR_ENDPOINT
-        if isinstance(exc, (httpx.TimeoutException, httpx.TransportError)):
-            return REASON_RATE_LIMIT_OR_NETWORK
-    except Exception:
-        # Optional httpx module unavailable; fall back to class-name and message heuristics.
-        logger.debug("httpx lookup failed while classifying summary error", exc_info=True)
 
     if cls_name in _NETWORK_CLASS_NAMES or any(
         fragment in text for fragment in _RATE_LIMIT_OR_NETWORK_FRAGMENTS

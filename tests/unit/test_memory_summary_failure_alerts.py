@@ -1243,12 +1243,12 @@ async def test_cross_server_offline_ws_falls_back_to_prominent_notice_and_does_n
     enqueue_attempts = 0
     real_enqueue = notices.enqueue_prominent_notice
 
-    def _flaky_enqueue(item):
+    def _flaky_enqueue(item, **kwargs):
         nonlocal enqueue_attempts
         enqueue_attempts += 1
         if enqueue_attempts == 1:
             raise RuntimeError("transient notice failure")
-        real_enqueue(item)
+        real_enqueue(item, **kwargs)
 
     monkeypatch.setattr(notices, "enqueue_prominent_notice", _flaky_enqueue)
     monkeypatch.setattr(cross_server, "_post_memory_server", AsyncMock(side_effect=lambda *a, **kw: responses.pop(0)))
@@ -1327,12 +1327,12 @@ async def test_cross_server_awaits_async_status_cb_and_retries_when_ws_and_fallb
     enqueue_attempts = 0
     real_enqueue = notices.enqueue_prominent_notice
 
-    def _flaky_enqueue(item):
+    def _flaky_enqueue(item, **kwargs):
         nonlocal enqueue_attempts
         enqueue_attempts += 1
         if enqueue_attempts == 1:
             raise RuntimeError("transient fallback enqueue failure")
-        real_enqueue(item)
+        real_enqueue(item, **kwargs)
 
     def _async_failing_status_cb(_msg: str) -> asyncio.Task[bool]:
         async def _deliver() -> bool:
@@ -1952,7 +1952,7 @@ async def test_cross_server_failed_seq1_does_not_skip_to_seq2_and_retries_batch_
         ws_delivered.append(f"ok:{code}")
         return True
 
-    def _flaky_enqueue(_item):
+    def _flaky_enqueue(_item, **_kwargs):
         nonlocal enqueue_calls
         enqueue_calls += 1
         # First call (seq=1) fails; subsequent calls would succeed if seq=2 were wrongly tried!
@@ -2085,7 +2085,7 @@ async def test_core_api_save_and_subscriptions_notify_memory_server_and_clear_sp
     notices.enqueue_prominent_notice({"code": f"errors.{alerts.ALERT_HARD_CAP_TRIMMED}", "message": "trim"})
     notices.enqueue_prominent_notice({"code": "notice.keep", "message": "keep"})
 
-    posted_urls: list[str] = []
+    posted_calls: list[tuple[str, float | None]] = []
 
     class _FakeResp:
         is_success = True
@@ -2094,24 +2094,19 @@ async def test_core_api_save_and_subscriptions_notify_memory_server_and_clear_sp
         def json(self):
             return {"ok": True, "changed": True, "clear_epoch": 2}
 
-    class _FakeClient:
-        def __init__(self, *args, **kwargs):
-            pass
-
-        async def __aenter__(self):
-            return self
-
-        async def __aexit__(self, *args):
-            return False
-
-        async def post(self, url: str, *args, **kwargs):
-            posted_urls.append(url)
+    class _FakeInternalClient:
+        async def post(self, url: str, *args, timeout=None, **kwargs):
+            posted_calls.append((url, timeout))
             return _FakeResp()
 
-    monkeypatch.setattr(httpx, "AsyncClient", _FakeClient)
+    def _forbid_new_async_client(*_args, **_kwargs):
+        raise AssertionError("_notify_memory_server_config_changed must reuse get_internal_http_client()")
+
+    monkeypatch.setattr(httpx, "AsyncClient", _forbid_new_async_client)
+    monkeypatch.setattr("utils.internal_http_client.get_internal_http_client", lambda: _FakeInternalClient())
     changed = await core_config._notify_memory_server_config_changed()
     assert changed is True
-    assert any(u.endswith("/internal/memory/notify_config_changed") for u in posted_urls)
+    assert any(u.endswith("/internal/memory/notify_config_changed") and t == 2.0 for u, t in posted_calls)
 
     remaining, cur2 = notices.peek_prominent_notices()
     remaining_codes = [n["code"] for n in remaining]
@@ -2538,19 +2533,10 @@ async def test_split_process_clear_epoch_reconciliation_races_on_notify_and_dela
                 return dict(payload)
 
         class _Client:
-            def __init__(self, *args, **kwargs):
-                pass
-
-            async def __aenter__(self):
-                return self
-
-            async def __aexit__(self, *args):
-                return False
-
             async def post(self, *args, **kwargs):
                 return _Resp()
 
-        monkeypatch.setattr(httpx, "AsyncClient", _Client)
+        monkeypatch.setattr("utils.internal_http_client.get_internal_http_client", lambda: _Client())
 
     async def _run_settlement(resp_payload: dict, *, status_cb=None):
         monkeypatch.setattr(
@@ -4161,3 +4147,203 @@ async def test_deterministic_400_classifies_invalid_request_and_memory_server_ex
     assert third["code"] == alerts.ALERT_FAILED_REPEATEDLY
     assert third["details"]["reason"] == alerts.REASON_INVALID_REQUEST
     assert alerts.get_summary_health()["reason"] == alerts.REASON_INVALID_REQUEST
+
+
+# ---------------------------------------------------------------------------
+# 11. Independent review R4 regressions:
+#     P1-1 ChatGPTAuthError classification & non-retryable abort,
+#     P2-2 offline prominent notice dedup by code (merged & split-process),
+#     P2-3 transport/timeout priority & segmented compression config_signature
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+async def test_chatgpt_auth_error_classifies_auth_or_quota_and_aborts_retries_while_503_retries(
+    tmp_path, monkeypatch,
+):
+    import memory.recent as recent_module
+    from utils.chatgpt_auth.store import ChatGPTAuthError
+
+    stripped_401 = ChatGPTAuthError(
+        "ChatGPT authorization is unavailable. Continue with ChatGPT again.",
+        status_code=None,
+    )
+    expired_grant = ChatGPTAuthError(
+        "ChatGPT authorization expired or was denied. Continue with ChatGPT again.",
+        code="invalid_grant",
+    )
+    not_signed_in = ChatGPTAuthError("Sign in to this ChatGPT account first.")
+    transient_503 = ChatGPTAuthError(
+        "ChatGPT authorization is temporarily unavailable. Try again later.",
+        status_code=503,
+    )
+
+    for auth_exc in (stripped_401, expired_grant, not_signed_in):
+        assert alerts.classify_summary_exception(auth_exc) == alerts.REASON_AUTH_OR_QUOTA
+        assert recent_module._is_non_retryable_client_error(auth_exc) is True
+
+    assert alerts.classify_summary_exception(transient_503) == alerts.REASON_RATE_LIMIT_OR_NETWORK
+    assert recent_module._is_non_retryable_client_error(transient_503) is False
+
+    monkeypatch.setattr("memory.recent.asyncio.sleep", AsyncMock())
+
+    # Stripped-status ChatGPTAuthError aborts on attempt 1 (no 3x retry) and triggers immediate CONFIG_ERROR!
+    mgr, _ = _make_recent_manager(tmp_path)
+    llm_auth = _StubLLM([stripped_401])
+    mgr._get_llm = lambda: llm_auth
+    out_auth: dict = {}
+    assert await mgr.compress_history([HumanMessage(content="hi")], "Lan", False, failure_out=out_auth) is None
+    assert llm_auth.calls == 1
+    assert out_auth["reason"] == alerts.REASON_AUTH_OR_QUOTA
+
+    alerts._reset_for_tests()
+    emitted = alerts.record_summary_failure("Lan", out_auth["reason"])
+    assert emitted is not None
+    assert emitted["code"] == alerts.ALERT_CONFIG_ERROR
+    assert emitted["details"]["reason"] == alerts.REASON_AUTH_OR_QUOTA
+
+    # Transient 503 ChatGPTAuthError remains retryable (3 attempts).
+    llm_503 = _StubLLM([transient_503])
+    mgr._get_llm = lambda: llm_503
+    out_503: dict = {}
+    assert await mgr.compress_history([HumanMessage(content="hi")], "Lan", False, failure_out=out_503) is None
+    assert llm_503.calls == 3
+    assert out_503["reason"] == alerts.REASON_RATE_LIMIT_OR_NETWORK
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+async def test_offline_summary_alert_fallback_deduplicates_by_code_and_keeps_latest_details(monkeypatch):
+    from app.main_server import _register_memory_summary_alert_notice
+    from main_logic import cross_server
+    from main_logic.core import notices
+
+    _, cur0 = notices.peek_prominent_notices()
+    if cur0:
+        notices.drain_prominent_notices(cur0)
+
+    # 1. Merged single-process offline fallback replaces older same-code entry with latest details
+    #    while preserving unrelated notices and advancing cursor _nid.
+    alerts._reset_for_tests(cooldown_seconds=10.0)
+    notices.enqueue_prominent_notice({"code": "notice.unrelated", "message": "keep"})
+    role_state_offline = {"Lan": SimpleNamespace(session_manager=SimpleNamespace(send_status=AsyncMock(return_value=False)))}
+    _register_memory_summary_alert_notice(role_state_offline)
+
+    alerts.record_summary_failure("Lan", alerts.REASON_AUTH_OR_QUOTA, now_monotonic=100.0)
+    await asyncio.sleep(0.05)
+    _, cur_first = notices.peek_prominent_notices()
+
+    # Cooldown elapses -> second offline alert of same code updates details without stacking duplicates.
+    alerts.record_summary_failure("Lan", alerts.REASON_AUTH_OR_QUOTA, now_monotonic=200.0)
+    await asyncio.sleep(0.05)
+
+    pending, cur_second = notices.peek_prominent_notices()
+    assert cur_second > cur_first
+    matching = [n for n in pending if n.get("code") == f"errors.{alerts.ALERT_CONFIG_ERROR}"]
+    assert len(matching) == 1
+    assert matching[0]["details"]["consecutive_failures"] == 2
+    assert any(n.get("code") == "notice.unrelated" for n in pending)
+    notices.drain_prominent_notices(cur_second)
+
+    # 2. Split-process offline fallback also deduplicates repeated same-code alerts across settlements.
+    alerts._reset_for_tests()
+    cross_server.reset_split_process_summary_alert_state()
+    notices.enqueue_prominent_notice({"code": "notice.unrelated", "message": "keep-split"})
+    responses = [
+        (
+            True,
+            "",
+            {
+                "status": "settled",
+                "summary_alert_instance_id": "inst-dedup",
+                "summary_alert_clear_epoch": 0,
+                "summary_alerts": [
+                    {
+                        "instance_id": "inst-dedup",
+                        "seq": 1,
+                        "code": alerts.ALERT_CONFIG_ERROR,
+                        "details": {"reason": "auth_or_quota", "consecutive_failures": 1},
+                    },
+                    {
+                        "instance_id": "inst-dedup",
+                        "seq": 2,
+                        "code": alerts.ALERT_CONFIG_ERROR,
+                        "details": {"reason": "auth_or_quota", "consecutive_failures": 5},
+                    },
+                ],
+            },
+        ),
+    ]
+    monkeypatch.setattr(cross_server, "_post_memory_server", AsyncMock(side_effect=lambda *a, **kw: responses.pop(0)))
+    monkeypatch.setattr(cross_server, "_publish_turn_check_with_fallback", AsyncMock(return_value=True))
+
+    q: asyncio.Queue = asyncio.Queue()
+    t = asyncio.create_task(
+        cross_server.run_sync_connector(q, "Lan", config={"bullet": False}, status_callback=lambda _raw: False)
+    )
+    try:
+        q.put_nowait({"type": "system", "data": "renew session"})
+        done = asyncio.get_running_loop().create_future()
+        q.put_nowait({"type": "system", "data": "memory flush", "_memory_flush_done": done})
+        await asyncio.wait_for(done, timeout=2.0)
+    finally:
+        t.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await t
+
+    pending2, cur2 = notices.peek_prominent_notices()
+    matching2 = [n for n in pending2 if n.get("code") == f"errors.{alerts.ALERT_CONFIG_ERROR}"]
+    assert len(matching2) == 1
+    assert matching2[0]["details"]["consecutive_failures"] == 5
+    assert any(n.get("code") == "notice.unrelated" for n in pending2)
+    notices.drain_prominent_notices(cur2)
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+async def test_transport_timeout_precedes_substring_matching_and_segmented_failure_forwards_config_sig(
+    tmp_path, monkeypatch,
+):
+    import memory.recent as recent_module
+
+    # Transport/timeout errors mentioning "model"/"quota"/"api key" remain rate_limit_or_network.
+    assert alerts.classify_summary_exception(TimeoutError("model endpoint timed out")) == (
+        alerts.REASON_RATE_LIMIT_OR_NETWORK
+    )
+    assert alerts.classify_summary_exception(ConnectionError("quota billing endpoint refused")) == (
+        alerts.REASON_RATE_LIMIT_OR_NETWORK
+    )
+    assert alerts.classify_summary_exception(httpx.ReadTimeout("model_not_found upstream timed out")) == (
+        alerts.REASON_RATE_LIMIT_OR_NETWORK
+    )
+    assert alerts.classify_summary_exception(httpx.ConnectError("invalid api key proxy connect failed")) == (
+        alerts.REASON_RATE_LIMIT_OR_NETWORK
+    )
+    # Invalid URL / unsupported protocol remain model_or_endpoint.
+    assert alerts.classify_summary_exception(httpx.InvalidURL("Invalid port")) == alerts.REASON_MODEL_OR_ENDPOINT
+    assert alerts.classify_summary_exception(
+        httpx.UnsupportedProtocol("Request URL is missing an 'http://' or 'https://' protocol.")
+    ) == alerts.REASON_MODEL_OR_ENDPOINT
+
+    # Segmented compression failure isolates and forwards config_signature symmetrically with Stage-1/Stage-2.
+    cfg = {"model": "m-seg", "base_url": "https://api.example/v1", "api_key": "sk-seg"}
+    expected_sig = alerts.compute_memory_config_signature(cfg)
+    mgr, _ = _make_recent_manager(tmp_path, api_config=cfg)
+    monkeypatch.setattr(recent_module, "RECENT_COMPRESS_INPUT_BUDGET_TOKENS", 1)
+
+    async def _failing_segmented(*_args, **_kwargs):
+        alerts.record_captured_summary_config_signature(expected_sig)
+        alerts.record_captured_summary_failure(alerts.REASON_AUTH_OR_QUOTA, stage="segmented")
+        return None
+
+    mgr._segmented_compress = _failing_segmented
+    failure_out: dict = {}
+    with alerts.capture_summary_config_signature() as sig_box:
+        res = await mgr.compress_history([HumanMessage(content="long message " * 20)], "Lan", False, failure_out=failure_out)
+    assert res is None
+    assert sig_box[0] == expected_sig
+    assert failure_out["reason"] == alerts.REASON_AUTH_OR_QUOTA
+    assert failure_out["stage"] == "segmented"
+    assert failure_out["config_signature"] == expected_sig
+    assert mgr.get_last_compress_failure("Lan")["config_signature"] == expected_sig
