@@ -756,24 +756,30 @@ async function loadDetail() {
 // A second window may have started or stopped this plugin. Only refresh runtime
 // state here: reloading the full detail would discard unsaved panel input.
 const checkingRuntime = ref(false)
-const runtimeDirty = ref(false)
+// Each visibility event must wake a check deferred while the page was hidden.
+const pendingRuntimeChecks = ref(0)
+let pendingPanelStart: string | undefined
 usePluginRuntimeChanges((id) => {
-  if (!id || id === pluginId.value) runtimeDirty.value = true
+  if (!id || id === pluginId.value) pendingRuntimeChecks.value++
 })
-watch([runtimeDirty, checkingRuntime, loading, switching, refreshing, removing], async ([dirty, ...busy]) => {
-  if (!dirty || busy.some(Boolean) || !detailMounted || !isHere() || document.hidden) return
+watch([pendingRuntimeChecks, checkingRuntime, loading, switching, refreshing, removing], async ([pending, ...busy]) => {
+  if (!pending || busy.some(Boolean) || !detailMounted || !isHere() || document.hidden) return
   const id = pluginId.value
-  runtimeDirty.value = false
+  pendingRuntimeChecks.value = 0
   checkingRuntime.value = true
   const previous = plugin.value?.status
   try {
     await Promise.allSettled([pluginStore.fetchPluginSummaries(true), pluginStore.fetchPluginStatus(id, true)])
     if (!detailMounted || !isHere() || id !== pluginId.value) return
-    if (switching.value || refreshing.value || removing.value || loading.value) {
-      runtimeDirty.value = true
+    // The store may already say "running" when the deferred check starts.
+    const started = plugin.value?.status === 'running' && (previous !== 'running' || pendingPanelStart === id)
+    if (switching.value || refreshing.value || removing.value || loading.value || document.hidden) {
+      pendingPanelStart = started && !tab.value ? id : undefined
+      pendingRuntimeChecks.value++
       return
     }
-    if (previous !== 'running' && plugin.value?.status === 'running' && !tab.value && hasPanel.value) {
+    pendingPanelStart = undefined
+    if (started && !tab.value && hasPanel.value) {
       landing.value = 'panel'
     }
     // A restart can rotate the hosted context while the status remains running.

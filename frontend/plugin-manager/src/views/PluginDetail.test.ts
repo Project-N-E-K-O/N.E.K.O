@@ -80,8 +80,9 @@ vi.mock('@/components/plugin/detail/PluginDetailMenu.vue', async () => {
   const { defineComponent, h } = await import('vue')
   return { default: defineComponent({
     props: { profile: String, beforeRemove: Function },
-    emits: ['removing', 'removed', 'profiles'],
+    emits: ['removing', 'removed', 'profiles', 'refresh'],
     setup: (props, { emit }) => () => h('div', { 'data-testid': 'detail-menu', 'data-profile': props.profile }, [
+      h('button', { 'data-testid': 'menu-refresh', onClick: () => emit('refresh') }),
       h('button', { 'data-testid': 'menu-ask', onClick: () => { void (props.beforeRemove as () => Promise<boolean>)().then((ok) => { menuMocks.asked.push(ok) }) } }),
       h('button', { 'data-testid': 'menu-removing', onClick: () => emit('removing', true) }),
       h('button', { 'data-testid': 'menu-removed', onClick: () => emit('removed') }),
@@ -133,7 +134,7 @@ vi.mock('@/components/plugin/PluginConfigEditor.vue', async () => {
   return { default: defineComponent({
     emits: ['sections', 'profile', 'dirty'],
     setup(_, { emit, slots, expose }) {
-      expose({ confirmDiscard: configEditorMocks.confirmDiscard, release: configEditorMocks.release, openProfiles: configEditorMocks.openProfiles })
+      expose({ refresh: async () => true, confirmDiscard: configEditorMocks.confirmDiscard, release: configEditorMocks.release, openProfiles: configEditorMocks.openProfiles })
       onMounted(() => { configEditorMocks.mounts += 1; emit('sections', configEditorMocks.sections); emit('profile', 'everyday') })
       return () => h('div', { 'data-testid': 'config-editor' }, [slots.title?.(), h('button', { 'data-testid': 'config-dirty', onClick: () => emit('dirty', true) })])
     },
@@ -144,7 +145,8 @@ vi.mock('@/components/plugin/PluginModelBindings.vue', async () => {
   return { default: defineComponent({
     props: { pluginId: String },
     emits: ['shown'],
-    setup(props, { emit }) {
+    setup(props, { emit, expose }) {
+      expose({ load: async () => {} })
       emit('shown', true)
       return () => h('div', { 'data-model-bindings-plugin': props.pluginId })
     },
@@ -577,6 +579,64 @@ describe('PluginDetail: the two sides', () => {
       hostedFrameMocks.refreshContext.mockClear()
       window.dispatchEvent(new Event('focus'))
       await vi.waitFor(() => expect(hostedFrameMocks.refreshContext).toHaveBeenCalledWith('main'))
+    } finally {
+      mounted.unmount()
+    }
+  })
+
+  async function mountRefreshingDetail() {
+    const plugin = { id: 'study_companion', status: 'stopped' }
+    apiMocks.getPlugin.mockResolvedValueOnce(plugin)
+    const mounted = await mountDetail([panel()], { over: plugin })
+    let finishRefresh!: () => void
+    vi.spyOn(usePluginStore(), 'fetchPluginDetail').mockImplementationOnce(() => new Promise<void>(resolve => { finishRefresh = resolve }))
+    return { mounted, finishRefresh: () => finishRefresh() }
+  }
+
+  it('rechecks on becoming visible when a refresh finished in the background', async () => {
+    const { mounted, finishRefresh } = await mountRefreshingDetail()
+    const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(false)
+    try {
+      await click(mounted, testId('menu-refresh'))
+      apiMocks.getPluginStatus.mockClear().mockResolvedValue({
+        plugin_id: 'study_companion', source: 'main_process_synthetic', status: { status: 'running' },
+      })
+      window.dispatchEvent(new Event('focus'))
+      await settle()
+      hidden.mockReturnValue(true)
+      finishRefresh()
+      await settle()
+      expect(apiMocks.getPluginStatus).not.toHaveBeenCalled()
+      hidden.mockReturnValue(false)
+      document.dispatchEvent(new Event('visibilitychange'))
+      await settle()
+      expect(apiMocks.getPluginStatus).toHaveBeenCalledTimes(1)
+      expect(sideOf(mounted)).toBe('panel')
+    } finally {
+      hidden.mockRestore()
+      mounted.unmount()
+    }
+  })
+
+  it.each([false, true])('keeps a start detected during a refresh unless a tab was chosen (explicit tab: %s)', async (explicit) => {
+    const { mounted, finishRefresh } = await mountRefreshingDetail()
+    try {
+      let finishCheck!: () => void
+      const store = usePluginStore()
+      vi.spyOn(store, 'fetchPluginSummaries').mockImplementationOnce(() => new Promise<void>(resolve => { finishCheck = resolve }))
+      apiMocks.getPluginStatus.mockResolvedValue({
+        plugin_id: 'study_companion', source: 'main_process_synthetic', status: { status: 'running' },
+      })
+      window.dispatchEvent(new Event('focus'))
+      await settle()
+      await click(mounted, testId('menu-refresh'))
+      finishCheck()
+      await settle()
+      expect(sideOf(mounted)).toBe('detail')
+      if (explicit) routerMocks.route.query = { tab: 'detail' }
+      finishRefresh()
+      await settle()
+      expect(sideOf(mounted)).toBe(explicit ? 'detail' : 'panel')
     } finally {
       mounted.unmount()
     }
