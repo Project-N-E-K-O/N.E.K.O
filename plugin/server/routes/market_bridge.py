@@ -1096,6 +1096,23 @@ async def market_upgrade_preview(
     return await _queue_market_install(payload, preview=True)
 
 
+def _existing_market_install(
+    request_id: str | None, intent: tuple[object, ...], *, check_active: bool,
+) -> MarketInstallResponse | None:
+    for existing in _tasks.values():
+        previous = existing.get("_install_intent")
+        same_request = bool(request_id and existing.get("_client_request_id") == request_id)
+        active = check_active and existing["status"] not in {"completed", "failed", "canceled"}
+        if same_request or (active and previous and previous[0] == intent[0]):
+            if previous == intent and (same_request or not request_id):
+                return MarketInstallResponse(task_id=existing["task_id"], status=existing["status"])
+            raise HTTPException(
+                status_code=409,
+                detail={"code": "market_install_conflict", "message": "Conflicting Market install request"},
+            )
+    return None
+
+
 async def _queue_market_install(
     payload: MarketInstallRequest, *, preview: bool = False,
 ) -> MarketInstallResponse:
@@ -1105,6 +1122,20 @@ async def _queue_market_install(
             status_code=400,
             detail={"code": "market_release_mismatch", "message": request_error},
         )
+    # A completed replacement has already changed its own baseline. Recover
+    # the accepted request before checking mutable state for a new install.
+    expected_current_version = payload.expected_current_version
+    intent = (
+        str(payload.plugin_id).strip(), payload.version, payload.channel or "stable", payload.mode,
+        payload.package_sha256, payload.payload_hash, payload.expected_plugin_toml_id,
+        expected_current_version, preview,
+    )
+    _cleanup_tasks()
+    if payload.client_request_id:
+        accepted = _existing_market_install(payload.client_request_id, intent, check_active=False)
+        if accepted is not None:
+            return accepted
+
     # ``exclude=True`` affects serialization only; Pydantic still accepts these
     # fields from request bodies. Strip all caller-provided server evidence and
     # add back only values verified during this request.
@@ -1146,7 +1177,6 @@ async def _queue_market_install(
     # Replacement requires one exact active user candidate. A manual
     # candidate is accepted only with confirmation bound to its current
     # ownership and replaceable content snapshot.
-    expected_current_version = payload.expected_current_version
     base_fingerprint = None
     if payload.mode in ("upgrade", "reinstall"):
         mgr = get_install_source_manager()
@@ -1211,26 +1241,11 @@ async def _queue_market_install(
                 },
             )
 
-    _cleanup_tasks()
-    # Keep the check and insertion together after all awaited preflight checks.
-    # A retry must never attach an immediate install to a preview awaiting consent.
-    plugin_id = str(payload.plugin_id).strip()
-    intent = (
-        plugin_id, payload.version, payload.channel or "stable", payload.mode,
-        payload.package_sha256, payload.payload_hash, payload.expected_plugin_toml_id,
-        expected_current_version, preview,
-    )
-    for existing in _tasks.values():
-        previous = existing.get("_install_intent")
-        same_request = bool(payload.client_request_id and existing.get("_client_request_id") == payload.client_request_id)
-        active = existing["status"] not in {"completed", "failed", "canceled"}
-        if same_request or (active and previous and previous[0] == plugin_id):
-            if previous == intent and (same_request or not payload.client_request_id):
-                return MarketInstallResponse(task_id=existing["task_id"], status=existing["status"])
-            raise HTTPException(
-                status_code=409,
-                detail={"code": "market_install_conflict", "message": "Conflicting Market install request"},
-            )
+    # Another submission can win the slot during an awaited confirmation.
+    # Recheck immediately before insertion, with no intervening await.
+    existing = _existing_market_install(payload.client_request_id, intent, check_active=True)
+    if existing is not None:
+        return existing
     task_id = secrets.token_urlsafe(16)
     _tasks[task_id] = {
         "_client_request_id": payload.client_request_id,

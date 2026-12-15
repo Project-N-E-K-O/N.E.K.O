@@ -287,6 +287,11 @@ async def test_market_builtin_override_requires_current_preflight_confirmation(
         token=bridge_token,
     )
     await market_bridge._task_workers[accepted.task_id]
+    # An anonymous request is not a retry and still needs current confirmation,
+    # even while the same plugin has an active task.
+    with pytest.raises(HTTPException) as missing_confirmation:
+        await market_bridge.market_install(payload, token=bridge_token)
+    assert missing_confirmation.value.detail["code"] == "override_confirmation_required"
     market_bridge._task_workers.pop(accepted.task_id, None)
     market_bridge._tasks.pop(accepted.task_id, None)
 
@@ -945,6 +950,40 @@ async def test_market_bundle_upgrade_stops_before_replacement(
     assert task.upgrade_preview is None
     replace.assert_not_called()
     assert not package.exists()
+
+
+@pytest.mark.parametrize("mode", ["upgrade", "reinstall"])
+async def test_retry_of_completed_replacement_recovers_only_the_accepted_intent(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mode: str,
+) -> None:
+    entry = _entry(version="1.0.0")
+    _configure_paths(monkeypatch, plugins_root=tmp_path / "plugins", profiles_root=tmp_path / "profiles", entry=entry)
+    monkeypatch.setattr(market_bridge, "_tasks", {})
+    monkeypatch.setattr(market_bridge, "_task_workers", {})
+    execute = AsyncMock()
+    monkeypatch.setattr(market_bridge, "_execute_install", execute)
+    payload = market_bridge.MarketInstallRequest(
+        client_request_id="a" * 32, expected_current_version="1.0.0", expected_plugin_toml_id="demo",
+        plugin_id="41", mode=mode, version="2.0.0", package_url="https://market.test/demo.neko-plugin",
+        package_sha256="b" * 64,
+    )
+    token = market_bridge.get_bridge_token()
+    first = await market_bridge.market_install(payload, token=token)
+    await market_bridge._task_workers[first.task_id]
+    market_bridge._tasks[first.task_id]["status"] = "completed"
+    entry.source_detail.version = "2.0.0"
+
+    retry = await market_bridge.market_install(payload, token=token)
+    assert (retry.task_id, retry.status) == (first.task_id, "completed")
+    for changes in ({"expected_current_version": "2.0.0"}, {"version": "3.0.0"}, {"package_sha256": "c" * 64}):
+        with pytest.raises(HTTPException) as conflict:
+            await market_bridge.market_install(payload.model_copy(update=changes), token=token)
+        assert conflict.value.status_code == 409
+        assert conflict.value.detail["code"] == "market_install_conflict"
+    with pytest.raises(HTTPException) as stale:
+        await market_bridge.market_install(payload.model_copy(update={"client_request_id": "d" * 32}), token=token)
+    assert stale.value.detail["code"] == "plugin_upgrade_plan_changed"
+    execute.assert_awaited_once()
 
 
 @pytest.mark.parametrize("mode", ["upgrade", "reinstall"])
