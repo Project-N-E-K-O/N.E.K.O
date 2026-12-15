@@ -381,7 +381,14 @@ async def unbind_owner_identity(req: OwnerUnbindRequest):
 
 @app.post("/internal/identity/owner/attest-dm")
 async def attest_dm_owner(request: Request, req: OwnerUnbindRequest):
-    """Only an authenticated local service may attest a platform login."""
+    """Accept a provider-verified login identity from a trusted local service.
+
+    The caller must obtain the account from a locally initiated, completed login
+    (e.g. the provider's verified QR scanner result), not inbound message data.
+    The service header authenticates the caller, not the external account. This
+    deliberately supports first-owner onboarding with DM-only authority; it is
+    not a human pairing-code grant and cannot authorize co-linked accounts.
+    """
     from utils.instance_access import instance_key, _internal_service_identity
     from memory import trust_store
     key = await asyncio.to_thread(instance_key)

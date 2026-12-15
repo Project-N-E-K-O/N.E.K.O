@@ -1624,6 +1624,14 @@ def _merge_entities_locked(
     moving = list((absorbed.get("accounts") or {}).keys())
     for platform in {account_platform(account) for account in moving}:
         _account_limit_guard(survivor, platform, moving)
+    # Identity equivalence is not an owner grant. Preserve the owner's existing
+    # records, but explicitly deny newly joining accounts (missing scope is only
+    # for legacy owner data). This must work whichever entity survives the merge.
+    owner_id = draft.resolve_entity(draft.pool.get("owner_entity_id"))
+    if owner_id in {a, b}:
+        incoming = record_b if owner_id == a else record_a
+        for record in incoming["accounts"].values():
+            record["owner_scope"] = None
     for account_id, record in (absorbed.get("accounts") or {}).items():
         # Structurally guaranteed disjoint: ``account_index`` is a function and
         # the key is the immutable ``account_id``, so no path can give one
@@ -1740,6 +1748,8 @@ def _bind_locked(
     entity["accounts"][account_id] = normalize_account_record(
         account_id, {"bound_at": now, "bound_by": bound_by},
     )
+    if target == draft.resolve_entity(draft.pool.get("owner_entity_id")):
+        entity["accounts"][account_id]["owner_scope"] = None
     entity["updated_at"] = now
     draft.pool["account_index"][account_id] = target
     return True, {"entity_id": target, "changed": True, "bound_by": bound_by}
@@ -2069,12 +2079,23 @@ _OWNER_BOUND_BY_VALUES = frozenset({"user_ui", "user_pairing_code"})
 async def abind_owner_account(
     account_id: Any, *, bound_by: str = "user_ui", require_unlinked: bool | None = None,
 ) -> dict[str, Any]:
-    return await _abind_owner_account(account_id, bound_by=bound_by, require_unlinked=require_unlinked)
+    """Human owner grant; DM-only promotion requires explicit ``user_ui`` consent."""
+    source_tag = str(bound_by or "").strip()
+    if source_tag not in _OWNER_BOUND_BY_VALUES:
+        raise TrustIdentityError("invalid bound_by for owner binding")
+    return await _abind_owner_account(account_id, bound_by=source_tag, require_unlinked=require_unlinked)
 
 
 async def abind_dm_owner_account(account_id: Any) -> dict[str, Any]:
-    """Service-attested DM credential; cannot promote co-linked accounts."""
-    return await _abind_owner_account(account_id, bound_by="user_pairing_code",
+    """Record a verified login result, including first-owner DM-only onboarding.
+
+    Trusted callers must use the provider-verified scanner/account identity from
+    a locally initiated login, never an ID supplied by an incoming message.
+    Service authentication alone is not proof of account ownership. Bootstrap is
+    intentional: no prior manual owner is required, but co-linked accounts are
+    rejected and later identity links do not inherit owner grants.
+    """
+    return await _abind_owner_account(account_id, bound_by="service_dm_attest",
                                      require_unlinked=True, owner_scope="dm_only")
 
 
@@ -2082,7 +2103,7 @@ async def _abind_owner_account(
     account_id: Any, *, bound_by: str, require_unlinked: bool | None = None,
     owner_scope: str = "global",
 ) -> dict[str, Any]:
-    """Bind an external account into the single persisted owner entity. HUMAN-TRIGGERED ONLY.
+    """Bind a human-approved account or a service-attested DM login result.
 
     When ``require_unlinked`` is True (the default for ``user_pairing_code``),
     refuses to bind an account that currently shares a non-owner entity with
@@ -2093,7 +2114,9 @@ async def _abind_owner_account(
     if normalized is None:
         raise TrustIdentityError("invalid account_id")
     source_tag = str(bound_by or "").strip()
-    if source_tag not in _OWNER_BOUND_BY_VALUES:
+    if source_tag not in _OWNER_BOUND_BY_VALUES and not (
+        source_tag == "service_dm_attest" and owner_scope == "dm_only" and require_unlinked is True
+    ):
         raise TrustIdentityError("invalid bound_by for owner binding")
     effective_require_unlinked = (
         source_tag == "user_pairing_code" if require_unlinked is None else bool(require_unlinked)
@@ -2173,14 +2196,27 @@ async def _abind_owner_account(
         }
 
     def scoped_mutator(draft):
+        owner_id = draft.resolve_entity(draft.pool.get("owner_entity_id"))
+        if owner_id and owner_id not in draft.pool["forgotten"] and draft.entity_of(normalized) == owner_id:
+            record = draft.entity(owner_id)["accounts"][normalized]
+            # Check before _mutator can change provenance. Only genuinely missing
+            # legacy scopes default to global; explicit invalid values do not.
+            if owner_scope == "dm_only" and record.get("owner_scope", "global") == "global":
+                return False, {
+                    "entity_id": owner_id, "owner_entity_id": owner_id,
+                    "changed": False, "bound_by": record.get("bound_by"),
+                    "added_accounts": [],
+                }
+            if source_tag == "user_pairing_code" and record.get("owner_scope") == "dm_only":
+                raise TrustIdentityError(
+                    "account is DM-only; global authorization requires explicit user_ui binding",
+                    status_code=409,
+                )
         changed, value = _mutator(draft)
         owner = draft.entity(value["owner_entity_id"])
         record = owner["accounts"][normalized]
-        # Re-pairing a verified DM account does not erase its narrower proof.
-        scope = ("dm_only" if owner_scope == "global" and source_tag == "user_pairing_code"
-                 and record.get("owner_scope") == "dm_only" else owner_scope)
-        changed = changed or record.get("owner_scope") != scope
-        record["owner_scope"] = scope
+        changed = changed or record.get("owner_scope") != owner_scope
+        record["owner_scope"] = owner_scope
         value["changed"] = changed
         return changed, value
 

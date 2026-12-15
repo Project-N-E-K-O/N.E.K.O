@@ -233,3 +233,145 @@ def test_persona_boundary_budget_edge_cases(budget_delta):
         assert bounded_platform_persona("persona", budget) == (
             "persona"[:budget_delta] + PLATFORM_DIALOGUE_BOUNDARY
         )
+
+
+async def declare_global_platform():
+    await trust_store.adeclare_platform_identity_scope(
+        "example", channel="test", actor_scope="global",
+        conversation_scope="global", asserted_by="test",
+    )
+
+
+def stored_owner_account(path, account="example:owner"):
+    pool = json.loads(path.read_text(encoding="utf-8"))
+    return pool["entities"][pool["owner_entity_id"]]["accounts"][account]
+
+
+@pytest.mark.parametrize("legacy", [False, True])
+async def test_dm_attestation_preserves_global_grant_and_audit(identity_pool, legacy):
+    await trust_store.aload_pool()
+    await declare_global_platform()
+    await trust_store.abind_owner_account("example:owner", bound_by="user_ui")
+    pool = json.loads(identity_pool.read_text(encoding="utf-8"))
+    record = pool["entities"][pool["owner_entity_id"]]["accounts"]["example:owner"]
+    record["bound_at"] = "2020-01-01T00:00:00+00:00"
+    if legacy:
+        record.pop("owner_scope")
+    identity_pool.write_text(json.dumps(pool), encoding="utf-8")
+    before = dict(record)
+    trust_store.reset_for_tests()
+    await trust_store.aload_pool()
+
+    for _ in range(2):
+        result = await trust_store.abind_dm_owner_account("example:owner")
+        assert result["persisted"] and result["is_owner"] and result["is_owner_dm"]
+        assert result["changed"] is False
+        assert result["bound_by"] == "user_ui"
+        assert stored_owner_account(identity_pool) == before
+        trust_store.reset_for_tests()
+        await trust_store.aload_pool()
+        assert trust_store.trust_snapshot().is_owner_account("example:owner")
+
+
+@pytest.mark.parametrize("invalid", [None, [], {}, "unknown"])
+async def test_dm_attestation_does_not_treat_invalid_scope_as_legacy_global(identity_pool, invalid):
+    await trust_store.aload_pool()
+    await declare_global_platform()
+    await trust_store.abind_owner_account("example:owner")
+    pool = json.loads(identity_pool.read_text(encoding="utf-8"))
+    pool["entities"][pool["owner_entity_id"]]["accounts"]["example:owner"]["owner_scope"] = invalid
+    identity_pool.write_text(json.dumps(pool), encoding="utf-8")
+    trust_store.reset_for_tests()
+    await trust_store.aload_pool()
+    result = await trust_store.abind_dm_owner_account("example:owner")
+    assert result["persisted"] and result["is_owner_dm"] and not result["is_owner"]
+    assert stored_owner_account(identity_pool)["owner_scope"] == "dm_only"
+
+
+async def test_service_provenance_pairing_refusal_and_explicit_ui_promotion(identity_pool):
+    await trust_store.aload_pool()
+    await declare_global_platform()
+    result = await trust_store.abind_dm_owner_account("example:owner")
+    assert result["persisted"] and result["is_owner_dm"] and not result["is_owner"]
+    before = stored_owner_account(identity_pool)
+    assert before["bound_by"] == "service_dm_attest"
+    assert before["owner_scope"] == "dm_only"
+    with pytest.raises(trust_store.TrustIdentityError, match="user_ui") as error:
+        await trust_store.abind_owner_account("example:owner", bound_by="user_pairing_code")
+    assert error.value.status_code == 409
+    assert stored_owner_account(identity_pool) == before
+    result = await trust_store.abind_owner_account("example:owner", bound_by="user_ui")
+    assert result["persisted"] and result["is_owner"]
+    assert stored_owner_account(identity_pool)["bound_by"] == "user_ui"
+    trust_store.reset_for_tests()
+    await trust_store.aload_pool()
+    assert trust_store.trust_snapshot().is_owner_account("example:owner")
+
+
+async def test_human_owner_binding_cannot_claim_service_provenance(identity_pool):
+    await trust_store.aload_pool()
+    with pytest.raises(trust_store.TrustIdentityError, match="invalid bound_by"):
+        await trust_store.abind_owner_account("example:owner", bound_by="service_dm_attest")
+    assert not trust_store.trust_snapshot().is_owner_dm_account("example:owner")
+
+
+async def test_fresh_manual_pairing_still_grants_global(identity_pool):
+    await trust_store.aload_pool()
+    await declare_global_platform()
+    result = await trust_store.abind_owner_account("example:owner", bound_by="user_pairing_code")
+    assert result["persisted"] and result["is_owner"]
+    assert stored_owner_account(identity_pool)["bound_by"] == "user_pairing_code"
+
+
+@pytest.mark.parametrize("owner_kind", ["dm", "global"])
+@pytest.mark.parametrize("operation", ["new_bind", "existing_bind", "merge_forward", "merge_reverse"])
+@pytest.mark.parametrize("owner_older", [False, True])
+async def test_identity_links_do_not_grant_owner_permission(
+    identity_pool, owner_kind, operation, owner_older,
+):
+    await trust_store.aload_pool()
+    await declare_global_platform()
+    other = None
+    if not owner_older and operation != "new_bind":
+        other = await trust_store.aensure_account("example:other")
+    bind = trust_store.abind_dm_owner_account if owner_kind == "dm" else trust_store.abind_owner_account
+    result = await bind("example:owner")
+    owner = result["owner_entity_id"]
+    before = stored_owner_account(identity_pool)
+    if owner_older and operation != "new_bind":
+        other = await trust_store.aensure_account("example:other")
+    if operation.endswith("bind"):
+        await trust_store.abind_account("example:other", owner, bound_by="user_ui")
+    elif operation == "merge_forward":
+        await trust_store.amerge_entities(owner, other)
+    else:
+        await trust_store.amerge_entities(other, owner)
+    for _ in range(2):
+        snap = trust_store.trust_snapshot()
+        assert snap.entity_of("example:owner") == snap.entity_of("example:other")
+        assert snap.is_owner_dm_account("example:owner")
+        assert snap.is_owner_account("example:owner") is (owner_kind == "global")
+        assert not snap.is_owner_account("example:other")
+        assert not snap.is_owner_dm_account("example:other")
+        assert stored_owner_account(identity_pool, "example:other")["owner_scope"] is None
+        assert stored_owner_account(identity_pool) == before
+        trust_store.reset_for_tests()
+        await trust_store.aload_pool()
+    # Only a targeted owner-binding action grants the incoming account authority.
+    result = await trust_store.abind_owner_account("example:other", bound_by="user_ui")
+    assert result["is_owner"]
+
+
+async def test_long_memory_context_keeps_latest_tail():
+    from config import platform_settings as limits
+    mem = memory()
+    context = "old persona header" + "x" * limits.DIALOGUE_MAX_CONTEXT_CHARS + "latest conversation"
+    mem.context.return_value = context
+    generate = AsyncMock(return_value="reply")
+    await dialogue(mem, generate).reply(OwnerRequest("cat", "example:owner", "hello"))
+    sent = generate.await_args.args[1][1]["content"]
+    prefix, retained = sent.split("\n", 1)
+    assert prefix
+    assert retained == context[-limits.DIALOGUE_MAX_CONTEXT_CHARS:]
+    assert retained.endswith("latest conversation")
+    assert len(retained) == limits.DIALOGUE_MAX_CONTEXT_CHARS
