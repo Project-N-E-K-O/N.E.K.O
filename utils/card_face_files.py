@@ -53,9 +53,25 @@ def is_card_rename_leftover(file_name: str) -> bool:
     return str(file_name).startswith(RENAME_TEMP_PREFIX)
 
 
+def _simple_case_key(char: str) -> str:
+    # Per-character simple case mapping: multi-character mappings (``ß`` ->
+    # ``SS``, ``İ`` -> ``i̇``) are not applied, and final sigma folds with ``σ``.
+    upper = char.upper()
+    if len(upper) != 1:
+        upper = char
+    lower = upper.lower()
+    return lower if len(lower) == 1 else upper
+
+
 def card_asset_key(file_name: str) -> str:
-    """Comparison key for names that a case-insensitive filesystem treats as equal."""
-    return unicodedata.normalize("NFC", str(file_name)).casefold()
+    """Comparison key for names that a case-insensitive filesystem treats as equal.
+
+    NTFS and APFS compare names by per-character simple case mapping, so
+    ``Straße`` and ``STRASSE`` are different files there while ``ς``, ``σ``
+    and ``Σ`` are the same; ``casefold()`` and ``lower()`` each get one of
+    these wrong.
+    """
+    return "".join(_simple_case_key(c) for c in unicodedata.normalize("NFC", str(file_name)))
 
 
 def match_card_asset_files(

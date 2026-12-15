@@ -57,6 +57,7 @@ import zlib
 from datetime import datetime
 from pathlib import Path
 from utils.card_face_files import (
+    card_asset_key,
     card_face_path,
     card_meta_path,
     is_card_rename_leftover,
@@ -806,41 +807,53 @@ async def export_catgirl_card(name: str):
             model_added, model_type = await to_thread_through_cancellation(_write_card_archive)
 
             # 3. Read card-face metadata sidecar (author / creation time)
-            # Under the character lock, like the other card writers: a concurrent
-            # case-normalizing rename briefly moves the sidecar away, and a
-            # read-then-write-back here must not see it missing.
-            async with character_config_mutation_lock:
-                # Re-read: the character may have been renamed or deleted while
-                # the archive was being written outside the lock.
-                _current_catgirls = (await _config_manager.aload_characters()).get('猫娘') or {}
-                _roster_names = list(_current_catgirls.keys())
-                _sidecar_meta_path = await asyncio.to_thread(
-                    card_meta_path, _config_manager, name, _roster_names,
-                )
-                _sidecar_existed = await asyncio.to_thread(_sidecar_meta_path.exists)
-                _sidecar_meta = await asyncio.to_thread(_read_card_meta, _sidecar_meta_path)
-                now_iso = datetime.now().isoformat(timespec='seconds')
-                # Prefer existing creation time; if absent, use current time and persist it in the sidecar,
-                # preventing repeated refreshes on subsequent exports.
-                _author = str(_sidecar_meta.get('author') or '').strip()[:64]
-                _existing_created_at = str(_sidecar_meta.get('created_at') or '').strip()
-                _created_at = _existing_created_at or now_iso
-                if not _existing_created_at and name in _current_catgirls:
-                    try:
-                        _config_manager.ensure_card_faces_directory()
-                        # Written back to the file that was read (possibly differing
-                        # only in case); export does not rename card files.
-                        _new_meta = dict(_sidecar_meta)
-                        _new_meta['created_at'] = _created_at
-                        if not _new_meta.get('updated_at'):
-                            _new_meta['updated_at'] = now_iso
-                        # Infer origin only when the sidecar was absent and origin is default (None/empty/'self'),
-                        # preserving existing self defaults or user choices.
-                        if not _sidecar_existed and _new_meta.get('origin') in (None, '', 'self'):
-                            _new_meta['origin'] = _detect_card_origin_from_character(catgirl_data or {})
-                        await to_thread_through_cancellation(_write_card_meta, _sidecar_meta_path, _new_meta)
-                    except Exception as _meta_persist_err:
-                        logger.warning(f"[导出角色卡] 回写创建时间到 sidecar 失败: {_meta_persist_err}")
+            def _read_sidecar(roster_names):
+                meta_path = card_meta_path(_config_manager, name, roster_names)
+                return meta_path, meta_path.exists(), _read_card_meta(meta_path)
+
+            # Read without the character lock first: most exports only read, and
+            # the lock can be held for a long time by imports or Workshop syncs.
+            # The roster is re-read: characters may have changed while the
+            # archive was being written.
+            _roster_names = list(((await _config_manager.aload_characters()).get('猫娘') or {}).keys())
+            _sidecar_meta_path, _sidecar_existed, _sidecar_meta = await asyncio.to_thread(
+                _read_sidecar, _roster_names,
+            )
+            now_iso = datetime.now().isoformat(timespec='seconds')
+            # Prefer existing creation time; if absent, use current time and persist it in the sidecar,
+            # preventing repeated refreshes on subsequent exports.
+            if not str(_sidecar_meta.get('created_at') or '').strip():
+                # Write-back path: take the lock like the other card writers, so a
+                # concurrent case-normalizing rename cannot move the sidecar away
+                # between the read and the write, then read again under it.
+                async with character_config_mutation_lock:
+                    now_iso = datetime.now().isoformat(timespec='seconds')
+                    # Re-read: the character or its sidecar may have changed
+                    # while waiting for the lock.
+                    _current_catgirls = (await _config_manager.aload_characters()).get('猫娘') or {}
+                    _roster_names = list(_current_catgirls.keys())
+                    _sidecar_meta_path, _sidecar_existed, _sidecar_meta = await asyncio.to_thread(
+                        _read_sidecar, _roster_names,
+                    )
+                    _existing_created_at = str(_sidecar_meta.get('created_at') or '').strip()
+                    if not _existing_created_at and name in _current_catgirls:
+                        try:
+                            _config_manager.ensure_card_faces_directory()
+                            # Written back to the file that was read (possibly differing
+                            # only in case); export does not rename card files.
+                            _new_meta = dict(_sidecar_meta)
+                            _new_meta['created_at'] = now_iso
+                            if not _new_meta.get('updated_at'):
+                                _new_meta['updated_at'] = now_iso
+                            # Infer origin only when the sidecar was absent and origin is default (None/empty/'self'),
+                            # preserving existing self defaults or user choices.
+                            if not _sidecar_existed and _new_meta.get('origin') in (None, '', 'self'):
+                                _new_meta['origin'] = _detect_card_origin_from_character(catgirl_data or {})
+                            await to_thread_through_cancellation(_write_card_meta, _sidecar_meta_path, _new_meta)
+                        except Exception as _meta_persist_err:
+                            logger.warning(f"[导出角色卡] 回写创建时间到 sidecar 失败: {_meta_persist_err}")
+            _author = str(_sidecar_meta.get('author') or '').strip()[:64]
+            _created_at = str(_sidecar_meta.get('created_at') or '').strip() or now_iso
 
             # 4. Add metadata file
             metadata = {
@@ -1556,14 +1569,14 @@ def _detect_card_origin_from_character(catgirl_data: dict) -> str:
 
 def _list_card_asset_files(faces_dir, suffix: str) -> list[str]:
     """Names of the regular files in ``faces_dir`` ending in ``suffix`` (case-insensitive)."""
-    suffix_key = suffix.casefold()
+    suffix_key = card_asset_key(suffix)
     with os.scandir(faces_dir) as entries:
         # Dot-prefixed entries are kept: legacy character names may start with
         # a dot (``.Carol.png``), and Path.glob('*.png') listed them as well.
         return [
             entry.name
             for entry in entries
-            if entry.name.casefold().endswith(suffix_key)
+            if card_asset_key(entry.name).endswith(suffix_key)
             and entry.is_file()
         ]
 

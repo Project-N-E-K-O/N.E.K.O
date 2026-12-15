@@ -80,6 +80,19 @@ def test_unicode_normalization_variant_is_matched():
 
 
 @pytest.mark.unit
+def test_full_case_folding_is_not_treated_as_the_same_name():
+    # NTFS / APFS map case per character: "ß" and "SS" are different files.
+    assert match_card_asset_files(["STRASSE.png"], ["Straße"], ".png") == {}
+    assert match_card_asset_files(["ﬁle.png"], ["FILE"], ".png") == {}
+    # Simple per-character case differences are still matched.
+    assert match_card_asset_files(["ÄRGER.png"], ["Ärger"], ".png") == {"Ärger": "ÄRGER.png"}
+    # Final sigma has no case of its own; NTFS / APFS treat it as "σ" / "Σ".
+    assert match_card_asset_files(["ΟΔΥΣΣΕΥΣ.png"], ["Οδυσσευς"], ".png") == {
+        "Οδυσσευς": "ΟΔΥΣΣΕΥΣ.png"
+    }
+
+
+@pytest.mark.unit
 def test_resolve_and_normalize_on_disk(tmp_path):
     (tmp_path / "YUI.png").write_bytes(b"face")
     canonical = tmp_path / "Yui.png"
@@ -240,9 +253,9 @@ def case_insensitive_faces_dir(stage, monkeypatch):
             return path
         except OSError:
             pass
-        wanted = os.path.basename(raw).casefold()
+        wanted = os.path.basename(raw).lower()
         for entry in os.listdir(faces):
-            if entry.casefold() == wanted:
+            if entry.lower() == wanted:
                 return os.path.join(os.path.dirname(raw), entry)
         return path
 
@@ -818,8 +831,10 @@ def test_cancelled_workshop_sync_keeps_the_lock_until_card_workers_finish(stage,
 
 
 @pytest.mark.unit
-@pytest.mark.parametrize("still_registered", [True, False], ids=["kept", "deleted-meanwhile"])
-def test_export_writes_sidecar_back_under_the_character_lock(stage, still_registered):
+@pytest.mark.parametrize(
+    "meanwhile", ["kept", "deleted-meanwhile", "dated-meanwhile"],
+)
+def test_export_writes_sidecar_back_under_the_character_lock(stage, meanwhile):
     from utils.character_memory import character_config_mutation_lock
 
     cm, cards, faces = stage.cm, stage.cards, stage.faces
@@ -833,18 +848,46 @@ def test_export_writes_sidecar_back_under_the_character_lock(stage, still_regist
                 await asyncio.sleep(0.01)
             assert not task.done()
             assert "created_at" not in json.loads((faces / "YUI.json").read_text(encoding="utf-8"))
-            if not still_registered:
+            if meanwhile == "deleted-meanwhile":
                 characters = cm.load_characters()
                 characters["猫娘"].pop("Yui")
                 characters["当前猫娘"] = "Mio"
                 cm.save_characters(characters, bypass_write_fence=True)
+            elif meanwhile == "dated-meanwhile":
+                dated = {"author": "a", "origin": "self", "created_at": "2026-01-01T00:00:00"}
+                (faces / "YUI.json").write_text(json.dumps(dated), encoding="utf-8")
         return await task
 
     response = asyncio.run(scenario())
     assert response.status_code == 200
     assert _files(faces) == ["YUI.json"]  # export never renames card files
     written = json.loads((faces / "YUI.json").read_text(encoding="utf-8"))
-    assert ("created_at" in written) is still_registered
+    if meanwhile == "dated-meanwhile":
+        assert written["created_at"] == "2026-01-01T00:00:00"
+        assert "updated_at" not in written
+    else:
+        assert ("created_at" in written) is (meanwhile == "kept")
+
+
+@pytest.mark.unit
+def test_export_with_complete_sidecar_does_not_wait_for_the_character_lock(stage):
+    from utils.character_memory import character_config_mutation_lock
+
+    cm, cards, faces = stage.cm, stage.cards, stage.faces
+    _only_characters(cm, "Yui")
+    sidecar = {"author": "a", "origin": "self", "created_at": "2026-01-01T00:00:00"}
+    (faces / "YUI.json").write_text(json.dumps(sidecar), encoding="utf-8")
+
+    async def scenario():
+        # A long import or Workshop sync holding the lock must not block a
+        # read-only export.
+        async with character_config_mutation_lock:
+            return await asyncio.wait_for(cards.export_catgirl_card("Yui"), timeout=30)
+
+    response = asyncio.run(scenario())
+    assert response.status_code == 200
+    assert _files(faces) == ["YUI.json"]
+    assert json.loads((faces / "YUI.json").read_text(encoding="utf-8")) == sidecar
 
 
 @pytest.mark.unit
