@@ -330,7 +330,6 @@ def _valid_tool_name(name: object) -> bool:
 
 _REGISTRATION_ID_MAX_LENGTH = 64
 _MAX_MANIFEST_BYTES = 1024 * 1024
-_STRUCTURAL_PERMISSION_ERRORS = frozenset({"table_type", "unknown_section", "unknown_permission"})
 
 
 def _lookup_plugin_config_path(plugin_id: str) -> Optional[Path]:
@@ -400,10 +399,7 @@ def _resolve_tool_permission_summary(
     if (
         declarations.status != "declared"
         or declarations.invalid
-        or any(
-            issue.severity == "error" and issue.code in _STRUCTURAL_PERMISSION_ERRORS
-            for issue in issues
-        )
+        or any(issue.severity == "error" for issue in issues)
     ):
         return None, None
 

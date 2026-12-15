@@ -179,6 +179,21 @@ def test_parse_register_request_permissions_normalization_and_validation(caplog)
         ),
         (
             '[plugin]\nid = "demo"\n'
+            '[permissions.require."system.network:connect"]\nreason = "net"\n'
+            '[permissions.ask."system.network:connect"]\n',
+            [],
+            None,
+            None,
+        ),
+        (
+            '[plugin]\nid = "demo"\n'
+            '[permissions.require."system.fs:read"]\nreason = "read"\nextra = "ignored"\n',
+            None,
+            ["system.fs:read"],
+            "medium",
+        ),
+        (
+            '[plugin]\nid = "demo"\n'
             '[permissions.require."system.network:connect"]\nreason = "net"\n',
             ["system.fs:write"],
             ["system.network:connect"],
