@@ -1655,6 +1655,12 @@ async def shutdown_event_handler():
     if _recent_sync_wake_task is not None:
         _recent_sync_wake_task.cancel()
         await asyncio.gather(_recent_sync_wake_task, return_exceptions=True)
+    if _pending_reload_reconcile_tasks:
+        pending_reconciles = list(_pending_reload_reconcile_tasks)
+        _pending_reload_reconcile_tasks.clear()
+        for t in pending_reconciles:
+            t.cancel()
+        await asyncio.gather(*pending_reconciles, return_exceptions=True)
     # P2 vector worker: kick off stop() as a task before we touch the
     # reload lock so its bounded 2s wait overlaps with manager cleanup
     # below instead of serializing in front of it.

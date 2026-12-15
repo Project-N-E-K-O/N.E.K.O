@@ -133,6 +133,10 @@ class SummaryConfigError(ValueError):
     """Raised when the configured memory model tier is missing required fields."""
 
 
+class SummaryConfigReadError(RuntimeError):
+    """Raised when strict reading of ``core_config.json`` fails transiently."""
+
+
 # Per-call capture channels so callers like review.py can observe structured
 # failure metadata and the exact config signature used by the summary LLM
 # without altering compress_history's 3-arg contract.
@@ -549,6 +553,8 @@ def classify_summary_exception(exc: BaseException) -> str:
         if "api_key" in msg or "api key" in msg:
             return REASON_AUTH_OR_QUOTA
         return REASON_MODEL_OR_ENDPOINT
+    if isinstance(exc, SummaryConfigReadError):
+        return REASON_RATE_LIMIT_OR_NETWORK
     if isinstance(exc, KeyError) and exc.args:
         missing_key = str(exc.args[0])
         if missing_key == "api_key":
@@ -791,6 +797,29 @@ def _has_explicit_param(fn: Any, param_name: str) -> bool:
     )
 
 
+def get_strict_memory_api_config(config_manager: Any) -> Any:
+    """Resolve the ``memory`` tier using strict core-config reads when supported.
+
+    Prevents transient I/O or JSON parse failures on ``core_config.json`` from
+    silently falling back to empty default keys and firing a false
+    ``MEMORY_SUMMARY_CONFIG_ERROR`` alert. Missing files still resolve to the
+    default config per ``get_core_config(strict=True)``.
+    """
+    get_core = getattr(config_manager, "get_core_config", None)
+    get_model = getattr(config_manager, "get_model_api_config", None)
+    if _has_explicit_param(get_core, "strict") and _has_explicit_param(get_model, "_core_config"):
+        try:
+            strict_core_cfg = get_core(strict=True)
+        except Exception as exc:
+            raise SummaryConfigReadError(
+                f"Failed to read core_config.json strictly: {exc}"
+            ) from exc
+        if not isinstance(strict_core_cfg, dict):
+            raise SummaryConfigReadError("Strict core_config read returned non-dict payload")
+        return get_model("memory", _core_config=strict_core_cfg)
+    return config_manager.get_model_api_config("memory")
+
+
 def get_memory_config_signature(config_manager: Any) -> str:
     """Synchronously resolve the current memory-tier config signature using strict reads."""
     if config_manager is None:
@@ -1027,10 +1056,13 @@ def _reconcile_config_locked(
             or _state.affected_characters
             or _state.dead_letter_characters
         )
-        _set_config_signature_locked(sig)
-        if clear_if_unknown and has_active_failure:
+        if has_active_failure:
+            if not clear_if_unknown:
+                return False, None
             clear_cb = _clear_failure_state_locked()
+            _set_config_signature_locked(sig)
             return True, clear_cb
+        _set_config_signature_locked(sig)
     return False, None
 
 
@@ -1442,6 +1474,8 @@ def record_summary_failure(
                 req_sig and (req_sig != cur_sig or (_state.config_signature and req_sig != _state.config_signature))
             )
             if not stale_request:
+                if not _state.config_signature and req_sig:
+                    _set_config_signature_locked(req_sig)
                 emit_payload = _record_summary_failure_body_locked(
                     lanlan_name,
                     normalized,
@@ -1457,8 +1491,10 @@ def record_summary_failure(
             effective_req_sig = req_sig or (cur_sig if observation_stale else "")
             stale_request = bool(
                 _state.config_signature
-                and effective_req_sig
-                and effective_req_sig != _state.config_signature
+                and (
+                    (effective_req_sig and effective_req_sig != _state.config_signature)
+                    or (observation_stale and not effective_req_sig)
+                )
             )
             if not stale_request:
                 if not _state.config_signature and req_sig:
@@ -1472,6 +1508,8 @@ def record_summary_failure(
                 )
         else:
             reconciled_changed, clear_cb = _reconcile_config_locked(req_sig)
+            if not _state.config_signature and req_sig:
+                _set_config_signature_locked(req_sig)
             emit_payload = _record_summary_failure_body_locked(
                 lanlan_name,
                 normalized,
@@ -1611,8 +1649,10 @@ def record_summary_success(
             effective_req_sig = req_sig or (cur_sig if observation_stale else "")
             stale_success = bool(
                 _state.config_signature
-                and effective_req_sig
-                and effective_req_sig != _state.config_signature
+                and (
+                    (effective_req_sig and effective_req_sig != _state.config_signature)
+                    or (observation_stale and not effective_req_sig)
+                )
             )
             if stale_success:
                 clear_cb = None

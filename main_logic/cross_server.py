@@ -1236,6 +1236,7 @@ async def run_sync_connector(
     tool_names_provider=None,
     agent_enabled_provider=None,
     conversation_id_provider=None,
+    summary_alert_callback=None,
 ):
     """Async-native sync connector, running on the caller's main event loop.
 
@@ -1621,10 +1622,11 @@ async def run_sync_connector(
                 payload["details"] = details_dict
             payload_str = json.dumps(payload, ensure_ascii=False)
 
+            alert_cb = summary_alert_callback or status_callback
             delivered = False
-            if status_callback:
+            if alert_cb:
                 try:
-                    cb_result = status_callback(payload_str)
+                    cb_result = alert_cb(payload_str)
                     if inspect.isawaitable(cb_result):
                         if isinstance(cb_result, asyncio.Future):
                             send_future: asyncio.Future[Any] = cb_result

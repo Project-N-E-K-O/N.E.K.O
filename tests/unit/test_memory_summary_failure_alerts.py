@@ -5198,10 +5198,12 @@ async def test_read_cache_invalidation_under_enabled_cache_for_notify_reload_and
     tmp_path, monkeypatch, clean_user_data_dir,
 ):
     from app import memory_server
+    from tests.fake_clock import patch_module_clock
     from utils.config_manager import get_config_manager, read_cache
     from utils.subscriptions.store import SubscriptionStore
 
     monkeypatch.setenv("NEKO_CONFIG_READ_CACHE", "1")
+    patch_module_clock(monkeypatch, read_cache, monotonic=lambda: 1000.0)
     read_cache.invalidate()
     cm = get_config_manager("N.E.K.O")
     cm.config_dir.mkdir(parents=True, exist_ok=True)
@@ -5519,3 +5521,320 @@ async def test_http_400_narrow_overrides_chatgpt_response_error_and_config_prech
     assert alerts.classify_summary_config_error(
         {"model": "gpt-4o-mini", "provider_type": "openai", "base_url": "https://api.openai.com/v1", "api_key": ""}
     ) == "missing memory model api_key"
+
+
+# ---------------------------------------------------------------------------
+# 16. Independent review R7 regressions (IC #7721536916):
+#     Item 1 passive reads must not claim unknown-origin active fault before
+#            explicit notify_memory_config_changed(clear_if_unknown=True);
+#     Item 2 _get_llm() strict core_config read prevents false CONFIG_ERROR;
+#     Item 3 split-process multi-role summary alert broadcast symmetry;
+#     Item 4 stale unknown-origin failure/success ignored against known config;
+#     Item 5-1 shutdown_event_handler drains _pending_reload_reconcile_tasks
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+async def test_passive_reads_do_not_claim_unknown_origin_fault_before_explicit_config_notify():
+    from app import memory_server
+
+    cfg_b = {"model": "m-new", "base_url": "https://api.example/v1", "api_key": "sk-new-B"}
+    sig_b = alerts.compute_memory_config_signature(cfg_b)
+    fake_cfg = MagicMock()
+    fake_cfg.aget_model_api_config = AsyncMock(return_value=dict(cfg_b))
+
+    alerts._reset_for_tests()
+    cleared_calls: list[int] = []
+    alerts.register_notice_sink(lambda _msg: None, on_clear=lambda: cleared_calls.append(1))
+
+    # Unknown-origin active failure recorded while tracked config_signature == "".
+    first = alerts.record_summary_failure(
+        "Lan", alerts.REASON_AUTH_OR_QUOTA, config_signature="", current_config_signature="",
+    )
+    assert first is not None
+    assert alerts.get_known_config_signature() == ""
+
+    # Passive reads (GET /summary_health and split-process snapshot) seeing sig_b MUST NOT claim it!
+    health_before = alerts.get_summary_health(config_signature=sig_b)
+    assert health_before["healthy"] is False
+    assert alerts.get_known_config_signature() == ""
+    alerts.register_notice_sink(None, on_clear=lambda: cleared_calls.append(1))
+    _split_alerts, _inst, ep_before = alerts.get_split_process_alert_snapshot(config_signature=sig_b)
+    assert ep_before == 0
+    assert alerts.get_known_config_signature() == ""
+    assert cleared_calls == []
+
+    # Re-attach sink to observe explicit clear_if_unknown=True notification firing on_clear.
+    alerts.register_notice_sink(lambda _msg: None, on_clear=lambda: cleared_calls.append(1))
+    with patch.object(memory_server.runtime, "_config_manager", fake_cfg), patch.object(
+        memory_server.review, "reset_compress_backup_backoff_for_config_change", AsyncMock(),
+    ):
+        resp = await memory_server.routes.notify_memory_config_changed()
+
+    assert resp["ok"] is True
+    assert resp["changed"] is True
+    assert resp["clear_epoch"] == 1
+    assert cleared_calls == [1]
+    assert alerts.get_known_config_signature() == sig_b
+    assert alerts.get_summary_health(config_signature=sig_b)["healthy"] is True
+
+    # Healthy startup still initializes "" -> sig_b without bumping clear_epoch.
+    alerts._reset_for_tests()
+    h_init = alerts.get_summary_health(config_signature=sig_b)
+    assert h_init["healthy"] is True
+    assert alerts.get_known_config_signature() == sig_b
+    assert alerts.get_clear_epoch() == 0
+
+    # A new failure with explicit req_sig == cur_sig == sig_b still claims sig_b cleanly.
+    alerts._reset_for_tests()
+    alerts.record_summary_failure(
+        "Lan", alerts.REASON_AUTH_OR_QUOTA, config_signature="", current_config_signature="",
+    )
+    assert alerts.get_known_config_signature() == ""
+    alerts.record_summary_failure(
+        "Lan", alerts.REASON_AUTH_OR_QUOTA, config_signature=sig_b, current_config_signature=sig_b,
+    )
+    assert alerts.get_known_config_signature() == sig_b
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+async def test_get_llm_uses_strict_core_config_read_so_transient_io_errors_retry_without_false_config_alert(
+    tmp_path, monkeypatch, clean_user_data_dir,
+):
+    from utils.config_manager import get_config_manager
+
+    monkeypatch.setattr("memory.recent.asyncio.sleep", AsyncMock())
+
+    # Part A: transient PermissionError / JSONDecodeError from get_core_config(strict=True)
+    # raises SummaryConfigReadError, retries 3x as rate_limit_or_network, and NEVER pollutes sig_box!
+    for raw_exc in (
+        PermissionError("Access denied by antivirus"),
+        json.JSONDecodeError("Expecting value", "{bad", 0),
+    ):
+        read_calls = {"n": 0}
+
+        class _FlakyStrictCM:
+            def get_core_config(self, *, strict: bool = False):
+                read_calls["n"] += 1
+                if strict:
+                    raise raw_exc
+                return {"coreApi": "qwen", "assistApi": "qwen", "assistApiKeyQwen": ""}
+
+            def get_model_api_config(self, model_type: str, *, _core_config=None):
+                return {"model": "qwen-max", "base_url": "https://dashscope.example/v1", "api_key": ""}
+
+        mgr, _ = _make_recent_manager(tmp_path)
+        mgr._config_manager = _FlakyStrictCM()
+
+        with pytest.raises(alerts.SummaryConfigReadError) as exc_info:
+            mgr._get_llm()
+        assert alerts.classify_summary_exception(exc_info.value) == alerts.REASON_RATE_LIMIT_OR_NETWORK
+
+        read_calls["n"] = 0
+        failure_out: dict = {}
+        with alerts.capture_summary_config_signature() as sig_box:
+            res = await mgr.compress_history([HumanMessage(content="hi")], "Lan", False, failure_out=failure_out)
+        assert res is None
+        assert read_calls["n"] == 3
+        assert sig_box[0] == ""
+        assert failure_out["reason"] == alerts.REASON_RATE_LIMIT_OR_NETWORK
+
+    # Part B: missing core_config.json (brand-new unconfigured user) still resolves default config
+    # via get_core_config(strict=True) and reports SummaryConfigError("missing memory model api_key")!
+    cm = get_config_manager("N.E.K.O")
+    cm.config_dir.mkdir(parents=True, exist_ok=True)
+    core_path = cm.config_dir / "core_config.json"
+    saved = core_path.read_bytes() if core_path.exists() else None
+    try:
+        core_path.unlink(missing_ok=True)
+        mgr_missing, _ = _make_recent_manager(tmp_path)
+        mgr_missing._config_manager = cm
+        with pytest.raises(alerts.SummaryConfigError) as cfg_exc:
+            mgr_missing._get_llm()
+        assert alerts.classify_summary_exception(cfg_exc.value) == alerts.REASON_AUTH_OR_QUOTA
+    finally:
+        if saved is not None:
+            core_path.write_bytes(saved)
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+async def test_split_process_multi_role_alert_broadcasts_to_online_role_without_prominent_fallback(
+    monkeypatch,
+):
+    from starlette.websockets import WebSocketState
+    from app.main_server import character_runtime
+    from main_logic import cross_server
+    from main_logic.core import notices
+
+    _, cur0 = notices.peek_prominent_notices()
+    if cur0:
+        notices.drain_prominent_notices(cur0)
+
+    cross_server.reset_split_process_summary_alert_state()
+
+    ws_b = SimpleNamespace(
+        client_state=WebSocketState.CONNECTED,
+        send_text=AsyncMock(return_value=None),
+    )
+    ws_a_closed = SimpleNamespace(
+        client_state=WebSocketState.DISCONNECTED,
+        send_text=AsyncMock(return_value=None),
+    )
+    fake_roles = {
+        "CharA": SimpleNamespace(session_manager=SimpleNamespace(websocket=ws_a_closed)),
+        "CharB": SimpleNamespace(session_manager=SimpleNamespace(websocket=ws_b)),
+    }
+    monkeypatch.setattr(character_runtime, "role_state", fake_roles)
+
+    responses = [
+        (
+            True,
+            "",
+            {
+                "status": "settled",
+                "summary_alert_instance_id": "inst-multi",
+                "summary_alert_clear_epoch": 0,
+                "summary_alerts": [
+                    {
+                        "instance_id": "inst-multi",
+                        "seq": 1,
+                        "code": alerts.ALERT_CONFIG_ERROR,
+                        "details": {"reason": "auth_or_quota"},
+                    }
+                ],
+            },
+        ),
+        (
+            True,
+            "",
+            {
+                "status": "settled",
+                "summary_alert_instance_id": "inst-multi",
+                "summary_alert_clear_epoch": 0,
+                "summary_alerts": [
+                    {
+                        "instance_id": "inst-multi",
+                        "seq": 2,
+                        "code": alerts.ALERT_CONFIG_ERROR,
+                        "details": {"reason": "auth_or_quota", "consecutive_failures": 2},
+                    }
+                ],
+            },
+        ),
+    ]
+    monkeypatch.setattr(cross_server, "_post_memory_server", AsyncMock(side_effect=lambda *a, **kw: responses.pop(0)))
+    monkeypatch.setattr(cross_server, "_publish_turn_check_with_fallback", AsyncMock(return_value=True))
+
+    async def _settle_char_a():
+        q: asyncio.Queue = asyncio.Queue()
+        t = asyncio.create_task(
+            cross_server.run_sync_connector(
+                q,
+                "CharA",
+                config={"bullet": False},
+                status_callback=lambda _raw: False,
+                summary_alert_callback=character_runtime._broadcast_summary_alert_status,
+            )
+        )
+        try:
+            q.put_nowait({"type": "system", "data": "renew session"})
+            done = asyncio.get_running_loop().create_future()
+            q.put_nowait({"type": "system", "data": "memory flush", "_memory_flush_done": done})
+            await asyncio.wait_for(done, timeout=2.0)
+        finally:
+            t.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await t
+
+    # 1. CharA is disconnected, but CharB is connected -> live toast reaches CharB, NO prominent fallback!
+    await _settle_char_a()
+    assert ws_b.send_text.await_count == 1
+    sent_obj = json.loads(ws_b.send_text.await_args.args[0])
+    assert sent_obj["type"] == "status"
+    assert json.loads(sent_obj["message"])["code"] == alerts.ALERT_CONFIG_ERROR
+    pending_1, _ = notices.peek_prominent_notices()
+    assert not any(n.get("code") == f"errors.{alerts.ALERT_CONFIG_ERROR}" for n in pending_1)
+
+    # 2. All roles disconnected -> gracefully falls back to prominent_notice queue!
+    ws_b.client_state = WebSocketState.DISCONNECTED
+    await _settle_char_a()
+    pending_2, cur2 = notices.peek_prominent_notices()
+    assert any(n.get("code") == f"errors.{alerts.ALERT_CONFIG_ERROR}" for n in pending_2)
+    if cur2:
+        notices.drain_prominent_notices(cur2)
+
+
+@pytest.mark.unit
+def test_stale_unknown_origin_failure_and_success_ignored_when_active_config_is_known():
+    alerts._reset_for_tests()
+    alerts.reconcile_config_signature("sig-B")
+    _sig, active_gen = alerts.get_known_config_state()
+    assert active_gen >= 1
+
+    # Record one real failure under sig-B.
+    alerts.record_summary_failure(
+        "Lan", alerts.REASON_INVALID_OUTPUT, config_signature="sig-B", current_config_signature="sig-B",
+    )
+    assert alerts.get_summary_health()["consecutive_failures"] == 1
+
+    # Stale observation with empty req_sig & empty cur_sig MUST NOT mutate or clear sig-B!
+    stale_fail = alerts.record_summary_failure(
+        "Lan",
+        alerts.REASON_AUTH_OR_QUOTA,
+        config_signature="",
+        current_config_signature="",
+        observed_config_generation=active_gen - 1,
+    )
+    assert stale_fail is None
+    assert alerts.get_summary_health()["consecutive_failures"] == 1
+    assert alerts.get_summary_health()["reason"] == alerts.REASON_INVALID_OUTPUT
+
+    stale_ok = alerts.record_summary_success(
+        config_signature="",
+        current_config_signature="",
+        observed_config_generation=active_gen - 1,
+    )
+    assert stale_ok is False
+    assert alerts.get_summary_health()["consecutive_failures"] == 1
+    assert alerts.get_summary_health()["healthy"] is False
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+async def test_memory_server_shutdown_drains_and_cancels_pending_reload_reconcile_tasks(monkeypatch):
+    from app import memory_server
+
+    never_done = asyncio.Event()
+
+    async def _hung_reconcile():
+        await never_done.wait()
+
+    hung_task = asyncio.create_task(_hung_reconcile())
+    memory_server.runtime._pending_reload_reconcile_tasks.add(hung_task)
+    hung_task.add_done_callback(memory_server.runtime._pending_reload_reconcile_tasks.discard)
+
+    monkeypatch.setattr(memory_server.runtime, "_recent_sync_wake_task", None)
+    monkeypatch.setattr(memory_server.runtime, "embedding_warmup_worker", None)
+    monkeypatch.setattr(memory_server.runtime, "time_manager", None)
+    monkeypatch.setattr(memory_server.runtime, "_deferred_time_managers", [])
+    monkeypatch.setattr(memory_server.long_term_sync, "close", AsyncMock(return_value=None))
+    monkeypatch.setattr(
+        "app.memory_server.knowledge_routes.stop_knowledge_runtime",
+        AsyncMock(return_value=None),
+    )
+    monkeypatch.setattr(
+        "utils.token_tracker.TokenTracker.get_instance",
+        lambda: SimpleNamespace(submit_save=lambda **_kw: None),
+    )
+
+    try:
+        await memory_server.runtime.shutdown_event_handler()
+        assert hung_task.cancelled()
+        assert len(memory_server.runtime._pending_reload_reconcile_tasks) == 0
+    finally:
+        if not hung_task.done():
+            hung_task.cancel()
+        memory_server.runtime._pending_reload_reconcile_tasks.discard(hung_task)

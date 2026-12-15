@@ -94,6 +94,7 @@ from utils.memory_summary_alerts import (
     clear_captured_summary_failure,
     compute_memory_config_signature_for_manager,
     extract_http_status,
+    get_strict_memory_api_config,
     record_captured_summary_config_signature,
     record_captured_summary_failure,
     record_hard_cap_trimmed,
@@ -2132,7 +2133,7 @@ class CompressedRecentHistoryManager:
         max_retries=0 disables the OpenAI SDK's default 2 automatic retries,
         avoiding a 3× blow-up stacked on the business-level retry.
         """
-        api_config = self._config_manager.get_model_api_config('memory')
+        api_config = get_strict_memory_api_config(self._config_manager)
         record_captured_summary_config_signature(
             compute_memory_config_signature_for_manager(api_config, self._config_manager)
         )

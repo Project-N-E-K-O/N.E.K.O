@@ -1194,6 +1194,63 @@ class RoleState:
 role_state: dict[str, RoleState] = {}
 
 
+def _broadcast_summary_alert_status(msg) -> "bool | asyncio.Task[bool]":
+    """Broadcast a split-process model-level summary alert to all connected role WebSockets."""
+    targets = []
+    seen_ws: set[int] = set()
+    for rs in list(role_state.values()):
+        mgr = rs.session_manager
+        if not mgr:
+            continue
+        ws = getattr(mgr, "websocket", None)
+        if (
+            ws
+            and id(ws) not in seen_ws
+            and hasattr(ws, "client_state")
+            and ws.client_state == ws.client_state.CONNECTED
+        ):
+            seen_ws.add(id(ws))
+            targets.append(ws)
+    if not targets:
+        return False
+
+    import json as _json
+
+    data = _json.dumps({"type": "status", "message": msg})
+
+    async def _deliver_all() -> bool:
+        delivered_any = False
+        for ws in targets:
+            try:
+                await ws.send_text(data)
+                delivered_any = True
+            except Exception as exc:
+                logger.debug(
+                    "summary alert 广播 ws.send_text 失败（已忽略）: %s", exc
+                )
+        return delivered_any
+
+    def _cleanup_broadcast_task(_t):
+        _status_cb_tasks.discard(_t)
+        if _t.cancelled():
+            return
+        exc = _t.exception()
+        if exc is not None:
+            logger.debug("summary alert 广播任务异常（已忽略）: %s", exc)
+
+    try:
+        _t = asyncio.create_task(_deliver_all())
+        _status_cb_tasks.add(_t)
+        _t.add_done_callback(_cleanup_broadcast_task)
+        return _t
+    except RuntimeError:
+        loop = runtime.server_loop
+        if loop is not None and not loop.is_closed():
+            asyncio.run_coroutine_threadsafe(_deliver_all(), loop)
+            return True
+        return False
+
+
 def _iter_sync_connector_tasks():
     """Iterate over all still-alive sync connector tasks (role_state is the source of truth)."""
     for name, rs in role_state.items():
@@ -2864,6 +2921,7 @@ async def _init_character_resources(
                     k,
                     config={"bullet": False},
                     status_callback=_status_cb,
+                    summary_alert_callback=_broadcast_summary_alert_status,
                     user_language_provider=(
                         lambda _name=k: _get_explicit_session_user_language(_name)
                     ),
