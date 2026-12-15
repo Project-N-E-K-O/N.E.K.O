@@ -1,0 +1,209 @@
+"""Shared, bounded platform attachment ingestion; no persona or dialogue state."""
+from __future__ import annotations
+
+import asyncio
+import base64
+import io
+import ipaddress
+import socket
+import time
+from urllib.parse import urljoin, urlsplit
+
+from config import platform_settings as settings
+
+
+class MediaError(ValueError):
+    """Stable, non-sensitive failure code for an individual attachment."""
+
+
+class MediaNotReadError(MediaError):
+    """Downloader rejected headers/status without reading any response body."""
+
+
+async def download_media(url: str, *, max_bytes: int | None = None) -> bytes:
+    """Fetch public HTTP(S) bytes with DNS pinning and no ambient credentials."""
+    import aiohttp
+
+    limit = min(settings.PLATFORM_MEDIA_MAX_BYTES, max_bytes) if max_bytes is not None else settings.PLATFORM_MEDIA_MAX_BYTES
+    if limit <= 0:
+        raise MediaError("media_batch_too_large")
+
+    class PublicResolver(aiohttp.abc.AbstractResolver):
+        async def resolve(self, host, port=0, family=socket.AF_INET):
+            rows = await asyncio.get_running_loop().getaddrinfo(
+                host, port, type=socket.SOCK_STREAM, family=family,
+            )
+            if not rows or any(not _public_address(row[4][0]) for row in rows):
+                raise MediaError("unsafe_media_address")
+            # The connector connects to THESE addresses, never a second DNS lookup.
+            return [{"hostname": host, "host": row[4][0], "port": port,
+                     "family": row[0], "proto": row[2], "flags": socket.AI_NUMERICHOST}
+                    for row in rows]
+
+        async def close(self):
+            pass
+
+    timeout = aiohttp.ClientTimeout(total=settings.PLATFORM_MEDIA_DOWNLOAD_SECONDS)
+    connector = aiohttp.TCPConnector(resolver=PublicResolver(), use_dns_cache=False)
+    # No shared internal client, cookies, bearer tokens, proxy environment or decompression.
+    async with asyncio.timeout(settings.PLATFORM_MEDIA_DOWNLOAD_SECONDS):
+        async with aiohttp.ClientSession(connector=connector, timeout=timeout, trust_env=False,
+                                         cookie_jar=aiohttp.DummyCookieJar(),
+                                         auto_decompress=False) as client:
+            for _ in range(4):
+                _validate_url(url)
+                async with client.get(url, allow_redirects=False) as response:
+                    if response.status in {301, 302, 303, 307, 308}:
+                        url = urljoin(url, response.headers.get("Location", ""))
+                        continue
+                    if response.status != 200:
+                        raise MediaNotReadError("media_http_error")
+                    if response.headers.get("Content-Encoding", "identity").lower() != "identity":
+                        raise MediaNotReadError("media_encoded_response")
+                    if (response.content_length is not None
+                            and response.content_length > limit):
+                        reason = ("media_too_large" if response.content_length > settings.PLATFORM_MEDIA_MAX_BYTES
+                                  else "media_batch_too_large")
+                        raise MediaNotReadError(reason)
+                    data = bytearray()
+                    while True:
+                        # At most one overflow-probe byte, not another full chunk.
+                        chunk = await response.content.read(min(64 * 1024, limit - len(data) + 1))
+                        if not chunk:
+                            break
+                        if len(data) + len(chunk) > limit:
+                            raise MediaError("media_too_large" if limit == settings.PLATFORM_MEDIA_MAX_BYTES
+                                             else "media_batch_too_large")
+                        data.extend(chunk)
+                    if not data:
+                        raise MediaError("media_empty")
+                    return bytes(data)
+    raise MediaError("media_redirect_limit")
+
+
+def _public_address(address: str) -> bool:
+    try:
+        ip = ipaddress.ip_address(address)
+        if isinstance(ip, ipaddress.IPv6Address):
+            # Reject transition/embedded addresses as well as local IPv6.
+            if (ip.ipv4_mapped or ip.sixtofour or ip.teredo or ip.is_site_local
+                    or ip in ipaddress.ip_network("64:ff9b::/96")
+                    or ip in ipaddress.ip_network("64:ff9b:1::/48")):
+                return False
+        return ip.is_global and not ip.is_multicast and not ip.is_unspecified
+    except ValueError:
+        return False
+
+
+def _validate_url(url: str) -> None:
+    try:
+        parsed = urlsplit(url)
+        if (len(url) > settings.PLATFORM_INPUT_MAX_URL_CHARS
+                or parsed.scheme not in {"http", "https"} or not parsed.hostname
+                or parsed.username is not None or parsed.password is not None
+                or parsed.port not in {None, 80, 443}
+                or any(ord(c) < 33 or ord(c) == 127 for c in url)
+                or "%" in parsed.hostname):
+            raise ValueError
+        try:
+            ipaddress.ip_address(parsed.hostname)
+        except ValueError:
+            pass  # Hostnames are validated against actual DNS results by the connector.
+        else:
+            if not _public_address(parsed.hostname):
+                raise ValueError
+    except (ValueError, TypeError):
+        raise MediaError("unsafe_media_url") from None
+
+
+def prepare_image(data: bytes) -> dict:
+    """Decode pixels, bound dimensions and strip metadata before model delivery."""
+    from PIL import Image, ImageOps
+
+    with Image.open(io.BytesIO(data)) as image:
+        if image.format not in {"JPEG", "PNG", "WEBP", "GIF", "BMP"}:
+            raise MediaError("image_format_unsupported")
+        if image.width * image.height > settings.PLATFORM_MEDIA_IMAGE_PIXELS:
+            raise MediaError("image_too_many_pixels")
+        animated = bool(getattr(image, "is_animated", False))
+        image.seek(0)
+        image = ImageOps.exif_transpose(image).convert("RGB")
+        image.thumbnail((settings.PLATFORM_MEDIA_IMAGE_EDGE, settings.PLATFORM_MEDIA_IMAGE_EDGE))
+        for quality in (85, 65, 45):
+            buffer = io.BytesIO()
+            image.save(buffer, format="JPEG", quality=quality)
+            if buffer.tell() <= settings.PLATFORM_MEDIA_IMAGE_BYTES:
+                return {"data": base64.b64encode(buffer.getvalue()).decode("ascii"),
+                        "mime_type": "image/jpeg", "first_frame_only": animated}
+    raise MediaError("image_too_large")
+
+
+def decode_audio(data: bytes) -> bytes:
+    """Decode an in-memory recording to the standalone ASR's mono PCM16 format."""
+    import av
+
+    # Never open a filename or let a playlist/container initiate nested I/O.
+    allowed = {"wav", "mp3", "ogg", "flac", "aac", "amr", "mov", "mp4", "m4a", "3gp", "3g2", "mj2", "matroska", "webm"}
+    limit = settings.PLATFORM_MEDIA_AUDIO_SECONDS * 16000 * 2
+    deadline = time.monotonic() + settings.PLATFORM_MEDIA_DOWNLOAD_SECONDS
+    result = bytearray()
+    if data.startswith((b"#!SILK", b"\x02#!SILK")):
+        raise MediaError("audio_silk_unsupported")
+    # Block nested file/protocol opens even if a demuxer probes a playlist.
+    def reject_external_io(*args, **kwargs):
+        raise MediaError("audio_external_io_forbidden")
+
+    with av.open(io.BytesIO(data), io_open=reject_external_io,
+                 options={"protocol_whitelist": "", "max_alloc": "16777216"}) as container:
+        if not set(container.format.name.split(",")).intersection(allowed):
+            raise MediaError("audio_format_unsupported")
+        if not container.streams.audio:
+            raise MediaError("audio_stream_missing")
+        if container.duration and container.duration / av.time_base > settings.PLATFORM_MEDIA_AUDIO_SECONDS:
+            raise MediaError("audio_too_long")
+        resampler = av.AudioResampler(format="s16", layout="mono", rate=16000)
+
+        def append(frames):
+            for frame in frames:
+                pcm = frame.to_ndarray().tobytes()
+                if len(result) + len(pcm) > limit:
+                    raise MediaError("audio_too_long")
+                result.extend(pcm)
+
+        for frame in container.decode(audio=0):
+            if time.monotonic() > deadline:
+                raise MediaError("audio_decode_timeout")
+            append(resampler.resample(frame))
+        append(resampler.resample(None))
+    if not result:
+        raise MediaError("audio_empty")
+    return bytes(result)
+
+
+def read_document(name: str, mime: str, data: bytes) -> dict:
+    """Reuse the desktop Office/PDF parser, with a bounded plain-text fallback."""
+    from utils.document_parser import DocumentLimits, DocumentParseError, parse_document
+
+    # Use desktop format detection first: a misleading text/plain MIME must
+    # not bypass supported binary formats or their validation/policy errors.
+    try:
+        return parse_document(name, mime, data, limits=DocumentLimits(
+            max_document_bytes=settings.PLATFORM_MEDIA_MAX_BYTES,
+            max_extracted_chars=settings.PLATFORM_MEDIA_TEXT_CHARS,
+        ))
+    except DocumentParseError as exc:
+        if exc.code != "unsupported_document":
+            raise MediaError(exc.code) from None
+    extension = name.lower().rsplit(".", 1)[-1]
+    plain_text = mime.split(";", 1)[0].strip().lower() == "text/plain"
+    if extension in {"txt", "md", "csv", "json", "log"} or plain_text:
+        try:
+            text = data.decode("utf-8-sig")
+        except UnicodeDecodeError:
+            # Invalid bytes are deterministic, not a transient download failure.
+            raise MediaError("unsupported_document") from None
+        if "\x00" in text:
+            raise MediaError("document_binary_text")
+        return {"content": text[:settings.PLATFORM_MEDIA_TEXT_CHARS],
+                "truncated": len(text) > settings.PLATFORM_MEDIA_TEXT_CHARS}
+    raise MediaError("unsupported_document")
