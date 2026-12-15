@@ -1550,13 +1550,12 @@ def _list_card_asset_files(faces_dir, suffix: str) -> list[str]:
     """Names of the regular files in ``faces_dir`` ending in ``suffix`` (case-insensitive)."""
     suffix_key = suffix.casefold()
     with os.scandir(faces_dir) as entries:
-        # Hidden entries (temporary files of atomic writes and renames) are
-        # skipped, as glob('*.png') did before.
+        # Dot-prefixed entries are kept: legacy character names may start with
+        # a dot (``.Carol.png``), and Path.glob('*.png') listed them as well.
         return [
             entry.name
             for entry in entries
-            if not entry.name.startswith('.')
-            and entry.name.casefold().endswith(suffix_key)
+            if entry.name.casefold().endswith(suffix_key)
             and entry.is_file()
         ]
 
@@ -1578,7 +1577,12 @@ async def list_card_faces():
             # the face by name even when the file on disk differs in case.
             names.extend(name for name in valid_names if name in owners)
             claimed = set(owners.values())
-            orphans.extend(f[:-len('.png')] for f in png_files if f not in claimed)
+            # Unclaimed dot-prefixed files are temporary files of atomic writes
+            # and case-only renames, not orphaned faces.
+            orphans.extend(
+                f[:-len('.png')] for f in png_files
+                if f not in claimed and not f.startswith('.')
+            )
         if orphans:
             logger.info(f"[list_card_faces] 孤儿卡面文件（无对应角色）: {orphans}")
     except Exception:

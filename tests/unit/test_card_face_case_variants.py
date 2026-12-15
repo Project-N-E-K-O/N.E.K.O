@@ -622,6 +622,22 @@ def test_hidden_temporary_files_are_not_listed_as_orphans(stage, caplog):
 
 
 @pytest.mark.unit
+def test_dot_prefixed_legacy_character_keeps_its_face_and_meta(stage, caplog):
+    """Legacy names may start with a dot; their files must still be listed (glob('*.png') listed them)."""
+    cm, cards, faces = stage.cm, stage.cards, stage.faces
+    _only_characters(cm, ".Carol")
+    (faces / ".Carol.png").write_bytes(b"face")
+    (faces / ".Carol.json").write_text(json.dumps({"author": "carol", "origin": "self"}), encoding="utf-8")
+
+    with caplog.at_level(logging.INFO):
+        listed = _body(asyncio.run(cards.list_card_faces()))
+    assert listed["names"] == [".Carol"]
+    assert "孤儿卡面文件" not in caplog.text
+    metas = _body(asyncio.run(cards.list_card_metas()))["metas"]
+    assert metas[".Carol"]["author"] == "carol"
+
+
+@pytest.mark.unit
 @case_sensitive_only
 def test_rename_recovery_moves_the_files_the_rename_resolved(stage):
     """Recovery must not re-resolve the source: once Yui.png moved, the orphan YUI.png is not Yui's."""
