@@ -1,7 +1,7 @@
 import { defineStore } from 'pinia'
 import { ref } from 'vue'
 import type { MarketInstallContext, MarketInstallOwner } from './marketInstallTask'
-import { forgetHandoff, forgetStoredTask, storedHandoff } from '@/utils/marketInstallRecovery'
+import { forgetHandoff, forgetStoredTask, retainedHandoffs, storedHandoff } from '@/utils/marketInstallRecovery'
 
 export interface PausedMarketTask {
   taskId: string
@@ -9,30 +9,50 @@ export interface PausedMarketTask {
   owner: MarketInstallOwner
 }
 
+interface UpgradeTarget {
+  pluginId: string
+  marketId: string
+  latestVersion: string
+  channel: string
+}
+
+export function matchesUpgrade(context: MarketInstallContext, target: UpgradeTarget): boolean {
+  return context.pluginId === target.pluginId
+    && (!context.marketId || context.marketId === target.marketId)
+    && context.toVersion === target.latestVersion
+    && context.channel === target.channel
+}
+
 // The active submission pointer can move to the next plugin. Keep interrupted
 // tasks separately, scoped to this window, without any package URLs or tokens.
 const key = 'neko_market_paused_tasks'
 
-function readTasks(): PausedMarketTask[] {
+function readPausedList(): PausedMarketTask[] {
   try {
     const rows = JSON.parse(sessionStorage.getItem(key) || '[]')
-    if (!Array.isArray(rows)) return []
-    const valid: PausedMarketTask[] = rows.filter(row =>
-      typeof row?.taskId === 'string' && /^[\w-]+$/.test(row.taskId)
-      && ['panel', 'handoff', 'float'].includes(row.owner)
-      && typeof row.context?.pluginId === 'string' && typeof row.context.name === 'string'
-      && (row.context.marketId == null || typeof row.context.marketId === 'string')
-      && ['install', 'upgrade', 'reinstall', 'override_builtin'].includes(row.context.mode)
-      && (row.context.channel == null || ['stable', 'beta'].includes(row.context.channel))
-      && (row.context.fromVersion == null || typeof row.context.fromVersion === 'string')
-      && (row.context.toVersion == null || typeof row.context.toVersion === 'string'))
-    return valid.map(({ taskId, owner, context }) => {
-      const { pluginId, marketId, name, mode, channel, fromVersion, toVersion } = context
-      return { taskId, owner, context: { pluginId, marketId, name, mode, channel, fromVersion, toVersion } }
-    })
+    return Array.isArray(rows) ? rows : []
   } catch {
     return []
   }
+}
+
+function readTasks(): PausedMarketTask[] {
+  const tasks = new Map<string, PausedMarketTask>()
+  for (const row of [...readPausedList(), ...retainedHandoffs()]) {
+    if (typeof row?.taskId !== 'string' || !/^[\w-]+$/.test(row.taskId)
+      || !['panel', 'handoff', 'float'].includes(row.owner)
+      || typeof row.context?.pluginId !== 'string' || typeof row.context.name !== 'string'
+      || (row.context.marketId != null && typeof row.context.marketId !== 'string')
+      || !['install', 'upgrade', 'reinstall', 'override_builtin'].includes(row.context.mode)
+      || (row.context.channel != null && !['stable', 'beta'].includes(row.context.channel))
+      || (row.context.fromVersion != null && typeof row.context.fromVersion !== 'string')
+      || (row.context.toVersion != null && typeof row.context.toVersion !== 'string')) continue
+    // Only expose a task for checking. A request id would reassign the active pointer.
+    const { taskId, owner, context } = row
+    const { pluginId, marketId, name, mode, channel, fromVersion, toVersion } = context
+    tasks.set(taskId, { taskId, owner, context: { pluginId, marketId, name, mode, channel, fromVersion, toVersion } })
+  }
+  return [...tasks.values()]
 }
 
 export const usePausedMarketTasks = defineStore('pausedMarketTasks', () => {
@@ -64,6 +84,11 @@ export const usePausedMarketTasks = defineStore('pausedMarketTasks', () => {
     if (removed && removed.owner !== 'float') {
       const saved = storedHandoff(removed.owner)
       if (saved?.taskId === taskId) forgetHandoff(saved.requestId, removed.owner)
+      for (const retained of retainedHandoffs()) {
+        if (retained.taskId === taskId && retained.owner === removed.owner) {
+          forgetHandoff(retained.requestId, retained.owner)
+        }
+      }
       forgetStoredTask(taskId)
     }
   }
@@ -77,12 +102,8 @@ export const usePausedMarketTasks = defineStore('pausedMarketTasks', () => {
       && (!channel || (item.context.channel || 'stable') === channel))
   }
 
-  function findUpgrade(candidate: { pluginId: string; marketId: string; latestVersion: string; channel: string }) {
-    return tasks.value.find(item => item.owner === 'float'
-      && item.context.pluginId === candidate.pluginId
-      && (!item.context.marketId || item.context.marketId === candidate.marketId)
-      && item.context.toVersion === candidate.latestVersion
-      && item.context.channel === candidate.channel)
+  function findUpgrade(candidate: UpgradeTarget) {
+    return tasks.value.find(item => item.owner === 'float' && matchesUpgrade(item.context, candidate))
   }
 
   return { tasks, remember, forget, findTarget, findUpgrade }

@@ -21,7 +21,7 @@ import { fetchMarketPluginVersions, type MarketPluginVersion } from '@/api/marke
 import { fetchBridge, readErrorCode } from '@/api/marketBridge'
 import { useGithubMirrorSource } from '@/composables/useGithubMirrorSource'
 import { useMarketInstallTaskStore, type TrackOutcome } from '@/stores/marketInstallTask'
-import { usePausedMarketTasks, type PausedMarketTask } from '@/stores/pausedMarketTasks'
+import { matchesUpgrade, usePausedMarketTasks, type PausedMarketTask } from '@/stores/pausedMarketTasks'
 import { useMarketVersionsStore } from '@/stores/marketVersions'
 import { usePluginStore } from '@/stores/plugin'
 import { narrowMarketChannel } from '@/utils/narrowChannel'
@@ -283,9 +283,10 @@ export const usePluginUpdatesStore = defineStore('pluginUpdates', () => {
         const prior = priorEntry
           && priorEntry.marketId === target.marketId
           && priorEntry.channel === target.channel
+          && priorEntry.latestVersion === latest
           ? priorEntry
           : undefined
-        const needsManualUpgrade = prior?.needsManualUpgrade === true && prior.latestVersion === latest
+        const needsManualUpgrade = prior?.needsManualUpgrade === true
         next.push({
           ...target,
           latestVersion: latest,
@@ -384,6 +385,23 @@ export const usePluginUpdatesStore = defineStore('pluginUpdates', () => {
     completedUpgrades.value += 1
   }
 
+  function handleUnsuccessfulUpgrade(
+    candidate: MarketUpdateCandidate,
+    outcome: TrackOutcome,
+    installTask: ReturnType<typeof useMarketInstallTaskStore>,
+  ): false {
+    if (outcome.errorCode === BUNDLE_UPGRADE_UNSUPPORTED) {
+      installTask.dismiss('float')
+      return requireManualUpgrade(candidate, outcome.errorCode)
+    }
+    if (outcome.refused || outcome.paused || outcome.aborted || outcome.canceled) {
+      candidate.status = 'idle'
+      candidate.errorKey = null
+      return false
+    }
+    return failCandidate(candidate, outcome.errorKey || 'market.installFailed', 'task not ok')
+  }
+
   // A preview may outlive its row, e.g. when a newer release supersedes it.
   // Rejoin only the original task and never infer a version floor from history.
   async function resumeUpgrade(saved: PausedMarketTask): Promise<TrackOutcome> {
@@ -405,6 +423,11 @@ export const usePluginUpdatesStore = defineStore('pluginUpdates', () => {
         await usePluginStore().syncRegistryAndFetchSummaries({ invalidateInstalled: true }).catch(() => undefined)
         if (outcome.ok) completedUpgrades.value += 1
         await check({ force: true })
+      } else {
+        // A check may have rebuilt the list while we waited. The task has
+        // already left the paused list, so match its original target directly.
+        const current = candidates.value.find(entry => matchesUpgrade(context, entry))
+        if (current && !current.needsManualUpgrade) handleUnsuccessfulUpgrade(current, outcome, installTask)
       }
       return outcome
     } finally {
@@ -471,24 +494,7 @@ export const usePluginUpdatesStore = defineStore('pluginUpdates', () => {
         fromVersion: candidate.currentVersion,
         toVersion: candidate.latestVersion,
       }, 'float')
-      if (!outcome.ok) {
-        if (outcome.errorCode === BUNDLE_UPGRADE_UNSUPPORTED) {
-          installTask.dismiss('float')
-          return requireManualUpgrade(candidate, outcome.errorCode)
-        }
-        if (outcome.refused) {
-          updateLog.warn('upgrade tracking refused; leaving the candidate untouched', { pluginId })
-          candidate.status = 'idle'
-          return false
-        }
-        if (outcome.paused || outcome.aborted || outcome.canceled) {
-          // A paused status check or cancellation is not an upgrade failure.
-          candidate.status = 'idle'
-          candidate.errorKey = null
-          return false
-        }
-        return failCandidate(candidate, outcome.errorKey || 'market.installFailed', 'task not ok')
-      }
+      if (!outcome.ok) return handleUnsuccessfulUpgrade(candidate, outcome, installTask)
 
       await finishCandidate(candidate)
       return true

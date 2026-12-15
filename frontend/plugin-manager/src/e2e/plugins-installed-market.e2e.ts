@@ -491,8 +491,57 @@ for (const latest of ['2.0.0', '3.0.0']) {
   })
 }
 
-appearanceTest('quota failure keeps the original desktop recovery through a reload', async ({ page }) => {
-  const { open, expectPrompt, confirm, installs } = await desktopHandoffs(page)
+for (const code of ['market_bundle_upgrade_unsupported', 'upgrade_rollback_completed']) {
+  appearanceTest(`resumed ${code} stays on the failed release only`, async ({ page }) => {
+    const options = { latest: '2.0.0' }
+    await installedFixture(page, options)
+    const writes: string[] = []
+    page.on('request', request => {
+      if (request.method() === 'POST' && request.url().includes('/market/')) writes.push(request.url())
+    })
+    await page.addInitScript(() => sessionStorage.setItem('neko_market_paused_tasks', JSON.stringify([{
+      owner: 'float', taskId: 'past', context: {
+        pluginId: 'table', marketId: '42', name: 'Snap table', mode: 'upgrade', channel: 'stable',
+        fromVersion: '1.0.0', toVersion: '2.0.0',
+      },
+    }])))
+    await page.route('**/market/tasks/past', route => route.fulfill({ json: {
+      task_id: 'past', status: 'failed', stage: 'verify', error_code: code,
+    } }))
+    await page.goto(`${PREVIEW_ORIGIN}/ui/plugins`)
+    await page.getByTestId('installed-attention-updates').click()
+    const drawer = page.getByTestId('plugin-update-drawer')
+    const row = drawer.locator('[data-plugin-id="table"]')
+    const button = row.locator('.update-item__button')
+    const note = row.locator('.update-item__note')
+    const manual = code === 'market_bundle_upgrade_unsupported'
+    const expectVerdict = async () => {
+      await expect(note).toContainText(manual ? 'single-plugin packages' : 'rolled back')
+      if (manual) await expect(button).toBeDisabled()
+      else await expect(button).toBeEnabled()
+    }
+    const recheck = async () => {
+      const response = page.waitForResponse(res => res.url().includes('/plugins/latest-versions'))
+      await page.getByTestId('plugin-update-recheck').click()
+      await response
+      await expect(page.getByTestId('plugin-update-recheck')).toBeEnabled()
+    }
+    await row.getByRole('button', { name: 'Check install status' }).click()
+    await expectVerdict()
+    await recheck()
+    await expectVerdict()
+    options.latest = '3.0.0'
+    await recheck()
+    await expect(row).toContainText('3.0.0')
+    await expect(note).toHaveCount(0)
+    await expect(button).toBeEnabled()
+    expect(writes).toEqual([])
+  })
+}
+
+async function pauseWithFullStorage(page: Page) {
+  const actions = await desktopHandoffs(page)
+  const { open, expectPrompt, confirm } = actions
   let offline = true
   await page.route('**/market/tasks/task-101', route => offline
     ? route.fulfill({ status: 503, json: { detail: 'busy' } }) : route.fallback())
@@ -503,17 +552,47 @@ appearanceTest('quota failure keeps the original desktop recovery through a relo
   await page.evaluate(() => {
     const original = Storage.prototype.setItem
     Storage.prototype.setItem = function (key, value) {
-      if (key === 'neko_market_paused_tasks') throw new DOMException('full', 'QuotaExceededError')
+      if (key === 'neko_market_paused_tasks') {
+        Storage.prototype.setItem = original
+        throw new DOMException('full', 'QuotaExceededError')
+      }
       return original.call(this, key, value)
     }
   })
   await expect(page.getByTestId('market-paused-install')).toBeVisible({ timeout: 20_000 })
   expect(await page.evaluate(() => sessionStorage.getItem('neko_market_handoff_pending'))).toBeTruthy()
   offline = false
+  return actions
+}
+
+appearanceTest('quota failure keeps the original desktop recovery through a reload', async ({ page }) => {
+  const { installs } = await pauseWithFullStorage(page)
   await page.reload()
   await expect(card(page, 'quick_translate')).toBeVisible()
   await expect.poll(() => page.evaluate(() => sessionStorage.getItem('neko_market_handoff_pending'))).toBeNull()
   expect(installs).toEqual(['101@1.0.0'])
+})
+
+appearanceTest('quota failure keeps the first task reachable after another desktop install finishes', async ({ page }) => {
+  const { open, expectPrompt, confirm, installs } = await pauseWithFullStorage(page)
+  await open([102])
+  await expectPrompt('Tea timer')
+  await confirm.click()
+  await expect(card(page, 'tea_timer')).toBeVisible()
+  await expect.poll(() => page.evaluate(() => sessionStorage.getItem('neko_market_handoff_pending'))).toBeNull()
+  await page.reload()
+  const paused = page.getByTestId('market-paused-install')
+  await expect(paused).toHaveCount(1)
+  await expect(paused).toContainText('Quick translate')
+  await paused.getByRole('button', { name: 'Check install status' }).click()
+  await expect(card(page, 'quick_translate')).toBeVisible()
+  await expect(paused).toHaveCount(0)
+  await page.reload()
+  await expect(card(page, 'quick_translate')).toBeVisible()
+  await expect(paused).toHaveCount(0)
+  expect(await page.evaluate(() => Object.keys(sessionStorage).filter(key =>
+    key.startsWith('neko_market_handoff_pending') || key === 'neko_market_paused_tasks'))).toEqual([])
+  expect(installs).toEqual(['101@1.0.0', '102@1.0.0'])
 })
 
 appearanceTest('a new card install cannot displace an old task during a slow recovery check', async ({ page }) => {

@@ -28,11 +28,8 @@ const legacyKey = 'neko_market_handoff_submission'
 const pointer = (owner: MarketInstallOwner) => `neko_market_${owner}_pending`
 const record = (owner: MarketInstallOwner, id: string) => `${pointer(owner)}:${id}`
 
-export function storedHandoff(owner: MarketInstallOwner = 'handoff'): MarketSubmission | null {
+function readSubmission(raw: string | null, id: string | null): MarketSubmission | null {
   try {
-    const id = sessionStorage.getItem(pointer(owner))
-    const raw = id ? sessionStorage.getItem(record(owner, id))
-      : owner === 'handoff' ? localStorage.getItem(legacyKey) : null
     const value = JSON.parse(raw || 'null')
     const ctx = value?.context
     if (typeof value?.requestId !== 'string' || !/^[a-f0-9]{32}$/.test(value.requestId)
@@ -45,6 +42,40 @@ export function storedHandoff(owner: MarketInstallOwner = 'handoff'): MarketSubm
   } catch {
     return null
   }
+}
+
+export function storedHandoff(owner: MarketInstallOwner = 'handoff'): MarketSubmission | null {
+  try {
+    const id = sessionStorage.getItem(pointer(owner))
+    const raw = id ? sessionStorage.getItem(record(owner, id))
+      : owner === 'handoff' ? localStorage.getItem(legacyKey) : null
+    return readSubmission(raw, id)
+  } catch {
+    return null
+  }
+}
+
+// A full session store can reject the paused list while leaving the individual
+// submission intact. A later install owns the pointer, but not that older task.
+export function retainedHandoffs() {
+  const retained: Array<MarketSubmission & { owner: MarketInstallOwner; taskId: string }> = []
+  try {
+    for (let i = 0; i < sessionStorage.length; i++) {
+      const key = sessionStorage.key(i)
+      if (!key) continue
+      for (const owner of ['panel', 'handoff'] as const) {
+        const prefix = record(owner, '')
+        if (!key.startsWith(prefix)) continue
+        const id = key.slice(prefix.length)
+        if (!/^[a-f0-9]{32}$/.test(id) || id === sessionStorage.getItem(pointer(owner))) continue
+        const saved = readSubmission(sessionStorage.getItem(key), id)
+        if (saved?.taskId) retained.push({ owner, requestId: id, taskId: saved.taskId, context: saved.context })
+      }
+    }
+  } catch {
+    // Storage may be disabled while the current page is still usable.
+  }
+  return retained
 }
 
 export function saveHandoff(submission: MarketSubmission, owner: MarketInstallOwner = 'handoff'): void {
