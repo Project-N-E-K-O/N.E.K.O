@@ -154,6 +154,18 @@ test('cleanup that removes the whole directory keeps the original message', asyn
   assert.deepStrictEqual(env.toasts, [messages.storage.cleanupRetainedRootDone]);
 });
 
+test('repeated status request failures show the localized retry message', async () => {
+  const env = loadStorageLocation(null);
+  env.window.setTimeout = (fn, delay) => {
+    if (delay === 250) queueMicrotask(fn);
+    return 1;
+  };
+  void env.window.appStorageLocation.init();
+  await new Promise(setImmediate);
+  assert.strictEqual(env.requests.filter(url => url === '/api/system/status').length, 20);
+  assert.ok(env.created.some(element => element.textContent === messages.storage.systemStatusUnavailable));
+});
+
 test('healthy initialization can outlast the transport retry budget', async () => {
   let attempts = 0;
   const responses = { '/api/system/status': { ok: true, ready: false, status: 'starting' } };

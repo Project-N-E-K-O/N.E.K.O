@@ -738,8 +738,12 @@
                 }
                 // A valid startup response is progress, not a transport failure.
                 failures = 0;
-            } catch (error) {
-                if (++failures >= 20) throw error;
+            } catch {
+                if (++failures >= 20) {
+                    throw new Error(
+                        translate('storage.systemStatusUnavailable', '暂时无法确认本地服务状态，请重试。')
+                    );
+                }
             }
 
             setLoadingCopy(
