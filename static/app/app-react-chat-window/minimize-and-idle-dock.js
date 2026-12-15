@@ -2214,6 +2214,8 @@
                 && pageMinimizedBall
                 && (transitionOptions.skipShellCollapseAnimation === true || isSameWindowHost())) {
                 setMinimized(nextMinimized, { skipShellCollapseAnimation: true });
+            } else if (nextMinimized && transitionOptions.desktopBallAlreadyTakenOver === true) {
+                setMinimized(nextMinimized, { desktopBallAlreadyTakenOver: true });
             } else if (previousMinimized
                 && normalized === 'compact'
                 && pageMinimizedBall) {
@@ -2355,7 +2357,10 @@
             shell.classList.remove('is-collapsing', 'is-expanding', 'is-minimized');
             shell.style.removeProperty('transform');
             shell.style.removeProperty('transform-origin');
-            shell.style.removeProperty('opacity');
+            // 独立毛线球已接管时，保留桌面端的隐藏设置，避免缩窗前闪出完整聊天框。
+            if (transitionOptions.desktopBallAlreadyTakenOver !== true) {
+                shell.style.removeProperty('opacity');
+            }
             I.isMinimizeTransitioning = false;
             I.syncChatSurfaceModeUI();
             return;
@@ -2986,6 +2991,10 @@
                 }
                 shell.style.removeProperty('right');
                 shell.style.removeProperty('bottom');
+                // 关窗会重置 minimized，重开时不会再经过 setMinimized(false) 清除毛线球接管时的隐藏样式。
+                if (I.isElectronChatWindow() && shell.style.opacity === '0') {
+                    shell.style.removeProperty('opacity');
+                }
                 shell.style.transform = 'none';
             }
             I.minimized = false;
