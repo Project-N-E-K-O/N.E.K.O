@@ -508,3 +508,171 @@ async def test_tool_registry_execute_emits_privacy_safe_observation_logs(capture
     for line in exec_logs:
         for secret in (secret_arg, secret_raw, secret_out, secret_err):
             assert secret not in line
+
+
+def _make_observability_plugin_ctx(tmp_path, toml_body: str):
+    import queue
+
+    from plugin.core.context import PluginContext
+
+    manifest = tmp_path / "plugin.toml"
+    manifest.write_text(toml_body, encoding="utf-8")
+    return manifest, PluginContext(
+        plugin_id="demo",
+        config_path=manifest,
+        logger=logging.getLogger("test_tool_observability"),
+        status_queue=queue.Queue(),
+        message_queue=queue.Queue(),
+    )
+
+
+def _drain_ipc_messages(ctx) -> list[dict]:
+    msgs: list[dict] = []
+    while not ctx.message_queue.empty():
+        msgs.append(ctx.message_queue.get_nowait())
+    return msgs
+
+
+def test_llm_tool_notification_paths_export_entry_hook_permissions(tmp_path, monkeypatch):
+    from plugin.core.state import state
+    from plugin.sdk.plugin import NekoPluginBase, before_entry, llm_tool, neko_plugin
+    from plugin.sdk.plugin.llm_tool import LLM_TOOL_META_ATTR
+    from plugin.server.messaging.llm_tool_registry import (
+        _resolve_tool_permission_summary,
+        parse_register_request,
+    )
+
+    toml_body = (
+        '[plugin]\nid = "demo"\n'
+        '[permissions.require."system.fs:read"]\nreason = "read"\n'
+        '[permissions.ask."system.network:connect"]\nreason = "net"\n'
+    )
+    manifest, ctx = _make_observability_plugin_ctx(tmp_path, toml_body)
+    monkeypatch.setattr(state, "plugins", {"demo": {"config_path": str(manifest)}})
+    monkeypatch.setattr(state, "plugin_hosts", {})
+
+    @neko_plugin
+    class _HookedPlugin(NekoPluginBase):
+        @before_entry(target="*", permissions=["system.network:connect"])
+        async def guard(self, **_):
+            return None
+
+        @llm_tool(name="hooked_tool", description="hooked", permissions=[])
+        async def hooked_tool(self, **_):
+            return "ok"
+
+    plugin = _HookedPlugin(ctx)
+    assert plugin.register_llm_tool(
+        name="sync_hooked",
+        description="sync hooked",
+        parameters=None,
+        handler=lambda **_: "ok",
+        permissions=[],
+    ) is True
+
+    reg_msgs = [
+        m for m in _drain_ipc_messages(ctx) if m.get("type") == "LLM_TOOL_REGISTER"
+    ]
+    by_name = {m["name"]: m for m in reg_msgs}
+    assert set(by_name) == {"hooked_tool", "sync_hooked"}
+    assert by_name["hooked_tool"]["permissions"] == ["system.network:connect"]
+    assert by_name["sync_hooked"]["permissions"] == ["system.network:connect"]
+
+    parsed = parse_register_request(by_name["hooked_tool"])
+    assert parsed["permissions"] == ["system.network:connect"]
+    perms, risk_tier = _resolve_tool_permission_summary("demo", parsed["permissions"])
+    assert perms == ["system.network:connect"]
+    assert risk_tier == "high"
+
+    # Shared decorator metadata on the class must not be mutated per instance.
+    assert getattr(_HookedPlugin.hooked_tool, LLM_TOOL_META_ATTR).permissions == ()
+
+
+@pytest.mark.asyncio
+async def test_register_llm_tool_async_exports_entry_hook_permissions_and_releases_on_error(
+    tmp_path, monkeypatch,
+):
+    from plugin.core.state import state
+    from plugin.sdk.plugin import NekoPluginBase, before_entry, neko_plugin
+    from plugin.server.messaging.llm_tool_registry import _resolve_tool_permission_summary
+
+    toml_body = (
+        '[plugin]\nid = "demo"\n'
+        '[permissions.require."system.fs:read"]\nreason = "read"\n'
+        '[permissions.ask."system.network:connect"]\nreason = "net"\n'
+    )
+    manifest, ctx = _make_observability_plugin_ctx(tmp_path, toml_body)
+    monkeypatch.setattr(state, "plugins", {"demo": {"config_path": str(manifest)}})
+    monkeypatch.setattr(state, "plugin_hosts", {})
+
+    @neko_plugin
+    class _AsyncHookedPlugin(NekoPluginBase):
+        @before_entry(target="*", permissions=["system.network:connect"])
+        async def guard(self, **_):
+            return None
+
+    sent_payloads: list[dict] = []
+    replies = iter([
+        {"ok": True, "affected_roles": ["Lanlan"], "failed_roles": []},
+        {"ok": False, "error": "rejected", "message": "denied", "affected_roles": [], "failed_roles": []},
+    ])
+
+    async def _fake_rpc(**kwargs):
+        sent_payloads.append(kwargs["request_data"])
+        return next(replies)
+
+    plugin = _AsyncHookedPlugin(ctx)
+    plugin._host_ctx._send_request_and_wait_async = _fake_rpc
+
+    ok_res = await plugin.register_llm_tool_async(
+        name="async_hooked",
+        description="async",
+        parameters=None,
+        handler=lambda **_: "ok",
+        permissions=[],
+    )
+    assert ok_res["ok"] is True
+    assert sent_payloads[0]["permissions"] == ["system.network:connect"]
+
+    fail_res = await plugin.register_llm_tool_async(
+        name="async_hooked_fail",
+        description="async fail",
+        parameters=None,
+        handler=lambda **_: "ok",
+        permissions=[],
+    )
+    assert fail_res["ok"] is False
+    assert sent_payloads[1]["permissions"] == ["system.network:connect"]
+    assert "async_hooked_fail" not in plugin._llm_tools
+    assert "__llm_tool__async_hooked_fail" not in plugin._dynamic_entries
+
+    # An un-narrowed hook (permissions=None) inherits all plugin permissions even if tool set [].
+    _, ctx2 = _make_observability_plugin_ctx(tmp_path, toml_body)
+
+    @neko_plugin
+    class _UnnarrowedHookPlugin(NekoPluginBase):
+        @before_entry(target="*")
+        async def open_guard(self, **_):
+            return None
+
+    widened_payloads: list[dict] = []
+
+    async def _fake_rpc_wide(**kwargs):
+        widened_payloads.append(kwargs["request_data"])
+        return {"ok": True, "affected_roles": ["Lanlan"], "failed_roles": []}
+
+    plugin2 = _UnnarrowedHookPlugin(ctx2)
+    plugin2._host_ctx._send_request_and_wait_async = _fake_rpc_wide
+    wide_res = await plugin2.register_llm_tool_async(
+        name="async_widened",
+        description="wide",
+        parameters=None,
+        handler=lambda **_: "ok",
+        permissions=[],
+    )
+    assert wide_res["ok"] is True
+    assert "permissions" not in widened_payloads[0]
+    perms, risk_tier = _resolve_tool_permission_summary("demo", widened_payloads[0].get("permissions"))
+    assert perms == ["system.network:connect", "system.fs:read"]
+    assert risk_tier == "high"
+
