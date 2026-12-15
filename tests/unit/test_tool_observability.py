@@ -1,0 +1,510 @@
+"""Unit tests for read-only tool permission summary and execution observation."""
+from __future__ import annotations
+
+import asyncio
+import logging
+from contextlib import nullcontext
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
+
+import httpx
+import pytest
+from fastapi import FastAPI
+from pydantic import ValidationError
+
+from main_logic.core.tool_calling import ToolCallingMixin
+from main_logic.tool_calling import ToolCall, ToolDefinition, ToolRegistry, ToolResult
+from main_routers import tool_router
+from utils import tool_registration_credential as credential
+
+
+class _Session(ToolCallingMixin):
+    def __init__(self, name: str = "Demo") -> None:
+        self.lanlan_name = name
+        self.tool_registry = ToolRegistry()
+
+    async def _sync_tools_to_active_session(self, *, raise_on_failure: bool = False) -> None:
+        return None
+
+    def _fire_task(self, coro) -> None:
+        coro.close()
+
+
+class _ListHandler(logging.Handler):
+    def __init__(self) -> None:
+        super().__init__(level=logging.INFO)
+        self.messages: list[str] = []
+
+    def emit(self, record: logging.LogRecord) -> None:
+        self.messages.append(record.getMessage())
+
+
+@pytest.fixture
+def capture_tool_exec_logs():
+    from main_logic import tool_calling
+
+    handler = _ListHandler()
+    target_logger = tool_calling.logger
+    old_level = target_logger.level
+    if old_level == logging.NOTSET or old_level > logging.INFO:
+        target_logger.setLevel(logging.INFO)
+    target_logger.addHandler(handler)
+    try:
+        yield handler.messages
+    finally:
+        target_logger.removeHandler(handler)
+        target_logger.setLevel(old_level)
+
+
+@pytest.fixture
+def main_app(monkeypatch: pytest.MonkeyPatch):
+    session = _Session("Demo")
+    monkeypatch.setattr(tool_router, "get_session_manager", lambda: {"Demo": session})
+    monkeypatch.setattr(credential, "_token", "test-tool-token")
+    saved_ledger = dict(tool_router._remote_tool_ledger)
+    tool_router._remote_tool_ledger.clear()
+    app = FastAPI()
+    app.include_router(tool_router.router)
+    try:
+        yield app, session
+    finally:
+        tool_router._remote_tool_ledger.clear()
+        tool_router._remote_tool_ledger.update(saved_ledger)
+
+
+def _asgi_client(app: FastAPI) -> httpx.AsyncClient:
+    return httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app, client=("127.0.0.1", 50123)),
+        base_url="http://127.0.0.1:48911",
+    )
+
+
+def test_ipc_payload_includes_narrowed_permissions_only_when_set():
+    from plugin.sdk.plugin.llm_tool import LlmToolMeta
+
+    inherited = LlmToolMeta(name="t_inherit", description="d")
+    assert "permissions" not in inherited.to_ipc_payload(plugin_id="demo")
+
+    narrowed = LlmToolMeta(
+        name="t_narrow",
+        description="d",
+        permissions=("system.network:connect",),
+    )
+    payload = narrowed.to_ipc_payload(plugin_id="demo")
+    assert payload["permissions"] == ["system.network:connect"]
+
+    empty_narrow = LlmToolMeta(name="t_empty", description="d", permissions=())
+    assert empty_narrow.to_ipc_payload(plugin_id="demo")["permissions"] == []
+
+
+def test_parse_register_request_permissions_normalization_and_validation(caplog):
+    from plugin.server.messaging.llm_tool_registry import parse_register_request
+
+    base = {"name": "demo_tool", "description": "desc"}
+    assert "permissions" not in parse_register_request(base)
+    assert "permissions" not in parse_register_request({**base, "permissions": None})
+
+    parsed = parse_register_request({
+        **base,
+        "permissions": ("system.fs:read", "system.network:connect", "system.fs:read"),
+    })
+    assert parsed["permissions"] == ["system.fs:read", "system.network:connect"]
+
+    parsed_empty = parse_register_request({**base, "permissions": []})
+    assert parsed_empty["permissions"] == []
+
+    for bad_value in ("system.fs:read", 123, ["system.fs:read", 42]):
+        invalid = parse_register_request({**base, "permissions": bad_value})
+        assert "permissions" not in invalid
+
+
+@pytest.mark.parametrize(
+    ("toml_body", "narrowed", "expected_perms", "expected_tier"),
+    [
+        (
+            '[plugin]\nid = "demo"\n'
+            '[permissions.require."system.fs:read"]\nreason = "read"\n'
+            '[permissions.ask."system.network:connect"]\nreason = "net"\n'
+            '[permissions.ask."plugin_sdk.models:invoke"]\nreason = "llm"\n',
+            None,
+            ["system.network:connect", "system.fs:read", "plugin_sdk.models:invoke"],
+            "high",
+        ),
+        (
+            '[plugin]\nid = "demo"\n'
+            '[permissions.require."system.network:connect"]\nreason = "net"\n'
+            '[permissions.ask."plugin_sdk.models:invoke"]\nreason = "llm"\n',
+            ["plugin_sdk.models:invoke"],
+            ["plugin_sdk.models:invoke"],
+            "low",
+        ),
+        (
+            '[plugin]\nid = "demo"\n'
+            '[permissions.require."system.network:connect"]\nreason = "net"\n',
+            [],
+            [],
+            "safe",
+        ),
+        (
+            '[plugin]\nid = "demo"\n[permissions]\n',
+            None,
+            [],
+            "safe",
+        ),
+        (
+            '[plugin]\nid = "demo"\n',
+            None,
+            None,
+            None,
+        ),
+        (
+            '[plugin]\nid = "demo"\n[permissions.require."unknown.perm:do"]\nreason = "x"\n',
+            None,
+            None,
+            None,
+        ),
+        (
+            '[plugin]\nid = "demo"\npermissions = "bad"\n',
+            None,
+            None,
+            None,
+        ),
+        (
+            '[plugin]\nid = "demo"\n'
+            '[permissions.require."system.network:connect"]\n'
+            '[permissions.ask."plugin_sdk.models:invoke"]\nreason = "llm"\n',
+            None,
+            ["system.network:connect", "plugin_sdk.models:invoke"],
+            "high",
+        ),
+        (
+            '[plugin]\nid = "demo"\n'
+            '[permissions.require."system.network:connect"]\nreason = "net"\n',
+            ["system.fs:write"],
+            ["system.network:connect"],
+            "high",
+        ),
+    ],
+)
+def test_resolve_tool_permission_summary_cases(
+    tmp_path, monkeypatch, toml_body, narrowed, expected_perms, expected_tier,
+):
+    from plugin.core.state import state
+    from plugin.server.messaging.llm_tool_registry import _resolve_tool_permission_summary
+
+    manifest = tmp_path / "plugin.toml"
+    manifest.write_text(toml_body, encoding="utf-8")
+    monkeypatch.setattr(state, "plugins", {"demo": {"config_path": str(manifest)}})
+    monkeypatch.setattr(state, "plugin_hosts", {})
+
+    perms, tier = _resolve_tool_permission_summary("demo", narrowed)
+    assert perms == expected_perms
+    assert tier == expected_tier
+
+
+def test_resolve_tool_permission_summary_falls_back_to_host_and_handles_missing_file(tmp_path, monkeypatch):
+    from plugin.core.state import state
+    from plugin.server.messaging.llm_tool_registry import _resolve_tool_permission_summary
+
+    manifest = tmp_path / "plugin.toml"
+    manifest.write_text(
+        '[plugin]\nid = "demo_host"\n'
+        '[permissions.require."system.fs:read"]\nreason = "r"\n',
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(state, "plugins", {})
+    monkeypatch.setattr(state, "plugin_hosts", {"demo_host": SimpleNamespace(config_path=manifest)})
+    assert _resolve_tool_permission_summary("demo_host", None) == (["system.fs:read"], "medium")
+
+    manifest.unlink()
+    assert _resolve_tool_permission_summary("demo_host", None) == (None, None)
+
+    manifest.write_text("[invalid toml", encoding="utf-8")
+    assert _resolve_tool_permission_summary("demo_host", None) == (None, None)
+
+
+@pytest.mark.asyncio
+async def test_register_remote_tool_end_to_end_surfaces_permissions_and_replay(
+    tmp_path, main_app, monkeypatch,
+):
+    from plugin.core.communication import PluginCommunicationResourceManager
+    from plugin.core.state import state
+    from plugin.server.messaging import llm_tool_registry
+    from plugin.server.messaging.handlers.llm_tools import handle_llm_tool_register
+    from plugin.server.application.plugins import project_sources
+
+    app, session = main_app
+    session.tool_registry.register(ToolDefinition(
+        name="recall_memory",
+        description="builtin",
+        handler=lambda _args: "ok",
+        metadata={"source": "builtin"},
+    ))
+
+    manifest_a = tmp_path / "a" / "plugin.toml"
+    manifest_a.parent.mkdir()
+    manifest_a.write_text(
+        '[plugin]\nid = "plugin_a"\n'
+        '[permissions.require."system.network:connect"]\nreason = "net"\n'
+        '[permissions.ask."plugin_sdk.models:invoke"]\nreason = "llm"\n',
+        encoding="utf-8",
+    )
+    manifest_legacy = tmp_path / "legacy" / "plugin.toml"
+    manifest_legacy.parent.mkdir()
+    manifest_legacy.write_text('[plugin]\nid = "plugin_legacy"\n', encoding="utf-8")
+
+    monkeypatch.setattr(
+        state,
+        "plugins",
+        {
+            "plugin_a": {"config_path": str(manifest_a)},
+            "plugin_legacy": {"config_path": str(manifest_legacy)},
+        },
+    )
+    monkeypatch.setattr(state, "plugin_hosts", {})
+    monkeypatch.setattr(project_sources, "plugin_in_development", lambda _pid: False)
+
+    shared_client = _asgi_client(app)
+    monkeypatch.setattr(llm_tool_registry, "_get_http_client", lambda: shared_client)
+    monkeypatch.setattr(llm_tool_registry, "_main_server_base_url", lambda: "http://127.0.0.1:48911")
+
+    try:
+        # Path 1: notification IPC handler (PluginCommunicationResourceManager)
+        comm = PluginCommunicationResourceManager.__new__(PluginCommunicationResourceManager)
+        comm.plugin_id = "plugin_a"
+        comm.logger = logging.getLogger("test.comm")
+        await comm._handle_llm_tool_register({
+            "type": "LLM_TOOL_REGISTER",
+            "plugin_id": "plugin_a",
+            "name": "tool_narrowed",
+            "description": "narrowed tool",
+            "parameters": {"type": "object", "properties": {}},
+            "permissions": ["plugin_sdk.models:invoke"],
+        })
+
+        # Path 2: async request-response RPC handler
+        rpc_out = await handle_llm_tool_register(
+            SimpleNamespace(from_plugin="plugin_a"),
+            {
+                "type": "LLM_TOOL_REGISTER_REQUEST",
+                "name": "tool_full",
+                "description": "full tool",
+                "parameters": {"type": "object", "properties": {}},
+                "registration_id": "reg_full_1",
+            },
+        )
+        assert rpc_out["ok"] is True
+
+        # Legacy plugin without [permissions] table omits permissions and risk_tier (never "safe").
+        legacy_out = await handle_llm_tool_register(
+            SimpleNamespace(from_plugin="plugin_legacy"),
+            {
+                "type": "LLM_TOOL_REGISTER_REQUEST",
+                "name": "tool_legacy",
+                "description": "legacy tool",
+                "parameters": {"type": "object", "properties": {}},
+                "registration_id": "reg_legacy_1",
+            },
+        )
+        assert legacy_out["ok"] is True
+
+        resp = await shared_client.get("/api/tools")
+        assert resp.status_code == 200
+        tools = {item["name"]: item for item in resp.json()["tools_by_role"]["Demo"]}
+
+        assert tools["recall_memory"]["permissions"] is None
+        assert tools["recall_memory"]["risk_tier"] is None
+        assert tools["tool_narrowed"]["permissions"] == ["plugin_sdk.models:invoke"]
+        assert tools["tool_narrowed"]["risk_tier"] == "low"
+        assert tools["tool_full"]["permissions"] == [
+            "system.network:connect",
+            "plugin_sdk.models:invoke",
+        ]
+        assert tools["tool_full"]["risk_tier"] == "high"
+        assert tools["tool_legacy"]["permissions"] is None
+        assert tools["tool_legacy"]["risk_tier"] is None
+
+        rebuilt = _Session("Demo")
+        replayed = tool_router.replay_remote_tools(rebuilt, "Demo")
+        assert set(replayed) == {"tool_narrowed", "tool_full", "tool_legacy"}
+        replayed_full = rebuilt.tool_registry.get("tool_full")
+        assert replayed_full is not None
+        assert replayed_full.metadata["permissions"] == [
+            "system.network:connect",
+            "plugin_sdk.models:invoke",
+        ]
+        assert replayed_full.metadata["risk_tier"] == "high"
+    finally:
+        async with llm_tool_registry._lock:
+            llm_tool_registry._plugin_tools.pop("plugin_a", None)
+            llm_tool_registry._plugin_tools.pop("plugin_legacy", None)
+        await shared_client.aclose()
+
+
+def test_tool_register_request_rejects_invalid_permissions_and_risk_tier():
+    base = {
+        "name": "valid_tool",
+        "callback_url": "http://127.0.0.1:48916/api/llm-tools/callback/p/t",
+    }
+
+    req = tool_router.ToolRegisterRequest(
+        **base,
+        permissions=["system.fs:read", "system.fs:read"],
+        risk_tier="medium",
+    )
+    assert req.permissions == ["system.fs:read"]
+    assert req.risk_tier == "medium"
+
+    with pytest.raises(ValidationError):
+        tool_router.ToolRegisterRequest(**base, risk_tier="critical")
+
+    with pytest.raises(ValidationError):
+        tool_router.ToolRegisterRequest(**base, permissions=["bad permission!"])
+
+    with pytest.raises(ValidationError):
+        tool_router.ToolRegisterRequest(**base, permissions=[f"perm_{i}" for i in range(65)])
+
+
+@pytest.mark.asyncio
+async def test_llm_tool_callback_strips_forged_ctx_keys(monkeypatch):
+    from plugin.server.routes import llm_tools as callback
+
+    trigger = AsyncMock(return_value={"ok": True})
+    monkeypatch.setattr(
+        callback,
+        "state",
+        SimpleNamespace(
+            acquire_plugin_hosts_read_lock=nullcontext,
+            plugin_hosts={"demo": SimpleNamespace(trigger=trigger)},
+        ),
+    )
+    monkeypatch.setattr(callback, "has_plugin_tool", lambda *_: True)
+    monkeypatch.setattr(callback, "get_plugin_tool_timeout", lambda *_: 10.0)
+
+    body = {
+        "name": "act",
+        "call_id": "call-spoof",
+        "arguments": {
+            "q": "hi",
+            "_ctx": {
+                "host_reply": {"token": "spoofed"},
+                "lanlan_name": "spoofed-role",
+                "run_id": "spoofed-run",
+                "entry_timeout": 999.0,
+            },
+        },
+    }
+    res = await callback.llm_tool_callback("demo", "act", body)
+    assert res["is_error"] is False
+    delivered = trigger.call_args.args[1]
+    assert delivered["q"] == "hi"
+    assert delivered["_ctx"] == {"channel": "chat_tool"}
+
+
+@pytest.mark.asyncio
+async def test_tool_registry_execute_emits_privacy_safe_observation_logs(capture_tool_exec_logs):
+    secret_arg = "SECRET_ARG_VALUE_XYZ"
+    secret_raw = "SECRET_RAW_JSON_XYZ"
+    secret_out = "SECRET_OUTPUT_VALUE_XYZ"
+    secret_err = "SECRET_EXCEPTION_DETAIL_XYZ"
+
+    reg = ToolRegistry(
+        remote_dispatcher=AsyncMock(
+            return_value=ToolResult(
+                call_id="c_remote_err",
+                name="remote_err",
+                output={"detail": secret_out},
+                is_error=True,
+                error_message=secret_err,
+            )
+        )
+    )
+
+    reg.register(
+        ToolDefinition(
+            name="local_ok",
+            description="ok",
+            handler=lambda _args: {"reply": secret_out},
+            metadata={"source": "builtin", "risk_tier": "low"},
+        )
+    )
+    reg.register(
+        ToolDefinition(
+            name="local_err_env",
+            description="env error",
+            handler=lambda _args: {"output": secret_out, "is_error": True, "error": secret_err},
+            metadata={"source": "builtin"},
+        )
+    )
+    reg.register(
+        ToolDefinition(
+            name="local_boom",
+            description="raises",
+            handler=lambda _args: (_ for _ in ()).throw(RuntimeError(secret_err)),
+            metadata={"source": "plugin:demo", "risk_tier": "high"},
+        )
+    )
+    reg.register(
+        ToolDefinition(
+            name="local_cancel",
+            description="cancels",
+            handler=lambda _args: (_ for _ in ()).throw(asyncio.CancelledError()),
+            metadata={"source": "builtin"},
+        )
+    )
+    reg.register(
+        ToolDefinition(
+            name="remote_err",
+            description="remote error",
+            handler=None,
+            metadata={"source": "plugin:demo", "risk_tier": "medium"},
+        )
+    )
+
+    r_ok = await reg.execute(
+        ToolCall(
+            name="local_ok",
+            arguments={"text": secret_arg},
+            raw_arguments=secret_raw,
+            call_id="cid\r\ninjected",
+        )
+    )
+    assert r_ok.is_error is False
+
+    r_env_err = await reg.execute(ToolCall(name="local_err_env", arguments={"text": secret_arg}, call_id="c2"))
+    assert r_env_err.is_error is True
+
+    r_boom = await reg.execute(ToolCall(name="local_boom", arguments={"text": secret_arg}, call_id="c3"))
+    assert r_boom.is_error is True
+
+    with pytest.raises(asyncio.CancelledError):
+        await reg.execute(ToolCall(name="local_cancel", arguments={"text": secret_arg}, call_id="c4"))
+
+    r_remote_err = await reg.execute(ToolCall(name="remote_err", arguments={"text": secret_arg}, call_id="c5"))
+    assert r_remote_err.is_error is True
+
+    r_missing = await reg.execute(ToolCall(name="ghost", arguments={"text": secret_arg}, call_id="c6"))
+    assert r_missing.is_error is True
+
+    reg_no_disp = ToolRegistry()
+    reg_no_disp.register(ToolDefinition(name="r_only", description="remote", handler=None, metadata={"source": "plugin:x"}))
+    r_no_disp = await reg_no_disp.execute(ToolCall(name="r_only", arguments={"text": secret_arg}, call_id="c7"))
+    assert r_no_disp.is_error is True
+
+    exec_logs = [m for m in capture_tool_exec_logs if m.startswith("[tool_exec] ")]
+    assert len(exec_logs) == 7
+
+    assert "tool=local_ok source=builtin kind=local risk_tier=low outcome=ok " in exec_logs[0]
+    assert "call_id=cid_injected" in exec_logs[0]
+    assert "\n" not in exec_logs[0] and "\r" not in exec_logs[0]
+    assert "tool=local_err_env source=builtin kind=local risk_tier=- outcome=error " in exec_logs[1]
+    assert "tool=local_boom source=plugin:demo kind=local risk_tier=high outcome=exception " in exec_logs[2]
+    assert "error_type=RuntimeError" in exec_logs[2]
+    assert "tool=local_cancel source=builtin kind=local risk_tier=- outcome=cancelled " in exec_logs[3]
+    assert "tool=remote_err source=plugin:demo kind=remote risk_tier=medium outcome=error " in exec_logs[4]
+    assert "tool=ghost source=- kind=unknown risk_tier=- outcome=not_registered " in exec_logs[5]
+    assert "tool=r_only source=plugin:x kind=remote risk_tier=- outcome=no_dispatcher " in exec_logs[6]
+
+    for line in exec_logs:
+        for secret in (secret_arg, secret_raw, secret_out, secret_err):
+            assert secret not in line
