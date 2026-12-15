@@ -37,12 +37,14 @@ function installClock(w) {
   const add = (fn, delay) => { const id = nextId; nextId += 1; timers.set(id, { at: now + Math.max(0, Number(delay) || 0), fn }); return id; };
   w.setTimeout = add;
   w.clearTimeout = (id) => timers.delete(id);
-  w.requestAnimationFrame = (fn) => add(() => fn(now), 16);
+  const clock = { frameMs: 16 };
+  w.requestAnimationFrame = (fn) => add(() => fn(now), clock.frameMs);
   w.cancelAnimationFrame = (id) => timers.delete(id);
   const intervals = [];
   w.setInterval = (fn) => { intervals.push(fn); return -intervals.length; };
   w.clearInterval = () => {};
-  return {
+  return Object.assign(clock, {
+    add,
     intervals,
     async advance(ms) {
       const end = now + ms;
@@ -57,7 +59,7 @@ function installClock(w) {
       }
       now = end;
     },
-  };
+  });
 }
 
 // 桌面端给同窗页面的接口：视图改大小是同步的，页面视口要等 page.deliverViewport() 才跟上。
@@ -66,6 +68,7 @@ function installViewApi(w, page) {
   page.view = { x: 600, y: 700, width: 446, height: 74 };
   page.workArea = { x: 0, y: 0, width: 1920, height: 1040 };
   page.fits = [];
+  page.dragged = [];
   w.innerWidth = page.view.width;
   w.innerHeight = page.view.height;
   const setView = (next) => {
@@ -82,12 +85,20 @@ function installViewApi(w, page) {
     enabled: true,
     getBounds: () => ({ ...page.view }),
     getWorkArea: () => ({ ...page.workArea }),
-    prepareExpand() { page.log.push('prepareExpand'); },
+    prepareExpand() {
+      page.log.push('prepareExpand');
+      setView({ x: page.view.x, y: page.view.y + page.view.height - 74, width: 446, height: 74 });
+    },
+    // 拖球：页面自己算好位置，只挪视图、不发平移通知。
+    setBounds(bounds) {
+      page.dragged.push({ ...bounds });
+      page.view = { ...bounds };
+    },
     fitMinimized({ reason, extraRects = [] }) {
       page.fits.push(reason);
       const rects = [{ left: px(page.shell.style.left), top: px(page.shell.style.top), width: BALL, height: BALL }, ...extraRects];
       const bubble = page.bubble();
-      if (bubble && !bubble.hidden && bubble.hasAttribute('data-preview-open')) rects.push(bubble.getBoundingClientRect());
+      if (bubble && !bubble.hidden) rects.push(bubble.getBoundingClientRect());
       const left = Math.min(...rects.map((r) => r.left)) - VIEW_PAD;
       const top = Math.min(...rects.map((r) => r.top)) - VIEW_PAD;
       const right = Math.max(...rects.map((r) => r.left + r.width)) + VIEW_PAD;
@@ -122,29 +133,49 @@ function installLayout(w, page) {
   for (const [client, inner] of [['clientWidth', 'innerWidth'], ['clientHeight', 'innerHeight']]) {
     Object.defineProperty(w.document.documentElement, client, { configurable: true, get: () => w[inner] });
   }
+  w.document.elementFromPoint = () => null;
   w.Range.prototype.getClientRects = () => [{ left: 0, right: page.text.width, top: 0, width: page.text.width }];
 }
 
-// flag：桌面端注入的 __NEKO_SAME_WINDOW_CHAT__；不给就是各开各的窗口。
+// 桌面端藏、亮聊天不给页面任何事件，document.hidden 也不变，只有 isIdleTargetAvailable() 的回答变；
+// 页面自己要求的那种（你画我猜藏球）回答还要晚一点才变。
+function installWindowApi(w, page) {
+  Object.assign(page, { closed: false, hideAll: false, ballHidden: false, windowCalls: [] });
+  const record = (name) => (...args) => page.windowCalls.push([name, ...args]);
+  w.nekoChatWindow = {
+    getBounds: () => { page.windowCalls.push(['getBounds']); return Promise.resolve({ x: 10, y: 20, width: 446, height: 74 }); },
+    setBounds: record('setBounds'),
+    getWorkArea: () => Promise.resolve({ x: 0, y: 0, width: 1920, height: 1040 }),
+    hide: record('hide'),
+    show: record('show'),
+    isIdleTargetAvailable: () => !(page.closed || page.hideAll || page.ballHidden),
+    setCompactChatBallTemporarilyHidden(hidden) {
+      page.windowCalls.push(['ballHidden', hidden]);
+      page.clock.add(() => { page.ballHidden = hidden; }, 50);
+    },
+  };
+}
+
+// flag：桌面端注入的 __NEKO_SAME_WINDOW_CHAT__；不给就是各开各的窗口。web：网页版首页。
 // host: false 时不加载聊天窗脚本（页面脚本出错、window.reactChatWindowHost 不在）。
 // adapter: true 时连 app-chat-adapter.js 一起加载：它在页面加载完 100 毫秒后自己打开聊天。
-async function createPage(t, { flag = { enabled: true }, host = true, adapter = false, barrier = null } = {}) {
+async function createPage(t, { flag = { enabled: true }, web = false, host = true, adapter = false, barrier = null } = {}) {
   const dom = new JSDOM(`<!doctype html><head><style>
       .neko-minimized-message-frame { padding: 12px 0; border: 1px solid; --message-max-block-size: 280px; }
       .neko-minimized-message-frame button { margin: 0; }
-    </style></head><body class="electron-chat-window">${OVERLAY}</body>`, {
+    </style></head><body class="${web ? '' : 'electron-chat-window'}">${OVERLAY}</body>`, {
     url: 'http://127.0.0.1:48911/chat', runScripts: 'outside-only', pretendToBeVisual: true,
   });
   const w = dom.window;
   t.after(() => w.close());
   if (w.document.readyState !== 'complete') await new Promise((resolve) => w.addEventListener('load', resolve, { once: true }));
 
-  const page = { w, log: [], errors: [], modes: [], text: { width: 200, height: 60 }, observers: [], windowCalls: [] };
+  const page = { w, log: [], errors: [], modes: [], text: { width: 200, height: 60 }, observers: [], opened: 0 };
   page.clock = installClock(w);
   page.shell = w.document.getElementById('react-chat-window-shell');
   page.overlay = w.document.getElementById('react-chat-window-overlay');
   page.bubble = () => w.document.querySelector('.neko-minimized-message-frame');
-  if (flag) w.__NEKO_SAME_WINDOW_CHAT__ = flag;
+  if (flag && !web) w.__NEKO_SAME_WINDOW_CHAT__ = flag;
   installViewApi(w, page);
   installLayout(w, page);
   if (barrier) w.waitForStorageLocationStartupBarrier = () => barrier;
@@ -159,20 +190,13 @@ async function createPage(t, { flag = { enabled: true }, host = true, adapter = 
     unobserve() {}
     disconnect() { this.targets = []; }
   };
-  w.nekoChatWindow = {
-    getBounds: () => { page.windowCalls.push(['getBounds']); return Promise.resolve({ x: 10, y: 20, width: 446, height: 74 }); },
-    setBounds: (...args) => page.windowCalls.push(['setBounds', ...args]),
-    getWorkArea: () => Promise.resolve({ x: 0, y: 0, width: 1920, height: 1040 }),
-    hide: () => page.windowCalls.push(['hide']),
-    show: () => page.windowCalls.push(['show']),
-    isIdleTargetAvailable: () => true,
-    setCompactChatBallTemporarilyHidden: (hidden) => page.windowCalls.push(['ballHidden', hidden]),
-  };
+  if (!web) installWindowApi(w, page);
   w.NekoChatWindow = { mount: (_root, props) => { page.props = props; page.log.push('mount'); }, unmount() {} };
   for (const level of ['log', 'info', 'warn', 'debug']) w.console[level] = () => {};
   w.console.error = (...args) => page.errors.push(args.map(String).join(' '));
   w.addEventListener('error', (event) => { event.preventDefault(); page.errors.push(String((event.error && event.error.stack) || event.message)); });
   t.after(() => assert.deepEqual(page.errors, []));
+  w.addEventListener('react-chat-window:opened', () => { page.opened += 1; });
   w.addEventListener('react-chat-window:chat-surface-mode-change', (event) => page.modes.push(event.detail.mode));
 
   // 最后一个脚本会删掉内部对象，这里先留一份：测试要用它送气泡内容。
@@ -180,7 +204,7 @@ async function createPage(t, { flag = { enabled: true }, host = true, adapter = 
   page.start = async () => {
     if (adapter) w.eval(read('static/app/app-chat-adapter.js'));
     if (host) for (const file of SURFACE_SCRIPTS) w.eval(read(file));
-    w.eval(STANDALONE_SCRIPT);
+    if (!web) w.eval(STANDALONE_SCRIPT);
     await flush();
   };
   page.open = async (options) => { w.reactChatWindowHost.openWindow(options); await page.clock.advance(0); };
@@ -266,16 +290,117 @@ test('a chat reloaded while folded stays a ball through both automatic opens', a
   assert.ok(isBar(page));
 });
 
-test('opening a chat that was folded before it was ever shown mounts and shows it', async (t) => {
+test('a chat folded before it was ever shown appears as a ball on its own, and as the bar when asked for', async (t) => {
+  for (const auto of [true, false]) {
+    const page = await createPage(t);
+    await page.start();
+    await page.setMode('minimized');
+    assert.ok(page.overlay.hidden);
+    await page.open({ auto });
+    await page.settle();
+    assert.ok(page.log.includes('mount'));
+    assert.ok(page.w.document.body.classList.contains('react-chat-window-open'));
+    assert.ok(auto ? isBall(page) : isBar(page));
+    assert.equal(page.opened, 1);
+    await page.open({ auto: true });
+    await page.settle();
+    assert.ok(auto ? isBall(page) : isBar(page), 'the other automatic open changes nothing');
+    assert.equal(page.opened, 1);
+  }
+});
+
+test('an explicit open that beats the automatic one is not folded back into the reloaded ball', async (t) => {
+  const page = await createPage(t, { flag: { enabled: true, initialMinimized: true } });
+  await page.start();
+  await page.open();
+  await page.settle();
+  assert.ok(isBar(page));
+  // 桌面端还记着「收起着」：要先撑开视图、再收到换回条的通知。
+  assert.deepEqual(page.modes, ['minimized', 'compact']);
+  assert.ok(page.log.includes('prepareExpand'));
+  await page.open({ auto: true });
+  await page.settle();
+  assert.ok(isBar(page));
+});
+
+test('a theater that starts while the chat is a ball unfolds it, and one click is enough afterwards', async (t) => {
+  const page = await openChat(t);
+  const { reactChatWindowHost: host } = page.w;
+  const theater = { theaterPresentation: { active: true, phase: 'performing', history: [], suggestedInputs: [] }, chatSurfaceMode: 'compact' };
+  await page.setMode('minimized');
+  host.setViewProps(theater);
+  await page.open();
+  await page.settle();
+  assert.ok(isBar(page));
+  assert.equal(page.view.width, 446, 'the view is opened up with it');
+  // 演着的时候用户收成球，剧场每个字都重新渲染一次。
+  await page.setMode('minimized');
+  host.setViewProps(theater);
+  host.setViewProps(theater);
+  assert.ok(isBall(page));
+  page.parts.toggleMinimized();
+  await page.settle();
+  assert.ok(isBar(page));
+
+  // 独立窗口照旧：形态跟着传进来的走。
+  const separate = await openChat(t, { flag: { enabled: false } });
+  await separate.setMode('minimized');
+  separate.w.reactChatWindowHost.setViewProps(theater);
+  assert.equal(separate.mode(), 'compact');
+});
+
+test('a chat that cannot be mounted stays hidden and can be opened later', async (t) => {
   const page = await createPage(t);
   await page.start();
   await page.setMode('minimized');
+  const toasts = [];
+  page.parts.showToast = (text) => toasts.push(text);
+  const { mountWindow } = page.parts;
+  page.parts.mountWindow = () => false;
+  await page.open();
+  assert.equal(toasts.length, 1);
   assert.ok(page.overlay.hidden);
+  assert.equal(page.opened, 0);
+  page.parts.mountWindow = mountWindow;
+  await page.open();
+  await page.settle();
+  assert.ok(isBar(page));
+});
+
+test('reply options are fetched when the chat first appears, not again each time the ball is opened', async (t) => {
+  const page = await createPage(t);
+  await page.start();
+  let fetches = 0;
+  page.parts.state.galgameModeEnabled = true;
+  page.parts.waitForAssistantBubblesFlushed = () => Promise.resolve();
+  page.parts.fetchPendingIcebreakerGalgameHandoffOrLatest = () => { fetches += 1; };
+  await page.setMode('minimized');
+  await page.open();
+  await page.settle();
+  assert.equal(fetches, 1);
+  await page.setMode('minimized');
+  await page.open();
+  await page.settle();
+  assert.equal(fetches, 1);
+});
+
+test('separate windows still unfold on every open', async (t) => {
+  const page = await openChat(t, { flag: { enabled: false } });
+  await page.setMode('minimized');
   await page.open({ auto: true });
   await page.settle();
-  assert.ok(page.log.includes('mount'));
-  assert.ok(isBar(page));
-  assert.ok(page.w.document.body.classList.contains('react-chat-window-open'));
+  assert.equal(page.mode(), 'compact');
+});
+
+test('the chat is folded two frames after it appears, so the ball lands where the bar drew it', async (t) => {
+  const page = await createPage(t);
+  await page.start();
+  await page.game('opened');
+  await page.open({ auto: true });
+  await page.clock.advance(16);
+  assert.ok(isBar(page), 'first frame');
+  await page.clock.advance(16);
+  assert.ok(isBall(page), 'second frame');
 });
 
 test('a late storage confirmation does not put a folded chat back into bar mode', async (t) => {
@@ -398,6 +523,64 @@ test('a chat the user closed and reopens during a game stays open', async (t) =>
   assert.ok(isBar(page));
 });
 
+test('a game played while the chat is closed or hidden leaves the bar where it was', async (t) => {
+  for (const how of ['closed', 'hideAll']) {
+    const page = await openChat(t);
+    const view = { ...page.view };
+    page[how] = true;
+    await page.game('opened');
+    await page.game('closed');
+    page[how] = false;
+    await page.settle();
+    assert.deepEqual(page.modes, [], how);
+    assert.deepEqual(page.view, view);
+    assert.ok(isBar(page));
+    // 藏着时打开的那一局里，用户自己打开的不收。
+    page[how] = true;
+    await page.game('opened', { sessionId: 'B' });
+    page[how] = false;
+    await page.game('opened', { sessionId: 'B' });
+    assert.ok(isBar(page));
+  }
+});
+
+test('a game that ends while everything is hidden unfolds the chat once it is back', async (t) => {
+  const page = await openChat(t);
+  await page.game('opened');
+  page.hideAll = true;
+  await page.game('closed');
+  await page.settle();
+  assert.ok(isBall(page), 'nothing moves while hidden');
+  page.hideAll = false;
+  await page.settle();
+  assert.ok(isBar(page));
+
+  // 等着的时候又开了一局：还是球，等这一局关了再放开。
+  await page.game('opened', { sessionId: 'B' });
+  page.hideAll = true;
+  await page.game('closed', { sessionId: 'B' });
+  await page.game('opened', { sessionId: 'C' });
+  page.hideAll = false;
+  await page.settle();
+  assert.ok(isBall(page));
+  await page.game('closed', { sessionId: 'C' });
+  assert.ok(isBar(page));
+});
+
+test('a chat closed during the game is not unfolded behind the scenes; what happens after reopening is the user\'s', async (t) => {
+  const page = await openChat(t);
+  await page.game('opened');
+  page.closed = true;
+  await page.game('closed');
+  assert.deepEqual(page.modes, ['minimized']);
+  // 桌面端重新打开关掉的聊天时，自己让页面放出条。
+  page.closed = false;
+  await page.setMode('compact');
+  await page.setMode('minimized');
+  await page.settle();
+  assert.ok(isBall(page));
+});
+
 test('drawing guess hides and shows the hosted chat without writing old bounds back', async (t) => {
   for (const sameWindow of [true, false]) {
     const page = await openChat(t, { flag: sameWindow ? { enabled: true } : { enabled: false } });
@@ -421,6 +604,37 @@ test('a chat folded by a game whose close was lost unfolds after the drawing-gue
   // 那一局的记录也清了：同一个局号再开，照样收。
   await page.game('opened');
   assert.ok(isBall(page));
+});
+
+test('a drawing-guess round whose close was lost does not keep the chat hidden through the next game', async (t) => {
+  const page = await openChat(t);
+  page.windowCalls.length = 0;
+  await page.game('opened', { gameType: 'drawing_guess' });
+  await page.game('opened', { sessionId: 'B' });
+  assert.deepEqual(page.windowCalls.slice(-2), [['ballHidden', false], ['show']]);
+  assert.ok(isBall(page));
+  await page.game('closed', { sessionId: 'B' });
+  assert.ok(isBar(page));
+
+  // 你画我猜还没来得及把聊天藏起来就换了游戏：之后不能再去藏。
+  const quick = await openChat(t);
+  quick.windowCalls.length = 0;
+  for (const detail of [{ gameType: 'drawing_guess', sessionId: 'A' }, { gameType: 'soccer', sessionId: 'B' }]) {
+    quick.w.dispatchEvent(new quick.w.CustomEvent('neko-game-window-state-change', { detail: { action: 'opened', ...detail } }));
+  }
+  await quick.settle();
+  assert.ok(!quick.windowCalls.some(([name]) => name === 'hide'));
+  assert.ok(isBall(quick));
+
+  // 聊天本来就关着：不去亮它，也不收。
+  const closed = await openChat(t);
+  closed.windowCalls.length = 0;
+  closed.closed = true;
+  await closed.game('opened', { gameType: 'drawing_guess' });
+  await closed.game('opened', { sessionId: 'B' });
+  await closed.game('closed', { sessionId: 'B' });
+  assert.deepEqual(closed.windowCalls.filter(([name]) => name !== 'getBounds'), [], 'nor is the ball marked as hidden');
+  assert.deepEqual(closed.modes, []);
 });
 
 test('a chat opened while drawing guess hides it is not folded', async (t) => {
@@ -471,18 +685,47 @@ test('a late viewport does not push the hosted ball', async (t) => {
   page.shell.style.top = '180px';
   await page.deliverViewport({ width: 92, height: 92 });
   assert.deepEqual([page.shell.style.left, page.shell.style.top], ['150px', '180px']);
+
+  const web = await openChat(t, { web: true });
+  await web.setMode('minimized');
+  web.shell.style.left = '150px';
+  web.shell.style.top = '180px';
+  await web.deliverViewport({ width: 92, height: 92 });
+  assert.deepEqual([web.shell.style.left, web.shell.style.top], ['34px', '34px'], 'on the web the ball is kept inside the page');
+});
+
+test('dragging the ball keeps the size the view has now', async (t) => {
+  const page = await openChat(t);
+  await page.setMode('minimized');
+  page.view = { x: 800, y: 600, width: 234, height: 160 };
+  const mouse = (type, screenX, screenY) => new page.w.MouseEvent(type, { bubbles: true, button: 0, clientX: 30, clientY: 30, screenX, screenY });
+  page.w.document.getElementById('react-chat-window-drag-handle').dispatchEvent(mouse('mousedown', 830, 630));
+  // 气泡收完，视图缩回只包着球；原点没变，所以没有平移通知。
+  page.view = { x: 800, y: 600, width: 92, height: 92 };
+  page.w.document.dispatchEvent(mouse('mousemove', 850, 640));
+  assert.deepEqual(page.dragged, [{ x: 820, y: 610, width: 92, height: 92 }]);
+  page.w.document.dispatchEvent(mouse('mouseup', 850, 640));
 });
 
 // ---------------------------------------------------------------- 气泡
 
-async function openBubble(t, { text = { width: 200, height: 60 }, workArea = null, ballY = 700 } = {}) {
-  const page = await openChat(t);
+async function openBubble(t, { text = { width: 200, height: 60 }, workArea = null, ballY = 700, web = false } = {}) {
+  return openBubbleOn(await openChat(t, { web }), { text, workArea, ballY, web });
+}
+
+async function openBubbleOn(page, { text = { width: 200, height: 60 }, workArea = null, ballY = 700, web = false } = {}) {
   await page.setMode('minimized');
   if (workArea) page.workArea = workArea;
-  // 视图只包着球。
-  page.shell.style.left = `${VIEW_PAD}px`;
-  page.shell.style.top = `${VIEW_PAD}px`;
-  page.view = { x: 800, y: ballY, width: BALL + 2 * VIEW_PAD, height: BALL + 2 * VIEW_PAD };
+  if (web) {
+    page.shell.style.left = '600px';
+    page.shell.style.top = '600px';
+    page.view = { x: 0, y: 0, width: 1280, height: 720 };
+  } else {
+    // 视图只包着球。
+    page.shell.style.left = `${VIEW_PAD}px`;
+    page.shell.style.top = `${VIEW_PAD}px`;
+    page.view = { x: 800, y: ballY, width: BALL + 2 * VIEW_PAD, height: BALL + 2 * VIEW_PAD };
+  }
   await page.deliverViewport();
   page.text = text;
   page.fits.length = 0;
@@ -491,9 +734,9 @@ async function openBubble(t, { text = { width: 200, height: 60 }, workArea = nul
   const pointer = (type, init = {}) => Object.assign(new page.w.Event(type, { bubbles: type === 'pointermove' }), { pointerId: 1, pointerType: 'mouse', buttons: 0, ...init });
   // 球刚出现在鼠标底下不弹气泡，鼠标真的动过才算。
   handle.dispatchEvent(pointer('pointermove', { movementX: 1 }));
-  handle.dispatchEvent(pointer('pointerenter'));
-  await flush();
-  // 打开时会把这条消息标成已读，气泡跟着再摆一次；视口一次次跟上，直到不再动。
+  page.hover = async () => { handle.dispatchEvent(pointer('pointerenter')); await flush(); };
+  await page.hover();
+  // 视口一次次跟上，直到不再动。
   page.quiet = async () => {
     for (let i = 0; i < 4; i += 1) await page.deliverViewport();
     page.fits.length = 0;
@@ -508,9 +751,14 @@ test('the bubble opens once the viewport has caught up, then the view is tighten
   const page = await openBubble(t);
   assert.deepEqual(page.fits, ['preview-room']);
   assert.equal(page.isOpen(), false);
+  assert.ok(page.bubble().hidden, 'not placed yet, so it does not count towards the view');
+  // 只有一边跟上的不算。
+  await page.deliverViewport({ width: page.view.width, height: 92 });
+  await page.deliverViewport({ width: 92, height: page.view.height });
+  assert.equal(page.isOpen(), false);
   await page.deliverViewport();
   assert.equal(page.isOpen(), true);
-  assert.equal(page.fits[1], 'preview-open');
+  assert.deepEqual(page.fits, ['preview-room', 'preview-open'], 'marking the reply as read does not lay it out again');
   assert.deepEqual(page.bubbleSize(), [200, 86]);
   const place = page.bubbleOnScreen();
   await page.quiet();
@@ -520,12 +768,78 @@ test('the bubble opens once the viewport has caught up, then the view is tighten
   assert.deepEqual(page.fits, [], 'same size: the view is not opened up for nothing');
 });
 
-test('the bubble still opens when the viewport never reports', async (t) => {
+test('the bubble still opens when the viewport never reports, whatever the refresh rate', async (t) => {
+  for (const frameMs of [16, 4]) {
+    const page = await openChat(t);
+    page.clock.frameMs = frameMs;
+    const bubble = await openBubbleOn(page);
+    await bubble.clock.advance(72);
+    assert.equal(bubble.isOpen(), false, `${frameMs} ms per frame`);
+    await bubble.clock.advance(40);
+    assert.equal(bubble.isOpen(), true);
+  }
+});
+
+test('a viewport that caught up without an event opens the bubble on the next frame', async (t) => {
   const page = await openBubble(t);
-  await page.clock.advance(16 * 5);
-  assert.equal(page.isOpen(), false);
-  await page.clock.advance(16 * 2);
+  page.w.innerWidth = page.view.width;
+  page.w.innerHeight = page.view.height;
+  await page.clock.advance(16);
   assert.equal(page.isOpen(), true);
+  assert.deepEqual(page.bubbleSize(), [200, 86]);
+});
+
+test('moving back onto the ball leaves an open bubble where it is', async (t) => {
+  const page = await openBubble(t, { text: { width: 200, height: 400 }, workArea: { x: 0, y: 0, width: 1280, height: 400 }, ballY: 160 });
+  await page.quiet();
+  const before = [page.bubbleSize(), page.bubbleOnScreen(), page.view];
+  await page.hover();
+  assert.deepEqual(page.fits, []);
+  await page.quiet();
+  assert.deepEqual([page.bubbleSize(), page.bubbleOnScreen(), page.view], before);
+});
+
+test('a new reply lays the open bubble out once', async (t) => {
+  const page = await openBubble(t);
+  await page.quiet();
+  page.text = { width: 200, height: 120 };
+  page.parts.handleMinimizedChatMessageChange({ key: 'reply-2', text: 'a longer one' });
+  assert.deepEqual(page.fits, ['preview-room']);
+  await page.deliverViewport();
+  assert.deepEqual(page.fits, ['preview-room', 'preview-update']);
+  assert.deepEqual(page.bubbleSize(), [200, 146]);
+});
+
+test('room for the bubble is made on the roomier side when neither side fits', async (t) => {
+  // 球上方 300、下方 200，气泡想要 280。
+  const page = await openBubble(t, { text: { width: 200, height: 400 }, workArea: { x: 0, y: 0, width: 1280, height: 558 }, ballY: 283 });
+  await page.quiet();
+  const [, height] = page.bubbleSize();
+  const [, top] = page.bubbleOnScreen();
+  assert.equal(height, 280);
+  assert.ok(top + height <= 300, 'above the ball');
+});
+
+test('an open bubble goes away when the desktop hides the chat', async (t) => {
+  const page = await openBubble(t);
+  await page.quiet();
+  await page.clock.advance(2000);
+  assert.equal(page.isOpen(), true, 'it stays while the chat is on screen');
+  page.hideAll = true;
+  await page.clock.advance(600);
+  assert.equal(page.isOpen(), false);
+  assert.equal(page.bubble().hidden, true);
+  assert.equal(page.view.width, BALL + 2 * VIEW_PAD, 'the view only covers the ball again');
+});
+
+test('on the web the bubble follows its content and the window at once', async (t) => {
+  const page = await openBubble(t, { web: true });
+  assert.equal(page.isOpen(), true);
+  assert.deepEqual(page.bubbleSize(), [200, 86]);
+  await page.resizeContent({ height: 120 });
+  assert.deepEqual(page.bubbleSize(), [200, 146]);
+  await page.deliverViewport({ width: 1280, height: 120 });
+  assert.ok(page.bubbleSize()[1] < 146, 'squeezed with the window');
 });
 
 test('an open bubble makes room before it grows, and is re-centred when only its width changes', async (t) => {
@@ -570,8 +884,11 @@ test('a bubble that is capped or squeezed by a short screen is not placed again 
   const capped = await openBubble(t, { text: { width: 200, height: 400 } });
   await capped.quiet();
   assert.deepEqual(capped.bubbleSize(), [200, 280]);
+  const copy = capped.bubble().querySelector('.message-block-text').parentElement;
+  Object.defineProperty(copy, 'scrollHeight', { value: 900 });
   await capped.resizeContent({ height: 900 });
   assert.deepEqual(capped.fits, []);
+  assert.ok(capped.bubble().hasAttribute('data-copy-overflow'), 'the fade at the end still follows the text');
 
   const short = await openBubble(t, { text: { width: 200, height: 400 }, workArea: { x: 0, y: 0, width: 1280, height: 400 }, ballY: 160 });
   await short.quiet();
@@ -583,29 +900,20 @@ test('a bubble that is capped or squeezed by a short screen is not placed again 
 
 // ---------------------------------------------------------------- 样式
 
-test('heights reserved for the open chat do not apply once it is a ball', () => {
+test('heights meant for a chat with its own window do not apply to a hosted view', () => {
   const { document } = new JSDOM(`<!doctype html><head><style>${PAGE_STYLE}</style></head>
     <body class="electron-chat-window galgame-mode-enabled composer-has-attachments">${OVERLAY}</body>`).window;
   const shell = document.getElementById('react-chat-window-shell');
-  const count = (selector, pattern) => (selector.match(pattern) || []).length;
-  // 生效的那条：先比 id 数、再比 class 数、再比先后（媒体查询里的当作生效）。这几条在源码里都带 !important，
-  // jsdom 读不出来，下面另外按文字核对收起后的那条。
-  const minHeight = (element) => {
-    const rules = [...document.styleSheets[0].cssRules].flatMap((rule) => (rule.selectorText ? [rule] : [...(rule.cssRules || [])]));
-    const matched = rules.filter((rule) => rule.style && rule.style.getPropertyValue('min-height') && element.matches(rule.selectorText));
-    matched.sort((a, b) => count(a.selectorText, /#[\w-]+/g) - count(b.selectorText, /#[\w-]+/g)
-      || count(a.selectorText, /\.[\w-]+/g) - count(b.selectorText, /\.[\w-]+/g));
-    return matched.length ? matched.at(-1).style.getPropertyValue('min-height') : null;
-  };
-  assert.match(PAGE_STYLE, /body:has\(#react-chat-window-shell\.is-minimized\) \{\s*min-height: 0 !important;/);
-  const states = ['galgame-mode-enabled', 'composer-has-attachments'];
-  for (const classes of [[states[0]], [states[1]], states]) {
-    states.forEach((name) => document.body.classList.toggle(name, classes.includes(name)));
-    shell.classList.remove('is-minimized');
-    assert.notEqual(minHeight(shell), null);
-    assert.ok(parseFloat(minHeight(document.body)) >= 385);
-    shell.classList.add('is-minimized');
-    assert.equal(minHeight(shell), null, classes.join(' + '));
-    assert.equal(parseFloat(minHeight(document.body)), 0, classes.join(' + '));
-  }
+  shell.insertAdjacentHTML('beforeend', `<div class="composer-galgame-slot is-open"></div><div class="composer-attachment-card"></div>
+    <div class="full-visit-bar"><i></i></div><textarea class="composer-input"></textarea>`);
+  const rules = [...document.styleSheets[0].cssRules]
+    .flatMap((rule) => (rule.selectorText ? [rule] : [...(rule.cssRules || [])]))
+    .filter((rule) => /galgame-mode-enabled|composer-has-attachments/.test(rule.selectorText || ''));
+  const applied = () => rules.filter((rule) => document.querySelector(rule.selectorText));
+  assert.equal(rules.length, 12);
+  assert.equal(applied().length, rules.length, 'a separate window keeps every one of them');
+  document.body.classList.add('neko-same-window-chat');
+  assert.deepEqual(applied().map((rule) => rule.selectorText), []);
+  // 权重不能变：桌面端收起独立窗口时，靠比这几条高一级的选择器把高度清掉。
+  for (const { selectorText } of rules) assert.match(selectorText, /^body[.\w-]+:where\(:not\(\.neko-same-window-chat\)\)(?: #react-chat-window-shell(?![.:[])|$)/);
 });

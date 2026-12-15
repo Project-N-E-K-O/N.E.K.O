@@ -1781,7 +1781,8 @@ test('same-window preview waits for the viewport to catch up before measuring an
 
 test('same-window preview still opens after a few frames when no resize arrives, and closing while waiting does not open it', () => {
     const frames = [];
-    const runFrames = () => { while (frames.length) frames.shift()(); };
+    let now = 0;
+    const runFrames = () => { while (frames.length) { now += 16; frames.shift()(now); } };
     const { api, calls } = createSameWindowPreviewApi();
     const h = loadBallAndPreview({ electron: true, sameWindowApi: api, requestFrame: (fn) => { frames.push(fn); return frames.length; } });
     h.parts.syncMinimizedChatMessage();

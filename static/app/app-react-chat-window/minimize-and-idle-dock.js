@@ -2842,7 +2842,8 @@
 
     var pendingOpenAfterModelManagerHidden = false;
 
-    // options.auto：页面加载后的自动打开。桌面端和 app-chat-adapter.js 各会来一次，先后不定。
+    // options.auto：页面加载后的自动打开，桌面端和 app-chat-adapter.js 各会来一次，先后不定。同窗时它不改
+    // 聊天的形态：重载前就收着、开着小游戏的，这时可能已经收成球了。
     I.openWindow = function openWindow(options) {
         var auto = !!(options && options.auto === true);
         if (!I.isElectronChatWindow() && isMainUIHiddenByModelManager()) {
@@ -2862,20 +2863,29 @@
                     return;
                 }
                 var wasHidden = overlay.hidden;
-                // 同窗：第二次自动打开什么都不做。这时聊天可能已经收成球了（重载前就收着、开着小游戏），
-                // 再「打开」一次会把它展开。
-                if (auto && isSameWindowHost() && I.mounted && !wasHidden) return;
                 // closeWindow 已经会重置 minimized，所以到这里通常 minimized=false
                 // 但如果外部直接调用 openWindow（未经 closeWindow），仍需处理
                 var wasMinimized = I.minimized;
                 if (wasMinimized && isSameWindowHost() && I.getShell()) {
-                    // 同窗：收起的球就在本页里，打开等于从球放出条。走和点球一样的模式切换：
-                    // 先请桌面端把视图撑回原来那条的大小、钉替身球，再让条自己放线。
-                    // 还没打开过就被收起的，先亮出来：藏着时切换形态不会挂上 React，聊天就一直不出现。
+                    if (!I.mounted && !I.mountWindow()) {
+                        I.showToast(I.getI18nText('chat.reactWindowMountFailed', '聊天框挂载失败'), 3000);
+                        return;
+                    }
+                    // 还没打开过就被收起的，先亮出来：藏着时切换形态不会重画，聊天就一直不出现。
                     overlay.hidden = false;
                     document.body.classList.add('react-chat-window-open');
-                    I.setChatSurfaceMode(I.coerceChatSurfaceModeForHost(I.lastRestorableChatSurfaceMode));
-                    if (wasHidden) window.dispatchEvent(new Event('react-chat-window:opened'));
+                    if (auto) {
+                        I.syncChatSurfaceModeUI();
+                    } else {
+                        // 同窗：收起的球就在本页里，打开等于从球放出条。走和点球一样的模式切换：
+                        // 先请桌面端把视图撑回原来那条的大小、钉替身球，再让条自己放线。
+                        I.setChatSurfaceMode(I.coerceChatSurfaceModeForHost(I.lastRestorableChatSurfaceMode));
+                    }
+                    // 选项只在第一次亮出来时补拉：收着时回复照常会拉选项，再拉一次会把已有的清掉重来。
+                    if (wasHidden) {
+                        window.dispatchEvent(new Event('react-chat-window:opened'));
+                        refetchGalgameOptionsAfterOpen();
+                    }
                     return;
                 }
                 if (wasMinimized) {
@@ -2913,6 +2923,9 @@
                         I.syncCompactSurfaceAnchor();
                         I.scheduleCompactMinimizeBallTracking();
                         openSameWindowInitialMinimizedIfNeeded();
+                        // 明说要打开的（教程、使魔提问、小剧场）赶在自动打开前面：画完球马上放出条，
+                        // 桌面端记着的「收起着」也跟着清掉。
+                        if (!auto && I.minimized && isSameWindowHost()) I.setChatSurfaceMode('compact');
                     } else if (I.getCurrentChatSurfaceMode() === 'full') {
                         // 刷新/打开时还原 full 记住的位置（无记忆则保持居中）。
                         I.restoreFullPosition();
@@ -2920,30 +2933,33 @@
                     I.scheduleMobileContentLayout();
                 }
                 if (wasHidden) window.dispatchEvent(new Event('react-chat-window:opened'));
-                // closeWindow / hidden-state turn-end both invalidate the
-                // GalGame option list, so reopening must re-fetch for the
-                // latest assistant turn or the user would see a permanently
-                // empty panel until the next reply arrives.
-                // Wait for app-chat-adapter's realistic queue to drain before
-                // building the request — same race the turn-end handler
-                // protects against, just with a shorter cap because by the
-                // time the user reopens the window the queue has usually
-                // already finished.
-                if (I.state.galgameModeEnabled) {
-                    var seqAtOpen = I.state._galgameRequestSeq;
-                    I.waitForAssistantBubblesFlushed(2000).then(function () {
-                        if (!I.state.galgameModeEnabled) return;
-                        if (I.state._galgameRequestSeq !== seqAtOpen) return;
-                        var overlayNow = I.getOverlay();
-                        if (!overlayNow || overlayNow.hidden) return;
-                        I.fetchPendingIcebreakerGalgameHandoffOrLatest();
-                    });
-                }
+                refetchGalgameOptionsAfterOpen();
             })
             .catch(function (error) {
                 console.error('[ReactChatWindow] open failed:', error);
                 I.showToast(I.getI18nText('chat.reactWindowLoadFailed', '聊天框资源加载失败'), 3500);
             });
+    }
+
+    // closeWindow / hidden-state turn-end both invalidate the
+    // GalGame option list, so reopening must re-fetch for the
+    // latest assistant turn or the user would see a permanently
+    // empty panel until the next reply arrives.
+    // Wait for app-chat-adapter's realistic queue to drain before
+    // building the request — same race the turn-end handler
+    // protects against, just with a shorter cap because by the
+    // time the user reopens the window the queue has usually
+    // already finished.
+    function refetchGalgameOptionsAfterOpen() {
+        if (!I.state.galgameModeEnabled) return;
+        var seqAtOpen = I.state._galgameRequestSeq;
+        I.waitForAssistantBubblesFlushed(2000).then(function () {
+            if (!I.state.galgameModeEnabled) return;
+            if (I.state._galgameRequestSeq !== seqAtOpen) return;
+            var overlayNow = I.getOverlay();
+            if (!overlayNow || overlayNow.hidden) return;
+            I.fetchPendingIcebreakerGalgameHandoffOrLatest();
+        });
     }
 
     // 同窗：页面重载（或崩溃后重开）时桌面端的状态机说「收起着」，第一次打开就直接画球，

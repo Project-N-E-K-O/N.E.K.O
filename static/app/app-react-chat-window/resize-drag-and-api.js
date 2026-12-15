@@ -163,11 +163,13 @@
                 return;
             }
             if (api) {
+                // 大小按视图现在的：拖动途中气泡收完，视图只变小、原点没动时没有通知，按起拖时的会又撑回去。
+                var viewNow = typeof api.getBounds === 'function' ? api.getBounds() : null;
                 api.setBounds({
                     x: Math.round(sameWindowView.x + sdx),
                     y: Math.round(sameWindowView.y + sdy),
-                    width: sameWindowView.width,
-                    height: sameWindowView.height
+                    width: (viewNow || sameWindowView).width,
+                    height: (viewNow || sameWindowView).height
                 }, { shift: false, reason: 'ball-drag' });
             }
             dispatchMinimizedYarnDragPhase('move', I.dragState, I.getShell());
