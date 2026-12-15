@@ -2877,6 +2877,8 @@
                         I.showToast(I.getI18nText('chat.reactWindowMountFailed', '聊天框挂载失败'), 3000);
                         return;
                     }
+                    // 已经是球了，重载前收着的那次不用再画；不记下来的话，展开后下一次自动打开又会收回去。
+                    sameWindowInitialMinimizedConsumed = true;
                     // 还没打开过就被收起的，先亮出来：藏着时切换形态不会重画，聊天就一直不出现。
                     overlay.hidden = false;
                     document.body.classList.add('react-chat-window-open');

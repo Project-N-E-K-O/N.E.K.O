@@ -291,8 +291,8 @@ test('a chat reloaded while folded stays a ball through both automatic opens', a
 });
 
 test('a chat folded before it was ever shown appears as a ball on its own, and as the bar when asked for', async (t) => {
-  for (const auto of [true, false]) {
-    const page = await createPage(t);
+  for (const [auto, initialMinimized] of [[true, false], [false, false], [true, true], [false, true]]) {
+    const page = await createPage(t, { flag: { enabled: true, initialMinimized } });
     await page.start();
     await page.setMode('minimized');
     assert.ok(page.overlay.hidden);
@@ -306,6 +306,10 @@ test('a chat folded before it was ever shown appears as a ball on its own, and a
     await page.settle();
     assert.ok(auto ? isBall(page) : isBar(page), 'the other automatic open changes nothing');
     assert.equal(page.opened, 1);
+    await page.setMode('compact');
+    await page.open({ auto: true });
+    await page.settle();
+    assert.ok(isBar(page), 'nor does it fold a chat the user has opened');
   }
 });
 
