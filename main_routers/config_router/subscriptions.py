@@ -176,8 +176,16 @@ async def _run(fn, *args) -> Any:
         _refuse("save_failed", "Could not save the subscription settings. Please retry.", 500)
 
 
+async def _notify_memory_server() -> None:
+    """Reconcile memory_server summary alerts and backup backoff after subscription edits."""
+    from .core_config import _notify_memory_server_config_changed
+
+    await _notify_memory_server_config_changed()
+
+
 async def _changed() -> dict[str, Any]:
     await _notify_agent_server()
+    await _notify_memory_server()
     return await _run(_status)
 
 

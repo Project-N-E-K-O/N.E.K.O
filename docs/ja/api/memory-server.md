@@ -38,14 +38,16 @@ Memory Server は、メインサーバー、チャットランタイム、プロ
 | メソッド | パス | パラメーター | 応答 |
 |---|---|---|---|
 | `GET` | `/health` | なし | `{"app":"N.E.K.O","service":"memory","status":"ok","instance_id":"..."}` |
+| `GET` | `/summary_health` | なし | バックグラウンド要約圧縮の読み取り専用・機密情報なしのヘルススナップショット（`healthy`、`consecutive_failures`、`reason`、`last_error_at`、`first_error_at`、`dead_letter_count`、`affected_characters`、`hard_cap_trimmed_at`、`active_alert`）。生の API キーや会話本文は返しません |
 | `POST` | `/release_character/{lanlan_name}` | パスに加え、必須クエリ `derived_task_claim_token`（空でない文字列）と `derived_task_claim_generation`（整数）。任意の真偽値 `hold_derived_task_admission` は既定で `false` | 派生タスクを排出して SQLite ハンドルを解放後、`{"status":"success","character_name":"...","cancelled_derived_tasks":N,"derived_task_claim_token":"..."}`。claim パラメーター不足は `400`、撤回済みまたは再送された claim は `status: "cancelled"` と `409`、不正な名前は元の HTTP エラーステータス、それ以外の失敗は `500` |
 | `POST` | `/reload` | 任意の JSON オブジェクト。`resume_derived_task_names: string[]`、対応する非負整数の `resume_derived_task_generations`、または `release_derived_task_claims: {名前: token[]}` | メモリコンポーネントを再構築してアトミックに交換し、列挙された claim token だけを解放して identity generation を公開。`{"status":"success","message":"..."}` または `status: "error"` |
 | `POST` | `/shutdown` | なし | スタンドアロンプロセスで shutdown が有効なら `shutdown_signal_received`、無効なら `shutdown_disabled` |
 | `POST` | `/internal/storage/startup/continue` | 任意の `{"reason":"..."}` | ストレージ準備完了後に limited mode を解除: `{"ok":true,"initialized":true|false}`。まだブロック中なら `409` |
 | `POST` | `/internal/storage/startup/block` | 任意の `{"reason":"..."}` | 上流の起動失敗後に limited mode を復元: `{"ok":true,"limited_mode":true,"reason":"..."}` |
 | `POST` | `/internal/memory/reset_confirmed_at` | なし | Powerful Memory の `ON` → `OFF` 移行: `{"ok":true,"count":N}` または `{"ok":false,"error":"...","count":0}` |
+| `POST` | `/internal/memory/notify_config_changed` | なし | 軽量な設定保存後の整合処理: コンポーネントを再構築せずに `memory` ティアの設定署名を照合し、古いバックグラウンド圧縮の dead-letter バックオフをリセットして `{"ok":true,"changed":true\|false,"instance_id":"...","clear_epoch":N}` を返します |
 
-3 つの `/internal/*` エンドポイントは、メインプロセスと Memory Server プロセス間の制御プレーンです。ユーザー向け管理ルートとして公開しないでください。
+4 つの `/internal/*` エンドポイントは、メインプロセスと Memory Server プロセス間の制御プレーンです。ユーザー向け管理ルートとして公開しないでください。
 
 `/release_character` と `/reload` の claim フィールドも loopback のライフサイクル制御です。呼び出し側は操作ごとに opaque token を生成し、現在の recent identity generation を取得して、再試行と補償で同じ token を再利用する必要があります。release 成功後も claim は、`/reload` がその token を明示的に解放するか結果 identity を公開するまで有効です。公開時は古い generation の claim だけを削除し、公開 generation の並行 claim は保持します。リポジトリ内の呼び出し側は generation を独自に推測せず、character router の helper を使用してください。
 
@@ -80,6 +82,8 @@ Memory Server は、メインサーバー、チャットランタイム、プロ
 ```
 
 永続化または後続ステップの一部がその場で完了しなかった場合は `{"status": "pending", "pending_steps": [...]}`（`"recent"`、`"summary"`、`"time_index"`、`"post_turn"` を含み得ます）を返します。`"summary"`、`"time_index"`、`"post_turn"` は修復・再試行が登録またはキュー投入されますが、`"recent"` が含まれる場合、会話テキストは**まだ** `recent.json` に書き込まれておらず、プロセス内メモリに保持されたまま次回の `recent` 書き込みを待ちます（独立したバックグラウンド修復タスクは登録されません）。失敗時は `{"status":"error","message":"..."}` です。
+
+**要約アラートの配信と分離プロセス時のメタデータ:** 単一プロセス統合のデスクトップモードでは、プロセス内通知シンクが要約アラートをフロントエンドへ即時配信し、重複トーストを防ぐため HTTP 応答のアラートメタデータを省略します。分離プロセス構成（プロセス内通知シンク未登録）では、バックグラウンド圧縮のアラートは後続の成功した `/process`・`/renew`・`/settle` 応答（`/cache` には付与しません）に相乗りする形で返され、`summary_alert_instance_id`、`summary_alert_clear_epoch`、`summary_alerts`（`instance_id`・`seq`・`code`・`details` を含む順序付き配列）、および `summary_alert`（最新項目）が含まれます。そのため、ある確定処理中に非同期起動されたバックグラウンド失敗は次の確定応答でメインプロセスへ届きます。正常かつ `clear_epoch == 0` の応答ではアラートメタデータフィールドを意図的に省略しています（分離プロセス構成で `memory_server` を単独再起動した場合、アプリ内で API またはサブスクリプション設定を保存すると整合処理が走り、古いオフライン復旧可能通知が撤回されます）。
 
 ## コンテキストと想起のエンドポイント
 

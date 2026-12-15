@@ -1646,6 +1646,93 @@ async def _write_settlement_history(request, lanlan_name, messages, *, detailed=
     )
 
 
+async def _attach_split_process_summary_alert(payload: dict) -> dict:
+    """Attach pending/active summary alerts and clear epoch in split-process mode only."""
+    from utils.memory_summary_alerts import (
+        aread_memory_config_signature_with_observation,
+        get_split_process_alert_snapshot,
+        has_notice_sink,
+        peek_split_process_alert_state,
+    )
+
+    has_sink, has_alerts, instance_id, clear_epoch = peek_split_process_alert_state()
+    if has_sink:
+        return payload
+    if not has_alerts:
+        if clear_epoch > 0:
+            payload["summary_alert_instance_id"] = instance_id
+            payload["summary_alert_clear_epoch"] = clear_epoch
+        return payload
+    config_sig, observed_epoch, observed_gen = (
+        await aread_memory_config_signature_with_observation(
+            getattr(runtime, "_config_manager", None),
+        )
+    )
+    if has_notice_sink():
+        return payload
+    alerts, instance_id, clear_epoch = get_split_process_alert_snapshot(
+        config_signature=config_sig,
+        observed_clear_epoch=observed_epoch,
+        observed_config_generation=observed_gen,
+    )
+    if alerts or clear_epoch > 0:
+        payload["summary_alert_instance_id"] = instance_id
+        payload["summary_alert_clear_epoch"] = clear_epoch
+    if alerts:
+        payload["summary_alerts"] = alerts
+        payload["summary_alert"] = alerts[-1]
+    return payload
+
+
+@app.post("/internal/memory/notify_config_changed", dependencies=[Depends(_refuse_browsers)])
+async def notify_memory_config_changed():
+    """Reconcile summary alerts and reset stale backup backoff after API/subscription saves."""
+    from utils.config_manager import read_cache
+    from utils.memory_summary_alerts import areconcile_memory_config_signature
+
+    read_cache.invalidate()
+    new_sig, changed, instance_id, clear_epoch, config_gen = await areconcile_memory_config_signature(
+        getattr(runtime, "_config_manager", None),
+        clear_if_unknown=True,
+    )
+    if new_sig:
+        review.cancel_pending_backup_trims(
+            new_sig,
+            cancel_unknown=bool(changed),
+            expected_config_generation=config_gen,
+        )
+        await review.reset_compress_backup_backoff_for_config_change(
+            new_sig,
+            expected_config_generation=config_gen,
+        )
+    return {
+        "ok": True,
+        "changed": bool(changed),
+        "instance_id": instance_id,
+        "clear_epoch": clear_epoch,
+    }
+
+
+@app.get("/summary_health")
+async def get_summary_health():
+    """Return a read-only, secret-free health snapshot for background summary compression."""
+    from utils.memory_summary_alerts import (
+        aread_memory_config_signature_with_observation,
+        get_summary_health as _build_summary_health,
+    )
+
+    config_sig, observed_epoch, observed_gen = (
+        await aread_memory_config_signature_with_observation(
+            getattr(runtime, "_config_manager", None),
+        )
+    )
+    return _build_summary_health(
+        config_signature=config_sig,
+        observed_clear_epoch=observed_epoch,
+        observed_config_generation=observed_gen,
+    )
+
+
 async def _record_settlement(
     request, lanlan_name, uid, messages, *,
     endpoint: Literal["process", "renew", "settle"], locale_admission_order: int | None,
@@ -1710,11 +1797,15 @@ async def _record_settlement(
     if pending_steps:
         # The batch was accepted. An auxiliary repair alone says nothing
         # about recent.json durability and must not trigger a whole-turn retry.
-        return {"status": "pending", "pending_steps": pending_steps}
+        return await _attach_split_process_summary_alert(
+            {"status": "pending", "pending_steps": pending_steps}
+        )
 
     # Phase C: the gates keep an existing review alive while new turns arrive.
     await review.maybe_spawn_review(lanlan_name)
-    return {"status": "settled" if endpoint == "settle" else "processed"}
+    return await _attach_split_process_summary_alert(
+        {"status": "settled" if endpoint == "settle" else "processed"}
+    )
 
 
 async def _handle_settlement(

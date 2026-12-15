@@ -16,6 +16,34 @@ from ._shared import logger, router
 
 _attempt = None
 _lock = threading.Lock()
+_pending_notify_tasks: set[asyncio.Task] = set()
+
+
+def _schedule_memory_server_notify(loop: asyncio.AbstractEventLoop) -> None:
+    """Schedule memory_server config reconciliation from the OAuth callback thread."""
+    if loop.is_closed():
+        return
+
+    def _spawn() -> None:
+        from .subscriptions import _notify_memory_server
+
+        task = loop.create_task(_notify_memory_server())
+        _pending_notify_tasks.add(task)
+
+        def _done(finished: asyncio.Task) -> None:
+            _pending_notify_tasks.discard(finished)
+            if finished.cancelled():
+                return
+            exc = finished.exception()
+            if exc is not None:
+                logger.warning("ChatGPT 登录后通知 memory_server 对账失败（非致命）: %s", exc)
+
+        task.add_done_callback(_done)
+
+    try:
+        loop.call_soon_threadsafe(_spawn)
+    except RuntimeError:
+        return
 
 
 def require_local_connection(request: Request, response: Response, message: str) -> None:
@@ -77,6 +105,8 @@ async def chatgpt_status():
 
 @router.post("/chatgpt/login", dependencies=[Depends(local_settings)])
 async def chatgpt_login(body: AccountRequest):
+    loop = asyncio.get_running_loop()
+
     def start():
         global _attempt
         with _lock:
@@ -84,7 +114,11 @@ async def chatgpt_login(body: AccountRequest):
                 raise ChatGPTAuthError(
                     "A ChatGPT sign-in is already pending. Complete it or wait five minutes."
                 )
-            _attempt = LoginAttempt(get_store(), body.account_id)
+            _attempt = LoginAttempt(
+                get_store(),
+                body.account_id,
+                on_complete=lambda: _schedule_memory_server_notify(loop),
+            )
             return {"url": _attempt.url}
 
     return await _safe_call(start)
@@ -106,6 +140,9 @@ def _change_account(action, account_id):
 @router.post("/chatgpt/select", dependencies=[Depends(local_settings)])
 async def chatgpt_select(body: AccountRequest):
     await _safe_call(_change_account, "select", body.account_id)
+    from .subscriptions import _notify_memory_server
+
+    await _notify_memory_server()
     return {"success": True}
 
 
@@ -116,12 +153,13 @@ async def chatgpt_logout(body: AccountRequest):
     go back to the user's own settings."""
     confirmed = await _safe_call(_change_account, "sign_out", body.account_id)
     subscription_off = await _safe_call(_turn_off_subscription_without_accounts)
+    from .subscriptions import _notify_agent_server, _notify_memory_server
+
     if subscription_off:
         # As after any subscription change: the task agent server re-reads the
         # configuration and works out again which tools it can offer.
-        from .subscriptions import _notify_agent_server
-
         await _notify_agent_server()
+    await _notify_memory_server()
     return {"success": True, "revocation_confirmed": confirmed, "subscription_turned_off": subscription_off}
 
 

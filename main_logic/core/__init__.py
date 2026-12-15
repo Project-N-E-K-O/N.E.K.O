@@ -250,6 +250,7 @@ from .notices import (  # noqa: F401
     enqueue_prominent_notice,
     peek_prominent_notices,
     drain_prominent_notices,
+    remove_prominent_notices_by_codes,
     _notified_legacy_voices,
     enqueue_voice_migration_notice,
 )

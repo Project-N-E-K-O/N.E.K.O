@@ -38,14 +38,16 @@
 | 方法 | 路径 | 参数 | 响应 |
 |---|---|---|---|
 | `GET` | `/health` | 无 | `{"app":"N.E.K.O","service":"memory","status":"ok","instance_id":"..."}` |
+| `GET` | `/summary_health` | 无 | 只读、无敏感信息的后台摘要压缩健康快照（`healthy`、`consecutive_failures`、`reason`、`last_error_at`、`first_error_at`、`dead_letter_count`、`affected_characters`、`hard_cap_trimmed_at`、`active_alert`），绝不暴露原始 API Key 或对话内容 |
 | `POST` | `/release_character/{lanlan_name}` | 路径参数，加必需查询参数 `derived_task_claim_token`（非空字符串）和 `derived_task_claim_generation`（整数）；可选布尔参数 `hold_derived_task_admission` 默认为 `false` | 排空派生任务并释放 SQLite 句柄后返回 `{"status":"success","character_name":"...","cancelled_derived_tasks":N,"derived_task_claim_token":"..."}`。缺少 claim 参数返回 `400`；已撤销或重放的 claim 返回 `409` 和 `status: "cancelled"`；非法名称保留对应 HTTP 错误状态，其他失败返回 `500` |
 | `POST` | `/reload` | 可选 JSON 对象：`resume_derived_task_names: string[]`、对应的非负整数 `resume_derived_task_generations`，以及/或者 `release_derived_task_claims: {角色名: token[]}` | 重建并原子替换记忆组件，仅释放列出的 claim token，并发布列出的身份 generation；返回 `{"status":"success","message":"..."}` 或 `status: "error"` |
 | `POST` | `/shutdown` | 无 | 独立进程启用了 shutdown 时返回 `shutdown_signal_received`，否则返回 `shutdown_disabled` |
 | `POST` | `/internal/storage/startup/continue` | 可选 `{"reason":"..."}` | 存储就绪后释放 limited mode：`{"ok":true,"initialized":true|false}`；仍受阻时返回 `409` |
 | `POST` | `/internal/storage/startup/block` | 可选 `{"reason":"..."}` | 上游启动失败后恢复 limited mode：`{"ok":true,"limited_mode":true,"reason":"..."}` |
 | `POST` | `/internal/memory/reset_confirmed_at` | 无 | 强力记忆 `ON` → `OFF` 迁移：`{"ok":true,"count":N}`，或 `{"ok":false,"error":"...","count":0}` |
+| `POST` | `/internal/memory/notify_config_changed` | 无 | 轻量配置保存对账：重新对账 `memory` 档配置签名并重置过期的后台压缩 dead-letter 退避（不重建组件），返回 `{"ok":true,"changed":true\|false,"instance_id":"...","clear_epoch":N}` |
 
-三个 `/internal/*` 端点是主进程与记忆进程之间的控制面调用，不应暴露为面向用户的管理路由。
+四个 `/internal/*` 端点是主进程与记忆进程之间的控制面调用，不应暴露为面向用户的管理路由。
 
 `/release_character` 和 `/reload` 的 claim 字段同样属于 loopback 生命周期控制。调用方必须为每次操作生成一个 opaque token、捕获当前 recent identity generation，并在重试和补偿时复用同一个 token。release 成功后 claim 会保持有效，直到 `/reload` 精确释放该 token 或显式发布结果身份；发布只移除旧 generation 的 claim，并保留发布 generation 上的并发 claim。仓库内调用方应使用角色路由 helper，不应自行推测 generation。
 
@@ -80,6 +82,8 @@
 ```
 
 若任一落盘或后续步骤未能当场完成，则返回 `{"status": "pending", "pending_steps": [...]}`（可能包含 `"recent"`、`"summary"`、`"time_index"`、`"post_turn"`）：其中 `"summary"`、`"time_index"`、`"post_turn"` 会登记或排队等待修复/重试；当包含 `"recent"` 时，对话文本**尚未**写入 `recent.json`，而是暂留在进程内存中等待下一次 `recent` 写入时一并落盘，且不会为其登记独立的后台修复任务。失败返回 `{"status":"error","message":"..."}`。
+
+**摘要告警触达与拆进程元数据：** 在合并单进程桌面模式下，进程内通知 sink 会实时将摘要告警推送到前端，同时省略 HTTP 响应中的告警元数据以避免重复弹窗。在拆进程模式下（未注册进程内通知 sink），后台压缩告警会随后续成功的 `/process`、`/renew` 和 `/settle` 响应捎带返回（不挂载在 `/cache`），包含 `summary_alert_instance_id`、`summary_alert_clear_epoch`、`summary_alerts`（按序排列的告警列表，每条含 `instance_id`、`seq`、`code`、`details`）以及 `summary_alert`（最新一条）；因此某次结算期间异步派生的后台压缩失败会在下一次结算响应中触达主进程。健康且 `clear_epoch == 0` 的响应有意省略告警元数据字段（拆进程模式下若独立重启 `memory_server`，在应用内保存 API 或订阅配置即可触发对账并撤回遗留的离线可恢复弹窗）。
 
 ## 上下文与召回端点
 

@@ -52,6 +52,23 @@ from .gates import (
 from memory.message_sources import is_theater_memory_message
 from utils import cloudsave_runtime
 from utils.language_utils import get_global_language_full, language_context
+from utils.memory_summary_alerts import (
+    REASON_INVALID_OUTPUT,
+    REASON_PERSIST_FAILED,
+    aconfirm_summary_config_unchanged,
+    aget_memory_config_signature,
+    aread_memory_config_signature_with_observation,
+    capture_summary_config_signature,
+    capture_summary_failure,
+    classify_summary_exception,
+    get_captured_summary_config_signature,
+    get_known_config_state,
+    has_summary_failure_state,
+    is_stale_summary_config_observation,
+    reconcile_config_signature,
+    record_summary_failure,
+    record_summary_success,
+)
 from utils.recent_file import capture_recent_generation
 
 
@@ -756,7 +773,7 @@ _paused_summaries: WeakKeyDictionary[asyncio.Task, asyncio.Future] = WeakKeyDict
 _SUMMARY_READER_TIMEOUT_S = 55.0
 # Only the event loop touches this registry. The file worker atomically
 # claims the same gate after its disk comparison, including on a CAS retry.
-_pending_backup_trims: dict[str, tuple[list, Future, tuple[bool, str] | None]] = {}
+_pending_backup_trims: dict[str, tuple[list, Future, tuple[bool, str] | None, str]] = {}
 
 
 def _track_draining_backup(lanlan_name: str, task: asyncio.Task) -> None:
@@ -805,53 +822,126 @@ def _generation_is_current(admission_generation) -> bool:
 
 
 def _mutate_record_compress_backup_failure(
-    cur_fp, admission_generation, state: dict,
+    cur_fp, admission_generation, state: dict, *, config_signature: str = "",
 ) -> tuple[bool, int | None]:
     """Mutator: bump the backup-compression failure counter for this input fingerprint."""
     if not _generation_is_current(admission_generation):
         return False, None
     generation_marker = _generation_marker(admission_generation)
+    prev_sig = str(state.get('compress_backup_config_sig') or "")
+    cur_sig = str(config_signature or "")
+    config_changed = bool(prev_sig and cur_sig and prev_sig != cur_sig)
     if (
         state.get('compress_backup_fail_fp') != cur_fp
         or state.get('compress_backup_generation') != generation_marker
+        or config_changed
     ):
         state['compress_backup_fail_attempts'] = 0
     state['compress_backup_fail_attempts'] = (state.get('compress_backup_fail_attempts', 0) or 0) + 1
     state['compress_backup_fail_fp'] = cur_fp
     state['compress_backup_generation'] = generation_marker
+    if cur_sig:
+        state['compress_backup_config_sig'] = cur_sig
     return True, state['compress_backup_fail_attempts']
 
 
 async def _record_compress_backup_failure(
-    lanlan_name: str, snapshot: list, admission_generation=None,
+    lanlan_name: str, snapshot: list, admission_generation=None, *, config_signature: str = "",
 ) -> int | None:
     """Record one backup-compression failure and return the current attempt count.
 
-    A changed input fingerprint resets the counter so each backlog segment gets
-    its own budget, matching the review-failure backoff shape.
+    A changed input fingerprint or memory config signature resets the counter so
+    each backlog segment or updated model config gets its own retry budget.
     """
     if not _generation_is_current(admission_generation):
         return None
     from memory.recent import build_review_fingerprint
     cur_fp = build_review_fingerprint(snapshot)
+    effective_sig = str(config_signature or get_captured_summary_config_signature() or "")
     return await gates._amutate_maint_state(
         lanlan_name,
         functools.partial(
             _mutate_record_compress_backup_failure,
             cur_fp,
             admission_generation,
+            config_signature=effective_sig,
         ),
     )
 
 
 def _mutate_clear_compress_backup_failure(state: dict) -> tuple[bool, None]:
     """Mutator: clear the backup-compression backoff, no-op when already clear."""
-    if not (state.get('compress_backup_fail_attempts') or state.get('compress_backup_fail_fp')):
+    if not (
+        state.get('compress_backup_fail_attempts')
+        or state.get('compress_backup_fail_fp')
+        or state.get('compress_backup_config_sig')
+    ):
         return False, None
     state['compress_backup_fail_attempts'] = 0
     state['compress_backup_fail_fp'] = None
     state['compress_backup_generation'] = None
+    state['compress_backup_config_sig'] = None
     return True, None
+
+
+def _mutate_clear_compress_backup_failure_for_config(
+    new_config_signature: str,
+    state: dict,
+    *,
+    expected_config_generation: int | None = None,
+) -> tuple[bool, None]:
+    """Mutator: clear stale backup-compression backoff when memory model config changes."""
+    new_sig = str(new_config_signature or "")
+    if expected_config_generation is not None:
+        active_sig, active_gen = get_known_config_state()
+        if active_gen != expected_config_generation:
+            return False, None
+        if new_sig and active_sig and active_sig != new_sig:
+            return False, None
+    if not (state.get('compress_backup_fail_attempts') or state.get('compress_backup_fail_fp')):
+        return False, None
+    prev_sig = str(state.get('compress_backup_config_sig') or "")
+    if new_sig and prev_sig == new_sig:
+        return False, None
+    state['compress_backup_fail_attempts'] = 0
+    state['compress_backup_fail_fp'] = None
+    state['compress_backup_generation'] = None
+    state['compress_backup_config_sig'] = new_sig or None
+    return True, None
+
+
+async def reset_compress_backup_backoff_for_config_change(
+    new_config_signature: str,
+    *,
+    expected_config_generation: int | None = None,
+) -> None:
+    """Reset persisted dead-letter/backoff entries so an updated memory config gets fresh retries."""
+    new_sig = str(new_config_signature or "").strip()
+    if expected_config_generation is not None:
+        active_sig, active_gen = get_known_config_state()
+        if active_gen != expected_config_generation or (new_sig and active_sig and active_sig != new_sig):
+            return
+    names = []
+    for name in gates._maint_names():
+        view = gates._maint_view(name)
+        if (
+            (view.get('compress_backup_fail_attempts') or view.get('compress_backup_fail_fp'))
+            and (not new_sig or str(view.get('compress_backup_config_sig') or "") != new_sig)
+        ):
+            names.append(name)
+    for name in names:
+        if expected_config_generation is not None:
+            active_sig, active_gen = get_known_config_state()
+            if active_gen != expected_config_generation or (new_sig and active_sig and active_sig != new_sig):
+                return
+        await gates._amutate_maint_state(
+            name,
+            functools.partial(
+                _mutate_clear_compress_backup_failure_for_config,
+                new_sig,
+                expected_config_generation=expected_config_generation,
+            ),
+        )
 
 
 def _mutate_clear_compress_backup_failure_for_generation(
@@ -866,8 +956,24 @@ def _mutate_clear_compress_backup_failure_for_generation(
     return _mutate_clear_compress_backup_failure(state)
 
 
+async def _record_model_summary_success(*, request_config_signature: str = "") -> None:
+    if not has_summary_failure_state():
+        return
+    current_config_sig, observed_epoch, observed_gen = (
+        await aread_memory_config_signature_with_observation(
+            getattr(runtime, "_config_manager", None),
+        )
+    )
+    record_summary_success(
+        config_signature=request_config_signature,
+        current_config_signature=current_config_sig,
+        observed_clear_epoch=observed_epoch,
+        observed_config_generation=observed_gen,
+    )
+
+
 async def _clear_compress_backup_failure(
-    lanlan_name: str, admission_generation=None,
+    lanlan_name: str, admission_generation=None, *, request_config_signature: str = "",
 ) -> None:
     """Clear the backup-compression failure backoff counter."""
     # Unlocked quick check, symmetric with gates._aclear_review_clean.
@@ -880,8 +986,14 @@ async def _clear_compress_backup_failure(
     # without corrupting state.
     if not _generation_is_current(admission_generation):
         return
+    effective_sig = str(request_config_signature or get_captured_summary_config_signature() or "")
+    await _record_model_summary_success(request_config_signature=effective_sig)
     view = gates._maint_view(lanlan_name)
-    if not (view.get('compress_backup_fail_attempts') or view.get('compress_backup_fail_fp')):
+    if not (
+        view.get('compress_backup_fail_attempts')
+        or view.get('compress_backup_fail_fp')
+        or view.get('compress_backup_config_sig')
+    ):
         return
     if admission_generation is None:
         await gates._amutate_maint_state(
@@ -898,9 +1010,9 @@ async def _clear_compress_backup_failure(
 
 
 def _mutate_reset_compress_backup_backoff(
-    cur_fp, max_attempts: int, state: dict, *, admission_generation=None,
+    cur_fp, max_attempts: int, state: dict, *, admission_generation=None, config_signature: str = "",
 ) -> tuple[bool, str]:
-    """Mutator: re-check the compress-backup dead-letter under lock and expire it if the input changed.
+    """Mutator: re-check the compress-backup dead-letter under lock and expire it if the input or config changed.
 
     Returns ``'dead_letter'``, ``'proceed'``, or ``'stale'``.
     """
@@ -913,11 +1025,15 @@ def _mutate_reset_compress_backup_backoff(
     attempts = state.get('compress_backup_fail_attempts', 0) or 0
     if attempts < max_attempts:
         return False, 'proceed'
-    if state.get('compress_backup_fail_fp') == cur_fp:
+    prev_sig = str(state.get('compress_backup_config_sig') or "")
+    cur_sig = str(config_signature or "")
+    same_config = not prev_sig or not cur_sig or prev_sig == cur_sig
+    if state.get('compress_backup_fail_fp') == cur_fp and same_config:
         return False, 'dead_letter'
     state['compress_backup_fail_attempts'] = 0
     state['compress_backup_fail_fp'] = None
     state['compress_backup_generation'] = generation_marker
+    state['compress_backup_config_sig'] = cur_sig or None
     return True, 'proceed'
 
 
@@ -931,13 +1047,18 @@ async def _compress_backup_gate(lanlan_name, snapshot, admission_generation) -> 
     if (attempts < MEMORY_LIVENESS_MAX_ATTEMPTS
             or state.get('compress_backup_generation') != _generation_marker(admission_generation)):
         return 'proceed'
+    config_sig = await aget_memory_config_signature(
+        getattr(runtime, "_config_manager", None),
+    )
     # Recheck and reset in a single mutation. Never acquire the settle lock in
     # the mutator: the submitting callback may already hold it.
     decision = await gates._amutate_maint_state(
         lanlan_name,
         functools.partial(
             _mutate_reset_compress_backup_backoff, build_review_fingerprint(snapshot),
-            MEMORY_LIVENESS_MAX_ATTEMPTS, admission_generation=admission_generation,
+            MEMORY_LIVENESS_MAX_ATTEMPTS,
+            admission_generation=admission_generation,
+            config_signature=config_sig,
         ),
     )
     if decision == 'dead_letter':
@@ -984,6 +1105,7 @@ class _FencedMerge(NamedTuple):
     """A completed summary whose memo could not yet be written."""
 
     result: tuple
+    config_signature: str = ""
 
 
 async def _next_summary_after_fence(lanlan_name, current, admission_generation):
@@ -1025,45 +1147,102 @@ async def _next_summary_after_fence(lanlan_name, current, admission_generation):
         # A newer settlement could have overtaken the read. Recheck it.
 
 
-def _mutate_check_backup_dead_letter(cur_fp, max_attempts, admission_generation, state: dict) -> tuple[bool, bool]:
-    """Read without resetting the counter if a newer input has replaced it."""
-    return False, (
+def _mutate_check_backup_dead_letter(
+    cur_fp, max_attempts, admission_generation, state: dict, *, config_signature: str = "",
+) -> tuple[bool, tuple[bool, str]]:
+    """Read without resetting the counter if a newer input or config has replaced it."""
+    prev_sig = str(state.get('compress_backup_config_sig') or "")
+    cur_sig = str(config_signature or "")
+    same_config = not prev_sig or not cur_sig or prev_sig == cur_sig
+    still_blocked = (
         (state.get('compress_backup_fail_attempts') or 0) >= max_attempts
         and state.get('compress_backup_generation') == _generation_marker(admission_generation)
         and state.get('compress_backup_fail_fp') == cur_fp
+        and same_config
     )
+    return False, (still_blocked, prev_sig)
+
+
+def cancel_pending_backup_trims(
+    current_config_signature: str = "",
+    *,
+    cancel_unknown: bool = False,
+    expected_config_generation: int | None = None,
+) -> int:
+    """Cancel in-flight background hard-cap trims mismatched with the active config."""
+    cur_sig = str(current_config_signature or "").strip()
+    if expected_config_generation is not None:
+        active_sig, active_gen = get_known_config_state()
+        if active_gen != expected_config_generation or (cur_sig and active_sig and active_sig != cur_sig):
+            return 0
+    cancelled = 0
+    for entry in list(_pending_backup_trims.values()):
+        trim_gate = entry[1]
+        trim_sig = str(entry[3] or "").strip() if len(entry) >= 4 else ""
+        if cur_sig:
+            if trim_sig:
+                if trim_sig == cur_sig:
+                    continue
+            elif not cancel_unknown:
+                continue
+        if not trim_gate.cancelled() and trim_gate.cancel():
+            cancelled += 1
+    return cancelled
 
 
 async def _trim_backup_if_current(
     lanlan_name, snapshot, admission_generation, *, dead_letter, failed_options=None,
+    request_config_signature: str = "",
 ):
     """Revalidate a trim after waiting for either the spawn or settlement lock."""
+    trim_config_sig = str(request_config_signature or "").strip()
+    admission_config_sig = ""
+    cfg_mgr = getattr(runtime, "_config_manager", None)
     if dead_letter:
         from config import MEMORY_LIVENESS_MAX_ATTEMPTS
         from memory.recent import build_review_fingerprint
 
-        # A completed background merge can clear backoff without the spawn lock.
-        still_blocked = await gates._amutate_maint_state(
+        config_sig = await aget_memory_config_signature(cfg_mgr)
+        admission_config_sig = str(config_sig or "").strip()
+        # A completed background merge or config change can clear backoff without the spawn lock.
+        still_blocked, recorded_sig = await gates._amutate_maint_state(
             lanlan_name,
             functools.partial(
                 _mutate_check_backup_dead_letter, build_review_fingerprint(snapshot),
                 MEMORY_LIVENESS_MAX_ATTEMPTS, admission_generation,
+                config_signature=config_sig,
             ),
         )
         if not still_blocked:
-            return
+            return None
+        if not trim_config_sig:
+            trim_config_sig = recorded_sig
+    elif trim_config_sig:
+        # Mirror stale-config rejection in _compress_backup_snapshot: if the user
+        # saved a new memory model config while waiting for settle_lock, abort the
+        # destructive trim so the new config can summarize these messages instead.
+        if not await aconfirm_summary_config_unchanged(cfg_mgr, trim_config_sig):
+            logger.info(
+                f"[CompressBackup] {lanlan_name} 配置已变更，取消旧配置触发的硬裁剪"
+            )
+            return None
+    guard_config_sig = trim_config_sig or admission_config_sig
     # A settlement can queue more work while we wait for either lock or
     # the state check. Trimming the head would invalidate that snapshot.
     if (not _backup_is_current(lanlan_name, admission_generation)
             or _next_queued_summary(asyncio.current_task(), snapshot, failed_options=failed_options) is not None):
-        return
+        return None
     trim_gate = Future()
-    pending = (snapshot, trim_gate, failed_options)
+    pending = (snapshot, trim_gate, failed_options, guard_config_sig)
     _pending_backup_trims[lanlan_name] = pending
     try:
         return await runtime.recent_history_manager.enforce_hard_cap(
             lanlan_name, expected_generation=admission_generation, expected_prefix=snapshot,
-            trim_gate=trim_gate,
+            trim_gate=trim_gate, notify_alert=True,
+            alert_config_signature=trim_config_sig,
+            guard_config_signature=guard_config_sig,
+            abort_on_config_change=bool(guard_config_sig),
+            config_manager=cfg_mgr,
         )
     finally:
         if _pending_backup_trims.get(lanlan_name) is pending:
@@ -1072,10 +1251,12 @@ async def _trim_backup_if_current(
 
 async def _trim_failed_backup(
     lanlan_name, snapshot, admission_generation, *, dead_letter=False, failed_options=None,
+    request_config_signature: str = "",
 ):
     async with runtime._get_settle_lock(lanlan_name):
         await _trim_backup_if_current(
-            lanlan_name, snapshot, admission_generation, dead_letter=dead_letter, failed_options=failed_options,
+            lanlan_name, snapshot, admission_generation, dead_letter=dead_letter,
+            failed_options=failed_options, request_config_signature=request_config_signature,
         )
 
 
@@ -1115,18 +1296,22 @@ async def _run_backup_compress(
             task, (snapshot, detailed, get_global_language_full()),
         )
         retry_result = None
+        retry_config_sig = ""
         while True:
             options = (detailed, language)
             with language_context(language):
                 outcome = await _compress_backup_snapshot(
                     lanlan_name, snapshot, options, admission_generation, retry_result,
+                    retry_config_signature=retry_config_sig,
                 )
             retry_result = None
+            retry_config_sig = ""
             if isinstance(outcome, _FencedMerge):
                 current = (snapshot, detailed, language)
                 queued = await _next_summary_after_fence(lanlan_name, current, admission_generation)
                 if queued == current:
                     retry_result = outcome.result
+                    retry_config_sig = outcome.config_signature
                 paused = _paused_summaries.get(task)
                 if paused is not None and paused.done():
                     _paused_summaries.pop(task)
@@ -1145,7 +1330,10 @@ async def _run_backup_compress(
             compress_backup_task_generations.pop(lanlan_name, None)
 
 
-async def _compress_backup_snapshot(lanlan_name, snapshot, options, admission_generation, result=None):
+async def _compress_backup_snapshot(
+    lanlan_name, snapshot, options, admission_generation, result=None,
+    *, retry_config_signature: str = "",
+):
     """Return the committed prefix, 'failed', a fenced result, or None for skipped work."""
     detailed, _ = options
     try:
@@ -1153,10 +1341,10 @@ async def _compress_backup_snapshot(lanlan_name, snapshot, options, admission_ge
         # snapshot was queued. Check the actual input after any prefix splice.
         decision = await _compress_backup_gate(lanlan_name, snapshot, admission_generation)
         if decision == 'stale' or not _backup_is_current(lanlan_name, admission_generation):
-            return
+            return None
         if decision == 'dead_letter':
             await _trim_failed_backup(lanlan_name, snapshot, admission_generation, dead_letter=True)
-            return
+            return None
         # 1) Compress outside lock. Theater capsules bypass the ordinary summary model but remain in the full snapshot for commit alignment.
         preserved_theater = [
             message
@@ -1169,67 +1357,166 @@ async def _compress_backup_snapshot(lanlan_name, snapshot, options, admission_ge
             if not is_theater_memory_message(message)
         ]
         if not compression_input:
-            return
-        if result is None:
-            try:
-                result = await runtime.recent_history_manager.compress_history(
-                    compression_input,
-                    lanlan_name,
-                    detailed,
+            return None
+        failure_info: dict = {}
+        with capture_summary_config_signature() as sig_box:
+            sig_box[0] = str(retry_config_signature or "")
+            if result is None:
+                pre_call_config_sig = await aget_memory_config_signature(
+                    getattr(runtime, "_config_manager", None),
                 )
-            except asyncio.CancelledError:
-                raise
-            except Exception as e:
-                logger.warning(f"[CompressBackup] {lanlan_name} 后台压缩抛异常，按失败处理: {e}")
-        if not _backup_is_current(lanlan_name, admission_generation):
-            return
-        # A newer queued settlement can supersede this call while the model runs.
-        # Its failure must not exhaust the new request's identical tail fingerprint.
-        queued = _next_queued_summary(asyncio.current_task(), snapshot)
-        if queued is not None:
-            from memory.recent import history_has_prefix
-            if not history_has_prefix(queued[0], snapshot):
-                return
-        if result is None:
-            attempts = await _record_compress_backup_failure(
-                lanlan_name, snapshot, admission_generation,
-            )
-            if attempts is None:
-                return
-            logger.warning(f"[CompressBackup] {lanlan_name} 后台压缩失败，退避计数 → {attempts}")
-            try:
-                await _trim_failed_backup(lanlan_name, snapshot, admission_generation, failed_options=options)
-            except Exception as exc:
-                # A follow-up admitted during the trim still needs its retry.
-                logger.warning(f"[CompressBackup] {lanlan_name} 兜底裁剪失败: {exc}")
-            return 'failed'
-        # 2) Merge back under lock (fast). merge_backup_memo aligns fingerprints; if history was already
-        #    merged or cleared, return 'moot' and discard the redundant work.
-        async with runtime._get_settle_lock(lanlan_name):
-            merge_kwargs = {"expected_generation": admission_generation}
-            if preserved_theater:
-                merge_kwargs["preserved_messages"] = preserved_theater
-            try:
-                status = await runtime.recent_history_manager.merge_backup_memo(
-                    lanlan_name,
-                    snapshot,
-                    result[0],
-                    **merge_kwargs,
+                with capture_summary_failure(failure_info):
+                    try:
+                        result = await runtime.recent_history_manager.compress_history(
+                            compression_input,
+                            lanlan_name,
+                            detailed,
+                        )
+                    except asyncio.CancelledError:
+                        raise
+                    except Exception as e:
+                        failure_info.clear()
+                        failure_info.update({
+                            "reason": classify_summary_exception(e),
+                            "stage": "compress_history",
+                            "error_type": type(e).__name__,
+                        })
+                        logger.warning(f"[CompressBackup] {lanlan_name} 后台压缩抛异常，按失败处理: {e}")
+                if not sig_box[0]:
+                    sig_box[0] = pre_call_config_sig
+            if result is None:
+                request_config_sig = str(failure_info.get("config_signature") or sig_box[0] or "")
+                if request_config_sig:
+                    sig_box[0] = request_config_sig
+            else:
+                request_config_sig = sig_box[0]
+            if not _backup_is_current(lanlan_name, admission_generation):
+                return None
+            # A newer queued settlement can supersede this call while the model runs.
+            # Its failure must not exhaust the new request's identical tail fingerprint.
+            queued = _next_queued_summary(asyncio.current_task(), snapshot)
+            if queued is not None:
+                from memory.recent import history_has_prefix
+                if not history_has_prefix(queued[0], snapshot):
+                    return None
+            if result is None:
+                current_config_sig, observed_epoch, observed_gen = (
+                    await aread_memory_config_signature_with_observation(
+                        getattr(runtime, "_config_manager", None),
+                    )
                 )
-            except cloudsave_runtime.MaintenanceModeError:
-                # No splice occurred. A read-only window is not a model failure.
-                return _FencedMerge(result)
-        if status == 'failed':
-            # Merge persistence fails → not truly saved; bump backoff rather than clearing, and retry later.
-            attempts = await _record_compress_backup_failure(
-                lanlan_name, snapshot, admission_generation,
-            )
-            if attempts is None:
-                return
-            logger.warning(f"[CompressBackup] {lanlan_name} 后台压缩合并落盘失败，退避计数 → {attempts}")
-            return 'failed'
-        # 'merged' and 'moot' both mean backlog handled or obsolete; clear backoff counts.
-        await _clear_compress_backup_failure(lanlan_name, admission_generation)
+                if is_stale_summary_config_observation(
+                    config_signature=request_config_sig,
+                    current_config_signature=current_config_sig,
+                    observed_clear_epoch=observed_epoch,
+                    observed_config_generation=observed_gen,
+                ):
+                    if current_config_sig:
+                        reconcile_config_signature(
+                            current_config_sig,
+                            observed_clear_epoch=observed_epoch,
+                            observed_config_generation=observed_gen,
+                        )
+                    logger.info(
+                        f"[CompressBackup] {lanlan_name} 忽略旧配置下的后台压缩失败，避免污染新配置或触发硬裁剪"
+                    )
+                    return 'failed'
+                attempts = await _record_compress_backup_failure(
+                    lanlan_name, snapshot, admission_generation,
+                )
+                if attempts is None:
+                    return None
+                from config import MEMORY_LIVENESS_MAX_ATTEMPTS
+                if not failure_info:
+                    getter = getattr(runtime.recent_history_manager, "get_last_compress_failure", None)
+                    if callable(getter):
+                        last_fail = getter(lanlan_name)
+                        if isinstance(last_fail, dict):
+                            failure_info.update(last_fail)
+                reason = str(failure_info.get("reason") or REASON_INVALID_OUTPUT)
+                record_summary_failure(
+                    lanlan_name,
+                    reason,
+                    entered_dead_letter=attempts >= MEMORY_LIVENESS_MAX_ATTEMPTS,
+                    config_signature=request_config_sig,
+                    current_config_signature=current_config_sig,
+                    observed_clear_epoch=observed_epoch,
+                    observed_config_generation=observed_gen,
+                )
+                logger.warning(
+                    f"[CompressBackup] {lanlan_name} 后台压缩失败，退避计数 → {attempts} (reason={reason})"
+                )
+                try:
+                    await _trim_failed_backup(
+                        lanlan_name,
+                        snapshot,
+                        admission_generation,
+                        failed_options=options,
+                        request_config_signature=request_config_sig,
+                    )
+                except Exception as exc:
+                    # A follow-up admitted during the trim still needs its retry.
+                    logger.warning(f"[CompressBackup] {lanlan_name} 兜底裁剪失败: {exc}")
+                return 'failed'
+            # 2) Merge back under lock (fast). merge_backup_memo aligns fingerprints; if history was already
+            #    merged or cleared, return 'moot' and discard the redundant work.
+            async with runtime._get_settle_lock(lanlan_name):
+                merge_kwargs = {"expected_generation": admission_generation}
+                if preserved_theater:
+                    merge_kwargs["preserved_messages"] = preserved_theater
+                try:
+                    status = await runtime.recent_history_manager.merge_backup_memo(
+                        lanlan_name,
+                        snapshot,
+                        result[0],
+                        **merge_kwargs,
+                    )
+                except cloudsave_runtime.MaintenanceModeError:
+                    # No splice occurred. A read-only window is not a model failure.
+                    return _FencedMerge(result, request_config_sig)
+            if status == 'failed':
+                # Merge persistence fails → not truly saved; reject stale-config results
+                # before bumping backoff so an outdated config cannot pollute a newly saved one.
+                current_config_sig, observed_epoch, observed_gen = (
+                    await aread_memory_config_signature_with_observation(
+                        getattr(runtime, "_config_manager", None),
+                    )
+                )
+                if is_stale_summary_config_observation(
+                    config_signature=request_config_sig,
+                    current_config_signature=current_config_sig,
+                    observed_clear_epoch=observed_epoch,
+                    observed_config_generation=observed_gen,
+                ):
+                    if current_config_sig:
+                        reconcile_config_signature(
+                            current_config_sig,
+                            observed_clear_epoch=observed_epoch,
+                            observed_config_generation=observed_gen,
+                        )
+                    logger.info(
+                        f"[CompressBackup] {lanlan_name} 忽略旧配置下的后台压缩落盘失败，避免污染新配置退避计数"
+                    )
+                    return 'failed'
+                attempts = await _record_compress_backup_failure(
+                    lanlan_name, snapshot, admission_generation,
+                )
+                if attempts is None:
+                    return None
+                from config import MEMORY_LIVENESS_MAX_ATTEMPTS
+                record_summary_failure(
+                    lanlan_name,
+                    REASON_PERSIST_FAILED,
+                    entered_dead_letter=attempts >= MEMORY_LIVENESS_MAX_ATTEMPTS,
+                    config_signature=request_config_sig,
+                    current_config_signature=current_config_sig,
+                    observed_clear_epoch=observed_epoch,
+                    observed_config_generation=observed_gen,
+                )
+                logger.warning(f"[CompressBackup] {lanlan_name} 后台压缩合并落盘失败，退避计数 → {attempts}")
+                return 'failed'
+            # 'merged' and 'moot' both mean backlog handled or obsolete; clear backoff counts.
+            await _clear_compress_backup_failure(lanlan_name, admission_generation)
         logger.info(f"[CompressBackup] {lanlan_name} 后台压缩完成：{status}")
         if status == 'merged':
             from .long_term_sync import queue_capture
@@ -1246,6 +1533,7 @@ async def _compress_backup_snapshot(lanlan_name, snapshot, options, admission_ge
         logger.info(f"[CompressBackup] {lanlan_name} 后台压缩已取消")
     except Exception as e:
         logger.error(f"[CompressBackup] {lanlan_name} 后台压缩后处理出错: {e}")
+    return None
 
 
 async def _on_compress_done(
@@ -1307,7 +1595,7 @@ async def _on_compress_done(
                 return True
         latest = (list(snapshot), detailed, get_global_language_full())
         if pending is not None:
-            failed_prefix, trim_gate, failed_options = pending
+            failed_prefix, trim_gate, failed_options = pending[:3]
             if not _summary_covers(failed_prefix, latest, failed_options):
                 trim_gate.cancel()
 

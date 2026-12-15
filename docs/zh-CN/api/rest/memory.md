@@ -28,6 +28,7 @@
 | `POST` | `/api/memory/external_import/commit` | 将预览通过的外部记忆合并写入角色记忆存储 |
 | `GET` | `/api/memory/external_import/progress` | 轮询指定角色的外部记忆导入进度计数 |
 | `GET` | `/api/memory/farewell-summary` | 只读的记忆摘要，供桌面端退出告别卡使用 |
+| `GET` | `/api/memory/summary_health` | 只读代理，查询后台记忆摘要压缩健康状态与活动告警 |
 | `GET` | `/api/memory/legacy/scan` | 只读扫描用户可见的遗留记忆根目录 |
 | `POST` | `/api/memory/legacy/purge` | 删除从遗留根目录中明确选中的条目 |
 
@@ -363,6 +364,30 @@
 闪回只从可分享的记忆里挑，规则与 `/api/card-drop/facts` 一致：跳过 private、redacted、机器日志行和 `neko_visit` 来源，归档行里带 `subject_archived_at` 或 `arbitration_*` 的也跳过。不满 7 天的记忆不会被选中。其余记忆优先取 importance ≥ 5 的，在最早的四分之一里按 importance 加权随机抽一条，所以每次调用可能不同。
 
 没有选中猫娘时返回 `{"flashback": null}`；出错时省略统计项，不返回错误码。
+
+## 摘要健康状态
+
+### `GET /api/memory/summary_health`
+
+无参数。
+
+只读代理到记忆服务器的 `GET /summary_health` 端点（见 [记忆服务器 API](/zh-CN/api/memory-server)），用于查询后台近期历史摘要压缩是否健康，绝不暴露原始 API Key 或对话正文。
+
+```json
+{
+  "healthy": true,
+  "consecutive_failures": 0,
+  "reason": null,
+  "last_error_at": null,
+  "first_error_at": null,
+  "dead_letter_count": 0,
+  "affected_characters": [],
+  "hard_cap_trimmed_at": null,
+  "active_alert": null
+}
+```
+
+当后台摘要压缩出现持续性故障时，`healthy` 为 `false`，`reason` 返回稳定的机器可读码（`auth_or_quota`、`model_or_endpoint`、`rate_limit_or_network`、`invalid_request`、`invalid_output` 或 `persist_failed`），`active_alert` 携带当前活动告警（含 `instance_id`、`seq`、`code`、`details`）。当记忆服务器不可达或返回非 `200` 状态时，代理返回统一降级 `200` 快照：`healthy: false`、`reason: "memory_server_unavailable"`、`affected_characters: []`、`active_alert: null`。
 
 ## 遗留记忆清理
 

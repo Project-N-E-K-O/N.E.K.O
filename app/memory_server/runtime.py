@@ -433,6 +433,8 @@ user_profile_store = None
 
 # Lock protecting reloads.
 _reload_lock = asyncio.Lock()
+_RELOAD_SUMMARY_RECONCILE_TIMEOUT_SECONDS = 1.0
+_pending_reload_reconcile_tasks: set[asyncio.Task] = set()
 _deferred_time_managers: list[TimeIndexedMemory] = []
 _memory_runtime_init_lock = asyncio.Lock()
 _memory_runtime_init_completed = False
@@ -591,6 +593,9 @@ async def reload_memory_components(
                 routes._replace_locale_identity(name)
         old_time_manager = time_manager
         try:
+            from utils.config_manager import read_cache
+
+            read_cache.invalidate()
             locale_state.invalidate_prompt_locale_caches()
             # Create all replacement instances first.
             new_recent = CompressedRecentHistoryManager()
@@ -714,6 +719,45 @@ async def reload_memory_components(
                     reconcile_exc,
                 )
             
+            cfg_mgr = _config_manager
+
+            async def _reconcile_summary_alerts_after_reload() -> None:
+                try:
+                    from utils.memory_summary_alerts import areconcile_memory_config_signature
+
+                    new_sig, changed, _instance_id, _clear_epoch, config_gen = (
+                        await areconcile_memory_config_signature(cfg_mgr, clear_if_unknown=True)
+                    )
+                    if new_sig:
+                        review.cancel_pending_backup_trims(
+                            new_sig,
+                            cancel_unknown=bool(changed),
+                            expected_config_generation=config_gen,
+                        )
+                        await review.reset_compress_backup_backoff_for_config_change(
+                            new_sig,
+                            expected_config_generation=config_gen,
+                        )
+                except Exception as alert_exc:
+                    logger.debug(
+                        "[MemoryServer] reload: summary alert config reconciliation skipped: %s",
+                        alert_exc,
+                    )
+
+            reconcile_task = asyncio.create_task(_reconcile_summary_alerts_after_reload())
+            _pending_reload_reconcile_tasks.add(reconcile_task)
+            reconcile_task.add_done_callback(_pending_reload_reconcile_tasks.discard)
+            try:
+                await asyncio.wait_for(
+                    asyncio.shield(reconcile_task),
+                    timeout=_RELOAD_SUMMARY_RECONCILE_TIMEOUT_SECONDS,
+                )
+            except asyncio.TimeoutError:
+                logger.debug(
+                    "[MemoryServer] reload: summary alert reconciliation deferred to background after %.1fs",
+                    _RELOAD_SUMMARY_RECONCILE_TIMEOUT_SECONDS,
+                )
+
             logger.info("[MemoryServer] ✅ 记忆组件配置重新加载完成")
             return True
         except Exception as e:
@@ -1611,6 +1655,12 @@ async def shutdown_event_handler():
     if _recent_sync_wake_task is not None:
         _recent_sync_wake_task.cancel()
         await asyncio.gather(_recent_sync_wake_task, return_exceptions=True)
+    if _pending_reload_reconcile_tasks:
+        pending_reconciles = list(_pending_reload_reconcile_tasks)
+        _pending_reload_reconcile_tasks.clear()
+        for t in pending_reconciles:
+            t.cancel()
+        await asyncio.gather(*pending_reconciles, return_exceptions=True)
     # P2 vector worker: kick off stop() as a task before we touch the
     # reload lock so its bounded 2s wait overlaps with manager cleanup
     # below instead of serializing in front of it.

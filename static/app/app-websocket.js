@@ -5169,13 +5169,19 @@
                     var isStickyInfo = statusCode && stickyInfoCodes.indexOf(statusCode) !== -1;
                     var highPriorityInfoCodes = ['FREE_API_AUTO_CLOSE_VOICE'];
                     var isHighPriorityInfo = statusCode && highPriorityInfoCodes.indexOf(statusCode) !== -1;
+                    var summaryAlertCodes = [
+                        'MEMORY_SUMMARY_CONFIG_ERROR',
+                        'MEMORY_SUMMARY_FAILED_REPEATEDLY',
+                        'MEMORY_SUMMARY_HARD_CAP_TRIMMED'
+                    ];
+                    var isSummaryAlert = statusCode && summaryAlertCodes.indexOf(statusCode) !== -1;
                     if (isHighPriorityInfo) {
                         S._lastAutoCloseMicToastAt = Date.now();
                     }
 
                     if (typeof window.showStatusToast === 'function') window.showStatusToast(
                         translatedMessage,
-                        (isPolicyViolation || isStickyInfo) ? 8000 : (isHighPriorityInfo ? 7000 : 4000),
+                        (isPolicyViolation || isStickyInfo || isSummaryAlert) ? 8000 : (isHighPriorityInfo ? 7000 : 4000),
                         { important: isCriticalError, priority: isStickyInfo ? 50 : (isHighPriorityInfo ? 80 : undefined) }
                     );
 
