@@ -15,7 +15,8 @@
 """Internal trust profile and speaker identity pool management routes."""
 
 import re
-from fastapi import HTTPException
+import asyncio
+from fastapi import HTTPException, Request
 from pydantic import BaseModel, Field
 from .runtime import app
 
@@ -374,5 +375,20 @@ async def unbind_owner_identity(req: OwnerUnbindRequest):
     _require_loaded_identity_pool()
     try:
         return await trust_store.aunbind_owner_account(req.account_id)
+    except trust_store.TrustIdentityError as exc:
+        raise _identity_error(exc) from exc
+
+
+@app.post("/internal/identity/owner/attest-dm")
+async def attest_dm_owner(request: Request, req: OwnerUnbindRequest):
+    """Only an authenticated local service may attest a platform login."""
+    from utils.instance_access import instance_key, _internal_service_identity
+    from memory import trust_store
+    key = await asyncio.to_thread(instance_key)
+    if _internal_service_identity(request, key) != "internal":
+        raise HTTPException(status_code=403, detail="internal_service_required")
+    _require_loaded_identity_pool()
+    try:
+        return await trust_store.abind_dm_owner_account(req.account_id)
     except trust_store.TrustIdentityError as exc:
         raise _identity_error(exc) from exc

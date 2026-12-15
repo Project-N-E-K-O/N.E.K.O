@@ -134,7 +134,7 @@ LLM_CALL_ATTRS = {"ainvoke", "invoke", "astream", "ainvoke_raw", "invoke_raw"}
 # Shared helpers that forward a caller's prompt to ``.ainvoke`` internally
 # (their own call site carries a noqa). The rule is applied at the caller
 # instead, with the prompt at this positional index (or ``prompt=``).
-LLM_PROMPT_FORWARDERS = {"ainvoke_thinking": 1}
+LLM_PROMPT_FORWARDERS = {"ainvoke_thinking": 1, "GenerationStream": 1}
 
 # Names whose presence anywhere in the enclosing function marks it as
 # "budget-aware". The tokenize helpers do real truncation; a ``*_MAX_TOKENS``

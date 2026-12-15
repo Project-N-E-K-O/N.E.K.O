@@ -307,6 +307,8 @@ def normalize_account_record(
         ),
         "channels_seen": normalize_channels_seen(raw.get("channels_seen")),
     }
+    if raw.get("owner_scope") in {"global", "dm_only"}:
+        record["owner_scope"] = raw["owner_scope"]
     if isinstance(legacy_import, dict):
         record["legacy_import"] = {
             "source": str(legacy_import.get("source") or ""),

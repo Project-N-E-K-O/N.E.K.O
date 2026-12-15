@@ -723,7 +723,20 @@ class TrustSnapshot:
             return False
         platform = account_platform(normalized)
         scope = self.platform_identity_scope(platform)
-        return scope.get("actor_scope") == "global"
+        entity = (self._pool.get("entities") or {}).get(owner_id) or {}
+        record = (entity.get("accounts") or {}).get(normalized) or {}
+        return scope.get("actor_scope") == "global" and record.get("owner_scope", "global") == "global"
+
+    def is_owner_dm_account(self, account_id: Any) -> bool:
+        """An explicit account-scoped attestation does not grant group identity."""
+        if self.is_owner_account(account_id):
+            return True
+        normalized = normalize_account_id(account_id)
+        owner_id = self.owner_entity_id
+        if not self._loaded or not normalized or not owner_id or self.entity_of(normalized) != owner_id:
+            return False
+        entity = (self._pool.get("entities") or {}).get(owner_id) or {}
+        return (entity.get("accounts") or {}).get(normalized, {}).get("owner_scope") == "dm_only"
 
     def owner_summary(self) -> dict[str, Any]:
         """Read-only summary of the persisted owner entity and its bound accounts."""
@@ -740,7 +753,9 @@ class TrustSnapshot:
                     "bound_at": (rec or {}).get("bound_at"),
                     "bound_by": (rec or {}).get("bound_by"),
                     "actor_scope": scope.get("actor_scope") or "unknown",
-                    "is_owner": scope.get("actor_scope") == "global",
+                    "is_owner": self.is_owner_account(acc_id),
+                    "is_owner_dm": self.is_owner_dm_account(acc_id),
+                    "owner_scope": (rec or {}).get("owner_scope", "global"),
                 })
         return {
             "loaded": self._loaded,
@@ -946,6 +961,7 @@ class TrustSnapshot:
             "known": bool(record),
             "loaded": self._loaded,
             "is_owner": self.is_owner_account(normalized),
+            "is_owner_dm": self.is_owner_dm_account(normalized),
             "entity_id": entity_id,
             "platform": account_platform(normalized),
             "barrier_pending": self.barrier_pending(
@@ -1791,6 +1807,7 @@ def _unbind_locked(
     # starts lying precisely when someone undoes a mistake, which is the moment
     # it most needs to be trusted.
     record.pop("bound_by", None)
+    record.pop("owner_scope", None)
     fresh["accounts"][account_id] = record
     draft.pool["account_index"][account_id] = candidate
     remaining_adjustment = sum(
@@ -2051,6 +2068,19 @@ _OWNER_BOUND_BY_VALUES = frozenset({"user_ui", "user_pairing_code"})
 async def abind_owner_account(
     account_id: Any, *, bound_by: str = "user_ui", require_unlinked: bool | None = None,
 ) -> dict[str, Any]:
+    return await _abind_owner_account(account_id, bound_by=bound_by, require_unlinked=require_unlinked)
+
+
+async def abind_dm_owner_account(account_id: Any) -> dict[str, Any]:
+    """Service-attested DM credential; cannot promote co-linked accounts."""
+    return await _abind_owner_account(account_id, bound_by="user_pairing_code",
+                                     require_unlinked=True, owner_scope="dm_only")
+
+
+async def _abind_owner_account(
+    account_id: Any, *, bound_by: str, require_unlinked: bool | None = None,
+    owner_scope: str = "global",
+) -> dict[str, Any]:
     """Bind an external account into the single persisted owner entity. HUMAN-TRIGGERED ONLY.
 
     When ``require_unlinked`` is True (the default for ``user_pairing_code``),
@@ -2141,11 +2171,24 @@ async def abind_owner_account(
             "added_accounts": sorted(post_accounts - pre_owner_accounts),
         }
 
-    persisted, value = await asyncio.to_thread(_with_pool_write, _mutator)
+    def scoped_mutator(draft):
+        changed, value = _mutator(draft)
+        owner = draft.entity(value["owner_entity_id"])
+        record = owner["accounts"][normalized]
+        # Re-pairing a verified DM account does not erase its narrower proof.
+        scope = ("dm_only" if owner_scope == "global" and source_tag == "user_pairing_code"
+                 and record.get("owner_scope") == "dm_only" else owner_scope)
+        changed = changed or record.get("owner_scope") != scope
+        record["owner_scope"] = scope
+        value["changed"] = changed
+        return changed, value
+
+    persisted, value = await asyncio.to_thread(_with_pool_write, scoped_mutator)
     result = dict(value or {})
     result["persisted"] = bool(persisted)
     result["account_id"] = normalized
     result["is_owner"] = trust_snapshot().is_owner_account(normalized)
+    result["is_owner_dm"] = trust_snapshot().is_owner_dm_account(normalized)
     return result
 
 

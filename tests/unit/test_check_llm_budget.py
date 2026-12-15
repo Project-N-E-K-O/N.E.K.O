@@ -247,3 +247,15 @@ def test_input_prompt_forwarder_budget_aware_or_noqa_clean():
     """
     assert _codes(aware) == []
     assert _codes(noqa) == []
+
+
+def test_shared_generation_executor_checks_input_at_caller():
+    assert _codes("GenerationStream(client, messages)") == ["LLM_INPUT_BUDGET"]
+    assert _codes("GenerationStream(client, messages=messages)") == ["LLM_INPUT_BUDGET"]
+    assert _codes('GenerationStream(client, [{"role": "user", "content": "ping"}])') == []
+    assert _codes("""
+    async def f(client, messages):
+        bounded = truncate_to_tokens(messages, 100)
+        async with GenerationStream(client, bounded) as stream:
+            pass
+    """) == []

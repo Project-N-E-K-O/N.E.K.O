@@ -55,6 +55,7 @@ from main_logic.tool_calling import (
     _TOOL_IMAGE_TURN_MAX_B64_BYTES,
     _TOOL_IMAGE_TURN_MAX_COUNT,
 )
+from utils.llm_client.generation import GenerationStream
 from config.prompts.prompts_sys import _loc
 from config.prompts.prompts_tool import (
     TOOL_IMAGE_CAPTION,
@@ -607,11 +608,20 @@ class _ToolingMixin(_TurnContextMixin):
 
             cache_retry = {"before_cache_retry": guarded_cache_retry}
         try:
-            async for chunk in self.llm.astream(messages, **cache_retry, **overrides):  # noqa: LLM_INPUT_BUDGET  # dialog messages bounded by SESSION_ARCHIVE_TRIGGER_TOKENS + RECENT_PER_MESSAGE_MAX_TOKENS truncation; output budget set per-call via overrides.
-                received_any = True
-                # No cancellation check here: the caller publishes what this
-                # request delivered on its first chunk, then checks.
-                yield chunk
+            # Preserve the direct call's duplicate-key rejection: an override
+            # must never replace the consent guard installed for this request.
+            if cache_retry.keys() & overrides.keys():
+                raise TypeError("duplicate before_cache_retry override")
+            # Share the single-request executor with headless dialogue. Tool
+            # fallback, screen consent, budgets and turn ownership stay here.
+            async with GenerationStream(  # noqa: LLM_INPUT_BUDGET  # desktop history bounded by SESSION_ARCHIVE_TRIGGER_TOKENS and RECENT_PER_MESSAGE_MAX_TOKENS
+                self.llm, messages, overrides={**cache_retry, **overrides},
+            ) as stream:
+                async for chunk in stream:
+                    received_any = True
+                    # The caller publishes first-chunk receipts before checking
+                    # generation ownership, just as for the direct stream.
+                    yield chunk
             return
         except Exception as exc:
             if cache_retry_vetoed and not received_any:
