@@ -181,8 +181,13 @@ function createUpdates(packs: () => KnowledgePack[], blocked: () => boolean, ref
       // before restarting polling, and keep any changes made during this second read.
       if (confirm.length) {
         changedDuringCheck.clear()
-        const state = await knowledgeApi.updateProgress()
+        const state = await knowledgeApi.updateProgress().catch(() => null)
         if (disposed) return
+        if (!state) {
+          // Other packs can still retry using the catalogue we already fetched.
+          incomplete.value = true
+          return result
+        }
         for (const key of confirm) {
           if (!changedDuringCheck.has(key) && Object.hasOwn(state.running, key)) running.value[key] = state.running[key]!
         }

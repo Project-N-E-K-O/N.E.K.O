@@ -422,6 +422,38 @@ describe('KnowledgeManager overview', () => {
     expect(api.installUpdates).not.toHaveBeenCalled()
   })
 
+  it('keeps a manual retry available when confirming another pack fails', async () => {
+    vi.useFakeTimers()
+    const packs = ['imp.retry', 'imp.busy'].map(key => ({
+      ...pack(false, key), subscription: { provider: 'plugin-market', artifact_sha256: 'a' },
+    }))
+    const item = { pack_id: 'imp.retry', title: 'Retry target', installed_sha256: 'a', sha256: 'b', unread: false }
+    api.packs.mockResolvedValue({ packs })
+    api.notices.mockResolvedValue({ pack_ids: ['imp.retry'] })
+    let finishCheck!: () => void
+    api.updates.mockResolvedValueOnce({ items: [], running: { 'imp.retry': 'b', 'imp.busy': 'b' } })
+      .mockResolvedValueOnce({ items: [item], running: { 'imp.busy': 'b' } })
+      .mockReturnValueOnce(new Promise(resolve => {
+        finishCheck = () => resolve({ items: [{ ...item, title: 'Fresh target' }], incomplete: false, running: { 'imp.busy': 'c' } })
+      }))
+    api.updateProgress.mockResolvedValueOnce({ running: { 'imp.busy': 'b' }, installed: { 'imp.retry': 'a' }, failures: {} })
+      .mockResolvedValueOnce({ running: {}, installed: { 'imp.busy': 'b' }, failures: {} })
+      .mockRejectedValueOnce(new Error('progress unavailable'))
+    const root = await mount('packs')
+    await vi.advanceTimersByTimeAsync(1300)
+    const retry = root.querySelector<HTMLButtonElement>('[data-pack-id="imp.retry"] .pack-row__meta button')!
+    expect(retry.textContent).toContain(enUS.common.retry)
+    retry.click()
+    await vi.advanceTimersByTimeAsync(1200)
+    finishCheck()
+    await flush()
+    expect(api.updateProgress).toHaveBeenCalledTimes(3)
+    expect(root.textContent).toContain(enUS.knowledge.checkIncomplete)
+    expect(root.textContent).not.toContain(enUS.knowledge.updatingPack)
+    expect(document.querySelector('.releases')?.textContent).toContain('Fresh target')
+    expect(api.installUpdates).not.toHaveBeenCalled()
+  })
+
   it('shows one batch on entry, loads notes on demand and keeps the manual entry after later', async () => {
     const rows = ['a', 'b'].map(key => ({
       ...pack(false, 'imp.' + key), subscription: { provider: 'plugin-market', artifact_sha256: key },
