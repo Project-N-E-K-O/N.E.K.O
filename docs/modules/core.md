@@ -74,7 +74,7 @@ Memory has two model-facing paths:
 1. **Automatic new-dialog context** — startup and hot-swap fetch `GET /new_dialog/{lanlan_name}`. The Memory Server renders persona, usable reflections, recent compressed history, and time-sensitive context into the initial prompt.
 2. **On-demand recall** — `recall_memory` sends a natural-language `query`, a `time` expression, or both to `POST /query_memory/{lanlan_name}`. It searches facts and reflections; persona is excluded because it is already rendered automatically.
 
-Transcript persistence is coordinated separately by `main_logic/cross_server.py`: incremental content uses `/cache`, and turn/session boundaries use `/process`, `/renew`, or `/settle`. Persisted facts and reflections are not all injected automatically.
+Transcript persistence is coordinated separately by `main_logic/cross_server.py`: incremental content uses `/cache`, and turn/session boundaries use `/settle` (`/process` and `/renew` are kept as backward-compatible aliases). Persisted facts and reflections are not all injected automatically.
 
 ## Execution boundaries
 

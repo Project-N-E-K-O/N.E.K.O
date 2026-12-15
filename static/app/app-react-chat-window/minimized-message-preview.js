@@ -6,6 +6,16 @@
     const MOVE_TOLERANCE = 8;
     const HOVER_EXIT_MS = 100;
     const READ_KEY_LIMIT = 20;
+    // 气泡最大的外框（static/css/minimized-chat-message.css 的 --message-bubble-max-inline-size 和
+    // --message-max-block-size，再加两边影子）；同窗时打开前先按这么大给它腾地方。
+    const SAME_WINDOW_PREVIEW_MAX_WIDTH = 328 + 28;
+    const SAME_WINDOW_PREVIEW_MAX_HEIGHT = 280 + 28;
+    // 同窗：视图改大小是同步的，可本页的视口要等渲染进程收到新尺寸才跟上（异步）。腾完地方后
+    // 先等视口跟上（resize 事件）再量；万一等不到（比如没真变），这么多帧后照样摆。
+    const SAME_WINDOW_VIEWPORT_WAIT_FRAMES = 6;
+    let sameWindowViewportWait = null;
+    // 每次发起打开加一；关闭动画放完时若已经又发起了打开，旧的关闭回调不再藏面板。
+    let previewOpenGeneration = 0;
     let message = null;
     // Recent read reply keys, so an older reply stays read when a newer one is withdrawn.
     const readKeys = new Set();
@@ -59,6 +69,12 @@
         return Boolean(message) || getTasksPreview().length > 0;
     }
 
+    // 小球和气泡由本页画：网页，以及同窗的桌面聊天页（老的宿主没有这个判断时按原来的桌面判断）。
+    function usesPageBall() {
+        if (typeof I.usesPageMinimizedBall === 'function') return I.usesPageMinimizedBall();
+        return !(typeof I.isElectronChatWindow === 'function' && I.isElectronChatWindow());
+    }
+
     function getPreviewLabels() {
         return {
             chatLabel: I.getI18nText('chat.title', 'Chat'),
@@ -106,13 +122,30 @@
         I.dispatchHostEvent('minimized-message-preview-gesture', { gesture, anchor: rect });
     }
 
+    // 气泡在显示：已经打开，或者同窗时正等视口跟上要打开。
+    function isPreviewShowing() {
+        return Boolean(view?.isOpen() || sameWindowViewportWait?.open);
+    }
+
     function closePreview() {
         window.clearTimeout(dismissTimer);
+        if (sameWindowViewportWait) {
+            // 还在等视口跟上就关了：不再打开，视图缩回只包着球。
+            const waitedToOpen = sameWindowViewportWait.open && !view?.isOpen();
+            sameWindowViewportWait = null;
+            if (waitedToOpen && panel) {
+                panel.hidden = true;
+                fitSameWindowView('preview-closed');
+            }
+        }
         const wasOpen = Boolean(view?.isOpen() || desktopRequested);
         if (view?.isOpen()) {
+            const closingGeneration = previewOpenGeneration;
             void view.setOpen(false).then(finished => {
-                if (!finished || view.isOpen()) return;
+                if (!finished || view.isOpen() || closingGeneration !== previewOpenGeneration) return;
                 panel.hidden = true;
+                // 同窗：气泡收完，视图缩回只包着球。
+                fitSameWindowView('preview-closed');
             });
         }
         if (desktopRequested) {
@@ -138,7 +171,7 @@
             }
             return;
         }
-        if (I.isElectronChatWindow()) return;
+        if (!usesPageBall()) return;
         window.clearTimeout(dismissTimer);
         dismissTimer = window.setTimeout(closePreview, HOVER_EXIT_MS);
     }
@@ -154,6 +187,90 @@
         if (message?.key !== key || readKeys.has(key)) return;
         rememberRead(key);
         I.syncMinimizedChatMessage();
+    }
+
+    // 同窗：本页叠在形象窗上，视图只贴着球。气泡打开前先把视图撑到够放（球上方或下方，
+    // 按工作区里哪边放得下），放好、打开以后再收紧到球加气泡；元素在屏幕上的位置不变。
+    function fitSameWindowView(reason, extraRects) {
+        const api = typeof I.getSameWindowChatApi === 'function' ? I.getSameWindowChatApi() : null;
+        if (!api || typeof api.fitMinimized !== 'function' || !I.minimized) return;
+        try { api.fitMinimized({ reason, extraRects }); } catch (_) {}
+    }
+
+    // 返回视图大小变没变：变了的话本页视口还没跟上，先别量。
+    function reserveSameWindowPreviewRoom() {
+        const api = typeof I.getSameWindowChatApi === 'function' ? I.getSameWindowChatApi() : null;
+        if (!api || typeof api.fitMinimized !== 'function' || !handle) return false;
+        const gap = 8;
+        const ball = typeof I.getMinimizedBallAnchorRect === 'function'
+            ? I.getMinimizedBallAnchorRect(handle)
+            : handle.getBoundingClientRect();
+        const width = SAME_WINDOW_PREVIEW_MAX_WIDTH + 2 * gap;
+        const height = SAME_WINDOW_PREVIEW_MAX_HEIGHT + 2 * gap;
+        const workArea = typeof api.getWorkArea === 'function' ? api.getWorkArea() : null;
+        const view = typeof api.getBounds === 'function' ? api.getBounds() : null;
+        // 页面坐标里的工作区上沿：放不下就翻到球下方（placePreview 也是按「上方放不下翻下方」摆）。
+        const workTop = workArea && view ? workArea.y - view.y : -Infinity;
+        const showAbove = ball.top - height >= workTop;
+        const ballCenter = (ball.left + ball.right) / 2;
+        const room = {
+            left: ballCenter - width / 2,
+            top: showAbove ? ball.top - height : ball.bottom,
+            width,
+            height,
+        };
+        fitSameWindowView('preview-room', [room]);
+        const after = typeof api.getBounds === 'function' ? api.getBounds() : null;
+        return !!(view && after && (after.width !== view.width || after.height !== view.height));
+    }
+
+    // 视口跟上了（或等够了帧）：按新视口摆气泡，需要的话打开，再把视图收紧到球加气泡。
+    function settleSameWindowViewport() {
+        const wait = sameWindowViewportWait;
+        if (!wait) return false;
+        sameWindowViewportWait = null;
+        if (!panel || panel.hidden || !I.minimized) return true;
+        placePreview();
+        if (wait.open) void view.setOpen(true);
+        fitSameWindowView(wait.reason);
+        // 推迟打开的气泡到这时才真的显示出来：当时的任务和回复到这时才算看过。
+        if (wait.open) {
+            recordPreviewShownTasks(getTasksPreview());
+            if (message?.key) markRead(message.key);
+        }
+        return true;
+    }
+
+    function waitSameWindowViewport(reason, open) {
+        if (sameWindowViewportWait) {
+            sameWindowViewportWait.reason = reason;
+            sameWindowViewportWait.open = sameWindowViewportWait.open || open;
+            return;
+        }
+        const wait = { reason, open, frames: 0 };
+        sameWindowViewportWait = wait;
+        const tick = () => {
+            if (sameWindowViewportWait !== wait) return;
+            wait.frames += 1;
+            if (wait.frames >= SAME_WINDOW_VIEWPORT_WAIT_FRAMES) {
+                settleSameWindowViewport();
+                return;
+            }
+            requestAnimationFrame(tick);
+        };
+        requestAnimationFrame(tick);
+    }
+
+    // 开着的气泡内容变了（新回复更长、多了任务）：同窗时先按最大的样子腾地方再摆，摆好再收紧，
+    // 免得按已经收紧的视图把气泡压窄压矮。
+    function replaceOpenPreview(reason) {
+        // 已经在等视口时一并等：这次尺寸没变不代表视口已经跟上了上一次的变化。
+        if (reserveSameWindowPreviewRoom() || sameWindowViewportWait) {
+            waitSameWindowViewport(reason, false);
+            return;
+        }
+        placePreview();
+        fitSameWindowView(reason);
     }
 
     function placePreview() {
@@ -186,7 +303,7 @@
 
     function showPreview(gesture) {
         if (!canPreview() || !hasPreviewContent()) return false;
-        if (I.isElectronChatWindow()) {
+        if (!usesPageBall()) {
             if (!desktopRequested || gesture === 'pin') desktopPinned = gesture === 'pin';
             desktopRequested = true;
             recordPreviewShownTasks(getTasksPreview());
@@ -217,11 +334,19 @@
         }
         const webPayload = buildWebPreviewPayload();
         view.update(webPayload);
-        recordPreviewShownTasks(webPayload.tasks_preview);
+        const roomResized = !view.isOpen() && reserveSameWindowPreviewRoom();
         panel.hidden = false;
-        placePreview();
-        void view.setOpen(true);
-        if (message?.key) markRead(message.key);
+        previewOpenGeneration += 1;
+        if (roomResized || sameWindowViewportWait) {
+            // 视口还是腾地方之前的大小：先不量、不打开，等视口跟上再摆、打开、收紧。
+            waitSameWindowViewport('preview-open', true);
+        } else {
+            placePreview();
+            void view.setOpen(true);
+            fitSameWindowView('preview-open');
+            recordPreviewShownTasks(webPayload.tasks_preview);
+            if (message?.key) markRead(message.key);
+        }
         return true;
     }
 
@@ -241,7 +366,7 @@
         handle.addEventListener('pointerleave', event => {
             if (event.pointerType !== 'mouse') return;
             hovering = false;
-            if (I.isElectronChatWindow() || panel?.dataset.pinned !== 'true') scheduleClose();
+            if (!usesPageBall() || panel?.dataset.pinned !== 'true') scheduleClose();
         });
         handle.addEventListener('focus', () => {
             if (handle.matches(':focus-visible')) showPreview('pin');
@@ -287,10 +412,21 @@
         if ((touch || suppressTouchEnd) && handle?.contains(event.target)) event.preventDefault();
     }, true);
     window.addEventListener('keydown', event => {
-        if (event.key === 'Escape' && view?.isOpen()) view.escape();
+        if (event.key !== 'Escape') return;
+        if (sameWindowViewportWait?.open && !view?.isOpen()) {
+            // 同窗时还在等视口跟上、没打开：Esc 直接取消这次打开。
+            hovering = false;
+            closePreview();
+            return;
+        }
+        if (view?.isOpen()) view.escape();
     });
-    window.addEventListener('resize', () => { if (view?.isOpen()) placePreview(); });
-    window.visualViewport?.addEventListener('resize', () => { if (view?.isOpen()) placePreview(); });
+    function onViewportResize() {
+        if (settleSameWindowViewport()) return;
+        if (view?.isOpen()) placePreview();
+    }
+    window.addEventListener('resize', onViewportResize);
+    window.visualViewport?.addEventListener('resize', onViewportResize);
     window.addEventListener('react-chat-window:closed', closePreview);
     window.addEventListener('react-chat-window:minimized-message-preview-read', event => markRead(event.detail?.key));
     window.addEventListener('react-chat-window:messages-replaced', event => {
@@ -319,7 +455,7 @@
         const minimized = isYarnBall();
         if (!minimized) {
             rememberRead(message?.key);
-            if (desktopRequested || view?.isOpen()) closePreview();
+            if (desktopRequested || isPreviewShowing()) closePreview();
             hovering = false;
             clearTouch();
         } else {
@@ -343,13 +479,14 @@
                 ['role', 'tabindex', 'aria-label'].forEach(attribute => handle.removeAttribute(attribute));
             }
         }
-        if (!I.isElectronChatWindow()) {
-            if (view?.isOpen()) {
+        if (usesPageBall()) {
+            if (isPreviewShowing()) {
                 if (hasContent) {
                     const updatedPayload = buildWebPreviewPayload();
                     view.update(updatedPayload);
-                    recordPreviewShownTasks(updatedPayload.tasks_preview);
-                    placePreview();
+                    // 还在等着打开（没显示过）时不记，打开时按当时的内容记。
+                    if (view.isOpen()) recordPreviewShownTasks(updatedPayload.tasks_preview);
+                    replaceOpenPreview('preview-update');
                 } else {
                     closePreview();
                 }
@@ -382,10 +519,11 @@
         }
         I.syncMinimizedChatMessage();
         if (!hasPreviewContent()) {
-            if (desktopRequested || view?.isOpen()) closePreview();
-        } else if (view?.isOpen()) {
-            placePreview();
-            if (message?.key) markRead(message.key);
+            if (desktopRequested || isPreviewShowing()) closePreview();
+        } else if (isPreviewShowing()) {
+            replaceOpenPreview('preview-message');
+            // 还在等着打开（没显示过）时不算读过，打开时再标。
+            if (message?.key && view?.isOpen()) markRead(message.key);
         } else if (hovering && !desktopRequested) {
             showPreview('hover');
         }

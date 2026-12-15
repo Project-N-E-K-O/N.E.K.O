@@ -19,6 +19,7 @@ export const COMPACT_TOOLBAR_TOOL_IDS = [
   'export',
   'play',
   'watch',
+  'sticker',
 ] as const;
 export type CompactToolbarToolId = typeof COMPACT_TOOLBAR_TOOL_IDS[number];
 export const COMPACT_PLUGIN_ID_PREFIX = 'plugin:' as const;

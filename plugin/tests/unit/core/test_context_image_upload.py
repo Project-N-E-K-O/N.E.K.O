@@ -556,7 +556,9 @@ def test_upload_bounds_the_wait_for_a_decode_slot(tmp_path: Path) -> None:
     assert images_mod.normalize_image_to_jpeg(_png_bytes())
 
 
-def test_host_side_normalize_waits_indefinitely_for_a_slot() -> None:
+def test_host_side_normalize_waits_indefinitely_for_a_slot(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """`slot_timeout=None` is the host default and must never time out.
 
     character_runtime calls this synchronously with no deadline of its own, so
@@ -564,21 +566,100 @@ def test_host_side_normalize_waits_indefinitely_for_a_slot() -> None:
     """
     from plugin.sdk.shared.core import images as images_mod
 
-    released = threading.Event()
-    images_mod._normalize_gate.acquire()
-    images_mod._normalize_gate.acquire()
+    slots = images_mod.MAX_CONCURRENT_NORMALIZATIONS
+    real_gate = threading.BoundedSemaphore(slots)
+    acquire_entered = threading.Event()
+    state_changed = threading.Event()
+    observed_lock = threading.Lock()
+    observed_acquires: list[tuple[bool, float | None]] = []
 
-    def _release_later() -> None:
-        time.sleep(0.4)
-        images_mod._normalize_gate.release()
-        images_mod._normalize_gate.release()
-        released.set()
+    class _TrackingGate:
+        def acquire(
+            self,
+            blocking: bool = True,
+            timeout: float | None = None,
+        ) -> bool:
+            with observed_lock:
+                observed_acquires.append((blocking, timeout))
+            acquire_entered.set()
+            state_changed.set()
+            return real_gate.acquire(blocking=blocking, timeout=timeout)
 
-    threading.Thread(target=_release_later, daemon=True).start()
-    # Blocks ~0.4s rather than raising; far longer than any default timeout.
-    payload = images_mod.normalize_image_to_jpeg(_png_bytes())
-    assert released.is_set()
-    assert payload
+        def release(self, n: int = 1) -> None:
+            real_gate.release(n)
+
+        def __enter__(self) -> bool:
+            return self.acquire()
+
+        def __exit__(self, *_exc: object) -> None:
+            self.release()
+
+    monkeypatch.setattr(images_mod, "_normalize_gate", _TrackingGate())
+
+    for _ in range(slots):
+        assert real_gate.acquire(blocking=False) is True
+
+    payload_in = _png_bytes()
+    finished = threading.Event()
+    results: list[bytes] = []
+    errors: list[Exception] = []
+
+    def _worker() -> None:
+        try:
+            results.append(images_mod.normalize_image_to_jpeg(payload_in))
+        except Exception as exc:  # pragma: no cover - surfaced below
+            errors.append(exc)
+        finally:
+            finished.set()
+            state_changed.set()
+
+    worker = threading.Thread(target=_worker, daemon=True)
+    worker.start()
+    slots_released = False
+    try:
+        # Wait until the worker enters `_normalize_gate.acquire(...)` (or exits
+        # early if a regression bypasses the gate).
+        assert state_changed.wait(5.0), (
+            "normalize_image_to_jpeg neither waited on _normalize_gate nor exited"
+        )
+        assert acquire_entered.is_set(), (
+            "normalize_image_to_jpeg did not wait on _normalize_gate "
+            f"(finished={finished.is_set()}, errors={errors!r})"
+        )
+        with observed_lock:
+            acquires_snapshot = list(observed_acquires)
+        assert acquires_snapshot == [(True, None)], (
+            f"host-side normalize must acquire without a timeout, got {acquires_snapshot!r}"
+        )
+        # While every slot stays held, the worker remains blocked instead of
+        # returning early or raising TimeoutError.
+        assert not finished.wait(0.05), (
+            f"normalize_image_to_jpeg returned before any slot was freed (errors={errors!r})"
+        )
+
+        real_gate.release(slots)
+        slots_released = True
+        assert finished.wait(5.0), (
+            "normalize_image_to_jpeg did not resume after decode slots were released"
+        )
+    finally:
+        try:
+            if not slots_released:
+                real_gate.release(slots)
+        finally:
+            worker.join(5.0)
+
+    assert not worker.is_alive()
+    assert not errors, errors
+    assert len(results) == 1
+    payload = results[0]
+    assert payload.startswith(b"\xff\xd8")
+    # Every slot acquired by the worker must be returned on completion, with
+    # neither a leaked slot nor an extra release.
+    for _ in range(slots):
+        assert real_gate.acquire(blocking=False) is True
+    assert real_gate.acquire(blocking=False) is False
+    real_gate.release(slots)
 
 
 def _stub_child_transport():

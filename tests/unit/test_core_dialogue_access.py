@@ -44,7 +44,7 @@ def make_manager(monkeypatch):
         )
         manager._push_focus_thinking = AsyncMock()
         manager._route_tool_images = AsyncMock()
-        manager._flush_memory_writes = AsyncMock()
+        manager._wait_queued_memory_writes = AsyncMock()
         manager.tool_registry = ToolRegistry()
         return manager
 
@@ -116,7 +116,7 @@ async def test_denied_context_never_touches_desktop(make_manager, monkeypatch, o
         await manager._inject_pending_user_directives_locked()
     for stub in (http, prompt, directives, start):
         stub.assert_not_called()
-    manager._flush_memory_writes.assert_not_awaited()
+    manager._wait_queued_memory_writes.assert_not_awaited()
 
 
 async def test_restricted_bootstrap_uses_explicit_source(make_manager):
@@ -304,7 +304,7 @@ async def test_bootstrap_rechecks_access_after_await(make_manager, monkeypatch, 
 
     client = SimpleNamespace(get=AsyncMock(side_effect=get))
     monkeypatch.setattr(internal_http_client, "get_internal_http_client", lambda: client)
-    manager._flush_memory_writes.side_effect = flush
+    manager._wait_queued_memory_writes.side_effect = flush
     with pytest.raises(DialogueContextError):
         await manager._load_dialogue_history("cat", 1, foreground=True)
     assert client.get.await_count == (phase == "http")

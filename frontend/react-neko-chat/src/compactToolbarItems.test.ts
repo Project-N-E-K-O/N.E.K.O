@@ -35,7 +35,7 @@ describe('compact toolbar list', () => {
 
   it('offers the expected tools in candidate order and never adds theater or defaults', () => {
     expect([...COMPACT_TOOLBAR_TOOL_IDS]).toEqual([
-      'screenshot', 'import', 'jukebox', 'galgame', 'translate', 'export', 'play', 'watch',
+      'screenshot', 'import', 'jukebox', 'galgame', 'translate', 'export', 'play', 'watch', 'sticker',
     ]);
     expect(DEFAULT_COMPACT_TOOLBAR_IDS).toEqual(['screenshot', 'import', 'jukebox', 'galgame', 'lollipop', 'fist']);
   });

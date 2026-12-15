@@ -668,6 +668,25 @@ I.BUNDLE_SRC = '/static/react/neko-chat/neko-chat-window.iife.js';
         return !!(document.body && document.body.classList.contains('electron-chat-window'));
     }
 
+    // 毛线球和聊天条同窗（桌面版 Windows、macOS）：聊天页叠在形象所在的透明窗上，收起后的球、
+    // 悬停气泡、角标都在本页里画，不再由桌面端另开窗口。标志由桌面端在页面脚本之前注入。
+    I.isSameWindowChatHost = function isSameWindowChatHost() {
+        var flag = window.__NEKO_SAME_WINDOW_CHAT__;
+        return !!(flag && flag.enabled === true && I.isElectronChatWindow());
+    }
+
+    // 收起后的球由本页画：网页，以及同窗的桌面聊天页。
+    I.usesPageMinimizedBall = function usesPageMinimizedBall() {
+        return !I.isElectronChatWindow() || I.isSameWindowChatHost();
+    }
+
+    // 同窗时桌面端提供的视图接口（改视图大小、报可点范围）；不在同窗里时为 null。
+    I.getSameWindowChatApi = function getSameWindowChatApi() {
+        if (!I.isSameWindowChatHost()) return null;
+        var api = window.__nekoSameWindowChat;
+        return api && api.enabled === true ? api : null;
+    }
+
     I.isElectronLinuxRuntime = function isElectronLinuxRuntime() {
         var runtime = window.__NEKO_DESKTOP_RUNTIME__ || {};
         return !!(

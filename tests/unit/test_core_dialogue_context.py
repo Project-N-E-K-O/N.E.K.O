@@ -44,7 +44,7 @@ def make_manager(monkeypatch):
         manager = LLMSessionManager(
             Queue(), "cat", "desktop persona", dialogue_context=source,
         )
-        manager._flush_memory_writes = AsyncMock()
+        manager._wait_queued_memory_writes = AsyncMock()
         return manager
 
     return create
@@ -81,7 +81,7 @@ async def test_selected_source_owns_prompt_and_history_without_desktop_flush(mak
     assert source.load_history.await_args_list == [
         call(foreground=True), call(foreground=False),
     ]
-    manager._flush_memory_writes.assert_not_awaited()
+    manager._wait_queued_memory_writes.assert_not_awaited()
     assert manager.sync_message_queue.empty()
 
 
@@ -107,7 +107,7 @@ async def test_selected_source_failure_does_not_fall_back(
             await manager._load_dialogue_history("cat", 1, foreground=operation == "foreground")
     rendered = "".join(traceback.format_exception(exc.type, exc.value, exc.tb))
     assert "PRIVATE_SOURCE_CREDENTIAL" not in rendered
-    manager._flush_memory_writes.assert_not_awaited()
+    manager._wait_queued_memory_writes.assert_not_awaited()
 
 
 @pytest.mark.parametrize("operation", ["prompt", "foreground", "background"])
@@ -189,12 +189,10 @@ async def test_desktop_keeps_locale_timeout_and_flush_order(
 
     client = SimpleNamespace(get=AsyncMock(side_effect=get))
     monkeypatch.setattr(internal_http_client, "get_internal_http_client", lambda: client)
-    manager._flush_memory_writes.side_effect = flush
+    manager._wait_queued_memory_writes.side_effect = flush
     assert await manager._load_dialogue_history("cat", 48912, foreground=foreground) == "DESKTOP_HISTORY"
     params = dict(expected)
-    if foreground:
-        params["preempt_summary"] = "true"
-    else:
+    if not foreground:
         params.update(wait_summary="true", until="boundary")
     kwargs = {"timeout": 5.0 if foreground else lifecycle._HOT_SWAP_NEW_DIALOG_TIMEOUT_S}
     if params:

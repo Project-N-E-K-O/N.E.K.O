@@ -184,14 +184,15 @@ async def test_character_lookup_obeys_turn_deadline(tmp_path, monkeypatch):
 
 async def test_persona_timeout_is_retryable_before_generation(tmp_path, monkeypatch):
     import asyncio
-    from config import nekopower_settings as settings
-    monkeypatch.setattr(settings, "DIALOGUE_TURN_MIN_TIMEOUT_SECONDS", 0.01)
-    async def unavailable(*args, **kwargs):
-        await asyncio.Event().wait()
+    # Classify a timeout at the persona boundary, not a race against unrelated
+    # SQLite/template setup on a loaded Windows runner. The test above covers
+    # the actual turn deadline cancelling a blocked persona provider.
+    unavailable = AsyncMock(side_effect=asyncio.TimeoutError)
     host = make_host(tmp_path, character_persona_provider=unavailable)
     specs = wire_runtime(host, monkeypatch)
     try:
-        result = await host.channels.run_dialogue_turn(**{**external_turn(), "timeout_seconds": 0.05})
+        result = await host.channels.run_dialogue_turn(**external_turn())
+        unavailable.assert_awaited_once()
         assert result.reason == "character_persona_unavailable" and not result.tool_used
         assert specs == []
     finally:

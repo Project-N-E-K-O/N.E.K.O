@@ -1,9 +1,11 @@
 # -*- coding: utf-8 -*-
-"""A foreground /new_dialog first lets the character's queued memory writes out (#3601).
+"""A foreground /new_dialog first lets the character's queued memory writes out.
 
-Those writes may sit behind a summary on the connector's memory lane, so the main server
-preempts the summaries, waits (bounded) for the lane to send what was queued, then asks for
-/new_dialog, which therefore reads the latest turns.
+Because settlement endpoints always defer summary LLM work to the background
+worker, cold-start /new_dialog never posts /preempt_summary or passes
+preempt_summary=true: it waits (bounded) for the connector's memory lane to
+drain queued writes, then reads /new_dialog directly from disk without waiting
+on background summaries.
 """
 from __future__ import annotations
 
@@ -42,11 +44,13 @@ def _manager(monkeypatch, order, delay):
 
     class Client:
         async def post(self, url, **_kwargs):
-            order.append("preempt " + url.rsplit("/", 1)[-1])
-            return SimpleNamespace(is_success=True, text="{}")
+            raise AssertionError(f"cold start must not POST to {url}")
 
         async def get(self, url, **kwargs):
-            order.append("new_dialog " + kwargs["params"]["preempt_summary"])
+            params = kwargs.get("params") or {}
+            assert "preempt_summary" not in params
+            assert "wait_summary" not in params
+            order.append("new_dialog")
             return SimpleNamespace(is_success=True, text="ctx")
 
     monkeypatch.setattr(internal_http_client, "get_internal_http_client", Client)
@@ -66,7 +70,7 @@ async def test_new_dialog_waits_for_queued_memory_writes(monkeypatch, drained):
     manager.sync_message_queue.drained = drained
 
     assert await manager._start_session_fetch_new_dialog("Neko", 48912) == "ctx"
-    assert order == ["preempt Neko", "flush queued", "flush done", "new_dialog true"]
+    assert order == ["flush queued", "flush done", "new_dialog"]
 
 
 @pytest.mark.asyncio
@@ -78,4 +82,4 @@ async def test_a_stuck_flush_only_delays_new_dialog_by_the_bound(monkeypatch):
     manager = _manager(monkeypatch, order, delay=None)
 
     assert await asyncio.wait_for(manager._start_session_fetch_new_dialog("Neko", 48912), 1) == "ctx"
-    assert order == ["preempt Neko", "flush queued", "new_dialog true"]
+    assert order == ["flush queued", "new_dialog"]
