@@ -273,6 +273,21 @@
         fitSameWindowView(reason);
     }
 
+    // 气泡里的内容自己变了大小（字体晚到、换行变了）。
+    function onPreviewContentResize() {
+        if (!view.isOpen()) return;
+        const api = typeof I.getSameWindowChatApi === 'function' ? I.getSameWindowChatApi() : null;
+        if (!api) {
+            placePreview();
+            return;
+        }
+        // 同窗：视图已经收紧到气泡那么大，变高了要先腾地方再摆，直接摆会被裁掉。
+        // 高度没变就不动，免得刚打开时白白多撑一次。
+        if (sameWindowViewportWait) return;
+        const wanted = Math.min(view.preferredHeight(), SAME_WINDOW_PREVIEW_MAX_HEIGHT);
+        if (Math.abs(wanted - panel.offsetHeight) > 1) replaceOpenPreview('preview-layout');
+    }
+
     function placePreview() {
         const gap = 8;
         const ball = typeof I.getMinimizedBallAnchorRect === 'function'
@@ -326,7 +341,7 @@
             panel = view.frame;
             panel.setAttribute('data-neko-capture-mask', 'history');
             I.getOverlay().appendChild(panel);
-            view.observeLayout(() => { if (view.isOpen()) placePreview(); });
+            view.observeLayout(onPreviewContentResize);
         }
         window.clearTimeout(dismissTimer);
         if (!view.isOpen() || gesture === 'pin') {
@@ -423,6 +438,9 @@
     });
     function onViewportResize() {
         if (settleSameWindowViewport()) return;
+        // 同窗：视口变化都是视图自己收放引起的，气泡在屏幕上的位置已经摆好，
+        // 按收紧后的视口再摆一遍会把靠边的气泡挪开，和桌面端记着的可点范围对不上。
+        if (typeof I.getSameWindowChatApi === 'function' && I.getSameWindowChatApi()) return;
         if (view?.isOpen()) placePreview();
     }
     window.addEventListener('resize', onViewportResize);

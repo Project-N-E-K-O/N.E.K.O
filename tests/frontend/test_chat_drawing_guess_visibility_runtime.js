@@ -77,6 +77,7 @@ function createHarness({
     _gameWindowActive: false,
     _gameMinimizeForGame() { calls.push(['fallbackMinimize']); },
     _gameRestoreAfterGame() { calls.push(['fallbackRestore']); },
+    isSameWindowChat: () => false,
     requestAnimationFrame(callback) { callback(); return 1; },
   };
   context.globalThis = context;

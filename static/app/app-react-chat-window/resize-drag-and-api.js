@@ -109,7 +109,8 @@
 
     // 光标是不是已经离开视图所在那块屏的工作区（本页挪视图时桌面端就夹在这里面，出了它视图跟不上）。
     // 不看宿主窗的范围：游戏模式下宿主窗是跟着视图走的小窗，只有视图那么大。
-    // 视图里事件的 screenX 按宿主窗原点算、不含视图偏移，所以用视图的屏幕原点加页面坐标。
+    // 用视图的屏幕原点加页面坐标，不用事件的 screenX：它在 Windows 上实测已经含视图偏移
+    // （Electron 41.2.0），在 macOS 上没测过。
     function isPointerOffSameWindowHost(api, clientX, clientY) {
         if (!Number.isFinite(clientX) || !Number.isFinite(clientY)) return false;
         var view = typeof api.getBounds === 'function' ? api.getBounds() : null;
@@ -865,7 +866,10 @@
             I.scheduleCompactMinimizeBallTracking();
             var overlay = I.getOverlay();
             if (overlay && !overlay.hidden) {
-                if (I.minimized) {
+                if (I.minimized && I.isSameWindowChatHost()) {
+                    // 同窗：视图是贴着球（和气泡）开的，球不会在外面。视口比视图晚一拍，
+                    // 按旧视口夹反而把球挪离桌面端记着的位置。
+                } else if (I.minimized) {
                     // 最小化态下，根据当前布局（桌面圆球 / 手机胶囊）重新贴到视口内。
                     // 手机胶囊宽度由 CSS !important 控制（width: calc(100vw - 12px)），
                     // 这里只需修正左上角坐标，避免旋转屏或拖窗后溢出。
