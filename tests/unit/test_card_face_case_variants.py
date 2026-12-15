@@ -752,3 +752,66 @@ def test_cancelled_card_writer_keeps_the_lock_until_the_rename_finishes(stage, e
     finally:
         release.set()
     assert not character_config_mutation_lock.locked()
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("existing", [False, True], ids=["new-character", "existing-character"])
+@pytest.mark.parametrize("blocked", ["face", "meta"])
+def test_cancelled_workshop_sync_keeps_the_lock_until_card_workers_finish(stage, monkeypatch, tmp_path, existing, blocked):
+    """Workshop sync must hold the character lock until its card-face / meta workers finish, even when cancelled."""
+    from utils.character_memory import character_config_mutation_lock
+
+    sync_cards = importlib.reload(importlib.import_module("main_routers.workshop_router.sync_cards"))
+    cm = stage.cm
+    name = "工坊角色"
+    if existing:
+        characters = cm.load_characters()
+        characters.setdefault("猫娘", {})[name] = {
+            "昵称": "已存在",
+            "_reserved": {"character_origin": {"source": "steam_workshop", "source_id": "123456"}},
+        }
+        cm.save_characters(characters, bypass_write_fence=True)
+    folder = tmp_path / "workshop_item"
+    folder.mkdir()
+    (folder / "角色卡.chara.json").write_text(
+        json.dumps({"档案名": name, "昵称": "来自工坊"}, ensure_ascii=False), encoding="utf-8",
+    )
+    entered, release = threading.Event(), threading.Event()
+
+    def blocking(*_args, **_kwargs):
+        entered.set()
+        assert release.wait(10)
+        return False
+
+    monkeypatch.setattr(
+        sync_cards, "get_subscribed_workshop_items",
+        AsyncMock(return_value={"success": True, "items": [{"publishedFileId": "123456", "installedFolder": str(folder)}]}),
+    )
+    if blocked == "face":
+        monkeypatch.setattr(sync_cards, "_ensure_workshop_card_face_from_preview", blocking)
+    else:
+        monkeypatch.setattr(sync_cards, "_ensure_workshop_card_face_from_preview", lambda *_a: False)
+        monkeypatch.setattr(sync_cards, "_ensure_workshop_card_face_meta", blocking)
+
+    async def scenario():
+        task = asyncio.ensure_future(sync_cards.sync_workshop_character_cards())
+        for _ in range(500):
+            if entered.is_set():
+                break
+            await asyncio.sleep(0.01)
+        assert entered.is_set()
+        task.cancel()
+        await asyncio.sleep(0.05)
+        held_while_working = character_config_mutation_lock.locked()
+        release.set()
+        try:
+            await task
+        except asyncio.CancelledError:
+            pass
+        return held_while_working
+
+    try:
+        assert asyncio.run(scenario()) is True
+    finally:
+        release.set()
+    assert not character_config_mutation_lock.locked()
