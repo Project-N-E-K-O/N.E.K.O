@@ -1378,7 +1378,7 @@ async def import_character_card(
             # Write card-face metadata sidecar with origin=imported
             try:
                 _config_manager.ensure_card_faces_directory()
-                meta_path = await asyncio.to_thread(
+                meta_path = await to_thread_through_cancellation(
                     normalize_card_asset_path,
                     _config_manager.card_face_meta_path(character_name), character_name,
                     list(characters['猫娘'].keys()),
@@ -1399,7 +1399,7 @@ async def import_character_card(
                     'created_at': created_at,
                     'updated_at': now_iso,
                 }
-                await asyncio.to_thread(_write_card_meta, meta_path, meta)
+                await to_thread_through_cancellation(_write_card_meta, meta_path, meta)
             except Exception as meta_err:
                 logger.warning(f"[导入角色卡] 写入卡面元数据失败: {meta_err}")
                 partial_result = {
@@ -1457,11 +1457,11 @@ async def import_character_card(
                                     if len(valid_png) > MAX_CARD_FACE_SIZE:
                                         logger.warning(f"[导入角色卡] 重编码后的卡面图 ({len(valid_png)} bytes) 超过最大限制 ({MAX_CARD_FACE_SIZE} bytes)，跳过保存")
                                     else:
-                                        face_path = await asyncio.to_thread(
+                                        face_path = await to_thread_through_cancellation(
                                             normalize_card_asset_path, face_path, character_name,
                                             list(characters['猫娘'].keys()),
                                         )
-                                        await asyncio.to_thread(face_path.write_bytes, valid_png)
+                                        await to_thread_through_cancellation(face_path.write_bytes, valid_png)
                                         logger.info(f"[导入角色卡] 已将载体 PNG 存为卡面: {face_path}")
                             except Exception as pil_err:
                                 logger.warning(f"[导入角色卡] 卡面图 PNG 处理失败，跳过保存: {pil_err}")
@@ -1692,7 +1692,7 @@ async def put_card_meta(name: str, request: Request):
         if name not in characters.get('猫娘', {}):
             return JSONResponse({'success': False, 'error': '猫娘不存在'}, status_code=404)
         _config_manager.ensure_card_faces_directory()
-        meta_path = await asyncio.to_thread(
+        meta_path = await to_thread_through_cancellation(
             normalize_card_asset_path,
             _config_manager.card_face_meta_path(name), name, list(characters['猫娘'].keys()),
         )
@@ -1713,7 +1713,7 @@ async def put_card_meta(name: str, request: Request):
             existing['created_at'] = now_iso
 
         _config_manager.ensure_card_faces_directory()
-        await asyncio.to_thread(_write_card_meta, meta_path, existing)
+        await to_thread_through_cancellation(_write_card_meta, meta_path, existing)
     return JSONResponse({'success': True, 'meta': existing})
 
 
@@ -1843,10 +1843,10 @@ async def put_card_face(name: str, image: UploadFile = File(...)):
 
         # On case-insensitive filesystems a file differing only in case (YUI.png
         # for Yui) would swallow the write and keep its old name; rename it first.
-        face_path, meta_path = await asyncio.to_thread(
+        face_path, meta_path = await to_thread_through_cancellation(
             normalize_card_face_files, _config_manager, name, list(characters['猫娘'].keys()),
         )
-        await asyncio.to_thread(face_path.write_bytes, png_bytes)
+        await to_thread_through_cancellation(face_path.write_bytes, png_bytes)
 
         # Update sidecar metadata together
         try:
@@ -1858,7 +1858,7 @@ async def put_card_face(name: str, image: UploadFile = File(...)):
             if previous_origin != 'self' or not meta.get('created_at'):
                 meta['created_at'] = now_iso
             meta['updated_at'] = now_iso
-            await asyncio.to_thread(_write_card_meta, meta_path, meta)
+            await to_thread_through_cancellation(_write_card_meta, meta_path, meta)
         except Exception as meta_err:
             logger.warning(f"[上传卡面] 写入 sidecar 元数据失败: {meta_err}")
             return JSONResponse({

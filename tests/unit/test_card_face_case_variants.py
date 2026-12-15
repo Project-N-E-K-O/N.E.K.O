@@ -25,6 +25,7 @@ import io
 import json
 import logging
 import os
+import threading
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
@@ -706,3 +707,48 @@ def test_card_writers_wait_for_the_character_mutation_lock(stage, endpoint):
     response = asyncio.run(scenario())
     assert response.status_code == 200
     assert "Yui.json" in _files(faces)
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("endpoint", ["card-meta", "card-face"])
+def test_cancelled_card_writer_keeps_the_lock_until_the_rename_finishes(stage, endpoint, monkeypatch):
+    """A cancelled request must not release the lock while its worker thread is still renaming files."""
+    from utils.character_memory import character_config_mutation_lock
+
+    cm, cards, faces = stage.cm, stage.cards, stage.faces
+    _only_characters(cm, "Yui")
+    (faces / "YUI.json").write_text(json.dumps({"author": "", "origin": "self"}), encoding="utf-8")
+    entered, release = threading.Event(), threading.Event()
+    attr = "normalize_card_asset_path" if endpoint == "card-meta" else "normalize_card_face_files"
+    original = getattr(cards, attr)
+
+    def blocking_normalize(*args, **kwargs):
+        entered.set()
+        assert release.wait(10)
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(cards, attr, blocking_normalize)
+
+    async def scenario():
+        if endpoint == "card-meta":
+            task = asyncio.ensure_future(cards.put_card_meta("Yui", _JsonRequest({"author": "me"})))
+        else:
+            task = asyncio.ensure_future(cards.put_card_face("Yui", _png_upload()))
+        for _ in range(500):
+            if entered.is_set():
+                break
+            await asyncio.sleep(0.01)
+        assert entered.is_set()
+        task.cancel()
+        await asyncio.sleep(0.05)
+        held_while_renaming = character_config_mutation_lock.locked()
+        release.set()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        return held_while_renaming
+
+    try:
+        assert asyncio.run(scenario()) is True
+    finally:
+        release.set()
+    assert not character_config_mutation_lock.locked()
