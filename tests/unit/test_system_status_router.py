@@ -227,6 +227,19 @@ def test_system_status_reports_ready_after_storage_policy_when_dev_override_disa
 
 
 @pytest.mark.unit
+def test_system_status_marks_probe_failure_without_exposing_details(tmp_path):
+    client = _build_client(_DummyConfigManager(tmp_path))
+    with patch.object(system_router_module, "build_storage_location_bootstrap_payload", side_effect=RuntimeError("private path")):
+        response = client.get(SYSTEM_STATUS_ENDPOINT)
+    assert response.status_code == 200
+    payload = response.json()
+    assert payload["status"] == "starting"
+    assert payload["ready"] is False
+    assert payload["probe_failed"] is True
+    assert "private path" not in response.text
+
+
+@pytest.mark.unit
 def test_readiness_waits_for_main_routes_after_storage_selection(tmp_path, monkeypatch):
     from app import main_server
     from main_routers import storage_location_router

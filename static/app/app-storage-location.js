@@ -686,7 +686,7 @@
         }
 
         var payload = await response.json();
-        if (!payload || payload.ok !== true) {
+        if (!payload || payload.ok !== true || payload.probe_failed === true) {
             throw new Error(
                 translate('storage.systemStatusUnexpected', '存储启动状态接口返回了未识别的结果。')
             );

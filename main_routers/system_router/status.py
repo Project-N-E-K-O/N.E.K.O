@@ -82,11 +82,12 @@ async def get_system_status(request: Request, response: Response):
             },
         }
     except Exception as exc:
-        logger.warning("system status probe unavailable during startup: %s", exc)
+        logger.warning("system status probe unavailable during startup: %s", type(exc).__name__)
         return {
             "ok": True,
             "status": "starting",
             "ready": False,
+            "probe_failed": True,
             "storage": {
                 "selection_required": False,
                 "migration_pending": False,

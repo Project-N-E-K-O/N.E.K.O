@@ -154,17 +154,28 @@ test('cleanup that removes the whole directory keeps the original message', asyn
   assert.deepStrictEqual(env.toasts, [messages.storage.cleanupRetainedRootDone]);
 });
 
-test('repeated status request failures show the localized retry message', async () => {
-  const env = loadStorageLocation(null);
-  env.window.setTimeout = (fn, delay) => {
-    if (delay === 250) queueMicrotask(fn);
-    return 1;
-  };
-  void env.window.appStorageLocation.init();
-  await new Promise(setImmediate);
-  assert.strictEqual(env.requests.filter(url => url === '/api/system/status').length, 20);
-  assert.ok(env.created.some(element => element.textContent === messages.storage.systemStatusUnavailable));
-});
+for (const failure of ['request', 'probe']) {
+  test(`repeated status ${failure} failures show a localized error and allow retry`, async () => {
+    const endpoint = '/api/system/status';
+    const responses = failure === 'probe'
+      ? { [endpoint]: { ok: true, ready: false, status: 'starting', probe_failed: true } }
+      : {};
+    const env = loadStorageLocation(null, responses);
+    let waits = 0;
+    env.window.setTimeout = (fn, delay) => {
+      if (delay === 250 && ++waits <= 20) queueMicrotask(fn);
+      return 1;
+    };
+    const initialized = env.window.appStorageLocation.init();
+    await new Promise(setImmediate);
+    assert.strictEqual(env.requests.filter(url => url === endpoint).length, 20);
+    assert.ok(env.created.some(element => element.textContent === messages.storage.systemStatusUnavailable));
+    responses[endpoint] = { ok: true, ready: true, status: 'ready' };
+    const retry = env.created.find(element => element.tagName === 'BUTTON' && element.textContent === messages.common.retry);
+    retry.listeners.click[0]();
+    assert.strictEqual((await initialized).canContinue, true);
+  });
+}
 
 test('healthy initialization can outlast the transport retry budget', async () => {
   let attempts = 0;
