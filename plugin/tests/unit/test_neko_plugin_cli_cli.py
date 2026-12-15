@@ -2933,6 +2933,39 @@ from plugin.sdk.plugin import (
     assert "    class Settings(PluginSettings):\n        pass\n" in plugin_source
 
 
+def test_advanced_scaffold_always_generates_async_lifecycle_timer_and_message_handlers(
+    tmp_path: Path,
+) -> None:
+    target_dir = tmp_path / "async_default_demo"
+    generate_plugin(
+        PluginSpec(
+            plugin_id="async_default_demo",
+            features=[
+                "lifecycle",
+                "entry_point",
+                "timer",
+                "message",
+            ],
+            create_github_actions=True,
+        ),
+        target_dir,
+        repo_root=tmp_path,
+    )
+
+    plugin_source = (target_dir / "__init__.py").read_text(encoding="utf-8")
+    assert "    async def on_startup(self, **_):" in plugin_source
+    assert "    async def on_shutdown(self, **_):" in plugin_source
+    assert "    async def heartbeat(self, **_):" in plugin_source
+    assert "    async def handle_message(self, text: str = \"\", **_):" in plugin_source
+    assert "\n    def on_startup(" not in plugin_source
+    assert "\n    def on_shutdown(" not in plugin_source
+    assert "\n    def heartbeat(" not in plugin_source
+    assert "\n    def handle_message(" not in plugin_source
+
+    issues = validate_plugin_dir(target_dir, strict=True)
+    assert not [msg for level, msg in issues if level == "error"], issues
+
+
 def test_init_documents_and_exposes_dependency_sync(tmp_path: Path) -> None:
     exit_code = neko_plugin_cli.main(
         [
