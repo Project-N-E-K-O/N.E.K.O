@@ -708,7 +708,8 @@ class TrustSnapshot:
 
         True iff the pool is loaded, ``account_id`` resolves to the persisted
         ``owner_entity_id``, that entity is not forgotten, and the account's
-        platform declares ``actor_scope == "global"``.
+        platform declares ``actor_scope == "global"``. Only an absent
+        owner_scope has legacy global meaning; explicit invalid values deny.
         """
         if not self._loaded:
             return False

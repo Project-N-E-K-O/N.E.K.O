@@ -7,6 +7,7 @@ from unittest.mock import AsyncMock
 import httpx
 import pytest
 
+from config.prompts.character_dialogue import PLATFORM_DIALOGUE_BOUNDARY
 from memory import trust_store
 from services.owner_dialogue import OwnerDialogue, OwnerRequest, OwnerAccessDenied
 from services.owner_dialogue.memory import OwnerMemoryClient
@@ -29,7 +30,7 @@ async def test_persona_model_memory_but_only_explicit_conversation_history():
     mem = memory()
     async def generate(config, messages, *, recall, check):
         assert config == {"model": "conversation"}
-        assert messages[0]["content"] == "character persona"
+        assert messages[0]["content"] == "character persona" + PLATFORM_DIALOGUE_BOUNDARY
         assert "saved memory" in messages[1]["content"]
         assert messages[2:] == [{"role": "user", "content": "local history"}, {"role": "user", "content": "hello"}]
         assert await recall("query") == "remembered"
@@ -110,7 +111,7 @@ async def test_memory_uses_standard_routes_and_decodable_cache(monkeypatch):
 def identity_pool(tmp_path, monkeypatch):
     monkeypatch.setattr(trust_store, "pool_path", lambda: str(tmp_path / "identity.json"))
     trust_store.reset_for_tests()
-    yield
+    yield tmp_path / "identity.json"
     trust_store.reset_for_tests()
 
 
@@ -151,3 +152,84 @@ async def test_character_template_resolves_names_without_owner_profile(language,
     assert f"TestCat speaks to {owner_label}" in prompt
     assert "{LANLAN_NAME}" not in prompt and "{MASTER_NAME}" not in prompt
     assert '{"example": 1}' in prompt
+
+
+@pytest.mark.parametrize("scope_fields,global_owner,dm_owner", [
+    ({}, True, True),
+    ({"owner_scope": "global"}, True, True),
+    ({"owner_scope": "dm_only"}, False, True),
+    *[({"owner_scope": invalid}, False, False) for invalid in (
+        [], {}, ["global"], {"scope": "global"}, None, True, 0, "", "DM_ONLY", "unknown",
+    )],
+])
+async def test_owner_scope_normalization_is_tolerant_and_fail_closed(
+    identity_pool, scope_fields, global_owner, dm_owner,
+):
+    from memory.identity import normalize_account_record
+
+    raw = {"message_count": 7, "adjustment": 0.125, **scope_fields}
+    record = normalize_account_record("qq:owner", raw)
+    assert record["message_count"] == 7
+    assert record["adjustment"] == 0.125
+    assert ("owner_scope" in record) == ("owner_scope" in scope_fields)
+    assert normalize_account_record("qq:owner", record) == record
+
+    await trust_store.aload_pool()
+    await trust_store.adeclare_platform_identity_scope(
+        "qq", channel="onebot", actor_scope="global",
+        conversation_scope="global", asserted_by="test",
+    )
+    await trust_store.abind_owner_account("qq:owner")
+    other_entity = await trust_store.aensure_account("qq:other")
+    stored = json.loads(identity_pool.read_text(encoding="utf-8"))
+    owner = stored["entities"][stored["owner_entity_id"]]
+    owner["accounts"]["qq:owner"] = raw
+    identity_pool.write_text(json.dumps(stored), encoding="utf-8")
+
+    # Invalid fields neither poison the pool nor become missing legacy scopes.
+    # Exercise a subsequent write and reload too, not just the in-memory verdict.
+    for _ in range(2):
+        trust_store.reset_for_tests()
+        await trust_store.aload_pool()
+        snap = trust_store.trust_snapshot()
+        assert snap.loaded
+        assert snap.is_owner_account("qq:owner") is global_owner
+        assert snap.is_owner_dm_account("qq:owner") is dm_owner
+        assert snap.entity_of("qq:other") == other_entity
+        assert snap.trust_inputs("qq:owner") == (0.125, 7)
+        assert await trust_store.aensure_account("qq:new")
+
+
+@pytest.mark.parametrize("card_length", [12, 32000, 64000])
+async def test_persona_budget_preserves_complete_external_boundary(card_length):
+    from config import platform_settings as limits
+    from config.prompts.character_dialogue import (
+        PLATFORM_DIALOGUE_BOUNDARY, build_character_dialogue_prompt,
+    )
+
+    persona = build_character_dialogue_prompt("cat", "x" * card_length)
+    generate = AsyncMock(return_value="reply")
+    engine = dialogue(memory(), generate)
+    engine.persona = AsyncMock(return_value=persona)
+    await engine.reply(OwnerRequest("cat", "example:owner", "hello"))
+    sent = generate.await_args.args[1][0]["content"]
+    assert len(sent) <= limits.DIALOGUE_MAX_CONTEXT_CHARS
+    assert sent.endswith(PLATFORM_DIALOGUE_BOUNDARY)
+    assert sent.count(PLATFORM_DIALOGUE_BOUNDARY) == 1
+    prefix = persona.removesuffix(PLATFORM_DIALOGUE_BOUNDARY)
+    available = limits.DIALOGUE_MAX_CONTEXT_CHARS - len(PLATFORM_DIALOGUE_BOUNDARY)
+    assert sent == prefix[:available] + PLATFORM_DIALOGUE_BOUNDARY
+
+
+@pytest.mark.parametrize("budget_delta", [-1, 0, 1])
+def test_persona_boundary_budget_edge_cases(budget_delta):
+    from utils.dialogue_persona import bounded_platform_persona
+
+    budget = len(PLATFORM_DIALOGUE_BOUNDARY) + budget_delta
+    if budget_delta < 0:
+        with pytest.raises(ValueError, match="dialogue_persona_budget_too_small"):
+            bounded_platform_persona("persona", budget)
+    else:
+        assert bounded_platform_persona("persona", budget) == (
+            "persona"[:budget_delta] + PLATFORM_DIALOGUE_BOUNDARY
+        )

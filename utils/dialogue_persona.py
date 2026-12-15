@@ -1,7 +1,9 @@
 """Read-only character projection for non-desktop dialogue entrances."""
 from collections.abc import Awaitable, Callable
 
-from config.prompts.character_dialogue import build_character_dialogue_prompt
+from config.prompts.character_dialogue import (
+    PLATFORM_DIALOGUE_BOUNDARY, build_character_dialogue_prompt,
+)
 from config.prompts.prompts_sys import normalize_sys_prompt_locale
 
 CharacterPersonaProvider = Callable[[str, str | None], Awaitable[str]]
@@ -23,3 +25,14 @@ async def configured_character_persona(name: str, language: str | None = None) -
     return build_character_dialogue_prompt(
         name, prompt, language=language, task_mode="unavailable",
     )
+
+
+def bounded_platform_persona(persona: str, max_chars: int) -> str:
+    """Limit persona content without truncating the trusted entrance boundary."""
+    available = max_chars - len(PLATFORM_DIALOGUE_BOUNDARY)
+    if available < 0:
+        raise ValueError("dialogue_persona_budget_too_small")
+    # Configured personas already carry this suffix. Also cover injected
+    # providers without duplicating it in the standard path.
+    content = persona.removesuffix(PLATFORM_DIALOGUE_BOUNDARY)
+    return content[:available] + PLATFORM_DIALOGUE_BOUNDARY
