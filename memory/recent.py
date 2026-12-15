@@ -84,8 +84,8 @@ from utils.memory_summary_alerts import (
     NON_RETRYABLE_REASONS,
     REASON_INVALID_OUTPUT,
     SummaryConfigError,
+    aconfirm_summary_config_unchanged,
     aget_memory_config_signature,
-    aread_memory_config_signature_with_observation,
     capture_summary_config_signature,
     capture_summary_failure,
     classify_summary_config_error,
@@ -94,11 +94,9 @@ from utils.memory_summary_alerts import (
     compute_memory_config_signature_for_manager,
     extract_http_status,
     has_summary_failure_state,
-    is_stale_summary_config_observation,
     record_captured_summary_config_signature,
     record_captured_summary_failure,
     record_hard_cap_trimmed,
-    reconcile_config_signature,
 )
 from config import (
     LLM_OUTPUT_GUARD_MAX_TOKENS,
@@ -3805,6 +3803,7 @@ class CompressedRecentHistoryManager:
     async def enforce_hard_cap(
         self, lanlan_name, expected_generation=None, *, expected_prefix=None, trim_gate: Future | None = None,
         notify_alert: bool = False, alert_config_signature: str | None = None,
+        guard_config_signature: str | None = None,
         abort_on_config_change: bool = False, config_manager=None,
     ) -> Literal['committed', 'skipped', 'failed']:
         """Keep recent-history prompt size bounded as a final fallback.
@@ -3937,34 +3936,20 @@ class CompressedRecentHistoryManager:
                 config_sig = await aget_memory_config_signature(
                     getattr(self, "_config_manager", None),
                 )
-            if abort_on_config_change and config_sig:
+            effective_guard_sig = (
+                str(guard_config_signature).strip()
+                if guard_config_signature is not None
+                else config_sig
+            )
+            if abort_on_config_change and effective_guard_sig:
                 cfg_mgr = (
                     config_manager
                     if config_manager is not None
                     else getattr(self, "_config_manager", None)
                 )
-                live_sig, observed_epoch, observed_gen = (
-                    await aread_memory_config_signature_with_observation(cfg_mgr)
-                )
-                if is_stale_summary_config_observation(
-                    config_signature=config_sig,
-                    current_config_signature=live_sig,
-                    observed_clear_epoch=observed_epoch,
-                    observed_config_generation=observed_gen,
-                ):
-                    if live_sig:
-                        reconcile_config_signature(
-                            live_sig,
-                            observed_clear_epoch=observed_epoch,
-                            observed_config_generation=observed_gen,
-                        )
+                if not await aconfirm_summary_config_unchanged(cfg_mgr, effective_guard_sig):
                     logger.info(
-                        f"[RecentHistory] {lanlan_name} 硬裁剪提交前检测到配置变更，放弃裁剪并保留原文"
-                    )
-                    return 'skipped'
-                if not live_sig and cfg_mgr is not None:
-                    logger.info(
-                        f"[RecentHistory] {lanlan_name} 硬裁剪提交前无法确认当前配置仍匹配，暂缓裁剪并保留原文"
+                        f"[RecentHistory] {lanlan_name} 硬裁剪提交前检测到配置变更或无法确认配置未变，放弃裁剪并保留原文"
                     )
                     return 'skipped'
 

@@ -822,19 +822,21 @@ class _SummaryAlertState:
 _lock = threading.Lock()
 _state = _SummaryAlertState()
 _pending_notice_tasks: set[asyncio.Task[Any]] = set()
-_reconcile_locks: weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, asyncio.Lock] = (
-    weakref.WeakKeyDictionary()
-)
+_reconcile_locks: weakref.WeakValueDictionary[
+    weakref.ReferenceType[asyncio.AbstractEventLoop], asyncio.Lock
+] = weakref.WeakValueDictionary()
 _reconcile_locks_guard = threading.Lock()
 
 
 def _get_reconcile_lock() -> asyncio.Lock:
+    """Return a per-event-loop lock that evicts itself once unheld so closed loops GC cleanly."""
     loop = asyncio.get_running_loop()
+    loop_key = weakref.ref(loop)
     with _reconcile_locks_guard:
-        lock = _reconcile_locks.get(loop)
+        lock = _reconcile_locks.get(loop_key)
         if lock is None:
             lock = asyncio.Lock()
-            _reconcile_locks[loop] = lock
+            _reconcile_locks[loop_key] = lock
         return lock
 
 
@@ -982,6 +984,12 @@ def get_config_observation() -> tuple[int, int]:
         return _state.clear_epoch, _state.config_generation
 
 
+def get_known_config_state() -> tuple[str, int]:
+    """Atomically return ``(config_signature, config_generation)`` under ``_lock``."""
+    with _lock:
+        return _state.config_signature, _state.config_generation
+
+
 async def aread_memory_config_signature_with_observation(
     config_manager: Any,
 ) -> tuple[str, int, int]:
@@ -995,13 +1003,13 @@ async def areconcile_memory_config_signature(
     config_manager: Any,
     *,
     max_attempts: int = 3,
-) -> tuple[str, bool, str, int]:
+) -> tuple[str, bool, str, int, int]:
     """Serialize and monotonically reconcile the active memory-tier config signature.
 
     Retries a bounded number of times if a concurrent state transition
     invalidates the pre-read observation so an explicit save always wins without
     rolling back a fresher active config.
-    Returns ``(effective_signature, changed, instance_id, clear_epoch)``.
+    Returns ``(effective_signature, changed, instance_id, clear_epoch, config_generation)``.
     """
     attempts = max(1, int(max_attempts))
     async with _get_reconcile_lock():
@@ -1010,18 +1018,72 @@ async def areconcile_memory_config_signature(
             sig = await aget_memory_config_signature(config_manager)
             if not sig:
                 with _lock:
-                    return "", False, _state.instance_id, _state.clear_epoch
+                    return "", False, _state.instance_id, _state.clear_epoch, _state.config_generation
             with _lock:
                 if _is_observation_stale_locked(observed_epoch, observed_gen):
                     continue
                 changed, clear_cb = _reconcile_config_locked(sig)
                 instance_id = _state.instance_id
                 clear_epoch = _state.clear_epoch
+                config_gen = _state.config_generation
             if changed:
                 _invoke_clear_notice_sink(clear_cb)
-            return sig, changed, instance_id, clear_epoch
+            return sig, changed, instance_id, clear_epoch, config_gen
         with _lock:
-            return _state.config_signature, False, _state.instance_id, _state.clear_epoch
+            return (
+                _state.config_signature,
+                False,
+                _state.instance_id,
+                _state.clear_epoch,
+                _state.config_generation,
+            )
+
+
+async def aconfirm_summary_config_unchanged(
+    config_manager: Any,
+    expected_signature: str,
+    *,
+    max_attempts: int = 3,
+) -> bool:
+    """Confirm that live on-disk memory config still matches ``expected_signature``.
+
+    Used before destructive hard-cap trims:
+    - Re-reads up to ``max_attempts`` times when a concurrent recovery or config
+      change invalidates the pre-read observation, never treating an unchanged
+      tracked ``_state.config_signature`` as proof that disk still matches.
+    - Reconciles immediately and returns ``False`` when disk moved to another
+      signature.
+    - Fails safe (returns ``False``) when a strict read fails with a real
+      ``config_manager`` or retries are exhausted without a fresh confirming read.
+    """
+    expected_sig = str(expected_signature or "").strip()
+    if not expected_sig:
+        return True
+    attempts = max(1, int(max_attempts))
+    for _ in range(attempts):
+        live_sig, observed_epoch, observed_gen = (
+            await aread_memory_config_signature_with_observation(config_manager)
+        )
+        clear_cb: Optional[Callable[[], Any]] = None
+        reconciled_changed = False
+        decision: Optional[bool] = None
+        with _lock:
+            if _state.config_signature and expected_sig != _state.config_signature:
+                return False
+            if _is_observation_stale_locked(observed_epoch, observed_gen):
+                continue
+            if not live_sig:
+                return config_manager is None
+            if live_sig != expected_sig:
+                reconciled_changed, clear_cb = _reconcile_config_locked(live_sig)
+                decision = False
+            else:
+                decision = True
+        if reconciled_changed:
+            _invoke_clear_notice_sink(clear_cb)
+        if decision is not None:
+            return decision
+    return False
 
 
 def is_stale_summary_config_observation(

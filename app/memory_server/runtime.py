@@ -433,6 +433,8 @@ user_profile_store = None
 
 # Lock protecting reloads.
 _reload_lock = asyncio.Lock()
+_RELOAD_SUMMARY_RECONCILE_TIMEOUT_SECONDS = 1.0
+_pending_reload_reconcile_tasks: set[asyncio.Task] = set()
 _deferred_time_managers: list[TimeIndexedMemory] = []
 _memory_runtime_init_lock = asyncio.Lock()
 _memory_runtime_init_completed = False
@@ -714,19 +716,43 @@ async def reload_memory_components(
                     reconcile_exc,
                 )
             
-            try:
-                from utils.memory_summary_alerts import areconcile_memory_config_signature
+            cfg_mgr = _config_manager
 
-                new_sig, changed, _instance_id, _clear_epoch = (
-                    await areconcile_memory_config_signature(_config_manager)
+            async def _reconcile_summary_alerts_after_reload() -> None:
+                try:
+                    from utils.memory_summary_alerts import areconcile_memory_config_signature
+
+                    new_sig, changed, _instance_id, _clear_epoch, config_gen = (
+                        await areconcile_memory_config_signature(cfg_mgr)
+                    )
+                    if new_sig:
+                        review.cancel_pending_backup_trims(
+                            new_sig,
+                            cancel_unknown=bool(changed),
+                            expected_config_generation=config_gen,
+                        )
+                        await review.reset_compress_backup_backoff_for_config_change(
+                            new_sig,
+                            expected_config_generation=config_gen,
+                        )
+                except Exception as alert_exc:
+                    logger.debug(
+                        "[MemoryServer] reload: summary alert config reconciliation skipped: %s",
+                        alert_exc,
+                    )
+
+            reconcile_task = asyncio.create_task(_reconcile_summary_alerts_after_reload())
+            _pending_reload_reconcile_tasks.add(reconcile_task)
+            reconcile_task.add_done_callback(_pending_reload_reconcile_tasks.discard)
+            try:
+                await asyncio.wait_for(
+                    asyncio.shield(reconcile_task),
+                    timeout=_RELOAD_SUMMARY_RECONCILE_TIMEOUT_SECONDS,
                 )
-                if new_sig:
-                    review.cancel_pending_backup_trims(new_sig, cancel_unknown=bool(changed))
-                    await review.reset_compress_backup_backoff_for_config_change(new_sig)
-            except Exception as alert_exc:
+            except asyncio.TimeoutError:
                 logger.debug(
-                    "[MemoryServer] reload: summary alert config reconciliation skipped: %s",
-                    alert_exc,
+                    "[MemoryServer] reload: summary alert reconciliation deferred to background after %.1fs",
+                    _RELOAD_SUMMARY_RECONCILE_TIMEOUT_SECONDS,
                 )
 
             logger.info("[MemoryServer] ✅ 记忆组件配置重新加载完成")

@@ -4347,3 +4347,448 @@ async def test_transport_timeout_precedes_substring_matching_and_segmented_failu
     assert failure_out["stage"] == "segmented"
     assert failure_out["config_signature"] == expected_sig
     assert mgr.get_last_compress_failure("Lan")["config_signature"] == expected_sig
+
+
+# ---------------------------------------------------------------------------
+# 12. CodeRabbit R7 regressions:
+#     PC #4922568821 bounded /reload reconcile wait + tracked background task,
+#     PC #4922568830 WeakValueDictionary reconcile lock GC for contended loops,
+#     PC #4922568816 expected_config_generation guard in backoff-reset mutator,
+#     PC #4922568834 aconfirm_summary_config_unchanged on clear_epoch advance,
+#     PC #4922568810 legacy dead-letter guard_config_signature vs unknown alert
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+async def test_reload_memory_components_bounds_reconcile_wait_and_tracks_background_task(monkeypatch):
+    import time
+    from app import memory_server
+
+    for attr in (
+        "recent_history_manager",
+        "settings_manager",
+        "time_manager",
+        "fact_store",
+        "persona_manager",
+        "reflection_engine",
+        "cursor_store",
+        "outbox",
+        "event_log",
+        "reconciler",
+        "fact_dedup_resolver",
+        "pinned_fact_store",
+        "experience_store",
+        "user_profile_store",
+    ):
+        monkeypatch.setattr(memory_server.runtime, attr, None)
+    monkeypatch.setattr(memory_server.runtime, "_defer_time_manager_cleanup", MagicMock())
+    monkeypatch.setattr(memory_server.runtime, "_RELOAD_SUMMARY_RECONCILE_TIMEOUT_SECONDS", 0.05)
+
+    cfg_a = {"model": "m-old", "base_url": "https://api.example/v1", "api_key": "sk-old-A"}
+    cfg_b = {"model": "m-new", "base_url": "https://api.example/v1", "api_key": "sk-new-B"}
+    sig_a = alerts.compute_memory_config_signature(cfg_a)
+    sig_b = alerts.compute_memory_config_signature(cfg_b)
+    alerts._reset_for_tests()
+    alerts.record_summary_failure(
+        "CharA", alerts.REASON_AUTH_OR_QUOTA, config_signature=sig_a, current_config_signature=sig_a,
+    )
+
+    fake_cfg = MagicMock()
+    fake_cfg.aget_model_api_config = AsyncMock(return_value=dict(cfg_b))
+    fake_cfg.load_characters = MagicMock(return_value={"猫娘": {}})
+    reconcile_started = asyncio.Event()
+    release_reconcile = asyncio.Event()
+    real_reconcile = alerts.areconcile_memory_config_signature
+
+    async def _slow_reconcile(cfg_mgr, *args, **kwargs):
+        reconcile_started.set()
+        await release_reconcile.wait()
+        return await real_reconcile(cfg_mgr, *args, **kwargs)
+
+    new_recent_mgr = MagicMock(name="reloaded-recent-mgr")
+    with patch.object(alerts, "areconcile_memory_config_signature", _slow_reconcile), patch.object(
+        memory_server.runtime, "_config_manager", fake_cfg,
+    ), patch.object(
+        memory_server.runtime, "CompressedRecentHistoryManager", MagicMock(return_value=new_recent_mgr),
+    ), patch.object(
+        memory_server.runtime, "ImportantSettingsManager", MagicMock(),
+    ), patch.object(
+        memory_server.runtime, "TimeIndexedMemory", MagicMock(),
+    ), patch.object(
+        memory_server.runtime, "FactStore", MagicMock(),
+    ), patch.object(
+        memory_server.runtime, "PersonaManager", MagicMock(),
+    ), patch.object(
+        memory_server.runtime, "ReflectionEngine", MagicMock(),
+    ), patch.object(
+        memory_server.runtime, "CursorStore", MagicMock(),
+    ), patch.object(
+        memory_server.runtime, "Outbox", MagicMock(),
+    ), patch.object(
+        memory_server.runtime, "EventLog", MagicMock(),
+    ), patch.object(
+        memory_server.runtime, "Reconciler", MagicMock(),
+    ), patch.object(
+        memory_server.runtime, "_register_evidence_handlers", MagicMock(),
+    ), patch.object(
+        memory_server.review, "reconcile_character_derived_task_admission", AsyncMock(),
+    ), patch.object(
+        memory_server.review, "reset_compress_backup_backoff_for_config_change", AsyncMock(),
+    ), patch("app.memory_server.long_term_sync.register_replay", MagicMock()), patch(
+        "app.memory_server.long_term_sync.resume_captures", MagicMock(),
+    ), patch("memory.analytics.snapshots.register_snapshot_restore_replay", MagicMock()):
+        t0 = time.monotonic()
+        ok = await memory_server.runtime.reload_memory_components()
+        elapsed = time.monotonic() - t0
+        assert ok is True
+        assert elapsed < 1.0
+        assert memory_server.runtime.recent_history_manager is new_recent_mgr
+        assert reconcile_started.is_set()
+        pending = list(memory_server.runtime._pending_reload_reconcile_tasks)
+        assert len(pending) == 1
+        assert not pending[0].done()
+
+        release_reconcile.set()
+        await asyncio.gather(*pending)
+
+    assert len(memory_server.runtime._pending_reload_reconcile_tasks) == 0
+    assert alerts.get_known_config_signature() == sig_b
+    assert alerts.get_summary_health()["healthy"] is True
+
+
+@pytest.mark.unit
+def test_reconcile_lock_evicts_and_allows_contended_closed_event_loop_gc():
+    import gc
+    import weakref
+
+    alerts._reset_for_tests()
+    gc.collect()
+
+    loop = asyncio.new_event_loop()
+    loop_ref = weakref.ref(loop)
+    order: list[str] = []
+    in_critical = 0
+
+    async def _contend():
+        nonlocal in_critical
+        entered_first = asyncio.Event()
+        waiter_queued = asyncio.Event()
+
+        async def _worker(tag: str, first: bool):
+            nonlocal in_critical
+            if not first:
+                await entered_first.wait()
+                waiter_queued.set()
+            async with alerts._get_reconcile_lock():
+                in_critical += 1
+                assert in_critical == 1
+                order.append(f"{tag}:enter")
+                if first:
+                    entered_first.set()
+                    await waiter_queued.wait()
+                    await asyncio.sleep(0)
+                order.append(f"{tag}:exit")
+                in_critical -= 1
+
+        await asyncio.gather(_worker("A", True), _worker("B", False))
+
+    try:
+        loop.run_until_complete(_contend())
+    finally:
+        loop.close()
+
+    assert order == ["A:enter", "A:exit", "B:enter", "B:exit"]
+    del loop
+    gc.collect()
+    gc.collect()
+    assert loop_ref() is None
+    assert len(alerts._reconcile_locks) == 0
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+async def test_stale_notify_config_changed_does_not_wipe_newer_config_backoff_or_aba(monkeypatch):
+    from concurrent.futures import Future
+    from app import memory_server
+
+    alerts._reset_for_tests()
+    state_by_char: dict[str, dict] = {
+        "CharX": {
+            "compress_backup_fail_attempts": 2,
+            "compress_backup_fail_fp": "fp-a-x",
+            "compress_backup_generation": [1, 1],
+            "compress_backup_config_sig": "sig-A",
+        },
+        "CharY": {
+            "compress_backup_fail_attempts": 2,
+            "compress_backup_fail_fp": "fp-a-y",
+            "compress_backup_generation": [1, 2],
+            "compress_backup_config_sig": "sig-A",
+        },
+    }
+    monkeypatch.setattr(memory_server.gates, "_maint_names", lambda: list(state_by_char.keys()))
+    monkeypatch.setattr(memory_server.gates, "_maint_view", lambda n: dict(state_by_char.get(n, {})))
+
+    paused_before_y = asyncio.Event()
+    resume_n1_on_y = asyncio.Event()
+    pause_once = {"done": False}
+
+    async def _amutate(name, mutator):
+        if name == "CharY" and not pause_once["done"]:
+            pause_once["done"] = True
+            paused_before_y.set()
+            await resume_n1_on_y.wait()
+        changed, result = mutator(state_by_char[name])
+        return result
+
+    monkeypatch.setattr(memory_server.gates, "_amutate_maint_state", _amutate)
+
+    # N1 reconciles A -> B and captures expected_config_generation=gen_b.
+    alerts.reconcile_config_signature("sig-A")
+    alerts.reconcile_config_signature("sig-B")
+    sig_b, gen_b = alerts.get_known_config_state()
+    assert sig_b == "sig-B"
+
+    n1_task = asyncio.create_task(
+        memory_server.review.reset_compress_backup_backoff_for_config_change(
+            "sig-B", expected_config_generation=gen_b,
+        )
+    )
+    await paused_before_y.wait()
+
+    # While N1 is paused inside _amutate_maint_state for CharY, N2 reconciles B -> C
+    # and CharY records a failure under sig-C.
+    alerts.reconcile_config_signature("sig-C")
+    state_by_char["CharY"] = {
+        "compress_backup_fail_attempts": 2,
+        "compress_backup_fail_fp": "fp-c-y",
+        "compress_backup_generation": [1, 3],
+        "compress_backup_config_sig": "sig-C",
+    }
+
+    resume_n1_on_y.set()
+    await n1_task
+
+    # CharX (mutated while gen_b was active) was cleared; CharY's sig-C failure MUST remain intact!
+    assert state_by_char["CharX"]["compress_backup_fail_attempts"] == 0
+    assert state_by_char["CharX"]["compress_backup_config_sig"] == "sig-B"
+    assert state_by_char["CharY"]["compress_backup_fail_attempts"] == 2
+    assert state_by_char["CharY"]["compress_backup_fail_fp"] == "fp-c-y"
+    assert state_by_char["CharY"]["compress_backup_config_sig"] == "sig-C"
+
+    # ABA check: switching C -> B yields a new config_generation (gen_b2 != gen_b),
+    # so stale gen_b still refuses to wipe state or cancel trims!
+    alerts.reconcile_config_signature("sig-B")
+    sig_b2, gen_b2 = alerts.get_known_config_state()
+    assert sig_b2 == "sig-B"
+    assert gen_b2 > gen_b
+
+    stale_trim_gate = Future()
+    memory_server.review._pending_backup_trims["ABAChar"] = ([], stale_trim_gate, None, "sig-C")
+    try:
+        assert (
+            memory_server.review.cancel_pending_backup_trims(
+                "sig-B", cancel_unknown=True, expected_config_generation=gen_b,
+            )
+            == 0
+        )
+        assert not stale_trim_gate.cancelled()
+
+        await memory_server.review.reset_compress_backup_backoff_for_config_change(
+            "sig-B", expected_config_generation=gen_b,
+        )
+        assert state_by_char["CharY"]["compress_backup_fail_attempts"] == 2
+        assert state_by_char["CharY"]["compress_backup_config_sig"] == "sig-C"
+
+        # Current generation gen_b2 succeeds cleanly.
+        assert (
+            memory_server.review.cancel_pending_backup_trims(
+                "sig-B", cancel_unknown=True, expected_config_generation=gen_b2,
+            )
+            == 1
+        )
+        assert stale_trim_gate.cancelled()
+        await memory_server.review.reset_compress_backup_backoff_for_config_change(
+            "sig-B", expected_config_generation=gen_b2,
+        )
+        assert state_by_char["CharY"]["compress_backup_fail_attempts"] == 0
+        assert state_by_char["CharY"]["compress_backup_config_sig"] == "sig-B"
+    finally:
+        memory_server.review._pending_backup_trims.pop("ABAChar", None)
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+async def test_hard_cap_trim_rechecks_disk_when_clear_epoch_advances_and_fails_safe_on_exhaustion(
+    tmp_path, monkeypatch,
+):
+    import memory.recent as recent_module
+
+    name = "TrimEpochChar"
+    cfg_a = {"model": "m-old", "base_url": "https://api.example/v1", "api_key": "sk-old-A"}
+    cfg_b = {"model": "m-new", "base_url": "https://api.example/v1", "api_key": "sk-new-B"}
+    sig_a = alerts.compute_memory_config_signature(cfg_a)
+    sig_b = alerts.compute_memory_config_signature(cfg_b)
+
+    mgr, recent_path = _make_recent_manager(tmp_path, name, api_config=cfg_a)
+    monkeypatch.setattr(recent_module, "assert_cloudsave_writable", lambda *a, **kw: None)
+    monkeypatch.setattr(recent_module, "RECENT_HARD_CAP_TOKENS", 10)
+    history = [HumanMessage(content="word " * 12) for _ in range(8)]
+    Path(recent_path).parent.mkdir(parents=True, exist_ok=True)
+    raw_before = json.dumps(messages_to_dict(history), ensure_ascii=False)
+    Path(recent_path).write_text(raw_before, encoding="utf-8")
+
+    # Part A: tracked config is sig_a; during attempt 1's disk read, another character succeeds
+    # under sig_a (bumping clear_epoch while keeping _state.config_signature == sig_a) AND disk
+    # moves to cfg_b. aconfirm_summary_config_unchanged MUST re-read, reconcile sig_b, and abort trim!
+    alerts._reset_for_tests()
+    alerts.record_summary_failure(
+        "OtherChar", alerts.REASON_AUTH_OR_QUOTA, config_signature=sig_a, current_config_signature=sig_a,
+    )
+    calls_a = {"n": 0}
+
+    class _EpochBumpingSwitchConfigManager:
+        async def aget_model_api_config(self, model_type: str, *, core_config=None):
+            calls_a["n"] += 1
+            if calls_a["n"] == 1:
+                alerts.record_summary_success(config_signature=sig_a, current_config_signature=sig_a)
+            return dict(cfg_b)
+
+    status = await mgr.enforce_hard_cap(
+        name,
+        notify_alert=True,
+        alert_config_signature=sig_a,
+        abort_on_config_change=True,
+        config_manager=_EpochBumpingSwitchConfigManager(),
+    )
+    assert status == "skipped"
+    assert calls_a["n"] == 2
+    assert Path(recent_path).read_text(encoding="utf-8") == raw_before
+    assert alerts.get_known_config_signature() == sig_b
+
+    # Part B: repeated clear_epoch bumps exhaust max_attempts -> fail safe (False / skipped).
+    alerts._reset_for_tests()
+    alerts.reconcile_config_signature(sig_a)
+    calls_b = {"n": 0}
+
+    class _AlwaysBumpingConfigManager:
+        async def aget_model_api_config(self, model_type: str, *, core_config=None):
+            calls_b["n"] += 1
+            alerts.record_summary_failure(
+                "OtherChar", alerts.REASON_AUTH_OR_QUOTA, config_signature=sig_a, current_config_signature=sig_a,
+            )
+            alerts.record_summary_success(config_signature=sig_a, current_config_signature=sig_a)
+            return dict(cfg_a)
+
+    confirmed = await alerts.aconfirm_summary_config_unchanged(
+        _AlwaysBumpingConfigManager(), sig_a, max_attempts=3,
+    )
+    assert confirmed is False
+    assert calls_b["n"] == 3
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+async def test_legacy_dead_letter_trim_separates_guard_sig_from_unknown_alert_attribution(
+    tmp_path, monkeypatch,
+):
+    from config import MEMORY_LIVENESS_MAX_ATTEMPTS
+    import memory.recent as recent_module
+    from app import memory_server
+
+    name = "LegacyDeadLetterChar"
+    cfg_a = {"model": "m-old", "base_url": "https://api.example/v1", "api_key": "sk-old-A"}
+    cfg_b = {"model": "m-new", "base_url": "https://api.example/v1", "api_key": "sk-new-B"}
+    sig_a = alerts.compute_memory_config_signature(cfg_a)
+    sig_b = alerts.compute_memory_config_signature(cfg_b)
+
+    mgr, recent_path = _make_recent_manager(tmp_path, name, api_config=cfg_a)
+    monkeypatch.setattr(recent_module, "assert_cloudsave_writable", lambda *a, **kw: None)
+    monkeypatch.setattr(recent_module, "RECENT_HARD_CAP_TOKENS", 10)
+    history = [HumanMessage(content="word " * 12) for _ in range(8)]
+    Path(recent_path).parent.mkdir(parents=True, exist_ok=True)
+    raw_before = json.dumps(messages_to_dict(history), ensure_ascii=False)
+    Path(recent_path).write_text(raw_before, encoding="utf-8")
+
+    snapshot = list(history)
+    fp = recent_module.build_review_fingerprint(snapshot)
+    legacy_state = {
+        "compress_backup_fail_attempts": MEMORY_LIVENESS_MAX_ATTEMPTS,
+        "compress_backup_fail_fp": fp,
+        "compress_backup_generation": None,
+        "compress_backup_config_sig": None,
+    }
+
+    async def _amutate_legacy(char_name, mutator):
+        _changed, result = mutator(legacy_state)
+        return result
+
+    monkeypatch.setattr(memory_server.gates, "_amutate_maint_state", _amutate_legacy)
+
+    # Part A: legacy dead-letter admitted under sig_a; disk switches to sig_b before commit
+    # AND /summary_health reconciles sig_b first (so notify passes cancel_unknown=False).
+    # Both cancel_pending_backup_trims(..., cancel_unknown=False) AND pre-commit guard MUST abort!
+    alerts._reset_for_tests()
+    alerts.reconcile_config_signature(sig_a)
+    active_cfg = {"cfg": dict(cfg_a)}
+
+    class _SwitchableCfg:
+        async def aget_model_api_config(self, model_type: str, *, core_config=None):
+            return dict(active_cfg["cfg"])
+
+    switch_cfg = _SwitchableCfg()
+    observed_pending: dict = {}
+    orig_enforce = mgr.enforce_hard_cap
+
+    async def _intercept_enforce(*args, **kwargs):
+        entry = memory_server.review._pending_backup_trims.get(name)
+        assert entry is not None
+        observed_pending["entry_sig"] = entry[3]
+        observed_pending["alert_sig"] = kwargs.get("alert_config_signature")
+        observed_pending["guard_sig"] = kwargs.get("guard_config_signature")
+        observed_pending["abort_on_change"] = kwargs.get("abort_on_config_change")
+        # Simulate user saving sig_b and /summary_health reconciling sig_b BEFORE notify runs!
+        active_cfg["cfg"] = dict(cfg_b)
+        alerts.get_summary_health(config_signature=sig_b)
+        observed_pending["cancelled_count"] = memory_server.review.cancel_pending_backup_trims(
+            sig_b, cancel_unknown=False,
+        )
+        observed_pending["gate_cancelled"] = entry[1].cancelled()
+        return await orig_enforce(*args, **kwargs)
+
+    with patch.object(mgr, "enforce_hard_cap", _intercept_enforce), patch.object(
+        memory_server.runtime, "recent_history_manager", mgr,
+    ), patch.object(memory_server.runtime, "_config_manager", switch_cfg):
+        outcome_a = await memory_server.review._trim_backup_if_current(
+            name, snapshot, None, dead_letter=True, request_config_signature="",
+        )
+
+    assert outcome_a == "skipped"
+    assert observed_pending["entry_sig"] == sig_a
+    assert observed_pending["alert_sig"] == ""
+    assert observed_pending["guard_sig"] == sig_a
+    assert observed_pending["abort_on_change"] is True
+    assert observed_pending["cancelled_count"] == 1
+    assert observed_pending["gate_cancelled"] is True
+    assert Path(recent_path).read_text(encoding="utf-8") == raw_before
+
+    # Part B: legacy dead-letter admitted under sig_a with config remaining sig_a commits AND
+    # preserves source_unknown=True (never borrows unrelated current fault reason).
+    alerts._reset_for_tests()
+    emitted: list[dict] = []
+    alerts.register_notice_sink(lambda msg: emitted.append(json.loads(msg)))
+    alerts.record_summary_failure(
+        "OtherChar", alerts.REASON_AUTH_OR_QUOTA, config_signature=sig_a, current_config_signature=sig_a,
+    )
+    active_cfg["cfg"] = dict(cfg_a)
+    with patch.object(memory_server.runtime, "recent_history_manager", mgr), patch.object(
+        memory_server.runtime, "_config_manager", switch_cfg,
+    ):
+        outcome_b = await memory_server.review._trim_backup_if_current(
+            name, snapshot, None, dead_letter=True, request_config_signature="",
+        )
+
+    assert outcome_b == "committed"
+    trim_msg = next(m for m in emitted if m["code"] == alerts.ALERT_HARD_CAP_TRIMMED)
+    assert "reason" not in trim_msg["details"]

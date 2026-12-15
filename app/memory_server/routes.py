@@ -1697,12 +1697,19 @@ async def notify_memory_config_changed():
     """Reconcile summary alerts and reset stale backup backoff after API/subscription saves."""
     from utils.memory_summary_alerts import areconcile_memory_config_signature
 
-    new_sig, changed, instance_id, clear_epoch = await areconcile_memory_config_signature(
+    new_sig, changed, instance_id, clear_epoch, config_gen = await areconcile_memory_config_signature(
         getattr(runtime, "_config_manager", None),
     )
     if new_sig:
-        review.cancel_pending_backup_trims(new_sig, cancel_unknown=bool(changed))
-        await review.reset_compress_backup_backoff_for_config_change(new_sig)
+        review.cancel_pending_backup_trims(
+            new_sig,
+            cancel_unknown=bool(changed),
+            expected_config_generation=config_gen,
+        )
+        await review.reset_compress_backup_backoff_for_config_change(
+            new_sig,
+            expected_config_generation=config_gen,
+        )
     return {
         "ok": True,
         "changed": bool(changed),
