@@ -505,6 +505,14 @@ def classify_summary_config_error(api_config: Optional[dict[str, Any]]) -> Optio
     return None
 
 
+TRANSIENT_CHATGPT_AUTH_CODES: frozenset[str] = frozenset(
+    {
+        "temporarily_unavailable",
+        "server_error",
+    }
+)
+
+
 def classify_summary_exception(exc: BaseException) -> str:
     """Classify an exception from summary LLM creation or invocation into a stable reason code."""
     if isinstance(exc, SummaryConfigError):
@@ -523,6 +531,17 @@ def classify_summary_exception(exc: BaseException) -> str:
     status = extract_http_status(exc)
     text = _extract_error_text(exc)
     structured_codes = _extract_structured_error_codes(exc)
+
+    # ChatGPT OAuth token_request preserves transient OAuth server error codes
+    # ("temporarily_unavailable", "server_error") on ChatGPTAuthError whose
+    # default status_code is 401; classify them as retryable network/service
+    # failures instead of user credential errors.
+    if cls_name == "ChatGPTAuthError":
+        auth_code = str(getattr(exc, "code", "") or "").strip().lower()
+        if auth_code in TRANSIENT_CHATGPT_AUTH_CODES or bool(
+            structured_codes & TRANSIENT_CHATGPT_AUTH_CODES
+        ):
+            return REASON_RATE_LIMIT_OR_NETWORK
 
     if status in (401, 402, 403) or cls_name in _AUTH_CLASS_NAMES:
         return REASON_AUTH_OR_QUOTA
@@ -1076,16 +1095,20 @@ async def aconfirm_summary_config_unchanged(
         reconciled_changed = False
         decision: Optional[bool] = None
         with _lock:
-            if _state.config_signature and expected_sig != _state.config_signature:
-                return False
             if _is_observation_stale_locked(observed_epoch, observed_gen):
+                if _state.config_signature and expected_sig != _state.config_signature:
+                    return False
                 continue
             if not live_sig:
+                if _state.config_signature and expected_sig != _state.config_signature:
+                    return False
                 return config_manager is None
             if live_sig != expected_sig:
                 reconciled_changed, clear_cb = _reconcile_config_locked(live_sig)
                 decision = False
             else:
+                if _state.config_signature and _state.config_signature != live_sig:
+                    reconciled_changed, clear_cb = _reconcile_config_locked(live_sig)
                 decision = True
         if reconciled_changed:
             _invoke_clear_notice_sink(clear_cb)

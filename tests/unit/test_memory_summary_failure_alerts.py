@@ -1529,12 +1529,12 @@ async def test_429_structured_rate_limit_retries_while_insufficient_quota_aborts
     monkeypatch.setattr("memory.recent.asyncio.sleep", AsyncMock())
 
     rate_limit_exc = _StatusError(
-        "Rate limit reached; check billing settings for higher limits",
+        "You are out of credits; insufficient balance",
         status_code=429,
         body={
             "error": {
                 "code": "rate_limit_exceeded",
-                "message": "Rate limit reached; check billing settings for higher limits",
+                "message": "You are out of credits; insufficient balance",
             }
         },
     )
@@ -1547,7 +1547,7 @@ async def test_429_structured_rate_limit_retries_while_insufficient_quota_aborts
     assert failure_out["reason"] == alerts.REASON_RATE_LIMIT_OR_NETWORK
 
     quota_exc = _StatusError(
-        "You exceeded your current quota, please check your plan and billing details",
+        "Rate limit reached, please retry later (100 RPM)",
         status_code=429,
         code="insufficient_quota",
     )
@@ -4985,3 +4985,197 @@ async def test_background_compression_success_records_model_success_with_single_
     assert res is not None
     assert read_count["n"] == 2
     assert alerts.get_summary_health(config_signature=sig_a)["healthy"] is True
+
+
+# ---------------------------------------------------------------------------
+# 14. CodeRabbit R8 regressions:
+#     PC #4922936740 no-op select / inactive sign_out keep credential_revision,
+#     PC #4922936746 transient OAuth server_error / temporarily_unavailable retry,
+#     PC #4922936750 external disk edit A->B not blocked by stale tracked _state=A
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.unit
+def test_chatgpt_credential_revision_ignores_noop_select_and_inactive_sign_out(tmp_path, monkeypatch):
+    from utils.chatgpt_auth import store as auth_store
+
+    def _mock_signout_handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("/.well-known/openid-configuration"):
+            return httpx.Response(
+                200,
+                json={"revocation_endpoint": "https://auth.openai.com/oauth/revoke"},
+            )
+        return httpx.Response(200)
+
+    monkeypatch.setattr(
+        auth_store,
+        "http_client",
+        lambda: httpx.Client(transport=httpx.MockTransport(_mock_signout_handler)),
+    )
+
+    oauth_path = tmp_path / "chatgpt_oauth.json"
+    store = auth_store.CredentialStore(oauth_path)
+    tok = {
+        "access_token": "at",
+        "refresh_token": "rt",
+        "expires_in": 3600,
+        "scope": auth_store.PLAN_SCOPE,
+    }
+    store.save("acct-a", {"sub": "sub-a", "email": "a@example.com"}, tok)
+    store.save("acct-b", {"sub": "sub-b", "email": "b@example.com"}, tok)
+    rev_active_b = store.auth_revision()
+    assert rev_active_b.startswith("acct-b:")
+
+    # Re-selecting the already-active account must NOT bump revision.
+    store.select("acct-b")
+    assert store.auth_revision() == rev_active_b
+
+    # Signing out an INACTIVE account must NOT bump revision for active acct-b.
+    store.sign_out("acct-a")
+    assert store.auth_revision() == rev_active_b
+
+    # Re-logging in acct-a (save) and switching active account still bumps revision.
+    store.save("acct-a", {"sub": "sub-a", "email": "a@example.com"}, tok)
+    rev_relogin_a = store.auth_revision()
+    assert rev_relogin_a != rev_active_b
+    assert rev_relogin_a.startswith("acct-a:")
+
+    store.select("acct-b")
+    rev_switch_b = store.auth_revision()
+    assert rev_switch_b != rev_relogin_a
+    assert rev_switch_b.startswith("acct-b:")
+
+    # Same-account re-login (save) MUST still bump revision.
+    store.save("acct-b", {"sub": "sub-b", "email": "b@example.com"}, tok)
+    rev_relogin_b = store.auth_revision()
+    assert rev_relogin_b != rev_switch_b
+
+    # Signing out the ACTIVE account MUST bump revision.
+    store.sign_out("acct-b")
+    rev_signout_b = store.auth_revision()
+    assert rev_signout_b != rev_relogin_b
+    assert rev_signout_b.startswith("acct-a:")
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+async def test_chatgpt_transient_oauth_codes_classify_network_and_retry_stage1_and_stage2(
+    tmp_path, monkeypatch,
+):
+    import memory.recent as recent_module
+    from utils.chatgpt_auth.store import ChatGPTAuthError
+
+    monkeypatch.setattr("memory.recent.asyncio.sleep", AsyncMock())
+    mgr, _ = _make_recent_manager(tmp_path)
+
+    for transient_code in ("temporarily_unavailable", "server_error"):
+        exc = ChatGPTAuthError(
+            "ChatGPT sign-in is temporarily unavailable. Try again.",
+            code=transient_code,
+        )
+        assert exc.status_code == 401  # default status_code on ChatGPTAuthError
+        assert alerts.classify_summary_exception(exc) == alerts.REASON_RATE_LIMIT_OR_NETWORK
+        assert recent_module._is_non_retryable_client_error(exc) is False
+
+        # Stage 1 retries 3x.
+        llm_s1 = _StubLLM([exc, exc, exc])
+        mgr._get_llm = lambda _llm=llm_s1: _llm
+        out_s1: dict = {}
+        res_s1 = await mgr.compress_history([HumanMessage(content="hi")], "Lan", False, failure_out=out_s1)
+        assert res_s1 is None
+        assert llm_s1.calls == 3
+        assert out_s1["reason"] == alerts.REASON_RATE_LIMIT_OR_NETWORK
+
+        # Stage 2 (further_compress, max_retries=2) also exhausts all retries.
+        llm_s2 = _StubLLM([exc, exc])
+        mgr._get_llm = lambda _llm=llm_s2: _llm
+        out_s2: dict = {}
+        res_s2 = await mgr.further_compress("previous summary text", failure_out=out_s2)
+        assert res_s2 is None
+        assert llm_s2.calls == 2
+        assert out_s2["reason"] == alerts.REASON_RATE_LIMIT_OR_NETWORK
+
+    # invalid_grant still classifies as auth_or_quota and aborts on attempt 1 in Stage 1 & Stage 2.
+    invalid_grant = ChatGPTAuthError(
+        "ChatGPT authorization expired or was denied. Continue with ChatGPT again.",
+        code="invalid_grant",
+    )
+    assert alerts.classify_summary_exception(invalid_grant) == alerts.REASON_AUTH_OR_QUOTA
+    assert recent_module._is_non_retryable_client_error(invalid_grant) is True
+
+    llm_ig_s1 = _StubLLM([invalid_grant, invalid_grant, invalid_grant])
+    mgr._get_llm = lambda: llm_ig_s1
+    out_ig_s1: dict = {}
+    assert await mgr.compress_history([HumanMessage(content="hi")], "Lan", False, failure_out=out_ig_s1) is None
+    assert llm_ig_s1.calls == 1
+    assert out_ig_s1["reason"] == alerts.REASON_AUTH_OR_QUOTA
+
+    llm_ig_s2 = _StubLLM([invalid_grant, invalid_grant, invalid_grant])
+    mgr._get_llm = lambda: llm_ig_s2
+    out_ig_s2: dict = {}
+    assert await mgr.further_compress("previous summary text", failure_out=out_ig_s2) is None
+    assert llm_ig_s2.calls == 1
+    assert out_ig_s2["reason"] == alerts.REASON_AUTH_OR_QUOTA
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+async def test_legacy_dead_letter_trim_after_external_disk_edit_reconciles_and_does_not_stall(
+    tmp_path, monkeypatch,
+):
+    from config import MEMORY_LIVENESS_MAX_ATTEMPTS
+    import memory.recent as recent_module
+    from app import memory_server
+
+    name = "ExternalEditDeadLetterChar"
+    cfg_a = {"model": "m-old", "base_url": "https://api.example/v1", "api_key": "sk-old-A"}
+    cfg_b = {"model": "m-new", "base_url": "https://api.example/v1", "api_key": "sk-new-B"}
+    sig_a = alerts.compute_memory_config_signature(cfg_a)
+    sig_b = alerts.compute_memory_config_signature(cfg_b)
+
+    mgr, recent_path = _make_recent_manager(tmp_path, name, api_config=cfg_b)
+    monkeypatch.setattr(recent_module, "assert_cloudsave_writable", lambda *a, **kw: None)
+    monkeypatch.setattr(recent_module, "RECENT_HARD_CAP_TOKENS", 10)
+    history = [HumanMessage(content="word " * 12) for _ in range(8)]
+    Path(recent_path).parent.mkdir(parents=True, exist_ok=True)
+    Path(recent_path).write_text(json.dumps(messages_to_dict(history), ensure_ascii=False), encoding="utf-8")
+
+    # Tracked in-memory state still holds sig_a (user edited core_config.json externally to cfg_b).
+    alerts._reset_for_tests()
+    alerts.record_summary_failure(
+        "OtherChar", alerts.REASON_AUTH_OR_QUOTA, config_signature=sig_a, current_config_signature=sig_a,
+    )
+    assert alerts.get_known_config_signature() == sig_a
+
+    # Direct helper check: fresh disk read == expected sig_b reconciles tracked state A -> B and returns True.
+    fake_cfg_b = MagicMock()
+    fake_cfg_b.aget_model_api_config = AsyncMock(return_value=dict(cfg_b))
+    assert await alerts.aconfirm_summary_config_unchanged(fake_cfg_b, sig_b) is True
+    assert alerts.get_known_config_signature() == sig_b
+    assert alerts.get_summary_health(config_signature=sig_b)["healthy"] is True
+
+    # End-to-end legacy dead-letter trim with tracked state lagging at sig_a while disk is already cfg_b:
+    # admission reads sig_b, pre-commit re-reads sig_b -> reconciles sig_b and commits instead of stalling!
+    alerts._reset_for_tests()
+    alerts.reconcile_config_signature(sig_a)
+    snapshot = list(history)
+    legacy_state = {
+        "compress_backup_fail_attempts": MEMORY_LIVENESS_MAX_ATTEMPTS,
+        "compress_backup_fail_fp": recent_module.build_review_fingerprint(snapshot),
+        "compress_backup_generation": None,
+        "compress_backup_config_sig": None,
+    }
+
+    async def _amutate_legacy(_name, mutator):
+        _changed, result = mutator(legacy_state)
+        return result
+
+    monkeypatch.setattr(memory_server.gates, "_amutate_maint_state", _amutate_legacy)
+    with patch.object(memory_server.runtime, "recent_history_manager", mgr), patch.object(
+        memory_server.runtime, "_config_manager", fake_cfg_b,
+    ):
+        outcome = await memory_server.review._trim_backup_if_current(
+            name, snapshot, None, dead_letter=True, request_config_signature="",
+        )
+    assert outcome == "committed"
+    assert alerts.get_known_config_signature() == sig_b

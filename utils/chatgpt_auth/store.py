@@ -212,6 +212,8 @@ class CredentialStore:
             account = value["accounts"].get(account_id, {})
             if not account.get("refresh_token"):
                 raise ChatGPTAuthError("Sign in to this ChatGPT account first.")
+            if value["active"] == account_id:
+                return
             value["active"] = account_id
             value["credential_revision"] = int(value.get("credential_revision") or 0) + 1
             self._write(value)
@@ -314,7 +316,7 @@ class CredentialStore:
                      if key != account_id and saved.get("refresh_token")),
                     None,
                 )
-            value["credential_revision"] = int(value.get("credential_revision") or 0) + 1
+                value["credential_revision"] = int(value.get("credential_revision") or 0) + 1
             self._write(value)
         return confirmed
 

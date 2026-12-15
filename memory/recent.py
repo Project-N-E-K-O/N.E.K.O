@@ -84,6 +84,7 @@ from utils.memory_summary_alerts import (
     NON_RETRYABLE_REASONS,
     REASON_INVALID_OUTPUT,
     SummaryConfigError,
+    TRANSIENT_CHATGPT_AUTH_CODES,
     aconfirm_summary_config_unchanged,
     aget_memory_config_signature,
     capture_summary_config_signature,
@@ -424,6 +425,10 @@ _PARSE_MISS = object()
 
 def _is_non_retryable_client_error(exc: BaseException) -> bool:
     """True for deterministic 4xx provider errors (excluding 408/429) that must fail fast."""
+    if type(exc).__name__ == "ChatGPTAuthError":
+        auth_code = str(getattr(exc, "code", "") or "").strip().lower()
+        if auth_code in TRANSIENT_CHATGPT_AUTH_CODES:
+            return False
     status = getattr(exc, 'status_code', None)
     if status is None:
         response = getattr(exc, 'response', None)
