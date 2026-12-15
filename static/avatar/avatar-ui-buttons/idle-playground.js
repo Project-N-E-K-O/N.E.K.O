@@ -171,6 +171,7 @@ function _getNekoIdleCat1PlaygroundDropState(button) {
             yarnGesture: null,
             pendingOffer: null,
             userImpulse: null,
+            entryMovedBodies: null,
             pendingYarnActivationId: '',
             pendingYarnActivationTimer: 0,
             pendingYarnActivationGeneration: 0,
@@ -248,6 +249,8 @@ function _acquireNekoIdleCat1PlaygroundDropLifecycle(button, entryDetail) {
     state.released = false;
     state.phase = 'dropping';
     state.entryFall = true;
+    // Props the user has actually moved during this entry fall.
+    state.entryMovedBodies = new Set();
     _clearNekoIdleCat1PlaygroundInteraction(state);
     state.token += 1;
     state.button = button;
@@ -321,6 +324,7 @@ function _releaseNekoIdleCat1PlaygroundDropLifecycle(button, reason, options = {
     }
     _clearNekoIdleCat1PlaygroundInteraction(state);
     state.entryFall = false;
+    state.entryMovedBodies = null;
     _dispatchNekoIdleCat1PlaygroundCatDragFact(button, 'return-ball-drag-cancel', null, { restoreArt: false });
     if (typeof _discardNekoCatReaction === 'function') _discardNekoCatReaction(button);
     _syncNekoIdleCat1PlaygroundBasicPresentation(button);
@@ -1831,8 +1835,9 @@ function _resolveNekoIdleCat1PlaygroundBodyCollisionPair(state, first, second, c
     const cat = first.id === 'cat' ? first : second.id === 'cat' ? second : null;
     const other = cat === first ? second : first;
     const userImpulse = cat && state.userImpulse === other;
-    // A prop the user is moving, or has just thrown, ends the entry exemption on contact.
-    if (cat && (other.dragging || userImpulse)) state.entryFall = false;
+    // Contact with a prop the user actually moved ends the entry exemption.
+    // A press without displacement, or another prop's gesture, does not.
+    if (cat && state.entryFall && state.entryMovedBodies?.has(other)) state.entryFall = false;
     const recordImpact = (axis, direction, beforeFirst, beforeSecond) => {
         if (!cat || cat.dragging || state.entryFall) return;
         // Positional corrections of separating bodies are not new impacts.
@@ -2947,6 +2952,7 @@ function _handleNekoIdleCat1PlaygroundPointerMove(button, event) {
     if (dragStepDistance > 0) {
         // Moving an unrelated prop does not make the cat's entry landing user-caused.
         if (body.id === 'cat') state.entryFall = false;
+        else if (state.entryFall) state.entryMovedBodies?.add(body);
         if (firstDragSample) state.userImpulse = body;
         if (state.yarnGesture?.body === body) state.yarnGesture.distance += dragStepDistance;
     }
