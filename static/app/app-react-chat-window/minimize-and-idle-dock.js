@@ -2942,6 +2942,10 @@
                 }
                 shell.style.removeProperty('right');
                 shell.style.removeProperty('bottom');
+                // 关窗会重置 minimized，重开时不会再经过 setMinimized(false) 清除毛线球接管时的隐藏样式。
+                if (I.isElectronChatWindow() && shell.style.opacity === '0') {
+                    shell.style.removeProperty('opacity');
+                }
                 shell.style.transform = 'none';
             }
             I.minimized = false;
