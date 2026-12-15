@@ -174,8 +174,8 @@ def test_parse_register_request_permissions_normalization_and_validation(caplog)
             '[permissions.require."system.network:connect"]\n'
             '[permissions.ask."plugin_sdk.models:invoke"]\nreason = "llm"\n',
             None,
-            ["system.network:connect", "plugin_sdk.models:invoke"],
-            "high",
+            None,
+            None,
         ),
         (
             '[plugin]\nid = "demo"\n'

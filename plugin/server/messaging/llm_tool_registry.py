@@ -397,13 +397,17 @@ def _resolve_tool_permission_summary(
         return None, None
 
     declarations, issues = parse_permission_declarations(manifest)
-    if declarations.status != "declared" or any(
-        issue.severity == "error" and issue.code in _STRUCTURAL_PERMISSION_ERRORS
-        for issue in issues
+    if (
+        declarations.status != "declared"
+        or declarations.invalid
+        or any(
+            issue.severity == "error" and issue.code in _STRUCTURAL_PERMISSION_ERRORS
+            for issue in issues
+        )
     ):
         return None, None
 
-    declared_ids = frozenset(declarations.items) | frozenset(declarations.invalid)
+    declared_ids = frozenset(declarations.items)
     if narrowed is None:
         effective = declared_ids
     else:
