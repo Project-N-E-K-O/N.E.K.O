@@ -107,6 +107,7 @@
     const future = [];
     let historyBusy = false;
     let toastTimer = null;
+    let stickerSaveInFlight = false;
     let spineRenderer = null;
     let spineRendererGeneration = 0;
     let captureEditorView = null;
@@ -3861,8 +3862,9 @@
                 : t('emoteMaker.groupNameDefault');
         }
         menu.hidden = false;
-        menu.style.left = `${Math.max(8, event.clientX)}px`;
-        menu.style.top = `${Math.max(8, event.clientY)}px`;
+        // 贴着窗口右边、底边点的也整个留在窗口里
+        menu.style.left = `${Math.max(8, Math.min(event.clientX, window.innerWidth - menu.offsetWidth - 8))}px`;
+        menu.style.top = `${Math.max(8, Math.min(event.clientY, window.innerHeight - menu.offsetHeight - 8))}px`;
     }
 
     function hideGroupContextMenu() {
@@ -8117,7 +8119,9 @@
         renderAnimations();
         applyZoom();
         const exportButton = $('#export-png-btn');
-        if (exportButton) exportButton.disabled = !hasSpineRenderer();
+        if (exportButton) exportButton.disabled = !hasSpineRenderer() || stickerSaveInFlight;
+        const saveStickerButton = $('#save-sticker-btn');
+        if (saveStickerButton) saveStickerButton.disabled = !hasSpineRenderer() || stickerSaveInFlight;
         const exportLabel = exportButton?.querySelector('span');
         if (exportLabel) {
             // 出什么格式由上面的「格式」下拉说了算，按钮只管说"导哪一张"：现在是两颗
@@ -8603,9 +8607,7 @@
         }
     }
 
-    async function downloadPngNow() {
-        // 同步快照：nativeCompositeCanvas 把 WebGL 画布的当下像素拷进新的 2D canvas，
-        // 因此编码期间动画继续跑也不会改变导出的那一帧。
+    async function captureCurrentPngBlob() {
         const highlighted = hasSpineRenderer() && colorPartHighlight();
         const draft = colorDraft;
         if (draft) {
@@ -8617,17 +8619,103 @@
         colorDraft = draft;
         if (draft) applyNativeCharacterState({ render: true });
         else if (highlighted) spineRenderer.render();
-        if (!outputCanvas) return;
+        if (!outputCanvas || !hasSpineRenderer()) return null;
+        return canvasToPngBlob(downscaleForPng(outputCanvas));
+    }
+
+    async function downloadPngNow() {
+        // 同步快照：nativeCompositeCanvas 把 WebGL 画布的当下像素拷进新的 2D canvas，
+        // 因此编码期间动画继续跑也不会改变导出的那一帧。
         if (!hasSpineRenderer()) {
             showToast(t('emoteMaker.noTemplates'));
             return;
         }
-        const blob = await canvasToPngBlob(downscaleForPng(outputCanvas));
+        const blob = await captureCurrentPngBlob();
         if (!blob || !blob.size) {
             showToast(t('emoteMaker.exportPngFailed'));
             return;
         }
         fallbackDownload(blob, exportFilename('png'), 'emoteMaker.exportSuccess', 'emoteMaker.exportPngFailed');
+    }
+
+    function notifyChatStickersUpdated() {
+        try {
+            if (typeof BroadcastChannel !== 'undefined') {
+                const ch = new BroadcastChannel('neko-user-stickers-sync');
+                ch.postMessage({ type: 'updated', ts: Date.now() });
+                ch.close();
+            }
+        } catch (_) { /* ignore */ }
+        try {
+            window.localStorage?.setItem('neko.userStickers.updatedAt', String(Date.now()));
+        } catch (_) { /* ignore */ }
+    }
+
+    async function saveCurrentToMyStickers() {
+        if (stickerSaveInFlight) return;
+        if (!hasSpineRenderer()) {
+            showToast(t('emoteMaker.noTemplates'));
+            return;
+        }
+        stickerSaveInFlight = true;
+        const saveBtn = $('#save-sticker-btn');
+        const exportBtn = $('#export-png-btn');
+        if (saveBtn) saveBtn.disabled = true;
+        if (exportBtn) exportBtn.disabled = true;
+        showToast(t('emoteMaker.saveToStickersProgress'));
+        try {
+            let blob = null;
+            let filename = exportFilename('png');
+            if (state.exportFormat === 'gif') {
+                const encoder = window.NekoEmoteGifEncoder;
+                if (!encoder || typeof encoder.toBlob !== 'function' || typeof Blob !== 'function') {
+                    showToast(t('emoteMaker.exportGifUnavailable'));
+                    return;
+                }
+                const frames = await captureGifFrames();
+                const encodedResult = encodeGifWithinBudget(
+                    frames,
+                    encoder,
+                    state.exportTransparent !== false,
+                );
+                if (!encodedResult?.encoded) throw new Error('GIF encode empty');
+                const encoded = encodedResult.encoded;
+                blob = encoded instanceof Blob ? encoded : new Blob([encoded], { type: 'image/gif' });
+                filename = exportFilename('gif');
+            } else {
+                blob = await queueStageCapture(Symbol(), STAGE_CAPTURE_INTERACTIVE + 10, 'export', captureCurrentPngBlob);
+            }
+            if (!blob || !blob.size) throw new Error('Empty sticker blob');
+            const form = new FormData();
+            form.append('file', blob, filename);
+            form.append('auto_describe', 'true');
+            const lang = (window.i18next && window.i18next.language) || document.documentElement.lang || 'zh-CN';
+            form.append('language', String(lang));
+            const res = await fetch('/api/stickers', {
+                method: 'POST',
+                credentials: 'same-origin',
+                body: form,
+            });
+            const data = await res.json().catch(() => null);
+            if (!res.ok || !data || data.ok !== true || !data.item || typeof data.item !== 'object') {
+                if (data && (data.error_code === 'sticker_limit_reached' || data.error_code === 'too_many_stickers')) {
+                    showToast(t('emoteMaker.saveToStickersLimitReached'));
+                } else {
+                    showToast(t('emoteMaker.saveToStickersFailed'));
+                }
+                return;
+            }
+            notifyChatStickersUpdated();
+            const label = data?.item?.label || '';
+            showToast(label
+                ? interpolate(t('emoteMaker.saveToStickersSuccessNamed'), { label })
+                : t('emoteMaker.saveToStickersSuccess'));
+        } catch (_) {
+            showToast(t('emoteMaker.saveToStickersFailed'));
+        } finally {
+            stickerSaveInFlight = false;
+            renderAll();
+        }
     }
 
     async function downloadGif() {
@@ -8721,7 +8809,7 @@
         }
         // 烘一批的时候把单张导出按住：并发跑两次只会互相抢同一个渲染上下文。
         // 「批量导出」那颗不在此列 —— 跑起来时它就是停止按钮，按住就停不下来了。
-        ['#pack-export-btn', '#pack-import-btn', '#export-png-btn'].forEach((selector) => {
+        ['#pack-export-btn', '#pack-import-btn', '#export-png-btn', '#save-sticker-btn'].forEach((selector) => {
             const button = $(selector);
             if (button) button.disabled = packBusy || Boolean(exportEditingLock);
         });
@@ -9260,6 +9348,9 @@
                 return;
             }
             void downloadPng();
+        });
+        $('#save-sticker-btn')?.addEventListener('click', () => {
+            void saveCurrentToMyStickers();
         });
         $('#open-state-stage-btn')?.addEventListener('click', () => { openStateStage(); });
         document.querySelectorAll('[data-pack-mode]').forEach((button) => {

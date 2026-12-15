@@ -27,6 +27,8 @@ import queue
 import threading
 import time
 
+import pytest
+
 from main_logic import tts_client
 from main_logic.tts_client._infra import AudioDoneEmitter, TTS_AUDIO_DONE_SENTINEL
 
@@ -64,8 +66,8 @@ def _gated_setup(gate, started, gated_text):
     return setup
 
 
-def _start_worker(setup, label="Mock TTS", response_queue=None):
-    request_queue = queue.Queue()
+def _start_worker(setup, label="Mock TTS", response_queue=None, request_queue=None):
+    request_queue = request_queue if request_queue is not None else queue.Queue()
     response_queue = response_queue if response_queue is not None else queue.Queue()
     thread = threading.Thread(
         target=tts_client._run_sentence_tts_worker,
@@ -116,8 +118,7 @@ def _audio_done_items(items):
 class _StuckSlotQueue(queue.Queue):
     """Queue that kills the drain loop right before it frees a sentence slot.
 
-    Audio still lands, but the slot never clears, so the round's drain hits its
-    hard ceiling with delivery unfinished.
+    Audio still lands, but the slot never clears and delivery remains unfinished.
     """
 
     def put(self, item, *args, **kwargs):
@@ -210,8 +211,110 @@ def test_round_after_an_interrupt_still_reports_closure_with_the_new_speech_id()
     ]
 
 
+@pytest.mark.parametrize("queued", [False, True])
+def test_late_audio_before_the_next_noninterrupting_speech(queued):
+    gate, started, read_again = threading.Event(), threading.Event(), threading.Event()
+
+    class Requests(queue.Queue):
+        def get(self):
+            if getattr(self, "ended", False):
+                read_again.set()
+            item = super().get()
+            self.ended = item == (None, None)
+            return item
+
+    requests, responses, thread = _start_worker(
+        _gated_setup(gate, started, "Slow."), request_queue=Requests(),
+    )
+    try:
+        requests.put(("one", "Slow."))
+        requests.put((None, None))
+        assert started.wait(5)
+        # Only release the first synthesis once the worker is reading again.
+        assert read_again.wait(5)
+        assert responses.empty()
+        if queued:
+            requests.put(("two", "Next."))
+            requests.put((None, None))
+        gate.set()
+        expected = [b"audio-Slow.", ("__tts_sentence_done__", "one", "Slow."),
+                    (TTS_AUDIO_DONE_SENTINEL, "one")]
+        if queued:
+            expected.extend([b"audio-Next.", ("__tts_sentence_done__", "two", "Next."),
+                             (TTS_AUDIO_DONE_SENTINEL, "two")])
+        assert [responses.get(timeout=5) for _ in expected] == expected
+    finally:
+        gate.set()
+        _shutdown(requests, thread)
+
+
+async def test_direct_queue_waits_for_sentence_boundaries_without_polling(monkeypatch):
+    """A serial writer must let the drain publish each boundary before its next chunk."""
+    requests, responses = queue.Queue(), queue.Queue()
+    requests.put(("one", "First.Second.Third."))
+    requests.put((None, None))
+    requests.put((tts_client.TTS_SHUTDOWN_SENTINEL, None))
+    sleeps = []
+    sleep = asyncio.sleep
+
+    async def record_sleep(delay, *args, **kwargs):
+        sleeps.append(delay)
+        return await sleep(delay, *args, **kwargs)
+
+    async def synthesize(text, _sid):
+        responses.put(text.encode())
+
+    monkeypatch.setattr(asyncio, "sleep", record_sleep)
+    async with asyncio.timeout(5):
+        await tts_client._non_bistream_tts_main_loop(requests, responses, synthesize, label="Test")
+
+    assert _drain(responses) == [
+        b"First.", ("__tts_sentence_done__", "one", "First."),
+        b"Second.", ("__tts_sentence_done__", "one", "Second."),
+        b"Third.", ("__tts_sentence_done__", "one", "Third."),
+        (TTS_AUDIO_DONE_SENTINEL, "one"),
+    ]
+    assert not [delay for delay in sleeps if delay > 0]
+
+
+def test_stalled_synthesis_after_terminal_marker_cannot_block_the_next_turn():
+    gate = threading.Event()
+    started = threading.Event()
+    request_queue, response_queue, thread = _start_worker(
+        _gated_setup(gate, started, "Stuck.")
+    )
+    try:
+        request_queue.put(("speech-1", "Stuck."))
+        request_queue.put((None, None))
+        assert started.wait(5)
+        request_queue.put(("__interrupt__", None))
+        request_queue.put(("speech-2", "Next."))
+        request_queue.put((None, None))
+        _shutdown(request_queue, thread, timeout=6)
+        delivered = _drain(response_queue)
+        assert b"audio-Next." in delivered
+        assert b"audio-Stuck." not in delivered
+        assert _audio_done_items(delivered) == [(TTS_AUDIO_DONE_SENTINEL, "speech-2")]
+    finally:
+        gate.set()
+        thread.join(timeout=5)
+
+
+def test_shutdown_bounds_stalled_synthesis_without_premature_audio_done():
+    gate, started = threading.Event(), threading.Event()
+    requests, responses, thread = _start_worker(_gated_setup(gate, started, "Stuck."))
+    try:
+        requests.put(("one", "Stuck."))
+        requests.put((None, None))
+        assert started.wait(5)
+        _shutdown(requests, thread, timeout=6)
+        assert responses.empty()
+    finally:
+        gate.set()
+        thread.join(timeout=5)
+
+
 def test_undrained_round_stays_silent_instead_of_closing_early():
-    # Hitting the drain hard limit means audio is still pending; signaling now is early and makes the frontend truncate the tail.
     request_queue, response_queue, thread = _start_worker(
         _echo_setup(), response_queue=_StuckSlotQueue()
     )

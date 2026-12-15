@@ -382,6 +382,7 @@
     <script src="/static/app/app-settings-desktop-keys.js?v={{ static_asset_version }}"></script>
     <script src="/static/avatar/avatar-ui-menu.js?v={{ static_asset_version }}"></script>
     <script src="/static/avatar/avatar-ui-menu-app.js?v={{ static_asset_version }}"></script>
+    <script src="/static/avatar/avatar-ui-menu-power.js?v={{ static_asset_version }}"></script>
     <script src="/static/avatar/avatar-ui-menu-hotkeys.js?v={{ static_asset_version }}"></script>
     <script src="/static/avatar/avatar-ui-buttons/cat-resource-registry.js?v={{ static_asset_version }}"></script>
     <script src="/static/avatar/avatar-ui-buttons/collision-deformation.js?v={{ static_asset_version }}"></script>
@@ -395,6 +396,8 @@
     <script src="/static/avatar/avatar-ui-buttons/idle-cat-mind-observations.js?v={{ static_asset_version }}"></script>
     <script src="/static/avatar/avatar-ui-buttons/methods-setup.js?v={{ static_asset_version }}"></script>
     <script src="/static/avatar/avatar-ui-buttons/methods-buttons.js?v={{ static_asset_version }}"></script>
+    <script src="/static/avatar/avatar-ui-buttons/cat-edge-lift.js?v={{ static_asset_version }}"></script>
+    <script src="/static/avatar/avatar-ui-buttons/cat-art-input.js?v={{ static_asset_version }}"></script>
     <script src="/static/avatar/avatar-ui-buttons/methods-return.js?v={{ static_asset_version }}"></script>
     <script src="/static/avatar/avatar-ui-buttons/methods-state-and-cleanup.js?v={{ static_asset_version }}"></script>
     <script src="/static/app-social-ui.js?v={{ static_asset_version }}"></script>
@@ -554,6 +557,8 @@
     <script src="/static/app/app-react-chat-window/minimized-yarn-ball.js?v={{ react_chat_asset_version }}"></script>
     <script src="/static/app/app-react-chat-window/minimized-message-view.js?v={{ react_chat_asset_version }}"></script>
     <script src="/static/app/app-react-chat-window/minimized-message-preview.js?v={{ react_chat_asset_version }}"></script>
+    <!-- 毛线球和聊天条同窗时才起作用（只在桌面聊天页里）；这里加载只是保持两页的宿主脚本一致 -->
+    <script src="/static/app/app-react-chat-window/same-window-host.js?v={{ react_chat_asset_version }}"></script>
     <script src="/static/app/app-react-chat-window/cat-local-chat-lexicon.js?v={{ react_chat_asset_version }}"></script>
     <script src="/static/app/app-react-chat-window/cat-local-chat.js?v={{ react_chat_asset_version }}"></script>
     <!-- 串门聊天面（必须在 resize-drag-and-api.js 之前：它最后会删掉 __appReactChatWindowParts）与串门人设面板 -->

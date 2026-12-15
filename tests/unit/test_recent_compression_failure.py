@@ -163,14 +163,25 @@ def test_update_history_preserves_existing_memo_when_compression_fails(tmp_path)
         HumanMessage(content="old user 3"),
     ]
     _write_recent(mgr.log_file_path[name], old_messages)
+    compress_calls = 0
 
     async def _failed_compress(*args, **kwargs):
+        nonlocal compress_calls
+        compress_calls += 1
         return None
 
     setattr(mgr, "compress_history", _failed_compress)
 
-    _run(mgr.update_history([AIMessage(content="new ai")], name, compress=True))
+    _run(
+        mgr.update_history(
+            [AIMessage(content="new ai")],
+            name,
+            compress=True,
+            on_compress_done=_background_compress_callback(mgr),
+        )
+    )
 
+    assert compress_calls == 1
     final = _read_recent(mgr.log_file_path[name])
     assert len(final) == len(old_messages) + 1
     assert isinstance(final[0], SystemMessage)
@@ -327,44 +338,82 @@ def test_merge_backup_memo_moot_when_batch_gone(tmp_path):
     assert mgr.user_histories[name][0].content == "已压缩"  # Leave current unchanged.
 
 
-def test_update_history_callback_ok_false_on_failure(tmp_path):
+def test_update_history_always_defers_summary_to_callback(tmp_path):
+    """update_history never invokes compress_history synchronously; it always hands off to on_compress_done."""
     mgr, name = _make_manager(tmp_path)
     msgs = [HumanMessage(content=f"m{i}") for i in range(7)]
     _write_recent(mgr.log_file_path[name], msgs)
 
-    async def _fail(*a, **k):
-        return None
-    setattr(mgr, "compress_history", _fail)
+    compress_called = []
 
-    calls = []
-
-    async def _cb(ln, snap, ok, detailed, admission_generation):
-        calls.append((ln, ok))
-
-    _run(mgr.update_history([HumanMessage(content="new")], name, on_compress_done=_cb))
-    assert calls == [(name, False)]
-
-
-def test_update_history_callback_ok_true_on_success(tmp_path):
-    mgr, name = _make_manager(tmp_path)
-    msgs = [HumanMessage(content=f"m{i}") for i in range(7)]
-    _write_recent(mgr.log_file_path[name], msgs)
-
-    async def _ok(*a, **k):
+    async def _should_not_run(*a, **k):
+        compress_called.append(True)
         return (SystemMessage(content="memo"), "memo")
-    setattr(mgr, "compress_history", _ok)
+
+    setattr(mgr, "compress_history", _should_not_run)
 
     calls = []
 
     async def _cb(ln, snap, ok, detailed, admission_generation):
-        calls.append((ln, ok))
+        calls.append((ln, len(snap), ok, detailed))
 
     _run(mgr.update_history([HumanMessage(content="new")], name, on_compress_done=_cb))
-    assert calls == [(name, True)]
+    assert compress_called == []
+    assert calls == [(name, 5, False, False)]
+
+
+def test_update_history_missing_callback_respects_defer_summary_contract(tmp_path, monkeypatch):
+    """Over-threshold update_history without on_compress_done warns and raises only when defer_summary=True."""
+    from memory import recent as recent_mod
+    from memory.recent import RecentSummaryPendingError
+
+    mgr, name = _make_manager(tmp_path)
+    _write_recent(mgr.log_file_path[name], [HumanMessage(content=f"m{i}") for i in range(7)])
+    warnings = []
+    monkeypatch.setattr(recent_mod.logger, "warning", lambda msg, *a, **kw: warnings.append(str(msg)))
+
+    _run(mgr.update_history([HumanMessage(content="no-defer")], name, compress=True, defer_summary=False))
+    assert len(warnings) == 1
+    assert "on_compress_done" in warnings[0]
+
+    with pytest.raises(RecentSummaryPendingError) as exc_info:
+        _run(mgr.update_history([HumanMessage(content="strict-defer")], name, compress=True, defer_summary=True))
+    assert isinstance(exc_info.value.__cause__, RuntimeError)
+    assert len(warnings) == 2
+
+
+def _background_compress_callback(mgr, callback_calls: list | None = None):
+    """Drive production review._compress_backup_snapshot from update_history's callback."""
+    from contextlib import ExitStack
+    from unittest.mock import AsyncMock, MagicMock, patch
+
+    from app.memory_server import gates, long_term_sync, review, runtime
+
+    async def _cb(ln, snapshot, ok, detailed, admission_generation):
+        assert ok is False
+        if callback_calls is not None:
+            callback_calls.append(list(snapshot))
+        with ExitStack() as stack:
+            stack.enter_context(patch.object(runtime, "recent_history_manager", mgr))
+            stack.enter_context(patch.object(runtime, "_settle_locks", {}))
+            stack.enter_context(patch.object(gates, "_maint_view", lambda _: {}))
+            stack.enter_context(patch.object(review, "_clear_compress_backup_failure", AsyncMock()))
+            stack.enter_context(patch.object(review, "_record_compress_backup_failure", AsyncMock(return_value=1)))
+            stack.enter_context(patch.object(review, "_trim_failed_backup", AsyncMock()))
+            stack.enter_context(patch.object(long_term_sync, "queue_capture", MagicMock()))
+            stack.enter_context(patch.object(mgr, "acommit_compression_experiences", AsyncMock()))
+            await review._compress_backup_snapshot(
+                ln,
+                snapshot,
+                (detailed, "zh-CN"),
+                admission_generation,
+            )
+
+    return _cb
 
 
 def test_update_history_compresses_chat_without_swallowing_theater_episode(tmp_path):
-    """Ordinary chat compression must preserve theater capsules and their provenance metadata."""  # noqa: DOCSTRING_CJK
+    """Ordinary chat compression via production background snapshot preserves theater capsules."""
 
     mgr, name = _make_manager(tmp_path)
     theater_episode = SystemMessage(
@@ -391,14 +440,13 @@ def test_update_history_compresses_chat_without_swallowing_theater_episode(tmp_p
         AIMessage(content="m5"),
     ]
     _write_recent(mgr.log_file_path[name], original)
-    compressed_inputs = []
-
-    async def _ok(messages, *_args, **_kwargs):
-        compressed_inputs.extend(messages)
-        return (SystemMessage(content="普通聊天摘要"), "普通聊天摘要")
-
-    setattr(mgr, "compress_history", _ok)
-    _run(mgr.update_history([HumanMessage(content="new")], name, compress=True))
+    compressed_inputs = _record_compress_inputs(mgr)
+    _run(mgr.update_history(
+        [HumanMessage(content="new")],
+        name,
+        compress=True,
+        on_compress_done=_background_compress_callback(mgr),
+    ))
 
     final = _read_recent(mgr.log_file_path[name])
     preserved = [
@@ -408,14 +456,15 @@ def test_update_history_compresses_chat_without_swallowing_theater_episode(tmp_p
     ]
     assert len(preserved) == 1
     assert preserved[0].metadata["session_id"] == "session_rain_1"
+    assert len(compressed_inputs) == 1
     assert all(
         message.metadata.get("memory_tier") != "episode_summary"
-        for message in compressed_inputs
+        for message in compressed_inputs[0]
     )
 
 
 def test_update_history_preserves_legacy_theater_message_before_migration(tmp_path):
-    """Legacy theater records must also bypass ordinary summary models before migration into episode capsules."""  # noqa: DOCSTRING_CJK
+    """Legacy theater records bypass ordinary summary models in production background snapshot."""
 
     mgr, name = _make_manager(tmp_path)
     legacy_theater = SystemMessage(
@@ -436,17 +485,17 @@ def test_update_history_preserves_legacy_theater_message_before_migration(tmp_pa
         AIMessage(content="m5"),
     ]
     _write_recent(mgr.log_file_path[name], original)
-    compressed_inputs = []
-
-    async def _ok(messages, *_args, **_kwargs):
-        compressed_inputs.extend(messages)
-        return (SystemMessage(content="普通聊天摘要"), "普通聊天摘要")
-
-    setattr(mgr, "compress_history", _ok)
-    _run(mgr.update_history([HumanMessage(content="new")], name, compress=True))
+    compressed_inputs = _record_compress_inputs(mgr)
+    _run(mgr.update_history(
+        [HumanMessage(content="new")],
+        name,
+        compress=True,
+        on_compress_done=_background_compress_callback(mgr),
+    ))
 
     final = _read_recent(mgr.log_file_path[name])
-    assert all(message.metadata.get("source") != "theater_numeric_v2" for message in compressed_inputs)
+    assert len(compressed_inputs) == 1
+    assert all(message.metadata.get("source") != "theater_numeric_v2" for message in compressed_inputs[0])
     assert any(
         message.metadata.get("session_id") == "legacy_session"
         for message in final
@@ -578,11 +627,18 @@ def test_preserved_theater_capsules_do_not_count_toward_compress_threshold(tmp_p
     ]
     _write_recent(mgr.log_file_path[name], original)
     calls = _record_compress_inputs(mgr)
+    bg_inputs: list[list] = []
 
     # Ordinary messages: memo + 3 + 1 = 5, within threshold 5; twelve theater capsules must not push it over.
-    _run(mgr.update_history([AIMessage(content="a2")], name, compress=True))
+    _run(mgr.update_history(
+        [AIMessage(content="a2")],
+        name,
+        compress=True,
+        on_compress_done=_background_compress_callback(mgr, bg_inputs),
+    ))
 
     assert calls == []
+    assert bg_inputs == []
     final = _read_recent(mgr.log_file_path[name])
     assert messages_to_dict(final) == messages_to_dict(
         original + [AIMessage(content="a2")]
@@ -609,8 +665,14 @@ def test_compression_keeps_same_ordinary_tail_with_theater_capsules(tmp_path):
     ]
     _write_recent(mgr.log_file_path[name], original)
     calls = _record_compress_inputs(mgr)
+    bg_inputs: list[list] = []
 
-    _run(mgr.update_history([HumanMessage(content="h4")], name, compress=True))
+    _run(mgr.update_history(
+        [HumanMessage(content="h4")],
+        name,
+        compress=True,
+        on_compress_done=_background_compress_callback(mgr, bg_inputs),
+    ))
 
     assert len(calls) == 1
     assert [message.content for message in calls[0]] == [
@@ -650,10 +712,17 @@ def test_compression_skips_summary_when_head_is_only_existing_memo(tmp_path):
     ]
     _write_recent(mgr.log_file_path[name], original)
     calls = _record_compress_inputs(mgr)
+    bg_inputs: list[list] = []
 
-    _run(mgr.update_history([AIMessage(content="a2")], name, compress=True))
+    _run(mgr.update_history(
+        [AIMessage(content="a2")],
+        name,
+        compress=True,
+        on_compress_done=_background_compress_callback(mgr, bg_inputs),
+    ))
 
     assert calls == []
+    assert bg_inputs == []
     assert messages_to_dict(_read_recent(mgr.log_file_path[name])) == messages_to_dict(
         original + [AIMessage(content="a2")]
     )
@@ -686,12 +755,19 @@ def test_empty_or_memo_only_head_falls_back_to_hard_cap(
     ]
     _write_recent(mgr.log_file_path[name], original)
     calls = _record_compress_inputs(mgr)
+    bg_inputs: list[list] = []
     hard_cap = AsyncMock()
     setattr(mgr, "enforce_hard_cap", hard_cap)
 
-    _run(mgr.update_history([AIMessage(content="a2")], name, compress=True))
+    _run(mgr.update_history(
+        [AIMessage(content="a2")],
+        name,
+        compress=True,
+        on_compress_done=_background_compress_callback(mgr, bg_inputs),
+    ))
 
     assert calls == []
+    assert bg_inputs == []
     hard_cap.assert_awaited_once()
     assert hard_cap.await_args.args[0] == name
 
@@ -710,9 +786,16 @@ def test_repeated_idle_compression_with_capsules_summarises_once(tmp_path):
     ]
     _write_recent(mgr.log_file_path[name], original)
     calls = _record_compress_inputs(mgr)
+    bg_inputs: list[list] = []
 
     for _ in range(3):
-        _run(mgr.update_history([], name, detailed=True, compress=True))
+        _run(mgr.update_history(
+            [],
+            name,
+            detailed=True,
+            compress=True,
+            on_compress_done=_background_compress_callback(mgr, bg_inputs),
+        ))
 
     assert len(calls) == 1
     final = _read_recent(mgr.log_file_path[name])
@@ -736,8 +819,14 @@ def test_compression_slice_without_theater_matches_legacy_slice(
     ]
     _write_recent(mgr.log_file_path[name], original)
     calls = _record_compress_inputs(mgr)
+    bg_inputs: list[list] = []
 
-    _run(mgr.update_history([HumanMessage(content="new")], name, compress=True))
+    _run(mgr.update_history(
+        [HumanMessage(content="new")],
+        name,
+        compress=True,
+        on_compress_done=_background_compress_callback(mgr, bg_inputs),
+    ))
 
     history = original + [HumanMessage(content="new")]
     legacy_head = history[:-max_history_length + 1]

@@ -2933,6 +2933,39 @@ from plugin.sdk.plugin import (
     assert "    class Settings(PluginSettings):\n        pass\n" in plugin_source
 
 
+def test_advanced_scaffold_always_generates_async_lifecycle_timer_and_message_handlers(
+    tmp_path: Path,
+) -> None:
+    target_dir = tmp_path / "async_default_demo"
+    generate_plugin(
+        PluginSpec(
+            plugin_id="async_default_demo",
+            features=[
+                "lifecycle",
+                "entry_point",
+                "timer",
+                "message",
+            ],
+            create_github_actions=True,
+        ),
+        target_dir,
+        repo_root=tmp_path,
+    )
+
+    plugin_source = (target_dir / "__init__.py").read_text(encoding="utf-8")
+    assert "    async def on_startup(self, **_):" in plugin_source
+    assert "    async def on_shutdown(self, **_):" in plugin_source
+    assert "    async def heartbeat(self, **_):" in plugin_source
+    assert "    async def handle_message(self, text: str = \"\", **_):" in plugin_source
+    assert "\n    def on_startup(" not in plugin_source
+    assert "\n    def on_shutdown(" not in plugin_source
+    assert "\n    def heartbeat(" not in plugin_source
+    assert "\n    def handle_message(" not in plugin_source
+
+    issues = validate_plugin_dir(target_dir, strict=True)
+    assert not [msg for level, msg in issues if level == "error"], issues
+
+
 def test_init_documents_and_exposes_dependency_sync(tmp_path: Path) -> None:
     exit_code = neko_plugin_cli.main(
         [
@@ -3812,6 +3845,8 @@ def test_link_scan_skips_paths_git_ignores(
         f"[WARNING] 1 symbolic link(s) in gitignored paths ({Path('node_modules/.pnpm/pkg')}): "
         "Market CI will not see them, but a local neko-plugin build may copy their targets"
     ) in captured.out
+    assert _release_check(plugin_dir, tmp_path / "target") == 1
+    assert str(Path("node_modules/.pnpm/pkg")) in capsys.readouterr().err
 
 
 def test_link_scan_still_reports_a_tracked_link_that_matches_an_ignore_rule(
@@ -3829,7 +3864,92 @@ def test_link_scan_still_reports_a_tracked_link_that_matches_an_ignore_rule(
     assert f"plugin source must not contain symbolic links: {Path('node_modules/.pnpm/pkg')}\n" in err
 
 
-def test_link_scan_ignores_no_paths_in_the_builtin_root(
+def test_nested_plugin_skips_only_ignored_build_excluded_links(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    if shutil.which("git") is None:
+        pytest.skip("git is not available")
+    root = tmp_path / "neko"
+    defaults = CliDefaults(root / "plugin", root / "target", root / "plugin/plugins", root / "profiles")
+    monkeypatch.setattr(neko_plugin_cli, "resolve_default_paths", lambda: defaults)
+    subprocess.run(["git", "init", "-q", str(root)], check=True)
+    plugin_dir = defaults.plugins_root / "nested_demo"
+    assert neko_plugin_cli.main(["init", "nested_demo", "--output", str(plugin_dir)]) == 0
+    with (plugin_dir / ".gitignore").open("a", encoding="utf-8") as gitignore:
+        gitignore.write("frontend/node_modules/\n")
+    with (plugin_dir / "pyproject.toml").open("a", encoding="utf-8") as pyproject:
+        pyproject.write('\n[tool.neko.build]\nexclude_dirs = ["frontend"]\n')
+    _commit_all(plugin_dir)
+    link = plugin_dir / "frontend/node_modules/.bin/tool"
+    link.parent.mkdir(parents=True)
+    try:
+        link.symlink_to(plugin_dir / "README.md")
+    except OSError:
+        pytest.skip("symlinks are not available here")
+    capsys.readouterr()
+
+    assert neko_plugin_cli.main(["check", "nested_demo"]) == 0
+    assert "symbolic link" not in capsys.readouterr().out
+    assert _release_check(plugin_dir, root / "target") == 0
+    with zipfile.ZipFile(root / "target/nested_demo.neko-plugin") as archive:
+        assert not any("/frontend/" in name for name in archive.namelist())
+
+    # A tracked link reaches the checkout even when the build excludes it.
+    subprocess.run(["git", "add", "-f", str(link)], cwd=plugin_dir, check=True)
+    for args in (["check", "nested_demo"], ["check", "-r", "nested_demo"]):
+        assert neko_plugin_cli.main(args) == 1
+        assert str(link.relative_to(plugin_dir)) in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    ("name", "content"),
+    [
+        # The build copies uv.lock (and pyproject.toml) whatever its rules say.
+        ("uv.lock", "SECRET-OUTSIDE-BYTES\n"),
+        # The build writes config.example.toml into the package's profile.
+        ("config.example.toml", '[nested_demo]\napi_key = "SECRET-OUTSIDE-BYTES"\n'),
+    ],
+)
+def test_nested_plugin_still_counts_an_ignored_excluded_link_the_build_reads(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    name: str,
+    content: str,
+) -> None:
+    if shutil.which("git") is None:
+        pytest.skip("git is not available")
+    root = tmp_path / "neko"
+    defaults = CliDefaults(root / "plugin", root / "target", root / "plugin/plugins", root / "profiles")
+    monkeypatch.setattr(neko_plugin_cli, "resolve_default_paths", lambda: defaults)
+    subprocess.run(["git", "init", "-q", str(root)], check=True)
+    plugin_dir = defaults.plugins_root / "nested_demo"
+    assert neko_plugin_cli.main(["init", "nested_demo", "--output", str(plugin_dir)]) == 0
+    with (plugin_dir / ".gitignore").open("a", encoding="utf-8") as gitignore:
+        gitignore.write(f"{name}\n")
+    with (plugin_dir / "pyproject.toml").open("a", encoding="utf-8") as pyproject:
+        pyproject.write(f'\n[tool.neko.build]\nexclude_files = ["{name}"]\n')
+    # init writes config.example.toml: drop it so git never tracks the path.
+    (plugin_dir / name).unlink(missing_ok=True)
+    _commit_all(plugin_dir)
+    outside = tmp_path / f"outside-{name}"
+    outside.write_text(content, encoding="utf-8")
+    try:
+        (plugin_dir / name).symlink_to(outside)
+    except OSError:
+        pytest.skip("symlinks are not available here")
+    capsys.readouterr()
+
+    assert neko_plugin_cli.main(["check", "nested_demo"]) == 0
+    assert f"1 symbolic link(s) in gitignored paths ({name})" in capsys.readouterr().out
+    assert _release_check(plugin_dir, root / "target") == 1
+    assert f"plugin source must not contain symbolic links: {name}\n" in capsys.readouterr().err
+    assert not (root / "target/nested_demo.neko-plugin").exists()
+
+
+def test_link_scan_ignores_no_paths_without_a_nested_repository_in_the_builtin_root(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -4006,6 +4126,9 @@ def test_check_says_when_git_cannot_list_ignored_paths(
         f"{Path('assets/pkg')}, {Path('node_modules/.pnpm/pkg')}\n"
     ) in captured.err
 
+    assert _release_check(plugin_dir, tmp_path / "target") == 1
+    assert str(Path("node_modules/.pnpm/pkg")) in capsys.readouterr().err
+
     # No link to report: nothing to explain either.
     (plugin_dir / "assets" / "pkg").unlink()
     (plugin_dir / "node_modules" / ".pnpm" / "pkg").unlink()
@@ -4130,6 +4253,13 @@ def test_ignored_link_warning_skips_what_the_build_excludes(
     captured = capsys.readouterr()
     assert "symbolic links" not in captured.err
     assert f"[WARNING] 1 symbolic link(s) in gitignored paths ({Path('local_cache/config.txt')})" in captured.out
+
+    # Release also rejects the directory link, but keeps build exclusions.
+    assert _release_check(plugin_dir, tmp_path / "target") == 1
+    assert (
+        "plugin source must not contain symbolic links: "
+        f"{Path('local_cache/config.txt')}, {Path('local_cache/shared')}\n"
+    ) in capsys.readouterr().err
 
     # Build-excluded ignored directories are not even walked by the link scan.
     from plugin.neko_plugin_cli.core.build_rules import load_build_rules
@@ -4293,3 +4423,46 @@ def test_validate_plugin_dir_accepts_can_freeze_lifecycle_and_lazy_runtime_field
     bad_errors = [msg for level, msg in bad_issues if level == "error"]
     assert any("[plugin_runtime].activation" in msg for msg in bad_errors), bad_errors
     assert any("[plugin_runtime].idle_freeze_seconds" in msg for msg in bad_errors), bad_errors
+
+
+def test_validate_plugin_dir_supports_isolation_in_plugin_and_runtime_tables(
+    tmp_path: Path,
+) -> None:
+    plugin_dir = _make_plugin_dir(tmp_path)
+    manifest = plugin_dir / "plugin.toml"
+    base_toml = manifest.read_text(encoding="utf-8")
+    plugin_header = "[plugin]\n"
+    runtime_header = "[plugin_runtime]\n"
+    assert plugin_header in base_toml
+    assert runtime_header in base_toml
+
+    valid_toml = base_toml.replace(
+        plugin_header,
+        plugin_header + 'isolation = "dedicated"\n',
+        1,
+    ).replace(
+        runtime_header,
+        runtime_header + 'isolation = "AUTO"\n',
+        1,
+    )
+    manifest.write_text(valid_toml, encoding="utf-8")
+    issues = validate_plugin_dir(plugin_dir)
+    assert not [msg for level, msg in issues if level == "error"], issues
+    assert not [msg for _level, msg in issues if "isolation" in msg], issues
+
+    for bad_plugin_iso, bad_runtime_iso in [('"bogus"', '"bogus"'), ("true", "123")]:
+        bad_toml = base_toml.replace(
+            plugin_header,
+            plugin_header + f"isolation = {bad_plugin_iso}\n",
+            1,
+        ).replace(
+            runtime_header,
+            runtime_header + f"isolation = {bad_runtime_iso}\n",
+            1,
+        )
+        manifest.write_text(bad_toml, encoding="utf-8")
+        bad_issues = validate_plugin_dir(plugin_dir)
+        bad_errors = [msg for level, msg in bad_issues if level == "error"]
+        assert any("[plugin].isolation" in msg for msg in bad_errors), bad_errors
+        assert any("[plugin_runtime].isolation" in msg for msg in bad_errors), bad_errors
+

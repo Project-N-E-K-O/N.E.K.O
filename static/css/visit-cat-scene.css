@@ -187,7 +187,9 @@
 .neko-visit-cat-title {
   flex: 0 1 auto;
   min-width: 0;
-  overflow: hidden;
+  /* 行高是 1：只横着裁，竖着裁会削掉字的下沿 */
+  overflow-x: clip;
+  overflow-y: visible;
   text-overflow: ellipsis;
   color: var(--nk-ink);
   font: 500 var(--nk-fs-md)/1 var(--nk-font);

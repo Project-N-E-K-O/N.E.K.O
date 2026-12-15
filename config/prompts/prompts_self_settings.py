@@ -289,16 +289,6 @@ SETTING_HUMAN_LABELS = {
         "es": "charla proactiva de memes",
         "pt": "conversa proativa de memes",
     },
-    "proactiveMiniGameInviteEnabled": {
-        "zh": "小游戏主动邀请",
-        "zh-TW": "小遊戲主動邀請",
-        "en": "minigame proactive invites",
-        "ja": "ミニゲームの誘い",
-        "ko": "미니게임 먼저 초대",
-        "ru": "проактивные приглашения в мини-игры",
-        "es": "invitaciones proactivas a minijuegos",
-        "pt": "convites proativos para minijogos",
-    },
     "proactiveTheaterInviteEnabled": {
         "zh": "小剧场主动邀请",
         "zh-TW": "小劇場主動邀請",
@@ -833,6 +823,17 @@ CARD_REPORT_NOTE = {
     "pt": "Também acrescentaram: \"{text}\".",
 }
 
+CARD_REPORT_BACKUP_CLEANUP_WARNING = {
+    "zh": "请提醒对方，对话已清空，仍可能有恢复副本残留。",
+    "zh-TW": "請提醒對方，對話已清空，仍可能有復原副本留存。",
+    "en": "Let them know the chat was cleared and some recovery backups may remain.",
+    "ja": "会話は消去されましたが、復元用のバックアップが一部残っている可能性があることを伝えてください。",
+    "ko": "대화는 지워졌지만 일부 복구용 백업이 남아 있을 수 있다고 알려 주세요.",
+    "ru": "Сообщите, что история чата очищена, но некоторые резервные копии могли сохраниться.",
+    "es": "Avisa de que se borró la conversación y es posible que queden copias de recuperación.",
+    "pt": "Avise que a conversa foi apagada e algumas cópias de recuperação podem ter ficado salvas.",
+}
+
 CARD_REPORT_RUNTIME_SYNC_WARNING = {
     "zh": "不过当前会话的实时刷新未能完成，可能需要重连或重启会话后生效；请如实提醒对方。",
     "zh-TW": "不過目前對話的即時重新整理未能完成，可能需要重新連線或重新啟動對話後生效；請如實提醒對方。",
@@ -875,7 +876,7 @@ SELF_SETTINGS_EXTRACTOR_SYSTEM_PROMPT = (
     "proactiveNewsChatEnabled (bool), proactiveCommunityChatEnabled (bool), "
     "proactiveVideoChatEnabled (bool), proactivePersonalChatEnabled (bool), "
     "proactiveMusicEnabled (bool), proactiveMemeEnabled (bool), "
-    "proactiveMiniGameInviteEnabled (bool), proactiveTheaterInviteEnabled (bool), "
+    "proactiveTheaterInviteEnabled (bool), "
     "proactiveChatInterval (int seconds 1-3600), proactiveVisionInterval (int seconds 1-3600), "
     "subtitleEnabled (bool), mergeMessagesEnabled (bool), avatarReactionBubbleEnabled (bool), "
     "slopFilterEnabled (bool), focusModeEnabled (bool, UI focus/zen mode; NOT proactive.mode or proactiveVisionEnabled), "
@@ -954,7 +955,6 @@ SELF_SETTINGS_TURN_CHECK_CUES = {
         r"音乐搭话",
         r"梗图搭话",
         r"趣图搭话",
-        r"小游戏邀请",
         r"小剧场邀请",
         r"悬浮字幕",
         r"字幕显示",
@@ -1051,7 +1051,6 @@ SELF_SETTINGS_TURN_CHECK_CUES = {
         r"音樂搭話",
         r"梗圖搭話",
         r"趣圖搭話",
-        r"小遊戲邀請",
         r"小劇場邀請",
         r"懸浮字幕",
         r"字幕顯示",
@@ -1132,7 +1131,7 @@ SELF_SETTINGS_TURN_CHECK_CUES = {
         r"(?:修改|更改|調整|改一下|調一下|重設).{0,6}設定",
     ),
     "en": (
-        r"\bproactive\s+(?:chat|mode|interval|vision|news|community|video|personal|music|meme|minigame|theater|settings?|messages?|invit\w*)\b",
+        r"\bproactive\s+(?:chat|mode|interval|vision|news|community|video|personal|music|meme|theater|settings?|messages?|invit\w*)\b",
         r"\bvision\s+interval\b",
         r"\bfloating\s+subtitles?\b",
         r"\b(?:turn|switch)\s+(?:on|off)\s+(?:the\s+)?subtitles?\b",
@@ -1188,7 +1187,7 @@ SELF_SETTINGS_TURN_CHECK_CUES = {
         r"\b(?:uninstall|remove)\s+(?:the\s+)?plugin\b",
         r"\b(?:undo|revert|restore)\s+(?:(?:that|the|last|my|your|previous|recent)\s+){0,2}settings?\b",
         r"\b(?:app|character)\s+settings?\b",
-        r"(?<![A-Za-z0-9_])(?:subtitleEnabled|proactiveChatEnabled|proactiveVisionChatEnabled|proactiveNewsChatEnabled|proactiveCommunityChatEnabled|proactiveVideoChatEnabled|proactivePersonalChatEnabled|proactiveMusicEnabled|proactiveMemeEnabled|proactiveMiniGameInviteEnabled|proactiveTheaterInviteEnabled|proactiveChatInterval|proactiveVisionInterval|proactiveVisionEnabled|captureSelfUiMaskEnabled|visitEnabled|visitMemoryEnabled|visitVoiceEnabled|focusModeEnabled|focusCognitionEnabled|autoMemoryRecallEnabled|independentAsrEnabled|independentAsrProviderPreference|noiseReductionEnabled|voiceInputResourceOptimizationEnabled|mergeMessagesEnabled|slopFilterEnabled|avatarReactionBubbleEnabled)(?![A-Za-z0-9_])",
+        r"(?<![A-Za-z0-9_])(?:subtitleEnabled|proactiveChatEnabled|proactiveVisionChatEnabled|proactiveNewsChatEnabled|proactiveCommunityChatEnabled|proactiveVideoChatEnabled|proactivePersonalChatEnabled|proactiveMusicEnabled|proactiveMemeEnabled|proactiveTheaterInviteEnabled|proactiveChatInterval|proactiveVisionInterval|proactiveVisionEnabled|captureSelfUiMaskEnabled|visitEnabled|visitMemoryEnabled|visitVoiceEnabled|focusModeEnabled|focusCognitionEnabled|autoMemoryRecallEnabled|independentAsrEnabled|independentAsrProviderPreference|noiseReductionEnabled|voiceInputResourceOptimizationEnabled|mergeMessagesEnabled|slopFilterEnabled|avatarReactionBubbleEnabled)(?![A-Za-z0-9_])",
         r"(?<![A-Za-z0-9_])(?:proactive\.mode|character\.voice_id|character\.language_preference|character\.persona_preset|character\.persona_text|ui\.language|user\.profile|user\.rename|screenshot\.local_save_enabled|memory\.directive|memory\.review_config|memory\.powerful_memory_config|core_api|usage_limit|landing_settings|widget_mode|desktop_settings|avatar_model|avatar\.lighting|avatar\.touch_set|nekopower\.role_models|api_keys|remote_access|storage_migration|destructive\.delete_character|destructive\.clear_voices|destructive\.clear_memory|destructive\.uninstall_plugin|current_catgirl)(?![A-Za-z0-9_])",
     ),
     "ja": (
@@ -1431,7 +1430,6 @@ SELF_SETTINGS_TURN_CHECK_STRICT_CUES = {
         r"音乐搭话",
         r"梗图搭话",
         r"趣图搭话",
-        r"小游戏邀请",
         r"小剧场邀请",
         r"悬浮字幕",
         r"字幕显示",
@@ -1509,7 +1507,6 @@ SELF_SETTINGS_TURN_CHECK_STRICT_CUES = {
         r"音樂搭話",
         r"梗圖搭話",
         r"趣圖搭話",
-        r"小遊戲邀請",
         r"小劇場邀請",
         r"懸浮字幕",
         r"字幕顯示",
@@ -1571,7 +1568,7 @@ SELF_SETTINGS_TURN_CHECK_STRICT_CUES = {
         r"(?:本應用|角色)設定",
     ),
     "en": (
-        r"\bproactive\s+(?:chat|mode|interval|vision|news|community|video|personal|music|meme|minigame|theater|settings?|messages?|invit\w*)\b",
+        r"\bproactive\s+(?:chat|mode|interval|vision|news|community|video|personal|music|meme|theater|settings?|messages?|invit\w*)\b",
         r"\bvision\s+interval\b",
         r"\bfloating\s+subtitles?\b",
         r"\b(?:turn|switch)\s+(?:on|off)\s+(?:the\s+)?subtitles?\b",
@@ -1612,7 +1609,7 @@ SELF_SETTINGS_TURN_CHECK_STRICT_CUES = {
         r"\b(?:undo|revert|restore)\s+(?:(?:that|the|last|my|your|previous|recent)\s+){0,2}(?:app|character)\s+settings?\b",
         r"\b(?:app|character)\s+settings?\b",
         r"(?<![A-Za-z0-9_])self_settings(?![A-Za-z0-9_])",
-        r"(?<![A-Za-z0-9_])(?:subtitleEnabled|proactiveChatEnabled|proactiveVisionChatEnabled|proactiveNewsChatEnabled|proactiveCommunityChatEnabled|proactiveVideoChatEnabled|proactivePersonalChatEnabled|proactiveMusicEnabled|proactiveMemeEnabled|proactiveMiniGameInviteEnabled|proactiveTheaterInviteEnabled|proactiveChatInterval|proactiveVisionInterval|proactiveVisionEnabled|captureSelfUiMaskEnabled|visitEnabled|visitMemoryEnabled|visitVoiceEnabled|focusModeEnabled|focusCognitionEnabled|autoMemoryRecallEnabled|independentAsrEnabled|independentAsrProviderPreference|noiseReductionEnabled|voiceInputResourceOptimizationEnabled|mergeMessagesEnabled|slopFilterEnabled|avatarReactionBubbleEnabled)(?![A-Za-z0-9_])",
+        r"(?<![A-Za-z0-9_])(?:subtitleEnabled|proactiveChatEnabled|proactiveVisionChatEnabled|proactiveNewsChatEnabled|proactiveCommunityChatEnabled|proactiveVideoChatEnabled|proactivePersonalChatEnabled|proactiveMusicEnabled|proactiveMemeEnabled|proactiveTheaterInviteEnabled|proactiveChatInterval|proactiveVisionInterval|proactiveVisionEnabled|captureSelfUiMaskEnabled|visitEnabled|visitMemoryEnabled|visitVoiceEnabled|focusModeEnabled|focusCognitionEnabled|autoMemoryRecallEnabled|independentAsrEnabled|independentAsrProviderPreference|noiseReductionEnabled|voiceInputResourceOptimizationEnabled|mergeMessagesEnabled|slopFilterEnabled|avatarReactionBubbleEnabled)(?![A-Za-z0-9_])",
         r"(?<![A-Za-z0-9_])(?:proactive\.mode|character\.voice_id|character\.language_preference|character\.persona_preset|character\.persona_text|ui\.language|user\.profile|user\.rename|screenshot\.local_save_enabled|memory\.directive|memory\.review_config|memory\.powerful_memory_config|core_api|usage_limit|landing_settings|widget_mode|desktop_settings|avatar_model|avatar\.lighting|avatar\.touch_set|nekopower\.role_models|api_keys|remote_access|storage_migration|destructive\.delete_character|destructive\.clear_voices|destructive\.clear_memory|destructive\.uninstall_plugin|current_catgirl)(?![A-Za-z0-9_])",
     ),
     "ja": (

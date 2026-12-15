@@ -739,3 +739,47 @@ test('PR4730: Live2D empty-hint shows common.loading while model list fetch is p
     assert.equal(doc.querySelector('#model-singleselect .selected-text').textContent, 'ModelA');
     assert.equal(doc.querySelector('#model-singleselect .selected-text').hasAttribute('data-i18n'), false);
 });
+
+test('workshop shared spellings of the same file show one checkbox', async () => {
+    const { doc } = createEmotionManagerDom(async (url) => {
+        const u = String(url);
+        if (u === '/api/live2d/models') {
+            return {
+                ok: true,
+                status: 200,
+                json: async () => ([{
+                    name: 'A',
+                    source: 'steam_workshop',
+                    item_id: '200',
+                    path: '/workshop/200/Models/A.model3.json',
+                }]),
+            };
+        }
+        if (u.startsWith('/api/live2d/model_files_by_id/200')) {
+            return {
+                ok: true,
+                status: 200,
+                json: async () => ({
+                    success: true,
+                    model_config_url: '/workshop/200/Models/A.model3.json',
+                    motion_files: ['../Shared/wave%20hi.motion3.json', '../Shared/wave hi.motion3.json'],
+                    expression_files: ['../Shared/smile%20wide.exp3.json', '../Shared/smile wide.exp3.json'],
+                }),
+            };
+        }
+        if (u.startsWith('/api/live2d/emotion_mapping/200')) {
+            return {
+                ok: true,
+                status: 200,
+                json: async () => ({ success: true, config: { motions: {}, expressions: {} } }),
+            };
+        }
+        return { ok: true, status: 200, json: async () => ({ success: true }) };
+    });
+
+    await flushMicrotasks();
+    doc.querySelector('.singleselect-item').click();
+    await flushMicrotasks(30);
+    assert.equal(doc.querySelectorAll('.emotion-expression-select[data-emotion="happy"] input').length, 1);
+    assert.equal(doc.querySelectorAll('.emotion-motion-select[data-emotion="happy"] input').length, 1);
+});

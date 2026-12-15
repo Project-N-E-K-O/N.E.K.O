@@ -17,7 +17,7 @@ import pytest
 from services.knowledge.models import KnowledgePackError
 from services.knowledge.service import KnowledgeService
 from tests.knowledge_archive_fixtures import _PackageEmbedder, _prepare_export_vectors
-from tests.knowledge_fixtures import _finished, _import, _manual_index, _pack
+from tests.knowledge_fixtures import _finished, _import, _manual_index, _pack, _saved_job
 
 pytestmark = pytest.mark.unit
 
@@ -123,7 +123,7 @@ async def test_export_versions_are_unique_and_survive_restart_before_retry(tmp_p
         queued = await service.export_pack("demo-memes")
         assert await service.cancel_job(queued["job_id"])
         version = service._jobs[queued["job_id"]].export_version
-        record = json.loads((tmp_path / "jobs" / (queued["job_id"] + ".json")).read_text())
+        record = await _saved_job(service, queued["job_id"])
         assert record["export_version"] == version and version not in versions
     finally:
         await service.stop()

@@ -43,7 +43,9 @@ from __future__ import annotations
 import hashlib
 import logging
 import math
+import os
 import re
+import threading
 import time
 import weakref
 from dataclasses import dataclass, replace
@@ -252,6 +254,17 @@ def reading_from_decision(answers, *, now: float, source: str) -> Optional[Maste
 _TRACKERS_BY_LANLAN: "weakref.WeakValueDictionary[str, MasterEmotionTracker]" = (
     weakref.WeakValueDictionary()
 )
+_TRACKERS_BY_LANLAN_LOCK = threading.Lock()
+
+
+def _reset_trackers_lock_after_fork() -> None:
+    """Reinitialize the tracker registry lock in a fork child without acquiring the parent's lock."""
+    global _TRACKERS_BY_LANLAN_LOCK
+    _TRACKERS_BY_LANLAN_LOCK = threading.Lock()
+
+
+if hasattr(os, "register_at_fork"):
+    os.register_at_fork(after_in_child=_reset_trackers_lock_after_fork)
 
 
 def gate_signal_for(lanlan_name: str, user_text: str) -> Optional[float]:
@@ -271,7 +284,8 @@ def gate_signal_for(lanlan_name: str, user_text: str) -> Optional[float]:
     turn (high complexity — e.g. a multi-step reasoning request) keeps the gate
     open even at low external_intent.
     """
-    tracker = _TRACKERS_BY_LANLAN.get(lanlan_name)
+    with _TRACKERS_BY_LANLAN_LOCK:
+        tracker = _TRACKERS_BY_LANLAN.get(lanlan_name)
     if tracker is None:
         return None
     reading = tracker.latest
@@ -295,7 +309,8 @@ class MasterEmotionTracker:
         self._seq: int = 0
         # Register so the cross-server analyze_request publisher can read the
         # latest external_intent by lanlan_name without the core/session handle.
-        _TRACKERS_BY_LANLAN[lanlan_name] = self
+        with _TRACKERS_BY_LANLAN_LOCK:
+            _TRACKERS_BY_LANLAN[lanlan_name] = self
 
     # ── public API ──────────────────────────────────────────────────
     @property

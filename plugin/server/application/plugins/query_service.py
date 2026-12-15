@@ -506,6 +506,115 @@ def _append_entries_from_preview(
         entries.append(entry_dict)
 
 
+_BENIGN_EMPTY_OBJECT_ROOT_KEYS = frozenset({
+    "type",
+    "properties",
+    "required",
+    "additionalProperties",
+    "title",
+    "description",
+    "$schema",
+    "$id",
+    "$comment",
+    "$defs",
+    "definitions",
+    "default",
+    "examples",
+    "minProperties",
+    "maxProperties",
+    "propertyNames",
+    "patternProperties",
+    "unevaluatedProperties",
+})
+
+
+def _entry_has_required_params(input_schema: object) -> bool:
+    """Return True when invoking an entry with empty args cannot be proven safe.
+
+    Uses a root-key allowlist so placeholder schemas (``additionalProperties: true``
+    without ``properties``), value-restricting root constraints (``enum``, ``const``,
+    non-object ``type``), and combinator/reference constraints (``allOf``, ``anyOf``,
+    ``oneOf``, ``not``, ``$ref``, ``minProperties > 0``, etc.) all fail closed as
+    requiring parameters while ordinary empty/optional ``properties`` schemas stay
+    eligible for one-click toolbar execution.
+    """
+    if not isinstance(input_schema, Mapping) or not input_schema:
+        return False
+    if "type" in input_schema:
+        schema_type = input_schema.get("type")
+        if isinstance(schema_type, str):
+            if schema_type != "object":
+                return True
+        elif isinstance(schema_type, list):
+            if "object" not in schema_type:
+                return True
+        else:
+            return True
+    if "const" in input_schema:
+        const_val = input_schema.get("const")
+        if not isinstance(const_val, Mapping) or len(const_val) != 0:
+            return True
+    if "enum" in input_schema:
+        enum_values = input_schema.get("enum")
+        if not isinstance(enum_values, list) or not any(
+            isinstance(item, Mapping) and len(item) == 0 for item in enum_values
+        ):
+            return True
+    required = input_schema.get("required")
+    if required is not None:
+        if not isinstance(required, list) or any(isinstance(item, str) for item in required):
+            return True
+    min_props = input_schema.get("minProperties")
+    if min_props is not None:
+        if isinstance(min_props, bool) or not isinstance(min_props, (int, float)) or not (min_props <= 0):
+            return True
+    max_props = input_schema.get("maxProperties")
+    if max_props is not None:
+        if isinstance(max_props, bool) or not isinstance(max_props, (int, float)) or not (max_props >= 0):
+            return True
+    for key in input_schema:
+        if key not in _BENIGN_EMPTY_OBJECT_ROOT_KEYS and key not in {"const", "enum"}:
+            return True
+    properties = input_schema.get("properties")
+    if not isinstance(properties, Mapping) and input_schema.get("additionalProperties") is True:
+        return True
+    return False
+
+
+def _attach_quick_action_summary_fields(entry_dict: dict[str, object], source: object) -> None:
+    """Copy opt-in ``@quick_action`` flags into summary projections without altering non-quick entries."""
+    is_quick = (
+        bool(source.get("quick_action"))
+        if isinstance(source, Mapping)
+        else bool(getattr(source, "quick_action", False))
+    )
+    if not is_quick:
+        return
+    entry_dict["quick_action"] = True
+    raw_cfg = (
+        source.get("quick_action_config")
+        if isinstance(source, Mapping)
+        else getattr(source, "quick_action_config", None)
+    )
+    if raw_cfg is None:
+        return
+    if isinstance(raw_cfg, Mapping):
+        icon_raw = raw_cfg.get("icon")
+        priority_raw = raw_cfg.get("priority", 0)
+    else:
+        icon_raw = getattr(raw_cfg, "icon", None)
+        priority_raw = getattr(raw_cfg, "priority", 0)
+    icon = icon_raw.strip() if isinstance(icon_raw, str) and icon_raw.strip() else None
+    try:
+        priority = int(priority_raw) if not isinstance(priority_raw, bool) else 0
+    except (TypeError, ValueError, OverflowError):
+        priority = 0
+    cfg: dict[str, object] = {"priority": priority}
+    if icon is not None:
+        cfg["icon"] = icon
+    entry_dict["quick_action_config"] = cfg
+
+
 def _build_entry_summaries_from_handlers(
     *,
     plugin_id: str,
@@ -539,16 +648,17 @@ def _build_entry_summaries_from_handlers(
         name_obj = getattr(meta, "name", "")
         description_obj = getattr(meta, "description", "")
         raw_input_schema = getattr(meta, "input_schema", None)
-        entries.append(
-            {
-                "id": entry_id,
-                "name": name_obj if isinstance(name_obj, (str, Mapping)) else "",
-                "description": description_obj if isinstance(description_obj, (str, Mapping)) else "",
-                "event_key": event_key_obj,
-                "timeout": getattr(meta, "timeout", None),
-                "has_input_schema": isinstance(raw_input_schema, Mapping) and bool(raw_input_schema),
-            }
-        )
+        summary_item: dict[str, object] = {
+            "id": entry_id,
+            "name": name_obj if isinstance(name_obj, (str, Mapping)) else "",
+            "description": description_obj if isinstance(description_obj, (str, Mapping)) else "",
+            "event_key": event_key_obj,
+            "timeout": getattr(meta, "timeout", None),
+            "has_input_schema": isinstance(raw_input_schema, Mapping) and bool(raw_input_schema),
+            "has_required_params": _entry_has_required_params(raw_input_schema),
+        }
+        _attach_quick_action_summary_fields(summary_item, meta)
+        entries.append(summary_item)
     return entries, seen
 
 
@@ -573,18 +683,19 @@ def _append_entry_summaries_from_preview(
         description_obj = preview_item.get("description", "")
         event_key_obj = preview_item.get("event_key")
         input_schema_obj = preview_item.get("input_schema")
-        entries.append(
-            {
-                "id": entry_id_obj,
-                "name": name_obj if isinstance(name_obj, (str, Mapping)) else "",
-                "description": description_obj if isinstance(description_obj, (str, Mapping)) else "",
-                "event_key": event_key_obj
-                if isinstance(event_key_obj, str) and event_key_obj
-                else f"{plugin_id}.{entry_id_obj}",
-                "timeout": preview_item.get("timeout"),
-                "has_input_schema": isinstance(input_schema_obj, Mapping) and bool(input_schema_obj),
-            }
-        )
+        summary_item: dict[str, object] = {
+            "id": entry_id_obj,
+            "name": name_obj if isinstance(name_obj, (str, Mapping)) else "",
+            "description": description_obj if isinstance(description_obj, (str, Mapping)) else "",
+            "event_key": event_key_obj
+            if isinstance(event_key_obj, str) and event_key_obj
+            else f"{plugin_id}.{entry_id_obj}",
+            "timeout": preview_item.get("timeout"),
+            "has_input_schema": isinstance(input_schema_obj, Mapping) and bool(input_schema_obj),
+            "has_required_params": _entry_has_required_params(input_schema_obj),
+        }
+        _attach_quick_action_summary_fields(summary_item, preview_item)
+        entries.append(summary_item)
 
 
 def _prepare_plugin_projection(
@@ -646,10 +757,15 @@ def _prepare_plugin_projection(
     plugin_i18n_payload = _plugin_card_i18n_payload(plugin_meta, plugin_i18n)
     if include_empty_i18n or plugin_i18n_payload:
         plugin_info["i18n"] = plugin_i18n_payload
-    plugin_info["list_actions"] = resolve_i18n_refs(
+    list_actions = resolve_i18n_refs(
         _build_plugin_list_actions_from_meta(plugin_id, plugin_meta),
         plugin_i18n,
         locale=locale,
+    )
+    plugin_info["list_actions"] = list_actions
+    plugin_info["has_panel"] = any(
+        isinstance(action, Mapping) and action.get("id") in {"open_panel", "open_ui"}
+        for action in list_actions
     )
     _attach_install_source(
         plugin_info,
@@ -676,7 +792,7 @@ _PLUGIN_SUMMARY_FIELDS = (
     "sdk_conflicts", "runtime_enabled", "runtime_auto_start",
     "runtime_activation", "runtime_idle_freeze_seconds",
     "runtime_source_missing", "runtime_load_state", "effective_source",
-    "source", "author", "dependencies",
+    "source", "author", "dependencies", "toolbar",
 )
 
 

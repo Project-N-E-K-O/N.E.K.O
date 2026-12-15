@@ -32,7 +32,7 @@ the same reason.
 """
 
 import asyncio
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, contextmanager
 from contextvars import ContextVar, Token
 from datetime import datetime, timezone
 
@@ -205,6 +205,10 @@ def _end_character_request(
     context_token: Token[frozenset[str]],
 ) -> None:
     _admitted_character_context.reset(context_token)
+    _finish_character_request(lanlan_name)
+
+
+def _finish_character_request(lanlan_name: str) -> None:
     remaining = _active_character_requests.get(lanlan_name, 0) - 1
     if remaining > 0:
         _active_character_requests[lanlan_name] = remaining
@@ -213,6 +217,21 @@ def _end_character_request(
     event = _active_character_request_events.pop(lanlan_name, None)
     if event is not None:
         event.set()
+
+
+@contextmanager
+def _optional_character_write(name: str):
+    """Count a read's optional JSON work without admitting new engine access."""
+    from . import review
+
+    if not review.is_character_periodic_write_admitted(name):
+        yield False
+        return
+    _active_character_requests[name] = _active_character_requests.get(name, 0) + 1
+    try:
+        yield True
+    finally:
+        _finish_character_request(name)
 
 
 async def _acquire_within_deadline(lock: asyncio.Lock, deadline: float) -> bool:
@@ -275,7 +294,11 @@ async def character_publication_guard(request: Request, call_next):
     context_token = _begin_character_request(lanlan_name)
     if context_token is None:
         return JSONResponse(
-            {"status": "cancelled", "message": "character release in progress"},
+            {
+                "status": "cancelled",
+                "error_code": "character_publication_fenced",
+                "message": "character release in progress",
+            },
             status_code=409,
         )
     try:
@@ -292,7 +315,7 @@ async def storage_limited_mode_guard(request: Request, call_next):
     if request.url.path in _STORAGE_LIMITED_MODE_ALLOWED_PATHS:
         return await call_next(request)
 
-    blocking_reason = get_storage_startup_blocking_reason(_config_manager)
+    blocking_reason = await asyncio.to_thread(get_storage_startup_blocking_reason, _config_manager)
     if blocking_reason or _memory_storage_blocked_after_init:
         blocking_reason = blocking_reason or "storage_startup_blocked_after_init"
         logger.info(
@@ -382,7 +405,7 @@ reconciler: Reconciler | None = None
 
 # memory-enhancements P2: vector embedding warmup + backfill worker.
 # Lazily constructed in startup hook; held at module scope so
-# /process / /renew handlers can call notify_first_process() to
+# /settle / /process / /renew handlers can call notify_first_process() to
 # unblock the warmup wait early. None when vectors are disabled or
 # the worker bootstrap raised.
 embedding_warmup_worker = None
@@ -410,6 +433,8 @@ user_profile_store = None
 
 # Lock protecting reloads.
 _reload_lock = asyncio.Lock()
+_RELOAD_SUMMARY_RECONCILE_TIMEOUT_SECONDS = 1.0
+_pending_reload_reconcile_tasks: set[asyncio.Task] = set()
 _deferred_time_managers: list[TimeIndexedMemory] = []
 _memory_runtime_init_lock = asyncio.Lock()
 _memory_runtime_init_completed = False
@@ -562,8 +587,15 @@ async def reload_memory_components(
     }
     async with _reload_lock:
         logger.info("[MemoryServer] 开始重新加载记忆组件配置...")
+        if requested_resume_names:
+            from . import routes
+            for name in requested_resume_names:
+                routes._replace_locale_identity(name)
         old_time_manager = time_manager
         try:
+            from utils.config_manager import read_cache
+
+            read_cache.invalidate()
             locale_state.invalidate_prompt_locale_caches()
             # Create all replacement instances first.
             new_recent = CompressedRecentHistoryManager()
@@ -687,6 +719,45 @@ async def reload_memory_components(
                     reconcile_exc,
                 )
             
+            cfg_mgr = _config_manager
+
+            async def _reconcile_summary_alerts_after_reload() -> None:
+                try:
+                    from utils.memory_summary_alerts import areconcile_memory_config_signature
+
+                    new_sig, changed, _instance_id, _clear_epoch, config_gen = (
+                        await areconcile_memory_config_signature(cfg_mgr, clear_if_unknown=True)
+                    )
+                    if new_sig:
+                        review.cancel_pending_backup_trims(
+                            new_sig,
+                            cancel_unknown=bool(changed),
+                            expected_config_generation=config_gen,
+                        )
+                        await review.reset_compress_backup_backoff_for_config_change(
+                            new_sig,
+                            expected_config_generation=config_gen,
+                        )
+                except Exception as alert_exc:
+                    logger.debug(
+                        "[MemoryServer] reload: summary alert config reconciliation skipped: %s",
+                        alert_exc,
+                    )
+
+            reconcile_task = asyncio.create_task(_reconcile_summary_alerts_after_reload())
+            _pending_reload_reconcile_tasks.add(reconcile_task)
+            reconcile_task.add_done_callback(_pending_reload_reconcile_tasks.discard)
+            try:
+                await asyncio.wait_for(
+                    asyncio.shield(reconcile_task),
+                    timeout=_RELOAD_SUMMARY_RECONCILE_TIMEOUT_SECONDS,
+                )
+            except asyncio.TimeoutError:
+                logger.debug(
+                    "[MemoryServer] reload: summary alert reconciliation deferred to background after %.1fs",
+                    _RELOAD_SUMMARY_RECONCILE_TIMEOUT_SECONDS,
+                )
+
             logger.info("[MemoryServer] ✅ 记忆组件配置重新加载完成")
             return True
         except Exception as e:
@@ -738,6 +809,7 @@ async def release_character_resources(
     hold_derived_task_admission: bool = False,
     derived_task_claim_token: str | None = None,
     derived_task_claim_generation: int | None = None,
+    flush_recent_pending: bool = False,
 ):
     """Proactively release the corresponding SQLite handles before a character rename/delete."""
     try:
@@ -761,6 +833,12 @@ async def release_character_resources(
                 "character_name": lanlan_name,
                 "message": "derived task claim token and generation are required",
             },
+            status_code=400,
+        )
+
+    if flush_recent_pending and not hold_derived_task_admission:
+        return JSONResponse(
+            {"status": "error", "message": "pending flush requires a publication hold"},
             status_code=400,
         )
 
@@ -843,6 +921,28 @@ async def release_character_resources(
         if not await _acquire_within_deadline(_reload_lock, deadline):
             return await _fail_release("timed out acquiring the reload lock", 503)
         try:
+            # Only a rename needs the process-local recent batch on disk. Main takes its
+            # snapshot after this response and cannot see Memory Server's pending registry.
+            if flush_recent_pending and review.is_character_derived_task_claim_active(
+                lanlan_name, derived_task_claim_token,
+            ):
+                if recent_history_manager is None or asyncio.get_running_loop().time() >= deadline:
+                    return await _fail_release("cannot flush pending recent history", 503)
+                try:
+                    await recent_history_manager.flush_pending_for_rename(
+                        lanlan_name, deadline=deadline,
+                    )
+                except asyncio.CancelledError:
+                    await _fail_release("cancelled flushing pending recent history", 503)
+                    raise
+                except TimeoutError:
+                    return await _fail_release("timed out flushing pending recent history", 503)
+                except Exception as exc:
+                    return await _fail_release(
+                        f"failed to persist pending recent history ({type(exc).__name__})", 503,
+                    )
+                if asyncio.get_running_loop().time() >= deadline:
+                    return await _fail_release("timed out flushing pending recent history", 503)
             # Drain/lock waits may exceed caller timeout, after main-process compensation releases
             # this claim and reopens admission; do not secretly dispose afterward.
             if not review.is_character_derived_task_claim_active(
@@ -879,6 +979,7 @@ async def release_character_resources(
                     "character_name": lanlan_name,
                     "cancelled_derived_tasks": cancelled_tasks,
                     "derived_task_claim_token": derived_task_claim_token,
+                    **({"recent_pending_flushed": True} if flush_recent_pending else {}),
                 }
             except Exception as exc:
                 return await _fail_release(str(exc), 500)
@@ -894,101 +995,9 @@ shutdown_event = asyncio.Event()
 enable_shutdown = False
 
 
-# Per-character settlement locks block /new_dialog during initial summaries, ensuring fresh data after hot switching.
+# Per-character settlement locks serialize recent/timeindex writes and /new_dialog reads.
+# Summary LLM calls always run in the background worker outside this lock.
 _settle_locks: dict[str, asyncio.Lock] = {}
-
-# Foreground callers that a conversation is waiting on, and the summary LLM calls for that
-# character they preempt (#3601): starting a session (or an Offline VLM handoff) cannot proceed
-# before /new_dialog returns, and the main server first waits for its own queued memory writes,
-# which may sit behind a /renew, /settle or /process summary taking minutes with retries.
-# Preempted summaries go to the existing background compression.
-# - waiters: cold-start /new_dialog requests in flight (they also wait for the settle lock);
-# - windows: loop-time deadlines opened by POST /preempt_summary, covering the main server's
-#   wait for its queued writes before it sends that /new_dialog.
-_summary_preemption_waiters: dict[str, int] = {}
-_summary_preemption_windows: dict[str, float] = {}
-_preemptible_summaries: dict[str, set[asyncio.Future]] = {}
-
-
-def _summary_preemption_active(lanlan_name: str) -> bool:
-    if _summary_preemption_waiters.get(lanlan_name, 0) > 0:
-        return True
-    deadline = _summary_preemption_windows.get(lanlan_name)
-    if deadline is None:
-        return False
-    if asyncio.get_running_loop().time() < deadline:
-        return True
-    _summary_preemption_windows.pop(lanlan_name, None)
-    return False
-
-
-def _preempt_running_summaries(lanlan_name: str) -> None:
-    for future in _preemptible_summaries.get(lanlan_name, ()):
-        if not future.done():
-            future.set_result(None)
-
-
-def _open_summary_preemption_window(lanlan_name: str, seconds: float) -> None:
-    """Preempt ``lanlan_name``'s summaries now and any starting in the next ``seconds``.
-
-    The cold-start /new_dialog that follows closes the window when it finishes.
-    """
-    loop = asyncio.get_running_loop()
-    _summary_preemption_windows[lanlan_name] = max(
-        _summary_preemption_windows.get(lanlan_name, 0.0), loop.time() + seconds,
-    )
-    _preempt_running_summaries(lanlan_name)
-
-
-class _preempting_summaries:
-    """Mark a cold-start /new_dialog for ``lanlan_name`` for the duration of the block.
-
-    Entering preempts the character's running summaries; summaries starting before the block
-    exits start out preempted. Exit is synchronous, so it runs before the next settle-lock
-    holder resumes, and the last such exit closes any preemption window.
-    """
-
-    def __init__(self, lanlan_name: str) -> None:
-        self._name = lanlan_name
-
-    def __enter__(self) -> None:
-        _summary_preemption_waiters[self._name] = _summary_preemption_waiters.get(self._name, 0) + 1
-        _preempt_running_summaries(self._name)
-
-    def __exit__(self, *exc_info) -> None:
-        remaining = _summary_preemption_waiters.get(self._name, 0) - 1
-        if remaining > 0:
-            _summary_preemption_waiters[self._name] = remaining
-        else:
-            _summary_preemption_waiters.pop(self._name, None)
-            _summary_preemption_windows.pop(self._name, None)
-
-
-class _summary_preemption:
-    """Yield a future that resolves when a foreground caller preempts ``lanlan_name``'s summaries.
-
-    Wrap a summary-producing ``update_history`` call (/renew, /settle, /process) and pass the
-    future as ``update_history(preempted=...)``.
-    """
-
-    def __init__(self, lanlan_name: str) -> None:
-        self._name = lanlan_name
-        self._future: asyncio.Future | None = None
-
-    def __enter__(self) -> asyncio.Future:
-        future = asyncio.get_running_loop().create_future()
-        if _summary_preemption_active(self._name):
-            future.set_result(None)
-        _preemptible_summaries.setdefault(self._name, set()).add(future)
-        self._future = future
-        return future
-
-    def __exit__(self, *exc_info) -> None:
-        sections = _preemptible_summaries.get(self._name)
-        if sections is not None:
-            sections.discard(self._future)
-            if not sections:
-                _preemptible_summaries.pop(self._name, None)
 
 
 # Strong-reference registry prevents fire-and-forget task garbage collection.
@@ -1088,6 +1097,11 @@ def _spawn_background_task(coro) -> asyncio.Task:
         task = asyncio.create_task(coro)
     finally:
         _admitted_character_context.reset(context_token)
+    return _track_background_task(task)
+
+
+def _track_background_task(task: asyncio.Task) -> asyncio.Task:
+    """Keep detached work alive and report any failure on completion."""
     _BACKGROUND_TASKS.add(task)
 
     def _on_done(t: asyncio.Task):
@@ -1538,7 +1552,7 @@ async def startup_event_handler():
     enable_on_disk_migration()
     # Logged before the storage gate so limited-mode boots carry it too.
     _log_startup_identity()
-    blocking_reason = get_storage_startup_blocking_reason(_config_manager)
+    blocking_reason = await asyncio.to_thread(get_storage_startup_blocking_reason, _config_manager)
     if blocking_reason:
         logger.info(
             "[Memory] 检测到存储启动阻断态，先保持 limited-mode，等待网页端放行: %s",
@@ -1552,7 +1566,7 @@ async def startup_event_handler():
 @app.post("/internal/storage/startup/continue")
 async def continue_storage_startup(payload: ContinueStorageStartupRequest | None = None):
     global _memory_storage_blocked_after_init
-    blocking_reason = get_storage_startup_blocking_reason(_config_manager)
+    blocking_reason = await asyncio.to_thread(get_storage_startup_blocking_reason, _config_manager)
     if blocking_reason:
         return JSONResponse(
             status_code=409,
@@ -1641,6 +1655,12 @@ async def shutdown_event_handler():
     if _recent_sync_wake_task is not None:
         _recent_sync_wake_task.cancel()
         await asyncio.gather(_recent_sync_wake_task, return_exceptions=True)
+    if _pending_reload_reconcile_tasks:
+        pending_reconciles = list(_pending_reload_reconcile_tasks)
+        _pending_reload_reconcile_tasks.clear()
+        for t in pending_reconciles:
+            t.cancel()
+        await asyncio.gather(*pending_reconciles, return_exceptions=True)
     # P2 vector worker: kick off stop() as a task before we touch the
     # reload lock so its bounded 2s wait overlaps with manager cleanup
     # below instead of serializing in front of it.

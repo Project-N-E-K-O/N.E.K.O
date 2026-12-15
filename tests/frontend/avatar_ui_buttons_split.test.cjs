@@ -21,6 +21,8 @@ const PART_NAMES = [
     'methods-state-and-cleanup.js',
 ];
 const STANDALONE_PART_NAMES = [
+    'cat-art-input.js',
+    'cat-edge-lift.js',
     'collision-deformation.js',
     'edge-peek-controller.js',
     'idle-desktop-window-edge-peek.js',

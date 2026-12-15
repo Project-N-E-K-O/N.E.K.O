@@ -20,7 +20,6 @@ def memory_client(monkeypatch):
     monkeypatch.setattr(routes, "validate_lanlan_name", lambda n: n)
     monkeypatch.setattr(post_turn, "_track_character_post_turn_task", lambda *_a, **_kw: None)
     monkeypatch.setattr(runtime, "_spawn_background_task", lambda coro: coro.close() if hasattr(coro, "close") else None)
-    monkeypatch.setattr(runtime, "_open_summary_preemption_window", lambda *_a, **_kw: None)
     monkeypatch.setattr(
         locale_state,
         "run_with_character_prompt_locale",
@@ -60,7 +59,6 @@ def memory_client(monkeypatch):
     [
         "/reflect/Neko",
         "/cancel_correction/Neko",
-        "/preempt_summary/Neko",
         "/record_surfaced/Neko",
     ],
 )
@@ -92,7 +90,7 @@ def test_memory_bodyless_internal_posts_allow_headerless_backend_calls(memory_cl
     client, _runtime, _locale_state = memory_client
     assert client.post("/reflect/Neko").status_code == 200
     assert client.post("/cancel_correction/Neko").status_code == 200
-    assert client.post("/preempt_summary/Neko").status_code == 200
+    assert client.post("/preempt_summary/Neko").status_code == 404
 
 
 def test_record_surfaced_rejects_text_plain_and_missing_content_type(memory_client):

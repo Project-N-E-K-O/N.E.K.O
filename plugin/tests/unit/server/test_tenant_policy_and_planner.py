@@ -292,12 +292,12 @@ def test_fault_events_are_strictly_desensitized_deduplicated_and_opt_in(tmp_path
     assert dispatched[0].event_code == "crash_suspect"
 
 
-def test_all_four_repo_builtin_plugins_pass_1b_eligibility(tmp_path: Path) -> None:
+def test_repo_builtin_plugins_1b_eligibility_matches_isolation_policy(tmp_path: Path) -> None:
     from plugin.core.child_settings import get_builtin_plugin_config_root
 
     store = TenantPolicyStore(path=tmp_path / "policy.json")
     builtin_root = get_builtin_plugin_config_root()
-    for plugin_id in ("memo_reminder", "web_search", "lifekit", "mcp_adapter"):
+    for plugin_id in ("memo_reminder", "web_search", "lifekit"):
         toml_path = builtin_root / plugin_id / "plugin.toml"
         assert toml_path.is_file(), f"missing built-in plugin manifest: {toml_path}"
         elig = evaluate_shared_host_eligibility(plugin_id, toml_path, policy_store=store)
@@ -305,6 +305,18 @@ def test_all_four_repo_builtin_plugins_pass_1b_eligibility(tmp_path: Path) -> No
         assert elig.technically_eligible is True, f"{plugin_id} failed 1B: {elig.hard_blocked_reasons} {elig.findings}"
         assert elig.auto_shared_eligible is True
         assert elig.default_pool_id == BUILTIN_SHARED_POOL_ID
+        assert elig.hard_blocked_reasons == ()
+        assert elig.findings == ()
+
+    mcp_toml = builtin_root / "mcp_adapter" / "plugin.toml"
+    assert mcp_toml.is_file(), f"missing built-in plugin manifest: {mcp_toml}"
+    mcp_elig = evaluate_shared_host_eligibility("mcp_adapter", mcp_toml, policy_store=store)
+    assert mcp_elig.install_channel == "builtin"
+    assert mcp_elig.manifest_isolation == "dedicated"
+    assert mcp_elig.technically_eligible is False
+    assert mcp_elig.auto_shared_eligible is False
+    assert mcp_elig.hard_blocked_reasons == ("manifest_dedicated",)
+    assert mcp_elig.findings == ()
 
 
 def test_policy_store_preserves_empty_builtin_description_and_guards_unreadable_file(
@@ -1927,3 +1939,67 @@ def test_coderabbit_round9_recursion_error_post_scan_snapshot_and_fault_stat_err
     monkeypatch.setattr(tpol_mod.os, "stat", real_stat)
     monkeypatch.setattr(tpol_mod, "read_json_tolerating_replace", real_read_json)
     assert [ev.plugin_id for ev in store.list_fault_events()] == ["fault_a", "fault_b"]
+
+
+def test_builtin_mcp_adapter_is_dedicated_and_memo_reminder_autostarts_shared(
+    tmp_path: Path,
+) -> None:
+    """Built-in mcp_adapter stays isolated in a dedicated non-autostart process; memo_reminder autostart stays shared."""
+    import json
+    import tomllib
+
+    plugins_root = Path(__file__).resolve().parents[3] / "plugins"
+    mcp_toml = plugins_root / "mcp_adapter" / "plugin.toml"
+    memo_toml = plugins_root / "memo_reminder" / "plugin.toml"
+    memo_schema_path = plugins_root / "memo_reminder" / "config.schema.json"
+
+    mcp_manifest = tomllib.loads(mcp_toml.read_text(encoding="utf-8"))
+    assert mcp_manifest["plugin"]["isolation"] == "dedicated"
+    assert mcp_manifest["plugin_runtime"]["auto_start"] is False
+
+    memo_manifest = tomllib.loads(memo_toml.read_text(encoding="utf-8"))
+    assert memo_manifest["plugin_runtime"]["auto_start"] is True
+    assert memo_manifest["plugin_runtime"].get("activation") in (None, "always")
+    memo_schema = json.loads(memo_schema_path.read_text(encoding="utf-8"))
+    assert memo_schema["properties"]["plugin_runtime"]["properties"]["auto_start"]["default"] is True
+
+    store = TenantPolicyStore(path=tmp_path / "builtin_policy.json")
+    store.set_shared_host_enabled(True)
+    planner = TenantPlanner(policy_store=store)
+
+    mcp_decision = planner.resolve_placement(
+        "mcp_adapter",
+        mcp_toml,
+        install_channel="builtin",
+    )
+    assert mcp_decision.isolation_mode == "dedicated"
+    assert mcp_decision.pool_id is None
+    assert mcp_decision.reason_code == "hard_blocked:manifest_dedicated"
+    assert mcp_decision.eligibility.technically_eligible is False
+    assert "manifest_dedicated" in mcp_decision.eligibility.hard_blocked_reasons
+
+    # User override cannot force a manifest-dedicated built-in plugin into a shared pool.
+    store.set_assignment(
+        "mcp_adapter",
+        target_mode="shared",
+        pool_id=BUILTIN_SHARED_POOL_ID,
+        lock_assignment=True,
+    )
+    mcp_overridden = planner.resolve_placement(
+        "mcp_adapter",
+        mcp_toml,
+        install_channel="builtin",
+    )
+    assert mcp_overridden.isolation_mode == "dedicated"
+    assert mcp_overridden.pool_id is None
+    assert mcp_overridden.reason_code == "hard_blocked:manifest_dedicated"
+
+    memo_decision = planner.resolve_placement(
+        "memo_reminder",
+        memo_toml,
+        install_channel="builtin",
+    )
+    assert memo_decision.isolation_mode == "shared"
+    assert memo_decision.pool_id == BUILTIN_SHARED_POOL_ID
+    assert memo_decision.eligibility.auto_shared_eligible is True
+

@@ -738,6 +738,459 @@ async def test_refresh_plugin_marks_missing_simple_plugin_dependency_failed(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("directory", ["demo-x", "vendor-bundle"])
+@pytest.mark.parametrize("setting", ["enabled", "auto_start"])
+async def test_unique_manifest_keeps_declared_id_preferences(monkeypatch, tmp_path, directory, setting):
+    root = tmp_path / "plugins"
+    manifest = _write_ordered_plugin_fixture(root, "demo_x")
+    manifest.parent.rename(root / directory)
+    monkeypatch.setattr(module, "PLUGIN_CONFIG_ROOTS", (root,))
+    monkeypatch.setattr(module.state, "plugins", {})
+    monkeypatch.setattr(module.state, "_snapshot_cache", {})
+    if setting == "enabled":
+        runtime_overrides.set_runtime_override("demo_x", False)
+    else:
+        runtime_overrides.set_runtime_auto_start_override("demo_x", False)
+    registry = module.PluginRegistryService()
+    assert (await registry.refresh_registry())["failed"] == []
+    await registry.refresh_plugin("demo_x")
+    with module.state.acquire_plugins_read_lock():
+        meta = module.state.plugins["demo_x"]
+        assert meta[f"runtime_{setting}"] is False
+        assert meta["runtime_override_key"] == "demo_x"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("first", ["legacy", "toggle", "restart"])
+async def test_first_conflict_keeps_existing_noncanonical_install_preference(monkeypatch, tmp_path, first):
+    from plugin.server.application.plugins import lifecycle_service
+
+    root = tmp_path / "plugins"
+    primary = _write_ordered_plugin_fixture(root, "demo_x")
+    original = primary.parent.rename(root / "demo-x")
+    monkeypatch.setattr(module, "PLUGIN_CONFIG_ROOTS", (root,))
+    monkeypatch.setattr(module.state, "plugins", {})
+    monkeypatch.setattr(module.state, "_snapshot_cache", {})
+    registry = module.PluginRegistryService()
+    if first == "legacy":
+        runtime_overrides.set_runtime_override("demo_x", False)
+    assert (await registry.refresh_registry())["failed"] == []
+    if first == "toggle":
+        monkeypatch.setattr(lifecycle_service, "PLUGIN_SYNC_AUTO_START_ON_TOGGLE", True)
+        lifecycle_service._persist_user_runtime_intent("demo_x", False)
+    if first == "restart":
+        await lifecycle_service.PluginLifecycleService().set_plugin_auto_start("demo_x", False)
+        with module.state.acquire_plugins_write_lock():
+            module.state.plugins.clear()
+        runtime_overrides.reset_cache_for_testing()
+    shutil.copytree(original, primary.parent)
+    field = "runtime_auto_start" if first == "restart" else "runtime_enabled"
+    for _ in range(2):
+        assert (await registry.refresh_registry())["failed"] == []
+        with module.state.acquire_plugins_write_lock():
+            assert {
+                Path(meta["config_path"]).parent.name: meta[field]
+                for meta in module.state.plugins.values()
+            } == {"demo-x": False, "demo_x": True}
+            module.state.plugins.clear()
+        runtime_overrides.reset_cache_for_testing()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("discovery", ["unrelated", "ordering", "original", "failed_scan"])
+async def test_toggle_after_partial_discovery_updates_original_source(monkeypatch, tmp_path, discovery):
+    from plugin.server.application.plugins import lifecycle_service
+
+    root = tmp_path / "plugins"
+    primary = _write_ordered_plugin_fixture(root, "demo_x")
+    original = primary.parent.rename(root / "demo-x")
+    _write_ordered_plugin_fixture(root, "independent")
+    monkeypatch.setattr(module, "PLUGIN_CONFIG_ROOTS", (root,))
+    monkeypatch.setattr(module.state, "plugins", {})
+    monkeypatch.setattr(module.state, "_snapshot_cache", {})
+    registry = module.PluginRegistryService()
+    lifecycle = lifecycle_service.PluginLifecycleService()
+    assert (await registry.refresh_registry())["failed"] == []
+    await lifecycle.set_plugin_auto_start("demo_x", False)
+    shutil.copytree(original, primary.parent)
+    if discovery == "unrelated":
+        await registry.refresh_plugin("independent")
+    elif discovery == "original":
+        await registry.refresh_plugin("demo_x")
+    elif discovery == "failed_scan":
+        build = module._build_discovery_record_safely
+
+        def skip_demo(path, ctx):
+            if ctx.pid == "demo_x":
+                return None, module.PluginDiscoveryFailure(ctx.pid, path, "unreadable")
+            return build(path, ctx)
+
+        with monkeypatch.context() as fault:
+            fault.setattr(module, "_build_discovery_record_safely", skip_demo)
+            assert len((await registry.refresh_registry())["failed"]) == 2
+    else:
+        module._build_ordered_plugin_ids_sync()
+    if discovery in ("unrelated", "ordering"):
+        assert runtime_overrides.get_runtime_auto_start_override("demo_x") is False
+    await lifecycle.set_plugin_auto_start("demo_x", True)
+    assert (await registry.refresh_registry())["failed"] == []
+    key = runtime_overrides.runtime_override_key("demo_x", original / "plugin.toml", conflicting=True)
+    assert runtime_overrides.get_runtime_auto_start_override(key) is True
+    assert runtime_overrides.get_runtime_auto_start_override("demo_x") is None
+    with module.state.acquire_plugins_read_lock():
+        assert all(meta["runtime_auto_start"] is True for meta in module.state.plugins.values())
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("action", ["autostart", "start"])
+async def test_unreadable_source_preferences_cannot_redirect_writes_to_bare_id(monkeypatch, tmp_path, action):
+    from plugin.server.application.plugins import lifecycle_service
+    from plugin.server.infrastructure.autostart_approvals import is_autostart_approved, mark_autostart_pending
+
+    root = _write_plugin_fixture(tmp_path, "demo")
+    manifest = root / "demo" / "plugin.toml"
+    source = runtime_overrides.runtime_override_key("demo", manifest, conflicting=True)
+    runtime_overrides.set_runtime_auto_start_override(source, False)
+    assert mark_autostart_pending("demo")
+    monkeypatch.setattr(module, "PLUGIN_CONFIG_ROOTS", (root,))
+    monkeypatch.setattr(module.state, "plugins", {})
+    monkeypatch.setattr(module.state, "_snapshot_cache", {})
+    registry = module.PluginRegistryService()
+    lifecycle = lifecycle_service.PluginLifecycleService()
+
+    def unreadable():
+        raise runtime_overrides.RuntimeOverrideReadError("temporary read failure")
+
+    with monkeypatch.context() as fault:
+        fault.setattr(runtime_overrides, "load_runtime_overrides", unreadable)
+        assert (await registry.refresh_registry())["failed"] == []
+    # Storage has recovered, but this registration still has no verified key.
+    with pytest.raises(module.ServerDomainError) as error:
+        if action == "autostart":
+            await lifecycle.set_plugin_auto_start("demo", True)
+        else:
+            lifecycle_service._persist_user_runtime_intent("demo", True)
+    assert error.value.code == "PLUGIN_RUNTIME_PREFERENCE_PERSIST_FAILED"
+    assert runtime_overrides.get_runtime_override_entry("demo") is None
+    assert runtime_overrides.get_runtime_auto_start_override(source) is False
+    assert not is_autostart_approved("demo")
+
+    assert (await registry.refresh_registry())["failed"] == []
+    await lifecycle.set_plugin_auto_start("demo", True)
+    assert (await registry.refresh_registry())["failed"] == []
+    assert runtime_overrides.get_runtime_override_entry("demo") is None
+    assert runtime_overrides.get_runtime_auto_start_override(source) is True
+    assert is_autostart_approved("demo")
+    with module.state.acquire_plugins_read_lock():
+        assert module.state.plugins["demo"]["runtime_auto_start"] is True
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failure", ["read", "write"])
+async def test_unwritable_conflict_keeps_old_preferences_and_refreshes_other_plugins(monkeypatch, tmp_path, failure):
+    from plugin.server.application.plugins import lifecycle_service
+
+    root = tmp_path / "plugins"
+    primary = _write_ordered_plugin_fixture(root, "demo_x")
+    original = primary.parent.rename(root / "demo-x")
+    monkeypatch.setattr(module, "PLUGIN_CONFIG_ROOTS", (root,))
+    monkeypatch.setattr(module.state, "plugins", {})
+    monkeypatch.setattr(module.state, "_snapshot_cache", {})
+    registry = module.PluginRegistryService()
+    assert (await registry.refresh_registry())["failed"] == []
+    monkeypatch.setattr(lifecycle_service, "PLUGIN_SYNC_AUTO_START_ON_TOGGLE", True)
+    lifecycle_service._persist_user_runtime_intent("demo_x", False)
+    assert (await registry.refresh_registry())["failed"] == []
+    assert runtime_overrides.get_runtime_override("demo_x") is False
+    shutil.copytree(original, primary.parent)
+    _write_ordered_plugin_fixture(root, "independent")
+
+    def unwritable(_apply):
+        raise runtime_overrides.RuntimeOverrideWriteError("disk full")
+
+    def unreadable():
+        raise runtime_overrides.RuntimeOverrideReadError("read failed")
+
+    with monkeypatch.context() as blocked:
+        if failure == "read":
+            blocked.setattr(runtime_overrides, "_load_host_snapshot", unreadable)
+        else:
+            blocked.setattr(runtime_overrides, "_mutate_host_state", unwritable)
+        result = await registry.refresh_registry()
+        assert [failure["plugin_id"] for failure in result["failed"]] == ["demo_x"]
+        assert ("read failed" if failure == "read" else "disk full") in result["failed"][0]["error"]
+        assert "independent" in module._build_ordered_plugin_ids_sync()
+        with pytest.raises(module.ServerDomainError) as exc:
+            await registry.refresh_plugin("demo_x")
+        assert exc.value.code == "PLUGIN_RUNTIME_PREFERENCE_PERSIST_FAILED"
+        await registry.refresh_plugin("independent")
+        with module.state.acquire_plugins_read_lock():
+            assert set(module.state.plugins) == {"demo_x", "independent"}
+            old = module.state.plugins["demo_x"]
+            assert Path(old["config_path"]).parent == original
+            assert old["runtime_enabled"] is False
+            assert old["runtime_override_key"] == "demo_x"
+
+    assert runtime_overrides.get_runtime_override("demo_x") is False
+    assert (await registry.refresh_registry())["failed"] == []
+    with module.state.acquire_plugins_read_lock():
+        assert {
+            Path(meta["config_path"]).parent.name: meta["runtime_enabled"]
+            for meta in module.state.plugins.values()
+        } == {"demo-x": False, "demo_x": True, "independent": True}
+
+
+@pytest.mark.asyncio
+async def test_alias_refresh_checks_declared_group_before_replacing_preferences(monkeypatch, tmp_path):
+    root = tmp_path / "plugins"
+    primary = _write_ordered_plugin_fixture(root, "demo")
+    copy = shutil.copytree(primary.parent, root / "demo_copy") / "plugin.toml"
+    _write_ordered_plugin_fixture(root, "independent")
+    monkeypatch.setattr(module, "PLUGIN_CONFIG_ROOTS", (root,))
+    monkeypatch.setattr(module.state, "plugins", {})
+    monkeypatch.setattr(module.state, "_snapshot_cache", {})
+    source = runtime_overrides.runtime_override_key("demo", copy, conflicting=True)
+    runtime_overrides.set_runtime_override(source, False, auto_start=False)
+    registry = module.PluginRegistryService()
+    assert (await registry.refresh_registry())["failed"] == []
+
+    damaged = tmp_path / "corrupt_host_state.json"
+    damaged.write_text("{broken json", encoding="utf-8")
+    store = runtime_overrides.HostStateStore(path=damaged)
+    store.refresh_if_changed()
+    assert store.corrupt_locked
+    with monkeypatch.context() as fault:
+        fault.setattr(runtime_overrides, "_store", lambda: store)
+        with pytest.raises(module.ServerDomainError) as exc:
+            await registry.refresh_plugin("demo_1")
+        assert exc.value.code == "PLUGIN_RUNTIME_PREFERENCE_PERSIST_FAILED"
+        await registry.refresh_plugin("independent")
+    with module.state.acquire_plugins_read_lock():
+        meta = module.state.plugins["demo_1"]
+        assert Path(meta["config_path"]) == copy
+        assert meta["runtime_override_key"] == source
+        assert not meta["runtime_enabled"] and not meta["runtime_auto_start"]
+    await registry.refresh_plugin("demo_1")
+    with module.state.acquire_plugins_read_lock():
+        assert module.state.plugins["demo_1"]["runtime_override_key"] == source
+
+
+@pytest.mark.parametrize("conflicting", [False, True])
+@pytest.mark.parametrize("readable", [False, True])
+def test_parse_uses_single_preference_snapshot(monkeypatch, tmp_path, conflicting, readable):
+    manifest = _write_ordered_plugin_fixture(tmp_path, "demo")
+    source = runtime_overrides.runtime_override_key("demo", manifest, conflicting=True)
+    reads = []
+
+    def read():
+        reads.append(True)
+        if not readable:
+            raise runtime_overrides.RuntimeOverrideReadError("read failed")
+        return {source: {"enabled": False, "auto_start": False}} if len(reads) == 1 else {}
+
+    monkeypatch.setattr(runtime_overrides, "load_runtime_overrides", read)
+    ctx = module._parse_single_plugin_config(
+        manifest, set(), module.logger, materialize_runtime_config=False, conflicting=conflicting,
+    )
+    assert ctx is not None
+    assert ctx.runtime_override_key == (source if readable else "")
+    assert (ctx.enabled, ctx.auto_start) == (not readable, not readable)
+    assert len(reads) == 1
+
+
+def test_conflicting_recheck_does_not_borrow_the_canonical_switches(tmp_path):
+    manifest = _write_ordered_plugin_fixture(tmp_path, "demo")
+    runtime_overrides.set_runtime_override("demo", True, auto_start=True)
+    assert runtime_overrides.recheck_start_preferences(
+        "demo", manifest, enabled=False, auto_start=False, conflicting=True,
+    ) == (False, False)
+
+
+def test_conflicting_owner_uses_the_same_snapshot_as_the_toggles(monkeypatch, tmp_path):
+    owner = runtime_overrides.runtime_override_key("demo", tmp_path / "demo/plugin.toml", conflicting=True)
+    runtime_overrides.set_runtime_override("demo", False, preference_source=owner)
+    store = runtime_overrides._store()
+    monkeypatch.setattr(store, "get_runtime_record", lambda _pid: pytest.fail("split owner read"))
+    assert not runtime_overrides.separate_conflicting_preferences("demo", {owner}, registered_source=None)
+    assert runtime_overrides.load_runtime_overrides() == {owner: False}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("layout", ["two-roots", "two-renamed", "canonical-and-copy", "removed-owner"])
+async def test_cold_conflict_warns_only_for_unused_legacy_preferences(monkeypatch, tmp_path, caplog, layout):
+    first, second = tmp_path / "first", tmp_path / "second"
+    for root in (first, second):
+        directory = _write_plugin_fixture(root, "demo") / "demo"
+        if layout == "two-renamed" or (layout == "canonical-and-copy" and root == second):
+            directory.rename(directory.with_name("copy"))
+    monkeypatch.setattr(module, "PLUGIN_CONFIG_ROOTS", (first / "plugins", second / "plugins"))
+    monkeypatch.setattr(module.state, "plugins", {})
+    monkeypatch.setattr(module.state, "_snapshot_cache", {})
+    owner = None
+    if layout == "removed-owner":
+        owner = runtime_overrides.runtime_override_key(
+            "demo", tmp_path / "deleted" / "demo" / "plugin.toml", conflicting=True,
+        )
+    runtime_overrides.set_runtime_auto_start_override("demo", True, preference_source=owner)
+    runtime_overrides.reset_cache_for_testing()
+
+    caplog.clear()
+    assert (await module.PluginRegistryService().refresh_registry())["failed"] == []
+    with module.state.acquire_plugins_read_lock():
+        enabled = {
+            Path(meta["config_path"]).parent.parent.parent: meta["runtime_auto_start"]
+            for meta in module.state.plugins.values()
+        }
+    assert enabled == {first: layout == "canonical-and-copy", second: False}
+    assert runtime_overrides.load_runtime_overrides() == {"demo": {"auto_start": True}}
+    warnings = [r.getMessage() for r in caplog.records if "unassigned legacy preferences" in r.getMessage()]
+    if layout == "canonical-and-copy":
+        assert not warnings
+    else:
+        assert len(warnings) == 1
+        assert "demo" in warnings[0] and str(tmp_path) not in warnings[0]
+
+
+@pytest.mark.asyncio
+async def test_kebab_copy_does_not_inherit_another_installs_preferences(monkeypatch, tmp_path):
+    root = tmp_path / "plugins"
+    primary = _write_ordered_plugin_fixture(root, "demo_x")
+    shutil.copytree(primary.parent, root / "demo-x")
+    monkeypatch.setattr(module, "PLUGIN_CONFIG_ROOTS", (root,))
+    monkeypatch.setattr(module.state, "plugins", {})
+    monkeypatch.setattr(module.state, "_snapshot_cache", {})
+    runtime_overrides.set_runtime_override("demo_x", False, auto_start=False)
+    registry = module.PluginRegistryService()
+    assert (await registry.refresh_registry())["failed"] == []
+    with module.state.acquire_plugins_read_lock():
+        assert {
+            Path(meta["config_path"]).parent.name: meta["runtime_enabled"]
+            for meta in module.state.plugins.values()
+        } == {"demo_x": False, "demo-x": True}
+
+
+@pytest.mark.asyncio
+async def test_runtime_settings_follow_a_conflicting_source_after_renumbering(monkeypatch, tmp_path):
+    from plugin.server.application.plugins import lifecycle_service
+
+    root = tmp_path / "plugins"
+    primary = _write_ordered_plugin_fixture(root, "demo")
+    copy_dir = root / "demo_copy"
+    shutil.copytree(primary.parent, copy_dir)
+    monkeypatch.setattr(module, "PLUGIN_CONFIG_ROOTS", (root,))
+    monkeypatch.setattr(module.state, "plugins", {})
+    monkeypatch.setattr(module.state, "_snapshot_cache", {})
+    monkeypatch.setattr(lifecycle_service, "PLUGIN_SYNC_AUTO_START_ON_TOGGLE", True)
+    registry = module.PluginRegistryService()
+    lifecycle = lifecycle_service.PluginLifecycleService()
+
+    async def rebuild():
+        with module.state.acquire_plugins_write_lock():
+            module.state.plugins.clear()
+        runtime_overrides.reset_cache_for_testing()
+        assert (await registry.refresh_registry())["failed"] == []
+
+    def prefs():
+        with module.state.acquire_plugins_read_lock():
+            return {
+                Path(meta["config_path"]).parent.name: (meta["runtime_enabled"], meta["runtime_auto_start"])
+                for meta in module.state.plugins.values()
+            }
+
+    await rebuild()
+    assert prefs() == {"demo": (True, True), "demo_copy": (True, True)}
+    await lifecycle.set_plugin_auto_start("demo_1", False)
+    await registry.refresh_plugin("demo_1")
+    assert prefs() == {"demo": (True, True), "demo_copy": (True, False)}
+    lifecycle_service._persist_user_runtime_intent("demo_1", False)
+    await registry.refresh_registry()
+    assert prefs() == {"demo": (True, True), "demo_copy": (False, False)}
+    # A third copy takes the old suffix after a cold start.
+    shutil.copytree(primary.parent, root / "demo_b")
+    await rebuild()
+    assert prefs() == {"demo": (True, True), "demo_b": (True, True), "demo_copy": (False, False)}
+    # A failed approval must restore only the source-specific preferences.
+    with monkeypatch.context() as patch:
+        patch.setattr(lifecycle_service, "is_autostart_approved", lambda key, **kw: key != "demo_2")
+        patch.setattr(lifecycle_service, "clear_autostart_pending", lambda key: False)
+        with pytest.raises(module.ServerDomainError) as error:
+            await lifecycle.set_plugin_auto_start("demo_2", True)
+        assert error.value.code == "PLUGIN_AUTOSTART_APPROVAL_PERSIST_FAILED"
+    await rebuild()
+    assert prefs() == {"demo": (True, True), "demo_b": (True, True), "demo_copy": (False, False)}
+    await lifecycle.set_plugin_auto_start("demo_2", True)
+    await lifecycle.set_plugin_auto_start("demo", False)
+    await rebuild()
+    assert prefs() == {"demo": (True, False), "demo_b": (True, True), "demo_copy": (True, True)}
+    # After removing the original the first copy now runs under the base ID.
+    shutil.rmtree(primary.parent)
+    await rebuild()
+    assert prefs() == {"demo_b": (True, True), "demo_copy": (True, True)}
+    shutil.rmtree(root / "demo_b")
+    await rebuild()
+    assert prefs() == {"demo_copy": (True, True)}
+
+
+@pytest.mark.asyncio
+async def test_canonical_copies_in_two_custom_roots_keep_distinct_settings(monkeypatch, tmp_path):
+    from plugin.server.application.plugins import lifecycle_service
+
+    first, second = tmp_path / "first", tmp_path / "second"
+    for root in (first, second):
+        _write_ordered_plugin_fixture(root, "demo")
+    monkeypatch.setattr(module.state, "plugins", {})
+    monkeypatch.setattr(module.state, "_snapshot_cache", {})
+    registry = module.PluginRegistryService()
+
+    async def refresh(*roots):
+        monkeypatch.setattr(module, "PLUGIN_CONFIG_ROOTS", roots)
+        with module.state.acquire_plugins_write_lock():
+            module.state.plugins.clear()
+        runtime_overrides.reset_cache_for_testing()
+        assert (await registry.refresh_registry())["failed"] == []
+        with module.state.acquire_plugins_read_lock():
+            return {
+                Path(meta["config_path"]).parent.parent: meta["runtime_auto_start"]
+                for meta in module.state.plugins.values()
+            }
+
+    assert await refresh(first, second) == {first: True, second: True}
+    with module.state.acquire_plugins_read_lock():
+        toggled = Path(module.state.plugins["demo_1"]["config_path"]).parent.parent
+    await lifecycle_service.PluginLifecycleService().set_plugin_auto_start("demo_1", False)
+    expected = {root: root != toggled for root in (first, second)}
+    assert await refresh(first, second) == expected
+    assert await refresh(second, first) == expected
+    assert await refresh(toggled) == {toggled: False}
+
+
+def test_runtime_preference_keys_preserve_canonical_install_identity(tmp_path):
+    key = runtime_overrides.runtime_override_key
+    assert key("demo", tmp_path / "builtin" / "demo" / "plugin.toml", conflicting=False) == "demo"
+    assert key("demo", tmp_path / ".g" / "1234abcd" / "demo" / "plugin.toml", conflicting=False) == "demo"
+    alias = key("demo", tmp_path / "demo_1" / "plugin.toml", conflicting=True)
+    assert alias not in {"demo", "demo_1"}
+    assert str(tmp_path) not in alias
+    assert alias != key("different", tmp_path / "demo_1" / "plugin.toml", conflicting=True)
+
+
+def test_conflicting_generation_keeps_settings_only_within_its_install_root(tmp_path):
+    key = runtime_overrides.runtime_override_key
+
+    def generation(root, version):
+        return root / ".g" / version / "demo" / "plugin.toml"
+
+    first = generation(tmp_path / "user", "11111111")
+    second = generation(tmp_path / "user", "22222222")
+    another = generation(tmp_path / "other", "22222222")
+    runtime_overrides.set_runtime_auto_start_override(key("demo", first, conflicting=True), False)
+    runtime_overrides.reset_cache_for_testing()
+    assert runtime_overrides.get_runtime_auto_start_override(key("demo", second, conflicting=True)) is False
+    assert runtime_overrides.get_runtime_auto_start_override(key("demo", another, conflicting=True)) is None
+    assert key("demo", first, conflicting=True) == key("demo", second, conflicting=False)
+
+
+@pytest.mark.asyncio
 async def test_refresh_registry_registers_duplicate_declared_plugin_ids_with_runtime_suffix(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
@@ -881,6 +1334,7 @@ async def test_user_source_shadows_builtin_without_suffix_and_builtin_recovers_a
             market_meta = dict(module.state.plugins["study_companion"])
             assert "study_companion_1" not in module.state.plugins
         assert market_meta["version"] == "0.1.6"
+        assert market_meta["runtime_override_key"] == "study_companion"
         assert market_meta["effective_source"] == "user"
         assert market_meta["builtin_version"] == "0.1.5"
         assert Path(market_meta["config_path"]) == user_config
@@ -893,6 +1347,7 @@ async def test_user_source_shadows_builtin_without_suffix_and_builtin_recovers_a
             builtin_meta = dict(module.state.plugins["study_companion"])
             assert "study_companion_1" not in module.state.plugins
         assert builtin_meta["version"] == "0.1.5"
+        assert builtin_meta["runtime_override_key"] == "study_companion"
         assert builtin_meta["effective_source"] == "builtin"
         assert Path(builtin_meta["config_path"]) == builtin_config
     finally:

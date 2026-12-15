@@ -74,6 +74,12 @@ const messages: SettingsMessages = {
     placesHint: '使い魔のものの置き場所',
   },
   changes: {
+    retryCleanup: '復旧用コピーの削除を再試行',
+    cleanupHint: 'この変更時に削除できなかったコピーだけを削除します。新しい会話とコピーは残ります。',
+    cleanupDone: '復旧用コピーの削除が完了しました。',
+    cleanupFailed: '一部の復旧用コピーを削除できませんでした。後でもう一度お試しください。',
+    cleanupExpired: '削除の依頼は期限切れです。コピーは削除されませんでした。',
+    cleanupIncomplete: '一部の復旧用コピーを削除できませんでした。',
     hint: '会話の中で変えた設定はここに残り、いつでも元に戻せます',
     pending: '確認待ち（{count}）',
     older: '以前の {count} 件を表示',

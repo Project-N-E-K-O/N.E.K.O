@@ -59,10 +59,12 @@ from plugin.sdk.shared.permissions.narrowing import (
 )
 from plugin.server.infrastructure.config_resolver import read_plugin_config_from_path, resolve_plugin_config_from_path
 from plugin.server.infrastructure.runtime_overrides import (
-    get_runtime_auto_start_override,
-    get_runtime_override,
+    RuntimeOverrideReadError,
+    read_start_preferences,
+    resolve_runtime_preferences,
 )
 from plugin.core.state import state
+from plugin.core.status import notify_plugin_status_available
 from plugin.core.entry_points import normalize_plugin_entry_point
 from plugin._types.models import PluginMeta, PluginAuthor, PluginDependency
 from plugin._types.plugin_types import (
@@ -126,6 +128,8 @@ class PluginContext:
     runtime_timeout: Optional[float] = None
     python_requirements: List[str] = field(default_factory=list)
     python_requirement_paths: List[Path] = field(default_factory=list)
+    runtime_override_key: str = ""  # Empty if discovery could not verify the preference source.
+    runtime_override_conflicting: bool = False
 
 
 def _extract_plugin_ui_config(conf: Dict[str, Any], *, plugin_id: str, logger: Any) -> Optional[Dict[str, Any]]:
@@ -996,6 +1000,42 @@ def _remove_scanned_metadata(pid: str) -> None:
         state.invalidate_snapshot_cache("handlers")
 
 
+def _extract_plugin_toolbar_config(pdata: dict) -> Optional[Dict[str, Any]]:
+    """Normalize optional ``[plugin.toolbar]`` recommendations without failing plugin load."""
+    raw = pdata.get("toolbar")
+    if not isinstance(raw, Mapping):
+        return None
+    try:
+        from plugin.config.schema import PluginToolbarSchema
+
+        validated = PluginToolbarSchema.model_validate(dict(raw))
+        dumped = validated.model_dump(exclude_none=True)
+        return dumped or None
+    except Exception:
+        return None
+
+
+def _normalize_quick_action_config(raw: Any) -> Optional[Dict[str, Any]]:
+    """Serialize ``QuickActionConfig`` dataclasses or dicts to a bounded wire mapping."""
+    if raw is None:
+        return None
+    if isinstance(raw, Mapping):
+        icon_raw = raw.get("icon")
+        priority_raw = raw.get("priority", 0)
+    else:
+        icon_raw = getattr(raw, "icon", None)
+        priority_raw = getattr(raw, "priority", 0)
+    icon = icon_raw.strip() if isinstance(icon_raw, str) and icon_raw.strip() else None
+    try:
+        priority = int(priority_raw) if not isinstance(priority_raw, bool) else 0
+    except (TypeError, ValueError, OverflowError):
+        priority = 0
+    result: Dict[str, Any] = {"priority": priority}
+    if icon is not None:
+        result["icon"] = icon
+    return result
+
+
 def _build_plugin_meta(
     pid: str,
     pdata: dict,
@@ -1059,6 +1099,9 @@ def _build_plugin_meta(
     )
     if plugin_ui is not None:
         setattr(meta, "plugin_ui", plugin_ui)
+    toolbar_config = _extract_plugin_toolbar_config(pdata)
+    if toolbar_config is not None:
+        setattr(meta, "toolbar", toolbar_config)
     if service_config is not None:
         setattr(meta, "service", service_config)
     i18n_config = pdata.get("i18n")
@@ -1152,6 +1195,11 @@ def _entry_preview(pid: str, eid: str, event_meta: Any) -> Dict[str, Any]:
     meta_dict = getattr(event_meta, "metadata", None)
     if isinstance(meta_dict, dict) and "llm_result_fields" in meta_dict:
         preview["llm_result_fields"] = meta_dict["llm_result_fields"]
+    if bool(getattr(event_meta, "quick_action", False)):
+        preview["quick_action"] = True
+        qa_cfg = _normalize_quick_action_config(getattr(event_meta, "quick_action_config", None))
+        if qa_cfg is not None:
+            preview["quick_action_config"] = qa_cfg
     for name, value in unhandled_entry_contract_fields(event_meta, ENTRY_PROJECTION_SHAPED_FIELDS).items():
         preview[name] = _entry_mapping(value) if name in ENTRY_CONTRACT_MAPPING_FIELDS else value
     return preview
@@ -1466,6 +1514,8 @@ def _parse_single_plugin_config(
     *,
     apply_user_overlays: bool = True,
     materialize_runtime_config: bool = True,
+    allow_conflict_rename: bool = True,
+    conflicting: bool = False,
     read_cache: PathResolutionCache | None = None,
 ) -> Optional[PluginContext]:
     """
@@ -1590,30 +1640,25 @@ def _parse_single_plugin_config(
             if 0 < t_float <= 300.0:
                 runtime_timeout_val = t_float
 
-    # Apply plugin_runtime_overrides.json user enablement written by plugin-manager
-    # disable/enable buttons, with precedence manifest -> profile overlay ->
-    # user override, the final authority.
-    override = get_runtime_override(str(pid)) if apply_user_overlays else None
-    if override is not None and override != enabled_val:
-        logger.debug(
-            "Plugin {} runtime_enabled overridden by user preference: {} -> {}",
-            pid,
-            enabled_val,
-            override,
-        )
-        enabled_val = override
-
-    auto_start_override = (
-        get_runtime_auto_start_override(str(pid)) if apply_user_overlays else None
-    )
-    if auto_start_override is not None and auto_start_override != auto_start_val:
-        logger.debug(
-            "Plugin {} runtime_auto_start overridden by user preference: {} -> {}",
-            pid,
-            auto_start_val,
-            auto_start_override,
-        )
-        auto_start_val = auto_start_override
+    # Resolve before building previews or checking dependencies: duplicate
+    # manifests can have different settings even before a runtime ID is picked.
+    preference_key = str(pid)
+    if apply_user_overlays:
+        try:
+            if allow_conflict_rename:
+                preference_key, enabled_val, auto_start_val = resolve_runtime_preferences(
+                    preference_key, toml_path, conflicting=conflicting,
+                    enabled=enabled_val, auto_start=auto_start_val,
+                )
+            else:
+                enabled_val, auto_start_val = read_start_preferences(
+                    preference_key, enabled=enabled_val, auto_start=auto_start_val,
+                )
+        except RuntimeOverrideReadError:
+            # Keep the manifest visible, but don't publish a guessed write
+            # target that would survive recovery until the next refresh.
+            logger.warning("Plugin {} preference source unreadable; using manifest defaults until refresh", pid)
+            preference_key = ""
 
     if not enabled_val:
         logger.debug(
@@ -1658,6 +1703,8 @@ def _parse_single_plugin_config(
         runtime_timeout=runtime_timeout_val,
         python_requirements=python_requirements,
         python_requirement_paths=python_requirement_paths,
+        runtime_override_key=preference_key,
+        runtime_override_conflicting=conflicting,
     )
 
 
@@ -1824,10 +1871,12 @@ def _migrate_plugin_id(
     )
     
     # Update plugin_hosts.
+    notify_after_lock = False
     with state.acquire_plugin_hosts_write_lock():
         if old_pid in state.plugin_hosts:
             existing_host = state.plugin_hosts.pop(old_pid)
             state.plugin_hosts[new_pid] = existing_host
+            notify_after_lock = True
             if hasattr(existing_host, 'plugin_id'):
                 existing_host.plugin_id = new_pid
             logger.info("Plugin host moved from '{}' to '{}' in plugin_hosts", old_pid, new_pid)
@@ -1835,11 +1884,14 @@ def _migrate_plugin_id(
             # old_pid not in plugin_hosts; register the passed-in host under new_pid
             if host is not None:
                 state.plugin_hosts[new_pid] = host
+                notify_after_lock = True
                 if hasattr(host, 'plugin_id'):
                     host.plugin_id = new_pid
                 logger.warning("Plugin host for '{}' not found during migration; registered passed-in host under '{}'", old_pid, new_pid)
             else:
                 logger.warning("Plugin host for '{}' not found during migration and passed-in host is None; skipping host registration for '{}'", old_pid, new_pid)
+    if notify_after_lock:
+        notify_plugin_status_available()
     
     # Migrate downlink sender
     with state._plugin_downlink_senders_lock:
@@ -1907,6 +1959,7 @@ def _load_disabled_plugin(
         with state.acquire_plugins_write_lock():
             meta = state.plugins.get(resolved_id)
             if isinstance(meta, dict):
+                meta["runtime_override_key"] = ctx.runtime_override_key
                 meta["runtime_enabled"] = False
                 meta["runtime_auto_start"] = False
                 meta["entries_preview"] = entries_preview
@@ -1993,6 +2046,7 @@ def _register_failed_plugin(
     with state.acquire_plugins_write_lock():
         meta = state.plugins.get(resolved_id)
         if isinstance(meta, dict):
+            meta["runtime_override_key"] = ctx.runtime_override_key
             meta["runtime_enabled"] = bool(ctx.enabled)
             meta["runtime_auto_start"] = bool(ctx.auto_start)
             meta["runtime_load_state"] = "failed"
@@ -2117,6 +2171,7 @@ def _load_adapter_plugin(
         with state.acquire_plugin_hosts_write_lock():
             state.plugin_hosts[pid] = host
         state.invalidate_snapshot_cache("hosts")
+        notify_plugin_status_available()
         
     except (OSError, RuntimeError) as e:
         logger.error("Failed to start adapter process for {}: {}", pid, e, exc_info=True)
@@ -2167,6 +2222,7 @@ def _load_adapter_plugin(
     with state.acquire_plugins_write_lock():
         meta = state.plugins.get(resolved_id)
         if isinstance(meta, dict):
+            meta["runtime_override_key"] = ctx.runtime_override_key
             meta["runtime_enabled"] = ctx.enabled
             meta["runtime_auto_start"] = ctx.auto_start
             # type is authoritative; plugin_type is a compatibility mirror only.
@@ -2534,6 +2590,7 @@ def load_plugins_from_roots(
                     logger.debug("Updated host plugin_id to '{}'", pid)
                 
                 skip_register = False
+                notify_after_lock = False
                 with state.acquire_plugin_hosts_write_lock():
                     # Check existing entries to prevent duplicate registration.
                     if pid in state.plugin_hosts:
@@ -2553,6 +2610,7 @@ def load_plugins_from_roots(
                     if not skip_register:
                         # Register hosts.
                         state.plugin_hosts[pid] = host
+                        notify_after_lock = True
                         # Immediately verify registration succeeded.
                         registered_keys = list(state.plugin_hosts.keys())
                         logger.info(
@@ -2569,8 +2627,11 @@ def load_plugins_from_roots(
                             )
                             # Reregister hosts possibly cleared accidentally.
                             state.plugin_hosts[pid] = host
+                            notify_after_lock = True
                             logger.debug("Plugin {}: re-registered in plugin_hosts", pid)
 
+                if notify_after_lock:
+                    notify_plugin_status_available()
                 if skip_register:
                     _shutdown_host_safely(host, logger, pid)
                     continue
@@ -2636,6 +2697,7 @@ def load_plugins_from_roots(
             with state.acquire_plugins_write_lock():
                 meta = state.plugins.get(resolved_id)
                 if isinstance(meta, dict):
+                    meta["runtime_override_key"] = ctx.runtime_override_key
                     meta["runtime_enabled"] = True
                     meta["runtime_auto_start"] = bool(auto_start_val)
                     state.plugins[resolved_id] = meta

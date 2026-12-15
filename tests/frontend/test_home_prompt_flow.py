@@ -1518,7 +1518,7 @@ def test_home_tutorial_feature_controller_enforce_stops_runtime_without_rewritin
                 proactivePersonalChatEnabled: true,
                 proactiveMusicEnabled: true,
                 proactiveMemeEnabled: true,
-                proactiveMiniGameInviteEnabled: true,
+                proactiveTheaterInviteEnabled: true,
             };
             window.stopProactiveChatScheduleCalls = 0;
             window.stopProactiveVisionDuringSpeechCalls = 0;
@@ -14426,7 +14426,7 @@ def test_avatar_floating_open_avatar_tool_menu_retries_until_three_tools_visible
 
 
 @pytest.mark.frontend
-def test_day3_avatar_tools_props_opens_tools_on_click_then_closes_after_narration(
+def test_day3_avatar_tools_props_points_at_each_hanging_prop_without_picking_one_up(
     mock_page: Page,
 ):
     _bootstrap_page(
@@ -14437,7 +14437,8 @@ def test_day3_avatar_tools_props_opens_tools_on_click_then_closes_after_narratio
                 <div id="react-chat-window-root">
                     <button
                         id="avatar-tool"
-                        class="compact-input-tool-item-avatar composer-emoji-btn"
+                        class="compact-input-tool-item-avatar composer-tool-btn"
+                        data-avatar-tool-id="fist"
                         style="position:absolute; left:318px; top:198px; width:40px; height:40px;"
                     ></button>
                 </div>
@@ -14465,23 +14466,26 @@ def test_day3_avatar_tools_props_opens_tools_on_click_then_closes_after_narratio
             };
             director.setChatAvatarToolMenuOpen = (open, reason) => {
                 events.push({ type: 'avatarMenu', open, reason });
-                const existing = document.getElementById('composer-tool-popover');
-                if (existing) {
-                    existing.remove();
-                }
+                // The chat window hangs up whatever the line talks about, mixed in with the player's own tools.
+                root.querySelectorAll('[data-hung-for-guide]').forEach((node) => node.remove());
                 if (open) {
-                    const popover = document.createElement('div');
-                    popover.id = 'composer-tool-popover';
-                    ['lollipop', 'fist', 'hammer'].forEach((toolId) => {
+                    ['hammer', 'rps', 'lollipop'].forEach((toolId, index) => {
                         const button = document.createElement('button');
-                        button.className = 'composer-icon-button';
+                        button.className = 'compact-input-tool-item-avatar composer-tool-btn';
                         button.dataset.avatarToolId = toolId;
-                        popover.appendChild(button);
+                        button.dataset.hungForGuide = 'true';
+                        button.style.cssText = `position:absolute; left:${370 + index * 50}px; top:198px; width:40px; height:40px;`;
+                        button.addEventListener('click', () => events.push({ type: 'button:click' }));
+                        root.appendChild(button);
                     });
-                    root.appendChild(popover);
                 }
                 return true;
             };
+            director.moveCursorToElement = async (element) => {
+                events.push({ type: 'cursor', tool: element.dataset.avatarToolId });
+                return true;
+            };
+            director.cursor.wobble = () => {};
             director.keepAvatarToolButtonHighlightedAfterMenuOpen = (target) => {
                 events.push({ type: 'keepHighlight', id: target && target.id });
                 return true;
@@ -14496,7 +14500,7 @@ def test_day3_avatar_tools_props_opens_tools_on_click_then_closes_after_narratio
             return {
                 opened,
                 events,
-                toolCount: document.querySelectorAll('#composer-tool-popover .composer-icon-button[data-avatar-tool-id]').length,
+                leftover: root.querySelectorAll('[data-hung-for-guide]').length,
             };
         }
         """
@@ -14504,7 +14508,14 @@ def test_day3_avatar_tools_props_opens_tools_on_click_then_closes_after_narratio
 
     assert result["opened"] is True
     assert {"type": "toolFan", "open": True, "reason": "avatar-floating-guide-open-avatar-tool-fan"} not in result["events"]
-    assert {"type": "button:click"} in result["events"]
+    # A hanging prop is picked up by a click: the guide only points, it never clicks for the player.
+    assert {"type": "button:click"} not in result["events"]
+    # Pointed at by name, in the order the line mentions them, whatever the player's own order is.
+    assert [event["tool"] for event in result["events"] if event.get("type") == "cursor"] == [
+        "fist",
+        "lollipop",
+        "hammer",
+    ]
     assert {
         "type": "avatarMenu",
         "open": True,
@@ -14516,19 +14527,19 @@ def test_day3_avatar_tools_props_opens_tools_on_click_then_closes_after_narratio
         for event in result["events"]
         if event.get("type") == "delay"
     ]
-    assert any(700 <= duration_ms <= 750 for duration_ms in narration_delays)
+    # No narration promise here: the tour has already used up the fallback wait.
+    assert narration_delays and narration_delays[-1] <= 360
     assert {
         "type": "avatarMenu",
         "open": False,
         "reason": "avatar-floating-guide-close-avatar-tool-menu-after-narration",
     } in result["events"]
-    assert result["events"].count({"type": "button:click"}) == 2
     assert result["events"][-1] == {
         "type": "avatarMenu",
         "open": False,
         "reason": "avatar-floating-guide-close-avatar-tool-menu-after-narration",
     }
-    assert result["toolCount"] == 0
+    assert result["leftover"] == 0
 
 
 @pytest.mark.frontend

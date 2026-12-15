@@ -68,6 +68,7 @@ class TestKeybookSaveLoad:
         'assistApiKeyCheaperinference': 'ASSIST_API_KEY_CHEAPERINFERENCE',
         'assistApiKeyMartllm': 'ASSIST_API_KEY_MARTLLM',
         'assistApiKeyWorldrouter': 'ASSIST_API_KEY_WORLDROUTER',
+        'assistApiKeyNodecode': 'ASSIST_API_KEY_NODECODE',
         'assistApiKeyAtlara': 'ASSIST_API_KEY_ATLARA',
     }
 
@@ -120,6 +121,7 @@ class TestKeybookSaveLoad:
                        'ASSIST_API_KEY_CHEAPERINFERENCE',
                        'ASSIST_API_KEY_MARTLLM',
                        'ASSIST_API_KEY_WORLDROUTER',
+                       'ASSIST_API_KEY_NODECODE',
                        'ASSIST_API_KEY_ATLARA',
                        'ASSIST_API_KEY_QWEN_INTL',
                        'ASSIST_API_KEY_MINIMAX', 'ASSIST_API_KEY_MINIMAX_INTL',
@@ -623,6 +625,34 @@ class TestWorldRouterResolution:
             assert resolved['provider_type'] == 'openai_compatible', task
 
 
+class TestNodecodeResolution:
+    @pytest.mark.unit
+    @pytest.mark.parametrize('core_provider', ['qwen', 'openai', 'free'])
+    @pytest.mark.parametrize('nc_key', ['', 'sk-nc-dedicated-test'])
+    def test_selected_provider_credentials_and_models(
+        self, config_manager, core_provider, nc_key,
+    ):
+        """Resolve each Nodecode task without borrowing another provider's key."""
+        core_key = 'free-access' if core_provider == 'free' else 'sk-other-core'
+        _write_core_config(config_manager, {
+            'coreApi': core_provider,
+            'coreApiKey': core_key,
+            'assistApi': 'nodecode',
+            'assistApiKeyNodecode': nc_key,
+        })
+        cfg = config_manager.get_core_config()
+        assert cfg['ASSIST_API_KEY_NODECODE'] == nc_key
+        assert cfg['OPENROUTER_API_KEY'] == nc_key
+        assert cfg['AUDIO_API_KEY'] == (core_key if core_provider != 'free' else '')
+        assert cfg['AGENT_MODEL_API_KEY'] == nc_key
+        for task in ('conversation', 'memory', 'recognition', 'decision', 'vision', 'agent'):
+            resolved = config_manager.get_model_api_config(task)
+            assert resolved['api_key'] == nc_key, task
+            assert resolved['base_url'] == 'https://api.nodecode.ai/v1', task
+            assert resolved['model'] == 'nodecode-cyber-v1', task
+            assert resolved['provider_type'] == 'openai_compatible', task
+
+
 class TestAtlaraResolution:
     @pytest.mark.unit
     @pytest.mark.parametrize('core_provider', ['qwen', 'openai', 'free'])
@@ -665,7 +695,7 @@ class TestAssistOnlyKeyIsolation:
     def test_catalog_has_assist_only_providers(self):
         assert {
             'deepseek', 'orcarouter', 'requesty', 'opper', 'atlascloud', 'standardcompute', 'cheaperinference',
-            'martllm', 'worldrouter', 'atlara',
+            'martllm', 'worldrouter', 'nodecode', 'atlara',
         } <= set(_ASSIST_ONLY_PROVIDERS)
         assert not {'qwen', 'openai', 'free'} & set(_ASSIST_ONLY_PROVIDERS)
 
@@ -1307,6 +1337,7 @@ class TestProviderExclusion:
             'cheaperinference',
             'martllm',
             'worldrouter',
+            'nodecode',
             'atlara',
             'elevenlabs',
             'qwen_intl',

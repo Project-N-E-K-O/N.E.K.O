@@ -25,17 +25,28 @@
         if (!dragState || !dragState.minimizedYarn || !shell || typeof window.dispatchEvent !== 'function') return;
         var rect = shell.getBoundingClientRect();
         if (!rect || rect.width <= 0 || rect.height <= 0) return;
+        // 同窗：拖球挪的是整块视图，球在页面里不动；按屏幕坐标报位置，线头才会甩。
+        var offsetX = 0;
+        var offsetY = 0;
+        if (dragState.sameWindowView) {
+            var api = typeof I.getSameWindowChatApi === 'function' ? I.getSameWindowChatApi() : null;
+            var viewBounds = api ? api.getBounds() : null;
+            if (viewBounds) {
+                offsetX = viewBounds.x;
+                offsetY = viewBounds.y;
+            }
+        }
         window.dispatchEvent(new CustomEvent('neko:chat-yarn-user-drag', {
             detail: {
                 phase: phase,
                 sessionId: dragState.yarnSessionId,
                 source: 'react-chat-window',
-                coordinateSpace: 'viewport',
+                coordinateSpace: dragState.sameWindowView ? 'screen' : 'viewport',
                 moved: dragState.moved === true,
                 lifecycleSequence: dragState.yarnLifecycleSequence,
                 screenRect: {
-                    left: rect.left,
-                    top: rect.top,
+                    left: rect.left + offsetX,
+                    top: rect.top + offsetY,
                     width: rect.width,
                     height: rect.height
                 },
@@ -58,14 +69,32 @@
         var opts = options || {};
         var compactSurface = !!(opts.compactSurface && I.getCurrentChatSurfaceMode() === 'compact' && !I.minimized);
         var rect = shell.getBoundingClientRect();
+        // 同窗：收起后的球在视图里不动，拖它就是挪整块视图（按屏幕坐标算，视图在光标底下跟着走）。
+        var sameWindowApi = I.minimized && typeof I.getSameWindowChatApi === 'function' ? I.getSameWindowChatApi() : null;
+        var sameWindowView = sameWindowApi
+            && Number.isFinite(opts.screenX) && Number.isFinite(opts.screenY)
+            ? sameWindowApi.getBounds()
+            : null;
         I.dragState = {
+            sameWindowView: sameWindowView,
+            // 同窗：光标拖出视图所在那块屏时交给桌面端读光标挪视图（hostDrag），视图换到那块屏的宿主窗。
+            hostDrag: false,
+            touch: opts.touch === true,
+            startScreenX: sameWindowView ? opts.screenX : null,
+            startScreenY: sameWindowView ? opts.screenY : null,
+            // 同窗：按下时抓在视图里的哪一点（页面坐标）。交给桌面端时一起给过去，桌面端按
+            // 「光标减抓点」放视图，交接时视图卡在屏边的那段差值不会一直带着。
+            grabClientX: clientX,
+            grabClientY: clientY,
             pointerOffsetX: clientX - rect.left,
             pointerOffsetY: clientY - rect.top,
             startClientX: clientX,
             startClientY: clientY,
             compactSurface: compactSurface,
             moved: false,
-            minimizedYarn: !!(I.minimized && !I.isElectronChatWindow()),
+            minimizedYarn: !!(I.minimized && (typeof I.usesPageMinimizedBall === 'function'
+                ? I.usesPageMinimizedBall()
+                : !(typeof I.isElectronChatWindow === 'function' && I.isElectronChatWindow()))),
             yarnLifecycleSequence: getCurrentIdleChatLifecycleSequence(),
             yarnSessionId: `react-yarn:${Date.now()}:${(I.yarnDragSequence = (I.yarnDragSequence || 0) + 1)}`
         };
@@ -78,11 +107,69 @@
         dispatchMinimizedYarnDragPhase('start', I.dragState, shell);
     }
 
-    function updateDrag(clientX, clientY) {
+    // 光标是不是已经离开视图所在那块屏的工作区（本页挪视图时桌面端就夹在这里面，出了它视图跟不上）。
+    // 不看宿主窗的范围：游戏模式下宿主窗是跟着视图走的小窗，只有视图那么大。
+    // 视图里事件的 screenX 按宿主窗原点算、不含视图偏移，所以用视图的屏幕原点加页面坐标。
+    function isPointerOffSameWindowHost(api, clientX, clientY) {
+        if (!Number.isFinite(clientX) || !Number.isFinite(clientY)) return false;
+        var view = typeof api.getBounds === 'function' ? api.getBounds() : null;
+        var area = typeof api.getWorkArea === 'function' ? api.getWorkArea() : null;
+        if (!view || !area) return false;
+        var x = view.x + clientX;
+        var y = view.y + clientY;
+        return x < area.x || y < area.y || x >= area.x + area.width || y >= area.y + area.height;
+    }
+
+    function updateDrag(clientX, clientY, screenX, screenY) {
         if (!I.dragState) return;
         if (I.isYuiGuideDragLocked()) {
             // 教程接管期强制中断拖拽：抑制后续 toggleMinimized，避免最小化球被误展开
             I.stopDrag({ suppressClick: true });
+            return;
+        }
+
+        var sameWindowView = I.dragState.sameWindowView;
+        if (sameWindowView && Number.isFinite(screenX) && Number.isFinite(screenY)) {
+            var sdx = screenX - I.dragState.startScreenX;
+            var sdy = screenY - I.dragState.startScreenY;
+            if (Math.abs(sdx) > CLICK_THRESHOLD || Math.abs(sdy) > CLICK_THRESHOLD) {
+                I.dragState.moved = true;
+            }
+            if (!I.dragState.moved) return;
+            var api = typeof I.getSameWindowChatApi === 'function' ? I.getSameWindowChatApi() : null;
+            // 桌面端在挪视图：这里只甩线头（触屏时把触点报过去，桌面端读不到触点）。
+            if (I.dragState.hostDrag) {
+                if (I.dragState.touch && api && typeof api.moveHostDrag === 'function') {
+                    api.moveHostDrag({ clientX: clientX, clientY: clientY });
+                }
+                dispatchMinimizedYarnDragPhase('move', I.dragState, I.getShell());
+                return;
+            }
+            // 同一块屏里照常由本页按屏幕坐标挪视图。光标离开视图所在那块屏（拖过屏）时才交给桌面端：
+            // 视图要换到那块屏的宿主窗，换窗以后这一页不一定还收得到 mousemove，之后由桌面端读光标挪、
+            // 发现松手。旧桌面端没有这个接口时一直由本页挪（拖不过屏）。
+            if (api && typeof api.beginHostDrag === 'function'
+                && isPointerOffSameWindowHost(api, clientX, clientY)
+                && api.beginHostDrag({
+                    clientX: clientX,
+                    clientY: clientY,
+                    touch: I.dragState.touch,
+                    grabClientX: I.dragState.grabClientX,
+                    grabClientY: I.dragState.grabClientY
+                })) {
+                I.dragState.hostDrag = true;
+                dispatchMinimizedYarnDragPhase('move', I.dragState, I.getShell());
+                return;
+            }
+            if (api) {
+                api.setBounds({
+                    x: Math.round(sameWindowView.x + sdx),
+                    y: Math.round(sameWindowView.y + sdy),
+                    width: sameWindowView.width,
+                    height: sameWindowView.height
+                }, { shift: false, reason: 'ball-drag' });
+            }
+            dispatchMinimizedYarnDragPhase('move', I.dragState, I.getShell());
             return;
         }
 
@@ -105,6 +192,20 @@
         dispatchMinimizedYarnDragPhase('move', I.dragState, I.getShell());
     }
 
+    // 同窗：桌面端读到主键松开时收尾。只有桌面端带回了松手时光标在本页的位置，才按一次 mouseup
+    // 收尾（光标在球上就照常重开悬停气泡）；没带就只收拖动，不拿球心去冒充松手点，免得光标不在球上
+    // 也把悬停气泡强开、之后收不到 pointerleave 关不掉。
+    function finishSameWindowHostDragRelease(detail) {
+        if (!I.dragState || !I.dragState.hostDrag) return;
+        var clientX = detail ? Number(detail.clientX) : NaN;
+        var clientY = detail ? Number(detail.clientY) : NaN;
+        if (Number.isFinite(clientX) && Number.isFinite(clientY)) {
+            I.stopDrag({ type: 'mouseup', button: 0, clientX: clientX, clientY: clientY });
+            return;
+        }
+        I.stopDrag({});
+    }
+
     I.stopDrag = function stopDrag(options) {
         if (!I.dragState) return;
         var opts = options || {};
@@ -113,6 +214,11 @@
         var wasMoved = I.dragState.moved;
         var wasCompactSurface = !!I.dragState.compactSurface;
         var completedDragState = I.dragState;
+        if (completedDragState.hostDrag) {
+            // 停掉桌面端挪视图（松手是桌面端先发现的话这里什么都不做），视图位置随之同步回来。
+            var hostDragApi = typeof I.getSameWindowChatApi === 'function' ? I.getSameWindowChatApi() : null;
+            if (hostDragApi && typeof hostDragApi.endHostDrag === 'function') hostDragApi.endHostDrag();
+        }
 
         var shell = I.getShell();
         if (shell) {
@@ -171,7 +277,7 @@
             if (minimizeButton && minimizeButton.contains(event.target)) return;
             var avatarHeaderBtn = I.$('avatarPreviewHeaderButton');
             if (avatarHeaderBtn && avatarHeaderBtn.contains(event.target)) return;
-            startDrag(event.clientX, event.clientY);
+            startDrag(event.clientX, event.clientY, { screenX: event.screenX, screenY: event.screenY });
             event.preventDefault();
         });
 
@@ -185,7 +291,11 @@
             var avatarHeaderBtn = I.$('avatarPreviewHeaderButton');
             if (avatarHeaderBtn && avatarHeaderBtn.contains(event.target)) return;
             if (!event.touches || event.touches.length === 0) return;
-            startDrag(event.touches[0].clientX, event.touches[0].clientY);
+            startDrag(event.touches[0].clientX, event.touches[0].clientY, {
+                screenX: event.touches[0].screenX,
+                screenY: event.touches[0].screenY,
+                touch: true
+            });
         }, { passive: true });
 
         document.addEventListener('mousedown', function (event) {
@@ -213,14 +323,48 @@
 
         document.addEventListener('mousemove', function (event) {
             if (!I.dragState) return;
-            updateDrag(event.clientX, event.clientY);
+            updateDrag(event.clientX, event.clientY, event.screenX, event.screenY);
+        });
+
+        // 同窗：拖球途中视图被别的原因换了原点和大小（比如按下时开始收的气泡收完、视图缩回只包着球），
+        // 球在屏幕上不动、页面里的位置被挪过。拖动的起点跟着同一个平移改，球才继续跟着光标、
+        // 也不会把视图撑回按下时那么大。
+        window.addEventListener('neko:same-window-chat-view-shift', function (event) {
+            var detail = event && event.detail;
+            var view = I.dragState && I.dragState.sameWindowView;
+            if (!view || !detail || !detail.bounds) return;
+            var dx = Number(detail.dx) || 0;
+            var dy = Number(detail.dy) || 0;
+            I.dragState.sameWindowView = {
+                x: view.x - dx,
+                y: view.y - dy,
+                width: Number(detail.bounds.width) || view.width,
+                height: Number(detail.bounds.height) || view.height
+            };
+            if (Number.isFinite(I.dragState.grabClientX)) I.dragState.grabClientX += dx;
+            if (Number.isFinite(I.dragState.grabClientY)) I.dragState.grabClientY += dy;
+        });
+
+        // 同窗：桌面端挪视图途中，换到别的屏以后本页可能收不到 mousemove；视图每挪一次桌面端都会
+        // 同步几何，这里照样甩线头。松手由桌面端读主键发现，通知过来收尾（见 finishSameWindowHostDragRelease）。
+        window.addEventListener('neko:same-window-chat-geometry', function () {
+            if (!I.dragState || !I.dragState.hostDrag) return;
+            // 教程接管：和 updateDrag 一样当场中断（换屏后本页可能收不到 mousemove，不能只靠那边）。
+            if (I.isYuiGuideDragLocked()) {
+                I.stopDrag({ suppressClick: true });
+                return;
+            }
+            dispatchMinimizedYarnDragPhase('move', I.dragState, I.getShell());
+        });
+        window.addEventListener('neko:same-window-chat-host-drag-release', function (event) {
+            finishSameWindowHostDragRelease(event && event.detail);
         });
 
         document.addEventListener('touchmove', function (event) {
             if (!I.dragState || !event.touches || event.touches.length === 0) return;
             // chat.html 不走 mobile 路径，保留原 passive: true 语义，不吞原生滚动。
             if (!I.isElectronChatWindow()) event.preventDefault();
-            updateDrag(event.touches[0].clientX, event.touches[0].clientY);
+            updateDrag(event.touches[0].clientX, event.touches[0].clientY, event.touches[0].screenX, event.touches[0].screenY);
         }, { passive: false });
 
         document.addEventListener('mouseup', I.stopDrag);

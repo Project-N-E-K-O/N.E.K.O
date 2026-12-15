@@ -362,6 +362,72 @@ async def test_handle_text_data_no_contextvar_always_passes():
     mgr._enqueue_tts_text_chunk.assert_called_once()
 
 
+@pytest.mark.parametrize("pending", [False, True])
+async def test_ordinary_text_cannot_move_to_a_mirror_turn_during_publication(pending):
+    mgr = _make_mgr()
+    mgr.current_speech_id = "ordinary"
+    mgr.tts_ready = not pending
+
+    async def publish(*args, **kwargs):
+        mgr.current_speech_id = "mirror"
+        return True
+
+    mgr.send_lanlan_response.side_effect = publish
+    await mgr.handle_text_data("ordinary text")
+    mgr._enqueue_tts_text_chunk.assert_not_called()
+    assert mgr.tts_pending_chunks == []
+    assert mgr.send_lanlan_response.call_args.kwargs["turn_id"] == "ordinary"
+
+
+async def test_ordinary_first_chunk_waiting_on_cache_lock_leaves_new_audio_alone():
+    mgr = _make_mgr()
+    mgr.current_speech_id = "ordinary"
+    async with mgr.tts_cache_lock:
+        task = asyncio.create_task(mgr.handle_text_data("old", is_first_chunk=True))
+        await asyncio.sleep(0)
+        mgr.current_speech_id = "mirror"
+        mgr.tts_pending_chunks = [("mirror", "new")]
+        mgr.tts_response_queue.put(b"new")
+    await task
+    assert mgr.tts_pending_chunks == [("mirror", "new")]
+    assert mgr.tts_response_queue.get_nowait() == b"new"
+    mgr.send_lanlan_response.assert_not_called()
+    mgr._enqueue_tts_text_chunk.assert_not_called()
+
+
+async def test_ordinary_text_publishes_as_chat_in_the_warm_session_cache():
+    from tests.unit.test_core_game_route_memory_contract import _make_manager
+
+    mgr = _make_manager()
+    mgr.send_lanlan_response = LLMSessionManager.send_lanlan_response.__get__(mgr)
+    mgr.is_preparing_new_session = True
+    mgr.message_cache_for_new_session = []
+    await mgr.handle_text_data("ordinary text")
+    assert mgr.message_cache_for_new_session == [{"role": mgr.lanlan_name, "text": "ordinary text"}]
+
+
+async def test_ordinary_offline_reply_follows_only_its_own_speech_id():
+    from main_logic.core._shared import _reply_observation_owner
+
+    mgr = _make_mgr()
+    mgr.current_speech_id = "ordinary"
+    owner = mgr._begin_reply_turn(speech_id="ordinary")
+    token = _reply_observation_owner.set(owner)
+    try:
+        mgr.current_speech_id = "mirror"
+        await mgr.handle_text_data("late text")
+        mgr._enqueue_tts_text_chunk.assert_not_called()
+        mgr.send_lanlan_response.assert_not_called()
+
+        # A hot swap explicitly carries the open reply to its replacement.
+        owner.speech_id = mgr.current_speech_id = "carried"
+        await mgr.handle_text_data("continued")
+        mgr._enqueue_tts_text_chunk.assert_called_once_with("carried", "continued")
+        assert mgr.send_lanlan_response.call_args.kwargs["turn_id"] == "carried"
+    finally:
+        _reply_observation_owner.reset(token)
+
+
 async def test_handle_text_data_contextvar_match_passes():
     mgr = _make_mgr()
     mgr.current_speech_id = "s_proactive"
@@ -398,12 +464,13 @@ async def test_handle_text_data_records_only_actual_publish_boundary():
     mgr._enqueue_tts_text_chunk.assert_called_once_with("s_proactive", "visible")
 
 
-async def test_handle_text_data_internal_publish_rejection_skips_tts():
+@pytest.mark.parametrize("expected", [None, "s_proactive"])
+async def test_handle_text_data_internal_publish_rejection_skips_tts(expected):
     mgr = _make_mgr()
     mgr.current_speech_id = "s_proactive"
     mgr.send_lanlan_response = AsyncMock(return_value=None)
     published_chunks: list[str] = []
-    sid_token = _proactive_expected_sid.set("s_proactive")
+    sid_token = _proactive_expected_sid.set(expected)
     published_token = _proactive_published_text_chunks.set(published_chunks)
     try:
         await LLMSessionManager.handle_text_data(mgr, "stale", is_first_chunk=False)

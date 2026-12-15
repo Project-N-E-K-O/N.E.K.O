@@ -22,6 +22,7 @@ from plugin.server.application.plugins.installation_transactions.transaction imp
     uninstall_plugin,
 )
 from plugin.server.domain.errors import ServerDomainError
+from plugin.server.infrastructure.runtime_overrides import runtime_override_key
 from plugin.server.infrastructure.host_state_store import (
     HostStateStore,
     make_default_permissions_entry,
@@ -239,6 +240,146 @@ class _UninstallHarness:
             runtime_data_root=self.runtime_data_root,
             check_root_separation=False,
         )
+
+
+@pytest.mark.asyncio
+async def test_uninstall_leaves_toggles_shared_with_an_active_generation(tmp_path):
+    harness = _UninstallHarness(tmp_path)
+    old = harness.plugin_dir
+    newer = harness.make_plugin("demo")
+    scoped = runtime_override_key("demo", newer / "plugin.toml", conflicting=True)
+
+    def seed(draft):
+        entry = draft["plugins"][scoped] = make_default_plugin_entry()
+        entry["runtime"].update(enabled=False, auto_start=False)
+        draft["plugins"]["demo"]["runtime"]["preference_source"] = scoped
+
+    harness.store.mutate(seed)
+    await harness.build_tx().uninstall("demo", plugin_dir=old)
+    assert not old.exists() and newer.exists()
+    assert harness.store.get_runtime_record(scoped)["enabled"] is False
+    assert harness.store.get_runtime_record(scoped)["auto_start"] is False
+    assert harness.store.get_runtime_record("demo")["preference_source"] == scoped
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("owner", ["removed", "sibling", "legacy"])
+async def test_uninstall_with_tracked_sibling_clears_only_owned_bare_toggles(tmp_path, owner):
+    harness = _UninstallHarness(tmp_path)
+    sibling = harness.exec_root / "demo-copy"
+    sibling.mkdir()
+    (sibling / "plugin.toml").write_text('[plugin]\nid = "demo"\n', encoding="utf-8")
+    source_dir = harness.plugin_dir if owner == "removed" else sibling
+    source = runtime_override_key("demo", source_dir / "plugin.toml", conflicting=True)
+
+    def seed(draft):
+        original = draft["installs"][make_install_key("user", harness.rel_code_paths["demo"])]
+        draft["installs"][make_install_key("user", sibling.name)] = {
+            **original, "rel_code_path": sibling.name,
+        }
+        runtime = draft["plugins"]["demo"]["runtime"]
+        runtime["autostart_gate"] = "pending"
+        if owner != "legacy":
+            runtime["preference_source"] = source
+
+    harness.store.mutate(seed)
+    before = harness.store.get_plugin_entry("demo")
+    await harness.build_tx().uninstall("demo", plugin_dir=harness.plugin_dir)
+    assert sibling.is_dir() and not harness.plugin_dir.exists()
+    if owner == "removed":
+        before["runtime"] = {"enabled": None, "auto_start": None, "autostart_gate": "pending"}
+    assert harness.store.get_plugin_entry("demo") == before
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("other_owner", [False, True])
+async def test_uninstall_clears_only_the_removed_generations_preferences(tmp_path, other_owner):
+    harness = _UninstallHarness(tmp_path)
+    scoped = runtime_override_key("demo", harness.plugin_dir / "plugin.toml", conflicting=True)
+    sibling = runtime_override_key("demo", tmp_path / "another" / "plugin.toml", conflicting=True)
+
+    def seed(draft):
+        entry = draft["plugins"][scoped] = make_default_plugin_entry()
+        entry["runtime"].update(enabled=False, auto_start=False)
+        if other_owner:
+            draft["plugins"]["demo"]["runtime"]["preference_source"] = sibling
+
+    harness.store.mutate(seed)
+    result = await harness.build_tx().uninstall("demo")
+    assert result.preference_action == "cleared"
+    assert harness.store.get_plugin_entry(scoped) is None
+    if other_owner:
+        retained = harness.store.get_runtime_record("demo")
+        assert retained["enabled"] is True and retained["auto_start"] is True
+        assert retained["preference_source"] == sibling
+    else:
+        assert harness.store.get_plugin_entry("demo") is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("gate", ["pending", "approved", "none"])
+async def test_uninstall_preserves_pending_autostart_for_other_source(tmp_path, monkeypatch, gate):
+    from plugin.server.infrastructure import autostart_approvals
+
+    harness = _UninstallHarness(tmp_path)
+    monkeypatch.setattr(autostart_approvals, "get_host_state_store", lambda: harness.store)
+    sibling = runtime_override_key("demo", tmp_path / "another" / "demo" / "plugin.toml", conflicting=True)
+
+    def seed(draft):
+        draft["plugins"]["demo"]["runtime"].update(preference_source=sibling, autostart_gate=gate)
+
+    harness.store.mutate(seed)
+    await harness.build_tx().uninstall("demo")
+    assert autostart_approvals.is_autostart_approved("demo") is (gate != "pending")
+    runtime = harness.store.get_runtime_record("demo")
+    assert runtime["autostart_gate"] == ("pending" if gate == "pending" else "none")
+    assert runtime["preference_source"] == sibling and runtime["auto_start"] is True
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("after_cli", ["pending", "separated", "approved"])
+async def test_uninstall_keeps_shared_pending_gate_for_cli_subdirectory(tmp_path, monkeypatch, after_cli):
+    from plugin.server.application.plugin_cli.service import _mark_new_install_awaiting_autostart
+    from plugin.server.infrastructure import autostart_approvals, runtime_overrides
+
+    harness = _UninstallHarness(tmp_path)
+    store = harness.store
+    monkeypatch.setattr(autostart_approvals, "get_host_state_store", lambda: store)
+    monkeypatch.setattr(runtime_overrides, "get_host_state_store", lambda: store)
+    managed = runtime_override_key("demo", harness.plugin_dir / "plugin.toml", conflicting=True)
+    target = harness.exec_root / "custom" / "demo"
+    target.mkdir(parents=True)
+    manifest = target / "plugin.toml"
+    manifest.write_text('[plugin]\nid = "demo"\n', encoding="utf-8")
+    sibling = runtime_override_key("demo", manifest, conflicting=True)
+
+    def seed(draft):
+        draft["plugins"]["demo"]["runtime"].update(preference_source=managed, autostart_gate="approved")
+
+    store.mutate(seed)
+    assert _mark_new_install_awaiting_autostart({
+        "installed_plugins": [{"target_plugin_id": "demo", "target_dir": str(target)}],
+    }) == []
+    assert store.get_runtime_record("demo")["preference_source"] == managed
+    assert not autostart_approvals.is_autostart_approved("demo")
+    assert store.get_runtime_record(sibling)["auto_start"] is False
+    before = store.get_plugin_entry(sibling)
+    if after_cli == "separated":
+        runtime_overrides.separate_conflicting_preferences("demo", {managed, sibling}, registered_source=None)
+    elif after_cli == "approved":
+        assert autostart_approvals.clear_autostart_pending("demo")
+
+    await harness.build_tx().uninstall("demo")
+
+    assert not store.iter_installs() and manifest.exists()
+    assert store.get_plugin_entry(sibling) == before
+    assert store.get_plugin_entry(managed) is None
+    if after_cli == "approved":
+        assert store.get_plugin_entry("demo") is None
+    else:
+        expected = make_default_plugin_entry()
+        expected["runtime"]["autostart_gate"] = "pending"
+        assert store.get_plugin_entry("demo") == expected
 
 
 @pytest.mark.asyncio

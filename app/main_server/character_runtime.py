@@ -56,6 +56,7 @@ from ._shared import runtime
 _IS_MAIN_PROCESS = runtime.is_main_process
 _config_manager = runtime.config_manager
 logger = runtime.logger
+_status_cb_tasks: set[asyncio.Task[Any]] = set()
 
 _PLUGIN_IMAGE_MAX_BYTES = 8 * 1024 * 1024
 # Two, not four: each in-flight transfer is bounded only by the per-image
@@ -1137,6 +1138,19 @@ class _SyncMessageQueue(asyncio.Queue):
     semantically equivalent.
     """
 
+    # A renewal must flush again if a turn ended behind its memory marker,
+    # even if the connector already took that turn off this queue.
+    turn_end_version = 0
+
+    def put_nowait(self, item) -> None:
+        super().put_nowait(item)
+        if (
+            isinstance(item, dict)
+            and item.get("type") == "system"
+            and item.get("data") in ("turn end", "turn end agent_callback")
+        ):
+            self.turn_end_version += 1
+
     def put(self, item):  # type: ignore[override]
         # Intentionally override synchronously: the original asyncio.Queue.put is a coroutine.
         self.put_nowait(item)
@@ -1178,6 +1192,63 @@ class RoleState:
 
 # Primary character-name -> RoleState storage; access all per-k synchronization resources through it.
 role_state: dict[str, RoleState] = {}
+
+
+def _broadcast_summary_alert_status(msg) -> "bool | asyncio.Task[bool]":
+    """Broadcast a split-process model-level summary alert to all connected role WebSockets."""
+    targets = []
+    seen_ws: set[int] = set()
+    for rs in list(role_state.values()):
+        mgr = rs.session_manager
+        if not mgr:
+            continue
+        ws = getattr(mgr, "websocket", None)
+        if (
+            ws
+            and id(ws) not in seen_ws
+            and hasattr(ws, "client_state")
+            and ws.client_state == ws.client_state.CONNECTED
+        ):
+            seen_ws.add(id(ws))
+            targets.append(ws)
+    if not targets:
+        return False
+
+    import json as _json
+
+    data = _json.dumps({"type": "status", "message": msg})
+
+    async def _deliver_all() -> bool:
+        delivered_any = False
+        for ws in targets:
+            try:
+                await ws.send_text(data)
+                delivered_any = True
+            except Exception as exc:
+                logger.debug(
+                    "summary alert 广播 ws.send_text 失败（已忽略）: %s", exc
+                )
+        return delivered_any
+
+    def _cleanup_broadcast_task(_t):
+        _status_cb_tasks.discard(_t)
+        if _t.cancelled():
+            return
+        exc = _t.exception()
+        if exc is not None:
+            logger.debug("summary alert 广播任务异常（已忽略）: %s", exc)
+
+    try:
+        _t = asyncio.create_task(_deliver_all())
+        _status_cb_tasks.add(_t)
+        _t.add_done_callback(_cleanup_broadcast_task)
+        return _t
+    except RuntimeError:
+        loop = runtime.server_loop
+        if loop is not None and not loop.is_closed():
+            asyncio.run_coroutine_threadsafe(_deliver_all(), loop)
+            return True
+        return False
 
 
 def _iter_sync_connector_tasks():
@@ -2587,6 +2658,16 @@ def _ensure_character_slots(k: str) -> bool:
     return False
 
 
+def _shutdown_character_session_manager(k: str, manager) -> None:
+    """Retire background tasks on both manager replacement and slot removal."""
+    if manager is None:
+        return
+    try:
+        manager.shutdown()
+    except Exception as e:
+        logger.warning(f"shutdown 旧 session_manager 失败 ({k}): {e}")
+
+
 async def _init_character_resources(
     k: str,
     is_new_character: bool,
@@ -2657,18 +2738,11 @@ async def _init_character_resources(
             # Recreating session_manager would disrupt the running session.
             try:
                 old_mgr = rs.session_manager
-                # A live call and its replacement connection share the base version captured at startup.
-                if getattr(old_mgr, "_session_prompt_version", None) == get_reserved(lanlan_basic_config[k], "default_prompt_version"):
-                    old_mgr.lanlan_prompt = (
-                        lanlan_prompt[k]
-                        .replace("{LANLAN_NAME}", k)
-                        .replace("{MASTER_NAME}", master_name)
-                    )
                 # Read module-global lanlan_basic_config directly to avoid repeated load + deepcopy.
                 # read_legacy_voice_id accepts both flat strings and structured voice objects (lazy migration).
                 from utils.voice_config import read_legacy_voice_id
 
-                old_mgr.voice_id = read_legacy_voice_id(
+                card_voice_id = read_legacy_voice_id(
                     get_reserved(
                         lanlan_basic_config[k],
                         "voice_id",
@@ -2676,6 +2750,17 @@ async def _init_character_resources(
                         legacy_keys=("voice_id",),
                     )
                 )
+                # As at session start: a default free voice must not come back over the voice
+                # picked in the settings.
+                voice_id = await old_mgr.asettings_voice_over_default(card_voice_id) or card_voice_id
+                # A live call and its replacement connection share the base version captured at startup.
+                if getattr(old_mgr, "_session_prompt_version", None) == get_reserved(lanlan_basic_config[k], "default_prompt_version"):
+                    old_mgr.lanlan_prompt = (
+                        lanlan_prompt[k]
+                        .replace("{LANLAN_NAME}", k)
+                        .replace("{MASTER_NAME}", master_name)
+                    )
+                old_mgr.voice_id = voice_id
                 logger.info(f"{k} 有活跃session，只更新配置，不重新创建session_manager")
             except Exception as e:
                 logger.error(f"更新 {k} 的活跃session配置失败: {e}", exc_info=True)
@@ -2717,10 +2802,7 @@ async def _init_character_resources(
                     False,
                 )
                 await unregister_voice_identity_manager(rs.session_manager)
-                try:
-                    rs.session_manager.shutdown()
-                except Exception as e:
-                    logger.warning(f"shutdown 旧 session_manager 失败 ({k}): {e}")
+                _shutdown_character_session_manager(k, rs.session_manager)
             new_mgr = core.LLMSessionManager(
                 rs.sync_message_queue,
                 k,
@@ -2776,10 +2858,10 @@ async def _init_character_resources(
             _char_name = k
 
             def _make_status_cb(char_name):
-                def _cb(msg):
+                def _cb(msg) -> "bool | asyncio.Task[bool]":
                     mgr = _get_session_manager(char_name)
                     if not mgr:
-                        return
+                        return False
                     ws = mgr.websocket
                     if (
                         ws
@@ -2790,27 +2872,33 @@ async def _init_character_resources(
 
                         data = _json.dumps({"type": "status", "message": msg})
 
-                        # cross_server now uses our main loop, and callbacks
-                        # are invoked synchronously from that loop: create_task is sufficient;
-                        # run_coroutine_threadsafe is no longer needed.
-                        # done_callback consumes task exceptions so websocket disconnects do not cause
-                        # asyncio's "Task exception was never retrieved" noise;
-                        # status is a best-effort fallback; dropping one does not affect the main logic.
-                        # For cancelled tasks, task.exception() itself raises CancelledError;
-                        # return early with task.cancelled() first, or the callback itself produces
-                        # another "exception was never retrieved" warning.
-                        def _swallow_status_send_exc(_t):
+                        # cross_server runs on our main loop. Returning the tracked Task[bool]
+                        # lets awaiting callers (summary alert forwarding) observe true delivery
+                        # before advancing dedup watermarks, while non-awaiting legacy callers
+                        # remain fire-and-forget without leaking tasks or unretrieved exceptions.
+                        async def _deliver_status() -> bool:
+                            try:
+                                await ws.send_text(data)
+                                return True
+                            except Exception as exc:
+                                logger.debug(
+                                    "status 回调 ws.send_text 失败（已忽略）: %s", exc
+                                )
+                                return False
+
+                        def _cleanup_status_task(_t):
+                            _status_cb_tasks.discard(_t)
                             if _t.cancelled():
                                 return
                             exc = _t.exception()
                             if exc is not None:
-                                logger.debug(
-                                    "status 回调 ws.send_text 失败（已忽略）: %s", exc
-                                )
+                                logger.debug("status 回调任务异常（已忽略）: %s", exc)
 
                         try:
-                            _t = asyncio.create_task(ws.send_text(data))
-                            _t.add_done_callback(_swallow_status_send_exc)
+                            _t = asyncio.create_task(_deliver_status())
+                            _status_cb_tasks.add(_t)
+                            _t.add_done_callback(_cleanup_status_task)
+                            return _t
                         except RuntimeError:
                             # Edge case: no running loop (theoretically impossible
                             # on the cross_server path, but handled defensively). Fall back to the old
@@ -2818,8 +2906,10 @@ async def _init_character_resources(
                             loop = runtime.server_loop
                             if loop is not None and not loop.is_closed():
                                 asyncio.run_coroutine_threadsafe(
-                                    ws.send_text(data), loop
+                                    _deliver_status(), loop
                                 )
+                                return True
+                    return False
 
                 return _cb
 
@@ -2831,6 +2921,7 @@ async def _init_character_resources(
                     k,
                     config={"bullet": False},
                     status_callback=_status_cb,
+                    summary_alert_callback=_broadcast_summary_alert_status,
                     user_language_provider=(
                         lambda _name=k: _get_explicit_session_user_language(_name)
                     ),
@@ -2934,8 +3025,11 @@ async def _unregister_and_cleanup_character_slot(k: str) -> None:
         if role_state.get(k) is not rs:
             return
         await _stop_character_thread(k)
+        manager = rs.session_manager
         await _unregister_character_voice_identity_manager_locked(rs)
-        _cleanup_character_dicts(k)
+        _shutdown_character_session_manager(k, manager)
+        if role_state.get(k) is rs:
+            _cleanup_character_dicts(k)
 
 
 async def initialize_character_data():

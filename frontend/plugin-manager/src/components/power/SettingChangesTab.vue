@@ -94,6 +94,18 @@
           </p>
         </div>
         <div class="change__end">
+          <el-button
+            v-if="item.recovery_backup_cleanup_pending"
+            size="small"
+            type="danger"
+            :title="w('changes.cleanupHint')"
+            :loading="busy === 'cleanup:' + item.change_id"
+            :disabled="busy !== ''"
+            :data-setting-cleanup="item.change_id"
+            @click="retryCleanup(item)"
+          >
+            {{ w('changes.retryCleanup') }}
+          </el-button>
           <StateDot
             v-if="item.status !== 'applied'"
             kind="off"
@@ -244,7 +256,7 @@ import { computed, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import {
   extractSettingDrift, isSelfSettingsTaskId, listConsoleQuestions, listSettingChanges, rollbackSettingChange,
-  selfSettingsErrorCode,
+  retryBackupCleanup, selfSettingsErrorCode,
 } from '@/api/selfSettings'
 import type { ConsoleQuestionRow, SettingChange } from '@/api/selfSettings'
 import SettingCard from '@/components/console/SettingCard.vue'
@@ -412,6 +424,34 @@ async function load() {
   }
 }
 
+async function retryCleanup(item: SettingChange) {
+  if (busy.value || !item.recovery_backup_cleanup_pending) return
+  busy.value = 'cleanup:' + item.change_id
+  rollbackError.value = ''
+  note.value = ''
+  try {
+    const result = await retryBackupCleanup(item.change_id)
+    if (!result.success) {
+      rollbackError.value = w('changes.cleanupFailed')
+      return
+    }
+    note.value = w('changes.cleanupDone')
+  } catch (failure) {
+    const code = selfSettingsErrorCode(failure)
+    if (code !== 'backup_cleanup_unavailable') {
+      rollbackError.value = code === 'backup_cleanup_failed' ? w('changes.cleanupFailed') : describeError(failure)
+      return
+    }
+    rollbackError.value = w('changes.cleanupExpired')
+  } finally {
+    busy.value = ''
+  }
+  // Retire this action even if refreshing the ledger fails.
+  const current = changes.value.find(row => row.change_id === item.change_id)
+  if (current) current.recovery_backup_cleanup_pending = false
+  await load()
+}
+
 function onClickRestore(item: SettingChange) {
   rollbackError.value = ''
   note.value = ''
@@ -445,13 +485,14 @@ async function executeRollback(item: SettingChange, force: boolean) {
   rollbackError.value = ''
   note.value = ''
   try {
-    await rollbackSettingChange(item.change_id, { force })
+    const result = await rollbackSettingChange(item.change_id, { force })
     confirmOpen.value = false
     confirmTarget.value = null
     closeDriftDialog()
     note.value = t('power.settings.history.restored', {
       setting: settingKeyLabel(item.setting_key, t, te),
     })
+    if (result.recovery_backup_cleanup_failed) note.value += ' ' + w('changes.cleanupIncomplete')
     await load()
   } catch (failure) {
     const drift = !force ? extractSettingDrift(failure) : null
@@ -512,7 +553,7 @@ onBeforeUnmount(() => {
 .change__meta { display: flex; flex-wrap: wrap; margin: 4px 0 0; color: var(--nk-ink-2); font: var(--nk-type-note); letter-spacing: var(--nk-type-note-track); }
 .change__meta > span:not(:last-child)::after { content: "·"; margin: 0 8px; color: var(--nk-ink-3); }
 .warn { color: var(--nk-warn); }
-.change__end { flex: none; display: flex; align-items: center; gap: var(--nk-s-4); margin-inline-start: auto; }
+.change__end { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: var(--nk-s-4); margin-inline-start: auto; }
 .older { margin: var(--nk-s-2) 0 0; padding: 4px 0; border: 0; background: none; cursor: pointer; color: var(--nk-primary-ink); font: var(--nk-type-hint); letter-spacing: var(--nk-type-hint-track); border-radius: var(--nk-r-mark); }
 .older:hover { text-decoration: underline; text-underline-offset: 3px; }
 .older:focus-visible { outline: 2px solid var(--nk-primary-ink); outline-offset: 2px; }

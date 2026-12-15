@@ -5,6 +5,9 @@ from types import SimpleNamespace
 
 from utils.dashscope_region import (
     configure_dashscope_sdk_urls,
+    dashscope_http_url_from_base,
+    dashscope_region_from_base,
+    dashscope_ws_url_from_base,
     prefer_dashscope_websocket_ipv4,
 )
 
@@ -47,3 +50,79 @@ def test_dashscope_websocket_ipv4_preference_only_filters_dashscope_hosts(monkey
             assert websocket_http.socket.getaddrinfo("example.com", 443) == [ipv6_result, ipv4_result]
     finally:
         websocket_http.socket = original_socket_module
+
+
+def test_dashscope_url_normalization_accepts_default_ports_and_rejects_nonstandard_or_spoofed():
+    """Explicit standard ports (:443/:80) normalize cleanly; nonstandard ports and userinfo are rejected."""
+    assert (
+        dashscope_http_url_from_base("https://dashscope.aliyuncs.com:443/compatible-mode/v1")
+        == "https://dashscope.aliyuncs.com/api/v1"
+    )
+    assert (
+        dashscope_ws_url_from_base("https://dashscope.aliyuncs.com:443/compatible-mode/v1", "inference")
+        == "wss://dashscope.aliyuncs.com/api-ws/v1/inference"
+    )
+    assert (
+        dashscope_http_url_from_base("wss://dashscope-intl.aliyuncs.com:443/api-ws/v1/inference")
+        == "https://dashscope-intl.aliyuncs.com/api/v1"
+    )
+    assert (
+        dashscope_http_url_from_base("http://dashscope.aliyuncs.com:80/api/v1")
+        == "http://dashscope.aliyuncs.com/api/v1"
+    )
+    for rejected in (
+        "https://dashscope.aliyuncs.com:8443/compatible-mode/v1",
+        "https://dashscope.aliyuncs.com:80/compatible-mode/v1",
+        "http://dashscope.aliyuncs.com:443/api/v1",
+        "ftp://dashscope.aliyuncs.com/api/v1",
+        "https://user:pass@dashscope.aliyuncs.com:443/api/v1",
+        "https://dashscope.aliyuncs.com.evil.example:443/api/v1",
+    ):
+        assert dashscope_http_url_from_base(rejected) == "", rejected
+        assert dashscope_ws_url_from_base(rejected, "inference") == "", rejected
+
+
+def test_dashscope_region_from_base_classifies_domestic_intl_and_enforces_https():
+    """dashscope_region_from_base distinguishes domestic/intl hosts and optionally requires HTTPS/WSS."""
+    assert dashscope_region_from_base("https://dashscope.aliyuncs.com:443/compatible-mode/v1", require_https=True) == "domestic"
+    assert dashscope_region_from_base("wss://dashscope.aliyuncs.com:443/api-ws/v1/inference", require_https=True) == "domestic"
+    assert dashscope_region_from_base("https://dashscope-intl.aliyuncs.com:443/compatible-mode/v1", require_https=True) == "intl"
+    assert dashscope_region_from_base("wss://dashscope-us.aliyuncs.com:443/api-ws/v1/inference", require_https=True) == "intl"
+    assert dashscope_region_from_base("http://dashscope.aliyuncs.com/api/v1", require_https=False) == "domestic"
+    assert dashscope_region_from_base("ws://dashscope.aliyuncs.com/api-ws/v1/inference", require_https=False) == "domestic"
+    assert dashscope_region_from_base("http://dashscope-intl.aliyuncs.com/api/v1", require_https=False) == "intl"
+    assert dashscope_region_from_base("ws://dashscope-us.aliyuncs.com/api-ws/v1/inference", require_https=False) == "intl"
+    assert dashscope_region_from_base("http://dashscope.aliyuncs.com/api/v1", require_https=True) == ""
+    assert dashscope_region_from_base("ws://dashscope.aliyuncs.com/api-ws/v1/inference", require_https=True) == ""
+    assert dashscope_region_from_base("http://dashscope-intl.aliyuncs.com/api/v1", require_https=True) == ""
+    assert dashscope_region_from_base("ws://dashscope-intl.aliyuncs.com/api-ws/v1/inference", require_https=True) == ""
+    assert dashscope_region_from_base("https://dashscope-intl.aliyuncs.com:8443/v1", require_https=True) == ""
+    assert dashscope_region_from_base("https://api.deepseek.com/v1", require_https=True) == ""
+
+
+def test_dashscope_http_url_from_base_enforces_https_when_requested():
+    """dashscope_http_url_from_base maps verified DashScope HTTP/WS endpoints to canonical /api/v1 and rejects plaintext when require_https=True."""
+    assert (
+        dashscope_http_url_from_base("https://dashscope-us.aliyuncs.com/compatible-mode/v1", require_https=True)
+        == "https://dashscope-us.aliyuncs.com/api/v1"
+    )
+    assert (
+        dashscope_http_url_from_base("wss://dashscope-us.aliyuncs.com:443/api-ws/v1/inference", require_https=True)
+        == "https://dashscope-us.aliyuncs.com/api/v1"
+    )
+    assert (
+        dashscope_http_url_from_base("https://dashscope-intl.aliyuncs.com/compatible-mode/v1", require_https=True)
+        == "https://dashscope-intl.aliyuncs.com/api/v1"
+    )
+    assert (
+        dashscope_http_url_from_base("http://dashscope-us.aliyuncs.com/api/v1", require_https=True)
+        == ""
+    )
+    assert (
+        dashscope_http_url_from_base("ws://dashscope-us.aliyuncs.com/api-ws/v1/inference", require_https=True)
+        == ""
+    )
+    assert (
+        dashscope_http_url_from_base("https://dashscope-us.aliyuncs.com.evil.example/api/v1", require_https=True)
+        == ""
+    )

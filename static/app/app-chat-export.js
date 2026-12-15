@@ -562,6 +562,12 @@
                     + (alt ? ': ' + alt : '') + ']');
                 return;
             }
+            if (block.type === 'sticker') {
+                var stickerLabel = block.label ? String(block.label).trim() : '';
+                parts.push('[' + translateLabel('chat.exportStickerLabel', 'Sticker')
+                    + (stickerLabel ? ': ' + stickerLabel : '') + ']');
+                return;
+            }
             if (block.type === 'link') {
                 if (isMusicExportBlock(message, block)) {
                     if (block.title) parts.push(String(block.title));
@@ -615,6 +621,19 @@
                 lines.push('![' + alt + '](' + url + ')');
                 return;
             }
+            if (block.type === 'sticker') {
+                var stickerTitle = block.label ? String(block.label).trim() : '';
+                var stickerPrefix = translateLabel('chat.exportStickerLabel', 'Sticker');
+                var stickerAlt = escapeMarkdown(stickerTitle ? (stickerPrefix + ': ' + stickerTitle) : stickerPrefix);
+                var stickerUrl = String(block.url || '');
+                if (stickerUrl.indexOf('/') === 0 && stickerUrl.indexOf('//') !== 0
+                        && window.location && typeof window.location.origin === 'string'
+                        && /^https?:\/\//i.test(window.location.origin)) {
+                    stickerUrl = window.location.origin + stickerUrl;
+                }
+                lines.push('![' + stickerAlt + '](' + escapeMarkdownDestination(stickerUrl) + ')');
+                return;
+            }
             if (block.type === 'link') {
                 if (isMusicExportBlock(message, block)) {
                     var musicTitle = block.title ? String(block.title) : '';
@@ -661,6 +680,13 @@
                     type: 'image',
                     source: String(block.url),
                     alt: block.alt ? String(block.alt) : ''
+                });
+            } else if (block && block.type === 'sticker' && block.url) {
+                result.push({
+                    type: 'image',
+                    source: String(block.url),
+                    alt: block.label ? String(block.label).trim() : '',
+                    isSticker: true
                 });
             }
         });
@@ -1158,7 +1184,19 @@
             var loaded = [];
             for (var k = 0; k < images.length; k += 1) {
                 if (images[k]) {
-                    loaded.push({ type: 'image', image: images[k], alt: imageDescriptors[k].alt });
+                    loaded.push({
+                        type: 'image',
+                        image: images[k],
+                        alt: imageDescriptors[k].alt,
+                        isSticker: !!imageDescriptors[k].isSticker
+                    });
+                } else if (imageDescriptors[k].isSticker) {
+                    var stickerFallback = imageDescriptors[k].alt ? String(imageDescriptors[k].alt) : '';
+                    loaded.push({
+                        type: 'note',
+                        text: '[' + translateLabel('chat.exportStickerLabel', 'Sticker')
+                            + (stickerFallback ? ': ' + stickerFallback : '') + ']'
+                    });
                 } else {
                     loaded.push({
                         type: 'note',
@@ -1167,6 +1205,12 @@
                     });
                 }
             }
+            var stickerOnlyEntry = Array.isArray(entry.blocks) && entry.blocks.length > 0
+                && entry.blocks.every(function (b) { return b && b.type === 'sticker'; });
+            // 每张贴纸在 loaded 中均已由图片或失败 note 表示时清空原文本，避免成功/失败双份标签
+            var allStickersRepresented = stickerOnlyEntry
+                && entry.blocks.every(function (b) { return !!(b && b.url); })
+                && loaded.length >= entry.blocks.length;
             var avatarImage = avatarPromise ? await avatarPromise : null;
             resolved.push({
                 id: entry.id,
@@ -1176,7 +1220,7 @@
                 rawRole: entry.rawRole,
                 avatarLabel: entry.avatarLabel,
                 avatarImage: avatarImage,
-                textContent: entry.textContent,
+                textContent: allStickersRepresented ? '' : entry.textContent,
                 reaction: entry.reaction,
                 media: loaded
             });
@@ -1272,7 +1316,7 @@
             w = w * ratio2;
             h = h * ratio2;
         }
-        return { width: Math.round(w), height: Math.round(h) };
+        return { width: Math.max(1, Math.round(w)), height: Math.max(1, Math.round(h)) };
     }
 
     function drawAvatarCircle(ctx, x, y, size, options) {
@@ -1432,7 +1476,9 @@
         if (includeImages && entry.media && entry.media.length > 0) {
             entry.media.forEach(function (item) {
                 if (item.type === 'image') {
-                    var size = fitImageToWidth(item.image, maxWidth, maxImageHeight || 240);
+                    var size = item.isSticker
+                        ? fitImageToWidth(item.image, Math.min(maxWidth, 96), 96)
+                        : fitImageToWidth(item.image, maxWidth, maxImageHeight || 240);
                     segments.push({ kind: 'image', width: size.width, height: size.height, image: item.image });
                     height += size.height + 8;
                     widthUsed = Math.max(widthUsed, size.width);
@@ -2462,7 +2508,9 @@
                     if (m.type === 'note' && m.text) {
                         noteLines = noteLines.concat(wrapTextLines(measureCtx, m.text, textMaxWidth));
                     } else if (m.type === 'image') {
-                        var size = fitImageToWidth(m.image, textMaxWidth, 300);
+                        var size = m.isSticker
+                            ? fitImageToWidth(m.image, Math.min(textMaxWidth, 96), 96)
+                            : fitImageToWidth(m.image, textMaxWidth, 300);
                         images.push({ image: m.image, width: size.width, height: size.height });
                     }
                 });
@@ -3568,7 +3616,7 @@
         doc.write('<!DOCTYPE html><html lang="' + escapeHtml(document.documentElement.lang || 'en') + '"' + getPreviewThemeAttributesHtml() + '><head><meta charset="utf-8">'
             + '<meta name="viewport" content="width=device-width, initial-scale=1.0">'
             + '<title>' + escapeHtml(previewTitle) + '</title>'
-            + '<link rel="stylesheet" href="/static/css/api_key_settings.css">'
+            + '<link rel="stylesheet" href="/static/css/chat_export_preview.css">'
             + '<link rel="stylesheet" href="/static/css/index.css">'
             + buildWindowControlAssetsHtml()
             + '<link rel="stylesheet" href="/static/css/dark-mode.css">'

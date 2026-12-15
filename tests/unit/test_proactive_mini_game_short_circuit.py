@@ -422,3 +422,166 @@ def test_work_break_never_invites_an_unidentified_theater_story():
     assert _render_work_break_game_invite_prompt(
         pending=SimpleNamespace(app='VS Code', minutes=45), game_type='theater',
         master_name='主人', lang='zh') is None
+
+
+@pytest.mark.asyncio
+async def test_service_ordinary_proactive_ignores_legacy_minigame_flag_and_passes_cleanly(
+    monkeypatch,
+    tmp_path: Path,
+) -> None:
+    """Ordinary proactive chat ignores legacy mini_game_invite_enabled=True and returns pass when no modes remain."""
+    state = SimpleNamespace(
+        try_start_proactive=AsyncMock(return_value=True),
+        fire=AsyncMock(),
+    )
+    snapshot = SimpleNamespace(
+        state="casual_browsing",
+        propensity="open",
+        propensity_reasons=[],
+        skip_probability=0.0,
+        tone="casual",
+        seconds_since_user_msg=None,
+        unfinished_thread=None,
+        anti_slack_pending=None,
+        work_break_pending=None,
+    )
+    mgr = SimpleNamespace(
+        state=state,
+        is_active=False,
+        session=None,
+        websocket=SimpleNamespace(send_json=AsyncMock(), client_state=None),
+        _activity_tracker=SimpleNamespace(
+            get_snapshot=AsyncMock(return_value=snapshot),
+        ),
+        is_goodbye_silent=lambda: False,
+    )
+    config_manager = SimpleNamespace(
+        memory_dir=tmp_path,
+        aget_character_data=AsyncMock(
+            return_value=("博士", "Yui", None, None, None, {}, None, None, None),
+        ),
+    )
+    request = SimpleNamespace(
+        json=AsyncMock(
+            return_value={
+                "lanlan_name": "Yui",
+                "language": "zh",
+                "enabled_modes": [],
+                "mini_game_invite_enabled": True,
+                "theater_invite_enabled": False,
+            },
+        ),
+    )
+
+    monkeypatch.setattr(proactive_chat_flow, "_validate_local_mutation_request", lambda _req: None)
+    monkeypatch.setattr(proactive_chat_flow, "get_config_manager", lambda: config_manager)
+    monkeypatch.setattr(proactive_chat_flow, "get_session_manager", lambda: SimpleNamespace(get=lambda _n: mgr))
+    monkeypatch.setattr(game_router, "is_game_route_active", lambda _n: False)
+    monkeypatch.setattr(preferences, "ais_privacy_mode_enabled", AsyncMock(return_value=False))
+    monkeypatch.setattr(invites, "MINI_GAME_INVITE_TRIGGER_PROBABILITY", 1.0)
+    monkeypatch.setattr(proactive_service, "MINI_GAME_INVITE_FORCE_GAME_TYPE", None)
+
+    response = await proactive_chat_flow.proactive_chat(request)
+
+    assert response.status_code == 200
+    body = json.loads(response.body)
+    assert body["action"] == "pass"
+    mgr.websocket.send_json.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_service_work_break_still_invites_minigames_when_theater_toggle_off(
+    monkeypatch,
+    tmp_path: Path,
+) -> None:
+    """Focused-work break reminders still pivot into a mini-game invite even with theater off and no mini-game toggle."""
+    from config import WORK_BREAK_INVITE_AVAILABLE_GAMES
+    from main_logic.proactive_chat.break_reminders import BreakReminderDeliveryResult
+    from main_logic.watch_together import preparation
+
+    state = SimpleNamespace(
+        try_start_proactive=AsyncMock(return_value=True),
+        fire=AsyncMock(),
+    )
+    snapshot = SimpleNamespace(
+        state="focused_work",
+        propensity="restricted_screen_only",
+        propensity_reasons=[],
+        skip_probability=0.0,
+        tone="gentle",
+        seconds_since_user_msg=None,
+        unfinished_thread=None,
+        anti_slack_pending=None,
+        work_break_pending=SimpleNamespace(minutes=50, app="VS Code"),
+    )
+    tracker = SimpleNamespace(
+        get_snapshot=AsyncMock(return_value=snapshot),
+        mark_work_break_used=MagicMock(),
+        _sm=SimpleNamespace(_prefs=SimpleNamespace(work_break_game_invite_probability=1.0)),
+    )
+    send_json = AsyncMock()
+    mgr = SimpleNamespace(
+        state=state,
+        is_active=False,
+        session=None,
+        websocket=SimpleNamespace(send_json=send_json, client_state=None),
+        _activity_tracker=tracker,
+        is_goodbye_silent=lambda: False,
+    )
+    config_manager = SimpleNamespace(
+        memory_dir=tmp_path,
+        aget_character_data=AsyncMock(
+            return_value=("博士", "Yui", None, None, None, {}, None, None, None),
+        ),
+    )
+    request = SimpleNamespace(
+        json=AsyncMock(
+            return_value={
+                "lanlan_name": "Yui",
+                "language": "zh",
+                "enabled_modes": ["vision"],
+                "theater_invite_enabled": False,
+            },
+        ),
+    )
+
+    monkeypatch.setattr(proactive_chat_flow, "_validate_local_mutation_request", lambda _req: None)
+    monkeypatch.setattr(proactive_chat_flow, "get_config_manager", lambda: config_manager)
+    monkeypatch.setattr(proactive_chat_flow, "get_session_manager", lambda: SimpleNamespace(get=lambda _n: mgr))
+    monkeypatch.setattr(game_router, "is_game_route_active", lambda _n: False)
+    monkeypatch.setattr(preferences, "ais_privacy_mode_enabled", AsyncMock(return_value=False))
+    monkeypatch.setattr(preparation, "is_available", lambda _mgr: True)
+    monkeypatch.setattr(proactive_service, "MINI_GAME_INVITE_ENABLED", True)
+    monkeypatch.setattr(
+        proactive_service,
+        "_deliver_break_reminder_via_llm",
+        AsyncMock(return_value=BreakReminderDeliveryResult(
+            delivered_text="歇一会儿，来踢场球吧！",
+            proactive_sid="sid-break-game",
+            repeat_suppressed=False,
+        )),
+    )
+    monkeypatch.setattr(proactive_service, "_record_invite_delivery_persistent", AsyncMock(return_value=1))
+    picked_pools: list[tuple] = []
+    real_pick = invites._pick_mini_game_type
+
+    def _spy_pick(*args, **kwargs):
+        picked_pools.append((kwargs.get("available_games"), kwargs.get("user_toggle_enabled"), kwargs.get("theater_toggle_enabled")))
+        return real_pick(*args, **kwargs)
+
+    monkeypatch.setattr(proactive_service, "_pick_mini_game_type", _spy_pick)
+    invites._mini_game_invite_state.clear()
+
+    response = await proactive_chat_flow.proactive_chat(request)
+
+    assert response.status_code == 200
+    body = json.loads(response.body)
+    assert body["action"] == "chat"
+    assert body["channel"] == "work_break_game_invite"
+    assert body["game_type"] in {"soccer", "badminton", "drawing_guess", "air_basketball", "watch-together"}
+    assert picked_pools == [(WORK_BREAK_INVITE_AVAILABLE_GAMES, True, False)]
+    tracker.mark_work_break_used.assert_called_once_with()
+    send_json.assert_awaited_once()
+    assert send_json.await_args.args[0]["type"] == "mini_game_invite_options"
+    assert send_json.await_args.args[0]["game_type"] == body["game_type"]
+    invites._mini_game_invite_state.clear()

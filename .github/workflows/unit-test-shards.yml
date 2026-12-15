@@ -218,9 +218,14 @@ jobs:
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
 
+      # Node 24+ is required for `node --test`: Node 22's FileTest.#processRawBuffer
+      # reads frame sizes with signed `<< 24` without re-checking the V8 header on
+      # trailing bytes, so Chinese UTF-8 console.log output coalesced after a V8
+      # event frame crashes with "Unable to deserialize cloned data" (fixed in
+      # Node 24 by nodejs/node#64706 and #66273; unfixed in v22.x; see #4865).
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
-          node-version: '22'
+          node-version: '24'
           cache: npm
           cache-dependency-path: frontend/react-neko-chat/package-lock.json
 
@@ -261,6 +266,7 @@ jobs:
           node --test tests/frontend/avatar_music_listening.test.cjs tests/frontend/avatar_music_groove.test.cjs
           node --test tests/frontend/three_host_model_drag_ownership.test.cjs
           node --test tests/frontend/live2d_lipsync_ownership.test.cjs tests/frontend/live2d_expression_lipsync.test.cjs tests/frontend/live2d_audio_ownership.test.cjs tests/frontend/live2d_guide_lipsync.test.cjs
+          node --test tests/frontend/sticker_host_and_export.test.cjs
           # tests/unit/*.test.js 是 pytest 永不收集的 node:test 文件；用 glob
           # 而非手列清单，新增文件无法再静默绕过 CI。
           node --test tests/unit/*.test.js

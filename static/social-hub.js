@@ -1419,6 +1419,7 @@
     entering = entering && entering.entering;
     var oldScroller = panel.querySelector('.neko-social-hub-friend-scroller');
     var oldScrollTop = oldScroller ? oldScroller.scrollTop : 0;
+    var oldPanelTop = panel.scrollTop;   // 窗口矮时是整个面板在滚
     var active = document.activeElement;
     var activeKey = hubContains(active) ? active.getAttribute('data-neko-focus-key') : '';
     if (dismissedRecommendationFocusKey) {
@@ -1476,6 +1477,9 @@
     if (state.toast) panel.appendChild(el('div', 'neko-social-hub-toast' + (state.toastError ? ' is-error' : ''), state.toast));
     renderPresenceMenu();
     friendScroller.scrollTop = oldScrollTop;
+    panel.scrollTop = oldPanelTop;
+    // 内容每次整份重建；提示头自己会挪回最后，挂一次就够
+    if (!panel._nekoScrollHint && window.NekoUI && typeof window.NekoUI.attachScrollHint === 'function') window.NekoUI.attachScrollHint(panel);
     var restoredFocus = false;
     if (activeKey) {
       var focusNodes = Array.from(panel.querySelectorAll('[data-neko-focus-key]'));
@@ -1661,6 +1665,18 @@
     panel.setAttribute('role', 'dialog');
     panel.setAttribute('aria-label', tr('visit.socialHub.windowTitle', '喵宇宙串门'));
     panel.addEventListener('animationend', positionPresenceMenu);
+    // 窗口矮时整个面板在滚：状态菜单挂在面板外面，跟着那颗按钮挪；按钮滚出面板就收起
+    panel.addEventListener('scroll', function () {
+      if (!presenceMenu) return;
+      // 看按钮本身，不看外面那一块：那一块还带着下面的状态文字，按钮滚没了它还露着
+      var toggle = panel.querySelector('.neko-social-hub-presence-toggle');
+      var view = panel.getBoundingClientRect(), anchor = toggle && toggle.getBoundingClientRect();
+      if (anchor && anchor.bottom > view.top && anchor.top < view.bottom) { positionPresenceMenu(); return; }
+      // 焦点在菜单里时交给面板，别掉出对话框；不还给按钮，免得把滚动拽回去
+      var focused = presenceMenu.contains(document.activeElement);
+      closePresenceMenu(false);
+      if (focused) panel.focus({ preventScroll: true });
+    }, { passive: true });
     if (standalone) (document.getElementById('neko-social-hub-root') || document.body).appendChild(panel);
     else {
       layer = el('div', 'neko-social-hub-layer');

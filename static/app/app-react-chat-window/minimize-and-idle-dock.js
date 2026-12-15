@@ -14,11 +14,20 @@
 
     window.reactChatWindowHost = window.reactChatWindowHost || {};
     const I = window.__appReactChatWindowParts || (window.__appReactChatWindowParts = {});
-    I.MINIMIZED_SIZE = 51;            // 桌面/手机：毛线球直径
+    // 网页/手机：毛线球直径 51；同窗的桌面聊天页和条里那颗一样大（58，不再按屏幕缩放）。
+    I.MINIMIZED_SIZE = (typeof I.isSameWindowChatHost === 'function' && I.isSameWindowChatHost()) ? 58 : 51;
     var ELECTRON_CHAT_MINIMIZED_FALLBACK_WINDOW_SIZE = 83; // chat.html BALL fallback: 51px visible ball + transparent carrier
     I.MINIMIZED_DOWN_OFFSET = 24;     // 放大后整体下移，更贴近猫 GIF
     I.isMinimizeTransitioning = false;
     var activeAnimationCleanup = null; // 当前进行中动画的清理函数
+    // 同窗的桌面聊天页（bootstrap-state-and-geometry.js）；没有这两个判断的老宿主按原来的桌面判断走。
+    function isSameWindowHost() {
+        return typeof I.isSameWindowChatHost === 'function' && I.isSameWindowChatHost();
+    }
+    function usesPageBall() {
+        if (typeof I.usesPageMinimizedBall === 'function') return I.usesPageMinimizedBall();
+        return !(typeof I.isElectronChatWindow === 'function' && I.isElectronChatWindow());
+    }
     I.pendingChatSurfaceMode = null;
     var pendingMinimizedSurfaceCommit = null;
     // A user request queued first must never grant Playground chat-restore ownership.
@@ -1285,6 +1294,10 @@
     // 后会卸载 compact surface，所以点击入口要先记录 target rect。拿不到 target rect 时才退回
     // shell 左下角 fallback。
     function getMinimizedTarget(rect) {
+        // 同窗页面重载后按状态直接画球：落点由 openWindow 指定（视图正中）。
+        var sameWindowTarget = I.sameWindowMinimizedTargetOverride;
+        I.sameWindowMinimizedTargetOverride = null;
+        if (sameWindowTarget) return sameWindowTarget;
         var compactTarget = isLegacyFullMinimizedBall()
             ? null
             : getMinimizedTargetFromCompactAnchor(consumeCompactMinimizeBallTargetAnchor());
@@ -1913,7 +1926,7 @@
         // 网页上只有「喵能力在等你回话」、没有具体任务时：问号的说明写进气泡第一行（记号本身不弹提示），
         // 一条「等你回话」，带「回复」（打开聊天窗）。桌面壳的小球自己显示 label，不走这里
         if (!list.length && state && state.mode === 'waiting' && I.nekoPowerAskWaiting === true
-            && !(typeof I.isElectronChatWindow === 'function' && I.isElectronChatWindow())) {
+            && usesPageBall()) {
             return [{
                 id: 'nekopower-ask',
                 status: 'waiting_user',
@@ -2163,8 +2176,17 @@
         // 网页上从小球回到条：小球先钉在原地，条从这颗球开始放线（球被拖开过的话先滚回来）；
         // 条画好第一帧后回调 handleCompactUnfoldPainted 拿掉它。桌面端小球是壳的另一个窗口，不走这里。
         I.compactUnfoldFrom = null;
+        var pageMinimizedBall = usesPageBall() && !window.__LANLAN_IS_ELECTRON_PET__;
+        // 同窗：钉替身球之前先让桌面端把视图同步撑回原来那条的大小（球被拖过就跟着球挪），
+        // 球在屏幕上的位置不变（视图原点变了由 view-shift 事件把页面元素挪回去）。
+        if (previousMinimized && normalized === 'compact' && isSameWindowHost()) {
+            var sameWindowApi = typeof I.getSameWindowChatApi === 'function' ? I.getSameWindowChatApi() : null;
+            if (sameWindowApi && typeof sameWindowApi.prepareExpand === 'function') {
+                try { sameWindowApi.prepareExpand(); } catch (_) {}
+            }
+        }
         if (previousMinimized && normalized === 'compact'
-            && !I.isElectronChatWindow() && !window.__LANLAN_IS_ELECTRON_PET__
+            && pageMinimizedBall
             && typeof I.pinMinimizedYarnGhost === 'function') {
             var pinnedBall = I.pinMinimizedYarnGhost();
             if (pinnedBall) {
@@ -2185,16 +2207,18 @@
         if (nextMinimized !== previousMinimized) {
             // compact 按钮路径已在 React surface 内完成毛线球按压与右→左擦除；这里只落到最终球态。
             // idle dock、公开 API 和 full surface 等其他入口继续走既有调用及整窗缩放路径。
-            if (transitionOptions.skipShellCollapseAnimation === true
-                && nextMinimized
+            // 同窗：收起一律直接落到球（条自己的收线动画已经播过，或是程序收起；
+            // 球的出现动作由 minimized-yarn-ball.js 在页面里播），不再整窗缩放。
+            if (nextMinimized
                 && previousMode === 'compact'
-                && !I.isElectronChatWindow()
-                && !window.__LANLAN_IS_ELECTRON_PET__) {
+                && pageMinimizedBall
+                && (transitionOptions.skipShellCollapseAnimation === true || isSameWindowHost())) {
                 setMinimized(nextMinimized, { skipShellCollapseAnimation: true });
+            } else if (nextMinimized && transitionOptions.desktopBallAlreadyTakenOver === true) {
+                setMinimized(nextMinimized, { desktopBallAlreadyTakenOver: true });
             } else if (previousMinimized
                 && normalized === 'compact'
-                && !I.isElectronChatWindow()
-                && !window.__LANLAN_IS_ELECTRON_PET__) {
+                && pageMinimizedBall) {
                 // React compact surface 自带 minimized→compact 展开擦除；Web 不再叠加 full shell
                 // 的从球放大动画，否则会先按通用左下锚点向上展开、随后再回到 compact 锚点。
                 setMinimized(nextMinimized, { skipShellExpandAnimation: true });
@@ -2329,11 +2353,14 @@
 
         I.minimized = willMinimize;
 
-        if (I.isElectronChatWindow()) {
+        if (I.isElectronChatWindow() && !isSameWindowHost()) {
             shell.classList.remove('is-collapsing', 'is-expanding', 'is-minimized');
             shell.style.removeProperty('transform');
             shell.style.removeProperty('transform-origin');
-            shell.style.removeProperty('opacity');
+            // 独立毛线球已接管时，保留桌面端的隐藏设置，避免缩窗前闪出完整聊天框。
+            if (transitionOptions.desktopBallAlreadyTakenOver !== true) {
+                shell.style.removeProperty('opacity');
+            }
             I.isMinimizeTransitioning = false;
             I.syncChatSurfaceModeUI();
             return;
@@ -2835,6 +2862,12 @@
                 // closeWindow 已经会重置 minimized，所以到这里通常 minimized=false
                 // 但如果外部直接调用 openWindow（未经 closeWindow），仍需处理
                 var wasMinimized = I.minimized;
+                if (wasMinimized && isSameWindowHost() && I.getShell()) {
+                    // 同窗：收起的球就在本页里，打开等于从球放出条。走和点球一样的模式切换：
+                    // 先请桌面端把视图撑回原来那条的大小、钉替身球，再让条自己放线。
+                    I.setChatSurfaceMode(I.coerceChatSurfaceModeForHost(I.lastRestorableChatSurfaceMode));
+                    return;
+                }
                 if (wasMinimized) {
                     // Opening a minimized window restores the last real surface.
                     // Reset the logical surface BEFORE mountWindow() so React
@@ -2869,6 +2902,7 @@
                     if (I.getCurrentChatSurfaceMode() === 'compact') {
                         I.syncCompactSurfaceAnchor();
                         I.scheduleCompactMinimizeBallTracking();
+                        openSameWindowInitialMinimizedIfNeeded();
                     } else if (I.getCurrentChatSurfaceMode() === 'full') {
                         // 刷新/打开时还原 full 记住的位置（无记忆则保持居中）。
                         I.restoreFullPosition();
@@ -2899,6 +2933,26 @@
                 console.error('[ReactChatWindow] open failed:', error);
                 I.showToast(I.getI18nText('chat.reactWindowLoadFailed', '聊天框资源加载失败'), 3500);
             });
+    }
+
+    // 同窗：页面重载（或崩溃后重开）时桌面端的状态机说「收起着」，第一次打开就直接画球，
+    // 不先画一帧条。球放在视图正中（视图还是重载前球那么大）。
+    var sameWindowInitialMinimizedConsumed = false;
+    function openSameWindowInitialMinimizedIfNeeded() {
+        if (sameWindowInitialMinimizedConsumed) return;
+        sameWindowInitialMinimizedConsumed = true;
+        if (!isSameWindowHost() || I.minimized) return;
+        var flag = window.__NEKO_SAME_WINDOW_CHAT__;
+        if (!flag || flag.initialMinimized !== true) return;
+        var size = I.MINIMIZED_SIZE;
+        I.sameWindowMinimizedTargetOverride = {
+            width: size,
+            height: size,
+            left: Math.max(0, Math.round((window.innerWidth - size) / 2)),
+            top: Math.max(0, Math.round((window.innerHeight - size) / 2))
+        };
+        I.setChatSurfaceMode('minimized', { skipShellCollapseAnimation: true, sameWindowInitialMinimized: true });
+        I.sameWindowMinimizedTargetOverride = null;
     }
 
     I.closeWindow = function closeWindow() {
@@ -2937,6 +2991,10 @@
                 }
                 shell.style.removeProperty('right');
                 shell.style.removeProperty('bottom');
+                // 关窗会重置 minimized，重开时不会再经过 setMinimized(false) 清除毛线球接管时的隐藏样式。
+                if (I.isElectronChatWindow() && shell.style.opacity === '0') {
+                    shell.style.removeProperty('opacity');
+                }
                 shell.style.transform = 'none';
             }
             I.minimized = false;

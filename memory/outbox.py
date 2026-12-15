@@ -66,6 +66,7 @@ logger = get_module_logger(__name__, "Memory")
 # to _periodic_signal_extraction_loop; the handler now only bumps counters, detects repetition,
 # runs check_feedback, and supplies OFF-mode Stage-1 fallback. Rename the symbol but retain its value.
 OP_POST_TURN_SIGNALS = "extract_facts"
+OP_REPAIR_CACHE_INDEX = "repair_cache_index"
 OP_PERSIST_PROMPT_LOCALE = "persist_prompt_locale"
 
 

@@ -1435,6 +1435,93 @@ html body.nk-jukebox-window .jukebox-resize-handle:hover {
   }
 }
 
+/* ---------- 9. 窗口矮的时候（默认就是 560 高，小屏笔记本上只有 470 左右） ----------
+   歌单是这个窗口最要紧的一块，整列里又只有它会缩：别的几块先让位，歌单至少留两首的高度 */
+@media (max-height: 620px) {
+  /* 校准面板开着时，上面那颗「校准动画」是多出来的一排（面板里有自己的关闭钮） */
+  html body.nk-jukebox-window .jukebox-calibration-section:has(> .jukebox-calibration-panel:not([style*="none"])) > .jukebox-calibration-toggle {
+    display: none;
+  }
+
+  html body.nk-jukebox-window .jukebox-calibration-panel {
+    margin-top: 0;
+  }
+
+  html body.nk-jukebox-window .jukebox-calibration-toggle + .jukebox-calibration-panel {
+    padding-block: var(--nk-s-2);
+  }
+
+  /* 提示条展开的那几行浮在歌单上面，不把歌单往下推 */
+  html body.nk-jukebox-window .jukebox-notice-disclosure[open] {
+    position: relative;
+    z-index: 5;
+    overflow: visible;
+  }
+
+  html body.nk-jukebox-window .jukebox-notice-disclosure .jukebox-notice {
+    position: absolute;
+    top: calc(100% + 4px);
+    left: -1px;
+    right: -1px;
+    border: var(--nk-stroke) solid var(--nk-line-strong);
+    border-radius: var(--nk-r-ctl);
+    background: var(--nk-surface-solid);
+    box-shadow: var(--nk-shadow-2);
+  }
+}
+
+@media (max-height: 520px) and (min-width: 480px) {
+  /* 播放器从三行收成两行：进度条一行，下面左边是曲名、右边是按钮 */
+  html body.nk-jukebox-window .jukebox-controls-row {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    align-items: center;
+    gap: 6px var(--nk-s-4);
+    padding-block: var(--nk-s-2);
+  }
+
+  html body.nk-jukebox-window .jukebox-progress {
+    grid-row: 1;
+    grid-column: 1 / -1;
+  }
+
+  html body.nk-jukebox-window .jukebox-now-strip {
+    grid-row: 2;
+    grid-column: 1;
+  }
+
+  html body.nk-jukebox-window .jukebox-playback-controls {
+    grid-row: 2;
+    grid-column: 2;
+    width: auto;
+    flex-wrap: nowrap;
+  }
+}
+
+@media (max-height: 520px) {
+  /* 四列一看就懂，表头先收成零高。不用 display: none：读屏还要靠它知道每一列是什么 */
+  html body.nk-jukebox-window .jukebox-table thead :is(tr, th, .jukebox-sequence-header, span) {
+    height: 0;
+    min-height: 0;
+    padding-block: 0;
+    border-block: 0;
+    font-size: 0;
+    line-height: 0;
+    overflow: hidden;
+  }
+}
+
+@media (max-height: 440px) {
+  /* 再矮就放不下了：歌单留住三行上下，整个窗口自己滚 */
+  html body.nk-jukebox-window .jukebox-container {
+    overflow: hidden auto;
+  }
+
+  html body.nk-jukebox-window .jukebox-content {
+    flex: 1 0 136px;
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   html body.nk-jukebox-window .jukebox-container::after,
   html body.nk-jukebox-window .jukebox-header::after,

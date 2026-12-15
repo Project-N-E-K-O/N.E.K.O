@@ -929,29 +929,31 @@ async def test_failed_migration_keeps_the_marker_and_reports_partial(env, monkey
 async def test_cancellation_during_settlement_is_propagated(env, monkeypatch, op):
     cm, _path, config_dir = env
     await _seed(cm, config_dir)
-    entered, release = asyncio.Event(), asyncio.Event()
+    settled = False
     name = "settle_rename" if op == "rename" else "settle_retire"
     real = getattr(character_hooks, name)
 
-    async def slow(*a, **k):
-        entered.set()
-        await release.wait()
-        return await real(*a, **k)
+    async def cancel_during_settlement(*a, **k):
+        nonlocal settled
+        # Cancel from the settlement itself, after all preflight and disk I/O.
+        # No test-owned gate can strand a shielded finalizer during teardown.
+        task.cancel()
+        await asyncio.sleep(0)
+        assert not task.done()
+        result = await real(*a, **k)
+        settled = True
+        return result
 
-    monkeypatch.setattr(character_hooks, name, slow)
+    monkeypatch.setattr(character_hooks, name, cancel_during_settlement)
     crud, (a, b) = _crud(cm)
     with a, b:
         call = (crud.rename_catgirl("Old", _DummyRequest({"new_name": "New"})) if op == "rename"
                 else crud.delete_catgirl("Old"))
-        task = asyncio.ensure_future(call)
-        await asyncio.wait_for(entered.wait(), 3)
-        task.cancel()
-        await asyncio.sleep(0.02)
-        assert not task.done()                     # Finalization still completes normally
-        release.set()
-        # Mutation: dropping cancellation and returning normally must fail
+        task = asyncio.create_task(call)
+        # Bound the entire operation. Early returns and errors fail immediately.
         with pytest.raises(asyncio.CancelledError):
-            await task
+            await asyncio.wait_for(task, timeout=15)
+        assert settled
     data = _peers(config_dir)
     assert "pending_rename" not in data and "pending_retire" not in data
 

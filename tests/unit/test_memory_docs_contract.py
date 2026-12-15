@@ -41,6 +41,7 @@ DOCUMENTED_MEMORY_ROUTES: frozenset[tuple[str, str]] = frozenset({
     ("POST", "/api/memory/external_import/commit"),
     ("GET", "/api/memory/external_import/progress"),
     ("GET", "/api/memory/farewell-summary"),
+    ("GET", "/api/memory/summary_health"),
     ("GET", "/api/memory/legacy/scan"),
     ("POST", "/api/memory/legacy/purge"),
 })

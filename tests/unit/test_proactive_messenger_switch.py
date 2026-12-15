@@ -93,7 +93,7 @@ class _FakeStreamingLLM:
     async def aclose(self) -> None:
         return None
 
-    async def astream(self, messages: list[object]):
+    async def astream(self, messages: list[object], *, before_cache_retry=None):
         self._seen_messages.append(list(messages))
         for chunk in self._chunks:
             yield SimpleNamespace(content=chunk)

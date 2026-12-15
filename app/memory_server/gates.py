@@ -155,6 +155,11 @@ def _maint_view(lanlan_name: str) -> Mapping[str, Any]:
     return MappingProxyType(dict(entry))
 
 
+def _maint_names() -> tuple[str, ...]:
+    """Return a lock-free snapshot of character names currently tracked in maintenance state."""
+    return tuple(list(_maint_state.keys()))
+
+
 def _persist_maint_state_locked() -> None:
     """Write the whole maintenance map to disk. Caller MUST hold ``_maint_state_lock``."""
     atomic_write_json(_maint_state_path(), _maint_state,

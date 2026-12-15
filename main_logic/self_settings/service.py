@@ -26,6 +26,7 @@ from __future__ import annotations
 import asyncio
 from contextlib import AsyncExitStack, nullcontext
 import copy
+from dataclasses import dataclass
 from datetime import datetime, timezone
 import hashlib
 import inspect
@@ -38,6 +39,7 @@ import uuid
 from config.prompts.prompts_self_settings import (
     BOOL_OFF_LABEL,
     BOOL_ON_LABEL,
+    CARD_REPORT_BACKUP_CLEANUP_WARNING,
     CARD_REPORT_RUNTIME_SYNC_WARNING,
     CONFLICT_DRIFT,
     DEFAULT_VALUE_LABEL,
@@ -79,6 +81,7 @@ from main_logic.self_settings.registry import (
 )
 from main_logic.tool_calling import ToolDefinition
 from utils.character_memory import character_config_mutation_lock
+from utils.cloudsave_runtime import MaintenanceModeError, assert_cloudsave_writable
 from utils.config_manager import (
     delete_reserved,
     get_config_manager as _default_get_config_manager,
@@ -103,8 +106,12 @@ from utils.preferences import (
     suppress_preferences_write_generation_bump,
 )
 from utils.recent_file import (
+    RecentBackupCleanupError,
     RecentFileDeletedError,
     capture_recent_generation,
+    clear_recovery_backups_unlocked,
+    next_recent_context,
+    queue_recent_context,
     read_recent_text_unlocked,
     recent_file_access,
     write_recent_payload,
@@ -489,6 +496,7 @@ def reset_host_for_tests() -> None:
     global _PERSONA_PRESET_SETTING_LOCK
     global _fallback_ui_language_lock
     _HOST_HOOKS.clear()
+    _persona_backup_cleanups.clear()
     _CARD_SEND_LOCKS.clear()
     _settings_noop_turn_watermarks.clear()
     _GLOBAL_CONVERSATION_SETTINGS_LOCK = asyncio.Lock()
@@ -1224,6 +1232,100 @@ def _extract_ui_sync_rollback_meta(
     return char_name, char_from, char_to, char_uid
 
 
+@dataclass(frozen=True)
+class _PersonaBackupCleanup:
+    change_id: str
+    character_uid: str | None
+    generation: tuple[str, int]
+    scope: dict[str, os.stat_result]
+
+    def retry(self, cm: Any, name: str) -> None:
+        with recent_file_access(self.generation[0], expected_generation=self.generation) as path:
+            if path != self.generation[0]:
+                raise RecentFileDeletedError("Character renamed since persona change")
+            assert_cloudsave_writable(cm, operation="save", target=f"memory/{name}/recent.json")
+            clear_recovery_backups_unlocked(path, retry_scope=self.scope)
+
+
+# Recent generations and file identities are process-local. Keep only the last
+# committed clear per character, separately from the ledger's live-history debt.
+_persona_backup_cleanups: dict[str, _PersonaBackupCleanup] = {}
+
+
+def persona_backup_cleanup_pending(change: Mapping[str, Any]) -> bool:
+    """Expose the retry flag without publishing paths or file metadata."""
+    pending = _persona_backup_cleanups.get(change["lanlan_name"])
+    return pending is not None and pending.change_id == change["change_id"]
+
+
+async def retry_persona_backup_cleanup(change_id: str) -> dict[str, Any]:
+    """Retry only the original backup selection, leaving live and queued messages alone."""
+    change = await get_default_ledger().get_change(change_id)
+    expired = {"success": False, "status_code": 409, "code": "backup_cleanup_unavailable"}
+    if not change:
+        return expired
+    name = change["lanlan_name"]
+
+    async def _retry() -> dict[str, Any]:
+        async with character_config_mutation_lock:
+            if not persona_backup_cleanup_pending(change):
+                return expired
+            pending = _persona_backup_cleanups[name]
+            cm = _get_config_manager()
+            try:
+                characters = await cm.aload_characters(require_authoritative=True, allow_missing_default=False)
+                character = characters.get(_CHARACTER_CATGIRL_KEY, {}).get(name)
+                path = Path(cm.memory_dir) / name / "recent.json"
+                if (
+                    not isinstance(character, dict)
+                    or _read_character_uid(character) != pending.character_uid
+                    or capture_recent_generation(path) != pending.generation
+                ):
+                    raise RecentFileDeletedError("Character changed since persona change")
+                await asyncio.to_thread(pending.retry, cm, name)
+            except RecentFileDeletedError:
+                _persona_backup_cleanups.pop(name, None)
+                return expired
+            except (OSError, ValueError, MaintenanceModeError) as exc:
+                logger.warning("Self-settings backup cleanup retry incomplete: %s", type(exc).__name__)
+                return {
+                    "success": False, "status_code": 503, "code": "backup_cleanup_failed",
+                    "recovery_backup_cleanup_pending": True,
+                }
+            _persona_backup_cleanups.pop(name, None)
+            return {"success": True}
+
+    return await _run_cancellation_shielded(_retry())
+
+
+def mutation_warning_flags(result: Mapping[str, Any]) -> dict[str, bool]:
+    """Keep the same post-commit warnings on confirmation and rollback responses."""
+    return {
+        key: True
+        for key in (
+            "runtime_sync_failed", "partial_success",
+            "recovery_backup_cleanup_failed", "recovery_backup_cleanup_pending",
+        )
+        if result.get(key)
+    }
+
+
+def _partial_language_warnings(sync: Mapping[str, Any], lang: str) -> dict[str, Any]:
+    """Distinguish leftover backups from a failed session refresh after a committed write."""
+    if not sync.get("recovery_backup_cleanup_failed"):
+        # Older hooks report a partial refresh without a more specific flag.
+        return {"runtime_sync_failed": True}
+    warnings: dict[str, Any] = {
+        "partial_success": True,
+        "recovery_backup_cleanup_failed": True,
+        "recovery_backup_cleanup_pending": bool(sync.get("recovery_backup_cleanup_pending")),
+        "notes": loc_self_settings(CARD_REPORT_BACKUP_CLEANUP_WARNING, lang),
+    }
+    if sync.get("session_sync_failed") or sync.get("freshness_unverified"):
+        warnings["runtime_sync_failed"] = True
+    return warnings
+
+
 async def _apply_setting_mutation(
     spec: SettingSpec,
     target_value: Any,
@@ -1597,7 +1699,7 @@ async def _apply_setting_mutation(
         lock = _get_ui_language_lock()
 
         async def _commit_ui_language_unit() -> dict[str, Any]:
-            partial_sync_failed = False
+            warnings: dict[str, Any] = {}
             pending_cid: str | None = None
 
             async def _begin_ui_change(
@@ -1887,7 +1989,7 @@ async def _apply_setting_mutation(
                             sync_res.get("partial_success") is True
                             or sync_res.get("success") is not True
                         ):
-                            partial_sync_failed = True
+                            warnings = _partial_language_warnings(sync_res, lang)
                         synced_char_name = target_char
                         synced_char_from = (
                             sync_res.get("previous_language")
@@ -1981,7 +2083,9 @@ async def _apply_setting_mutation(
                                 )
                             )
                         ):
-                            partial_sync_failed = True
+                            warnings = _partial_language_warnings(
+                                conv_sync if isinstance(conv_sync, dict) else res, lang,
+                            )
                         reported_char = (
                             str(res.get("character_name") or "").strip()
                             if isinstance(res, dict)
@@ -2051,7 +2155,6 @@ async def _apply_setting_mutation(
                 _UI_LANGUAGE_BROADCAST_REVISION += 1
                 ui_lang_rev = _UI_LANGUAGE_BROADCAST_REVISION
 
-            runtime_sync_failed = partial_sync_failed
             try:
                 snap = await aload_global_conversation_settings_snapshot()
                 await _notify_settings_changed(
@@ -2061,19 +2164,17 @@ async def _apply_setting_mutation(
                     ui_language_revision=ui_lang_rev,
                 )
             except Exception as sync_exc:
-                runtime_sync_failed = True
+                warnings["runtime_sync_failed"] = True
                 logger.warning("self_settings ui_language post-commit broadcast failed: %s", sync_exc)
             new_display = target_value if target_value is not None else _format_value_display(spec, None, lang)
-            ui_result: dict[str, Any] = {
+            return {
                 "success": True,
                 "change": change,
                 "old_value": prev_override,
                 "new_value": target_value,
                 "summary": f"{old_display} -> {new_display}",
+                **warnings,
             }
-            if runtime_sync_failed:
-                ui_result["runtime_sync_failed"] = True
-            return ui_result
 
         return await _run_cancellation_shielded(_commit_ui_language_unit())
 
@@ -2123,7 +2224,7 @@ async def _apply_setting_mutation(
                 )
                 effective_target = target_value or get_global_language_full()
                 apply_hook = _HOST_HOOKS.get("apply_character_language_preference")
-                runtime_sync_failed = False
+                warnings: dict[str, Any] = {}
                 written_uid = current_uid
                 # Record the intent first. ``previous_explicit_durable`` lets startup
                 # reconciliation tell "never written" from "written" for this setting.
@@ -2193,7 +2294,7 @@ async def _apply_setting_mutation(
                             {"success": False, "error": str((res or {}).get("error") or "language_apply_failed")},
                         )
                     if res.get("success") is not True and res.get("partial_success") is True:
-                        runtime_sync_failed = True
+                        warnings = _partial_language_warnings(res, lang)
                     res_uid = str(res.get("character_uid") or "").strip() or None
                     if res_uid is not None:
                         written_uid = res_uid
@@ -2235,16 +2336,14 @@ async def _apply_setting_mutation(
                 )
                 if ledger_err:
                     return {"success": False, "error": ledger_err}
-                lang_result: dict[str, Any] = {
+                return {
                     "success": True,
                     "change": change,
                     "old_value": old_lang,
                     "new_value": effective_target,
                     "summary": f"{old_lang or '-'} -> {effective_target}",
+                    **warnings,
                 }
-                if runtime_sync_failed:
-                    lang_result["runtime_sync_failed"] = True
-                return lang_result
             finally:
                 char_lang_lock.release()
 
@@ -2787,10 +2886,21 @@ async def _apply_setting_mutation(
                 recent_clear_lock = asyncio.Lock()
                 ledger_committed = False
                 memory_settled = False
+                retire_context = None
+                context_retired = False
                 recent_cleared = False
                 recent_clear_failed = False
+                backup_cleanup_failed = False
 
                 clear_outcome: dict[str, str | None] = {"reason": None}
+
+                def _capture_context(manager) -> None:
+                    nonlocal retire_context
+                    queue = getattr(manager, "sync_message_queue", None)
+                    if queue is not None:
+                        # Old work may still be queued even before a connector starts.
+                        queue_recent_context(queue)
+                        retire_context = next_recent_context()
 
                 async def _do_clear_recent() -> None:
                     clear_outcome["reason"] = None
@@ -2800,8 +2910,12 @@ async def _apply_setting_mutation(
                         await _clear_pending_recent_clear_shielded(active_ledger, pending_cid)
 
                 async def _do_clear_recent_locked() -> None:
-                    nonlocal recent_cleared, recent_clear_failed
+                    nonlocal recent_cleared, recent_clear_failed, backup_cleanup_failed, context_retired
                     async with recent_clear_lock, character_config_mutation_lock:
+                        if backup_cleanup_failed or context_retired:
+                            # The published cutoff isolates delayed writes. Re-clearing
+                            # would erase newer rows and broaden the backup selection.
+                            return
                         if _PERSONA_PRESET_OWNERSHIP_SEQ.get(lanlan_name) != ownership_seq:
                             clear_outcome["reason"] = "superseded"
                             return
@@ -2834,36 +2948,45 @@ async def _apply_setting_mutation(
 
                         clear_hook = _HOST_HOOKS.get("clear_character_recent_history")
                         try:
+                            cutoff = retire_context if memory_settled else None
                             if callable(clear_hook):
-                                try:
-                                    clear_sig = inspect.signature(clear_hook)
-                                    accepts_gen = (
-                                        "expected_generation" in clear_sig.parameters
-                                        or any(
-                                            p.kind == inspect.Parameter.VAR_KEYWORD
-                                            for p in clear_sig.parameters.values()
-                                        )
-                                    )
-                                except (TypeError, ValueError):
-                                    accepts_gen = False
-                                if accepts_gen:
-                                    await clear_hook(
-                                        cm,
-                                        lanlan_name,
-                                        expected_generation=admission_generation,
-                                    )
-                                else:
-                                    await clear_hook(cm, lanlan_name)
+                                options = {}
+                                if _hook_accepts_kwarg(clear_hook, "expected_generation"):
+                                    options["expected_generation"] = admission_generation
+                                if cutoff:
+                                    if _hook_accepts_kwarg(clear_hook, "retire_context"):
+                                        options["retire_context"] = cutoff
+                                    else:
+                                        cutoff = None
+                                await clear_hook(cm, lanlan_name, **options)
                             else:
                                 await asyncio.to_thread(
                                     write_recent_payload,
                                     recent_path,
                                     [],
                                     expected_generation=admission_generation,
+                                    retire_context=cutoff,
                                 )
                         except RecentFileDeletedError:
                             clear_outcome["reason"] = "recent_deleted"
                             return
+                        except RecentBackupCleanupError as exc:
+                            # The file and pending queue are already empty. Settle
+                            # the ledger instead of running the idle clear again.
+                            backup_cleanup_failed = True
+                            if exc.scope is None:
+                                # An incomplete scan never authorizes a future rescan.
+                                _persona_backup_cleanups.pop(lanlan_name, None)
+                            else:
+                                _persona_backup_cleanups[lanlan_name] = _PersonaBackupCleanup(
+                                    pending_cid, current_uid, admission_generation, exc.scope,
+                                )
+                            logger.warning(
+                                "self_settings persona recovery backup cleanup incomplete: errno=%s", exc.errno,
+                            )
+                        else:
+                            _persona_backup_cleanups.pop(lanlan_name, None)
+                        context_retired = cutoff is not None
                         recent_clear_failed = False
                         recent_cleared = True
                         clear_outcome["reason"] = "cleared"
@@ -3015,6 +3138,7 @@ async def _apply_setting_mutation(
                                     )
                                 ):
                                     end_kwargs["after_memory_settlement"] = _on_memory_settled
+                                    _capture_context(mgr)
                             except (TypeError, ValueError):
                                 logger.debug(
                                     "self_settings could not inspect mgr.end_session signature; "
@@ -3097,8 +3221,8 @@ async def _apply_setting_mutation(
                 runtime_sync_failed = False
                 # Clear recent history ONLY after both init_one AND ledger commit succeed
                 # and queued memory writes settle (or immediately as fallback if settlement
-                # timed out / no manager); late connector settlement re-runs
-                # _on_memory_settled -> _do_clear_recent with ownership + generation checks.
+                # timed out / no manager). Only an unfenced or failed clear can
+                # need a later settlement pass, still under ownership checks.
                 try:
                     if expected_session is None:
                         settle_mgr = sm.get(lanlan_name) or mgr
@@ -3109,6 +3233,7 @@ async def _apply_setting_mutation(
                         )
                         if callable(settle_idle):
                             try:
+                                _capture_context(settle_mgr)
                                 await settle_idle(_on_memory_settled)
                             except Exception as exc:
                                 logger.warning("self_settings persona idle memory settle error: %s", exc)
@@ -3140,6 +3265,13 @@ async def _apply_setting_mutation(
                 }
                 if runtime_sync_failed:
                     persona_result["runtime_sync_failed"] = True
+                if backup_cleanup_failed:
+                    persona_result.update(
+                        partial_success=True,
+                        recovery_backup_cleanup_failed=True,
+                        recovery_backup_cleanup_pending=persona_backup_cleanup_pending(change),
+                        notes=loc_self_settings(CARD_REPORT_BACKUP_CLEANUP_WARNING, lang),
+                    )
                 return persona_result
 
         return await _run_cancellation_shielded(_commit_persona_preset_unit())
@@ -3675,8 +3807,7 @@ async def rollback_change(
         "reverted_change": reverted_record,
         "summary": apply_res.get("summary", ""),
     }
-    if apply_res.get("runtime_sync_failed"):
-        rollback_resp["runtime_sync_failed"] = True
+    rollback_resp.update(mutation_warning_flags(apply_res))
     return rollback_resp
 
 

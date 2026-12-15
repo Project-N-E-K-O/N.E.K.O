@@ -362,6 +362,35 @@ async def test_proactive_router_mode_and_settings_broadcast_only_on_actual_chang
         )
         assert upd_noop["success"] is True
         assert len(ws.messages) == 2
+
+        # 5. Deprecated-only legacy key -> silent no-op (no write, no broadcast);
+        # mixing user-owned or unknown keys still rejects.
+        dep_only = await proactive_router.update_proactive_settings(
+            _JsonRequest({"proactiveMiniGameInviteEnabled": True})
+        )
+        assert dep_only == {"success": True, "applied": {}}
+        assert len(ws.messages) == 2
+
+        dep_with_user_owned = await proactive_router.update_proactive_settings(
+            _JsonRequest({
+                "proactiveMiniGameInviteEnabled": True,
+                "proactiveVisionEnabled": False,
+            })
+        )
+        assert dep_with_user_owned["success"] is False
+        assert dep_with_user_owned["rejected_user_owned"] == ["proactiveVisionEnabled"]
+
+        dep_with_unknown = await proactive_router.update_proactive_settings(
+            _JsonRequest({
+                "proactiveMiniGameInviteEnabled": True,
+                "unknownProactiveField": True,
+            })
+        )
+        assert dep_with_unknown["success"] is False
+
+        empty_req = await proactive_router.update_proactive_settings(_JsonRequest({}))
+        assert empty_req["success"] is False
+        assert len(ws.messages) == 2
     finally:
         chat_avatar_connections.unregister_chat_avatar_connection(ws)
 
@@ -473,7 +502,8 @@ async def test_active_manager_refresh_preserves_call_persona_after_switch(monkey
                                  {name: {"_reserved": {"default_prompt_version": at_start}}}, None, {name: opening}, None, None, None)))
     manager = MagicMock(is_active=True, is_starting=False, _reload_pending=False, lanlan_prompt=opening, voice_id="old",
                         lanlan_name=name, _config_manager=config, _cleanup_pending_session_resources=AsyncMock(),
-                        _reset_preparation_state=AsyncMock(), send_session_preparing=AsyncMock())
+                        _reset_preparation_state=AsyncMock(), send_session_preparing=AsyncMock(),
+                        asettings_voice_over_default=AsyncMock(return_value=""))
     monkeypatch.setattr(lifecycle, "ensure_default_yui_voice_for_free_api", AsyncMock())
     await lifecycle.LifecycleMixin._start_session_prepare_runtime(manager, None, "audio", False, 0.0)
     # Prewarming a replacement reads the new config before the model settings are saved.

@@ -285,6 +285,14 @@ def _air_basketball_assets_ctx() -> dict:
     return {"air_basketball_asset_version": version}
 
 
+# Prevent cross-site clickjacking of interactive chat-surface pages (which expose
+# local CSRF-bearing toolbar and plugin controls).
+_CHAT_PAGE_FRAME_HEADERS = {
+    "X-Frame-Options": "SAMEORIGIN",
+    "Content-Security-Policy": "frame-ancestors 'self'",
+}
+
+
 @router.get("/", response_class=HTMLResponse)
 async def get_default_index(request: Request):
     templates = get_templates()
@@ -293,7 +301,7 @@ async def get_default_index(request: Request):
         **_vrm_defaults_ctx(),
         **_static_assets_ctx(),
         **_react_chat_assets_ctx(),
-    })
+    }, headers=_CHAT_PAGE_FRAME_HEADERS)
 
 
 def _render_model_manager(request: Request):
@@ -548,7 +556,7 @@ async def get_chat_page(request: Request):
         **_vrm_defaults_ctx(),
         **_static_assets_ctx(),
         **_react_chat_assets_ctx(),
-    })
+    }, headers=_CHAT_PAGE_FRAME_HEADERS)
 
 
 @router.get("/social_hub", response_class=HTMLResponse)
@@ -583,7 +591,7 @@ async def get_chat_full_page(request: Request):
         **_vrm_defaults_ctx(),
         **_static_assets_ctx(),
         **_react_chat_assets_ctx(),
-    })
+    }, headers=_CHAT_PAGE_FRAME_HEADERS)
 
 
 @router.get("/avatar_tool_editor", response_class=HTMLResponse)
@@ -607,7 +615,7 @@ async def get_web_chat_compact_page(request: Request):
         **_vrm_defaults_ctx(),
         **_static_assets_ctx(),
         **_react_chat_assets_ctx(),
-    })
+    }, headers=_CHAT_PAGE_FRAME_HEADERS)
 
 
 @router.get("/subtitle", response_class=HTMLResponse)
@@ -695,4 +703,4 @@ async def get_index(request: Request, lanlan_name: str):
         **_vrm_defaults_ctx(),
         **_static_assets_ctx(),
         **_react_chat_assets_ctx(),
-    })
+    }, headers=_CHAT_PAGE_FRAME_HEADERS)

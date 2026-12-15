@@ -25,6 +25,7 @@ from config import (
     MEMORY_SERVER_PORT,
     MINI_GAME_INVITE_ENABLED,
     MINI_GAME_INVITE_FORCE_GAME_TYPE,
+    WORK_BREAK_INVITE_AVAILABLE_GAMES,
     PROACTIVE_EXTERNAL_PER_ITEM_MAX_TOKENS,
     PROACTIVE_EXTERNAL_TOTAL_MAX_TOKENS,
     PROACTIVE_PHASE1_FETCH_PER_SOURCE,
@@ -1095,30 +1096,30 @@ async def handle_proactive_chat(
                 action=_text_entry_advance.action,
             )
 
-        # User toggle: frontend CHAT_MODE_CONFIG's ``proactiveMiniGameInviteEnabled``
-        # passes through request body ``mini_game_invite_enabled``, default True for
-        # legacy clients. Evaluate before _debug_force_invite so disabled user toggle with
-        # enabled server debug flag retains upstream early-return gates (closed / skip_probability),
-        # rather than flag bypassing suppression too.
-        # CodeRabbit Major: original checked toggle only in _maybe_deliver_mini_game_invite,
-        # after flag already bypassed upstream gates; toggle returned None there and caller
-        # continued ordinary source picking, leaking through blocked contexts.
-        _user_invite_toggle = command.mini_game_invite_enabled
+        # User toggle for ordinary proactive invites: only theater remains
+        # user-toggleable on the ordinary proactive path (the five mini-games
+        # launched from the chat toolbar / slash commands / work-break reminders
+        # no longer auto-trigger during ordinary proactive chat). Evaluate before
+        # _debug_force_invite so a disabled theater toggle with a forced theater
+        # debug flag retains upstream early-return gates (closed / skip_probability).
         _theater_invite_toggle = command.theater_invite_enabled
+        _force_non_theater_debug = bool(
+            MINI_GAME_INVITE_ENABLED
+            and MINI_GAME_INVITE_FORCE_GAME_TYPE is not None
+            and MINI_GAME_INVITE_FORCE_GAME_TYPE != "theater"
+        )
 
         # Non-None ``MINI_GAME_INVITE_FORCE_GAME_TYPE`` bypasses all upstream
         # early-return gates (closed / skip_probability / restricted_screen_only),
-        # ensuring ``_maybe_deliver_mini_game_invite`` receives the call each round:
-        # enabling forces this specific mini-game. Local manual testing only; production
-        # has ``MINI_GAME_INVITE_ENABLED`` master switch plus default-None flag as safeguards.
-        # User toggle off disables flag, matching toggle check at _maybe_deliver_mini_game_invite
-        # entry; frontend toggle is sole authority.
-        # CodeRabbit Major: checking outside ``_maybe_deliver_mini_game_invite`` is necessary,
-        # since upstream gates already passed inside, too late to guarantee forced delivery.
+        # ensuring ``_attempt_mini_game_invite_delivery`` receives the call each round.
+        # Local manual testing only; production keeps the flag None.
         _debug_force_invite = (
             MINI_GAME_INVITE_FORCE_GAME_TYPE is not None
-            and (_theater_invite_toggle if MINI_GAME_INVITE_FORCE_GAME_TYPE == "theater"
-                 else _user_invite_toggle)
+            and (
+                _theater_invite_toggle
+                if MINI_GAME_INVITE_FORCE_GAME_TYPE == "theater"
+                else MINI_GAME_INVITE_ENABLED
+            )
         )
 
         # ========== Hard short-circuit: propensity=closed ==========
@@ -1303,11 +1304,12 @@ async def handle_proactive_chat(
                     )
                 )
 
-            # Water-break — 50% pivots to a rest+game-invite combo
-            # (gated on mini-game cooldown / user toggle / global
-            # kill switch / existence of a valid game_type). Any of
-            # those gates failing falls through to the regular
-            # drink/stretch nudge instead of breaking the must-fire.
+            # Water-break — 50% pivots to a rest+game-invite combo across
+            # WORK_BREAK_INVITE_AVAILABLE_GAMES (all 5 mini-games plus theater
+            # when proactiveTheaterInviteEnabled is on), gated on mini-game
+            # cooldown / global kill switch / readiness / valid game_type. Any
+            # gate failing falls through to the regular drink/stretch nudge
+            # instead of breaking the must-fire.
             water_pending = activity_snapshot.work_break_pending
             prefs_for_break = mgr._activity_tracker._sm._prefs
             _gi_prob = prefs_for_break.work_break_game_invite_probability
@@ -1322,13 +1324,16 @@ async def handle_proactive_chat(
             chosen_game_type: str | None = None
             selected_theater = None
             gi_prompt: str | None = None
-            if MINI_GAME_INVITE_ENABLED and (_user_invite_toggle or _theater_invite_toggle) and _gi_prob > 0:
+            if MINI_GAME_INVITE_ENABLED and _gi_prob > 0:
                 import random as _random
 
                 if _random.random() < _gi_prob:
                     chosen_game_type = _pick_mini_game_type(
-                        lanlan_name, manager=mgr, user_toggle_enabled=_user_invite_toggle,
+                        lanlan_name,
+                        manager=mgr,
+                        user_toggle_enabled=True,
                         theater_toggle_enabled=_theater_invite_toggle,
+                        available_games=WORK_BREAK_INVITE_AVAILABLE_GAMES,
                     )
                     if chosen_game_type == "theater":
                         selected_theater = await _select_theater_story()
@@ -1631,15 +1636,15 @@ async def handle_proactive_chat(
             invite_lang = _resolve_proactive_locale(command, mgr, fmt="full")
         except Exception:
             invite_lang = "zh"
-        # _user_invite_toggle already computed before _debug_force_invite above:
-        # disabled toggle also disables flag, preserving early-return gates.
+        # Ordinary proactive short-circuit only invites theater unless the local
+        # developer debug flag MINI_GAME_INVITE_FORCE_GAME_TYPE forces another game.
         invite_short_circuit = await run_mini_game_invite_short_circuit(
             lanlan_name=lanlan_name,
             mgr=mgr,
             activity_snapshot=activity_snapshot,
             invite_lang=invite_lang,
             master_name=master_name_current,
-            user_toggle_enabled=_user_invite_toggle,
+            user_toggle_enabled=_force_non_theater_debug,
             theater_toggle_enabled=_theater_invite_toggle,
             round_id=lifecycle.screenshot_request_id,
             # A theater invite is spoken in the character's own voice.

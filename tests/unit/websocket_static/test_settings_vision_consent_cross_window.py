@@ -165,7 +165,7 @@ _HARNESS = textwrap.dedent(
         'proactiveChatEnabled', 'proactiveVisionEnabled', 'proactiveVisionChatEnabled',
         'proactiveNewsChatEnabled', 'proactiveCommunityChatEnabled', 'proactiveVideoChatEnabled',
         'proactivePersonalChatEnabled', 'proactiveMusicEnabled', 'proactiveMemeEnabled',
-        'proactiveMiniGameInviteEnabled', 'proactiveTheaterInviteEnabled',
+        'proactiveTheaterInviteEnabled',
         'mergeMessagesEnabled', 'focusModeEnabled',
       ]) {
         Object.defineProperty(sandbox.window, key, {
@@ -391,7 +391,7 @@ _HARNESS = textwrap.dedent(
       // Screen Share is the only Proactive Chat mode (the vision-only branch).
       const otherModes = ['proactiveNewsChatEnabled', 'proactiveCommunityChatEnabled',
         'proactiveVideoChatEnabled', 'proactivePersonalChatEnabled', 'proactiveMusicEnabled',
-        'proactiveMemeEnabled', 'proactiveMiniGameInviteEnabled', 'proactiveTheaterInviteEnabled'];
+        'proactiveMemeEnabled', 'proactiveTheaterInviteEnabled'];
       for (const w of [a, b]) {
         w.S.proactiveChatEnabled = true;
         w.S.proactiveVisionChatEnabled = true;
@@ -535,7 +535,7 @@ _HARNESS = textwrap.dedent(
     async function staleSwitchCopy(key) {
       const otherModes = ['proactiveNewsChatEnabled', 'proactiveCommunityChatEnabled',
         'proactiveVideoChatEnabled', 'proactivePersonalChatEnabled', 'proactiveMusicEnabled',
-        'proactiveMemeEnabled', 'proactiveMiniGameInviteEnabled', 'proactiveTheaterInviteEnabled'];
+        'proactiveMemeEnabled', 'proactiveTheaterInviteEnabled'];
       const c = makeWindow('C');
       const d = makeWindow('D');
       await settle();
@@ -584,7 +584,7 @@ _HARNESS = textwrap.dedent(
     async function serverSwitchOff(key) {
       const otherModes = ['proactiveNewsChatEnabled', 'proactiveCommunityChatEnabled',
         'proactiveVideoChatEnabled', 'proactivePersonalChatEnabled', 'proactiveMusicEnabled',
-        'proactiveMemeEnabled', 'proactiveMiniGameInviteEnabled', 'proactiveTheaterInviteEnabled'];
+        'proactiveMemeEnabled', 'proactiveTheaterInviteEnabled'];
       const c = makeWindow('C');
       await settle();
       c.deliver();

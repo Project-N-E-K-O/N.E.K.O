@@ -77,7 +77,7 @@
             "es": "Iniciar este complemento al arrancar el sistema de complementos.",
             "pt": "Iniciar este plugin quando o sistema de plugins iniciar."
           },
-          "default": false
+          "default": true
         }
       }
     },

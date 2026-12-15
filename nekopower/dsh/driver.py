@@ -379,6 +379,8 @@ class DshRuntime:
         self._starting: list[_Session] = []
         # Keeps the tasks alive that tell dsh to drop a session nobody got.
         self._closing_quietly: set[asyncio.Task[None]] = set()
+        # Keeps active session-close tasks alive until completion.
+        self._closing_tasks: set[asyncio.Task[None]] = set()
         # Processes being ended for having been idle; shutting down waits for them.
         self._retiring: set[asyncio.Task[None]] = set()
 
@@ -1741,7 +1743,9 @@ class DshRuntime:
         """Start closing a session, or join the close already under way."""
         if session.closing is None:
             session.closing = asyncio.get_running_loop().create_future()
-            asyncio.ensure_future(self._do_close(session, session.closing))
+            close_task = asyncio.ensure_future(self._do_close(session, session.closing))
+            self._closing_tasks.add(close_task)
+            close_task.add_done_callback(self._closing_tasks.discard)
         return session.closing
 
     async def _do_close(self, session: _Session, closed: asyncio.Future[None]) -> None:

@@ -692,8 +692,7 @@ async def _settle_accepted_card(
         "outcome": ACCEPTED,
         "change": apply_res.get("change"),
     }
-    if runtime_sync_failed:
-        accepted_resp["runtime_sync_failed"] = True
+    accepted_resp.update(_service.mutation_warning_flags(apply_res))
     return accepted_resp
 
 

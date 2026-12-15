@@ -319,14 +319,21 @@ class SurfacingMixin:
 
     async def aupdate_suppressions(self, lanlan_name: str) -> None:
         """Refresh suppress states before render: cooldown elapsed → lift; prune recent_mentions outside the window."""
+        from memory.render_writes import await_render_io, render_write
+
         async with self._get_alock(lanlan_name):
-            reflections = await self._aload_reflections_full(lanlan_name)
-            if self._apply_update_reflection_suppressions(reflections):
-                active = [
-                    r for r in reflections
-                    if r.get('status') not in REFLECTION_TERMINAL_STATUSES
-                ]
-                await self.asave_reflections(lanlan_name, active)
+            with render_write(lanlan_name) as admitted:
+                if not admitted:
+                    return
+                # Drain a cancelled load without starting a new save. Once
+                # saving starts, retire the archive and active file together.
+                reflections = await await_render_io(self._aload_reflections_full(lanlan_name))
+                if self._apply_update_reflection_suppressions(reflections):
+                    active = [
+                        r for r in reflections
+                        if r.get('status') not in REFLECTION_TERMINAL_STATUSES
+                    ]
+                    await await_render_io(self.asave_reflections(lanlan_name, active))
 
     def get_pending_reflections(
         self, lanlan_name: str, *, subjects=None,

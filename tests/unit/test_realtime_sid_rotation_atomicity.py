@@ -329,6 +329,75 @@ async def test_a_done_request_during_the_interrupt_window_cannot_own_the_ledger(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("source", ["text", "transcript"])
+@pytest.mark.parametrize("pending", [False, True])
+@pytest.mark.parametrize("early", ["queued", "deferred", "stale"])
+async def test_retry_reclaims_done_when_its_first_text_arrives(source, pending, early):
+    """A retry keeps the speech ID. A done during backoff cannot close later text."""
+    mgr = _make_manager()
+    mgr.tts_cache_lock = asyncio.Lock()
+    mgr.use_tts = True
+    mgr.tts_thread = _FakeAliveThread()
+    mgr.tts_ready = True
+    mgr._tts_normalize_enabled = False
+    mgr._tts_soft_flush_supported = False
+    mgr._active_text_request_id = "req"
+    mgr._current_ai_turn_text = "discarded"
+    mgr.sync_message_queue = None
+    mgr.websocket = None
+    sid = mgr.current_speech_id
+    await mgr.handle_response_discarded("api_error", 1, 3, True, request_id="req")
+    assert mgr.current_speech_id == sid
+
+    # The first text callback also awaits UI publication. Put the racing
+    # request there, after any first-chunk cleanup but before TTS admission.
+    racing_status = []
+
+    async def publish(*args, **kwargs):
+        mgr.tts_ready = early != "deferred"
+        racing_status.append(await mgr._request_tts_done_for_turn(
+            "finish_proactive_delivery", expected_speech_id="other" if early == "stale" else sid,
+        ))
+        mgr.tts_ready = not pending
+        return True
+
+    mgr.send_lanlan_response = publish
+    mgr._note_voice_reply_turn_emitted = lambda _sid: None
+    accept = mgr.handle_text_data if source == "text" else mgr.handle_output_transcript
+    await accept("retry", is_first_chunk=True)
+    assert racing_status == [early]
+    assert not mgr._tts_done_pending_until_ready
+    assert not mgr._tts_replay_done
+    status = await mgr._request_tts_done_for_turn("retry", expected_speech_id=sid)
+    if pending:
+        mgr.tts_ready = True
+        await mgr._flush_tts_pending_chunks()
+    assert status == ("deferred" if pending else "queued")
+    assert mgr.tts_request_queue.messages[-2:] == [(sid, "retry"), (None, None)]
+    assert await mgr._request_tts_done_for_turn("duplicate", expected_speech_id=sid) == "already"
+
+
+@pytest.mark.asyncio
+async def test_only_first_nonempty_retry_text_for_the_live_speech_can_reopen_done():
+    mgr = _make_manager()
+    sid = mgr.current_speech_id
+    mgr._tts_retry_waiting_for_text = sid
+    async with mgr.tts_cache_lock:
+        mgr._begin_retry_audio_locked(sid, "")
+        assert mgr._tts_done_queued_for_turn
+        mgr.current_speech_id = "next"
+        mgr._begin_retry_audio_locked(sid, "late")
+        mgr._begin_retry_audio_locked("next", "other")
+        assert mgr._tts_done_queued_for_turn
+        mgr.current_speech_id = sid
+        mgr._begin_retry_audio_locked(sid, "first")
+        assert not mgr._tts_done_queued_for_turn
+        mgr._tts_done_queued_for_turn = True
+        mgr._begin_retry_audio_locked(sid, "later")
+        assert mgr._tts_done_queued_for_turn
+
+
+@pytest.mark.asyncio
 async def test_cancelling_the_pipeline_clear_keeps_deferred_done_with_its_chunks():
     """The other flag must NOT be hoisted alongside — it is paired elsewhere.
 

@@ -41,7 +41,9 @@ class ProactiveChatCommand:
     is_music_occupied: bool = False
     current_track: Any = None
     music_cooldown: bool = False
-    mini_game_invite_enabled: bool = True
+    # Deprecated legacy-client field retained for payload compatibility; ordinary
+    # proactive chat no longer auto-invites mini-games based on this flag.
+    mini_game_invite_enabled: bool = False
     theater_invite_enabled: bool = False
     base_interval_seconds: Any = None
     enabled_modes: Any = None
@@ -69,7 +71,7 @@ class ProactiveChatCommand:
             current_track=payload.get("current_track"),
             music_cooldown=bool(payload.get("music_cooldown", False)),
             mini_game_invite_enabled=bool(
-                payload.get("mini_game_invite_enabled", True)
+                payload.get("mini_game_invite_enabled", False)
             ),
             theater_invite_enabled=bool(payload.get("theater_invite_enabled", False)),
             base_interval_seconds=payload.get("base_interval_seconds"),

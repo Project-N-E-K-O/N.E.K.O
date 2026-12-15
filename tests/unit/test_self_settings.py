@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import asyncio
 import copy
+import hashlib
 import json
 from pathlib import Path
 import threading
@@ -130,7 +131,7 @@ class _FakeConfigManager:
             "provider_type": "openai",
         }
 
-    async def aload_characters(self) -> dict[str, Any]:
+    async def aload_characters(self, *, require_authoritative=False, allow_missing_default=True) -> dict[str, Any]:
         return copy.deepcopy(self.characters)
 
     async def asave_characters(self, data: dict[str, Any]) -> None:
@@ -487,17 +488,17 @@ def test_prompts_self_settings_eight_languages_no_forbidden_terms_and_visit_labe
 
 
 def test_registry_whitelist_counts_disjointness_and_proactive_parity():
-    """Registry covers 31 writable + 27 guided/denied keys and stays disjoint from user-owned fields."""
+    """Registry covers 30 writable + 27 guided/denied keys and stays disjoint from user-owned fields."""
     writable = [s for s in SETTING_SPECS.values() if s.is_writable]
     low = [s for s in writable if s.risk == RiskTier.LOW]
     medium = [s for s in writable if s.risk == RiskTier.MEDIUM]
     persona = [s for s in writable if s.risk == RiskTier.PERSONA]
     protected = [s for s in SETTING_SPECS.values() if not s.is_writable]
 
-    assert len(low) == 22
+    assert len(low) == 21
     assert len(medium) == 6
     assert len(persona) == 3
-    assert len(writable) == 31
+    assert len(writable) == 30
     assert len(protected) == 27
     assert WRITABLE_CONVERSATION_SETTING_KEYS.isdisjoint(proactive_router._USER_OWNED_FIELDS)
     assert PROACTIVE_WRITABLE_FIELDS == proactive_router._PROACTIVE_WRITABLE_FIELDS
@@ -1474,6 +1475,299 @@ async def test_invariant_1_ledger_atomic_reverts_change_id_and_real_config_manag
     )
     assert expected_db.exists()
     assert (await real_ledger.get_change(saved["change_id"]))["new_value"] is True
+
+
+@pytest.mark.asyncio
+async def test_persona_backup_failure_settles_clear_and_warns(isolated_env, monkeypatch):
+    from utils import recent_file
+    from utils.persona_presets import list_persona_presets
+
+    mgr = isolated_env["mgr"]
+    sm = isolated_env["sm"]
+    ledger = isolated_env["ledger"]
+    path = isolated_env["cm"].memory_dir / "Lanlan" / "recent.json"
+    recent_file.write_recent_payload(path, [{"role": "user", "content": "old"}])
+    with recent_file.recent_file_access(path) as locked:
+        recent_file.set_recent_pending_unlocked(locked, [{"role": "user", "content": "pending"}])
+
+    async def settle_idle(callback):
+        await callback()
+
+    mgr.settle_session_memory_if_idle = settle_idle
+    configure_host(get_init_one_catgirl=None)
+    attempts = []
+
+    def busy(directory, scope):
+        attempts.append(directory)
+        raise PermissionError("backup in use")
+
+    monkeypatch.setattr(recent_file, "_clear_recovery_backups_unlocked", busy)
+    preset_id = list_persona_presets()[0]["preset_id"]
+    _, card = cards.create_card(
+        lanlan_name="Lanlan", lang="en", setting_key="character.persona_preset",
+        risk="persona", via="tool", target_name="Lanlan",
+        target_value=preset_id, old_value=None,
+        restarts_session=True, clears_recent_history=True, conflict_warnings=[],
+        diffs=[{"field": "character.persona_preset", "before": None, "after": preset_id}],
+        short_summary="Change persona", ledger=ledger,
+    )
+    result = await cards.answer_card(
+        card.task_id, question_id=card.question_id, choice="once", session_manager=sm,
+    )
+    assert result["success"] and result["outcome"] == cards.ACCEPTED
+    assert json.loads(path.read_text(encoding="utf-8")) == []
+    assert not recent_file.get_recent_pending(path)
+    assert len(attempts) == 1  # The idle fallback must not clear again.
+    assert not await ledger.list_pending_reconciliation(exclude_owner_id="next-proc")
+    assert result["partial_success"] and result["recovery_backup_cleanup_failed"]
+    assert result["recovery_backup_cleanup_pending"]  # Empty scan still owes a directory sync.
+    assert not result.get("runtime_sync_failed")
+    summary = mgr.callbacks[-1]["summary"]
+    assert pss.CARD_REPORT_BACKUP_CLEANUP_WARNING["en"] in summary
+    assert pss.CARD_REPORT_RUNTIME_SYNC_WARNING["en"] not in summary
+
+    rollback = await rollback_change(result["change"]["change_id"], session_manager=sm, ledger=ledger)
+    assert rollback["success"] and rollback["partial_success"]
+    assert rollback["recovery_backup_cleanup_failed"] and not rollback.get("runtime_sync_failed")
+    assert rollback["recovery_backup_cleanup_pending"]
+    assert len(attempts) == 2
+    assert not await ledger.list_pending_reconciliation(exclude_owner_id="next-proc")
+
+    app = FastAPI()
+    app.include_router(self_settings_router.router)
+    client = TestClient(app)
+    # The rollback supersedes the original change's retry, even with the same UID.
+    prefix = "/api/self-settings/changes"
+    assert client.post(f"{prefix}/{result['change']['change_id']}/retry-backup-cleanup", json={}).status_code == 409
+    isolated_env["cm"].load_root_state = lambda: {}
+    monkeypatch.setattr(recent_file, "_clear_recovery_backups_unlocked", lambda _, scope: attempts.append(scope))
+    assert client.post(f"{prefix}/{rollback['change']['change_id']}/retry-backup-cleanup", json={}).status_code == 200
+    assert attempts[2:] == [{}]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", ["idle", "active", "twice", "clean"])
+async def test_persona_timeout_isolates_old_lane_after_backup_failure(isolated_env, monkeypatch, mode):
+    """A timed-out connector can finish old writes after the committed history reset."""
+    from unittest.mock import AsyncMock
+
+    from app.main_server.character_runtime import _SyncMessageQueue
+    from main_logic import cross_server
+    from main_logic.core.lifecycle import LifecycleMixin
+    from main_routers.characters_router import crud
+    from tests.unit.test_settle_summary_preemption import _read_recent
+    from tests.unit.test_sync_connector_memory_lane import _flush_memory, _memory_routes, _turn
+    from utils import recent_file
+    from utils.cloudsave_runtime import fence
+    from utils.llm_client import HumanMessage, messages_to_dict
+    from utils.persona_presets import list_persona_presets
+
+    cm = isolated_env["cm"]
+    characters = cm.characters["\u732b\u5a18"]
+    characters["Lan"] = characters.pop("Lanlan")
+    cm.characters["\u5f53\u524d\u732b\u5a18"] = "Lan"
+    mgr = isolated_env["mgr"]
+    mgr.lanlan_name = "Lan"
+    configure_host(get_init_one_catgirl=None)
+    if mode == "active":
+        configure_host(clear_character_recent_history=crud._clear_character_recent_history)
+        mgr.is_active = True
+        mgr.session = object()
+    directory = cm.memory_dir / "Lan"
+    directory.mkdir()
+    path = directory / "recent.json"
+    started, release = asyncio.Event(), asyncio.Event()
+    queue = _SyncMessageQueue()
+    barriers, replies = [], []
+
+    async def delay_cache(request):
+        if request.url.path == "/cache/Lan":
+            started.set()
+            await release.wait()
+
+    async def capture(response):
+        await response.aread()
+        replies.append((response.request.url.path, response.status_code, response.json()))
+
+    async def settle_idle(callback):
+        done = LifecycleMixin._queue_session_end_memory_barrier(mgr, callback)
+        barriers.append(done)
+        await LifecycleMixin._wait_for_session_end_memory_barrier(
+            mgr, done, callback, timeout_seconds=0.1,
+        )
+        return True
+
+    async def end_session(*, after_memory_settlement, **kwargs):
+        mgr.is_active = False
+        mgr.session = None
+        await settle_idle(after_memory_settlement)
+
+    def busy(directory, scope):
+        raise PermissionError("backup in use")
+
+    mgr.sync_message_queue = queue
+    mgr._session_end_message = lambda: {"type": "system", "data": "session end"}
+    mgr.settle_session_memory_if_idle = settle_idle
+    mgr.end_session = end_session
+    monkeypatch.setattr(fence, "get_root_mode", lambda _: fence.ROOT_MODE_NORMAL)
+    monkeypatch.setattr(cross_server, "_publish_turn_check_with_fallback", AsyncMock(return_value=True))
+    async with _memory_routes(directory, monkeypatch, request=[delay_cache], response=[capture]) as manager:
+        task = asyncio.create_task(cross_server.run_sync_connector(queue, "Lan", config={"bullet": False}))
+        try:
+            for item in _turn("old", "reply") + _turn("older", "reply"):
+                queue.put_nowait(item)
+            await asyncio.wait_for(started.wait(), 3)
+            targets = [list_persona_presets()[0]["preset_id"]]
+            if mode == "twice":
+                targets.append(None)
+            for target in targets:
+                if target is None:
+                    for item in _turn("intermediate", "reply"):
+                        queue.put_nowait(item)
+                with monkeypatch.context() as patch:
+                    if mode != "clean":
+                        patch.setattr(recent_file, "_clear_recovery_backups_unlocked", busy)
+                    result = await service._apply_setting_mutation(
+                        SETTING_SPECS["character.persona_preset"], target,
+                        lanlan_name="Lan", lang="en", via="tool", session_manager={"Lan": mgr},
+                    )
+                assert result["success"]
+                assert result.get("recovery_backup_cleanup_failed", False) is (mode != "clean")
+                assert not barriers[-1].done() and json.loads(path.read_bytes()) == []
+                # The main loop already consumed the barrier. A replacement
+                # connector must start after it even if the blocked lane dies.
+                assert queue.empty()
+                with recent_file.recent_file_access(path) as locked:
+                    assert not recent_file.is_retired_recent_context_unlocked(
+                        locked, recent_file.queue_recent_context(queue),
+                    )
+            backup = directory / f"recent.json.corrupt.{hashlib.sha256(b'new').hexdigest()[:16]}.bak"
+            backup.write_bytes(b"new")
+            recent_file.write_recent_payload(path, messages_to_dict([HumanMessage(content="new")]))
+            with recent_file.recent_file_access(path) as locked:
+                recent_file.set_recent_pending_unlocked(locked, [HumanMessage(content="queued")])
+            release.set()
+            await asyncio.wait_for(asyncio.gather(*barriers), 5)
+            assert sum(url == "/cache/Lan" for url, _, _ in replies) == 1 + len(targets)
+            assert all(code == 200 and body.get("status") != "error" for _, code, body in replies)
+            visible = _read_recent(manager, "Lan") + recent_file.get_recent_pending(path)
+            assert [m.content for m in visible] == ["new", "queued"]
+            assert backup.read_bytes() == b"new"
+            # Identical text on the same connector after the barrier is legitimate.
+            for item in _turn("old", "reply"):
+                queue.put_nowait(item)
+            assert await _flush_memory(queue)
+            history = _read_recent(manager, "Lan")
+            assert len(history) == 4 and "old" in str(history[-2].content)
+        finally:
+            release.set()
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+            with recent_file.recent_file_access(path) as locked:
+                recent_file.set_recent_pending_unlocked(locked, [])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("case", ["retry", "uid", "generation", "redirect", "no_snapshot"])
+async def test_persona_cleanup_retries_only_original_backups(isolated_env, monkeypatch, case):
+    from utils import cloudsave_runtime
+    from utils import recent_file
+    from utils.persona_presets import list_persona_presets
+
+    cm = isolated_env["cm"]
+    cm.load_root_state = lambda: {}
+    mgr = isolated_env["mgr"]
+    mgr.is_active = True
+    mgr.session = object()
+    cm.characters["\u732b\u5a18"]["Lanlan"]["_reserved"]["character_uid"] = "original"
+    path = cm.memory_dir / "Lanlan" / "recent.json"
+    recent_file.write_recent_payload(path, [{"role": "user", "content": "old"}])
+
+    def backup(data):
+        target = path.with_name(f"recent.json.corrupt.{hashlib.sha256(data).hexdigest()[:16]}.bak")
+        target.write_bytes(data)
+        return target
+
+    old = backup(b"old")
+    reused = backup(b"same")
+
+    def busy(directory, scope):
+        raise PermissionError("backup in use")
+
+    def unavailable(*args, **kwargs):
+        raise recent_file.RecentBackupCleanupError("scan failed")
+
+    with monkeypatch.context() as patch:
+        if case == "no_snapshot":
+            patch.setattr(recent_file, "clear_recovery_backups_unlocked", unavailable)
+        else:
+            patch.setattr(recent_file, "_clear_recovery_backups_unlocked", busy)
+        result = await service._apply_setting_mutation(
+            SETTING_SPECS["character.persona_preset"], list_persona_presets()[0]["preset_id"],
+            lanlan_name="Lanlan", lang="en", via="tool", session_manager=isolated_env["sm"],
+        )
+    assert result["success"] and result["recovery_backup_cleanup_failed"]
+    assert json.loads(path.read_bytes()) == [] and old.exists()
+    assert not await isolated_env["ledger"].list_pending_reconciliation(exclude_owner_id="next-proc")
+    cid = result["change"]["change_id"]
+    prefix = "/api/self-settings/changes"
+    url = f"{prefix}/{cid}/retry-backup-cleanup"
+    app = FastAPI()
+    app.include_router(self_settings_router.router)
+    client = TestClient(app)
+
+    def pending():
+        change = next(c for c in client.get(prefix).json()["changes"] if c["change_id"] == cid)
+        return change.get("recovery_backup_cleanup_pending", False)
+
+    assert pending() is (case != "no_snapshot")
+    history = [{"role": "user", "content": "new"}]
+    recent_file.write_recent_payload(path, history)
+    new = backup(b"new")
+    replacement = path.with_name("replacement")
+    replacement.write_bytes(b"same")
+    replacement.replace(reused)
+    # A delayed settlement after the failed cleanup must not clear new history.
+    await mgr.ended_calls[0]["after_memory_settlement"]()
+    assert json.loads(path.read_bytes()) == history and old.exists()
+    if case == "uid":
+        cm.characters["\u732b\u5a18"]["Lanlan"]["_reserved"]["character_uid"] = "other"
+    elif case == "generation":
+        recent_file.activate_recent_paths([path])
+    elif case == "redirect":
+        recent_file.redirect_recent_paths([path], cm.memory_dir / "Other" / "recent.json")
+    try:
+        if case == "retry":
+            with recent_file.recent_file_access(path) as locked:
+                recent_file.set_recent_pending_unlocked(locked, history)
+            assert client.post(url, json={}, headers={"Origin": "https://external.example"}).status_code == 403
+            assert client.post(url, content="{}").status_code == 415
+            assert client.post(url, json={"scope": [new.name]}).status_code == 400
+            with monkeypatch.context() as patch:
+                def fenced(*args, **kwargs):
+                    raise cloudsave_runtime.MaintenanceModeError("maintenance_readonly")
+
+                patch.setattr(service, "assert_cloudsave_writable", fenced)
+                assert client.post(url, json={}).status_code == 503
+                assert pending() and old.exists()
+            with monkeypatch.context() as patch:
+                patch.setattr(recent_file, "_clear_recovery_backups_unlocked", busy)
+                assert client.post(url, json={}).status_code == 503
+            assert pending() and old.exists()
+            assert client.post(url, json={}).json()["success"]
+            assert not old.exists()
+            assert recent_file.get_recent_pending(path) == history
+        else:
+            assert old.exists()
+        assert client.post(url, json={}).status_code == 409
+        assert not pending()
+        assert old.exists() is (case != "retry")
+        assert new.read_bytes() == b"new" and reused.read_bytes() == b"same"
+        assert json.loads(path.read_bytes()) == history
+    finally:
+        recent_file.clear_recent_redirects([path])
+        with recent_file.recent_file_access(path) as locked:
+            recent_file.set_recent_pending_unlocked(locked, [])
 
 
 @pytest.mark.asyncio
@@ -5392,6 +5686,64 @@ async def test_round5_character_uid_identity_guards_cards_and_rollback(
     assert rb_v["code"] == "setting_drifted"
     assert get_reserved(cm.characters["\u732b\u5a18"]["Lanlan"], "voice_id") == "voice-warm"
     cards.reset_for_tests()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("key", ["character.language_preference", "ui.language"])
+@pytest.mark.parametrize("other_failure", [None, "session_sync_failed", "freshness_unverified"])
+@pytest.mark.parametrize("approval_pending", [False, True])
+@pytest.mark.parametrize("rollback_pending", [False, True])
+async def test_language_backup_warning_on_confirmation_and_rollback(
+    isolated_env, key, other_failure, approval_pending, rollback_pending,
+):
+    sm, mgr = isolated_env["sm"], isolated_env["mgr"]
+    ledger = isolated_env["ledger"]
+    languages = isolated_env["char_langs"]
+    cleanup_pending = iter((approval_pending, rollback_pending))
+
+    async def apply_language(name, language, **kwargs):
+        previous, languages[name] = languages[name], language
+        return {
+            "success": False, "partial_success": True, "language": language,
+            "previous_language": previous, "recent_history_cleared": True,
+            "recovery_backup_cleanup_failed": True,
+            "recovery_backup_cleanup_pending": next(cleanup_pending),
+            **({other_failure: True} if other_failure else {}),
+        }
+
+    async def persist_ui(language):
+        isolated_env["prefs"].ui_language = language
+        return {
+            "success": True, "partial_success": True, "character_name": "Lanlan",
+            "conversation_sync": await apply_language("Lanlan", language),
+        }
+
+    configure_host(
+        apply_character_language_preference=apply_language,
+        persist_ui_language_and_sync=persist_ui,
+    )
+    spec = SETTING_SPECS[key]
+    _, emitted, card = await service._emit_confirmation_card(
+        spec=spec, lanlan_name="Lanlan", lang="en", via="tool", target_value="ja",
+        state=await service._read_current_setting_state(spec, "Lanlan", session_manager=sm),
+        conflict_warnings=[], websocket=mgr.websocket, session_manager=sm, ledger=ledger,
+    )
+    assert emitted and card is not None
+    accepted = await cards.answer_card(
+        card.task_id, question_id=card.question_id, choice="once", session_manager=sm,
+    )
+    assert accepted["outcome"] == cards.ACCEPTED and languages["Lanlan"] == "ja"
+    rollback = await rollback_change(accepted["change"]["change_id"], session_manager=sm, ledger=ledger)
+    assert languages["Lanlan"] == "zh-CN"
+    for result in (accepted, rollback):
+        assert result["success"] and result.get("partial_success")
+        assert result["recovery_backup_cleanup_failed"]
+        assert bool(result.get("runtime_sync_failed")) is bool(other_failure)
+    assert bool(accepted.get("recovery_backup_cleanup_pending")) is approval_pending
+    assert bool(rollback.get("recovery_backup_cleanup_pending")) is rollback_pending
+    summary = mgr.callbacks[-1]["summary"]
+    assert pss.CARD_REPORT_BACKUP_CLEANUP_WARNING["en"] in summary
+    assert (pss.CARD_REPORT_RUNTIME_SYNC_WARNING["en"] in summary) is bool(other_failure)
 
 
 @pytest.mark.asyncio

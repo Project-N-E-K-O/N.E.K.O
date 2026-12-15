@@ -1744,10 +1744,10 @@ class _LifecycleMixin:
         Compatibility method for OmniRealtimeClient interface.
         In text mode, this is a no-op as we don't have a persistent connection.
         """
-        # Keep this task alive to match the interface
+        # Keep this task alive to match the interface; nothing ever sets this event,
+        # so the task sleeps until it is cancelled instead of waking every second.
         try:
-            while True:
-                await asyncio.sleep(1)
+            await asyncio.Event().wait()
         except asyncio.CancelledError:
             logger.info("Text mode message handler cancelled")
 

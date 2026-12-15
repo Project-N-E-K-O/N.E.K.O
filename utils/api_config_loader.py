@@ -545,13 +545,32 @@ def get_cosyvoice_user_preferred_model(provider: str | None = None) -> str | Non
     try:
         # config_manager imports this module at package scope; import lazily
         # (same pattern as voice_storage) to avoid a circular import.
-        from utils.config_manager import get_config_manager
-        core_config = get_config_manager().get_core_config() or {}
+        from utils.config_manager import _as_bool, get_config_manager
+        cm = get_config_manager()
+        core_config = cm.get_core_config() or {}
     except Exception:
         return None
     configured = str(core_config.get('TTS_MODEL') or '').strip()
     if configured.startswith('cosyvoice-v'):
         return configured
+    # When a legacy ttsModelProvider='cosyvoice' slot auto-migrates to follow_assist,
+    # get_core_config() no longer mirrors ttsModelId into TTS_MODEL, while core_config.json
+    # retains the user's cosyvoice-v* model preference (e.g. cosyvoice-v3.5-flash).
+    if _as_bool(core_config.get('ENABLE_CUSTOM_API'), False):
+        load_json = getattr(cm, 'load_json_config', None)
+        if callable(load_json):
+            try:
+                raw = load_json('core_config.json', {}) or {}
+            except Exception:
+                raw = {}
+            if isinstance(raw, dict):
+                slot_provider = str(raw.get('ttsModelProvider') or '').strip().lower()
+                raw_model = str(raw.get('ttsModelId') or '').strip()
+                if (
+                    slot_provider in ('', 'follow_core', 'follow_assist', 'cosyvoice')
+                    and raw_model.startswith('cosyvoice-v')
+                ):
+                    return raw_model
     return None
 
 

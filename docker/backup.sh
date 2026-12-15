@@ -124,6 +124,7 @@ pngtuber
 emote_templates
 avatar_tools
 chat_avatars
+user_stickers
 workshop
 theater
 jukebox

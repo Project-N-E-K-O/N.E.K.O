@@ -122,7 +122,7 @@
     // The renderer understands exactly these, and the React message schema
     // validates against the same set — a block outside it is dropped by
     // validation and takes its whole message with it.
-    var STRUCTURED_BLOCK_TYPES = ['text', 'image', 'link', 'status', 'buttons', 'html_card', 'task_outcome'];
+    var STRUCTURED_BLOCK_TYPES = ['text', 'image', 'sticker', 'link', 'status', 'buttons', 'html_card', 'task_outcome'];
 
     var TASK_OUTCOME_STATUSES = {
         completed: 'completed',
@@ -137,13 +137,19 @@
         familiars: true, activity: true, rules: true, notes: true, reviews: true, preferences: true
     };
 
+    var SAFE_POWER_PLUGIN_ID_RE = /^(?!\.+$)(?!_)[A-Za-z0-9._-]{1,128}$/;
+
     function normalizePowerDetailRef(raw) {
         if (!raw || typeof raw !== 'object') return null;
-        var page = raw.page === 'commission' || raw.page === 'familiar' ? raw.page : '';
+        var page = raw.page === 'commission' || raw.page === 'familiar' || raw.page === 'plugin' ? raw.page : '';
         if (!page) return null;
         var out = { page: page };
         if (typeof raw.commission === 'string' && raw.commission.trim()) out.commission = raw.commission.trim();
         if (typeof raw.familiar === 'string' && raw.familiar.trim()) out.familiar = raw.familiar.trim();
+        if (typeof raw.plugin === 'string' && SAFE_POWER_PLUGIN_ID_RE.test(raw.plugin.trim())) {
+            out.plugin = raw.plugin.trim();
+        }
+        if (page === 'plugin' && !out.plugin) return null;
         if (typeof raw.project === 'string' && raw.project.trim()) out.project = raw.project.trim();
         if (typeof raw.tab === 'string' && POWER_DETAIL_TABS[raw.tab]) out.tab = raw.tab;
         return out;
@@ -301,6 +307,13 @@
             if (STRUCTURED_BLOCK_TYPES.indexOf(block.type) === -1) continue;
             if (block.type === 'image') {
                 if (typeof block.url === 'string' && block.url.trim() !== '') {
+                    out.push(Object.assign({}, block));
+                }
+                continue;
+            }
+            if (block.type === 'sticker') {
+                if (typeof block.stickerId === 'string' && block.stickerId.trim() !== ''
+                        && typeof block.url === 'string' && block.url.trim() !== '') {
                     out.push(Object.assign({}, block));
                 }
                 continue;
@@ -2352,12 +2365,56 @@
      * 台词块一律纯文本（§3.6.6）：不走 SmartTextBlock / ReactMarkdown，对端塞的
      * Markdown 图片 / 链接原样显示、不加载、不可点。
      */
+    function upsertReactUserStickerMessage(payload) {
+        var host = getHost();
+        if (!host || !payload || !payload.messageId) return null;
+        var rawItems = Array.isArray(payload.items) ? payload.items : [];
+        var blocks = [];
+        for (var i = 0; i < rawItems.length; i += 1) {
+            var item = rawItems[i];
+            if (!item || typeof item.id !== 'string' || !item.id.trim()
+                    || typeof item.url !== 'string' || !item.url.trim()) continue;
+            blocks.push({
+                type: 'sticker',
+                stickerId: item.id.trim(),
+                url: item.url.trim(),
+                label: typeof item.label === 'string' ? item.label : '',
+                description: typeof item.description === 'string' ? item.description : '',
+                animated: !!item.animated
+            });
+        }
+        if (blocks.length === 0) return null;
+        var messageId = String(payload.messageId);
+        var status = payload.status || 'sending';
+        var messages = typeof host.getState === 'function' ? (host.getState().messages || []) : [];
+        var exists = messages.some(function (message) { return message && message.id === messageId; });
+        if (exists && typeof host.updateMessage === 'function') {
+            host.updateMessage(messageId, { blocks: blocks, status: status });
+            return messageId;
+        }
+        if (typeof host.appendMessage !== 'function') return null;
+        var author = getRoleDisplayName('user', '');
+        return host.appendMessage({
+            id: messageId,
+            role: 'user',
+            author: author,
+            time: getCurrentTimeString(),
+            createdAt: Date.now(),
+            avatarLabel: author ? String(author).trim().slice(0, 1).toUpperCase() : undefined,
+            blocks: blocks,
+            status: status
+        });
+    }
+
     function renderVisitLine(spec) {
         var host = getHost();
         if (!spec || !spec.messageId) return false;
         var role = visitLineRole(spec.speaker);
         var author = sanitizeDisplayName(spec.author) || (role === 'user' ? getCurrentUserName() : getCurrentAssistantName());
-        var blocks = [{ type: 'text', text: String(spec.text || ''), plain_text: true }];
+        var customBlocks = Array.isArray(spec.blocks) ? structuredBlocksFrom(spec.blocks) : [];
+        var blocks = customBlocks.length > 0
+            ? customBlocks
+            : [{ type: 'text', text: String(spec.text || ''), plain_text: true }];
         if (spec.notice) {
             blocks.push({ type: 'status', tone: 'info', text: String(spec.notice) });
         }
@@ -2440,6 +2497,7 @@
         window.appChat.createGeminiBubble = createGeminiBubble;
         window.appChat.processRealisticQueue = processRealisticQueue;
         window.appChat.appendReactUserMessage = appendReactUserMessage;
+        window.appChat.upsertReactUserStickerMessage = upsertReactUserStickerMessage;
         window.appChat.appendReactChatBlocks = appendReactChatBlocks;
         window.appChat.appendReactTopicHint = appendReactTopicHint;
         window.appChat.removeReactTopicHint = removeReactTopicHint;

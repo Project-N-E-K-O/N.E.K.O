@@ -55,7 +55,7 @@ from main_logic.tts_client import (
     TTS_PROVIDER_REGISTRY,
     worker_supports_preconnect,
 )
-from utils.config_manager import get_reserved
+from utils.config_manager import get_reserved, is_default_free_voice_id
 from utils.tts.native_voice_registry import (
     is_free_lanlan_tech_route,
     is_free_preset_voice_id,
@@ -187,11 +187,24 @@ class TtsRuntimeMixin:
         """Settle rounds whose cached TTS text is discarded without synthesis.
 
         A completion waiter for such a round would otherwise sit out its
-        timeout, because no audio_done will ever arrive for it.
+        timeout, because no audio_done will ever arrive for it. Also release
+        any non-interrupting sticker queue waiting on those dropped rounds.
         """
+        current_sid = getattr(self, "current_speech_id", None)
+        dropped_current = False
         for speech_id in speech_ids:
             GAME_SPEECH_AUDIO_CACHE.fail_capture(self, speech_id)
             self._resolve_game_speech_completion_wait(speech_id, False)
+            if current_sid and speech_id == current_sid:
+                dropped_current = True
+        if getattr(self, "_tts_done_pending_until_ready", False):
+            self._tts_done_pending_until_ready = False
+            if current_sid:
+                dropped_current = True
+        if dropped_current:
+            note_done = getattr(self, "_note_tts_audio_generation_done", None)
+            if callable(note_done):
+                note_done(current_sid)
 
     def _resolve_game_speech_completion_wait(self, speech_id: object, completed: bool) -> None:
         slot = getattr(self, "_game_speech_completion_waiter", None)
@@ -2199,7 +2212,29 @@ class TtsRuntimeMixin:
         from utils.voice_config import read_legacy_voice_id
         return read_legacy_voice_id(raw)
 
-    def _apply_voice_id_for_route(self) -> None:
+    def settings_voice_over_default(self, voice_id: str, core_config: dict | None = None) -> str:
+        """Return the settings page's voice when it outranks a character's ``voice_id``, else "".
+
+        A voice picked for a character wins over the settings. A free voice the program put
+        on the card by itself does not: a TTS service picked in the settings comes first.
+        GPT-SoVITS would otherwise be asked for a voice it does not have and stay silent.
+        The card is left as it is, so the free voice is back once no service is picked.
+
+        Reads config files; async callers use ``asettings_voice_over_default``.
+        """
+        if not is_default_free_voice_id(voice_id):
+            return ""
+        if core_config is None:
+            core_config = self._config_manager.get_core_config()
+        return _core_facade.chosen_settings_tts_voice_id(core_config, self._config_manager)
+
+    async def asettings_voice_over_default(self, voice_id: str, core_config: dict | None = None) -> str:
+        """Async dual of ``settings_voice_over_default``: the files are read in a thread."""
+        if not is_default_free_voice_id(voice_id):
+            return ""
+        return await asyncio.to_thread(self.settings_voice_over_default, voice_id, core_config)
+
+    def _apply_voice_id_for_route(self, settings_voice_id: str) -> None:
         """Resolve the character card's voice_id into self.voice_id /
         self._is_free_preset_voice according to the current route.
 
@@ -2214,11 +2249,18 @@ class TtsRuntimeMixin:
         voices won't hit the free_intl catalog under the overseas route and
         naturally fall through, no pre-clearing needed.
 
+        ``settings_voice_id`` is the settings page's voice when it outranks the
+        card's (settings_voice_over_default), else "". The caller asks for it,
+        because that reads config files and most callers are on the event loop.
+
         An empty voice_id stays empty: under overseas free, the "empty → default
         voice" mapping is left to the server (www.lanlan.app); the client no
         longer injects a fallback voice.
         """
         raw_voice_id = self._get_voice_id()
+        if settings_voice_id:
+            logger.info("🔊 默认免费音色让位于设置里选的音色: '%s'", settings_voice_id)
+            raw_voice_id = settings_voice_id
         self.voice_id = raw_voice_id
         self._is_free_preset_voice = is_free_preset_voice_id(raw_voice_id)
         # Free preset selected outside free mode → do not send it, avoiding leakage of preset ids to other providers.
@@ -2466,6 +2508,9 @@ class TtsRuntimeMixin:
             # lifecycle is over even when the client disconnected mid-batch.
             self.release_speech_playback_gain(speech_id)
             self._clear_game_speech_correlation(speech_id)
+            note_done = getattr(self, "_note_tts_audio_generation_done", None)
+            if callable(note_done):
+                note_done(speech_id)
 
     async def send_speech(self, tts_audio, speech_id: Optional[str] = None):
         """Send speech data to the frontend, sending the speech_id header first for precise interruption control"""
@@ -2568,6 +2613,9 @@ class TtsRuntimeMixin:
             if self._tts_output_is_current():
                 self.release_speech_playback_gain(speech_id)
                 self._clear_game_speech_correlation(speech_id)
+                note_done = getattr(self, "_note_tts_audio_generation_done", None)
+                if callable(note_done):
+                    note_done(speech_id)
 
     async def tts_response_handler(self):
         runtime = tts_output_runtime.get() or self._snapshot_tts_runtime()

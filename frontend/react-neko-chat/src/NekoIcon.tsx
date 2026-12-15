@@ -6,6 +6,9 @@ type NekoIconsGlobal = {
 
 export type NekoIconName =
   | 'plus'
+  | 'minus'
+  | 'check'
+  | 'info'
   | 'x'
   | 'mic'
   | 'chev-left'
@@ -16,7 +19,32 @@ export type NekoIconName =
   | 'translate'
   | 'music'
   | 'export'
-  | 'choices';
+  | 'choices'
+  | 'lollipop'
+  | 'paw'
+  | 'hammer'
+  | 'rps'
+  | 'play'
+  | 'watch'
+  | 'soccer'
+  | 'shuttle'
+  | 'hoop'
+  | 'palette'
+  | 'link'
+  | 'star'
+  | 'gear'
+  | 'external'
+  | 'bolt'
+  | 'puzzle'
+  | 'sliders'
+  | 'search'
+  | 'sticker'
+  | 'eye'
+  | 'eye-off'
+  | 'trash'
+  | 'edit'
+  | 'arrow-up'
+  | 'arrow-down';
 
 function readIconPath(name: NekoIconName): string {
   if (typeof window === 'undefined') return '';

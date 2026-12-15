@@ -52,30 +52,38 @@ def run_script(assertions):
     assert result.returncode == 0, result.stderr
 
 
-def test_declined_save_records_divergence_without_queueing_upload():
+@pytest.mark.parametrize('binding', [
+    {'bindingId': 'binding', 'generation': 1, 'enabled': True},
+    {'bindingId': None, 'generation': 2, 'enabled': False},
+])
+def test_declined_save_records_divergence_without_queueing_upload(binding):
     run_script(r"""
         (async()=>{
-            response=(path)=>path.endsWith('/status')?{characters:[{displayName:'Synthetic',characterSyncId:uid,binding:{}}]}:
+            response=(path)=>path.endsWith('/status')?{characters:[{displayName:'Synthetic',characterSyncId:uid,binding:BINDING}]}:
                 {...candidate,head:null,conflict:false,renameRequired:false};
             const pending=window.nekoCharacterProfileSync.afterSave('Synthetic');
             await answerPrompt(false);await pending;
             assert.deepEqual(calls.map(x=>x.path),['/api/chat-sync/status','/api/chat-sync/characters/'+uid+'/profile/local']);
             assert.equal(alerts.length,0);
         })().catch(e=>{console.error(e);process.exitCode=1;});
-    """)
+    """.replace('BINDING', json.dumps(binding)))
 
 
-def test_unbound_save_asks_and_explains_manual_binding_without_enabling():
+@pytest.mark.parametrize('binding', [None, {'bindingId': None, 'generation': 1, 'enabled': False}])
+def test_unbound_save_keeps_local_without_prompting_or_enabling_sync(binding):
     run_script(r"""
         (async()=>{
-            response=()=>({characters:[{displayName:'Synthetic',characterSyncId:uid,binding:null}]});
-            const pending=window.nekoCharacterProfileSync.afterSave('Synthetic');await answerPrompt(true);
+            response=path=>path.endsWith('/status')?{characters:[{displayName:'Synthetic',characterSyncId:uid,binding:BINDING}]}:
+                {dirty:true};
+            const pending=window.nekoCharacterProfileSync.afterSave('Synthetic');
             await new Promise(resolve=>setImmediate(resolve));
-            const notice=body.children[0];assert(flatten(notice).some(node=>node.textContent==='chatSync.profileNeedsBinding'));
-            await button(notice,'chatSync.close').events.click();await pending;assert.deepEqual(alerts,[]);
+            assert.equal(body.children.length,0,'unbound local saves must not open a sync dialog');
+            const timeout=setTimeout(()=>assert.fail('afterSave did not complete'),1000);
+            await pending;clearTimeout(timeout);
+            assert.deepEqual(alerts,[]);
             assert.equal(calls.length,1);assert.equal(calls[0].path,'/api/chat-sync/status');
         })().catch(e=>{console.error(e);process.exitCode=1;});
-    """)
+    """.replace('BINDING', json.dumps(binding)))
 
 
 def test_approved_save_pins_saved_hash_and_cloud_revision_only():
@@ -592,8 +600,8 @@ def test_setup_warning_identifies_the_role_and_unknown_errors_explain_resaving(c
     """.replace('CODE', json.dumps(code)))
 
 
-@pytest.mark.parametrize('enabled', [True, False])
-def test_card_save_rebuilt_switch_shows_the_choice_saved_by_the_same_click(enabled):
+@pytest.mark.parametrize('enabled, backup_busy', [(True, False), (False, False), (True, True)])
+def test_card_save_rebuilt_switch_shows_the_choice_saved_by_the_same_click(enabled, backup_busy):
     """The real form must not read old consent before its Save persists the switch."""
     from playwright.sync_api import sync_playwright
 
@@ -608,9 +616,11 @@ def test_card_save_rebuilt_switch_shows_the_choice_saved_by_the_same_click(enabl
             page = browser.new_page()
             page.route('**/*', lambda route: route.abort())
             page.set_content('<div id="editor"></div>')
-            page.evaluate("""({enabled, code}) => {
+            page.evaluate("""({enabled, backupBusy, code}) => {
                 window.savedChoice = !enabled;
                 window.saveEvents = [];
+                window.warnings = [];
+                window.showAlertDialog = async (text, options) => warnings.push([text, options.type]);
                 window.t = key => key;
                 window.setInterval = () => 1;
                 window.showMessage = () => {};
@@ -628,7 +638,7 @@ def test_card_save_rebuilt_switch_shows_the_choice_saved_by_the_same_click(enabl
                     }
                     if (path === '/api/characters/catgirl/Synthetic') {
                         saveEvents.push(['saveCard']);
-                        return {ok: true, json: async () => ({success: true})};
+                        return {ok: true, json: async () => ({success: true, recovery_backup_cleanup_failed: backupBusy})};
                     }
                     throw new Error('Unexpected fixture API: ' + path);
                 };
@@ -647,7 +657,7 @@ def test_card_save_rebuilt_switch_shows_the_choice_saved_by_the_same_click(enabl
                     container.replaceChildren(form);
                     new Function('form', 'isNew', 'name', code)(form, isNew, name);
                 };
-            }""", {'enabled': enabled, 'code': switch_code})
+            }""", {'enabled': enabled, 'backupBusy': backup_busy, 'code': switch_code})
             page.add_script_tag(path=str(SCRIPT))
             page.add_script_tag(content=save_code)
             result = page.evaluate("""async enabled => {
@@ -665,6 +675,9 @@ def test_card_save_rebuilt_switch_shows_the_choice_saved_by_the_same_click(enabl
             assert result['saved'] and result['rebuilt']
             assert result['persisted'] == enabled
             assert result['checked'] == enabled, result['events']
+            assert page.evaluate("window.warnings") == (
+                [['memory.recoveryBackupCleanupFailed', 'warning']] if backup_busy else []
+            )
         finally:
             browser.close()
 
@@ -722,7 +735,8 @@ def card_assist_form():
         try:
             page = browser.new_page()
             page.route('**/*', lambda route: route.abort())
-            page.set_content('<form id="synthetic-card"><textarea name="Personality">Quiet</textarea>'
+            page.set_content('<input id="content-folder" hidden><input id="preview-image" hidden>'
+                             '<form id="synthetic-card"><textarea name="Personality">Quiet</textarea>'
                              '<div class="add-field-area"></div></form>')
             for script in ('reserved_fields_utils.js', 'character_card_manager/core-and-upload.js',
                            'character_card_manager/card-companion.js', 'character_card_manager/master-profile.js'):
@@ -737,6 +751,40 @@ def card_assist_form():
             yield page
         finally:
             browser.close()
+
+
+@pytest.mark.parametrize('backup_busy', [False, True])
+def test_card_save_feedback_precedes_list_refresh_and_does_not_block_cache_update(card_assist_form, backup_busy):
+    page = card_assist_form
+    for script in ('character-data-and-transfer.js', 'card-form-and-actions.js'):
+        page.add_script_tag(path=str(ROOT / 'static/js/character_card_manager' / script))
+    page.evaluate("""backupBusy => {
+        const form = document.querySelector('form');
+        form.insertAdjacentHTML('afterbegin', '<input name="档案名" value="Synthetic" readonly>');
+        window.messages = [];
+        window.showMessage = (text, type) => messages.push([text, type]);
+        window.fetch = async () => ({ok: true, json: async () => ({
+            success: true, recovery_backup_cleanup_failed: backupBusy
+        })});
+        window.renderCharaCardsView = () => {};
+        window.buildCatgirlDetailForm = () => {};
+        window.loadCharacterData = async () => ({'猫娘': {Synthetic: {}}});
+        window.loadCharacterCards = async () => {
+            window.warningAtRefresh = document.querySelector('.ccm-modal-desc')?.textContent ?? null;
+            await new Promise(resolve => { window.finishRefresh = resolve; });
+            window.characterCards = [];
+        };
+        saveCatgirlFromPanel(form, 'Synthetic', false).then(saved => { window.saved = saved; });
+    }""", backup_busy)
+    page.wait_for_function("typeof window.finishRefresh === 'function'", timeout=2000)
+    assert page.evaluate("window.warningAtRefresh") == ('memory.recoveryBackupCleanupFailed' if backup_busy else None)
+    assert page.evaluate("window.messages") == ([] if backup_busy else [['character.saveSuccess', 'success']])
+    page.evaluate("finishRefresh()")
+    page.wait_for_function("window.saved !== undefined", timeout=2000)
+    assert page.evaluate("window.saved") is True
+    assert page.evaluate("characterCards[0].rawData.Personality") == 'Quiet'
+    assert page.evaluate("characterCards[0].rawData._reserved.field_order") == ['Personality']
+    assert page.locator('.ccm-modal-overlay').count() == int(backup_busy)
 
 
 @pytest.mark.parametrize('enabled', [False, True])
@@ -801,3 +849,39 @@ def test_card_field_autosave_excludes_sync_control(card_assist_form, enabled):
     assert result['calls'][0]['body']['Personality'] == 'Quiet'
     assert 'chat_sync_enabled' not in result['calls'][0]['body']
     assert result['checked'] is enabled
+
+
+def test_manager_dialog_removes_its_keydown_listener_on_every_close(card_assist_form):
+    page = card_assist_form
+    page.add_script_tag(path=str(ROOT / 'static/js/character_card_manager/character-data-and-transfer.js'))
+    page.add_style_tag(path=str(ROOT / 'static/css/character_card_manager.css'))
+    page.evaluate("""() => {
+        window.keyHandlers = new Set();
+        const add = document.addEventListener.bind(document);
+        const remove = document.removeEventListener.bind(document);
+        document.addEventListener = (name, fn, options) => {
+            if (name === 'keydown') keyHandlers.add(fn);
+            add(name, fn, options);
+        };
+        document.removeEventListener = (name, fn, options) => {
+            if (name === 'keydown') keyHandlers.delete(fn);
+            remove(name, fn, options);
+        };
+    }""")
+    for action, expected in [('ok', True), ('overlay', None), ('escape', None), ('cancel', False)]:
+        page.evaluate("""action => {
+            window.answer = 'pending';
+            const dialog = action === 'cancel' ? showConfirmDialog('Continue?') : showAlertDialog('Warning');
+            dialog.then(result => { window.answer = result; });
+        }""", action)
+        assert page.evaluate("keyHandlers.size") == 1
+        overlay = page.locator('.ccm-modal-overlay')
+        if action == 'escape':
+            page.keyboard.press('Escape')
+        elif action == 'overlay':
+            overlay.click(position={'x': 2, 'y': 2})
+        else:
+            overlay.get_by_role('button', name=f'common.{action}', exact=True).click()
+        assert overlay.count() == 0
+        assert page.evaluate("window.answer") == expected
+        assert page.evaluate("keyHandlers.size") == 0, action

@@ -5,6 +5,7 @@ import MessageBlockView, { isGuideMessage } from './MessageBlockView';
 import MessageReactions from './MessageReactions';
 import TopicHintBubble, { isTopicHintMessage } from './TopicHintBubble';
 import {
+  isStickerOnlyMessage,
   type ChatMessage,
   type MessageAction,
 } from './message-schema';
@@ -28,6 +29,8 @@ function getBubbleClassName(message: ChatMessage) {
     'message-bubble-system': message.role === 'system',
     'message-bubble-tool': message.role === 'tool',
     'message-bubble-assistant': message.role === 'assistant',
+    'message-bubble-sticker-only': isStickerOnlyMessage(message),
+    'message-bubble-sticker-multi': isStickerOnlyMessage(message) && message.blocks.length > 1,
   });
 }
 

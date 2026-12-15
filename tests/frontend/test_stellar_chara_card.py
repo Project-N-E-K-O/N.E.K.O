@@ -1397,6 +1397,235 @@ def test_character_card_manager_all_eight_locales_zero_overflow(page: Page):
 
 
 @pytest.mark.frontend
+@pytest.mark.parametrize("width", [1360, 1150, 800])
+def test_character_card_panel_tab_switch_keeps_content_in_layout(page: Page, width: int):
+    page.emulate_media(reduced_motion="no-preference")
+    _mount_character_card_manager(page, viewport=(width, 720))
+    page.locator(".chara-card-item").first.click()
+    panel = page.locator(".catgirl-panel-wrapper.phase-expand")
+    panel.wait_for()
+    panel.locator("#character-card-layout").wait_for(state="attached")
+
+    for tab in ("steam", "settings"):
+        result = panel.evaluate(
+            """async (panel, tab) => {
+                const heights = [panel.offsetHeight];
+                const deadline = performance.now() + 5000;
+                const card = panel.querySelector('.catgirl-panel-left');
+                const header = panel.querySelector('.panel-header-bar');
+                const settingsTab = panel.querySelector('.panel-tab-settings');
+                const publishTab = panel.querySelector('.panel-tab-steam');
+                const target = panel.querySelector('.panel-tab-' + tab);
+                panel.querySelector('.panel-tab[data-tab="' + tab + '"]').click();
+                let slide = null;
+                // Inspect a deterministic intermediate frame, even when the panel height stays constant.
+                if (innerWidth < 1280) {
+                    for (const animation of panel.getAnimations({subtree: true})) {
+                        if (animation.effect.getTiming().iterations === Infinity) continue;
+                        animation.currentTime = animation.effect.getTiming().duration * 0.4;
+                    }
+                    const face = card.getBoundingClientRect();
+                    const bar = header.getBoundingClientRect();
+                    const bounds = panel.getBoundingClientRect();
+                    const stacked = innerWidth <= 960;
+                    const edge = stacked ? face.bottom : face.right;
+                    slide = {
+                        visible: edge - (stacked ? bounds.top + panel.clientTop : bounds.left + panel.clientLeft),
+                        size: stacked ? face.height : face.width,
+                        gap: (stacked ? bar.top : bar.left) - edge,
+                        headerOpacity: Number(getComputedStyle(header).opacity),
+                        cardOpacity: Number(getComputedStyle(card).opacity),
+                        pageGap: publishTab.getBoundingClientRect().left - settingsTab.getBoundingClientRect().right,
+                    };
+                }
+                do {
+                    const active = panel.querySelectorAll('.panel-tab-content.active');
+                    if (active.length !== 1 || !active[0].offsetHeight) throw Error('Missing tab content: ' + tab);
+                    if (performance.now() > deadline) throw Error('Tab switch did not finish: ' + tab);
+                    heights.push(panel.offsetHeight);
+                    await new Promise(requestAnimationFrame);
+                } while (!target.classList.contains('active') || panel.getAnimations().length || card.getAnimations().length);
+                return {
+                    slide,
+                    minHeight: Math.min(...heights),
+                    smallerEndpoint: Math.min(heights[0], panel.offsetHeight),
+                    cardVisible: card.offsetWidth > 0,
+                };
+            }""",
+            tab,
+        )
+        assert result["minHeight"] >= result["smallerEndpoint"] - 1, (width, tab, result)
+        assert result["cardVisible"] == (tab == "settings" or width >= 1280)
+        if width < 1280:
+            slide = result["slide"]
+            assert 1 < slide["visible"] < slide["size"] - 1, slide
+            assert abs(slide["gap"]) < 1 and abs(slide["pageGap"]) < 1, slide
+            assert slide["headerOpacity"] == slide["cardOpacity"] == 1, slide
+
+
+@pytest.mark.frontend
+@pytest.mark.parametrize("width", [1360, 1150, 800])
+def test_character_card_panel_can_reverse_a_pending_tab_switch(page: Page, width: int):
+    page.emulate_media(reduced_motion="no-preference")
+    _mount_character_card_manager(page, theme="dark", viewport=(width, 720))
+    page.locator(".chara-card-item").first.click()
+    panel = page.locator(".catgirl-panel-wrapper.phase-expand")
+    panel.wait_for()
+    panel.locator("#character-card-layout").wait_for(state="attached")
+    jump = panel.evaluate(
+        """panel => {
+            const header = panel.querySelector('.panel-header-bar');
+            const axis = innerWidth <= 960 ? 'top' : 'left';
+            const start = header.getBoundingClientRect()[axis];
+            panel.querySelector('[data-tab="steam"]').click();
+            for (const animation of panel.getAnimations({subtree: true})) {
+                if (animation.effect.getTiming().iterations !== Infinity) animation.currentTime = 45;
+            }
+            const before = header.getBoundingClientRect()[axis];
+            if (!panel.querySelector('[data-tab="steam"].active')) throw Error('Publish not selected');
+            if (innerWidth >= 1280) {
+                if (!panel.querySelector('.panel-tab-settings.active.nk-swap-leaving')) throw Error('Not fading');
+            } else if (!panel.querySelector('.catgirl-panel-left').getAnimations().length || before >= start) {
+                throw Error('Slide not in progress');
+            }
+            panel.querySelector('[data-tab="settings"]').click();
+            return Math.abs(header.getBoundingClientRect()[axis] - before);
+        }"""
+    )
+    assert jump < 1
+    page.wait_for_timeout(400)
+    assert panel.locator('[data-tab="settings"].active').is_visible()
+    assert panel.locator(".panel-tab-settings.active:not([inert])").is_visible()
+    assert panel.locator(".catgirl-panel-left").is_visible()
+
+
+@pytest.mark.frontend
+@pytest.mark.parametrize(("change", "width"), [("resize", 1150), ("resize-preview", 800), ("reduce-motion", 1150)])
+def test_character_card_panel_mid_slide_layout_change(page: Page, change: str, width: int):
+    page.emulate_media(reduced_motion="no-preference")
+    _mount_character_card_manager(page, viewport=(width, 720))
+    page.locator(".chara-card-item").first.click()
+    panel = page.locator(".catgirl-panel-wrapper.phase-expand")
+    panel.locator("#character-card-layout").wait_for(state="attached")
+    panel.evaluate(
+        """panel => {
+            panel.querySelector('[data-tab="steam"]').click();
+            for (const animation of panel.getAnimations({subtree: true})) {
+                if (animation.constructor !== Animation) continue;
+                animation.pause();
+                animation.currentTime = animation.effect.getTiming().duration * 0.4;
+            }
+        }"""
+    )
+    card = panel.locator(".catgirl-panel-left")
+    assert card.evaluate("el => el.getAnimations().length") == 1
+    if change == "resize":
+        page.set_viewport_size({"width": 1149, "height": 720})
+        page.evaluate("() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))")
+        assert card.evaluate("el => el.getAnimations().length") == 1
+        page.set_viewport_size({"width": 1280, "height": 720})
+        page.wait_for_selector(".catgirl-panel-wrapper:not(.steam-compact-card-hidden)")
+        assert panel.locator(".panel-tab-steam.active").is_visible()
+    elif change == "resize-preview":
+        # Keep the real resize listener and record the dimensions passed to the renderer.
+        page.evaluate(
+            """async () => {
+                window.Live2DManager ??= class {};
+                live2dPreviewManager = { pixi_app: { renderer: {
+                    resize(w, h) { window.previewSize = [w, h]; }
+                } } };
+                await initLive2DPreview();
+                if (!live2dPreviewManager?._previewResizeHandlerBound) throw Error('Missing resize listener');
+            }"""
+        )
+        page.set_viewport_size({"width": 720, "height": 720})
+        card.wait_for(state="hidden")
+        page.evaluate("() => new Promise(requestAnimationFrame)")
+        preview = panel.locator("#live2d-preview-content")
+        assert preview.is_visible()
+        assert page.evaluate("window.previewSize") == preview.evaluate("el => [el.clientWidth, el.clientHeight]")
+    else:
+        page.emulate_media(reduced_motion="reduce")
+        panel.locator('[data-tab="settings"]').dispatch_event("click")
+        assert panel.locator(".panel-tab-settings.active").is_visible()
+        assert panel.locator(".panel-tab-steam").is_hidden()
+    assert card.evaluate("el => el.getAnimations().length") == 0
+    assert card.is_visible() == (change != "resize-preview")
+
+
+@pytest.mark.frontend
+def test_character_card_panel_early_publish_with_reduced_motion(page: Page):
+    page.emulate_media(reduced_motion="reduce")
+    _mount_character_card_manager(page, viewport=(1150, 720))
+    page.clock.install()
+    page.clock.pause_at(page.evaluate("Date.now() + 1000"))
+    page.evaluate(
+        """() => {
+            window.loadLive2DModelByName = (_, model) => { window.previewModel = model?.name; };
+            openCatgirlPanel({name: 'Test', rawData: {
+                '性格': '长文本'.repeat(100), '描述': 'Original', live2d: 'TestModel'
+            }});
+        }"""
+    )
+    page.clock.run_for(600)
+    panel = page.locator(".catgirl-panel-wrapper.phase-expand")
+    assert panel.is_visible()
+    assert panel.locator("#character-card-layout").count() == 0
+    panel.locator('[data-tab="steam"]').dispatch_event("click")
+    description = panel.locator(".panel-tab-steam.active #character-card-description")
+    assert description.is_visible()
+    assert description.input_value() == "Original"
+    description.fill("Draft")
+    # Let the deferred panel initialization and textarea measurement run while Settings is hidden.
+    page.clock.run_for(550)
+    page.clock.resume()
+    assert description.input_value() == "Draft"
+    upload = panel.locator("#upload-to-workshop-btn")
+    assert upload.is_disabled()
+    page.evaluate(
+        """() => {
+            const card = window.characterCards.find(c => c.id === currentCharacterCardId);
+            card.rawData = {...card.rawData, '性格': 'Updated setting'};
+            availableModels = [{name: 'TestModel'}];
+            refreshExpandedCardAfterScan(characterCardLoadSequence);
+        }"""
+    )
+    assert upload.is_enabled()
+    assert page.evaluate("window.previewModel") == "TestModel"
+    assert "Updated setting" in panel.locator("#card-info-dynamic-content").inner_text()
+    assert description.input_value() == "Draft"
+    panel.locator('[data-tab="settings"]').click()
+    field = panel.locator('.panel-tab-settings.active textarea[name="性格"]')
+    assert field.is_visible()
+    assert field.evaluate("(field) => getComputedStyle(field).overflowY") == "auto"
+
+
+@pytest.mark.frontend
+def test_character_card_panel_saved_settings_refresh_publish_preview_before_model_scan(page: Page):
+    page.emulate_media(reduced_motion="reduce")
+    _mount_character_card_manager(page, viewport=(1150, 720))
+    page.evaluate("""() => openCatgirlPanel(window.characterCards.find(c => c.name === '星野'))""")
+    panel = page.locator(".catgirl-panel-wrapper.phase-expand")
+    publish = panel.locator('[data-tab="steam"]')
+    publish.click()
+    preview = panel.locator("#card-info-dynamic-content")
+    assert MOCK_CHARACTERS["猫娘"]["星野"]["性格"] in preview.inner_text()
+    description = panel.locator("#character-card-description")
+    description.fill("Draft")
+    panel.locator('[data-tab="settings"]').click()
+    page.evaluate("() => { window.scanModels = () => new Promise(() => {}); }")
+    assert panel.locator(".panel-tab-settings form").evaluate(
+        """form => {
+            form.querySelector('textarea[name="性格"]').value = 'Saved setting';
+            return saveCatgirlFromPanel(form, '星野', false);
+        }"""
+    )
+    publish.click()
+    assert "Saved setting" in preview.inner_text()
+    assert description.input_value() == "Draft"
+
+
+@pytest.mark.frontend
 def test_character_card_manager_review_regressions_compact_publish_a11y_and_onboarding(page: Page):
     """Verify PR 4747 review fixes: compact API key access, Publish tab vertical stacking, a11y attributes, docked tabindex, and onboarding z-index."""
     _mount_character_card_manager(page, theme="light", viewport=(800, 720))

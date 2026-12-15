@@ -2,18 +2,21 @@
 """Regression tests for best-effort background compression after main-path failure.
 
 Main-path update_history compression fails (e.g. repeated RPM limits) -> _on_compress_done(ok=False)
-starts one shielded background compression; a successful main-path round -> ok=True cancels running background work. Failure backoff
+starts one shielded background compression; a successful main-path round -> ok=True retires covered background work. Failure backoff
 (reusing review's Gate 6 pattern) avoids futile tasks every round during sustained summary-model failure.
 """
 from __future__ import annotations
 
 import asyncio
 import json
-from unittest.mock import AsyncMock, MagicMock, patch
+import threading
+from functools import partial
+from itertools import chain, repeat
+from unittest.mock import DEFAULT, AsyncMock, MagicMock, patch
 
 import pytest
 
-from utils.llm_client import AIMessage, HumanMessage, SystemMessage
+from utils.llm_client import AIMessage, HumanMessage, SystemMessage, messages_from_dict
 from tests.fastapi_routes import iter_routes
 
 
@@ -123,13 +126,15 @@ async def test_release_drains_inflight_process_and_fences_engine_recreation():
         order.append("write_finished")
 
     fake_time_manager = MagicMock()
-    fake_time_manager.astore_conversation = AsyncMock(side_effect=_astore)
+    fake_time_manager.astore_conversation_strict = AsyncMock(side_effect=_astore)
     fake_time_manager.dispose_engine.side_effect = lambda _name, **_kw: order.append("disposed") or True
     fake_recent = MagicMock()
     fake_recent.update_history = AsyncMock(return_value=None)
     fake_config = MagicMock()
     fake_config.aload_characters = AsyncMock(return_value={"猫娘": {name: {}}})
-    request = memory_server.HistoryRequest(input_history="[]")
+    request = memory_server.HistoryRequest(
+        input_history='[{"role": "user", "content": "in-flight turn"}]',
+    )
 
     memory_server.review._retired_derived_task_names.discard(name)
     memory_server.review._publication_held_derived_task_names.discard(name)
@@ -181,7 +186,7 @@ async def test_release_drains_inflight_process_and_fences_engine_recreation():
             assert order == ["write_started", "write_finished", "disposed"]
 
             assert memory_server.runtime._begin_character_request(name) is None
-            assert fake_time_manager.astore_conversation.await_count == 1
+            assert fake_time_manager.astore_conversation_strict.await_count == 1
     finally:
         if context_token is not None:
             memory_server.runtime._end_character_request(name, context_token)
@@ -420,9 +425,6 @@ def test_every_character_scoped_route_is_classified_for_the_fence():
         # persistence already has durable outbox retries. A deferrable write is not worth a visible
         # hard session-start failure. Include in the JSON-side-write follow-up.
         ("/new_dialog/{lanlan_name}", "GET"),
-        # Cold-start control: only marks in-memory summary preemption for the character; writes
-        # nothing and must not fail a session start while the character is being published.
-        ("/preempt_summary/{lanlan_name}", "POST"),
         # Cancels tasks without writing character files, particularly needed during deletion.
         ("/cancel_correction/{lanlan_name}", "POST"),
         # It establishes the fence itself and cannot be blocked by its own fence.
@@ -636,10 +638,11 @@ def test_every_memory_server_background_spawn_is_drainable():
     assert ("outbox_infra.py", "_spawn_outbox_op") in tracked
     assert ("outbox_infra.py", "_schedule_resumed_outbox_replay") in tracked
     assert durable_callers == {
-        ("routes.py", "_new_dialog"),
-        ("post_turn.py", "_spawn_outbox_post_turn_signals"),
+        ("routes.py", "_defer_new_dialog_locale"),
+        ("outbox_infra.py", "_enqueue_outbox_op"),
         ("outbox_infra.py", "_replay_pending_outbox_for"),
     }
+    assert ("routes.py", "_start_cache_repair") in tracked
 
 
 @pytest.mark.unit
@@ -1606,17 +1609,21 @@ async def test_on_compress_done_failure_spawns_backup():
 
 @pytest.mark.unit
 @pytest.mark.asyncio
-async def test_on_compress_done_success_cancels_backup():
+async def test_on_compress_done_ignores_legacy_ok_and_has_no_deferred_flag():
+    import inspect
     from app import memory_server
+
+    assert "deferred" not in inspect.signature(memory_server._on_compress_done).parameters
     name = "测试角色C"
     task = MagicMock()
     task.done.return_value = False
     memory_server.compress_backup_tasks[name] = task
 
     with patch.object(memory_server.gates, "_persist_maint_state_locked", MagicMock()):
-        await memory_server._on_compress_done(name, [], ok=True, detailed=False)
+        await memory_server._on_compress_done(name, _history(6), ok=True, detailed=False)
 
-    task.cancel.assert_called_once()  # Main-path success cancels running background work.
+    task.cancel.assert_not_called()
+    assert memory_server.compress_backup_tasks[name] is task
     memory_server.compress_backup_tasks.pop(name, None)
     memory_server.gates._maint_state.pop(name, None)
 
@@ -1630,6 +1637,7 @@ async def test_on_compress_done_in_flight_guard():
 
     existing = MagicMock()
     existing.done.return_value = False
+    existing.cancelling.return_value = 0
     memory_server.compress_backup_tasks[name] = existing
 
     fake_mgr = MagicMock()
@@ -1776,6 +1784,1052 @@ async def test_run_backup_compress_failure_bumps_backoff():
     memory_server.gates._maint_state.pop(name, None)
 
 
+@pytest.fixture
+def deferred_history(tmp_path, monkeypatch):
+    from app.memory_server import gates, long_term_sync, review, runtime
+    from memory import recent
+
+    name = "Deferred"
+    data = (None, None, None, None, {}, None, None, None, {name: str(tmp_path / "recent.json")})
+    config = MagicMock()
+    config.get_character_data.return_value = data
+    config.aget_character_data = AsyncMock(return_value=data)
+    monkeypatch.setattr(recent, "get_config_manager", lambda: config)
+    monkeypatch.setattr(recent, "assert_cloudsave_writable", lambda *a, **kw: None)
+    manager = recent.CompressedRecentHistoryManager(max_history_length=3, compress_threshold=4)
+    monkeypatch.setattr(runtime, "recent_history_manager", manager)
+    monkeypatch.setattr(runtime, "_settle_locks", {})
+    monkeypatch.setattr(review, "compress_backup_tasks", {})
+    monkeypatch.setattr(review, "compress_backup_task_generations", {})
+    monkeypatch.setattr(gates, "_maint_state", {})
+    monkeypatch.setattr(gates, "_persist_maint_state_locked", MagicMock())
+    monkeypatch.setattr(long_term_sync, "queue_capture", MagicMock())
+    settle = partial(
+        manager.update_history, lanlan_name=name, defer_summary=True,
+        on_compress_done=review._on_compress_done,
+    )
+    return name, manager, settle
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+@pytest.mark.parametrize("target", ["retained", "unconfirmed", "summarized"])
+async def test_compression_resolves_pending_boundary_before_moving_tail(
+    tmp_path, monkeypatch, deferred_history, target,
+):
+    from memory.recent import RecentHistoryPendingError
+    from utils import recent_file
+    from utils.llm_client import messages_to_dict
+
+    name, manager, _ = deferred_history
+    monkeypatch.setattr(recent_file, "_PENDING", {})
+    path = tmp_path / "recent.json"
+    key = recent_file.RECENT_SUMMARY_BOUNDARY_META_KEY
+    history = _history(4)
+    await manager.update_history(history, name, compress=False)
+    with patch.object(recent_file, "write_recent_payload_unlocked", side_effect=OSError("busy")):
+        with pytest.raises(RecentHistoryPendingError):
+            await manager.update_history([], name, defer_summary=True, boundary_id="settled")
+        await manager.update_history([HumanMessage("queued")], name, compress=False)
+
+    # An independent append moves into the old row number when two rows become one memo.
+    if target == "unconfirmed":
+        history[-1] = AIMessage("edited")
+    history.append(AIMessage("a3"))
+    with recent_file.recent_file_access(path) as locked:
+        recent_file.write_recent_payload_unlocked(locked, messages_to_dict(history))
+
+    def merge():
+        snapshot = history[:4] if target == "summarized" else history[:2]
+        return manager._merge_backup_memo_locked(path, name, snapshot, SystemMessage("memo"))[0]
+
+    before = path.read_bytes()
+    with patch.object(recent_file, "write_recent_payload_unlocked", side_effect=OSError("busy")):
+        assert merge() == "failed"
+    assert path.read_bytes() == before
+    pending = recent_file.get_recent_pending(path)
+    assert pending.disk_boundary_id == "settled" and pending.disk_boundary_anchor.startswith("row:")
+    assert [m.content for m in pending] == ["queued"]
+
+    assert merge() == "merged"
+    disk = messages_from_dict(json.loads(path.read_text(encoding="utf-8")))
+    expected = [("memo", None)]
+    if target != "summarized":
+        expected.extend([("u2", None), (history[3].content, "settled" if target == "retained" else None)])
+    expected.append(("a3", None))
+    assert [(m.content, m.metadata.get(key)) for m in disk] == expected
+    pending = recent_file.get_recent_pending(path)
+    unresolved = "settled" if target == "unconfirmed" else None
+    assert pending.disk_boundary_id == unresolved
+    assert pending.disk_boundary_anchor is None
+    assert [m.content for m in pending] == ["queued"]
+    assert [(m.content, m.metadata.get(key)) for m in manager.user_histories[name]] == [*expected, ("queued", None)]
+    await manager.update_history([], name, compress=False)
+    saved = messages_from_dict(json.loads(path.read_text(encoding="utf-8")))
+    assert [(m.content, m.metadata.get(key)) for m in saved] == [*expected, ("queued", None)]
+    remaining = recent_file.get_recent_pending(path)
+    assert not remaining and remaining.disk_boundary_id == unresolved
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+async def test_background_merge_preserves_capsule_and_uncovered_follow_up_settlement(
+    tmp_path, monkeypatch, deferred_history,
+):
+    from app.memory_server import review
+    from utils.language_utils import get_global_language_full, language_context
+    from utils.recent_file import RECENT_SUMMARY_BOUNDARY_META_KEY
+
+    name, manager, settle = deferred_history
+    monkeypatch.delenv("NEKO_LANGUAGE", raising=False)
+    monkeypatch.setattr("config.MEMORY_LIVENESS_MAX_ATTEMPTS", 1)
+    backup_started, finish_backup = asyncio.Event(), asyncio.Event()
+    calls = []
+
+    async def compress(messages, _, detailed):
+        calls.append(([m.content for m in messages], detailed, get_global_language_full()))
+        if len(calls) == 1:
+            backup_started.set()
+            await finish_backup.wait()
+            return SystemMessage("primary"), "primary"
+        return SystemMessage("follow-up"), "follow-up"
+
+    manager.compress_history = compress
+    capsule = SystemMessage("episode", metadata={
+        "source": "theater_numeric_v2", "memory_tier": "episode_summary",
+        "story_id": "story", "session_id": "episode",
+    })
+    initial = _history(6)
+    initial.insert(1, capsule)
+    await manager.update_history(initial, name, compress=False)
+    worker = None
+    try:
+        with language_context("en"):
+            await settle([])
+        worker = review.compress_backup_tasks[name]
+        await asyncio.wait_for(backup_started.wait(), 2)
+        with language_context("zh-TW"):
+            await settle(_history(10)[6:], detailed=True, boundary_id="last")
+        assert review.compress_backup_tasks.get(name) is worker
+        await manager.update_history([HumanMessage("live")], name, compress=False)
+        finish_backup.set()
+        await asyncio.wait_for(review.wait_for_background_summary(name), 2)
+        assert worker.done()
+    finally:
+        finish_backup.set()
+        await _cleanup_task(worker or review.compress_backup_tasks.get(name))
+
+    history = messages_from_dict(json.loads((tmp_path / "recent.json").read_text(encoding="utf-8")))
+    assert len(calls) == 2
+    assert calls[0] == (["u0", "a1", "u2", "a3"], False, "en")
+    assert calls[1] == (["primary", "u4", "a5", "u6", "a7"], True, "zh-TW")
+    assert [m.content for m in history] == ["follow-up", "episode", "u8", "a9", "live"]
+    assert history[-2].metadata[RECENT_SUMMARY_BOUNDARY_META_KEY] == "last"
+
+
+def _observe_dead_letter(monkeypatch):
+    from app.memory_server import review
+
+    decided = asyncio.Event()
+    gate = review._compress_backup_gate
+
+    async def signal_decision(*args, **kwargs):
+        decision = await gate(*args, **kwargs)
+        if decision == "dead_letter":
+            decided.set()
+        return decision
+
+    monkeypatch.setattr(review, "_compress_backup_gate", signal_decision)
+    return decided
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+@pytest.mark.parametrize("change", ["cleared", "replaced", "during-trim", "append"])
+async def test_dead_letter_trim_rechecks_backoff_and_disk_prefix(
+    deferred_history, tmp_path, monkeypatch, change,
+):
+    from app.memory_server import review, runtime
+    from utils.recent_file import capture_recent_generation
+
+    name, manager, settle = deferred_history
+    monkeypatch.setattr(review, "_review_spawn_locks", {})
+    monkeypatch.setattr("config.MEMORY_LIVENESS_MAX_ATTEMPTS", 1)
+    monkeypatch.setattr("memory.recent.RECENT_HARD_CAP_TOKENS", 1)
+    monkeypatch.setattr("utils.tokenize.count_tokens", lambda _: 1)
+    await manager.update_history(_history(8), name, compress=False)
+    path = tmp_path / "recent.json"
+    generation = capture_recent_generation(path)
+    assert await review._record_compress_backup_failure(name, _history(6), generation) == 1
+    manager.compress_history = AsyncMock(return_value=(SystemMessage("primary"), "primary"))
+    manager.enforce_hard_cap = AsyncMock(wraps=manager.enforce_hard_cap)
+    decided = _observe_dead_letter(monkeypatch)
+    # /settle already holds this lock. The callback cannot take it again.
+    async with runtime._get_settle_lock(name):
+        async with review._get_review_spawn_lock(name):
+            callback = asyncio.create_task(settle([]))
+            await asyncio.wait_for(decided.wait(), 2)
+            if change == "cleared":
+                await review._clear_compress_backup_failure(name, generation)
+            elif change == "replaced":
+                assert await manager.merge_backup_memo(name, _history(2), SystemMessage("new")) == "merged"
+            elif change == "during-trim":
+                commit = manager._commit_hard_cap_locked
+
+                def replace_before_commit(*args):
+                    manager._commit_hard_cap_locked = commit
+                    manager._merge_backup_memo_locked(path, name, _history(2), SystemMessage("new"), generation)
+                    return commit(*args)
+
+                manager._commit_hard_cap_locked = replace_before_commit
+            await manager.update_history(_history(12)[8:], name, compress=False)
+        await asyncio.wait_for(callback, 2)
+
+    assert name not in review.compress_backup_tasks
+    assert manager.compress_history.await_count == 0
+    history = messages_from_dict(json.loads(path.read_text(encoding="utf-8")))
+    if change == "cleared":
+        manager.enforce_hard_cap.assert_not_awaited()
+        expected = _history(12)
+    else:
+        manager.enforce_hard_cap.assert_awaited_once()
+        expected = _history(12)[-3:] if change == "append" else [SystemMessage("new"), *_history(12)[2:]]
+    assert [m.content for m in history] == [m.content for m in expected]
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failure", ["fence", "replace", "direct-replace"])
+async def test_failed_trim_after_settle_retries_at_saved_boundary(
+    deferred_history, tmp_path, monkeypatch, failure,
+):
+    from pathlib import Path
+
+    from app.memory_server import review, routes
+    from utils import file_utils, recent_file
+    from utils.cloudsave_runtime import MaintenanceModeError, ROOT_MODE_MAINTENANCE_READONLY
+
+    name, manager, _ = deferred_history
+    monkeypatch.setattr("config.MEMORY_LIVENESS_MAX_ATTEMPTS", 1)
+    monkeypatch.setattr("memory.recent.RECENT_HARD_CAP_TOKENS", 1)
+    monkeypatch.setattr("utils.tokenize.count_tokens", lambda _: 1)
+    monkeypatch.setattr(review, "maybe_spawn_review", AsyncMock())
+    monkeypatch.setattr(routes.gates, "_touch_activity", MagicMock())
+    monkeypatch.setattr(routes, "_pending_hot_summaries", {})
+    monkeypatch.setattr(routes, "_resolve_foreground_memory_language", AsyncMock(return_value="en"))
+    monkeypatch.setattr(routes, "_new_dialog", AsyncMock(return_value="ready"))
+    await manager.update_history(_history(8), name, compress=False)
+    path = tmp_path / "recent.json"
+    generation = recent_file.capture_recent_generation(path)
+    if failure == "direct-replace":
+        manager.max_history_length = 1  # Empty compressible prefix, no backup worker.
+    else:
+        assert await review._record_compress_backup_failure(name, _history(6), generation) == 1
+    manager.compress_history = AsyncMock()
+    request = routes.HistoryRequest(input_history="[]", summary_in_background=True, boundary_id="retry")
+    with monkeypatch.context() as fault:
+        # Admit the boundary write. Fail only the subsequent trim.
+        if failure == "fence":
+            fence = MaintenanceModeError(ROOT_MODE_MAINTENANCE_READONLY, operation="save")
+            writable = MagicMock(side_effect=[None, fence, None, fence])
+            fault.setattr("memory.recent.assert_cloudsave_writable", writable)
+        else:
+            replace = file_utils._replace_with_busy_retry
+
+            def fail_trim(source, target):
+                if target == path:
+                    rows = json.loads(Path(source).read_text(encoding="utf-8"))
+                    if len(rows) == manager.max_history_length:
+                        raise OSError("recent file busy")
+                replace(source, target)
+
+            fault.setattr(file_utils, "_replace_with_busy_retry", fail_trim)
+        reply = await asyncio.wait_for(routes.settle_conversation(request, name), 2)
+        if failure == "fence":
+            assert writable.call_count == 2
+        saved = messages_from_dict(json.loads(path.read_text(encoding="utf-8")))
+        assert len(saved) == 8 and saved[-1].metadata[recent_file.RECENT_SUMMARY_BOUNDARY_META_KEY] == "retry"
+        assert reply == {"status": "pending", "pending_steps": ["summary"]}
+        blocked = await asyncio.wait_for(routes.new_dialog(name, wait_summary=True, until="retry"), 2)
+        assert blocked.status_code == 503
+        routes._new_dialog.assert_not_awaited()
+        assert routes._pending_hot_summaries[name].boundary_id == "retry"
+
+    assert await asyncio.wait_for(routes.new_dialog(name, wait_summary=True, until="retry"), 2) == "ready"
+    assert name not in routes._pending_hot_summaries
+    assert name not in review.compress_backup_tasks
+    manager.compress_history.assert_not_awaited()
+    assert messages_from_dict(json.loads(path.read_text(encoding="utf-8"))) == saved[-manager.max_history_length:]
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", [
+    "dead-letter", "direct", "registration", "settle", "read-error", "unreadable", "edited", "reused", "republished",
+])
+async def test_ordinary_summary_repair_keeps_the_accepted_range(deferred_history, tmp_path, monkeypatch, mode):
+    from app.memory_server import outbox_infra, review, routes
+    from utils import recent_file
+    from utils.language_utils import get_global_language_full, language_context
+    from utils.llm_client import messages_to_dict
+
+    monkeypatch.delenv("NEKO_LANGUAGE", raising=False)
+    name, manager, _ = deferred_history
+    path = tmp_path / "recent.json"
+    monkeypatch.setattr(outbox_infra, "_volatile_cache_repairs", {})
+    monkeypatch.setattr(routes, "_published_locale_identities", {})
+    monkeypatch.setattr(routes, "_pending_hot_summaries", {})
+    monkeypatch.setattr(routes, "_index_accepted_turn", AsyncMock(return_value=True))
+    monkeypatch.setattr(routes, "_queue_accepted_post_turn_signals", AsyncMock(return_value=False))
+    monkeypatch.setattr("config.MEMORY_LIVENESS_MAX_ATTEMPTS", 2 if mode == "unreadable" else 1)
+    monkeypatch.setattr("memory.recent.RECENT_HARD_CAP_TOKENS", 1)
+    monkeypatch.setattr("utils.tokenize.count_tokens", lambda _: 1)
+    manager.acommit_compression_experiences = AsyncMock()
+    if mode == "direct":
+        manager.max_history_length = 1
+    cached = mode == "settle"
+    await manager.update_history(_history(8 if cached else 7), name, compress=False, boundary_id="existing")
+    if mode == "dead-letter":
+        generation = recent_file.capture_recent_generation(path)
+        assert await review._record_compress_backup_failure(name, _history(6), generation) == 1
+
+    calls = []
+
+    async def compress(messages, _, detailed):
+        calls.append(([m.content for m in messages], detailed, get_global_language_full()))
+        return SystemMessage("memo"), "memo"
+
+    manager.compress_history = compress
+    request = routes.HistoryRequest(input_history="[]", summary_in_background=True)
+    write = recent_file.write_recent_payload_unlocked
+
+    def fail_trim(target, rows):
+        if len(rows) == manager.max_history_length:
+            raise OSError("recent file busy")
+        write(target, rows)
+
+    resume = asyncio.Event()
+    retry = routes._retry_cache_repair
+
+    async def delayed_retry(*args):
+        await resume.wait()
+        await retry(*args)
+
+    monkeypatch.setattr(routes, "_retry_cache_repair", delayed_retry)
+    repair = None
+    try:
+        # Hold the repair until another turn has arrived. A regular /process
+        # appends without a marker and must not displace the active hot one.
+        with language_context("en"):
+            with monkeypatch.context() as fault, language_context("ja"):
+                if mode in {"dead-letter", "direct"}:
+                    fault.setattr(recent_file, "write_recent_payload_unlocked", fail_trim)
+                else:
+                    fault.setattr(review, "_on_compress_done", AsyncMock(side_effect=OSError("busy")))
+                result = await routes._record_settlement(
+                    request, name, "uid", [] if cached else [AIMessage("a7")],
+                    endpoint="settle" if cached else "process", locale_admission_order=None,
+                )
+            assert result == {"status": "pending", "pending_steps": ["summary"]}
+            saved = messages_from_dict(json.loads(path.read_text(encoding="utf-8")))
+            assert saved[-1 if cached else -2].metadata[recent_file.RECENT_SUMMARY_BOUNDARY_META_KEY] == "existing"
+            assert [m.content for m in saved] == [m.content for m in _history(8)]
+            [work] = outbox_infra._volatile_cache_repairs.values()
+            repair = work.task
+            await manager.update_history([HumanMessage("live")], name, compress=False)
+            if mode == "edited":
+                saved[0] = HumanMessage("replacement")
+                with recent_file.recent_file_access(path) as locked:
+                    write(locked, messages_to_dict([*saved, HumanMessage("live")]))
+            if mode == "reused":
+                recent_file.activate_recent_paths([path])
+                manager.aget_recent_history = AsyncMock(side_effect=PermissionError("replacement is locked"))
+            if mode == "republished":
+                routes._replace_locale_identity(name)
+            if mode == "read-error":
+                # Transient disk failures can outlast the corruption budget.
+                read = MagicMock(
+                    wraps=recent_file.read_recent_text_unlocked,
+                    side_effect=chain([PermissionError("busy"), OSError("retry")], repeat(DEFAULT)),
+                )
+                monkeypatch.setattr(recent_file, "read_recent_text_unlocked", read)
+            if mode == "unreadable":
+                path.write_bytes(b"{broken")
+                manager.aget_recent_history = AsyncMock(wraps=manager.aget_recent_history)
+
+        resume.set()
+        await asyncio.wait_for(asyncio.wait({repair}), 2)
+        if not repair.cancelled():
+            repair.result()
+        await asyncio.wait_for(review.wait_for_background_summary(name), 2)
+        assert not outbox_infra._volatile_cache_repairs
+        if mode == "reused":
+            manager.aget_recent_history.assert_not_awaited()
+        if mode == "read-error":
+            assert read.call_count >= 3
+            assert work.attempts == 0
+        if mode == "unreadable":
+            assert manager.aget_recent_history.await_count == work.attempts == 2
+            assert not calls
+            assert path.read_bytes() == b"{broken"
+            return
+        saved = messages_from_dict(json.loads(path.read_text(encoding="utf-8")))
+        expected = [m.content for m in _history(8)]
+        if mode in {"dead-letter", "direct"}:
+            expected = expected[-manager.max_history_length:]
+        elif mode == "edited":
+            expected[0] = "replacement"
+        elif mode in {"registration", "settle", "read-error"}:
+            assert calls == [(expected[:6], cached, "ja")]
+            expected = ["memo", "u6", "a7"]
+        if mode not in {"registration", "settle", "read-error"}:
+            assert not calls
+        assert [m.content for m in saved] == [*expected, "live"]
+        assert routes._index_accepted_turn.await_count == int(not cached)
+        assert routes._queue_accepted_post_turn_signals.await_count == int(not cached)
+    finally:
+        await _cleanup_task(repair)
+        await _cleanup_task(review.compress_backup_tasks.get(name))
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+@pytest.mark.parametrize("arrival", ["release", "commit", "newer", "trim-error", "replaced"])
+async def test_dead_letter_trim_allows_release_and_new_settlements(
+    deferred_history, tmp_path, monkeypatch, arrival,
+):
+    from app.memory_server import review, runtime
+    from utils import recent_file
+
+    name, manager, settle = deferred_history
+    monkeypatch.setattr(review, "_review_spawn_locks", {})
+    monkeypatch.setattr(review, "_retired_derived_task_names", set())
+    monkeypatch.setattr(review, "_publication_held_derived_task_names", set())
+    monkeypatch.setattr("config.MEMORY_LIVENESS_MAX_ATTEMPTS", 1)
+    monkeypatch.setattr("memory.recent.RECENT_HARD_CAP_TOKENS", 1)
+    await manager.update_history(_history(8), name, compress=False)
+    path = tmp_path / "recent.json"
+    generation = recent_file.capture_recent_generation(path)
+    await review._record_compress_backup_failure(name, _history(6), generation)
+    loop = asyncio.get_running_loop()
+    entered, resume = asyncio.Event(), threading.Event()
+    write = recent_file.write_recent_payload_unlocked
+
+    def pause():
+        loop.call_soon_threadsafe(entered.set)
+        assert resume.wait(5)
+
+    def count_tokens(_):
+        if arrival != "commit" and not resume.is_set():
+            pause()
+            if arrival in {"trim-error", "replaced"}:
+                raise OSError("tokenizer unavailable")
+        return 1
+
+    def write_trim(target, rows):
+        if arrival == "commit" and len(rows) == 3:
+            pause()
+        return write(target, rows)
+
+    monkeypatch.setattr("utils.tokenize.count_tokens", count_tokens)
+    monkeypatch.setattr(recent_file, "write_recent_payload_unlocked", write_trim)
+    manager.compress_history = AsyncMock(return_value=(SystemMessage("memo"), "memo"))
+    retiring = None
+    async with runtime._get_settle_lock(name):
+        callback = asyncio.create_task(settle([]))
+        try:
+            await asyncio.wait_for(entered.wait(), 2)
+            assert not review._get_review_spawn_lock(name).locked()
+            worker = review.compress_backup_tasks[name]
+            if arrival in {"newer", "trim-error", "replaced"}:
+                # Directly exercise the low-level _on_compress_done / _pending_backup_trims
+                # cancellation primitive while this trim is paused.
+                await asyncio.wait_for(settle(_history(10)[8:], detailed=True), 2)
+                if arrival == "replaced":
+                    recent_file.activate_recent_paths([path])
+            else:
+                retiring = asyncio.create_task(review.cancel_character_derived_tasks(
+                    name, hold_until_publication=True,
+                ))
+                if arrival == "commit":
+                    await asyncio.sleep(0)
+                    assert name in review._retired_derived_task_names
+                    assert not retiring.done()  # A write already claimed its gate.
+                    resume.set()
+                await asyncio.wait_for(retiring, 2)
+                assert worker.cancelled()
+            if arrival != "release":
+                resume.set()
+            # Neither the follow-up merge nor a blocked tokenizer can hold up this callback.
+            await asyncio.wait_for(callback, 2)
+        finally:
+            resume.set()
+            await _cleanup_task(retiring)
+            await _cleanup_task(callback)
+
+    await asyncio.wait_for(review.wait_for_background_summary(name), 2)
+    assert name not in review._pending_backup_trims
+    assert name not in review.compress_backup_tasks
+    history = messages_from_dict(json.loads(path.read_text(encoding="utf-8")))
+    if arrival in {"newer", "trim-error"}:
+        assert manager.compress_history.await_count == 1
+        manager.compress_history.assert_awaited_with(_history(8), name, True)
+        assert [m.content for m in history] == ["memo", "u8", "a9"]
+    else:
+        manager.compress_history.assert_not_awaited()
+        assert history == {"release": _history(8), "commit": _history(8)[-3:], "replaced": _history(10)}[arrival]
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+@pytest.mark.parametrize("outcome", ["recovered", "failed", "duplicate"])
+async def test_failed_backup_tries_queued_prefix_before_hard_cap(
+    tmp_path, monkeypatch, deferred_history, outcome,
+):
+    from app.memory_server import gates, review
+    from memory.recent import build_review_fingerprint
+
+    name, manager, settle = deferred_history
+    monkeypatch.setattr("memory.recent.RECENT_HARD_CAP_TOKENS", 1)
+    monkeypatch.setattr("utils.tokenize.count_tokens", lambda _: 1)
+    manager.enforce_hard_cap = AsyncMock(wraps=manager.enforce_hard_cap)
+    started, release = asyncio.Event(), asyncio.Event()
+    calls = []
+
+    async def compress(messages, *_):
+        calls.append(messages)
+        if len(calls) == 1:
+            started.set()
+            await release.wait()
+            return None
+        return None if outcome == "failed" else (SystemMessage("memo"), "memo")
+
+    manager.compress_history = compress
+    await settle(_history(6))
+    worker = review.compress_backup_tasks[name]
+    try:
+        await asyncio.wait_for(started.wait(), 2)
+        await settle([] if outcome == "duplicate" else [HumanMessage("u6")])
+        await manager.update_history([AIMessage("live")], name, compress=False)
+        release.set()
+        await asyncio.wait_for(worker, 2)
+    finally:
+        release.set()
+        await _cleanup_task(worker)
+
+    assert calls == ([_history(4)] if outcome == "duplicate" else [_history(4), _history(5)])
+    history = messages_from_dict(json.loads((tmp_path / "recent.json").read_text(encoding="utf-8")))
+    state = gates._maint_view(name)
+    if outcome == "recovered":
+        assert [m.content for m in history] == ["memo", "a5", "u6", "live"]
+        manager.enforce_hard_cap.assert_not_awaited()
+        assert not state["compress_backup_fail_attempts"]
+    else:
+        tail = ["u4", "a5", "live"] if outcome == "duplicate" else ["a5", "u6", "live"]
+        assert [m.content for m in history] == tail
+        manager.enforce_hard_cap.assert_awaited_once()
+        assert state["compress_backup_fail_fp"] == build_review_fingerprint(calls[-1])
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+@pytest.mark.parametrize("arrival", [
+    "settle", "empty-on-retry", "cache", "duplicate", "options", "options-trim-error", "failed-again",
+])
+async def test_settlement_during_hard_cap_commit_preserves_its_prefix(
+    tmp_path, monkeypatch, deferred_history, arrival,
+):
+    from app.memory_server import review, runtime
+
+    name, manager, settle = deferred_history
+    monkeypatch.setattr("memory.recent.RECENT_HARD_CAP_TOKENS", 1)
+    monkeypatch.setattr("utils.tokenize.count_tokens", lambda _: 1)
+    manager.compress_history = AsyncMock(side_effect=[
+        None, None if arrival == "failed-again" else (SystemMessage("memo"), "memo"),
+    ])
+    loop = asyncio.get_running_loop()
+    entered = [asyncio.Event(), asyncio.Event()]
+    release = [threading.Event(), threading.Event()]
+    commit = manager._commit_hard_cap_locked
+    attempts = []
+
+    def pause_commit(*args):
+        index = len(attempts)
+        if index == 0 or (arrival == "empty-on-retry" and index == 1):
+            loop.call_soon_threadsafe(entered[index].set)
+            assert release[index].wait(5)
+            if arrival == "options-trim-error":
+                raise OSError("stale trim failed")
+        status = commit(*args)
+        attempts.append(status)
+        return status
+
+    manager._commit_hard_cap_locked = pause_commit
+    changed_options = arrival in {"options", "options-trim-error"}
+    await settle(_history(6))
+    worker = review.compress_backup_tasks[name]
+    try:
+        await asyncio.wait_for(entered[0].wait(), 2)
+        # /process can append and register its summary before taking the settle lock.
+        assert runtime._get_settle_lock(name).locked()
+        if arrival in {"cache", "empty-on-retry"}:
+            await manager.update_history(_history(8)[6:], name, compress=False)
+        else:
+            same_prefix = arrival == "duplicate" or changed_options
+            await settle([] if same_prefix else _history(8)[6:], detailed=arrival != "duplicate")
+        release[0].set()
+        if arrival == "empty-on-retry":
+            # The first CAS missed. An empty settlement now adopts the cached
+            # tail without changing the disk snapshot used by the second CAS.
+            await asyncio.wait_for(entered[1].wait(), 2)
+            await settle([], detailed=True)
+            release[1].set()
+        await asyncio.wait_for(worker, 2)
+    finally:
+        for gate in release:
+            gate.set()
+        await _cleanup_task(worker)
+
+    assert name not in review._pending_backup_trims
+    history = messages_from_dict(json.loads((tmp_path / "recent.json").read_text(encoding="utf-8")))
+    if arrival in {"cache", "duplicate"}:
+        manager.compress_history.assert_awaited_once()
+    else:
+        assert manager.compress_history.await_count == 2
+        assert manager.compress_history.await_args.args == (_history(4 if changed_options else 6), name, True)
+    if changed_options or arrival in {"settle", "empty-on-retry"}:
+        assert "committed" not in attempts
+        tail = ["u4", "a5"] if changed_options else ["u6", "a7"]
+        assert [m.content for m in history] == ["memo", *tail]
+    else:
+        assert history == _history(6 if arrival == "duplicate" else 8)[-3:]
+        assert attempts.count("committed") == 1
+        if arrival == "failed-again":
+            assert "superseded" in attempts
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+@pytest.mark.parametrize("arrival", ["before_failure", "after_failure", "cleared"])
+async def test_deferred_gate_checks_queued_prefix_after_failure(
+    tmp_path, monkeypatch, deferred_history, arrival,
+):
+    from app.memory_server import gates, review, runtime
+    from memory.recent import build_review_fingerprint
+
+    name, manager, settle = deferred_history
+    monkeypatch.setattr("config.MEMORY_LIVENESS_MAX_ATTEMPTS", 1)
+    monkeypatch.setattr("memory.recent.RECENT_HARD_CAP_TOKENS", 1)
+    monkeypatch.setattr("utils.tokenize.count_tokens", lambda _: 1)
+    manager.enforce_hard_cap = AsyncMock(wraps=manager.enforce_hard_cap)
+    release, recorded = asyncio.Event(), asyncio.Event()
+    record = review._record_compress_backup_failure
+    decided = _observe_dead_letter(monkeypatch)
+
+    async def fail(*_):
+        await release.wait()
+        return None
+
+    async def record_and_signal(*args):
+        attempts = await record(*args)
+        recorded.set()
+        return attempts
+
+    manager.compress_history = AsyncMock(side_effect=fail)
+    monkeypatch.setattr(review, "_record_compress_backup_failure", record_and_signal)
+    # The admitted prefix grows from four to six messages with the same tail.
+    turn = _history(2)
+    assert build_review_fingerprint(turn * 2) == build_review_fingerprint(turn * 3)
+    await settle(turn * 3)
+    worker = review.compress_backup_tasks[name]
+    try:
+        async with runtime._get_settle_lock(name):
+            if arrival != "before_failure":
+                release.set()
+                await asyncio.wait_for(recorded.wait(), 2)
+            await asyncio.wait_for(settle(turn), 2)
+            assert review.compress_backup_tasks[name] is worker
+            assert len(json.loads((tmp_path / "recent.json").read_text(encoding="utf-8"))) == 8
+            manager.enforce_hard_cap.assert_not_awaited()
+        release.set()
+        if arrival == "cleared":
+            # The worker gets the lock first to skip its original failed
+            # snapshot, then waits again to trim the now blocked queued one.
+            async with runtime._get_settle_lock(name):
+                await asyncio.wait_for(decided.wait(), 2)
+                await review._clear_compress_backup_failure(name, review.compress_backup_task_generations[name])
+        await asyncio.wait_for(worker, 2)
+    finally:
+        release.set()
+        await _cleanup_task(worker)
+
+    manager.compress_history.assert_awaited_once()
+    if arrival == "cleared":
+        assert not gates._maint_view(name)["compress_backup_fail_attempts"]
+        manager.enforce_hard_cap.assert_not_awaited()
+        assert len(json.loads((tmp_path / "recent.json").read_text(encoding="utf-8"))) == 8
+        return
+    assert gates._maint_view(name)["compress_backup_fail_attempts"] == 1
+    manager.enforce_hard_cap.assert_awaited_once()
+    assert len(json.loads((tmp_path / "recent.json").read_text(encoding="utf-8"))) == 3
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+@pytest.mark.parametrize("case", ["cancelled", "generation", "before-start", "resume"])
+async def test_replaced_backup_drains_pending_experience_write(deferred_history, tmp_path, monkeypatch, case):
+    from app.memory_server import review
+    from memory.recent import CompressionResult
+    from utils import recent_file
+
+    name, manager, settle = deferred_history
+    monkeypatch.setattr(review, "_retired_derived_task_names", set())
+    monkeypatch.setattr(review, "_review_spawn_locks", {})
+    loop = asyncio.get_running_loop()
+    writing, finish = asyncio.Event(), threading.Event()
+
+    def apply_compression(*args, **kwargs):
+        loop.call_soon_threadsafe(writing.set)
+        assert finish.wait(5)
+        return {"created": 1, "updated": 0, "skipped": 0}
+
+    manager.experience_store = MagicMock()
+    manager.experience_store.apply_compression.side_effect = apply_compression
+    manager.compress_history = AsyncMock(side_effect=[
+        CompressionResult(SystemMessage("memo"), "memo", [{}]),
+        (SystemMessage("next"), "next"),
+    ])
+    await settle(_history(6))
+    original = review.compress_backup_tasks[name]
+    replacement = retiring = None
+    try:
+        # The first memo landed. Its card write is already running in a thread.
+        await asyncio.wait_for(writing.wait(), 2)
+        if case == "generation":
+            recent_file.activate_recent_paths([tmp_path / "recent.json"])
+        else:
+            original.cancel()
+        async with asyncio.timeout(2):
+            await settle(_history(8)[6:])
+        replacement = review.compress_backup_tasks[name]
+        assert replacement is not original and original.cancelling() and not original.done()
+        if case == "resume":
+            await asyncio.sleep(0)
+            manager.compress_history.assert_awaited_once()
+            finish.set()
+            await asyncio.wait_for(replacement, 2)
+            assert [m.content for m in await manager.aget_recent_history(name)] == ["next", "u6", "a7"]
+        else:
+            if case == "before-start":
+                replacement.cancel()
+                with pytest.raises(asyncio.CancelledError):
+                    await replacement
+            retiring = asyncio.create_task(review.cancel_character_derived_tasks(name))
+            done, _ = await asyncio.wait({replacement}, timeout=2)
+            assert done and name in review._retired_derived_task_names
+            await asyncio.sleep(0)
+            assert not retiring.done()
+            finish.set()
+            assert await asyncio.wait_for(retiring, 2) == (1 if case == "before-start" else 2)
+            manager.compress_history.assert_awaited_once()
+        assert original.done()
+        assert name not in review.compress_backup_tasks
+        assert name not in review._draining_backups
+    finally:
+        finish.set()
+        await _cleanup_task(retiring)
+        await _cleanup_task(replacement)
+        await _cleanup_task(original)
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+async def test_cancelled_backup_cannot_trim_or_retry_when_model_returns_failure(deferred_history):
+    from app.memory_server import gates, review
+
+    name, manager, settle = deferred_history
+    started, release = asyncio.Event(), asyncio.Event()
+
+    async def compress(*_):
+        if started.is_set():
+            return None
+        started.set()
+        try:
+            await release.wait()
+        except asyncio.CancelledError:
+            return None
+
+    manager.compress_history = AsyncMock(side_effect=compress)
+    manager.enforce_hard_cap = AsyncMock()
+    await settle(_history(6))
+    worker = review.compress_backup_tasks[name]
+    try:
+        await asyncio.wait_for(started.wait(), 2)
+        await settle([HumanMessage("u6")])
+        worker.cancel()
+        await asyncio.wait_for(worker, 2)
+    finally:
+        release.set()
+        await _cleanup_task(worker)
+
+    manager.compress_history.assert_awaited_once()
+    manager.enforce_hard_cap.assert_not_awaited()
+    assert not gates._maint_view(name).get("compress_backup_fail_attempts")
+    assert name not in review.compress_backup_tasks
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+@pytest.mark.parametrize("queued", [False, True], ids=["in-flight", "queued"])
+async def test_same_settlement_prefix_refreshes_only_queued_options(deferred_history, monkeypatch, queued):
+    from app.memory_server import review
+    from utils.language_utils import get_global_language_full, language_context
+
+    monkeypatch.delenv("NEKO_LANGUAGE", raising=False)
+    name, manager, settle = deferred_history
+    started, release = asyncio.Event(), asyncio.Event()
+    calls = []
+
+    async def compress(messages, _, detailed):
+        calls.append(([m.content for m in messages], detailed, get_global_language_full()))
+        started.set()
+        await release.wait()
+        return SystemMessage("memo"), "memo"
+
+    manager.compress_history = compress
+    with language_context("en"):
+        await settle(_history(6))
+    worker = review.compress_backup_tasks[name]
+    try:
+        await asyncio.wait_for(started.wait(), 2)
+        if queued:
+            # Delay one /process callback until a longer prefix has been queued.
+            delayed = AsyncMock()
+            await manager.update_history(
+                [HumanMessage("u6")], name, defer_summary=True, on_compress_done=delayed,
+            )
+            with language_context("ja"):
+                await settle([AIMessage("a7")], detailed=False)
+        # /settle has no new messages but requests a detailed summary in its locale.
+        with language_context("zh-TW"):
+            await settle([], detailed=True)
+        if queued:
+            with language_context("en"):
+                await review._on_compress_done(*delayed.await_args.args)
+        assert review.compress_backup_tasks[name] is worker
+        release.set()
+        await asyncio.wait_for(worker, 2)
+    finally:
+        release.set()
+        await _cleanup_task(worker)
+
+    assert calls[0] == (["u0", "a1", "u2", "a3"], False, "en")
+    assert calls[1:] == ([(["memo", "u4", "a5"], True, "zh-TW")] if queued else [])
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+@pytest.mark.parametrize("case", ["detail", "locale", "merge-failed", "moot", "exhausted"])
+async def test_same_prefix_retries_changed_options_only_after_failure(
+    deferred_history, monkeypatch, tmp_path, case,
+):
+    from app.memory_server import gates, review
+    from utils.language_utils import get_global_language_full, language_context
+
+    monkeypatch.delenv("NEKO_LANGUAGE", raising=False)
+    monkeypatch.setattr("config.MEMORY_LIVENESS_MAX_ATTEMPTS", 1 if case == "exhausted" else 2)
+    monkeypatch.setattr("memory.recent.RECENT_HARD_CAP_TOKENS", 1)
+    monkeypatch.setattr("utils.tokenize.count_tokens", lambda _: 1)
+    name, manager, settle = deferred_history
+    started, release = asyncio.Event(), asyncio.Event()
+    calls = []
+
+    async def compress(messages, _, detailed):
+        calls.append((messages, detailed, get_global_language_full()))
+        if len(calls) == 1:
+            started.set()
+            await release.wait()
+            if case not in {"merge-failed", "moot"}:
+                return None
+        return SystemMessage("memo"), "memo"
+
+    manager.compress_history = compress
+    if case == "merge-failed":
+        manager.merge_backup_memo = AsyncMock(wraps=manager.merge_backup_memo, side_effect=["failed", DEFAULT])
+    with language_context("en"):
+        await settle(_history(6))
+    worker = review.compress_backup_tasks[name]
+    detailed, locale = case != "locale", "zh-TW" if case == "locale" else "en"
+    try:
+        await asyncio.wait_for(started.wait(), 2)
+        with language_context(locale):
+            await settle([], detailed=detailed)
+        if case == "moot":
+            assert await manager.merge_backup_memo(name, _history(4), SystemMessage("winner")) == "merged"
+        await manager.update_history([HumanMessage("live")], name, compress=False)
+        release.set()
+        await asyncio.wait_for(worker, 2)
+    finally:
+        release.set()
+        await _cleanup_task(worker)
+
+    history = messages_from_dict(json.loads((tmp_path / "recent.json").read_text(encoding="utf-8")))
+    assert calls[0] == (_history(4), False, "en")
+    if case == "moot":
+        assert len(calls) == 1
+        assert [m.content for m in history] == ["winner", "u4", "a5", "live"]
+    elif case == "exhausted":
+        assert len(calls) == 1
+        assert gates._maint_view(name)["compress_backup_fail_attempts"] == 1
+        assert [m.content for m in history] == ["u4", "a5", "live"]
+    else:
+        assert calls[1:] == [(_history(4), detailed, locale)]
+        assert not gates._maint_view(name)["compress_backup_fail_attempts"]
+        assert [m.content for m in history] == ["memo", "u4", "a5", "live"]
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+@pytest.mark.parametrize("case", [
+    "detail", "locale", "refresh", "single", "unchanged", "longer", "blocked", "stalled", "release", "replaced",
+])
+async def test_fenced_merge_preserves_untried_summary_options(deferred_history, monkeypatch, case):
+    from app.memory_server import gates, review, routes, runtime
+    from memory.recent import CompressionResult
+    from utils import cloudsave_runtime
+    from utils.language_utils import get_global_language_full, language_context
+
+    monkeypatch.delenv("NEKO_LANGUAGE", raising=False)
+    monkeypatch.setattr("config.MEMORY_LIVENESS_MAX_ATTEMPTS", 2)
+    monkeypatch.setattr(review, "_retired_derived_task_names", set())
+    name, manager, settle = deferred_history
+    started, release, waiting = asyncio.Event(), asyncio.Event(), asyncio.Event()
+    third_probe = asyncio.Event()
+    allow_restore = threading.Event()
+    loop = asyncio.get_running_loop()
+    settle_lock = runtime._get_settle_lock(name)
+    probes = []
+    calls = []
+    results = []
+
+    async def compress(messages, _, detailed):
+        calls.append((messages, detailed, get_global_language_full(), len(probes)))
+        started.set()
+        await release.wait()
+        memo = f"memo-{len(calls)}"
+        result = CompressionResult(SystemMessage(memo), memo)
+        results.append(result)
+        return result
+
+    def fenced(_):
+        probes.append(settle_lock.locked())
+        loop.call_soon_threadsafe(waiting.set)
+        if case == "stalled":
+            # No probe completes during the request's entire wait budget.
+            assert allow_restore.wait(timeout=5)
+            return False
+        if case in {"single", "blocked"}:
+            if len(probes) < 3:
+                return True
+            loop.call_soon_threadsafe(third_probe.set)
+            assert allow_restore.wait(timeout=5)
+            return False
+        return len(probes) == 1 or case == "release"
+
+    manager.compress_history = compress
+    manager.enforce_hard_cap = AsyncMock()
+    manager.acommit_compression_experiences = AsyncMock()
+    monkeypatch.setattr(cloudsave_runtime, "is_write_fence_active", fenced)
+    with language_context("en"):
+        await settle(_history(6))
+    worker = review.compress_backup_tasks[name]
+    detailed = case not in {"single", "unchanged", "longer", "locale"}
+    locale = "zh-TW" if case == "locale" else "en"
+    try:
+        await asyncio.wait_for(started.wait(), 2)
+        if case != "single":
+            with language_context(locale):
+                await settle(_history(8)[6:] if case == "longer" else [], detailed=detailed)
+        await manager.update_history([HumanMessage("live")], name, compress=False)
+        refusal = cloudsave_runtime.MaintenanceModeError(
+            cloudsave_runtime.ROOT_MODE_MAINTENANCE_READONLY, operation="save",
+        )
+        writable = MagicMock(side_effect=[refusal, None])
+        monkeypatch.setattr("memory.recent.assert_cloudsave_writable", writable)
+        if case == "refresh":
+            read = manager.aget_recent_history
+
+            async def refresh_options(*args, **kwargs):
+                result = await read(*args, **kwargs)
+                if kwargs.get("include_admission"):
+                    with language_context("ja"):
+                        await review._on_compress_done(name, _history(4), False, True, result[1])
+                return result
+
+            manager.aget_recent_history = refresh_options
+            locale = "ja"
+        release.set()
+        if case in {"single", "blocked", "stalled"}:
+            # A long restore must release readers without retiring the queued options.
+            monkeypatch.setattr(routes, "_new_dialog", AsyncMock(return_value="early"))
+            if case == "stalled":
+                await asyncio.wait_for(waiting.wait(), 2)
+                monkeypatch.setattr(review, "_SUMMARY_READER_TIMEOUT_S", 0.05)
+
+            async def read():
+                return await routes.new_dialog(name, wait_summary=True, until="old")
+
+            readers = await asyncio.wait_for(asyncio.gather(read(), read()), 2)
+            assert all(getattr(response, "status_code", None) == 503 for response in readers), readers
+            if case != "stalled":
+                # The third probe must stay blocked even if the readers resume late.
+                await asyncio.wait_for(third_probe.wait(), 3)
+            assert (await asyncio.wait_for(read(), 2)).status_code == 503
+            routes._new_dialog.assert_not_awaited()
+            assert not worker.done()
+            allow_restore.set()
+            await asyncio.wait_for(asyncio.shield(worker), 3)
+        elif case == "detail":
+            monkeypatch.setattr(routes, "_new_dialog", AsyncMock(return_value="ready"))
+            assert await asyncio.wait_for(routes.new_dialog(name, wait_summary=True, until="old"), 3) == "ready"
+            assert worker.done()
+        if case in {"release", "replaced"}:
+            await asyncio.wait_for(waiting.wait(), 2)
+            if case == "release":
+                assert await review.cancel_character_derived_tasks(name) == 1
+            else:
+                assert await manager.merge_backup_memo(name, _history(4), SystemMessage("winner")) == "merged"
+        await asyncio.wait_for(review.wait_for_background_summary(name), 2)
+    finally:
+        release.set()
+        allow_restore.set()
+        await _cleanup_task(worker)
+
+    assert calls[0] == (_history(4), False, "en", 0)
+    assert probes == [False] * ({"release": 1, "stalled": 1, "blocked": 3, "single": 3}.get(case, 2))
+    history = [m.content for m in await manager.aget_recent_history(name)]
+    if case in {"release", "replaced"}:
+        assert len(calls) == 1
+        manager.acommit_compression_experiences.assert_not_awaited()
+        assert history[0] == ("winner" if case == "replaced" else "u0")
+    else:
+        # Identical input can reuse the first answer for the second merge.
+        if case in {"single", "unchanged"}:
+            assert len(calls) == 1
+        else:
+            assert calls[1:] == [(_history(6 if case == "longer" else 4), detailed, locale, len(probes))]
+        assert writable.call_count == 2
+        manager.acommit_compression_experiences.assert_awaited_once()
+        assert manager.acommit_compression_experiences.await_args.args[2] is results[-1]
+        tail = ["u6", "a7"] if case == "longer" else ["u4", "a5"]
+        assert history == [results[-1][0].content, *tail, "live"]
+    assert not gates._maint_view(name).get("compress_backup_fail_attempts")
+    manager.enforce_hard_cap.assert_not_awaited()
+    assert name not in review.compress_backup_tasks
+    assert worker not in review._queued_summaries
+    assert worker not in review._paused_summaries
+
+
 @pytest.mark.unit
 @pytest.mark.asyncio
 async def test_run_backup_compress_merges_and_clears_backoff(tmp_path):
@@ -1809,20 +2863,32 @@ async def test_run_backup_compress_merges_and_clears_backoff(tmp_path):
 
 @pytest.mark.unit
 @pytest.mark.asyncio
-async def test_run_backup_compress_keeps_theater_capsules_out_of_summary_input(tmp_path):
-    """The summary renderer has no theater branch, so capsules must never reach it."""
+@pytest.mark.parametrize(
+    "metadata",
+    [
+        {
+            "source": "theater_numeric_v2",
+            "memory_tier": "episode_summary",
+            "story_id": "story_backup",
+            "session_id": "session_backup",
+        },
+        {
+            "source": "theater_numeric_v2",
+            "story_id": "legacy_story_backup",
+            "session_id": "legacy_session_backup",
+        },
+    ],
+    ids=["episode_summary", "legacy_theater"],
+)
+async def test_run_backup_compress_keeps_theater_capsules_out_of_summary_input(tmp_path, metadata):
+    """The summary renderer has no theater branch, so modern and legacy capsules must never reach it."""
     from app import memory_server
     from utils import recent_file
 
     name = "测试角色C"
     capsule = SystemMessage(
         content="剧场单集摘要",
-        metadata={
-            "source": "theater_numeric_v2",
-            "memory_tier": "episode_summary",
-            "story_id": "story_backup",
-            "session_id": "session_backup",
-        },
+        metadata=metadata,
     )
     ordinary = _history(4)
     snapshot = [ordinary[0], capsule, *ordinary[1:]]

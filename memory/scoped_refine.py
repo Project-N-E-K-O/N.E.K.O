@@ -111,7 +111,7 @@ except ImportError:
 from memory._embeddings.ranking import cosine_clusters, run_clusters_off_loop
 from memory._reflection.schema import normalize_reflection, refine_reflection_id
 from memory.introspection import is_permanently_suppressed
-from memory.refine import parse_refine_json
+from memory.refine import parse_refine_json, refine_timestamp_key
 from memory.scopes import MemorySubject, entry_matches_subject, subject_from_entry
 from memory.temporal import explicit_event_window, to_naive_local
 from utils.language_utils import language_context
@@ -573,8 +573,7 @@ class ScopedLiteRefineEngine:
 
     @staticmethod
     def _cluster_starvation_key(cluster: list[dict]) -> str:
-        timestamps = [(e.get('last_refine_at') or '') for e in cluster]
-        return min(timestamps) if timestamps else ''
+        return min((refine_timestamp_key(e) for e in cluster), default='')
 
     # ── LLM call + parse + delegate ─────────────────────────────────
 

@@ -413,6 +413,7 @@ def core_config_router(monkeypatch):
     monkeypatch.setattr(core_config, "get_session_manager", lambda: {})
     monkeypatch.setattr(core_config, "get_initialize_character_data", lambda: _noop)
     monkeypatch.setattr(core_config, "ensure_default_yui_voice_for_free_api", _noop)
+    monkeypatch.setattr(core_config, "_notify_memory_server_config_changed", _noop)
     monkeypatch.setattr(core_config, "_auto_resolve_provider_urls_for_save", _noop)
     monkeypatch.setattr(core_config, "_core_api_save_lock", asyncio.Lock())
 

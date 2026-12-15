@@ -1219,6 +1219,11 @@ Object.assign(window.Jukebox, {
         ? this.formatActionDeleteTooltip(state.mode, state.ids)
         : this.formatSongDeleteTooltip(state.mode, state.ids);
       tooltip.style.display = 'block';
+      // 按钮在最右边，说明按它居中会伸出窗口：量一下，挪回来
+      tooltip.style.marginLeft = '';
+      const rect = tooltip.getBoundingClientRect();
+      const shift = Math.max(8 - rect.left, Math.min(0, window.innerWidth - 8 - rect.right));
+      if (shift) tooltip.style.marginLeft = shift + 'px';
     },
 
     hideManagerDeleteTooltip() {
@@ -2222,8 +2227,10 @@ Object.assign(window.Jukebox, {
         </div>`
       ).join('');
 
-      // 将下拉列表添加到输入框下方
+      // 列表留在输入框旁边（点它不算点外面、收起输入框时一起走），用 popover 画到最上层：
+      // 这一行标签和外面的列表都会裁切，留在原来那一层一个像素都露不出来
       inputWrapper.style.position = 'relative';
+      if (typeof dropdown.showPopover === 'function') dropdown.setAttribute('popover', 'manual');
       inputWrapper.appendChild(dropdown);
 
       const input = inputWrapper.querySelector('.sam-add-binding-input');
@@ -2232,7 +2239,54 @@ Object.assign(window.Jukebox, {
       Jukebox.setupTooltipOnce(confirmBtn, () => confirmBtn.dataset.tooltip || window.t('Jukebox.confirm', '确认'));
       Jukebox.setupTooltipOnce(cancelBtn, () => cancelBtn.dataset.tooltip || window.t('Jukebox.cancel', '取消'));
 
-      input.focus();
+      // 列表开在输入框下面；下面放不下而上面更宽裕就开在上面，高度不超过那一边剩下的
+      const placeDropdown = () => {
+        const rect = input.getBoundingClientRect();
+        const below = window.innerHeight - rect.bottom - 14;
+        const above = rect.top - 14;
+        dropdown.style.maxHeight = '';
+        const wanted = Math.min(dropdown.scrollHeight + 2, 200);
+        const up = below < wanted && above > below;
+        dropdown.style.maxHeight = Math.max(0, Math.min(200, up ? above : below)) + 'px';
+        const left = Math.max(8, Math.min(rect.left, window.innerWidth - dropdown.offsetWidth - 8));
+        dropdown.style.left = left + 'px';
+        dropdown.style.top = (up ? rect.top - dropdown.offsetHeight - 6 : rect.bottom + 6) + 'px';
+      };
+      const onOutside = (e) => {
+        if (!inputWrapper.isConnected || !inputWrapper.contains(e.target)) closeDropdown();
+      };
+      // 输入框还露着没有：滚出外面的列表、被标题栏盖住都算没露着
+      const inputInSight = () => {
+        const rect = input.getBoundingClientRect();
+        return inputWrapper.contains(document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2));
+      };
+      // 外面一滚，输入框就挪了地方：跟着挪；输入框看不见了就收起，别浮在别的按钮上面。列表自己滚不管
+      const onScroll = (e) => {
+        if (e.type !== 'resize' && dropdown.contains(e.target)) return;
+        // 先跟过去再看：输入框可能正好滚到列表原来的位置底下
+        if (inputWrapper.isConnected) placeDropdown();
+        if (!inputWrapper.isConnected || !inputInSight()) closeDropdown();
+      };
+      const openDropdown = () => {
+        if (dropdown.style.display === 'block' || !filteredItems.length) return;
+        dropdown.style.display = 'block';
+        if (dropdown.hasAttribute('popover')) dropdown.showPopover();
+        placeDropdown();
+        document.addEventListener('pointerdown', onOutside, true);
+        window.addEventListener('scroll', onScroll, true);
+        window.addEventListener('resize', onScroll);
+      };
+      const closeDropdown = () => {
+        dropdown.style.display = 'none';
+        if (dropdown.hasAttribute('popover') && dropdown.isConnected && dropdown.matches(':popover-open')) dropdown.hidePopover();
+        document.removeEventListener('pointerdown', onOutside, true);
+        window.removeEventListener('scroll', onScroll, true);
+        window.removeEventListener('resize', onScroll);
+      };
+      inputWrapper._closeDropdown = closeDropdown;
+
+      input.focus({ preventScroll: true });
+      openDropdown();
 
       // 通过序号、ID或名称查找项目
       const findItemByIndexOrName = (query, filteredItems, allItemsWithIndex) => {
@@ -2307,21 +2361,24 @@ Object.assign(window.Jukebox, {
       // 输入时过滤下拉列表
       input.oninput = () => {
         const query = input.value.trim().toLowerCase();
+        let matched = 0;
         dropdown.querySelectorAll('.sam-add-binding-option').forEach(option => {
           const index = option.querySelector('.sam-add-binding-option-index').textContent;
           const name = option.querySelector('.sam-add-binding-option-name').textContent.toLowerCase();
           if (index === query || name.includes(query)) {
             option.style.display = 'flex';
+            matched++;
           } else {
             option.style.display = 'none';
           }
         });
+        if (!matched) { closeDropdown(); return; }   // 一个都对不上：不留一条空框
+        openDropdown();
+        placeDropdown();
       };
 
       // 点击输入框显示下拉列表
-      input.onclick = () => {
-        dropdown.style.display = 'block';
-      };
+      input.onclick = () => input.oninput();
 
       confirmBtn.onclick = doBind;
       cancelBtn.onclick = () => this.hideAddBindingInput(btn, inputWrapper);
@@ -2330,17 +2387,10 @@ Object.assign(window.Jukebox, {
         if (e.key === 'Enter') doBind();
         if (e.key === 'Escape') this.hideAddBindingInput(btn, inputWrapper);
       };
-
-      // 点击外部关闭下拉列表
-      document.addEventListener('click', function closeDropdown(e) {
-        if (!inputWrapper.contains(e.target)) {
-          dropdown.style.display = 'none';
-          document.removeEventListener('click', closeDropdown);
-        }
-      });
     },
 
     hideAddBindingInput: function(btn, wrapper) {
+      wrapper._closeDropdown?.();
       wrapper.remove();
       btn.style.display = 'flex';
     },
@@ -3538,6 +3588,7 @@ Object.assign(window.Jukebox, {
           cursor: grab;
           transition: all 0.3s;
           min-height: 66px;
+          flex: none;
           display: flex;
           flex-direction: column;
           gap: 6px;
@@ -3722,11 +3773,15 @@ Object.assign(window.Jukebox, {
           transform: translateY(-1px);
         }
 
+        /* 位置由 showAddBindingInput 按输入框算；inset、margin 这几项是盖掉浏览器给 popover 的默认样子 */
         .sam-add-binding-dropdown {
-          position: absolute;
-          top: 100%;
-          left: 0;
+          position: fixed;
+          inset: auto;
+          margin: 0;
+          padding: 0;
+          box-sizing: border-box;
           min-width: 200px;
+          max-width: min(320px, calc(100vw - 16px));
           max-height: 200px;
           overflow-y: auto;
           background: ${C.functional.dropdownBg};
@@ -3734,7 +3789,6 @@ Object.assign(window.Jukebox, {
           border-radius: 10px;
           z-index: 1000;
           display: none;
-          margin-top: 6px;
           box-shadow: 0 12px 26px rgba(78, 153, 190, 0.18);
           backdrop-filter: blur(12px);
           -webkit-backdrop-filter: blur(12px);
@@ -4310,7 +4364,7 @@ Object.assign(window.Jukebox, {
           z-index: 30;
           display: none;
           width: max-content;
-          max-width: 320px;
+          max-width: min(320px, calc(100vw - 16px));
           padding: 8px 10px;
           border-radius: 8px;
           background: linear-gradient(160deg, rgba(255,255,255,0.96), rgba(232,247,255,0.92));

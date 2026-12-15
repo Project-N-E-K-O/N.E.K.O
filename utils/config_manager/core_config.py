@@ -68,6 +68,7 @@ from copy import deepcopy
 from urllib.parse import urlparse, urlunparse
 
 from config import DEFAULT_CONFIG_DATA, GEOIP_FORCE_NON_MAINLAND
+from utils.core_config_secrets import normalize_usable_tts_api_key
 from utils.dashscope_region import dashscope_http_url_from_base
 from utils.gptsovits_config import normalize_gsv_api_url
 from utils.steam_state import get_steamworks
@@ -632,7 +633,7 @@ class CoreConfigMixin:
 
         failures = 0
         try:
-            while ConfigManager._ip_check_cache is None:
+            while ConfigManager._ip_check_cache is None and not ConfigManager._ip_probe_stopping:
                 # Recheck eligibility **before** the request: users may leave free routing for custom APIs during backoff.
                 # Checking afterward would make the loop wake and needlessly contact ip-api.com once
                 # before stopping, exposing precisely the IP it should protect. Skip the first recheck: the caller just
@@ -677,6 +678,10 @@ class CoreConfigMixin:
                     if ConfigManager._ip_probe_stopping:
                         return
                     ConfigManager._ip_probe_wake.clear()
+                    # Re-check after clear(): a shutdown signal arriving between the check above
+                    # and clear() would otherwise have its wake event erased.
+                    if ConfigManager._ip_probe_stopping:
+                        return
         finally:
             ConfigManager._ip_probe_in_flight.clear()
 
@@ -1046,6 +1051,26 @@ class CoreConfigMixin:
     # Livestream derivation overrides only these three known free endpoints, avoiding hijacking other lanlan.tech paths
     # such as future non-data /docs or /metrics endpoints.
     _LIVESTREAM_DERIVE_PATHS = frozenset({'/core', '/text/v1', '/tts'})
+
+    def _note_free_route_selection(self, needs_region: bool) -> None:
+        """Record whether the config just assembled depends on the region, waking a sleeping probe.
+
+        Separate from ``_config_needs_region`` so that reading a document which is not the
+        live config (``voice_rebinding``) can answer that question without recording it.
+        """
+        from utils.config_manager import ConfigManager
+
+        # Switching at runtime from custom/paid to free routing: probing may be asleep in a failed attempt's backoff (up to
+        # 600s), with no wake point here; only startup warmup invokes _kick_ip_probe. Starting a session immediately after switching
+        # freezes routing for its lifetime, pinning it to the mainland fallback for up to 600s.
+        # Kick only on the unselected -> selected edge: every configuration read waking probes defeats backoff and causes
+        # ip-api.com request storms when blocked. The process's first free-route read is also an edge, but the probe
+        # thread has not started (_ensure_ip_probe_started lives in _check_non_mainland, which runs after this);
+        # _kick_ip_probe sees thread is None and no-ops, preserving the first backoff.
+        if needs_region != ConfigManager._free_route_selected:
+            ConfigManager._free_route_selected = needs_region
+            if needs_region:
+                self._kick_ip_probe()
 
     def _adjust_free_api_url(self, url: str, is_free: bool, non_mainland=None) -> str:
         """Internal URL adjustment for free API users.
@@ -1420,8 +1445,29 @@ class CoreConfigMixin:
         def _fb(provider: str) -> str:
             return _core_key_fallback if provider in _fallback_providers else ''
 
-        config['ASSIST_API_KEY_QWEN'] = core_cfg.get('assistApiKeyQwen', '') or _fb('qwen')
-        config['ASSIST_API_KEY_QWEN_INTL'] = core_cfg.get('assistApiKeyQwenIntl', '') or _fb('qwen_intl')
+        def _resolve_qwen_assist_key(raw_value: object, provider: str) -> str:
+            raw_str = raw_value.strip() if isinstance(raw_value, str) else ''
+            usable = normalize_usable_tts_api_key(raw_str)
+            if usable:
+                return usable
+            if raw_str:
+                # A stale masked placeholder in the dedicated Key Book field may
+                # fall back only to a same-provider coreApiKey, never to a
+                # cross-provider assist fallback (e.g. coreApi='grok' -> DashScope
+                # image generation).
+                return (
+                    normalize_usable_tts_api_key(_core_key_fallback)
+                    if _core_api_provider == provider
+                    else ''
+                )
+            return _fb(provider)
+
+        config['ASSIST_API_KEY_QWEN'] = _resolve_qwen_assist_key(
+            core_cfg.get('assistApiKeyQwen', ''), 'qwen',
+        )
+        config['ASSIST_API_KEY_QWEN_INTL'] = _resolve_qwen_assist_key(
+            core_cfg.get('assistApiKeyQwenIntl', ''), 'qwen_intl',
+        )
         config['ASSIST_API_KEY_OPENAI'] = core_cfg.get('assistApiKeyOpenai', '') or _fb('openai')
         config['ASSIST_API_KEY_GLM'] = core_cfg.get('assistApiKeyGlm', '') or _fb('glm')
         config['ASSIST_API_KEY_STEP'] = core_cfg.get('assistApiKeyStep', '') or _fb('step')
@@ -1447,8 +1493,8 @@ class CoreConfigMixin:
         config['ASSIST_API_KEY_OPENROUTER'] = core_cfg.get('assistApiKeyOpenrouter', '') or _fb('openrouter')
         config['ASSIST_API_KEY_ORCAROUTER'] = core_cfg.get('assistApiKeyOrcarouter', '') or _fb('orcarouter')
         # Requesty, Opper, Atlas Cloud, Standard Compute, Cheaper Inference,
-        # MartLLM, WorldRouter and Atlara are assist-only; a realtime core key cannot
-        # authenticate their gateways and must not be sent to them.
+        # MartLLM, WorldRouter, Nodecode and Atlara are assist-only; a realtime
+        # core key cannot authenticate their endpoints and must not be sent to them.
         config['ASSIST_API_KEY_REQUESTY'] = core_cfg.get('assistApiKeyRequesty', '')
         config['ASSIST_API_KEY_OPPER'] = core_cfg.get('assistApiKeyOpper', '')
         config['ASSIST_API_KEY_ATLASCLOUD'] = core_cfg.get('assistApiKeyAtlascloud', '')
@@ -1456,6 +1502,7 @@ class CoreConfigMixin:
         config['ASSIST_API_KEY_CHEAPERINFERENCE'] = core_cfg.get('assistApiKeyCheaperinference', '')
         config['ASSIST_API_KEY_MARTLLM'] = core_cfg.get('assistApiKeyMartllm', '')
         config['ASSIST_API_KEY_WORLDROUTER'] = core_cfg.get('assistApiKeyWorldrouter', '')
+        config['ASSIST_API_KEY_NODECODE'] = core_cfg.get('assistApiKeyNodecode', '')
         config['ASSIST_API_KEY_ATLARA'] = core_cfg.get('assistApiKeyAtlara', '')
         # Bailian workspace hosts end up inside a hostname: a hand-edited invalid
         # value is ignored (treated as unset) instead of being trusted here. A
@@ -2117,18 +2164,7 @@ class CoreConfigMixin:
         # probing, and the free-route gate originally lived in _adjust_free_api_url's initial early return
         # (invariant #2). Unconditional selection exposes custom-API users' IPs to third parties too.
         needs_region = self._config_needs_region(config)
-        # Switching at runtime from custom/paid to free routing: probing may be asleep in a failed attempt's backoff (up to
-        # 600s), with no wake point here; only startup warmup invokes _kick_ip_probe. Starting a session immediately after switching
-        # freezes routing for its lifetime, pinning it to the mainland fallback for up to 600s.
-        # Kick only on the unselected -> selected edge: every configuration read waking probes defeats backoff and causes
-        # ip-api.com request storms when blocked. The process's first free-route read is also an edge, but the probe
-        # thread has not started (_ensure_ip_probe_started lives in _check_non_mainland below);
-        # _kick_ip_probe sees thread is None and no-ops, preserving the first backoff.
-        from utils.config_manager import ConfigManager
-        if needs_region != ConfigManager._free_route_selected:
-            ConfigManager._free_route_selected = needs_region
-            if needs_region:
-                self._kick_ip_probe()
+        self._note_free_route_selection(needs_region)
         snapshot_non_mainland = False
         if needs_region:
             try:

@@ -42,6 +42,7 @@ from plugin.core.tenant_kernel import (
     build_entry_executor_for_tenant,
     build_plugin_context,
     build_startup_result_payload,
+    ensure_async_lifecycle_handler,
     iter_autostart_custom_events,
     iter_autostart_interval_timers,
     rebuild_ui_context_map,
@@ -1531,6 +1532,7 @@ def _plugin_process_runner(
         startup_error: str | None = None
         if startup_fn:
             try:
+                ensure_async_lifecycle_handler(startup_fn, "startup")
                 with ctx._handler_scope("lifecycle.startup"):
                     asyncio.run(run_with_model_cleanup(ctx, _run_with_downlink(startup_fn())))
             except (KeyboardInterrupt, SystemExit):
@@ -1554,6 +1556,7 @@ def _plugin_process_runner(
         unfreeze_fn = lifecycle_events.get("unfreeze")
         if unfreeze_fn and _restored_from_freeze:
             try:
+                ensure_async_lifecycle_handler(unfreeze_fn, "unfreeze")
                 logger.info("[Plugin Process] Executing unfreeze lifecycle (restored from frozen state)...")
                 with ctx._handler_scope("lifecycle.unfreeze"):
                     asyncio.run(run_with_model_cleanup(ctx, _run_with_downlink(unfreeze_fn())))

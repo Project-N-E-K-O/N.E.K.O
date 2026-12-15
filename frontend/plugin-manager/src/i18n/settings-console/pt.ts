@@ -74,6 +74,12 @@ const messages: SettingsMessages = {
     placesHint: 'Onde fica tudo',
   },
   changes: {
+    retryCleanup: 'Tentar excluir cópias de novo',
+    cleanupHint: 'Só as cópias pendentes desta alteração serão excluídas. As novas conversas e cópias serão mantidas.',
+    cleanupDone: 'Limpeza de cópias concluída.',
+    cleanupFailed: 'Não foi possível excluir todas as cópias de recuperação. Tente novamente mais tarde.',
+    cleanupExpired: 'O pedido de limpeza expirou. Nenhuma cópia foi excluída.',
+    cleanupIncomplete: 'Não foi possível excluir todas as cópias de recuperação.',
     hint: 'O que foi mudado na conversa; tudo pode ser desfeito',
     pending: 'À espera de você ({count})',
     older: 'Ver {count} anteriores',

@@ -23,6 +23,7 @@ from typing import Any
 
 from plugin._types.events import EVENT_META_ATTR
 from plugin.core.bus.types import dispatch_bus_change
+from plugin.core._async_bridge import AsyncBridgeEvent
 from plugin.core.child_settings import (
     STARTUP_RESULT_REQ_ID,
     get_plugin_trigger_timeout,
@@ -84,7 +85,7 @@ def build_plugin_context(
     if service_options is not None:
         service_options.clear()
     ctx._permissions = launch_permissions
-    ctx._downlink_ready = threading.Event()
+    ctx._downlink_ready = AsyncBridgeEvent()
     return ctx
 
 
@@ -409,6 +410,19 @@ def iter_autostart_custom_events(
                 yield event_type, eid, fn
 
 
+def is_async_lifecycle_handler(fn: Any) -> bool:
+    """Return True if *fn* is a coroutine function or callable with async ``__call__``."""
+    return inspect.iscoroutinefunction(fn) or (
+        callable(fn) and inspect.iscoroutinefunction(getattr(fn, "__call__", None))
+    )
+
+
+def ensure_async_lifecycle_handler(fn: Any, lifecycle_id: str) -> None:
+    """Validate that a lifecycle hook is declared ``async def`` before invocation."""
+    if not is_async_lifecycle_handler(fn):
+        raise TypeError(f"Lifecycle handler '{lifecycle_id}' must be 'async def'")
+
+
 class TenantCommandKernel:
     """Single-tenant ``CH_CMD`` / ``CH_RESP`` execution kernel shared by dedicated & shared modes."""
 
@@ -718,10 +732,7 @@ class TenantCommandKernel:
             if can_freeze_fn is not None:
                 try:
                     probe_deadline = time.monotonic() + probe_timeout
-                    is_coro_fn = inspect.iscoroutinefunction(can_freeze_fn) or (
-                        callable(can_freeze_fn)
-                        and inspect.iscoroutinefunction(getattr(can_freeze_fn, "__call__", None))
-                    )
+                    is_coro_fn = is_async_lifecycle_handler(can_freeze_fn)
                     if self._sync_can_freeze_inflight.is_set() or self._async_can_freeze_inflight.is_set():
                         decision["allow"] = False
                         decision["reason"] = "previous can_freeze probe is still running"
@@ -904,11 +915,11 @@ class TenantCommandKernel:
                 with self._exec_scope():
                     freeze_fn = self.events_by_type.get("lifecycle", {}).get("freeze")
                     if freeze_fn is not None:
+                        ensure_async_lifecycle_handler(freeze_fn, "freeze")
                         with self.ctx._handler_scope("lifecycle.freeze"):
                             with self._sync_scope("lifecycle.freeze"):
                                 res = freeze_fn()
-                            if inspect.isawaitable(res):
-                                await self._run_with_downlink_fn(res, "lifecycle.freeze")
+                            await self._run_with_downlink_fn(res, "lifecycle.freeze")
                     if self.freezable_keys:
                         await self._persist_state_fn(self.instance, self.freezable_keys, "freeze")
                         persisted_state = True
@@ -1137,7 +1148,9 @@ __all__ = [
     "build_plugin_context",
     "build_startup_result_payload",
     "collect_ui_actions",
+    "ensure_async_lifecycle_handler",
     "get_wrapped_meta_attr",
+    "is_async_lifecycle_handler",
     "iter_autostart_custom_events",
     "iter_autostart_interval_timers",
     "make_should_persist_fn",

@@ -291,6 +291,31 @@
         body.galgame-mode-enabled.composer-has-attachments {
             min-height: 495px !important;
         }
+        /* 屏幕小、窗口撑不到那么高（1366×768 放大到 150% 最多 430）：外壳不再比窗口高，
+           选项、图片、输入框各让一点，发送和那排工具留在窗口里 */
+        @media (max-height: 494px) {
+            body.galgame-mode-enabled.composer-has-attachments #react-chat-window-shell {
+                min-height: calc(100vh - 60px) !important;
+            }
+            body.galgame-mode-enabled.composer-has-attachments #react-chat-window-shell .composer-galgame-slot.is-open {
+                max-height: 68px;
+                overflow-y: auto;
+            }
+            body.galgame-mode-enabled.composer-has-attachments #react-chat-window-shell .composer-attachment-card {
+                width: 40px;
+                height: 40px;
+            }
+            body.galgame-mode-enabled.composer-has-attachments #react-chat-window-shell .full-visit-bar {
+                flex-wrap: nowrap;
+                overflow-x: auto;
+            }
+            body.galgame-mode-enabled.composer-has-attachments #react-chat-window-shell .full-visit-bar > * {
+                flex: none;
+            }
+            body.galgame-mode-enabled.composer-has-attachments #react-chat-window-shell .composer-input {
+                min-height: 36px;
+            }
+        }
 
         /* Electron 独立窗口始终显示全部工具按钮（覆盖 index.css 768px 媒体查询隐藏） */
         #react-chat-window-shell .composer-bottom-tools > .composer-tool-btn:last-child {
@@ -745,6 +770,8 @@
     <script src="/static/app/app-react-chat-window/minimized-yarn-ball.js?v={{ react_chat_asset_version }}"></script>
     <script src="/static/app/app-react-chat-window/minimized-message-view.js?v={{ react_chat_asset_version }}"></script>
     <script src="/static/app/app-react-chat-window/minimized-message-preview.js?v={{ react_chat_asset_version }}"></script>
+    <!-- 毛线球和聊天条同窗（桌面版 Windows、macOS）：视图换原点时把本页按像素摆的元素挪回原位 -->
+    <script src="/static/app/app-react-chat-window/same-window-host.js?v={{ react_chat_asset_version }}"></script>
     <script src="/static/app/app-react-chat-window/cat-local-chat-lexicon.js?v={{ react_chat_asset_version }}"></script>
     <script src="/static/app/app-react-chat-window/cat-local-chat.js?v={{ react_chat_asset_version }}"></script>
     <!-- 串门聊天面（必须在 resize-drag-and-api.js 之前：它最后会删掉 __appReactChatWindowParts）与串门人设面板 -->

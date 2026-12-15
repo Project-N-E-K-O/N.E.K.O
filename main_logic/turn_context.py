@@ -37,7 +37,7 @@ from __future__ import annotations
 
 import asyncio
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any, Iterable, Optional
 
 from config.prompts.prompts_sys import _loc, normalize_sys_prompt_locale
@@ -65,7 +65,7 @@ from main_logic.omni_offline_client import TurnContext
 from utils.llm_client import HumanMessage
 from utils.logger_config import get_module_logger
 from utils.prompt_fence import fence_safe
-from utils.tokenize import count_tokens
+from utils.tokenize import acount_tokens, count_tokens
 
 logger = get_module_logger(__name__, "Main")
 
@@ -113,6 +113,9 @@ async def _post_json(url: str, payload: dict, *, deadline: float) -> dict | None
 async def _fetch_knowledge(
     port: int, text: str, exclude_card_ids: list[str], language: str, deadline: float
 ) -> dict | None:
+    from main_logic import public_knowledge
+
+    permission = public_knowledge.ResidentKnowledge()
     payload = await _post_json(
         f"http://127.0.0.1:{port}/internal/knowledge/turn_context",
         {
@@ -124,9 +127,10 @@ async def _fetch_knowledge(
         deadline=deadline,
     )
     if payload is not None:
-        from main_logic import public_knowledge
-
+        permission.card_ids = tuple(_section(payload, "knowledge")[1])
         public_knowledge.note_availability(payload)
+        # This callback stays on Main, outside the message and its metadata.
+        return {**payload, "_resident_valid": permission}
     return payload
 
 
@@ -246,11 +250,33 @@ def _section(payload: dict | None, key: str) -> tuple[str, list[str]]:
 
 
 def build_turn_context(results: dict[str, dict | None], language: str) -> TurnContext | None:
-    """The blocks for this reply, or None when nothing came back."""
+    """Synchronous entry point for callers outside the server's event loop."""
+    context = _render_turn_context(results, language)
+    if context is None or context.resident is None:
+        return context
+    return replace(context, resident_tokens=count_tokens(context.resident.content))
+
+
+async def abuild_turn_context(results: dict[str, dict | None], language: str) -> TurnContext | None:
+    """Keep permission checks on the event loop and run only tokenization off it."""
+    context = _render_turn_context(results, language)
+    if context is None or context.resident is None:
+        return context
+    tokens = await acount_tokens(context.resident.content)
+    if context.resident_valid is not None and not context.resident_valid():
+        if context.ephemeral is None:
+            return None
+        return replace(context, resident=None, resident_ids=(), resident_valid=None)
+    return replace(context, resident_tokens=tokens)
+
+
+def _render_turn_context(results: dict[str, dict | None], language: str) -> TurnContext | None:
+    """Build the two blocks before counting the resident text."""
     lang = normalize_sys_prompt_locale(language)
     knowledge = results.get("knowledge")
     memory = results.get("memory")
     knowledge_text, knowledge_ids = _section(knowledge, "knowledge")
+    resident_valid = knowledge.get("_resident_valid") if isinstance(knowledge, dict) else None
     corpus_text, _corpus_ids = _section(knowledge, "corpus")
     memory_text = ""
     memory_ids: list[str] = []
@@ -262,8 +288,7 @@ def build_turn_context(results: dict[str, dict | None], language: str) -> TurnCo
             memory_ids = [item for item in raw_ids if isinstance(item, str) and item]
 
     resident = None
-    resident_tokens = 0
-    if knowledge_text and knowledge_ids:
+    if knowledge_text and knowledge_ids and (not callable(resident_valid) or resident_valid()):
         text = "\n".join((
             _loc(TURN_CONTEXT_KNOWLEDGE_BEGIN, lang),
             _loc(TURN_CONTEXT_KNOWLEDGE_NOTE, lang),
@@ -271,7 +296,6 @@ def build_turn_context(results: dict[str, dict | None], language: str) -> TurnCo
             _loc(TURN_CONTEXT_KNOWLEDGE_END, lang),
         ))
         resident = HumanMessage(content=text, metadata={"turn_context": "resident"})
-        resident_tokens = count_tokens(text)
 
     ephemeral = None
     if corpus_text or memory_text:
@@ -298,7 +322,7 @@ def build_turn_context(results: dict[str, dict | None], language: str) -> TurnCo
     return TurnContext(
         resident=resident,
         resident_ids=tuple(knowledge_ids) if resident is not None else (),
-        resident_tokens=resident_tokens,
+        resident_valid=resident_valid if resident is not None and callable(resident_valid) else None,
         ephemeral=ephemeral,
         memory_ids=tuple(memory_ids),
     )

@@ -17,6 +17,7 @@ class FakeElement {
     this.children = [];
     this.listeners = {};
     this.attributes = {};
+    this.dataset = {};
     this.style = {};
     this.hidden = false;
     this.disabled = false;
@@ -44,7 +45,7 @@ class FakeElement {
   getBoundingClientRect() { return { left: 0, top: 0, width: 0, height: 0 }; }
 }
 
-function loadStorageLocation(cleanupResponse) {
+function loadStorageLocation(cleanupResponse, startupResponses = {}) {
   const created = [];
   const toasts = [];
   const requests = [];
@@ -82,6 +83,7 @@ function loadStorageLocation(cleanupResponse) {
   };
   async function fetch(url, options) {
     requests.push(String(url));
+    if (startupResponses[url]) return { ok: true, status: 200, json: async () => startupResponses[url] };
     if (String(url).endsWith('/retained-source/cleanup')) {
       return { ok: cleanupResponse.status === 200, status: cleanupResponse.status, json: async () => cleanupResponse.body };
     }
@@ -151,3 +153,129 @@ test('cleanup that removes the whole directory keeps the original message', asyn
 
   assert.deepStrictEqual(env.toasts, [messages.storage.cleanupRetainedRootDone]);
 });
+
+for (const fromStatus of [false, true]) {
+  test(`unreadable root during ${fromStatus ? 'maintenance' : 'bootstrap'} offers retry instead of root selection`, async () => {
+    const blocked = { ok: true, ready: false, recovery_required: true, blocking_reason: 'recovery_required',
+      error_code: fromStatus ? 'storage_state_invalid' : 'storage_state_unreadable' };
+    const responses = {
+      '/api/system/status': { ok: true, ready: false, status: 'migration_required' },
+      '/api/storage/location/bootstrap': fromStatus ? { migration_pending: true } : blocked,
+      '/api/storage/location/status': blocked,
+    };
+    const env = loadStorageLocation(null, responses);
+    const startup = env.window.appStorageLocation.init();
+    await new Promise(setImmediate);
+    const retry = env.created.find((element) => element.textContent === messages.common.retry);
+    const retryView = env.created.find((element) => element.className === 'storage-location-view'
+      && element.children.some((shell) => shell.children.some((row) => row.children.includes(retry))));
+    assert.strictEqual(retryView.hidden, false);
+    assert.ok(env.created.some((element) => element.textContent ===
+      (fromStatus ? messages.storage.storageStateInvalid : messages.storage.bootstrapError)));
+    responses['/api/system/status'] = { ok: true, ready: true, status: 'ready' };
+    retry.listeners.click[0]();
+    assert.strictEqual((await startup).canContinue, true);
+  });
+}
+
+for (const action of ['timer', 'double click', 'external restart']) {
+  test(`a transient root read during maintenance keeps a single blocked poll after ${action}`, async () => {
+    const status = '/api/storage/location/status';
+    const responses = {
+      '/api/system/status': { ok: true, ready: false, status: 'migration_required' },
+      '/api/storage/location/bootstrap': { migration_pending: true },
+      [status]: { ok: true, ready: false, error_code: 'storage_state_unreadable', poll_interval_ms: 1300 },
+    };
+    const env = loadStorageLocation(null, responses);
+    const timers = new Map();
+    env.window.setTimeout = (fn, ms) => { timers.set(fn, ms); return fn; };
+    env.window.clearTimeout = (fn) => timers.delete(fn);
+    let reloads = 0;
+    let started = false;
+    env.window.location.reload = () => reloads++;
+    env.window.appStorageLocation.init().then(() => { started = true; });
+    const tick = () => new Promise(setImmediate);
+    await tick();
+    const retry = env.created.find((element) => element.textContent === messages.common.retry);
+    const click = retry.listeners.click[0];
+    const nextPoll = () => {
+      const [fn] = timers.keys();
+      timers.delete(fn);
+      fn();
+    };
+    assert.strictEqual(started, false);
+    assert.deepStrictEqual([...timers.values()], [1300]);
+    if (action === 'external restart') {
+      env.window.appStorageLocation.enterExternalMaintenanceMode({ target_root: '/new/N.E.K.O' });
+    } else if (action === 'double click') {
+      click();
+      click();
+    } else {
+      nextPoll();
+    }
+    await tick();
+    assert.strictEqual(env.requests.filter((url) => url === status).length, 2);
+    assert.strictEqual(env.requests.filter((url) => url === '/api/system/status').length, 1);
+    assert.deepStrictEqual([...timers.values()], [1300]);
+    assert.strictEqual(started, false);
+    assert.strictEqual(reloads, 0);
+    responses[status] = { ok: true, ready: true };
+    nextPoll();
+    await tick();
+    assert.strictEqual(reloads, 1);
+    assert.strictEqual(started, false);
+    assert.strictEqual(timers.size, 0);
+  });
+}
+
+for (const reason of ['recovery_required', 'selection_required', 'external restart']) {
+  test(`restored storage refreshes the blocked view after ${reason}`, async () => {
+    const status = '/api/storage/location/status';
+    const bootstrap = '/api/storage/location/bootstrap';
+    const blocked = reason === 'external restart' ? 'recovery_required' : reason;
+    const responses = {
+      '/api/system/status': { ok: true, ready: false, status: 'migration_required' },
+      [bootstrap]: { migration_pending: true },
+      [status]: { ok: true, ready: false, error_code: 'storage_state_unreadable', blocking_reason: 'recovery_required' },
+    };
+    const env = loadStorageLocation(null, responses);
+    const tick = () => new Promise(setImmediate);
+    const timers = new Set();
+    env.window.setTimeout = (fn) => { timers.add(fn); return fn; };
+    env.window.clearTimeout = (fn) => timers.delete(fn);
+    let started = false;
+    env.window.appStorageLocation.init().then(() => { started = true; });
+    await tick();
+    responses[status] = { ok: true, ready: false, status: blocked, blocking_reason: blocked };
+    const retry = env.created.find((element) => element.textContent === messages.common.retry);
+    // A second read error while getting the paths must not unlock startup.
+    responses[bootstrap] = { error_code: 'storage_state_unreadable', blocking_reason: 'recovery_required' };
+    retry.listeners.click[0]();
+    await tick();
+    assert.strictEqual(env.requests.filter((url) => url === bootstrap).length, 2);
+    assert.strictEqual(timers.size, 1);
+    assert.strictEqual(started, false);
+    let release;
+    responses[bootstrap] = new Promise((resolve) => { release = resolve; });
+    retry.listeners.click[0]();
+    await tick();
+    assert.strictEqual(env.requests.filter((url) => url === bootstrap).length, 3);
+    assert.strictEqual(timers.size, 0);
+    if (reason === 'external restart') {
+      responses[status] = { ok: true, ready: false, blocking_reason: 'migration_pending' };
+      env.window.appStorageLocation.enterExternalMaintenanceMode({ target_root: '/new/N.E.K.O' });
+    }
+    release({ [blocked]: true, blocking_reason: blocked, current_root: '/restored/N.E.K.O' });
+    await tick();
+    const visible = env.created.filter((el) => el.className === 'storage-location-view' && !el.hidden);
+    assert.strictEqual(visible.length, 1);
+    const target = {
+      'external restart': 'storage-location-progress',
+      selection_required: 'storage-location-intro-card',
+      recovery_required: 'storage-location-selection-actions',
+    }[reason];
+    assert.ok(visible[0].firstChild.children.some((el) => el.className.includes(target)));
+    assert.strictEqual(timers.size, reason === 'external restart' ? 1 : 0);
+    assert.strictEqual(started, false);
+  });
+}

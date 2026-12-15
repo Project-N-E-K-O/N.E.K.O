@@ -236,14 +236,24 @@ def test_only_the_memo_gets_the_larger_budget(tmp_path, monkeypatch):
     assert "TAIL-MARKER" in manager._render_message_content(archive_note)   # head and tail, as before
 
 
-# ── commit: the foreground splice ──────────────────────────────────────
+# ── commit: deferred handoff from update_history + background merge ────
 
 
 @pytest.mark.asyncio
 async def test_a_committed_compression_writes_its_cards(tmp_path):
     manager, _llm, store, recent_path = _make(tmp_path, [{"summary": "Right now: watching Dune.", "experiences": [CARD]}])
     _write_recent(recent_path, _conversation(pairs=4))
-    done = AsyncMock()
+    callbacks = []
+
+    async def done(name, snapshot, ok, detailed, generation):
+        callbacks.append((name, ok))
+        compressed = await manager.compress_history(snapshot, name, detailed)
+        assert compressed is not None
+        assert await manager.merge_backup_memo(
+            name, snapshot, compressed[0], expected_generation=generation,
+        ) == "merged"
+        await manager.acommit_compression_experiences(name, snapshot, compressed, generation)
+
     await manager.update_history([HumanMessage(content="still here")], NAME, on_compress_done=done)
 
     history = _read_recent(recent_path)
@@ -252,27 +262,15 @@ async def test_a_committed_compression_writes_its_cards(tmp_path):
     assert card["title"] == "Dune" and card["source"] == "recent_compress"
     # Dated by the replies in the compressed span, not by the moment of compression.
     assert card["event_start_at"] == "2026-12-02T20:10:00" and card["event_time_approximate"] is False
-    assert done.await_args.args[2] is True
+    assert callbacks == [(NAME, False)]
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("status", ["moot", "failed"])
-async def test_a_compression_that_did_not_land_writes_nothing(tmp_path, status):
-    manager, _llm, store, recent_path = _make(tmp_path, [{"summary": "s", "experiences": [CARD]}])
-    _write_recent(recent_path, _conversation(pairs=4))
-    manager._splice_compressed_locked = MagicMock(return_value=status)
-    await manager.update_history([HumanMessage(content="still here")], NAME)
-    assert store.load_cards(NAME) == []
-
-
-@pytest.mark.asyncio
-async def test_a_preempted_compression_writes_nothing(tmp_path):
+async def test_update_history_defers_summary_and_writes_no_cards_synchronously(tmp_path):
     manager, llm, store, recent_path = _make(tmp_path, [{"summary": "s", "experiences": [CARD]}])
     _write_recent(recent_path, _conversation(pairs=4))
-    preempted = asyncio.get_running_loop().create_future()
-    preempted.set_result(None)
     done = AsyncMock()
-    await manager.update_history([HumanMessage(content="still here")], NAME, on_compress_done=done, preempted=preempted)
+    await manager.update_history([HumanMessage(content="still here")], NAME, on_compress_done=done)
     assert llm.prompts == [] and store.load_cards(NAME) == []
     assert done.await_args.args[2] is False        # handed to the background path instead
     assert not isinstance(_read_recent(recent_path)[0], SystemMessage)
@@ -293,7 +291,16 @@ async def test_a_failing_store_never_fails_the_commit(tmp_path):
     manager, _llm, store, recent_path = _make(tmp_path, [{"summary": "kept", "experiences": [CARD]}])
     _write_recent(recent_path, _conversation(pairs=4))
     store.apply_compression = MagicMock(side_effect=OSError("disk full"))
-    await manager.update_history([HumanMessage(content="still here")], NAME)
+
+    async def done(name, snapshot, _ok, detailed, generation):
+        compressed = await manager.compress_history(snapshot, name, detailed)
+        assert compressed is not None
+        assert await manager.merge_backup_memo(
+            name, snapshot, compressed[0], expected_generation=generation,
+        ) == "merged"
+        await manager.acommit_compression_experiences(name, snapshot, compressed, generation)
+
+    await manager.update_history([HumanMessage(content="still here")], NAME, on_compress_done=done)
     assert "kept" in _read_recent(recent_path)[0].content
 
 
@@ -369,13 +376,13 @@ async def test_no_cards_for_a_character_released_since_the_compression_was_admit
 
 
 @pytest.mark.asyncio
-async def test_the_foreground_path_hands_its_generation_to_the_card_write(tmp_path):
+async def test_the_deferred_callback_receives_the_admission_generation(tmp_path):
     manager, _llm, _store, recent_path = _make(tmp_path, [{"summary": "kept", "experiences": [CARD]}])
     _write_recent(recent_path, _conversation(pairs=4))
-    manager.acommit_compression_experiences = AsyncMock()
-    await manager.update_history([HumanMessage(content="still here")], NAME)
-    [call] = manager.acommit_compression_experiences.await_args_list
-    generation = call.args[3]
+    done = AsyncMock()
+    await manager.update_history([HumanMessage(content="still here")], NAME, on_compress_done=done)
+    [call] = done.await_args_list
+    generation = call.args[4]
     assert generation is not None
     assert os.path.normcase(generation[0]) == os.path.normcase(recent_path)
 

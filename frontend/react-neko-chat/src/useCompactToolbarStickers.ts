@@ -1,0 +1,465 @@
+// 紧凑聊天条表情包状态与发送编排 hook：
+// 1. 拉取并缓存 /api/stickers 目录，监听跨窗口更新事件（含 /emote_maker 一键入库）；
+// 2. 提供上传（自动识图）、改标签/含义、删除、调序、隐藏内置；
+// 3. 1.2s 连发合并 + 说话期间绝不打断（等上一轮语音生成结束 audio_done / 文字轮结束再合并发送）。
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  DEFAULT_STICKER_LIMITS,
+  STICKER_BURST_MERGE_MS,
+  STICKER_MAX_CLIENT_BATCH,
+  deleteUserSticker,
+  fetchStickerCatalog,
+  getCurrentUiLanguage,
+  resolveStickerDisplayLabel,
+  subscribeStickersCatalogUpdated,
+  updateUserSticker,
+  updateUserStickerPreferences,
+  uploadUserSticker,
+  type StickerSendDescriptor,
+  type UserStickerCatalog,
+  type UserStickerItem,
+  type UserStickerLimits,
+} from './compactToolbarStickers';
+
+export type StickerBatchFlushPayload = {
+  requestId: string;
+  messageId: string;
+  items: StickerSendDescriptor[];
+  visitMode: boolean;
+};
+
+export type StickerOptimisticUpdatePayload = {
+  requestId: string;
+  messageId: string;
+  items: StickerSendDescriptor[];
+  queuedWhileSpeaking: boolean;
+  visitMode: boolean;
+};
+
+export type UseCompactToolbarStickersOptions = {
+  enabled: boolean;
+  popoverOpen: boolean;
+  assistantSpeaking: boolean;
+  visitActive: boolean;
+  visitRecipient?: string;
+  voiceActive: boolean;
+  characterKey: string;
+  onOptimisticUpdate?: (payload: StickerOptimisticUpdatePayload) => void;
+  onOptimisticDiscard?: (messageId: string) => void;
+  onFlushBatch?: (payload: StickerBatchFlushPayload) => void | Promise<boolean | void>;
+};
+
+export type CompactStickerNotice = {
+  key: number;
+  tone: 'ok' | 'info' | 'warn';
+  text: string;
+  editStickerId?: string;
+};
+
+type PendingBurst = {
+  requestId: string;
+  messageId: string;
+  items: StickerSendDescriptor[];
+  visitMode: boolean;
+  queuedWhileSpeaking: boolean;
+  characterKey: string;
+};
+
+function makeStickerRequestId(): string {
+  return `sticker-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+}
+
+export function useCompactToolbarStickers({
+  enabled,
+  popoverOpen,
+  assistantSpeaking,
+  visitActive,
+  visitRecipient = '',
+  voiceActive,
+  characterKey,
+  onOptimisticUpdate,
+  onOptimisticDiscard,
+  onFlushBatch,
+}: UseCompactToolbarStickersOptions) {
+  const [items, setItems] = useState<UserStickerItem[]>([]);
+  const [order, setOrder] = useState<string[]>([]);
+  const [hiddenBuiltins, setHiddenBuiltins] = useState<string[]>([]);
+  const [visionAvailable, setVisionAvailable] = useState(false);
+  const [limits, setLimits] = useState<UserStickerLimits>(DEFAULT_STICKER_LIMITS);
+  const [loading, setLoading] = useState(false);
+  const [loaded, setLoaded] = useState(false);
+  const [mutating, setMutating] = useState(false);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<CompactStickerNotice | null>(null);
+  const [pendingCount, setPendingCount] = useState(0);
+  const [pendingWaitingSpeech, setPendingWaitingSpeech] = useState(false);
+
+  const noticeSeqRef = useRef(0);
+  const pendingRef = useRef<PendingBurst | null>(null);
+  const burstTimerRef = useRef<number | null>(null);
+  const assistantSpeakingRef = useRef(assistantSpeaking);
+  assistantSpeakingRef.current = assistantSpeaking;
+  const visitActiveRef = useRef(visitActive);
+  visitActiveRef.current = visitActive;
+  const voiceActiveRef = useRef(voiceActive);
+  voiceActiveRef.current = voiceActive;
+  const characterKeyRef = useRef(characterKey);
+  characterKeyRef.current = characterKey;
+  const onOptimisticUpdateRef = useRef(onOptimisticUpdate);
+  onOptimisticUpdateRef.current = onOptimisticUpdate;
+  const onOptimisticDiscardRef = useRef(onOptimisticDiscard);
+  onOptimisticDiscardRef.current = onOptimisticDiscard;
+  const onFlushBatchRef = useRef(onFlushBatch);
+  onFlushBatchRef.current = onFlushBatch;
+  const catalogAbortRef = useRef<AbortController | null>(null);
+
+  const showNotice = useCallback((tone: CompactStickerNotice['tone'], text: string, editStickerId?: string) => {
+    noticeSeqRef.current += 1;
+    setNotice({ key: noticeSeqRef.current, tone, text, editStickerId });
+  }, []);
+
+  const clearNotice = useCallback(() => setNotice(null), []);
+
+  const applyCatalog = useCallback((catalog: UserStickerCatalog) => {
+    setItems(catalog.items);
+    setOrder(catalog.order);
+    setHiddenBuiltins(catalog.hiddenBuiltins);
+    setVisionAvailable(catalog.visionAvailable);
+    setLimits(catalog.limits);
+    setLoaded(true);
+    setLoadError(null);
+  }, []);
+
+  const refresh = useCallback(async (opts?: { silent?: boolean }) => {
+    if (!enabled) return;
+    catalogAbortRef.current?.abort();
+    const controller = new AbortController();
+    catalogAbortRef.current = controller;
+    if (!opts?.silent) setLoading(true);
+    try {
+      const catalog = await fetchStickerCatalog(getCurrentUiLanguage(), controller.signal);
+      if (catalogAbortRef.current !== controller || controller.signal.aborted) return;
+      applyCatalog(catalog);
+    } catch (err) {
+      if (controller.signal.aborted) return;
+      const msg = err instanceof Error ? err.message : '';
+      setLoadError(msg || 'Failed to load stickers');
+    } finally {
+      if (catalogAbortRef.current === controller) {
+        setLoading(false);
+      }
+    }
+  }, [applyCatalog, enabled]);
+
+  useEffect(() => {
+    if (!enabled || !popoverOpen) return;
+    void refresh({ silent: loaded });
+  }, [enabled, loaded, popoverOpen, refresh]);
+
+  useEffect(() => {
+    if (!enabled) return undefined;
+    return subscribeStickersCatalogUpdated(() => {
+      void refresh({ silent: true });
+    });
+  }, [enabled, refresh]);
+
+  useEffect(() => () => {
+    catalogAbortRef.current?.abort();
+  }, []);
+
+  const clearBurstTimer = useCallback(() => {
+    if (burstTimerRef.current !== null) {
+      window.clearTimeout(burstTimerRef.current);
+      burstTimerRef.current = null;
+    }
+  }, []);
+
+  const syncPendingUiState = useCallback(() => {
+    const current = pendingRef.current;
+    setPendingCount(current ? current.items.length : 0);
+    setPendingWaitingSpeech(Boolean(current && current.queuedWhileSpeaking));
+  }, []);
+
+  const flushPending = useCallback((options?: { force?: boolean }) => {
+    clearBurstTimer();
+    const current = pendingRef.current;
+    if (!current || current.items.length === 0) {
+      pendingRef.current = null;
+      syncPendingUiState();
+      return false;
+    }
+    if (!options?.force && !current.visitMode && assistantSpeakingRef.current) {
+      current.queuedWhileSpeaking = true;
+      syncPendingUiState();
+      return false;
+    }
+    pendingRef.current = null;
+    syncPendingUiState();
+    const flushFn = onFlushBatchRef.current;
+    if (!flushFn) {
+      onOptimisticDiscardRef.current?.(current.messageId);
+      return false;
+    }
+    try {
+      const result = flushFn({
+        requestId: current.requestId,
+        messageId: current.messageId,
+        items: current.items,
+        visitMode: current.visitMode,
+      });
+      if (result && typeof (result as Promise<boolean | void>).then === 'function') {
+        void (result as Promise<boolean | void>).catch(() => {
+          onOptimisticDiscardRef.current?.(current.messageId);
+        });
+      }
+    } catch {
+      onOptimisticDiscardRef.current?.(current.messageId);
+      return false;
+    }
+    return true;
+  }, [clearBurstTimer, syncPendingUiState]);
+
+  const discardPending = useCallback(() => {
+    clearBurstTimer();
+    const current = pendingRef.current;
+    pendingRef.current = null;
+    syncPendingUiState();
+    if (current) {
+      onOptimisticDiscardRef.current?.(current.messageId);
+    }
+  }, [clearBurstTimer, syncPendingUiState]);
+
+  // 说话刚结束（audio_done / 文本轮收口）时，把期间攒下的贴纸合并成一轮送出（不抢先打断，但说完即发）
+  const prevSpeakingRef = useRef(assistantSpeaking);
+  useEffect(() => {
+    const wasSpeaking = prevSpeakingRef.current;
+    prevSpeakingRef.current = assistantSpeaking;
+    if (wasSpeaking && !assistantSpeaking && pendingRef.current && !pendingRef.current.visitMode) {
+      clearBurstTimer();
+      burstTimerRef.current = window.setTimeout(() => {
+        burstTimerRef.current = null;
+        if (!assistantSpeakingRef.current) {
+          flushPending();
+        }
+      }, 120);
+    }
+  }, [assistantSpeaking, clearBurstTimer, flushPending]);
+
+  // 角色切换、语音通话激活或模式切换时清掉挂起批次，防止串到别的角色或打断通话
+  const prevCharacterRef = useRef(characterKey);
+  useEffect(() => {
+    if (prevCharacterRef.current !== characterKey) {
+      prevCharacterRef.current = characterKey;
+      discardPending();
+    }
+  }, [characterKey, discardPending]);
+
+  useEffect(() => {
+    if (voiceActive) {
+      discardPending();
+    }
+  }, [discardPending, voiceActive]);
+
+  const prevVisitRef = useRef(visitActive);
+  useEffect(() => {
+    if (prevVisitRef.current !== visitActive) {
+      prevVisitRef.current = visitActive;
+      discardPending();
+    }
+  }, [discardPending, visitActive]);
+
+  // 串门中切换收件人（发给自家猫 ↔ 发给客人猫）时，先把当前待发批次按原收件人立即送出，避免错发或跨收件人合并
+  const prevVisitRecipientRef = useRef(visitRecipient);
+  useEffect(() => {
+    if (prevVisitRecipientRef.current !== visitRecipient) {
+      prevVisitRecipientRef.current = visitRecipient;
+      if (pendingRef.current?.visitMode) {
+        flushPending();
+      }
+    }
+  }, [flushPending, visitRecipient]);
+
+  useEffect(() => {
+    if (!enabled) {
+      discardPending();
+    }
+  }, [discardPending, enabled]);
+
+  useEffect(() => () => {
+    clearBurstTimer();
+    const pending = pendingRef.current;
+    if (pending) {
+      pendingRef.current = null;
+      onOptimisticDiscardRef.current?.(pending.messageId);
+    }
+  }, [clearBurstTimer]);
+
+  const queueStickerSend = useCallback((item: UserStickerItem): boolean => {
+    if (voiceActiveRef.current) return false;
+    const descriptor: StickerSendDescriptor = {
+      id: item.id,
+      url: item.url,
+      label: resolveStickerDisplayLabel(item),
+      description: item.description || resolveStickerDisplayLabel(item),
+      animated: item.animated,
+    };
+    const isVisit = visitActiveRef.current;
+    const isSpeakingNow = !isVisit && assistantSpeakingRef.current;
+
+    let current = pendingRef.current;
+    if (current && (current.visitMode !== isVisit || current.characterKey !== characterKeyRef.current)) {
+      discardPending();
+      current = null;
+    }
+    if (current && current.items.length >= STICKER_MAX_CLIENT_BATCH) {
+      if (!isSpeakingNow) {
+        flushPending();
+        current = null;
+      } else {
+        // 说话排队已达单批上限 16 张，不再继续堆叠
+        return false;
+      }
+    }
+    if (!current) {
+      const requestId = makeStickerRequestId();
+      current = {
+        requestId,
+        messageId: `${isVisit ? 'visit-local-' : 'user-sticker-'}${requestId}`,
+        items: [],
+        visitMode: isVisit,
+        queuedWhileSpeaking: isSpeakingNow,
+        characterKey: characterKeyRef.current,
+      };
+      pendingRef.current = current;
+    }
+    current.items = [...current.items, descriptor];
+    current.queuedWhileSpeaking = isSpeakingNow;
+    syncPendingUiState();
+
+    onOptimisticUpdateRef.current?.({
+      requestId: current.requestId,
+      messageId: current.messageId,
+      items: current.items,
+      queuedWhileSpeaking: isSpeakingNow,
+      visitMode: isVisit,
+    });
+
+    clearBurstTimer();
+    if (!isSpeakingNow) {
+      burstTimerRef.current = window.setTimeout(() => {
+        burstTimerRef.current = null;
+        flushPending();
+      }, STICKER_BURST_MERGE_MS);
+    }
+    return true;
+  }, [clearBurstTimer, discardPending, flushPending, syncPendingUiState]);
+
+  const uploadSticker = useCallback(async (
+    file: Blob,
+    options: { filename?: string; label?: string; description?: string; autoDescribe?: boolean } = {},
+  ) => {
+    setMutating(true);
+    try {
+      const result = await uploadUserSticker(file, {
+        ...options,
+        language: getCurrentUiLanguage(),
+      });
+      await refresh({ silent: true });
+      return result;
+    } finally {
+      setMutating(false);
+    }
+  }, [refresh]);
+
+  const editSticker = useCallback(async (
+    stickerId: string,
+    patch: { label?: string; description?: string },
+  ) => {
+    setMutating(true);
+    try {
+      const updated = await updateUserSticker(stickerId, patch);
+      setItems(prev => prev.map(entry => (entry.id === stickerId ? updated : entry)));
+      return updated;
+    } finally {
+      setMutating(false);
+    }
+  }, []);
+
+  const removeSticker = useCallback(async (stickerId: string) => {
+    setMutating(true);
+    try {
+      await deleteUserSticker(stickerId);
+      setItems(prev => prev.filter(entry => entry.id !== stickerId));
+      setOrder(prev => prev.filter(sid => sid !== stickerId));
+    } finally {
+      setMutating(false);
+    }
+  }, []);
+
+  const moveSticker = useCallback(async (stickerId: string, delta: -1 | 1) => {
+    const currentOrder = order.length > 0 ? [...order] : items.map(entry => entry.id);
+    const index = currentOrder.indexOf(stickerId);
+    const target = index + delta;
+    if (index < 0 || target < 0 || target >= currentOrder.length) return;
+    const nextOrder = [...currentOrder];
+    const [moved] = nextOrder.splice(index, 1);
+    nextOrder.splice(target, 0, moved);
+    setMutating(true);
+    try {
+      const catalog = await updateUserStickerPreferences({ order: nextOrder });
+      applyCatalog(catalog);
+    } finally {
+      setMutating(false);
+    }
+  }, [applyCatalog, items, order]);
+
+  const toggleBuiltinHidden = useCallback(async (stickerId: string) => {
+    const isHidden = hiddenBuiltins.includes(stickerId);
+    const nextHidden = isHidden
+      ? hiddenBuiltins.filter(sid => sid !== stickerId)
+      : [...hiddenBuiltins, stickerId];
+    setMutating(true);
+    try {
+      const catalog = await updateUserStickerPreferences({ hiddenBuiltins: nextHidden });
+      applyCatalog(catalog);
+    } finally {
+      setMutating(false);
+    }
+  }, [applyCatalog, hiddenBuiltins]);
+
+  const visibleItems = useMemo(
+    () => items.filter(item => !item.hidden),
+    [items],
+  );
+  const customCount = useMemo(
+    () => items.filter(item => item.kind === 'custom').length,
+    [items],
+  );
+
+  return {
+    items,
+    visibleItems,
+    customCount,
+    hiddenBuiltins,
+    visionAvailable,
+    limits,
+    loading,
+    loaded,
+    mutating,
+    loadError,
+    notice,
+    pendingCount,
+    pendingWaitingSpeech,
+    showNotice,
+    clearNotice,
+    refresh,
+    queueStickerSend,
+    flushPending,
+    discardPending,
+    uploadSticker,
+    editSticker,
+    removeSticker,
+    moveSticker,
+    toggleBuiltinHidden,
+  };
+}

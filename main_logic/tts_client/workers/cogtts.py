@@ -22,6 +22,7 @@ import base64
 from .._http_pool import make_tts_http_client
 from .._infra import _enqueue_error, _run_sentence_tts_worker
 from .._telemetry import _record_tts_telemetry
+from utils.core_config_secrets import normalize_usable_tts_api_key
 from utils.logger_config import get_module_logger
 
 logger = get_module_logger(__name__, "Main")
@@ -244,9 +245,7 @@ def _glm_clone_resolve(ctx):
     from .dummy import dummy_tts_worker
 
     vm = ctx.voice_meta or {}
-    api_key = (ctx.cm.get_tts_api_key("glm_tts") or "").strip()
-    if "***" in api_key:
-        api_key = ""
+    api_key = normalize_usable_tts_api_key(ctx.cm.get_tts_api_key("glm_tts"))
     if not api_key:
         logger.warning("GLM 克隆音色已选中但 API Key 缺失，改用 dummy TTS worker")
         return dummy_tts_worker, None, None

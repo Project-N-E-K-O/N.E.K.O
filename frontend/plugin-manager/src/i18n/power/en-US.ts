@@ -1344,7 +1344,6 @@ const messages = {
       proactivePersonalChatEnabled: 'Personal proactive chat',
       proactiveMusicEnabled: 'Music proactive chat',
       proactiveMemeEnabled: 'Meme proactive chat',
-      proactiveMiniGameInviteEnabled: 'Mini-game invites',
       proactiveTheaterInviteEnabled: 'Theater invites',
       proactiveChatInterval: 'Proactive chat interval',
       proactiveVisionInterval: 'Visual check interval',

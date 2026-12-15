@@ -121,6 +121,11 @@ class CredentialStore:
             value = json.loads(self.path.read_text(encoding="utf-8"))
             if not isinstance(value["accounts"], dict) or not value["host_id"]:
                 raise ValueError()
+            raw_rev = value.get("credential_revision")
+            if raw_rev is not None and (
+                isinstance(raw_rev, bool) or not isinstance(raw_rev, int) or raw_rev < 0
+            ):
+                raise ValueError()
             return value
         except (ValueError, KeyError, TypeError):
             raise ChatGPTAuthError(
@@ -171,7 +176,20 @@ class CredentialStore:
                 )
             value["accounts"][client_id] = account
             value["active"] = client_id
+            value["credential_revision"] = int(value.get("credential_revision") or 0) + 1
             self._write(value)
+
+    def auth_revision(self, *, lock_timeout: float | None = None) -> str:
+        """Return a non-sensitive revision token for active ChatGPT credentials."""
+        if lock_timeout is not None and callable(getattr(self.lock, "acquire", None)):
+            lock_ctx = self.lock.acquire(timeout=lock_timeout)
+        else:
+            lock_ctx = self.lock
+        with lock_ctx:
+            value = self._read()
+            active = str(value.get("active") or "")
+            rev = int(value.get("credential_revision") or 0)
+            return f"{active}:{rev}"
 
     def status(self):
         with self.lock:
@@ -194,7 +212,10 @@ class CredentialStore:
             account = value["accounts"].get(account_id, {})
             if not account.get("refresh_token"):
                 raise ChatGPTAuthError("Sign in to this ChatGPT account first.")
+            if value["active"] == account_id:
+                return
             value["active"] = account_id
+            value["credential_revision"] = int(value.get("credential_revision") or 0) + 1
             self._write(value)
 
     def access_token(self):
@@ -295,6 +316,7 @@ class CredentialStore:
                      if key != account_id and saved.get("refresh_token")),
                     None,
                 )
+                value["credential_revision"] = int(value.get("credential_revision") or 0) + 1
             self._write(value)
         return confirmed
 

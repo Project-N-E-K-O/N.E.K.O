@@ -691,14 +691,69 @@ async def test_usage_hidden_from_stream_is_still_recorded(http_client, setup_gat
     assert len(policy_usage.tracker_calls) == 1
 
 
+class _AsyncioProxy:
+    def __init__(self, **overrides):
+        self._overrides = overrides
+
+    def __getattr__(self, name):
+        if name in self._overrides:
+            return self._overrides[name]
+        return getattr(asyncio, name)
+
+
 @pytest.mark.parametrize("streaming", [False, True])
 @pytest.mark.parametrize("spec_version", ["2.3", "2.4"])
 async def test_stalled_http_send_uses_the_same_deadline(setup_gateway, monkeypatch, streaming, spec_version):
-    setup_gateway.config.slots[SLOT_ID].timeout_seconds = 0.1
+    from plugin.server.model_gateway import execution
+
+    # Give mock upstream and off-thread decoding ample budget so busy runners
+    # cannot turn setup into an early 504, then verify that the stalled HTTP
+    # send arms the exact same model deadline (without _ERROR_FLUSH_SECONDS)
+    # and aborts when that real asyncio.timeout_at scope expires.
+    setup_gateway.config.slots[SLOT_ID].timeout_seconds = 30.0
     monkeypatch.setattr(routes, "_ERROR_FLUSH_SECONDS", 5.0)
+    loop = asyncio.get_running_loop()
     sending = asyncio.Event()
+    statuses = []
+    call_deadlines: list[float | None] = []
+    exec_deadlines: list[float] = []
+    send_timeouts: list[tuple[float | None, asyncio.Timeout]] = []
+    real_timeout_at = asyncio.timeout_at
+
+    executor = setup_gateway.app.state.model_executor
+    real_complete = executor.complete
+    real_stream = executor.stream
+
+    async def record_complete(call, payload):
+        call_deadlines.append(call.deadline)
+        return await real_complete(call, payload)
+
+    def record_stream(call, payload):
+        call_deadlines.append(call.deadline)
+        return real_stream(call, payload)
+
+    def record_exec_timeout_at(when):
+        if when is not None:
+            exec_deadlines.append(when)
+        return real_timeout_at(when)
+
+    def record_send_timeout_at(when):
+        cm = real_timeout_at(when)
+        send_timeouts.append((when, cm))
+        return cm
+
+    monkeypatch.setattr(executor, "complete", record_complete)
+    monkeypatch.setattr(executor, "stream", record_stream)
+    monkeypatch.setattr(execution, "asyncio", _AsyncioProxy(timeout_at=record_exec_timeout_at))
+    monkeypatch.setattr(routes, "asyncio", _AsyncioProxy(timeout_at=record_send_timeout_at))
 
     async def upstream(request):
+        # Advance the monotonic loop clock past at least one tick (including
+        # Windows' ~15.6 ms timer granularity) so a fresh send deadline cannot
+        # accidentally alias the shared model_deadline.
+        started = loop.time()
+        while loop.time() == started:
+            await asyncio.sleep(0.005)
         if not streaming:
             return httpx.Response(200, json=reply())
         data = b"".join(event(chunk("chunk")) for _ in range(20))
@@ -717,24 +772,60 @@ async def test_stalled_http_send_uses_the_same_deadline(setup_gateway, monkeypat
     }
 
     async def send(message):
-        if message["type"] == "http.response.body":
+        if message["type"] == "http.response.start":
+            statuses.append(message["status"])
+        elif message["type"] == "http.response.body":
             sending.set()
             await asyncio.Event().wait()  # Connected peer that never reads.
 
     task = asyncio.create_task(setup_gateway.app(scope, incoming.get, send))
     try:
-        await asyncio.wait_for(sending.wait(), 2)
-        done, pending = await asyncio.wait({task}, timeout=1)
+        sending_waiter = asyncio.create_task(sending.wait())
+        try:
+            done, _ = await asyncio.wait(
+                {sending_waiter, task}, timeout=5, return_when=asyncio.FIRST_COMPLETED,
+            )
+            if sending_waiter not in done:
+                if task.done():
+                    if task.cancelled():
+                        detail = "cancelled"
+                    elif (exc := task.exception()) is not None:
+                        detail = repr(exc)
+                    else:
+                        detail = f"returned cleanly (statuses={statuses!r})"
+                    pytest.fail(f"Request finished before stalled body send: {detail}")
+                pytest.fail("Timed out waiting for stalled HTTP body send")
+        finally:
+            if not sending_waiter.done():
+                sending_waiter.cancel()
+            await asyncio.gather(sending_waiter, return_exceptions=True)
+
+        assert statuses == [200]
+        assert len(call_deadlines) == 1 and call_deadlines[0] is not None
+        model_deadline = call_deadlines[0]
+        assert len(exec_deadlines) == 1 and abs(exec_deadlines[0] - model_deadline) < 1e-6
+        assert len(send_timeouts) == 2
+        assert all(
+            when is not None and abs(when - model_deadline) < 1e-6
+            for when, _ in send_timeouts
+        )
+        assert not task.done()
+        _, active_send_timeout = send_timeouts[-1]
+        active_send_timeout.reschedule(loop.time())
+        done, pending = await asyncio.wait({task}, timeout=2)
         assert task in done and not pending, "Response send outlived the model deadline"
-        with pytest.raises((TimeoutError, ClientDisconnect, ExceptionGroup)):
+        with pytest.raises((TimeoutError, ClientDisconnect, ExceptionGroup)) as error:
             await task
-        assert setup_gateway.app.state.model_executor._admitted == 0
+        if isinstance(error.value, ExceptionGroup):
+            assert error.value.subgroup((TimeoutError, ClientDisconnect)) is not None
+        assert executor._admitted == 0
         assert len(setup_gateway.records) == 1
         assert all(client.is_closed for client in setup_gateway.clients)
     finally:
         if not task.done():
             task.cancel()
         await asyncio.gather(task, return_exceptions=True)
+        await executor.aclose()
 
 
 async def test_stream_timeout_error_survives_http_middleware(http_client, setup_gateway):
@@ -1521,7 +1612,7 @@ async def test_free_plugin_token_exhaustion_falls_back_to_paid_manual_without_me
 
 @pytest.mark.parametrize("streaming", [False, True])
 async def test_free_plugin_quota_accounting_past_model_deadline_still_returns_200_and_records_tokens(
-    http_client, setup_gateway, monkeypatch, tmp_path, streaming,
+    setup_gateway, monkeypatch, tmp_path, streaming,
 ):
     """Completed upstream responses must never become 504 when post-attempt quota accounting outlives the model deadline."""
     import utils.config_manager as config_manager
@@ -1537,16 +1628,19 @@ async def test_free_plugin_quota_accounting_past_model_deadline_still_returns_20
     monkeypatch.setattr(config_manager.ConfigManager, "_free_agent_daily_output_token_limit", 1_000_000)
     monkeypatch.setattr(config_manager, "get_config_manager", lambda *a, **kw: cm)
 
+    # Quota admission performs real file I/O. Only post-response accounting
+    # should cross the model deadline, even on a busy runner.
+    model_timeout = 1.0
     real_arecord = cm.arecord_free_daily_tokens
 
     async def slow_arecord(*args, **kwargs):
-        # Deliberately exceed the slot's 0.12s model timeout after upstream already succeeded.
-        await asyncio.sleep(0.18)
+        # Let the stream send its headers while metering is pending.
+        await asyncio.sleep(model_timeout + 0.05)
         return await real_arecord(*args, **kwargs)
 
     monkeypatch.setattr(cm, "arecord_free_daily_tokens", slow_arecord)
     bind_host_slot(setup_gateway)
-    setup_gateway.config.slots[HOST_SLOT_ID].timeout_seconds = 0.12
+    setup_gateway.config.slots[HOST_SLOT_ID].timeout_seconds = model_timeout
 
     sse_payload = (
         'data: {"id":"chatcmpl-dl","object":"chat.completion.chunk","created":1,"model":"free-agent-model",'
@@ -1559,8 +1653,7 @@ async def test_free_plugin_quota_accounting_past_model_deadline_still_returns_20
         "data: [DONE]\n\n"
     ).encode("utf-8")
 
-    async def near_deadline_upstream(_request):
-        await asyncio.sleep(0.04)
+    async def successful_upstream(_request):
         if streaming:
             return httpx.Response(200, content=sse_payload, headers={"content-type": "text/event-stream"})
         return httpx.Response(
@@ -1576,10 +1669,21 @@ async def test_free_plugin_quota_accounting_past_model_deadline_still_returns_20
             },
         )
 
-    setup_gateway.upstream.handler = near_deadline_upstream
-    resp = await http_client.post(
-        PREFIX + "/chat/completions", headers=auth(setup_gateway), json=body(stream=streaming),
-    )
+    async def yielding_app(scope, receive, send):
+        # ASGITransport sends in memory without suspending. Give an expired
+        # asyncio.timeout_at a chance to cancel the actual response write.
+        async def yielding_send(message):
+            await asyncio.sleep(0)
+            await send(message)
+
+        await setup_gateway.app(scope, receive, yielding_send)
+
+    setup_gateway.upstream.handler = successful_upstream
+    transport = httpx.ASGITransport(app=yielding_app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://gateway.test") as client:
+        resp = await client.post(
+            PREFIX + "/chat/completions", headers=auth(setup_gateway), json=body(stream=streaming),
+        )
     assert resp.status_code == 200, resp.text
     if streaming:
         assert "data: [DONE]" in resp.text

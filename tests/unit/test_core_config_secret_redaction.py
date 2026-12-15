@@ -24,6 +24,7 @@ _ASSIST_API_KEY_FIELDS = (
     'assistApiKeyCheaperinference',
     'assistApiKeyMartllm',
     'assistApiKeyWorldrouter',
+    'assistApiKeyNodecode',
     'assistApiKeyAtlara',
 )
 
@@ -283,6 +284,7 @@ def test_opper_readback_uses_only_its_dedicated_key(
     ('cheaperinference', 'assistApiKeyCheaperinference'),
     ('martllm', 'assistApiKeyMartllm'),
     ('worldrouter', 'assistApiKeyWorldrouter'),
+    ('nodecode', 'assistApiKeyNodecode'),
     ('atlara', 'assistApiKeyAtlara'),
 ])
 @pytest.mark.parametrize('use_dedicated_key', [False, True])
@@ -524,6 +526,7 @@ def test_placeholder_promotes_same_provider_key_when_core_key_is_empty(
     ('cheaperinference', 'assistApiKeyCheaperinference', 'https://api.cheaperinference.com/v1', 'gpt-6-luna'),
     ('martllm', 'assistApiKeyMartllm', 'https://api.martllm.com/v1', 'google/gemini-3.1-flash-lite'),
     ('worldrouter', 'assistApiKeyWorldrouter', 'https://inference-api.worldrouter.ai/v1', 'claude-sonnet-5-5:value-lite'),
+    ('nodecode', 'assistApiKeyNodecode', 'https://api.nodecode.ai/v1', 'nodecode-cyber-v1'),
     ('atlara', 'assistApiKeyAtlara', 'https://api.atlara.ai/v1', 'DeepSeek-V4.1-Flash'),
 ])
 def test_assist_only_gateway_key_survives_save_and_placeholder_resave(

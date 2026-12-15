@@ -20,6 +20,7 @@ from plugin.core.call_registry import CallLink, current_delivery_link
 from plugin.core.child_settings import STARTUP_RESULT_REQ_ID
 from plugin.core.plugin_layout import resolve_plugin_layout
 from plugin.core.rpc import RpcPeer, RpcRemoteError
+from plugin.core.status import notify_plugin_status_available
 from plugin.sdk.shared.permissions.runtime import PERMISSIONS_UPDATE
 from plugin.utils.long_path import is_symlink_or_junction
 from plugin.core.zmq_transport import (
@@ -156,6 +157,8 @@ class PluginCommunicationResourceManager:
     logger: Any = field(default_factory=lambda: logger.bind(component="communication"))
     process_status: Optional[Callable[[], bool | None]] = None
     on_process_exit: Optional[Callable[[], None]] = None
+    # Tells ``PluginStatusManager`` that frames arriving here wake it, so it can sleep.
+    _notifies_status_manager: ClassVar[bool] = True
 
     # async internals
     _rpc_peer: Optional[RpcPeer] = field(default=None, init=False, repr=False)
@@ -771,7 +774,9 @@ class PluginCommunicationResourceManager:
                         try:
                             self._status_buffer.put_nowait(payload)
                         except asyncio.QueueFull:
+                            # Queue remained full after evicting oldest frame; drop newest frame.
                             pass
+                    notify_plugin_status_available()
                 elif ch == CH_COMM:
                     await self._route_comm(payload)
                 else:

@@ -5,6 +5,7 @@
  * 同一个面板里就能看到三种开关。以后要用这几样控件，一律从这里建，不再手写样式：
  *
  *   NekoUI.createSwitch({ checked, onChange })            开关（胶囊）：只给少量的功能总开关
+ *   NekoUI.createStarSwitch({ ariaLabel, onPress })       星形总开关：只给喵能力那一个总开关
  *   NekoUI.createCheck({ title, hint, checked, onChange }) 勾选格（盖爪印）：数量多的小开关
  *   NekoUI.createSlider({ min, max, value, onChange })    滑块
  *   NekoUI.enhanceSlider(input)                           把一条现成的滑条变成通用滑块
@@ -17,8 +18,15 @@
  *   NekoUI.createKeyRecorder({ value, parse, onRecord })  键位框：点一下，再按键，录一个快捷键
  *   NekoUI.createMeter()                                  音量条：只给人看的一条（试麦）
  *   NekoUI.createEars()                                   面板顶边上的一对猫耳
+ *   NekoUI.createStatePill({ kind, title, statusText })   状态胶囊：一屏只回答「现在是好的吗」（圆记号、一句大的状态、小状态点、右端一个动作）
+ *   NekoUI.createPlanCard({ icon, title, hint, current }) 大方案卡：几条路里选一条，并排放进 .nk-plancards
+ *   NekoUI.createScreenHead({ title, onBack, extra })     屏标题那一行：返回圆钮、这一屏的名字、名字后面一个小标签
+ *   NekoUI.createQuietLink({ label, onClick })            安静的文字入口：一般不用进去的地方（「进阶」）
+ *   NekoUI.createGuide({ say, onPoke })                   她和气泡：页面角落里的她，加一句她说的话；图从哪来在 NekoUI.guideImage 一处定
+ *   NekoUI.createChip({ label })                          小胶囊标签（「一般不用改」），只用来看
  *   NekoUI.attachMarquee(text, row)                       一行放不下的文字：省略号，鼠标移上去滚动着看全
  *   NekoUI.attachScrollHint(scroller)                     没滚到底时，底部出渐隐和小三角
+ *   NekoUI.floatMenu(menu, anchor, { maxHeight, gap, width, onLost })  把页面自己的下拉贴着按钮画到最上层，返回收起
  *   NekoUI.updateScrollbars()                             浮动滚动条马上重量一次（范围用 data-nk-scrollbar="float" 标，平时不用调）
  *   NekoUI.playLeave(element, done, options)              收起动效播完再做 done，返回可取消句柄 { cancel, done }
  *   NekoUI.leaveGhost(element)                            元素马上要被旧代码摘掉：原地留一个替身淡出
@@ -29,6 +37,8 @@
  *   NekoUI.revealSwap(target)                             重播单个或一批节点的 .nk-swap-enter 渐入动效
  *   NekoUI.highlightActionRefs(root)                      给说明文案里引用的按钮名（「…」/“…”/«…»/"…"）套 .nk-action-ref
  *   NekoUI.icon(name)                                     线性图标（static/avatar/avatar-ui-icons.js）
+ *
+ * 不用调、加载了这个文件就有的：浮动滚动条；悬停滚动（写了 text-overflow: ellipsis 又放不下的一行字，鼠标移上去滚动着看全）。
  *
  * 工厂只管「长什么样、怎么交互」，不管业务：读写哪个设置由调用方在回调里做。
  * 返回的都是原生元素（<input>、<button>），可以照常加类名、data- 属性、事件。
@@ -390,6 +400,79 @@
         };
     }
 
+    // ── 星形总开关 ──────────────────────────────────────────
+    // 喵能力的总开关，别的总开关用 createSwitch。一颗 role="switch" 的按钮：按下去之后开不开、关不关由用的地方定
+    //（关之前可能要先问一句），所以它自己不改状态，只报「按了」；状态由用的地方用 setState 画上去。
+    //   state：'on' 开着 / 'off' 关着 / 'warn' 开着但还用不了 / 'unread' 还不知道开没开（点不了）
+    const STAR_SWITCH_PATH = 'M12 0C12.7 6.9 17.1 11.3 24 12C17.1 12.7 12.7 17.1 12 24C11.3 17.1 6.9 12.7 0 12C6.9 11.3 11.3 6.9 12 0Z';
+    const STAR_SWITCH_STATES = ['on', 'off', 'warn', 'unread'];
+    function createStarSwitch(options) {
+        const opts = options || {};
+        const SVG = 'http://www.w3.org/2000/svg';
+        const button = document.createElement('button');
+        button.type = 'button';
+        button.className = 'nk-starswitch';
+        addClasses(button, opts.className);
+        if (opts.id) button.id = opts.id;
+        button.setAttribute('role', 'switch');
+        const label = translate(opts.ariaLabelKey, opts.ariaLabel);
+        if (label) button.setAttribute('aria-label', label);
+        if (opts.ariaLabelKey) button.setAttribute('data-i18n-aria', opts.ariaLabelKey);
+        const part = (name) => {
+            const node = document.createElement('span');
+            node.className = 'nk-starswitch__' + name;
+            return node;
+        };
+        const rail = part('rail');
+        rail.setAttribute('aria-hidden', 'true');
+        rail.appendChild(part('dots'));
+        rail.appendChild(part('tail'));
+        const star = document.createElementNS(SVG, 'svg');
+        star.setAttribute('class', 'nk-starswitch__star');
+        star.setAttribute('viewBox', '0 0 24 24');
+        const path = document.createElementNS(SVG, 'path');
+        path.setAttribute('d', STAR_SWITCH_PATH);
+        star.appendChild(path);
+        rail.appendChild(star);
+        button.appendChild(rail);
+        let state = '';
+        const setState = (next) => {
+            const value = STAR_SWITCH_STATES.indexOf(next) >= 0 ? next : 'unread';
+            if (value === state) return;
+            state = value;
+            const on = value === 'on' || value === 'warn';
+            button.classList.toggle('is-on', on);
+            button.classList.toggle('is-off', value === 'off');
+            button.classList.toggle('is-warn', value === 'warn');
+            button.classList.toggle('is-unread', value === 'unread');
+            button.setAttribute('aria-checked', String(on));
+            button.disabled = value === 'unread';
+            if (value !== 'on') endLitMoment(star);
+        };
+        setState(opts.state || 'unread');
+        button.addEventListener('click', () => {
+            if (button.disabled || button.getAttribute('aria-busy') === 'true') return;
+            if (typeof opts.onPress === 'function') opts.onPress(state, button);
+        });
+        return {
+            element: button,
+            star,
+            get state() { return state; },
+            setState,
+            // 在换的路上：再按不重复发。不用 disabled，键盘的焦点不能丢
+            setBusy(busy) {
+                if (busy) button.setAttribute('aria-busy', 'true');
+                else button.removeAttribute('aria-busy');
+            },
+            setHint(text) {
+                if (text) button.title = text;
+                else button.removeAttribute('title');
+            },
+            // 用户刚把它点亮的那一下。和 flash 一样的规矩：只在用户操作的那一刻调
+            flash() { flash(star); }
+        };
+    }
+
     // ── 勾选格 ──────────────────────────────────────────────
     // 数量多的小开关用它；少量的功能总开关才用上面的胶囊开关。
     // 一格 = 左边一个盖爪印的勾选框 + 名字 + 可选的一句说明。整格是一个 <label>，里面是真的 checkbox：
@@ -587,11 +670,7 @@
     // 做法和聊天输入框里的选项文字（react-neko-chat 的 composer-option-marquee）一样，速度、停顿用同一组数。
     // text：显示文字的元素；trigger：鼠标移到谁身上就开始滚（一般是文字所在的那一行），不给就是文字自己。
     // 滚动靠 text-indent，不往文字外面套元素：调用方以后直接给 text.textContent 赋值也不会弄坏它。
-    const MARQUEE_MIN_DISTANCE = 6;
-    const MARQUEE_END_PADDING = 28;
-    const MARQUEE_PIXELS_PER_SECOND = 96;
-    const MARQUEE_MIN_DURATION_MS = 1400;
-    const MARQUEE_MAX_DURATION_MS = 12000;
+    // 只是写了省略号的字不用调它：「悬停滚动」那一节整页自动管。要保证这段字只占一行、或者要整行都触发时才用。速度的几个数也在那一节。
     function attachMarquee(text, trigger) {
         if (!text || text._nekoMarquee) return text;
         text._nekoMarquee = true;
@@ -607,10 +686,7 @@
             const overflow = Math.ceil(text.scrollWidth - text.clientWidth);
             if (overflow <= MARQUEE_MIN_DISTANCE) return;
             const distance = overflow + MARQUEE_END_PADDING;
-            const duration = Math.min(
-                Math.max(Math.ceil((distance / MARQUEE_PIXELS_PER_SECOND) * 1000), MARQUEE_MIN_DURATION_MS),
-                MARQUEE_MAX_DURATION_MS
-            );
+            const duration = marqueeDuration(distance);
             text.style.setProperty('--nk-marquee-distance', distance + 'px');
             text.style.setProperty('--nk-marquee-duration', duration + 'ms');
             text.setAttribute('data-nk-marquee', 'true');
@@ -620,6 +696,99 @@
         host.addEventListener('focusin', start);
         host.addEventListener('focusout', stop);
         return text;
+    }
+
+    // ── 贴着按钮开的浮层 ────────────────────────────────────
+    // 页面自己写的下拉、菜单（不是 createSelect 建的那种）挂在会裁切、会滚的面板里时用它：
+    // 元素留在原来的位置（样式、读屏关系、点外面收起都照旧），只是用 popover 画到最上层，不再被面板裁掉。
+    // 开在下面；下面放不下而上面更宽裕就开在上面。高度不超过那一边剩下的，超出的自己滚。
+    // 先让 menu 显示出来（display / 类名），再调；收起时调返回的函数。
+    // options：maxHeight 平时最高多少（默认 240）；gap 离按钮多远（默认 6）；width 'anchor'（默认，和按钮一样宽）或 'own'；
+    //          align 'start'（默认，左边对齐按钮）或 'end'（右边对齐）；
+    //          onLost() 按钮滚出视野、被别的东西盖住时调，这时该把它收起。
+    // 浏览器没有 popover 时什么都不做，走原来的样式。
+    // 记长属性，不记 inset、margin 这些简写：页面只写了 margin-left 时，简写读出来是空的，收起后就还不回去
+    const FLOAT_PROPS = ['position', 'top', 'right', 'bottom', 'left', 'margin-top', 'margin-right', 'margin-bottom', 'margin-left',
+        'color', 'box-sizing', 'width', 'max-height',
+        'transition-property', 'transition-duration', 'transition-timing-function', 'transition-delay', 'transition-behavior'];
+    function floatMenu(menu, anchor, options) {
+        const opts = options || {};
+        if (!menu || !anchor || typeof menu.showPopover !== 'function') return () => {};
+        const limit = opts.maxHeight || 240;
+        const gap = opts.gap === undefined ? 6 : opts.gap;
+        const edge = 8;
+        const saved = FLOAT_PROPS.map((name) => [name, menu.style.getPropertyValue(name), menu.style.getPropertyPriority(name)]);
+        menu.setAttribute('popover', 'manual');
+        // 浏览器给 popover 的默认样式：居中、系统字色
+        menu.style.position = 'fixed';
+        menu.style.inset = 'auto';
+        menu.style.margin = '0';
+        menu.style.color = 'inherit';
+        menu.style.transition = 'none';   // 位置和宽度一次到位，别从居中那一版滑过来
+        menu.style.boxSizing = 'border-box';   // 下面按整个框算高度
+        if (opts.width !== 'own') menu.style.width = anchor.getBoundingClientRect().width + 'px';
+        menu.showPopover();
+
+        const place = () => {
+            const rect = anchor.getBoundingClientRect();
+            const below = window.innerHeight - rect.bottom - gap - edge;
+            const above = rect.top - gap - edge;
+            const scrolled = menu.scrollTop;   // 放开高度量一下会把它顶回去：量完还原，别让正在选的那一项跳走
+            if (opts.width !== 'own') menu.style.width = rect.width + 'px';
+            menu.style.maxHeight = limit + 'px';
+            const wanted = menu.offsetHeight;
+            const up = below < wanted && above > below;
+            menu.style.maxHeight = Math.max(0, Math.min(limit, up ? above : below)) + 'px';
+            menu.scrollTop = scrolled;
+            const left = opts.align === 'end' ? rect.right - menu.offsetWidth : rect.left;
+            menu.style.left = Math.max(edge, Math.min(left, window.innerWidth - menu.offsetWidth - edge)) + 'px';
+            menu.style.top = (up ? rect.top - gap - menu.offsetHeight : rect.bottom + gap) + 'px';
+        };
+        const anchorInSight = () => {
+            const rect = anchor.getBoundingClientRect();
+            const x = rect.left + rect.width / 2, y = rect.top + rect.height / 2;
+            // 按钮暂时不接鼠标（新手引导会禁点）时按点找不到它：只看还在不在窗口里
+            if (getComputedStyle(anchor).pointerEvents === 'none') return x > 0 && y > 0 && x < window.innerWidth && y < window.innerHeight;
+            return anchor.contains(document.elementFromPoint(x, y));
+        };
+        const onMove = (event) => {
+            if (event.type === 'scroll' && event.target instanceof Node && menu.contains(event.target)) return;
+            // 先跟过去再看按钮还露着没有：它可能正好滚到菜单原来的位置底下
+            if (menu.isConnected) place();
+            if ((!menu.isConnected || !anchorInSight()) && typeof opts.onLost === 'function') opts.onLost();
+        };
+        // 按钮自己变高（多选选中的标签折行）、菜单的内容重建后高度变了，都重新摆；整块被页面拿掉了就自己收干净，不留监听
+        let placeFrame = null;
+        const watcher = typeof ResizeObserver !== 'function' ? null : new ResizeObserver(() => {
+            if (placeFrame !== null) return;
+            // place 会修改被观察的菜单尺寸，等下一帧再写，避免在同一轮尺寸通知里重新触发观察器。
+            placeFrame = requestAnimationFrame(() => {
+                placeFrame = null;
+                if (menu.isConnected && anchor.isConnected) { place(); return; }
+                stop();
+                if (typeof opts.onLost === 'function') opts.onLost();
+            });
+        });
+        let stopped = false;
+        const stop = () => {
+            if (stopped) return;
+            stopped = true;
+            if (watcher) watcher.disconnect();
+            if (placeFrame !== null) cancelAnimationFrame(placeFrame);
+            window.removeEventListener('scroll', onMove, true);
+            window.removeEventListener('resize', onMove);
+            if (menu.isConnected && menu.matches(':popover-open')) menu.hidePopover();
+            menu.removeAttribute('popover');
+            saved.forEach(([name, value, priority]) => {
+                if (value) menu.style.setProperty(name, value, priority);
+                else menu.style.removeProperty(name);
+            });
+        };
+        place();
+        window.addEventListener('scroll', onMove, true);
+        window.addEventListener('resize', onMove);
+        if (watcher) { watcher.observe(anchor); watcher.observe(menu); }
+        return stop;
     }
 
     // ── 下拉单选 ────────────────────────────────────────────
@@ -689,7 +858,7 @@
             else return;
             event.preventDefault();
             event.stopPropagation();
-            if (list[next]) list[next].focus();
+            if (list[next]) focusOption(list[next]);
         };
 
         function close(returnFocus) {
@@ -723,12 +892,45 @@
             if (changed && typeof opts.onChange === 'function') opts.onChange(value);
         };
 
+        // 列表能露出来的上沿和下沿。平时就是窗口；调用方把列表改成跟着内容走（position: absolute，声音克隆页）时，
+        // 外面会滚、会裁切的那一层把它露得出来的地方收窄了，照那一层算，不然列表上半截伸到标题栏后面去
+        const visibleBand = () => {
+            let top = 0;
+            let bottom = window.innerHeight;
+            let position = getComputedStyle(menu).position;
+            for (let node = menu.parentElement; node && node !== document.body && position !== 'fixed'; node = node.parentElement) {
+                const style = getComputedStyle(node);
+                // 绝对定位的东西只被「定了位的祖先」和它外面的那些裁切
+                if (position === 'absolute' && style.position === 'static') continue;
+                if (style.overflowY !== 'visible') {
+                    const inner = node.getBoundingClientRect().top + node.clientTop;
+                    top = Math.max(top, inner);
+                    bottom = Math.min(bottom, inner + node.clientHeight);
+                }
+                position = style.position;
+            }
+            return { top, bottom };
+        };
+
+        // 把一个选项滚进列表里。只滚列表自己：用 scrollIntoView 会连外面的页面一起滚，外面一滚列表就收起（见 onScroll）
+        const revealOption = (option) => {
+            const top = option.offsetTop;
+            const end = top + option.offsetHeight;
+            if (top < menu.scrollTop) menu.scrollTop = top;
+            else if (end > menu.scrollTop + menu.clientHeight) menu.scrollTop = end - menu.clientHeight;
+        };
+        const focusOption = (option) => {
+            try { option.focus({ preventScroll: true }); } catch (_) {}
+            revealOption(option);
+        };
+
         // 列表默认开在框的下面、和框右边对齐；下面放不下而上面更宽裕就开在上面
         const place = () => {
             const rect = trigger.getBoundingClientRect();
             menu.style.minWidth = rect.width + 'px';
-            const below = window.innerHeight - rect.bottom - 12;
-            const above = rect.top - 12;
+            const band = visibleBand();
+            const below = band.bottom - rect.bottom - 12;
+            const above = rect.top - band.top - 12;
             const wanted = Math.min(menu.scrollHeight + 2, 280);
             const up = below < Math.min(wanted, 150) && above > below;
             menu.style.maxHeight = Math.max(96, Math.min(280, up ? above : below)) + 'px';
@@ -772,7 +974,7 @@
             place();
             trigger.setAttribute('aria-expanded', 'true');
             const selected = menu.querySelector('[aria-selected="true"]') || menu.firstElementChild;
-            if (selected) { try { selected.focus({ preventScroll: true }); } catch (_) {} selected.scrollIntoView({ block: 'nearest' }); }
+            if (selected) focusOption(selected);
             document.addEventListener('pointerdown', onOutside, true);
             document.addEventListener('keydown', onKey, true);
             window.addEventListener('scroll', onScroll, true);
@@ -1934,6 +2136,228 @@
     }
     installFloatbars();
 
+    // ── 悬停滚动 ────────────────────────────────────────────
+    // 一行放不下、被省略号截断的字：鼠标移到它所在的那一行上（或者用键盘聚焦到那一行），就滚动着把后半截露出来，移开回到开头。
+    // 加载了样式库的页面自动生效，不用每处各接一遍：整页只在文档上听一次指针，凡是写了
+    // text-overflow: ellipsis、又真的放不下的字都算。自己已经会滚的、表格里带 show-overflow-tooltip 的不管（HOVER_SCROLL_SKIP）。
+    // 喵能力控制台也跑这一段（和浮动滚动条一起切过去的），所以这里只用浏览器自己的东西和本节、上一节的函数。
+    // attachMarquee 的速度也用下面这组数。
+    const MARQUEE_MIN_DISTANCE = 6;
+    const MARQUEE_END_PADDING = 28;
+    const MARQUEE_PIXELS_PER_SECOND = 96;
+    const MARQUEE_MIN_DURATION_MS = 1400;
+    const MARQUEE_MAX_DURATION_MS = 12000;
+    const HOVER_SCROLL = {
+        delayMs: 200,    // 停这么久才开始滚：鼠标一路划过一张列表时，不要每一行都抽一下
+        rowMax: 96,      // 比这高的不算「一行」（卡片、大块的按钮）：只有移到字自己身上才滚
+        titleMs: 5000,   // 滚完要这么久的（长路径），自带的小框留着，看它比等滚完快
+        maxNodes: 200
+    };
+    const HOVER_SCROLL_ROW = 'button, a, label, li, tr, summary, [role="button"], [role="option"], [role="listitem"], '
+        + '[role="menuitem"], [role="menuitemradio"], [role="tab"], [role="row"]';
+    const HOVER_SCROLL_SKIP = 'input, textarea, select, [contenteditable="true"], .nk-marquee, [data-neko-marquee], .is-marquee, '
+        + '.composer-galgame-option, .el-tooltip';
+    const hoverScroll = { host: null, byFocus: false, timer: 0, items: [], watch: null };
+    const hoverScrollOurs = new WeakMap();   // 正在被我们挪滚动位置的元素 → 哪一次；它们的 scroll 事件不往外传
+
+    function marqueeDuration(distance) {
+        const ms = Math.ceil((distance / MARQUEE_PIXELS_PER_SECOND) * 1000);
+        return Math.min(Math.max(ms, MARQUEE_MIN_DURATION_MS), MARQUEE_MAX_DURATION_MS);
+    }
+
+    function hoverScrollClipped(el) {
+        if (hoverScroll.items.some((item) => item.el === el)) return true;   // 正在滚的：样式已经换过，别再量
+        if (!el.clientWidth || el.scrollWidth - el.clientWidth <= MARQUEE_MIN_DISTANCE || el.closest(HOVER_SCROLL_SKIP)) return false;
+        const style = getComputedStyle(el);
+        return style.textOverflow.indexOf('ellipsis') !== -1
+            && (style.whiteSpace === 'nowrap' || style.whiteSpace === 'pre')
+            && (style.overflowX === 'hidden' || style.overflowX === 'clip')
+            // clip 的靠缩进滚，flex 里的图标不跟着缩进走，字会从它上面滑过去
+            && !(style.overflowX === 'clip' && /flex|grid/.test(style.display) && el.children.length)
+            && !!el.textContent.trim();
+    }
+
+    // 指针底下算哪一行：一层层往外找，到不再是「一行」为止。展开的下拉菜单挂在某一行里时，
+    // 菜单项落在那一行的外面，各算各的
+    function hoverScrollHost(target) {
+        let host = null;
+        let box = null;
+        for (let row = target.closest(HOVER_SCROLL_ROW); row; row = row.parentElement && row.parentElement.closest(HOVER_SCROLL_ROW)) {
+            const rect = row.getBoundingClientRect();
+            if (rect.height > HOVER_SCROLL.rowMax || (box && (rect.top > box.top + 1 || rect.bottom < box.bottom - 1))) break;
+            host = row;
+            box = rect;
+        }
+        if (host) return host;
+        for (let el = target, up = 0; el && up < 4; el = el.parentElement, up += 1) {
+            if (el === hoverScroll.host || hoverScrollClipped(el)) return el;   // 正盯着的那段：字暂时变短了也不丢，过一会儿可能又变长
+        }
+        return null;
+    }
+
+    function hoverScrollStyle(item, el, values) {
+        Object.keys(values).forEach((name) => {
+            const value = el.style.getPropertyValue(name);
+            const priority = el.style.getPropertyPriority(name);
+            item.undo.push(() => {
+                if (el.style.getPropertyPriority(name) !== 'important') return;   // 我们写的都带 important；不带了就是页面自己改过，别拿旧的盖掉
+                if (value) el.style.setProperty(name, value, priority); else el.style.removeProperty(name);
+            });
+            el.style.setProperty(name, values[name], 'important');
+        });
+    }
+
+    // 从头匀速挪到末尾，put(x) 是怎么挪。中途字长了一点，终点跟着往后，已经停住的再动起来
+    function hoverScrollMove(item, put, extra) {
+        const speed = (item.distance + extra) / item.duration;
+        let at = 0;
+        let last = 0;
+        let frame = 0;
+        const step = (now) => {
+            at = Math.min(at + Math.max(now - last, 0) * speed, item.distance + extra);
+            last = now;
+            put(at);
+            frame = at < item.distance + extra ? requestAnimationFrame(step) : 0;
+        };
+        const go = () => { last = performance.now(); frame = requestAnimationFrame(step); };
+        item.retarget = (distance) => { item.distance = distance; if (!frame) go(); };
+        item.undo.push(() => cancelAnimationFrame(frame));
+        go();
+        return () => at;
+    }
+
+    // 绝大多数是 overflow: hidden 的：挪 scrollLeft，版面一点都不受影响。
+    // 它会发 scroll 事件，而有的下拉一收到滚动就自己收起，所以在最外层拦掉（installHoverScroll）。
+    function hoverScrollSlide(item) {
+        const el = item.el;
+        const sign = getComputedStyle(el).direction === 'rtl' ? -1 : 1;   // 从右往左排的（想露出末尾的路径），藏着的在左边，滚动位置是负的
+        hoverScrollOurs.set(el, item);
+        item.undo.push(() => {
+            el.scrollLeft = 0;
+            // 回到开头的这一下也会发事件，要等下一帧才发，等它过去再放开：这个元素以后可能真的要滚（状态文字报错时变成多行）
+            requestAnimationFrame(() => requestAnimationFrame(() => { if (hoverScrollOurs.get(el) === item) hoverScrollOurs.delete(el); }));
+        });
+        hoverScrollMove(item, (x) => { el.scrollLeft = sign * x; }, 0);
+    }
+
+    // overflow-x: clip 的不是滚动容器，只能和 attachMarquee 一样动 text-indent。缩进会让这段字的固有宽度变小，
+    // flex 里会跟着重新分地方、旁边的东西挪一两像素，所以先把宽度定在现在这么宽
+    function hoverScrollIndent(item) {
+        const el = item.el;
+        const style = getComputedStyle(el);
+        const parent = el.parentElement ? getComputedStyle(el.parentElement) : null;
+        const values = { width: style.width, 'min-width': style.width, 'max-width': style.width, 'text-align': 'start', 'text-indent': '0px' };
+        if (parent && /flex/.test(parent.display) && parent.flexDirection.indexOf('row') === 0) values.flex = '0 0 auto';
+        hoverScrollStyle(item, el, values);
+        // text-indent 会传给子元素：行内块自己也会再缩一次，变成走两倍
+        Array.from(el.children).forEach((child) => {
+            if (/^inline-/.test(getComputedStyle(child).display)) hoverScrollStyle(item, child, { 'text-indent': '0px' });
+        });
+        const put = (x) => el.style.setProperty('text-indent', -x + 'px', 'important');
+        const at = hoverScrollMove(item, put, MARQUEE_END_PADDING);
+        // 缩进着的时候 scrollWidth 少算了滚出去的那截，要回到开头才量得准
+        item.measure = () => { put(0); const overflow = el.scrollWidth - el.clientWidth; put(at()); return overflow; };
+    }
+
+    function hoverScrollRun(item) {
+        const clip = getComputedStyle(item.el).overflowX === 'clip';
+        item.distance = item.el.scrollWidth - item.el.clientWidth;   // 停着等的那一会儿字可能变过
+        hoverScrollStyle(item, item.el, { 'text-overflow': 'clip' });
+        if (clip) hoverScrollIndent(item); else hoverScrollSlide(item);
+    }
+
+    function hoverScrollLeave() {
+        clearTimeout(hoverScroll.timer);
+        if (hoverScroll.watch) hoverScroll.watch.disconnect();
+        hoverScroll.items.forEach((item) => item.undo.reverse().forEach((undo) => undo()));
+        hoverScroll.items = [];
+        hoverScroll.host = null;
+        hoverScroll.byFocus = false;
+    }
+
+    // 这一行里要滚的是哪几段
+    function hoverScrollFind(host) {
+        const box = host.getBoundingClientRect();
+        return [host].concat(Array.from(host.querySelectorAll('*')).slice(0, HOVER_SCROLL.maxNodes)).filter((el) => {
+            if (!hoverScrollClipped(el)) return false;
+            const rect = el.getBoundingClientRect();
+            const middle = (rect.top + rect.bottom) / 2;
+            return middle >= box.top && middle <= box.bottom;
+        });
+    }
+
+    function hoverScrollEnter(host, byFocus) {
+        hoverScrollLeave();
+        hoverScroll.host = host;
+        if (!host) return;
+        hoverScroll.byFocus = byFocus;
+        // 字换了（状态、进度）：要滚的换了几段、或者长短差得多，就按新的重来，不然短下来的字会停在框外面。
+        // 只是跳个秒数、长短没怎么变的接着滚。眼下没有要滚的也看着：过一会儿可能又变长
+        if (typeof MutationObserver === 'function') {
+            hoverScroll.watch = new MutationObserver(() => {
+                const items = hoverScroll.items;
+                const found = host.isConnected ? hoverScrollFind(host) : null;
+                const now = found && found.map((el) => {
+                    const item = items.find((candidate) => candidate.el === el);
+                    return item && item.measure ? item.measure() : el.scrollWidth - el.clientWidth;
+                });
+                const same = found && found.length === items.length
+                    && items.every((item, index) => item.el === found[index]
+                        && now[index] > MARQUEE_MIN_DISTANCE   // 放得下了就得回到开头，哪怕原来只超出一点点
+                        && Math.abs(now[index] - item.distance) < MARQUEE_END_PADDING);
+                if (!same) hoverScrollEnter(found ? host : null, hoverScroll.byFocus);
+                else items.forEach((item, index) => { if (item.retarget) item.retarget(now[index]); });
+            });
+            hoverScroll.watch.observe(host, { childList: true, characterData: true, subtree: true });
+        }
+        const slower = typeof window.matchMedia === 'function' && window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 1.6 : 1;   // 只有滚起来才读得全，所以照滚，放慢
+        hoverScroll.items = hoverScrollFind(host).map((el) => {
+            const distance = el.scrollWidth - el.clientWidth;
+            return { el, distance, duration: marqueeDuration(distance) * slower, undo: [] };
+        });
+        if (!hoverScroll.items.length) return;
+        // 浏览器自带的小框（title）说的是同一句话，还会盖在正在滚的字上：先收走，移开还回去。说的是别的就留着
+        hoverScroll.items.forEach((item) => {
+            if (item.duration > HOVER_SCROLL.titleMs) return;
+            for (let el = item.el; el; el = el === host ? null : el.parentElement) {
+                const title = el.getAttribute('title');
+                if (!title || title.trim() !== item.el.textContent.trim()) continue;
+                el.removeAttribute('title');
+                item.undo.push(() => { if (!el.hasAttribute('title')) el.setAttribute('title', title); });
+            }
+        });
+        hoverScroll.timer = setTimeout(() => hoverScroll.items.forEach(hoverScrollRun), HOVER_SCROLL.delayMs);
+    }
+
+    function installHoverScroll() {
+        if (typeof document === 'undefined' || typeof document.addEventListener !== 'function' || typeof window.addEventListener !== 'function') return;
+        ['scroll', 'scrollend'].forEach((type) => window.addEventListener(type, (event) => {
+            if (hoverScrollOurs.has(event.target)) event.stopImmediatePropagation();
+        }, true));
+        const listen = { capture: true, passive: true };
+        const follow = (target, byFocus) => {
+            const host = target && target.nodeType === 1 ? hoverScrollHost(target) : null;
+            if (host !== hoverScroll.host) hoverScrollEnter(host, byFocus);
+            else if (!byFocus) hoverScroll.byFocus = false;   // 键盘聚焦的那行，指针也移上来了：以后按指针算
+        };
+        document.addEventListener('pointerover', (event) => {
+            if (event.pointerType === 'touch') return;
+            if (!event.buttons) follow(event.target, false);
+            else if (hoverScroll.host && !hoverScroll.host.contains(event.target)) hoverScrollLeave();   // 按着键是在拖东西：拖出这一行就停，路过的不滚
+        }, listen);
+        document.addEventListener('pointerout', (event) => {
+            if (!event.relatedTarget) hoverScrollLeave();   // 指针离开了页面
+        }, listen);
+        document.addEventListener('focusin', (event) => {
+            if (event.target && event.target.nodeType === 1 && event.target.matches(':focus-visible')) follow(event.target, true);
+        }, listen);
+        document.addEventListener('focusout', (event) => {
+            // 指针停着的那行，别处失焦不关它的事
+            if (hoverScroll.byFocus && !hoverScroll.host.contains(event.relatedTarget)) hoverScrollLeave();
+        }, listen);
+    }
+    installHoverScroll();
+
     // ── 弹层的离场 ──────────────────────────────────────────
     // 进场只要加类名 nk-surface-enter；离场要等动效播完才能摘元素，所以包成两个函数。
     function prefersReducedMotion() {
@@ -2856,10 +3280,286 @@
         window.addEventListener('localechange', refreshActionRefs);
     }
 
+    // ── 她在场的页面：状态胶囊、大方案卡、屏标题那一行、安静的文字入口、她和气泡 ──────────
+    // 「一步一屏、她在旁边带路」那种页面的五个零件。样式在 neko-ui.css 的 9.5 节。
+    // 文字都可以给 xxxKey（文案键），切语言时页面照常重画；也可以只给 xxx（现成的字）。
+
+    function setText(node, key, fallback) {
+        node.textContent = translate(key, fallback);
+        if (key) node.setAttribute('data-i18n', key);
+        else node.removeAttribute('data-i18n');
+    }
+
+    // 状态胶囊：这一屏只回答「现在是好的吗」。
+    // kind：圆记号的样子。'ok' 点亮（好了）、'idle' 不点亮（存着，还不知道好不好）、'wait' 等用户做一件事、'error' 出了错。
+    //       没测过的东西不要给 'ok'。
+    // icon：圆记号里的图标名，不给时 ok 是对勾、别的是钥匙。
+    // title / titleKey：那句大的状态。statusKind（'ok' | 'warn' | 'error' | ''）和 statusText / statusTextKey：小状态点和短句。
+    // action：右端的动作，给一个现成的元素，或者 { label, labelKey, variant, onClick }（照 createButton 建）；不给或给 null 就没有。
+    // stack: true：状态那句话长的时候用，大字一行，小状态点和短句另起一行、可以折行。
+    // 返回 { element, update(同样的选项，只写要改的), action }。
+    function createStatePill(options) {
+        const root = document.createElement('section');
+        root.className = 'nk-card nk-statepill';
+        root.setAttribute('role', 'status');
+        const seal = document.createElement('span');
+        seal.className = 'nk-statepill__seal';
+        seal.setAttribute('aria-hidden', 'true');
+        const sep = document.createElement('span');
+        sep.className = 'nk-statepill__sep';
+        sep.setAttribute('aria-hidden', 'true');
+        const title = document.createElement('span');
+        title.className = 'nk-statepill__title';
+        const status = document.createElement('span');
+        status.className = 'nk-statepill__status';
+        const dot = document.createElement('i');
+        dot.className = 'nk-statepill__dot';
+        dot.setAttribute('aria-hidden', 'true');
+        const statusText = document.createElement('span');
+        status.appendChild(dot);
+        status.appendChild(statusText);
+        const actionSlot = document.createElement('span');
+        actionSlot.className = 'nk-statepill__action';
+        root.appendChild(seal);
+        root.appendChild(sep);
+        root.appendChild(title);
+        root.appendChild(status);
+        root.appendChild(actionSlot);
+
+        const api = { element: root, action: null, update };
+        let sealIcon = '';
+        function update(next) {
+            const opts = next || {};
+            if ('kind' in opts || 'icon' in opts) {
+                const kind = opts.kind || root.getAttribute('data-kind') || 'ok';
+                root.setAttribute('data-kind', kind);
+                const name = opts.icon || (kind === 'ok' ? 'check' : 'key');
+                if (name !== sealIcon) {
+                    sealIcon = name;
+                    seal.replaceChildren(icon(name));
+                }
+            }
+            if ('title' in opts || 'titleKey' in opts) setText(title, opts.titleKey, opts.title);
+            if ('stack' in opts) root.toggleAttribute('data-nk-stack', !!opts.stack);
+            if ('statusKind' in opts) status.setAttribute('data-kind', opts.statusKind || '');
+            if ('statusText' in opts || 'statusTextKey' in opts) {
+                setText(statusText, opts.statusTextKey, opts.statusText);
+                status.hidden = !statusText.textContent;
+            }
+            if ('action' in opts) {
+                const action = opts.action;
+                let node = null;
+                if (action instanceof Node) node = action;
+                else if (action) node = createButton({ label: action.label, labelKey: action.labelKey, variant: action.variant || 'secondary', onClick: action.onClick });
+                actionSlot.replaceChildren();
+                if (node) actionSlot.appendChild(node);
+                api.action = node;
+            }
+            return api;
+        }
+        update(Object.assign({ kind: 'ok', statusKind: '', statusText: '' }, options || {}));
+        addClasses(root, options && options.className);
+        return api;
+    }
+
+    // 大方案卡：几条路里选一条。几张并排放进一个 class="nk-plancards" 的容器。
+    // icon：图标名；title / titleKey：名字；hint / hintKey：下面一行小字。
+    // current: true 表示现在走的就是这条路（卡片的选中态：主色的边、角上一颗星）；别的是入口。
+    // 几张卡只是几个去处、不是几选一的页面，就都不给 current。小字会变的（一个数字）用 setHint 换。
+    // 返回 { element, setCurrent(是不是), setHint(字, 文案键) }。
+    function createPlanCard(options) {
+        const opts = options || {};
+        const root = document.createElement('button');
+        root.type = 'button';
+        root.className = 'nk-card nk-plancard';
+        addClasses(root, opts.className);
+        if (opts.id) root.id = opts.id;
+        if (opts.icon) root.appendChild(icon(opts.icon));
+        const title = document.createElement('span');
+        title.className = 'nk-plancard__title';
+        setText(title, opts.titleKey, opts.title);
+        const hint = document.createElement('span');
+        hint.className = 'nk-plancard__hint';
+        root.appendChild(title);
+        root.appendChild(hint);
+        const setHint = (text, key) => {
+            setText(hint, key, text);
+            hint.hidden = !hint.textContent;
+        };
+        const setCurrent = (value) => {
+            if (value) root.setAttribute('aria-current', 'true');
+            else root.removeAttribute('aria-current');
+        };
+        setHint(opts.hint, opts.hintKey);
+        setCurrent(!!opts.current);
+        if (typeof opts.onClick === 'function') root.addEventListener('click', opts.onClick);
+        return { element: root, title, hint, setCurrent, setHint };
+    }
+
+    // 屏标题那一行：一步一屏的页面里每一屏最上面的一行。
+    // title / titleKey：这一屏的名字；onBack：给了才有返回的圆钮（backLabel / backLabelKey 是它的读屏名字）。
+    // extra：名字后面跟的东西（一个小标签），给现成的元素。
+    // 返回 { element, back, title, setTitle(字, 文案键) }。
+    function createScreenHead(options) {
+        const opts = options || {};
+        const root = document.createElement('div');
+        root.className = 'nk-screenhead';
+        addClasses(root, opts.className);
+        let back = null;
+        if (typeof opts.onBack === 'function') {
+            back = document.createElement('button');
+            back.type = 'button';
+            back.className = 'nk-iconbtn nk-screenhead__back';
+            const backLabel = translate(opts.backLabelKey, opts.backLabel);
+            if (backLabel) back.setAttribute('aria-label', backLabel);
+            if (opts.backLabelKey) back.setAttribute('data-i18n-aria', opts.backLabelKey);
+            back.appendChild(icon('chev-left'));
+            back.addEventListener('click', opts.onBack);
+            root.appendChild(back);
+        }
+        const title = document.createElement('h2');
+        title.className = 'nk-screenhead__title';
+        setText(title, opts.titleKey, opts.title);
+        root.appendChild(title);
+        if (opts.extra instanceof Node) {
+            const extra = document.createElement('span');
+            extra.className = 'nk-screenhead__extra';
+            extra.appendChild(opts.extra);
+            root.appendChild(extra);
+        }
+        return { element: root, back, title, setTitle: (text, key) => setText(title, key, text) };
+    }
+
+    // 安静的文字入口：一般不用进去的地方（「进阶」）。一行带下划线的字加一个小箭头，是一颗按钮。一屏一两个。
+    // label / labelKey：字；onClick：点了做什么。返回元素本身。
+    function createQuietLink(options) {
+        const opts = options || {};
+        const root = document.createElement('button');
+        root.type = 'button';
+        root.className = 'nk-quietlink';
+        addClasses(root, opts.className);
+        if (opts.id) root.id = opts.id;
+        const text = document.createElement('span');
+        setText(text, opts.labelKey, opts.label);
+        root.appendChild(text);
+        root.appendChild(icon('chev-right'));
+        if (typeof opts.onClick === 'function') root.addEventListener('click', opts.onClick);
+        return root;
+    }
+
+    // 她和气泡：页面角落里的她，加一句她说的话。
+    // 她的图从哪来只在这一处定：默认是内置形象包里的 Q 版待机图；那张图要跑过前端构建才有，
+    // 拿不到时换成仓库里现成的那张，再拿不到就只出气泡、不留空白。要换成别的图改这里（或者 NekoUI.guideImage.src = '…'）。
+    const guideImage = {
+        src: '/static/pngtuber/yui-lolita/idle.png',
+        fallbackSrc: '/static/icons/small_easter_egg.png'
+    };
+    // say / sayKey：一开始说的那句。她是 Q 版小人，气泡里的字用圆体。
+    // compactQuery：一条媒体查询，比如 '(max-height: 620px)'；窗口小到满足它时只留气泡（一条横的，没有尾巴，贴在哪由页面摆）。
+    // onPoke：给了，她就是一颗能点的按钮（pokeLabel / pokeLabelKey 是读屏名字）。
+    // 返回 { element, bubble, image, pet, say(字, 文案键, 动作) }。
+    // say() 换一句话，气泡重播一次进场；内容一样就什么都不做。「减少动效」下样式库不播。
+    // 动作（可以不给）：{ label, labelKey, onClick }，那句话下面的一颗小按钮，她要带人去做一件事时用；不给就没有按钮。
+    function createGuide(options) {
+        const opts = options || {};
+        const root = document.createElement('aside');
+        root.className = 'nk-guide';
+        addClasses(root, opts.className);
+        root.setAttribute('data-nk-avatar', 'pngtuber');
+        const bubble = document.createElement('div');
+        bubble.className = 'nk-bubble nk-guide__bubble';
+        bubble.setAttribute('aria-live', 'polite');
+        const sayNode = document.createElement('span');
+        sayNode.className = 'nk-guide__say';
+        bubble.appendChild(sayNode);
+        const actionNode = document.createElement('button');
+        actionNode.type = 'button';
+        actionNode.className = 'nk-btn nk-btn--tonal nk-btn--sm nk-guide__action';
+        actionNode.hidden = true;
+        let onAction = null;
+        actionNode.addEventListener('click', () => { if (onAction) onAction(); });
+        bubble.appendChild(actionNode);
+        const pet = document.createElement(typeof opts.onPoke === 'function' ? 'button' : 'span');
+        pet.className = 'nk-guide__pet';
+        if (pet.tagName === 'BUTTON') {
+            pet.type = 'button';
+            const pokeLabel = translate(opts.pokeLabelKey, opts.pokeLabel);
+            if (pokeLabel) pet.setAttribute('aria-label', pokeLabel);
+            if (opts.pokeLabelKey) pet.setAttribute('data-i18n-aria', opts.pokeLabelKey);
+            pet.addEventListener('click', opts.onPoke);
+        }
+        const image = document.createElement('img');
+        image.alt = '';
+        image.decoding = 'async';
+        image.draggable = false;
+        pet.appendChild(image);
+        root.appendChild(bubble);
+        root.appendChild(pet);
+
+        const fallback = guideImage.fallbackSrc || '';
+        image.addEventListener('error', () => {
+            // 只退一次：回落的那张也拿不到（或者没有回落）时不再换，收成只有气泡
+            if (fallback && image.getAttribute('src') !== fallback) {
+                image.setAttribute('data-nk-fallback', '');   // 回落的那张四周透明边多，样式库按这个记号把它放大一点
+                image.src = fallback;
+            } else {
+                root.setAttribute('data-nk-nopet', '');
+            }
+        });
+        const setCompact = (value) => root.toggleAttribute('data-nk-compact', !!value);
+        const fill = (text, key, action) => {
+            setText(sayNode, key, text);
+            onAction = action && typeof action.onClick === 'function' ? action.onClick : null;
+            actionNode.hidden = !onAction;
+            if (onAction) setText(actionNode, action.labelKey, action.label);
+            bubble.toggleAttribute('data-nk-action', !!onAction);
+            bubble.toggleAttribute('data-nk-empty', !sayNode.textContent);
+        };
+        let said = '';
+        const say = (text, key, action) => {
+            const next = JSON.stringify([translate(key, text), key || '', action ? [translate(action.labelKey, action.label), action.labelKey || ''] : '']);
+            if (next === said) {
+                // 同一句话：只换点了以后做什么，不重播进场
+                if (action && typeof action.onClick === 'function') onAction = action.onClick;
+                return;
+            }
+            said = next;
+            fill(text, key, action);
+            bubble.classList.remove('nk-surface-enter');
+            void bubble.offsetWidth;
+            if (!bubble.hasAttribute('data-nk-empty')) bubble.classList.add('nk-surface-enter');
+        };
+        if (guideImage.src) image.src = guideImage.src;
+        else if (fallback) {
+            image.setAttribute('data-nk-fallback', '');
+            image.src = fallback;
+        } else root.setAttribute('data-nk-nopet', '');
+        if (opts.compactQuery && typeof window.matchMedia === 'function') {
+            const media = window.matchMedia(opts.compactQuery);
+            setCompact(media.matches);
+            media.addEventListener('change', (event) => setCompact(event.matches));
+        }
+        fill(opts.say, opts.sayKey);
+        said = JSON.stringify([translate(opts.sayKey, opts.say), opts.sayKey || '', '']);
+        return { element: root, bubble, image, pet, say };
+    }
+
+    // 小胶囊标签（「一般不用改」那种）：只用来看，不能点。
+    // label / labelKey：字。返回元素本身。
+    function createChip(options) {
+        const opts = options || {};
+        const root = document.createElement('span');
+        root.className = 'nk-chip';
+        addClasses(root, opts.className);
+        setText(root, opts.labelKey, opts.label);
+        return root;
+    }
+
     window.NekoUI = {
         usesStellarDialogs,
         icon,
         createSwitch,
+        createStarSwitch,
         createCheck,
         fitChecks,
         fitTracks,
@@ -2875,8 +3575,16 @@
         createKeyRecorder,
         createMeter,
         createEars,
+        createStatePill,
+        createPlanCard,
+        createScreenHead,
+        createQuietLink,
+        createGuide,
+        guideImage,
+        createChip,
         attachMarquee,
         attachScrollHint,
+        floatMenu,
         updateScrollbars: floatbarKick,
         highlightActionRefs,
         flash,

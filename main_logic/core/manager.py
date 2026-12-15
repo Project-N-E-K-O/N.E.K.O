@@ -33,6 +33,8 @@ from queue import Queue
 import soxr
 from ._shared import logger, ContextAppendResult, _ReplyTurn
 
+from main_logic.dialogue_output import DialogueOutput
+
 from .context_append import ContextAppendMixin
 from .focus import FocusMixin
 from .tts_runtime import TtsRuntimeMixin
@@ -75,7 +77,12 @@ class LLMSessionManager(
     # signal lost" case. Mirror of ProactiveDeliveryManager.max_play_s.
     _VOICE_PLAYBACK_STALE_S = 45.0
 
-    def __init__(self, sync_message_queue, lanlan_name, lanlan_prompt):
+    def __init__(
+        self, sync_message_queue, lanlan_name, lanlan_prompt,
+        *, dialogue_output: DialogueOutput | None = None,
+    ):
+        # Host-owned output; None preserves the desktop transport.
+        self._dialogue_output = dialogue_output
         self.websocket = None
         self.sync_message_queue = sync_message_queue
         self.session = None
@@ -198,11 +205,12 @@ class LLMSessionManager(
         self.core_api_type = realtime_config.get('api_type', '') or self._config_manager.get_core_config().get('CORE_API_TYPE', '')
         self.memory_server_port = MEMORY_SERVER_PORT
         self.audio_api_key = self._config_manager.get_core_config()['AUDIO_API_KEY']  # For CosyVoice custom voices.
-        self._apply_voice_id_for_route()
+        self._apply_voice_id_for_route(self.settings_voice_over_default(self._get_voice_id()))
         # Note: start_session resets use_tts according to input_mode.
         self.use_tts = False
         self.generation_config = {}  # Currently unused for Qwen.
         self.message_cache_for_new_session = []
+        self._memory_summary_boundary_id = None
         self.next_session_context_messages: list[dict] = []
         self.is_preparing_new_session = False
         self.summary_triggered_time = None
@@ -412,7 +420,13 @@ class LLMSessionManager(
         # worker respawn. Entries are released by audio_done or session reset.
         self._tts_notified_error_keys: set[tuple[str, str]] = set()
         self._tts_done_queued_for_turn: bool = False  # Prevent duplicate TTS end signals within one turn.
+        self._tts_retry_waiting_for_text: str | None = None
         self._tts_done_pending_until_ready: bool = False  # If TTS not ready, enqueue end signal only after pending flush.
+        self._tts_audio_done_speech_id: Optional[str] = None  # Last speech_id whose TTS generation reached audio_done.
+        self._pending_sticker_items: list[dict] = []  # Non-interrupting stickers queued while assistant is speaking.
+        self._pending_sticker_meta: Optional[dict] = None  # Latest transport metadata for queued sticker batch.
+        self._pending_sticker_flush_scheduled: bool = False  # Prevent duplicate deferred sticker flush tasks.
+        self._pending_sticker_epoch: int = 0  # Monotonic generation bumped whenever pending stickers are cleared.
         # Text-idle soft flush: with realtime voice + custom TTS, transcription pauses ~1s while
         # provider response.done has not arrived; ask worker to synthesize buffered final phrase first.
         # Every queued text chunk resets timer; done enqueue / interruption / teardown cancels it.
@@ -608,6 +622,7 @@ class LLMSessionManager(
         self._focus_indicator_active = False
         self.state.subscribe(SessionEvent.FOCUS_ENTER, self._on_focus_transition)
         self.state.subscribe(SessionEvent.FOCUS_EXIT, self._on_focus_transition)
+        self.state.subscribe(SessionEvent.PROACTIVE_DONE, self._on_proactive_done_for_stickers)
 
         # User language, set by start_session or frontend set_user_language(), initially None.
         self.user_language = None
