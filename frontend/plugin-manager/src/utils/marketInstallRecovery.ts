@@ -13,6 +13,17 @@ export function isStoredTaskOld(savedAt: unknown): boolean {
   return typeof savedAt !== 'number' || !(Date.now() - savedAt < 60 * 60 * 1000)
 }
 
+export const STORED_TASK_KEY = 'neko_market_install_task'
+
+export function forgetStoredTask(taskId: string | null): void {
+  try {
+    const saved = JSON.parse(sessionStorage.getItem(STORED_TASK_KEY) || 'null')
+    if (saved?.taskId === taskId) sessionStorage.removeItem(STORED_TASK_KEY)
+  } catch {
+    // Storage may be unavailable.
+  }
+}
+
 const legacyKey = 'neko_market_handoff_submission'
 const pointer = (owner: MarketInstallOwner) => `neko_market_${owner}_pending`
 const record = (owner: MarketInstallOwner, id: string) => `${pointer(owner)}:${id}`

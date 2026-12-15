@@ -283,6 +283,12 @@ async function desktopHandoffs(page: Page) {
   const installs: string[] = []
   const running = new Set<number>()
   const failed = new Set<number>()
+  await page.route('**/market/installed*', route => route.fulfill({ json: {
+    installed: items.filter(item => plugins.some(entry => entry.id === item.slug)).map(item => ({
+      plugin_id: item.slug, market_installed: true, effective_source: 'market', effective_version: '1.0.0',
+      latest_install_source: { plugin_market_id: String(item.id), channel: 'stable', version: '1.0.0' },
+    })),
+  } }))
   for (const item of items) {
     const endpoint = `**/market/catalog/api/v1/plugins/${item.id}`
     await page.route(endpoint, route => {
@@ -406,6 +412,108 @@ appearanceTest('a paused card resumes the same task and dismissing another never
   await expect(paused).toHaveCount(0)
   expect(installs).toEqual([])
   expect(writes).toEqual([])
+})
+
+for (const owner of ['handoff', 'panel'] as const) {
+  appearanceTest(`a historical completion cannot swallow a fresh ${owner} install after removal`, async ({ page }) => {
+    const { open, expectPrompt, confirm, installs } = await desktopHandoffs(page)
+    await page.route('**/market/tasks/past', route => route.fulfill({ json: {
+      task_id: 'past', status: 'completed', stage: 'completed', result: { install: { plugin_id: 'quick_translate' } },
+    } }))
+    await page.evaluate(surface => sessionStorage.setItem('neko_market_paused_tasks', JSON.stringify([{
+      owner: surface, taskId: 'past', context: { pluginId: 'market-101', name: 'Quick translate', mode: 'install', toVersion: '1.0.0' },
+    }])), owner)
+    if (owner === 'handoff') await page.reload()
+    else await page.goto(`${PREVIEW_ORIGIN}/ui/market`)
+    await expect(page.getByTestId('market-paused-install')).toBeVisible()
+    if (owner === 'handoff') {
+      await open([101])
+      await expectPrompt('Quick translate')
+      expect(installs).toEqual([])
+      await confirm.click()
+    } else {
+      await page.locator('.market-tile[data-market-id="101"]').getByTestId('market-tile-action').click()
+    }
+    await expect.poll(() => installs).toEqual(['101@1.0.0'])
+    await expect(page.getByTestId('market-paused-install')).toHaveCount(0)
+    if (owner === 'handoff') await expect(card(page, 'quick_translate')).toBeVisible()
+    else await expect(page.locator('.market-tile[data-market-id="101"]')).toContainText('Installed')
+  })
+}
+
+for (const latest of ['2.0.0', '3.0.0']) {
+  appearanceTest(`a paused upgrade stays reachable and cannot hide the current ${latest} update`, async ({ page }) => {
+    await installedFixture(page, { latest })
+    const writes: string[] = []
+    page.on('request', request => {
+      if (request.method() === 'POST' && request.url().includes('/market/')) writes.push(request.url())
+    })
+    await page.addInitScript(() => sessionStorage.setItem('neko_market_paused_tasks', JSON.stringify([{
+      owner: 'float', taskId: 'past', context: {
+        pluginId: 'table', name: 'Snap table', mode: 'upgrade', channel: 'stable', fromVersion: '1.0.0', toVersion: '2.0.0',
+      },
+    }])))
+    await page.route('**/market/installed*', route => route.fulfill({ json: { installed: [{
+      plugin_id: 'table', effective_source: 'market', effective_version: '1.0.0',
+      latest_install_source: { plugin_market_id: '42', version: '1.0.0', channel: 'stable' },
+    }] } }))
+    let canceled = false
+    await page.route('**/market/tasks/past', route => route.fulfill({ json: {
+      task_id: 'past', status: canceled ? 'canceled' : latest === '2.0.0' ? 'completed' : 'awaiting_confirmation',
+      stage: 'verify', upgrade_preview: !canceled && latest === '3.0.0'
+        ? { current_version: '1.0.0', target_version: '2.0.0', permission_changes: [], lock_changed: false } : null,
+    } }))
+    await page.route('**/market/tasks/past/cancel', route => {
+      canceled = true
+      return route.fulfill({ json: { task_id: 'past', status: 'canceled', stage: 'verify' } })
+    })
+    await page.goto(`${PREVIEW_ORIGIN}/ui/plugins`)
+    await page.getByTestId('installed-attention-updates').click()
+    const drawer = page.getByTestId('plugin-update-drawer')
+    const row = drawer.locator('[data-plugin-id="table"]')
+    await expect(row).toContainText(latest)
+    const check = drawer.getByRole('button', { name: 'Check install status' })
+    await check.click()
+    if (latest === '3.0.0') {
+      await expect(drawer.locator('.upgrade-preview')).toContainText('2.0.0')
+      expect(writes).toEqual([])
+      await drawer.locator('.upgrade-preview').getByRole('button', { name: 'Cancel' }).click()
+      await expect.poll(() => canceled).toBe(true)
+    }
+    await expect(check).toHaveCount(0)
+    const refreshed = page.waitForResponse(response => response.url().includes('/plugins/latest-versions'))
+    await page.getByTestId('plugin-update-recheck').click()
+    await refreshed
+    await expect(page.getByTestId('plugin-update-recheck')).toBeEnabled()
+    await expect(row).toContainText('1.0.0')
+    await expect(row).toContainText(latest)
+    expect(writes.map(url => new URL(url).pathname)).toEqual(canceled ? ['/market/tasks/past/cancel'] : [])
+  })
+}
+
+appearanceTest('quota failure keeps the original desktop recovery through a reload', async ({ page }) => {
+  const { open, expectPrompt, confirm, installs } = await desktopHandoffs(page)
+  let offline = true
+  await page.route('**/market/tasks/task-101', route => offline
+    ? route.fulfill({ status: 503, json: { detail: 'busy' } }) : route.fallback())
+  await open([101])
+  await expectPrompt('Quick translate')
+  await confirm.click()
+  await page.getByRole('button', { name: 'Install silently' }).click()
+  await page.evaluate(() => {
+    const original = Storage.prototype.setItem
+    Storage.prototype.setItem = function (key, value) {
+      if (key === 'neko_market_paused_tasks') throw new DOMException('full', 'QuotaExceededError')
+      return original.call(this, key, value)
+    }
+  })
+  await expect(page.getByTestId('market-paused-install')).toBeVisible({ timeout: 20_000 })
+  expect(await page.evaluate(() => sessionStorage.getItem('neko_market_handoff_pending'))).toBeTruthy()
+  offline = false
+  await page.reload()
+  await expect(card(page, 'quick_translate')).toBeVisible()
+  await expect.poll(() => page.evaluate(() => sessionStorage.getItem('neko_market_handoff_pending'))).toBeNull()
+  expect(installs).toEqual(['101@1.0.0'])
 })
 
 appearanceTest('a new card install cannot displace an old task during a slow recovery check', async ({ page }) => {

@@ -363,7 +363,7 @@ describe('MarketHandoffDialog', () => {
     primary(root).click()
     await flush()
     expect(vi.mocked(fetchBridge).mock.calls.filter(([url]) => url === '/market/install')).toHaveLength(1)
-    expect(trackMock).toHaveBeenCalledWith('restored', expect.objectContaining({ name: '猫爪副驾' }), 'handoff')
+    expect(trackMock).toHaveBeenCalledWith('restored', expect.objectContaining({ name: '猫爪副驾' }), 'handoff', true)
     expect(storedHandoff()).toBeNull()
   })
 
@@ -382,7 +382,7 @@ describe('MarketHandoffDialog', () => {
     expect(trackMock).not.toHaveBeenCalled()
     taskStoreState.reservation = null
     await flush()
-    expect(trackMock).toHaveBeenCalledExactlyOnceWith('resolved-while-busy', context, 'handoff')
+    expect(trackMock).toHaveBeenCalledExactlyOnceWith('resolved-while-busy', context, 'handoff', true)
     expect(fetchMarketPluginDetailed).not.toHaveBeenCalled()
     primary(root).click()
     await flush()
@@ -403,7 +403,7 @@ describe('MarketHandoffDialog', () => {
     }))
     const { root, handoff } = mountDialog(request)
     await flush()
-    expect(trackMock).toHaveBeenCalledWith('old-task', context, 'handoff')
+    expect(trackMock).toHaveBeenCalledWith('old-task', context, 'handoff', true)
     expect(fetchMarketPluginDetailed).not.toHaveBeenCalled()
     const silent = [...root.querySelectorAll('button')].find((btn) => btn.textContent === 'market.silentInstall')
     silent!.click()
@@ -435,7 +435,7 @@ describe('MarketHandoffDialog', () => {
     expect(trackMock).toHaveBeenCalledWith('task-58', expect.objectContaining({
       pluginId: '58',
       mode: 'install',
-    }), 'handoff')
+    }), 'handoff', false)
 
     expect(installedEvents).toEqual([])
     await vi.advanceTimersByTimeAsync(700)

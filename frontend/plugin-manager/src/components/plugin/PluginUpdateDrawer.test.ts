@@ -222,7 +222,7 @@ describe('the list of updates (a drawer)', () => {
     expect(text(mount())).toContain('pluginUpdates.checking')
   })
 
-  it('offers a status check for an interrupted upgrade on the matching channel only', async () => {
+  it('keeps an independent check for a preview that no longer matches a candidate', async () => {
     const entry = candidate()
     makeStore({ candidates: [entry] })
     const root = mount()
@@ -230,11 +230,13 @@ describe('the list of updates (a drawer)', () => {
     const context = { pluginId: entry.pluginId, name: entry.name, mode: 'upgrade' as const, toVersion: entry.latestVersion }
     paused.remember({ taskId: 'other', owner: 'float', context: { ...context, channel: 'beta' } })
     await nextTick()
-    expect(text(root)).not.toContain('market.checkSubmission')
+    expect(text(root.querySelector('.update-item__button')!)).toContain('pluginUpdates.update')
+    expect(text(root.querySelector('[data-testid="market-paused-install"]')!)).toContain('market.checkSubmission')
     paused.remember({ taskId: 'mine', owner: 'float', context: { ...context, channel: entry.channel } })
     await nextTick()
     expect(text(root)).toContain('market.trackingPaused')
-    expect(text(root)).toContain('market.checkSubmission')
+    expect(text(root.querySelector('.update-item__button')!)).toContain('market.checkSubmission')
+    expect(root.querySelectorAll('[data-testid="market-paused-install"]')).toHaveLength(1)
     paused.forget('mine')
     paused.forget('other')
   })

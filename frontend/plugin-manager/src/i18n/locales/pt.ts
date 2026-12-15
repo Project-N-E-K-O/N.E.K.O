@@ -417,6 +417,7 @@ export default {
     checkSubmission: 'Verificar instalação',
     trackingPaused: 'Não é possível consultar o progresso. A instalação pode continuar em andamento.',
     dismissTracking: 'Parar de acompanhar',
+    previousInstallChanged: 'A tarefa anterior terminou, mas a instalação mudou desde então. Consulte a lista atual de plugins.',
     manualDownload: 'Baixar manualmente',
     silentInstall: 'Instalar em segundo plano',
     installCancelled: 'Instalação cancelada',

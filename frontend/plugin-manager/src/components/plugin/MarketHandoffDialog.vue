@@ -303,7 +303,9 @@ const {
 } = useMarketInstallFlow({
   owner: 'handoff',
   getLocalInstalledVersion,
-  onPlanChanged: context => {
+  onPlanChanged: (context, historical) => {
+    // A status check alone is never a fresh request to install.
+    if (historical && (!props.handoff || props.handoff.nonce !== activeNonce)) return
     changedPlan = { pluginId: context.pluginId.replace(/^market-/, ''), version: context.toVersion || '' }
   },
   onInstalled: ({ plugin, installedPluginId, hadWarnings }) => {

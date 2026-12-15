@@ -417,6 +417,7 @@ export default {
     checkSubmission: '查询安装状态',
     trackingPaused: '暂时无法查询进度，安装可能仍在继续。',
     dismissTracking: '不再跟踪',
+    previousInstallChanged: '原任务已完成，但当前安装状态已变化。请查看最新的插件列表。',
     manualDownload: '手动下载',
     silentInstall: '静默安装',
     installCancelled: '安装已取消',

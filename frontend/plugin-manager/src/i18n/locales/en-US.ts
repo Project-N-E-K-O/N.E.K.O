@@ -417,6 +417,7 @@ export default {
     checkSubmission: 'Check install status',
     trackingPaused: 'Progress is unavailable. Installation may still be in progress.',
     dismissTracking: 'Stop tracking',
+    previousInstallChanged: 'The previous task finished, but the installation has since changed. Check the current plugin list.',
     manualDownload: 'Download manually',
     silentInstall: 'Install silently',
     installCancelled: 'Installation cancelled',

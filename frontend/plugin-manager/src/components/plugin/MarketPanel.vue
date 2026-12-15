@@ -249,6 +249,7 @@ const {
 } = useMarketInstallFlow({
   owner: 'panel',
   getLocalInstalledVersion,
+  canInstallAfterRecovery: plugin => !disposed && getMarketAction(plugin).kind === 'install',
   onSyncAfterInstall: () => yankSweep(),
 })
 

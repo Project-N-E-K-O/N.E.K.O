@@ -12,6 +12,7 @@ import {
   type MarketInstallMode,
   type MarketInstallOwner,
   type StoredMarketTask,
+  type TrackOutcome,
 } from '@/stores/marketInstallTask'
 import { useMarketInstalledStore } from '@/stores/marketInstalled'
 import { usePluginStore } from '@/stores/plugin'
@@ -39,7 +40,8 @@ export interface UseMarketInstallFlowOptions {
     hadWarnings: boolean
   }) => void | Promise<void>
   onSyncAfterInstall?: () => Promise<void>
-  onPlanChanged?: (context: MarketInstallContext) => void
+  onPlanChanged?: (context: MarketInstallContext, historical?: boolean) => void
+  canInstallAfterRecovery?: (plugin: MarketPlugin | MarketWorkbenchItem) => boolean
 }
 
 // A lost response does not imply that the install was rejected.
@@ -253,7 +255,15 @@ export function useMarketInstallFlow(options: UseMarketInstallFlowOptions) {
   ) {
     // The Market page displays progress on its tile. External links use the dialog.
     if (owner === 'handoff') installTaskDialogVisible.value = true
-    const outcome = await installTask.track(taskIdValue, context, owner)
+    const outcome = await installTask.track(taskIdValue, context, owner, !plugin)
+    if (outcome.superseded) {
+      installTaskDialogVisible.value = false
+      await pluginStore.syncRegistryAndFetchSummaries({ invalidateInstalled: true }).catch(() => undefined)
+      await marketInstalled.ensureFresh({ force: true })
+      ElMessage.warning(t('market.previousInstallChanged'))
+      options.onPlanChanged?.(context, true)
+      return outcome
+    }
     if (outcome.errorCode === 'plugin_upgrade_plan_changed') {
       if (options.onPlanChanged) options.onPlanChanged(context)
       else await marketInstalled.ensureFresh({ force: true })
@@ -364,9 +374,9 @@ export function useMarketInstallFlow(options: UseMarketInstallFlowOptions) {
     const pending = { ...submission, taskId: id }
     saveHandoff(pending, owner)
     const outcome = await runInstallTask(id, context, plugin, beforeIds)
-    if (outcome.paused) {
-      // The task is now independently recoverable without holding the next link.
-      forgetHandoff(requestId, owner)
+    if (outcome.paused || outcome.superseded) {
+      // Keep the original pointer if the independent record could not be written.
+      if (!outcome.preserveRecovery) forgetHandoff(requestId, owner)
     } else if (outcome.trackingLost || outcome.aborted || outcome.refused) {
       submissionIssue.value = { pending, context, message: t(outcome.errorKey || 'market.submissionUnknown'), manualUrl }
     } else if (owner === 'handoff' && !outcome.ok && !outcome.canceled) {
@@ -379,14 +389,13 @@ export function useMarketInstallFlow(options: UseMarketInstallFlowOptions) {
   async function resumeSubmission(
     submission: MarketSubmission | StoredMarketTask | undefined = submissionIssue.value?.pending,
     canResume?: () => Promise<boolean>,
-  ): Promise<void> {
+  ): Promise<TrackOutcome | undefined> {
     if (!submission || marketInstallBusy.value || !installTask.reserve(owner)) return
     marketInstallBusy.value = true
     try {
       if (canResume && !await canResume()) return
       if (!('requestId' in submission)) {
-        await runInstallTask(submission.taskId, submission.context)
-        return
+        return await runInstallTask(submission.taskId, submission.context)
       }
       submitting.value = submission.context
       await followSubmission(submission, submissionIssue.value?.manualUrl)
@@ -410,9 +419,15 @@ export function useMarketInstallFlow(options: UseMarketInstallFlowOptions) {
     const context = marketInstallContext(plugin, mode)
     const existing = paused.findTarget(context.pluginId, context.toVersion, context.channel)
     if (existing) {
-      if (installTask.running || installTask.reservation) ElMessage.warning(t('market.installAlreadyRunning'))
-      else await resumeSubmission(existing)
-      return
+      if (installTask.running || installTask.reservation) {
+        ElMessage.warning(t('market.installAlreadyRunning'))
+        return
+      }
+      const outcome = await resumeSubmission(existing)
+      // Only a fresh Install click can continue here. A manual status check
+      // never submits anything, and replacements require a new decision.
+      if (!outcome?.superseded || mode !== 'install' || marketInstalled.stale
+        || !options.canInstallAfterRecovery?.(plugin)) return
     }
     marketInstallBusy.value = true
     const trackAsUpgrade = mode !== 'install'

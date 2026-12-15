@@ -417,6 +417,7 @@ export default {
     checkSubmission: '查詢安裝狀態',
     trackingPaused: '暫時無法查詢進度，安裝可能仍在繼續。',
     dismissTracking: '停止追蹤',
+    previousInstallChanged: '原任務已完成，但目前安裝狀態已變更。請查看最新的外掛清單。',
     manualDownload: '手動下載',
     silentInstall: '靜默安裝',
     installCancelled: '安裝已取消',

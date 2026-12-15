@@ -417,6 +417,7 @@ export default {
     checkSubmission: '설치 상태 확인',
     trackingPaused: '진행 상황을 확인할 수 없습니다. 설치가 계속 진행 중일 수 있습니다.',
     dismissTracking: '추적 중지',
+    previousInstallChanged: '이전 작업은 완료되었지만 이후 설치 상태가 변경되었습니다. 현재 플러그인 목록을 확인하세요.',
     manualDownload: '직접 다운로드',
     silentInstall: '백그라운드 설치',
     installCancelled: '설치가 취소되었습니다',

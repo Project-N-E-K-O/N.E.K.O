@@ -372,10 +372,66 @@ describe('market install task store — tracking', () => {
     expect(saved.findTarget('a', '')).toBeUndefined()
     expect(saved.findTarget('a', '0.1.9', 'beta')).toBeUndefined()
     vi.mocked(fetchBridge).mockResolvedValueOnce(Response.json({ task_id: 'a', status: 'completed' }))
+    vi.mocked(fetchBridge).mockResolvedValueOnce(Response.json({ installed: [{
+      plugin_id: 'alpha', effective_source: 'market', effective_version: '0.1.9',
+      latest_install_source: { plugin_market_id: 'a', channel: 'stable' },
+    }] }))
     const resumed = useMarketInstallTaskStore().track('a', context({ pluginId: 'market-a' }), 'handoff')
     await tick()
     await expect(resumed).resolves.toEqual({ ok: true })
     expect(saved.tasks.map(item => item.taskId)).toEqual(['b'])
+  })
+
+  it.each(['absent', 'manual', 'different release', 'different channel', 'different plugin', 'unavailable'])(
+    'does not present a recovered completion as current when the installation is %s', async state => {
+      const paused = usePausedMarketTasks()
+      const ctx = context({ pluginId: 'market-42' })
+      paused.remember({ taskId: 'prior', owner: 'panel', context: ctx })
+      const entry = {
+        plugin_id: 'alpha', effective_source: state === 'manual' ? 'manual' : 'market',
+        effective_version: state === 'different release' ? '0.1.5' : '0.1.9',
+        latest_install_source: {
+          plugin_market_id: state === 'different plugin' ? '25' : '42',
+          channel: state === 'different channel' ? 'beta' : 'stable',
+        },
+      }
+      vi.mocked(fetchBridge)
+        .mockResolvedValueOnce(Response.json({ task_id: 'prior', status: 'completed' }))
+        .mockResolvedValueOnce(state === 'unavailable' ? new Response(null, { status: 503 })
+          : Response.json({ installed: state === 'absent' ? [] : [entry] }))
+      const store = useMarketInstallTaskStore()
+      const result = store.track('prior', ctx, 'panel')
+      await tick()
+      await expect(result).resolves.toMatchObject(state === 'unavailable'
+        ? { ok: false, paused: true } : { ok: false, superseded: true })
+      expect(store.task).toBeNull()
+      expect(paused.tasks).toHaveLength(state === 'unavailable' ? 1 : 0)
+    },
+  )
+
+  it('retains the original panel record when the paused list cannot be saved', async () => {
+    const store = useMarketInstallTaskStore()
+    vi.mocked(fetchBridge).mockRejectedValue(new TypeError('offline'))
+    const poll = store.track('saved', context(), 'panel')
+    expect(storedMarketTask()?.taskId).toBe('saved')
+    const storage = sessionStorage
+    vi.stubGlobal('sessionStorage', {
+      getItem: storage.getItem.bind(storage),
+      removeItem: storage.removeItem.bind(storage),
+      setItem: () => { throw new DOMException('full', 'QuotaExceededError') },
+    })
+    try {
+      for (let i = 0; i < 15; i++) await tick()
+      await expect(poll).resolves.toMatchObject({ paused: true, preserveRecovery: true })
+      expect(storedMarketTask()?.taskId).toBe('saved')
+      expect(store.running).toBe(false)
+    } finally {
+      vi.unstubAllGlobals()
+    }
+    const paused = usePausedMarketTasks()
+    expect(paused.remember(paused.tasks[0]!)).toBe(true)
+    paused.forget('saved')
+    expect(storedMarketTask()).toBeNull()
   })
 
   it('only restores known task fields, never a submission or invalid task path', () => {

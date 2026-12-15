@@ -417,6 +417,7 @@ export default {
     checkSubmission: 'Проверить установку',
     trackingPaused: 'Нет данных о ходе установки. Возможно, она ещё выполняется.',
     dismissTracking: 'Перестать отслеживать',
+    previousInstallChanged: 'Предыдущая задача завершена, но с тех пор состояние установки изменилось. Проверьте текущий список плагинов.',
     manualDownload: 'Скачать вручную',
     silentInstall: 'Установить в фоне',
     installCancelled: 'Установка отменена',

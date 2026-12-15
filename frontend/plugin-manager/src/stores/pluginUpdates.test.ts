@@ -102,7 +102,7 @@ function installBodies(
   endpoint = '/market/install',
 ): Array<Record<string, unknown>> {
   return fetchMock.mock.calls
-    .filter(([url]) => String(url).startsWith(endpoint))
+    .filter(([url]) => String(url).split('?')[0] === endpoint)
     .map(([, init]) => JSON.parse(String((init as RequestInit).body)))
 }
 
@@ -688,10 +688,14 @@ describe('plugin updates store — upgrade', () => {
     expect(store.busy).toBe(false)
   })
 
-  it('checks a paused preview by task id without submitting another upgrade', async () => {
+  it.each(['1.1.0', '1.0.0'])('verifies a paused preview against the actual installed version %s', async version => {
     const fetchMock = mockFetch(url => {
       if (url.startsWith('/market/bridge-token')) return { status: 200, body: { bridge_token: 'tok' } }
       if (url === '/market/tasks/previous') return { status: 200, body: { task_id: 'previous', status: 'completed' } }
+      if (url === '/market/installed') return { status: 200, body: { installed: [{
+        plugin_id: 'alpha', effective_source: 'market', effective_version: version,
+        latest_install_source: { plugin_market_id: '15', channel: 'stable', version },
+      }] } }
       return undefined
     })
     const store = await seedOneCandidate()
@@ -700,10 +704,21 @@ describe('plugin updates store — upgrade', () => {
       owner: 'float', taskId: 'previous',
       context: { pluginId: 'alpha', name: 'Alpha', mode: 'upgrade', toVersion: '1.1.0', channel: 'stable' },
     })
-    await expect(store.updateOne('alpha', { preview: true })).resolves.toBe(true)
+    mocks.pluginStore.syncRegistryAndFetchSummaries.mockImplementationOnce(async () => {
+      setPlugins([plugin('alpha', marketSource('15', version))])
+      return { registryRefreshed: true, warningMessage: null }
+    })
+    const installed = version === '1.1.0'
+    await expect(store.updateOne('alpha', { preview: true })).resolves.toBe(installed)
     expect(installBodies(fetchMock)).toEqual([])
-    expect(store.completedUpgrades).toBe(1)
+    expect(store.completedUpgrades).toBe(installed ? 1 : 0)
     expect(paused.tasks).toEqual([])
+    await store.check({ force: true })
+    expect(store.candidates).toHaveLength(installed ? 0 : 1)
+    // A subsequent downgrade must be visible, even after successful recovery.
+    setPlugins([plugin('alpha', marketSource('15', '1.0.0'))])
+    await store.check({ force: true })
+    expect(store.candidates[0]?.latestVersion).toBe('1.1.0')
   })
 
   it('upgrades through the bridge, then drops the candidate', async () => {

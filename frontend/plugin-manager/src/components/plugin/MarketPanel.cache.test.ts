@@ -339,7 +339,7 @@ describe('an install that was running when the window was reloaded', () => {
       if (action === 'superseded') saveHandoff({ requestId: replacement, context }, 'panel')
       answer(true)
       await flush()
-      if (action === 'resume') expect(installTask.track).toHaveBeenCalledExactlyOnceWith('old', context, 'panel')
+      if (action === 'resume') expect(installTask.track).toHaveBeenCalledExactlyOnceWith('old', context, 'panel', true)
       else expect(installTask.track).not.toHaveBeenCalled()
       expect(installTask.reserve).toHaveBeenCalledTimes(1)
       expect(installTask.release).toHaveBeenCalledExactlyOnceWith('panel')
@@ -362,7 +362,7 @@ describe('an install that was running when the window was reloaded', () => {
       expect(installTask.stillKnown).toHaveBeenCalledExactlyOnceWith('old')
       expect(installTask.release).toHaveBeenCalledExactlyOnceWith('panel')
       if (known) {
-        expect(installTask.track).toHaveBeenCalledExactlyOnceWith('old', context, 'panel')
+        expect(installTask.track).toHaveBeenCalledExactlyOnceWith('old', context, 'panel', true)
         expect(storedHandoff('panel')?.taskId).toBe('old')
       } else {
         expect(installTask.track).not.toHaveBeenCalled()
@@ -387,7 +387,7 @@ describe('an install that was running when the window was reloaded', () => {
       installTask.track.mockResolvedValueOnce({ ok: true, aborted: false })
       shared.reservation = null
       await flush()
-      expect(installTask.track).toHaveBeenCalledExactlyOnceWith('accepted', context, 'panel')
+      expect(installTask.track).toHaveBeenCalledExactlyOnceWith('accepted', context, 'panel', true)
       expect(storedHandoff('panel')).toBeNull()
     } finally {
       shared.reservation = null
@@ -405,7 +405,7 @@ describe('an install that was running when the window was reloaded', () => {
       installTask.track.mockResolvedValueOnce({ ok: true, aborted: false })
       mount()
       await flush()
-      expect(installTask.track).toHaveBeenCalledWith('resumed', context, 'panel')
+      expect(installTask.track).toHaveBeenCalledWith('resumed', context, 'panel', true)
       expect(vi.mocked(fetchBridge).mock.calls.some(([path]) => path === '/market/install')).toBe(false)
       expect(storedHandoff('panel')).toBeNull()
     } finally {
@@ -422,7 +422,7 @@ describe('an install that was running when the window was reloaded', () => {
     installTask.release.mockImplementationOnce(() => { order.push('release') })
     mount()
     await flush()
-    expect(installTask.track).toHaveBeenCalledWith('kept', context, 'panel')
+    expect(installTask.track).toHaveBeenCalledWith('kept', context, 'panel', true)
     expect(order).toEqual(['reserve', 'track', 'release'])
   })
 
@@ -471,7 +471,7 @@ describe('an install that was running when the window was reloaded', () => {
       installTask.stillKnown.mockResolvedValueOnce(true)
       mount()
       await flush()
-      expect(installTask.track).toHaveBeenCalledWith('old', context, 'panel')
+      expect(installTask.track).toHaveBeenCalledWith('old', context, 'panel', true)
     } finally {
       installTask.stored.mockReturnValue(null)
     }
@@ -483,7 +483,7 @@ describe('an install that was running when the window was reloaded', () => {
     mount()
     await flush()
     expect(installTask.stillKnown).not.toHaveBeenCalled()
-    expect(installTask.track).toHaveBeenCalledWith('kept', context, 'panel')
+    expect(installTask.track).toHaveBeenCalledWith('kept', context, 'panel', true)
   })
 
   it('is left for later when another install holds the slot', async () => {

@@ -17,10 +17,16 @@
     </template>
 
     <div class="update-list" data-yui-guide-id="plugin-update-float" data-testid="plugin-update-drawer">
+      <MarketPausedTasks
+        owner="float"
+        :items="detachedTasks"
+        :busy="updates.busy || !!installTask.reservation || installTask.running"
+        @check="handleResume"
+      />
       <p v-if="updates.checking && updates.candidates.length === 0" class="update-list__hint" role="status">
         {{ t('pluginUpdates.checking') }}
       </p>
-      <ConsoleEmpty v-else-if="updates.candidates.length === 0" :text="emptyText" />
+      <ConsoleEmpty v-else-if="updates.candidates.length === 0 && !detachedTasks.length && !showProgress" :text="emptyText" />
       <div v-else class="update-list__rows">
         <ListRow
           v-for="candidate in updates.candidates"
@@ -161,12 +167,13 @@ import { useI18n } from 'vue-i18n'
 import { ElMessage } from 'element-plus'
 
 import MarketInstallProgress from '@/components/plugin/MarketInstallProgress.vue'
+import MarketPausedTasks from '@/components/plugin/MarketPausedTasks.vue'
 import ConsoleDrawer from '@/components/console/ConsoleDrawer.vue'
 import ListRow from '@/components/console/ListRow.vue'
 import ConsoleEmpty from '@/components/console/ConsoleEmpty.vue'
 import { usePluginConsoleWords } from '@/components/plugin/console/words'
 import { useMarketInstallTaskStore } from '@/stores/marketInstallTask'
-import { usePausedMarketTasks } from '@/stores/pausedMarketTasks'
+import { usePausedMarketTasks, type PausedMarketTask } from '@/stores/pausedMarketTasks'
 import { usePluginUpdatesStore, type MarketUpdateCandidate } from '@/stores/pluginUpdates'
 
 const { t } = useI18n()
@@ -174,6 +181,9 @@ const { w } = usePluginConsoleWords()
 const updates = usePluginUpdatesStore()
 const paused = usePausedMarketTasks()
 const installTask = useMarketInstallTaskStore()
+const detachedTasks = computed(() => paused.tasks.filter(item => item.owner === 'float'
+  && !updates.candidates.some(candidate => !candidate.needsManualUpgrade
+    && paused.findUpgrade(candidate)?.taskId === item.taskId)))
 
 /** Only one install runs at a time, so one shared progress panel is enough —
  *  but never render a task the Market dialog owns. */
@@ -309,8 +319,17 @@ function announceOutcome(pluginId: string, name: string, succeeded: boolean): vo
   }
 }
 
+async function handleResume(saved: PausedMarketTask): Promise<void> {
+  const outcome = await updates.resumeUpgrade(saved)
+  if (outcome.ok) announceOutcome(saved.context.pluginId, saved.context.name, true)
+  else if (outcome.errorKey && !outcome.canceled) ElMessage.warning(t(outcome.errorKey))
+}
+
 async function handleUpdate(pluginId: string): Promise<void> {
-  const name = updates.candidates.find((entry) => entry.pluginId === pluginId)?.name || pluginId
+  const candidate = updates.candidates.find((entry) => entry.pluginId === pluginId)
+  const saved = candidate && paused.findUpgrade(candidate)
+  if (saved) return handleResume(saved)
+  const name = candidate?.name || pluginId
   const succeeded = await updates.updateOne(pluginId, { preview: true })
   announceOutcome(pluginId, name, succeeded)
 }

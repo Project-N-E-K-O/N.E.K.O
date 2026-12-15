@@ -22,11 +22,11 @@ import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { usePausedMarketTasks, type PausedMarketTask } from '@/stores/pausedMarketTasks'
 
-const props = defineProps<{ owner: 'panel' | 'handoff'; busy: boolean }>()
+const props = defineProps<{ owner: 'panel' | 'handoff' | 'float'; busy: boolean; items?: PausedMarketTask[] }>()
 const emit = defineEmits<{ check: [task: PausedMarketTask] }>()
 const { t } = useI18n()
 const paused = usePausedMarketTasks()
-const tasks = computed(() => paused.tasks.filter(item => item.owner === props.owner))
+const tasks = computed(() => props.items ?? paused.tasks.filter(item => item.owner === props.owner))
 </script>
 
 <style scoped>

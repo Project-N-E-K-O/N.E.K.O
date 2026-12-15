@@ -417,6 +417,7 @@ export default {
     checkSubmission: 'インストール状況を確認',
     trackingPaused: '進捗を確認できません。インストールは続いている可能性があります。',
     dismissTracking: '追跡を終了',
+    previousInstallChanged: '以前のタスクは完了しましたが、その後インストール状況が変わりました。最新のプラグイン一覧を確認してください。',
     manualDownload: '手動でダウンロード',
     silentInstall: 'バックグラウンドで実行',
     installCancelled: 'インストールをキャンセルしました',
