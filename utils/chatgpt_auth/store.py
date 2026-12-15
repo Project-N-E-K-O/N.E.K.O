@@ -179,9 +179,13 @@ class CredentialStore:
             value["credential_revision"] = int(value.get("credential_revision") or 0) + 1
             self._write(value)
 
-    def auth_revision(self) -> str:
+    def auth_revision(self, *, lock_timeout: float | None = None) -> str:
         """Return a non-sensitive revision token for active ChatGPT credentials."""
-        with self.lock:
+        if lock_timeout is not None and callable(getattr(self.lock, "acquire", None)):
+            lock_ctx = self.lock.acquire(timeout=lock_timeout)
+        else:
+            lock_ctx = self.lock
+        with lock_ctx:
             value = self._read()
             active = str(value.get("active") or "")
             rev = int(value.get("credential_revision") or 0)

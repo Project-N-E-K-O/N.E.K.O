@@ -659,6 +659,9 @@ def _is_chatgpt_oauth_config(api_config: Optional[dict[str, Any]]) -> bool:
     )
 
 
+_CHATGPT_AUTH_REVISION_LOCK_TIMEOUT_SECONDS = 0.5
+
+
 def _read_chatgpt_auth_revision(config_manager: Any) -> Optional[str]:
     """Read a non-sensitive ChatGPT OAuth revision token, or ``None`` on read failure."""
     local_state_dir = getattr(config_manager, "local_state_dir", None)
@@ -671,8 +674,13 @@ def _read_chatgpt_auth_revision(config_manager: Any) -> Optional[str]:
         from filelock import Timeout as LockTimeout
         from utils.chatgpt_auth.store import ChatGPTAuthError, CredentialStore
 
-        return CredentialStore(oauth_path).auth_revision()
-    except (ChatGPTAuthError, LockTimeout, OSError) as exc:
+        store = CredentialStore(oauth_path)
+        if _has_explicit_param(store.auth_revision, "lock_timeout"):
+            return store.auth_revision(
+                lock_timeout=_CHATGPT_AUTH_REVISION_LOCK_TIMEOUT_SECONDS,
+            )
+        return store.auth_revision()
+    except (ChatGPTAuthError, LockTimeout, TimeoutError, OSError) as exc:
         logger.debug(
             "ChatGPT OAuth revision read failed while computing memory config signature: %s",
             exc,

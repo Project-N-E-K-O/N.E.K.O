@@ -1477,7 +1477,7 @@ async def _notify_memory_server_config_changed() -> bool:
     """
     from config import MEMORY_SERVER_PORT
     from utils.internal_http_client import get_internal_http_client
-    from utils.memory_summary_alerts import has_notice_sink
+    from utils.memory_summary_alerts import get_instance_id, has_notice_sink
 
     changed = False
     resp_ok = False
@@ -1507,7 +1507,10 @@ async def _notify_memory_server_config_changed() -> bool:
     except Exception as notify_err:
         logger.warning(f"通知 memory_server 对账记忆模型配置失败 (非致命): {notify_err}")
 
-    if resp_ok and not has_notice_sink():
+    is_in_process_memory = bool(
+        has_notice_sink() and resp_inst and resp_inst == get_instance_id()
+    )
+    if resp_ok and not is_in_process_memory:
         try:
             from main_logic.cross_server import reconcile_split_process_recoverable_notices
 

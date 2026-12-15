@@ -4792,3 +4792,196 @@ async def test_legacy_dead_letter_trim_separates_guard_sig_from_unknown_alert_at
     assert outcome_b == "committed"
     trim_msg = next(m for m in emitted if m["code"] == alerts.ALERT_HARD_CAP_TRIMMED)
     assert "reason" not in trim_msg["details"]
+
+
+# ---------------------------------------------------------------------------
+# 13. Independent review R5 regressions (IC #7719315344):
+#     P1-1 split-process notice withdrawal even when main_server registers local notice sink,
+#     P1-2 CredentialStore.auth_revision short lock_timeout avoids 45s blocking on OAuth refresh,
+#     P2-3 single config-signature read on background summary success
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+async def test_notify_memory_server_config_changed_reconciles_split_process_even_with_local_notice_sink(
+    monkeypatch,
+):
+    from app.main_server import _register_memory_summary_alert_notice
+    from main_logic import cross_server
+    from main_logic.core import notices
+    from main_routers.config_router import core_config
+    import utils.internal_http_client as http_client_mod
+
+    _, cur0 = notices.peek_prominent_notices()
+    if cur0:
+        notices.drain_prominent_notices(cur0)
+
+    alerts._reset_for_tests(instance_id="main-local-inst")
+    cross_server.reset_split_process_summary_alert_state()
+    # Mirror real main_server on_startup: local notice sink is ALWAYS registered.
+    _register_memory_summary_alert_notice({})
+    assert alerts.has_notice_sink() is True
+
+    # Enqueue a split-process recoverable notice tracked under a DIFFERENT memory_server instance_id.
+    remote_inst = "remote-memory-inst"
+    notices.enqueue_prominent_notice(
+        {
+            "code": f"errors.{alerts.ALERT_CONFIG_ERROR}",
+            "message": "old split-process failure",
+            "details": {"reason": "auth_or_quota"},
+        },
+        deduplicate_by_code=True,
+    )
+    with cross_server._split_process_alert_state_lock:
+        cross_server._split_process_enqueued_recoverable_epoch[remote_inst] = 0
+
+    def _make_resp(inst_id: str, clear_epoch: int, changed: bool = True):
+        resp = MagicMock()
+        resp.is_success = True
+        resp.status_code = 200
+        resp.json.return_value = {
+            "ok": True,
+            "changed": changed,
+            "instance_id": inst_id,
+            "clear_epoch": clear_epoch,
+        }
+        return resp
+
+    fake_client = MagicMock()
+    fake_client.post = AsyncMock(return_value=_make_resp(remote_inst, clear_epoch=1, changed=True))
+    monkeypatch.setattr(http_client_mod, "get_internal_http_client", lambda: fake_client)
+
+    changed = await core_config._notify_memory_server_config_changed()
+    assert changed is True
+    remaining, cur1 = notices.peek_prominent_notices()
+    assert not any(n.get("code") in alerts.RECOVERABLE_PROMINENT_NOTICE_CODES for n in remaining)
+    with cross_server._split_process_alert_state_lock:
+        assert cross_server._split_process_max_clear_epoch_by_instance.get(remote_inst) == 1
+    if cur1:
+        notices.drain_prominent_notices(cur1)
+
+    # Merged single-process mode (resp_inst == local get_instance_id() with notice sink registered)
+    # skips duplicate split-process reconciliation.
+    reconcile_spy = MagicMock(wraps=cross_server.reconcile_split_process_recoverable_notices)
+    monkeypatch.setattr(cross_server, "reconcile_split_process_recoverable_notices", reconcile_spy)
+    fake_client.post = AsyncMock(
+        return_value=_make_resp(alerts.get_instance_id(), clear_epoch=2, changed=True)
+    )
+    changed_merged = await core_config._notify_memory_server_config_changed()
+    assert changed_merged is True
+    reconcile_spy.assert_not_called()
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+async def test_chatgpt_auth_revision_honors_short_lock_timeout_and_degrades_signature_without_blocking(
+    tmp_path, monkeypatch,
+):
+    import time
+    from filelock import Timeout as LockTimeout
+    from utils.chatgpt_auth.store import PLAN_SCOPE, CredentialStore
+
+    oauth_path = tmp_path / "chatgpt_oauth.json"
+    store_setup = CredentialStore(oauth_path)
+    store_setup.save(
+        "client-1",
+        {"sub": "user-1", "email": "u@example.com"},
+        {
+            "access_token": "at-1",
+            "refresh_token": "rt-1",
+            "expires_in": 3600,
+            "scope": PLAN_SCOPE,
+        },
+    )
+
+    chatgpt_cfg = {
+        "provider_type": "chatgpt",
+        "api_protocol": "chatgpt",
+        "model": "gpt-5.4-mini",
+        "base_url": "https://chatgpt.com/backend-api/codex",
+        "api_key": "",
+    }
+    fake_cfg = MagicMock()
+    fake_cfg.local_state_dir = tmp_path
+    fake_cfg.get_model_api_config = MagicMock(return_value=dict(chatgpt_cfg))
+    fake_cfg.aget_model_api_config = AsyncMock(return_value=dict(chatgpt_cfg))
+
+    baseline_sig = alerts.get_memory_config_signature(fake_cfg)
+    assert baseline_sig
+
+    alerts._reset_for_tests()
+    alerts.record_summary_failure(
+        "Lan", alerts.REASON_AUTH_OR_QUOTA, config_signature=baseline_sig, current_config_signature=baseline_sig,
+    )
+    monkeypatch.setattr(alerts, "_CHATGPT_AUTH_REVISION_LOCK_TIMEOUT_SECONDS", 0.05)
+
+    # Simulate an in-flight OAuth refresh/sign_out holding chatgpt_oauth.json.lock.
+    holder = CredentialStore(oauth_path)
+    with holder.lock:
+        t0 = time.monotonic()
+        with pytest.raises(LockTimeout):
+            CredentialStore(oauth_path).auth_revision(lock_timeout=0.05)
+        assert time.monotonic() - t0 < 1.5
+
+        t1 = time.monotonic()
+        degraded_sync = alerts.get_memory_config_signature(fake_cfg)
+        degraded_async = await alerts.aget_memory_config_signature(fake_cfg)
+        assert time.monotonic() - t1 < 1.5
+        assert degraded_sync == ""
+        assert degraded_async == ""
+        # Degraded read preserves active fault state (never clears 401).
+        health = alerts.get_summary_health(config_signature=degraded_async)
+        assert health["healthy"] is False
+        assert health["reason"] == alerts.REASON_AUTH_OR_QUOTA
+
+    # Once the lock is released, signature resolution recovers cleanly.
+    assert await alerts.aget_memory_config_signature(fake_cfg) == baseline_sig
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+async def test_background_compression_success_records_model_success_with_single_config_read(
+    tmp_path, monkeypatch,
+):
+    from app import memory_server
+
+    name = "SingleReadSuccessChar"
+    cfg_a = {"model": "m-ok", "base_url": "https://api.example/v1", "api_key": "sk-ok"}
+    sig_a = alerts.compute_memory_config_signature(cfg_a)
+    alerts._reset_for_tests()
+    alerts.record_summary_failure(
+        name, alerts.REASON_AUTH_OR_QUOTA, config_signature=sig_a, current_config_signature=sig_a,
+    )
+
+    read_count = {"n": 0}
+
+    class _CountingCfg:
+        async def aget_model_api_config(self, model_type: str, *, core_config=None):
+            read_count["n"] += 1
+            return dict(cfg_a)
+
+    counting_cfg = _CountingCfg()
+    mgr = MagicMock()
+    mgr.compress_history = AsyncMock(return_value=[SystemMessage(content="memo")])
+    mgr.merge_backup_memo = AsyncMock(return_value="merged")
+    mgr.acommit_compression_experiences = AsyncMock(return_value=None)
+
+    monkeypatch.setattr(memory_server.gates, "_maint_view", lambda _n: {})
+    monkeypatch.setattr(memory_server.long_term_sync, "queue_capture", MagicMock())
+
+    with patch.object(memory_server.runtime, "recent_history_manager", mgr), patch.object(
+        memory_server.runtime, "_config_manager", counting_cfg,
+    ):
+        # _on_compress_done(ok=True) is a no-op with 0 config reads after #4871.
+        await memory_server.review._on_compress_done(name, [HumanMessage(content="hi")], ok=True)
+        assert read_count["n"] == 0
+
+        # Background compression: 1 pre-call config read + 1 post-success recovery read = 2 total
+        # (never duplicated inside _clear_compress_backup_failure).
+        res = await memory_server.review._compress_backup_snapshot(
+            name, [HumanMessage(content="hello"), AIMessage(content="world")], (False, "zh-CN"), None,
+        )
+    assert res is not None
+    assert read_count["n"] == 2
+    assert alerts.get_summary_health(config_signature=sig_a)["healthy"] is True
