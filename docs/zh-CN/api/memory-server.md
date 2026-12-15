@@ -65,43 +65,27 @@
 
 ### `POST /process/{lanlan_name}`
 
-处理一段新增对话历史：允许常规近期历史压缩、写入原始时间序列行、调度轮后任务，并让历史复核任务经过启动门控。
-
-```json
-{ "status": "processed" }
-```
-
-失败返回 `{"status":"error","message":"..."}`。
+`/settle/{lanlan_name}` 的向后兼容转发别名，未显式传入 `detailed` 时默认 `false`。返回 `{"status": "processed"}`（或返回 `{"status": "pending", "pending_steps": [...]}`，详见下文 `/settle/{lanlan_name}` 对 `pending_steps` 的说明）。失败返回 `{"status":"error","message":"..."}`。
 
 ### `POST /renew/{lanlan_name}`
 
-处理会话续接后的第一段新增历史。它在持有角色 settle lock 时执行详细压缩，使 `/new_dialog` 不会读到只完成一半的上下文；其余后台任务与 `/process` 相同。
-
-```json
-{ "status": "processed" }
-```
-
-失败返回 `{"status":"error","message":"..."}`。
+`/settle/{lanlan_name}` 的向后兼容转发别名，未显式传入 `detailed` 时默认 `true`。返回 `{"status": "processed"}`（或返回 `{"status": "pending", "pending_steps": [...]}`，详见下文 `/settle/{lanlan_name}` 对 `pending_steps` 的说明）。失败返回 `{"status":"error","message":"..."}`。
 
 ### `POST /settle/{lanlan_name}`
 
-结算已经通过 `/cache` 写入的对话。即使 `input_history` 是空列表，也会执行详细的近期历史结算。如果请求中包含尚未缓存的消息，也会将其写入时间索引并登记轮后处理。
+统一的对话结算端点。`input_history` 为空时，仅结算已通过 `/cache` 写入的对话而不重复写时间索引或轮后信号（显式传入 `language` 仍会持久化语言偏好）；非空时会同时追加到 `recent.json`、写入时间索引并登记轮后信号。摘要压缩始终交由后台 worker 异步执行，`detailed` 省略时默认 `true`（热重置传 `true`，普通会话结束传 `false`）。
 
 ```json
 { "status": "settled" }
 ```
 
-失败返回 `{"status":"error","message":"..."}`。
+若任一落盘或后续步骤未能当场完成，则返回 `{"status": "pending", "pending_steps": [...]}`（可能包含 `"recent"`、`"summary"`、`"time_index"`、`"post_turn"`）：其中 `"summary"`、`"time_index"`、`"post_turn"` 会登记或排队等待修复/重试；当包含 `"recent"` 时，对话文本**尚未**写入 `recent.json`，而是暂留在进程内存中等待下一次 `recent` 写入时一并落盘，且不会为其登记独立的后台修复任务。失败返回 `{"status":"error","message":"..."}`。
 
 ## 上下文与召回端点
 
 ### `GET /new_dialog/{lanlan_name}`
 
-返回用于新模型会话的 `text/plain` 上下文。对合法角色，它会渲染 persona、活动的 pending/confirmed 反思、动态内心活动、近期历史、聊天间隔提示和节假日上下文。它会等待同角色正在执行的 `/renew` 或 `/settle`。带 `preempt_summary=true` 时（开会话、交接到 Offline VLM 等对话在等这次响应的场景）则不等，而是让该角色正在跑的摘要 LLM 调用中断，交给后台压缩。未知角色返回空字符串。
-
-### `POST /preempt_summary/{lanlan_name}`
-
-让该角色的摘要 LLM 调用（`/renew`、`/settle`、`/process`）中断并交给后台压缩，范围是正在跑的，以及之后 10 秒内（或带 `preempt_summary=true` 的 `/new_dialog` 结束前）开始的。主服务在冷启动前调用它，尽量让排在摘要后面的自身记忆写入在 `/new_dialog` 读取近期历史之前送达。这是尽力而为：主服务最多等这些写入 1.5 秒，之后照常请求 `/new_dialog`，届时仍在排队的写入会在读取之后才送达。返回 `{"status":"ok"}`。
+返回用于新模型会话的 `text/plain` 上下文。对合法角色，它会渲染 persona、活动的 pending/confirmed 反思、动态内心活动、近期历史、聊天间隔提示和节假日上下文。冷启动调用方默认 `wait_summary=false`，直接从磁盘读取而不会等待后台摘要 worker；热切换准备传入 `wait_summary=true`（配合 `until=<boundary_id>`）等待后台摘要完成。未知角色返回空字符串。
 
 该端点不会执行语义事实召回。语义或时间召回由模型的 `recall_memory` 工具另行通过 `/query_memory` 请求。
 
@@ -294,7 +278,7 @@
 
 ## 主要调用方
 
-- `main_logic/cross_server.py` 驱动 `/cache`、`/process`、`/renew` 和 `/settle`。
+- `main_logic/cross_server.py` 驱动 `/cache` 和 `/settle`（`/process` 与 `/renew` 仅保留为向后兼容的结算别名）。
 - 聊天生命周期和内置渠道读取 `/new_dialog`；模型工具处理器调用 `/query_memory`。
 - 主动聊天读取 `/followup_topics`，并通过 `/record_surfaced` 记录实际使用的反思。
 - 角色管理使用 `/reload` 和 `/release_character`；公开记忆浏览器手动编辑近期历史后使用 `/cancel_correction`。

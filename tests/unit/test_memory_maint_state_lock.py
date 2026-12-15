@@ -191,11 +191,9 @@ async def test_clear_compress_backup_failure_does_not_even_switch_threads_when_b
 ):
     """Dual of the review_clean skip test — the backoff-clear path needs the same fast filter.
 
-    Its caller ``_on_compress_done`` runs on every successful main-path
-    compression and may already be holding the settle lock (/renew, /settle),
-    where its own docstring promises not to block. The counter is empty almost
-    always, so paying a default-executor hop each time is exactly what the
-    lock-free pre-check exists to avoid.
+    Its caller ``_compress_backup_snapshot`` runs on every completed background
+    compression. The counter is empty almost always, so paying a default-executor
+    hop each time is exactly what the lock-free pre-check exists to avoid.
     """
     clean_state["角色"] = {"compress_backup_fail_attempts": 0, "compress_backup_fail_fp": None}
 

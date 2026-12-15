@@ -153,7 +153,7 @@ async def _stored_replies(monkeypatch, chunks, tool_names_provider=None):
 
     async def post_memory(
         endpoint, name, payload, *, timeout_s, language=None, render_language=None,
-        summary_in_background=False, boundary_id=None, recent_context=None,
+        detailed=None, summary_in_background=False, boundary_id=None, recent_context=None,
     ):
         posted.append(payload)
         return True, "", {}

@@ -34,7 +34,6 @@ import os
 import re
 import time
 from datetime import datetime, timedelta
-from functools import partial
 from typing import Annotated, Literal, NamedTuple
 from uuid import uuid4
 from fastapi import Depends, HTTPException, Query, Request
@@ -127,7 +126,8 @@ class HistoryRequest(BaseModel):
     recent_context: str | None = Field(default=None, pattern=RECENT_CONTEXT_PATTERN)
     language: str | None = None
     render_language: str | None = None
-    summary_in_background: bool = False
+    detailed: bool | None = None
+    summary_in_background: bool = True
     boundary_id: str | None = Field(default=None, max_length=128)
     # Theater archive request id; /cache accepts it only on a theater episode write.
     idempotency_key: str | None = None
@@ -1073,7 +1073,7 @@ async def _repair_summary(name: str, payload: dict) -> None:
         else:
             with language_context(payload["language"]):
                 await review._on_compress_done(
-                    name, snapshot, False, payload["detailed"], generation, deferred=True,
+                    name, snapshot, False, payload["detailed"], generation,
                 )
 
 
@@ -1638,38 +1638,25 @@ from .theater_visit_routes import (  # noqa: F401, E402
 
 
 async def _write_settlement_history(request, lanlan_name, messages, *, detailed=False):
-    if request.summary_in_background:
-        await runtime.recent_history_manager.update_history(
-            messages, lanlan_name, detailed=detailed,
-            on_compress_done=partial(review._on_compress_done, deferred=True),
-            defer_summary=True, boundary_id=request.boundary_id,
-            recent_context=request.recent_context,
-        )
-        return
-    with runtime._summary_preemption(lanlan_name) as preempted:
-        await runtime.recent_history_manager.update_history(
-            messages, lanlan_name, detailed=detailed,
-            on_compress_done=review._on_compress_done, preempted=preempted,
-            recent_context=request.recent_context,
-        )
+    await runtime.recent_history_manager.update_history(
+        messages, lanlan_name, detailed=detailed,
+        on_compress_done=review._on_compress_done,
+        defer_summary=True, boundary_id=request.boundary_id,
+        recent_context=request.recent_context,
+    )
 
 
 async def _record_settlement(
     request, lanlan_name, uid, messages, *,
     endpoint: Literal["process", "renew", "settle"], locale_admission_order: int | None,
 ):
-    cached = endpoint == "settle"
-    index_turn = bool(messages) or not cached
+    detailed = (endpoint != "process") if request.detailed is None else bool(request.detailed)
     pending_steps = []
-    identity = _locale_identity(lanlan_name) if request.summary_in_background else None
-    async with AsyncExitStack() as stack:
-        # Keep /process summary preemptible outside the lock. All three
-        # endpoints serialize the index insert and any repair registration.
-        if endpoint != "process":
-            await stack.enter_async_context(runtime._get_settle_lock(lanlan_name))
+    identity = _locale_identity(lanlan_name)
+    async with runtime._get_settle_lock(lanlan_name):
         try:
             await _write_settlement_history(
-                request, lanlan_name, [] if cached else messages, detailed=endpoint != "process",
+                request, lanlan_name, messages, detailed=detailed,
             )
         except RecentHistoryContextUnavailableError as exc:
             return _recent_context_unavailable(exc)
@@ -1690,26 +1677,22 @@ async def _record_settlement(
         except RecentSummaryPendingError as exc:
             logger.warning("[MemoryServer] %s 已保存对话，摘要登记失败: %s", lanlan_name, type(exc.__cause__).__name__)
             pending_steps.append("summary")
-            if request.summary_in_background and not request.boundary_id and identity == _locale_identity(lanlan_name):
+            if not request.boundary_id and identity == _locale_identity(lanlan_name):
                 await _queue_cache_repair(lanlan_name, _REPAIR_SUMMARY, {
-                    "uid": uid, "retry": exc.retry, "detailed": endpoint != "process",
+                    "uid": uid, "retry": exc.retry, "detailed": detailed,
                     "language": get_global_language_full(),
                 }, append=False)
-        if request.summary_in_background and request.boundary_id:
+        if request.boundary_id:
             if pending_steps:
                 _pending_hot_summaries[lanlan_name] = _PendingHotSummary(
-                    request.boundary_id, get_global_language_full(), endpoint != "process", _locale_identity(lanlan_name),
+                    request.boundary_id, get_global_language_full(), detailed, _locale_identity(lanlan_name),
                 )
             else:
                 _pending_hot_summaries.pop(lanlan_name, None)
         if messages:
-            if endpoint == "process":
-                await stack.enter_async_context(runtime._get_settle_lock(lanlan_name))
             turn_at = time.time()
             if not await _index_accepted_turn(lanlan_name, uid, messages, turn_at, strict=True):
                 pending_steps.append("time_index")
-        elif index_turn:
-            await runtime.time_manager.astore_conversation(uid, messages, lanlan_name)
 
     # Keep post-turn work outside the settle lock so /new_dialog can proceed.
     if messages:
@@ -1718,7 +1701,7 @@ async def _record_settlement(
             render_language=request.render_language, locale_admission_order=locale_admission_order,
         ):
             pending_steps.append("post_turn")
-    elif index_turn or is_supported_language_code(request.language):
+    elif is_supported_language_code(request.language):
         await post_turn._spawn_outbox_post_turn_signals(
             lanlan_name, messages, language=request.language,
             render_language=request.render_language,
@@ -1731,139 +1714,78 @@ async def _record_settlement(
 
     # Phase C: the gates keep an existing review alive while new turns arrive.
     await review.maybe_spawn_review(lanlan_name)
-    return {"status": "settled" if cached else "processed"}
+    return {"status": "settled" if endpoint == "settle" else "processed"}
+
+
+async def _handle_settlement(
+    request: HistoryRequest,
+    lanlan_name: str,
+    *,
+    endpoint: Literal["process", "renew", "settle"],
+):
+    lanlan_name = validate_lanlan_name(lanlan_name)
+    locale_admission_order = (
+        locale_state.allocate_character_prompt_locale_order(lanlan_name)
+        if is_supported_language_code(request.language)
+        else None
+    )
+    memory_language = await _resolve_foreground_memory_language(
+        lanlan_name,
+        request.language,
+        render_language=request.render_language,
+    )
+    with language_context(memory_language):
+        gates._touch_activity()
+        # P2 vector warmup: first settlement is a cheap "frontend ready" signal
+        # after greeting; notify_first_process is a sync flag set with no latency.
+        if runtime.embedding_warmup_worker is not None:
+            runtime.embedding_warmup_worker.notify_first_process()
+        try:
+            uid = str(uuid4())
+            input_history = convert_to_messages(json.loads(request.input_history))
+            if _has_human_messages(input_history):
+                await gates._aclear_review_clean(lanlan_name)
+            logger.info(
+                f"[MemoryServer] {endpoint}: 收到 {lanlan_name} 的结算请求，消息数: {len(input_history)}"
+            )
+            return await _record_settlement(
+                request,
+                lanlan_name,
+                uid,
+                input_history,
+                endpoint=endpoint,
+                locale_admission_order=locale_admission_order,
+            )
+        except RecentLockDirectoryError as exc:
+            return _recent_lock_unavailable(exc)
+        except Exception as e:
+            logger.error(f"[MemoryServer] {endpoint} 失败: {e}", exc_info=True)
+            return {"status": "error", "message": str(e)}
 
 
 @app.post("/process/{lanlan_name}")
 async def process_conversation(request: HistoryRequest, lanlan_name: str):
-    lanlan_name = validate_lanlan_name(lanlan_name)
-    locale_admission_order = (
-        locale_state.allocate_character_prompt_locale_order(lanlan_name)
-        if is_supported_language_code(request.language)
-        else None
-    )
-    memory_language = await _resolve_foreground_memory_language(
-        lanlan_name,
-        request.language,
-        render_language=request.render_language,
-    )
-    with language_context(memory_language):
-        gates._touch_activity()
-        # P2 vector warmup: first /process is the cheapest "frontend ready"
-        # signal we have — by the time the user sends a real conversation
-        # turn, greeting and prominent drain are over. notify_first_process
-        # is a setflag, not async, so it doesn't add latency to /process.
-        if runtime.embedding_warmup_worker is not None:
-            runtime.embedding_warmup_worker.notify_first_process()
-        try:
-            # Check character exists in config; if absent, log and continue (new characters allowed).
-            try:
-                character_data = await runtime._config_manager.aload_characters()
-                catgirl_names = list(character_data.get('猫娘', {}).keys())
-                if lanlan_name not in catgirl_names:
-                    logger.info(f"[MemoryServer] 角色 '{lanlan_name}' 不在配置中，但继续处理（可能是新创建的角色）")
-            except Exception as e:
-                logger.warning(f"检查角色配置失败: {e}，继续处理")
-
-            uid = str(uuid4())
-            input_history = convert_to_messages(json.loads(request.input_history))
-            if _has_human_messages(input_history):
-                await gates._aclear_review_clean(lanlan_name)
-            logger.info(f"[MemoryServer] 收到 {lanlan_name} 的对话历史处理请求，消息数: {len(input_history)}")
-            # A starting session waits for this request during its memory flush.
-            # Only the time-index step takes the settle lock here.
-            return await _record_settlement(
-                request, lanlan_name, uid, input_history, endpoint="process",
-                locale_admission_order=locale_admission_order,
-            )
-        except RecentLockDirectoryError as exc:
-            return _recent_lock_unavailable(exc)
-        except Exception as e:
-            logger.error(f"处理对话历史失败: {e}")
-            return {"status": "error", "message": str(e)}
+    """Backward-compatible settlement alias defaulting ``detailed`` to False."""
+    return await _handle_settlement(request, lanlan_name, endpoint="process")
 
 
 @app.post("/renew/{lanlan_name}")
 async def process_conversation_for_renew(request: HistoryRequest, lanlan_name: str):
-    lanlan_name = validate_lanlan_name(lanlan_name)
-    locale_admission_order = (
-        locale_state.allocate_character_prompt_locale_order(lanlan_name)
-        if is_supported_language_code(request.language)
-        else None
-    )
-    memory_language = await _resolve_foreground_memory_language(
-        lanlan_name,
-        request.language,
-        render_language=request.render_language,
-    )
-    with language_context(memory_language):
-        gates._touch_activity()
-        # Same warmup hint as /process: /renew is also a "user actively
-        # using the app" signal, so it counts as the unblock event.
-        if runtime.embedding_warmup_worker is not None:
-            runtime.embedding_warmup_worker.notify_first_process()
-        try:
-            # Check character exists in config; if absent, log and continue (new characters allowed).
-            try:
-                character_data = await runtime._config_manager.aload_characters()
-                catgirl_names = list(character_data.get('猫娘', {}).keys())
-                if lanlan_name not in catgirl_names:
-                    logger.info(f"[MemoryServer] renew: 角色 '{lanlan_name}' 不在配置中，但继续处理（可能是新创建的角色）")
-            except Exception as e:
-                logger.warning(f"检查角色配置失败: {e}，继续处理")
-
-            uid = str(uuid4())
-            input_history = convert_to_messages(json.loads(request.input_history))
-            if _has_human_messages(input_history):
-                await gates._aclear_review_clean(lanlan_name)
-            logger.info(f"[MemoryServer] renew: 收到 {lanlan_name} 的对话历史处理请求，消息数: {len(input_history)}")
-            return await _record_settlement(
-                request, lanlan_name, uid, input_history, endpoint="renew",
-                locale_admission_order=locale_admission_order,
-            )
-        except RecentLockDirectoryError as exc:
-            return _recent_lock_unavailable(exc)
-        except Exception as e:
-            return {"status": "error", "message": str(e)}
+    """Backward-compatible settlement alias defaulting ``detailed`` to True."""
+    return await _handle_settlement(request, lanlan_name, endpoint="renew")
 
 
 @app.post("/settle/{lanlan_name}")
 async def settle_conversation(request: HistoryRequest, lanlan_name: str):
-    """Settle a conversation whose messages are already in recent history.
+    """Unified settlement endpoint for recent history, time index, and background summary.
 
-    An empty request triggers summary work without repeating the time index
-    and post-turn signals already recorded by /cache. An explicit language
-    still gets its own locale update.
+    An empty ``input_history`` settles turns already persisted by ``/cache`` without
+    repeating time-index inserts or post-turn signals (an explicit ``language`` still
+    persists its locale update). A non-empty ``input_history`` appends to ``recent.json``,
+    indexes ``time_indexed.db``, and registers post-turn signals. Summary compression is
+    always deferred to the background worker; ``detailed`` defaults to True when omitted.
     """
-    lanlan_name = validate_lanlan_name(lanlan_name)
-    locale_admission_order = (
-        locale_state.allocate_character_prompt_locale_order(lanlan_name)
-        if is_supported_language_code(request.language)
-        else None
-    )
-    memory_language = await _resolve_foreground_memory_language(
-        lanlan_name,
-        request.language,
-        render_language=request.render_language,
-    )
-    with language_context(memory_language):
-        gates._touch_activity()
-        try:
-            uid = str(uuid4())
-            input_history = convert_to_messages(json.loads(request.input_history))
-            if _has_human_messages(input_history):
-                await gates._aclear_review_clean(lanlan_name)
-            logger.info(f"[MemoryServer] settle: 收到 {lanlan_name} 的结算请求，消息数: {len(input_history)}")
-
-            return await _record_settlement(
-                request, lanlan_name, uid, input_history, endpoint="settle",
-                locale_admission_order=locale_admission_order,
-            )
-        except RecentLockDirectoryError as exc:
-            return _recent_lock_unavailable(exc)
-        except Exception as e:
-            logger.error(f"[MemoryServer] settle 失败: {e}", exc_info=True)
-            return {"status": "error", "message": str(e)}
+    return await _handle_settlement(request, lanlan_name, endpoint="settle")
 
 
 def _recent_history_until(history, boundary_id: str, lanlan_name: str):
@@ -2619,24 +2541,6 @@ async def set_prompt_locale_preference(
     }
 
 
-# How long POST /preempt_summary keeps preempting summaries that start after it; the
-# cold-start /new_dialog that follows closes the window sooner.
-PREEMPT_SUMMARY_WINDOW_S = 10.0
-
-
-@app.post("/preempt_summary/{lanlan_name}", dependencies=[Depends(_refuse_browsers)])
-async def preempt_summary(lanlan_name: str):
-    """Abandon ``lanlan_name``'s summary LLM calls to background compression (#3601).
-
-    The main server calls this before a cold start: it then waits for its own queued memory
-    writes, which may be stuck behind a summary, and only then sends
-    ``/new_dialog?preempt_summary=true``.
-    """
-    lanlan_name = validate_lanlan_name(lanlan_name)
-    runtime._open_summary_preemption_window(lanlan_name, PREEMPT_SUMMARY_WINDOW_S)
-    return {"status": "ok"}
-
-
 class _DialogLocaleAdmission(NamedTuple):
     identity: tuple[object | None, int | None]
     order: int
@@ -2695,7 +2599,7 @@ async def _resume_pending_hot_summary(name: str, pending: _PendingHotSummary) ->
                 await runtime.recent_history_manager.update_history(
                     [], name, detailed=pending.detailed, defer_summary=True,
                     resume_boundary_id=boundary_id,
-                    on_compress_done=partial(review._on_compress_done, deferred=True),
+                    on_compress_done=review._on_compress_done,
                 )
         except (RecentSummaryBoundaryLostError, RecentFileDeletedError):
             return retire_boundary()
@@ -2721,19 +2625,21 @@ async def new_dialog(
     lanlan_name: str,
     language: str | None = None,
     render_language: str | None = None,
-    preempt_summary: bool = False,
     include_user_profile: bool = True,
     wait_summary: bool = False,
     until: Annotated[str | None, Query(max_length=128)] = None,
 ):
-    """``preempt_summary``: the caller is starting a conversation and waits for this response
-    (#3601), so a summary LLM call holding the settle lock is abandoned to background
-    compression instead of being waited for. Hot-swap preparation leaves it off: the old
-    session is still serving, and the new one should start from the finished summary.
+    """Assemble initial session context for a character.
+
+    ``wait_summary``: hot-swap preparation passes True (with ``until``) so the new
+    session waits for the background summary worker to finish within the reader
+    timeout. Cold-start callers leave it False and read recent history straight
+    from disk without waiting on background summaries.
 
     ``include_user_profile``: defaults to True for ordinary dialogue starts; proactive
     chat passes False so Phase 2 can fetch and revalidate both the shared dialog slice
-    and rhythm slice right before dispatch without stale traits baked into ``inner_thoughts``."""
+    and rhythm slice right before dispatch without stale traits baked into ``inner_thoughts``.
+    """
     started = asyncio.get_running_loop().time()
     has_explicit_language = is_supported_language_code(language)
     request_language = language if has_explicit_language else render_language
@@ -2741,43 +2647,35 @@ async def new_dialog(
     if until is not None:
         read_options["until"] = until
     with language_context(_activate_request_language(request_language)):
-        if not preempt_summary:
-            if wait_summary:
-                lanlan_name = validate_lanlan_name(lanlan_name)
-                if has_explicit_language:
-                    # A later cold start can persist its preference while we wait.
-                    read_options["locale_admission"] = _capture_dialog_locale_admission(lanlan_name)
-                # Lock acquisition, recovery and the shared worker all draw
-                # from the same request budget. Join only after releasing the lock.
-                budget = asyncio.timeout_at(started + review._SUMMARY_READER_TIMEOUT_S)
-                read_options["settle_deadline"] = budget.when()
-                try:
-                    async with budget:
-                        if until:
-                            outcome = await _resume_hot_summary(lanlan_name, until)
-                            if outcome == "lost":
-                                return _summary_boundary_lost(until)
-                            if outcome == "pending":
-                                return _summary_pending()
-                        if await review.wait_for_background_summary(lanlan_name) == "pending":
+        if wait_summary:
+            lanlan_name = validate_lanlan_name(lanlan_name)
+            if has_explicit_language:
+                # A later cold start can persist its preference while we wait.
+                read_options["locale_admission"] = _capture_dialog_locale_admission(lanlan_name)
+            # Lock acquisition, recovery and the shared worker all draw
+            # from the same request budget. Join only after releasing the lock.
+            budget = asyncio.timeout_at(started + review._SUMMARY_READER_TIMEOUT_S)
+            read_options["settle_deadline"] = budget.when()
+            try:
+                async with budget:
+                    if until:
+                        outcome = await _resume_hot_summary(lanlan_name, until)
+                        if outcome == "lost":
+                            return _summary_boundary_lost(until)
+                        if outcome == "pending":
                             return _summary_pending()
-                except TimeoutError:
-                    if not budget.expired():
-                        raise
-                    return _summary_pending()
-            return await _new_dialog(
-                lanlan_name,
-                language,
-                render_language,
-                **read_options,
-            )
-        with runtime._preempting_summaries(validate_lanlan_name(lanlan_name)):
-            return await _new_dialog(
-                lanlan_name,
-                language,
-                render_language,
-                **read_options,
-            )
+                    if await review.wait_for_background_summary(lanlan_name) == "pending":
+                        return _summary_pending()
+            except TimeoutError:
+                if not budget.expired():
+                    raise
+                return _summary_pending()
+        return await _new_dialog(
+            lanlan_name,
+            language,
+            render_language,
+            **read_options,
+        )
 
 
 async def _run_locale_write(name: str, write, *args, order: int):
@@ -3135,9 +3033,10 @@ async def _new_dialog(
     # no cacheable opportunities and pollute per_char distribution.
     _new_dialog_qps_counter[lanlan_name] = _new_dialog_qps_counter.get(lanlan_name, 0) + 1
 
-    # Retain settle_lock: wait for /renew /settle first summary, ensuring consistent reads.
+    # Retain settle_lock: serialize against in-flight settlement writes/indices
+    # and background memo merges, ensuring consistent reads.
     # Review does not hold this lock; persistence atomically replaces whole references plus fingerprint patch,
-    # without racing these reads. Phase C makes review a background task concurrent with /process;
+    # without racing these reads. Phase C makes review a background task concurrent with settlement;
     # /new_dialog no longer cancels running reviews (old cancellation was Phase A
     # residue, making reviews almost never finish in active sessions).
     async with AsyncExitStack() as stack:
