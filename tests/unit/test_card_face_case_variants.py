@@ -86,6 +86,10 @@ def test_full_case_folding_is_not_treated_as_the_same_name():
     assert match_card_asset_files(["ﬁle.png"], ["FILE"], ".png") == {}
     # Simple per-character case differences are still matched.
     assert match_card_asset_files(["ÄRGER.png"], ["Ärger"], ".png") == {"Ärger": "ÄRGER.png"}
+    # Distinct capitals that only share a lowercase form stay apart.
+    assert match_card_asset_files(["ẞ.png"], ["ß"], ".png") == {}
+    assert match_card_asset_files(["ϴ.png"], ["θ"], ".png") == {}
+    assert match_card_asset_files(["ϴ.png"], ["Θ"], ".png") == {}
     # Final sigma has no case of its own; NTFS / APFS treat it as "σ" / "Σ".
     assert match_card_asset_files(["ΟΔΥΣΣΕΥΣ.png"], ["Οδυσσευς"], ".png") == {
         "Οδυσσευς": "ΟΔΥΣΣΕΥΣ.png"

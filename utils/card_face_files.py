@@ -54,13 +54,11 @@ def is_card_rename_leftover(file_name: str) -> bool:
 
 
 def _simple_case_key(char: str) -> str:
-    # Per-character simple case mapping: multi-character mappings (``ß`` ->
-    # ``SS``, ``İ`` -> ``i̇``) are not applied, and final sigma folds with ``σ``.
+    # Per-character simple uppercase, like the NTFS upcase table: multi-character
+    # mappings (``ß`` -> ``SS``) are not applied, final sigma folds with ``σ``,
+    # and no lowercase round-trip merges distinct capitals (``ẞ`` vs ``ß``).
     upper = char.upper()
-    if len(upper) != 1:
-        upper = char
-    lower = upper.lower()
-    return lower if len(lower) == 1 else upper
+    return upper if len(upper) == 1 else char
 
 
 def card_asset_key(file_name: str) -> str:
