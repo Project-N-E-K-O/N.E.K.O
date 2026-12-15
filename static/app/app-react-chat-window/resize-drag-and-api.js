@@ -82,6 +82,10 @@
             touch: opts.touch === true,
             startScreenX: sameWindowView ? opts.screenX : null,
             startScreenY: sameWindowView ? opts.screenY : null,
+            // 同窗：按下时抓在视图里的哪一点（页面坐标）。交给桌面端时一起给过去，桌面端按
+            // 「光标减抓点」放视图，交接时视图卡在屏边的那段差值不会一直带着。
+            grabClientX: clientX,
+            grabClientY: clientY,
             pointerOffsetX: clientX - rect.left,
             pointerOffsetY: clientY - rect.top,
             startClientX: clientX,
@@ -103,13 +107,13 @@
         dispatchMinimizedYarnDragPhase('start', I.dragState, shell);
     }
 
-    // 光标是不是已经离开视图所在那块屏（宿主窗盖住的范围）。视图里事件的 screenX 按宿主窗原点算、
-    // 不含视图偏移，所以用视图的屏幕原点加页面坐标。
+    // 光标是不是已经离开视图所在那块屏的工作区（本页挪视图时桌面端就夹在这里面，出了它视图跟不上）。
+    // 不看宿主窗的范围：游戏模式下宿主窗是跟着视图走的小窗，只有视图那么大。
+    // 视图里事件的 screenX 按宿主窗原点算、不含视图偏移，所以用视图的屏幕原点加页面坐标。
     function isPointerOffSameWindowHost(api, clientX, clientY) {
         if (!Number.isFinite(clientX) || !Number.isFinite(clientY)) return false;
         var view = typeof api.getBounds === 'function' ? api.getBounds() : null;
-        var area = (typeof api.getHostBounds === 'function' && api.getHostBounds())
-            || (typeof api.getWorkArea === 'function' && api.getWorkArea());
+        var area = typeof api.getWorkArea === 'function' ? api.getWorkArea() : null;
         if (!view || !area) return false;
         var x = view.x + clientX;
         var y = view.y + clientY;
@@ -146,7 +150,13 @@
             // 发现松手。旧桌面端没有这个接口时一直由本页挪（拖不过屏）。
             if (api && typeof api.beginHostDrag === 'function'
                 && isPointerOffSameWindowHost(api, clientX, clientY)
-                && api.beginHostDrag({ clientX: clientX, clientY: clientY, touch: I.dragState.touch })) {
+                && api.beginHostDrag({
+                    clientX: clientX,
+                    clientY: clientY,
+                    touch: I.dragState.touch,
+                    grabClientX: I.dragState.grabClientX,
+                    grabClientY: I.dragState.grabClientY
+                })) {
                 I.dragState.hostDrag = true;
                 dispatchMinimizedYarnDragPhase('move', I.dragState, I.getShell());
                 return;
@@ -180,6 +190,20 @@
         var clamped = I.clampPosition(left, top);
         I.applyPosition(clamped.left, clamped.top);
         dispatchMinimizedYarnDragPhase('move', I.dragState, I.getShell());
+    }
+
+    // 同窗：桌面端读到主键松开时收尾。只有桌面端带回了松手时光标在本页的位置，才按一次 mouseup
+    // 收尾（光标在球上就照常重开悬停气泡）；没带就只收拖动，不拿球心去冒充松手点，免得光标不在球上
+    // 也把悬停气泡强开、之后收不到 pointerleave 关不掉。
+    function finishSameWindowHostDragRelease(detail) {
+        if (!I.dragState || !I.dragState.hostDrag) return;
+        var clientX = detail ? Number(detail.clientX) : NaN;
+        var clientY = detail ? Number(detail.clientY) : NaN;
+        if (Number.isFinite(clientX) && Number.isFinite(clientY)) {
+            I.stopDrag({ type: 'mouseup', button: 0, clientX: clientX, clientY: clientY });
+            return;
+        }
+        I.stopDrag({});
     }
 
     I.stopDrag = function stopDrag(options) {
@@ -317,10 +341,12 @@
                 width: Number(detail.bounds.width) || view.width,
                 height: Number(detail.bounds.height) || view.height
             };
+            if (Number.isFinite(I.dragState.grabClientX)) I.dragState.grabClientX += dx;
+            if (Number.isFinite(I.dragState.grabClientY)) I.dragState.grabClientY += dy;
         });
 
         // 同窗：桌面端挪视图途中，换到别的屏以后本页可能收不到 mousemove；视图每挪一次桌面端都会
-        // 同步几何，这里照样甩线头。松手由桌面端读主键发现，通知过来按一次 mouseup 收尾。
+        // 同步几何，这里照样甩线头。松手由桌面端读主键发现，通知过来收尾（见 finishSameWindowHostDragRelease）。
         window.addEventListener('neko:same-window-chat-geometry', function () {
             if (!I.dragState || !I.dragState.hostDrag) return;
             // 教程接管：和 updateDrag 一样当场中断（换屏后本页可能收不到 mousemove，不能只靠那边）。
@@ -330,16 +356,8 @@
             }
             dispatchMinimizedYarnDragPhase('move', I.dragState, I.getShell());
         });
-        window.addEventListener('neko:same-window-chat-host-drag-release', function () {
-            if (!I.dragState || !I.dragState.hostDrag) return;
-            var shell = I.getShell();
-            var rect = shell ? shell.getBoundingClientRect() : null;
-            I.stopDrag({
-                type: 'mouseup',
-                button: 0,
-                clientX: rect ? rect.left + rect.width / 2 : 0,
-                clientY: rect ? rect.top + rect.height / 2 : 0
-            });
+        window.addEventListener('neko:same-window-chat-host-drag-release', function (event) {
+            finishSameWindowHostDragRelease(event && event.detail);
         });
 
         document.addEventListener('touchmove', function (event) {
