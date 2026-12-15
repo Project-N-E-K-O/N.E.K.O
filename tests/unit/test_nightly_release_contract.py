@@ -206,6 +206,15 @@ if args[:3] == ["api", "-X", "PATCH"]:
     if "retag" in fail and patch.get("tag_name") == "nightly":
         save(1)
     if (
+        "retag_fail_then_403_on_3rd" in fail
+        and patch.get("tag_name") == "nightly"
+    ):
+        retag_attempts = sum("-f tag_name=nightly" in c for c in state["log"])
+        if retag_attempts <= 2:
+            save(1)
+        if retag_attempts == 3 and patch.get("target_commitish") != default_branch:
+            deny_403()
+    if (
         "retag_403_sha" in fail
         and patch.get("tag_name") == "nightly"
         and patch.get("target_commitish") != default_branch
@@ -514,6 +523,22 @@ def test_step4_retag_403_falls_back_to_default_branch_on_retry(tmp_path: Path) -
         {"id": 101, "tag_name": "nightly", "draft": False, "target_commitish": "main"}
     ]
     assert sum("-f tag_name=nightly" in call for call in state["log"]) == 2
+
+
+def test_step4_retag_403_on_final_attempt_still_retries_default_branch(tmp_path: Path) -> None:
+    code, state = _publish(
+        tmp_path,
+        [OLD_NIGHTLY],
+        fail="retag_fail_then_403_on_3rd",
+    )
+
+    assert code == 0
+    assert state["releases"] == [
+        {"id": 101, "tag_name": "nightly", "draft": False, "target_commitish": "main"}
+    ]
+    retag_calls = [call for call in state["log"] if "-f tag_name=nightly" in call]
+    assert len(retag_calls) == 4
+    assert "-f target_commitish=main" in retag_calls[-1]
 
 
 def test_windows_only_initial_create_falls_back_to_default_branch(tmp_path: Path) -> None:

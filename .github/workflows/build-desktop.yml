@@ -1780,25 +1780,41 @@ jobs:
           gh api -X DELETE "repos/${GITHUB_REPOSITORY}/git/refs/tags/nightly" >/dev/null 2>&1 || true
 
           # 第 4 步：改 tag。第 2 步已证明能在这个提交上建 tag，这里失败只可能是临时故障或
-          # 期间刚合入了改 workflow 的 PR（遇到 403 时同步切换默认分支再重试）
-          for attempt in 1 2 3; do
+          # 期间刚合入了改 workflow 的 PR（遇到 403 时同步切换默认分支再重试；若第 3 次才
+          # 遇到 403，切换后立即补发一次默认分支请求，不让最后一次切换空转结束）
+          move_to_nightly_tag() {  # $1: target_commitish
+            local target="$1"
             : > "$err_file"
             if gh api -X PATCH "repos/${GITHUB_REPOSITORY}/releases/${staging_id}" \
               -f tag_name=nightly \
-              -f target_commitish="$RELEASE_TARGET" >/dev/null 2>"$err_file"; then
+              -f target_commitish="$target" >/dev/null 2>"$err_file"; then
               [[ -s "$err_file" ]] && cat "$err_file" >&2
-              echo "Published nightly release ${staging_id}"
-              gh api -X DELETE "repos/${GITHUB_REPOSITORY}/git/refs/tags/${STAGING_TAG}" >/dev/null 2>&1 \
-                || echo "::warning::Could not delete tag ${STAGING_TAG}"
-              # 之前运行第 4 步失败留下的公开 staging release，现在有新 nightly 了才清。
-              # 显式排除本次 id：刚改完 tag，列表接口可能还按旧 tag 把它列进来
-              delete_releases "(.draft | not) and .id != ${staging_id}"
-              exit 0
+              return 0
             fi
             [[ -s "$err_file" ]] && cat "$err_file" >&2
+            return 1
+          }
+          finish_nightly_publish() {
+            echo "Published nightly release ${staging_id}"
+            gh api -X DELETE "repos/${GITHUB_REPOSITORY}/git/refs/tags/${STAGING_TAG}" >/dev/null 2>&1 \
+              || echo "::warning::Could not delete tag ${STAGING_TAG}"
+            # 之前运行第 4 步失败留下的公开 staging release，现在有新 nightly 了才清。
+            # 显式排除本次 id：刚改完 tag，列表接口可能还按旧 tag 把它列进来
+            delete_releases "(.draft | not) and .id != ${staging_id}"
+          }
+
+          for attempt in 1 2 3; do
+            if move_to_nightly_tag "$RELEASE_TARGET"; then
+              finish_nightly_publish
+              exit 0
+            fi
             if [[ "$RELEASE_TARGET" != "$DEFAULT_BRANCH" ]] && is_workflow_target_403 "$err_file"; then
               echo "::warning::Moving the release to the nightly tag against ${RELEASE_TARGET} failed with 403 (attempt ${attempt}/3); switching target to ${DEFAULT_BRANCH}"
               RELEASE_TARGET="$DEFAULT_BRANCH"
+              if (( attempt == 3 )) && move_to_nightly_tag "$RELEASE_TARGET"; then
+                finish_nightly_publish
+                exit 0
+              fi
             else
               echo "::warning::Moving the release to the nightly tag failed (attempt ${attempt}/3)"
               sleep $((attempt * 15))
