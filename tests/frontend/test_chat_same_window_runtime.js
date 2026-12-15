@@ -72,7 +72,11 @@ function createGameContext(host, sameWindow = true) {
   vm.runInNewContext(HELPER + slice(CHAT, '        var _gameCollapsedSameWindowChat = false;', '        var _drawingGuessChatHiddenSnap = null;'), context);
   return {
     context,
-    open() { context._gameWindowActive = true; context._gameMinimizeForGame(); },
+    open(round = 'A') {
+      context._gameWindowActive = true;
+      context._gameRoundKey = round;
+      context._gameMinimizeForGame();
+    },
     close() { context._gameWindowActive = false; context._gameRestoreAfterGame(); },
   };
 }
@@ -117,6 +121,25 @@ function testGameCollapsesAndReopensTheChatItself() {
   busy.mode = 'minimized';
   fourth.close();
   assert.deepEqual(busy.calls, ['minimized'], 'it refused to collapse; a later collapse is the user\'s own');
+
+  // 断线期间 A 结束、B 开始：只收得到 B 的「开着」，没有 A 的关闭。
+  const swapped = createHost();
+  const switched = createGameContext(swapped);
+  switched.open('A');
+  swapped.changeMode('compact');
+  switched.open('A');
+  assert.equal(swapped.mode, 'compact');
+  switched.open('B');
+  assert.equal(swapped.mode, 'minimized', 'a new round folds the chat once');
+  swapped.changeMode('compact');
+  switched.open('B');
+  assert.equal(swapped.mode, 'compact');
+  // 局号读不到时，每次「开着」都算同一局。
+  switched.close();
+  switched.open('');
+  swapped.changeMode('compact');
+  switched.open('');
+  assert.equal(swapped.mode, 'compact');
 
   // 条还在展开就打开了游戏：收起的请求先排着，放完动画才收，关游戏时照样放开。
   const unfolding = createHost({ animating: true });
@@ -282,7 +305,28 @@ function testTightenedViewDoesNotMoveTheBubble() {
   assert.deepEqual(web.calls, ['place']);
 }
 
+function testRoundComesFromTheGameNotice() {
+  for (const [detail, round] of [
+    [{ action: 'opened', routeInstanceId: 'route-1', sessionId: 's' }, 'route-1'],
+    [{ action: 'opened', sessionId: 's' }, 's'],
+    [{ action: 'opened' }, ''],
+  ]) {
+    let onState;
+    const seen = [];
+    const context = {
+      window: { addEventListener: (_type, fn) => { onState = fn; } },
+      String,
+      _isDrawingGuessGame: () => false,
+      _gameMinimizeForGame: () => seen.push(context._gameRoundKey),
+    };
+    vm.runInNewContext(slice(CHAT, "        window.addEventListener('neko-game-window-state-change'", '        // Bootstrap reconciliation'), context);
+    onState({ detail });
+    assert.deepEqual(seen, [round]);
+  }
+}
+
 testGameCollapsesAndReopensTheChatItself();
+testRoundComesFromTheGameNotice();
 testHostedViewIsNotResizedOrSnappedByThePage();
 testDrawingGuessDoesNotWriteOldBoundsBack();
 testLateViewportDoesNotPushTheBall();

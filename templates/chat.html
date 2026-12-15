@@ -1286,8 +1286,10 @@
         // 同窗：让聊天面自己收成球、自己放开。用户本来就收着的不动；开着游戏时用户自己点开了，
         // 以后收不收都由用户，关游戏时不用再放。
         var _gameCollapsedSameWindowChat = false;
-        // 这一轮游戏收过了。断线重连会把「游戏开着」再报一遍，不能因此把用户点开的聊天又收起来。
-        var _gameHandledSameWindowChat = false;
+        // 正开着的是哪一局，以及哪一局已经收过（null = 没收过）。断线重连会把「游戏开着」再报一遍，
+        // 同一局不能因此把用户点开的聊天又收起来；断线期间换了一局的话收不到上一局的关闭，按局号认出来。
+        var _gameRoundKey = '';
+        var _gameHandledRoundKey = null;
 
         window.addEventListener('react-chat-window:chat-surface-mode-change', function(ev) {
             if (ev && ev.detail && ev.detail.mode !== 'minimized') _gameCollapsedSameWindowChat = false;
@@ -1295,8 +1297,8 @@
 
         function _minimizeSameWindowChatForGame() {
             var host = window.reactChatWindowHost;
-            if (!host || _gameHandledSameWindowChat) return;
-            _gameHandledSameWindowChat = true;
+            if (!host || _gameHandledRoundKey === _gameRoundKey) return;
+            _gameHandledRoundKey = _gameRoundKey;
             if (_isSameWindowChatCollapsing(host)) return;
             host.setChatSurfaceMode('minimized');
             // 正在放语音消息时它不收，那就不算我们收的。
@@ -1309,7 +1311,7 @@
         }
 
         function _restoreSameWindowChatAfterGame() {
-            _gameHandledSameWindowChat = false;
+            _gameHandledRoundKey = null;
             if (!_gameCollapsedSameWindowChat) return;
             _gameCollapsedSameWindowChat = false;
             var host = window.reactChatWindowHost;
@@ -1539,6 +1541,7 @@
             var detail = ev && ev.detail ? ev.detail : {};
             if (detail.action === 'opened') {
                 _gameWindowActive = true;
+                _gameRoundKey = String(detail.routeInstanceId || detail.sessionId || '');
                 if (_isDrawingGuessGame(detail)) {
                     _hideChatForDrawingGuess();
                 } else {
