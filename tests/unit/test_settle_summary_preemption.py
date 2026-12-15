@@ -2262,3 +2262,179 @@ async def test_idle_maint_equal_prefix_does_not_override_foreground_options_or_a
         if backup is not None and not backup.done():
             backup.cancel()
             await asyncio.gather(backup, return_exceptions=True)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "fence_attr",
+    ["_publication_held_derived_task_names", "_retired_derived_task_names"],
+    ids=["publication_hold", "retired"],
+)
+async def test_idle_maint_compress_recent_history_skips_when_fenced_waiting_on_settle_lock(
+    tmp_path, runtime, monkeypatch, fence_attr,
+):
+    """_compress_recent_history re-checks the in-memory periodic write fence after
+    acquiring settle_lock and skips update_history when fenced while queued."""
+    from app.memory_server import evidence_loops, locale_state, review
+
+    name = "Neko"
+    update_history = AsyncMock()
+    monkeypatch.setattr(runtime, "recent_history_manager", SimpleNamespace(update_history=update_history))
+    monkeypatch.setattr(review, "_retired_derived_task_names", set())
+    monkeypatch.setattr(review, "_publication_held_derived_task_names", set())
+
+    locale_path = tmp_path / "prompt_locale.json"
+    monkeypatch.setattr(locale_state, "_locale_path", lambda _name: str(locale_path))
+    monkeypatch.setattr(locale_state, "_locale_cache", {})
+    locale_state.record_character_prompt_locale(name, "zh-CN")
+    locale_state._locale_cache.clear()
+
+    real_lock = runtime._get_settle_lock(name)
+    waiting_on_lock = asyncio.Event()
+
+    class _ObservableLock:
+        async def __aenter__(self):
+            waiting_on_lock.set()
+            await real_lock.acquire()
+            return self
+
+        async def __aexit__(self, exc_type, exc, tb):
+            real_lock.release()
+            return False
+
+    monkeypatch.setattr(runtime, "_get_settle_lock", lambda _name: _ObservableLock())
+
+    await real_lock.acquire()
+    lock_released = False
+    task = None
+    try:
+        task = asyncio.create_task(evidence_loops._compress_recent_history(name))
+        await asyncio.wait_for(waiting_on_lock.wait(), 2)
+        await asyncio.sleep(0)
+        assert not task.done()
+
+        # Lifecycle release sets the fence while holding settle_lock, then unlocks.
+        getattr(review, fence_attr).add(name)
+        assert not review.is_character_periodic_write_admitted(name)
+
+        real_lock.release()
+        lock_released = True
+
+        submitted = await asyncio.wait_for(task, 2)
+        assert submitted is False
+        update_history.assert_not_awaited()
+        assert not real_lock.locked()
+
+        # Once unfenced, the same call acquires the lock, invokes update_history, and returns True.
+        getattr(review, fence_attr).discard(name)
+        assert review.is_character_periodic_write_admitted(name)
+        submitted_after = await asyncio.wait_for(evidence_loops._compress_recent_history(name), 2)
+        assert submitted_after is True
+        update_history.assert_awaited_once()
+        assert not real_lock.locked()
+    finally:
+        if not lock_released and real_lock.locked():
+            real_lock.release()
+        if task is not None and not task.done():
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", ["fenced_returns_false", "mock_returns_none"])
+async def test_idle_maint_loop_compress_submit_log_respects_fence_result(
+    tmp_path, runtime, monkeypatch, mode,
+):
+    """_periodic_idle_maintenance_loop suppresses the submit log and skips remaining
+    tasks for a fenced character without starving later characters, while preserving
+    log behavior when a mocked helper returns None."""
+    from app.memory_server import (
+        evidence_loops,
+        gates,
+        legacy_dedup,
+        legacy_ingame_cleanup,
+        locale_state,
+        review,
+    )
+
+    name = "Neko"
+    other = "Mimi"
+    update_history = AsyncMock()
+    spawn_review = AsyncMock()
+    review_pinned = AsyncMock(return_value={})
+    info_logs: list[str] = []
+
+    monkeypatch.setattr(review, "_retired_derived_task_names", set())
+    monkeypatch.setattr(review, "_publication_held_derived_task_names", set())
+    monkeypatch.setattr(gates, "_is_idle", lambda: True)
+    monkeypatch.setattr(gates, "_ais_powerful_memory_enabled", AsyncMock(return_value=False))
+    roster = {name: {}, other: {}} if mode == "fenced_returns_false" else {name: {}}
+    monkeypatch.setattr(
+        runtime,
+        "_config_manager",
+        SimpleNamespace(aload_characters=AsyncMock(return_value={"猫娘": roster})),
+    )
+    monkeypatch.setattr(runtime, "fact_dedup_resolver", None)
+    monkeypatch.setattr(
+        runtime,
+        "persona_manager",
+        SimpleNamespace(aprune_settled_clarifications=AsyncMock()),
+    )
+    monkeypatch.setattr(legacy_ingame_cleanup, "run", AsyncMock())
+    monkeypatch.setattr(legacy_dedup, "run", AsyncMock())
+    monkeypatch.setattr(evidence_loops, "_spawn_review_with_character_language", spawn_review)
+    monkeypatch.setattr(evidence_loops, "_review_pinned_facts", review_pinned)
+    monkeypatch.setattr(
+        evidence_loops.logger,
+        "info",
+        lambda msg, *args, **kwargs: info_logs.append(str(msg) % args if args else str(msg)),
+    )
+
+    locale_path = tmp_path / "prompt_locale.json"
+    monkeypatch.setattr(locale_state, "_locale_path", lambda _name: str(locale_path))
+    monkeypatch.setattr(locale_state, "_locale_cache", {})
+    locale_state.record_character_prompt_locale(name, "zh-CN")
+    locale_state._locale_cache.clear()
+
+    async def fake_aget_recent_history(character):
+        if character != name:
+            return []
+        if mode == "fenced_returns_false":
+            # Fence arrives after the outer ais_character_periodic_write_admitted check.
+            review._publication_held_derived_task_names.add(name)
+        return [HumanMessage(content=f"msg {i}") for i in range(6)]
+
+    monkeypatch.setattr(
+        runtime,
+        "recent_history_manager",
+        SimpleNamespace(
+            compress_threshold=4,
+            aget_recent_history=fake_aget_recent_history,
+            update_history=update_history,
+        ),
+    )
+    if mode == "mock_returns_none":
+        monkeypatch.setattr(evidence_loops, "_compress_recent_history", AsyncMock(return_value=None))
+
+    sleep_calls = 0
+
+    async def fake_sleep(_delay):
+        nonlocal sleep_calls
+        sleep_calls += 1
+        if sleep_calls > 1:
+            raise asyncio.CancelledError
+
+    monkeypatch.setattr(evidence_loops.asyncio, "sleep", fake_sleep)
+
+    with pytest.raises(asyncio.CancelledError):
+        await evidence_loops._periodic_idle_maintenance_loop()
+
+    if mode == "fenced_returns_false":
+        update_history.assert_not_awaited()
+        assert not any("已提交历史记录后台压缩" in line for line in info_logs)
+        spawn_review.assert_awaited_once_with(other)
+        review_pinned.assert_awaited_once_with(other)
+    else:
+        assert any("已提交历史记录后台压缩" in line for line in info_logs)
+        spawn_review.assert_awaited_once_with(name)
+        review_pinned.assert_awaited_once_with(name)
