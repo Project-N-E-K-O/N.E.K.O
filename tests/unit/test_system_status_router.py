@@ -227,6 +227,40 @@ def test_system_status_reports_ready_after_storage_policy_when_dev_override_disa
 
 
 @pytest.mark.unit
+def test_readiness_waits_for_main_routes_after_storage_selection(tmp_path, monkeypatch):
+    from app import main_server
+    from main_routers import storage_location_router
+
+    config_manager = _DummyConfigManager(tmp_path)
+    monkeypatch.setattr(storage_location_bootstrap_module, "DEVELOPMENT_ALWAYS_REQUIRE_SELECTION", False)
+    monkeypatch.setattr(main_server, "_runtime_startup_init_completed", False)
+    monkeypatch.setattr(main_server, "_main_runtime_limited_mode_enabled", True)
+    monkeypatch.setattr(main_server, "_main_runtime_limited_mode_reason", "selection_required")
+    client = _build_client(config_manager)
+    client.app.include_router(storage_location_router.router)
+    client.app.middleware("http")(main_server.main_storage_limited_mode_guard)
+    probes = (SYSTEM_STATUS_ENDPOINT, "/api/storage/location/status")
+    with client:
+        assert client.get(SYSTEM_STATUS_ENDPOINT).json()["status"] == "migration_required"
+        assert client.get(probes[1]).json()["status"] == "selection_required"
+        save_storage_policy(
+            config_manager, selected_root=config_manager.app_docs_dir, selection_source="current"
+        )
+        assert client.get("/api/agent/user_plugin/dashboard").status_code == 409
+        for probe in probes:
+            payload = client.get(probe).json()
+            assert payload["storage"]["selection_required"] is False
+            assert payload["ready"] is False
+            assert payload["status"] == "starting"
+
+        monkeypatch.setattr(main_server, "_runtime_startup_init_completed", True)
+        for probe in probes:
+            payload = client.get(probe).json()
+            assert payload["ready"] is True
+            assert payload["status"] == "ready"
+
+
+@pytest.mark.unit
 def test_system_status_reports_migration_required_for_recovery_state_even_without_first_run_selection(
     tmp_path,
     monkeypatch,

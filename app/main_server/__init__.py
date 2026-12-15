@@ -636,6 +636,9 @@ async def main_storage_limited_mode_guard(request: Request, call_next):
         return await call_next(request)
 
     if _is_main_limited_mode_allowed_path(request.url.path, request.method):
+        # Storage policy can be committed while deferred startup is still running.
+        # Readiness probes must reflect the same admission decision as normal routes.
+        request.state.main_runtime_limited = True
         # A failed release still needs recovery even if root_state was repaired.
         # Keep confirmation and /exit available without treating ordinary
         # runtime initialization as a storage barrier.

@@ -65,6 +65,8 @@ async def get_system_status(request: Request, response: Response):
             recovery_pending=getattr(request.state, "storage_recovery_pending", False),
         )
         lifecycle_state = _derive_system_lifecycle_state(storage_bootstrap)
+        if lifecycle_state == "ready" and getattr(request.state, "main_runtime_limited", False):
+            lifecycle_state = "starting"
         return {
             "ok": True,
             "status": lifecycle_state,

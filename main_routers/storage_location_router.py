@@ -1135,7 +1135,9 @@ def _open_path_in_file_manager(path: Path | str) -> None:
         ) from exc
 
 
-def _build_status_payload(config_manager, *, recovery_pending: bool = False) -> dict[str, Any]:
+def _build_status_payload(
+    config_manager, *, recovery_pending: bool = False, main_runtime_limited: bool = False
+) -> dict[str, Any]:
     bootstrap_payload = build_storage_location_bootstrap_payload(config_manager, recovery_pending=recovery_pending)
     blocking_reason = str(bootstrap_payload.get("blocking_reason") or "").strip()
     migration_payload = bootstrap_payload.get("migration") if isinstance(bootstrap_payload.get("migration"), dict) else {}
@@ -1148,6 +1150,8 @@ def _build_status_payload(config_manager, *, recovery_pending: bool = False) -> 
         lifecycle_state = "recovery_required"
     elif blocking_reason == "selection_required":
         lifecycle_state = "selection_required"
+    elif main_runtime_limited:
+        lifecycle_state = "starting"
 
     return {
         "ok": True,
@@ -1956,6 +1960,7 @@ async def get_storage_location_status(request: Request, response: Response):
     return await asyncio.to_thread(
         _build_status_payload, config_manager,
         recovery_pending=getattr(request.state, "storage_recovery_pending", False),
+        main_runtime_limited=getattr(request.state, "main_runtime_limited", False),
     )
 
 
