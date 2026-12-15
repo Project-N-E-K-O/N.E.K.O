@@ -2842,7 +2842,9 @@
 
     var pendingOpenAfterModelManagerHidden = false;
 
-    I.openWindow = function openWindow() {
+    // options.auto：页面加载后的自动打开。桌面端和 app-chat-adapter.js 各会来一次，先后不定。
+    I.openWindow = function openWindow(options) {
+        var auto = !!(options && options.auto === true);
         if (!I.isElectronChatWindow() && isMainUIHiddenByModelManager()) {
             pendingOpenAfterModelManagerHidden = true;
             return;
@@ -2859,13 +2861,21 @@
                     pendingOpenAfterModelManagerHidden = true;
                     return;
                 }
+                var wasHidden = overlay.hidden;
+                // 同窗：第二次自动打开什么都不做。这时聊天可能已经收成球了（重载前就收着、开着小游戏），
+                // 再「打开」一次会把它展开。
+                if (auto && isSameWindowHost() && I.mounted && !wasHidden) return;
                 // closeWindow 已经会重置 minimized，所以到这里通常 minimized=false
                 // 但如果外部直接调用 openWindow（未经 closeWindow），仍需处理
                 var wasMinimized = I.minimized;
                 if (wasMinimized && isSameWindowHost() && I.getShell()) {
                     // 同窗：收起的球就在本页里，打开等于从球放出条。走和点球一样的模式切换：
                     // 先请桌面端把视图撑回原来那条的大小、钉替身球，再让条自己放线。
+                    // 还没打开过就被收起的，先亮出来：藏着时切换形态不会挂上 React，聊天就一直不出现。
+                    overlay.hidden = false;
+                    document.body.classList.add('react-chat-window-open');
                     I.setChatSurfaceMode(I.coerceChatSurfaceModeForHost(I.lastRestorableChatSurfaceMode));
+                    if (wasHidden) window.dispatchEvent(new Event('react-chat-window:opened'));
                     return;
                 }
                 if (wasMinimized) {
@@ -2909,6 +2919,7 @@
                     }
                     I.scheduleMobileContentLayout();
                 }
+                if (wasHidden) window.dispatchEvent(new Event('react-chat-window:opened'));
                 // closeWindow / hidden-state turn-end both invalidate the
                 // GalGame option list, so reopening must re-fetch for the
                 // latest assistant turn or the user would see a permanently

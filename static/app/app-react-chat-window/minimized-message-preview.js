@@ -14,8 +14,9 @@
     // 先等视口跟上（resize 事件）再量；万一等不到（比如没真变），这么多帧后照样摆。
     const SAME_WINDOW_VIEWPORT_WAIT_FRAMES = 6;
     let sameWindowViewportWait = null;
-    // 上次摆气泡时它有多宽。
+    // 上次摆气泡时它有多宽，以及内容想要多高（上下放不下时，摆出来的比想要的矮）。
     let placedPanelWidth = 0;
+    let placedPreferredHeight = 0;
     // 每次发起打开加一；关闭动画放完时若已经又发起了打开，旧的关闭回调不再藏面板。
     let previewOpenGeneration = 0;
     let message = null;
@@ -226,12 +227,28 @@
         return !!(view && after && (after.width !== view.width || after.height !== view.height));
     }
 
+    function readViewportSize() {
+        const viewport = window.visualViewport;
+        return {
+            width: viewport?.width ?? document.documentElement.clientWidth,
+            height: viewport?.height ?? document.documentElement.clientHeight,
+        };
+    }
+
+    // 本页的视口是不是已经和视图现在一样大。视图收紧又撑开时，收紧那次的 resize 可能晚到，
+    // 按那个小视口摆会把气泡压窄压矮。读不到视图大小就当作已经跟上。
+    function isSameWindowViewportSettled(api) {
+        const bounds = typeof api.getBounds === 'function' ? api.getBounds() : null;
+        const { width, height } = readViewportSize();
+        return !bounds || (Math.abs(width - bounds.width) <= 2 && Math.abs(height - bounds.height) <= 2);
+    }
+
     // 视口跟上了（或等够了帧）：按新视口摆气泡，需要的话打开，再把视图收紧到球加气泡。
     function settleSameWindowViewport() {
         const wait = sameWindowViewportWait;
-        if (!wait) return false;
+        if (!wait) return;
         sameWindowViewportWait = null;
-        if (!panel || panel.hidden || !I.minimized) return true;
+        if (!panel || panel.hidden || !I.minimized) return;
         placePreview();
         if (wait.open) void view.setOpen(true);
         fitSameWindowView(wait.reason);
@@ -240,7 +257,6 @@
             recordPreviewShownTasks(getTasksPreview());
             if (message?.key) markRead(message.key);
         }
-        return true;
     }
 
     function waitSameWindowViewport(reason, open) {
@@ -287,8 +303,8 @@
         // 只变宽（一行字换了字体）也要重摆，气泡和尾巴是按宽度对准毛线球的。
         // 宽高都没变就不动，免得刚打开时白白多撑一次。
         if (sameWindowViewportWait) return;
-        const wanted = Math.min(view.preferredHeight(), SAME_WINDOW_PREVIEW_MAX_HEIGHT);
-        if (Math.abs(wanted - panel.offsetHeight) > 1 || Math.abs(panel.offsetWidth - placedPanelWidth) > 1) {
+        if (Math.abs(view.preferredHeight() - placedPreferredHeight) > 1
+            || Math.abs(panel.offsetWidth - placedPanelWidth) > 1) {
             replaceOpenPreview('preview-layout');
         }
     }
@@ -301,13 +317,13 @@
         const viewport = window.visualViewport;
         const left = viewport?.offsetLeft ?? 0;
         const topEdge = viewport?.offsetTop ?? 0;
-        const width = viewport?.width ?? document.documentElement.clientWidth;
-        const height = viewport?.height ?? document.documentElement.clientHeight;
+        const { width, height } = readViewportSize();
         const above = ball.top - topEdge - 2 * gap;
         const below = topEdge + height - ball.bottom - 2 * gap;
         panel.style.setProperty('--message-available-inline-size', Math.max(1, width - 2 * gap) + 'px');
         view.fitWidth();
-        const naturalHeight = Math.min(Math.max(1, height - 2 * gap), view.preferredHeight());
+        placedPreferredHeight = view.preferredHeight();
+        const naturalHeight = Math.min(Math.max(1, height - 2 * gap), placedPreferredHeight);
         const showAbove = above >= naturalHeight || above >= below;
         panel.style.height = Math.min(naturalHeight, Math.max(72, showAbove ? above : below)) + 'px';
         const panelWidth = panel.offsetWidth;
@@ -443,10 +459,13 @@
         if (view?.isOpen()) view.escape();
     });
     function onViewportResize() {
-        if (settleSameWindowViewport()) return;
-        // 同窗：视口变化都是视图自己收放引起的，气泡在屏幕上的位置已经摆好，
-        // 按收紧后的视口再摆一遍会把靠边的气泡挪开，和桌面端记着的可点范围对不上。
-        if (typeof I.getSameWindowChatApi === 'function' && I.getSameWindowChatApi()) return;
+        const api = typeof I.getSameWindowChatApi === 'function' ? I.getSameWindowChatApi() : null;
+        if (api) {
+            // 同窗：视口变化都是视图自己收放引起的。在等视口就等到它跟上；没在等时气泡在屏幕上的位置已经
+            // 摆好，按收紧后的视口再摆一遍会把靠边的气泡挪开，和桌面端记着的可点范围对不上。
+            if (sameWindowViewportWait && isSameWindowViewportSettled(api)) settleSameWindowViewport();
+            return;
+        }
         if (view?.isOpen()) placePreview();
     }
     window.addEventListener('resize', onViewportResize);

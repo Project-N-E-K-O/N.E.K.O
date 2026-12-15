@@ -1295,11 +1295,25 @@
             if (ev && ev.detail && ev.detail.mode !== 'minimized') _gameCollapsedSameWindowChat = false;
         });
 
+        // 聊天第一次打开时，游戏可能已经开着了（见下面 _minimizeSameWindowChatForGame 的第一个判断）。
+        // 隔两帧再收：条画出来以后，球才能落在条上那颗球的位置。你画我猜期间整个聊天都藏着，不用收。
+        window.addEventListener('react-chat-window:opened', function() {
+            if (!isSameWindowChat()) return;
+            requestAnimationFrame(function() {
+                requestAnimationFrame(function() {
+                    if (!_drawingGuessChatHideActive) _gameMinimizeForGame();
+                });
+            });
+        });
+
         function _minimizeSameWindowChatForGame() {
             var host = window.reactChatWindowHost;
-            if (!host || _gameHandledRoundKey === _gameRoundKey) return;
+            // 页面刚加载、聊天还没挂出来：先不收，也不算收过，等它打开。
+            if (!host || !host.isMounted() || _gameHandledRoundKey === _gameRoundKey) return;
             _gameHandledRoundKey = _gameRoundKey;
-            if (_isSameWindowChatCollapsing(host)) return;
+            var overlay = document.getElementById('react-chat-window-overlay');
+            // 关着的不用收；这一局里再打开就是用户自己要看，也不收。
+            if (!overlay || overlay.hidden || _isSameWindowChatCollapsing(host)) return;
             host.setChatSurfaceMode('minimized');
             // 正在放语音消息时它不收，那就不算我们收的。
             _gameCollapsedSameWindowChat = _isSameWindowChatCollapsing(host);
@@ -1551,6 +1565,8 @@
                 _gameWindowActive = false;
                 if (_drawingGuessChatHideActive || _drawingGuessChatHiddenSnap) {
                     _restoreChatAfterDrawingGuess();
+                    // 断线时丢了上一局普通游戏的关闭、接着开的是你画我猜：上一局收起的聊天也在这里放开。
+                    if (isSameWindowChat()) _gameRestoreAfterGame();
                 } else {
                     _gameRestoreAfterGame();
                 }

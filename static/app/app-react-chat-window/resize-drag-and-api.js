@@ -762,6 +762,8 @@
             I.setHomeTutorialInputLocked(true, 'tutorial-startup');
         }
         I.lastRestorableChatSurfaceMode = I.state.chatSurfaceMode;
+        // 同窗：桌面端打开聊天不等存储位置确认，走到这里时可能已经收成球了，形态要跟着是球。
+        if (I.minimized && I.isSameWindowChatHost()) I.state.chatSurfaceMode = 'minimized';
         I.resetCompactChatState();
         I.state.viewProps = Object.assign({}, I.ensureViewProps(), {
             chatSurfaceMode: I.getCurrentChatSurfaceMode(),

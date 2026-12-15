@@ -1,3 +1,4 @@
+const test = require('node:test');
 const fs = require('fs');
 const path = require('path');
 const vm = require('vm');
@@ -212,16 +213,8 @@ async function testPendingShowIsSupersededByImmediateReopen() {
     'the reopened game did not restore the chat after its final close');
 }
 
-async function main() {
-  await testVisibleChatIsHiddenAndRestored();
-  await testPreHiddenChatRemainsHidden();
-  await testCloseBeforeBoundsSettlementDoesNotChangeVisibility();
-  await testEarlierRoundCannotTakeOverReopenedGame();
-  await testPendingShowIsSupersededByImmediateReopen();
-  process.stdout.write('chat drawing-guess visibility runtime tests passed\n');
-}
-
-main().catch((error) => {
-  process.stderr.write(`${error.stack || error}\n`);
-  process.exitCode = 1;
-});
+test('a visible chat is hidden for the game and shown again', testVisibleChatIsHiddenAndRestored);
+test('a chat hidden before the game stays hidden', testPreHiddenChatRemainsHidden);
+test('closing before the bounds arrive changes nothing', testCloseBeforeBoundsSettlementDoesNotChangeVisibility);
+test('an earlier round cannot take over a reopened game', testEarlierRoundCannotTakeOverReopenedGame);
+test('a show still on its way is superseded by an immediate reopen', testPendingShowIsSupersededByImmediateReopen);

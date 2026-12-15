@@ -2567,7 +2567,7 @@
         var host = getHost();
         if (host && typeof host.openWindow === 'function') {
             _bindPowerDetailBridgeToHost(host);
-            host.openWindow();
+            host.openWindow({ auto: true });
         } else {
             setTimeout(autoOpenReactChat, 200);
         }
