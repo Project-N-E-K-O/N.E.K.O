@@ -319,6 +319,7 @@ async function handleCancelUpdate(): Promise<void> {
   const result = await cancelUpdate()
   if (!updates.popupOpen) return
   if (result === 'unpaired') ElMessage.warning(t('market.pairRequired'))
+  else if (result === 'failed') ElMessage.warning(t('market.cancelInstallUnknown'))
   else if (result !== 'ok') ElMessage.warning(t('market.cancelInstallUnavailable'))
 }
 

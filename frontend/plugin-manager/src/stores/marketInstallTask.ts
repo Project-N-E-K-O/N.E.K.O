@@ -41,7 +41,7 @@ const log = {
 export type MarketInstallMode = 'install' | 'upgrade' | 'reinstall' | 'override_builtin'
 
 /** Which surface started the task. Only that surface may dismiss it. */
-export type MarketInstallOwner = 'panel' | 'float'
+export type MarketInstallOwner = 'panel' | 'float' | 'handoff'
 
 export interface MarketInstallContext {
   pluginId: string
@@ -82,7 +82,12 @@ export interface MarketInstallTask {
   cancel_requested?: boolean
   upgrade_preview?: MarketUpgradePreview | null
   install_source_warning?: string | null
-  result?: { rollback_status?: string | null } | null
+  result?: {
+    rollback_status?: string | null
+    plugin_id?: string | null
+    install?: { plugin_id?: string | null } | null
+    unpack?: { plugin_id?: string | null } | null
+  } | null
   rollback?: {
     prepared?: boolean
     restored?: boolean
@@ -752,7 +757,7 @@ export const useMarketInstallTaskStore = defineStore('marketInstallTask', () => 
         { throwOnTransportError: true },
       )
       if (myGeneration !== generation) return 'unavailable'
-      if (!res) return 'unpaired'
+      if (!res || res.status === 401 || res.status === 403) return 'unpaired'
       if (res.ok) {
         const body = (await res.json().catch(() => null)) as MarketInstallTask | null
         if (myGeneration !== generation) return 'unavailable'

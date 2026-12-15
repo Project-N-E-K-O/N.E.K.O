@@ -130,6 +130,25 @@ async function openConfigEditor(page: Page, modelCount = 0) {
   return field
 }
 
+test('declining a market handoff preserves the unsaved configuration and reports cancellation', async ({ page }) => {
+  const field = await openConfigEditor(page)
+  await field.fill('9')
+  await expect(page.locator('.config-footer .status-dot.dirty')).toBeVisible()
+  const originalUrl = page.url()
+  const accepted = page.evaluate(() => {
+    const event = new CustomEvent('neko:market-handoff', {
+      detail: { pluginId: '13', version: '1.0.1' },
+    }) as CustomEvent & { navigationAccepted?: Promise<boolean> }
+    window.dispatchEvent(event)
+    return event.navigationAccepted
+  })
+  await page.locator('.el-message-box:visible .el-button:not(.el-button--primary)').click()
+  expect(await accepted).toBe(false)
+  await expect(page).toHaveURL(originalUrl)
+  await expect(field).toHaveValue('9')
+  await expect(page.locator('.config-footer .status-dot.dirty')).toBeVisible()
+})
+
 test('keeps every keystroke of a negative decimal number', async ({ page }) => {
   const field = await openConfigEditor(page)
 

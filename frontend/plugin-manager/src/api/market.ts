@@ -404,20 +404,34 @@ export async function fetchMarketCatalog(
   return [first, ...rest].flatMap((page) => page!.items)
 }
 
+export interface MarketPluginFetchResult {
+  plugin: MarketPlugin | null
+  notFound: boolean
+}
+
+/** 获取单个插件详情（区分 404 不存在与网络/服务故障）。 */
+export async function fetchMarketPluginDetailed(
+  pluginId: string | number,
+): Promise<MarketPluginFetchResult> {
+  const client = await getClient()
+  if (!client) return { plugin: null, notFound: false }
+
+  try {
+    const res = await client.get<MarketPluginRaw>(`/plugins/${pluginId}`)
+    return { plugin: normalizeMarketPlugin(res.data), notFound: false }
+  } catch (err) {
+    console.warn('[Market] Failed to fetch plugin:', err)
+    const status = axios.isAxiosError(err) ? err.response?.status : undefined
+    return { plugin: null, notFound: status === 404 }
+  }
+}
+
 /** 获取单个插件详情。 */
 export async function fetchMarketPlugin(
   pluginId: string | number,
 ): Promise<MarketPlugin | null> {
-  const client = await getClient()
-  if (!client) return null
-
-  try {
-    const res = await client.get<MarketPluginRaw>(`/plugins/${pluginId}`)
-    return normalizeMarketPlugin(res.data)
-  } catch (err) {
-    console.warn('[Market] Failed to fetch plugin:', err)
-    return null
-  }
+  const result = await fetchMarketPluginDetailed(pluginId)
+  return result.plugin
 }
 
 /** 获取 Market 审核快照对应的 README，而不是仓库当前分支的 README。 */
@@ -462,7 +476,7 @@ export async function fetchMarketPluginComments(
  */
 export async function fetchMarketPluginVersions(
   pluginId: string | number,
-  options?: { channel?: 'stable' | 'beta'; include_yanked?: boolean },
+  options?: { channel?: 'stable' | 'beta'; include_yanked?: boolean; version?: string },
 ): Promise<MarketPluginVersion[] | null> {
   const client = await getClient()
   if (!client) return null
@@ -470,6 +484,7 @@ export async function fetchMarketPluginVersions(
   const queryParams: Record<string, unknown> = {}
   if (options?.channel) queryParams.channel = options.channel
   if (options?.include_yanked) queryParams.include_yanked = true
+  if (options?.version) queryParams.version = options.version
 
   try {
     const res = await client.get<MarketPluginVersion[]>(

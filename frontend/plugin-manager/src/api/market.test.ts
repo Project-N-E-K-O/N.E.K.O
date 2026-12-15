@@ -17,6 +17,7 @@ import {
   fetchMarketCatalog,
   fetchMarketPluginComments,
   fetchMarketPluginReadme,
+  fetchMarketPluginVersions,
   fetchMarketLatestVersions,
   fetchMarketPlugins,
   normalizeMarketPlugin,
@@ -45,6 +46,16 @@ describe('Market API transport', () => {
         total_pages: 0,
       },
     })
+  })
+
+  it('filters a requested release before pagination and keeps ordinary lists unfiltered', async () => {
+    mocks.marketGet.mockResolvedValue({ data: [] })
+    await fetchMarketPluginVersions(13, { channel: 'stable', version: '1.0.1+build' })
+    await fetchMarketPluginVersions(13, { channel: 'stable', version: '' })
+    expect(mocks.marketGet.mock.calls).toEqual([
+      ['/plugins/13/versions', { params: { channel: 'stable', version: '1.0.1+build' } }],
+      ['/plugins/13/versions', { params: { channel: 'stable' } }],
+    ])
   })
 
   it('fetches catalog data through the local same-origin bridge', async () => {

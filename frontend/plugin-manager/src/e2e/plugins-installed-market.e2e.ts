@@ -268,6 +268,95 @@ appearanceTest('old links to the plugins land where their things are now', async
   await expect(page.locator('.market-panel')).toBeVisible()
 })
 
+appearanceTest('a desktop handoff asks first, then locates the new card on the Installed tab', async ({ page }) => {
+  const { plugins } = await installedFixture(page, { latest: '1.0.0' })
+  const item = (await installMarketCatalogFixture(page, 1))[0]!
+  const release = item.latest_version
+  const endpoint = `**/market/catalog/api/v1/plugins/${item.id}`
+  await page.route(endpoint, route => route.fulfill({ json: item }))
+  await page.route(`${endpoint}/versions?*`, route => route.fulfill({ json: [release] }))
+  await page.route('**/market/download-preferences', route => route.fulfill({ json: DOWNLOAD_PREFERENCES }))
+  const installs: Array<Record<string, unknown>> = []
+  await page.route('**/market/install', route => {
+    installs.push(route.request().postDataJSON())
+    plugins.push(plugin(item.slug, item.name, { install_source: { source: 'market' } }))
+    return route.fulfill({ json: { task_id: 'handoff' } })
+  })
+  await page.route('**/market/tasks/handoff', route => route.fulfill({ json: {
+    task_id: 'handoff', status: 'completed', stage: 'completed', progress: 1,
+    result: { install: { plugin_id: item.slug } },
+  } }))
+  await page.goto(`${PREVIEW_ORIGIN}/ui/plugins?marketPluginId=${item.id}&marketVersion=${release.version}`)
+  const confirm = page.getByRole('button', { name: 'Install to N.E.K.O.' })
+  await expect(confirm).toBeVisible()
+  await expect(page).toHaveURL(`${PREVIEW_ORIGIN}/ui/plugins`)
+  await page.keyboard.press('Escape')
+  await expect(confirm).toBeHidden()
+  await page.getByTestId('installed-search').fill('no-such-plugin')
+  const accepted = await page.evaluate(detail => {
+    const event = new CustomEvent('neko:market-handoff', { detail }) as CustomEvent & {
+      navigationAccepted?: Promise<boolean>
+    }
+    window.dispatchEvent(event)
+    return event.navigationAccepted
+  }, {
+    pluginId: String(item.id), version: release.version,
+  })
+  expect(accepted).toBe(true)
+  await expect(confirm).toBeVisible()
+  expect(installs).toHaveLength(0)
+  await confirm.click()
+  await expect(card(page, item.slug)).toHaveClass(/installed__located/, { timeout: 10000 })
+  await expect(card(page, item.slug)).toBeInViewport()
+  expect(installs).toHaveLength(1)
+  expect(installs[0]).toMatchObject({ plugin_id: String(item.id), version: release.version, mode: 'install' })
+})
+
+appearanceTest('a lost handoff response is recovered once, including across navigation and a reload', async ({ page }) => {
+  await installedFixture(page)
+  const item = (await installMarketCatalogFixture(page, 1))[0]!
+  const endpoint = `**/market/catalog/api/v1/plugins/${item.id}`
+  await page.route(endpoint, route => route.fulfill({ json: item }))
+  await page.route(`${endpoint}/versions?*`, route => route.fulfill({ json: [item.latest_version] }))
+  await page.route('**/market/download-preferences', route => route.fulfill({ json: DOWNLOAD_PREFERENCES }))
+  const submissions: string[] = []
+  await page.route('**/market/install', route => {
+    submissions.push(route.request().postDataJSON().client_request_id)
+    return route.abort('connectionreset')
+  })
+  let found = false
+  await page.route('**/market/tasks/by-request/*', route => {
+    expect(route.request().url().split('/').pop()).toBe(submissions[0])
+    return found ? route.fulfill({ json: { task_id: 'active' } }) : route.fulfill({ status: 404 })
+  })
+  let failed = false
+  await page.route('**/market/tasks/active', route => route.fulfill({ json: {
+    task_id: 'active', status: failed ? 'failed' : 'downloading', stage: 'download', progress: 0.4,
+  } }))
+  await page.goto(`${PREVIEW_ORIGIN}/ui/plugins?marketPluginId=${item.id}&marketVersion=${item.latest_version.version}`)
+  await page.getByRole('button', { name: 'Install to N.E.K.O.' }).click()
+  const check = page.getByRole('button', { name: 'Check install status' })
+  await expect(check).toBeVisible()
+  expect(await page.getByRole('dialog').count()).toBe(1)
+  expect(submissions[0]).toMatch(/^[a-f0-9]{32}$/)
+  found = true
+  await check.click()
+  const dialog = page.getByRole('dialog')
+  await expect(dialog).toContainText('40%')
+  await page.getByRole('button', { name: 'Install silently' }).click()
+  await page.locator('a[href="/ui/market"]').first().click()
+  await expect(page.locator('.market-handoff-resume')).toContainText('40%')
+  await page.reload()
+  await expect(dialog).toContainText('40%')
+  await page.getByRole('button', { name: 'Install silently' }).click()
+  await expect(dialog).toBeHidden()
+  failed = true
+  await expect(dialog).toContainText('Install failed')
+  await expect(dialog).toContainText(item.name)
+  await expect(dialog).toContainText(item.latest_version.version)
+  expect(submissions).toHaveLength(1)
+})
+
 appearanceTest('the market: pages, the head, a card opening its drawer, and an install shown on its card across a reload', async ({ page }) => {
   await installedFixture(page, { latest: '1.0.0' })
   const items = await installMarketCatalogFixture(page, 14)

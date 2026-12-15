@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { createPinia } from 'pinia'
-import { createApp, defineComponent, getCurrentInstance, h, nextTick, reactive, type Component } from 'vue'
+import { createApp, defineComponent, getCurrentInstance, h, nextTick, reactive } from 'vue'
 import App from './App.vue'
 import { localeLoadState } from './i18n'
 import { createI18n } from 'vue-i18n'
@@ -9,6 +9,11 @@ import { usePermissionStartDialog } from './stores/permissionStartDialog'
 import { panel } from './utils/permissionTab.fixtures'
 
 const consentLoader = vi.hoisted(() => ({ load: vi.fn() }))
+const push = vi.hoisted(() => vi.fn())
+vi.mock('vue-router', () => ({
+  useRoute: () => ({ path: '/plugins', query: {} }),
+  useRouter: () => ({ push, replace: vi.fn() }),
+}))
 vi.mock('./components/common/deferredPanel', async (importOriginal) => {
   const actual = await importOriginal<typeof import('./components/common/deferredPanel')>()
   return {
@@ -26,6 +31,7 @@ vi.mock('./components/common/LocaleLoadNotice.vue', () => ({ default: { render: 
 
 const apps: ReturnType<typeof createApp>[] = []
 beforeEach(() => {
+  push.mockReset()
   consentLoader.load.mockReset()
   localeLoadState.pending = 'en-US'
 })
@@ -45,11 +51,17 @@ function mountConsentApp() {
   return { host, store: usePermissionStartDialog(pinia) }
 }
 
-function deferredModule() {
-  let resolve!: (value: { default: Component }) => void
-  const promise = new Promise<{ default: Component }>((done) => { resolve = done })
-  return { promise, resolve }
-}
+it.each(['accepted', 'cancelled', 'failed'])('acknowledges the router result for a %s handoff', async (outcome) => {
+  mountConsentApp()
+  if (outcome === 'failed') push.mockRejectedValueOnce(new Error('route failed'))
+  else push.mockResolvedValueOnce(outcome === 'cancelled' ? new Error('navigation aborted') : undefined)
+  const event = new CustomEvent('neko:market-handoff', {
+    detail: { pluginId: 13, version: '1.0.1' },
+  }) as CustomEvent & { navigationAccepted?: Promise<boolean> }
+  window.dispatchEvent(event)
+  expect(push).toHaveBeenCalledWith({ path: '/plugins', query: { marketPluginId: '13', marketVersion: '1.0.1' } })
+  await expect(event.navigationAccepted).resolves.toBe(outcome === 'accepted')
+})
 
 it('gates initial locale loading but preserves route state on later language changes', async () => {
   const counts = reactive({ mounts: 0 })

@@ -4,6 +4,7 @@ import { createApp, defineComponent, h, inject, nextTick, provide, reactive, ref
 import { createPinia, setActivePinia } from 'pinia'
 import { ElMessage } from 'element-plus'
 import PluginList from './PluginList.vue'
+import { installedHandoff, MarketHandoffDialog, useMarketHandoff } from '@/composables/useMarketHandoff'
 import InstalledHeadActions from '@/components/plugin/console/InstalledHeadActions.vue'
 import { installedView, resetInstalledView } from '@/components/plugin/console/installedView'
 import { usePluginStore } from '@/stores/plugin'
@@ -15,12 +16,22 @@ import { deletePlugin, getPluginStatus, getPluginSummaries, refreshPluginsRegist
  */
 
 const push = vi.fn()
+const replace = vi.fn()
+const route = reactive({ path: '/plugins', query: {} as Record<string, string>, hash: '' })
 vi.mock('vue-i18n', () => ({ useI18n: () => ({ t: (key: string, values?: unknown) => (values && typeof values === 'object' ? `${key} ${JSON.stringify(values)}` : key), locale: ref('en-US'), te: () => false }) }))
 vi.mock('@/i18n', () => ({ getLocale: () => 'en-US', i18n: { global: { t: (key: string) => key } } }))
 vi.mock('vue-router', () => ({
-  useRoute: () => ({ path: '/plugins', query: {} }),
-  useRouter: () => ({ replace: vi.fn(), push, resolve: (to: unknown) => ({ href: typeof to === 'string' ? to : JSON.stringify(to) }) }),
+  useRoute: () => route,
+  useRouter: () => ({ replace, push, resolve: (to: unknown) => ({ href: typeof to === 'string' ? to : JSON.stringify(to) }) }),
 }))
+vi.mock('@/components/plugin/MarketHandoffDialog.vue', () => ({ default: defineComponent({
+  props: ['handoff'],
+  emits: ['installed'],
+  setup: (props, { emit }) => () => h('button', {
+    'data-testid': 'finish-handoff',
+    onClick: () => emit('installed', { pluginId: 'demo' }),
+  }, JSON.stringify(props.handoff)),
+}) }))
 vi.mock('@/api/plugins', () => ({ getPlugin: vi.fn(), getPlugins: vi.fn(), getPluginSummaries: vi.fn(), getPluginStatus: vi.fn(), refreshPluginsRegistry: vi.fn(), startPlugin: vi.fn(), stopPlugin: vi.fn(), reloadPlugin: vi.fn(), reloadAllPlugins: vi.fn(), setPluginAutoStart: vi.fn(), deletePlugin: vi.fn() }))
 const pendingPermissions = vi.hoisted(() => vi.fn())
 vi.mock('@/api/pluginPermissions', async (original) => ({ ...await original<typeof import('@/api/pluginPermissions')>(), getPendingPermissions: pendingPermissions }))
@@ -98,7 +109,16 @@ function stubs(app: ReturnType<typeof createApp>) {
 async function mount() {
   const root = document.createElement('div')
   document.body.append(root)
-  const app = createApp({ render: () => h('div', [h('header', [h(InstalledHeadActions)]), h(PluginList)]) })
+  const app = createApp({ setup() {
+    const request = useMarketHandoff()
+    return () => h('div', [
+      h('header', [h(InstalledHeadActions)]), h(PluginList),
+      request.value && h(MarketHandoffDialog, {
+        handoff: request.value,
+        onInstalled: (result: { pluginId: string | null }) => { installedHandoff.value = result },
+      }),
+    ])
+  } })
   app.use(createPinia())
   stubs(app)
   app.mount(root)
@@ -112,6 +132,7 @@ const cards = (root: HTMLElement) => [...root.querySelectorAll('[data-plugin-id]
 
 beforeEach(() => {
   vi.clearAllMocks()
+  route.query = {}
   setActivePinia(createPinia())
   resetInstalledView()
   updates.candidates = []
@@ -130,6 +151,37 @@ afterEach(async () => {
 })
 
 describe('the Installed tab through its real store and search', () => {
+  it('consumes a reused window request once and reveals the installed tile through active filters', async () => {
+    const info = vi.spyOn(ElMessage, 'info').mockImplementation(() => ({ close: vi.fn() }))
+    const scroll = vi.spyOn(HTMLElement.prototype, 'scrollIntoView').mockImplementation(() => {})
+    const { root } = await mount()
+    installedView.query = 'no-such-plugin'
+    installedView.filter = 'error'
+    route.query = { marketPluginId: '58', marketVersion: '0.0.1', v: 'keep' }
+    const button = () => root.querySelector<HTMLButtonElement>('[data-testid="finish-handoff"]')
+    await vi.waitFor(() => expect(button()).not.toBeNull())
+    expect(JSON.parse(button()!.textContent!)).toEqual({ pluginId: '58', version: '0.0.1', nonce: 1 })
+    expect(replace).toHaveBeenCalledWith({ path: '/plugins', query: { v: 'keep' }, hash: '' })
+    route.query = { v: 'keep' }
+    await flush()
+    expect(cards(root)).toEqual([])
+    button()!.click()
+    await flush()
+    expect(info).toHaveBeenCalledWith('market.handoff.filtersClearedToLocate')
+    expect(root.querySelector('.installed__located')?.getAttribute('data-plugin-id')).toBe('demo')
+    expect(scroll).toHaveBeenCalledWith({ behavior: 'smooth', block: 'center' })
+    expect(replace).toHaveBeenCalledTimes(1)
+    route.query = { marketPluginId: '58', marketVersion: '0.0.1' }
+    await flush()
+    expect(JSON.parse(button()!.textContent!).nonce).toBe(2)
+  })
+
+  it('opens the dedicated Market tab for a legacy drawer request', async () => {
+    route.query = { openMarket: '1', v: 'keep' }
+    await mount()
+    expect(replace).toHaveBeenCalledWith({ path: '/market', query: { v: 'keep' }, hash: '' })
+  })
+
   it('suppresses an older refresh warning after the newest refresh succeeds', async () => {
     const warning = vi.spyOn(ElMessage, 'warning').mockImplementation(() => ({ close: vi.fn() }))
     const { root } = await mount()
@@ -322,8 +374,8 @@ describe('the Installed tab through its real store and search', () => {
     pendingPermissions.mockResolvedValue({
       to_confirm: [{ plugin_id: 'demo', items: ['a'] }],
       upgraded: [],
-      // Asked about before a start only, and a plugin that is not installed: neither is counted.
-      inferred_high: [{ plugin_id: 'broken', items: ['a'] }],
+      // The same installed plugin is counted just once across categories.
+      inferred_high: [{ plugin_id: 'demo', items: ['a'] }],
       first_use: [{ plugin_id: 'gone', permission: 'a', at: '', count: 1, count_is_lower_bound: false }],
       incomplete: [],
     })

@@ -26,7 +26,7 @@ const installTask = vi.hoisted(() => ({
   stored: vi.fn(() => null as unknown),
   reserve: vi.fn(() => true),
   release: vi.fn(),
-  stillKnown: vi.fn(async (_taskId: string) => true),
+  stillKnown: vi.fn<(taskId: string) => Promise<boolean>>(async () => true),
   events: [] as string[],
 }))
 vi.mock('@/stores/marketInstallTask', () => ({
@@ -186,6 +186,19 @@ afterEach(() => {
 })
 
 describe('market installed state across a page that is kept', () => {
+  it('withholds the install action until the initial local projection can be read', async () => {
+    vi.mocked(fetchBridge).mockResolvedValueOnce(null)
+    const ui = mount()
+    await flush()
+    expect(ui.action()).toBe('false:unavailable')
+    const retry = ui.root.querySelector<HTMLButtonElement>('[role="alert"] button')
+    expect(retry).not.toBeNull()
+    retry!.click()
+    await flush()
+    expect(ui.action()).toBe('true:upgrade')
+    expect(ui.root.querySelector('[role="alert"] button')).toBeNull()
+  })
+
   it('revalidates an invalidated installed projection when the populated drawer reopens', async () => {
     const ui = mount()
     await flush()
@@ -291,7 +304,7 @@ describe('market pagination', () => {
 
 describe('the market head', () => {
   it('is not changed by a page that left before it heard whether the market is set up', async () => {
-    let answerFirst = (_available: boolean) => {}
+    let answerFirst!: (available: boolean) => void
     vi.mocked(isMarketAvailable).mockImplementationOnce(() => new Promise((resolve) => { answerFirst = resolve }))
     mount()
     await flush()

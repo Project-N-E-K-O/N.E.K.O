@@ -8,6 +8,12 @@
       {{ $t('common.languageLoading') }}
     </div>
     <router-view v-else />
+    <MarketHandoffDialog
+      v-if="!localeBootstrapping && (handoff || recoveringHandoff)"
+      :handoff="handoff"
+      :auto-close-on-success="$route.path === '/plugins'"
+      @installed="installedHandoff = $event"
+    />
     <LocaleLoadNotice />
     <div v-if="startDialog.active" class="consent-loader-host">
       <PermissionStartDialog
@@ -33,7 +39,10 @@
 </template>
 
 <script setup lang="ts">
-import { ref, watch } from 'vue'
+import { onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { useRouter } from 'vue-router'
+import { installedHandoff, MarketHandoffDialog, useMarketHandoff } from './composables/useMarketHandoff'
+import { storedHandoff } from './utils/marketInstallRecovery'
 import { elementLocale, localeLoadState } from './i18n'
 import LocaleLoadNotice from './components/common/LocaleLoadNotice.vue'
 import { PermissionStartDialog } from './components/plugin/permissionStartDialog'
@@ -57,6 +66,13 @@ function closeFor(key: number) {
   return () => startDialog.answer(true, key)
 }
 
+interface MarketHandoffWindow extends Window {
+  __nekoMarketHandoffReady?: boolean
+}
+
+const router = useRouter()
+const handoff = useMarketHandoff()
+const recoveringHandoff = !!storedHandoff()
 const ELEMENT_Z_INDEX = 12000
 const ELEMENT_MESSAGE_CONFIG = { offset: 54 }
 const localeBootstrapping = ref(localeLoadState.pending !== null)
@@ -67,6 +83,37 @@ watch(
   },
   { immediate: true },
 )
+
+function handleMarketHandoffEvent(event: Event) {
+  const handoff = event as CustomEvent<{ pluginId?: unknown; version?: unknown }> & {
+    navigationAccepted?: Promise<boolean>
+  }
+  const { detail } = handoff
+  const pluginId = typeof detail?.pluginId === 'string' || typeof detail?.pluginId === 'number'
+    ? String(detail.pluginId).trim()
+    : ''
+  const version = typeof detail?.version === 'string' ? detail.version.trim() : ''
+  if (!pluginId) return
+  const query: Record<string, string> = { marketPluginId: pluginId }
+  if (version) query.marketVersion = version
+  // A cancelled leave guard resolves with a NavigationFailure instead of rejecting.
+  handoff.navigationAccepted = router.push({ path: '/plugins', query }).then(
+    failure => !failure,
+    () => false,
+  )
+}
+
+onMounted(() => {
+  const win = window as MarketHandoffWindow
+  win.__nekoMarketHandoffReady = true
+  window.addEventListener('neko:market-handoff', handleMarketHandoffEvent)
+})
+
+onBeforeUnmount(() => {
+  const win = window as MarketHandoffWindow
+  delete win.__nekoMarketHandoffReady
+  window.removeEventListener('neko:market-handoff', handleMarketHandoffEvent)
+})
 </script>
 
 <style scoped>

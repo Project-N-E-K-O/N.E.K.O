@@ -943,6 +943,23 @@ describe('market install task store — cancel', () => {
     await p
   })
 
+  it('keeps an offline cancellation retryable while the same task is polling', async () => {
+    vi.mocked(fetchBridge)
+      .mockResolvedValueOnce(task({ task_id: 't', status: 'downloading', stage: 'download' }) as never)
+      .mockRejectedValueOnce(new TypeError('offline'))
+      .mockResolvedValueOnce(task({ task_id: 't', status: 'downloading', stage: 'download', cancel_requested: true }) as never)
+    const store = useMarketInstallTaskStore()
+    const p = store.track('t', context(), 'handoff')
+    await tick()
+    await expect(store.cancel('handoff')).resolves.toBe('failed')
+    expect(store.cancelling).toBe(false)
+    expect(store.running).toBe(true)
+    await expect(store.cancel('handoff')).resolves.toBe('ok')
+    store.dismiss()
+    await tick()
+    await p
+  })
+
   it('reports an unavailable cancel as such', async () => {
     vi.mocked(fetchBridge)
       .mockResolvedValueOnce(task({ task_id: 't', status: 'installing', stage: 'replace', progress: 0.8 }) as never)
