@@ -557,6 +557,8 @@
     <script src="/static/app/app-react-chat-window/minimized-yarn-ball.js?v={{ react_chat_asset_version }}"></script>
     <script src="/static/app/app-react-chat-window/minimized-message-view.js?v={{ react_chat_asset_version }}"></script>
     <script src="/static/app/app-react-chat-window/minimized-message-preview.js?v={{ react_chat_asset_version }}"></script>
+    <!-- 毛线球和聊天条同窗时才起作用（只在桌面聊天页里）；这里加载只是保持两页的宿主脚本一致 -->
+    <script src="/static/app/app-react-chat-window/same-window-host.js?v={{ react_chat_asset_version }}"></script>
     <script src="/static/app/app-react-chat-window/cat-local-chat-lexicon.js?v={{ react_chat_asset_version }}"></script>
     <script src="/static/app/app-react-chat-window/cat-local-chat.js?v={{ react_chat_asset_version }}"></script>
     <!-- 串门聊天面（必须在 resize-drag-and-api.js 之前：它最后会删掉 __appReactChatWindowParts）与串门人设面板 -->

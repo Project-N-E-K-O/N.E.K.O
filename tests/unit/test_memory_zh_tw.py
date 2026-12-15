@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import functools
 import inspect
 import json
 import re
@@ -549,11 +550,10 @@ async def test_new_dialog_request_preserves_locale_provenance(
     manager._conversation_render_language = render_language
 
     assert await manager._start_session_fetch_new_dialog("Neko", 48912) == "ok"
-    # Session start waits for /new_dialog, so it preempts a summary holding the settle lock.
-    expected_kwargs = {
-        "timeout": 5.0,
-        "params": {**(expected_params or {}), "preempt_summary": "true"},
-    }
+    # Cold start reads disk directly without waiting on background summaries.
+    expected_kwargs = {"timeout": 5.0}
+    if expected_params:
+        expected_kwargs["params"] = dict(expected_params)
     assert calls == [expected_kwargs]
     assert manager._new_dialog_request_kwargs() == expected_kwargs
     # Hot-swap preparation runs beside the live session: it waits for the summary instead.
@@ -1385,7 +1385,7 @@ async def test_new_dialog_locale_order_precedes_summary_wait(monkeypatch, tmp_pa
             if republished:
                 routes._replace_locale_identity(name)
             newer = await asyncio.wait_for(
-                client.get(path, params={"language": "zh-TW", "preempt_summary": "true"}), 3,
+                client.get(path, params={"language": "zh-TW"}), 3,
             )
             assert newer.status_code == 200
             assert prompts_memory.PERSONA_HEADER["zh-TW"].format(name=name) in newer.text
@@ -4052,6 +4052,7 @@ async def test_idle_history_tasks_use_durable_character_locale(
             *,
             detailed,
             on_compress_done,
+            defer_summary=False,
         ):
             observed.append((
                 "compress",
@@ -4059,6 +4060,8 @@ async def test_idle_history_tasks_use_durable_character_locale(
                 name,
                 detailed,
                 on_compress_done,
+                defer_summary,
+                runtime._get_settle_lock(name).locked(),
                 get_global_language_full(),
             ))
 
@@ -4066,27 +4069,42 @@ async def test_idle_history_tasks_use_durable_character_locale(
         observed.append(("review", name, get_global_language_full()))
 
     locale_path = tmp_path / "prompt_locale.json"
-    monkeypatch.setattr(locale_state, "_locale_path", lambda _name: str(locale_path))
+    locale_resolve_locks = []
+
+    def resolve_locale_path(_name):
+        locale_resolve_locks.append(runtime._get_settle_lock(_name).locked())
+        return str(locale_path)
+
+    monkeypatch.setattr(locale_state, "_locale_path", resolve_locale_path)
+    monkeypatch.setattr(locale_state, "_locale_cache", {})
+    monkeypatch.setattr(runtime, "_settle_locks", {})
     monkeypatch.setattr(runtime, "recent_history_manager", RecentHistoryManager())
     monkeypatch.setattr(review, "maybe_spawn_review", maybe_spawn_review)
-    locale_state._locale_cache.clear()
     locale_state.record_character_prompt_locale("Neko", "zh-TW")
     locale_state._locale_cache.clear()
+    locale_resolve_locks.clear()
 
     await evidence_loops._compress_recent_history("Neko")
+    assert locale_resolve_locks == [False]
     await evidence_loops._spawn_review_with_character_language("Neko")
 
-    assert observed == [
-        (
-            "compress",
-            [],
-            "Neko",
-            True,
-            review._on_compress_done,
-            "zh-TW",
-        ),
-        ("review", "Neko", "zh-TW"),
-    ]
+    assert len(observed) == 2
+    tag, messages, name, detailed, compress_cb, defer_summary, locked, lang = observed[0]
+    assert (tag, messages, name, detailed, defer_summary, locked, lang) == (
+        "compress",
+        [],
+        "Neko",
+        True,
+        True,
+        True,
+        "zh-TW",
+    )
+    assert isinstance(compress_cb, functools.partial)
+    assert compress_cb.func is review._on_compress_done
+    assert compress_cb.args == ()
+    assert compress_cb.keywords == {"override_equal": False}
+    assert observed[1] == ("review", "Neko", "zh-TW")
+    assert not runtime._get_settle_lock("Neko").locked()
 
 
 @pytest.mark.asyncio

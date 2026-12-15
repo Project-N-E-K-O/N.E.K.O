@@ -5,7 +5,9 @@
  *  - tail: a vector curve (window.NekoYarnBall), swings when the ball is dragged, is tugged twice
  *    when a new reply arrives, is reeled in while the ball rolls in the playground or the cat plays with it;
  *  - an unread star and a soft ping, both drawn by CSS (static/css/chat-yarn-ball.css).
- * Desktop builds show their own native ball window, so nothing here runs in the Electron chat window.
+ * Desktop builds show their own native ball window, so nothing here runs in the Electron chat window,
+ * except the same-window desktop chat page (the bar and the ball share one page on top of the avatar
+ * window): there this ball is the only one, and it plays the appear motion below when it lands.
  * Classic global script, loaded after minimize-and-idle-dock.js and before resize-drag-and-api.js.
  */
 (function () {
@@ -25,6 +27,10 @@
     var HANG = SPEC.pose.hang;
     var SVG_NS = 'http://www.w3.org/2000/svg';
     var TUG_MS = 900;
+    // The appear motion (the same four curves the desktop frame strip is drawn from,
+    // scripts/generate_yarn_ball_assets.py appear_pose): the bar folds into a tail-less ball,
+    // then the tail flicks out, swings past the resting angle and settles while the body turns 14 degrees and back.
+    var APPEAR_MS = 380;
 
     function reduced() {
         try {
@@ -64,11 +70,14 @@
         parts: null,
         lastPath: '',
         roll: null,         // rolling into the cat's arms / back out of them: { t0, ms, from: [x, y, s, a], to: [...], spin }
-        rollSpin: 0
+        rollSpin: 0,
+        appear: null        // { t0, ms }: the tail flicks out of a tail-less ball
     };
 
     function webBallActive() {
-        if (typeof I.isElectronChatWindow === 'function' && I.isElectronChatWindow()) return false;
+        if (typeof I.usesPageMinimizedBall === 'function'
+            ? !I.usesPageMinimizedBall()
+            : (typeof I.isElectronChatWindow === 'function' && I.isElectronChatWindow())) return false;
         var shell = I.getShell && I.getShell();
         return !!(shell && I.minimized && shell.classList.contains('is-minimized'));
     }
@@ -203,15 +212,24 @@
             }
         }
         var yarnSkin = skinOf(parts.shell) === 'yarn';
+        var appear = yarnSkin ? appearPose(now) : null;
+        if (appear) spin += appear.spin;
         // Only the yarn skin's body is ours to turn: in the playground the physics owns the icon's rotation.
         if (yarnSkin) {
             parts.icon.style.transform = 'translate(' + ox.toFixed(2) + 'px, ' + (oy + (1 - sy) * BODY_BOX / 2).toFixed(2) + 'px) '
                 + 'skewX(' + (-lean).toFixed(2) + 'deg) scale(' + sx.toFixed(4) + ', ' + sy.toFixed(4) + ') rotate(' + spin.toFixed(2) + 'deg)';
         }
         var len = yarnSkin ? 1 - clamp(st.tuck.x, 0, 1) : 0;
+        var tailAng = st.ang.x - tug * 26;
+        var tailCurl = clamp(st.curl.x, 0, 1) * (1 - 0.5 * tug);
+        if (appear) {
+            len = Math.min(len, appear.len);
+            tailAng = appear.ang;
+            tailCurl = appear.curl;
+        }
         var d = '';
         if (len >= 0.02) {
-            var pts = tailPoints(len, st.ang.x - tug * 26, clamp(st.curl.x, 0, 1) * (1 - 0.5 * tug), sx, sy, lean, ox, oy);
+            var pts = tailPoints(len, tailAng, tailCurl, sx, sy, lean, ox, oy);
             d = Y.smoothPath(pts);
         }
         if (d !== st.lastPath) {
@@ -223,8 +241,43 @@
         }
     }
 
+    function easeOut(t) { return 1 - Math.pow(1 - t, 3); }
+    function easeInOut(t) { return t * t * (3 - 2 * t); }
+    function clamp01(v) { return clamp(v, 0, 1); }
+
+    // null once the motion is over (the springs already rest at the hanging pose).
+    function appearPose(now) {
+        var a = st.appear;
+        if (!a) return null;
+        var t = a.ms > 0 ? (now - a.t0) / a.ms : 1;
+        if (t >= 1) {
+            st.appear = null;
+            return null;
+        }
+        if (t <= 0) return { len: 0, ang: HANG.angle, curl: HANG.curl, spin: 0 };
+        var s = clamp01(t / 0.9);
+        return {
+            len: easeOut(clamp01(t / 0.45)),
+            ang: HANG.angle + (36 - HANG.angle) * Math.exp(-3.6 * s) * Math.cos(4.6 * s),
+            curl: 0.72 + 0.28 * easeInOut(clamp01((t - 0.1) / 0.6)),
+            spin: 14 * Math.sin(Math.PI * clamp01(t / 0.6))
+        };
+    }
+
+    // The ball lands tail-less (the bar's fold ends that way) and the tail flicks out here.
+    I.playMinimizedYarnAppear = function playMinimizedYarnAppear() {
+        if (!webBallActive() || !st.parts || skinOf(st.parts.shell) !== 'yarn' || reduced()) return false;
+        snapSpring(st.ang);
+        snapSpring(st.curl);
+        st.tuck.x = 0;
+        st.tuck.v = 0;
+        st.appear = { t0: performance.now(), ms: APPEAR_MS };
+        wake();
+        return true;
+    };
+
     function settled() {
-        return st.tugT < 0 && !st.dragging && !st.pressed && !st.roll
+        return st.tugT < 0 && !st.dragging && !st.pressed && !st.roll && !st.appear
             && Math.abs(st.vx) < 1 && Math.abs(st.vy) < 1
             && springAtRest(st.ang) && springAtRest(st.curl) && springAtRest(st.tuck)
             && springAtRest(st.lean) && springAtRest(st.sq);
@@ -331,7 +384,12 @@
             if (unread && !wasUnread && webBallActive()) I.pingMinimizedYarnBall();
             wasUnread = unread;
             var minimized = shell.classList.contains('is-minimized');
-            if (minimized && !wasMinimized) armEnterGuard();
+            if (minimized && !wasMinimized) {
+                armEnterGuard();
+                // Same-window desktop page: the bar folded into a tail-less ball right here, so the tail flicks out.
+                if (typeof I.isSameWindowChatHost === 'function' && I.isSameWindowChatHost()) I.playMinimizedYarnAppear();
+            }
+            if (!minimized) st.appear = null;
             wasMinimized = minimized;
             var playHidden = shell.getAttribute('data-neko-cat1-play-hidden') === 'true';
             if (playHidden !== wasPlayHidden && webBallActive() && skinOf(shell) === 'yarn') rollWithCat(shell, playHidden);

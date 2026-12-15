@@ -13,13 +13,13 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Recent-history review + best-effort backup compression pipeline.
+"""Recent-history review + unified background summary compression pipeline.
 
 Owns the review/correction task registries (``correction_tasks`` /
 ``correction_cancel_flags`` / ``compress_backup_tasks``) and the per-name
 spawn locks, co-located with the unified ``maybe_spawn_review`` gate chain
-(Phase C), the background review runner and the compression-failure backup
-path.
+(Phase C), the background review runner and the unified background summary
+compression pipeline.
 
 Failure-backoff bookkeeping lives in ``idle_maintenance_state.json``. Every
 update in this module goes through ``gates._amutate_maint_state`` with a
@@ -756,18 +756,17 @@ async def _record_review_output_exhaustion(
     return attempts, current_tokens, minimum_tokens
 
 
-# ── Best-effort background compression (fallback when primary compression fails) ─────────────────────
-# Root cause: primary LLM compression takes seconds to tens of seconds; rate-limit jitter / occasional failure → #1629 skips,
-# preserves full history, and retries next round. Persistent failure leaves history uncompressed and growing. On primary
-# failure, launch a protected one-shot background compression task (snapshot-based, uninterrupted by conversation; merge afterward
-# using fingerprints). Primary success cancels only covered work. Failure backoff reuses
-# review Gate 6 to avoid spawning doomed tasks every round during persistent summary-model failure.
+# ── Background compression worker (single compression path for recent history) ───────────────────────
+# All over-threshold recent-history compression runs in a protected per-character background task
+# (snapshot-based, uninterrupted by live conversation; merged afterward using fingerprints).
+# Failure backoff reuses review Gate 6 to avoid spawning doomed tasks every round during persistent
+# summary-model outages, falling back to local hard-cap trimming on dead-letter.
 compress_backup_tasks: dict[str, asyncio.Task] = {}
 compress_backup_task_generations: dict[str, tuple[str, int] | None] = {}
 _draining_backups: dict[str, set[asyncio.Task]] = {}
-# Retain the latest admitted prefix even while it is in flight: a foreground
-# splice may cover only part of it. Key by task so a cancellation before
-# startup or a name reused after release cannot leak work.
+# Retain the latest admitted prefix even while it is in flight: an earlier
+# background merge may cover only part of it. Key by task so a cancellation
+# before startup or a name reused after release cannot leak work.
 _queued_summaries: WeakKeyDictionary[asyncio.Task, tuple[list, bool, str]] = WeakKeyDictionary()
 _paused_summaries: WeakKeyDictionary[asyncio.Task, asyncio.Future] = WeakKeyDictionary()
 # Leave five seconds of Main's 60-second hot-swap request for the rest of /new_dialog.
@@ -977,14 +976,14 @@ async def _clear_compress_backup_failure(
     lanlan_name: str, admission_generation=None, *, request_config_signature: str = "",
 ) -> None:
     """Clear the backup-compression failure backoff counter."""
-    # Unlocked quick check, symmetric with gates._aclear_review_clean. _on_compress_done's
-    # ok=True branch reaches here on every primary compression success, triggered by memory/recent.py's
-    # _notify_compress_done; /renew and /settle call update_history while holding settle lock,
-    # and this callback's docstring explicitly says 'must not block'. Backoff counts are
-    # usually empty; without this check, every successful compression unnecessarily queues a default executor
-    # inside settle lock. Quick-check values may be stale harmlessly: the real decision is repeated
-    # under lock in _mutate_clear_compress_backup_failure; false negatives merely skip one write
-    # until the next compression success, without corrupting state.
+    # Unlocked quick check, symmetric with gates._aclear_review_clean.
+    # _compress_backup_snapshot reaches here on every completed ('merged' / 'moot')
+    # background compression. Backoff counts are usually empty; without this
+    # check, every successful compression unnecessarily queues a default-executor
+    # state mutation. Quick-check values may be stale harmlessly: the real
+    # decision is repeated under lock in _mutate_clear_compress_backup_failure;
+    # false negatives merely skip one write until the next compression success,
+    # without corrupting state.
     if not _generation_is_current(admission_generation):
         return
     effective_sig = str(request_config_signature or get_captured_summary_config_signature() or "")
@@ -1131,7 +1130,7 @@ async def _next_summary_after_fence(lanlan_name, current, admission_generation):
         try:
             if await asyncio.to_thread(cloudsave_runtime.is_write_fence_active, runtime._config_manager):
                 continue
-            # A cloud restore or foreground splice may have replaced the prefix.
+            # A cloud restore or concurrent merge may have replaced the prefix.
             # Only compare with disk, never recapture /cache turns for this retry.
             history, generation = await runtime.recent_history_manager.aget_recent_history(
                 lanlan_name, include_admission=True, require_readable=True, lock_timeout=4.0,
@@ -1205,7 +1204,7 @@ async def _trim_backup_if_current(
 
         config_sig = await aget_memory_config_signature(cfg_mgr)
         admission_config_sig = str(config_sig or "").strip()
-        # A foreground success or config change can clear backoff without the spawn lock.
+        # A completed background merge or config change can clear backoff without the spawn lock.
         still_blocked, recorded_sig = await gates._amutate_maint_state(
             lanlan_name,
             functools.partial(
@@ -1274,8 +1273,8 @@ async def _run_backup_compress(
         if draining:
             await asyncio.wait(draining)
         if initial_trim_done is not None:
-            # The submitting /renew or /settle may already hold the settlement
-            # lock. Only its original dead-letter prefix can be trimmed here.
+            # The submitting settlement or idle compression caller holds the
+            # settlement lock. Only its original dead-letter prefix can be trimmed here.
             trim_error = None
             try:
                 trim_status = await _trim_backup_if_current(
@@ -1393,7 +1392,7 @@ async def _compress_backup_snapshot(
                 request_config_sig = sig_box[0]
             if not _backup_is_current(lanlan_name, admission_generation):
                 return None
-            # A foreground commit can supersede this call while the model runs.
+            # A newer queued settlement can supersede this call while the model runs.
             # Its failure must not exhaust the new request's identical tail fingerprint.
             queued = _next_queued_summary(asyncio.current_task(), snapshot)
             if queued is not None:
@@ -1459,8 +1458,8 @@ async def _compress_backup_snapshot(
                     # A follow-up admitted during the trim still needs its retry.
                     logger.warning(f"[CompressBackup] {lanlan_name} 兜底裁剪失败: {exc}")
                 return 'failed'
-            # 2) Merge back under lock (fast). merge_backup_memo aligns fingerprints; if the primary path already compressed
-            #    or cleared the backlog, return 'moot' and discard the redundant work.
+            # 2) Merge back under lock (fast). merge_backup_memo aligns fingerprints; if history was already
+            #    merged or cleared, return 'moot' and discard the redundant work.
             async with runtime._get_settle_lock(lanlan_name):
                 merge_kwargs = {"expected_generation": admission_generation}
                 if preserved_theater:
@@ -1522,17 +1521,16 @@ async def _compress_backup_snapshot(
         if status == 'merged':
             from .long_term_sync import queue_capture
             queue_capture(lanlan_name, force=True)
-            # Same step the foreground splice takes: the memo landed, so the
-            # shared experiences of this summary are written. 'moot' and
-            # 'failed' never reach here. Not for a character released since
-            # (the write would bring its directory back): the generation is
-            # checked inside, the same for both paths.
+            # The memo landed, so write the shared experiences of this summary.
+            # 'moot' and 'failed' never reach here. Not for a character released
+            # since (the write would bring its directory back): the generation is
+            # checked inside.
             await runtime.recent_history_manager.acommit_compression_experiences(
                 lanlan_name, snapshot, result, admission_generation,
             )
             return [result[0], *preserved_theater]
     except asyncio.CancelledError:
-        logger.info(f"[CompressBackup] {lanlan_name} 后台压缩被取消（主路径已成功）")
+        logger.info(f"[CompressBackup] {lanlan_name} 后台压缩已取消")
     except Exception as e:
         logger.error(f"[CompressBackup] {lanlan_name} 后台压缩后处理出错: {e}")
     return None
@@ -1541,49 +1539,32 @@ async def _compress_backup_snapshot(
 async def _on_compress_done(
     lanlan_name: str,
     snapshot: list,
-    ok: bool,
-    detailed: bool,
+    ok: bool = False,
+    detailed: bool = False,
     admission_generation=None,
     *,
-    deferred: bool = False,
+    override_equal: bool = True,
 ):
-    """Compression-finished callback for update_history (injected into recent.py).
+    """Compression handoff callback for update_history (injected into recent.py).
 
-    ok=True (main-path compression succeeded) → retire covered work and clear
-    the backoff counter; ok=False (main-path compression failed or was
-    deferred) → start a backup unless backoff blocks it. Deferred settlements
-    arriving during compression share the worker and keep one follow-up prefix.
+    Schedules or updates the background compression worker for ``snapshot``
+    unless dead-letter backoff triggers local hard-cap trimming instead.
+    Settlements arriving during compression share one worker and keep one
+    follow-up prefix. Pass ``override_equal=False`` from background maintenance
+    callers so an equal-length snapshot never overwrites queued foreground
+    settlement options or locale.
 
-    This callback only spawns / cancels tasks and never awaits the background
-    LLM — it may be invoked while _get_settle_lock is held (/renew, /settle)
-    and must not block."""
+    This callback never awaits the background LLM — it is invoked while
+    _get_settle_lock is held (outside the file lock) and only spawns/updates
+    tasks or, on dead-letter backoff, awaits local hard-cap trimming.
+    """
+    if ok or not snapshot:
+        return
     if not _generation_is_current(admission_generation):
         return
     if lanlan_name in _retired_derived_task_names:
         return
     from memory.recent import CompressionSnapshot
-
-    if ok:
-        req_sig = str(getattr(snapshot, "config_signature", "") or "")
-        await _record_model_summary_success(request_config_signature=req_sig)
-        merged_prefix = None
-        if isinstance(snapshot, CompressionSnapshot):
-            merged_prefix = snapshot.merged_prefix
-            if merged_prefix is None:
-                return  # A moot splice did not supersede any other work.
-        task = compress_backup_tasks.get(lanlan_name)
-        if task is not None and not task.done():
-            if (compress_backup_task_generations.get(lanlan_name) != admission_generation
-                    or _next_queued_summary(task, snapshot, merged_prefix) is None):
-                task.cancel()
-        with capture_summary_config_signature() as sig_box:
-            sig_box[0] = req_sig
-            await _clear_compress_backup_failure(lanlan_name, admission_generation)
-        from .long_term_sync import queue_capture
-        queue_capture(lanlan_name, force=True)
-        return
-    if not snapshot:
-        return
 
     def _join_existing() -> bool:
         existing = compress_backup_tasks.get(lanlan_name)
@@ -1598,29 +1579,26 @@ async def _on_compress_done(
             return False
         from memory.recent import history_has_prefix
 
-        # /process can register while another settlement is trimming. A failed
-        # foreground summary also gets a retry if its prefix strictly extends
-        # the latest queued work. Never supersede a newer, unrelated request.
+        # Settlements can register while another settlement is summarizing or
+        # trimming. Never supersede a newer, longer queued prefix.
+        if existing.cancelling():
+            return False
         pending = _pending_backup_trims.get(lanlan_name)
         queued = _queued_summaries.get(existing)
-        if not deferred and (
-            pending is None or queued is None or len(snapshot) <= len(queued[0])
-            or not history_has_prefix(snapshot, queued[0])
-        ):
-            return True
+        if queued is not None and history_has_prefix(queued[0], snapshot):
+            # A delayed callback must not shorten the queued prefix. Background
+            # maintenance (override_equal=False) also leaves equal-length
+            # foreground options/locale untouched and must not cancel a trim.
+            if len(snapshot) < len(queued[0]) or (
+                not override_equal and len(snapshot) == len(queued[0])
+            ):
+                return True
         latest = (list(snapshot), detailed, get_global_language_full())
         if pending is not None:
             failed_prefix, trim_gate, failed_options = pending[:3]
             if not _summary_covers(failed_prefix, latest, failed_options):
                 trim_gate.cancel()
-        if existing.cancelling():
-            return False
 
-        # A delayed /process must not shorten the queued prefix.
-        # An equal prefix can carry newer /settle options and locale.
-        if (queued is not None and len(snapshot) < len(queued[0])
-                and history_has_prefix(queued[0], snapshot)):
-            return True
         _queued_summaries[existing] = latest
         return True
 
@@ -1659,10 +1637,10 @@ async def _on_compress_done(
         compress_backup_tasks[lanlan_name] = task
         compress_backup_task_generations[lanlan_name] = admission_generation
     if trim_done is not None:
-        # A release may stop the task before it starts. A newer /process may
+        # A release may stop the task before it starts. A newer settlement may
         # need a follow-up merge under the settlement lock held by this caller.
         await asyncio.wait((task, trim_done), return_when=asyncio.FIRST_COMPLETED)
-        if deferred and trim_done.done():
+        if trim_done.done():
             trim_error = trim_done.result()
             if trim_error is not None:
                 logger.info(
@@ -1671,10 +1649,7 @@ async def _on_compress_done(
                 )
                 raise trim_error
         return
-    if deferred:
-        logger.info(f"[CompressBackup] {lanlan_name} 已登记后台压缩任务")
-    else:
-        logger.info(f"[CompressBackup] {lanlan_name} 主路径压缩失败，已起后台兜底压缩任务")
+    logger.info(f"[CompressBackup] {lanlan_name} 已登记后台压缩任务")
 
 
 def _mutate_review_patched(

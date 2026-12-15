@@ -983,7 +983,7 @@ def connector(monkeypatch):
 
     async def memory(
         endpoint, name, payload, *, timeout_s, language=None, render_language=None,
-        summary_in_background=False, boundary_id=None, recent_context=None,
+        detailed=None, summary_in_background=False, boundary_id=None, recent_context=None,
     ):
         return True, "", {}
 
@@ -1433,7 +1433,7 @@ async def test_self_settings_tool_marks_acted_on_definitive_write_outcomes_only(
 async def test_sync_connector_nekopower_off_mutual_exclusion_and_single_inflight_supersession(monkeypatch):
     async def memory(
         endpoint, name, payload, *, timeout_s, language=None, render_language=None,
-        summary_in_background=False, boundary_id=None, recent_context=None,
+        detailed=None, summary_in_background=False, boundary_id=None, recent_context=None,
     ):
         return True, "", {}
 
@@ -1573,7 +1573,7 @@ async def test_sync_connector_nekopower_off_mutual_exclusion_and_single_inflight
 async def test_sync_connector_builtin_gate_needs_a_turn_without_a_toolkit_call(monkeypatch, agent_on):
     async def memory(
         endpoint, name, payload, *, timeout_s, language=None, render_language=None,
-        summary_in_background=False, boundary_id=None, recent_context=None,
+        detailed=None, summary_in_background=False, boundary_id=None, recent_context=None,
     ):
         return True, "", {}
 
@@ -1682,7 +1682,7 @@ async def test_r2_4_snapshot_settings_write_generation_before_original_output_fi
 
     async def memory(
         endpoint, name, payload, *, timeout_s, language=None, render_language=None,
-        summary_in_background=False, boundary_id=None, recent_context=None,
+        detailed=None, summary_in_background=False, boundary_id=None, recent_context=None,
     ):
         return True, "", {}
 
@@ -1826,7 +1826,7 @@ async def test_r3_3_local_turn_check_drain_wait_does_not_hang_on_uncancellable_c
 
     async def memory(
         endpoint, name, payload, *, timeout_s, language=None, render_language=None,
-        summary_in_background=False, boundary_id=None, recent_context=None,
+        detailed=None, summary_in_background=False, boundary_id=None, recent_context=None,
     ):
         return True, "", {}
 

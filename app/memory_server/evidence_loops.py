@@ -118,15 +118,24 @@ async def _auto_promote_character(name: str, powerful: bool):
     return await _run_with_character_language(name, operation)
 
 
-async def _compress_recent_history(name: str):
-    return await run_with_character_prompt_locale(
-        name,
-        runtime.recent_history_manager.update_history,
-        [],
-        name,
-        detailed=True,
-        on_compress_done=review._on_compress_done,
-    )
+async def _compress_recent_history(name: str) -> bool:
+    async def operation(character_name: str) -> bool:
+        async with runtime._get_settle_lock(character_name):
+            if not review.is_character_periodic_write_admitted(character_name):
+                return False
+            await runtime.recent_history_manager.update_history(
+                [],
+                character_name,
+                detailed=True,
+                on_compress_done=functools.partial(
+                    review._on_compress_done,
+                    override_equal=False,
+                ),
+                defer_summary=True,
+            )
+            return True
+
+    return await _run_with_character_language(name, operation)
 
 
 # idle_maintenance_state.json key: when the idle loop last looked at this
@@ -683,10 +692,28 @@ async def _periodic_idle_maintenance_loop():
                         )
                         try:
                             # Pass an empty message list to trigger compression only.
-                            await _compress_recent_history(name)
-                            logger.info(f"[IdleMaint] {name}: 历史记录压缩完成")
+                            submitted = await _compress_recent_history(name)
                         except Exception as e:
-                            logger.warning(f"[IdleMaint] {name}: 历史记录压缩失败: {e}")
+                            cause = e.__cause__
+                            if cause is not None:
+                                logger.warning(
+                                    "[IdleMaint] %s: 历史记录压缩失败: %s (cause=%s: %s)",
+                                    name,
+                                    type(e).__name__,
+                                    type(cause).__name__,
+                                    cause,
+                                )
+                            else:
+                                logger.warning(
+                                    "[IdleMaint] %s: 历史记录压缩失败: %s: %s",
+                                    name,
+                                    type(e).__name__,
+                                    e,
+                                )
+                        else:
+                            if submitted is False:
+                                continue
+                            logger.info(f"[IdleMaint] {name}: 已提交历史记录后台压缩")
 
                     # -- Task 1b: Vector-based fact deduplication (P2 step 2). --
                     # Runs *before* the review-gate so a character with

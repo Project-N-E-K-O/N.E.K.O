@@ -93,7 +93,6 @@ from utils.memory_summary_alerts import (
     clear_captured_summary_failure,
     compute_memory_config_signature_for_manager,
     extract_http_status,
-    has_summary_failure_state,
     record_captured_summary_config_signature,
     record_captured_summary_failure,
     record_hard_cap_trimmed,
@@ -177,11 +176,9 @@ class SummaryRetry(NamedTuple):
 
 
 class CompressionSnapshot(list):
-    """Keep the five-argument callback's list API and report the actual foreground splice."""
+    """Keep the five-argument callback's list API while carrying optional retry scope."""
 
-    merged_prefix: list | None = None
     retry_scope: SummaryRetry | None = None
-    config_signature: str = ""
 
 
 class CompressionResult(tuple):
@@ -2752,53 +2749,6 @@ class CompressedRecentHistoryManager:
             admission_generation,
         )
 
-    def _splice_compressed_locked(
-        self,
-        file_path,
-        lanlan_name,
-        snapshot,
-        memo,
-        expected_generation=None,
-        preserved_messages=(),
-    ) -> str:
-        """Replace the compressed head with ``memo`` and persist, as one critical section.
-
-        Re-reads the file inside the lock. The compression LLM ran for seconds to
-        minutes; before this refactor the splice was computed from the in-memory
-        view taken *before* the LLM call, so every batch persisted during that
-        window was overwritten wholesale.
-        """
-        with recent_file.recent_file_access(
-            file_path, expected_generation=expected_generation,
-        ) as file_path:
-            status, current = self._load_history_unlocked(file_path, lanlan_name)
-            if status == RECENT_READ_UNREADABLE:
-                logger.warning(f"[RecentHistory] {lanlan_name} 压缩结果合并时读盘失败，放弃本轮合并")
-                return 'failed'
-            if not current:
-                # Cleared by /new_dialog / user UI: reinserting memo would resurrect
-                # deleted content. Same moot criterion as merge_backup_memo.
-                logger.info(f"[RecentHistory] {lanlan_name} 压缩期间历史已被清空，丢弃本轮摘要")
-                return 'moot'
-            capacity, cutoff_idx = _compute_review_capacity(snapshot, current)
-            if cutoff_idx is None or capacity != len(snapshot) or cutoff_idx - capacity + 1 != 0:
-                # Fail closed unless snapshot is provably current's complete prefix.
-                # Count-based fallback with short-fingerprint collisions could cut off tail excluded from compression.
-                logger.info(f"[RecentHistory] {lanlan_name} 压缩锚点失配，丢弃本轮摘要")
-                return 'moot'
-            try:
-                # Keep theater capsules outside the memo along with their playthrough counts.
-                new_history, pending = _write_compressed_prefix_unlocked(
-                    file_path, current, cutoff_idx, memo, preserved_messages,
-                )
-            except Exception as e:
-                logger.error(f"[RecentHistory] {lanlan_name} 压缩结果落盘失败: {e}", exc_info=True)
-                return 'failed'
-            self._cache_history_view(
-                file_path, lanlan_name, new_history, pending,
-            )
-            return 'merged'
-
     def _append_keyed_locked(self, file_path, lanlan_name, new_messages, key, expected_generation=None) -> str:
         """Strict keyed append (one critical section). Returns ``'present'``, ``'retired'`` or ``'written'``.
 
@@ -2887,14 +2837,17 @@ class CompressedRecentHistoryManager:
 
     async def update_history(
         self, new_messages, lanlan_name, detailed=False, compress=True, on_compress_done=None,
-        preempted=None, *, defer_summary=False, boundary_id=None, resume_boundary_id=None,
+        *, defer_summary=False, boundary_id=None, resume_boundary_id=None,
         recent_context=None,
     ):
-        """``preempted``: optional future; once it resolves, a summary in progress is abandoned
-        like a failed one (the messages are already persisted and ``on_compress_done`` hands
-        the snapshot to background compression). Callers holding the settle lock pass it so a
-        cold-start /new_dialog does not wait for the summary LLM (#3601).
-        ``defer_summary`` hands off a persisted snapshot before calling the model.
+        """Append ``new_messages`` to recent history and hand off compression to background.
+
+        Summary LLM calls never run synchronously inside ``update_history``: when the
+        ordinary-message count exceeds ``compress_threshold``, a persisted prefix
+        snapshot is handed to ``on_compress_done`` for the background compression worker.
+        ``defer_summary=True`` opts into strict error reporting (raising
+        ``RecentHistoryPendingError`` / ``RecentSummaryPendingError`` when disk
+        persistence or summary registration fails).
         ``boundary_id`` stamps the last dialogue in the same transaction as the append.
         ``resume_boundary_id`` limits a server-side retry to an already admitted prefix.
         """
@@ -2921,15 +2874,13 @@ class CompressedRecentHistoryManager:
             )
         except MaintenanceModeError as exc:
             # Only this check proves the batch was never admitted. A later fence
-            # (for example during compression) can follow a successful append.
+            # (for example during hard-cap trim) can follow a successful append.
             raise RecentHistoryWriteFencedError(exc.mode, operation=exc.operation, target=exc.target) from exc
 
         persisted = False
         retry_cutoff = None
         try:
             # CS-1: read disk + merge pending batches + append + persist in one critical section.
-            # Persist uncompressed state before expensive compress_history: LLM takes seconds to
-            # tens of seconds; process crash/task cancellation during it would lose new_messages.
             history, persisted = await _await_recent_mutation_to_completion(
                 self._append_and_persist_locked,
                 file_path,
@@ -2947,8 +2898,7 @@ class CompressedRecentHistoryManager:
             if not persisted:
                 if defer_summary:
                     raise RecentHistoryPendingError("Recent history could not be persisted")
-                # Like pre-refactor, first persistence failure skips compression (previously exception skipped
-                # the whole section). Batch is in _pending; next update_history writes it together
+                # Batch is parked in _pending; the next update_history writes it together
                 # with disk contents.
                 return
 
@@ -2975,11 +2925,6 @@ class CompressedRecentHistoryManager:
                     else len(history)
                 )
                 snapshot = CompressionSnapshot(history[:cutoff])
-                preserved_theater = [
-                    message
-                    for message in snapshot
-                    if is_theater_memory_message(message)
-                ]
                 compression_input = [
                     message
                     for message in snapshot
@@ -2991,85 +2936,29 @@ class CompressedRecentHistoryManager:
                 ):
                     # Compressible prefix contains only theater capsules (or existing memo); another summary call only
                     # rewrites memo repeatedly. Use capsule-preserving hard-cap trimming instead.
-                    # Unreachable with the shipped constants (threshold 20, keep 10:
-                    # the head holds >= threshold - keep + 2 = 12 ordinary messages),
-                    # but reachable whenever max_history_length > compress_threshold
-                    # (the head shrinks to at most one message, e.g. the memo) or
-                    # max_history_length == 1 (the
-                    # [:-max_history_length+1] slice is [:0], so the head is empty).
-                    trim_status = await self.enforce_hard_cap(lanlan_name, admission_generation)
+                    trim_status = await self.enforce_hard_cap(
+                        lanlan_name,
+                        admission_generation,
+                    )
                     if defer_summary and trim_status == 'failed':
                         raise OSError("Could not persist the recent history trim")
                     return
-                if defer_summary:
-                    retry_cutoff = cutoff
-                    await self._notify_compress_done(
-                        on_compress_done, lanlan_name, snapshot, False, detailed, admission_generation,
-                        require_registration=True,
-                    )
-                    return
-                # Compression LLM runs **outside lock**: seconds to tens of seconds inside critical section would
-                # also block /cache.
-                pre_call_config_sig = (
-                    await aget_memory_config_signature(getattr(self, "_config_manager", None))
-                    if has_summary_failure_state()
-                    else ""
+                # Always hand off compression to the background worker so no foreground
+                # request or settle lock ever blocks on a summary LLM call.
+                # Warning: this callback **must** remain outside every file-lock critical
+                # section; dead-letter synchronously calls enforce_hard_cap, which takes
+                # the same non-reentrant threading.Lock.
+                retry_cutoff = cutoff
+                await self._notify_compress_done(
+                    on_compress_done,
+                    lanlan_name,
+                    snapshot,
+                    False,
+                    detailed,
+                    admission_generation,
+                    require_registration=bool(defer_summary),
                 )
-                with capture_summary_config_signature() as sig_box:
-                    compressed_result = await self._compress_unless_preempted(
-                        compression_input,
-                        lanlan_name,
-                        detailed,
-                        preempted,
-                    )
-                snapshot.config_signature = sig_box[0] or pre_call_config_sig
-                if compressed_result is None:
-                    logger.warning(
-                        f"[RecentHistory] {lanlan_name} 摘要失败，跳过本轮压缩以保留原始历史"
-                    )
-                    # Best effort: notify upper layer to launch protected background compression after primary failure.
-                    # Do **not** hard-trim here: otherwise any transient failure above cap
-                    # immediately discards oldest original, while backup uses pre-trim snapshot → mismatched merge
-                    # moot → dialogue permanently lost without summary. Trim only after background best effort fails too
-                    # (memory_server._run_backup_compress / dead-letter branch),
-                    # allowing temporary failures to recover into retained summaries.
-                    #
-                    # Warning: this callback **must** remain outside every critical section; dead-letter synchronously
-                    # calls enforce_hard_cap, which needs same file lock, and threading.Lock
-                    # is not reentrant. Moving inside either section deadlocks the worker indefinitely.
-                    # Background commit locates using full snapshot, sending only ordinary messages to summary model.
-                    await self._notify_compress_done(
-                        on_compress_done,
-                        lanlan_name,
-                        snapshot,
-                        False,
-                        detailed,
-                        admission_generation,
-                    )
-                else:
-                    # CS-2: read disk + locate + splice + persist in one critical section.
-                    splice_status = await _await_recent_mutation_to_completion(
-                        self._splice_compressed_locked,
-                        file_path, lanlan_name, snapshot, compressed_result[0],
-                        admission_generation, preserved_theater,
-                    )
-                    # Only a committed replacement can shorten another settlement's snapshot.
-                    if splice_status == 'merged':
-                        snapshot.merged_prefix = [compressed_result[0], *preserved_theater]
-                    # merged / moot both need no repeat background summary; only read/write failures trigger backup.
-                    await self._notify_compress_done(
-                        on_compress_done,
-                        lanlan_name,
-                        snapshot,
-                        splice_status != 'failed',
-                        detailed,
-                        admission_generation,
-                    )
-                    if splice_status == 'merged':
-                        # The memo is on disk and the file lock is released.
-                        await self.acommit_compression_experiences(
-                            lanlan_name, snapshot, compressed_result, admission_generation,
-                        )
+                return
         except (recent_file.RecentFileDeletedError, RecentHistoryPendingError, RecentSummaryBoundaryLostError):
             raise
         except Exception as e:
@@ -3077,8 +2966,7 @@ class CompressedRecentHistoryManager:
             # append. Let the caller finish indexing and signaling this turn.
             if defer_summary and persisted:
                 raise RecentSummaryPendingError(SummaryRetry.capture(admission_generation, history, retry_cutoff)) from e
-            # Foreground settlement also has to distinguish refusal at the
-            # append lock from a failed splice after the text was saved.
+            # Distinguish refusal at the append lock from later failures.
             if not persisted and isinstance(
                 e, (recent_file.RecentLockDirectoryError, RecentHistoryContextUnavailableError),
             ):
@@ -3701,13 +3589,12 @@ class CompressedRecentHistoryManager:
     ):
         """Write the shared-experience cards of a compression whose memo was just committed.
 
-        Both commit paths call this, and only after their commit returned
-        ``'merged'``: the foreground splice in ``update_history`` and the
-        background ``merge_backup_memo``. A compression that was preempted,
-        failed or found the history changed writes nothing, so no card
-        describes a summary that never landed. Runs after the recent file's
-        critical section; the store has its own lock and nothing here nests
-        the two. Never raises: losing the cards must not undo the commit.
+        Called after background ``merge_backup_memo`` returns ``'merged'``. A
+        compression that failed, was cancelled, or found the history changed
+        writes nothing, so no card describes a summary that never landed. Runs
+        after the recent file's critical section; the store has its own lock
+        and nothing here nests the two. Never raises: losing the cards must not
+        undo the commit.
 
         ``snapshot`` is the compressed span (theater capsules are skipped):
         its fingerprint makes a replay a no-op, and its message times date
@@ -3715,10 +3602,10 @@ class CompressedRecentHistoryManager:
 
         ``admission_generation`` is the recent file's generation the
         compression was admitted under. A character released or deleted
-        since then gets no cards: both callers reach this after awaits, and
-        the write would otherwise bring the directory back. The store also
-        refuses to create that directory for a compression write, which
-        covers a deletion landing after this check.
+        since then gets no cards: the background worker reaches this after
+        awaits, and the write would otherwise bring the directory back. The
+        store also refuses to create that directory for a compression write,
+        which covers a deletion landing after this check.
         """
         store = getattr(self, "experience_store", None)
         ops = getattr(compressed, "experience_ops", None)
@@ -3753,39 +3640,23 @@ class CompressedRecentHistoryManager:
         except Exception as e:
             logger.warning(f"[RecentHistory] {lanlan_name} 写入共同经历失败: {type(e).__name__}: {e}")
 
-    async def _compress_unless_preempted(self, messages, lanlan_name, detailed, preempted):
-        """Run compress_history, returning None if ``preempted`` resolves first."""
-        if preempted is None:
-            return await self.compress_history(messages, lanlan_name, detailed)
-        if preempted.done():
-            logger.info(f"[RecentHistory] {lanlan_name} 有新会话在等待，本轮摘要转后台")
-            return None
-        compress_task = asyncio.ensure_future(
-            self.compress_history(messages, lanlan_name, detailed)
-        )
-        try:
-            await asyncio.wait({compress_task, preempted}, return_when=asyncio.FIRST_COMPLETED)
-        finally:
-            # Cancellation of this caller (or a preemption) must not leave the LLM call running.
-            if not compress_task.done():
-                compress_task.cancel()
-                with suppress(asyncio.CancelledError):
-                    await compress_task
-        if compress_task.cancelled():
-            logger.info(f"[RecentHistory] {lanlan_name} 有新会话在等待，本轮摘要中断并转后台")
-            return None
-        return compress_task.result()
-
     async def _notify_compress_done(
         self, callback, lanlan_name, snapshot, ok, detailed, admission_generation,
         *, require_registration=False,
     ):
-        """Invoke the best-effort compression callback without blocking the main flow.
+        """Hand off a persisted prefix snapshot to the background compression callback.
 
-        memory_server injects the callback: ok=False starts background
-        compression, while ok=True retires only work covered by the splice.
+        ``memory_server`` injects ``review._on_compress_done`` to schedule or
+        update the background compression worker without running the summary
+        LLM synchronously inside ``update_history``.
         """
         if callback is None:
+            logger.warning(
+                f"[RecentHistory] {lanlan_name} 历史记录已超压缩阈值但未提供 on_compress_done 回调，"
+                "跳过后台压缩与硬上限裁剪"
+            )
+            if require_registration:
+                raise RuntimeError("on_compress_done callback is required when defer_summary=True")
             return
         try:
             await callback(
@@ -3842,7 +3713,7 @@ class CompressedRecentHistoryManager:
         scope = expected_prefix.retry_scope if isinstance(expected_prefix, CompressionSnapshot) else None
 
         def _trim(history):
-            # The generation survives a foreground splice. Verify the failed
+            # The generation survives a background memo merge. Verify the failed
             # prefix on every read, including a retry after a lost commit race.
             if expected_prefix is not None and not history_has_prefix(history, expected_prefix):
                 return None

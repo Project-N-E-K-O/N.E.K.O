@@ -1041,6 +1041,7 @@ async def _post_memory_server(
     timeout_s: float,
     language: str | None = None,
     render_language: str | None = None,
+    detailed: bool | None = None,
     summary_in_background: bool = False,
     boundary_id: str | None = None,
     recent_context: str | None = None,
@@ -1060,6 +1061,8 @@ async def _post_memory_server(
     request_payload = {
         "input_history": json.dumps(history, indent=2, ensure_ascii=False),
     }
+    if detailed is not None:
+        request_payload["detailed"] = detailed
     if summary_in_background:
         request_payload["summary_in_background"] = True
     if boundary_id:
@@ -1489,7 +1492,7 @@ async def run_sync_connector(
     }
 
     # Memory-server writes run one at a time on this lane, in the order the loop produced them,
-    # and the loop never waits for them (#3601): a hot-reset /renew summary or a slow /cache must
+    # and the loop never waits for them (#3601): a hot-reset /settle or a slow /cache must
     # not hold up analyzer requests, bullet forwarding, or the next turn of a live conversation.
     memory_lane: asyncio.Queue = asyncio.Queue()
     recent_context = queue_recent_context(message_queue)
@@ -1974,8 +1977,8 @@ async def run_sync_connector(
     async def _settle_hot_reset(messages, language, render_language, boundary_id):
         # Hot-reset failures are logged without interrupting the live session.
         payload = _take_memory_carry(messages, language, render_language)
-        # Select /renew for new messages, otherwise /settle to complete summaries/timestamps.
-        endpoint = "renew" if payload else "settle"
+        # Unified /settle handles both non-empty and empty payloads; detailed=True keeps the 800-char hot-reset summary.
+        endpoint = "settle"
         try:
             ok, err_detail, result = await _post_settlement(
                 endpoint,
@@ -1983,6 +1986,7 @@ async def run_sync_connector(
                 timeout_s=10.0,
                 language=language,
                 render_language=render_language,
+                detailed=True,
                 summary_in_background=True,
                 boundary_id=boundary_id,
             )
@@ -2002,7 +2006,7 @@ async def run_sync_connector(
 
     async def _settle_session_end(messages, is_context_reset_barrier, language, render_language):
         payload = _take_memory_carry(messages, language, render_language)
-        # Ordinary-session settlement: /process with new messages, otherwise /settle.
+        # Ordinary session end always settles through unified /settle with detailed=False (500-char prompt).
         # The language-switch barrier authoritatively clears recent.json afterward, so skip
         # summaries destined for deletion; write only unsynced tails through lightweight /cache into
         # the time index/outbox. Without a tail, proceed directly to cleanup callbacks.
@@ -2032,7 +2036,7 @@ async def run_sync_connector(
             payload = held
             endpoint = "cache" if payload else None
         else:
-            endpoint = "process" if payload else "settle"
+            endpoint = "settle"
         if endpoint is None:
             return
         await _send_session_end(endpoint, payload, language, render_language)
@@ -2041,15 +2045,20 @@ async def run_sync_connector(
         # Decide after folding in undelivered turns. An empty settlement
         # cannot fail to save text already accepted by a previous /cache.
         on_failure = _notify_session_write if payload else None
+        options: dict = {
+            "timeout_s": 10.0,
+            "language": language,
+            "render_language": render_language,
+            "summary_in_background": endpoint != "cache",
+        }
+        if endpoint != "cache":
+            options["detailed"] = False
         try:
             ok, err_detail, result = await _post_settlement(
                 endpoint,
                 payload,
-                timeout_s=10.0,
-                language=language,
-                render_language=render_language,
-                summary_in_background=endpoint != "cache",
                 on_failure=on_failure,
+                **options,
             )
         except Exception as e:
             ok, err_detail, result = False, f"{type(e).__name__}: {e}", e

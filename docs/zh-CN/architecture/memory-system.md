@@ -22,7 +22,7 @@ N.E.K.O. 的记忆不是单一向量数据库，而是一条按角色隔离的�
 
 ### 1. 持久化当前轮次
 
-主服务器会把已完成的对话数据发送到端口 `48912` 上的内部记忆服务器。同步连接器根据会话生命周期调用 `POST /cache/{lanlan_name}`、`POST /process/{lanlan_name}`、`POST /renew/{lanlan_name}` 或 `POST /settle/{lanlan_name}`。
+主服务器会把已完成的对话数据发送到端口 `48912` 上的内部记忆服务器。同步连接器按会话生命周期调用 `POST /cache/{lanlan_name}`（增量落盘）或 `POST /settle/{lanlan_name}`（会话结束/热重置结算；`POST /process/{lanlan_name}` 与 `POST /renew/{lanlan_name}` 仅保留为向后兼容别名）。
 
 前台持久化路径会完成两项关键写入：
 

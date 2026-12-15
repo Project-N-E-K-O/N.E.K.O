@@ -23,7 +23,7 @@ All of these stores are scoped by character (`lanlan_name`). The default layout 
 
 ### 1. Persist the turn
 
-The main server sends completed conversation data to the internal memory server on port `48912`. Depending on the session lifecycle, the connector uses `POST /cache/{lanlan_name}`, `POST /process/{lanlan_name}`, `POST /renew/{lanlan_name}`, or `POST /settle/{lanlan_name}`.
+The main server sends completed conversation data to the internal memory server on port `48912`. Depending on the session lifecycle, the connector uses `POST /cache/{lanlan_name}` for incremental turns or `POST /settle/{lanlan_name}` for session/hot-reset settlement (`POST /process/{lanlan_name}` and `POST /renew/{lanlan_name}` remain as backward-compatible aliases).
 
 The foreground persistence path does two important writes:
 

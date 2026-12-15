@@ -3321,7 +3321,7 @@ async def test_cross_server_post_memory_server_handles_business_error(monkeypatc
 
 
 def test_cross_server_session_end_uses_settle_for_zero_remaining():
-    """session end must call /settle when everything was already /cache-synced."""
+    """Ordinary session end routes both empty and non-empty payloads through unified /settle."""
     source = Path("main_logic/cross_server.py").read_text(encoding="utf-8")
     tree = ast.parse(source)
     settle = next(
@@ -3335,9 +3335,12 @@ def test_cross_server_session_end_uses_settle_for_zero_remaining():
         and any(isinstance(t, ast.Name) and t.id == "endpoint" for t in node.targets)
     ]
 
-    # The payload already includes turn-end messages /cache did not accept (memory_carry).
     assert ast.dump(
-        ast.parse('"process" if payload else "settle"', mode="eval").body,
+        ast.parse('"settle"', mode="eval").body,
+        include_attributes=False,
+    ) in assignments
+    assert ast.dump(
+        ast.parse('"cache" if payload else None', mode="eval").body,
         include_attributes=False,
     ) in assignments
 

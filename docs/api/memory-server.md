@@ -67,33 +67,21 @@ An empty message list returns `count: 0`. Failure returns `{"status":"error","me
 
 ### `POST /process/{lanlan_name}`
 
-Processes an increment of conversation history, allowing normal recent-history compression, writing raw chronological rows, scheduling post-turn work, and offering the history-review task to its gates.
-
-```json
-{ "status": "processed" }
-```
-
-Failure returns `{"status":"error","message":"..."}`.
+Backward-compatible forwarding alias for `/settle/{lanlan_name}` whose `detailed` option defaults to `false` when omitted. Returns `{"status": "processed"}` (or `{"status": "pending", "pending_steps": [...]}`; see `/settle/{lanlan_name}` below for `pending_steps` semantics). Failure returns `{"status":"error","message":"..."}`.
 
 ### `POST /renew/{lanlan_name}`
 
-Processes the first increment of a renewed session. It uses detailed compression while holding the per-character settle lock so `/new_dialog` cannot read a half-settled context. The remaining background work matches `/process`.
-
-```json
-{ "status": "processed" }
-```
-
-Failure returns `{"status":"error","message":"..."}`.
+Backward-compatible forwarding alias for `/settle/{lanlan_name}` whose `detailed` option defaults to `true` when omitted. Returns `{"status": "processed"}` (or `{"status": "pending", "pending_steps": [...]}`; see `/settle/{lanlan_name}` below for `pending_steps` semantics). Failure returns `{"status":"error","message":"..."}`.
 
 ### `POST /settle/{lanlan_name}`
 
-Completes a conversation that was already written through `/cache`. It runs detailed recent-history settlement even when `input_history` contains an empty list. If the request does contain uncached messages, those are also written to the time index and registered for post-turn processing.
+Unified settlement endpoint. When `input_history` is empty, it settles turns already persisted through `/cache` without repeating time-index writes or post-turn signals (an explicit `language` still updates the durable locale). When `input_history` is non-empty, it appends to `recent.json`, indexes `time_indexed.db`, and queues post-turn signals. Summary compression is always deferred to the background worker; `detailed` defaults to `true` when omitted (`true` for hot-reset, `false` for session-end).
 
 ```json
 { "status": "settled" }
 ```
 
-Failure returns `{"status":"error","message":"..."}`.
+When any persistence or follow-up step did not complete inline, it returns `{"status": "pending", "pending_steps": [...]}` (steps may include `"recent"`, `"summary"`, `"time_index"`, `"post_turn"`): `"summary"`, `"time_index"`, and `"post_turn"` track or queue repair/retry work; when `"recent"` is present, the dialog text has **not yet** been written to `recent.json`—it remains buffered in-process waiting for the next `recent` write, and no standalone background repair task is registered for it. Failure returns `{"status":"error","message":"..."}`.
 
 **Summary alert delivery and split-process metadata:** In merged single-process desktop mode, an in-process notice sink pushes summary alerts to the frontend immediately and omits alert metadata from HTTP responses to avoid duplicate toasts. In split-process mode (no in-process notice sink registered), background compression alerts are piggybacked on subsequent successful `/process`, `/renew`, and `/settle` responses (not `/cache`), carrying `summary_alert_instance_id`, `summary_alert_clear_epoch`, `summary_alerts` (ordered pending/active alerts with `instance_id`, `seq`, `code`, `details`), and `summary_alert` (the latest entry); background failures spawned during a settlement are therefore observed on the next settlement call. Healthy responses with `clear_epoch == 0` intentionally omit alert metadata fields (if `memory_server` is restarted independently in split-process mode, saving API or subscription settings in-app reconciles and withdraws any stale offline recoverable notice).
 
@@ -101,11 +89,7 @@ Failure returns `{"status":"error","message":"..."}`.
 
 ### `GET /new_dialog/{lanlan_name}`
 
-Returns `text/plain` context for a new model session. For a valid character it renders the persona, active pending and confirmed reflections, dynamic inner-thought context, recent history, chat-gap hints, and holiday context. It waits for any in-progress `/renew` or `/settle` operation for the same character. With `preempt_summary=true` (used when starting a session or handing off to an Offline VLM, where the conversation waits for this response) it instead abandons that character's running summary LLM calls to background compression. An unknown character returns an empty string.
-
-### `POST /preempt_summary/{lanlan_name}`
-
-Abandons the character's summary LLM calls (`/renew`, `/settle`, `/process`) to background compression, now and for the next 10 seconds or until a `preempt_summary=true` `/new_dialog` finishes. The main server calls it before a cold start so its own queued memory writes, which may sit behind a summary, can reach the memory server before `/new_dialog` reads the recent history. This is best effort: the main server waits at most 1.5 seconds for those writes and then requests `/new_dialog` anyway, so writes still queued at that point land after the read. Returns `{"status":"ok"}`.
+Returns `text/plain` context for a new model session. For a valid character it renders the persona, active pending and confirmed reflections, dynamic inner-thought context, recent history, chat-gap hints, and holiday context. Cold-start callers leave `wait_summary=false` (default) and read directly from disk without waiting on background summary workers. Hot-swap preparation passes `wait_summary=true` (with `until=<boundary_id>`) so the new session waits for the background summary worker to finish. An unknown character returns an empty string.
 
 This endpoint does not perform semantic fact recall. Semantic or temporal recall is requested separately through `/query_memory` by the model's `recall_memory` tool.
 
@@ -299,7 +283,7 @@ These are implementation defaults, not API guarantees. Operators configure the u
 
 ## Main callers
 
-- `main_logic/cross_server.py` drives `/cache`, `/process`, `/renew`, and `/settle`.
+- `main_logic/cross_server.py` drives `/cache` and `/settle` (`/process` and `/renew` remain available as backward-compatible settlement aliases).
 - Chat lifecycle and bundled channels fetch `/new_dialog`; the model tool handler calls `/query_memory`.
 - Proactive chat reads `/followup_topics` and records used reflections through `/record_surfaced`.
 - Character administration uses `/reload` and `/release_character`; the public memory browser uses `/cancel_correction` after manual recent-history edits.
