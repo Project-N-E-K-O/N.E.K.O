@@ -26,6 +26,8 @@ from __future__ import annotations
 from typing import AsyncIterator, Protocol
 
 JSON_BODY_MAX_BYTES = 64 * 1024
+# Up to 200 selections with two hashes, version, pack and installation IDs per row.
+UPDATE_INSTALL_BODY_MAX_BYTES = 256 * 1024
 # Portable ZIP limit plus multipart framing; v1 JSON has its own stricter
 # validator after this streamed transport boundary.
 PACK_BODY_MAX_BYTES = 64 * 1024 * 1024 + 64 * 1024
@@ -81,7 +83,11 @@ def body_limit(path: str, method: str) -> int:
     """Largest body a knowledge request may carry; unknown writes get the JSON cap."""
     if method.upper() in ("GET", "HEAD", "OPTIONS"):
         return 0
-    return WRITE_PATHS.get(path.strip("/"), JSON_BODY_MAX_BYTES)
+    path = path.strip("/")
+    # Installation terminates at the plugin server. Never add it to the Memory allowlist.
+    if method.upper() == "POST" and path == "updates/install":
+        return UPDATE_INSTALL_BODY_MAX_BYTES
+    return WRITE_PATHS.get(path, JSON_BODY_MAX_BYTES)
 
 
 class BodyTooLarge(Exception):

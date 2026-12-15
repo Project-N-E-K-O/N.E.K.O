@@ -328,6 +328,38 @@ describe('KnowledgeManager overview', () => {
     expect(failure).not.toHaveBeenCalled()
   })
 
+  it.each(['installed', 'advanced'])('ignores a late catalogue for an %s target but discovers other jobs', async outcome => {
+    vi.useFakeTimers()
+    const rows = ['imp.test', 'imp.other'].map(key => ({
+      ...pack(false, key), subscription: { provider: 'plugin-market', artifact_sha256: 'a' },
+    }))
+    api.packs.mockResolvedValue({ packs: rows })
+    let finish!: () => void
+    api.updates.mockResolvedValueOnce({ items: [], running: { 'imp.test': 'b' } })
+      .mockReturnValueOnce(new Promise(resolve => {
+        finish = () => resolve({ items: [], running: { 'imp.test': 'b', 'imp.other': 'd' } })
+      }))
+    const installed = outcome === 'installed'
+    api.updateProgress.mockResolvedValueOnce({ running: { 'imp.test': 'b' } })
+      .mockResolvedValueOnce({ running: installed ? {} : { 'imp.test': 'c' }, installed: { 'imp.test': 'b' }, failures: {} })
+      .mockResolvedValue({ running: {}, installed: { 'imp.test': installed ? 'b' : 'c', 'imp.other': 'd' }, failures: {} })
+    const success = vi.spyOn(ElMessage, 'success')
+    const failure = vi.spyOn(ElMessage, 'error')
+    const root = await mount()
+    await vi.advanceTimersByTimeAsync(1600)
+    await refresh()
+    expect(api.updates).toHaveBeenCalledTimes(2)
+    await vi.advanceTimersByTimeAsync(2100)
+    expect(success).toHaveBeenCalledTimes(installed ? 1 : 0)
+    finish()
+    await flush()
+    expect(root.textContent).toContain(enUS.knowledge.updatingPack + (installed ? ' (1)' : ' (2)'))
+    await vi.advanceTimersByTimeAsync(5000)
+    expect(success).toHaveBeenCalledTimes(2)
+    expect(failure).not.toHaveBeenCalled()
+    expect(root.textContent).not.toContain(enUS.knowledge.updatingPack)
+  })
+
   it.each([true, false])('reports a broken update but silently forgets a removal (broken=%s)', async broken => {
     vi.useFakeTimers()
     api.packs.mockResolvedValue({ packs: [{ ...pack(), subscription: { provider: 'plugin-market', artifact_sha256: 'a' } }] })

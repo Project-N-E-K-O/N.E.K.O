@@ -13,7 +13,8 @@ function createUpdates(packs: () => KnowledgePack[], blocked: () => boolean, ref
   const selected = ref<string[]>([])
   const owner = createKnowledgePublicationId()
   let disposed = false
-  let checking = false
+  // Only one catalogue request can be in flight. Keep changed keys even after a job settles.
+  let changedDuringCheck: Set<string> | undefined
   let claiming = false
   let automatic = false
   let acknowledged = false
@@ -121,9 +122,11 @@ function createUpdates(packs: () => KnowledgePack[], blocked: () => boolean, ref
         // A concurrent check may already have replaced this target.
         if (running.value[key] !== target) continue
         if (Object.hasOwn(state.running, key)) {
+          if (state.running[key] !== target) changedDuringCheck?.add(key)
           running.value[key] = state.running[key]!
           continue
         }
+        changedDuringCheck?.add(key)
         const broken = state.broken?.includes(key)
         if (!broken && !Object.hasOwn(state.installed, key)) {
           delete running.value[key]
@@ -155,8 +158,8 @@ function createUpdates(packs: () => KnowledgePack[], blocked: () => boolean, ref
   }
 
   async function check(retrying = false) {
-    if (disposed || !subscribed.value || checking || visible.value || (!retrying && Date.now() - lastCheck < 1500)) return
-    checking = true
+    if (disposed || !subscribed.value || changedDuringCheck || visible.value || (!retrying && Date.now() - lastCheck < 1500)) return
+    changedDuringCheck = new Set()
     lastCheck = Date.now()
     try {
       const result = await knowledgeApi.updates()
@@ -166,13 +169,15 @@ function createUpdates(packs: () => KnowledgePack[], blocked: () => boolean, ref
         result.unchecked?.includes(row.pack_id) ?? !result.items.some(item => item.pack_id === row.pack_id)) : []
       items.value = [...result.items, ...retained.map(row => ({ ...row, unread: false }))]
       incomplete.value = result.incomplete
-      Object.assign(running.value, result.running)
+      for (const [key, target] of Object.entries(result.running ?? {})) {
+        if (!changedDuringCheck.has(key)) running.value[key] = target
+      }
       pollDelay = 1200
       poll()
       waiting.value = !retrying && result.items.some(item => item.unread)
       return result
     } catch { incomplete.value = true }
-    finally { checking = false }
+    finally { changedDuringCheck = undefined }
   }
   async function install() {
     const rows = shown.value.filter(row => selected.value.includes(row.pack_id))
@@ -184,6 +189,7 @@ function createUpdates(packs: () => KnowledgePack[], blocked: () => boolean, ref
       if (disposed) return
       for (const row of rows) {
         if (queued.includes(row.pack_id)) {
+          changedDuringCheck?.add(row.pack_id)
           running.value[row.pack_id] = row.sha256
           delete failed.value[row.pack_id]
         } else failed.value[row.pack_id] = 'pack_changed'
