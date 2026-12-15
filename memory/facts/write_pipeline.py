@@ -171,8 +171,14 @@ class WritePipelineMixin:
                     retirements = await resolve_retirement_cutoffs(retirements, source_messages, lookup=lookup)
                 except Exception as error:  # noqa: BLE001 - the strict resolution below still runs
                     _facts_facade.logger.info(f"[FactStore] {lanlan_name}: 预先解析纠正时间失败，按原样配对: {error}")
+            async def check_review_attempt():
+                if authorization_check is not None:
+                    authorization_check()
+
             matches = await verify_retired_assertions(retirements, extracted, source_messages,
-                lambda prompt, **kwargs: self._allm_call_with_retries(prompt, lanlan_name, **kwargs), default_source=default_source,
+                lambda prompt, **kwargs: self._allm_call_with_retries(prompt, lanlan_name,
+                    **({'before_attempt': check_review_attempt} if authorization_check is not None else {}),
+                    **kwargs), default_source=default_source,
                 deferred=held_back if review_queue is not None else None)
             reviewed = [candidate for candidate in extracted if id(candidate) not in {id(item) for item in held_back}]
             relevant = [row for row in retirements if any(isinstance(candidate, dict)

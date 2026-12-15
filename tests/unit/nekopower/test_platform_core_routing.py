@@ -772,17 +772,24 @@ async def test_first_response_loss_preserves_collect_only_request(monkeypatch, e
     assert collected.ok and collected.duration_seconds == 0
 
 
-async def test_collect_only_ignores_exhausted_generation_budget_and_is_not_charged(tmp_path, monkeypatch):
+@pytest.mark.parametrize("completion", ["executed", "unknown", "unstarted"])
+async def test_collect_only_ignores_exhausted_generation_budget_and_is_not_charged(tmp_path, monkeypatch, completion):
     import time
     from unittest.mock import Mock
     async with setup(tmp_path) as (host, memory, source):
         adapter = host.channel_adapter
         monkeypatch.setattr(adapter, '_kick_channel', Mock())
         checkpoint = {'payload': {'text': 'original'}, 'expires_at': time.time() + 300}
-        core = AsyncMock(side_effect=[
-            DialogueTurnResult(ok=False, fallback=False, tool_used=True, core_pending=checkpoint,
-                               reason='core_result_pending', duration_seconds=1),
-            DialogueTurnResult(ok=True, fallback=False, tool_used=True, text='cached', duration_seconds=100)])
+        async def invoke(**kwargs):
+            if core.await_count <= 2:
+                pending = kwargs['batch'][0].get('core_request') or checkpoint
+                return DialogueTurnResult(ok=False, fallback=False, tool_used=True, core_pending=pending,
+                                          reason='core_result_pending', duration_seconds=1)
+            if completion == "executed":
+                return DialogueTurnResult(ok=True, fallback=False, tool_used=True, text='cached', duration_seconds=100)
+            return DialogueTurnResult(ok=False, fallback=False, tool_used=completion == "unknown",
+                                      reason="core_delivery_unknown" if completion == "unknown" else "core_unstarted")
+        core = AsyncMock(side_effect=invoke)
         adapter._owner_core_turn = core
         await send(host, source, 1)
         row = await host.ledger.run(lambda c: dict(c.execute("SELECT * FROM channel_messages WHERE direction='in'").fetchone()))
@@ -790,6 +797,9 @@ async def test_collect_only_ignores_exhausted_generation_budget_and_is_not_charg
         await adapter._process_claim(claim)
         row = await host.ledger.run(lambda c: dict(c.execute('SELECT * FROM channel_messages WHERE id=?', (row['id'],)).fetchone()))
         assert row['status'] == 'pending' and row['core_request_json'] != '{}'
+        saved = json.loads(row['core_request_json'])
+        assert {key: saved[key] for key in checkpoint} == checkpoint
+        assert saved['provisional_usage_reference'].startswith('core_pending:')
         before = await host.ledger.run(lambda c: [tuple(r) for r in c.execute('SELECT * FROM budget_usage_ledger ORDER BY rowid')])
         for dimension in ('tokens', 'duration'):
             await host.governance.upsert_budget_rule(scope_kind='all', scope_value='', dimension=dimension,
@@ -798,10 +808,24 @@ async def test_collect_only_ignores_exhausted_generation_budget_and_is_not_charg
         claim = (await adapter._claim_next_batch(row['channel_slug'], debounced=True)).claim
         await adapter._process_claim(claim)
         after = await host.ledger.run(lambda c: [tuple(r) for r in c.execute('SELECT * FROM budget_usage_ledger ORDER BY rowid')])
-        assert before == after
-        assert core.await_count == 2 and core.call_args.kwargs['batch'][0]['core_request'] == checkpoint
+        assert before and before == after
+        assert core.await_count == 2 and core.call_args.kwargs['batch'][0]['core_request'] == saved
+        row = await host.ledger.run(lambda c: dict(c.execute('SELECT * FROM channel_messages WHERE id=?', (row['id'],)).fetchone()))
+        assert row['status'] == 'pending' and json.loads(row['core_request_json']) == saved
+        adapter._clock = lambda: row['next_attempt_at'] + .01
+        claim = (await adapter._claim_next_batch(row['channel_slug'], debounced=True)).claim
+        await adapter._process_claim(claim)
+        after = await host.ledger.run(lambda c: [tuple(r) for r in c.execute('SELECT * FROM budget_usage_ledger ORDER BY rowid')])
+        if completion == "unstarted":
+            assert not after
+        else:
+            assert before == after
+        assert core.await_count == 3 and core.call_args.kwargs['batch'][0]['core_request'] == saved
         items = (await adapter.pull_outbound(source.binding_id, {'limit': 1}))['items']
-        assert len(items) == 1 and items[0]['text'] == 'cached'
+        if completion == "executed":
+            assert len(items) == 1 and items[0]['text'] == 'cached'
+        else:
+            assert not items
 
 
 @pytest.mark.parametrize('retire_first', [False, True])
@@ -979,7 +1003,7 @@ async def test_readmission_requires_original_attempt_token(tmp_path, token):
 
 
 @pytest.mark.parametrize("loss", ["dialogue", "admission"])
-@pytest.mark.parametrize("resume", ["normal", "cache_lost", "budget_exhausted"])
+@pytest.mark.parametrize("resume", ["normal", "cache_lost", "budget_exhausted", "duration_budget", "partial_expiry", "all_expired", "collect_timeout"])
 async def test_unstarted_durable_retry_preserves_batch_and_normal_admission(tmp_path, monkeypatch, loss, resume):
     import asyncio
     import httpx
@@ -1005,7 +1029,13 @@ async def test_unstarted_durable_retry_preserves_batch_and_normal_admission(tmp_
         def args(req):
             return dict(character=req.character, platform=req.platform, sender_id=req.sender_id,
                         chat_id=req.chat_id, request_id=req.request_id, lease_token=req.lease_token)
+        collection_authorizations = 0
         async def authorize(req):
+            nonlocal collection_authorizations
+            if req.collect_only:
+                collection_authorizations += 1
+                if resume == "collect_timeout" and collection_authorizations == 2:
+                    return None
             return await adapter.authorize_owner_core(**args(req))
         admissions = []
         async def admit(req, *, readmit=False):
@@ -1021,11 +1051,18 @@ async def test_unstarted_durable_retry_preserves_batch_and_normal_admission(tmp_
             return await admit(req, readmit=True)
         gateway = OwnerDialogueGateway(lambda: {"Neko": manager}, authorize, admit=admit, readmit=readmit)
         requests = []
+        elapsed = [0.0]
+        if resume == "duration_budget":
+            import time
+            monkeypatch.setattr(client, "time", SimpleNamespace(time=time.time, monotonic=lambda: elapsed[0]))
+            await host.governance.upsert_budget_rule(scope_kind="all", scope_value="",
+                dimension="duration", period="daily", limit_value=1, created_by="desktop_ui")
         async def post(url, *, json, **kwargs):
             requests.append(dict(json))
             result = await gateway.submit(OwnerDialogueRequest(**json))
             if loss == "dialogue" and len(requests) == 1:
                 assert result["reason"] == "session_busy"
+                elapsed[0] += 2.0
                 raise httpx.ReadTimeout("lost response")
             return httpx.Response(200, json=result, request=httpx.Request("POST", url))
         monkeypatch.setattr(client, "get_internal_http_client", lambda: SimpleNamespace(post=post))
@@ -1040,6 +1077,10 @@ async def test_unstarted_durable_retry_preserves_batch_and_normal_admission(tmp_
                 "SELECT * FROM channel_messages WHERE direction='in' ORDER BY id")])
         initial = await rows()
         slug = initial[0]["channel_slug"]
+        if resume == "duration_budget":
+            await host.ledger.run(lambda c: host.governance._insert_budget_usage_conn(c,
+                channel_slug=slug, actor_key="other", proposed_usage={"duration": .125},
+                now=adapter._clock(), reference_id="unrelated"))
         first = (await adapter._claim_next_batch(slug, debounced=True)).claim
         assert first.ids == [r["id"] for r in initial]
         await adapter._process_claim(first)
@@ -1047,12 +1088,41 @@ async def test_unstarted_durable_retry_preserves_batch_and_normal_admission(tmp_
         assert all(r["status"] == "pending" and r["interruptions"] > 0 for r in pending)
         assert manager.calls == 0
         manager.input_mode = "text"
+        if resume in ("partial_expiry", "all_expired"):
+            from config import nekopower_settings as settings
+            cutoff = pending[0]["next_attempt_at"] + .01 - settings.MESSENGER_OUTBOX_TTL_SECONDS
+            await host.ledger.run(lambda c: c.executemany(
+                "UPDATE channel_messages SET created_at = ? WHERE id = ?",
+                [(cutoff - 1, first.ids[0]),
+                 (cutoff - .5 if resume == "all_expired" else cutoff + 60, first.ids[1])]))
+            if resume == "all_expired":
+                adapter._clock = lambda: pending[0]["next_attempt_at"] + .01
+                assert (await adapter._claim_next_batch(slug, debounced=True)).claim is None
+                assert all(r["status"] == "done" for r in await rows())
+                assert manager.calls == 0
+                return
         if loss == "dialogue":
             assert all(r["core_request_json"] != "{}" for r in pending)
             adapter._clock = lambda: pending[0]["next_attempt_at"] + .01
             collection = (await adapter._claim_next_batch(slug, debounced=True)).claim
+            assert collection.ids == first.ids
+            if resume == "duration_budget":
+                charged = await host.ledger.run(lambda c: [dict(r) for r in c.execute(
+                    "SELECT * FROM budget_usage_ledger WHERE reference_id LIKE 'core_pending:%'")])
+                assert charged and all(r["amount"] == 2.0 for r in charged)
             await adapter._process_claim(collection)
             pending = await rows()
+            if resume == "collect_timeout":
+                assert all(r["status"] == "pending" and r["core_request_json"] != "{}" for r in pending)
+                adapter._clock = lambda: pending[0]["next_attempt_at"] + .01
+                collection = (await adapter._claim_next_batch(slug, debounced=True)).claim
+                assert collection.ids == first.ids
+                await adapter._process_claim(collection)
+                pending = await rows()
+            if resume == "duration_budget":
+                usage = await host.ledger.run(lambda c: [dict(r) for r in c.execute("SELECT * FROM budget_usage_ledger")])
+                assert not any(r["reference_id"].startswith("core_pending:") for r in usage)
+                assert any(r["reference_id"] == "unrelated" and r["amount"] == .125 for r in usage)
             assert requests[-1]["collect_only"]
             assert all(r["status"] == "pending" and r["core_request_json"] == "{}" for r in pending)
             assert manager.calls == 0
@@ -1072,7 +1142,7 @@ async def test_unstarted_durable_retry_preserves_batch_and_normal_admission(tmp_
         assert all(not item["core_request"] for item in recovered.items)
         count = len(requests)
         await adapter._process_claim(recovered)
-        if resume == "normal":
+        if resume in ("normal", "duration_budget", "partial_expiry", "collect_timeout"):
             assert requests[-1]["request_id"] == requests[0]["request_id"]
             assert requests[-1]["recover_only"] and not requests[-1].get("collect_only")
             assert requests[-1]["lease_token"] != requests[0]["lease_token"]

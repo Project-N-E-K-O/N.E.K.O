@@ -120,11 +120,24 @@ class ExtractionMixin:
                         provider_type=api_config.get('provider_type'),
                         api_protocol=api_config.get('api_protocol'),
                     )
+                    rejected = False
                     try:
                         await check_attempt()
                         resp = await llm.ainvoke(prompt)  # noqa: LLM_INPUT_BUDGET  # extract-facts prompt assembled from token-capped recent history components.
+                    except _BeforeAttemptRejected:
+                        rejected = True
+                        raise
                     finally:
-                        await llm.aclose()
+                        try:
+                            await llm.aclose()
+                        except Exception as close_error:
+                            if not rejected:
+                                raise
+                            # Cleanup must not turn a policy denial into a provider retry.
+                            _facts_facade.logger.warning(
+                                "[FactStore] client close failed after authorization rejection (%s)",
+                                type(close_error).__name__,
+                            )
                 raw = resp.content.strip()
                 raw = self._strip_code_fence(raw)
                 return robust_json_loads(raw)

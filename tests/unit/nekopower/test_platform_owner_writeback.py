@@ -874,3 +874,111 @@ async def test_stage1_rechecks_live_owner_before_each_provider_attempt(monkeypat
         assert sleeps == ([1] if revoke_at == "backoff" else [])
         store._apersist_new_facts.assert_not_awaited()
         store.arecord_extraction_progress.assert_not_awaited()
+
+
+@pytest.mark.parametrize("denied", [True, False])
+async def test_authorization_rejection_survives_client_close_error(monkeypatch, denied):
+    import memory.facts as facts
+    import utils.llm_client as clients
+    from types import SimpleNamespace
+    from tests.unit.test_daily_external_import import _retry_harness
+    store, _ = _retry_harness(monkeypatch, [])
+    invoke = AsyncMock(return_value=SimpleNamespace(content="[]"))
+    close = AsyncMock(side_effect=OSError("close failed"))
+    build = AsyncMock(return_value=SimpleNamespace(ainvoke=invoke, aclose=close))
+    monkeypatch.setattr(clients, "create_chat_llm_async", build)
+    sleep = AsyncMock()
+    monkeypatch.setattr(facts.asyncio, "sleep", sleep)
+    rejection = PermissionError("owner revoked")
+    async def authorize():
+        if denied:
+            raise rejection
+    if denied:
+        with pytest.raises(PermissionError) as caught:
+            await store._allm_call_with_retries("private", "Neko", tier="t", call_type="c", before_attempt=authorize)
+        assert caught.value is rejection
+        invoke.assert_not_awaited()
+        close.assert_awaited_once()
+        sleep.assert_not_awaited()
+        build.assert_awaited_once()
+    else:
+        assert await store._allm_call_with_retries("private", "Neko", tier="t", call_type="c", before_attempt=authorize) is None
+        assert invoke.await_count == close.await_count == build.await_count == 3
+        assert sleep.await_count == 2
+
+
+@pytest.mark.parametrize("revoke_at", ["tokens", "config", "construct", "backoff", "after_review", "never"])
+async def test_retirement_review_rechecks_owner_before_provider_and_commit(tmp_path, monkeypatch, revoke_at):
+    import httpx
+    import memory.facts as facts
+    import utils.llm_client as clients
+    import utils.tokenize as tokenize
+    from openai import APIConnectionError
+    from tests.unit.test_daily_external_import import _retry_harness
+    from tests.unit.test_fact_near_dup_index import _harness
+    from utils.llm_client import HumanMessage
+    h = _harness(tmp_path, [])
+    directory = tmp_path / "小天"
+    directory.mkdir(exist_ok=True)
+    (directory / "long_term_portable.json").write_text(json.dumps({"evidence": {
+        "retirements": [{"id": "retired", "subject": "master", "text": "用户喜欢红茶",
+                         "sourceMessageIds": ["sync:" + "a" * 32], "retiredThroughAt": 2000}],
+        "confirmations": []}}), encoding="utf-8")
+    error = APIConnectionError(request=httpx.Request("POST", "http://test"))
+    outcomes = [json.dumps([{"index": 0, "action": "keep_both"}])]
+    if revoke_at in ("backoff", "never"):
+        outcomes.insert(0, error)
+    store, calls = _retry_harness(monkeypatch, outcomes)
+    h._allm_call_with_retries = store._allm_call_with_retries
+    allowed = True
+    def authorize():
+        if not allowed:
+            raise PermissionError("owner revoked")
+    async def count_tokens(prompt):
+        nonlocal allowed
+        if revoke_at == "tokens":
+            allowed = False
+        return 1
+    config = store._config_manager.aget_model_api_config
+    construct = clients.create_chat_llm_async
+    async def load(*args):
+        nonlocal allowed
+        result = await config(*args)
+        if revoke_at == "config":
+            allowed = False
+        return result
+    async def build(*args, **kwargs):
+        nonlocal allowed
+        llm = await construct(*args, **kwargs)
+        if revoke_at == "construct":
+            allowed = False
+        invoke = llm.ainvoke
+        async def run(prompt):
+            nonlocal allowed
+            result = await invoke(prompt)
+            if revoke_at == "after_review":
+                allowed = False
+            return result
+        llm.ainvoke = run
+        return llm
+    async def sleep(delay):
+        nonlocal allowed
+        if revoke_at == "backoff":
+            allowed = False
+    monkeypatch.setattr(tokenize, "acount_tokens", count_tokens)
+    monkeypatch.setattr(store._config_manager, "aget_model_api_config", load)
+    monkeypatch.setattr(clients, "create_chat_llm_async", build)
+    monkeypatch.setattr(facts.asyncio, "sleep", sleep)
+    sources = [HumanMessage(content="我喜欢游泳", additional_kwargs={
+        "memory_source_id": "sync:" + "b" * 32, "memory_source_created_at": 1000})]
+    async def persist():
+        return await h._apersist_new_facts("小天", [{"entity": "master", "text": "用户喜欢游泳", "source_indices": [1]}],
+            source_messages=sources, authorization_check=authorize)
+    if revoke_at == "never":
+        assert len(await persist()) == 1
+        assert calls["n"] == 2
+    else:
+        with pytest.raises(PermissionError, match="owner revoked"):
+            await persist()
+        assert not h._mem
+        assert calls["n"] == (1 if revoke_at in ("backoff", "after_review") else 0)

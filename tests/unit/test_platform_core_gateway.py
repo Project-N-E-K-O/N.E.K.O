@@ -1195,3 +1195,19 @@ async def test_replacing_unstarted_cache_entry_preserves_other_completed_reply(m
     assert (await gateway.submit(request(request_id="B")))["ok"]
     assert await gateway.submit(request(request_id="A", collect_only=True)) == first
     assert manager.calls == 2
+
+
+@pytest.mark.parametrize("authorization", [None, False, True])
+async def test_collect_unstarted_second_authorization_preserves_checkpoint(authorization):
+    manager = Manager()
+    manager.input_mode = "audio"
+    authorize = AsyncMock(return_value=True)
+    gateway = OwnerDialogueGateway(lambda: {"cat": manager}, authorize)
+    assert (await gateway.submit(request()))["reason"] == "session_busy"
+    authorize.side_effect = [True, authorization]
+    result = await gateway.submit(request(collect_only=True, recover_only=True))
+    assert result["reason"] == ({None: "core_result_pending", False: "owner_not_authorized",
+                                 True: "core_unstarted"}[authorization])
+    assert manager.calls == 0
+    authorize.side_effect = None
+    assert (await gateway.submit(request(collect_only=True)))["reason"] == "core_unstarted"

@@ -1243,17 +1243,24 @@ class ExternalChannelAdapter:
 
         A message whose approval just arrived (``attempts`` reset to 0 by T4a) is dispatched
         once before the window applies to it. The rows of an interrupted claim that are still
-        pending carry their own ``prompt_taken_session``, so ending one never changes how the
-        rest of its claim resumes.
+        pending carry their own ``prompt_taken_session``. Core recovery also pins the
+        original request membership: expire such a batch only when all its pending
+        members expire, rather than changing the request ID by dropping one member.
         """
         cutoff = now - float(settings.MESSENGER_OUTBOX_TTL_SECONDS)
         sql = (
             "UPDATE channel_messages SET status = 'done', next_attempt_at = 0, lease_token = '', "
             "outcome = CASE WHEN interruptions > 0 THEN ? ELSE ? END "
             "WHERE status = 'pending' AND direction IN ('in', 'system') AND created_at < ? "
-            "AND NOT (attempts = 0 AND (turn_approved_by != '' OR prefilter_approved_by != ''))"
+            "AND NOT (attempts = 0 AND (turn_approved_by != '' OR prefilter_approved_by != '')) "
+            "AND NOT (execution_backend = 'core' AND interruptions > 0 AND lease_token != '' "
+            "AND EXISTS (SELECT 1 FROM channel_messages AS peer "
+            "WHERE peer.channel_slug = channel_messages.channel_slug "
+            "AND peer.lease_token = channel_messages.lease_token AND peer.status = 'pending' "
+            "AND (peer.created_at >= ? OR (peer.attempts = 0 "
+            "AND (peer.turn_approved_by != '' OR peer.prefilter_approved_by != '')))))"
         )
-        params: list[Any] = [OUTCOME_INTERRUPTED, OUTCOME_EXPIRED, cutoff]
+        params: list[Any] = [OUTCOME_INTERRUPTED, OUTCOME_EXPIRED, cutoff, cutoff]
         if channel_slug is not None:
             sql += " AND channel_slug = ?"
             params.append(channel_slug)
@@ -5692,7 +5699,14 @@ class ExternalChannelAdapter:
             # Persist exact collection input and the original batch before releasing
             # its lease. The existing due-time scheduler wakes once per bounded
             # backoff; no status polling and no new generation is allowed here.
-            checkpoint = json.dumps(result.core_pending, ensure_ascii=False)
+            pending = dict(result.core_pending)
+            if not turn.state.get("core_collect_only"):
+                # The first lost response is conservatively charged until Main
+                # proves non-execution. Persist its unique usage identity with
+                # the checkpoint, including across restarts and collection retries.
+                charge = _Charge(usage=charge.usage, reference_id=f"core_pending:{secrets.token_hex(16)}")
+                pending["provisional_usage_reference"] = charge.reference_id
+            checkpoint = json.dumps(pending, ensure_ascii=False)
             remaining = max(0.0, result.core_pending["expires_at"] - time.time())
             retry_at = min(self._retry_at(claim), self._clock() + remaining)
 
@@ -5713,6 +5727,21 @@ class ExternalChannelAdapter:
             # boundary; the next attempt must pass normal admission/budgets.
             def retry_unstarted(conn):
                 self._require_lease_conn(conn, claim)
+                # Read Host-persisted accounting identity, never a Main response
+                # field. Refund only this request's provisional duration, in the
+                # same transaction that leaves collection mode. Unknown/executed
+                # outcomes retain the charge and collection never charges twice.
+                saved = conn.execute(
+                    "SELECT core_request_json FROM channel_messages WHERE id = ?",
+                    (claim.ids[0],),
+                ).fetchone()
+                reference = json.loads(saved["core_request_json"]).get("provisional_usage_reference")
+                if reference:
+                    conn.execute(
+                        "DELETE FROM budget_usage_ledger WHERE reference_id = ? "
+                        "AND scope_key = ? AND dimension = 'duration'",
+                        (reference, plan.channel_slug),
+                    )
                 conn.execute(
                     "UPDATE channel_messages SET core_request_json = '{}' "
                     "WHERE lease_token = ? AND status = 'running'", (claim.lease_token,),

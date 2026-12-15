@@ -83,7 +83,7 @@ class OwnerDialogueGateway:
         result = await asyncio.shield(task)
         authorized = await self.authorize(request)
         if authorized is not True:
-            reason = ("core_result_pending" if result["ok"] else
+            reason = ("core_result_pending" if request.collect_only or result["ok"] else
                       "core_delivery_unknown" if result["started"] else "session_busy")
             return outcome(reason if authorized is None else "owner_not_authorized",
                            started=result["started"])
