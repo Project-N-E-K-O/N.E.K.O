@@ -66,14 +66,19 @@ GitHub release 单个附件不能超过 2 GiB，而且要等上传到那个文�
 
 排查手法（实测观察）：想知道某个 artifact 里什么最占地方，不用把整个包下载下来。用 HTTP Range 只取 zip 末尾的中央目录就能列出条目和大小。`gh api` 会跟随重定向把整个文件下完，要先拿到重定向后的下载地址，再用 `curl` 带 Range 头取。
 
-### 四步发布（#3564）
+### 四步发布（#3564）与 403 自动回退默认分支
 
 以前是「先删旧 nightly，再建新的」。新建或上传一旦失败（权限错误、附件超限都出现过），仓库里就没有 nightly 了。现在的顺序：
 
 1. 在临时 tag `nightly-staging-<run id>-<attempt>` 上建草稿，把附件全部传完。草稿不会真的创建 tag。
-2. 以临时 tag 正式发布。这一步等于提前验证当前令牌能在这个提交上建 tag。
+2. 以临时 tag 正式发布。
 3. 删旧 nightly，并且单独再删一次 `nightly` tag（release 没了但 tag 还在的话，下一步改 tag 会沿用旧 tag 指向的旧提交）。
 4. 把这份 release 的 tag 改成 `nightly`，删掉临时 tag。这一步失败会重试三次。
+
+10-27、11-12、12-14 三次 `HTTP 403: Resource not accessible by integration` 的根因已查实：GitHub Releases REST API（`create-a-release` / `update-a-release`）要求当 `target_commitish` 所含 `.github/workflows/` 文件与默认分支（及现存其他分支）不一致时，令牌必须具备 `workflows:write`；内置 `GITHUB_TOKEN` 永远拿不到该权限。5 小时跨平台编译期间一旦有 PR 修改了 `.github/workflows/` 并合入 `main`，再用旧的 `GITHUB_SHA` 发布就会稳定报 403。因此现在会：
+
+- **发布前预检**：比较 `GITHUB_SHA` 与默认分支（`main`）的 `.github/workflows` Git tree SHA；若已漂移，直接改用默认分支名作为 `target_commitish`（产物本身、`VERSION` 和发布说明里的 `Built from` 链接仍精确指向 `GITHUB_SHA`）。
+- **403 运行期兜底**：若第 1 / 2 / 4 步（或上传间隙又合并了新 workflow PR）仍遇到 `Resource not accessible by integration` 且当前目标还不是默认分支，自动切到默认分支再重试（第 1 步先清掉残余草稿再重传；第 2 / 4 步直接原地换目标重试，不重传附件）。
 
 失败时的状态：第 1、2 步失败，旧 nightly 不动，本次草稿被清掉；第 4 步失败，新 release 仍以临时 tag 公开挂着，可以手工改 tag，后续运行在自己第 4 步成功之前不会删它。
 
@@ -81,7 +86,7 @@ GitHub release 单个附件不能超过 2 GiB，而且要等上传到那个文�
 
 **规则**：以后改发布逻辑，保持「新的传完、验完，再删旧的」这个顺序。任何会在删除之后才暴露的失败（体积、权限、配额），都要挪到删除之前检查。
 
-`windows_only` 这条路径不走四步：它在已有的 `nightly` 上逐个删掉 Windows 的旧附件再上传新的，其他平台的附件保留。
+`windows_only` 这条路径在已有 `nightly` 时直接删旧 Windows 附件再上传，不走四步；但无 `nightly` 初次新建时同样走上述 `.github/workflows` tree SHA 预检与 403 自动回退默认分支逻辑。
 
 ## 契约测试依赖 workflow 的写法
 

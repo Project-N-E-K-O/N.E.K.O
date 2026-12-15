@@ -1623,12 +1623,37 @@ jobs:
           # 以前是先删旧 nightly 再建新的，新建或上传一失败（10-27 的 403、10-28/29 的超
           # 2 GiB）nightly 就整个没了。现在分四步，旧 nightly 到第 3 步才删：
           #   1. 在临时 tag 上建草稿，把附件全部传完（草稿不建 tag）；
-          #   2. 先以临时 tag 正式发布，等于先验证 GITHUB_TOKEN 能在这个提交上建 tag
-          #      ——10-27 那次 403 的根因没查实，不能假设最后改 tag 一定成功；
+          #   2. 先以临时 tag 正式发布，等于先验证 GITHUB_TOKEN 能在这个提交上建 tag；
           #   3. 删旧 nightly；
           #   4. 把这份 release 的 tag 改成 nightly，再删掉临时 tag。
           # 1、2 失败时旧 nightly 不动；4 失败时这份 release 仍以临时 tag 公开挂着，
           # 可以手工改 tag，后续运行在自己第 4 步成功之前也不会删它。
+          #
+          # 10-27、11-12、12-14 三次 403（Resource not accessible by integration）的根因：
+          # 5 小时跨平台构建期间一旦有 PR 改动了 .github/workflows/，目标提交下的 workflow
+          # 树与默认分支不一致，GitHub Releases API 会要求令牌拥有 workflows:write，
+          # 内置 GITHUB_TOKEN 拿不到该权限。优先把 tag 指到精确的 GITHUB_SHA；发布前检查
+          # .github/workflows 树是否已漂移，或在 1/2/4 步遇到 403 时自动回退到默认分支。
+          DEFAULT_BRANCH="$(gh api "repos/${GITHUB_REPOSITORY}" --jq .default_branch 2>/dev/null || true)"
+          DEFAULT_BRANCH="${DEFAULT_BRANCH:-main}"
+          RELEASE_TARGET="$GITHUB_SHA"
+          workflows_tree_sha() {  # $1: git ref/sha
+            gh api "repos/${GITHUB_REPOSITORY}/git/trees/${1}:.github/workflows" --jq .sha
+          }
+          if sha_workflows="$(workflows_tree_sha "$GITHUB_SHA" 2>/dev/null)" \
+            && default_workflows="$(workflows_tree_sha "$DEFAULT_BRANCH" 2>/dev/null)" \
+            && [[ -n "$sha_workflows" && -n "$default_workflows" ]] \
+            && [[ "$sha_workflows" != "$default_workflows" ]]; then
+            echo "::warning::.github/workflows changed on ${DEFAULT_BRANCH} since ${GITHUB_SHA}; targeting ${DEFAULT_BRANCH} instead of ${GITHUB_SHA} for the release tag (assets are still built from ${GITHUB_SHA})"
+            RELEASE_TARGET="$DEFAULT_BRANCH"
+          fi
+
+          err_file="$(mktemp "${RUNNER_TEMP:-/tmp}/nightly-release-err.XXXXXX")"
+          trap 'rm -f "$err_file"' EXIT
+          is_workflow_target_403() {
+            grep -q "Resource not accessible by integration" "$1"
+          }
+
           STAGING_TAG="nightly-staging-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
           staging_release_ids() {  # $1: extra jq condition
             gh api --paginate "repos/${GITHUB_REPOSITORY}/releases" \
@@ -1647,12 +1672,7 @@ jobs:
           # 草稿只会是之前运行第 1、2 步失败留下的，那时旧 nightly 没动过，草稿没有独有价值
           delete_releases '.draft'
 
-          if ! gh release create "$STAGING_TAG" release/* \
-            --draft \
-            --title "Nightly Build ${DATE}" \
-            --target "${{ github.sha }}" \
-            --prerelease \
-            --notes "$(cat <<NOTES
+          RELEASE_NOTES="$(cat <<NOTES
           ## Nightly Build ${DATE} (${VERSION})
 
           > ⚠️ This is a **${SIGNING_NOTE}** nightly build for testing purposes.
@@ -1681,10 +1701,38 @@ jobs:
           ---
           Built from [\`${VERSION}\`](${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/commit/${GITHUB_SHA})
           NOTES
-          )"; then
-            echo "::error::Uploading the nightly draft failed; the previous nightly release is left untouched"
+          )"
+
+          create_staging_draft() {  # $1: target_commitish
+            local target="$1"
+            : > "$err_file"
+            if gh release create "$STAGING_TAG" release/* \
+              --draft \
+              --title "Nightly Build ${DATE}" \
+              --target "$target" \
+              --prerelease \
+              --notes "$RELEASE_NOTES" 2>"$err_file"; then
+              [[ -s "$err_file" ]] && cat "$err_file" >&2
+              return 0
+            fi
+            [[ -s "$err_file" ]] && cat "$err_file" >&2
+            return 1
+          }
+
+          if ! create_staging_draft "$RELEASE_TARGET"; then
             delete_releases ".draft and .tag_name == \"${STAGING_TAG}\""
-            exit 1
+            if [[ "$RELEASE_TARGET" != "$DEFAULT_BRANCH" ]] && is_workflow_target_403 "$err_file"; then
+              echo "::warning::Creating draft targeted at ${RELEASE_TARGET} failed with 403 (likely workflow drift); retrying against ${DEFAULT_BRANCH}"
+              RELEASE_TARGET="$DEFAULT_BRANCH"
+              if ! create_staging_draft "$RELEASE_TARGET"; then
+                echo "::error::Uploading the nightly draft failed; the previous nightly release is left untouched"
+                delete_releases ".draft and .tag_name == \"${STAGING_TAG}\""
+                exit 1
+              fi
+            else
+              echo "::error::Uploading the nightly draft failed; the previous nightly release is left untouched"
+              exit 1
+            fi
           fi
 
           staging_id="$(staging_release_ids ".tag_name == \"${STAGING_TAG}\"")"
@@ -1694,13 +1742,34 @@ jobs:
           fi
 
           # 第 2 步：以临时 tag 正式发布
-          if ! gh api -X PATCH "repos/${GITHUB_REPOSITORY}/releases/${staging_id}" \
-            -f target_commitish="${GITHUB_SHA}" \
-            -F draft=false \
-            -F prerelease=true >/dev/null; then
-            echo "::error::Publishing the staging release failed; the previous nightly release is left untouched"
-            delete_releases ".draft and .tag_name == \"${STAGING_TAG}\""
-            exit 1
+          publish_staging_release() {  # $1: target_commitish
+            local target="$1"
+            : > "$err_file"
+            if gh api -X PATCH "repos/${GITHUB_REPOSITORY}/releases/${staging_id}" \
+              -f target_commitish="$target" \
+              -F draft=false \
+              -F prerelease=true >/dev/null 2>"$err_file"; then
+              [[ -s "$err_file" ]] && cat "$err_file" >&2
+              return 0
+            fi
+            [[ -s "$err_file" ]] && cat "$err_file" >&2
+            return 1
+          }
+
+          if ! publish_staging_release "$RELEASE_TARGET"; then
+            if [[ "$RELEASE_TARGET" != "$DEFAULT_BRANCH" ]] && is_workflow_target_403 "$err_file"; then
+              echo "::warning::Publishing staging release targeted at ${RELEASE_TARGET} failed with 403; retrying against ${DEFAULT_BRANCH}"
+              RELEASE_TARGET="$DEFAULT_BRANCH"
+              if ! publish_staging_release "$RELEASE_TARGET"; then
+                echo "::error::Publishing the staging release failed; the previous nightly release is left untouched"
+                delete_releases ".draft and .tag_name == \"${STAGING_TAG}\""
+                exit 1
+              fi
+            else
+              echo "::error::Publishing the staging release failed; the previous nightly release is left untouched"
+              delete_releases ".draft and .tag_name == \"${STAGING_TAG}\""
+              exit 1
+            fi
           fi
 
           # 第 3 步：删旧 nightly
@@ -1710,11 +1779,14 @@ jobs:
           # release 没了但 tag 还在时，改 tag 会沿用旧 tag 指向的旧提交
           gh api -X DELETE "repos/${GITHUB_REPOSITORY}/git/refs/tags/nightly" >/dev/null 2>&1 || true
 
-          # 第 4 步：改 tag。第 2 步已证明能在这个提交上建 tag，这里失败只可能是临时故障，重试
+          # 第 4 步：改 tag。第 2 步已证明能在这个提交上建 tag，这里失败只可能是临时故障或
+          # 期间刚合入了改 workflow 的 PR（遇到 403 时同步切换默认分支再重试）
           for attempt in 1 2 3; do
+            : > "$err_file"
             if gh api -X PATCH "repos/${GITHUB_REPOSITORY}/releases/${staging_id}" \
               -f tag_name=nightly \
-              -f target_commitish="${GITHUB_SHA}" >/dev/null; then
+              -f target_commitish="$RELEASE_TARGET" >/dev/null 2>"$err_file"; then
+              [[ -s "$err_file" ]] && cat "$err_file" >&2
               echo "Published nightly release ${staging_id}"
               gh api -X DELETE "repos/${GITHUB_REPOSITORY}/git/refs/tags/${STAGING_TAG}" >/dev/null 2>&1 \
                 || echo "::warning::Could not delete tag ${STAGING_TAG}"
@@ -1723,8 +1795,14 @@ jobs:
               delete_releases "(.draft | not) and .id != ${staging_id}"
               exit 0
             fi
-            echo "::warning::Moving the release to the nightly tag failed (attempt ${attempt}/3)"
-            sleep $((attempt * 15))
+            [[ -s "$err_file" ]] && cat "$err_file" >&2
+            if [[ "$RELEASE_TARGET" != "$DEFAULT_BRANCH" ]] && is_workflow_target_403 "$err_file"; then
+              echo "::warning::Moving the release to the nightly tag against ${RELEASE_TARGET} failed with 403 (attempt ${attempt}/3); switching target to ${DEFAULT_BRANCH}"
+              RELEASE_TARGET="$DEFAULT_BRANCH"
+            else
+              echo "::warning::Moving the release to the nightly tag failed (attempt ${attempt}/3)"
+              sleep $((attempt * 15))
+            fi
           done
           echo "::error::Release ${staging_id} is published as ${STAGING_TAG} but could not be moved to the nightly tag; retag it manually"
           exit 1
@@ -1754,9 +1832,44 @@ jobs:
             done < <(gh release view nightly --json assets --jq '.assets[].name')
             gh release upload nightly release/* --clobber
           else
-            gh release create nightly release/* \
-              --title "Nightly Build ${DATE}" \
-              --target "${{ github.sha }}" \
-              --prerelease \
-              --notes "${SIGNING_NOTE} Windows-only nightly build (${VERSION})."
+            DEFAULT_BRANCH="$(gh api "repos/${GITHUB_REPOSITORY}" --jq .default_branch 2>/dev/null || true)"
+            DEFAULT_BRANCH="${DEFAULT_BRANCH:-main}"
+            RELEASE_TARGET="$GITHUB_SHA"
+            workflows_tree_sha() {  # $1: git ref/sha
+              gh api "repos/${GITHUB_REPOSITORY}/git/trees/${1}:.github/workflows" --jq .sha
+            }
+            if sha_workflows="$(workflows_tree_sha "$GITHUB_SHA" 2>/dev/null)" \
+              && default_workflows="$(workflows_tree_sha "$DEFAULT_BRANCH" 2>/dev/null)" \
+              && [[ -n "$sha_workflows" && -n "$default_workflows" ]] \
+              && [[ "$sha_workflows" != "$default_workflows" ]]; then
+              echo "::warning::.github/workflows changed on ${DEFAULT_BRANCH} since ${GITHUB_SHA}; targeting ${DEFAULT_BRANCH} instead of ${GITHUB_SHA} for the Windows nightly tag (assets are still built from ${GITHUB_SHA})"
+              RELEASE_TARGET="$DEFAULT_BRANCH"
+            fi
+
+            err_file="$(mktemp "${RUNNER_TEMP:-/tmp}/nightly-win-release-err.XXXXXX")"
+            trap 'rm -f "$err_file"' EXIT
+            create_windows_nightly() {  # $1: target_commitish
+              local target="$1"
+              : > "$err_file"
+              if gh release create nightly release/* \
+                --title "Nightly Build ${DATE}" \
+                --target "$target" \
+                --prerelease \
+                --notes "${SIGNING_NOTE} Windows-only nightly build (${VERSION})." 2>"$err_file"; then
+                [[ -s "$err_file" ]] && cat "$err_file" >&2
+                return 0
+              fi
+              [[ -s "$err_file" ]] && cat "$err_file" >&2
+              return 1
+            }
+
+            if ! create_windows_nightly "$RELEASE_TARGET"; then
+              if [[ "$RELEASE_TARGET" != "$DEFAULT_BRANCH" ]] && grep -q "Resource not accessible by integration" "$err_file"; then
+                echo "::warning::Creating Windows nightly targeted at ${RELEASE_TARGET} failed with 403 (likely workflow drift); retrying against ${DEFAULT_BRANCH}"
+                RELEASE_TARGET="$DEFAULT_BRANCH"
+                create_windows_nightly "$RELEASE_TARGET"
+              else
+                exit 1
+              fi
+            fi
           fi

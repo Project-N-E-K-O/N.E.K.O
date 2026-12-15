@@ -144,7 +144,23 @@ def fields(rest):
     return out
 
 
+def option_value(argv, flag):
+    if flag in argv:
+        return argv[argv.index(flag) + 1]
+    return None
+
+
+def deny_403():
+    print(
+        "HTTP 403: Resource not accessible by integration "
+        "(https://api.github.com/repos/owner/repo/releases)",
+        file=sys.stderr,
+    )
+    save(1)
+
+
 fail = set(os.environ.get("FAKE_GH_FAIL", "").split(","))
+default_branch = state.get("default_branch", "main")
 if args[:2] == ["api", "--paginate"]:
     if "list" in fail:
         save(1)
@@ -152,8 +168,19 @@ if args[:2] == ["api", "--paginate"]:
     print("\n".join(str(r["id"]) for r in state["releases"] if keep(listed(r))))
     save()
 if args[0] == "api" and args[1] != "-X":
-    print(release(int(args[1].rsplit("/", 1)[1]))["tag_name"])
-    save()
+    endpoint = args[1]
+    if endpoint == "repos/owner/repo":
+        print(default_branch)
+        save()
+    if "/git/trees/" in endpoint and endpoint.endswith(":.github/workflows"):
+        if "tree_error" in fail:
+            save(1)
+        ref = endpoint.split("/git/trees/", 1)[1].split(":", 1)[0]
+        print(state.get("workflow_trees", {}).get(ref, "tree-same"))
+        save()
+    if "/releases/" in endpoint:
+        print(release(int(endpoint.rsplit("/", 1)[1]))["tag_name"])
+        save()
 if args[:3] == ["api", "-X", "DELETE"]:
     path = args[3]
     if "/git/refs/tags/" in path:
@@ -170,18 +197,42 @@ if args[:3] == ["api", "-X", "PATCH"]:
     patch = fields(args[4:])
     if "publish" in fail and patch.get("draft") is False:
         save(1)
+    if (
+        "publish_403_sha" in fail
+        and patch.get("draft") is False
+        and patch.get("target_commitish") != default_branch
+    ):
+        deny_403()
     if "retag" in fail and patch.get("tag_name") == "nightly":
         save(1)
+    if (
+        "retag_403_sha" in fail
+        and patch.get("tag_name") == "nightly"
+        and patch.get("target_commitish") != default_branch
+    ):
+        deny_403()
     if "stale" in fail and "tag_name" in patch:
         r.setdefault("listed_tag", r["tag_name"])
-    r.update({k: v for k, v in patch.items() if k in ("tag_name", "draft")})
+    r.update({k: v for k, v in patch.items() if k in ("tag_name", "draft", "target_commitish")})
     if not r["draft"] and r["tag_name"] not in state["tags"]:
         state["tags"].append(r["tag_name"])
     save()
 if args[:2] == ["release", "create"]:
+    target = option_value(args, "--target") or default_branch
+    if "create_403_always" in fail:
+        deny_403()
+    if "create_403_sha" in fail and target != default_branch:
+        deny_403()
     state["next_id"] += 1
     # gh leaves a draft behind when an asset upload fails.
-    state["releases"].append({"id": state["next_id"], "tag_name": args[2], "draft": True})
+    state["releases"].append(
+        {
+            "id": state["next_id"],
+            "tag_name": args[2],
+            "draft": "--draft" in args,
+            "target_commitish": target,
+        }
+    )
     save(1 if "upload" in fail else 0)
 if args[:2] == ["release", "view"]:
     save(0 if any(r["tag_name"] == args[2] for r in state["releases"]) else 1)
@@ -205,11 +256,18 @@ def _bash() -> str | None:
     return shutil.which("bash")
 
 
-def _publish(tmp_path: Path, releases: list[dict], fail: str = "") -> tuple[int, dict]:
+def _run_nightly_step(
+    tmp_path: Path,
+    step_name: str,
+    releases: list[dict],
+    fail: str = "",
+    workflow_trees: dict[str, str] | None = None,
+    default_branch: str = "main",
+) -> tuple[subprocess.CompletedProcess[str], dict]:
     bash = _bash()
     if bash is None:
         pytest.skip("bash is not available")
-    script = _step(_load(), "nightly", "Create nightly release")["run"]
+    script = _step(_load(), "nightly", step_name)["run"]
     (tmp_path / "publish.sh").write_text(
         script.replace("${{ github.sha }}", "abc123"), encoding="utf-8", newline="\n"
     )
@@ -221,6 +279,8 @@ def _publish(tmp_path: Path, releases: list[dict], fail: str = "") -> tuple[int,
         "tags": [r["tag_name"] for r in releases if not r["draft"]],
         "next_id": 100,
         "log": [],
+        "default_branch": default_branch,
+        "workflow_trees": workflow_trees or {},
     }
     state_path = tmp_path / "state.json"
     state_path.write_text(json.dumps(state), encoding="utf-8")
@@ -234,6 +294,10 @@ def _publish(tmp_path: Path, releases: list[dict], fail: str = "") -> tuple[int,
     )
     env = {
         **os.environ,
+        # Prevent Git Bash (MSYS2) on Windows from rewriting colon-containing API
+        # paths such as `trees/<sha>:.github/workflows` before invoking python.exe.
+        "MSYS_NO_PATHCONV": "1",
+        "MSYS2_ARG_CONV_EXCL": "*",
         "BASH_ENV": (tmp_path / "env.sh").as_posix(),
         "FAKE_GH_STATE": state_path.as_posix(),
         "FAKE_GH_FAIL": fail,
@@ -250,7 +314,43 @@ def _publish(tmp_path: Path, releases: list[dict], fail: str = "") -> tuple[int,
         [bash, "publish.sh"], cwd=tmp_path, env=env, capture_output=True, text=True, timeout=120
     )
     assert "unexpected call" not in result.stderr, result.stderr
-    return result.returncode, json.loads(state_path.read_text(encoding="utf-8"))
+    return result, json.loads(state_path.read_text(encoding="utf-8"))
+
+
+def _publish(
+    tmp_path: Path,
+    releases: list[dict],
+    fail: str = "",
+    workflow_trees: dict[str, str] | None = None,
+    default_branch: str = "main",
+) -> tuple[int, dict]:
+    result, state = _run_nightly_step(
+        tmp_path,
+        "Create nightly release",
+        releases,
+        fail=fail,
+        workflow_trees=workflow_trees,
+        default_branch=default_branch,
+    )
+    return result.returncode, state
+
+
+def _publish_windows(
+    tmp_path: Path,
+    releases: list[dict],
+    fail: str = "",
+    workflow_trees: dict[str, str] | None = None,
+    default_branch: str = "main",
+) -> tuple[int, dict]:
+    result, state = _run_nightly_step(
+        tmp_path,
+        "Create or update Windows nightly release",
+        releases,
+        fail=fail,
+        workflow_trees=workflow_trees,
+        default_branch=default_branch,
+    )
+    return result.returncode, state
 
 
 def _tags(state: dict) -> set[str]:
@@ -266,7 +366,9 @@ def test_successful_publish_replaces_old_nightly_and_cleans_staging(tmp_path: Pa
     code, state = _publish(tmp_path, [OLD_NIGHTLY, *leftovers])
 
     assert code == 0
-    assert state["releases"] == [{"id": 101, "tag_name": "nightly", "draft": False}]
+    assert state["releases"] == [
+        {"id": 101, "tag_name": "nightly", "draft": False, "target_commitish": "abc123"}
+    ]
     assert state["tags"] == ["nightly"]
 
 
@@ -288,7 +390,9 @@ def test_successful_publish_without_previous_nightly(tmp_path: Path) -> None:
     code, state = _publish(tmp_path, [])
 
     assert code == 0
-    assert state["releases"] == [{"id": 101, "tag_name": "nightly", "draft": False}]
+    assert state["releases"] == [
+        {"id": 101, "tag_name": "nightly", "draft": False, "target_commitish": "abc123"}
+    ]
 
 
 @pytest.mark.parametrize("fail", ["upload", "publish"])
@@ -304,7 +408,14 @@ def test_retag_failure_leaves_a_published_staging_release(tmp_path: Path) -> Non
     code, state = _publish(tmp_path, [OLD_NIGHTLY], fail="retag")
 
     assert code != 0
-    assert state["releases"] == [{"id": 101, "tag_name": "nightly-staging-7-1", "draft": False}]
+    assert state["releases"] == [
+        {
+            "id": 101,
+            "tag_name": "nightly-staging-7-1",
+            "draft": False,
+            "target_commitish": "abc123",
+        }
+    ]
     assert sum("-f tag_name=nightly" in call for call in state["log"]) == 3
 
 
@@ -331,3 +442,112 @@ def test_later_failed_run_keeps_the_only_published_staging_release(tmp_path: Pat
 
         assert code != 0
         assert stranded in state["releases"], fail
+
+
+def test_workflow_drift_switches_target_to_default_branch_before_upload(tmp_path: Path) -> None:
+    code, state = _publish(
+        tmp_path,
+        [OLD_NIGHTLY],
+        fail="create_403_sha,publish_403_sha,retag_403_sha",
+        workflow_trees={"abc123": "tree-old", "main": "tree-new"},
+    )
+
+    assert code == 0
+    assert state["releases"] == [
+        {"id": 101, "tag_name": "nightly", "draft": False, "target_commitish": "main"}
+    ]
+    assert sum(call.startswith("release create ") for call in state["log"]) == 1
+
+
+def test_step1_403_falls_back_to_default_branch_when_tree_check_misses(tmp_path: Path) -> None:
+    code, state = _publish(
+        tmp_path,
+        [OLD_NIGHTLY],
+        fail="tree_error,create_403_sha",
+    )
+
+    assert code == 0
+    assert state["releases"] == [
+        {"id": 101, "tag_name": "nightly", "draft": False, "target_commitish": "main"}
+    ]
+    assert sum(call.startswith("release create ") for call in state["log"]) == 2
+
+
+def test_step1_403_on_default_branch_does_not_retry_and_keeps_old_nightly(tmp_path: Path) -> None:
+    code, state = _publish(
+        tmp_path,
+        [OLD_NIGHTLY],
+        fail="create_403_always",
+        workflow_trees={"abc123": "tree-old", "main": "tree-new"},
+    )
+
+    assert code != 0
+    assert state["releases"] == [OLD_NIGHTLY]
+    assert sum(call.startswith("release create ") for call in state["log"]) == 1
+    assert not any("release delete nightly" in call for call in state["log"])
+
+
+def test_step2_publish_403_falls_back_to_default_branch_without_reuploading(tmp_path: Path) -> None:
+    code, state = _publish(
+        tmp_path,
+        [OLD_NIGHTLY],
+        fail="publish_403_sha",
+    )
+
+    assert code == 0
+    assert state["releases"] == [
+        {"id": 101, "tag_name": "nightly", "draft": False, "target_commitish": "main"}
+    ]
+    assert sum(call.startswith("release create ") for call in state["log"]) == 1
+    assert sum("-F draft=false" in call for call in state["log"]) == 2
+
+
+def test_step4_retag_403_falls_back_to_default_branch_on_retry(tmp_path: Path) -> None:
+    code, state = _publish(
+        tmp_path,
+        [OLD_NIGHTLY],
+        fail="retag_403_sha",
+    )
+
+    assert code == 0
+    assert state["releases"] == [
+        {"id": 101, "tag_name": "nightly", "draft": False, "target_commitish": "main"}
+    ]
+    assert sum("-f tag_name=nightly" in call for call in state["log"]) == 2
+
+
+def test_windows_only_initial_create_falls_back_to_default_branch(tmp_path: Path) -> None:
+    drift_dir = tmp_path / "drift"
+    drift_dir.mkdir()
+    code, state = _publish_windows(
+        drift_dir,
+        [],
+        fail="create_403_sha",
+        workflow_trees={"abc123": "tree-old", "main": "tree-new"},
+    )
+    assert code == 0
+    assert state["releases"] == [
+        {"id": 101, "tag_name": "nightly", "draft": False, "target_commitish": "main"}
+    ]
+    assert sum(call.startswith("release create ") for call in state["log"]) == 1
+
+    fallback_dir = tmp_path / "fallback"
+    fallback_dir.mkdir()
+    code, state = _publish_windows(
+        fallback_dir,
+        [],
+        fail="tree_error,create_403_sha",
+    )
+    assert code == 0
+    assert state["releases"] == [
+        {"id": 101, "tag_name": "nightly", "draft": False, "target_commitish": "main"}
+    ]
+    assert sum(call.startswith("release create ") for call in state["log"]) == 2
+
+    exact_dir = tmp_path / "exact"
+    exact_dir.mkdir()
+    code, state = _publish_windows(exact_dir, [])
+    assert code == 0
+    assert state["releases"] == [
+        {"id": 101, "tag_name": "nightly", "draft": False, "target_commitish": "abc123"}
+    ]
