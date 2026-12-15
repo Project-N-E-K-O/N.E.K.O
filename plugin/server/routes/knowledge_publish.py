@@ -159,6 +159,11 @@ async def _download(client: httpx.AsyncClient, target: Path, artifact_id: str):
     return await _thread(validate_package, target, expected_sha256=artifact_id)
 
 
+def _market_client(base: str, *, timeout: float) -> httpx.AsyncClient:
+    """Market requests use OAuth only. Instance proof belongs to the local artifact client."""
+    return httpx.AsyncClient(timeout=timeout, follow_redirects=False, **account.market_client_options(base))
+
+
 @router.get("/publication-targets")
 async def publication_targets(request: Request, token: str, pack_id: str, artifact_id: str,
                               material_type: str | None = None):
@@ -169,7 +174,7 @@ async def publication_targets(request: Request, token: str, pack_id: str, artifa
         return _failure("market_not_connected", 503)
     try:
         credentials = await account._authenticated_market_token()
-        async with httpx.AsyncClient(timeout=12, **account.market_client_options(base)) as client:
+        async with _market_client(base, timeout=12) as client:
             async with client.stream("GET", base + "/api/v1/me/knowledge-packages", params={"pack_id": pack_id},
                                      headers={"Authorization": "Bearer " + credentials["access_token"]}) as response:
                 if response.status_code == 401:
@@ -280,8 +285,7 @@ async def _publish_owned(data: dict):
             # downloads, but keep the user's configured CA trust.
             async with (
                 aclosing(body()) as upload,
-                httpx.AsyncClient(timeout=180.0, follow_redirects=False,
-                                  **account.market_client_options(base)) as market_client,
+                _market_client(base, timeout=180.0) as market_client,
             ):
                 async with market_client.stream("PUT" if update else "POST", url, content=upload, headers=headers) as response:
                     if response.status_code == 401:

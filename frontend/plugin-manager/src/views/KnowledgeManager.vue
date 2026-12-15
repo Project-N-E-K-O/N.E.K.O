@@ -162,7 +162,8 @@ const exports = provideKnowledgeExports({
 })
 
 const updates = provideKnowledgeUpdates(() => packs.value,
-  () => drawerOpen.value || sourceDialogOpen.value || packDrawerOpen.value || importing.value || exports.publicationOpen,
+  () => drawerOpen.value || sourceDialogOpen.value || packDrawerOpen.value || importing.value || exports.publicationOpen
+    || pendingPacks.size > 0 || pendingJobs.size > 0 || Boolean(exports.deleting),
   refreshAfterMutation)
 watch(packsLoaded, loaded => { if (loaded) void updates.check() }, { once: true })
 
@@ -466,6 +467,7 @@ async function cancelJob(job: KnowledgePackJob) {
   if (pendingJobs.has(job.job_id)) return
   const name = job.pack_id || job.job_id
   const exporting = job.kind === 'pack_export'
+  pendingJobs.add(job.job_id)
   try {
     await ElMessageBox.confirm(
       exporting ? w('packs.cancelExportConfirm', { name }) : t('knowledge.cancelJobConfirm', { name }),
@@ -473,9 +475,9 @@ async function cancelJob(job: KnowledgePackJob) {
       { type: 'warning', confirmButtonText: exporting ? w('packs.cancelExport') : t('knowledge.cancelJob'), cancelButtonText: t('common.cancel') },
     )
   } catch {
+    pendingJobs.delete(job.job_id)
     return
   }
-  pendingJobs.add(job.job_id)
   try {
     await knowledgeApi.cancelPackJob({ job_id: job.job_id })
     refreshAfterMutation()

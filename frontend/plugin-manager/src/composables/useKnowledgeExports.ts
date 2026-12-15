@@ -203,7 +203,10 @@ function createKnowledgeExports({ jobs, packName, updated }: ExportsOptions) {
     publishing.value = true
     publicationStarted.value = true
     const frozen = publicationRequests.get(job.result.artifact_id) ?? {
-      account: accountKey.value, id: publicationId, title: publicationTitle.value.trim(), description: publicationDescription.value,
+      account: accountKey.value, id: publicationId,
+      // The new-work fields are hidden when updating an existing listing.
+      title: target.value ? Array.from(target.value.title.trim()).slice(0, 120).join('') : publicationTitle.value.trim(),
+      description: target.value ? '' : publicationDescription.value,
       update: target.value ? { id: target.value.id, revision: target.value.revision,
         submission_revision: target.value.submission_revision, release_notes: notes.value.trim() } : undefined,
     }
@@ -220,12 +223,15 @@ function createKnowledgeExports({ jobs, packName, updated }: ExportsOptions) {
       ElMessage.success(t('knowledge.publishSucceeded'))
       publicationOpen.value = false
     } catch (error) {
-      if (['share_knowledge_unchanged', 'market_update_conflict'].includes(knowledgeFailureReason(error))) {
+      const reason = knowledgeFailureReason(error)
+      if (['invalid_request', 'share_knowledge_unchanged', 'market_update_conflict'].includes(reason)) {
         publicationRequests.delete(job.result.artifact_id)
         publicationStarted.value = false
-        void findTargets()
+        publicationConfirmed.value = false
+        publicationId = createKnowledgePublicationId()
+        if (reason !== 'invalid_request') void findTargets()
       }
-      if (knowledgeFailureReason(error) === 'market_auth_required') {
+      if (reason === 'market_auth_required') {
         // An account change already triggered a status check for the new session.
         if (accountGeneration !== marketAccountGeneration) return
         marketAuth.value = { authenticated: false }

@@ -110,7 +110,8 @@ async def test_publication_streams_the_confirmed_artifact_to_existing_shares(set
     assert "bearer" not in response.text
 
 
-async def test_publication_signs_only_the_local_artifact_hop(setup, monkeypatch):
+@pytest.mark.parametrize("lookup", [False, True])
+async def test_publication_signs_only_the_local_artifact_hop(setup, monkeypatch, lookup):
     """Proxy deployments authenticate Main without disclosing proof to Market."""
     from utils import deployment, instance_access
     from utils.http import internal_client
@@ -132,9 +133,13 @@ async def test_publication_signs_only_the_local_artifact_hop(setup, monkeypatch)
         return factory(**kwargs)
 
     monkeypatch.setattr(publish.httpx, "AsyncClient", observed_client)
-    response = await client.post("/market/knowledge/publish?token=test", json=data)
+    if lookup:
+        response = await client.get("/market/knowledge/publication-targets", params={
+            "token": "test", "pack_id": data["pack_id"], "artifact_id": data["artifact_id"]})
+    else:
+        response = await client.post("/market/knowledge/publish?token=test", json=data)
     assert response.status_code == 200, response.text
-    local, market = requests
+    local, market = reversed(requests) if lookup else requests
     header = instance_access.INTERNAL_SERVICE_HEADER
     assert local.url.host == "127.0.0.1" and local.headers[header]
     incoming = Request({"type": "http", "method": "GET", "path": local.url.path,

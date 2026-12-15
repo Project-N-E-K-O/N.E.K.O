@@ -17,13 +17,16 @@ function createUpdates(packs: () => KnowledgePack[], blocked: () => boolean, ref
   let claiming = false
   let automatic = false
   let acknowledged = false
+  // Remember what actually opened even if Memory loses the write or its reply.
+  const displayed = new Set<string>()
+  const noticeKey = (row: KnowledgeUpdate) => JSON.stringify([row.pack_id, row.install_id, row.installed_sha256, row.release_number])
   let lastCheck = -Infinity
   const subscribed = computed(() => packs().some(p => p.subscription?.provider === 'plugin-market'))
   // Valid pack IDs include "constructor". Only own keys represent jobs.
   const running = ref<Record<string, string>>(Object.create(null))
   const failed = ref<Record<string, string>>(Object.create(null))
   const available = computed(() => items.value.filter(item => !running.value[item.pack_id] && packs().some(p =>
-    p.pack_id === item.pack_id && p.subscription?.artifact_sha256 === item.installed_sha256)))
+    !p.broken && p.pack_id === item.pack_id && p.subscription?.artifact_sha256 === item.installed_sha256)))
   const find = (key: string) => available.value.find(item => item.pack_id === key)
   const waiting = ref(false)
   const hidden = ref(document.hidden)
@@ -54,15 +57,18 @@ function createUpdates(packs: () => KnowledgePack[], blocked: () => boolean, ref
   function release(rows: KnowledgeUpdate[]) {
     if (rows.length) void knowledgeApi.notices('release', owner, rows).catch(() => {})
   }
-  function opened() {
-    if (!visible.value || disposed || acknowledged) return
-    if (automatic && (document.hidden || blocked())) { close(); return }
-    acknowledged = true
-    const rows = shown.value
-    void knowledgeApi.notices(automatic ? 'shown' : 'manual', owner, rows)
+  function recordDisplay(action: 'shown' | 'manual', rows: KnowledgeUpdate[]) {
+    void knowledgeApi.notices(action, owner, rows)
       .then(({ pack_ids }) => {
         for (const row of rows) if (pack_ids.includes(row.pack_id)) row.unread = false
       }).catch(() => { incomplete.value = true })
+  }
+  function opened() {
+    if (!visible.value || disposed || acknowledged) return
+    if (automatic && (document.hidden || blocked())) { close(); waiting.value = true; return }
+    acknowledged = true
+    for (const row of shown.value) displayed.add(noticeKey(row))
+    recordDisplay(automatic ? 'shown' : 'manual', shown.value)
   }
   function dismiss() {
     // A click or Escape can beat the end of the enter animation.
@@ -87,7 +93,10 @@ function createUpdates(packs: () => KnowledgePack[], blocked: () => boolean, ref
       if (disposed || blocked() || hidden.value || visible.value || !waiting.value) release(rows)
       else {
         waiting.value = false
-        open(rows.filter(row => find(row.pack_id)), true)
+        // A failed write can outlive its claim. Retry with the fresh claim, without reopening.
+        const retry = rows.filter(row => displayed.has(noticeKey(row)))
+        if (retry.length) recordDisplay('shown', retry)
+        open(rows.filter(row => !displayed.has(noticeKey(row)) && find(row.pack_id)), true)
       }
     } catch { waiting.value = false; incomplete.value = true }
     finally { claiming = false }
@@ -109,20 +118,26 @@ function createUpdates(packs: () => KnowledgePack[], blocked: () => boolean, ref
       let settled = false
       let recover = false
       for (const [key, target] of snapshot) {
-        if (Object.hasOwn(state.running, key)) continue
-        if (!Object.hasOwn(state.installed, key)) {
+        // A concurrent check may already have replaced this target.
+        if (running.value[key] !== target) continue
+        if (Object.hasOwn(state.running, key)) {
+          running.value[key] = state.running[key]!
+          continue
+        }
+        const broken = state.broken?.includes(key)
+        if (!broken && !Object.hasOwn(state.installed, key)) {
           delete running.value[key]
           settled = true
           continue
         }
         const name = packs().find(p => p.pack_id === key)?.source?.name || key
-        if (state.installed[key] === target) {
+        if (!broken && state.installed[key] === target) {
           ElMessage.success(name + ' · ' + t('knowledge.updatedPack'))
           items.value = items.value.filter(item => item.pack_id !== key)
           delete failed.value[key]
-        } else if (state.installed[key]) {
+        } else {
           // A window opened mid-update has no catalogue row for the busy pack.
-          if (!items.value.some(item => item.pack_id === key)) recover = true
+          if (!broken && !items.value.some(item => item.pack_id === key)) recover = true
           failed.value[key] = Object.hasOwn(state.failures, key) ? state.failures[key]! : 'operation_failed'
           ElMessage.error(name + ' · ' + t(failed.value[key] === 'market_auth_required'
             ? 'knowledge.reasons.market_auth_required' : 'knowledge.updateFailed'))

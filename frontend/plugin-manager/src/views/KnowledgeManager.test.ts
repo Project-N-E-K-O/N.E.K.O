@@ -250,6 +250,97 @@ describe('KnowledgeManager overview', () => {
     expect(document.querySelector('.pack-row__meta button')?.textContent).toContain(enUS.knowledge.availableUpdates)
   })
 
+  it.each(['enable', 'cancel', 'delete'])('defers a late update notice during %s confirmation', async action => {
+    const row = { ...pack(), subscription: { provider: 'plugin-market', artifact_sha256: 'a' } }
+    api.packs.mockResolvedValue({ packs: [row] })
+    if (action === 'cancel') api.packJobs.mockResolvedValue({ jobs: [job('building')] })
+    if (action === 'delete') api.packJobs.mockResolvedValue({ jobs: [{ ...job('active'), kind: 'pack_export',
+      result: { artifact_id: 'f'.repeat(64), name: 'Notes', format_version: 2, bytes: 1024 } }] })
+    let answer!: () => void
+    const confirmation = vi.spyOn(ElMessageBox, 'confirm').mockReturnValue(new Promise((_, reject) => {
+      answer = () => reject('cancel')
+    }))
+    let finish!: () => void
+    api.updates.mockReturnValueOnce(new Promise(resolve => {
+      finish = () => resolve({ items: [{ pack_id: row.pack_id, installed_sha256: 'a', unread: true }], running: {} })
+    }))
+    api.notices.mockResolvedValue({ pack_ids: [row.pack_id] })
+    const root = await mount('packs')
+    const selector = action === 'enable' ? '[data-testid="pack-enabled-imp.test"]'
+      : action === 'cancel' ? '[data-job-id="job-1"] button' : '[data-artifact="delete"]'
+    root.querySelector<HTMLElement>(selector)!.click()
+    await flush()
+    expect(confirmation).toHaveBeenCalledOnce()
+    finish()
+    await flush()
+    expect(api.notices).not.toHaveBeenCalled()
+    answer()
+    await flush()
+    expect(api.notices).toHaveBeenCalledWith('claim', expect.any(String), expect.any(Array))
+  })
+
+  it('retries failed notice writes without prompting again for the same installation and release', async () => {
+    const row = { ...pack(), subscription: { provider: 'plugin-market', artifact_sha256: 'a' } }
+    api.packs.mockResolvedValue({ packs: [row] })
+    let release = 2
+    api.updates.mockImplementation(async () => ({ items: [{ pack_id: row.pack_id, installed_sha256: 'a',
+      install_id: 'first', release_number: release, sha256: String(release), unread: true }], running: {} }))
+    api.notices.mockResolvedValue({ pack_ids: [row.pack_id] })
+      .mockResolvedValueOnce({ pack_ids: [row.pack_id] }).mockRejectedValueOnce(new Error('offline'))
+    await mount('packs')
+    await vi.waitFor(() => expect(api.notices).toHaveBeenCalledTimes(2))
+    document.querySelector<HTMLButtonElement>('.el-dialog__footer button')!.click()
+    await vi.waitFor(() => expect(document.querySelector('.releases')).toBeNull())
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 2000)
+    await refresh()
+    expect(document.querySelector('.releases')).toBeNull()
+    expect(api.notices.mock.calls.filter(([action]) => action === 'shown')).toHaveLength(2)
+    expect(document.querySelector('.pack-row__meta button')?.textContent).toContain(enUS.knowledge.availableUpdates)
+    release++
+    clock.mockReturnValue(Date.now() + 2000)
+    await refresh()
+    expect(document.querySelector('.releases')).toBeTruthy()
+  })
+
+  it.each(['running', 'removed', 'installed', 'failed'])('tracks a newer digest across a late %s snapshot', async outcome => {
+    vi.useFakeTimers()
+    const row = { ...pack(), subscription: { provider: 'plugin-market', artifact_sha256: 'a' } }
+    api.packs.mockResolvedValue({ packs: [row] })
+    api.updates.mockResolvedValueOnce({ items: [], running: { 'imp.test': 'b' } })
+      .mockResolvedValue({ items: [], running: { 'imp.test': 'c' } })
+    let finish!: () => void
+    api.updateProgress.mockReturnValueOnce(new Promise(resolve => {
+      finish = () => resolve({ running: outcome === 'running' ? { 'imp.test': 'c' } : {},
+        installed: outcome === 'removed' ? {} : { 'imp.test': outcome === 'installed' ? 'b' : 'a' }, failures: {} })
+    })).mockResolvedValue({ running: {}, installed: { 'imp.test': 'c' }, failures: {} })
+    const success = vi.spyOn(ElMessage, 'success')
+    const failure = vi.spyOn(ElMessage, 'error')
+    const root = await mount()
+    await vi.advanceTimersByTimeAsync(1600)
+    if (outcome !== 'running') await refresh()
+    finish()
+    await flush()
+    expect(root.textContent).toContain(enUS.knowledge.updatingPack)
+    expect(success).not.toHaveBeenCalled()
+    expect(failure).not.toHaveBeenCalled()
+    await vi.advanceTimersByTimeAsync(2500)
+    expect(success).toHaveBeenCalledExactlyOnceWith('My notes · ' + enUS.knowledge.updatedPack)
+    expect(failure).not.toHaveBeenCalled()
+  })
+
+  it.each([true, false])('reports a broken update but silently forgets a removal (broken=%s)', async broken => {
+    vi.useFakeTimers()
+    api.packs.mockResolvedValue({ packs: [{ ...pack(), subscription: { provider: 'plugin-market', artifact_sha256: 'a' } }] })
+    api.updates.mockResolvedValue({ items: [], running: { 'imp.test': 'b' } })
+    api.updateProgress.mockResolvedValue({ running: {}, installed: {}, failures: {}, broken: broken ? ['imp.test'] : [] })
+    const failure = vi.spyOn(ElMessage, 'error')
+    const root = await mount()
+    await vi.advanceTimersByTimeAsync(1300)
+    expect(root.textContent).not.toContain(enUS.knowledge.updatingPack)
+    expect(failure).toHaveBeenCalledTimes(broken ? 1 : 0)
+    if (broken) expect(failure).toHaveBeenCalledWith('My notes · ' + enUS.knowledge.updateFailed)
+  })
+
   it('recovers a failed update after reopening and retries even if a different batch is offline', async () => {
     const row = { ...pack(false, 'imp.a'), subscription: { provider: 'plugin-market', artifact_sha256: 'a' } }
     const item = { pack_id: 'imp.a', title: 'Recovered', installed_sha256: 'a', sha256: 'b', unread: false }

@@ -570,7 +570,11 @@ async def _execute_update(task_id: str, payload: KnowledgeUpdateRequest) -> None
                           if k in _task_workers or k in _applies) >= _MAX_ACTIVE_SUBSCRIPTIONS:
                     await _sleep(0.5)
             state = await _main_call("GET", "subscriptions")
-            if not state.get("ok") or not any(matches_install(payload, p) for p in state["installed"]):
+            if state.get("ok") is not True or not isinstance(state.get("installed"), list):
+                reason = str(state.get("reason") or "knowledge_unavailable")
+                raise _TaskError(reason, "Cannot read knowledge subscriptions",
+                                 retryable=state.get("retryable", reason in _BUSY_REASONS))
+            if not any(matches_install(payload, p) for p in state["installed"]):
                 raise _TaskError("pack_changed", "原安装已变更")
             await _execute_subscription(task_id, payload)
             # Handoff is not activation. Wait for this import to settle before
@@ -579,9 +583,16 @@ async def _execute_update(task_id: str, payload: KnowledgeUpdateRequest) -> None
             async with asyncio.timeout(_UPDATE_WAIT_SECONDS):
                 delay = 1.0
                 while job_id:
-                    state = await _main_call("GET", "subscriptions")
-                    if not any(j.get("job_id") == job_id and j["state"] in _UNDERWAY_STATES
-                               for j in state.get("imports", ())):
+                    # Losing contact with Main or Memory does not mean the import finished.
+                    try:
+                        state = await _main_call("GET", "subscriptions")
+                    except _TaskError as exc:
+                        if not exc.retryable:
+                            raise
+                        state = {}
+                    imports = state.get("imports") if state.get("ok") is True else None
+                    if isinstance(imports, list) and not any(
+                            j.get("job_id") == job_id and j["state"] in _UNDERWAY_STATES for j in imports):
                         break
                     await _sleep(delay)
                     delay = min(8.0, delay * 2)

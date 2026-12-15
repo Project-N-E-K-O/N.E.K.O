@@ -116,6 +116,7 @@ def _progress(state):
             running[job["pack_id"]] = job["subscription"]["artifact_sha256"]
     active = {pack["pack_id"]: pack["subscription"]["artifact_sha256"]
               for pack in state["subscriptions"] if not pack["broken"]}
+    broken = [pack["pack_id"] for pack in state["subscriptions"] if pack["broken"]]
     for task in market._tasks.values():
         update = task.get("update")
         if not update:
@@ -127,7 +128,7 @@ def _progress(state):
             failures[key] = task["error_code"]
         else:
             failures.pop(key, None)
-    return {"ok": True, "running": running, "installed": active, "failures": failures}
+    return {"ok": True, "running": running, "installed": active, "broken": broken, "failures": failures}
 
 
 @router.get("/progress")

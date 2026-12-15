@@ -673,7 +673,7 @@ export const knowledgeApi = {
     return { blob, filename }
   },
   updateProgress: () => request<KnowledgeEnvelope & {
-    running: Record<string, string>; installed: Record<string, string>; failures: Record<string, string>
+    running: Record<string, string>; installed: Record<string, string>; broken?: string[]; failures: Record<string, string>
   }>('updates/progress'),
   updates: () => request<KnowledgeEnvelope & { items: KnowledgeUpdate[]; incomplete: boolean; unchecked?: string[]; running: Record<string, string> }>('updates', { timeout: 40000 }),
   notices: (action: 'claim' | 'release' | 'shown' | 'manual', owner: string, updates: KnowledgeUpdate[]) =>

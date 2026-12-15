@@ -228,6 +228,42 @@ describe('pack documents, versions and publication', () => {
     expect(api.publish).not.toHaveBeenCalled()
   })
 
+  it('ignores a cleared new-work title and unlocks a rejected update for correction', async () => {
+    api.publicationTargets.mockResolvedValue({ items: [{ id: 27, title: 'Published title', revision: 4 }] })
+    api.publish.mockRejectedValueOnce(new KnowledgeApiError('invalid_request'))
+    await mount([{ job_id: 'export', pack_id: 'imp.test', kind: 'pack_export', state: 'active',
+      result: { artifact_id: 'a'.repeat(64), format_version: 2, name: 'Notes' } } as KnowledgePackJob])
+    buttons('Publish to market')[0]!.click()
+    await flush()
+    async function choose(label: string) {
+      document.querySelector<HTMLElement>('.publish-form .el-select__wrapper')!.click()
+      await flush()
+      const options = document.querySelectorAll<HTMLElement>('.el-select-dropdown__item')
+      ;[...options].find(option => option.textContent?.includes(label))!.click()
+      await flush()
+    }
+    await choose(enUS.knowledge.newWork)
+    const title = document.querySelector<HTMLInputElement>('.publish-form .el-input input')!
+    title.value = ''
+    title.dispatchEvent(new Event('input', { bubbles: true }))
+    await choose('Published title')
+    const submit = async () => {
+      document.querySelector<HTMLElement>('[data-testid="knowledge-publish-confirm"]')!.click()
+      await flush()
+      buttons(enUS.knowledge.submitUpdate)[0]!.click()
+      await flush()
+    }
+    await submit()
+    expect(api.publish.mock.calls[0]![0].title).toBe('Published title')
+    const notes = document.querySelector<HTMLTextAreaElement>('.publish-form textarea')!
+    expect(notes.disabled).toBe(false)
+    notes.value = 'Corrected'
+    notes.dispatchEvent(new Event('input', { bubbles: true }))
+    await submit()
+    expect(api.publish.mock.calls[1]![0].update.release_notes).toBe('Corrected')
+    expect(api.publish.mock.calls[1]![0].client_request_id).not.toBe(api.publish.mock.calls[0]![0].client_request_id)
+  })
+
   it('selects the only matching published work and sends its revision', async () => {
     api.publicationTargets.mockResolvedValue({ items: [{ id: 27, title: 'Notes', revision: 4, release_number: 2 }] })
     await mount([{ job_id: 'export', pack_id: 'imp.test', kind: 'pack_export', state: 'active',

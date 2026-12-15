@@ -117,19 +117,54 @@ async def test_multi_selection_is_serial_and_a_failure_does_not_stop_other_packs
     assert (await updates.progress(None, "token"))["failures"] == {"pack-2": "market_auth_required"}
 
 
+async def test_update_keeps_read_failure_distinct_from_a_changed_install(env):
+    import asyncio
+
+    market = updates.market
+    payload = market.KnowledgeUpdateRequest(package_id=42, pack_id="market-memes", installed_sha256="a" * 64,
+                                            install_id="job", sha256=SHA, version="2")
+    env["main"].on("GET", "subscriptions", {"ok": False, "reason": "memory_server_unreachable"}, _state())
+    for code, retryable in [("memory_server_unreachable", True), ("pack_changed", False)]:
+        task_id = market._enqueue_subscription(payload)["task_id"]
+        await asyncio.gather(market._task_workers[task_id])
+        task = market._tasks[task_id]
+        assert (task["error_code"], task["retryable"]) == (code, retryable)
+    assert "POST subscriptions/apply" not in env["main"].paths()
+
+
+async def test_progress_distinguishes_broken_and_removed_subscriptions(env, monkeypatch):
+    monkeypatch.setattr(updates, "_authorize", lambda *_: None)
+    pack = dict(_installed(), broken=True)
+    env["main"].on("GET", "subscriptions", _state([pack]), _state())
+    broken = await updates.progress(None, "t")
+    assert broken["broken"] == [pack["pack_id"]] and not broken["installed"]
+    removed = await updates.progress(None, "t")
+    assert not removed["broken"] and not removed["installed"]
+
+
 async def test_stalled_memory_import_releases_update_queue_without_false_success(env, monkeypatch):
     import asyncio
     market = updates.market
     monkeypatch.setattr(updates, "_authorize", lambda *_: None)
     monkeypatch.setattr(market, "_update_lock", asyncio.Lock())
     monkeypatch.setattr(market, "_UPDATE_WAIT_SECONDS", 0.05)
-    monkeypatch.setattr(market, "_sleep", asyncio.sleep)
     pack = dict(_installed(sha="a" * 64), install_id="job")
     pack["subscription"]["remote_id"] = "knowledge/42"
     main = env["main"]
     admission = _state([pack])
     busy = _state([pack], [dict(_import("building"), is_update=True, job_id="i")])
-    main.on("GET", "subscriptions", admission, admission, busy)
+    main.on("GET", "subscriptions", admission, admission,
+            {"ok": False, "reason": "memory_server_unreachable"},
+            market._TaskError("main_server_unavailable", "offline", retryable=True), busy)
+    delays = []
+
+    async def interrupted_reads(delay):
+        assert market._update_lock.locked()
+        delays.append(delay)
+        if len(delays) >= 3:
+            await asyncio.sleep(1)
+
+    monkeypatch.setattr(market, "_sleep", interrupted_reads)
     main.on("POST", "subscriptions/apply", {"ok": True, "job_id": "i", "state": "queued"})
     fetch = market._fetch_version_descriptor
 
@@ -142,6 +177,7 @@ async def test_stalled_memory_import_releases_update_queue_without_false_success
     response = await updates.install(None, "t", updates.UpdateSelection(items=[item]))
     assert response["queued"] == [pack["pack_id"]]
     await asyncio.wait_for(asyncio.gather(*market._task_workers.values()), timeout=1)
+    assert delays == [1, 2, 4]
     assert not market._update_lock.locked()
     state = await updates.progress(None, "t")
     assert state["running"][pack["pack_id"]] == SHA
