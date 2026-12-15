@@ -2,9 +2,13 @@ import base64
 import importlib.util
 import io
 import json
+import os
 import threading
 import time
+import urllib.request
+from email.message import Message
 from pathlib import Path
+from urllib.response import addinfourl
 
 import pytest
 
@@ -451,6 +455,75 @@ def test_untrusted_redirect_is_rejected():
     for url in ["http://github.com/file", "https://evil.test/file"]:
         with pytest.raises(ValueError, match="Untrusted"):
             handler.redirect_request(None, None, 302, "redirect", {}, url)
+
+
+@pytest.fixture
+def release_proxy_routes(tmp_path, monkeypatch):
+    for key in list(os.environ):
+        if key.lower().endswith("_proxy"):
+            monkeypatch.delenv(key)
+    monkeypatch.setenv("NO_PROXY", "127.0.0.1,localhost")
+    for source in ("registry", "macosx_sysconf"):
+        monkeypatch.delattr(urllib.request, f"getproxies_{source}", raising=False)
+        monkeypatch.delattr(urllib.request, f"proxy_bypass_{source}", raising=False)
+    routes = []
+
+    def respond(self, request):
+        routes.append(request.host)
+        headers = Message()
+        if len(routes) == 1:
+            headers["Location"] = "https://release-assets.githubusercontent.com/part.zip"
+        status = 302 if len(routes) == 1 else 200
+        response = addinfourl(io.BytesIO(), headers, request.full_url, status)
+        response.msg = "Found" if status == 302 else "OK"
+        return response
+
+    monkeypatch.setattr(urllib.request.HTTPSHandler, "https_open", respond)
+    manager = downloads.PNGTuberDownloads(tmp_path / "catalog.json", tmp_path / "models")
+
+    def fetch():
+        routes.clear()
+        with manager._open_url(urllib.request.Request("https://github.com/part.zip"), timeout=20):
+            return list(routes)
+
+    return fetch
+
+
+@pytest.mark.parametrize("source", ["registry", "macosx_sysconf"])
+def test_release_proxy_with_launcher_no_proxy_and_redirects(release_proxy_routes, monkeypatch, source):
+    fetch = release_proxy_routes
+    system = {"https": "http://system.test:8080"}
+    bypass = set()
+    monkeypatch.setattr(urllib.request, f"getproxies_{source}", lambda: system, raising=False)
+    monkeypatch.setattr(urllib.request, f"proxy_bypass_{source}", bypass.__contains__, raising=False)
+    assert fetch() == ["system.test:8080", "system.test:8080"]
+
+    bypass.add("github.com")
+    assert fetch() == ["github.com", "system.test:8080"]
+    monkeypatch.setenv("NO_PROXY", "localhost,githubusercontent.com")
+    assert fetch() == ["github.com", "release-assets.githubusercontent.com"]
+    system.clear()
+    bypass.clear()
+    assert fetch() == ["github.com", "release-assets.githubusercontent.com"]
+
+
+def test_release_proxy_mode_changes_on_same_downloader(release_proxy_routes, monkeypatch):
+    fetch = release_proxy_routes
+    direct = ["github.com", "release-assets.githubusercontent.com"]
+    assert fetch() == direct
+    monkeypatch.setattr(urllib.request, "getproxies_registry", lambda: {"https": "http://os.test"}, raising=False)
+    monkeypatch.setattr(urllib.request, "proxy_bypass_registry", lambda host: False, raising=False)
+    monkeypatch.setenv("HTTPS_PROXY", "http://explicit.test:3128")
+    assert fetch() == ["explicit.test:3128", "explicit.test:3128"]
+    monkeypatch.setenv("NO_PROXY", "localhost,release-assets.githubusercontent.com")
+    assert fetch() == ["explicit.test:3128", "release-assets.githubusercontent.com"]
+    monkeypatch.setenv("NO_PROXY", "*,localhost,127.0.0.1")
+    assert fetch() == direct
+    monkeypatch.delenv("HTTPS_PROXY")
+    monkeypatch.setenv("NO_PROXY", "*")
+    assert fetch() == direct
+    monkeypatch.setenv("NO_PROXY", "localhost,127.0.0.1")
+    assert fetch() == ["os.test", "os.test"]
 
 
 @pytest.mark.asyncio
