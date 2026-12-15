@@ -40,6 +40,9 @@
             <span v-if="candidate.needsManualUpgrade" class="update-item__note">
               {{ t(candidate.errorKey ?? 'pluginUpdates.manualRequired') }}
             </span>
+            <span v-else-if="candidate.status === 'idle' && paused.findUpgrade(candidate)" class="update-item__note">
+              {{ t('market.trackingPaused') }}
+            </span>
             <span v-else-if="candidate.status === 'failed' && candidate.errorKey" class="update-item__note update-item__note--error">
               {{ t(candidate.errorKey) }}
             </span>
@@ -54,7 +57,8 @@
               :disabled="isItemDisabled(candidate)"
               @click="handleUpdate(candidate.pluginId)"
             >
-              {{ candidate.status === 'updating' ? t('pluginUpdates.updating') : t('pluginUpdates.update') }}
+              {{ candidate.status === 'updating' ? t('pluginUpdates.updating')
+                : paused.findUpgrade(candidate) ? t('market.checkSubmission') : t('pluginUpdates.update') }}
             </el-button>
           </template>
         </ListRow>
@@ -162,11 +166,13 @@ import ListRow from '@/components/console/ListRow.vue'
 import ConsoleEmpty from '@/components/console/ConsoleEmpty.vue'
 import { usePluginConsoleWords } from '@/components/plugin/console/words'
 import { useMarketInstallTaskStore } from '@/stores/marketInstallTask'
+import { usePausedMarketTasks } from '@/stores/pausedMarketTasks'
 import { usePluginUpdatesStore, type MarketUpdateCandidate } from '@/stores/pluginUpdates'
 
 const { t } = useI18n()
 const { w } = usePluginConsoleWords()
 const updates = usePluginUpdatesStore()
+const paused = usePausedMarketTasks()
 const installTask = useMarketInstallTaskStore()
 
 /** Only one install runs at a time, so one shared progress panel is enough —

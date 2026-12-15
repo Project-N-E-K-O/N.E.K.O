@@ -415,6 +415,8 @@ export default {
     cancelInstallUnknown: '暫時無法確認取消結果。將繼續查詢進度，也可以重試取消。',
     submissionUnknown: '暫時無法確認安裝請求是否已受理。請先查詢安裝狀態，避免重複安裝。',
     checkSubmission: '查詢安裝狀態',
+    trackingPaused: '暫時無法查詢進度，安裝可能仍在繼續。',
+    dismissTracking: '停止追蹤',
     manualDownload: '手動下載',
     silentInstall: '靜默安裝',
     installCancelled: '安裝已取消',

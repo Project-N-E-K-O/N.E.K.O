@@ -9,6 +9,11 @@
       @dismiss="dismissSubmissionIssue"
       @check="resumeSubmission()"
     />
+    <MarketPausedTasks
+      owner="panel"
+      :busy="marketInstallBusy || !!installTask.reservation || installTask.running || !!submissionIssue"
+      @check="resumeSubmission($event)"
+    />
     <ConsoleEmpty
       v-if="!marketAvailable && !loading"
       :text="w('market.empty.notConfigured')"
@@ -137,6 +142,7 @@ import { useI18n } from 'vue-i18n'
 import { ElMessage } from 'element-plus'
 import MarketInstallProgress from '@/components/plugin/MarketInstallProgress.vue'
 import MarketSubmissionIssue from '@/components/plugin/MarketSubmissionIssue.vue'
+import MarketPausedTasks from '@/components/plugin/MarketPausedTasks.vue'
 import MarketPluginDrawer from '@/components/plugin/MarketPluginDrawer.vue'
 import LoadingSpinner from '@/components/common/LoadingSpinner.vue'
 import ConsoleEmpty from '@/components/console/ConsoleEmpty.vue'

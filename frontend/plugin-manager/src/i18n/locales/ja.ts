@@ -415,6 +415,8 @@ export default {
     cancelInstallUnknown: 'キャンセル結果を確認できません。進捗の確認を続けます。キャンセルは再試行できます。',
     submissionUnknown: 'インストール要求が受理されたか確認できません。再試行する前に状態を確認してください。',
     checkSubmission: 'インストール状況を確認',
+    trackingPaused: '進捗を確認できません。インストールは続いている可能性があります。',
+    dismissTracking: '追跡を終了',
     manualDownload: '手動でダウンロード',
     silentInstall: 'バックグラウンドで実行',
     installCancelled: 'インストールをキャンセルしました',

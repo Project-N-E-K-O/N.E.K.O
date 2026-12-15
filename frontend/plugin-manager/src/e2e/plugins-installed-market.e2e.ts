@@ -333,6 +333,81 @@ async function desktopHandoffs(page: Page) {
   return { open, confirm, expectPrompt, installs, lookups, running, failed }
 }
 
+appearanceTest('a sustained task outage releases the next link and keeps the original task across reloads', async ({ page }) => {
+  const { open, confirm, expectPrompt, installs } = await desktopHandoffs(page)
+  let reads = 0
+  let offline = true
+  let cancellations = 0
+  await page.route('**/market/tasks/task-101/cancel', route => {
+    cancellations++
+    return route.fulfill({ status: 503, json: { detail: 'busy' } })
+  })
+  await page.route('**/market/tasks/task-101', route => {
+    if (!offline) return route.fallback()
+    reads++
+    return route.fulfill({ status: 503, json: { detail: 'busy' } })
+  })
+  await open([101])
+  await expectPrompt('Quick translate')
+  await confirm.click()
+  await expect.poll(() => reads).toBeGreaterThan(0)
+  await open([102])
+  await page.getByRole('button', { name: 'Cancel install' }).click()
+  await expect.poll(() => cancellations).toBe(1)
+  await page.getByRole('button', { name: 'Install silently' }).click()
+  await expect(page.locator('.market-handoff-dialog__name')).toHaveText('Tea timer', { timeout: 20_000 })
+  await expectPrompt('Tea timer')
+  expect(reads).toBe(15)
+  expect(installs).toEqual(['101@1.0.0'])
+  await confirm.click()
+  const paused = page.getByTestId('market-paused-install')
+  await expect(paused).toContainText('Quick translate', { timeout: 10_000 })
+  await expect(card(page, 'tea_timer')).toBeVisible()
+  await page.reload()
+  await expect(paused).toBeVisible()
+  offline = false
+  await paused.getByRole('button', { name: 'Check install status' }).click()
+  await expect(card(page, 'quick_translate')).toBeVisible()
+  await expect(paused).toHaveCount(0)
+  expect(installs).toEqual(['101@1.0.0', '102@1.0.0'])
+})
+
+appearanceTest('a repeated desktop link checks the paused task before showing the next confirmation', async ({ page }) => {
+  const { open, expectPrompt, installs, lookups } = await desktopHandoffs(page)
+  await page.evaluate(() => sessionStorage.setItem('neko_market_paused_tasks', JSON.stringify([
+    { owner: 'handoff', taskId: 'task-101', context: { pluginId: 'market-101', name: 'Quick translate', mode: 'install', toVersion: '1.0.0' } },
+  ])))
+  await page.reload()
+  await expect(page.getByTestId('market-paused-install')).toBeVisible()
+  await open([101], [102])
+  await expect(card(page, 'quick_translate')).toBeVisible()
+  await expectPrompt('Tea timer')
+  expect(lookups).toEqual([102])
+  expect(installs).toEqual([])
+})
+
+appearanceTest('a paused card resumes the same task and dismissing another never cancels it', async ({ page }) => {
+  const { installs } = await desktopHandoffs(page)
+  const writes: string[] = []
+  page.on('request', request => {
+    if (request.method() === 'POST' && request.url().includes('/market/tasks/')) writes.push(request.url())
+  })
+  await page.evaluate(() => sessionStorage.setItem('neko_market_paused_tasks', JSON.stringify([
+    { owner: 'panel', taskId: 'task-101', context: { pluginId: 'market-101', name: 'Quick translate', mode: 'install', toVersion: '1.0.0' } },
+    { owner: 'panel', taskId: 'task-102', context: { pluginId: 'market-102', name: 'Tea timer', mode: 'install', toVersion: '1.0.0' } },
+  ])))
+  await page.goto(`${PREVIEW_ORIGIN}/ui/market`)
+  const paused = page.getByTestId('market-paused-install')
+  await expect(paused).toHaveCount(2)
+  await page.locator('.market-tile[data-market-id="101"]').getByTestId('market-tile-action').click()
+  await expect(paused).toHaveCount(1)
+  await expect(paused).toContainText('Tea timer')
+  await paused.getByRole('button', { name: 'Stop tracking' }).click()
+  await expect(paused).toHaveCount(0)
+  expect(installs).toEqual([])
+  expect(writes).toEqual([])
+})
+
 appearanceTest('a new card install cannot displace an old task during a slow recovery check', async ({ page }) => {
   const { installs, running } = await desktopHandoffs(page)
   running.add(101)

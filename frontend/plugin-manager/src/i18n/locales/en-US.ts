@@ -415,6 +415,8 @@ export default {
     cancelInstallUnknown: 'Cancellation could not be confirmed. Progress checks will continue. You can try cancelling again.',
     submissionUnknown: 'We could not confirm whether the install request was accepted. Check its status before trying again.',
     checkSubmission: 'Check install status',
+    trackingPaused: 'Progress is unavailable. Installation may still be in progress.',
+    dismissTracking: 'Stop tracking',
     manualDownload: 'Download manually',
     silentInstall: 'Install silently',
     installCancelled: 'Installation cancelled',

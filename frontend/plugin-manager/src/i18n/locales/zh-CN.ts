@@ -415,6 +415,8 @@ export default {
     cancelInstallUnknown: '暂时无法确认取消结果。将继续查询进度，你也可以重试取消。',
     submissionUnknown: '暂时无法确认安装请求是否已受理。请先查询安装状态，避免重复安装。',
     checkSubmission: '查询安装状态',
+    trackingPaused: '暂时无法查询进度，安装可能仍在继续。',
+    dismissTracking: '不再跟踪',
     manualDownload: '手动下载',
     silentInstall: '静默安装',
     installCancelled: '安装已取消',

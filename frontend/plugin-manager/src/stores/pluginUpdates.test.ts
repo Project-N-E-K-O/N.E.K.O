@@ -5,6 +5,7 @@ import { createPinia, setActivePinia } from 'pinia'
 import { fetchMarketLatestVersions, fetchMarketPluginVersions } from '@/api/market'
 import { useGithubMirrorSource } from '@/composables/useGithubMirrorSource'
 import { useMarketInstallTaskStore } from './marketInstallTask'
+import { usePausedMarketTasks } from './pausedMarketTasks'
 import { collectMarketUpdateTargets, usePluginUpdatesStore } from './pluginUpdates'
 import type { MarketPluginVersion } from '@/api/market'
 import type { PluginMeta } from '@/types/api'
@@ -685,6 +686,24 @@ describe('plugin updates store — upgrade', () => {
     expect(busyDuringSync).toBe(true)
     expect(store.candidates).toEqual([])
     expect(store.busy).toBe(false)
+  })
+
+  it('checks a paused preview by task id without submitting another upgrade', async () => {
+    const fetchMock = mockFetch(url => {
+      if (url.startsWith('/market/bridge-token')) return { status: 200, body: { bridge_token: 'tok' } }
+      if (url === '/market/tasks/previous') return { status: 200, body: { task_id: 'previous', status: 'completed' } }
+      return undefined
+    })
+    const store = await seedOneCandidate()
+    const paused = usePausedMarketTasks()
+    paused.remember({
+      owner: 'float', taskId: 'previous',
+      context: { pluginId: 'alpha', name: 'Alpha', mode: 'upgrade', toVersion: '1.1.0', channel: 'stable' },
+    })
+    await expect(store.updateOne('alpha', { preview: true })).resolves.toBe(true)
+    expect(installBodies(fetchMock)).toEqual([])
+    expect(store.completedUpgrades).toBe(1)
+    expect(paused.tasks).toEqual([])
   })
 
   it('upgrades through the bridge, then drops the candidate', async () => {

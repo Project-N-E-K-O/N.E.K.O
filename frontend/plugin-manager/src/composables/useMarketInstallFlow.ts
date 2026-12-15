@@ -25,6 +25,7 @@ import {
 } from '@/utils/marketPluginIdentity'
 import { narrowMarketChannel } from '@/utils/narrowChannel'
 import { forgetHandoff, saveHandoff, type MarketSubmission } from '@/utils/marketInstallRecovery'
+import { usePausedMarketTasks } from '@/stores/pausedMarketTasks'
 import { resolvePluginInstallErrorKey } from '@/utils/pluginInstallError'
 import { notifyPluginInstallOutcome } from '@/utils/pluginInstallResult'
 
@@ -69,6 +70,7 @@ export function useMarketInstallFlow(options: UseMarketInstallFlowOptions) {
   const marketInstalled = useMarketInstalledStore()
   const pluginUpdates = usePluginUpdatesStore()
   const installTask = useMarketInstallTaskStore()
+  const paused = usePausedMarketTasks()
   const { ensureDownloadPreferences } = useGithubMirrorSource()
 
   const installTaskDialogVisible = ref(false)
@@ -362,7 +364,10 @@ export function useMarketInstallFlow(options: UseMarketInstallFlowOptions) {
     const pending = { ...submission, taskId: id }
     saveHandoff(pending, owner)
     const outcome = await runInstallTask(id, context, plugin, beforeIds)
-    if (outcome.trackingLost || outcome.aborted || outcome.refused) {
+    if (outcome.paused) {
+      // The task is now independently recoverable without holding the next link.
+      forgetHandoff(requestId, owner)
+    } else if (outcome.trackingLost || outcome.aborted || outcome.refused) {
       submissionIssue.value = { pending, context, message: t(outcome.errorKey || 'market.submissionUnknown'), manualUrl }
     } else if (owner === 'handoff' && !outcome.ok && !outcome.canceled) {
       failedRequestId = requestId
@@ -402,9 +407,15 @@ export function useMarketInstallFlow(options: UseMarketInstallFlowOptions) {
       ElMessage.warning(t('market.installAlreadyRunning'))
       return
     }
+    const context = marketInstallContext(plugin, mode)
+    const existing = paused.findTarget(context.pluginId, context.toVersion, context.channel)
+    if (existing) {
+      if (installTask.running || installTask.reservation) ElMessage.warning(t('market.installAlreadyRunning'))
+      else await resumeSubmission(existing)
+      return
+    }
     marketInstallBusy.value = true
     const trackAsUpgrade = mode !== 'install'
-    const context = marketInstallContext(plugin, mode)
     if (!installTask.reserve(owner)) {
       marketInstallBusy.value = false
       ElMessage.warning(t('market.installAlreadyRunning'))

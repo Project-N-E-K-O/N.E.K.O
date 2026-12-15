@@ -45,6 +45,7 @@
 import { onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { installedHandoff, MarketHandoffDialog, useMarketHandoff } from './composables/useMarketHandoff'
 import { storedHandoff } from './utils/marketInstallRecovery'
+import { usePausedMarketTasks } from './stores/pausedMarketTasks'
 import { elementLocale, localeLoadState } from './i18n'
 import LocaleLoadNotice from './components/common/LocaleLoadNotice.vue'
 import { PermissionStartDialog } from './components/plugin/permissionStartDialog'
@@ -74,6 +75,11 @@ interface MarketHandoffWindow extends Window {
 
 const { handoff, finishHandoff, navigateToHandoff } = useMarketHandoff()
 const recoveringHandoff = ref(!!storedHandoff())
+const paused = usePausedMarketTasks()
+// Keep the dialog mounted through the result of a manual status check.
+watch(() => paused.tasks.some(item => item.owner === 'handoff'), hasPaused => {
+  if (hasPaused) recoveringHandoff.value = true
+}, { immediate: true })
 function closeHandoffLoader() {
   // Closing an unresolved module must not discard a host-side task.
   recoveringHandoff.value = false

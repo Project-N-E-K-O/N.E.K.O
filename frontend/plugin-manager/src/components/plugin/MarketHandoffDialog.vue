@@ -179,6 +179,12 @@
         {{ t('market.viewInstallProgress') }}
       </el-button>
     </div>
+    <MarketPausedTasks
+      v-else-if="!occupied"
+      owner="handoff"
+      :busy="anotherInstallRunning"
+      @check="resumeSubmission($event)"
+    />
   </Teleport>
 </template>
 
@@ -188,6 +194,8 @@ import { useI18n } from 'vue-i18n'
 import { Loading } from '@element-plus/icons-vue'
 import { ElMessage } from 'element-plus'
 import MarketSubmissionIssue from './MarketSubmissionIssue.vue'
+import MarketPausedTasks from './MarketPausedTasks.vue'
+import { usePausedMarketTasks } from '@/stores/pausedMarketTasks'
 import { storedHandoff } from '@/utils/marketInstallRecovery'
 import MarketInstallProgress from '@/components/plugin/MarketInstallProgress.vue'
 import {
@@ -576,6 +584,7 @@ async function confirmHandoffInstall(): Promise<void> {
 // The panel may be resuming its own task when this lazy module loads.
 // Re-read the record on release, before allowing any fresh links to proceed.
 const waitingForRecovery = ref(!!storedHandoff())
+const paused = usePausedMarketTasks()
 watch(() => !!(installTask.reservation || installTask.running), busy => {
   if (busy || !waitingForRecovery.value) return
   waitingForRecovery.value = false
@@ -607,6 +616,11 @@ function receiveHandoff(request: MarketHandoffRequest | null) {
     return
   }
   activeNonce = request.nonce
+  const existing = paused.findTarget(request.pluginId, request.version)
+  if (existing && !anotherInstallRunning.value) {
+    void resumeSubmission(existing)
+    return
+  }
   void openHandoffConfirm(request)
 }
 

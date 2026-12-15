@@ -415,6 +415,8 @@ export default {
     cancelInstallUnknown: '취소 결과를 확인할 수 없습니다. 진행 상황을 계속 확인합니다. 취소를 다시 시도할 수 있습니다.',
     submissionUnknown: '설치 요청이 접수되었는지 확인할 수 없습니다. 다시 시도하기 전에 설치 상태를 확인하세요.',
     checkSubmission: '설치 상태 확인',
+    trackingPaused: '진행 상황을 확인할 수 없습니다. 설치가 계속 진행 중일 수 있습니다.',
+    dismissTracking: '추적 중지',
     manualDownload: '직접 다운로드',
     silentInstall: '백그라운드 설치',
     installCancelled: '설치가 취소되었습니다',

@@ -21,6 +21,7 @@ import { fetchMarketPluginVersions, type MarketPluginVersion } from '@/api/marke
 import { fetchBridge, readErrorCode } from '@/api/marketBridge'
 import { useGithubMirrorSource } from '@/composables/useGithubMirrorSource'
 import { useMarketInstallTaskStore } from '@/stores/marketInstallTask'
+import { usePausedMarketTasks } from '@/stores/pausedMarketTasks'
 import { useMarketVersionsStore } from '@/stores/marketVersions'
 import { usePluginStore } from '@/stores/plugin'
 import { narrowMarketChannel } from '@/utils/narrowChannel'
@@ -122,6 +123,7 @@ function newestUsableRelease(versions: readonly MarketPluginVersion[]): MarketPl
 }
 
 export const usePluginUpdatesStore = defineStore('pluginUpdates', () => {
+  const paused = usePausedMarketTasks()
   const mirror = useGithubMirrorSource()
   const candidates = ref<MarketUpdateCandidate[]>([])
   const checking = ref(false)
@@ -427,7 +429,42 @@ export const usePluginUpdatesStore = defineStore('pluginUpdates', () => {
       to: candidate.latestVersion,
     })
 
+    const followUpdate = async (id: string) => {
+      const outcome = await installTask.track(id, {
+        pluginId: candidate.pluginId,
+        name: candidate.name,
+        mode: 'upgrade',
+        channel: candidate.channel,
+        fromVersion: candidate.currentVersion,
+        toVersion: candidate.latestVersion,
+      }, 'float')
+      if (!outcome.ok) {
+        if (outcome.errorCode === BUNDLE_UPGRADE_UNSUPPORTED) {
+          installTask.dismiss('float')
+          return requireManualUpgrade(candidate, outcome.errorCode)
+        }
+        if (outcome.refused) {
+          updateLog.warn('upgrade tracking refused; leaving the candidate untouched', { pluginId })
+          candidate.status = 'idle'
+          return false
+        }
+        if (outcome.paused || outcome.aborted || outcome.canceled) {
+          // A paused status check or cancellation is not an upgrade failure.
+          candidate.status = 'idle'
+          candidate.errorKey = null
+          return false
+        }
+        return failCandidate(candidate, outcome.errorKey || 'market.installFailed', 'task not ok')
+      }
+
+      await finishCandidate(candidate)
+      return true
+    }
+
     try {
+      const saved = paused.findUpgrade(candidate)
+      if (saved) return await followUpdate(saved.taskId)
+
       // Fetch the version table for the candidate's *own* channel. The
       // plugin-detail endpoint returns whatever the default channel calls
       // "latest", so using it here would silently pull a beta install back onto
@@ -533,38 +570,7 @@ export const usePluginUpdatesStore = defineStore('pluginUpdates', () => {
         return true
       }
 
-      const outcome = await installTask.track(String(body.task_id), {
-        pluginId: candidate.pluginId,
-        name: candidate.name,
-        mode: 'upgrade',
-        channel: candidate.channel,
-        fromVersion: candidate.currentVersion,
-        toVersion: candidate.latestVersion,
-      }, 'float')
-      if (!outcome.ok) {
-        if (outcome.errorCode === BUNDLE_UPGRADE_UNSUPPORTED) {
-          installTask.dismiss('float')
-          return requireManualUpgrade(candidate, outcome.errorCode)
-        }
-        if (outcome.refused) {
-          updateLog.warn('upgrade refused after POST; leaving the candidate untouched', { pluginId })
-          candidate.status = 'idle'
-          return false
-        }
-        if (outcome.aborted || outcome.canceled) {
-          // Tracking was dropped (the popup closed mid-upgrade) or the user
-          // cancelled from the shared dialog. Neither is a failure — and a
-          // `failed` row would otherwise be carried forward by every later
-          // check, showing red until the plugin is finally upgraded.
-          candidate.status = 'idle'
-          candidate.errorKey = null
-          return false
-        }
-        return failCandidate(candidate, outcome.errorKey || 'market.installFailed', 'task not ok')
-      }
-
-      await finishCandidate(candidate)
-      return true
+      return await followUpdate(String(body.task_id))
     } catch (err) {
       return failCandidate(candidate, 'market.installFailed', err)
     } finally {
