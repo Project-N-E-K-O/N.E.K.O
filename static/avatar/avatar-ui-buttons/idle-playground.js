@@ -171,6 +171,7 @@ function _getNekoIdleCat1PlaygroundDropState(button) {
             yarnGesture: null,
             pendingOffer: null,
             userImpulse: null,
+            userImpulsePending: false,
             entryMovedBodies: null,
             pendingYarnActivationId: '',
             pendingYarnActivationTimer: 0,
@@ -233,6 +234,7 @@ function _clearNekoIdleCat1PlaygroundInteraction(state) {
     state.yarnGesture = null;
     state.pendingOffer = null;
     state.userImpulse = null;
+    state.userImpulsePending = false;
 }
 
 function _acquireNekoIdleCat1PlaygroundDropLifecycle(button, entryDetail) {
@@ -2949,11 +2951,17 @@ function _handleNekoIdleCat1PlaygroundPointerMove(button, event) {
         ? Math.max(4, firstDragSample ? dragSinceLastSampleMs : Math.min(100, dragSinceLastSampleMs))
         : 1000 / 60;
     const dragStepDistance = Math.hypot(clampedX - body.x, clampedY - body.y);
+    // The gesture's impulse source starts at its first real displacement; a
+    // first sample clamped to zero by a boundary must not use up that chance.
+    if (firstDragSample) state.userImpulsePending = true;
     if (dragStepDistance > 0) {
         // Moving an unrelated prop does not make the cat's entry landing user-caused.
         if (body.id === 'cat') state.entryFall = false;
         else if (state.entryFall) state.entryMovedBodies?.add(body);
-        if (firstDragSample) state.userImpulse = body;
+        if (state.userImpulsePending) {
+            state.userImpulse = body;
+            state.userImpulsePending = false;
+        }
         if (state.yarnGesture?.body === body) state.yarnGesture.distance += dragStepDistance;
     }
     state.dragSpeedPxPerSec = Number.isFinite(dragStepDistance)
@@ -3197,6 +3205,7 @@ function _handleNekoIdleCat1PlaygroundPointerUp(button, event) {
     }
     const yarnGesture = state.yarnGesture;
     state.yarnGesture = null;
+    state.userImpulsePending = false;
     if (cancelled && state.userImpulse === body) state.userImpulse = null;
     if (!cancelled && yarnGesture?.body === body && yarnGesture.generation === body.yarnGeneration && yarnGesture.distance > 0) {
         if (yarnGesture.interrupted) window.nekoCatMind?.recordYarnInteraction?.(true, Date.now());

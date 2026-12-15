@@ -966,6 +966,30 @@ test('PG entry exemption ends only when the cat meets a prop the user actually m
   assert.equal(r.state.entryFall, false);
 });
 
+test('PG a clamped first sample still makes the later real push into a touching cat one impact', () => {
+  const r = runtime();
+  const hits = enterFalling(r);
+  settleCat(r, 300);
+  r.state.entryFall = true;
+  // The held ball already touches the cat while the entry is exempt.
+  const yarn = settleYarn(r, 340);
+  grab(r, yarn);
+  r.context._resolveNekoIdleCat1PlaygroundBodyCollisions(r.state);
+  assert.ok(r.state.bodyCollisionContacts.size, 'the contact is already registered');
+  movePointer(r, yarn.x + 48, yarn.y + 48 + 80);
+  assert.equal(yarn.y, yarn.floorY, 'the floor clamps the first sample to zero');
+  assert.equal(r.state.userImpulse, null, 'a clamped sample is not a gesture source');
+  assert.equal(hits.length, 0);
+  // Physics frames have damped the exempt push before the next pointer sample.
+  r.body.vx = 0;
+  movePointer(r, yarn.x + 48 - 40, yarn.y + 48);
+  assert.equal(r.state.entryFall, false);
+  assert.equal(hits.length, 1, 'the real push is reported exactly once');
+  r.body.vx = 0;
+  movePointer(r, yarn.x + 48 - 10, yarn.y + 48);
+  assert.equal(hits.length, 1, 'the same contact is not charged again');
+});
+
 test('PG repeated pair solver contacts charge the cat once until separation or a fresh user impulse', () => {
   const r = runtime();
   const hits = [];
