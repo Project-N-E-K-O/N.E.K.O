@@ -41,6 +41,72 @@ async def test_only_verified_installs_are_checked_and_network_failure_is_distinc
     assert await updates.updates(None, "t") == {"ok": True, "items": [], "incomplete": False, "unchecked": [], "running": {}}
 
 
+async def test_catalogue_batches_overlap_and_keep_successful_results_in_order(env, monkeypatch):
+    import asyncio
+
+    monkeypatch.setattr(updates, "_authorize", lambda *_: None)
+    packs = []
+    for number in range(1, 201):
+        pack = dict(_installed(f"pack-{number}", package_id=str(number)), installed_at="t1", entries=1)
+        pack["subscription"]["remote_id"] = f"knowledge/{number}"
+        packs.append(pack)
+    env["main"].on("GET", "subscriptions", _state(packs))
+    started = []
+    all_started = asyncio.Event()
+
+    async def catalog(path, json):
+        assert len(json) == 50
+        key = json[0]["package_id"]
+        started.append(key)
+        if len(started) == 4:
+            all_started.set()
+        await all_started.wait()
+        if key == 51:
+            raise httpx.ReadTimeout("one unavailable batch")
+        return {"items": [dict(package_id=key, pack_id=f"pack-{key}", remote_id=f"knowledge/{key}",
+                               channel="stable", material_type="knowledge", version="2", sha256="b" * 64,
+                               installed_sha256=SHA, installed_version="1.0.0", release_number=2, installed_number=1)]}
+
+    monkeypatch.setattr(updates, "_catalog", catalog)
+    result = await asyncio.wait_for(updates.updates(None, "t"), timeout=1)
+    assert sorted(started) == [1, 51, 101, 151]
+    assert [row["package_id"] for row in result["items"]] == [1, 101, 151]
+    assert result["incomplete"] and result["unchecked"] == [f"pack-{i}" for i in range(51, 101)]
+
+
+async def test_update_reserves_capacity_before_checking_installation(env, monkeypatch):
+    import asyncio
+    from fastapi import HTTPException
+
+    market = updates.market
+    monkeypatch.setattr(market, "_MAX_ACTIVE_SUBSCRIPTIONS", 1)
+    started, release = asyncio.Event(), asyncio.Event()
+
+    async def snapshot():
+        started.set()
+        await release.wait()
+        return _state()
+
+    env["main"].on("GET", "subscriptions", snapshot)
+    update = market.KnowledgeUpdateRequest(package_id=42, pack_id="market-memes", installed_sha256="a" * 64,
+                                           install_id="job", sha256=SHA, version="2")
+    ordinary = market.KnowledgeSubscribeRequest(package_id=43, pack_id="other-pack", version="1")
+    worker = market._task_workers[market._enqueue_subscription(update)["task_id"]]
+    try:
+        await asyncio.wait_for(started.wait(), timeout=1)
+        with pytest.raises(HTTPException) as refused:
+            market._enqueue_subscription(ordinary)
+        assert refused.value.status_code == 429
+    finally:
+        release.set()
+        await worker
+    # A failed installation check must give the slot back.
+    env["main"].on("POST", "subscriptions/apply", {"ok": True, "job_id": "j", "state": "queued"})
+    task_id = market._enqueue_subscription(ordinary)["task_id"]
+    await market._task_workers[task_id]
+    assert market._tasks[task_id]["status"] == "completed"
+
+
 async def test_confirmed_target_cannot_drift_and_staged_is_not_installed(env, monkeypatch):
     import asyncio
     market = updates.market

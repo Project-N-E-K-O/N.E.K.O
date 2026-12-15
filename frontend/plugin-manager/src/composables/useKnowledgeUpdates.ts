@@ -169,12 +169,25 @@ function createUpdates(packs: () => KnowledgePack[], blocked: () => boolean, ref
         result.unchecked?.includes(row.pack_id) ?? !result.items.some(item => item.pack_id === row.pack_id)) : []
       items.value = [...result.items, ...retained.map(row => ({ ...row, unread: false }))]
       incomplete.value = result.incomplete
+      const confirm: string[] = []
       for (const [key, target] of Object.entries(result.running ?? {})) {
         if (!changedDuringCheck.has(key)) running.value[key] = target
+        else if (!running.value[key]) confirm.push(key)
       }
       pollDelay = 1200
       poll()
       waiting.value = !retrying && result.items.some(item => item.unread)
+      // A settled job and its successor can share a pack ID. Verify against local progress
+      // before restarting polling, and keep any changes made during this second read.
+      if (confirm.length) {
+        changedDuringCheck.clear()
+        const state = await knowledgeApi.updateProgress()
+        if (disposed) return
+        for (const key of confirm) {
+          if (!changedDuringCheck.has(key) && Object.hasOwn(state.running, key)) running.value[key] = state.running[key]!
+        }
+        poll()
+      }
       return result
     } catch { incomplete.value = true }
     finally { changedDuringCheck = undefined }

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from typing import Any
 
 import httpx
@@ -62,16 +63,18 @@ def _matches(item: dict[str, Any], pack):
 @router.get("")
 async def updates(request: Request, token: str):
     _authorize(request, token)
+    # Main waits 30s for this route, including the local subscription read.
+    deadline = asyncio.get_running_loop().time() + 25
     state = await market._installed_subscription_snapshot()
     installed = _installed(state)
     ids = list(installed)
-    items = []
-    unchecked = []
-    for offset in range(0, len(ids), 50):
-        batch = ids[offset:offset + 50]
+    slots = asyncio.Semaphore(4)
+
+    async def check_batch(batch):
         try:
-            data = await _catalog("latest-versions", json=[
-                {"package_id": key, "sha256": installed[key]["subscription"]["artifact_sha256"]} for key in batch])
+            async with asyncio.timeout_at(deadline), slots:
+                data = await _catalog("latest-versions", json=[
+                    {"package_id": key, "sha256": installed[key]["subscription"]["artifact_sha256"]} for key in batch])
             results = []
             for item in data["items"]:
                 key = item["package_id"]
@@ -80,9 +83,17 @@ async def updates(request: Request, token: str):
                     results.append({**item, "installed_entries": pack["entries"],
                                   "install_id": pack.get("install_id") or pack["installed_at"],
                                   "unread": item["release_number"] > pack.get("notified_release", 0)})
-            items.extend(results)
-        except (httpx.HTTPError, ValueError, TypeError, KeyError):
-            unchecked.extend(installed[key]["pack_id"] for key in batch)
+            return results, []
+        except (httpx.HTTPError, TimeoutError, ValueError, TypeError, KeyError):
+            return [], [installed[key]["pack_id"] for key in batch]
+
+    items = []
+    unchecked = []
+    # Keep the original subscription order even when later batches finish first.
+    batches = (check_batch(ids[offset:offset + 50]) for offset in range(0, len(ids), 50))
+    for results, missed in await asyncio.gather(*batches):
+        items.extend(results)
+        unchecked.extend(missed)
     return {"ok": True, "items": items, "incomplete": bool(unchecked), "unchecked": unchecked,
             "running": _progress(state)["running"]}
 

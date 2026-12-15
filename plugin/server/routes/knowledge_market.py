@@ -569,6 +569,8 @@ async def _execute_update(task_id: str, payload: KnowledgeUpdateRequest) -> None
                 while sum(t.get("stage") != "waiting" for k, t in _tasks.items()
                           if k in _task_workers or k in _applies) >= _MAX_ACTIVE_SUBSCRIPTIONS:
                     await _sleep(0.5)
+            # Count this worker against the limit before the snapshot yields to /subscribe.
+            task["stage"] = "pending"
             state = await _main_call("GET", "subscriptions")
             if state.get("ok") is not True or not isinstance(state.get("installed"), list):
                 reason = str(state.get("reason") or "knowledge_unavailable")

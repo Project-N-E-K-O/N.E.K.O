@@ -360,6 +360,38 @@ describe('KnowledgeManager overview', () => {
     expect(root.textContent).not.toContain(enUS.knowledge.updatingPack)
   })
 
+  it('confirms a new job from another window when the previous job settles during refresh', async () => {
+    vi.useFakeTimers()
+    api.packs.mockResolvedValue({ packs: [{ ...pack(), subscription: { provider: 'plugin-market', artifact_sha256: 'a' } }] })
+    let finishPoll!: () => void
+    let finishCheck!: () => void
+    api.updateProgress.mockReturnValueOnce(new Promise(resolve => {
+      finishPoll = () => resolve({ running: {}, installed: { 'imp.test': 'b' }, failures: {} })
+    })).mockResolvedValueOnce({ running: { 'imp.test': 'c' } })
+      .mockResolvedValue({ running: {}, installed: { 'imp.test': 'c' }, failures: {} })
+    api.updates.mockResolvedValueOnce({ items: [], running: { 'imp.test': 'b' } })
+      .mockReturnValueOnce(new Promise(resolve => {
+        finishCheck = () => resolve({ items: [], running: { 'imp.test': 'c' } })
+      }))
+    const success = vi.spyOn(ElMessage, 'success')
+    const failure = vi.spyOn(ElMessage, 'error')
+    const root = await mount()
+    await vi.advanceTimersByTimeAsync(1600)
+    await refresh()
+    finishPoll()
+    await flush()
+    expect(success).toHaveBeenCalledTimes(1)
+    expect(root.textContent).not.toContain(enUS.knowledge.updatingPack)
+    finishCheck()
+    await flush()
+    expect(api.updateProgress).toHaveBeenCalledTimes(2)
+    expect(root.textContent).toContain(enUS.knowledge.updatingPack)
+    await vi.advanceTimersByTimeAsync(2500)
+    expect(success).toHaveBeenCalledTimes(2)
+    expect(failure).not.toHaveBeenCalled()
+    expect(root.textContent).not.toContain(enUS.knowledge.updatingPack)
+  })
+
   it.each([true, false])('reports a broken update but silently forgets a removal (broken=%s)', async broken => {
     vi.useFakeTimers()
     api.packs.mockResolvedValue({ packs: [{ ...pack(), subscription: { provider: 'plugin-market', artifact_sha256: 'a' } }] })
