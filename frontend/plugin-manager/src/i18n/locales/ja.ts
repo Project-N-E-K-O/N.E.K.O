@@ -556,7 +556,7 @@ export default {
       versionLabel: '対象バージョン',
       installedVersionLabel: 'インストール済み',
       versionUnavailable: '利用可能な安定版またはパッケージが見つかりません: {version}',
-      useLatestVersion: '最新の安定版 v{version} をインストール',
+      useLatestVersion: '代わりに v{version} をインストール',
       pluginNotFound: 'マーケットでプラグインが見つかりませんでした。削除されたか ID が無効です。',
       loadFailed: 'プラグインマーケットから情報を取得できませんでした。後ほど再試行してください。',
       alreadyInstalledSameVersion: 'v{version} はすでにマーケットからインストール済みです',

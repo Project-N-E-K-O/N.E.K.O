@@ -151,6 +151,15 @@ afterEach(async () => {
 })
 
 describe('the Installed tab through its real store and search', () => {
+  it('consumes a result that arrived before the Installed tab was mounted only once', async () => {
+    const scroll = vi.spyOn(HTMLElement.prototype, 'scrollIntoView').mockImplementation(() => {})
+    installedHandoff.value = { pluginId: 'demo' }
+    const { root } = await mount()
+    await vi.waitFor(() => expect(root.querySelector('.installed__located')).not.toBeNull())
+    expect(scroll).toHaveBeenCalledTimes(1)
+    expect(installedHandoff.value).toBeNull()
+  })
+
   it('consumes a reused window request once and reveals the installed tile through active filters', async () => {
     const info = vi.spyOn(ElMessage, 'info').mockImplementation(() => ({ close: vi.fn() }))
     const scroll = vi.spyOn(HTMLElement.prototype, 'scrollIntoView').mockImplementation(() => {})

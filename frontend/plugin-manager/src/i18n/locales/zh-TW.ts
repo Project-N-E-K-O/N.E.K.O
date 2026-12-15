@@ -556,7 +556,7 @@ export default {
       versionLabel: '目標版本',
       installedVersionLabel: '目前已裝',
       versionUnavailable: '找不到可用的穩定版本或安裝包：{version}',
-      useLatestVersion: '改為安裝最新穩定版 v{version}',
+      useLatestVersion: '改為安裝 v{version}',
       pluginNotFound: '外掛市集中找不到此外掛，可能已下架或 ID 無效。',
       loadFailed: '無法從外掛市集取得此外掛資訊，請稍後再試。',
       alreadyInstalledSameVersion: '目前已透過市集安裝 v{version}',

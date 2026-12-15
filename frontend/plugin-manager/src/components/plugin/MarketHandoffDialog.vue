@@ -550,7 +550,10 @@ async function confirmHandoffInstall(): Promise<void> {
   const mode = handoffInstallMode.value
   const effectiveSource = handoffAction.value?.effectiveSource
   if (!plugin || !release || !mode || anotherInstallRunning.value) return
-  if (marketInstalled.stale) {
+  const current = getMarketAction(plugin)
+  const shown = handoffAction.value
+  if (marketInstalled.stale || !shown || current.kind !== shown.kind ||
+      current.currentVersion !== shown.currentVersion || current.effectiveSource !== shown.effectiveSource) {
     await openHandoffConfirm({ pluginId: String(plugin.rawId), version: release.version })
     return
   }

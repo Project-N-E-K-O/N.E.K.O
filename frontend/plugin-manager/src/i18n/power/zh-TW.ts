@@ -146,7 +146,7 @@ const messages: PowerMessages = {
   home: {
     power: '喵能力',
     on: '開著：她可以用外掛、派使魔替你辦事。',
-    off: '喵能力已關閉，聊天和手動啟動的外掛仍可使用',
+    off: '喵能力已關閉。開啟後才能使用聊天工具列中的外掛操作。仍可聊天和手動啟動外掛。',
     notReady: '還沒準備好：{reason}',
     working: '{count} 隻在做事',
     waiting: '{count} 隻等你回話',

@@ -1,4 +1,4 @@
-import type { MarketInstallContext } from '@/stores/marketInstallTask'
+import type { MarketInstallContext, MarketInstallOwner } from '@/stores/marketInstallTask'
 
 // Only correlation data belongs here. Never persist package URLs or confirmation tokens.
 export interface MarketSubmission {
@@ -7,13 +7,19 @@ export interface MarketSubmission {
   context: MarketInstallContext
 }
 
-const key = 'neko_market_handoff_submission'
+const legacyKey = 'neko_market_handoff_submission'
+const pointer = (owner: MarketInstallOwner) => `neko_market_${owner}_pending`
+const record = (owner: MarketInstallOwner, id: string) => `${pointer(owner)}:${id}`
 
-export function storedHandoff(): MarketSubmission | null {
+export function storedHandoff(owner: MarketInstallOwner = 'handoff'): MarketSubmission | null {
   try {
-    const value = JSON.parse(localStorage.getItem(key) || 'null')
+    const id = sessionStorage.getItem(pointer(owner))
+    const raw = id ? sessionStorage.getItem(record(owner, id))
+      : owner === 'handoff' ? localStorage.getItem(legacyKey) : null
+    const value = JSON.parse(raw || 'null')
     const ctx = value?.context
     if (typeof value?.requestId !== 'string' || !/^[a-f0-9]{32}$/.test(value.requestId)
+      || (id && value.requestId !== id)
       || (value.taskId !== undefined && (typeof value.taskId !== 'string' || !/^[\w-]+$/.test(value.taskId)))
       || typeof ctx?.pluginId !== 'string' || typeof ctx.name !== 'string'
       || typeof ctx.toVersion !== 'string'
@@ -24,17 +30,27 @@ export function storedHandoff(): MarketSubmission | null {
   }
 }
 
-export function saveHandoff(submission: MarketSubmission): void {
+export function saveHandoff(submission: MarketSubmission, owner: MarketInstallOwner = 'handoff'): void {
   try {
-    localStorage.setItem(key, JSON.stringify(submission))
+    // Match the task store's window lifetime. Reloads retain the correlation,
+    // closing a tab never leaves orphaned plugin names in shared storage.
+    sessionStorage.setItem(record(owner, submission.requestId), JSON.stringify(submission))
+    sessionStorage.setItem(pointer(owner), submission.requestId)
+    if (owner === 'handoff' && JSON.parse(localStorage.getItem(legacyKey) || 'null')?.requestId === submission.requestId) {
+      localStorage.removeItem(legacyKey)
+    }
   } catch {
     // Tracking in the current window still works with storage disabled.
   }
 }
 
-export function forgetHandoff(requestId: string): void {
+export function forgetHandoff(requestId: string, owner: MarketInstallOwner = 'handoff'): void {
   try {
-    if (storedHandoff()?.requestId === requestId) localStorage.removeItem(key)
+    sessionStorage.removeItem(record(owner, requestId))
+    if (sessionStorage.getItem(pointer(owner)) === requestId) sessionStorage.removeItem(pointer(owner))
+    if (owner === 'handoff' && JSON.parse(localStorage.getItem(legacyKey) || 'null')?.requestId === requestId) {
+      localStorage.removeItem(legacyKey)
+    }
   } catch {
     // Storage may have been disabled while polling.
   }

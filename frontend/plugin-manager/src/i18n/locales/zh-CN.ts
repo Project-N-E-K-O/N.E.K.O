@@ -556,7 +556,7 @@ export default {
       versionLabel: '目标版本',
       installedVersionLabel: '当前已装',
       versionUnavailable: '未找到可用的稳定版本或安装包：{version}',
-      useLatestVersion: '改为安装最新稳定版 v{version}',
+      useLatestVersion: '改为安装 v{version}',
       pluginNotFound: '插件市场中未找到该插件，可能已下架或 ID 无效。',
       loadFailed: '无法从插件市场获取该插件信息，请稍后重试。',
       alreadyInstalledSameVersion: '当前已通过市场安装 v{version}',

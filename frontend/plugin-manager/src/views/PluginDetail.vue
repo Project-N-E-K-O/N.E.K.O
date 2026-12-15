@@ -755,37 +755,33 @@ async function loadDetail() {
 
 // A second window may have started or stopped this plugin. Only refresh runtime
 // state here: reloading the full detail would discard unsaved panel input.
-let checkingRuntime = false
-let checkAgain = false
+const checkingRuntime = ref(false)
+const runtimeDirty = ref(false)
 usePluginRuntimeChanges((id) => {
-  if (!id || id === pluginId.value) void syncRuntime()
+  if (!id || id === pluginId.value) runtimeDirty.value = true
 })
-async function syncRuntime() {
-  if (checkingRuntime) {
-    checkAgain = true
-    return
-  }
-  if (!detailMounted || !isHere() || loading.value || switching.value ||
-      refreshing.value || removing.value || document.hidden) return
-  checkingRuntime = true
+watch([runtimeDirty, checkingRuntime, loading, switching, refreshing, removing], async ([dirty, ...busy]) => {
+  if (!dirty || busy.some(Boolean) || !detailMounted || !isHere() || document.hidden) return
+  const id = pluginId.value
+  runtimeDirty.value = false
+  checkingRuntime.value = true
   const previous = plugin.value?.status
   try {
-    await pluginStore.fetchPluginStatus(pluginId.value)
-    if (!detailMounted || !isHere() || switching.value || previous === plugin.value?.status) return
-    if (plugin.value?.status === 'running') {
-      if (!tab.value && hasPanel.value) landing.value = 'panel'
-      void refreshHostedSurfaceContexts()
+    await Promise.allSettled([pluginStore.fetchPluginSummaries(true), pluginStore.fetchPluginStatus(id, true)])
+    if (!detailMounted || !isHere() || id !== pluginId.value) return
+    if (switching.value || refreshing.value || removing.value || loading.value) {
+      runtimeDirty.value = true
+      return
     }
-  } catch {
-    // A temporary disconnect is retried on focus.
+    if (previous !== 'running' && plugin.value?.status === 'running' && !tab.value && hasPanel.value) {
+      landing.value = 'panel'
+    }
+    // A restart can rotate the hosted context while the status remains running.
+    void refreshHostedSurfaceContexts()
   } finally {
-    checkingRuntime = false
-    if (checkAgain) {
-      checkAgain = false
-      void syncRuntime()
-    }
+    checkingRuntime.value = false
   }
-}
+}, { flush: 'post' })
 
 onMounted(() => {
   detailMounted = true

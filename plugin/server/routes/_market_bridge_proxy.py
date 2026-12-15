@@ -1097,7 +1097,8 @@ async def _build_market_override_confirmation(
     authoritative_release = await _mb._fetch_authoritative_market_override_release(payload)
     request_evidence = payload.model_dump(
         mode="json",
-        exclude={"confirmation_token"},
+        # The tracking ID is allocated after consent and does not change the package.
+        exclude={"confirmation_token", "client_request_id"},
     )
     evidence = {
         "request": request_evidence,
@@ -1221,6 +1222,7 @@ async def _build_market_manual_takeover_confirmation(
         mode="json",
         exclude={
             "confirmation_token",
+            "client_request_id",
             "verified_builtin_manifest_sha256",
             "verified_manual_snapshot_sha256",
         },

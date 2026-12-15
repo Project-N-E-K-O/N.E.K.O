@@ -571,6 +571,17 @@ describe('PluginDetail: the two sides', () => {
     mounted.unmount()
   })
 
+  it('refreshes the hosted context when a restart leaves the status running', async () => {
+    const mounted = await mountDetail([panel()], { over: { status: 'running' } })
+    try {
+      hostedFrameMocks.refreshContext.mockClear()
+      window.dispatchEvent(new Event('focus'))
+      await vi.waitFor(() => expect(hostedFrameMocks.refreshContext).toHaveBeenCalledWith('main'))
+    } finally {
+      mounted.unmount()
+    }
+  })
+
   it('picks up another window’s start on focus and stops listening after unmount', async () => {
     const mounted = await mountDetail([panel()], { over: { status: 'stopped' } })
     try {

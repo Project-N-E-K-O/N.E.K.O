@@ -153,6 +153,7 @@ import {
 import { useMarketWorkbench, type MarketWorkbenchItem } from '@/composables/useMarketWorkbench'
 import { ensureBridgeToken, MARKET_AUTH_CHANGED_EVENT } from '@/api/marketBridge'
 import { fetchMarketFeedback } from '@/api/marketFeedback'
+import { storedHandoff } from '@/utils/marketInstallRecovery'
 import {
   storedMarketTask,
   storedTaskStillKnown,
@@ -641,6 +642,13 @@ function isYanked(plugin: MarketWorkbenchItem): boolean {
 
 /** Set when this page goes: what it was still reading no longer touches what the next one shows. */
 let disposed = false
+const waitingForSlot = ref(false)
+
+// A previous instance may still be waiting for the POST response when we remount.
+// Re-read storage on release: the previous instance may have finished the task.
+watch(() => !!(installTask.reservation || installTask.running), (busy) => {
+  if (!busy && waitingForSlot.value) void resumeStoredTask()
+})
 
 /**
  * An install that was running when the window was reloaded: its progress is picked up again on its
@@ -649,6 +657,16 @@ let disposed = false
 async function resumeStoredTask(): Promise<void> {
   // A page that already left does not take the slot: the one shown next picks the task up.
   if (disposed) return
+  waitingForSlot.value = false
+  const pending = storedHandoff('panel')
+  if (pending) {
+    if (installTask.reservation || installTask.running) {
+      waitingForSlot.value = true
+      return
+    }
+    await resumeSubmission(pending)
+    return
+  }
   const stored = storedMarketTask()
   if (!stored || marketInstallBusy.value) return
   // Kept over an hour ago: the server may have let it go since, and then there is nothing to tell.

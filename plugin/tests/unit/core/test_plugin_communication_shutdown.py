@@ -362,6 +362,22 @@ def push_granted(monkeypatch):
     )
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("label", [{}, {"type": "unknown"}, {"type": "MESSAGE_PUSH"}])
+async def test_delivery_requires_push_permission_regardless_of_label(monkeypatch, label):
+    from plugin.server.application.plugins import capability_gate
+
+    manager = PluginCommunicationResourceManager(
+        plugin_id="demo", transport=_Transport(), logger=_Logger(),
+    )
+    monkeypatch.setattr(capability_gate, "granted_capabilities", lambda _: (frozenset(), True))
+    stored = []
+    monkeypatch.setattr(state, "append_message_record", stored.append)
+    written = _capture_plane(monkeypatch)
+    await manager._route_message({**label, "parts": [{"type": "text", "text": "test"}]})
+    assert not stored and not written
+
+
 @pytest.mark.usefixtures("push_granted")
 @pytest.mark.asyncio
 async def test_message_route_overwrites_the_plugin_supplied_identity(

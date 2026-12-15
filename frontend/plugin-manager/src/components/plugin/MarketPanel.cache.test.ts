@@ -4,6 +4,7 @@ import { createApp, defineComponent, h, inject, nextTick, provide, reactive, ref
 import { createPinia, setActivePinia } from 'pinia'
 import MarketPanel from './MarketPanel.vue'
 import { fetchBridge } from '@/api/marketBridge'
+import { forgetHandoff, saveHandoff, storedHandoff } from '@/utils/marketInstallRecovery'
 import { fetchMarketCatalog, isMarketAvailable } from '@/api/market'
 import { marketView } from '@/components/plugin/console/marketView'
 
@@ -20,7 +21,7 @@ vi.mock('@/stores/pluginUpdates', () => ({
 const userPref = reactive({ channel: 'stable' as 'stable' | 'beta' })
 vi.mock('@/stores/userPreference', () => ({ useUserPreferenceStore: () => userPref }))
 const installTask = vi.hoisted(() => ({
-  running: false, owner: null, done: false, reservation: null, task: null, context: null,
+  running: false, owner: null, done: false, reservation: null as string | null, task: null, context: null,
   percent: 0, cancelling: false, overtime: false, stageLabelKey: 'market.installStage.pending',
   track: vi.fn(async () => ({ ok: false, aborted: true })),
   stored: vi.fn(() => null as unknown),
@@ -30,7 +31,7 @@ const installTask = vi.hoisted(() => ({
   events: [] as string[],
 }))
 vi.mock('@/stores/marketInstallTask', () => ({
-  useMarketInstallTaskStore: () => installTask,
+  useMarketInstallTaskStore: () => reactive(installTask),
   storedMarketTask: () => installTask.stored(),
   storedTaskStillKnown: (taskId: string) => installTask.stillKnown(taskId),
 }))
@@ -320,6 +321,46 @@ describe('the market head', () => {
 })
 
 describe('an install that was running when the window was reloaded', () => {
+  it('rechecks a pending request after the previous page releases its slot', async () => {
+    const requestId = 'b'.repeat(32)
+    const context = { pluginId: '1', name: 'Demo', mode: 'install' as const, toVersion: '2.0.0' }
+    const shared = reactive(installTask)
+    saveHandoff({ requestId, context }, 'panel')
+    try {
+      shared.reservation = 'panel'
+      mount()
+      await flush()
+      expect(installTask.track).not.toHaveBeenCalled()
+      saveHandoff({ requestId, context, taskId: 'accepted' }, 'panel')
+      installTask.track.mockResolvedValueOnce({ ok: true, aborted: false })
+      shared.reservation = null
+      await flush()
+      expect(installTask.track).toHaveBeenCalledExactlyOnceWith('accepted', context, 'panel')
+      expect(storedHandoff('panel')).toBeNull()
+    } finally {
+      shared.reservation = null
+      forgetHandoff(requestId, 'panel')
+    }
+  })
+
+  it('finds the pre-navigation request by ID without posting a second install', async () => {
+    const requestId = 'a'.repeat(32)
+    const context = { pluginId: '1', name: 'Demo', mode: 'install' as const, toVersion: '2.0.0' }
+    saveHandoff({ requestId, context }, 'panel')
+    try {
+      vi.mocked(fetchBridge).mockImplementation(async path => path.includes('/by-request/')
+        ? Response.json({ task_id: 'resumed' }) : response([installed]))
+      installTask.track.mockResolvedValueOnce({ ok: true, aborted: false })
+      mount()
+      await flush()
+      expect(installTask.track).toHaveBeenCalledWith('resumed', context, 'panel')
+      expect(vi.mocked(fetchBridge).mock.calls.some(([path]) => path === '/market/install')).toBe(false)
+      expect(storedHandoff('panel')).toBeNull()
+    } finally {
+      forgetHandoff(requestId, 'panel')
+    }
+  })
+
   it('is picked up again on its card once the market is read, holding the install slot until its outcome is told', async () => {
     const context = { pluginId: '1', name: 'Demo', mode: 'install', channel: 'stable', fromVersion: null, toVersion: '2.0.0' }
     installTask.stored.mockReturnValueOnce({ taskId: 'kept', context })

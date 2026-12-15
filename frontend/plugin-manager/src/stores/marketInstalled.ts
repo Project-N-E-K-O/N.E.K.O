@@ -62,7 +62,9 @@ export const useMarketInstalledStore = defineStore('marketInstalled', () => {
     const requestEpoch = epoch
     loading.value = true
     stale.value = true
-    const promise = fetchInstalledProjection(() => fetchBridge('/market/installed'))
+    const promise = fetchInstalledProjection(() => fetchBridge('/market/installed', {
+      signal: AbortSignal.timeout(8000),
+    }))
       .then((installed) => {
         if (requestEpoch !== epoch || installed === null) return null
         const next = installed.map((item): InstalledMarketEntry => ({

@@ -18,6 +18,38 @@ afterEach(() => {
 })
 
 describe('fetchBridge transport failures', () => {
+  it('aborts one token waiter without poisoning other requests', async () => {
+    let finish!: (response: Response) => void
+    const token = new Promise<Response>(resolve => { finish = resolve })
+    const network = vi.fn(() => token)
+    vi.stubGlobal('fetch', network)
+    const shared = ensureBridgeToken(true)
+    const controller = new AbortController()
+    const waiting = fetchBridge('/market/install', { signal: controller.signal }, { throwOnTransportError: true })
+    controller.abort()
+    await expect(waiting).rejects.toMatchObject({ name: 'AbortError' })
+    finish(Response.json({ bridge_token: 'tok' }))
+    await expect(shared).resolves.toBe('tok')
+    expect(network).toHaveBeenCalledTimes(1)
+  })
+
+  it('uses the same deadline while refreshing a rejected token', async () => {
+    const controller = new AbortController()
+    let finish!: (response: Response) => void
+    const network = vi.fn().mockResolvedValueOnce(Response.json({ bridge_token: 'old' }))
+      .mockResolvedValueOnce(new Response(null, { status: 403 }))
+      .mockImplementationOnce(() => new Promise<Response>(resolve => { finish = resolve }))
+    vi.stubGlobal('fetch', network)
+    await ensureBridgeToken(true)
+    const waiting = fetchBridge('/market/installed', { signal: controller.signal })
+    await vi.waitFor(() => expect(network).toHaveBeenCalledTimes(3))
+    controller.abort()
+    await expect(waiting).resolves.toBeNull()
+    finish(Response.json({ bridge_token: 'new' }))
+    await ensureBridgeToken()
+    expect(network).toHaveBeenCalledTimes(3)
+  })
+
   it('reports a rejected fetch as null by default', async () => {
     stubFetch()
     await expect(fetchBridge('/market/installed')).resolves.toBeNull()

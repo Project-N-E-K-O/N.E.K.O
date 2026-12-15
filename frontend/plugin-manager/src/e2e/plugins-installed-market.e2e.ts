@@ -275,6 +275,40 @@ appearanceTest('old links to the plugins land where their things are now', async
   await expect(page.locator('.market-panel')).toBeVisible()
 })
 
+appearanceTest('closing a slow handoff loader drops that lookup and allows a later link', async ({ page }) => {
+  await installedFixture(page)
+  const [first, second] = await installMarketCatalogFixture(page, 2)
+  const lookups: number[] = []
+  for (const item of [first!, second!]) {
+    const endpoint = `**/market/catalog/api/v1/plugins/${item.id}`
+    await page.route(endpoint, route => {
+      lookups.push(item.id)
+      return route.fulfill({ json: item })
+    })
+    await page.route(`${endpoint}/versions?*`, route => route.fulfill({ json: [item.latest_version] }))
+  }
+  let release!: () => void
+  const gate = new Promise<void>(resolve => { release = resolve })
+  await page.route('**/MarketHandoffDialog-*.js', async route => {
+    await gate
+    await route.continue()
+  })
+  try {
+    await page.goto(`${PREVIEW_ORIGIN}/ui/plugins?marketPluginId=${first!.id}`, { waitUntil: 'domcontentloaded' })
+    const loader = page.locator('.consent-loader-host > .deferred-panel')
+    await expect(loader).toBeInViewport()
+    await loader.getByRole('button', { name: 'Close' }).click()
+    await expect(loader).toHaveCount(0)
+  } finally {
+    release()
+  }
+  await page.evaluate(pluginId => {
+    window.dispatchEvent(new CustomEvent('neko:market-handoff', { detail: { pluginId } }))
+  }, String(second!.id))
+  await expect(page.locator('.market-handoff-dialog__name')).toHaveText(second!.name)
+  expect(lookups).toEqual([second!.id])
+})
+
 appearanceTest('a desktop handoff asks first, then locates the new card on the Installed tab', async ({ page }) => {
   const { plugins } = await installedFixture(page, { latest: '1.0.0' })
   const item = (await installMarketCatalogFixture(page, 1))[0]!

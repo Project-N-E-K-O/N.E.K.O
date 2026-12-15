@@ -556,7 +556,7 @@ export default {
       versionLabel: 'Versión objetivo',
       installedVersionLabel: 'Instalado',
       versionUnavailable: 'No se encontró un paquete estable instalable para {version}',
-      useLatestVersion: 'Instalar la última estable v{version}',
+      useLatestVersion: 'Instalar v{version} en su lugar',
       pluginNotFound: 'No se encontró el plugin en el Market. Puede haberse retirado o tener un ID no válido.',
       loadFailed: 'No se pudieron cargar los detalles desde el Market. Inténtalo de nuevo.',
       alreadyInstalledSameVersion: 'La versión v{version} ya está instalada desde el Market',

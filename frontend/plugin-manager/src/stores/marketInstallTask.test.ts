@@ -253,7 +253,7 @@ describe('market install task store — tracking', () => {
     const store = useMarketInstallTaskStore()
     const p = store.track('t', context(), 'panel')
     for (let i = 0; i < 15; i += 1) await tick()
-    await expect(p).resolves.toEqual({ ok: false, errorKey: 'market.installTaskLost' })
+    await expect(p).resolves.toEqual({ ok: false, errorKey: 'market.installTaskLost', trackingLost: true })
 
     // Regression guard: a non-terminal placeholder used to leave `running` true
     // forever, which disabled every later install and could never be dismissed.
@@ -275,7 +275,7 @@ describe('market install task store — tracking', () => {
     const store = useMarketInstallTaskStore()
     const p = store.track('t', context(), 'panel')
     for (let i = 0; i < 15; i += 1) await tick()
-    await expect(p).resolves.toEqual({ ok: false, errorKey: 'market.pairRequired' })
+    await expect(p).resolves.toEqual({ ok: false, errorKey: 'market.pairRequired', trackingLost: true })
 
     expect(store.running).toBe(false)
     expect(store.done).toBe(true)
@@ -290,7 +290,7 @@ describe('market install task store — tracking', () => {
     const p = store.track('t', context(), 'panel')
     for (let i = 0; i < 15; i += 1) await tick()
 
-    await expect(p).resolves.toEqual({ ok: false, errorKey: 'market.installTaskLost' })
+    await expect(p).resolves.toEqual({ ok: false, errorKey: 'market.installTaskLost', trackingLost: true })
   })
 
   it('gives up after a run of rejected tokens, not on the first one', async () => {
@@ -303,7 +303,7 @@ describe('market install task store — tracking', () => {
     expect(store.running).toBe(true)
 
     await tick()
-    await expect(p).resolves.toEqual({ ok: false, errorKey: 'market.pairRequired' })
+    await expect(p).resolves.toEqual({ ok: false, errorKey: 'market.pairRequired', trackingLost: true })
   })
 
   it('stops holding the slot when no bridge token can be obtained', async () => {
@@ -315,7 +315,7 @@ describe('market install task store — tracking', () => {
 
     // Regression guard: a missing token used to be polled forever, keeping the
     // task running and refusing every later install until a reload.
-    await expect(p).resolves.toEqual({ ok: false, errorKey: 'market.pairRequired' })
+    await expect(p).resolves.toEqual({ ok: false, errorKey: 'market.pairRequired', trackingLost: true })
     expect(store.running).toBe(false)
   })
 

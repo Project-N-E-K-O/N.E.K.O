@@ -122,9 +122,6 @@ import { openExternalUrl } from '@/utils/openExternal'
 import { isOpenUiNavigationAction } from '@/utils/pluginListActions'
 
 const router = useRouter()
-watch(installedHandoff, (result) => {
-  if (result) void locateInstalledPlugin(result)
-})
 const grid = ref<HTMLElement | null>(null)
 const highlightedPluginId = ref<string | null>(null)
 let highlightTimer: ReturnType<typeof setTimeout> | undefined
@@ -204,7 +201,8 @@ function clearFilters() {
   installedView.filter = 'all'
 }
 
-async function locateInstalledPlugin({ pluginId }: { pluginId: string | null }) {
+async function locateInstalledPlugin(result: NonNullable<typeof installedHandoff.value>) {
+  const { pluginId } = result
   if (!pluginId || !rawPlugins.value.some(plugin => plugin.id === pluginId)) return
   if (!shown.value.some(plugin => plugin.id === pluginId)) {
     clearFilters()
@@ -213,11 +211,14 @@ async function locateInstalledPlugin({ pluginId }: { pluginId: string | null }) 
   clearTimeout(highlightTimer)
   highlightedPluginId.value = pluginId
   await nextTick()
-  if (!grid.value || highlightedPluginId.value !== pluginId) return
+  if (!grid.value || highlightedPluginId.value !== pluginId || installedHandoff.value !== result) return
+  const card = grid.value.querySelector<HTMLElement>('.installed__located')
+  if (!card) return
   const reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches
-  grid.value.querySelector<HTMLElement>('.installed__located')?.scrollIntoView({
+  card.scrollIntoView({
     behavior: reduceMotion ? 'instant' : 'smooth', block: 'center',
   })
+  installedHandoff.value = null
   highlightTimer = setTimeout(() => { highlightedPluginId.value = null }, 3000)
 }
 
@@ -336,11 +337,28 @@ claimInstalledView()
 // This page's import dialog is a new one: a busy mark left by a page that went away is not its own.
 installedView.importing = false
 void refresh('initial-open')
-usePluginRuntimeChanges(() => {
-  if (installedView.pending) return
-  void pluginStore.fetchPluginStatus(undefined, true).catch(() => undefined)
-  void readPending()
-})
+watch([installedHandoff, rawPlugins, () => installedView.pending], ([result, , pending]) => {
+  if (result && !pending) void locateInstalledPlugin(result)
+}, { immediate: true, flush: 'post' })
+
+const runtimeDirty = ref(false)
+const readingRuntime = ref(false)
+usePluginRuntimeChanges(() => { runtimeDirty.value = true })
+watch([runtimeDirty, readingRuntime, () => installedView.pending], async ([dirty, reading, pending]) => {
+  if (!dirty || reading || pending) return
+  runtimeDirty.value = false
+  readingRuntime.value = true
+  try {
+    // A withdrawn standby state is only visible in fresh metadata.
+    await Promise.allSettled([
+      pluginStore.fetchPluginSummaries(true),
+      pluginStore.fetchPluginStatus(undefined, true),
+      readPending(),
+    ])
+  } finally {
+    readingRuntime.value = false
+  }
+}, { flush: 'post' })
 
 onMounted(() => {
   window.addEventListener(TUTORIAL_ACTION_EVENT, handleTutorialAction)

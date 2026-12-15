@@ -8,12 +8,14 @@
       {{ $t('common.languageLoading') }}
     </div>
     <router-view v-else />
-    <MarketHandoffDialog
-      v-if="!localeBootstrapping && (handoff || recoveringHandoff)"
-      :handoff="handoff"
-      :auto-close-on-success="$route.path === '/plugins'"
-      @installed="installedHandoff = $event"
-    />
+    <div v-if="!localeBootstrapping && (handoff || recoveringHandoff)" class="consent-loader-host">
+      <MarketHandoffDialog
+        :handoff="handoff"
+        :auto-close-on-success="$route.path === '/plugins'"
+        @installed="installedHandoff = $event"
+        @close="closeHandoffLoader"
+      />
+    </div>
     <LocaleLoadNotice />
     <div v-if="startDialog.active" class="consent-loader-host">
       <PermissionStartDialog
@@ -72,7 +74,12 @@ interface MarketHandoffWindow extends Window {
 
 const router = useRouter()
 const handoff = useMarketHandoff()
-const recoveringHandoff = !!storedHandoff()
+const recoveringHandoff = ref(!!storedHandoff())
+function closeHandoffLoader() {
+  // Closing an unresolved module must not discard a host-side task.
+  recoveringHandoff.value = false
+  handoff.value = null
+}
 const ELEMENT_Z_INDEX = 12000
 const ELEMENT_MESSAGE_CONFIG = { offset: 54 }
 const localeBootstrapping = ref(localeLoadState.pending !== null)

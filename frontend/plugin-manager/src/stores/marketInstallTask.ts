@@ -114,6 +114,8 @@ export interface TrackOutcome {
   canceled?: boolean
   /** Tracking was dropped (``dismiss`` / a newer task). Not a failure. */
   aborted?: boolean
+  /** Polling stopped locally. The host has not reported a terminal result. */
+  trackingLost?: boolean
   /** Another surface already owns a task; the poll never started. */
   refused?: boolean
 }
@@ -632,7 +634,7 @@ export const useMarketInstallTaskStore = defineStore('marketInstallTask', () => 
         log.warn('task poll unauthorized', { taskId: id, status: res?.status ?? 'no-token', authFailures })
         if (authFailures >= TASK_MISSING_TOLERANCE) {
           failTracking('market.pairRequired')
-          return { ok: false, errorKey: 'market.pairRequired' }
+          return { ok: false, errorKey: 'market.pairRequired', trackingLost: true }
         }
         continue
       }
@@ -642,7 +644,7 @@ export const useMarketInstallTaskStore = defineStore('marketInstallTask', () => 
         if (missingPolls >= TASK_MISSING_TOLERANCE) {
           log.warn('task disappeared before reaching a terminal state', { taskId: id })
           failTracking('market.installTaskLost')
-          return { ok: false, errorKey: 'market.installTaskLost' }
+          return { ok: false, errorKey: 'market.installTaskLost', trackingLost: true }
         }
         continue
       }

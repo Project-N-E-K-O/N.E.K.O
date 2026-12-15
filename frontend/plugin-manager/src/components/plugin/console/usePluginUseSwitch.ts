@@ -93,17 +93,15 @@ export function usePluginUseSwitch() {
       // Turned down in the review (permissions, dependencies): nothing was changed.
       if (!started) return false
     }
-    if (!remember) {
-      ElMessage.success(w('installed.switchedOnOnce', { name }))
-      return true
-    }
+    // Starting lifts legacy runtime_enabled=false. Do not revive a dormant
+    // auto-start preference when the user selected a one-time start.
     // Set to start with N.E.K.O can still be held back (a new install's approval awaited, the plugin
     // turned off): turning the switch on lifts that, so auto-start is sent then too.
-    if (!startsWithNeko(plugin)) {
+    if (keepsAutoStart(plugin) && (remember ? !startsWithNeko(plugin) : plugin.autoStart === true)) {
       try {
-        await pluginStore.setAutoStart(plugin.id, true)
+        await pluginStore.setAutoStart(plugin.id, remember)
       } catch (error) {
-        console.warn('[plugin-switch] auto-start on failed', plugin.id, error)
+        console.warn('[plugin-switch] auto-start update failed', plugin.id, error)
         if (!starts) {
           ElMessage.error(w('installed.switchOnFailed', { name }))
           return false
@@ -118,7 +116,7 @@ export function usePluginUseSwitch() {
         return false
       }
     }
-    ElMessage.success(w('installed.switchedOn', { name }))
+    ElMessage.success(w(remember ? 'installed.switchedOn' : 'installed.switchedOnOnce', { name }))
     return true
   }
 

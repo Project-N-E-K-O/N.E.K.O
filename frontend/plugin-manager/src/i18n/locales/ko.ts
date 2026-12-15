@@ -556,7 +556,7 @@ export default {
       versionLabel: '대상 버전',
       installedVersionLabel: '설치된 버전',
       versionUnavailable: '설치 가능한 안정 버전 또는 패키지를 찾을 수 없습니다: {version}',
-      useLatestVersion: '최신 안정 버전 v{version} 설치',
+      useLatestVersion: '대신 v{version} 설치',
       pluginNotFound: '마켓에서 플러그인을 찾을 수 없습니다. 삭제되었거나 ID가 잘못되었을 수 있습니다.',
       loadFailed: '플러그인 마켓에서 정보를 불러오지 못했습니다. 잠시 후 다시 시도하세요.',
       alreadyInstalledSameVersion: 'v{version} 버전이 이미 마켓에서 설치되어 있습니다',

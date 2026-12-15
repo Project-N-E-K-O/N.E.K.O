@@ -556,7 +556,7 @@ export default {
       versionLabel: 'Целевая версия',
       installedVersionLabel: 'Установлено',
       versionUnavailable: 'Не найден стабильный пакет для версии {version}',
-      useLatestVersion: 'Установить последнюю стабильную v{version}',
+      useLatestVersion: 'Установить v{version} вместо этой версии',
       pluginNotFound: 'Плагин не найден в Market. Возможно, он удалён или указан неверный ID.',
       loadFailed: 'Не удалось загрузить сведения о плагине из Market. Повторите попытку позже.',
       alreadyInstalledSameVersion: 'Версия v{version} уже установлена из Market',

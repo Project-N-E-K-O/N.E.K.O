@@ -6,6 +6,7 @@ import MarketHandoffDialog from './MarketHandoffDialog.vue'
 import { fetchMarketPluginDetailed, fetchMarketPluginVersions, isMarketAvailable } from '@/api/market'
 import { fetchBridge } from '@/api/marketBridge'
 import { saveHandoff, storedHandoff } from '@/utils/marketInstallRecovery'
+import { useMarketInstalledStore } from '@/stores/marketInstalled'
 import type { MarketHandoffRequest } from '@/utils/marketHandoff'
 
 const pluginState = reactive({
@@ -182,6 +183,7 @@ describe('MarketHandoffDialog', () => {
   beforeEach(() => {
     vi.clearAllMocks()
     localStorage.clear()
+    sessionStorage.clear()
     vi.useFakeTimers()
     pluginState.pluginSummariesWithStatus = []
     taskStoreState.task = null
@@ -304,6 +306,36 @@ describe('MarketHandoffDialog', () => {
     expect(vi.mocked(fetchBridge).mock.calls.filter(([url]) => url === '/market/installed')).toHaveLength(2)
     expect(primary(root).textContent).toBe('market.handoff.confirmInstall')
     expect(trackMock).not.toHaveBeenCalled()
+  })
+
+  it('requires renewed consent after another install changes the visible plan', async () => {
+    const { root } = mountDialog(request)
+    await flush()
+    const current = () => Response.json({ installed: [{
+      plugin_id: 'neko_pawpilot', effective_version: '2.0.0', effective_source: 'market',
+      latest_install_source: { plugin_market_id: '58', version: '2.0.0', channel: 'stable' },
+    }] })
+    vi.mocked(fetchBridge).mockImplementation(async () => current())
+    await useMarketInstalledStore().ensureFresh({ force: true })
+    primary(root).click()
+    await flush()
+    expect(primary(root).textContent).toContain('market.handoff.confirmDowngrade')
+    expect(vi.mocked(fetchBridge).mock.calls.some(([url]) => url === '/market/install')).toBe(false)
+  })
+
+  it('keeps a task after local auth loss and resumes without a second POST', async () => {
+    trackMock.mockResolvedValueOnce({ ok: false, trackingLost: true, errorKey: 'market.pairRequired' })
+    const { root } = mountDialog(request)
+    await flush()
+    primary(root).click()
+    await flush()
+    expect(storedHandoff()?.taskId).toBe('task-58')
+    expect(primary(root).textContent).toBe('market.checkSubmission')
+    primary(root).click()
+    await flush()
+    expect(trackMock).toHaveBeenCalledTimes(2)
+    expect(vi.mocked(fetchBridge).mock.calls.filter(([url]) => url === '/market/install')).toHaveLength(1)
+    expect(storedHandoff()).toBeNull()
   })
 
   it('correlates a lost POST, keeps an unknown result visible and checks again without resubmitting', async () => {

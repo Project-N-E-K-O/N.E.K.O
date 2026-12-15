@@ -98,6 +98,7 @@ _EXPECTED_MB_ROUTES: list[tuple[str, tuple[str, ...]]] = [
     ("/market/takeover-confirmation", ("POST",)),
     ("/market/install", ("POST",)),
     ("/market/upgrade-preview", ("POST",)),
+    ("/market/tasks/by-request/{request_id}", ("GET",)),
     ("/market/tasks/{task_id}", ("GET",)),
     ("/market/tasks/{task_id}/confirm-upgrade", ("POST",)),
     ("/market/tasks/{task_id}/cancel", ("POST",)),

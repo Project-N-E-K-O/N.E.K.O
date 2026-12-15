@@ -44,6 +44,13 @@ beforeEach(() => {
 })
 
 describe('the "use this plugin" switch', () => {
+  it('does not revive a legacy disabled auto-start on a one-time start', async () => {
+    const { flip } = useSwitch()
+    confirm.mockResolvedValueOnce(undefined)
+    await expect(flip(plugin({ autoStart: true, runtime_enabled: false }), true)).resolves.toBe(true)
+    expect(store.setAutoStart).toHaveBeenCalledWith('mail', false)
+  })
+
   it('defaults to starting once and does nothing on cancel', async () => {
     const { flip } = useSwitch()
     confirm.mockRejectedValueOnce('cancel').mockResolvedValueOnce('confirm')

@@ -282,7 +282,7 @@ async def test_market_builtin_override_requires_current_preflight_confirmation(
     monkeypatch.setattr(market_bridge, "_execute_install", finish_task)
     accepted = await market_bridge.market_install(
         payload.model_copy(
-            update={"confirmation_token": fresh_confirmation.confirmation_token},
+            update={"confirmation_token": fresh_confirmation.confirmation_token, "client_request_id": "a" * 32},
         ),
         token=bridge_token,
     )
@@ -407,7 +407,7 @@ async def test_market_manual_takeover_requires_current_bound_confirmation(
 
     monkeypatch.setattr(market_bridge, "_execute_install", finish_task)
     accepted = await market_bridge.market_install(
-        payload.model_copy(update={"confirmation_token": fresh.confirmation_token}),
+        payload.model_copy(update={"confirmation_token": fresh.confirmation_token, "client_request_id": "b" * 32}),
         token=bridge_token,
     )
     await market_bridge._task_workers[accepted.task_id]

@@ -729,16 +729,17 @@
     }
 
     async function waitForSystemStatus() {
-        var lastError = null;
-
-        for (var attempt = 0; attempt < 20; attempt += 1) {
+        var failures = 0;
+        while (true) {
             try {
                 var payload = await fetchSystemStatus();
                 if (payload.status !== 'starting') {
                     return payload;
                 }
+                // A valid startup response is progress, not a transport failure.
+                failures = 0;
             } catch (error) {
-                lastError = error;
+                if (++failures >= 20) throw error;
             }
 
             setLoadingCopy(
@@ -747,10 +748,6 @@
             );
             await sleep(250);
         }
-
-        throw lastError || new Error(
-            translate('storage.systemStatusUnavailable', '暂时无法确认本地服务状态，请重试。')
-        );
     }
 
     function resetPreviewState() {

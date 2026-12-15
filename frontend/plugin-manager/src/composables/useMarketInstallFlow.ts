@@ -132,7 +132,7 @@ export function useMarketInstallFlow(options: UseMarketInstallFlowOptions) {
   function onInstallTaskDialogClosed(): void {
     installTaskDialogShown.value = false
     if (failedRequestId) {
-      forgetHandoff(failedRequestId)
+      forgetHandoff(failedRequestId, owner)
       failedRequestId = undefined
     }
   }
@@ -246,16 +246,19 @@ export function useMarketInstallFlow(options: UseMarketInstallFlowOptions) {
     context: MarketInstallContext,
     plugin?: MarketPlugin | MarketWorkbenchItem,
     beforeIds?: ReadonlySet<string>,
-  ): Promise<boolean> {
+  ) {
     // The Market page displays progress on its tile. External links use the dialog.
     if (owner === 'handoff') installTaskDialogVisible.value = true
     const outcome = await installTask.track(taskIdValue, context, owner)
     if (outcome.refused) {
       installTaskDialogVisible.value = false
       ElMessage.warning(t('market.installAlreadyRunning'))
-      return false
+      return outcome
     }
-    if (outcome.ok) {
+    if (outcome.trackingLost) {
+      installTaskDialogVisible.value = false
+      ElMessage.warning(t(outcome.errorKey || 'market.submissionUnknown'))
+    } else if (outcome.ok) {
       await reconcileSuccessfulInstall(context, installTask.task?.result, plugin, beforeIds)
     } else if (outcome.canceled) {
       ElMessage.info(t('market.installCancelled'))
@@ -269,7 +272,7 @@ export function useMarketInstallFlow(options: UseMarketInstallFlowOptions) {
     } else {
       ElMessage.error(t(outcome.errorKey || 'market.installFailed'))
     }
-    return outcome.ok
+    return outcome
   }
 
   async function confirmSpecialUpgradeMode(
@@ -289,6 +292,7 @@ export function useMarketInstallFlow(options: UseMarketInstallFlowOptions) {
 
     const confirmationResponse = await fetchBridge(endpoint, {
       method: 'POST',
+      signal: AbortSignal.timeout(8000),
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(installRequest),
     }, TRANSPORT_THROWS)
@@ -324,7 +328,7 @@ export function useMarketInstallFlow(options: UseMarketInstallFlowOptions) {
 
   function dismissSubmissionIssue(): void {
     const pending = submissionIssue.value?.pending
-    if (pending && owner === 'handoff') forgetHandoff(pending.requestId)
+    if (pending) forgetHandoff(pending.requestId, owner)
     submissionIssue.value = null
   }
 
@@ -349,11 +353,15 @@ export function useMarketInstallFlow(options: UseMarketInstallFlowOptions) {
     }
     submissionIssue.value = null
     submitting.value = null
-    if (owner === 'handoff') saveHandoff({ ...submission, taskId: id })
-    const ok = await runInstallTask(id, context, plugin, beforeIds)
-    if (owner === 'handoff') {
-      if (!ok && installTask.task?.status === 'failed') failedRequestId = requestId
-      else forgetHandoff(requestId)
+    const pending = { ...submission, taskId: id }
+    saveHandoff(pending, owner)
+    const outcome = await runInstallTask(id, context, plugin, beforeIds)
+    if (outcome.trackingLost || outcome.aborted || outcome.refused) {
+      submissionIssue.value = { pending, context, message: t(outcome.errorKey || 'market.submissionUnknown'), manualUrl }
+    } else if (owner === 'handoff' && !outcome.ok && !outcome.canceled) {
+      failedRequestId = requestId
+    } else {
+      forgetHandoff(requestId, owner)
     }
   }
 
@@ -434,7 +442,7 @@ export function useMarketInstallFlow(options: UseMarketInstallFlowOptions) {
         (byte) => byte.toString(16).padStart(2, '0')).join('')
       const submission = { requestId, context }
       const manualUrl = mode === 'install' ? payload.package_url : undefined
-      if (owner === 'handoff') saveHandoff(submission)
+      saveHandoff(submission, owner)
       submitting.value = context
       const res = await fetchBridge('/market/install', {
         method: 'POST',
@@ -456,11 +464,11 @@ export function useMarketInstallFlow(options: UseMarketInstallFlowOptions) {
           await followSubmission(submission, manualUrl, plugin, beforeIds)
           return
         }
-        if (owner === 'handoff') forgetHandoff(requestId)
+        forgetHandoff(requestId, owner)
         await reconcileSuccessfulInstall(context, data, plugin, beforeIds)
         return
       }
-      if (owner === 'handoff') forgetHandoff(requestId)
+      forgetHandoff(requestId, owner)
       if (!res || res.status === 403) {
         submissionIssue.value = { context, message: t('market.pairRequired') }
         return
