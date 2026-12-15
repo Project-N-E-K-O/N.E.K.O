@@ -30,6 +30,11 @@ function createHost({ mode = 'compact', refuses = false, animating = false, pend
     animating,
     pending,
     calls: [],
+    onModeChange() {},
+    changeMode(next) {
+      host.mode = next;
+      host.onModeChange(next);
+    },
     getChatSurfaceMode: () => host.mode,
     getPendingChatSurfaceMode: () => host.pending,
     // 和页面一样：动画没放完时先排着，再要回当前的模式就撤掉排着的。
@@ -37,11 +42,11 @@ function createHost({ mode = 'compact', refuses = false, animating = false, pend
       host.calls.push(next);
       if (refuses) return;
       if (host.animating) host.pending = next === host.mode ? null : next;
-      else host.mode = next;
+      else if (next !== host.mode) host.changeMode(next);
     },
     finishAnimation() {
       host.animating = false;
-      if (host.pending) host.mode = host.pending;
+      if (host.pending) host.changeMode(host.pending);
       host.pending = null;
     },
   };
@@ -49,8 +54,13 @@ function createHost({ mode = 'compact', refuses = false, animating = false, pend
 }
 
 function createGameContext(host, sameWindow = true) {
+  let onModeChange;
   const context = {
-    window: { ...windowFor(sameWindow), reactChatWindowHost: host },
+    window: {
+      ...windowFor(sameWindow),
+      reactChatWindowHost: host,
+      addEventListener: (type, fn) => { if (type === 'react-chat-window:chat-surface-mode-change') onModeChange = fn; },
+    },
     W: { getBounds: () => { context.legacy += 1; return new Promise(() => {}); } },
     legacy: 0,
     _gameWindowActive: false,
@@ -58,6 +68,7 @@ function createGameContext(host, sameWindow = true) {
     animating: false,
     collapsed: false,
   };
+  host.onModeChange = (mode) => onModeChange({ detail: { mode } });
   vm.runInNewContext(HELPER + slice(CHAT, '        var _gameCollapsedSameWindowChat = false;', '        var _drawingGuessChatHiddenSnap = null;'), context);
   return {
     context,
@@ -85,9 +96,20 @@ function testGameCollapsesAndReopensTheChatItself() {
   const reopened = createHost();
   const third = createGameContext(reopened);
   third.open();
-  reopened.mode = 'compact';
+  reopened.changeMode('compact');
+  // 断线重连：同一轮游戏又报了一遍「开着」。
+  third.open();
+  assert.deepEqual(reopened.calls, ['minimized'], 'the user opened it, a replayed notice must not fold it again');
+  // 用户后来自己又收起来了：关游戏不替他打开。
+  reopened.changeMode('minimized');
   third.close();
-  assert.deepEqual(reopened.calls, ['minimized'], 'the user opened it during the game, nothing to undo');
+  assert.deepEqual(reopened.calls, ['minimized']);
+  assert.equal(reopened.mode, 'minimized');
+  // 下一轮游戏照常收放。
+  reopened.changeMode('compact');
+  third.open();
+  third.close();
+  assert.deepEqual(reopened.calls, ['minimized', 'minimized', 'compact']);
 
   const busy = createHost({ refuses: true });
   const fourth = createGameContext(busy);
@@ -201,7 +223,8 @@ function createPreviewContext(sameWindow) {
     calls,
     I: { getSameWindowChatApi: () => (sameWindow ? {} : null) },
     view: { isOpen: () => context.open, preferredHeight: () => context.wanted },
-    panel: { offsetHeight: 100 },
+    panel: { offsetHeight: 100, offsetWidth: 200 },
+    placedPanelWidth: 200,
     open: true,
     wanted: 100,
     sameWindowViewportWait: null,
@@ -231,6 +254,12 @@ function testBubbleMakesRoomBeforeItGrows() {
   hosted.sameWindowViewportWait = null;
   hosted.onPreviewContentResize();
   assert.deepEqual(hosted.calls.splice(0), ['replace:preview-layout']);
+  // 字体晚到，一行字变宽了、高度没变：尾巴要重新对准球。
+  hosted.wanted = 100;
+  hosted.panel.offsetWidth = 230;
+  hosted.onPreviewContentResize();
+  assert.deepEqual(hosted.calls.splice(0), ['replace:preview-layout']);
+  hosted.placedPanelWidth = 230;
   hosted.wanted = 900;
   hosted.panel.offsetHeight = 308;
   hosted.onPreviewContentResize();

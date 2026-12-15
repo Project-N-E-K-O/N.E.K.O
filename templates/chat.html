@@ -1284,12 +1284,20 @@
         }
 
         // 同窗：让聊天面自己收成球、自己放开。用户本来就收着的不动；开着游戏时用户自己点开了，
-        // 关游戏时也不用再放。
+        // 以后收不收都由用户，关游戏时不用再放。
         var _gameCollapsedSameWindowChat = false;
+        // 这一轮游戏收过了。断线重连会把「游戏开着」再报一遍，不能因此把用户点开的聊天又收起来。
+        var _gameHandledSameWindowChat = false;
+
+        window.addEventListener('react-chat-window:chat-surface-mode-change', function(ev) {
+            if (ev && ev.detail && ev.detail.mode !== 'minimized') _gameCollapsedSameWindowChat = false;
+        });
 
         function _minimizeSameWindowChatForGame() {
             var host = window.reactChatWindowHost;
-            if (!host || _isSameWindowChatCollapsing(host)) return;
+            if (!host || _gameHandledSameWindowChat) return;
+            _gameHandledSameWindowChat = true;
+            if (_isSameWindowChatCollapsing(host)) return;
             host.setChatSurfaceMode('minimized');
             // 正在放语音消息时它不收，那就不算我们收的。
             _gameCollapsedSameWindowChat = _isSameWindowChatCollapsing(host);
@@ -1301,6 +1309,7 @@
         }
 
         function _restoreSameWindowChatAfterGame() {
+            _gameHandledSameWindowChat = false;
             if (!_gameCollapsedSameWindowChat) return;
             _gameCollapsedSameWindowChat = false;
             var host = window.reactChatWindowHost;

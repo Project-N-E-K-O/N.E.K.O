@@ -14,6 +14,8 @@
     // 先等视口跟上（resize 事件）再量；万一等不到（比如没真变），这么多帧后照样摆。
     const SAME_WINDOW_VIEWPORT_WAIT_FRAMES = 6;
     let sameWindowViewportWait = null;
+    // 上次摆气泡时它有多宽。
+    let placedPanelWidth = 0;
     // 每次发起打开加一；关闭动画放完时若已经又发起了打开，旧的关闭回调不再藏面板。
     let previewOpenGeneration = 0;
     let message = null;
@@ -282,10 +284,13 @@
             return;
         }
         // 同窗：视图已经收紧到气泡那么大，变高了要先腾地方再摆，直接摆会被裁掉。
-        // 高度没变就不动，免得刚打开时白白多撑一次。
+        // 只变宽（一行字换了字体）也要重摆，气泡和尾巴是按宽度对准毛线球的。
+        // 宽高都没变就不动，免得刚打开时白白多撑一次。
         if (sameWindowViewportWait) return;
         const wanted = Math.min(view.preferredHeight(), SAME_WINDOW_PREVIEW_MAX_HEIGHT);
-        if (Math.abs(wanted - panel.offsetHeight) > 1) replaceOpenPreview('preview-layout');
+        if (Math.abs(wanted - panel.offsetHeight) > 1 || Math.abs(panel.offsetWidth - placedPanelWidth) > 1) {
+            replaceOpenPreview('preview-layout');
+        }
     }
 
     function placePreview() {
@@ -306,6 +311,7 @@
         const showAbove = above >= naturalHeight || above >= below;
         panel.style.height = Math.min(naturalHeight, Math.max(72, showAbove ? above : below)) + 'px';
         const panelWidth = panel.offsetWidth;
+        placedPanelWidth = panelWidth;
         const panelHeight = panel.offsetHeight;
         const ballCenter = (ball.left + ball.right) / 2;
         const x = Math.max(left + gap, Math.min(ballCenter - panelWidth / 2, left + width - panelWidth - gap));
