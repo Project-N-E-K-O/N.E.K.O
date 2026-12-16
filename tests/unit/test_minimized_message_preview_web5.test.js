@@ -192,6 +192,7 @@ async function createWeb5Harness(t, options = {}) {
     text = { width: 200, height: 200 },
     forceSyncBoundsNoChange = false,
     onSyncBounds = null,
+    onDispatchCommand = null,
   } = options;
 
   const dom = new JSDOM(
@@ -297,7 +298,6 @@ async function createWeb5Harness(t, options = {}) {
     disconnect() { this.disconnected = true; this.targets = []; }
   };
 
-  const subscribers = new Set();
   const buildCurrentSnapshot = (reason = 'snapshot') => makeSnapshot({
     seq: state.seq,
     hostSession: state.hostSession,
@@ -396,6 +396,10 @@ async function createWeb5Harness(t, options = {}) {
       getLatestSnapshot: () => ({ ...currentSnap }),
       dispatchCommand: (cmd) => {
         page.commands.push(cmd);
+        if (typeof onDispatchCommand === 'function') {
+          const override = onDispatchCommand({ cmd, state, currentSnap });
+          if (override !== undefined) return override;
+        }
         return Promise.resolve({ accepted: true, snapshot: { ...currentSnap } });
       },
       getGeometry: () => ({
@@ -931,22 +935,22 @@ test('Pure Web opens preview synchronously without syncBounds or viewport wait t
 
 test('protocol v1 creates ZERO 500ms polling timers and closes preview synchronously on STATE_SNAPSHOT visible=false and visibilitychange', async (t) => {
   const page = await createWeb5Harness(t, { text: { width: 200, height: 80 } });
-  const timeoutsBefore = new Set(page.clock.activeTimeouts().map((entry) => entry.id));
-  const intervalsBefore = new Set(page.clock.activeIntervals().map((entry) => entry.id));
+  const historyBefore = page.clock.timerHistory.length;
+  const intervalsBefore = page.clock.intervals.length;
   page.setMessage({ key: 'no-poll-1', text: 'snapshot driven' });
   await page.hoverBall();
   await page.deliverViewportResizeObserver();
   assert.equal(page.isOpen(), true);
 
-  // Zero 500ms setTimeout or setInterval polling timers added by preview!
-  const added500Timeouts = page.clock.activeTimeouts().filter(
-    (entry) => !timeoutsBefore.has(entry.id) && entry.delay === 500,
-  );
-  const added500Intervals = page.clock.activeIntervals().filter(
-    (entry) => !intervalsBefore.has(entry.id) && entry.delay === 500,
-  );
-  assert.equal(added500Timeouts.length, 0, 'protocol v1 must create zero 500ms setTimeout polling timers');
-  assert.equal(added500Intervals.length, 0, 'protocol v1 must create zero 500ms setInterval polling timers');
+  // Zero 500ms setTimeout or setInterval polling timers EVER created (even if later cancelled) by preview!
+  const created500Timeouts = page.clock.timerHistory
+    .slice(historyBefore)
+    .filter((entry) => entry.kind === 'timeout' && entry.delay === 500);
+  const created500Intervals = page.clock.intervals
+    .slice(intervalsBefore)
+    .filter((entry) => entry.delay === 500);
+  assert.equal(created500Timeouts.length, 0, 'protocol v1 must never create 500ms setTimeout polling timers');
+  assert.equal(created500Intervals.length, 0, 'protocol v1 must never create 500ms setInterval polling timers');
 
   // STATE_SNAPSHOT visible: false closes preview synchronously.
   page.pushSnapshot({ visible: false });
@@ -1069,8 +1073,31 @@ function stripJsComments(source) {
     .replace(/(^|[^:\\])\/\/[^\n]*/g, '$1');
 }
 
-test('static guard (Appendix #8): zero window.screenX/screenY/screenLeft/screenTop/outerWidth/outerHeight reads outside legacy-desktop-shim.js readLegacyStandaloneWindowBounds', () => {
-  const propPattern = /\bwindow\.(screenX|screenY|screenLeft|screenTop|outerWidth|outerHeight)\b/g;
+function stripNamedFunctionBlock(source, fnName) {
+  const sig = `function ${fnName}(`;
+  const start = source.indexOf(sig);
+  assert.ok(start >= 0, `expected ${sig} in source`);
+  const openBrace = source.indexOf('{', start);
+  assert.ok(openBrace > start, `expected opening brace for ${fnName}`);
+  let depth = 0;
+  let end = -1;
+  for (let i = openBrace; i < source.length; i += 1) {
+    const ch = source[i];
+    if (ch === '{') depth += 1;
+    else if (ch === '}') {
+      depth -= 1;
+      if (depth === 0) {
+        end = i + 1;
+        break;
+      }
+    }
+  }
+  assert.ok(end > openBrace, `unbalanced braces in ${fnName}`);
+  return source.slice(0, start) + source.slice(end);
+}
+
+test('static guard (Appendix #8): zero window/targetWindow screenX/screenY/screenLeft/screenTop/outerWidth/outerHeight reads outside legacy-desktop-shim.js readLegacyStandaloneWindowBounds', () => {
+  const propPattern = /\b(?:window|targetWindow|self|globalThis)\.(screenX|screenY|screenLeft|screenTop|outerWidth|outerHeight)\b/g;
   const files = fs.readdirSync(PARTS_DIR)
     .filter((name) => name.endsWith('.js'))
     .map((name) => `static/app/app-react-chat-window/${name}`);
@@ -1081,10 +1108,17 @@ test('static guard (Appendix #8): zero window.screenX/screenY/screenLeft/screenT
     const raw = read(relPath);
     const cleaned = stripJsComments(raw);
     if (relPath === 'static/app/app-react-chat-window/legacy-desktop-shim.js') {
-      // Remove only the isolated `readLegacyStandaloneWindowBounds` helper body; nothing else may read window.screenX/outerWidth.
-      const helperPattern = /function readLegacyStandaloneWindowBounds\(\)\s*\{[\s\S]*?\n    \}/;
-      assert.match(cleaned, helperPattern, 'legacy-desktop-shim.js must retain readLegacyStandaloneWindowBounds helper');
-      const outsideHelper = cleaned.replace(helperPattern, '');
+      // Remove ONLY the brace-balanced `readLegacyStandaloneWindowBounds` helper body;
+      // the rest of createLegacyDesktopShim (including watchers) must still be scanned.
+      const outsideHelper = stripNamedFunctionBlock(cleaned, 'readLegacyStandaloneWindowBounds');
+      assert.ok(
+        outsideHelper.includes('function watchSameWindowPreviewHidden'),
+        'brace-balanced strip must preserve watchSameWindowPreviewHidden for scanning',
+      );
+      assert.ok(
+        outsideHelper.includes('function getFallbackWindowOrigin'),
+        'brace-balanced strip must preserve getFallbackWindowOrigin for scanning',
+      );
       const matches = [...outsideHelper.matchAll(propPattern)].map((m) => m[0]);
       if (matches.length) violations.push(`${relPath} (outside readLegacyStandaloneWindowBounds): ${matches.join(', ')}`);
       continue;
@@ -1460,4 +1494,228 @@ test('adv-backend #712-3: Quadrant-3 legacy watchSameWindowPreviewHidden schedul
     false,
     'zero active 500ms polling timers',
   );
+});
+
+// =========================================================================
+// 11. PR #4945 Round 3 review regression guards
+// =========================================================================
+
+test('PR #4945 review: syncBounds throw or rejected reply aborts opening without squishing or marking read, and falls back to fitMinimized when present', async (t) => {
+  // 11a: syncBounds throws -> stays closed and unread (does NOT open into 92x92 ball bounds).
+  const throwPage = await createWeb5Harness(t, {
+    forceSyncBoundsNoChange: true,
+    onSyncBounds: () => {
+      throw new Error('syncBounds IPC unavailable');
+    },
+  });
+  throwPage.setMessage({ key: 'sync-throw', text: 'must stay unread on syncBounds throw' });
+  await throwPage.hoverBall();
+  assert.equal(throwPage.isOpen(), false, 'must stay closed when syncBounds throws and no legacy fallback exists');
+  assert.equal(throwPage.setOpenTrueCalls, 0);
+  assert.equal(throwPage.shell.hasAttribute('data-minimized-message-unread'), true, 'message must stay unread');
+
+  // 11b: syncBounds returns { accepted: false } -> stays closed and unread.
+  const rejectPage = await createWeb5Harness(t, {
+    forceSyncBoundsNoChange: true,
+    onSyncBounds: () => ({ accepted: false, reason: 'busy' }),
+  });
+  rejectPage.setMessage({ key: 'sync-reject', text: 'must stay unread on accepted=false' });
+  await rejectPage.hoverBall();
+  assert.equal(rejectPage.isOpen(), false, 'must stay closed when syncBounds returns accepted:false');
+  assert.equal(rejectPage.setOpenTrueCalls, 0);
+  assert.equal(rejectPage.shell.hasAttribute('data-minimized-message-unread'), true, 'message must stay unread');
+
+  // 11c: syncBounds fails while legacy api.fitMinimized is available -> falls back cleanly.
+  const fallbackPage = await createWeb5Harness(t, {
+    forceSyncBoundsNoChange: true,
+    onSyncBounds: () => ({ ok: false }),
+  });
+  let legacyCalls = 0;
+  fallbackPage.w.__nekoSameWindowChat.fitMinimized = ({ reason }) => {
+    legacyCalls += 1;
+    if (reason === 'preview-room') {
+      fallbackPage.state.bounds = { x: 600, y: 400, width: 380, height: 380 };
+    }
+    return { ...fallbackPage.state.bounds };
+  };
+  fallbackPage.setMessage({ key: 'sync-fallback', text: 'legacy fallback succeeds' });
+  await fallbackPage.hoverBall();
+  assert.equal(legacyCalls, 1, 'should fall back to api.fitMinimized when syncBounds fails');
+  await fallbackPage.deliverViewportResizeObserver();
+  assert.equal(fallbackPage.isOpen(), true, 'preview opens via legacy fitMinimized fallback');
+});
+
+test('PR #4945 review: reportViewportCommitted only caches lastCommittedViewportRevision after accepted dispatchCommand in same hostSession', async (t) => {
+  let mode = 'reject';
+  let deferredResolve = null;
+  const page = await createWeb5Harness(t, {
+    initialBounds: { x: 400, y: 300, width: 400, height: 430 },
+    initialViewport: { width: 400, height: 430 },
+    viewportRevision: 5,
+    forceSyncBoundsNoChange: true,
+    onDispatchCommand: ({ cmd }) => {
+      if (cmd.kind !== 'report-viewport-committed') return undefined;
+      if (mode === 'reject') return Promise.resolve({ accepted: false, reason: 'command-channel-unavailable' });
+      if (mode === 'throw') return Promise.reject(new Error('ipc lost'));
+      if (mode === 'defer') return new Promise((resolve) => { deferredResolve = resolve; });
+      return Promise.resolve({ accepted: true });
+    },
+  });
+
+  // First open: dispatchCommand resolves { accepted: false } -> must NOT cache rev 5.
+  page.setMessage({ key: 'commit-1', text: 'first attempt rejected' });
+  await page.hoverBall();
+  assert.equal(page.isOpen(), true);
+  assert.equal(page.commands.filter((c) => c.kind === 'report-viewport-committed').length, 1);
+
+  page.w.dispatchEvent(new page.w.KeyboardEvent('keydown', { key: 'Escape' }));
+  await page.clock.advance(400);
+  assert.equal(page.isOpen(), false);
+
+  // Second open: dispatchCommand rejects -> must retry AND still NOT cache rev 5.
+  mode = 'throw';
+  page.setMessage({ key: 'commit-2', text: 'second attempt throws' });
+  await page.hoverBall();
+  assert.equal(page.isOpen(), true);
+  assert.equal(page.commands.filter((c) => c.kind === 'report-viewport-committed').length, 2, 'must retry after accepted:false');
+
+  page.w.dispatchEvent(new page.w.KeyboardEvent('keydown', { key: 'Escape' }));
+  await page.clock.advance(400);
+
+  // Third open: dispatchCommand succeeds -> caches rev 5.
+  mode = 'accept';
+  page.setMessage({ key: 'commit-3', text: 'third attempt accepted' });
+  await page.hoverBall();
+  assert.equal(page.isOpen(), true);
+  assert.equal(page.commands.filter((c) => c.kind === 'report-viewport-committed').length, 3, 'must retry after rejected promise');
+
+  page.w.dispatchEvent(new page.w.KeyboardEvent('keydown', { key: 'Escape' }));
+  await page.clock.advance(400);
+
+  // Fourth open at same rev 5 -> NOW hits A5.1 fast-path (no 4th report-viewport-committed)!
+  page.setMessage({ key: 'commit-4', text: 'fourth hits fast-path' });
+  await page.hoverBall();
+  assert.equal(page.isOpen(), true);
+  assert.equal(page.commands.filter((c) => c.kind === 'report-viewport-committed').length, 3, 'cached after accepted reply -> fast-path');
+
+  page.w.dispatchEvent(new page.w.KeyboardEvent('keydown', { key: 'Escape' }));
+  await page.clock.advance(400);
+
+  // Stale in-flight accepted reply from an older hostSession must NOT pollute the new hostSession!
+  page.pushSnapshot({
+    hostSession: 'host-session-stale-guard-A',
+    seq: 1,
+    viewportRevision: 2,
+    visible: true,
+    bounds: { x: 400, y: 300, width: 400, height: 430 },
+  });
+  mode = 'defer';
+  page.setMessage({ key: 'commit-5', text: 'deferred in session A' });
+  await page.hoverBall();
+  assert.ok(deferredResolve, 'expected deferred dispatchCommand in session A');
+  page.w.dispatchEvent(new page.w.KeyboardEvent('keydown', { key: 'Escape' }));
+  await page.clock.advance(400);
+
+  // Switch to session B with colliding revision 2 BEFORE session A's reply arrives.
+  page.pushSnapshot({
+    hostSession: 'host-session-stale-guard-B',
+    seq: 1,
+    viewportRevision: 2,
+    visible: true,
+    bounds: { x: 400, y: 300, width: 400, height: 430 },
+  });
+  deferredResolve({ accepted: true });
+  await flush();
+
+  mode = 'accept';
+  page.setMessage({ key: 'commit-6', text: 'must still report in session B' });
+  await page.hoverBall();
+  assert.equal(page.commands.filter((c) => c.kind === 'report-viewport-committed').length, 5, 'stale reply from session A must not cache rev 2 for session B');
+});
+
+test('PR #4945 review (Architecture): hostDragActive cancelling expanded preview defers preview-closed shrink until hostDragActive returns false', async (t) => {
+  const page = await createWeb5Harness(t, { text: { width: 200, height: 120 } });
+  const initialBounds = { ...page.state.bounds };
+  page.setMessage({ key: 'drag-shrink-1', text: 'expanded before drag' });
+
+  // Expand view and enter pendingViewportWait (viewport not yet matched).
+  await page.hoverBall();
+  assert.deepEqual(page.syncBoundsCalls.map((c) => c.reason), ['preview-room']);
+  assert.ok(page.state.bounds.height > initialBounds.height, 'view expanded for preview room');
+
+  // Host drag begins mid-wait: preview cancels, V3-9 blocks preview-closed while dragging.
+  page.pushSnapshot({ hostDragActive: true });
+  assert.equal(page.isOpen(), false);
+  assert.deepEqual(
+    page.syncBoundsCalls.map((c) => c.reason),
+    ['preview-room'],
+    'V3-9: must not call preview-closed while hostDragActive=true',
+  );
+
+  // Host drag ends: deferred cleanup automatically shrinks view back to ball bounds!
+  page.pushSnapshot({ hostDragActive: false });
+  assert.deepEqual(
+    page.syncBoundsCalls.map((c) => c.reason),
+    ['preview-room', 'preview-closed'],
+    'deferred preview-closed shrink must run once hostDragActive returns false',
+  );
+  assert.equal(page.state.bounds.width, initialBounds.width);
+  assert.equal(page.state.bounds.height, initialBounds.height);
+
+  // If surface leaves minimized before hostDragActive ends, deferred shrink must NOT fire.
+  page.syncBoundsCalls.length = 0;
+  page.setMessage({ key: 'drag-shrink-2', text: 'unminimized during drag' });
+  await page.hoverBall();
+  assert.deepEqual(page.syncBoundsCalls.map((c) => c.reason), ['preview-room']);
+  page.pushSnapshot({ hostDragActive: true });
+  page.pushSnapshot({ surfaceMode: 'compact', hostDragActive: true });
+  page.parts.minimized = false;
+  page.pushSnapshot({ surfaceMode: 'compact', hostDragActive: false });
+  assert.deepEqual(
+    page.syncBoundsCalls.map((c) => c.reason),
+    ['preview-room'],
+    'must not shrink after leaving minimized mode',
+  );
+});
+
+test('PR #4945 review: idle-dock position deferred by hostDragActive automatically retries when hostDragActive becomes false', async (t) => {
+  const page = await createWeb5Harness(t, {
+    hostKind: 'standalone',
+    minimizedImplementation: 'external-ball-opacity-carrier',
+    initialBounds: { x: 800, y: 700, width: 88, height: 88 },
+  });
+  const committedBounds = [];
+  page.w.nekoChatWindow.isCollapsed = () => true;
+  page.w.nekoChatWindow.idleDockCommitCollapsedBounds = (next) => {
+    committedBounds.push({ ...next });
+    return Promise.resolve({ ...next });
+  };
+
+  // Start host drag BEFORE entering electron idle-dock.
+  page.pushSnapshot({ hostDragActive: true });
+  page.parts.handleElectronIdleReturnBallState({
+    visible: true,
+    tier: page.parts.IDLE_DOCK_TIER_CAT2,
+    screenRect: { left: 500, top: 400, width: 64, height: 64 },
+  });
+  await page.clock.advance(40);
+  assert.equal(page.parts.electronIdleDockActive, true, 'idle-dock entered active state');
+  assert.equal(committedBounds.length, 0, 'V3-9: must not commit dock bounds while hostDragActive=true');
+  assert.equal(page.parts.electronIdleDockDeferredByHostDrag, true, 'must record deferred flag');
+
+  // End host drag -> protocol subscriber reschedules idle-dock position and commits bounds!
+  page.pushSnapshot({ hostDragActive: false });
+  await page.clock.advance(40);
+  assert.equal(committedBounds.length, 1, 'deferred idle-dock position must commit after hostDragActive=false');
+  assert.equal(page.parts.electronIdleDockDeferredByHostDrag, false);
+
+  // If idle-dock exits while deferred during host drag, ending drag later must NOT commit stale bounds.
+  committedBounds.length = 0;
+  page.pushSnapshot({ hostDragActive: true });
+  page.parts.electronIdleDockDeferredByHostDrag = true;
+  await page.parts.exitElectronIdleDock({ preserveCurrentPosition: false });
+  assert.equal(page.parts.electronIdleDockDeferredByHostDrag, false, 'exit clears deferred flag');
+  page.pushSnapshot({ hostDragActive: false });
+  await page.clock.advance(40);
+  assert.equal(committedBounds.length, 0, 'stale deferred dock must not commit after exit');
 });

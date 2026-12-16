@@ -873,9 +873,10 @@ test('a bubble placed at the 150ms fallback uses authoritative bounds without sq
   assert.deepEqual(page.bubbleSize(), [200, 226], 'placed from authoritative DIP bounds, never squished against stale 92x92 viewport');
   page.fits.length = 0;
   await page.deliverViewport(room);
-  await page.quiet();
-  assert.deepEqual(page.bubbleSize(), [200, 226]);
   assert.deepEqual(page.fits, [], 'late viewport triggers zero redundant re-layouts');
+  for (let i = 0; i < 4; i += 1) await page.deliverViewport();
+  assert.deepEqual(page.fits, [], 'subsequent viewport updates trigger zero redundant re-layouts');
+  assert.deepEqual(page.bubbleSize(), [200, 226]);
 
   // 视口一直跟不上：按权威 bounds 一次摆好，不来回重摆。
   const stuck = await openBubble(t, { text: { width: 200, height: 200 } });

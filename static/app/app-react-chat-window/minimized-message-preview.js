@@ -21,6 +21,7 @@
     let lastCommittedHostSession = null;
     let legacyHiddenWatchCancel = null;
     let syncingSameWindowBounds = false;
+    let pendingDragShrinkCleanup = false;
     // 上次摆气泡时它有多宽，以及内容想要多高（上下放不下时，摆出来的比想要的矮）。
     let placedPanelWidth = 0;
     let placedPreferredHeight = 0;
@@ -329,6 +330,19 @@
         return wait;
     }
 
+    function requestPreviewClosedShrink() {
+        if (!isSameWindowHost() || !I.minimized) {
+            pendingDragShrinkCleanup = false;
+            return;
+        }
+        if (isHostDragActive()) {
+            pendingDragShrinkCleanup = true;
+            return;
+        }
+        pendingDragShrinkCleanup = false;
+        fitSameWindowView('preview-closed');
+    }
+
     function closePreview() {
         window.clearTimeout(dismissTimer);
         stopLegacyHiddenWatch();
@@ -338,7 +352,7 @@
             const waitedToOpen = Boolean(waited && waited.open && !view?.isOpen());
             if (waitedToOpen && panel) {
                 panel.hidden = true;
-                fitSameWindowView('preview-closed');
+                requestPreviewClosedShrink();
             }
         }
         const wasOpen = Boolean(view?.isOpen() || desktopRequested);
@@ -348,7 +362,7 @@
                 if (!finished || view.isOpen() || closingGeneration !== previewOpenGeneration) return;
                 panel.hidden = true;
                 // 同窗：气泡收完，视图缩回只包着球。
-                fitSameWindowView('preview-closed');
+                requestPreviewClosedShrink();
             });
         }
         if (desktopRequested) {
@@ -487,6 +501,7 @@
                 height: Math.max(1, Math.ceil((maxBottom - minTop + SAME_WINDOW_VIEW_PAD_PX * 2) * zoomBefore)),
             };
             let reply = null;
+            let syncThrew = false;
             syncingSameWindowBounds = true;
             try {
                 if (proto && typeof proto.syncBounds === 'function') {
@@ -496,44 +511,60 @@
                 }
             } catch (_) {
                 reply = null;
+                syncThrew = true;
             } finally {
                 syncingSameWindowBounds = false;
             }
-            if (api && typeof api.refreshMinimizedInputRects === 'function') {
-                try { api.refreshMinimizedInputRects(reason); } catch (_) {}
+            const syncFailed = syncThrew
+                || !reply
+                || typeof reply !== 'object'
+                || reply.ok === false
+                || reply.accepted === false;
+            if (!syncFailed) {
+                pendingDragShrinkCleanup = false;
+                if (api && typeof api.refreshMinimizedInputRects === 'function') {
+                    try { api.refreshMinimizedInputRects(reason); } catch (_) {}
+                }
+                const geoAfter = getSurfaceGeometry();
+                const afterBounds = normalizeRect(reply.snapshot?.bounds)
+                    || normalizeRect(reply.bounds)
+                    || geoAfter?.bounds
+                    || null;
+                const afterWorkArea = normalizeRect(reply.snapshot?.workArea)
+                    || geoAfter?.workArea
+                    || null;
+                const afterZoom = normalizeZoomFactor(
+                    reply.snapshot?.zoomFactor ?? geoAfter?.zoomFactor ?? zoomBefore
+                );
+                const rawRev = reply.snapshot?.viewportRevision ?? reply.viewportRevision ?? geoAfter?.viewportRevision;
+                const viewportRevision = normalizeViewportRevision(rawRev);
+                const sizeChanged = Boolean(
+                    afterBounds
+                    && (afterBounds.width !== viewBefore.width || afterBounds.height !== viewBefore.height)
+                );
+                const zoomChanged = Math.abs(afterZoom - zoomBefore) > 1e-4;
+                const viewportChanged = reply.viewportChanged === true || sizeChanged || zoomChanged;
+                return {
+                    applied: true,
+                    viewportChanged,
+                    bounds: afterBounds,
+                    workArea: afterWorkArea,
+                    zoomFactor: afterZoom,
+                    viewportRevision,
+                    snapshot: reply.snapshot || null,
+                };
             }
-            const geoAfter = getSurfaceGeometry();
-            const afterBounds = normalizeRect(reply?.snapshot?.bounds)
-                || normalizeRect(reply?.bounds)
-                || geoAfter?.bounds
-                || null;
-            const afterWorkArea = normalizeRect(reply?.snapshot?.workArea)
-                || geoAfter?.workArea
-                || null;
-            const afterZoom = normalizeZoomFactor(
-                reply?.snapshot?.zoomFactor ?? geoAfter?.zoomFactor ?? zoomBefore
-            );
-            const rawRev = reply?.snapshot?.viewportRevision ?? reply?.viewportRevision ?? geoAfter?.viewportRevision;
-            const viewportRevision = normalizeViewportRevision(rawRev);
-            const sizeChanged = Boolean(
-                viewBefore && afterBounds
-                && (afterBounds.width !== viewBefore.width || afterBounds.height !== viewBefore.height)
-            );
-            const zoomChanged = Math.abs(afterZoom - zoomBefore) > 1e-4;
-            const viewportChanged = reply?.viewportChanged === true || sizeChanged || zoomChanged;
-            return {
-                applied: true,
-                viewportChanged,
-                bounds: afterBounds,
-                workArea: afterWorkArea,
-                zoomFactor: afterZoom,
-                viewportRevision,
-                snapshot: reply?.snapshot || null,
-            };
+            if (isHostDragActive()) return emptyResult;
         }
 
         if (!api || typeof api.fitMinimized !== 'function') return emptyResult;
-        try { api.fitMinimized({ reason, extraRects }); } catch (_) {}
+        try {
+            const legacyReply = api.fitMinimized({ reason, extraRects });
+            if (legacyReply === false) return emptyResult;
+        } catch (_) {
+            return emptyResult;
+        }
+        pendingDragShrinkCleanup = false;
         const geoAfter = getSurfaceGeometry();
         const afterBounds = geoAfter?.bounds || null;
         const sizeChanged = Boolean(
@@ -631,28 +662,44 @@
         if (!sessionKey) return;
         if (lastCommittedHostSession !== null && lastCommittedHostSession !== sessionKey) {
             lastCommittedViewportRevision = -1;
+            pendingDragShrinkCleanup = false;
         }
         lastCommittedHostSession = sessionKey;
     }
 
     function reportViewportCommitted(viewportRevision) {
         if (!Number.isFinite(viewportRevision) || viewportRevision < 0) return;
-        syncCommittedHostSession(readCurrentHostSessionKey());
+        const sessionAtSend = readCurrentHostSessionKey();
+        syncCommittedHostSession(sessionAtSend);
         const normalizedRevision = Math.floor(viewportRevision);
-        lastCommittedViewportRevision = Math.max(lastCommittedViewportRevision, normalizedRevision);
         const proto = getSurfaceProtocol();
         if (!proto || typeof proto.dispatchCommand !== 'function') return;
         if (typeof proto.isSnapshotDriven === 'function' && !proto.isSnapshotDriven()) return;
         const { width, height } = readViewportSize();
         const actualCssWidth = Number.isFinite(width) && width >= 0 ? Math.round(width) : 0;
         const actualCssHeight = Number.isFinite(height) && height >= 0 ? Math.round(height) : 0;
+        const recordAcceptedCommit = (reply) => {
+            const accepted = reply === true
+                || (reply && typeof reply === 'object'
+                    && (reply.accepted === true || (reply.accepted === undefined && reply.ok !== false)));
+            if (!accepted) return;
+            const currentSession = readCurrentHostSessionKey();
+            syncCommittedHostSession(currentSession);
+            if (currentSession !== sessionAtSend) return;
+            lastCommittedViewportRevision = Math.max(lastCommittedViewportRevision, normalizedRevision);
+        };
         try {
-            void proto.dispatchCommand({
+            const result = proto.dispatchCommand({
                 kind: 'report-viewport-committed',
                 viewportRevision: normalizedRevision,
                 actualCssWidth,
                 actualCssHeight,
             });
+            if (result && typeof result.then === 'function') {
+                void result.then(recordAcceptedCommit, () => {});
+            } else {
+                recordAcceptedCommit(result);
+            }
         } catch (_) {}
     }
 
@@ -685,8 +732,8 @@
                 hovering = false;
                 stopLegacyHiddenWatch();
                 if (panel) panel.hidden = true;
-                if (I.minimized && !isHostDragActive()) {
-                    fitSameWindowView('preview-closed');
+                if (I.minimized) {
+                    requestPreviewClosedShrink();
                 }
             } else if (view?.isOpen() && (!canPreview() || !hasPreviewContent())) {
                 hovering = false;
@@ -841,6 +888,9 @@
             closePreview();
             return;
         }
+        if (!syncResult.applied) {
+            return;
+        }
         if (canUseSyncFastPath(syncResult)) {
             placePreview();
             fitSameWindowView(reason);
@@ -852,10 +902,26 @@
     function handleAuthoritativeSnapshot(snapshot) {
         if (!snapshot || typeof snapshot !== 'object') return;
         syncCommittedHostSession(extractHostSessionKey(snapshot));
+        if (snapshot.surfaceMode && snapshot.surfaceMode !== 'minimized') {
+            pendingDragShrinkCleanup = false;
+        }
         if (snapshot.visible === false || snapshot.hostDragActive === true) {
             if (isPreviewShowing() || desktopRequested) {
                 hovering = false;
                 closePreview();
+            }
+            return;
+        }
+        if (snapshot.hostDragActive === false && pendingDragShrinkCleanup) {
+            pendingDragShrinkCleanup = false;
+            if (
+                isSameWindowHost()
+                && I.minimized
+                && !isPreviewShowing()
+                && (!panel || panel.hidden)
+                && !isHostDragActive()
+            ) {
+                fitSameWindowView('preview-closed');
             }
         }
     }
@@ -988,28 +1054,26 @@
         view.update(webPayload);
         previewOpenGeneration += 1;
         if (sameWindow) {
+            pendingDragShrinkCleanup = false;
             if (pendingViewportWait) {
                 waitForSameWindowViewport('preview-open', true, null);
                 startLegacyHiddenWatchIfNeeded();
                 return true;
             }
-            const syncResult = !view.isOpen() ? reserveSameWindowPreviewRoom() : {
-                applied: false,
-                viewportChanged: false,
-                bounds: null,
-                workArea: null,
-                zoomFactor: 1,
-                viewportRevision: null,
-                snapshot: null,
-            };
+            const syncResult = reserveSameWindowPreviewRoom();
             // syncBounds 同步回包可能已携带 visible:false / hostDragActive:true 等状态，必须立即复核。
             if (!canPreview() || !hasPreviewContent()) {
                 hovering = false;
                 stopLegacyHiddenWatch();
                 if (panel) panel.hidden = true;
-                if (!isHostDragActive() && I.minimized && syncResult.applied && syncResult.viewportChanged) {
-                    fitSameWindowView('preview-closed');
+                if (I.minimized && syncResult.applied && syncResult.viewportChanged) {
+                    requestPreviewClosedShrink();
                 }
+                return false;
+            }
+            if (!syncResult.applied) {
+                stopLegacyHiddenWatch();
+                if (panel) panel.hidden = true;
                 return false;
             }
             if (!canUseSyncFastPath(syncResult)) {
@@ -1159,6 +1223,7 @@
         if (!shell) return;
         const minimized = isYarnBall();
         if (!minimized) {
+            pendingDragShrinkCleanup = false;
             rememberRead(message?.key);
             if (desktopRequested || isPreviewShowing()) closePreview();
             hovering = false;

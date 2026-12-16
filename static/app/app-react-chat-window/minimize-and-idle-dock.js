@@ -803,6 +803,7 @@
         I.electronIdleDockEntering = false;
         I.electronIdleDockCurrentBounds = null;
         I.electronIdleDockWorkArea = null;
+        I.electronIdleDockDeferredByHostDrag = false;
         clearElectronIdleDockRetry();
         clearElectronIdleDockPositionFrame();
         I.electronIdleDockPositionSeq += 1;
@@ -845,11 +846,14 @@
     }
 
     async function applyElectronIdleDockPosition() {
-        if (isHostDragActive()) return;
         var bridge = getElectronIdleDockBridge();
         var targetRect = normalizeElectronRect(I.electronIdleDockLastScreenRect);
         var positionSeq = I.electronIdleDockPositionSeq;
         if (!bridge || !targetRect || !isElectronIdleDockPositionCurrent(positionSeq)) return;
+        if (isHostDragActive()) {
+            I.electronIdleDockDeferredByHostDrag = true;
+            return;
+        }
 
         var authGeo = readAuthoritativeSurfaceGeometry();
         var bounds = I.electronIdleDockCurrentBounds;
@@ -862,7 +866,11 @@
             } catch (_) {
                 bounds = null;
             }
-            if (isHostDragActive() || !isElectronIdleDockPositionCurrent(positionSeq)) return;
+            if (!isElectronIdleDockPositionCurrent(positionSeq)) return;
+            if (isHostDragActive()) {
+                I.electronIdleDockDeferredByHostDrag = true;
+                return;
+            }
             bounds = rememberElectronIdleDockBounds(bounds);
         }
         if (!bounds || !Number.isFinite(Number(bounds.width)) || !Number.isFinite(Number(bounds.height))) {
@@ -887,11 +895,19 @@
             } catch (_) {
                 workArea = null;
             }
-            if (isHostDragActive() || !isElectronIdleDockPositionCurrent(positionSeq)) return;
+            if (!isElectronIdleDockPositionCurrent(positionSeq)) return;
+            if (isHostDragActive()) {
+                I.electronIdleDockDeferredByHostDrag = true;
+                return;
+            }
             I.electronIdleDockWorkArea = workArea;
         }
         nextBounds = clampElectronDockBounds(nextBounds, I.electronIdleDockWorkArea);
-        if (isHostDragActive() || !isElectronIdleDockPositionCurrent(positionSeq)) return;
+        if (!isElectronIdleDockPositionCurrent(positionSeq)) return;
+        if (isHostDragActive()) {
+            I.electronIdleDockDeferredByHostDrag = true;
+            return;
+        }
 
         if (typeof bridge.idleDockCommitCollapsedBounds === 'function') {
             var committedBounds = null;
@@ -900,12 +916,18 @@
             } catch (_) {
                 committedBounds = null;
             }
-            if (isHostDragActive() || !isElectronIdleDockPositionCurrent(positionSeq)) return;
+            if (!isElectronIdleDockPositionCurrent(positionSeq)) return;
+            if (isHostDragActive()) {
+                I.electronIdleDockDeferredByHostDrag = true;
+                return;
+            }
             if (committedBounds !== false && committedBounds !== null && committedBounds !== undefined) {
+                I.electronIdleDockDeferredByHostDrag = false;
                 rememberElectronIdleDockBounds(committedBounds);
                 return;
             }
         }
+        I.electronIdleDockDeferredByHostDrag = false;
         bridge.setBounds(nextBounds.x, nextBounds.y, nextBounds.width, nextBounds.height);
         rememberElectronIdleDockBounds(nextBounds);
     }
@@ -3396,10 +3418,36 @@
         return false;
     };
 
+    I.resumeDeferredElectronIdleDockPosition = function resumeDeferredElectronIdleDockPosition() {
+        if (!I.electronIdleDockDeferredByHostDrag) return false;
+        if (!I.electronIdleDockActive || !I.electronIdleDockDesired) {
+            I.electronIdleDockDeferredByHostDrag = false;
+            return false;
+        }
+        if (isHostDragActive()) return false;
+        I.electronIdleDockDeferredByHostDrag = false;
+        scheduleElectronIdleDockPosition();
+        return true;
+    };
+
     // Subscribe after all part methods are assigned; DOM replay waits for
     // resize-drag-and-api.js:initAfterStorageBarrier() to call flushPendingAuthoritativeSnapshotReconcile().
     if (I.shellStateMachine && typeof I.shellStateMachine.subscribe === 'function') {
         I.shellStateMachine.subscribe(reconcileAuthoritativeSnapshotToDom);
+    }
+    var idleDockSurfaceProto = I.surfaceProtocol || (typeof window !== 'undefined' && window.nekoChatSurfaceProtocol) || null;
+    if (idleDockSurfaceProto && typeof idleDockSurfaceProto.subscribe === 'function') {
+        idleDockSurfaceProto.subscribe(function (snapshot) {
+            if (snapshot && snapshot.hostDragActive === false) {
+                I.resumeDeferredElectronIdleDockPosition();
+            }
+        });
+    } else if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+        window.addEventListener('neko:chat-surface-state-snapshot', function (event) {
+            if (event && event.detail && event.detail.hostDragActive === false) {
+                I.resumeDeferredElectronIdleDockPosition();
+            }
+        });
     }
 
 })();

@@ -177,11 +177,11 @@
     function isPointerOffSameWindowHost(api, clientX, clientY) {
         if (!Number.isFinite(clientX) || !Number.isFinite(clientY)) return false;
         var geo = typeof I.getSurfaceGeometry === 'function' ? I.getSurfaceGeometry() : null;
-        if (!geo && api && typeof api.getGeometry === 'function') {
+        if (!geo && typeof api.getGeometry === 'function') {
             try { geo = api.getGeometry(); } catch (_) { geo = null; }
         }
-        var view = (geo && geo.bounds) || (api && typeof api.getBounds === 'function' ? api.getBounds() : null);
-        var area = (geo && geo.workArea) || (api && typeof api.getWorkArea === 'function' ? api.getWorkArea() : null);
+        var view = (geo && geo.bounds) || (typeof api.getBounds === 'function' ? api.getBounds() : null);
+        var area = (geo && geo.workArea) || (typeof api.getWorkArea === 'function' ? api.getWorkArea() : null);
         if (!view || !area) return false;
         var rawZoom = geo && Number(geo.zoomFactor);
         var zoom = Number.isFinite(rawZoom) && rawZoom > 0 ? Math.max(0.25, Math.min(5, rawZoom)) : 1;
@@ -343,6 +343,9 @@
 
         I.dragState = null;
         document.body.classList.remove('react-chat-window-dragging');
+        if (completedDragState.hostDrag && typeof I.resumeDeferredElectronIdleDockPosition === 'function') {
+            I.resumeDeferredElectronIdleDockPosition();
+        }
         if (wasCompactSurface && wasMoved) {
             var compactRect = I.getCurrentCompactSurfaceRect();
             if (compactRect) {

@@ -131,23 +131,31 @@ test('release after a host drag uses the real cursor point, or none at all', () 
 
 test('getGeometry with zoomFactor 1.5 scales CSS pointer coords to DIP before host-boundary check', () => {
   // 1366x768 @ 150% DPI -> DIP workArea 911x512; view at DIP x=800, y=300.
-  // CSS clientX=100 -> DIP 800 + 100 * 1.5 = 950 (> 911 -> off-host, hands off to beginHostDrag).
-  const h = harness({
+  // CSS clientX=50 -> DIP 800 + 50 * 1.5 = 875 (< 911 -> stays on page).
+  const staysInside = harness({
     useSurfaceGeometry: true,
     view: { x: 800, y: 300, width: 132, height: 132 },
     workArea: { x: 0, y: 0, width: 911, height: 480 },
     zoomFactor: 1.5,
   });
-  h.start(44, 44);
-  // CSS clientX=50 -> DIP 800 + 50 * 1.5 = 875 (< 911 -> stays on page).
-  h.move(50, 44, 875, 366);
-  assert.deepEqual(h.calls.map(([name]) => name), ['setBounds']);
-  assert.equal(h.I.dragState.hostDrag, false);
+  staysInside.start(44, 44);
+  staysInside.move(50, 44, 875, 366);
+  assert.deepEqual(staysInside.calls.map(([name]) => name), ['setBounds']);
+  assert.equal(staysInside.I.dragState.hostDrag, false);
 
-  // CSS clientX=100 -> DIP view.x + 150 > 911 -> leaves screen, hands off to desktop host drag.
-  h.move(100, 44, 950, 366);
-  assert.equal(h.calls.at(-1)[0], 'beginHostDrag');
-  assert.equal(h.I.dragState.hostDrag, true);
+  // Separate fixture starting at x=800 so without zoomFactor (800 + 100 = 900 < 911)
+  // it would stay on page, while with zoomFactor 1.5 (800 + 100 * 1.5 = 950 >= 911)
+  // it crosses the workArea edge and hands off to desktop host drag.
+  const crossesWithZoom = harness({
+    useSurfaceGeometry: true,
+    view: { x: 800, y: 300, width: 132, height: 132 },
+    workArea: { x: 0, y: 0, width: 911, height: 480 },
+    zoomFactor: 1.5,
+  });
+  crossesWithZoom.start(44, 44);
+  crossesWithZoom.move(100, 44, 950, 366);
+  assert.deepEqual(crossesWithZoom.calls.map(([name]) => name), ['beginHostDrag']);
+  assert.equal(crossesWithZoom.I.dragState.hostDrag, true);
 });
 
 test('V3-9 hostDragActive blocks page startDrag and updateDrag setBounds calls', () => {

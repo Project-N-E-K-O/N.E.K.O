@@ -413,7 +413,7 @@
                     active = false;
                     return;
                 }
-                var available = true;
+                var available;
                 try { available = W.isIdleTargetAvailable() !== false; } catch (_) { available = true; }
                 if (!available) {
                     active = false;
