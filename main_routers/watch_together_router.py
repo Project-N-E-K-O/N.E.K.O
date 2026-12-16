@@ -2,6 +2,7 @@
 import asyncio
 import math
 import sqlite3
+import time
 from urllib.parse import urlparse
 
 from fastapi import APIRouter, HTTPException, Query, Request
@@ -151,19 +152,26 @@ async def live(request: Request):
     state[_LIVE_BUSY_KEY] = True
     callbacks = []
     try:
+        # An input during the read can close this gap. Populate the same list
+        # only after a successful read so the guard also sees later withdrawals.
+        window = live_lines.capture_window(manager, action, callbacks)
+        _, current = window
         try:
             video = await asyncio.to_thread(lambda: live_lines.video_context(application_library(), job, version))
         except (KeyError, ValueError, OSError):
             raise HTTPException(404, "Timeline unavailable")
         if inbox is not None:
-            callbacks = inbox.take(live_lines.INTERJECT_TAKE if action == "interject" else live_lines.INTERMISSION_TAKE)
+            limit = live_lines.INTERJECT_TAKE if action == "interject" else live_lines.INTERMISSION_TAKE
+            callbacks.extend(inbox.take(limit))
         language = session_language(manager, _extract_request_render_language_full(data))
         # Leave a second of margin so the line ends before the next reaction.
         speakable = max(2.0, min(10.0, seconds - 1.0))
 
         async def produce():
             lines = await live_lines.compose(manager, mode=action, callbacks=callbacks, video=video,
-                                             language=language, position=position, seconds=speakable)
+                                             language=language, position=position, seconds=speakable, window=window)
+            if lines is None:  # Skipped work has no delivery, unlike a completed empty response.
+                return None
             return await live_lines.speak(manager, lines, language)
         spoken = await asyncio.wait_for(produce(), 90)
     except (HTTPException, asyncio.CancelledError):
@@ -179,7 +187,7 @@ async def live(request: Request):
     # A gap line exists only to answer its cues; if they all expired while the
     # model and TTS ran (danmaku replies are short-lived), it would be stale.
     stale = action == "interject" and callbacks and all(callback_is_expired(callback) for callback in callbacks)
-    if not state.get("game_route_active") or stale:
+    if spoken is None or not state.get("game_route_active") or stale or not current():
         live_lines.settle(callbacks, False)
         return {"lines": []}
     live_lines.settle(callbacks, True)
@@ -200,12 +208,42 @@ async def live_audio(token: str):
                              'Content-Security-Policy': "sandbox; default-src 'none'"})
 
 
+def _viewing(name):
+    """Find only the named participant's optional, role-local playback state."""
+    from main_logic.role_runtime import settings
+
+    if not settings.enabled() or not isinstance(name, str) or not name:
+        return None
+    from main_logic.role_runtime.runtime import get_runtime
+    from main_routers.shared_state import get_session_manager
+
+    try:
+        manager = get_session_manager().get(name)
+        if getattr(manager, "lanlan_name", None) != name:
+            return None
+        owner = get_runtime(manager)
+        return owner.component("viewing") if owner is not None else None
+    except Exception:
+        # During role startup the original history write must still run.
+        return None
+
+
+async def _record_watch(state, name, identifier, position, event):
+    """Keep the original write, then report only a still-current observation."""
+    viewing = _viewing(name)
+    observed = time.monotonic() if viewing is not None else None
+    await asyncio.to_thread(_library_call, "record_watch", identifier, position, event)
+    if viewing is not None and state.get("watch_together_id") == identifier:
+        viewing.record(identifier, event["type"], position, observed)
+
+
 @router.post("/watch")
 async def watch(request: Request):
     data = await _same_origin_object(request)
     state = _active_scene_state(data)
     try:
         if data.get("action") == "start":
+            viewing = _viewing(data["lanlan_name"])
             identifier = await asyncio.to_thread(_library_call, "start_watch", data["job"], data["version"], data["lanlan_name"])
             # Read only now: two overlapping starts both waited above, and the
             # one that resumes second replaces what the first one set, not
@@ -214,6 +252,8 @@ async def watch(request: Request):
             # Both set before anything else can run: an event of the new video
             # must never be counted under the previous video's flag.
             state["watch_together_id"] = identifier
+            if viewing is not None:
+                viewing.selected(identifier)
             # Only the scene knows whether automatic watching started this video.
             state["watch_together_automatic"] = data.get("automatic") is True
             if isinstance(previous, str) and previous:
@@ -232,7 +272,7 @@ async def watch(request: Request):
         if event.get("type") not in {"progress", "play", "pause", "seek", "rate", "ended", "audio-started", "audio-ended", "exit"}:
             raise ValueError()
         safe = {"type": event["type"], "cue": str(event.get("cue", ""))[:80]}
-        await asyncio.to_thread(_library_call, "record_watch", identifier, position, safe)
+        await _record_watch(state, data.get("lanlan_name"), identifier, position, safe)
         _count_watch_event(state, identifier, safe["type"])
         # Asked again, with nothing awaited between this and the scheduling:
         # another video may have started while the record was being saved.
