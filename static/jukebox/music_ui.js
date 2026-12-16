@@ -8,8 +8,6 @@
     // --- 集中配置中心 ---
     const MUSIC_CONFIG = {
         dom: {
-            containerId: 'chat-container',
-            insertBeforeId: 'text-input-area',
             barId: 'music-player-bar'
         },
         assets: {
@@ -1311,7 +1309,7 @@
     function getPreferredMusicMountTarget(options = {}) {
         const renderHere = shouldRenderMusicBarInThisSurface();
         const allowInactiveOwner = !!options.allowInactiveOwner;
-        if (!renderHere && !allowInactiveOwner) return { mountTarget: null, insertBeforeEl: null };
+        if (!renderHere && !allowInactiveOwner) return { mountTarget: null };
 
         const mode = getChatMusicSurfaceMode();
         let reactMount = null;
@@ -1320,13 +1318,7 @@
 
         if (!reactMount && mode !== 'compact') reactMount = getFullMusicMountTarget();
         if (!reactMount && mode !== 'full') reactMount = getCompactMusicMountTarget();
-        if (reactMount) return { mountTarget: reactMount, insertBeforeEl: null };
-
-        const legacyMount = document.getElementById(MUSIC_CONFIG.dom.containerId);
-        return {
-            mountTarget: legacyMount,
-            insertBeforeEl: legacyMount ? document.getElementById(MUSIC_CONFIG.dom.insertBeforeId) : null
-        };
+        return { mountTarget: reactMount || null };
     }
 
     function requestCompactMusicGeometrySync() {
@@ -1382,11 +1374,7 @@
             requestCompactMusicGeometrySync();
             return true;
         }
-        if (target.insertBeforeEl && target.insertBeforeEl.parentNode === target.mountTarget) {
-            target.mountTarget.insertBefore(musicBar, target.insertBeforeEl);
-        } else {
-            target.mountTarget.appendChild(musicBar);
-        }
+        target.mountTarget.appendChild(musicBar);
         requestCompactMusicGeometrySync();
         return true;
     }
@@ -2862,7 +2850,7 @@
 
         // --- 1. DOM 基础架构 ---
         if (isFirstRender) {
-            // 优先使用紧凑历史目标，其次 React composer 挂载点，最后回退旧 chat-container。
+            // 优先使用紧凑表面挂载点，其次 React composer 挂载点。
             const mountTarget = getPreferredMusicMountTarget({ allowInactiveOwner: true }).mountTarget;
             if (!mountTarget) return musicPlayResult(false, 'player_error');
 

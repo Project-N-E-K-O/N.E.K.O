@@ -29,7 +29,7 @@ def _install_toolbar(
     page.evaluate("""({zh, pet}) => {
         document.getElementById('live2d-popup-mic').remove();
         document.body.insertAdjacentHTML('beforeend',
-            '<canvas id="live2d-canvas"></canvas><div id="chat-container"></div>');
+            '<canvas id="live2d-canvas"></canvas><div id="react-chat-window-root"></div>');
         window.isMobileWidth = () => !pet && innerWidth <= 768;
         window.Live2DManager = class {};
         window.t = key => {

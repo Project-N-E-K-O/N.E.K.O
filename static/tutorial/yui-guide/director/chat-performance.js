@@ -13,10 +13,6 @@
 
     namespace.extendDirector({
         async ensureChatVisible() {
-            const chatContainer = document.getElementById('chat-container');
-            const chatContentWrapper = document.getElementById('chat-content-wrapper');
-            const chatHeader = document.getElementById('chat-header');
-            const inputArea = document.getElementById('text-input-area');
             const reactChatOverlay = document.getElementById('react-chat-window-overlay');
             const reactChatHost = window.reactChatWindowHost;
 
@@ -36,20 +32,6 @@
                 }
             }
 
-            if (chatContainer) {
-                chatContainer.classList.remove('minimized');
-                chatContainer.classList.remove('mobile-collapsed');
-            }
-            if (chatContentWrapper) {
-                chatContentWrapper.style.display = '';
-            }
-            if (chatHeader) {
-                chatHeader.style.display = '';
-            }
-            if (inputArea) {
-                inputArea.style.display = '';
-                inputArea.classList.remove('hidden');
-            }
             if (reactChatOverlay) {
                 reactChatOverlay.hidden = false;
             }
@@ -465,8 +447,7 @@
 
         focusAndHighlightChatInput(spotlightTarget) {
             const target = spotlightTarget || this.getChatInputTarget();
-            const inputBox = this.resolveElement('#react-chat-window-root .composer-input')
-                || this.resolveElement('#textInputBox');
+            const inputBox = this.resolveElement('#react-chat-window-root .composer-input');
 
             if (this.isHomeChatExternalized()) {
                 if (this.interactionTakeover && typeof this.interactionTakeover.setExternalizedChatSpotlight === 'function') {

@@ -614,8 +614,6 @@
                 target.closest('#react-chat-window-root .composer-input')
                 || target.closest('#react-chat-window-root .composer-input-shell')
                 || target.closest('#react-chat-window-root .composer-panel')
-                || target.closest('#text-input-area')
-                || target.closest('#textInputBox')
             );
         }
 
@@ -2086,8 +2084,7 @@
                 '#react-chat-window-root .compact-chat-surface-shell',
                 '#react-chat-window-root .composer-input',
                 '#react-chat-window-root .composer-input-shell',
-                '#react-chat-window-root .composer-panel',
-                '#text-input-area'
+                '#react-chat-window-root .composer-panel'
             ];
 
             for (let index = 0; index < preferredSelectors.length; index += 1) {
@@ -2116,8 +2113,7 @@
                 '#react-chat-window-root [data-compact-geometry-part="inputBody"]',
                 '#react-chat-window-root .composer-input-shell',
                 '#react-chat-window-root [data-compact-geometry-owner="surface"][data-compact-geometry-item="input"]',
-                '#react-chat-window-root .composer-panel',
-                '#text-input-area'
+                '#react-chat-window-root .composer-panel'
             ];
 
             for (let index = 0; index < preferredSelectors.length; index += 1) {
@@ -2151,8 +2147,7 @@
                 '#react-chat-window-root',
                 '#react-chat-window-root .composer-input-shell',
                 '#react-chat-window-root .composer-panel',
-                '#react-chat-window-root .composer-input',
-                '#text-input-area'
+                '#react-chat-window-root .composer-input'
             ];
 
             for (let index = 0; index < preferredSelectors.length; index += 1) {
@@ -2924,8 +2919,7 @@
                 '#react-chat-window-root [data-compact-drag-surface="true"]',
                 '#react-chat-window-root .composer-input-shell',
                 '#react-chat-window-root .composer-panel',
-                '#react-chat-window-root .composer-input',
-                '#text-input-area'
+                '#react-chat-window-root .composer-input'
             ];
 
             for (let index = 0; index < preferredSelectors.length; index += 1) {
