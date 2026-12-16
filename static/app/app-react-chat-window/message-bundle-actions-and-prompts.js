@@ -2070,9 +2070,21 @@
     I.setViewProps = function setViewProps(nextViewProps) {
         var nextProps = nextViewProps || {};
         var surfaceModeChanged = false;
+        var restorableModeToPersist = null;
         if (Object.prototype.hasOwnProperty.call(nextProps, 'chatSurfaceMode')) {
             var normalizedChatSurfaceMode;
-            if (I.shellStateMachine && typeof I.shellStateMachine.applyViewPropsSurfaceMode === 'function') {
+            var coercedRequestedMode = I.coerceChatSurfaceModeForHost(nextProps.chatSurfaceMode);
+            if (
+                coercedRequestedMode === 'minimized'
+                && typeof I.setChatSurfaceMode === 'function'
+            ) {
+                // Route minimize transitions through setChatSurfaceMode so lease checks
+                // (e.g. audio-message) and shell collapse run before minimized state commits.
+                var modeBeforeMinimize = I.getCurrentChatSurfaceMode();
+                I.setChatSurfaceMode('minimized', { source: 'set-view-props' });
+                normalizedChatSurfaceMode = I.getCurrentChatSurfaceMode();
+                surfaceModeChanged = normalizedChatSurfaceMode !== modeBeforeMinimize;
+            } else if (I.shellStateMachine && typeof I.shellStateMachine.applyViewPropsSurfaceMode === 'function') {
                 var sameWindowHost = typeof I.isSameWindowChatHost === 'function' && I.isSameWindowChatHost();
                 var pageBallMinimized = typeof I.usesPageMinimizedBall === 'function'
                     && I.usesPageMinimizedBall()
@@ -2084,6 +2096,9 @@
                 });
                 normalizedChatSurfaceMode = viewModeResult.mode;
                 surfaceModeChanged = viewModeResult.surfaceModeChanged === true;
+                if (viewModeResult.restorableModeChanged === true && viewModeResult.restorableMode) {
+                    restorableModeToPersist = viewModeResult.restorableMode;
+                }
                 if (surfaceModeChanged
                     && !Object.prototype.hasOwnProperty.call(nextProps, 'compactChatState')) {
                     I.resetCompactChatState();
@@ -2120,6 +2135,11 @@
                 if (!isTheaterPresentationActive(Object.assign({}, I.state.viewProps, nextProps))) {
                     I.persistChatSurfaceModePreference(normalizedChatSurfaceMode);
                 }
+            } else if (
+                restorableModeToPersist
+                && !isTheaterPresentationActive(Object.assign({}, I.state.viewProps, nextProps))
+            ) {
+                I.persistChatSurfaceModePreference(restorableModeToPersist);
             }
         }
         if (Object.prototype.hasOwnProperty.call(nextProps, 'compactChatState')) {

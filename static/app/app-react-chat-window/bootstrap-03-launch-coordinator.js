@@ -127,6 +127,7 @@
         var pendingIntent = null;
         var inFlightBootIntent = null;
         var pendingLocalCloseTokens = [];
+        var localCloseGroupSeq = 0;
         var launchGeneration = 0;
         var initialMinimizedHandled = false;
         var pendingDeferredIntent = null;
@@ -663,6 +664,12 @@
             }
         }
 
+        function markLocalCloseTokensReopened() {
+            for (var i = 0; i < pendingLocalCloseTokens.length; i += 1) {
+                pendingLocalCloseTokens[i].hasOpenAfter = true;
+            }
+        }
+
         function resolveAuthoritativeOpenOutcome(result, response, expectedGeneration, machine) {
             if (expectedGeneration !== launchGeneration) {
                 return {
@@ -710,10 +717,17 @@
             }
 
             if (bootPhase === 'booting' && bootPromise) {
+                if (intent.source !== 'auto') {
+                    markLocalCloseTokensReopened();
+                }
                 if (!inFlightBootIntent) {
                     pendingIntent = mergeLaunchIntents(pendingIntent, intent);
+                } else if (pendingIntent) {
+                    if (intent.source !== 'auto') {
+                        pendingIntent = mergeLaunchIntents(pendingIntent, intent);
+                    }
                 } else if (intentNeedsUpgrade(inFlightBootIntent, intent)) {
-                    pendingIntent = mergeLaunchIntents(pendingIntent || inFlightBootIntent, intent);
+                    pendingIntent = mergeLaunchIntents(inFlightBootIntent, intent);
                 }
                 return bootPromise;
             }
@@ -741,6 +755,7 @@
                     });
                 }
                 var readyGen = launchGeneration;
+                markLocalCloseTokensReopened();
                 prewarmUserDisplayName();
                 return ensureBundleLoaded()
                     .then(function () {
@@ -773,6 +788,7 @@
             pendingIntent = intent;
             inFlightBootIntent = null;
             var bootGen = launchGeneration;
+            markLocalCloseTokensReopened();
             prewarmUserDisplayName();
 
             var snapshotSyncPromise = ensureAuthoritativeSnapshotSynced();
@@ -875,7 +891,18 @@
                 && machine.isAuthoritativeSnapshotDriven()
                 && typeof machine.dispatchAuthoritativeCommand === 'function'
             ) {
-                var closeToken = { consumed: false, settledWithoutSnapshot: false };
+                var tailToken = pendingLocalCloseTokens.length > 0
+                    ? pendingLocalCloseTokens[pendingLocalCloseTokens.length - 1]
+                    : null;
+                var groupId = (tailToken && !tailToken.hasOpenAfter)
+                    ? tailToken.groupId
+                    : (localCloseGroupSeq += 1);
+                var closeToken = {
+                    groupId: groupId,
+                    hasOpenAfter: false,
+                    consumed: false,
+                    settledWithoutSnapshot: false
+                };
                 pendingLocalCloseTokens.push(closeToken);
                 Promise.resolve(machine.dispatchAuthoritativeCommand({
                     protocolVersion: 1,
@@ -910,8 +937,17 @@
 
         function notifyAuthoritativeHideTeardown() {
             if (pendingLocalCloseTokens.length > 0) {
-                var token = pendingLocalCloseTokens.shift();
-                token.consumed = true;
+                var groupId = pendingLocalCloseTokens[0].groupId;
+                var remaining = [];
+                for (var i = 0; i < pendingLocalCloseTokens.length; i += 1) {
+                    var token = pendingLocalCloseTokens[i];
+                    if (token.groupId === groupId) {
+                        token.consumed = true;
+                    } else {
+                        remaining.push(token);
+                    }
+                }
+                pendingLocalCloseTokens = remaining;
                 return;
             }
             notifyClosed('programmatic', { skipHostCommand: true });
@@ -925,7 +961,9 @@
         }
 
         function notifyAuthoritativeVisibleOpened(wasHidden) {
-            if (wasHidden && bootPhase !== 'ready') {
+            // Only advance idle -> ready here; when bootPhase === 'booting', keep the active
+            // bootPromise in charge so concurrent opens still merge into pendingIntent in causal order.
+            if (wasHidden && bootPhase === 'idle') {
                 bootPhase = 'ready';
             }
             if (pendingLocalCloseTokens.length > 0) {

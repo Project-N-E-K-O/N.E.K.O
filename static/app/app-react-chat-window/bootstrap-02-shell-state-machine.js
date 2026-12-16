@@ -701,10 +701,13 @@
                 && normalized !== 'minimized'
                 && (viewOpts.isSameWindowHost === true || viewOpts.preserveMinimizedShell === true)
             ) {
+                var prevRestorable = state.lastRestorableSurfaceMode;
                 state.lastRestorableSurfaceMode = normalized;
                 return {
                     surfaceModeChanged: false,
                     preservedMinimized: true,
+                    restorableModeChanged: prevRestorable !== normalized,
+                    restorableMode: normalized,
                     previousMode: previousMode,
                     mode: 'minimized'
                 };
