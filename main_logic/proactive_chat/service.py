@@ -49,6 +49,7 @@ from config.prompts.prompts_proactive import (
 )
 from config.prompts.prompts_sys import _loc
 from main_logic.omni_realtime_client import OmniRealtimeClient
+from main_logic.proactive_chat.attention import DispatchSkipped, Opportunity, ProactiveDispatch
 from main_logic.proactive_chat.contracts import (
     PROACTIVE_REASON_CHAT_DELIVERED,
     PROACTIVE_REASON_DELIVERY_PREEMPTED,
@@ -872,6 +873,7 @@ async def handle_proactive_chat(
         # and another active proactive turn (phase != IDLE) into an O(1) decision.
         # Retain mgr.is_active only to check session instantiation.
         probe_session = mgr.session if mgr.is_active else None
+        opening = Opportunity.capture(mgr)
 
         # ========== Voice mode fast path ==========
         # Voice mode bypasses Phase1/2 without claiming proactive phase; read-only
@@ -932,6 +934,8 @@ async def handle_proactive_chat(
                     body=entry_result.body,
                     status_code=entry_result.status_code,
                 )
+            if opening is not None and not opening.allowed():
+                return ProactiveChatResult(body=_proactive_pass_body(PROACTIVE_REASON_PASS_DISABLED))
             voice_language = _resolve_proactive_locale(command, mgr, fmt="full")
             delivered = await mgr.trigger_voice_proactive_nudge(
                 language=voice_language,
@@ -943,6 +947,7 @@ async def handle_proactive_chat(
                 # a revocation or switch-off during the awaits above (e.g.
                 # the mini-game invite push) must already end its vision.
                 vision_consent_epoch=vision_consent_epoch,
+                **({"still_allowed": opening.allowed} if opening is not None else {}),
             )
             if delivered:
                 # Chat counter for1h+10 chats cooldown: voice nudge counts as proactive delivery,
@@ -1012,7 +1017,10 @@ async def handle_proactive_chat(
             return await lifecycle.finalize(result)
 
         def _round_preempted() -> bool:
-            return not lifecycle.owns_round() or mgr.state.is_proactive_preempted()
+            return (
+                not lifecycle.owns_round() or mgr.state.is_proactive_preempted()
+                or (opening is not None and not opening.current())
+            )
 
         def _proactive_preempted_json(where: str) -> dict:
             # Fine-grained state snapshots stay DEBUG; unified _end_proactive emits troubleshooting
@@ -1550,6 +1558,16 @@ async def handle_proactive_chat(
                 )
             )
 
+        # Explicit break reminders above keep their existing scheduling rules.
+        # Only optional chatter competes for a background inference slot.
+        dispatch = None
+        if opening is not None:
+            if not opening.allowed():
+                return await _end_proactive(ProactiveChatResult(
+                    body=_proactive_pass_body(PROACTIVE_REASON_PASS_DISABLED),
+                ))
+            dispatch = ProactiveDispatch(opening.owner.kernel.role_id, lambda: not _round_preempted())
+
         # ========== Probabilistic skip (intensity-driven gate) ==========
         # ``skip_probability`` is rolled BEFORE we burn LLM cost.
         # Default 0 for non-gaming and varied gaming, so this only
@@ -1646,6 +1664,7 @@ async def handle_proactive_chat(
             master_name=master_name_current,
             user_toggle_enabled=_force_non_theater_debug,
             theater_toggle_enabled=_theater_invite_toggle,
+            **({"dispatch": dispatch} if dispatch is not None else {}),
             round_id=lifecycle.screenshot_request_id,
             # A theater invite is spoken in the character's own voice.
             character_prompt=lanlan_prompt_map.get(lanlan_name, "").replace(
@@ -2223,6 +2242,7 @@ async def handle_proactive_chat(
                     )
                 )
         unified_parsed = await _run_unified_phase1(
+            dispatch=dispatch,
             model_config=model_config,
             proactive_lang=proactive_lang,
             lanlan_name=lanlan_name,
@@ -2976,7 +2996,8 @@ async def handle_proactive_chat(
             on_model_reply=commitment_offer.mark_model_replied,
             mgr=mgr,
             vision_consent_epoch=vision_consent_epoch,
-            round_is_current=lifecycle.owns_round,
+            dispatch=dispatch,
+            round_is_current=dispatch.current if dispatch is not None else lifecycle.owns_round,
             vision_consent_required=round_uses_vision_material,
             proactive_sid=proactive_sid,
             model_config=model_config,
@@ -3042,7 +3063,12 @@ async def handle_proactive_chat(
             )
             and not await _privacy_mode_active_for_round()
         )
+        if opening is not None and not opening.current():
+            return await _end_proactive(ProactiveChatResult(
+                body=_proactive_preempted_json("phase2_before_delivery"),
+            ))
         delivery_commit = await _commit_proactive_delivery(
+            **({"dispatch": dispatch} if dispatch is not None else {}),
             mgr=mgr,
             proactive_sid=proactive_sid,
             lanlan_name=lanlan_name,
@@ -3119,6 +3145,12 @@ async def handle_proactive_chat(
             )
         )
 
+    except DispatchSkipped as skipped:
+        # Phase 1 has no speech claim. Leave DONE and ID ownership with
+        # the existing lifecycle even when this opening has been retired.
+        if lifecycle is None:
+            raise
+        return await lifecycle.finalize(ProactiveChatResult(body=_proactive_pass_body(skipped.reason)))
     except asyncio.CancelledError:
         if lifecycle is not None:
             await lifecycle.safe_done()
