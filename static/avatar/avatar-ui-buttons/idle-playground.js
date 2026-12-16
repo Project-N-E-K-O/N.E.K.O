@@ -2361,6 +2361,7 @@ function _stepNekoIdleCat1PlaygroundPhysics(button, now) {
     state.lastTickAt = now;
     let needsNextFrame = false;
     let allGrounded = true;
+    let slideExitHull = null;
 
     state.bodies.forEach((body) => {
         if (body && body.actionControl) return;
@@ -2377,14 +2378,19 @@ function _stepNekoIdleCat1PlaygroundPhysics(button, now) {
         const windowPhysics = body.id === 'cat' && window.NekoDesktopWindowGravity?.stepBody(button, body, now);
         if (linearActive && !windowPhysics) {
             const previous = { x: body.x, y: body.y };
+            // A desktop cat can be grounded above the floor on a window edge.
+            // Integrating gravity during a slide would turn resting contact into
+            // a bounce and switch to a taller airborne hull inside the window.
+            const slidingOnWindow = body.id === 'cat' && body.grounded && body.vy === 0 &&
+                body.y < body.floorY - 0.5 && window.NekoDesktopWindowGravity?.isDesktopSupported?.(body);
             if (body.grounded &&
                 Math.abs(body.vx) <= _NEKO_IDLE_CAT1_PLAYGROUND_GROUND_STOP_VELOCITY_PX_PER_SEC &&
-                body.y >= body.floorY - 0.5) {
+                (slidingOnWindow || body.y >= body.floorY - 0.5)) {
                 body.vx = 0;
                 body.vy = 0;
-                body.y = body.floorY;
+                if (!slidingOnWindow) body.y = body.floorY;
             } else {
-                body.vy += state.gravityPxPerSecond2 * dt;
+                if (!slidingOnWindow) body.vy += state.gravityPxPerSecond2 * dt;
                 body.x += body.vx * dt;
                 body.y += body.vy * dt;
                 const customGroundDamping = body.grounded &&
@@ -2465,6 +2471,10 @@ function _stepNekoIdleCat1PlaygroundPhysics(button, now) {
             }
             if (body.id === 'cat') {
                 window.NekoDesktopWindowGravity?.collideDesktopBody?.(button, body, dt, previous);
+                if (slidingOnWindow && body.vy === 0) {
+                    body.grounded = window.NekoDesktopWindowGravity.isDesktopSupported(body);
+                    if (!body.grounded) slideExitHull = body.visibleInsetRatios;
+                }
             }
             _setNekoIdleCat1PlaygroundBodyPosition(body, body.x, body.y, { force: body.grounded || body.desktop });
         }
@@ -2524,6 +2534,18 @@ function _stepNekoIdleCat1PlaygroundPhysics(button, now) {
     // Support can disappear between frames, before this integrator runs.
     if (catBody && !catBody.dragging && catBody.grounded !== catBody.presentationGrounded) {
         _syncNekoIdleReturnCurrentArt(button);
+        // A wider airborne pose must not reach back into a corner just cleared
+        // by the sliding cat. Keep the trailing edge clear without adding speed.
+        const hull = catBody.visibleInsetRatios;
+        if (slideExitHull && hull && hull !== slideExitHull && catBody.vx && !catBody.grounded) {
+            const trailing = catBody.vx > 0 ? 'left' : 'right';
+            const growth = (slideExitHull[trailing] - hull[trailing]) * catBody.width;
+            if (growth > 0) {
+                const x = catBody.x + Math.sign(catBody.vx) * growth;
+                _setNekoIdleCat1PlaygroundBodyPosition(catBody,
+                    Math.max(catBody.wallLeft, Math.min(catBody.wallRight, x)), catBody.y);
+            }
+        }
         // The new hull may lose support or gain motion during geometry sync.
         if (!catBody.grounded) allGrounded = false;
         if (!catBody.grounded || Math.abs(catBody.vx) > 0.5 || Math.abs(catBody.vy) > 0.5) {
