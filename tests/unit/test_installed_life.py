@@ -301,6 +301,47 @@ async def test_disabled_no_creation_and_late_timer_credits_focus_only(desk):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("mode", ["work", "focus", "paused", "rest", "leisure", "expired"])
+async def test_reopening_creation_counts_only_resumed_work(desk, mode):
+    open_role, settings, now, _ = desk
+    owner, life = open_role()
+    try:
+        timed = mode in ("focus", "paused", "expired")
+        _say(owner, "/neko focus" if timed else "/neko work")
+        if timed:
+            await life.desk._pending
+        await life.settle()
+        original = life.work
+        settings["companionHobbies"] = False
+        now[0] = 90
+        life._timer.cancel()
+        life._save()
+        await life.settle()
+        assert life.work is None and life._timer is None
+        if mode == "paused":
+            life.desk.control("pause")
+        elif mode in ("rest", "leisure"):
+            _say(owner, "/neko " + mode)
+            if mode == "rest":
+                await life.desk._pending
+        now[0] = 1600 if mode == "expired" else 300
+        settings["companionHobbies"] = True
+        _say(owner, "/neko desk")
+        await life.settle()
+        assert life.work.id == original.id and life.pending_seconds() == 0
+        now[0] += 5
+        _say(owner, "/neko book")
+        await life.settle()
+        now[0] += 5
+        _say(owner, "/neko leisure")
+        await life.settle()
+        saved = HobbyLedger(*life.identity, create=False).read(original.id)
+        assert saved.seconds == (10 if mode in ("work", "focus") else 0)
+    finally:
+        await owner.aclose()
+
+
+@pytest.mark.asyncio
 async def test_periodic_save_keeps_the_active_draft_across_a_temporary_reload(desk):
     open_role, _, now, _ = desk
     owner, life = open_role()

@@ -73,6 +73,7 @@ class Studio:
         self.today = today
         self._queue = deque()
         self._worker = self._timer = None
+        self._working = False
         self._since = self._deadline = None
         self._pending = 0.0
         self._ledger = None
@@ -126,6 +127,7 @@ class Studio:
             self._timer = None
         was_working = self._since is not None
         self._accrue(until)
+        self._working = working
         self._deadline = deadline
         if working:
             self._since = self.desk.clock()
@@ -310,6 +312,9 @@ class Studio:
 
     async def _perform(self, change):
         if not await install_work.selected("hobbies"):
+            # The desk can stay in work mode while its studio is switched off.
+            # Discard the open slice, never the progress already on disk.
+            self._since = None
             self._clear("off")
             return
         if change.recent:
@@ -386,6 +391,10 @@ class Studio:
         # A final credit and a new selection can be in the same queue. The
         # final draft alone determines whether this desk still needs a timer.
         if self.work and not self.work.complete:
+            if self._since is None and self._working and not self._closed and self.owner.current():
+                now = self.desk.clock()
+                if self._deadline is None or now < self._deadline:
+                    self._since = now
             self._arm()
         elif self._timer is not None:
             self._timer.cancel()
