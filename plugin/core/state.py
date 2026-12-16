@@ -336,19 +336,28 @@ class GlobalState:
     def acquire_plugins_write_lock(self, timeout: float = DEFAULT_LOCK_TIMEOUT):
         """Acquire plugins write lock for mutations."""
         with self._plugins_rwlock.write_lock(timeout, "plugins_write"):
-            yield
+            try:
+                yield
+            finally:
+                self._mark_snapshot_cache_invalidated("plugins")
     
     @contextmanager
     def acquire_plugin_hosts_write_lock(self, timeout: float = DEFAULT_LOCK_TIMEOUT):
         """Acquire plugin_hosts write lock for mutations."""
         with self._plugin_hosts_rwlock.write_lock(timeout, "plugin_hosts_write"):
-            yield
+            try:
+                yield
+            finally:
+                self._mark_snapshot_cache_invalidated("hosts")
     
     @contextmanager
     def acquire_event_handlers_write_lock(self, timeout: float = DEFAULT_LOCK_TIMEOUT):
         """Acquire event_handlers write lock for mutations."""
         with self._event_handlers_rwlock.write_lock(timeout, "event_handlers_write"):
-            yield
+            try:
+                yield
+            finally:
+                self._mark_snapshot_cache_invalidated("handlers")
     
     # RWLock read context for reads.
     @contextmanager
@@ -590,12 +599,8 @@ class GlobalState:
             label="event_handlers",
         )
     
-    def invalidate_snapshot_cache(self, cache_type: Optional[str] = None) -> None:
-        """Invalidate snapshot caches.
-        
-        Args:
-            cache_type: plugins/hosts/handlers, or None for all.
-        """
+    def _mark_snapshot_cache_invalidated(self, cache_type: Optional[str] = None) -> None:
+        """Mark snapshot cache entries invalidated and bump their generation counters."""
         with self._snapshot_cache_lock:
             if cache_type is None:
                 # Invalidate everything.
@@ -606,6 +611,14 @@ class GlobalState:
                 # Invalidate a specified type.
                 self._snapshot_cache[cache_type]["timestamp"] = 0.0
                 self._snapshot_cache_gen[cache_type] += 1
+
+    def invalidate_snapshot_cache(self, cache_type: Optional[str] = None) -> None:
+        """Invalidate snapshot caches.
+        
+        Args:
+            cache_type: plugins/hosts/handlers, or None for all.
+        """
+        self._mark_snapshot_cache_invalidated(cache_type)
 
     def register_event_handler(self, plugin_id: str, handler: EventHandler) -> None:
         meta = getattr(handler, "meta", None)
@@ -673,18 +686,25 @@ class GlobalState:
             raise RuntimeError(f"Lock order violation: {list(lock_names)} should be {sorted_names}")
         
         # Acquire locks in order.
-        acquired_locks = []
+        acquired_locks: List[tuple[str, "RWLock"]] = []
+        entered_body = False
         try:
             for name in lock_names:
                 rwlock = lock_map[name]
                 if not rwlock.acquire_write(timeout=timeout):
                     logger.error("Failed to acquire {} lock within {}s", name, timeout)
                     raise TimeoutError(f"Failed to acquire {name} lock within {timeout}s")
-                acquired_locks.append(rwlock)
+                acquired_locks.append((name, rwlock))
+            entered_body = True
             yield
         finally:
-            # Release acquired locks in reverse order.
-            for rwlock in reversed(acquired_locks):
+            # Invalidate caches before releasing write locks in reverse order.
+            for name, rwlock in reversed(acquired_locks):
+                if entered_body:
+                    try:
+                        self._mark_snapshot_cache_invalidated(name)
+                    except Exception:
+                        pass
                 try:
                     rwlock.release_write()
                 except Exception:

@@ -17,6 +17,12 @@ _CACHE_SPECS = [
     ("handlers", "event_handlers", "_event_handlers_rwlock", "get_event_handlers_snapshot_cached"),
 ]
 
+_WRITE_LOCK_METHODS = {
+    "plugins": "acquire_plugins_write_lock",
+    "hosts": "acquire_plugin_hosts_write_lock",
+    "handlers": "acquire_event_handlers_write_lock",
+}
+
 
 def _hold_write_lock(rwlock):
     acquired = threading.Event()
@@ -363,3 +369,105 @@ def test_snapshot_timestamp_captured_before_releasing_read_lock(
     stored_ts = state._snapshot_cache[cache_type]["timestamp"]
     assert stored_ts > 0.0
     assert stored_ts <= release_entered_at[0]
+
+
+@pytest.mark.parametrize("cache_type,source_attr,lock_attr,getter_name", _CACHE_SPECS)
+def test_write_lock_mutation_without_explicit_invalidate_prevents_stale_timeout_fallback(
+    cache_type, source_attr, lock_attr, getter_name
+):
+    state = GlobalState()
+    source = getattr(state, source_attr)
+    rwlock = getattr(state, lock_attr)
+    getter = getattr(state, getter_name)
+    write_lock_cm = getattr(state, _WRITE_LOCK_METHODS[cache_type])
+
+    entry = SimpleNamespace(name="removed_target")
+    source["p1"] = entry
+    assert getter(timeout=1.0) == {"p1": entry}
+    assert state._snapshot_cache[cache_type]["timestamp"] > 0.0
+
+    # Mutate under write lock WITHOUT calling invalidate_snapshot_cache explicitly.
+    with write_lock_cm():
+        source.pop("p1")
+
+    assert state._snapshot_cache[cache_type]["timestamp"] == 0.0
+
+    # Holding write lock on a subsequent call must NOT return the removed entry.
+    thread, release = _hold_write_lock(rwlock)
+    try:
+        assert getter(timeout=0.02, force=False) == {}
+        assert state._snapshot_cache[cache_type]["timestamp"] == 0.0
+    finally:
+        release.set()
+        thread.join(timeout=2.0)
+
+    assert getter(timeout=1.0) == {}
+
+
+@pytest.mark.parametrize("cache_type,source_attr,lock_attr,getter_name", _CACHE_SPECS)
+def test_failed_write_lock_acquisition_does_not_invalidate_warm_cache(
+    cache_type, source_attr, lock_attr, getter_name
+):
+    state = GlobalState()
+    source = getattr(state, source_attr)
+    rwlock = getattr(state, lock_attr)
+    getter = getattr(state, getter_name)
+    write_lock_cm = getattr(state, _WRITE_LOCK_METHODS[cache_type])
+
+    entry = SimpleNamespace(name="v1")
+    source["p1"] = entry
+    assert getter(timeout=1.0) == {"p1": entry}
+    warm_ts = state._snapshot_cache[cache_type]["timestamp"]
+    warm_gen = state._snapshot_cache_generation(cache_type)
+
+    thread, release = _hold_write_lock(rwlock)
+    try:
+        with pytest.raises(TimeoutError):
+            with write_lock_cm(timeout=0.01):
+                pass
+        assert state._snapshot_cache[cache_type]["timestamp"] == warm_ts
+        assert state._snapshot_cache_generation(cache_type) == warm_gen
+    finally:
+        release.set()
+        thread.join(timeout=2.0)
+
+
+def test_acquire_locks_in_order_invalidates_only_when_body_entered():
+    state = GlobalState()
+    state.plugins["p1"] = {"id": "p1"}
+    state.plugin_hosts["p1"] = SimpleNamespace(name="h1")
+    state.event_handlers["p1.e1"] = SimpleNamespace(name="e1")
+
+    assert state.get_plugins_snapshot_cached(timeout=1.0) == {"p1": {"id": "p1"}}
+    assert state.get_plugin_hosts_snapshot_cached(timeout=1.0) == {"p1": state.plugin_hosts["p1"]}
+    assert state.get_event_handlers_snapshot_cached(timeout=1.0) == {"p1.e1": state.event_handlers["p1.e1"]}
+
+    plugins_ts = state._snapshot_cache["plugins"]["timestamp"]
+    plugins_gen = state._snapshot_cache_generation("plugins")
+
+    # Failure acquiring the second lock must NOT invalidate the first lock's cache.
+    thread, release = _hold_write_lock(state._plugin_hosts_rwlock)
+    try:
+        with pytest.raises(TimeoutError):
+            with state.acquire_locks_in_order("plugins", "hosts", timeout=0.01):
+                pass
+        assert state._snapshot_cache["plugins"]["timestamp"] == plugins_ts
+        assert state._snapshot_cache_generation("plugins") == plugins_gen
+    finally:
+        release.set()
+        thread.join(timeout=2.0)
+
+    # Successful acquire_locks_in_order invalidates all acquired caches on exit without explicit invalidate.
+    with state.acquire_locks_in_order("plugins", "hosts", "handlers"):
+        state.plugin_hosts.clear()
+
+    assert state._snapshot_cache["plugins"]["timestamp"] == 0.0
+    assert state._snapshot_cache["hosts"]["timestamp"] == 0.0
+    assert state._snapshot_cache["handlers"]["timestamp"] == 0.0
+
+    thread2, release2 = _hold_write_lock(state._plugin_hosts_rwlock)
+    try:
+        assert state.get_plugin_hosts_snapshot_cached(timeout=0.02, force=False) == {}
+    finally:
+        release2.set()
+        thread2.join(timeout=2.0)
