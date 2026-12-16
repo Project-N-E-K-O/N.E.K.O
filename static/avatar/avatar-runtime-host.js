@@ -304,6 +304,23 @@
             const normalizedTarget = normalizeAvatarKind(targetKind);
             const forceAllOthers = unmountOptions.forceAllOthers !== false;
             const others = getOrderedAdapters().filter((adapter) => adapter.kind !== normalizedTarget);
+            let hasError = false;
+            let firstError = null;
+            const recordError = (err) => {
+                if (!hasError) {
+                    hasError = true;
+                    firstError = err;
+                }
+            };
+            const finishRun = () => {
+                if (checkStale(unmountOptions)) {
+                    return { stale: true };
+                }
+                if (hasError) {
+                    throw firstError;
+                }
+                return { stale: false };
+            };
 
             function runStep(index) {
                 for (let i = index; i < others.length; i += 1) {
@@ -343,7 +360,8 @@
                     } catch (err) {
                         console.warn(`[AvatarRuntimeHost] unmount("${adapter.kind}", "${reason}") failed:`, err);
                         invokeUnmountHook('onAfterAdapterUnmount');
-                        throw err;
+                        recordError(err);
+                        continue;
                     }
                     const finalizeItem = () => {
                         const staleNow = checkStale(unmountOptions);
@@ -377,14 +395,18 @@
                             (err) => {
                                 console.warn(`[AvatarRuntimeHost] async unmount("${adapter.kind}", "${reason}") failed:`, err);
                                 invokeUnmountHook('onAfterAdapterUnmount');
-                                throw err;
+                                recordError(err);
+                                if (checkStale(unmountOptions)) {
+                                    return { stale: true };
+                                }
+                                return runStep(i + 1);
                             }
                         );
                     }
                     invokeUnmountHook('onAfterAdapterUnmount');
                     finalizeItem();
                 }
-                return checkStale(unmountOptions) ? { stale: true } : { stale: false };
+                return finishRun();
             }
 
             return runStep(0);
@@ -439,6 +461,15 @@
                 }
             } catch (err) {
                 console.warn(`[AvatarRuntimeHost] stale cleanup("${targetKind}") failed:`, err);
+            }
+        }
+
+        function retirePendingOthers(exceptKind) {
+            for (const other of getOrderedAdapters()) {
+                if (!other || other.kind === exceptKind) continue;
+                if (typeof other.retirePendingCommit === 'function') {
+                    safeCall(() => other.retirePendingCommit(), `${other.kind}.retirePendingCommit`);
+                }
             }
         }
 
@@ -621,6 +652,9 @@
                     source: spec.source || 'activate',
                     prepareOnly: Boolean(spec.prepareOnly)
                 };
+                if (spec.prepareOnly !== true && spec.skipLoad !== true) {
+                    retirePendingOthers(targetKind);
+                }
                 const manager = safeCall(() => adapter.getManager(), `${targetKind}.getManager`) || null;
                 emit({
                     type: 'activated',
@@ -805,6 +839,9 @@
                 source: 'markActive'
             }, meta);
             latestRequestedKind = normalized;
+            if (!activeMeta.prepareOnly) {
+                retirePendingOthers(normalized);
+            }
             if (previousKind !== normalized) {
                 const adapter = adapters.get(normalized);
                 emit({

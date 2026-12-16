@@ -1152,7 +1152,15 @@ function createMMDAvatarAdapter() {
             return (async () => {
                 let mgr = getManager();
                 if (!mgr || mgr._isDisposed) {
-                    mgr = await initMMDModel();
+                    try {
+                        mgr = await initMMDModel();
+                    } catch (err) {
+                        if ((guard && typeof guard.isStale === 'function' && guard.isStale())
+                            || (window.mmdManager && !window.mmdManager._isDisposed)) {
+                            return { stale: true };
+                        }
+                        throw err;
+                    }
                 }
                 if (guard && typeof guard.isStale === 'function' && guard.isStale()) {
                     return { stale: true };
@@ -1164,15 +1172,26 @@ function createMMDAvatarAdapter() {
                 if (rawPath && typeof mgr.loadModel === 'function') {
                     const resolvedPath = window._mmdConvertPath ? window._mmdConvertPath(rawPath) : rawPath;
                     const loadOptions = spec.loadOptions || {};
-                    const loadPromise = mgr.loadModel(resolvedPath, loadOptions);
-                    const mountLoadToken = mgr._activeLoadToken;
-                    const loadedResult = await loadPromise;
-                    if (guard && typeof guard.isStale === 'function' && guard.isStale()) {
-                        return { stale: true };
-                    }
-                    if (window.mmdManager !== mgr || mgr._isDisposed
+                    let mountLoadToken = null;
+                    const isLoadSuperseded = () => Boolean(
+                        (guard && typeof guard.isStale === 'function' && guard.isStale())
+                        || window.mmdManager !== mgr
+                        || mgr._isDisposed
                         || (mountLoadToken !== undefined && mountLoadToken !== null && mgr._activeLoadToken !== mountLoadToken)
-                        || (typeof loadOptions.ownsLoad === 'function' && loadOptions.ownsLoad() === false)) {
+                        || (typeof loadOptions.ownsLoad === 'function' && loadOptions.ownsLoad() === false)
+                    );
+                    let loadedResult;
+                    try {
+                        const loadPromise = mgr.loadModel(resolvedPath, loadOptions);
+                        mountLoadToken = mgr._activeLoadToken;
+                        loadedResult = await loadPromise;
+                    } catch (err) {
+                        if (isLoadSuperseded()) {
+                            return { stale: true };
+                        }
+                        throw err;
+                    }
+                    if (isLoadSuperseded()) {
                         return { stale: true };
                     }
                     if (loadedResult === null) {

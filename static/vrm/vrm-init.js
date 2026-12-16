@@ -813,6 +813,11 @@ let _vrmIdleTimer = null;
 let _vrmIdleLastUrl = null;
 let _vrmIdleLoopCleanup = null;
 let _vrmIdleRotationGeneration = 0;
+let _vrmIdleActiveUrls = null;
+let _vrmIdleActiveManager = null;
+let _vrmIdleActiveModel = null;
+let _pausedVrmIdleRotation = null;
+let _pendingCommitVrmSnapshot = null;
 
 function _clearVrmIdleSchedule() {
     if (_vrmIdleTimer) {
@@ -837,6 +842,10 @@ function _startVrmIdleRotation(urls) {
         return;
     }
     if (!Array.isArray(urls) || urls.length < 2) return;
+    _pausedVrmIdleRotation = null;
+    _vrmIdleActiveUrls = urls.slice();
+    _vrmIdleActiveManager = window.vrmManager || null;
+    _vrmIdleActiveModel = window.vrmManager?.currentModel || null;
 
     function pickRandom() {
         const candidates = urls.filter(u => u !== _vrmIdleLastUrl);
@@ -920,11 +929,62 @@ function _stopVrmIdleRotation() {
     _vrmIdleRotationGeneration += 1;
     _clearVrmIdleSchedule();
     _vrmIdleLastUrl = null;
+    _vrmIdleActiveUrls = null;
+    _vrmIdleActiveManager = null;
+    _vrmIdleActiveModel = null;
+}
+
+function _snapshotVrmIdleRotationForPendingCommit(mgr) {
+    if (!mgr || mgr._isDisposed || !mgr.currentModel) {
+        _pausedVrmIdleRotation = null;
+        return;
+    }
+    if (Array.isArray(_vrmIdleActiveUrls)
+        && _vrmIdleActiveUrls.length >= 2
+        && _vrmIdleActiveManager === mgr
+        && _vrmIdleActiveModel === mgr.currentModel) {
+        _pausedVrmIdleRotation = {
+            manager: mgr,
+            model: mgr.currentModel,
+            urls: _vrmIdleActiveUrls.slice(),
+            lastUrl: _vrmIdleLastUrl
+        };
+    } else if (_pausedVrmIdleRotation
+        && (_pausedVrmIdleRotation.manager !== mgr || _pausedVrmIdleRotation.model !== mgr.currentModel)) {
+        _pausedVrmIdleRotation = null;
+    }
+}
+
+function _restorePausedVrmIdleRotation(targetMgr) {
+    const mgr = targetMgr || window.vrmManager;
+    if (_pendingCommitVrmSnapshot && (!mgr || _pendingCommitVrmSnapshot.manager === mgr)) {
+        _pendingCommitVrmSnapshot = null;
+    }
+    const saved = _pausedVrmIdleRotation;
+    if (!saved) return false;
+    if (!mgr || mgr._isDisposed || window.vrmManager !== mgr
+        || mgr !== saved.manager || !mgr.currentModel || mgr.currentModel !== saved.model) {
+        _pausedVrmIdleRotation = null;
+        return false;
+    }
+    _pausedVrmIdleRotation = null;
+    if (window.__nekoMotionOwnsVrmPlayback === true) {
+        return false;
+    }
+    if (!Array.isArray(saved.urls) || saved.urls.length < 2) {
+        return false;
+    }
+    _startVrmIdleRotation(saved.urls);
+    if (saved.lastUrl) {
+        _vrmIdleLastUrl = saved.lastUrl;
+    }
+    return true;
 }
 
 // 暴露给外部（如 app-interpage 切模型时停止旧轮换��
 window._stopVrmIdleRotation = _stopVrmIdleRotation;
 window._startVrmIdleRotation = _startVrmIdleRotation;
+window._restorePausedVrmIdleRotation = _restorePausedVrmIdleRotation;
 
 // 添加强制解锁函数
 window.forceUnlockVRM = function () {
@@ -1297,11 +1357,19 @@ function createVRMAvatarAdapter() {
                         if (typeof existingMgr.resumeRendering === 'function') {
                             existingMgr.resumeRendering();
                         }
+                        _restorePausedVrmIdleRotation(existingMgr);
                         restoreFloatingButtonsIfNeeded(existingMgr);
+                    } else {
+                        _pendingCommitVrmSnapshot = null;
+                        _pausedVrmIdleRotation = null;
                     }
+                } else {
+                    _pendingCommitVrmSnapshot = null;
                 }
                 return { prepared: true, manager: existingMgr };
             }
+            _pendingCommitVrmSnapshot = null;
+            _pausedVrmIdleRotation = null;
             showContainer();
             return (async () => {
                 const ready = await waitForVRMModules(spec.moduleTimeoutMs || 10000);
@@ -1315,26 +1383,44 @@ function createVRMAvatarAdapter() {
                     window.vrmManager = new window.VRMManager();
                 }
                 const mgr = window.vrmManager;
+                const isLoadSuperseded = (expectedToken = null) => Boolean(
+                    (guard && typeof guard.isStale === 'function' && guard.isStale())
+                    || window.vrmManager !== mgr
+                    || mgr._isDisposed
+                    || (expectedToken !== undefined && expectedToken !== null && mgr._activeLoadToken !== expectedToken)
+                );
                 if (!mgr._isInitialized || !mgr.scene || !mgr.camera || !mgr.renderer) {
                     if (typeof mgr.initThreeJS === 'function') {
-                        await mgr.initThreeJS('vrm-canvas', 'vrm-container', spec.lighting || window.lanlan_config?.lighting || null);
+                        try {
+                            await mgr.initThreeJS('vrm-canvas', 'vrm-container', spec.lighting || window.lanlan_config?.lighting || null);
+                        } catch (err) {
+                            if (isLoadSuperseded()) {
+                                return { stale: true };
+                            }
+                            throw err;
+                        }
                     }
                 }
-                if (guard && typeof guard.isStale === 'function' && guard.isStale()) {
+                if (isLoadSuperseded()) {
                     return { stale: true };
                 }
                 const rawPath = spec.modelPath || configuredVRMAssetPath();
                 if (rawPath && typeof mgr.loadModel === 'function') {
                     const converted = window.convertVRMModelPath ? window.convertVRMModelPath(rawPath) : rawPath;
                     const modelUrl = encodeLocalVRMAssetPath(converted);
-                    const loadPromise = mgr.loadModel(modelUrl, spec.loadOptions || {});
-                    const mountLoadToken = mgr._activeLoadToken;
-                    const loadedResult = await loadPromise;
-                    if (guard && typeof guard.isStale === 'function' && guard.isStale()) {
-                        return { stale: true };
+                    let mountLoadToken = null;
+                    let loadedResult;
+                    try {
+                        const loadPromise = mgr.loadModel(modelUrl, spec.loadOptions || {});
+                        mountLoadToken = mgr._activeLoadToken;
+                        loadedResult = await loadPromise;
+                    } catch (err) {
+                        if (isLoadSuperseded(mountLoadToken)) {
+                            return { stale: true };
+                        }
+                        throw err;
                     }
-                    if (window.vrmManager !== mgr || mgr._isDisposed
-                        || (mountLoadToken !== undefined && mountLoadToken !== null && mgr._activeLoadToken !== mountLoadToken)) {
+                    if (isLoadSuperseded(mountLoadToken)) {
                         return { stale: true };
                     }
                     if (loadedResult === null) {
@@ -1359,9 +1445,15 @@ function createVRMAvatarAdapter() {
             })();
         },
         unmount(reason = 'switch', ctx = null) {
+            const mgr = getManager();
+            if (reason === 'switch-pending-commit') {
+                _snapshotVrmIdleRotationForPendingCommit(mgr);
+            } else {
+                _pausedVrmIdleRotation = null;
+                _pendingCommitVrmSnapshot = null;
+            }
             _stopVrmIdleRotation();
             hideContainer();
-            const mgr = getManager();
             if (mgr) {
                 if (reason === 'dispose') {
                     const finalizeDispose = (fromAsync) => {
@@ -1402,9 +1494,12 @@ function createVRMAvatarAdapter() {
                     finalizeDispose(false);
                     return;
                 } else if (reason === 'switch-pending-commit') {
-                    // 角色切换尚未提交时保留当前 VRM 模型实例，确保目标形象加载失败后 app-character.js 可完整回滚；
-                    // 提交成功后再由 retireAfterNonVrmCommit() 销毁旧模型。
+                    // 切换尚未提交时保留当前 VRM 模型实例，确保目标形象加载失败后可完整回滚；
+                    // 目标提交成功后由 retirePendingCommit() 或 app-character.js 的 retireAfterNonVrmCommit() 销毁旧模型。
                     mgr._activeLoadToken = (mgr._activeLoadToken || 0) + 1;
+                    _pendingCommitVrmSnapshot = (!mgr._isDisposed && mgr.currentModel?.vrm)
+                        ? { manager: mgr, model: mgr.currentModel, token: mgr._activeLoadToken }
+                        : null;
                     if (typeof mgr.pauseRendering === 'function') {
                         mgr.pauseRendering();
                     }
@@ -1427,6 +1522,29 @@ function createVRMAvatarAdapter() {
             }
             removeResidualVrmUi();
         },
+        retirePendingCommit() {
+            const snap = _pendingCommitVrmSnapshot;
+            if (!snap) return false;
+            if (window.appState?.isSwitchingCatgirl) return false;
+            const mgr = getManager();
+            if (!mgr || mgr._isDisposed || mgr !== snap.manager
+                || !mgr.currentModel || mgr.currentModel !== snap.model
+                || mgr._activeLoadToken !== snap.token) {
+                _pendingCommitVrmSnapshot = null;
+                return false;
+            }
+            if (this.isMounted()) {
+                _pendingCommitVrmSnapshot = null;
+                return false;
+            }
+            _pendingCommitVrmSnapshot = null;
+            _pausedVrmIdleRotation = null;
+            if (typeof mgr.retireAfterNonVrmCommit === 'function') {
+                mgr.retireAfterNonVrmCommit();
+                return true;
+            }
+            return false;
+        },
         pauseRendering() {
             const mgr = getManager();
             if (mgr && typeof mgr.pauseRendering === 'function') {
@@ -1438,6 +1556,7 @@ function createVRMAvatarAdapter() {
             if (mgr && typeof mgr.resumeRendering === 'function') {
                 mgr.resumeRendering();
             }
+            _restorePausedVrmIdleRotation(mgr);
         },
         cleanupUI() {
             const mgr = getManager();

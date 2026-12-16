@@ -523,6 +523,9 @@ async function loadPageConfig({ bounded = false, modelBoot = null, coldStart = f
                 && data.lanlan_name === name && snapshotAsset && !['undefined', 'null'].includes(snapshotAsset)
                 && (snapshotType === 'vrm' || (snapshotType === 'live3d' && snapshotSubType === 'vrm'))
                 ? {name, revision: switchRevision, path: modelPath} : null;
+            const prevModelType = lanlan_config.model_type;
+            const prevLive3dSubType = lanlan_config.live3d_sub_type;
+            const prevVrmModel = vrmModel || window.vrmModel || '';
             // 使用API返回的model_type，并转换为小写以防后端/旧数据大小写不一致
             const modelType = (data.model_type || 'live2d').toLowerCase();
             // 将 model_type 写回 lanlan_config，减少各处"猜模式"的分支
@@ -571,14 +574,22 @@ async function loadPageConfig({ bounded = false, modelBoot = null, coldStart = f
                     if (shouldSkipPngtuberBoot) {
                         console.log('[主页] 新手教程启动预测命中，跳过用户 PNGTuber 模型加载');
                         if (typeof avatarHost.unmountOthers === 'function') {
-                            Promise.resolve(avatarHost.unmountOthers('pngtuber', 'tutorial-skip')).catch((err) => {
+                            try {
+                                Promise.resolve(avatarHost.unmountOthers('pngtuber', 'tutorial-skip')).catch((err) => {
+                                    console.warn('[主页] AvatarRuntimeHost 教程跳过清理失败:', err);
+                                });
+                            } catch (err) {
                                 console.warn('[主页] AvatarRuntimeHost 教程跳过清理失败:', err);
-                            });
+                            }
                         }
                         if (typeof avatarHost.deactivate === 'function' && avatarHost.getActiveKind?.() === 'pngtuber') {
-                            Promise.resolve(avatarHost.deactivate('pngtuber', 'tutorial-skip')).catch((err) => {
+                            try {
+                                Promise.resolve(avatarHost.deactivate('pngtuber', 'tutorial-skip')).catch((err) => {
+                                    console.warn('[主页] AvatarRuntimeHost 教程跳过停用 PNGTuber 失败:', err);
+                                });
+                            } catch (err) {
                                 console.warn('[主页] AvatarRuntimeHost 教程跳过停用 PNGTuber 失败:', err);
-                            });
+                            }
                         }
                         const pngtuberC = document.getElementById('pngtuber-container');
                         if (pngtuberC) {
@@ -586,10 +597,26 @@ async function loadPageConfig({ bounded = false, modelBoot = null, coldStart = f
                             pngtuberC.classList.add('hidden');
                         }
                     } else {
+                        const hadMountedVrmForPngtuber = Boolean(
+                            !window.appState?.isSwitchingCatgirl
+                            && window.vrmManager
+                            && !window.vrmManager._isDisposed
+                            && window.vrmManager.currentModel?.vrm
+                            && avatarHost.getActiveKind?.() === 'vrm'
+                        );
                         Promise.resolve(avatarHost.activate({
                             kind: 'pngtuber',
                             modelPath,
                             config: lanlan_config.pngtuber || { idle_image: modelPath },
+                            unmountReason: hadMountedVrmForPngtuber ? 'switch-pending-commit' : 'switch',
+                            preserveVrmForHostSwitch: hadMountedVrmForPngtuber,
+                            prevVrmConfig: hadMountedVrmForPngtuber
+                                ? {
+                                    modelType: prevModelType || 'vrm',
+                                    live3dSubType: prevLive3dSubType || '',
+                                    vrmModel: prevVrmModel
+                                }
+                                : null,
                             source: 'page-config'
                         })).catch((err) => {
                             console.warn('[主页] AvatarRuntimeHost 激活 PNGTuber 失败:', err);

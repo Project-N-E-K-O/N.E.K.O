@@ -576,8 +576,19 @@ async function _initLive2DModelInner(replacement) {
         return;
     }
 
-    // 检查是否在 VRM/MMD 模式下，如果是则跳过 Live2D 初始化
-    const isVRMMode = window.vrmManager && window.vrmManager.currentModel;
+    // 检查是否在 VRM/MMD 模式下，如果是则跳过 Live2D 初始化；
+    // 若旧 VRM 已由 page-config 预切换（switch-pending-commit）隐藏且配置已切为 live2d，则视为延后退役实例，不阻断 Live2D 初始化。
+    const isDeferredHiddenVrmForLive2D = () => {
+        const vrmEl = document.getElementById('vrm-container');
+        return Boolean(
+            vrmEl
+            && (vrmEl.style?.display === 'none' || vrmEl.classList?.contains('hidden'))
+            && (window.lanlan_config?.model_type || '').toLowerCase() === 'live2d'
+            && !window.appState?.isSwitchingCatgirl
+        );
+    };
+    const deferredHiddenVrmAtEntry = isDeferredHiddenVrmForLive2D();
+    const isVRMMode = Boolean(window.vrmManager && window.vrmManager.currentModel && !deferredHiddenVrmAtEntry);
     const isMMDMode = window.mmdManager && window.mmdManager.currentModel;
     if (isVRMMode || isMMDMode) {
         console.log('[Live2D Init] 当前为 VRM/MMD 模式，跳过 Live2D 初始化');
@@ -621,7 +632,7 @@ async function _initLive2DModelInner(replacement) {
             if (!await window.appCharacter?.waitForSwitchSettlement?.()) return;
         } while (window.appState?.isSwitchingCatgirl);
         if (window.__nekoPageModelConfigPending || hasMountedLive2D()
-            || (window.vrmManager && window.vrmManager.currentModel)
+            || (window.vrmManager && window.vrmManager.currentModel && !isDeferredHiddenVrmForLive2D())
             || (window.mmdManager && window.mmdManager.currentModel)
             || window.appCharacter?.committedPageModelAttempt?.() !== entryOwner
             || (window.lanlan_config?.model_type || 'live2d').toLowerCase() !== 'live2d'
@@ -709,8 +720,11 @@ async function _initLive2DModelInner(replacement) {
             console.log('[Live2D Init] 已清理VRM回来按钮');
         }
 
-        // 清理VRM管理器和Three.js场景（使用抽取的清理函数）
-        await cleanupVRMResources();
+        // 清理VRM管理器和Three.js场景（使用抽取的清理函数）；
+        // 若旧 VRM 属于 page-config 预切换保留的延后退役实例，则在 Live2D 提交成功时由宿主 retirePendingCommit 统一退役，避免加载失败前提前销毁。
+        if (!isDeferredHiddenVrmForLive2D()) {
+            await cleanupVRMResources();
+        }
 
         if ((window.lanlan_config?.model_type || '').toLowerCase() === 'pngtuber') {
             console.log('[Live2D Init] 当前为 PNGTuber 模式，取消 Live2D 显示与初始化');
@@ -1203,10 +1217,22 @@ function createLive2DAvatarAdapter() {
                 if (!mgr) {
                     return { aborted: true, reason: 'missing-manager' };
                 }
+                const isLoadSuperseded = (expectedToken = null) => Boolean(
+                    (guard && typeof guard.isStale === 'function' && guard.isStale())
+                    || getManager() !== mgr
+                    || (expectedToken !== undefined && expectedToken !== null && mgr._activeLoadToken !== expectedToken)
+                );
                 if (typeof mgr.ensurePIXIReady === 'function') {
-                    await mgr.ensurePIXIReady('live2d-canvas', 'live2d-container');
+                    try {
+                        await mgr.ensurePIXIReady('live2d-canvas', 'live2d-container');
+                    } catch (err) {
+                        if (isLoadSuperseded()) {
+                            return { stale: true };
+                        }
+                        throw err;
+                    }
                 }
-                if (guard && typeof guard.isStale === 'function' && guard.isStale()) {
+                if (isLoadSuperseded()) {
                     return { stale: true };
                 }
                 if (mgr.pixi_app?.ticker && !mgr.pixi_app.ticker.started && typeof mgr.resumeRendering === 'function') {
@@ -1224,14 +1250,18 @@ function createLive2DAvatarAdapter() {
                         mgr._activeLoadToken = (mgr._activeLoadToken || 0) + 1;
                         mgr._isLoadingModel = false;
                     }
-                    const loadPromise = mgr.loadModel(targetPath, loadOptions);
-                    const mountLoadToken = mgr._activeLoadToken;
-                    await loadPromise;
-                    if (guard && typeof guard.isStale === 'function' && guard.isStale()) {
-                        return { stale: true };
+                    let mountLoadToken = null;
+                    try {
+                        const loadPromise = mgr.loadModel(targetPath, loadOptions);
+                        mountLoadToken = mgr._activeLoadToken;
+                        await loadPromise;
+                    } catch (err) {
+                        if (isLoadSuperseded(mountLoadToken) || err?.name === 'LoadSuperseded') {
+                            return { stale: true };
+                        }
+                        throw err;
                     }
-                    if (getManager() !== mgr
-                        || (mountLoadToken !== undefined && mountLoadToken !== null && mgr._activeLoadToken !== mountLoadToken)) {
+                    if (isLoadSuperseded(mountLoadToken)) {
                         return { stale: true };
                     }
                     if (window.LanLan1) {

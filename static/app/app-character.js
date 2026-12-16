@@ -656,6 +656,9 @@
                         mgr.startAnimation();
                     }
                 }
+                if (typeof window._restorePausedVrmIdleRotation === 'function') {
+                    window._restorePausedVrmIdleRotation(mgr);
+                }
                 if (typeof mgr.setupFloatingButtons === 'function'
                     && !document.getElementById('vrm-floating-buttons')
                     && !window.nekoYuiGuideSuppressFloatingToolbar) {
@@ -2628,6 +2631,10 @@
             // 还要看 attempt ownership——某些路径上 await 真实 reject（如 network error）发生
             // 在 watchdog 超时/新 attempt 接管之后，error 没 stale 标记但 attempt 已 stale，
             // 走 else 分支会弹"切换失败"toast 给已被取代的 attempt，干扰新 attempt 的 UI。
+            // 注意：刻意不把 live2dManager.loadModel() 抛出的 LoadSuperseded 当成 isStaleAttempt——
+            // 若是新角色切换接管，S._currentSwitchAttemptId !== myAttemptId 已自然命中 stale；
+            // 若是直接调用（非切换）抢占了加载令牌，当前切换仍是唯一活跃 attempt，必须进入 else 回滚
+            // lanlan_config / 延迟保留的旧 VRM / socket，绝不能静默跳过回滚留下半切换态。
             const isStaleAttempt = !!error?.isStaleSwitchAttempt
                 || S._currentSwitchAttemptId !== myAttemptId;
             if (isStaleAttempt) {

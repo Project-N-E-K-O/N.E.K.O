@@ -48,6 +48,13 @@ description: Live2D / VRM / MMD 形象渲染这一层的不变式和踩过的坑
 - ⚠️ 守卫放置规则：`vrm-core.js` 的 `loadModel` 里，每个 `await` 之后、每处写共享的 manager 状态（scene、currentModel、camera、interaction、animationMixer、controls）之前，都要比一次 token；守卫和共享写入之间不能再插 `await`。
 - `VRMManager.dispose()` 在 `await this.core.disposeVRM()` 之后的 `if (!this._isDisposed) return` 是和重新初始化的交接，不是漏清理。评审意见要求「补齐后面的清理」时应驳回。
 
+## AvatarRuntimeHost 与切换回滚不变式
+
+- 四端（Live2D / VRM / MMD / PNGTuber）均注册到 `window.AvatarRuntimeHost`（`static/avatar/avatar-runtime-host.js`），通过单调递增 `switchToken` 隔离并发切换，不排串行队列；`unmountOthers()` 任一 adapter 抛错时必须继续清理其余 adapter 后再在尾部统一重抛首错，避免单端损坏锁死后续所有切换。
+- VRM 切往非 VRM 时可经 `unmount('switch-pending-commit')` 暂存旧模型并快照待机轮换，目标提交成功时由宿主 `retirePendingOthers()` 调 `vrmAdapter.retirePendingCommit()`（角色切换期归属 `app-character.js` 的 `retireAfterNonVrmCommit()`）单次退役；目标失败回滚时，须先恢复 `lanlan_config.model_type` / `window.vrmModel` 再调 `setupFloatingButtons()`（否则被 `vrm-ui-buttons.js` 类型守卫静默拦截），并经 `window._restorePausedVrmIdleRotation()` 恢复待机轮换（`__nekoMotionOwnsVrmPlayback === true` 时禁止重启）。
+- 双向 `switch-wins`：非切换期的 `loadPNGTuberAvatar` 若中途发生角色切换、角色名变更或宿主 `switchToken` 推进，必须立即失权退出，绝不降级为破坏性 `'switch'` 卸载或重叠显示；连续两次未提交 PNGTuber 切换通过 `window._nekoPendingHotSwitchVrm` 按 `(manager, model, expectedVrmToken, expectedHostToken)` 校验接力旧 VRM 保护。
+- `app-character.js` 刻意不把 `live2dManager.loadModel()` 抛出的 `LoadSuperseded` 当作 `isStaleAttempt`：若是新角色切换接管，`S._currentSwitchAttemptId !== myAttemptId` 已命中 stale；若是外部直接加载抢占，当前切换仍是唯一活跃 attempt，必须走 `else` 分支回滚配置与旧形象。
+
 ## 形象周边的 UI
 
 细节见 `references/avatar-ui-contracts.md`。
