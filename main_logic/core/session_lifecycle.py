@@ -402,6 +402,12 @@ class SessionOwnershipMixin:
         begin_manager_session_start(self, input_mode, count=1)
         self._notify_lifecycle_changed()
         self._notify_connection_slot_changed()
+        notify_tts_cap = getattr(self, "_notify_tts_capacity_changed", None)
+        if callable(notify_tts_cap):
+            notify_tts_cap()
+        notify_tts_state = getattr(self, "_notify_tts_state_changed", None)
+        if callable(notify_tts_state):
+            notify_tts_state()
         return operation, _start_context.set(operation)
 
     async def _discard_start_reservation_inputs(self, operation):
@@ -427,6 +433,12 @@ class SessionOwnershipMixin:
             end_manager_session_start(self, reset_count=True)
         self._notify_lifecycle_changed()
         self._notify_connection_slot_changed()
+        notify_tts_cap = getattr(self, "_notify_tts_capacity_changed", None)
+        if callable(notify_tts_cap):
+            notify_tts_cap()
+        notify_tts_state = getattr(self, "_notify_tts_state_changed", None)
+        if callable(notify_tts_state):
+            notify_tts_state()
         _start_context.reset(token)
 
     def _own_cleanup_task(self, coro):
@@ -758,6 +770,12 @@ class SessionOwnershipMixin:
             operation.valid = False
             self._notify_lifecycle_changed()
             self._notify_connection_slot_changed()
+            notify_tts_cap = getattr(self, "_notify_tts_capacity_changed", None)
+            if callable(notify_tts_cap):
+                notify_tts_cap()
+            notify_tts_state = getattr(self, "_notify_tts_state_changed", None)
+            if callable(notify_tts_state):
+                notify_tts_state()
         retired_operation = (
             operation if reset_starting_count and operation is not None and not operation.valid else None
         )

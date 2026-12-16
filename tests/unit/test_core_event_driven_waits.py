@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import gc
+import threading
 from queue import Queue
 from threading import Event as ThreadEvent, Thread
 from types import SimpleNamespace
@@ -18,6 +19,8 @@ from main_logic.core.tts_lifecycle import MAX_LIVE_TTS_RUNTIMES, TtsLifecycleMix
 from main_logic.core.tts_records import (
     TTS_INTERRUPT_ACK_TIMEOUT_SECONDS,
     TtsRuntimeRecord,
+    notify_generation_signal_threadsafe,
+    register_signal_loop,
 )
 from main_logic.core.tts_runtime import TtsRuntimeMixin
 from main_logic.session_state import (
@@ -863,3 +866,246 @@ async def test_preload_game_speech_audio_wakes_immediately_on_worker_exit_and_ca
         assert mgr._game_speech_preload_active_workers == {}
     finally:
         GAME_SPEECH_AUDIO_CACHE.clear()
+
+
+# ── 7. Adversarial review regression guards (#542 & #544) ───────────────────
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+async def test_threadsafe_signal_and_retire_never_call_event_set_off_loop(monkeypatch):
+    """Worker-thread notifications must never invoke asyncio.Event.set() off-loop.
+
+    Verified with ``loop.set_debug(True)`` (matching ``NEKO_DEBUG_ASYNC=1``) and
+    by recording the thread ID of every ``asyncio.Event.set`` invocation across:
+    1) ``notify_generation_signal_threadsafe`` when ``_waiters`` is empty vs live;
+    2) ``_retire_tts_runtime`` racing with ``register_interrupt_ack_waiter``.
+    """
+    loop = asyncio.get_running_loop()
+    prev_debug = loop.get_debug()
+    loop.set_debug(True)
+    main_tid = threading.get_ident()
+    off_loop_set_tids: list[int] = []
+    real_event_set = asyncio.Event.set
+
+    def tracked_event_set(ev_self):
+        tid = threading.get_ident()
+        if tid != main_tid:
+            off_loop_set_tids.append(tid)
+        return real_event_set(ev_self)
+
+    monkeypatch.setattr(asyncio.Event, "set", tracked_event_set)
+    try:
+        # Case A: signal notified from worker thread with empty _waiters, then with live waiter.
+        sig = _GenerationSignal()
+        register_signal_loop(sig, loop)
+        gen0 = sig.generation
+        await asyncio.to_thread(notify_generation_signal_threadsafe, sig)
+        assert sig.generation == gen0 + 1
+        assert await asyncio.wait_for(sig.wait_change(gen0), timeout=0.1) == gen0 + 1
+
+        gen1 = sig.generation
+        wait_task = asyncio.create_task(sig.wait_change(gen1))
+        await asyncio.sleep(0)
+        assert not wait_task.done()
+        await asyncio.to_thread(notify_generation_signal_threadsafe, sig)
+        assert await asyncio.wait_for(wait_task, timeout=0.2) == gen1 + 1
+
+        # Case B: _retire_tts_runtime from worker thread wakes live interrupt waiter
+        # on the main loop and closes the retire-vs-register TOCTOU window.
+        mgr = _FullCoreHarness()
+        mgr.tts_thread = _AliveThread()
+        runtime = mgr._snapshot_tts_runtime()
+        assert runtime is not None
+
+        interrupt = mgr._interrupt_tts_now()
+        land_task = asyncio.create_task(mgr._let_tts_interrupt_land(interrupt))
+        await asyncio.sleep(0)
+        assert not land_task.done()
+
+        await asyncio.to_thread(mgr._retire_tts_runtime, runtime)
+        await asyncio.wait_for(land_task, timeout=0.2)
+        assert runtime.acked_interrupt_generation == 0
+
+        # A registration arriving after retirement must immediately receive a set latch.
+        post_retire_waiter = runtime.register_interrupt_ack_waiter(99)
+        assert post_retire_waiter.is_set() is True
+        await asyncio.wait_for(post_retire_waiter.wait(), timeout=0.05)
+
+        assert off_loop_set_tids == []
+    finally:
+        loop.set_debug(prev_debug)
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+async def test_tts_ready_wait_wakes_immediately_on_mgr_signal_and_operation_invalidation():
+    """Owned fallback waiting on an old runtime must still wake on manager-level signals."""
+    mgr = _FullCoreHarness()
+    mgr.use_tts = True
+    mgr.tts_thread = _AliveThread()
+    mgr._tts_runtime_key = ("provider", "voice")
+    mgr._build_tts_runtime_key = lambda: ("provider", "voice")
+    mgr.ensure_tts_pipeline_alive = AsyncMock()
+
+    runtime1 = mgr._snapshot_tts_runtime()
+    assert runtime1 is not None
+    fallback_gate = asyncio.Event()
+    fallback_task = asyncio.create_task(fallback_gate.wait())
+    runtime1.retired = True
+    runtime1.fallback_task = fallback_task
+    mgr.tts_handler_task = fallback_task
+
+    try:
+        # Install a different _tts_runtime reference so _notify_tts_state_changed()
+        # notifies mgr_signal and runtime2, NOT runtime1.state_signal.
+        runtime2 = TtsRuntimeRecord(_AliveThread(), Queue(), Queue())
+        mgr._tts_runtime = runtime2
+        mgr._snapshot_tts_runtime = lambda: runtime1
+
+        wait_task = asyncio.create_task(mgr._start_session_start_tts_if_needed())
+        await asyncio.sleep(0)
+        assert not wait_task.done()
+
+        started = asyncio.get_running_loop().time()
+        mgr._tts_capacity_exhausted = True
+        mgr._notify_tts_state_changed()
+        with pytest.raises(RuntimeError, match="capacity exhausted"):
+            await asyncio.wait_for(wait_task, timeout=0.2)
+        assert asyncio.get_running_loop().time() - started < 0.1
+    finally:
+        fallback_gate.set()
+        await asyncio.gather(fallback_task, return_exceptions=True)
+
+    # Also verify operation.valid = False wakes _start_session_start_tts_if_needed immediately.
+    mgr2 = _FullCoreHarness()
+    mgr2.use_tts = True
+    mgr2.tts_thread = _AliveThread()
+    mgr2._tts_runtime_key = ("provider", "voice")
+    mgr2._build_tts_runtime_key = lambda: ("provider", "voice")
+    mgr2.ensure_tts_pipeline_alive = AsyncMock()
+    deadline = asyncio.get_running_loop().time() + 10.0
+    operation, token = mgr2._claim_start_operation(
+        mgr2.websocket, "tts-start", "audio", deadline
+    )
+    try:
+        wait_task2 = asyncio.create_task(mgr2._start_session_start_tts_if_needed())
+        await asyncio.sleep(0)
+        assert not wait_task2.done()
+
+        started2 = asyncio.get_running_loop().time()
+        end_task = mgr2.request_end_session(by_server=False)
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(wait_task2, timeout=0.2)
+        assert asyncio.get_running_loop().time() - started2 < 0.1
+        await asyncio.wait_for(end_task, timeout=1.0)
+    finally:
+        mgr2._finish_start_operation(operation, token)
+        for rt in list(mgr2._tts_runtimes):
+            if rt.cleanup_task is not None and not rt.cleanup_task.done():
+                rt.cleanup_task.cancel()
+                await asyncio.gather(rt.cleanup_task, return_exceptions=True)
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+async def test_wait_tts_capacity_wakes_immediately_on_operation_invalidation():
+    """Revoking operation.valid = False must immediately wake _wait_tts_capacity."""
+    mgr = _FullCoreHarness()
+    releases = [ThreadEvent() for _ in range(MAX_LIVE_TTS_RUNTIMES)]
+    runtimes = []
+    for release in releases:
+        thread = Thread(target=release.wait, daemon=True)
+        thread.start()
+        mgr.tts_thread = thread
+        mgr.tts_request_queue = Queue()
+        mgr.tts_response_queue = Queue()
+        mgr._tts_runtime = None
+        runtimes.append(mgr._snapshot_tts_runtime())
+
+    # All live runtimes are retired (has_unretired_live == False -> pure event wait).
+    for rt in runtimes:
+        mgr._retire_tts_runtime(rt)
+
+    deadline = asyncio.get_running_loop().time() + 15.0
+    operation, token = mgr._claim_start_operation(
+        mgr.websocket, "cap-start", "audio", deadline
+    )
+    try:
+        cap_task = asyncio.create_task(mgr._wait_tts_capacity(deadline=deadline))
+        await asyncio.sleep(0)
+        assert not cap_task.done()
+
+        # Hold self.lock so background retirement cannot finish; revocation must
+        # wake _wait_tts_capacity immediately via request_end_session's signals.
+        await mgr.lock.acquire()
+        try:
+            started = asyncio.get_running_loop().time()
+            end_task = mgr.request_end_session(by_server=False)
+            with pytest.raises(asyncio.CancelledError):
+                await asyncio.wait_for(cap_task, timeout=0.2)
+            assert asyncio.get_running_loop().time() - started < 0.1
+            assert operation.valid is False
+        finally:
+            mgr.lock.release()
+        for release in releases:
+            release.set()
+        mgr._finish_start_operation(operation, token)
+        await asyncio.wait_for(end_task, timeout=2.0)
+    finally:
+        if not operation.finished.is_set():
+            mgr._finish_start_operation(operation, token)
+        for release in releases:
+            release.set()
+        await asyncio.gather(
+            *(rt.cleanup_task for rt in runtimes if rt.cleanup_task is not None),
+            return_exceptions=True,
+        )
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+async def test_cross_mode_desynced_stub_and_non_future_extra_tasks_are_safe():
+    """Verify P2 defensive guards: desynced start_settled_event and non-Future stubs."""
+    # P2-1: A test stub whose _starting_session_count > 0 while start_settled_event
+    # is still set must yield via bounded sleep and exit at deadline, never 0-yield spin.
+    mgr = _FullCoreHarness()
+    mgr.session = object()
+    mgr.is_active = True
+    mgr.state.lifecycle.starting_session_count = 1  # bypasses setter; latch remains set
+    assert mgr.state.lifecycle.start_settled_event.is_set() is True
+
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + 0.08
+    handled = await asyncio.wait_for(
+        LifecycleMixin._start_session_handle_inflight(
+            mgr,
+            mgr.websocket,
+            False,
+            "audio",
+            user_initiated=True,
+            _allow_cross_mode_restart=True,
+            request_id="desync-req",
+            handshake_override=None,
+            resource_optimization_override=None,
+            provider_preference_override=None,
+            deadline=deadline,
+        ),
+        timeout=0.5,
+    )
+    assert handled is True
+
+    # P2-2: Non-Future duck-typed task placeholders must not raise TypeError in asyncio.wait.
+    duck_task = SimpleNamespace(done=lambda: False)
+    await asyncio.wait_for(
+        LifecycleMixin._wait_renewal_signals(
+            loop.time() + 0.03,
+            lifecycle=None,
+            turn_gen=None,
+            life_gen=None,
+            fallback_seconds=0.03,
+            extra_tasks=(duck_task,),
+        ),
+        timeout=0.3,
+    )
+

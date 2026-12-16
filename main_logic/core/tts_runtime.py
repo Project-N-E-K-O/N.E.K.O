@@ -1398,15 +1398,13 @@ class TtsRuntimeMixin:
             and not isinstance(interrupt_gen, bool)
             and interrupt_gen > 0
         ):
-            if (
-                getattr(runtime, "retired", False)
-                or getattr(runtime, "acked_interrupt_generation", 0) >= interrupt_gen
-            ):
-                # Yield once so a response handler that already dequeued an audio
-                # item flushes it ahead of any discard notice sent by the caller.
+            waiter = register_waiter(interrupt_gen)
+            if waiter.is_set():
+                # Already acknowledged or retired: yield once so a response
+                # handler that already dequeued an audio item flushes it ahead
+                # of any discard notice sent by the caller.
                 await asyncio.sleep(0)
             else:
-                waiter = register_waiter(interrupt_gen)
                 try:
                     async with asyncio.timeout(TTS_INTERRUPT_ACK_TIMEOUT_SECONDS):
                         await waiter.wait()

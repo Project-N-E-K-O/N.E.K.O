@@ -84,6 +84,7 @@ from .callback_render import (
 # facade patch would no longer reach this module's methods.
 from main_logic import core as _core_facade
 from .session_records import start_phase
+from .tts_records import register_signal_loop
 from .multimodal_turn import (
     multimodal_turn_after_revocation,
     multimodal_turn_attachment_kwargs,
@@ -1393,7 +1394,10 @@ class LifecycleMixin:
                     async with asyncio.timeout_at(effective_deadline):
                         while self._starting_session_count > 0:
                             lifecycle = LifecycleMixin._get_stage2_lifecycle(self)
-                            if lifecycle is not None:
+                            if (
+                                lifecycle is not None
+                                and not lifecycle.start_settled_event.is_set()
+                            ):
                                 settled_event = lifecycle.start_settled_event
                                 if self._starting_session_count <= 0:
                                     break
@@ -1724,54 +1728,80 @@ class LifecycleMixin:
         # The handler is the sole response queue consumer, including during
         # initialization. Fallback transfers that handler to its fresh runtime.
         get_mgr_signal = getattr(self, "_get_tts_state_signal", None)
-        try:
-            async with asyncio.timeout_at(deadline):
-                while True:
+        while True:
+            self._check_start_operation()
+            runtime = self._snapshot_tts_runtime()
+            state_signal = getattr(runtime, "state_signal", None) if runtime is not None else None
+            mgr_signal = get_mgr_signal() if callable(get_mgr_signal) else None
+            lifecycle = LifecycleMixin._get_stage2_lifecycle(self)
+            life_signal = lifecycle.lifecycle_changed if lifecycle is not None else None
+            if mgr_signal is not None:
+                register_signal_loop(mgr_signal, loop)
+            if state_signal is not None:
+                register_signal_loop(state_signal, loop)
+            if life_signal is not None:
+                register_signal_loop(life_signal, loop)
+            runtime_gen = state_signal.generation if state_signal is not None else None
+            mgr_gen = mgr_signal.generation if mgr_signal is not None else None
+            life_gen = life_signal.generation if life_signal is not None else None
+            ready = False
+            if runtime is not None and not self._tts_runtime_is_current(runtime):
+                self._check_start_operation()
+                fallback_task = runtime.fallback_task
+                if not (
+                    fallback_task is not None
+                    and fallback_task is self.tts_handler_task
+                    and not fallback_task.done()
+                    and not fallback_task.cancelling()
+                ):
+                    raise RuntimeError("TTS runtime retired during startup")
+                # An owned fallback may wait for this worker's physical exit.
+                # Wait on manager/runtime/lifecycle signals until its successor is ready.
+            else:
+                async with self.tts_cache_lock:
                     self._check_start_operation()
-                    runtime = self._snapshot_tts_runtime()
-                    state_signal = getattr(runtime, "state_signal", None) if runtime is not None else None
-                    mgr_signal = get_mgr_signal() if callable(get_mgr_signal) else None
-                    runtime_gen = state_signal.generation if state_signal is not None else None
-                    mgr_gen = mgr_signal.generation if mgr_signal is not None else None
-                    ready = False
-                    if runtime is not None and not self._tts_runtime_is_current(runtime):
-                        self._check_start_operation()
-                        fallback_task = runtime.fallback_task
-                        if not (
-                            fallback_task is not None
-                            and fallback_task is self.tts_handler_task
-                            and not fallback_task.done()
-                            and not fallback_task.cancelling()
-                        ):
-                            raise RuntimeError("TTS runtime retired during startup")
-                        # An owned fallback may wait for this worker's physical exit.
-                        # Wait on its state signal until its successor is ready.
-                    else:
-                        async with self.tts_cache_lock:
-                            self._check_start_operation()
-                            if not self._tts_runtime_is_current(runtime):
-                                continue
-                            ready = bool(self.tts_ready and self.tts_thread and self.tts_thread.is_alive())
-                    if ready:
-                        await self._flush_tts_pending_chunks()
-                        self._check_start_operation()
-                        if not self._tts_runtime_is_current(runtime):
-                            continue
-                        return True
-                    if getattr(self, "_tts_capacity_exhausted", False):
-                        raise RuntimeError("TTS runtime capacity exhausted")
-                    if loop.time() >= deadline:
-                        raise TimeoutError("TTS runtime was not ready before startup deadline")
-                    if mgr_signal is not None and mgr_signal.generation != mgr_gen:
+                    if not self._tts_runtime_is_current(runtime):
                         continue
-                    if state_signal is not None:
-                        await state_signal.wait_change(runtime_gen)
-                    elif mgr_signal is not None:
-                        await mgr_signal.wait_change(mgr_gen)
-                    else:
+                    ready = bool(self.tts_ready and self.tts_thread and self.tts_thread.is_alive())
+            if ready:
+                await self._flush_tts_pending_chunks()
+                self._check_start_operation()
+                if not self._tts_runtime_is_current(runtime):
+                    continue
+                return True
+            if getattr(self, "_tts_capacity_exhausted", False):
+                raise RuntimeError("TTS runtime capacity exhausted")
+            if loop.time() >= deadline:
+                raise TimeoutError("TTS runtime was not ready before startup deadline")
+            wait_tasks = []
+            if mgr_signal is not None:
+                wait_tasks.append(asyncio.create_task(mgr_signal.wait_change(mgr_gen)))
+            if state_signal is not None:
+                wait_tasks.append(asyncio.create_task(state_signal.wait_change(runtime_gen)))
+            if life_signal is not None:
+                wait_tasks.append(asyncio.create_task(life_signal.wait_change(life_gen)))
+            if wait_tasks:
+                try:
+                    try:
+                        async with asyncio.timeout_at(deadline):
+                            await asyncio.wait(wait_tasks, return_when=asyncio.FIRST_COMPLETED)
+                    except TimeoutError as exc:
+                        raise TimeoutError(
+                            "TTS runtime was not ready before startup deadline"
+                        ) from exc
+                finally:
+                    for task in wait_tasks:
+                        if not task.done():
+                            task.cancel()
+                    await asyncio.gather(*wait_tasks, return_exceptions=True)
+            else:
+                try:
+                    async with asyncio.timeout_at(deadline):
                         await asyncio.sleep(0.02)
-        except TimeoutError as exc:
-            raise TimeoutError("TTS runtime was not ready before startup deadline") from exc
+                except TimeoutError as exc:
+                    raise TimeoutError(
+                        "TTS runtime was not ready before startup deadline"
+                    ) from exc
 
     def _new_dialog_request_kwargs(self, *, foreground: bool = True) -> dict:
         """Share explicit-locale provenance across initial and hot-swap bootstrap.
@@ -3194,11 +3224,10 @@ class LifecycleMixin:
         extra_tasks: tuple[asyncio.Task, ...] = (),
     ) -> None:
         loop = asyncio.get_running_loop()
-        cap = 1.0 if lifecycle is not None else fallback_seconds
-        step_deadline = min(deadline, loop.time() + cap)
+        step_deadline = min(deadline, loop.time() + fallback_seconds)
         if step_deadline <= loop.time():
             return
-        watched = {task for task in extra_tasks if task is not None}
+        watched = {task for task in extra_tasks if isinstance(task, asyncio.Future)}
         helper_tasks = []
         if lifecycle is not None:
             if turn_gen is not None:
@@ -5291,6 +5320,12 @@ class LifecycleMixin:
             notify_slots = getattr(self, "_notify_connection_slot_changed", None)
             if callable(notify_slots):
                 notify_slots()
+            notify_tts_cap = getattr(self, "_notify_tts_capacity_changed", None)
+            if callable(notify_tts_cap):
+                notify_tts_cap()
+            notify_tts_state = getattr(self, "_notify_tts_state_changed", None)
+            if callable(notify_tts_state):
+                notify_tts_state()
         generation = self._session_generation
         try:
             await self.end_session(by_server=True, expected_session=expected_session,

@@ -16,6 +16,7 @@ from .tts_records import (
     TtsCapacityError,
     TtsRuntimeRecord,
     notify_generation_signal_threadsafe,
+    register_signal_loop,
     tts_output_runtime,
 )
 
@@ -218,42 +219,55 @@ class TtsLifecycleMixin:
         if deadline is None:
             deadline = loop.time() + 15.0
         capacity_signal = self._get_tts_capacity_signal()
-        try:
-            async with asyncio.timeout_at(deadline):
-                while True:
-                    cap_gen = capacity_signal.generation
-                    if self._live_tts_runtime_count() < self._tts_capacity_limit(worker):
-                        return
-                    for runtime in tuple(self._tts_runtimes):
-                        if runtime.retired:
-                            self._schedule_tts_cleanup(runtime)
-                    check = getattr(self, "_check_start_operation", None)
-                    if check:
-                        check()
-                    if self._live_tts_runtime_count() < self._tts_capacity_limit(worker):
-                        return
-                    has_unretired_live = any(
-                        not record.retired
-                        and record.thread is not None
-                        and record.thread.is_alive()
-                        for record in self._tts_runtimes
-                    )
-                    if has_unretired_live:
-                        step_deadline = min(deadline, loop.time() + 0.25)
-                        try:
-                            async with asyncio.timeout_at(step_deadline):
-                                await capacity_signal.wait_change(cap_gen)
-                        except TimeoutError:
-                            if loop.time() >= deadline:
-                                raise
-                    else:
-                        await capacity_signal.wait_change(cap_gen)
-                    if check:
-                        check()
-        except TimeoutError as exc:
-            raise TtsCapacityError(
-                "TTS runtime capacity exhausted before startup deadline"
-            ) from exc
+        register_signal_loop(capacity_signal, loop)
+        ensure_stage2 = getattr(self, "_ensure_stage2_state", None)
+        while True:
+            lifecycle = ensure_stage2().lifecycle if callable(ensure_stage2) else None
+            life_signal = lifecycle.lifecycle_changed if lifecycle is not None else None
+            if life_signal is not None:
+                register_signal_loop(life_signal, loop)
+            cap_gen = capacity_signal.generation
+            life_gen = life_signal.generation if life_signal is not None else None
+            if self._live_tts_runtime_count() < self._tts_capacity_limit(worker):
+                return
+            for runtime in tuple(self._tts_runtimes):
+                if runtime.retired:
+                    self._schedule_tts_cleanup(runtime)
+            check = getattr(self, "_check_start_operation", None)
+            if check:
+                check()
+            if self._live_tts_runtime_count() < self._tts_capacity_limit(worker):
+                return
+            if loop.time() >= deadline:
+                raise TtsCapacityError(
+                    "TTS runtime capacity exhausted before startup deadline"
+                )
+            has_unretired_live = any(
+                not record.retired
+                and record.thread is not None
+                and record.thread.is_alive()
+                for record in self._tts_runtimes
+            )
+            step_deadline = min(deadline, loop.time() + 0.25) if has_unretired_live else deadline
+            wait_tasks = [asyncio.create_task(capacity_signal.wait_change(cap_gen))]
+            if life_signal is not None:
+                wait_tasks.append(asyncio.create_task(life_signal.wait_change(life_gen)))
+            try:
+                try:
+                    async with asyncio.timeout_at(step_deadline):
+                        await asyncio.wait(wait_tasks, return_when=asyncio.FIRST_COMPLETED)
+                except TimeoutError as exc:
+                    if not has_unretired_live or loop.time() >= deadline:
+                        raise TtsCapacityError(
+                            "TTS runtime capacity exhausted before startup deadline"
+                        ) from exc
+            finally:
+                for task in wait_tasks:
+                    if not task.done():
+                        task.cancel()
+                await asyncio.gather(*wait_tasks, return_exceptions=True)
+            if check:
+                check()
 
     def schedule_tts_switch_follow(self, *, cooldown=None, settle=None, poll=None):
         """Have the live session follow the saved "disable TTS" switch, with no reset.
@@ -330,18 +344,14 @@ class TtsLifecycleMixin:
                     remaining_settle = max(0.0, settle - (loop.time() - idle_since))
                     wait_cap = min(poll, remaining_settle)
                 else:
-                    has_queued_tts = bool(getattr(self, "tts_pending_chunks", None))
-                    request_queue = getattr(self, "tts_request_queue", None)
-                    if not has_queued_tts and request_queue is not None:
-                        has_queued_tts = not request_queue.empty()
-                    wait_cap = poll if (lifecycle is None or has_queued_tts) else max(poll, 1.0)
+                    wait_cap = poll
                 watched = set()
                 helper_tasks = []
                 preparing = getattr(self, "background_preparation_task", None)
-                if preparing is not None and not preparing.done():
+                if isinstance(preparing, asyncio.Future) and not preparing.done():
                     watched.add(preparing)
                 swap = getattr(self, "final_swap_task", None)
-                if swap is not None and not swap.done():
+                if isinstance(swap, asyncio.Future) and not swap.done():
                     watched.add(swap)
                 if lifecycle is not None:
                     turn_wait = asyncio.create_task(lifecycle.turn_idle.wait_change(turn_gen))
