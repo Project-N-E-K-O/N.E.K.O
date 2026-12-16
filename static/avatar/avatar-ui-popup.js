@@ -117,6 +117,12 @@ function getScreenshotLocalSaveEntries() {
 
 function syncScreenshotLocalSaveEntry(entry) {
     if (!entry) return;
+    // 声明式控件（avatar-ui-menu.js 的 checkCell）由 NekoSettingsStore 与自身 _nkSync 管理显隐与禁用态，
+    // 绝不向其写入旧内联样式（opacity/cursor/tabIndex/display），避免双 Tab 停靠或旧状态闪隐。
+    if (typeof entry._nkSync === 'function') {
+        entry._nkSync();
+        return;
+    }
     const isVisible = screenshotLocalSaveState.available === true;
     const isChecked = isVisible && screenshotLocalSaveState.enabled === true;
     const isSaving = screenshotLocalSaveState.saving === true;
@@ -151,11 +157,28 @@ function syncScreenshotLocalSaveEntries() {
 }
 
 let emittingScreenshotLocalSaveEvent = false;
+let subscribedPopupScreenshotStore = null;
+let unsubscribePopupScreenshotStore = null;
 
 function getPageSettingsStoreForPopup() {
     const settingsStore = typeof window !== 'undefined' ? window.NekoSettingsStore : null;
     if (!settingsStore || settingsStore.provider !== 'page') return null;
     return settingsStore;
+}
+
+function ensurePopupScreenshotStoreSubscription(settingsStore) {
+    if (!settingsStore || typeof settingsStore.subscribe !== 'function') return;
+    if (subscribedPopupScreenshotStore === settingsStore) return;
+    if (typeof unsubscribePopupScreenshotStore === 'function') {
+        try { unsubscribePopupScreenshotStore(); } catch (_) {}
+    }
+    subscribedPopupScreenshotStore = settingsStore;
+    unsubscribePopupScreenshotStore = settingsStore.subscribe((detail) => {
+        if (detail && detail.key && detail.key !== 'screenshotLocalSave') return;
+        if (getPageSettingsStoreForPopup() !== settingsStore) return;
+        syncScreenshotLocalSaveStateFromStore(settingsStore);
+        syncScreenshotLocalSaveEntries();
+    });
 }
 
 function syncScreenshotLocalSaveStateFromStore(settingsStore) {
@@ -200,6 +223,7 @@ function notifyScreenshotLocalSaveChanged(enabled) {
 function refreshScreenshotLocalSaveToggles(options) {
     const settingsStore = getPageSettingsStoreForPopup();
     if (settingsStore && typeof settingsStore.refreshScreenshotLocalSave === 'function') {
+        ensurePopupScreenshotStoreSubscription(settingsStore);
         if (screenshotLocalSaveState.saving) {
             screenshotLocalSaveState.pendingRefreshAfterSave = true;
             return Promise.resolve(screenshotLocalSaveState);
@@ -279,6 +303,7 @@ function showScreenshotLocalSaveUpdateFailedToast() {
 function updateScreenshotLocalSaveSetting(nextEnabled) {
     const settingsStore = getPageSettingsStoreForPopup();
     if (settingsStore && typeof settingsStore.set === 'function') {
+        ensurePopupScreenshotStoreSubscription(settingsStore);
         syncScreenshotLocalSaveStateFromStore(settingsStore);
         if (screenshotLocalSaveState.saving || !screenshotLocalSaveState.available) {
             syncScreenshotLocalSaveEntries();
@@ -398,24 +423,45 @@ if (typeof window !== 'undefined') {
         window.addEventListener('neko-avatar-popup-opening', (event) => {
             const detail = event && event.detail;
             if (detail && detail.buttonId === 'settings' && getScreenshotLocalSaveEntries().length > 0) {
+                const settingsStore = getPageSettingsStoreForPopup();
+                if (settingsStore) {
+                    ensurePopupScreenshotStoreSubscription(settingsStore);
+                    syncScreenshotLocalSaveStateFromStore(settingsStore);
+                }
                 syncScreenshotLocalSaveEntries();
                 void refreshScreenshotLocalSaveToggles({ force: true });
             }
         });
         window.addEventListener('storage', (event) => {
-            if (event && event.key === SCREENSHOT_LOCAL_SAVE_STORAGE_SYNC_KEY && getScreenshotLocalSaveEntries().length > 0) {
-                void refreshScreenshotLocalSaveToggles({ force: true });
+            if (!event || event.key !== SCREENSHOT_LOCAL_SAVE_STORAGE_SYNC_KEY || getScreenshotLocalSaveEntries().length === 0) {
+                return;
             }
+            const settingsStore = getPageSettingsStoreForPopup();
+            if (settingsStore) {
+                // app-settings-store.js 已监听同名 storage 事件并负责发起唯一一次 /api/screenshot/available 探测；
+                // 此处只确保旧条目订阅 store 重画，不重复发起第二次 GET。
+                ensurePopupScreenshotStoreSubscription(settingsStore);
+                return;
+            }
+            void refreshScreenshotLocalSaveToggles({ force: true });
         });
         window.addEventListener('neko-screenshot-local-save-changed', (event) => {
             if (emittingScreenshotLocalSaveEvent) return;
             const detail = event && event.detail;
-            if (detail && typeof detail.enabled === 'boolean') {
-                screenshotLocalSaveState.available = true;
-                screenshotLocalSaveState.enabled = detail.enabled === true;
-                screenshotLocalSaveState.hydrated = true;
+            if (!detail || typeof detail.enabled !== 'boolean') return;
+            const anyStore = typeof window !== 'undefined' ? window.NekoSettingsStore : null;
+            if (anyStore) {
+                // 非 page provider（如独立设置窗 / desktop provider）严格 fail-closed，绝不凭跨源事件误标 available=true。
+                const pageStore = getPageSettingsStoreForPopup();
+                if (!pageStore) return;
+                syncScreenshotLocalSaveStateFromStore(pageStore);
                 syncScreenshotLocalSaveEntries();
+                return;
             }
+            screenshotLocalSaveState.available = true;
+            screenshotLocalSaveState.enabled = detail.enabled === true;
+            screenshotLocalSaveState.hydrated = true;
+            syncScreenshotLocalSaveEntries();
         });
     }
 }
@@ -3322,6 +3368,9 @@ function getLegacyToggleStoreBinding(toggle) {
     if (!spec) return null;
     const settingsStore = typeof window !== 'undefined' ? window.NekoSettingsStore : null;
     if (!settingsStore || typeof settingsStore.has !== 'function' || !settingsStore.has(spec.key)) {
+        return null;
+    }
+    if (typeof settingsStore.isAvailable === 'function' && !settingsStore.isAvailable(spec.key)) {
         return null;
     }
     return {

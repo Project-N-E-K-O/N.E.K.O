@@ -125,7 +125,7 @@
     // 统一为 pillRow / switchRow / checkCell 补齐外层容器 id="${prefix}-toggle-${legacyId}"
     // 与内层原生 <input type="checkbox" id="${prefix}-${legacyId}" data-neko-setting="${key}">。
     // 同一文档里已存在同名 id（如快捷面板与设置窗同屏呈现主动搭话/看屏幕）时不重复赋 id，避免非法重名。
-    function bindControlAnchors(outer, input, opts, sync) {
+    function bindControlAnchors(outer, input, opts, control) {
         if (!opts) return;
         if (input && opts.key) {
             input.dataset.nekoSetting = opts.key;
@@ -143,8 +143,17 @@
                 input.id = inputId;
             }
         }
-        if (input && typeof sync === 'function') {
-            input.updateStyle = sync;
+        // input.updateStyle 供 createSettingsPopupShowSync 等调用方在写入 input.checked 后刷新视觉/ARIA，
+        // 绝不反调 opts.get() 覆写刚写入的 input.checked（避免覆盖 MMD 鼠标跟踪或无 store 回退值）；
+        // 主动从 NekoSettingsStore 拉取刷新仍走 outer._nkSync。
+        if (input && outer) {
+            input.updateStyle = () => {
+                const checked = input.checked === true;
+                outer.setAttribute('aria-checked', checked ? 'true' : 'false');
+                if (control && typeof control.setChecked === 'function') {
+                    control.setChecked(checked);
+                }
+            };
         }
     }
 
@@ -172,17 +181,20 @@
         control.input.style.pointerEvents = 'none';
         row.appendChild(control.element);
 
-        const sync = () => {
-            const on = !!opts.get();
+        const syncDisabled = () => {
             const disabled = typeof opts.isDisabled === 'function' && opts.isDisabled();
-            row.setAttribute('aria-checked', on ? 'true' : 'false');
-            control.setChecked(on);
             control.setDisabled(disabled);
             row.setAttribute('aria-disabled', disabled ? 'true' : 'false');
             row.tabIndex = disabled ? -1 : 0;
+        };
+        const sync = () => {
+            const on = !!opts.get();
+            row.setAttribute('aria-checked', on ? 'true' : 'false');
+            control.setChecked(on);
+            syncDisabled();
             if (typeof opts.onSync === 'function') opts.onSync(row, control);
         };
-        bindControlAnchors(row, control.input, opts, sync);
+        bindControlAnchors(row, control.input, opts, control);
 
         onActivate(row, () => {
             if (row.getAttribute('aria-disabled') === 'true') return;
@@ -191,6 +203,7 @@
             if (opts.settlesLater) {
                 row.setAttribute('aria-checked', next ? 'true' : 'false');
                 control.setChecked(next);
+                syncDisabled();
             } else {
                 sync();
             }
@@ -281,8 +294,9 @@
             onChange: (checked) => {
                 const done = opts.set(checked);
                 if (cell) cell.setAttribute('aria-checked', checked ? 'true' : 'false');
-                // settlesLater：值要等答复才变，勾选框已经按新值画了，答复回来再对齐（没成就画回去）
+                // settlesLater：值要等答复才变，勾选框已经按新值画了，但禁用态（如在途防重入）需立即同步，答复回来再全量对齐
                 if (!opts.settlesLater) sync();
+                else syncDisabled();
                 if (done && typeof done.then === 'function') {
                     done.then((result) => {
                         sync();
@@ -298,15 +312,17 @@
         cell = control.element;
         cell.setAttribute('role', 'switch');
         applyTip(cell, opts);
+        const syncDisabled = () => {
+            control.setDisabled(typeof opts.isDisabled === 'function' && opts.isDisabled());
+        };
         const sync = () => {
             const checked = !!opts.get();
-            const disabled = typeof opts.isDisabled === 'function' && opts.isDisabled();
             control.setChecked(checked);
-            control.setDisabled(disabled);
+            syncDisabled();
             cell.setAttribute('aria-checked', checked ? 'true' : 'false');
             if (typeof opts.onSync === 'function') opts.onSync(cell, control);
         };
-        bindControlAnchors(cell, control.input, opts, sync);
+        bindControlAnchors(cell, control.input, opts, control);
         cell._nkSync = sync;
         sync();
         if (opts.key) follow(cell, [opts.key].concat(opts.watch || []));
@@ -350,26 +366,30 @@
         control.input.style.pointerEvents = 'none';
         row.appendChild(control.element);
 
-        const sync = () => {
-            const on = !!opts.get();
+        const syncDisabled = () => {
             const disabled = typeof opts.isDisabled === 'function' && opts.isDisabled();
-            row.setAttribute('aria-checked', on ? 'true' : 'false');
-            control.setChecked(on);
             control.setDisabled(disabled);
             row.setAttribute('aria-disabled', disabled ? 'true' : 'false');
             row.tabIndex = disabled ? -1 : 0;
+        };
+        const sync = () => {
+            const on = !!opts.get();
+            row.setAttribute('aria-checked', on ? 'true' : 'false');
+            control.setChecked(on);
+            syncDisabled();
             if (typeof opts.onSync === 'function') opts.onSync(row, control);
         };
-        bindControlAnchors(row, control.input, opts, sync);
+        bindControlAnchors(row, control.input, opts, control);
 
         onActivate(row, () => {
             if (row.getAttribute('aria-disabled') === 'true') return;
             const next = !opts.get();
             const done = opts.set(next);
             if (opts.settlesLater) {
-                // 这个值要等答复才变（贴边探身、通过壳读写的每一项）：先按新值画，答复回来再对齐（没成就画回去）
+                // 这个值要等答复才变（贴边探身、通过壳读写的每一项）：先按新值画，并立即同步禁用态，答复回来再对齐（没成就画回去）
                 row.setAttribute('aria-checked', next ? 'true' : 'false');
                 control.setChecked(next);
+                syncDisabled();
             } else {
                 sync();
             }

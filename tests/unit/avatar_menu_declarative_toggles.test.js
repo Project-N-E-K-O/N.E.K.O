@@ -830,3 +830,171 @@ test('runtime guard: createSettingsPopupShowSync lazily subscribes when app-sett
     await window.NekoSettingsStore.set('proactiveChatEnabled', true);
     assert.equal(chatCb.checked, true, 'deferred store subscription must sync visible popup on store updates');
 });
+
+test('regression probes 1A/1B: input.updateStyle preserves caller-written checked value without overwriting from store', () => {
+    // PROBE 1A: MMD cursorFollow diverges from NekoSettingsStore.mouseTrackingEnabled.
+    const mmdEnv = createHarness();
+    mmdEnv.window.mouseTrackingEnabled = true;
+    const settingsRoot = mmdEnv.window.NekoAvatarMenu.openSettings({}, 'mmd', 'avatar');
+    const trackingOuter = mmdEnv.document.getElementById('mmd-toggle-mouse-tracking-toggle');
+    const trackingInput = mmdEnv.document.getElementById('mmd-mouse-tracking-toggle');
+    assert.ok(trackingOuter && trackingInput);
+    assert.equal(trackingInput.checked, true);
+
+    const popup = mmdEnv.document.createElement('div');
+    popup.id = 'mmd-popup-settings';
+    popup.style.display = 'flex';
+    mmdEnv.body.appendChild(popup);
+    const onShowMmd = mmdEnv.sandbox.createSettingsPopupShowSync('mmd');
+    onShowMmd.call({ _getMouseTrackingState: () => false }, popup, 'settings');
+    assert.equal(trackingInput.checked, false, 'PROBE 1A: input.updateStyle must not overwrite MMD mouseTracking=false back to true');
+    assert.equal(trackingOuter.getAttribute('aria-checked'), 'false');
+    assert.ok(settingsRoot);
+
+    // PROBE 1B: NekoSettingsStore absent (pre-load fallback) while window.proactiveChatEnabled=true.
+    const noStoreEnv = createHarness({ loadStore: false });
+    noStoreEnv.window.proactiveChatEnabled = true;
+    const quickPopup = noStoreEnv.document.createElement('div');
+    quickPopup.id = 'live2d-popup-settings';
+    quickPopup.style.display = 'flex';
+    noStoreEnv.body.appendChild(quickPopup);
+    noStoreEnv.window.NekoAvatarMenu.buildQuickPanel({}, 'live2d', quickPopup);
+    const chatOuter = noStoreEnv.document.getElementById('live2d-toggle-proactive-chat');
+    const chatInput = noStoreEnv.document.getElementById('live2d-proactive-chat');
+    const onShowNoStore = noStoreEnv.sandbox.createSettingsPopupShowSync('live2d');
+    onShowNoStore.call({}, quickPopup, 'settings');
+    assert.equal(chatInput.checked, true, 'PROBE 1B: fallback sync must keep proactiveChatEnabled=true when NekoSettingsStore is absent');
+    assert.equal(chatOuter.getAttribute('aria-checked'), 'true');
+});
+
+test('regression probe 2: settlesLater screenshotLocalSave disables control immediately while POST is in flight', async () => {
+    let resolvePost = null;
+    const env = createHarness({
+        fetch: async (url, init = {}) => {
+            if (url === '/api/screenshot/available') {
+                return { ok: true, status: 200, json: async () => ({ available: true, enabled: false }) };
+            }
+            if (url === '/api/screenshot/settings' && init.method === 'POST') {
+                return new Promise((resolve) => {
+                    resolvePost = () => resolve({ ok: true, status: 200, json: async () => ({ success: true, enabled: true }) });
+                });
+            }
+            return { ok: false, status: 404, json: async () => ({}) };
+        },
+    });
+    env.window.NekoAvatarMenu.openSettings({}, 'live2d', 'privacy');
+    await new Promise((r) => setTimeout(r, 20));
+    const entry = env.document.getElementById('live2d-toggle-screenshot-local-save');
+    const input = env.document.getElementById('live2d-screenshot-local-save');
+    assert.equal(entry.style.display, '');
+    assert.equal(input.disabled, false);
+    assert.equal(entry.getAttribute('aria-disabled'), 'false');
+
+    // Click while POST is held: optimistic checked=true AND disabled immediately during in-flight request.
+    entry.click();
+    assert.equal(env.window.NekoSettingsStore.isPending('screenshotLocalSave'), true);
+    assert.equal(input.checked, true, 'optimistic checked state must show immediately');
+    assert.equal(entry.getAttribute('aria-checked'), 'true');
+    assert.equal(input.disabled, true, 'PROBE 2: input must be disabled while settlesLater POST is in flight');
+    assert.equal(entry.getAttribute('aria-disabled'), 'true', 'PROBE 2: outer aria-disabled must be true while in flight');
+
+    // Settle POST -> control re-enables cleanly.
+    await new Promise((r) => setTimeout(r, 10));
+    assert.equal(typeof resolvePost, 'function');
+    resolvePost();
+    await new Promise((r) => setTimeout(r, 20));
+    assert.equal(env.window.NekoSettingsStore.isPending('screenshotLocalSave'), false);
+    assert.equal(input.disabled, false);
+    assert.equal(entry.getAttribute('aria-disabled'), 'false');
+    assert.equal(input.checked, true);
+});
+
+test('regression probes 3A/3B: declarative screenshotLocalSave avoids inline style/tabIndex pollution and deduplicates storage GET', async () => {
+    let availableFetchCount = 0;
+    let serverEnabled = true;
+    const env = createHarness({
+        fetch: async (url) => {
+            if (url === '/api/screenshot/available') {
+                availableFetchCount += 1;
+                return { ok: true, status: 200, json: async () => ({ available: true, enabled: serverEnabled }) };
+            }
+            return { ok: false, status: 404, json: async () => ({}) };
+        },
+    });
+
+    env.window.NekoAvatarMenu.openSettings({}, 'live2d', 'privacy');
+    await new Promise((r) => setTimeout(r, 20));
+    const entry = env.document.getElementById('live2d-toggle-screenshot-local-save');
+    const input = env.document.getElementById('live2d-screenshot-local-save');
+    assert.equal(entry.style.display, '');
+    assert.equal(input.checked, true);
+    assert.equal(availableFetchCount, 1);
+
+    // PROBE 3A: neko-avatar-popup-opening must not pollute declarative <label class="nk-check"> with inline opacity/cursor/tabIndex or flicker display:none.
+    env.window.dispatchEvent(new env.sandbox.CustomEvent('neko-avatar-popup-opening', {
+        detail: { buttonId: 'settings', popupId: 'live2d-popup-settings' },
+    }));
+    assert.equal(entry.style.display, '', 'PROBE 3A: declarative entry must not flicker to display:none');
+    assert.equal(entry.style.opacity, undefined, 'PROBE 3A: declarative entry must not get inline style.opacity');
+    assert.equal(entry.style.cursor, undefined, 'PROBE 3A: declarative entry must not get inline style.cursor');
+    assert.equal(entry.hasAttribute('tabIndex'), false, 'PROBE 3A: declarative <label> must not get duplicate tabIndex attribute');
+    await new Promise((r) => setTimeout(r, 20));
+
+    // PROBE 3B: a single cross-window storage event must trigger exactly ONE GET /api/screenshot/available (not 2).
+    const countBeforeStorage = availableFetchCount;
+    serverEnabled = false;
+    const storageEvent = new env.sandbox.Event('storage');
+    storageEvent.key = 'nekoScreenshotLocalSaveSync';
+    env.window.dispatchEvent(storageEvent);
+    await new Promise((r) => setTimeout(r, 20));
+    assert.equal(availableFetchCount - countBeforeStorage, 1, 'PROBE 3B: single storage event must issue exactly 1 GET /api/screenshot/available');
+    assert.equal(input.checked, false, 'declarative entry must reflect refreshed server state after storage event');
+});
+
+test('regression verifier probes: non-page provider stays fail-closed on event and legacy unavailable key falls back cleanly', async () => {
+    // REPRO_NON_PAGE_AVAIL: under a non-page provider (e.g. desktop), neko-screenshot-local-save-changed must stay fail-closed.
+    const env = createHarness();
+    env.window.NekoSettingsStore.use({
+        name: 'desktop',
+        keys: () => [],
+        has: () => false,
+        isAvailable: () => false,
+        get: () => undefined,
+        set: () => Promise.resolve(false),
+        read: () => Promise.resolve({}),
+    });
+    assert.equal(env.window.nekoScreenshotLocalSaveSettings.getState().available, false);
+    env.window.dispatchEvent(new env.sandbox.CustomEvent('neko-screenshot-local-save-changed', {
+        detail: { enabled: true },
+    }));
+    assert.equal(
+        env.window.nekoScreenshotLocalSaveSettings.getState().available,
+        false,
+        'REPRO_NON_PAGE_AVAIL: non-page provider must not flip screenshotLocalSaveState.available to true'
+    );
+
+    // REPRO_LEGACY_VISIT_UNAVAIL: when NekoSettingsStore.has('visitEnabled') is true but isAvailable is false,
+    // backward-compatible _createSettingsToggleItem must fall back cleanly instead of bouncing back via !writable.
+    const legacyEnv = createHarness();
+    legacyEnv.window.nekoVisitSettings = undefined;
+    legacyEnv.window.visitEnabled = false;
+    assert.equal(legacyEnv.window.NekoSettingsStore.has('visitEnabled'), true);
+    assert.equal(legacyEnv.window.NekoSettingsStore.isAvailable('visitEnabled'), false);
+
+    class LegacyManager {}
+    legacyEnv.window.AvatarPopupMixin.apply(LegacyManager.prototype, 'live2d', {});
+    const manager = new LegacyManager();
+    const visitItem = manager._createSettingsToggleItem({
+        id: 'visit-enabled',
+        label: '串门',
+        controlStyle: 'slider',
+    });
+    legacyEnv.body.appendChild(visitItem);
+    const visitCb = visitItem.querySelector('#live2d-visit-enabled');
+    assert.equal(visitCb.checked, false);
+
+    visitItem.click();
+    await new Promise((r) => setTimeout(r, 10));
+    assert.equal(visitCb.checked, true, 'REPRO_LEGACY_VISIT_UNAVAIL: legacy toggle must stay checked on fallback');
+    assert.equal(legacyEnv.window.visitEnabled, true, 'REPRO_LEGACY_VISIT_UNAVAIL: legacy fallback must update window.visitEnabled');
+});
