@@ -3116,7 +3116,11 @@
                     skipShellExpandAnimation: true
                 });
             }
-            if (!wasOverlayHidden) {
+            var suppressions = change.state && Array.isArray(change.state.suppressions)
+                ? change.state.suppressions
+                : [];
+            var isTemporarySuppressionOnly = suppressions.length > 0 && suppressions.indexOf('user-closed') < 0;
+            if (!wasOverlayHidden && !isTemporarySuppressionOnly) {
                 performAuthoritativeHideTeardown(overlay);
             } else {
                 if (overlay) overlay.hidden = true;
@@ -3128,8 +3132,10 @@
             return;
         }
 
-        var justMounted = false;
         if (!I.mounted && typeof I.mountWindow === 'function') {
+            if (nextMode === 'compact' && typeof I.seedCompactSurfaceAnchorForRender === 'function') {
+                I.seedCompactSurfaceAnchorForRender();
+            }
             if (!I.mountWindow() && !I.mounted) {
                 if (!authoritativeMountPending && typeof I.ensureBundleLoaded === 'function') {
                     authoritativeMountPending = true;
@@ -3151,7 +3157,6 @@
                 }
                 return;
             }
-            justMounted = true;
         }
         if (overlay) overlay.hidden = false;
         if (document.body && document.body.classList) {
@@ -3171,7 +3176,7 @@
         } else if (nextMode === 'full') {
             if (typeof I.restoreFullPosition === 'function') I.restoreFullPosition();
         }
-        if (!justMounted && typeof I.renderWindow === 'function') I.renderWindow();
+        if (typeof I.renderWindow === 'function') I.renderWindow();
         if (typeof I.syncChatSurfaceModeUI === 'function') I.syncChatSurfaceModeUI();
         if (typeof I.scheduleMobileContentLayout === 'function') I.scheduleMobileContentLayout();
 

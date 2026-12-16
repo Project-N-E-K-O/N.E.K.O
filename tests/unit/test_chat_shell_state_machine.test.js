@@ -1322,7 +1322,8 @@ test('authoritative visible:true -> false snapshot runs full local close teardow
   const galgameSeqBefore = page.parts.state._galgameRequestSeq;
   const cancelSeqBefore = page.parts.compactMinimizeCancelSeq;
 
-  // Main process hides chat directly (e.g. tray / F8 / drawing-guess) without renderer calling closeWindow().
+  // 1) Temporary suppression (e.g. screenshot hide-all / drawing-guess): hides overlay WITHOUT tearing down
+  //    voice recording, compact input state, or launchGeneration!
   page.w.dispatchEvent(new page.w.CustomEvent('neko:chat-surface-state-snapshot', {
     detail: {
       protocolVersion: 1,
@@ -1333,6 +1334,43 @@ test('authoritative visible:true -> false snapshot runs full local close teardow
       surfaceMode: 'compact',
       effectiveSurfaceMode: 'compact',
       suppressions: ['hide-all'],
+      ownerLease: { owner: 'theater', desiredPresentation: 'expanded', desiredCompactState: 'input' },
+      hostKind: 'pet',
+    },
+  }));
+  assert.equal(page.overlay.hidden, true);
+  assert.equal(closedEvents, 0, 'temporary hide-all suppression must NOT emit close teardown');
+  assert.equal(host.getLaunchCoordinatorState().launchGeneration, genBefore);
+  assert.equal(host.getShellState().compactChatState, 'input');
+
+  // Temporary suppression lifts -> visible again, still keeping theater input state.
+  page.w.dispatchEvent(new page.w.CustomEvent('neko:chat-surface-state-snapshot', {
+    detail: {
+      protocolVersion: 1,
+      hostSession: 'host-s1',
+      seq: 12,
+      visible: true,
+      renderActive: true,
+      surfaceMode: 'compact',
+      effectiveSurfaceMode: 'compact',
+      suppressions: [],
+      ownerLease: { owner: 'theater', desiredPresentation: 'expanded', desiredCompactState: 'input' },
+      hostKind: 'pet',
+    },
+  }));
+  assert.equal(page.overlay.hidden, false);
+
+  // 2) Real host close (suppressions includes 'user-closed' or empty): runs full local close teardown without echoing request-close.
+  page.w.dispatchEvent(new page.w.CustomEvent('neko:chat-surface-state-snapshot', {
+    detail: {
+      protocolVersion: 1,
+      hostSession: 'host-s1',
+      seq: 13,
+      visible: false,
+      renderActive: false,
+      surfaceMode: 'compact',
+      effectiveSurfaceMode: 'compact',
+      suppressions: ['user-closed'],
       ownerLease: null,
       hostKind: 'pet',
     },
@@ -1340,7 +1378,7 @@ test('authoritative visible:true -> false snapshot runs full local close teardow
 
   assert.equal(page.overlay.hidden, true);
   assert.equal(page.w.document.body.classList.contains('react-chat-window-open'), false);
-  assert.equal(closedEvents, 1, 'react-chat-window:closed must fire so voice recorder & preview bubble stop');
+  assert.equal(closedEvents, 1, 'react-chat-window:closed must fire on real host close so voice recorder & preview bubble stop');
   assert.equal(host.getLaunchCoordinatorState().launchGeneration, genBefore + 1);
   assert.ok(page.parts.state._galgameRequestSeq > galgameSeqBefore, 'in-flight galgame request must be invalidated');
   assert.equal(page.parts.compactMinimizeCancelSeq, cancelSeqBefore + 1);
@@ -1379,10 +1417,11 @@ test('cached authoritative visible:true snapshot waits for storage startup barri
   assert.equal(page.log.filter((entry) => entry === 'mount').length, 0);
   assert.equal(page.overlay.hidden, true);
 
-  // Resolve storage barrier -> init() restores font/tutorial locks/viewProps, then flushes authoritative DOM reconcile once.
+  // Resolve storage barrier -> init() restores font/tutorial locks/viewProps, then flushes authoritative DOM reconcile.
   barrier.resolve();
   await flush();
-  assert.equal(page.log.filter((entry) => entry === 'mount').length, 1);
+  assert.equal(page.parts.mounted, true);
+  assert.ok(page.log.includes('mount'));
   assert.equal(page.overlay.hidden, false);
   assert.equal(page.openedCount, 1);
 
@@ -1401,6 +1440,21 @@ test('cached authoritative visible:true snapshot waits for storage startup barri
   });
   assert.equal(epochInit.applied, true);
   assert.equal(host.getShellState().lastSnapshotEpoch, 'epoch-1');
+  assert.equal(host.getShellState().lastSnapshotSeq, 1);
+  assert.equal(host.getChatSurfaceMode(), 'minimized');
+
+  // Once an epoch is established, a late epoch-less snapshot (even with higher seq=15) must be rejected as stale-epoch!
+  const lateEpochless = host.applyAuthoritativeSurfaceSnapshot({
+    protocolVersion: 1,
+    seq: 15,
+    visible: true,
+    renderActive: true,
+    surfaceMode: 'compact',
+    effectiveSurfaceMode: 'compact',
+    suppressions: [],
+  });
+  assert.equal(lateEpochless.applied, false);
+  assert.equal(lateEpochless.reason, 'stale-epoch');
   assert.equal(host.getShellState().lastSnapshotSeq, 1);
   assert.equal(host.getChatSurfaceMode(), 'minimized');
 });

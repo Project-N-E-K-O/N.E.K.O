@@ -392,6 +392,9 @@
                 ? String(snapshot.hostSession).trim()
                 : (snapshot.epoch !== undefined && snapshot.epoch !== null ? String(snapshot.epoch).trim() : '');
             var incomingEpoch = rawEpoch || null;
+            if (!incomingEpoch && state.lastSnapshotEpoch) {
+                return { applied: false, reason: 'stale-epoch', state: getState() };
+            }
             if (incomingEpoch && state.retiredSnapshotEpochs[incomingEpoch] === true) {
                 return { applied: false, reason: 'stale-epoch', state: getState() };
             }

@@ -229,6 +229,10 @@
         var currentSurfaceMode = I.getCurrentChatSurfaceMode();
         var isMinimized = currentSurfaceMode === 'minimized';
         var isShellBall = typeof I.isShellMinimized === 'function' && I.isShellMinimized();
+        var isRenderedShellBall = !!(
+            shell && shell.classList && typeof shell.classList.contains === 'function'
+            && shell.classList.contains('is-minimized')
+        );
         if (shell) {
             shell.classList.remove('is-dragging');
             var rect = shell.getBoundingClientRect();
@@ -258,14 +262,14 @@
         // 移动过的拖拽不该再变成点击：吞掉 mouseup 落点补发的那一次 click。
         if (wasMoved) {
             I.armDragReleaseClickGuard();
-            if (isMinimized && opts.type === 'mouseup' && opts.button === 0 && !opts.suppressClick) {
+            if ((isMinimized || isRenderedShellBall) && opts.type === 'mouseup' && opts.button === 0 && !opts.suppressClick) {
                 I.reopenMinimizedMessageAfterDrag?.(opts.clientX, opts.clientY);
             }
         }
 
         // 最小化状态下，未发生拖拽移动 → 视为点击，恢复窗口
         // 但 suppressClick=true（如教程接管强制中断）时不触发，避免误展开
-        if ((isMinimized || isShellBall) && !wasMoved && !opts.suppressClick) {
+        if ((isMinimized || isRenderedShellBall) && !wasMoved && !opts.suppressClick) {
             if (changedTouch && I.isMobileWidth()) {
                 I.armMobileExpandClickGuard(changedTouch.clientX, changedTouch.clientY);
             }
@@ -1136,10 +1140,13 @@
                 await window.__nekoStorageLocationStartupBarrier;
             } catch (_) {}
         }
-        init();
-        applyInitialComposerHiddenState();
-        if (typeof I.flushPendingAuthoritativeSnapshotReconcile === 'function') {
-            I.flushPendingAuthoritativeSnapshotReconcile();
+        try {
+            init();
+            applyInitialComposerHiddenState();
+        } finally {
+            if (typeof I.flushPendingAuthoritativeSnapshotReconcile === 'function') {
+                I.flushPendingAuthoritativeSnapshotReconcile();
+            }
         }
     }
 
