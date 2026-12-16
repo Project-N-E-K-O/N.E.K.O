@@ -1,59 +1,103 @@
 import React from 'react';
 import ReactDOM from 'react-dom/client';
-import App, { type ChatWindowProps } from './App';
+import { StoreChatWindowRoot, type ChatWindowProps } from './App';
 import AvatarToolStandaloneEditor from './AvatarToolStandaloneEditor';
 import ChatErrorBoundary from './ChatErrorBoundary';
-import { parseChatWindowProps } from './message-schema';
+import { createChatStore, type ChatStore } from './chat-store';
+import { useChatStoreErrorResetSeq } from './useChatStore';
 import '@xyflow/react/dist/style.css';
 import './styles.css';
 
-const roots = new WeakMap<HTMLElement, ReactDOM.Root>();
-let chatRenderSeq = 0;
+type MountedEntry = {
+  root: ReactDOM.Root;
+  store: ChatStore | null;
+  ownsStore: boolean;
+};
 
-export function mount(container: HTMLElement, props: ChatWindowProps = {}) {
-  const normalizedProps = parseChatWindowProps(props);
-  const existingRoot = roots.get(container);
-  chatRenderSeq += 1;
-  const tree = (
-    <React.StrictMode>
-      <ChatErrorBoundary resetKey={chatRenderSeq}>
-        <App {...normalizedProps} />
-      </ChatErrorBoundary>
-    </React.StrictMode>
-  );
+const mountedContainers = new WeakMap<HTMLElement, MountedEntry>();
 
-  if (existingRoot) {
-    existingRoot.render(tree);
-    return existingRoot;
+export function StoreErrorBoundaryHost({
+  store,
+  children,
+}: {
+  store: ChatStore;
+  children?: React.ReactNode;
+}) {
+  const resetKey = useChatStoreErrorResetSeq(store);
+  return <ChatErrorBoundary resetKey={resetKey}>{children}</ChatErrorBoundary>;
+}
+
+function renderStoreTree(
+  container: HTMLElement,
+  store: ChatStore,
+  ownsStore: boolean,
+): ReactDOM.Root {
+  const existing = mountedContainers.get(container);
+  if (existing && existing.store === store) {
+    return existing.root;
   }
 
-  const root = ReactDOM.createRoot(container);
+  if (existing && existing.store && existing.ownsStore) {
+    existing.store.dispose();
+  }
+
+  const root = existing ? existing.root : ReactDOM.createRoot(container);
+  const tree = (
+    <React.StrictMode>
+      <StoreErrorBoundaryHost store={store}>
+        <StoreChatWindowRoot store={store} />
+      </StoreErrorBoundaryHost>
+    </React.StrictMode>
+  );
   root.render(tree);
-  roots.set(container, root);
+  mountedContainers.set(container, { root, store, ownsStore });
   return root;
 }
 
+export function mountWithStore(container: HTMLElement, store: ChatStore) {
+  return renderStoreTree(container, store, false);
+}
+
+export function mount(container: HTMLElement, props: ChatWindowProps = {}) {
+  const existing = mountedContainers.get(container);
+  if (existing && existing.ownsStore && existing.store) {
+    existing.store.ingestLegacyProps(props as Record<string, unknown>);
+    return existing.root;
+  }
+
+  // Validate and ingest initial props before creating a React root so invalid
+  // non-message props throw without leaving a half-mounted root behind.
+  const store = createChatStore();
+  store.ingestLegacyProps(props as Record<string, unknown>);
+  return renderStoreTree(container, store, true);
+}
+
 export function unmount(container: HTMLElement) {
-  const root = roots.get(container);
-  if (!root) return;
-  root.unmount();
-  roots.delete(container);
+  const entry = mountedContainers.get(container);
+  if (!entry) return;
+  mountedContainers.delete(container);
+  entry.root.unmount();
+  entry.store?.dispose();
 }
 
 export function mountAvatarToolEditor(container: HTMLElement) {
-  const existingRoot = roots.get(container);
+  const existing = mountedContainers.get(container);
+  if (existing?.store && existing.ownsStore) {
+    existing.store.dispose();
+  }
   const editor = (
     <React.StrictMode>
       <AvatarToolStandaloneEditor />
     </React.StrictMode>
   );
-  if (existingRoot) {
-    existingRoot.render(editor);
-    return existingRoot;
+  if (existing) {
+    existing.root.render(editor);
+    mountedContainers.set(container, { root: existing.root, store: null, ownsStore: false });
+    return existing.root;
   }
   const root = ReactDOM.createRoot(container);
   root.render(editor);
-  roots.set(container, root);
+  mountedContainers.set(container, { root, store: null, ownsStore: false });
   return root;
 }
 

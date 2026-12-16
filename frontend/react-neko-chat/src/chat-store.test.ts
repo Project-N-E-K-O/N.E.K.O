@@ -1,0 +1,491 @@
+import React from 'react';
+import { act, fireEvent } from '@testing-library/react';
+import ReactDOM from 'react-dom/client';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import type { ChatWindowProps } from './App';
+import { createChatStore, type ChatStore } from './chat-store';
+import { chatMessageSchema, validateAndRepairMessage } from './message-schema';
+import { mount, mountWithStore, StoreErrorBoundaryHost, unmount } from './mount';
+import { useChatStoreSelector } from './useChatStore';
+
+const containers = new Set<HTMLElement>();
+
+function makeContainer() {
+  const container = document.createElement('div');
+  document.body.appendChild(container);
+  containers.add(container);
+  return container;
+}
+
+function makeTextMessage(id: string, text: string, extra: Record<string, unknown> = {}) {
+  return {
+    id,
+    role: 'assistant',
+    author: 'Neko',
+    time: '10:00',
+    blocks: [{ type: 'text', text }],
+    ...extra,
+  };
+}
+
+afterEach(() => {
+  for (const container of containers) {
+    act(() => unmount(container));
+    container.remove();
+  }
+  containers.clear();
+  vi.restoreAllMocks();
+});
+
+describe('ChatStore ingress validation and WeakMap cache', () => {
+  it('validates 100+ history messages in O(new/changed) safeParse calls and repairs bad blocks while keeping turnId', () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const safeParseSpy = vi.spyOn(chatMessageSchema, 'safeParse');
+
+    const history = Array.from({ length: 105 }, (_, i) =>
+      makeTextMessage(`hist-${i}`, `history line ${i}`, { turnId: `turn-hist-${i}` }),
+    );
+    const store = createChatStore();
+
+    store.ingestLegacyProps({ chatSurfaceMode: 'full', messages: history });
+    expect(store.getSnapshot().messages).toHaveLength(105);
+    expect(safeParseSpy).toHaveBeenCalledTimes(105);
+
+    safeParseSpy.mockClear();
+
+    // Simulate 50 streaming chunks where the 105 historical objects are untouched
+    // and only the trailing streaming message object changes each chunk.
+    for (let chunk = 1; chunk <= 50; chunk += 1) {
+      const streamingMsg = makeTextMessage('stream-1', `chunk ${chunk}`, {
+        status: chunk < 50 ? 'streaming' : 'sent',
+        turnId: 'turn-stream-1',
+      });
+      store.ingestLegacyProps({
+        chatSurfaceMode: 'full',
+        messages: [...history, streamingMsg],
+      });
+    }
+
+    expect(safeParseSpy).toHaveBeenCalledTimes(50);
+    expect(store.getSnapshot().messages).toHaveLength(106);
+    expect(store.getSnapshot().messages[105]?.turnId).toBe('turn-stream-1');
+
+    // Now inject 1 message with a malformed block and a valid turnId while keeping
+    // the previous 106 validated objects unchanged.
+    safeParseSpy.mockClear();
+    const secret = 'private-secret-that-must-not-appear';
+    const mixedBadBlock = {
+      ...makeTextMessage('mixed-turn-1', 'safe visible line', { turnId: 'turn-keep-me' }),
+      blocks: [
+        { type: 'text', text: 'safe visible line' },
+        { type: 'image', url: '', alt: secret },
+      ],
+    };
+    const stableStream = makeTextMessage('stream-final', 'final text', { turnId: 'turn-stream-1' });
+    store.ingestLegacyProps({ chatSurfaceMode: 'full', messages: [...history, stableStream] });
+    safeParseSpy.mockClear();
+
+    store.ingestLegacyProps({
+      chatSurfaceMode: 'full',
+      messages: [...history, stableStream, mixedBadBlock],
+    });
+
+    // Only the single malformed message invokes chatMessageSchema.safeParse
+    // (1 failed whole parse + 1 repaired parse = 2 calls, never O(106)).
+    expect(safeParseSpy.mock.calls.length).toBeLessThanOrEqual(2);
+    const repaired = store.getSnapshot().messages[store.getSnapshot().messages.length - 1];
+    expect(repaired?.id).toBe('mixed-turn-1');
+    expect(repaired?.turnId).toBe('turn-keep-me');
+    expect(repaired?.blocks).toEqual([{ type: 'text', text: 'safe visible line' }]);
+    expect(warn).toHaveBeenCalledTimes(1);
+    expect(JSON.stringify(warn.mock.calls)).not.toContain(secret);
+    expect(JSON.stringify(warn.mock.calls)).not.toContain('safe visible line');
+
+    // Re-ingesting the exact same unchanged list triggers 0 safeParse calls and no extra warning.
+    safeParseSpy.mockClear();
+    store.ingestLegacyProps({
+      chatSurfaceMode: 'full',
+      messages: [...history, stableStream, mixedBadBlock],
+    });
+    expect(safeParseSpy).toHaveBeenCalledTimes(0);
+    expect(warn).toHaveBeenCalledTimes(1);
+  });
+
+  it('invalidates WeakMap cache via shallow fingerprint when raw message fields are mutated in place', () => {
+    const safeParseSpy = vi.spyOn(chatMessageSchema, 'safeParse');
+    const store = createChatStore();
+
+    const mutable: Record<string, unknown> = makeTextMessage('mut-1', 'initial text', {
+      status: 'streaming',
+      avatarUrl: '/avatar-a.png',
+      reaction: { emoji: '👍', author: 'Neko' },
+      text: 'legacy-text-a',
+      timestamp: 1000,
+      reactions: ['a'],
+    });
+
+    store.ingestLegacyProps({ messages: [mutable] });
+    expect(safeParseSpy).toHaveBeenCalledTimes(1);
+
+    // Unchanged object hits WeakMap cache with 0 Zod safeParse calls.
+    safeParseSpy.mockClear();
+    store.ingestLegacyProps({ messages: [mutable] });
+    expect(safeParseSpy).toHaveBeenCalledTimes(0);
+
+    // 1. In-place status mutation must bust cache.
+    mutable.status = 'sent';
+    store.ingestLegacyProps({ messages: [mutable] });
+    expect(safeParseSpy).toHaveBeenCalledTimes(1);
+    expect(store.getSnapshot().messages[0]?.status).toBe('sent');
+
+    // 2. In-place avatarUrl mutation must bust cache.
+    safeParseSpy.mockClear();
+    mutable.avatarUrl = '/avatar-b.png';
+    store.ingestLegacyProps({ messages: [mutable] });
+    expect(safeParseSpy).toHaveBeenCalledTimes(1);
+    expect(store.getSnapshot().messages[0]?.avatarUrl).toBe('/avatar-b.png');
+
+    // 3. In-place id mutation must bust cache.
+    safeParseSpy.mockClear();
+    mutable.id = 'mut-2';
+    store.ingestLegacyProps({ messages: [mutable] });
+    expect(safeParseSpy).toHaveBeenCalledTimes(1);
+    expect(store.getSnapshot().messages[0]?.id).toBe('mut-2');
+
+    // 4. In-place blocks[0].text mutation must bust cache.
+    safeParseSpy.mockClear();
+    (mutable.blocks as Array<{ type: string; text: string }>)[0].text = 'mutated block text';
+    store.ingestLegacyProps({ messages: [mutable] });
+    expect(safeParseSpy).toHaveBeenCalledTimes(1);
+    expect(store.getSnapshot().messages[0]?.blocks[0]).toEqual({ type: 'text', text: 'mutated block text' });
+
+    // 5. In-place blocks.push mutation must bust cache.
+    safeParseSpy.mockClear();
+    (mutable.blocks as Array<{ type: string; text: string }>).push({ type: 'text', text: 'pushed block' });
+    store.ingestLegacyProps({ messages: [mutable] });
+    expect(safeParseSpy).toHaveBeenCalledTimes(1);
+    expect(store.getSnapshot().messages[0]?.blocks).toHaveLength(2);
+
+    // 6. In-place reaction emoji mutation must bust cache.
+    safeParseSpy.mockClear();
+    (mutable.reaction as { emoji: string; author: string }).emoji = '🔥';
+    store.ingestLegacyProps({ messages: [mutable] });
+    expect(safeParseSpy).toHaveBeenCalledTimes(1);
+    expect(store.getSnapshot().messages[0]?.reaction?.emoji).toBe('🔥');
+
+    // 7. In-place defensive text/timestamp/reactions mutations must bust cache.
+    for (const mutate of [
+      () => { mutable.text = 'legacy-text-b'; },
+      () => { mutable.timestamp = 2000; },
+      () => { mutable.reactions = ['b']; },
+    ]) {
+      safeParseSpy.mockClear();
+      mutate();
+      store.ingestLegacyProps({ messages: [mutable] });
+      expect(safeParseSpy).toHaveBeenCalledTimes(1);
+    }
+  });
+
+  it('rejects invalid non-message props without mutating store or leaving half-mounted roots', () => {
+    const store = createChatStore();
+    store.ingestLegacyProps({ chatSurfaceMode: 'full', messages: [makeTextMessage('ok-1', 'valid')] });
+    const prevSeq = store.getErrorResetSeq();
+
+    expect(() => store.ingestLegacyProps({ composerHidden: 'yes' })).toThrow();
+    expect(() => store.ingestLegacyProps({ messages: 'not-an-array' })).toThrow();
+    expect(() => store.patchSurface({ chatSurfaceMode: 'bogus' as never })).toThrow();
+    expect(() => store.patchComposer({ composerDisabled: 'nope' as never })).toThrow();
+    expect(store.getSnapshot().messages).toHaveLength(1);
+    expect(store.getErrorResetSeq()).toBe(prevSeq);
+
+    const container = makeContainer();
+    expect(() => {
+      mount(container, { composerHidden: 'yes' } as unknown as ChatWindowProps);
+    }).toThrow();
+    expect(container.textContent).toBe('');
+
+    act(() => {
+      mount(container, { chatSurfaceMode: 'full', messages: [makeTextMessage('ok-2', 'mounted cleanly')] } as ChatWindowProps);
+    });
+    expect(container.textContent).toContain('mounted cleanly');
+
+    expect(() => {
+      mount(container, { composerHidden: 'yes' } as unknown as ChatWindowProps);
+    }).toThrow();
+    expect(container.textContent).toContain('mounted cleanly');
+  });
+
+  it('keeps turnId optional and never fabricates turnId for direct yui-guide-* messages', () => {
+    const store = createChatStore();
+    const normal = store.appendMessage(makeTextMessage('a-1', 'hello', { turnId: 'turn-99' }));
+    expect(normal?.turnId).toBe('turn-99');
+
+    const guide = store.appendMessage(makeTextMessage('yui-guide-step-1', 'follow me'));
+    expect(guide).not.toBeNull();
+    expect(guide?.id).toBe('yui-guide-step-1');
+    expect(guide?.turnId).toBeUndefined();
+
+    // Patching a message preserves its existing turnId and repairs malformed blocks.
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const patched = store.patchMessage('a-1', {
+      blocks: [{ type: 'text', text: 'updated' }, { type: 'image', url: '' }],
+    });
+    expect(patched?.turnId).toBe('turn-99');
+    expect(patched?.blocks).toEqual([{ type: 'text', text: 'updated' }]);
+
+    store.removeMessages(['yui-guide-step-1']);
+    expect(store.getSnapshot().messages.map(m => m.id)).toEqual(['a-1']);
+
+    // Standalone validateAndRepairMessage preserves turnId on repair and keeps undefined when omitted.
+    const repairedGuide = validateAndRepairMessage({
+      ...makeTextMessage('yui-guide-2', 'guide ok'),
+      blocks: [{ type: 'text', text: 'guide ok' }, { type: 'link' }],
+    });
+    expect(repairedGuide?.turnId).toBeUndefined();
+    expect(repairedGuide?.blocks).toEqual([{ type: 'text', text: 'guide ok' }]);
+  });
+});
+
+describe('ChatStore ErrorBoundary unconditional recovery, slice isolation, and unmount cleanup', () => {
+  it('unconditionally increments errorResetSeq on ingestLegacyProps to recover from transient non-data errors', () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const store = createChatStore({ chatSurfaceMode: 'full', messages: [makeTextMessage('m1', 'hi')] });
+
+    let shouldThrow = true;
+    function TransientChild({ activeStore }: { activeStore: ChatStore }) {
+      const count = useChatStoreSelector(activeStore, s => s.messages.length);
+      if (shouldThrow) {
+        throw new Error('transient error with private chat body');
+      }
+      return React.createElement('p', null, `recovered:${count}`);
+    }
+
+    const container = makeContainer();
+    const root = ReactDOM.createRoot(container);
+
+    act(() => {
+      root.render(
+        React.createElement(
+          StoreErrorBoundaryHost,
+          { store },
+          React.createElement(TransientChild, { activeStore: store }),
+        ),
+      );
+    });
+    expect(container.textContent).toBe('');
+    expect(warn).toHaveBeenCalledTimes(1);
+    expect(JSON.stringify(warn.mock.calls)).not.toContain('private chat body');
+
+    // Now the transient fault is gone, and the host re-calls ingestLegacyProps
+    // with shallow-equal props (identical messages & identical slices).
+    shouldThrow = false;
+    const seqBefore = store.getErrorResetSeq();
+    const snapshotBefore = store.getSnapshot();
+    act(() => {
+      store.ingestLegacyProps({ chatSurfaceMode: 'full', messages: [snapshotBefore.messages[0]] });
+    });
+
+    expect(store.getErrorResetSeq()).toBe(seqBefore + 1);
+    expect(store.getSnapshot()).toBe(snapshotBefore);
+    expect(container.textContent).toBe('recovered:1');
+
+    // Data-driven recovery via store.replaceMessages([]) also recovers without root.render().
+    shouldThrow = true;
+    act(() => {
+      store.appendMessage(makeTextMessage('m2', 'trigger again'));
+    });
+    expect(container.textContent).toBe('');
+
+    shouldThrow = false;
+    act(() => {
+      store.replaceMessages([]);
+    });
+    expect(container.textContent).toBe('recovered:0');
+
+    act(() => root.unmount());
+  });
+
+  it('does not re-invoke root.render() on repeated mount() calls and cleans up subscribers on unmount()', () => {
+    const originalCreateRoot = ReactDOM.createRoot;
+    let renderCalls = 0;
+    vi.spyOn(ReactDOM, 'createRoot').mockImplementation((...args) => {
+      const realRoot = originalCreateRoot(...args);
+      const originalRender = realRoot.render.bind(realRoot);
+      realRoot.render = ((children: React.ReactNode) => {
+        renderCalls += 1;
+        return originalRender(children);
+      }) as typeof realRoot.render;
+      return realRoot;
+    });
+
+    const container = makeContainer();
+    act(() => {
+      mount(container, { chatSurfaceMode: 'full', messages: [makeTextMessage('m1', 'first line')] } as ChatWindowProps);
+    });
+    expect(renderCalls).toBe(1);
+    expect(container.textContent).toContain('first line');
+
+    act(() => {
+      mount(container, { chatSurfaceMode: 'full', messages: [makeTextMessage('m1', 'first line'), makeTextMessage('m2', 'second line')] } as ChatWindowProps);
+    });
+    expect(renderCalls).toBe(1);
+    expect(container.textContent).toContain('second line');
+
+    // Verify mountWithStore + unmount cleans up all subscribers synchronously.
+    const externalStore = createChatStore({ chatSurfaceMode: 'full', messages: [] });
+    const storeContainer = makeContainer();
+    act(() => {
+      mountWithStore(storeContainer, externalStore);
+    });
+    expect(externalStore.getSubscriberCount()).toBeGreaterThan(0);
+
+    const manualListener = vi.fn();
+    externalStore.subscribeSlice(s => s.messages, manualListener);
+    expect(externalStore.getSubscriberCount()).toBeGreaterThan(1);
+
+    act(() => {
+      unmount(storeContainer);
+    });
+    expect(externalStore.getSubscriberCount()).toBe(0);
+
+    externalStore.appendMessage(makeTextMessage('after-unmount', 'ignored'));
+    expect(manualListener).not.toHaveBeenCalled();
+  });
+
+  it('isolates slice subscriptions so message and caption churn do not wake unrelated slice subscribers', () => {
+    const store = createChatStore();
+    const onSubmit = vi.fn();
+    const initialProps = {
+      chatSurfaceMode: 'compact',
+      title: 'Neko Chat',
+      composerDisabled: false,
+      galgameOptions: [],
+      theaterPresentation: { active: false, phase: 'inactive' },
+      onComposerSubmit: onSubmit,
+      messages: [makeTextMessage('m1', 'hello')],
+    };
+    store.ingestLegacyProps(initialProps);
+
+    const chromeListener = vi.fn();
+    const surfaceListener = vi.fn();
+    const composerListener = vi.fn();
+    const extensionsListener = vi.fn();
+    const handlersListener = vi.fn();
+    const messagesListener = vi.fn();
+
+    store.subscribeSlice(s => s.chrome, chromeListener);
+    store.subscribeSlice(s => s.surface, surfaceListener);
+    store.subscribeSlice(s => s.composer, composerListener);
+    store.subscribeSlice(s => s.extensions, extensionsListener);
+    store.subscribeSlice(s => s.handlers, handlersListener);
+    store.subscribeSlice(s => s.messages, messagesListener);
+
+    // Stream updates + caption updates + re-ingesting equivalent object literals
+    // must keep unrelated slices referentially stable and wake 0 unrelated listeners.
+    store.setCaption({ turnId: 't1', segmentId: 's1', text: 'hi', isEnded: false });
+    store.appendMessage(makeTextMessage('m2', 'world'));
+    store.ingestLegacyProps({
+      ...initialProps,
+      galgameOptions: [],
+      theaterPresentation: { active: false, phase: 'inactive' },
+      messages: [...store.getSnapshot().messages, makeTextMessage('m3', 'stream chunk')],
+    });
+
+    expect(messagesListener).toHaveBeenCalledTimes(2);
+    expect(chromeListener).toHaveBeenCalledTimes(0);
+    expect(surfaceListener).toHaveBeenCalledTimes(0);
+    expect(composerListener).toHaveBeenCalledTimes(0);
+    expect(extensionsListener).toHaveBeenCalledTimes(0);
+    expect(handlersListener).toHaveBeenCalledTimes(0);
+
+    // Verify StoreErrorBoundaryHost children bailout: unrelated React subscriber
+    // renders 0 extra times when messages/errorResetSeq advance.
+    let chromeRenderCount = 0;
+    function ChromeConsumer({ activeStore }: { activeStore: ChatStore }) {
+      chromeRenderCount += 1;
+      const title = useChatStoreSelector(activeStore, s => s.chrome.title);
+      return React.createElement('span', null, title ?? '');
+    }
+
+    const container = makeContainer();
+    const root = ReactDOM.createRoot(container);
+    act(() => {
+      root.render(
+        React.createElement(
+          StoreErrorBoundaryHost,
+          { store },
+          React.createElement(ChromeConsumer, { activeStore: store }),
+        ),
+      );
+    });
+    expect(chromeRenderCount).toBe(1);
+
+    act(() => {
+      store.appendMessage(makeTextMessage('m4', 'more text'));
+      store.setCaption({ turnId: 't1', segmentId: 's2', text: 'more', isEnded: true });
+    });
+    expect(chromeRenderCount).toBe(1);
+
+    act(() => {
+      store.patchChrome({ title: 'Updated Title' });
+    });
+    expect(chromeRenderCount).toBe(2);
+    expect(container.textContent).toBe('Updated Title');
+
+    act(() => root.unmount());
+  });
+
+  it('strictly isolates FullChatSurface and CompactChatApp as two separate React subtrees (red line #1)', () => {
+    const store = createChatStore({
+      chatSurfaceMode: 'full',
+      messages: [makeTextMessage('m1', 'hello surface')],
+    });
+    const container = makeContainer();
+
+    act(() => {
+      mountWithStore(container, store);
+    });
+
+    // Full mode mounts FullChatSurface (no data-compact-chat-state) and never mounts CompactChatApp.
+    const fullMain = container.querySelector('main.app-shell');
+    expect(fullMain).not.toBeNull();
+    expect(fullMain?.getAttribute('data-chat-surface-mode')).toBe('full');
+    expect(fullMain?.hasAttribute('data-compact-chat-state')).toBe(false);
+
+    const fullTextarea = container.querySelector('textarea') as HTMLTextAreaElement | null;
+    expect(fullTextarea).not.toBeNull();
+    act(() => {
+      fireEvent.change(fullTextarea!, { target: { value: 'full-only draft' } });
+    });
+    expect(fullTextarea!.value).toBe('full-only draft');
+
+    // Switching to compact unmounts FullChatSurface completely and mounts CompactChatApp
+    // as a distinct <main> DOM subtree with fresh local state.
+    act(() => {
+      store.patchSurface({ chatSurfaceMode: 'compact', compactChatState: 'input' });
+    });
+    const compactMain = container.querySelector('main.app-shell');
+    expect(compactMain).not.toBeNull();
+    expect(compactMain).not.toBe(fullMain);
+    expect(compactMain?.getAttribute('data-chat-surface-mode')).toBe('compact');
+    expect(compactMain?.hasAttribute('data-compact-chat-state')).toBe(true);
+
+    const compactTextarea = container.querySelector('textarea') as HTMLTextAreaElement | null;
+    expect(compactTextarea).not.toBeNull();
+    expect(compactTextarea!.value).toBe('');
+
+    // Switching back to full mounts a brand-new FullChatSurface subtree with fresh local state.
+    act(() => {
+      store.patchSurface({ chatSurfaceMode: 'full' });
+    });
+    const remountedFullMain = container.querySelector('main.app-shell');
+    expect(remountedFullMain).not.toBeNull();
+    expect(remountedFullMain).not.toBe(fullMain);
+    expect(remountedFullMain).not.toBe(compactMain);
+    expect(remountedFullMain?.getAttribute('data-chat-surface-mode')).toBe('full');
+    expect(remountedFullMain?.hasAttribute('data-compact-chat-state')).toBe(false);
+    const remountedFullTextarea = container.querySelector('textarea') as HTMLTextAreaElement | null;
+    expect(remountedFullTextarea?.value).toBe('');
+  });
+});
