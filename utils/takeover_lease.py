@@ -828,6 +828,9 @@ class TakeoverLeaseRegistry:
             return owned
         if (char_key, claim_id) in self._theater_claim_leases:
             return None
+        claims = self._theater_activity_claims.get(char_key)
+        if claims is None or claim_id not in claims:
+            return None
         return self._theater_claim_sessions.get(claim_id)
 
     def _set_claim_lease_session_locked(
@@ -1431,6 +1434,15 @@ class TakeoverLeaseRegistry:
             if not key:
                 raise ValueError("lanlan_name must be non-empty")
             eff_ttl = THEATER_ACTIVITY_TTL_SECONDS if ttl_seconds is None else float(ttl_seconds)
+            for _ in range(8):
+                expire_hooks: list[Callable[[], None]] = []
+                with self._lock:
+                    self._expire_theater_slot_locked(
+                        key, owner_id, current, THEATER_ACTIVITY_TTL_SECONDS, expire_hooks
+                    )
+                if not expire_hooks:
+                    break
+                _run_release_hooks(expire_hooks)
             hooks = []
             with self._lock:
                 self._prune_theater_tombstones_locked(current)
@@ -2210,6 +2222,8 @@ class TakeoverLeaseRegistry:
         with self._lock:
             if owner_id:
                 return self._theater_pair_session_scope_locked(key, owner_id)
+            if key not in self._theater_legacy_leases and key not in self._theater_last_activity:
+                return None
             return self._theater_legacy_sessions.get(key)
 
     def refresh_theater_lease(

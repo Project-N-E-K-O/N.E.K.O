@@ -19,8 +19,9 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, patch
 
 import pytest
 from fastapi.responses import JSONResponse
@@ -1178,3 +1179,97 @@ async def test_websocket_theater_guard_blocks_text_and_pcm_during_reserved_visit
     finally:
         reserved_visit.release()
         theater_lease.release()
+
+
+@pytest.mark.asyncio
+async def test_rename_catgirl_transaction_releases_theater_leases_only_after_commit(
+    tmp_path: Path, monkeypatch
+):
+    """Rolled-back renames keep old_name's theater lease intact; committed renames release old_name without claim tombstoning."""
+    from utils.cloudsave_runtime import bootstrap_local_cloudsave_environment
+    from utils.config_manager import ConfigManager, ensure_catgirl_character_id
+
+    registry = get_takeover_lease_registry()
+    with (
+        patch.object(ConfigManager, "_get_documents_directory", return_value=tmp_path),
+        patch.object(ConfigManager, "_get_standard_data_directory_candidates", return_value=[tmp_path]),
+        patch.object(ConfigManager, "get_legacy_app_root_candidates", return_value=[]),
+        patch.object(ConfigManager, "_get_project_root", return_value=tmp_path),
+    ):
+        cm = ConfigManager("N.E.K.O")
+    cm._get_standard_data_directory_candidates = lambda: [tmp_path]
+    cm.get_legacy_app_root_candidates = lambda: []
+    cm.project_memory_dir = tmp_path / "memory" / "store"
+    bootstrap_local_cloudsave_environment(cm)
+
+    characters = cm.load_characters()
+    entry = {"昵称": "Lan"}
+    ensure_catgirl_character_id(entry)
+    characters.setdefault("猫娘", {})["Lan"] = entry
+    characters["当前猫娘"] = "Lan"
+    cm.save_characters(characters, bypass_write_fence=True)
+    mem_dir = Path(cm.memory_dir) / "Lan"
+    mem_dir.mkdir(parents=True, exist_ok=True)
+    (mem_dir / "recent.json").write_text("[]", encoding="utf-8")
+    (mem_dir / "facts.json").write_text("{}", encoding="utf-8")
+
+    monkeypatch.setattr("utils.config_manager._config_manager", cm)
+    monkeypatch.setattr(characters_crud, "get_config_manager", lambda: cm)
+    monkeypatch.setattr(characters_crud, "get_init_one_catgirl", lambda: AsyncMock())
+    monkeypatch.setattr(characters_crud, "get_remove_one_catgirl", lambda: AsyncMock())
+    monkeypatch.setattr(characters_crud, "release_memory_server_character", AsyncMock(return_value=True))
+    monkeypatch.setattr(characters_crud, "notify_memory_server_outbox_replay", AsyncMock(return_value=True))
+    monkeypatch.setattr(characters_crud, "_visit_name_refusal", AsyncMock(return_value=None))
+    monkeypatch.setattr(characters_crud, "get_session_manager", lambda: {})
+
+    lan_lease = registry.acquire(
+        "Lan",
+        TakeoverKind.THEATER,
+        owner_id="win-active",
+        session_scope=("story-r", "sess-r", 0),
+        isolated=True,
+    )
+
+    # 1. Rollback (notify_memory_server_reload=False) must preserve Lan's active theater lease and allow refresh/re-acquire.
+    monkeypatch.setattr(characters_crud, "notify_memory_server_reload", AsyncMock(return_value=False))
+    failed_resp = await characters_crud._rename_catgirl_serialized("Lan", "Yui")
+    assert isinstance(failed_resp, JSONResponse)
+    assert failed_resp.status_code == 500
+    assert lan_lease.phase is LeasePhase.ACTIVE
+    assert registry.is_theater_active("Lan") is True
+    refreshed = registry.refresh_theater_lease(lan_lease, session_scope=("story-r", "sess-r", 1))
+    assert refreshed is True
+    lan_reacquired = registry.acquire(
+        "Lan",
+        TakeoverKind.THEATER,
+        owner_id="win-active",
+        session_scope=("story-r", "sess-r", 1),
+        isolated=True,
+    )
+    assert lan_reacquired.phase is LeasePhase.ACTIVE
+    assert registry.has_barrier("Lan") is False
+    assert registry.has_barrier("Yui") is False
+
+    # 2. Committed rename releases old_name (recording per-character tombstone) while letting Yui keep the same claim_id.
+    monkeypatch.setattr(characters_crud, "notify_memory_server_reload", AsyncMock(return_value=True))
+    ok_resp = await characters_crud._rename_catgirl_serialized("Lan", "Yui")
+    assert isinstance(ok_resp, dict)
+    assert ok_resp["success"] is True
+    assert lan_reacquired.phase is LeasePhase.RELEASED
+    assert registry.is_theater_active("Lan") is False
+    assert registry.has_barrier("Lan") is False
+    assert registry.has_barrier("Yui") is False
+
+    with pytest.raises(TakeoverConflictError):
+        registry.acquire("Lan", TakeoverKind.THEATER, owner_id="win-active", isolated=True)
+
+    yui_lease = registry.acquire(
+        "Yui",
+        TakeoverKind.THEATER,
+        owner_id="win-active",
+        session_scope=("story-r", "sess-r", 1),
+        isolated=True,
+    )
+    assert yui_lease.phase is LeasePhase.ACTIVE
+    assert registry.is_theater_active("Yui") is True
+    yui_lease.release()

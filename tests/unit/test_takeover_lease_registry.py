@@ -2873,3 +2873,114 @@ def test_release_character_theater_leases_retires_old_name_without_claim_tombsto
     )
     assert yui_lease.phase is LeasePhase.ACTIVE
     assert isolated_registry.is_theater_active("Yui", now=107.0) is True
+
+
+def test_theater_lease_session_scope_never_leaks_peer_scope_to_unknown_or_released_characters(
+    isolated_registry: TakeoverLeaseRegistry,
+):
+    """get_theater_lease_session_scope never leaks a peer's claim scope to unknown or released characters."""
+    yui_lease = isolated_registry.acquire(
+        "Yui",
+        TakeoverKind.THEATER,
+        owner_id="c-shared",
+        session_scope=("st-1", "sess-yui", 0),
+        now=100.0,
+        isolated=True,
+    )
+    lan_lease = isolated_registry.acquire(
+        "Lan",
+        TakeoverKind.THEATER,
+        owner_id="c-shared",
+        session_scope=("st-1", "sess-lan", 0),
+        now=101.0,
+        isolated=True,
+    )
+    released_lan = lan_lease.release(scope="character", now=102.0)
+    assert released_lan is True
+
+    # Unknown and already-released characters must return None, never Yui's claim-level scope.
+    assert isolated_registry.get_theater_lease_session_scope("Ghost", owner_id="c-shared") is None
+    assert isolated_registry.get_theater_lease_session_scope("Lan", owner_id="c-shared") is None
+    assert isolated_registry.get_theater_lease_session_scope("Yui", owner_id="c-shared") == (
+        "st-1",
+        "sess-yui",
+        0,
+    )
+
+    # Real dict-only legacy entry (present in _theater_activity_claims without a tracked handle) still falls back.
+    isolated_registry._theater_activity_claims["Mika"] = {"c-shared": 103.0}
+    assert isolated_registry.get_theater_lease_session_scope("Mika", owner_id="c-shared") == (
+        "st-1",
+        "sess-yui",
+        0,
+    )
+
+    # Legacy empty-owner_id branch ignores orphan _theater_legacy_sessions without active legacy entries.
+    isolated_registry._theater_legacy_sessions["GhostLegacy"] = ("st-legacy", "sess-legacy", 0)
+    assert isolated_registry.get_theater_lease_session_scope("GhostLegacy") is None
+    legacy_lease = isolated_registry.acquire(
+        "Hana",
+        TakeoverKind.THEATER,
+        owner_id="",
+        session_scope=("st-h", "sess-h", 1),
+        now=104.0,
+    )
+    assert isolated_registry.get_theater_lease_session_scope("Hana") == ("st-h", "sess-h", 1)
+    legacy_lease.release(now=105.0)
+    yui_lease.release(now=105.0)
+
+
+def test_acquire_theater_isolated_flushes_expiry_hooks_before_installing_replacement(
+    isolated_registry: TakeoverLeaseRegistry,
+):
+    """acquire(THEATER, isolated=True) flushes overdue slot hooks before installing a new handle."""
+    seen: list[bool] = []
+    old_lease = isolated_registry.acquire(
+        "Lan",
+        TakeoverKind.THEATER,
+        owner_id="c-acq",
+        ttl_seconds=5.0,
+        now=100.0,
+        on_release=lambda: (
+            seen.append(isolated_registry.is_theater_active("Lan", now=106.0)),
+            isolated_registry.clear_theater_activity("Lan", activity_claim_id="c-acq", now=106.0),
+        ),
+    )
+
+    with pytest.raises(TakeoverConflictError):
+        isolated_registry.acquire(
+            "Lan",
+            TakeoverKind.THEATER,
+            owner_id="c-acq",
+            ttl_seconds=5.0,
+            now=106.0,
+            isolated=True,
+        )
+
+    assert old_lease.phase is LeasePhase.EXPIRED
+    assert seen == [False]
+    assert isolated_registry.is_theater_active("Lan", now=106.0) is False
+
+    # Benign expiry hook (no reentrant clear) still lets acquire(..., isolated=True) succeed cleanly.
+    benign_seen: list[bool] = []
+    old_benign = isolated_registry.acquire(
+        "Yui",
+        TakeoverKind.THEATER,
+        owner_id="c-acq-ok",
+        ttl_seconds=5.0,
+        now=200.0,
+        on_release=lambda: benign_seen.append(isolated_registry.is_theater_active("Yui", now=206.0)),
+    )
+    new_benign = isolated_registry.acquire(
+        "Yui",
+        TakeoverKind.THEATER,
+        owner_id="c-acq-ok",
+        ttl_seconds=5.0,
+        now=206.0,
+        isolated=True,
+    )
+    assert old_benign.phase is LeasePhase.EXPIRED
+    assert benign_seen == [False]
+    assert new_benign.phase is LeasePhase.ACTIVE
+    assert isolated_registry.is_theater_active("Yui", now=206.0) is True
+    new_benign.release(now=207.0)

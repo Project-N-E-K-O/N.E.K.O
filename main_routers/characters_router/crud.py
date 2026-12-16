@@ -1981,10 +1981,6 @@ async def _rename_catgirl_transaction(
                 catgirl_name=new_name,
             )
             await _await_thread_mutation(journal.advance, "theater_rebound")
-            # Clear theater activity keyed under the retired name without
-            # claim-wide tombstoning so an open theater window keeps its claim
-            # alive for the renamed character and cannot strand old_name until TTL.
-            get_takeover_lease_registry().release_character_theater_leases(old_name)
 
             # Fast path: remove the old name and start one neko slot with the new name.
             # Equivalent to delete old + add new, without traversing the other N-1 characters.
@@ -2058,6 +2054,11 @@ async def _rename_catgirl_transaction(
                 if guard_cancelled:
                     raise asyncio.CancelledError
             rename_committed = True
+            # Placement is load-bearing: AFTER the last point a rollback can happen
+            # (so rolled-back renames keep old_name's active theater lease and guard
+            # intact), and still inside the CHARACTER_MUTATION barrier without
+            # claim-wide tombstoning so an open theater window keeps its claim under new_name.
+            get_takeover_lease_registry().release_character_theater_leases(old_name)
             _, finalize_cancelled = await _await_thread_call_to_completion(
                 finalize_character_recent_rename, memory_rename_result,
             )
