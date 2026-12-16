@@ -466,6 +466,35 @@
         recordSurfaceScalars(syncState, surface);
         recordComposerScalars(syncState, composer);
         recordChromeScalars(syncState, chrome);
+        return {
+            surface: surface,
+            composer: composer,
+            extensions: extensions,
+            chrome: chrome,
+            handlers: handlers
+        };
+    }
+
+    function buildErrorResetLegacyProps(syncedSlices, store, fallbackMessages) {
+        var snapshot = typeof store.getSnapshot === 'function' ? store.getSnapshot() : null;
+        var extensions = syncedSlices && syncedSlices.extensions ? syncedSlices.extensions : null;
+        var avatarToolRequests = extensions && extensions.avatarToolRequests ? extensions.avatarToolRequests : null;
+        var props = Object.assign(
+            {},
+            syncedSlices && syncedSlices.surface,
+            syncedSlices && syncedSlices.composer,
+            extensions,
+            avatarToolRequests,
+            syncedSlices && syncedSlices.chrome,
+            syncedSlices && syncedSlices.handlers,
+            {
+                messages: snapshot && Array.isArray(snapshot.messages)
+                    ? snapshot.messages
+                    : fallbackMessages
+            }
+        );
+        delete props.avatarToolRequests;
+        return props;
     }
 
     function syncDriftedScalarsToStore(store, syncState, skipSlices) {
@@ -577,15 +606,29 @@
         var hostMessages = Array.isArray(I.state.messages) ? I.state.messages : [];
 
         if (!renderHint || typeof renderHint !== 'object') {
-            syncAllNonMessageSlices(store, syncState);
+            var errorResetSeqBefore = typeof store.getErrorResetSeq === 'function'
+                ? store.getErrorResetSeq()
+                : null;
+            var syncedSlices = syncAllNonMessageSlices(store, syncState);
+            var effectiveMessages = hasCatMessages ? hostMessages.concat(catMessages) : hostMessages;
             if (syncState.messagesDirty
                     || syncState.lastHostMessagesRef !== hostMessages
                     || hasCatMessages
                     || syncState.hadCatMessages) {
-                store.replaceMessages(hasCatMessages ? hostMessages.concat(catMessages) : hostMessages);
+                store.replaceMessages(effectiveMessages);
                 syncState.hadCatMessages = hasCatMessages;
                 syncState.lastHostMessagesRef = hostMessages;
                 syncState.messagesDirty = false;
+            }
+            if (errorResetSeqBefore !== null
+                    && store.getErrorResetSeq() === errorResetSeqBefore
+                    && typeof store.ingestLegacyProps === 'function') {
+                // Unhinted renderWindow() with unchanged data did not mutate any slice,
+                // so errorResetSeq stayed flat. Re-ingesting the already-synced slices
+                // with store.getSnapshot().messages preserves slice identities while
+                // forcing errorResetSeq += 1 so ChatErrorBoundary recovers from
+                // transient non-data render errors without touching streaming hot paths.
+                store.ingestLegacyProps(buildErrorResetLegacyProps(syncedSlices, store, effectiveMessages));
             }
             return;
         }
@@ -653,9 +696,12 @@
         }
 
         if (renderHint.type === 'patchMessage') {
+            var patchIdMatches = !!(renderHint.message
+                && String(renderHint.message.id) === String(renderHint.messageId));
             if (!hasCatMessages
                     && !syncState.hadCatMessages
-                    && renderHint.orderUnchanged === true) {
+                    && renderHint.orderUnchanged === true
+                    && patchIdMatches) {
                 var patched = store.patchMessage(renderHint.messageId, renderHint.message);
                 if (patched === null) {
                     store.replaceMessages(hostMessages);
@@ -3482,20 +3528,36 @@
             patch = Object.assign({}, patch, { blocks: blocks });
         }
 
+        var removedOnReject = [];
         I.state.messages = I.state.messages.map(function (message, index) {
             if (String(message.id) !== targetId) return message;
-            updatedMessage = I.normalizeMessage(Object.assign({}, message, patch || {}), index);
-            return updatedMessage || message;
+            var nextMessage = I.normalizeMessage(Object.assign({}, message, patch || {}), index);
+            updatedMessage = nextMessage;
+            if (nextMessage) {
+                removedOnReject.push(nextMessage);
+                return nextMessage;
+            }
+            removedOnReject.push(message);
+            return message;
         });
 
         if (updatedMessage && !retainIncomingMessage(updatedMessage)) {
-            I.removeMessage(messageId);
+            if (String(updatedMessage.id) === targetId) {
+                I.removeMessage(messageId);
+            } else {
+                I.state.messages = I.state.messages.filter(function (message) {
+                    return removedOnReject.indexOf(message) < 0 && (!message || String(message.id) !== targetId);
+                });
+                pruneMessageReactions();
+                I.renderWindow({ type: 'replaceMessages' });
+            }
             return null;
         }
 
         I.state.messages = I.sortMessages(I.state.messages);
         var afterIndex = updatedMessage ? I.state.messages.indexOf(updatedMessage) : -1;
-        var orderUnchanged = !!(updatedMessage && matchCount === 1 && beforeIndex >= 0 && beforeIndex === afterIndex);
+        var idUnchanged = !!(updatedMessage && String(updatedMessage.id) === targetId);
+        var orderUnchanged = !!(idUnchanged && matchCount === 1 && beforeIndex >= 0 && beforeIndex === afterIndex);
         I.renderWindow(updatedMessage ? {
             type: 'patchMessage',
             messageId: targetId,

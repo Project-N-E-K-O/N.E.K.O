@@ -45,10 +45,34 @@ function deepCloneAndFreeze(value, seen = new WeakMap()) {
   return Object.freeze(out);
 }
 
+function deepEqualData(a, b) {
+  if (Object.is(a, b)) return true;
+  if (a === null || b === null || typeof a !== 'object' || typeof b !== 'object') return false;
+  if (Array.isArray(a)) {
+    if (!Array.isArray(b) || a.length !== b.length) return false;
+    for (let i = 0; i < a.length; i += 1) {
+      if (!deepEqualData(a[i], b[i])) return false;
+    }
+    return true;
+  }
+  if (Array.isArray(b)) return false;
+  const keysA = Object.keys(a);
+  const keysB = Object.keys(b);
+  if (keysA.length !== keysB.length) return false;
+  for (let i = 0; i < keysA.length; i += 1) {
+    const key = keysA[i];
+    if (!Object.prototype.hasOwnProperty.call(b, key)) return false;
+    if (!deepEqualData(a[key], b[key])) return false;
+  }
+  return true;
+}
+
 /**
  * Instrumented ChatStore faithful to #4918 chat-store.ts semantics:
  * - Deeply freezes every stored message (without freezing caller input).
  * - Preserves optional turnId without fabricating one.
+ * - Tracks errorResetSeq identically to chat-store.ts (bumps only on real slice
+ *   changes for incremental methods, and unconditionally on ingestLegacyProps).
  * - Counts every slice & legacy-bridge call so tests can assert O(1) incremental paths.
  */
 function createInstrumentedChatStore(options = {}) {
@@ -67,6 +91,7 @@ function createInstrumentedChatStore(options = {}) {
   };
   const calls = [];
   let disposed = false;
+  let errorResetSeq = 0;
   let snapshot = Object.freeze({
     messages: Object.freeze([]),
     caption: null,
@@ -90,8 +115,15 @@ function createInstrumentedChatStore(options = {}) {
     return deepCloneAndFreeze(copy);
   }
 
-  function updateSnapshot(patch) {
-    snapshot = Object.freeze({ ...snapshot, ...patch });
+  function commitSlice(key, nextValue, forceErrorReset = false) {
+    const changed = key ? !deepEqualData(snapshot[key], nextValue) : false;
+    if (changed) {
+      snapshot = Object.freeze({ ...snapshot, [key]: nextValue });
+    }
+    if (forceErrorReset || changed) {
+      errorResetSeq += 1;
+    }
+    return changed;
   }
 
   const store = {
@@ -103,12 +135,15 @@ function createInstrumentedChatStore(options = {}) {
     getSnapshot() {
       return snapshot;
     },
+    getErrorResetSeq() {
+      return errorResetSeq;
+    },
     appendMessage(raw) {
       counts.appendMessage += 1;
       calls.push({ op: 'appendMessage', id: raw && raw.id });
       const validated = stripHostOnlyFields(raw);
       if (!validated) return null;
-      updateSnapshot({ messages: Object.freeze([...snapshot.messages, validated]) });
+      commitSlice('messages', Object.freeze([...snapshot.messages, validated]));
       return validated;
     },
     patchMessage(id, patch) {
@@ -122,9 +157,12 @@ function createInstrumentedChatStore(options = {}) {
       const merged = { ...snapshot.messages[idx], ...patch, id: snapshot.messages[idx].id };
       const validated = stripHostOnlyFields(merged);
       if (!validated) return null;
+      if (deepEqualData(snapshot.messages[idx], validated)) {
+        return snapshot.messages[idx];
+      }
       const next = snapshot.messages.slice();
       next[idx] = validated;
-      updateSnapshot({ messages: Object.freeze(next) });
+      commitSlice('messages', Object.freeze(next));
       return validated;
     },
     removeMessages(ids) {
@@ -132,7 +170,9 @@ function createInstrumentedChatStore(options = {}) {
       calls.push({ op: 'removeMessages', ids: ids.slice() });
       const idSet = new Set(ids);
       const next = snapshot.messages.filter((m) => !idSet.has(m.id));
-      updateSnapshot({ messages: Object.freeze(next) });
+      if (next.length !== snapshot.messages.length) {
+        commitSlice('messages', Object.freeze(next));
+      }
     },
     replaceMessages(rawList) {
       counts.replaceMessages += 1;
@@ -142,17 +182,17 @@ function createInstrumentedChatStore(options = {}) {
         const validated = stripHostOnlyFields(item);
         if (validated) next.push(validated);
       }
-      updateSnapshot({ messages: Object.freeze(next) });
+      commitSlice('messages', Object.freeze(next));
     },
     patchSurface(patch) {
       counts.patchSurface += 1;
       calls.push({ op: 'patchSurface' });
-      updateSnapshot({ surface: Object.freeze({ ...snapshot.surface, ...patch }) });
+      commitSlice('surface', Object.freeze({ ...snapshot.surface, ...patch }));
     },
     patchComposer(patch) {
       counts.patchComposer += 1;
       calls.push({ op: 'patchComposer' });
-      updateSnapshot({ composer: Object.freeze({ ...snapshot.composer, ...patch }) });
+      commitSlice('composer', Object.freeze({ ...snapshot.composer, ...patch }));
     },
     patchExtensions(patch) {
       counts.patchExtensions += 1;
@@ -160,26 +200,32 @@ function createInstrumentedChatStore(options = {}) {
       const nextReqs = patch && patch.avatarToolRequests
         ? Object.freeze({ ...snapshot.extensions.avatarToolRequests, ...patch.avatarToolRequests })
         : snapshot.extensions.avatarToolRequests;
-      updateSnapshot({
-        extensions: Object.freeze({ ...snapshot.extensions, ...patch, avatarToolRequests: nextReqs }),
-      });
+      commitSlice(
+        'extensions',
+        Object.freeze({ ...snapshot.extensions, ...patch, avatarToolRequests: nextReqs }),
+      );
     },
     patchChrome(patch) {
       counts.patchChrome += 1;
       calls.push({ op: 'patchChrome' });
-      updateSnapshot({ chrome: Object.freeze({ ...snapshot.chrome, ...patch }) });
+      commitSlice('chrome', Object.freeze({ ...snapshot.chrome, ...patch }));
     },
     setHandlers(patch) {
       counts.setHandlers += 1;
       calls.push({ op: 'setHandlers' });
-      updateSnapshot({ handlers: Object.freeze({ ...snapshot.handlers, ...patch }) });
+      commitSlice('handlers', Object.freeze({ ...snapshot.handlers, ...patch }));
     },
     ingestLegacyProps(rawProps) {
       counts.ingestLegacyProps += 1;
       calls.push({ op: 'ingestLegacyProps' });
+      const next = [];
       if (rawProps && Array.isArray(rawProps.messages)) {
-        store.replaceMessages(rawProps.messages);
+        for (const item of rawProps.messages) {
+          const validated = stripHostOnlyFields(item);
+          if (validated) next.push(validated);
+        }
       }
+      commitSlice('messages', Object.freeze(next), true);
     },
     dispose() {
       counts.dispose += 1;
@@ -1186,8 +1232,136 @@ test('scalar and ref drift sync covers setAvatarToolMenuOpen/setCompactToolFanOp
   assert.equal(store.getSnapshot().messages.length, 1);
   assert.equal(store.getSnapshot().messages[0].id, 'external-direct-1');
 
-  // Hintless renderWindow when I.state.messages ref did NOT change still skips replaceMessages.
+  // Hintless renderWindow when data changed (external ref swap above) bumped errorResetSeq without ingestLegacyProps.
+  assert.equal(store.counts.ingestLegacyProps, 0);
+
+  // Hintless renderWindow when I.state.messages ref AND all slices are unchanged skips replaceMessages
+  // while still advancing errorResetSeq so ChatErrorBoundary can recover from transient render errors.
+  const seqBeforeUnchangedRender = store.getErrorResetSeq();
   h.I.renderWindow();
   assert.equal(store.counts.replaceMessages, replaceBeforeExternal + 1, 'unchanged I.state.messages ref must not trigger redundant replaceMessages');
+  assert.equal(store.getErrorResetSeq(), seqBeforeUnchangedRender + 1, 'unchanged hintless renderWindow must advance errorResetSeq');
+  assert.equal(store.getSnapshot().messages.length, 1);
+  assert.equal(store.getSnapshot().messages[0].id, 'external-direct-1');
+});
+
+test('updateMessage renaming message id replaces store list instead of keeping stale id via patchMessage', () => {
+  const h = createHostHarness({ storeMode: 'store' });
+  assert.equal(h.I.mountWindow(), true);
+  const store = h.createdStores[0];
+
+  h.host.appendMessage({
+    id: 'temporary',
+    role: 'user',
+    sortKey: 10,
+    blocks: [{ type: 'text', text: 'optimistic send' }],
+  });
+  assert.deepEqual(store.getSnapshot().messages.map((m) => m.id), ['temporary']);
+
+  const patchBeforeRename = store.counts.patchMessage;
+  const replaceBeforeRename = store.counts.replaceMessages;
+  const renamed = h.host.updateMessage('temporary', {
+    id: 'confirmed',
+    blocks: [{ type: 'text', text: 'confirmed send' }],
+  });
+  assert.equal(renamed.id, 'confirmed');
+  assert.equal(store.counts.patchMessage, patchBeforeRename, 'id rename must NOT take store.patchMessage fast path');
+  assert.equal(store.counts.replaceMessages, replaceBeforeRename + 1, 'id rename must reconcile store via replaceMessages');
+  assert.deepEqual(store.getSnapshot().messages.map((m) => m.id), ['confirmed']);
+  assert.equal(store.getSnapshot().messages[0].blocks[0].text, 'confirmed send');
+
+  // Removing the renamed ID now cleanly removes the bubble from both host and store.
+  assert.equal(h.host.removeMessage('confirmed'), true);
+  assert.equal(h.I.state.messages.length, 0);
+  assert.equal(store.getSnapshot().messages.length, 0);
+
+  // Rejected rename (empty blocks with status='sent') drops only the renamed message,
+  // preserving any pre-existing message that already holds the target ID.
+  h.host.appendMessage({
+    id: 'existing-confirmed',
+    role: 'user',
+    sortKey: 20,
+    blocks: [{ type: 'text', text: 'keep me' }],
+  });
+  h.host.appendMessage({
+    id: 'temp-empty',
+    role: 'user',
+    sortKey: 21,
+    status: 'sending',
+    blocks: [],
+  });
+  assert.deepEqual(store.getSnapshot().messages.map((m) => m.id), ['existing-confirmed', 'temp-empty']);
+
+  const rejected = h.host.updateMessage('temp-empty', {
+    id: 'existing-confirmed',
+    status: 'sent',
+    blocks: [],
+  });
+  assert.equal(rejected, null);
+  assert.deepEqual(h.I.state.messages.map((m) => m.id), ['existing-confirmed']);
+  assert.deepEqual(store.getSnapshot().messages.map((m) => m.id), ['existing-confirmed']);
   assert.equal(store.counts.ingestLegacyProps, 0);
+});
+
+test('hintless renderWindow with unchanged data advances errorResetSeq for ChatErrorBoundary recovery without affecting streaming hot paths', () => {
+  const h = createHostHarness({ storeMode: 'store' });
+  assert.equal(h.I.mountWindow(), true);
+  const store = h.createdStores[0];
+
+  h.host.appendMessage({
+    id: 'm-recover-1',
+    role: 'assistant',
+    status: 'streaming',
+    blocks: [{ type: 'text', text: 'initial chunk' }],
+  });
+  h.host.updateMessage('m-recover-1', {
+    status: 'sent',
+    blocks: [{ type: 'text', text: 'final chunk' }],
+  });
+  assert.equal(store.counts.ingestLegacyProps, 0, 'streaming hot paths must never call ingestLegacyProps');
+
+  // 1) Transient non-data render error recovery: hintless renderWindow() with unchanged data
+  //    must still bump errorResetSeq while keeping messages and slices intact.
+  const seqBeforeRecovery = store.getErrorResetSeq();
+  const replaceBeforeRecovery = store.counts.replaceMessages;
+  h.I.renderWindow();
+  assert.equal(store.getErrorResetSeq(), seqBeforeRecovery + 1, 'unchanged hintless renderWindow must bump errorResetSeq');
+  assert.equal(store.counts.replaceMessages, replaceBeforeRecovery, 'unchanged hintless renderWindow must not re-run replaceMessages');
+  assert.equal(store.counts.ingestLegacyProps, 1);
+  assert.deepEqual(store.getSnapshot().messages.map((m) => m.id), ['m-recover-1']);
+
+  // 2) Hintless renderWindow() when a slice actually changed advances errorResetSeq via slice patch
+  //    alone — zero extra ingestLegacyProps calls.
+  h.I.state.compactChatState = 'input';
+  const seqBeforeSliceChange = store.getErrorResetSeq();
+  h.I.renderWindow();
+  assert.equal(store.getErrorResetSeq(), seqBeforeSliceChange + 1);
+  assert.equal(store.counts.ingestLegacyProps, 1, 'changed hintless renderWindow must not call ingestLegacyProps');
+
+  // 3) Cat-local mode with unchanged cat messages: replaceMessages is a no-op on equal list,
+  //    so unchanged hintless renderWindow() must still bump errorResetSeq.
+  h.setCatLocal(true, [{ id: 'cat-1', role: 'assistant', author: 'Cat', time: '10:00', blocks: [{ type: 'text', text: 'meow' }] }]);
+  h.I.renderWindow(); // changes catLocalTextOnly + adds cat-1 -> slice change bumps errorResetSeq without ingestLegacyProps
+  assert.equal(store.counts.ingestLegacyProps, 1);
+  const seqBeforeCatUnchanged = store.getErrorResetSeq();
+  h.I.renderWindow(); // identical cat-local state -> must still bump errorResetSeq
+  assert.equal(store.getErrorResetSeq(), seqBeforeCatUnchanged + 1);
+  assert.deepEqual(store.getSnapshot().messages.map((m) => m.id), ['m-recover-1', 'cat-1']);
+
+  // 4) Returning to incremental streaming hot paths keeps ingestLegacyProps untouched.
+  h.setCatLocal(false, []);
+  h.I.renderWindow();
+  const ingestBeforeStream = store.counts.ingestLegacyProps;
+  h.host.appendMessage({
+    id: 'm-recover-2',
+    role: 'assistant',
+    status: 'streaming',
+    blocks: [{ type: 'text', text: 'stream A' }],
+  });
+  h.host.updateMessage('m-recover-2', {
+    status: 'streaming',
+    blocks: [{ type: 'text', text: 'stream AB' }],
+  });
+  h.host.setViewProps({ galgameModeEnabled: true });
+  assert.equal(store.counts.ingestLegacyProps, ingestBeforeStream, 'incremental hot paths must never trigger ingestLegacyProps');
 });
