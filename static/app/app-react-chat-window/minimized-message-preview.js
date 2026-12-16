@@ -731,13 +731,34 @@
         return extractHostSessionKey(proto.getLatestSnapshot());
     }
 
+    function closeStaleHostSessionPreviewLocally({ resetHover = true } = {}) {
+        window.clearTimeout(dismissTimer);
+        if (resetHover) hovering = false;
+        stopLegacyHiddenWatch();
+        previewOpenGeneration += 1;
+        const wasOpen = Boolean(view?.isOpen());
+        if (wasOpen) {
+            void view.setOpen(false);
+        }
+        if (panel) {
+            panel.hidden = true;
+        }
+        if (wasOpen) {
+            flushPreviewShownTasksSeen();
+        } else {
+            previewShownTerminalKeys.clear();
+        }
+    }
+
     function syncCommittedHostSession(sessionKey) {
-        if (!sessionKey) return;
-        if (lastCommittedHostSession !== null && lastCommittedHostSession !== sessionKey) {
+        if (!sessionKey) return false;
+        const changed = lastCommittedHostSession !== sessionKey;
+        if (changed) {
             lastCommittedViewportRevision = -1;
             pendingDragShrinkCleanup = false;
         }
         lastCommittedHostSession = sessionKey;
+        return changed;
     }
 
     function reportViewportCommitted(viewportRevision) {
@@ -793,15 +814,11 @@
         return isViewportMatched(targetBounds, targetZoom);
     }
 
-    function cancelStaleHostSessionViewportWait(sessionKey) {
-        if (!pendingViewportWait || !sessionKey || !pendingViewportWait.hostSession) return false;
+    function cancelStaleHostSessionViewportWait(sessionKey, { resetHover = true } = {}) {
+        if (!pendingViewportWait || !sessionKey) return false;
         if (pendingViewportWait.hostSession === sessionKey) return false;
-        const staleWait = cancelPendingViewportWait();
-        if (staleWait && staleWait.open && !view?.isOpen()) {
-            hovering = false;
-            stopLegacyHiddenWatch();
-            if (panel) panel.hidden = true;
-        }
+        cancelPendingViewportWait();
+        closeStaleHostSessionPreviewLocally({ resetHover });
         return true;
     }
 
@@ -810,12 +827,8 @@
         const wait = cancelPendingViewportWait();
         if (!wait) return;
         const currentSession = readCurrentHostSessionKey();
-        if (wait.hostSession && currentSession && currentSession !== wait.hostSession) {
-            if (wait.open && !view?.isOpen()) {
-                hovering = false;
-                stopLegacyHiddenWatch();
-                if (panel) panel.hidden = true;
-            }
+        if (currentSession && currentSession !== wait.hostSession) {
+            closeStaleHostSessionPreviewLocally();
             return;
         }
         if (matched && wait.targetRevision !== null) {
@@ -888,7 +901,6 @@
             const revChanged = targetRevision !== null && targetRevision !== activeWait.targetRevision;
             activeWait.reason = reason;
             activeWait.open = activeWait.open || open;
-            if (!activeWait.hostSession && currentSession) activeWait.hostSession = currentSession;
             if (targetBounds) activeWait.targetBounds = targetBounds;
             activeWait.targetZoom = targetZoom;
             if (targetRevision !== null) activeWait.targetRevision = targetRevision;
@@ -995,7 +1007,15 @@
             return true;
         }
         // 已经在等视口时一并等：地方已经按最大的腾好了，尺寸没变也不代表视口跟上了上一次的变化。
-        cancelStaleHostSessionViewportWait(readCurrentHostSessionKey());
+        const currentSession = readCurrentHostSessionKey();
+        const sessionChanged = syncCommittedHostSession(currentSession);
+        if (cancelStaleHostSessionViewportWait(currentSession)) {
+            return false;
+        }
+        if (sessionChanged && (view?.isOpen() || (panel && !panel.hidden))) {
+            closeStaleHostSessionPreviewLocally();
+            return false;
+        }
         if (pendingViewportWait) {
             waitForSameWindowViewport(reason, false, null);
             return Boolean(view.isOpen() || pendingViewportWait);
@@ -1004,6 +1024,12 @@
         if (!canPreview() || !hasPreviewContent()) {
             hovering = false;
             closePreview();
+            return false;
+        }
+        if (!view.isOpen()) {
+            if (syncResult.applied && syncResult.viewportChanged) {
+                requestPreviewClosedShrink();
+            }
             return false;
         }
         if (!syncResult.applied) {
@@ -1023,8 +1049,11 @@
     function handleAuthoritativeSnapshot(snapshot) {
         if (!snapshot || typeof snapshot !== 'object') return;
         const incomingSession = extractHostSessionKey(snapshot);
-        syncCommittedHostSession(incomingSession);
-        cancelStaleHostSessionViewportWait(incomingSession);
+        const sessionChanged = syncCommittedHostSession(incomingSession);
+        const canceledStaleWait = cancelStaleHostSessionViewportWait(incomingSession);
+        if (sessionChanged && !canceledStaleWait && (view?.isOpen() || (panel && !panel.hidden))) {
+            closeStaleHostSessionPreviewLocally();
+        }
         const effectiveMode = deriveSnapshotEffectiveMode(snapshot);
         if (effectiveMode && effectiveMode !== 'minimized') {
             pendingDragShrinkCleanup = false;
@@ -1157,17 +1186,24 @@
             view.observeLayout(onPreviewContentResize);
         }
         window.clearTimeout(dismissTimer);
+        const sameWindow = isSameWindowHost();
+        if (sameWindow) {
+            const currentSession = readCurrentHostSessionKey();
+            const sessionChanged = syncCommittedHostSession(currentSession);
+            const canceledStaleWait = cancelStaleHostSessionViewportWait(currentSession, { resetHover: false });
+            if (sessionChanged && !canceledStaleWait && (view.isOpen() || !panel.hidden)) {
+                closeStaleHostSessionPreviewLocally({ resetHover: false });
+            }
+        }
         if (!view.isOpen() || gesture === 'pin') {
             panel.dataset.pinned = String(gesture === 'pin');
         }
-        const sameWindow = isSameWindowHost();
         // 同窗：已经开着就不重摆。视图已经收紧，按它重摆文字会换一种折行；内容变了走 syncMinimizedChatMessage。
         if (view.isOpen() && sameWindow) return true;
         const webPayload = buildWebPreviewPayload();
         view.update(webPayload);
         previewOpenGeneration += 1;
         if (sameWindow) {
-            cancelStaleHostSessionViewportWait(readCurrentHostSessionKey());
             if (pendingViewportWait) {
                 pendingDragShrinkCleanup = false;
                 waitForSameWindowViewport('preview-open', true, null);
@@ -1182,7 +1218,7 @@
             const syncResult = reserveSameWindowPreviewRoom();
             const sessionAfterRoom = readCurrentHostSessionKey();
             const sessionChangedDuringRoom = Boolean(
-                sessionBeforeRoom && sessionAfterRoom && sessionAfterRoom !== sessionBeforeRoom
+                sessionAfterRoom && sessionAfterRoom !== sessionBeforeRoom
             );
             // syncBounds 同步回包可能已携带 visible:false / hostDragActive:true 等状态，必须立即复核。
             if (!canPreview() || !hasPreviewContent()) {

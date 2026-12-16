@@ -183,6 +183,8 @@ async function createWeb5Harness(t, options = {}) {
     protocolV1 = !web,
     frameMs = 16,
     hostKind = 'pet',
+    hostSession = 'host-session-web5',
+    epoch = 1,
     minimizedImplementation = 'same-window-page-ball',
     zoomFactor = 1,
     workArea = { x: 0, y: 0, width: 1920, height: 1040 },
@@ -211,7 +213,8 @@ async function createWeb5Harness(t, options = {}) {
 
   const state = {
     seq: 1,
-    hostSession: 'host-session-web5',
+    epoch,
+    hostSession,
     suppressions: [],
     viewportRevision,
     bounds: { ...initialBounds },
@@ -333,6 +336,7 @@ async function createWeb5Harness(t, options = {}) {
 
   const buildCurrentSnapshot = (reason = 'snapshot') => makeSnapshot({
     seq: state.seq,
+    epoch: state.epoch,
     hostSession: state.hostSession,
     suppressions: state.suppressions.slice(),
     reason,
@@ -395,6 +399,7 @@ async function createWeb5Harness(t, options = {}) {
       } else {
         state.seq = overrides.seq !== undefined ? overrides.seq : state.seq + 1;
       }
+      if (overrides.epoch !== undefined) state.epoch = overrides.epoch;
       if (overrides.suppressions !== undefined) state.suppressions = overrides.suppressions.slice();
       if (overrides.visible !== undefined) state.visible = overrides.visible;
       if (overrides.hostDragActive !== undefined) state.hostDragActive = overrides.hostDragActive;
@@ -404,7 +409,7 @@ async function createWeb5Harness(t, options = {}) {
       if (overrides.viewportRevision !== undefined) state.viewportRevision = overrides.viewportRevision;
       if (overrides.hostKind !== undefined) state.hostKind = overrides.hostKind;
       if (overrides.minimizedImplementation !== undefined) state.minimizedImplementation = overrides.minimizedImplementation;
-      const snap = makeSnapshot({ ...currentSnap, ...overrides, hostSession: state.hostSession, suppressions: state.suppressions.slice(), seq: state.seq });
+      const snap = makeSnapshot({ ...currentSnap, ...overrides, epoch: state.epoch, hostSession: state.hostSession, suppressions: state.suppressions.slice(), seq: state.seq });
       emitSnapshot(snap);
       return snap;
     };
@@ -2961,4 +2966,241 @@ test('PR #4945 CodeRabbit R4: B7.2 sync open failure does not hijack long-press 
   assert.deepEqual(pageB.syncBoundsCalls.map((c) => c.reason), ['preview-room', 'preview-room']);
   await pageB.deliverViewportResizeObserver();
   assert.equal(pageB.isOpen(), true, 'Part B: fresh hover in new hostSession opens cleanly');
+});
+
+test('PR #4945 CodeRabbit R5: null-to-non-null hostSession cancels unbound wait (preserving null->null legacy) and hostSession switch closes open relayout preview locally without stale shrink', async (t) => {
+  // Part A1 (pc=4953826201): initial snapshot omits hostSession and epoch (null -> 'host-session-first').
+  // Hover starts an unbound pendingViewportWait (hostSession: null); when the first sessioned snapshot
+  // arrives, treat null -> non-null as a session boundary: cancel wait, hide panel, emit nothing stale,
+  // and allow a fresh hover in the new session to open cleanly.
+  const pageA1 = await createWeb5Harness(t, {
+    hostSession: null,
+    epoch: null,
+    text: { width: 200, height: 120 },
+  });
+  const initSnapA1 = pageA1.w.nekoChatSurfaceProtocol.getLatestSnapshot();
+  assert.equal(initSnapA1.hostSession, null, 'Part A1: initial snapshot has null hostSession');
+  assert.equal(initSnapA1.epoch, null, 'Part A1: initial snapshot has null epoch');
+
+  pageA1.setMessage({ key: 'r10-null-to-session', text: 'unbound wait must cancel when first hostSession arrives' });
+  await pageA1.hoverBall();
+  assert.equal(pageA1.isOpen(), false, 'Part A1: awaiting viewport resize while hostSession is null');
+  assert.deepEqual(pageA1.syncBoundsCalls.map((c) => c.reason), ['preview-room']);
+  const cmdsBeforeA1 = pageA1.commands.length;
+  const obsA1 = pageA1.observers.filter(
+    (obs) => !obs.disconnected && obs.targets.includes(pageA1.w.document.documentElement),
+  );
+  assert.equal(obsA1.length, 1, 'Part A1: ResizeObserver armed for unbound wait');
+
+  pageA1.pushSnapshot({
+    hostSession: 'host-session-first',
+    seq: 1,
+    visible: true,
+    hostDragActive: false,
+    viewportRevision: 1,
+  });
+  await flush();
+  assert.equal(obsA1[0].disconnected, true, 'Part A1: null -> host-session-first cancels unbound wait');
+  assert.equal(pageA1.bubble().hidden, true, 'Part A1: panel hidden after unbound wait canceled');
+
+  pageA1.setCssViewport(pageA1.state.bounds.width, pageA1.state.bounds.height);
+  pageA1.w.dispatchEvent(new pageA1.w.Event('resize'));
+  await pageA1.clock.advance(200);
+  await flush();
+  assert.equal(pageA1.isOpen(), false, 'Part A1: canceled unbound wait does not open preview in first session');
+  assert.equal(
+    pageA1.shell.hasAttribute('data-minimized-message-unread'),
+    true,
+    'Part A1: message stays unread after unbound wait canceled',
+  );
+  assert.deepEqual(
+    pageA1.syncBoundsCalls.map((c) => c.reason),
+    ['preview-room'],
+    'Part A1: no stale preview-open or preview-closed emitted into first session',
+  );
+  assert.equal(
+    pageA1.commands.slice(cmdsBeforeA1).filter((c) => c.kind === 'report-viewport-committed').length,
+    0,
+    'Part A1: no stale report-viewport-committed emitted into first session',
+  );
+
+  pageA1.pushSnapshot({
+    hostSession: 'host-session-first',
+    bounds: { x: 600, y: 400, width: 92, height: 92 },
+    visible: true,
+    hostDragActive: false,
+    viewportRevision: 2,
+  });
+  pageA1.setCssViewport(92, 92);
+  await pageA1.hoverBall();
+  await pageA1.deliverViewportResizeObserver();
+  assert.equal(pageA1.isOpen(), true, 'Part A1: fresh hover in first session opens cleanly');
+
+  // Part A2 (control — legacy null -> null): hosts that never supply hostSession/epoch keep working.
+  const pageA2 = await createWeb5Harness(t, {
+    hostSession: null,
+    epoch: null,
+    text: { width: 200, height: 120 },
+  });
+  pageA2.setMessage({ key: 'r10-null-to-null', text: 'legacy session-less snapshot must not cancel wait' });
+  await pageA2.hoverBall();
+  const obsA2 = pageA2.observers.filter(
+    (obs) => !obs.disconnected && obs.targets.includes(pageA2.w.document.documentElement),
+  );
+  assert.equal(obsA2.length, 1, 'Part A2 control: ResizeObserver armed');
+  pageA2.pushSnapshot({
+    hostSession: null,
+    epoch: null,
+    visible: true,
+    hostDragActive: false,
+  });
+  await flush();
+  assert.equal(obsA2[0].disconnected, false, 'Part A2 control: null -> null keeps wait active');
+  await pageA2.deliverViewportResizeObserver();
+  assert.equal(pageA2.isOpen(), true, 'Part A2 control: preview opens cleanly on legacy null -> null host');
+
+  // Part A3 (settlePendingViewportWait direct guard for null -> non-null without snapshot event):
+  // If getLatestSnapshot() transitions from null to a non-null hostSession without firing a snapshot
+  // notification, settlePendingViewportWait() MUST still reject the unbound wait before committing.
+  const pageA3 = await createWeb5Harness(t, {
+    hostSession: null,
+    epoch: null,
+    text: { width: 200, height: 120 },
+  });
+  pageA3.setMessage({ key: 'r10-null-settle-guard', text: 'settle guard rejects null -> non-null hostSession' });
+  await pageA3.hoverBall();
+  const cmdsBeforeA3 = pageA3.commands.length;
+  const origGetLatestA3 = pageA3.w.nekoChatSurfaceProtocol.getLatestSnapshot;
+  pageA3.w.nekoChatSurfaceProtocol.getLatestSnapshot = () => ({
+    ...origGetLatestA3(),
+    hostSession: 'host-session-silent-first',
+  });
+  await pageA3.deliverViewportResizeObserver();
+  assert.equal(pageA3.isOpen(), false, 'Part A3: settlePendingViewportWait rejects null -> non-null wait');
+  assert.equal(pageA3.bubble().hidden, true, 'Part A3: panel stays hidden');
+  assert.equal(
+    pageA3.shell.hasAttribute('data-minimized-message-unread'),
+    true,
+    'Part A3: message remains unread',
+  );
+  assert.deepEqual(
+    pageA3.syncBoundsCalls.map((c) => c.reason),
+    ['preview-room'],
+    'Part A3: no preview-open or preview-closed emitted on rejected settle',
+  );
+  assert.equal(
+    pageA3.commands.slice(cmdsBeforeA3).filter((c) => c.kind === 'report-viewport-committed').length,
+    0,
+    'Part A3: no report-viewport-committed emitted on rejected settle',
+  );
+
+  // Part B (pc=4953826214): open preview enters open:false relayout wait (preview-update), then
+  // hostSession switches before resize arrives. Preview MUST close page-side only (isOpen()===false,
+  // panel.hidden===true) with ZERO preview-closed shrink into the new session (even with animations),
+  // and a fresh hover in the new session cleanly reserves room and opens.
+  const pageB = await createWeb5Harness(t, {
+    text: { width: 160, height: 80 },
+    reducedMotion: false,
+  });
+  pageB.setMessage({ key: 'r10-relayout-1', text: 'short reply in session 1' });
+  await pageB.hoverBall();
+  await pageB.deliverViewportResizeObserver();
+  assert.equal(pageB.isOpen(), true, 'Part B: preview open in session 1');
+  assert.equal(pageB.bubble().hidden, false, 'Part B: panel visible in session 1');
+  assert.deepEqual(pageB.syncBoundsCalls.map((c) => c.reason), ['preview-room', 'preview-open']);
+
+  // Longer reply triggers replaceOpenPreview('preview-update') -> reserves room -> open:false wait!
+  pageB.state.text = { width: 260, height: 220 };
+  pageB.setMessage({ key: 'r10-relayout-2', text: 'much longer reply triggering relayout viewport wait' });
+  await flush();
+  assert.equal(pageB.isOpen(), true, 'Part B: preview still marked open during relayout wait');
+  assert.deepEqual(
+    pageB.syncBoundsCalls.map((c) => c.reason),
+    ['preview-room', 'preview-open', 'preview-room'],
+    'Part B: relayout reserved expanded room and entered pendingViewportWait (open: false)',
+  );
+  const relayoutObs = pageB.observers.filter(
+    (obs) => !obs.disconnected && obs.targets.includes(pageB.w.document.documentElement),
+  );
+  assert.equal(relayoutObs.length, 1, 'Part B: relayout wait armed ResizeObserver');
+
+  const syncCountBeforeSwitchB = pageB.syncBoundsCalls.length;
+  const cmdsBeforeSwitchB = pageB.commands.length;
+  pageB.pushSnapshot({
+    hostSession: 'host-session-relayout-2',
+    seq: 1,
+    visible: true,
+    hostDragActive: false,
+    bounds: { x: 600, y: 400, width: 92, height: 92 },
+    viewportRevision: 1,
+  });
+  await flush();
+
+  assert.equal(relayoutObs[0].disconnected, true, 'Part B: hostSession switch cancels relayout ResizeObserver');
+  assert.equal(pageB.isOpen(), false, 'Part B: open preview is closed page-side when hostSession switches during relayout wait');
+  assert.equal(pageB.bubble().hidden, true, 'Part B: panel hidden immediately on hostSession switch');
+  assert.deepEqual(
+    pageB.syncBoundsCalls.slice(syncCountBeforeSwitchB),
+    [],
+    'Part B: ZERO stale preview-closed shrink emitted into new hostSession immediately',
+  );
+
+  // Advance past both 90ms close animation and 150ms fallback timer + fire resize.
+  pageB.w.dispatchEvent(new pageB.w.Event('resize'));
+  await pageB.clock.advance(250);
+  await flush();
+  assert.equal(pageB.isOpen(), false, 'Part B: preview stays closed after fallback/animation window');
+  assert.equal(pageB.bubble().hidden, true, 'Part B: panel stays hidden');
+  assert.deepEqual(
+    pageB.syncBoundsCalls.slice(syncCountBeforeSwitchB),
+    [],
+    'Part B: ZERO delayed preview-closed or stale preview-update emitted into new hostSession',
+  );
+  assert.equal(
+    pageB.commands.slice(cmdsBeforeSwitchB).filter((c) => c.kind === 'report-viewport-committed').length,
+    0,
+    'Part B: ZERO stale report-viewport-committed emitted into new hostSession',
+  );
+
+  // Fresh hover in host-session-relayout-2 must reopen cleanly and reserve room in the new session.
+  pageB.setCssViewport(92, 92);
+  await pageB.hoverBall();
+  assert.deepEqual(
+    pageB.syncBoundsCalls.slice(syncCountBeforeSwitchB).map((c) => c.reason),
+    ['preview-room'],
+    'Part B: fresh hover in new hostSession reserves new preview-room (not stuck in view.isOpen() early return)',
+  );
+  await pageB.deliverViewportResizeObserver();
+  assert.equal(pageB.isOpen(), true, 'Part B: fresh hover in new hostSession opens cleanly');
+  assert.equal(pageB.bubble().hidden, false, 'Part B: panel visible after reopen in new hostSession');
+  assert.deepEqual(
+    pageB.syncBoundsCalls.slice(syncCountBeforeSwitchB).map((c) => c.reason),
+    ['preview-room', 'preview-open'],
+    'Part B: new hostSession completes preview-room -> preview-open cleanly',
+  );
+
+  // Part C: open preview WITHOUT pendingViewportWait also closes page-side only on hostSession switch
+  // without leaking preview-closed shrink into the new session.
+  const syncCountBeforeSwitchC = pageB.syncBoundsCalls.length;
+  pageB.pushSnapshot({
+    hostSession: 'host-session-idle-open-3',
+    seq: 1,
+    visible: true,
+    hostDragActive: false,
+    bounds: { x: 600, y: 400, width: 92, height: 92 },
+    viewportRevision: 1,
+  });
+  await pageB.clock.advance(250);
+  await flush();
+  assert.equal(pageB.isOpen(), false, 'Part C: idle open preview closes page-side on hostSession switch');
+  assert.equal(pageB.bubble().hidden, true, 'Part C: panel hidden immediately');
+  assert.deepEqual(
+    pageB.syncBoundsCalls.slice(syncCountBeforeSwitchC),
+    [],
+    'Part C: ZERO stale preview-closed shrink emitted into new hostSession',
+  );
+  pageB.setCssViewport(92, 92);
+  await pageB.hoverBall();
+  await pageB.deliverViewportResizeObserver();
+  assert.equal(pageB.isOpen(), true, 'Part C: fresh hover reopens cleanly in session 3');
 });
