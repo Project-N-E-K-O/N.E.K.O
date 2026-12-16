@@ -42,6 +42,10 @@ interface MarketAuthStatus {
   market_state?: MarketOAuthState | null
   retryable?: boolean
   user?: {
+    id?: string | number
+    auth_user_id?: string | number
+    ory_subject?: string
+    sub?: string
     username?: string
     display_name?: string
     email?: string

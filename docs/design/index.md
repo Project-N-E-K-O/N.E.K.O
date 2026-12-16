@@ -72,6 +72,7 @@ These documents preserve design intent and implementation context. They are grou
 ## Product-flow and interaction records
 
 - [Unified knowledge base and ready-to-use package sharing](./personal-knowledge-base-and-pack-sharing) — Chinese-only implementation plan and verification record, merged with #3765 on 2026-11-27. Personal documents use the existing knowledge packs, search and task pipeline; the plugin manager provides the single interface for documents, history, export and market sharing.
+- [Knowledge package version updates](/design/knowledge-package-version-updates) — Chinese-only implementation record covering author submissions, independent review, update notices, installation and verification.
 - [Seven-day floating avatar guide](./avatar-floating-7day-complete-guide-dev)
 - [Seven-day tutorial content inventory](./seven-day-tutorial-content-inventory) — Chinese-only. A static inventory of the 48 scenes in the seven day modules, taken at a stated commit as input for the click guide; not a runtime acceptance record.
 - [Click guide: development and validation](./click-guide-development) — Chinese-only. Modules in `static/tutorial/click-guide/`, progress state, opened-window handling and validation for the one-off click guide offered when the tutorial is reactivated.

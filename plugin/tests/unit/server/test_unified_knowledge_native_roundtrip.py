@@ -26,7 +26,7 @@ from services.knowledge.service import KnowledgeService
 from services.knowledge.subscriptions import SubscriptionError, parse_subscription
 from main_routers import public_knowledge_router
 from main_routers.system_router import _shared as system_shared
-from plugin.server.routes import knowledge_market as km
+from plugin.server.routes import knowledge_market as km, knowledge_updates as updates
 from plugin.server.routes.market_bridge import get_bridge_token
 
 
@@ -94,11 +94,31 @@ class _FrozenEncoderIdentity:
     embed_documents = embed
 
 
-async def test_real_builder_native_worker_installs_seeded_market_pack(tmp_path, monkeypatch):
+def _export_release(tmp_path, version):
+    import struct
+    from tests.knowledge_archive_fixtures import specification
+    from services.knowledge.archive import export_archive
+    from services.knowledge.chunking import derive_chunks
+    from services.knowledge.models import parse_pack
+
+    payload = {"schema_version": 1, "pack_id": "imp.acceptance", "material_type": "knowledge",
+               "source": {"name": "Coast", "homepage": "", "license": "CC0"},
+               "entries": [{"title": "Coast", "content": f"Revised coastline {version}."}]}
+    rows = [{"entry_title": entry.title, "chunk_index": chunk.chunk_index, "text_hash": chunk.text_hash,
+             "embedding_text": chunk.embed_text, "vector": struct.pack("<64f", 1.0, *([0.0] * 63))}
+            for entry in parse_pack(payload).entries for chunk in derive_chunks(entry)]
+    result = export_archive(tmp_path, payload, version=version, specification=specification(), vectors=rows)
+    assert result["material_type"] == "knowledge"
+    return tmp_path / (result["sha256"] + ".neko-knowledge.zip")
+
+
+@pytest.mark.parametrize("local_update", [False, True], ids=["external-builder", "local-update"])
+async def test_real_builder_native_worker_installs_seeded_market_pack(tmp_path, monkeypatch, local_update):
     directory = os.environ.get("NEKO_UNIFIED_PACKAGE_FIXTURES")
-    if not directory:
+    if not directory and not local_update:
         pytest.skip("set NEKO_UNIFIED_PACKAGE_FIXTURES to the synthetic real-builder output directory")
-    artifact = Path(directory) / "package-1.0.0.neko-knowledge.zip"
+    artifact = (_export_release(tmp_path, "1.0.0") if local_update
+                else Path(directory) / "package-1.0.0.neko-knowledge.zip")
     raw = artifact.read_bytes()
     with zipfile.ZipFile(artifact) as archive:
         manifest = json.loads(archive.read("manifest.json"))
@@ -132,7 +152,7 @@ async def test_real_builder_native_worker_installs_seeded_market_pack(tmp_path, 
             """Mock remote bytes only; retain real catalog parsing/download checks."""
             market_requests.append(request)
             assert request.headers["authorization"] == "Bearer synthetic-market-token"
-            if request.url.path == "/api/v1/knowledge/packages/1/versions/1.0.0":
+            if request.url.path == "/api/v1/knowledge/packages/1/versions/" + descriptor["version"]:
                 assert request.url.params["format_version"] == "2"
                 return httpx.Response(200, json=descriptor)
             if request.url.path == "/api/v1/shares/1/download":
@@ -176,6 +196,7 @@ async def test_real_builder_native_worker_installs_seeded_market_pack(tmp_path, 
         memory_app.include_router(knowledge_routes.router)
         main_app.include_router(public_knowledge_router.router)
         plugin_app.include_router(km.router)
+        plugin_app.include_router(updates.router)
         try:
             async with (
                 httpx.AsyncClient(transport=httpx.ASGITransport(app=recording_app(memory_app, memory_requests))) as memory,
@@ -210,11 +231,48 @@ async def test_real_builder_native_worker_installs_seeded_market_pack(tmp_path, 
                 assert installed[0]["chunks_ready"] == installed[0]["chunks_total"] == manifest["counts"]["chunks"]
                 reconciled = (await plugin.get("/market/knowledge/subscriptions", params=token)).json()
                 assert reconciled["subscriptions"][0]["subscription"] == _subscription(descriptor)
+                if local_update:
+                    old_sha = hashlib.sha256(raw).hexdigest()
+                    raw = _export_release(tmp_path, "2.0.0").read_bytes()
+                    descriptor = _descriptor(pack_id=pack["pack_id"], raw=raw, version="2.0.0")
+                    new_sha = hashlib.sha256(raw).hexdigest()
+                    key = pack["pack_id"]
+                    await service.set_pack_enabled(key, False)
+
+                    async def latest(path, json):
+                        assert path == "latest-versions" and json == [{"package_id": 1, "sha256": old_sha}]
+                        return {"items": [{"package_id": 1, "installed_sha256": old_sha, "installed_version": "1.0.0",
+                                          "installed_number": 1, "release_number": 2, "version": "2.0.0", "sha256": new_sha,
+                                          "remote_id": "knowledge/1", "pack_id": key, "material_type": "knowledge", "channel": "stable"}]}
+
+                    monkeypatch.setattr(updates, "_catalog", latest)
+                    base = "/market/knowledge/updates"
+                    discovered = await plugin.get(base, params=token)
+                    assert discovered.status_code == 200, discovered.text
+                    item, = discovered.json()["items"]
+                    for action in ("claim", "shown"):
+                        ack = await plugin.post(base + "/notices", params=token,
+                                                json={"action": action, "owner": "first", "items": [item]})
+                        assert ack.json()["pack_ids"] == [key], ack.text
+                    assert not (await plugin.get(base, params=token)).json()["items"][0]["unread"]
+                    update = {k: item[k] for k in ("package_id", "pack_id", "install_id", "installed_sha256", "sha256", "version")}
+                    queued = await plugin.post(base + "/install", params=token, json={"items": [update]})
+                    assert queued.json()["queued"] == [key], queued.text
+                    async with asyncio.timeout(12):
+                        while True:
+                            state = (await plugin.get(base + "/progress", params=token)).json()
+                            if not state["running"]:
+                                break
+                            await asyncio.sleep(0.05)
+                    assert state["installed"][key] == new_sha, state
+                    active = (await main.get("/api/public-knowledge/packs")).json()["packs"][0]
+                    assert active["subscription"] == _subscription(descriptor) and not active["enabled"]
+                    assert active["installed_at"] == installed[0]["installed_at"]
 
             # Main validates the real native CSRF+Origin, then removes browser
             # headers while forwarding the same protocol-2 multipart to Memory.
-            forwarded = next(request for request in main_requests if request.url.path.endswith("/subscriptions/apply"))
-            received = next(request for request in memory_requests if request.url.path.endswith("/subscriptions/apply"))
+            forwarded = next(request for request in reversed(main_requests) if request.url.path.endswith("/subscriptions/apply"))
+            received = next(request for request in reversed(memory_requests) if request.url.path.endswith("/subscriptions/apply"))
             assert forwarded.headers["origin"] == "http://127.0.0.1:48990"
             assert forwarded.headers["x-csrf-token"] == "synthetic-csrf-token"
             assert "origin" not in received.headers and "referer" not in received.headers

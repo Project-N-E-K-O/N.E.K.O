@@ -765,6 +765,13 @@ class _KnowledgePacksMixin:
         parse_work: list[concurrent.futures.Future[Any]] = []
         deferred = False
         if subscription is not None:
+            # Freeze before parsing. A failed ordinary install must not be retried
+            # over a different installation, even after a restart.
+            if "frozen_input" not in options:
+                previous = self._registry.packs.get(subscription.pack_id)
+                options["frozen_input"] = {"subscription_base": (
+                    (previous.import_job_id or previous.installed_at) if previous else None
+                )}
             self._incoming[arrived_at] = subscription
         try:
             # ZIP verification belongs to the original arrival and admission

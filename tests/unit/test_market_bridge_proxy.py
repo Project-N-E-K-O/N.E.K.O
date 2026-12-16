@@ -12,6 +12,9 @@ from app.main_server import web_app
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize('method,path,timeout', [('POST', 'knowledge/publish', 245.0),
+                                               ('GET', 'knowledge/publication-targets', 245.0),
+                                               ('POST', 'knowledge/publication-targets', 30.0),
+                                               ('GET', 'knowledge/publish', 30.0),
                                                ('GET', 'knowledge/status', 30.0), ('POST', 'oauth/start', 30.0)])
 async def test_only_knowledge_publication_proxy_waits_for_its_full_operation(monkeypatch, method, path, timeout):
     real_client = httpx.AsyncClient
@@ -247,6 +250,30 @@ async def test_knowledge_uploads_are_capped_while_streamed(monkeypatch):
     assert response.status_code == 413 and declared.status_code == 413
     assert response.json()["reason"] == "payload_too_large"
     assert seen == []  # never delivered upstream
+
+
+@pytest.mark.asyncio
+async def test_knowledge_bulk_install_accepts_200_updates_without_widening_other_routes(monkeypatch):
+    from utils.http import knowledge_proxy
+
+    seen = []
+    app = _knowledge_proxy_app(monkeypatch, seen)
+    items = [
+        {"package_id": i, "pack_id": str(i).zfill(64), "version": "auto-" + "a" * 32,
+         "sha256": "b" * 64, "installed_sha256": "c" * 64, "install_id": "d" * 32}
+        for i in range(1, 201)
+    ]
+    path = "/market/knowledge/updates/install"
+    async with _RealAsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://127.0.0.1:48911") as client:
+        response = await client.post(path, json={"items": items})
+        body = response.request.content
+        assert len(body) > knowledge_proxy.JSON_BODY_MAX_BYTES
+        assert response.status_code == 200
+        assert (await client.post("/market/knowledge/updates/notices", content=body)).status_code == 413
+        limit = knowledge_proxy.body_limit("updates/install", "POST")
+        assert (await client.post(path, content=b"x" * (limit + 1))).status_code == 413
+    assert seen == [("POST", "http://127.0.0.1:48916" + path, body, True)]
+    assert "updates/install" not in knowledge_proxy.WRITE_PATHS
 
 
 @pytest.mark.asyncio
