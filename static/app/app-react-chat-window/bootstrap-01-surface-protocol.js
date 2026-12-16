@@ -176,6 +176,7 @@
         var domListenerAttached = false;
         var connected = false;
         var capabilitiesReported = false;
+        var capabilitiesReportInFlight = null;
         var initialSnapshotRequested = false;
         var machineUnsubscribe = null;
         var syncingFromIngest = false;
@@ -543,15 +544,32 @@
             if (capabilitiesReported) {
                 return Promise.resolve({ accepted: true, alreadyReported: true, snapshot: latestSnapshot });
             }
+            if (capabilitiesReportInFlight) {
+                return capabilitiesReportInFlight;
+            }
             if (!isSupported()) {
                 return Promise.resolve({ accepted: false, reason: 'snapshot-protocol-unsupported', snapshot: null });
             }
-            capabilitiesReported = true;
-            return dispatchCommand({
+            var request = dispatchCommand({
                 kind: 'client-capabilities',
                 protocolVersionSupported: PROTOCOL_VERSION,
                 managesOwnAutoOpen: true
+            }).then(function (reply) {
+                if (capabilitiesReportInFlight === request) {
+                    capabilitiesReportInFlight = null;
+                }
+                if (reply && reply.accepted === true) {
+                    capabilitiesReported = true;
+                }
+                return reply;
+            }).catch(function (error) {
+                if (capabilitiesReportInFlight === request) {
+                    capabilitiesReportInFlight = null;
+                }
+                return { accepted: false, error: error, snapshot: latestSnapshot };
             });
+            capabilitiesReportInFlight = request;
+            return request;
         }
 
         /**
@@ -620,6 +638,7 @@
                 ms
                 && ms.authoritativeSnapshotActive
                 && ms.lastSnapshotSeq >= 0
+                && ms.hostKindExplicit === true
                 && (ms.lastSnapshotSeq > lastSeenSeq || (ms.lastSnapshotEpoch || null) !== lastSeenEpochKey)
                 && VALID_HOST_KINDS.indexOf(ms.hostKind) >= 0
             ) {
@@ -629,7 +648,13 @@
             if (snap && typeof snap.hostKind === 'string' && VALID_HOST_KINDS.indexOf(snap.hostKind) >= 0) {
                 return snap.hostKind;
             }
-            if (ms && ms.authoritativeSnapshotActive && ms.lastSnapshotSeq >= 0 && VALID_HOST_KINDS.indexOf(ms.hostKind) >= 0) {
+            if (
+                ms
+                && ms.authoritativeSnapshotActive
+                && ms.lastSnapshotSeq >= 0
+                && ms.hostKindExplicit === true
+                && VALID_HOST_KINDS.indexOf(ms.hostKind) >= 0
+            ) {
                 return ms.hostKind;
             }
             var surface = getDesktopChatSurface();
@@ -752,6 +777,7 @@
             VALID_SUPPRESSION_REASONS: VALID_SUPPRESSION_REASONS,
             VALID_COMPACT_CHAT_STATES: VALID_COMPACT_CHAT_STATES,
             isValidMinimizedImplementation: isValidMinimizedImplementation,
+            isValidIncomingSnapshot: isValidIncomingSnapshot,
             isSameWindowHostKind: isSameWindowHostKind,
             normalizeRect: normalizeRect,
             getDesktopChatSurface: getDesktopChatSurface,
@@ -791,6 +817,10 @@
     I.VALID_MINIMIZED_IMPLEMENTATIONS = VALID_MINIMIZED_IMPLEMENTATIONS;
     I.VALID_HOST_KINDS = VALID_HOST_KINDS;
     I.isValidMinimizedImplementation = isValidMinimizedImplementation;
+    I.isValidIncomingSnapshot = function (snapshot) {
+        return !!(I.surfaceProtocol && typeof I.surfaceProtocol.isValidIncomingSnapshot === 'function'
+            && I.surfaceProtocol.isValidIncomingSnapshot(snapshot));
+    };
     I.isSameWindowHostKind = isSameWindowHostKind;
     I.createChatSurfaceProtocol = createChatSurfaceProtocol;
     I.surfaceProtocol = createChatSurfaceProtocol();

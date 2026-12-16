@@ -374,6 +374,7 @@ test('full appButtons.init() binds React host, compresses screenshots to 720p, a
   const windowListeners = new Map();
   const documentListeners = new Map();
   const bodyEl = makeFakeElement('body');
+  bodyEl.classList.add('electron-chat-window');
   const docObj = {
     body: bodyEl,
     documentElement: makeFakeElement('html'),

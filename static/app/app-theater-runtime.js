@@ -32,7 +32,7 @@
         queueToken: 0, pendingTurn: null, pendingEnd: null, channel: null, hostReadyTimer: 0,
         draftRestore: null, ordinaryDraftRestore: null, composerVisibilityRestore: null,
         chatSurfaceModeRestore: null, windowClaimed: false,
-        theaterLeaseId: '', theaterLeaseCompactState: '',
+        theaterLeaseId: '', theaterLeaseCompactState: '', theaterLeaseState: 'idle', theaterLeaseRequestToken: 0,
         errorMessage: '', tokenUsage: null, endInFlight: null
     };
     var launchRequests = Object.create(null);
@@ -158,22 +158,43 @@
         }
     }
     function ensureTheaterLeaseRenewal() {
-        if (theaterLeaseRenewTimer || !state.theaterLeaseId) return;
+        if (theaterLeaseRenewTimer || state.theaterLeaseState !== 'active' || !state.theaterLeaseId) return;
         var proto = window.nekoChatSurfaceProtocol;
         if (!proto || typeof proto.isSupported !== 'function' || !proto.isSupported() || typeof proto.dispatchCommand !== 'function') {
             return;
         }
         theaterLeaseRenewTimer = window.setInterval(function () {
-            if (!state.active || !state.theaterLeaseId) {
+            if (!state.active || state.theaterLeaseState !== 'active' || !state.theaterLeaseId) {
                 stopTheaterLeaseRenewal();
                 return;
             }
+            var activeLeaseId = state.theaterLeaseId;
+            var activeCompactState = state.theaterLeaseCompactState;
+            var tokenAtRenew = state.theaterLeaseRequestToken;
             try {
-                proto.dispatchCommand({
+                Promise.resolve(proto.dispatchCommand({
                     kind: 'renew-lease',
                     owner: 'theater',
-                    leaseId: state.theaterLeaseId
-                });
+                    leaseId: activeLeaseId
+                })).then(function (reply) {
+                    if (
+                        !state.active
+                        || tokenAtRenew !== state.theaterLeaseRequestToken
+                        || state.theaterLeaseId !== activeLeaseId
+                    ) {
+                        return;
+                    }
+                    if (reply && reply.accepted === false) {
+                        stopTheaterLeaseRenewal();
+                        state.theaterLeaseState = 'idle';
+                        state.theaterLeaseId = '';
+                        state.theaterLeaseCompactState = '';
+                        var activeHost = host();
+                        if (activeHost) {
+                            claimTheaterLease(activeHost, activeCompactState);
+                        }
+                    }
+                }).catch(function () {});
             } catch (_) {}
         }, THEATER_LEASE_RENEW_INTERVAL_MS);
     }
@@ -181,26 +202,69 @@
         if (!state.active || !chatHost || typeof chatHost.acquireLease !== 'function') return;
         var desiredCompact = compactState === 'input' ? 'input' : 'default';
         var expectedLeaseId = 'theater:' + String(state.sessionId || runtimeInstanceId);
-        if (state.theaterLeaseId === expectedLeaseId && state.theaterLeaseCompactState === desiredCompact) {
+        if (
+            state.theaterLeaseId === expectedLeaseId
+            && state.theaterLeaseCompactState === desiredCompact
+            && (state.theaterLeaseState === 'active' || state.theaterLeaseState === 'acquiring')
+        ) {
             return;
         }
-        state.theaterLeaseId = expectedLeaseId;
-        state.theaterLeaseCompactState = desiredCompact;
+        state.theaterLeaseRequestToken += 1;
+        var requestToken = state.theaterLeaseRequestToken;
+        var res = null;
         try {
-            chatHost.acquireLease({
+            res = chatHost.acquireLease({
                 owner: 'theater',
                 leaseId: expectedLeaseId,
                 desiredPresentation: 'expanded',
                 desiredCompactState: desiredCompact
             });
-        } catch (_) {}
+        } catch (_) {
+            return;
+        }
+        if (res && res.delegatedToHost && res.promise && typeof res.promise.then === 'function') {
+            state.theaterLeaseId = expectedLeaseId;
+            state.theaterLeaseCompactState = desiredCompact;
+            state.theaterLeaseState = 'acquiring';
+            Promise.resolve(res.promise).then(function (reply) {
+                if (requestToken !== state.theaterLeaseRequestToken || !state.active) return;
+                if (reply && reply.accepted === true) {
+                    state.theaterLeaseState = 'active';
+                    ensureTheaterLeaseRenewal();
+                } else {
+                    stopTheaterLeaseRenewal();
+                    state.theaterLeaseState = 'idle';
+                    state.theaterLeaseId = '';
+                    state.theaterLeaseCompactState = '';
+                }
+            }).catch(function () {
+                if (requestToken !== state.theaterLeaseRequestToken) return;
+                stopTheaterLeaseRenewal();
+                state.theaterLeaseState = 'idle';
+                state.theaterLeaseId = '';
+                state.theaterLeaseCompactState = '';
+            });
+            return;
+        }
+        if (res && res.accepted === false) {
+            stopTheaterLeaseRenewal();
+            state.theaterLeaseState = 'idle';
+            state.theaterLeaseId = '';
+            state.theaterLeaseCompactState = '';
+            return;
+        }
+        state.theaterLeaseId = expectedLeaseId;
+        state.theaterLeaseCompactState = desiredCompact;
+        state.theaterLeaseState = 'active';
         ensureTheaterLeaseRenewal();
     }
     function releaseTheaterLease(chatHost) {
         stopTheaterLeaseRenewal();
+        state.theaterLeaseRequestToken += 1;
         var leaseId = state.theaterLeaseId;
         state.theaterLeaseId = '';
         state.theaterLeaseCompactState = '';
+        state.theaterLeaseState = 'idle';
         if (!leaseId) return;
         var targetHost = chatHost || host();
         if (!targetHost || typeof targetHost.releaseLease !== 'function') return;

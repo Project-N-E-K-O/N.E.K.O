@@ -4,12 +4,14 @@
  * Electron (#661) modes.
  *
  * Contract:
- * - Under New Authoritative Electron mode (`supportsSurfaceSnapshot === true`):
+ * - Under Authoritative Snapshot mode (`surfaceProtocol.isSnapshotDriven()` is true,
+ *   i.e. explicit `supportsSurfaceSnapshot === true` or `chatSurface.getLatestSnapshot`
+ *   present unless explicitly disabled with `supportsSurfaceSnapshot: false`):
  *   NEVER uploads `reconcile-game-state` (Pet `static/app/game-route-sync.js` is
  *   the sole authoritative uploader) and NEVER executes imperative hide/show/
  *   minimize calls on `neko-game-window-state-change`; consumes authoritative
  *   `STATE_SNAPSHOT` via `ChatShellStateMachine` instead.
- * - Under Pure Web / Legacy Electron mode (`supportsSurfaceSnapshot !== true`):
+ * - Under Pure Web / Legacy Electron mode (when snapshot-driven mode is inactive):
  *   - Routes ordinary mini-game open/close through `ChatShellStateMachine`
  *     `acquireLease({ owner: 'game', roundKey })` / `releaseLease('game')` and
  *     respects `userOverriddenGameRoundKey`.
@@ -48,6 +50,7 @@
         var destroyed = false;
 
         var gameWindowActive = false;
+        var gameIsDrawingGuess = false;
         var gameRoundKey = '';
         var gameHandledRoundKey = null;
         var gameCollapsedHostChat = false;
@@ -117,7 +120,13 @@
             if (!host) return false;
             var mode = typeof host.getChatSurfaceMode === 'function' ? host.getChatSurfaceMode() : '';
             var pending = typeof host.getPendingChatSurfaceMode === 'function' ? host.getPendingChatSurfaceMode() : null;
-            return mode === 'minimized' || pending === 'minimized';
+            if (mode === 'minimized' || pending === 'minimized') return true;
+            // Pure-Web full -> minimized defers logical surfaceMode commit across the 420ms
+            // collapse animation while marking `#react-chat-window-shell.is-collapsing`.
+            var shell = targetDocument && typeof targetDocument.getElementById === 'function'
+                ? targetDocument.getElementById('react-chat-window-shell')
+                : null;
+            return !!(shell && shell.classList && shell.classList.contains('is-collapsing'));
         }
 
         function isDrawingGuessActiveInLegacyShim() {
@@ -131,7 +140,7 @@
                 if (destroyed) return;
                 targetWindow.requestAnimationFrame(function () {
                     if (destroyed) return;
-                    if (gameWindowActive && !isDrawingGuessActiveInLegacyShim()) {
+                    if (gameWindowActive && !gameIsDrawingGuess && !isDrawingGuessActiveInLegacyShim()) {
                         minimizeHostChatForGame();
                     }
                 });
@@ -200,6 +209,7 @@
 
         function handleGameOpened(detail) {
             gameWindowActive = true;
+            gameIsDrawingGuess = isDrawingGuessGame(detail);
             var shim = getLegacyShim();
             if (shim && typeof shim.cancelAvailabilityRestoreTimer === 'function') {
                 shim.cancelAvailabilityRestoreTimer();
@@ -207,13 +217,16 @@
             gameRoundKey = resolveRoundKey(detail);
             var machine = getMachine();
 
-            if (isDrawingGuessGame(detail)) {
+            if (gameIsDrawingGuess) {
                 // A3.1: drawing-guess NEVER enters leases; clear any stale ordinary game lease.
                 if (machine && typeof machine.releaseLease === 'function') {
                     machine.releaseLease('game');
                 }
                 if (shim && isLegacyDesktopMode()) {
-                    shim.hideChatForDrawingGuess(function () { return gameWindowActive; });
+                    shim.hideChatForDrawingGuess(
+                        function () { return gameWindowActive; },
+                        isSameWindowHosted() ? minimizeHostChatForGame : null
+                    );
                 }
                 return;
             }
@@ -229,7 +242,9 @@
             }
 
             if (isLegacyDesktopMode() && !isSameWindowHosted()) {
-                // Legacy standalone Electron window keeps its 83x83 window collapse path.
+                // Legacy standalone Electron window keeps its dedicated native 83x83 +
+                // `.neko-e-collapsed` path (without switching React surfaceMode to 'minimized',
+                // matching the separate-window contract in test_chat_same_window.test.js).
                 if (shim && typeof shim.isDrawingGuessHideActive === 'function' && shim.isDrawingGuessHideActive()) {
                     shim.restoreChatAfterDrawingGuess();
                 }
@@ -271,6 +286,7 @@
 
         function handleGameClosed() {
             gameWindowActive = false;
+            gameIsDrawingGuess = false;
             var machine = getMachine();
             if (machine && typeof machine.releaseLease === 'function') {
                 machine.releaseLease('game');
@@ -284,7 +300,7 @@
                 )
             );
             if (hadDrawingGuess && shim && typeof shim.restoreChatAfterDrawingGuess === 'function') {
-                shim.restoreChatAfterDrawingGuess();
+                shim.restoreChatAfterDrawingGuess(isSameWindowHosted() ? restoreHostChatAfterGame : null);
                 if (isSameWindowHosted()) {
                     restoreHostChatAfterGame();
                 }
@@ -338,9 +354,9 @@
         }
 
         function onChatOpened() {
-            if (destroyed || isAuthoritativeSnapshotMode()) return;
+            if (destroyed || isElectronPetHost() || isAuthoritativeSnapshotMode()) return;
             if (isSameWindowHosted() || !isLegacyDesktopMode()) {
-                if (gameWindowActive && !isDrawingGuessActiveInLegacyShim()) {
+                if (gameWindowActive && !gameIsDrawingGuess && !isDrawingGuessActiveInLegacyShim()) {
                     minimizeHostChatAfterPaint();
                 }
             }
@@ -354,6 +370,19 @@
                 targetWindow.addEventListener('react-chat-window:chat-surface-mode-change', onSurfaceModeChange);
                 targetWindow.addEventListener('react-chat-window:closed', onChatClosed);
                 targetWindow.addEventListener('react-chat-window:opened', onChatOpened);
+            }
+            // Replay an active route discovered by `game-route-sync.js` before
+            // `gameLeaseBridge.init()` registered its DOM listener.
+            if (!isElectronPetHost() && !isAuthoritativeSnapshotMode()) {
+                try {
+                    var sync = targetWindow && targetWindow.nekoGameRouteSync;
+                    if (sync && typeof sync.getActiveRouteDetail === 'function') {
+                        var activeRoute = sync.getActiveRouteDetail();
+                        if (activeRoute && activeRoute.action === 'opened') {
+                            handleGameOpened(activeRoute);
+                        }
+                    }
+                } catch (_) {}
             }
             return true;
         }

@@ -3,20 +3,23 @@
  * Four-quadrant compatibility lifeline for New Main Repo + Legacy Electron
  * Desktop Shell (#661 / pre-PC-PR-3 where `supportsSurfaceSnapshot !== true`).
  *
- * Responsibilities (STRICTLY gated off when protocol v1 is active):
- * - When `supportsSurfaceSnapshot !== true` and `window.nekoChatWindow` exists:
+ * Responsibilities (STRICTLY gated off when snapshot-driven protocol is active,
+ * i.e. `surfaceProtocol.isSnapshotDriven()` is true — either explicit
+ * `supportsSurfaceSnapshot === true` or a `chatSurface.getLatestSnapshot` bridge
+ * unless explicitly disabled with `supportsSurfaceSnapshot: false`):
+ * - When snapshot-driven mode is inactive and `window.nekoChatWindow` exists:
  *   1) Bridges legacy `IDLE_TARGET_AVAILABILITY` / `getIdleTargetAvailabilityEpoch`
  *      queries and `document.visibilitychange` epoch tracking.
  *   2) Implements legacy `drawing_guess` hide/restore with pre-game `wasVisible`
  *      latch, generation guard, and pending-show supersede.
  *   3) Implements legacy standalone-window ordinary game collapse/restore
- *      (83x83 workArea bottom-left placement without touching deleted `#chat-container`).
+ *      (83x83 workArea bottom-left placement without legacy DOM containers).
  *   4) Implements legacy deferred same-window game restore when hidden under
  *      older desktop shells that emit no `STATE_SNAPSHOT` DOM event.
  * - When `supportsWorkAreaClamp !== true` and standalone non-full Electron chat
  *   window (not same-window): keeps the legacy `checkBoundsAndSnap` work-area
  *   guard so old desktop shells never strand windows off-screen.
- * - When `supportsSurfaceSnapshot === true` and `supportsWorkAreaClamp === true`:
+ * - When snapshot-driven mode and `supportsWorkAreaClamp === true` are active:
  *   complete no-op with ZERO timers and ZERO `screenX`/`screenY` polling.
  *
  * Classic global script; loaded after standalone-window-adapter.js and before
@@ -47,6 +50,7 @@
         var standaloneAnimating = false;
         var standaloneGameActive = false;
         var standaloneGameSnap = null;
+        var standalonePendingRestoreBounds = null;
         var standaloneRestoreTimer = 0;
 
         // Legacy drawing-guess hide/restore state.
@@ -182,6 +186,17 @@
             return true;
         }
 
+        function setStandaloneCollapsedShellClass(collapsed) {
+            try {
+                var shell = targetDocument && typeof targetDocument.getElementById === 'function'
+                    ? targetDocument.getElementById('react-chat-window-shell')
+                    : null;
+                if (shell && shell.classList) {
+                    shell.classList.toggle('neko-e-collapsed', !!collapsed);
+                }
+            } catch (_) {}
+        }
+
         function moveStandaloneBallToWorkAreaBottomLeft() {
             var W = getWindowBridge();
             if (!W || typeof W.getWorkArea !== 'function' || typeof W.setBounds !== 'function') return;
@@ -200,6 +215,17 @@
             if (standaloneRestoreTimer) {
                 try { targetWindow.clearTimeout(standaloneRestoreTimer); } catch (_) {}
                 standaloneRestoreTimer = 0;
+                if (standalonePendingRestoreBounds && !standaloneGameSnap) {
+                    standaloneGameSnap = {
+                        bounds: Object.assign({}, standalonePendingRestoreBounds),
+                        wasCollapsed: false
+                    };
+                    standalonePendingRestoreBounds = null;
+                    standaloneCollapsed = true;
+                    setStandaloneCollapsedShellClass(true);
+                    moveStandaloneBallToWorkAreaBottomLeft();
+                    return;
+                }
             }
             if (standaloneGameSnap) return;
             if (standaloneAnimating) {
@@ -213,6 +239,7 @@
                     wasCollapsed: standaloneCollapsed
                 };
                 standaloneCollapsed = true;
+                setStandaloneCollapsedShellClass(true);
                 moveStandaloneBallToWorkAreaBottomLeft();
             }).catch(function () {});
         }
@@ -235,24 +262,31 @@
                 return;
             }
             var b = snap.bounds;
+            standalonePendingRestoreBounds = { x: b.x, y: b.y, width: b.width, height: b.height };
             W.setBounds(b.x, b.y + b.height - LEGACY_BALL_SIZE, LEGACY_BALL_SIZE, LEGACY_BALL_SIZE);
             standaloneRestoreTimer = targetWindow.setTimeout(function () {
                 standaloneRestoreTimer = 0;
+                standalonePendingRestoreBounds = null;
                 if (destroyed || standaloneGameActive) return;
                 if (!standaloneCollapsed || standaloneAnimating) return;
                 standaloneCollapsed = false;
+                setStandaloneCollapsedShellClass(false);
                 W.setBounds(b.x, b.y, b.width, b.height);
             }, 100);
         }
 
-        function hideChatForDrawingGuess(isActiveGameFn) {
+        function hideChatForDrawingGuess(isActiveGameFn, sameWindowFallbackMinimizeFn) {
             if (destroyed || !isLegacyDesktopActive()) return;
             var stillActive = typeof isActiveGameFn === 'function' ? !!isActiveGameFn() : true;
             if (!stillActive) return;
 
             var W = getWindowBridge();
             if (!W || typeof W.hide !== 'function' || typeof W.show !== 'function') {
-                if (!isSameWindowChat()) {
+                if (isSameWindowChat()) {
+                    if (typeof sameWindowFallbackMinimizeFn === 'function') {
+                        sameWindowFallbackMinimizeFn();
+                    }
+                } else {
                     collapseStandaloneForGame();
                 }
                 return;
@@ -311,7 +345,7 @@
             });
         }
 
-        function restoreChatAfterDrawingGuess() {
+        function restoreChatAfterDrawingGuess(sameWindowFallbackRestoreFn) {
             drawingGuessHideGeneration += 1;
             drawingGuessHideActive = false;
             var snap = drawingGuessHiddenSnap;
@@ -320,7 +354,11 @@
 
             var W = getWindowBridge();
             if (!W || typeof W.show !== 'function') {
-                if (!isSameWindowChat()) {
+                if (isSameWindowChat()) {
+                    if (typeof sameWindowFallbackRestoreFn === 'function') {
+                        sameWindowFallbackRestoreFn();
+                    }
+                } else {
                     restoreStandaloneAfterGame();
                 }
                 return;
@@ -449,6 +487,8 @@
                 try { targetWindow.clearTimeout(standaloneRestoreTimer); } catch (_) {}
                 standaloneRestoreTimer = 0;
             }
+            standalonePendingRestoreBounds = null;
+            setStandaloneCollapsedShellClass(false);
             if (boundsPollInterval) {
                 try { targetWindow.clearInterval(boundsPollInterval); } catch (_) {}
                 boundsPollInterval = 0;

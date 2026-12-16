@@ -482,7 +482,7 @@ test('Pet GameRouteSync uploads reconcile-game-state({ active: false }) even whe
 
   w.__LANLAN_IS_ELECTRON_PET__ = true;
   w.appState = { lanlan_name: '', gameRouteStateRevision: 0 };
-  w.fetch = (url) => fetchResponder(String(url));
+  w.fetch = () => fetchResponder();
   w.nekoDesktopHost = {
     chatSurface: {
       capabilities: {
@@ -583,6 +583,17 @@ test('GameRouteSync event-driven wait stops cleanly at 15s upper bound without i
   assert.equal(w.nekoGameRouteSync.getState().waitingForLanlan, false);
   assert.equal(clock.timers.size, 0, 'zero timers left after 15s ceiling');
   assert.equal(fetchCount, 0);
+
+  // Late config injection after 15s still runs one-shot startup reconciliation via passive event listener (with 0 timers).
+  w.appState.lanlan_name = 'xiao8';
+  w.dispatchEvent(new w.Event('neko:config-injected'));
+  await flush();
+  assert.equal(fetchCount, 1, 'late neko:config-injected past 15s must still perform one-shot reconciliation');
+  assert.equal(clock.timers.size, 0);
+  // Subsequent ready event must NOT double-fetch once bootstrap completed.
+  w.dispatchEvent(new w.Event('neko:config-injected'));
+  await flush();
+  assert.equal(fetchCount, 1);
 });
 
 // =====================================================================
@@ -917,12 +928,14 @@ test('surfaceProtocol stays synchronized with ChatShellStateMachine when machine
   w.dispatchEvent(new w.CustomEvent('neko:chat-surface-state-snapshot', { detail: seq2 }));
   assert.deepEqual(receivedSeqs, [2]);
 
-  // Verify unsubscribe + destroy clean up machine subscription without leaks.
-  unsubscribe();
+  // Verify destroy() alone unsubscribes from machine (without calling unsubscribe() first)
+  // so seq=3 neither invokes proto listeners nor mutates destroyed proto cache.
   proto.destroy();
   const seq3 = makeSnapshot({ seq: 3, hostKind: 'screen', surfaceMode: 'compact', effectiveSurfaceMode: 'compact' });
   machine.applyAuthoritativeSnapshot(seq3);
   assert.deepEqual(receivedSeqs, [2]);
+  assert.equal(proto.getStatus().lastSeenSeq, 2, 'destroyed surfaceProtocol must not advance lastSeenSeq');
+  unsubscribe();
 });
 
 test('standalone-window-adapter falls back to legacy getBounds/setBounds when main rejects request-bounds with unsupported-sender-role (full-chat)', async (t) => {
@@ -986,4 +999,369 @@ test('standalone-window-adapter falls back to legacy getBounds/setBounds when ma
   w.dispatchEvent(new w.Event('react-chat-window:composer-attachments-change'));
   await flush();
   assert.equal(legacySetBounds.length, 1, '88x88 collapsed window must not be stretched on fallback');
+});
+
+test('GameRouteSync invalidates in-flight bootstrap fetch when an external opened event arrives (even without gameRouteStateRevision bump)', async (t) => {
+  const dom = new JSDOM('<!doctype html><html class="lanlan-pet-mode"><body class="lanlan-pet-mode"></body></html>', {
+    url: 'http://127.0.0.1:48911/',
+    runScripts: 'outside-only',
+  });
+  t.after(() => dom.window.close());
+
+  const w = dom.window;
+  w.__LANLAN_IS_ELECTRON_PET__ = true;
+  w.appState = { lanlan_name: 'xiao8', gameRouteStateRevision: 0 };
+
+  let resolveBootstrapFetch = null;
+  w.fetch = () => new Promise((resolve) => { resolveBootstrapFetch = resolve; });
+
+  const dispatched = [];
+  w.nekoDesktopHost = {
+    chatSurface: {
+      capabilities: { protocolVersion: 1, supportsSurfaceSnapshot: true },
+      dispatchCommand: async (cmd) => {
+        dispatched.push(cmd);
+        return { accepted: true };
+      },
+    },
+  };
+
+  w.eval(read('static/app/game-route-sync.js'));
+  assert.ok(resolveBootstrapFetch, 'startup bootstrap fetch should be in flight');
+
+  // WS reconnect reconciliation reports an active game WITHOUT bumping gameRouteStateRevision.
+  w.dispatchEvent(new w.CustomEvent('neko-game-window-state-change', {
+    detail: { action: 'opened', gameType: 'soccer', routeInstanceId: 'r-ws-1', sessionId: 's-ws-1' },
+  }));
+  await flush();
+  assert.equal(dispatched.length, 1);
+  assert.equal(dispatched[0].active, true);
+  assert.equal(dispatched[0].roundKey, 'r-ws-1');
+
+  // Now the older startup bootstrap response arrives with { active: false } -> MUST be dropped!
+  resolveBootstrapFetch({ ok: true, json: async () => ({ active: false }) });
+  await flush();
+  assert.equal(
+    dispatched.length,
+    1,
+    'delayed inactive bootstrap response must never send active:false over a newer opened event'
+  );
+});
+
+test('legacy standalone chat toggles .neko-e-collapsed during 83x83 shrink without changing React surfaceMode, and preserves original bounds across rapid Game A -> Game B', async (t) => {
+  const dom = new JSDOM(
+    '<!doctype html><body class="electron-chat-window neko-electron-runtime"><div id="react-chat-window-overlay"><div id="react-chat-window-shell"></div></div></body>',
+    { url: 'http://127.0.0.1:48911/chat', runScripts: 'outside-only' }
+  );
+  t.after(() => dom.window.close());
+
+  const w = dom.window;
+  const clock = installManualClock(w);
+  const shell = w.document.getElementById('react-chat-window-shell');
+  let bounds = { x: 200, y: 180, width: 420, height: 500 };
+  const events = [];
+
+  w.nekoChatWindow = {
+    getBounds: async () => ({ ...bounds }),
+    setBounds: (x, y, width, height) => {
+      bounds = { x, y, width, height };
+      events.push(['setBounds', x, y, width, height]);
+    },
+    getWorkArea: async () => ({ x: 0, y: 0, width: 1920, height: 1040 }),
+    isIdleTargetAvailable: () => true,
+    getIdleTargetAvailabilityEpoch: () => 1,
+  };
+
+  let currentMode = 'compact';
+  w.reactChatWindowHost = {
+    isMounted: () => true,
+    getChatSurfaceMode: () => currentMode,
+    getPendingChatSurfaceMode: () => null,
+    setChatSurfaceMode: (mode) => {
+      currentMode = mode;
+      events.push(['setSurfaceMode', mode]);
+    },
+  };
+
+  w.eval(read('static/app/app-react-chat-window/bootstrap-01-surface-protocol.js'));
+  w.eval(read('static/app/app-react-chat-window/bootstrap-02-shell-state-machine.js'));
+  w.eval(read('static/app/app-react-chat-window/legacy-desktop-shim.js'));
+  w.eval(read('static/app/app-react-chat-window/game-lease-bridge.js'));
+  w.nekoLegacyDesktopShim.init();
+  w.nekoGameLeaseBridge.init();
+
+  // Game A opens: standalone window shrinks to 83x83 and marks .neko-e-collapsed (keeping React surfaceMode intact).
+  w.dispatchEvent(new w.CustomEvent('neko-game-window-state-change', {
+    detail: { action: 'opened', gameType: 'soccer', sessionId: 'A' },
+  }));
+  await flush();
+
+  assert.equal(events.some(([k, v]) => k === 'setSurfaceMode' && v === 'minimized'), false, 'separate window must not switch React surfaceMode to minimized');
+  assert.equal(shell.classList.contains('neko-e-collapsed'), true, 'standalone game collapse must toggle .neko-e-collapsed on shell');
+  assert.deepEqual(bounds, { x: 0, y: 1040 - 83, width: 83, height: 83 });
+
+  // Game A closes (starts 100ms restore timer at temporary 83x83), then Game B opens at 40ms (< 100ms).
+  w.dispatchEvent(new w.CustomEvent('neko-game-window-state-change', { detail: { action: 'closed' } }));
+  await clock.advance(40);
+  w.dispatchEvent(new w.CustomEvent('neko-game-window-state-change', {
+    detail: { action: 'opened', gameType: 'soccer', sessionId: 'B' },
+  }));
+  await flush();
+  assert.equal(shell.classList.contains('neko-e-collapsed'), true);
+
+  // Game B closes and 100ms timer completes -> original 420x500 expanded bounds and shell class restored (NOT stuck at 83x83).
+  w.dispatchEvent(new w.CustomEvent('neko-game-window-state-change', { detail: { action: 'closed' } }));
+  await clock.advance(120);
+  assert.equal(shell.classList.contains('neko-e-collapsed'), false);
+  assert.deepEqual(bounds, { x: 200, y: 180, width: 420, height: 500 }, 'rapid Game A -> Game B must preserve original expanded bounds');
+});
+
+test('Pure Web full-mode async collapse tracks ownership across .is-collapsing animation, restores full on close, and keeps drawing_guess uncollapsed', async (t) => {
+  const dom = new JSDOM(
+    '<!doctype html><body><div id="react-chat-window-overlay"><div id="react-chat-window-shell"></div></div></body>',
+    { url: 'http://127.0.0.1:48911/', runScripts: 'outside-only' }
+  );
+  t.after(() => dom.window.close());
+
+  const w = dom.window;
+  const clock = installManualClock(w);
+  const shell = w.document.getElementById('react-chat-window-shell');
+  const modeCalls = [];
+  let logicalMode = 'full';
+
+  w.eval(read('static/app/app-react-chat-window/bootstrap-01-surface-protocol.js'));
+  w.eval(read('static/app/app-react-chat-window/bootstrap-02-shell-state-machine.js'));
+  w.eval(read('static/app/app-react-chat-window/legacy-desktop-shim.js'));
+  w.eval(read('static/app/app-react-chat-window/game-lease-bridge.js'));
+
+  const machine = w.__appReactChatWindowParts.shellStateMachine;
+  machine.requestSurfaceMode('full');
+
+  // Simulate Pure Web full -> minimized 420ms animation: logicalMode stays 'full' while .is-collapsing is set.
+  w.reactChatWindowHost = {
+    isMounted: () => true,
+    getChatSurfaceMode: () => logicalMode,
+    getPendingChatSurfaceMode: () => null,
+    setChatSurfaceMode: (nextMode) => {
+      modeCalls.push(nextMode);
+      if (nextMode === 'minimized' && logicalMode === 'full') {
+        shell.classList.add('is-collapsing');
+        w.setTimeout(() => {
+          shell.classList.remove('is-collapsing');
+          shell.classList.add('is-minimized');
+          logicalMode = 'minimized';
+          machine.requestSurfaceMode('minimized');
+        }, 420);
+      } else {
+        shell.classList.remove('is-collapsing', 'is-minimized');
+        logicalMode = nextMode;
+        machine.requestSurfaceMode(nextMode);
+      }
+    },
+  };
+  w.nekoGameLeaseBridge.init();
+
+  // Ordinary game opens in Pure Web full mode -> triggers 420ms collapse animation.
+  w.dispatchEvent(new w.CustomEvent('neko-game-window-state-change', {
+    detail: { action: 'opened', gameType: 'soccer', sessionId: 'web-full-1' },
+  }));
+  assert.equal(logicalMode, 'full', 'logical mode still full during 420ms animation');
+  assert.equal(shell.classList.contains('is-collapsing'), true);
+  assert.equal(w.nekoGameLeaseBridge.getState().gameCollapsedHostChat, true, 'must record game ownership immediately via .is-collapsing');
+
+  // After 420ms animation commits, closing the game must restore back to 'full'.
+  await clock.advance(450);
+  assert.equal(logicalMode, 'minimized');
+  w.dispatchEvent(new w.CustomEvent('neko-game-window-state-change', { detail: { action: 'closed' } }));
+  assert.equal(logicalMode, 'full', 'closing game must restore Pure Web full mode');
+
+  // Pure Web drawing_guess opening chat must NOT fold after 2 rAFs.
+  modeCalls.length = 0;
+  w.dispatchEvent(new w.CustomEvent('neko-game-window-state-change', {
+    detail: { action: 'opened', gameType: 'drawing_guess', sessionId: 'dg-web-1' },
+  }));
+  w.dispatchEvent(new w.Event('react-chat-window:opened'));
+  await clock.advance(100);
+  assert.deepEqual(modeCalls, [], 'Pure Web drawing_guess must not fold chat on react-chat-window:opened');
+});
+
+test('reportClientCapabilities dedupes concurrent calls and retries on rejection; v2 snapshots are rejected uniformly; missing hostKind falls back cleanly to same-window', async (t) => {
+  const dom = new JSDOM(
+    '<!doctype html><body class="electron-chat-window neko-electron-runtime"><div id="react-chat-window-overlay" hidden></div></body>',
+    { url: 'http://127.0.0.1:48911/chat', runScripts: 'outside-only' }
+  );
+  t.after(() => dom.window.close());
+
+  const w = dom.window;
+  w.__NEKO_SAME_WINDOW_CHAT__ = { enabled: true };
+  let capAttempt = 0;
+  let resolveFirstCap = null;
+  const hostlessSnap = {
+    protocolVersion: 1,
+    seq: 1,
+    visible: true,
+    renderActive: true,
+    surfaceMode: 'compact',
+    effectiveSurfaceMode: 'compact',
+    minimizedImplementation: 'same-window-page-ball',
+    suppressions: [],
+    ownerLease: null,
+  };
+
+  w.nekoDesktopHost = {
+    chatSurface: {
+      capabilities: { protocolVersion: 1, supportsSurfaceSnapshot: true, supportsWorkAreaClamp: true },
+      getLatestSnapshot: () => hostlessSnap,
+      dispatchCommand: (cmd) => {
+        if (cmd.kind === 'client-capabilities') {
+          capAttempt += 1;
+          if (capAttempt === 1) {
+            return new Promise((resolve) => { resolveFirstCap = resolve; });
+          }
+          return Promise.resolve({ accepted: true, snapshot: hostlessSnap });
+        }
+        return Promise.resolve({ accepted: true, snapshot: hostlessSnap });
+      },
+    },
+  };
+
+  w.eval(read('static/app/app-react-chat-window/bootstrap-01-surface-protocol.js'));
+  w.eval(read('static/app/app-react-chat-window/bootstrap-02-shell-state-machine.js'));
+
+  const proto = w.nekoChatSurfaceProtocol;
+  const machine = w.__appReactChatWindowParts.shellStateMachine;
+
+  // Missing hostKind in snapshot must NOT fall back to state machine default 'standalone'.
+  assert.equal(proto.getHostKind(), null);
+  assert.equal(proto.isSameWindowHost(), true, 'missing hostKind must fall through to same-window-page-ball / __NEKO_SAME_WINDOW_CHAT__');
+
+  // Invalid protocolVersion: 2 DOM event must be rejected by BOTH bootstrap-01 and bootstrap-02 without advancing lastSnapshotSeq.
+  w.dispatchEvent(new w.CustomEvent('neko:chat-surface-state-snapshot', {
+    detail: { ...hostlessSnap, protocolVersion: 2, seq: 99 },
+  }));
+  assert.equal(machine.getState().lastSnapshotSeq, 1, 'v2 snapshot must not advance bootstrap-02 lastSnapshotSeq');
+  assert.equal(proto.getStatus().lastSeenSeq, 1);
+
+  // Concurrent reportClientCapabilities calls share one in-flight request; rejected attempt allows retry.
+  const p1 = proto.reportClientCapabilities();
+  const p2 = proto.reportClientCapabilities();
+  assert.equal(capAttempt, 1, 'concurrent reportClientCapabilities calls must deduplicate');
+  resolveFirstCap({ accepted: false, reason: 'host-busy' });
+  const [r1, r2] = await Promise.all([p1, p2]);
+  assert.equal(r1.accepted, false);
+  assert.equal(r2.accepted, false);
+  assert.equal(proto.getStatus().capabilitiesReported, false);
+
+  const r3 = await proto.reportClientCapabilities();
+  assert.equal(capAttempt, 2, 'rejected client-capabilities must allow retry');
+  assert.equal(r3.accepted, true);
+  assert.equal(proto.getStatus().capabilitiesReported, true);
+
+  const r4 = await proto.reportClientCapabilities();
+  assert.equal(capAttempt, 2, 'accepted client-capabilities must not re-send');
+  assert.equal(r4.alreadyReported, true);
+});
+
+test('app-theater-runtime confirms async lease acquisition and re-acquires when host rejects renew-lease', async (t) => {
+  const dom = new JSDOM(
+    '<!doctype html><body><div id="react-chat-window-overlay"><div id="react-chat-window-shell"></div></div></body>',
+    { url: 'http://127.0.0.1:48911/', runScripts: 'outside-only' }
+  );
+  t.after(() => dom.window.close());
+
+  const w = dom.window;
+  const clock = installManualClock(w);
+  w.lanlan_config = { lanlan_name: 'xiao8' };
+  w.appState = { lanlan_name: 'xiao8' };
+
+  let acquireCount = 0;
+  let renewCount = 0;
+  w.nekoTheaterTransport = {
+    MESSAGE_SCHEMA: 'theater-v2',
+    createId: (prefix) => `${prefix}1`,
+    createMessage: (sender, body) => Object.assign({ sender, schema: 'theater-v2' }, body),
+    requestJson: async (url) => {
+      if (String(url).includes('/api/theater-numeric/session/s-renew')) {
+        return {
+          ok: true,
+          story_title: 'Test Story',
+          participants: { player_name: 'Player', catgirl_name: 'Neko' },
+          scene: { terminal: false },
+          suggested_inputs: ['hi'],
+          session: {
+            story_package_id: 'story1',
+            session_id: 's-renew',
+            revision: 1,
+            lifecycle_revision: 0,
+            status: 'active',
+            opening_performance: null,
+            performance_history: [],
+          },
+        };
+      }
+      return { ok: true };
+    },
+  };
+  w.nekoChatSurfaceProtocol = {
+    isSupported: () => true,
+    dispatchCommand: async (cmd) => {
+      if (cmd.kind === 'renew-lease') {
+        renewCount += 1;
+        // First renewal rejected by host (e.g. host lost lease) -> must trigger re-acquire.
+        return { accepted: renewCount > 1 };
+      }
+      return { accepted: true };
+    },
+  };
+  w.reactChatWindowHost = {
+    setViewProps: () => {},
+    getState: () => ({ composerExternallyLocked: false, composerHiddenRequested: false, goodbyeComposerHidden: false }),
+    setComposerHidden: () => {},
+    setGoodbyeComposerHidden: () => {},
+    setOnTheaterSubmit: () => {},
+    setOnTheaterSuggestedInputSelect: () => {},
+    setOnTheaterEnd: () => {},
+    getChatSurfaceMode: () => 'compact',
+    setChatSurfaceMode: () => {},
+    openWindow: () => {},
+    acquireLease: () => {
+      acquireCount += 1;
+      // 1st attempt fails on host; 2nd & 3rd succeed.
+      return {
+        accepted: false,
+        delegatedToHost: true,
+        promise: Promise.resolve({ accepted: acquireCount >= 2 }),
+      };
+    },
+    releaseLease: () => ({ accepted: true }),
+  };
+
+  w.sessionStorage.setItem('neko.theater.numeric.v2.capsule-pointer.v1', JSON.stringify({
+    story_id: 'story1',
+    session_id: 's-renew',
+    chat_surface_mode: 'compact',
+  }));
+  w.eval(read('static/app/app-theater-runtime.js'));
+  await flush();
+
+  const activeIntervals = () => clock.intervals.filter((item) => !item.cleared);
+
+  // 1st acquire was rejected -> renewal timer must NOT start; next refresh retries acquire and succeeds!
+  assert.equal(acquireCount, 1);
+  assert.equal(activeIntervals().length, 0, 'rejected acquireLease must not start renewal loop');
+
+  w.nekoTheaterRuntime.refresh();
+  await flush();
+  assert.equal(acquireCount, 2, 'next refresh must retry rejected acquireLease');
+  assert.equal(activeIntervals().length, 1, 'confirmed acquireLease must start renewal interval');
+
+  // Trigger renewal interval -> host rejects renew-lease -> runtime automatically re-acquires lease.
+  activeIntervals()[0].fn();
+  await flush();
+  assert.equal(renewCount, 1);
+  assert.equal(acquireCount, 3, 'rejected renew-lease must trigger automatic re-acquire');
+  assert.equal(activeIntervals().length, 1, 're-acquired lease must restart renewal interval');
+
+  w.nekoTheaterRuntime.clear('done');
+  assert.equal(activeIntervals().length, 0, 'clear() must stop renewal interval');
 });

@@ -75,6 +75,7 @@
         var destroyed = false;
         var started = false;
         var waitingForLanlan = false;
+        var readyListenersAttached = false;
         var waitTimeoutId = 0;
         var bootstrapCompleted = false;
         var activeReconcileGeneration = 0;
@@ -82,6 +83,7 @@
         var localRendererSession = String(nowFn()) + '-game-sync-' + Math.random().toString(36).slice(2, 10);
 
         var lastReconciled = null;
+        var lastActiveRouteDetail = null;
         var upstreamSendCount = 0;
 
         function getDesktopChatSurface() {
@@ -275,6 +277,19 @@
             var detail = event && event.detail && typeof event.detail === 'object' ? event.detail : null;
             if (!detail) return;
             if (detail.__fromGameRouteSyncBootstrap === true) return;
+            if (detail.action !== 'opened' && detail.action !== 'closed') return;
+
+            // Any newer external / WS-reconnect route-state event supersedes an in-flight
+            // bootstrap `/api/game/route/active` fetch so a delayed `active: false` response
+            // can never clobber a newly opened game.
+            activeReconcileGeneration = (activeReconcileGeneration + 1) >>> 0;
+
+            if (detail.action === 'opened') {
+                lastActiveRouteDetail = Object.assign({}, detail, { action: 'opened' });
+            } else {
+                lastActiveRouteDetail = null;
+            }
+
             if (!isAuthoritativeUploader()) return;
 
             if (detail.action === 'opened') {
@@ -284,18 +299,23 @@
                     routeInstanceId: detail.routeInstanceId || '',
                     sessionId: detail.sessionId || ''
                 });
-            } else if (detail.action === 'closed') {
+            } else {
                 dispatchReconcileGameState({ active: false });
             }
         }
 
-        function cleanupLanlanWaiters() {
-            if (!waitingForLanlan) return;
+        function clearLanlanWaitTimer() {
             waitingForLanlan = false;
             if (waitTimeoutId) {
                 try { targetWindow.clearTimeout(waitTimeoutId); } catch (_) {}
                 waitTimeoutId = 0;
             }
+        }
+
+        function cleanupLanlanWaiters() {
+            clearLanlanWaitTimer();
+            if (!readyListenersAttached) return;
+            readyListenersAttached = false;
             if (targetWindow && typeof targetWindow.removeEventListener === 'function') {
                 for (var i = 0; i < READY_EVENT_NAMES.length; i += 1) {
                     targetWindow.removeEventListener(READY_EVENT_NAMES[i], onLanlanMaybeReady);
@@ -355,6 +375,7 @@
                             routeInstanceId: data.sdk_route_instance_id || '',
                             __fromGameRouteSyncBootstrap: true
                         };
+                        lastActiveRouteDetail = Object.assign({}, detail);
                         try {
                             if (targetWindow && typeof targetWindow.dispatchEvent === 'function' && typeof targetWindow.CustomEvent === 'function') {
                                 targetWindow.dispatchEvent(new targetWindow.CustomEvent('neko-game-window-state-change', {
@@ -375,6 +396,7 @@
                         return { active: true, detail: detail, reason: reason || 'reconcile' };
                     }
 
+                    lastActiveRouteDetail = null;
                     // A3.2 forced reconciliation: when backend reports inactive/empty on init
                     // or reconnect, Pet MUST still send `reconcile-game-state({ active: false })`
                     // so any stale `drawing-guess` suppression or `game` lease in main process
@@ -426,8 +448,9 @@
                 return true;
             }
 
-            // Event-driven wait with hard 15s upper bound (eliminates unbounded 100ms recursion).
+            // Event-driven wait with hard 15s timer ceiling (eliminates unbounded 100ms recursion).
             waitingForLanlan = true;
+            readyListenersAttached = true;
             if (targetWindow && typeof targetWindow.addEventListener === 'function') {
                 for (var i = 0; i < READY_EVENT_NAMES.length; i += 1) {
                     targetWindow.addEventListener(READY_EVENT_NAMES[i], onLanlanMaybeReady);
@@ -443,16 +466,20 @@
             if (targetWindow && typeof targetWindow.setTimeout === 'function') {
                 waitTimeoutId = targetWindow.setTimeout(function () {
                     waitTimeoutId = 0;
+                    clearLanlanWaitTimer();
                     if (destroyed || bootstrapCompleted) {
                         cleanupLanlanWaiters();
                         return;
                     }
                     var lanAtDeadline = readLanlanName();
-                    bootstrapCompleted = true;
-                    cleanupLanlanWaiters();
                     if (lanAtDeadline) {
+                        bootstrapCompleted = true;
+                        cleanupLanlanWaiters();
                         reconcileNow('init-timeout-fallback');
                     }
+                    // If character name is still unavailable past 15s, keep zero timers
+                    // running and retain only passive ready event listeners so late config
+                    // injection still performs one-shot startup reconciliation.
                 }, initWaitTimeoutMs);
             }
             return true;
@@ -477,6 +504,9 @@
             getRole: getRole,
             isAuthoritativeUploader: isAuthoritativeUploader,
             shouldRunBootstrapFetch: shouldRunBootstrapFetch,
+            getActiveRouteDetail: function () {
+                return lastActiveRouteDetail ? Object.assign({}, lastActiveRouteDetail) : null;
+            },
             getState: function () {
                 return {
                     role: getRole(),

@@ -202,9 +202,12 @@ async function createPage(t, { flag = { enabled: true }, web = false, host = tru
 
   // 最后一个脚本会删掉内部对象，这里先留一份：测试要用它送气泡内容。
   page.parts = w.__appReactChatWindowParts = {};
-  page.start = async () => {
+  page.start = async (startOpts = {}) => {
     if (adapter) w.eval(read('static/app/app-chat-adapter.js'));
     if (!web) w.eval(read(GAME_ROUTE_SYNC_SCRIPT));
+    if (startOpts && startOpts.flushAfterRouteSync) {
+      await flush();
+    }
     if (host) for (const file of SURFACE_SCRIPTS) w.eval(read(file));
     await flush();
   };
@@ -261,6 +264,19 @@ test('a chat that loads while a game is running opens as a ball and unfolds when
     await page.game('closed');
     assert.ok(isBar(page));
   }
+});
+
+test('a bootstrap route fetch that resolves before gameLeaseBridge loads is replayed on init and folds first auto-open', async (t) => {
+  const page = await createPage(t);
+  page.activeRoute = { active: true, lanlan_name: 'Lan', game_type: 'soccer', session_id: 'EARLY-1' };
+  await page.start({ flushAfterRouteSync: true });
+  await page.clock.advance(0);
+  await page.open({ auto: true });
+  await page.settle();
+  assert.ok(page.log.includes('mount'));
+  assert.ok(isBall(page), 'early resolved bootstrap route must still fold chat on first auto-open');
+  await page.game('closed');
+  assert.ok(isBar(page));
 });
 
 test('a game that closes before the chat opens leaves the chat open', async (t) => {

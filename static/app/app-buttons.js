@@ -930,6 +930,18 @@
     // results captured by the Pet window proxy in multi-window Electron mode and
     // route through the shared 720p compression + React attachment pipeline.
     mod.handleProxyScreenshotResult = function handleProxyScreenshotResult(event) {
+        var body = typeof document !== 'undefined' ? document.body : null;
+        var isElectronChatPage = !!(body && body.classList && body.classList.contains('electron-chat-window'));
+        if (window.__LANLAN_IS_ELECTRON_PET__ === true && !isElectronChatPage) {
+            return;
+        }
+        if (
+            !isElectronChatPage
+            && !window.nekoChatWindow
+            && !(window.nekoDesktopHost && window.nekoDesktopHost.chatSurface)
+        ) {
+            return;
+        }
         var result = event && event.detail;
         if (!result || typeof result !== 'object') return;
         if (result.dataUrl) {

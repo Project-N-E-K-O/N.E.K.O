@@ -229,6 +229,7 @@
             lastSnapshot: null,
             initialMinimized: false,
             hostKind: 'standalone',
+            hostKindExplicit: false,
             minimizedImplementation: null,
             hostDragActive: false,
             clientSeq: 0,
@@ -393,6 +394,7 @@
                 lastSnapshotEpoch: state.lastSnapshotEpoch,
                 initialMinimized: state.initialMinimized,
                 hostKind: state.hostKind,
+                hostKindExplicit: state.hostKindExplicit === true,
                 minimizedImplementation: state.minimizedImplementation,
                 hostDragActive: state.hostDragActive,
                 deprecatedMinimizedWriteCount: state.deprecatedMinimizedWriteCount
@@ -403,7 +405,16 @@
             if (isElectronPetHostWindow(opts.eventTarget || window)) {
                 return { applied: false, reason: 'pet-host-ignored', state: getState() };
             }
-            if (!snapshot || typeof snapshot !== 'object') {
+            if (typeof I.isValidIncomingSnapshot === 'function') {
+                if (!I.isValidIncomingSnapshot(snapshot)) {
+                    return { applied: false, reason: 'invalid-snapshot', state: getState() };
+                }
+            } else if (
+                !snapshot
+                || typeof snapshot !== 'object'
+                || Array.isArray(snapshot)
+                || (snapshot.protocolVersion !== undefined && Number(snapshot.protocolVersion) !== 1)
+            ) {
                 return { applied: false, reason: 'invalid-snapshot', state: getState() };
             }
             var seq = Number(snapshot.seq);
@@ -493,6 +504,7 @@
 
             if (typeof snapshot.hostKind === 'string' && snapshot.hostKind) {
                 state.hostKind = snapshot.hostKind;
+                state.hostKindExplicit = true;
             }
             if (
                 typeof snapshot.minimizedImplementation === 'string'
