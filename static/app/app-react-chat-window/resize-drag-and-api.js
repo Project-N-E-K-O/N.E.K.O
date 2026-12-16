@@ -16,6 +16,44 @@
     const I = window.__appReactChatWindowParts || (window.__appReactChatWindowParts = {});
     var CLICK_THRESHOLD = 5; // px – 移动距离低于此值视为点击
 
+    // Under Track 1A protocol v1 authoritative snapshots, same-window mode is
+    // strictly determined by `snapshot.hostKind !== 'standalone'` (never hardcode
+    // `hostKind === 'pet'`), falling back to legacy `__NEKO_SAME_WINDOW_CHAT__`
+    // before the first snapshot arrives or on legacy desktop shells.
+    var legacyIsSameWindowChatHost = typeof I.isSameWindowChatHost === 'function'
+        ? I.isSameWindowChatHost
+        : null;
+    I.isSameWindowChatHost = function isSameWindowChatHost() {
+        if (
+            I.surfaceProtocol
+            && typeof I.surfaceProtocol.hasAuthoritativeSnapshot === 'function'
+            && I.surfaceProtocol.hasAuthoritativeSnapshot()
+        ) {
+            var hostKind = typeof I.surfaceProtocol.getHostKind === 'function'
+                ? I.surfaceProtocol.getHostKind()
+                : null;
+            if (hostKind !== null) {
+                return I.surfaceProtocol.isSameWindowHostKind(hostKind);
+            }
+        }
+        return legacyIsSameWindowChatHost ? !!legacyIsSameWindowChatHost() : false;
+    };
+
+    function connectSurfaceProtocolAndAdapters() {
+        if (I.surfaceProtocol && typeof I.surfaceProtocol.connect === 'function') {
+            I.surfaceProtocol.connect();
+        }
+        if (I.standaloneWindowAdapter && typeof I.standaloneWindowAdapter.init === 'function') {
+            I.standaloneWindowAdapter.init();
+        }
+        if (I.legacyDesktopShim && typeof I.legacyDesktopShim.init === 'function') {
+            I.legacyDesktopShim.init();
+        }
+        if (I.gameLeaseBridge && typeof I.gameLeaseBridge.init === 'function') {
+            I.gameLeaseBridge.init();
+        }
+    }
+
     function getCurrentIdleChatLifecycleSequence() {
         var sequence = Number(window.__nekoIdleChatLifecycleSequence);
         return Number.isSafeInteger(sequence) && sequence > 0 ? sequence : 0;
@@ -851,6 +889,7 @@
         setTimeout(I.refreshAssistantAvatarUrls, 0);
         setTimeout(I.refreshAssistantAvatarUrls, 500);
         I.ensureElectronChatMinimizedStateBridge();
+        connectSurfaceProtocolAndAdapters();
 
         // 恢复手机端用户设置的高度
         try {
@@ -1291,11 +1330,32 @@
         restoreWebAskHistory: I.restoreWebAskHistory,
         getShellState: function () { return I.shellStateMachine ? I.shellStateMachine.getState() : null; },
         applyAuthoritativeSurfaceSnapshot: function (snapshot) {
+            if (I.surfaceProtocol && typeof I.surfaceProtocol.ingestSnapshot === 'function') {
+                var result = I.surfaceProtocol.ingestSnapshot(snapshot);
+                if (result && result.machineResult) return result.machineResult;
+                if (I.shellStateMachine && result && result.applied) {
+                    return { applied: true, state: I.shellStateMachine.getState() };
+                }
+                return result || { applied: false };
+            }
             return I.shellStateMachine ? I.shellStateMachine.applyAuthoritativeSnapshot(snapshot) : { applied: false };
+        },
+        acquireLease: function (leaseInput) {
+            return I.shellStateMachine ? I.shellStateMachine.acquireLease(leaseInput) : { accepted: false, reason: 'missing-state-machine' };
+        },
+        releaseLease: function (owner, options) {
+            return I.shellStateMachine ? I.shellStateMachine.releaseLease(owner, options) : { accepted: false, reason: 'missing-state-machine' };
+        },
+        getSurfaceProtocolCapabilities: function () {
+            return I.surfaceProtocol && typeof I.surfaceProtocol.getCapabilities === 'function'
+                ? I.surfaceProtocol.getCapabilities()
+                : null;
         },
         getLaunchCoordinatorState: function () { return I.launchCoordinator ? I.launchCoordinator.getState() : null; },
         isMounted: function () { return I.mounted; }
     });
+
+    connectSurfaceProtocolAndAdapters();
 
     if (window.nekoChatHistory) {
         window.nekoChatHistory.connect({

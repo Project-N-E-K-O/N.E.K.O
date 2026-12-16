@@ -1,0 +1,495 @@
+/**
+ * static/app/game-route-sync.js
+ * Unified, authoritative GameRouteSync for Track 1A (A3.2 deadlock fix).
+ *
+ * Replaces the duplicated `syncGameWindowStateOnInit` inline blocks in
+ * `templates/index.html` and `templates/chat.html` (eliminating unbounded 100ms
+ * recursion) and moves authoritative Electron game-route reconciliation to the
+ * long-lived Pet window (`index.html`, which owns the real WebSocket and survives
+ * compact <-> full chat surface switches and compact view destruction).
+ *
+ * Contract:
+ * - Role selection:
+ *   - Electron Pet (`window.__LANLAN_IS_ELECTRON_PET__ === true`): unique
+ *     authoritative uploader of `reconcile-game-state` commands to main process.
+ *   - Electron Chat follower under authoritative snapshot protocol
+ *     (`supportsSurfaceSnapshot === true`): NEVER uploads `reconcile-game-state`
+ *     and never runs duplicate bootstrap `/api/game/route/active` fetches;
+ *     consumes authoritative `STATE_SNAPSHOT` instead.
+ *   - Legacy Electron Chat (`supportsSurfaceSnapshot !== true`) & Pure Web:
+ *     runs bounded event-driven bootstrap `/api/game/route/active` to emit local
+ *     `neko-game-window-state-change` when a game route is already active.
+ * - Event-driven bootstrap wait (no unbounded 100ms polling): waits on
+ *   `neko:config-injected` / `appStateReady` / `neko:app-state-ready` /
+ *   `DOMContentLoaded` with a hard 15s timeout ceiling.
+ * - Stale-snapshot guard: compares `window.appState.gameRouteStateRevision`
+ *   before and after `/api/game/route/active` fetch and drops late responses.
+ * - Forced `active: false` reconciliation: on init, reconnect, and `closed`
+ *   events, the authoritative Pet uploader ALWAYS sends
+ *   `reconcile-game-state({ active: false })` when no route is active so stale
+ *   `drawing-guess` suppressions or `game` leases in main process are cleared.
+ *
+ * Classic global script; loaded in both `templates/index.html` and
+ * `templates/chat.html` (registered in `main_routers/pages_router.py`).
+ */
+(function () {
+    'use strict';
+
+    var PROTOCOL_VERSION = 1;
+    var INIT_WAIT_TIMEOUT_MS = 15000;
+    var READY_EVENT_NAMES = [
+        'neko:config-injected',
+        'appStateReady',
+        'neko:app-state-ready',
+        'voice-input-socket-open'
+    ];
+
+    function normalizeGameType(value) {
+        if (typeof value !== 'string') return '';
+        return value.trim().toLowerCase().replace(/[\s-]+/g, '_');
+    }
+
+    function normalizeRoundKey(detail) {
+        if (!detail || typeof detail !== 'object') return '';
+        var raw = detail.routeInstanceId
+            || detail.sdk_route_instance_id
+            || detail.roundKey
+            || detail.sessionId
+            || detail.session_id
+            || '';
+        return String(raw || '').trim().slice(0, 128);
+    }
+
+    function createGameRouteSync(config) {
+        var opts = config && typeof config === 'object' ? config : {};
+        var targetWindow = opts.window || window;
+        var targetDocument = opts.document || (targetWindow && targetWindow.document) || document;
+        var fetchFn = typeof opts.fetch === 'function'
+            ? opts.fetch
+            : function (url, init) { return targetWindow.fetch(url, init); };
+        var nowFn = typeof opts.now === 'function' ? opts.now : function () { return Date.now(); };
+        var initWaitTimeoutMs = Number.isFinite(Number(opts.initWaitTimeoutMs))
+            ? Math.max(0, Number(opts.initWaitTimeoutMs))
+            : INIT_WAIT_TIMEOUT_MS;
+
+        var destroyed = false;
+        var started = false;
+        var waitingForLanlan = false;
+        var waitTimeoutId = 0;
+        var bootstrapCompleted = false;
+        var activeReconcileGeneration = 0;
+        var localClientSeq = 0;
+        var localRendererSession = String(nowFn()) + '-game-sync-' + Math.random().toString(36).slice(2, 10);
+
+        var lastReconciled = null;
+        var upstreamSendCount = 0;
+
+        function getDesktopChatSurface() {
+            if (typeof opts.getDesktopChatSurface === 'function') {
+                return opts.getDesktopChatSurface();
+            }
+            try {
+                if (targetWindow && targetWindow.nekoDesktopHost && targetWindow.nekoDesktopHost.chatSurface) {
+                    return targetWindow.nekoDesktopHost.chatSurface;
+                }
+                if (targetWindow && targetWindow.nekoChatWindow && targetWindow.nekoChatWindow.chatSurface) {
+                    return targetWindow.nekoChatWindow.chatSurface;
+                }
+            } catch (_) {}
+            return null;
+        }
+
+        function supportsAuthoritativeSurfaceSnapshot() {
+            if (typeof opts.supportsSurfaceSnapshot === 'function') {
+                return !!opts.supportsSurfaceSnapshot();
+            }
+            try {
+                var proto = targetWindow && targetWindow.nekoChatSurfaceProtocol;
+                if (proto && typeof proto.isSnapshotDriven === 'function' && proto.isSnapshotDriven()) {
+                    return true;
+                }
+            } catch (_) {}
+            var surface = getDesktopChatSurface();
+            if (surface) {
+                if (surface.capabilities && typeof surface.capabilities.supportsSurfaceSnapshot === 'boolean') {
+                    return surface.capabilities.supportsSurfaceSnapshot === true;
+                }
+                if (typeof surface.supportsSurfaceSnapshot === 'boolean') {
+                    return surface.supportsSurfaceSnapshot === true;
+                }
+                if (typeof surface.getLatestSnapshot === 'function') {
+                    return true;
+                }
+            }
+            try {
+                if (targetWindow && targetWindow.nekoChatWindow) {
+                    if (targetWindow.nekoChatWindow.capabilities && typeof targetWindow.nekoChatWindow.capabilities.supportsSurfaceSnapshot === 'boolean') {
+                        return targetWindow.nekoChatWindow.capabilities.supportsSurfaceSnapshot === true;
+                    }
+                    if (targetWindow.nekoChatWindow.supportsSurfaceSnapshot === true) {
+                        return true;
+                    }
+                }
+            } catch (_) {}
+            return false;
+        }
+
+        function isElectronPetWindow() {
+            try {
+                if (targetWindow && targetWindow.__LANLAN_IS_ELECTRON_PET__ === true) {
+                    return true;
+                }
+                var html = targetDocument && targetDocument.documentElement;
+                var body = targetDocument && targetDocument.body;
+                if (
+                    (html && html.classList && html.classList.contains('lanlan-pet-mode'))
+                    || (body && body.classList && body.classList.contains('lanlan-pet-mode'))
+                ) {
+                    return true;
+                }
+            } catch (_) {}
+            return false;
+        }
+
+        function isElectronChatFollowerWindow() {
+            if (isElectronPetWindow()) return false;
+            try {
+                var body = targetDocument && targetDocument.body;
+                var isChatTemplate = !!(body && body.classList && body.classList.contains('electron-chat-window'));
+                if (!isChatTemplate) return false;
+                var isElectronRuntime = !!(
+                    (body && body.classList && body.classList.contains('neko-electron-runtime'))
+                    || (targetWindow && targetWindow.nekoChatWindow)
+                    || getDesktopChatSurface()
+                );
+                return isElectronRuntime;
+            } catch (_) {}
+            return false;
+        }
+
+        function getRole() {
+            if (isElectronPetWindow()) return 'pet';
+            if (isElectronChatFollowerWindow()) return 'electron-chat';
+            return 'web';
+        }
+
+        /**
+         * In Electron multi-window mode, ONLY the long-lived Pet window (`index.html`)
+         * is allowed to upload authoritative `reconcile-game-state` commands to main.
+         * Compact/full chat followers never duplicate upstream game route commands.
+         */
+        function isAuthoritativeUploader() {
+            var role = getRole();
+            return role === 'pet' || role === 'web';
+        }
+
+        function shouldRunBootstrapFetch() {
+            var role = getRole();
+            if (role === 'pet' || role === 'web') return true;
+            // Electron chat follower: skip duplicate bootstrap fetch when main-process
+            // authoritative snapshots are active; retain bounded bootstrap only for
+            // legacy Electron (#661) where no main-process STATE_SNAPSHOT exists.
+            return !supportsAuthoritativeSurfaceSnapshot();
+        }
+
+        function readLanlanName() {
+            var lan = '';
+            try {
+                if (targetWindow && targetWindow.appState && typeof targetWindow.appState.lanlan_name === 'string') {
+                    lan = targetWindow.appState.lanlan_name.trim();
+                }
+                if (!lan && targetWindow && targetWindow.lanlan_config && typeof targetWindow.lanlan_config.lanlan_name === 'string') {
+                    lan = targetWindow.lanlan_config.lanlan_name.trim();
+                }
+            } catch (_) {}
+            return lan;
+        }
+
+        function readGameRouteStateRevision() {
+            try {
+                if (targetWindow && targetWindow.appState) {
+                    return Number(targetWindow.appState.gameRouteStateRevision) || 0;
+                }
+            } catch (_) {}
+            return -1;
+        }
+
+        function dispatchReconcileGameState(routePayload) {
+            if (!isAuthoritativeUploader()) {
+                return Promise.resolve({ accepted: false, skipped: true, reason: 'follower-window' });
+            }
+            var active = !!(routePayload && routePayload.active === true);
+            var gameType = active ? normalizeGameType(routePayload.gameType || '') : '';
+            var roundKey = active ? normalizeRoundKey(routePayload) : '';
+
+            lastReconciled = {
+                active: active,
+                gameType: gameType,
+                roundKey: roundKey,
+                at: nowFn()
+            };
+
+            var command = {
+                protocolVersion: PROTOCOL_VERSION,
+                kind: 'reconcile-game-state',
+                active: active
+            };
+            if (active && gameType) command.gameType = gameType;
+            if (active && roundKey) command.roundKey = roundKey;
+
+            // Route through shared surface protocol when available so Pet shares one
+            // monotonic (rendererSession, clientSeq) stream per webContents.
+            try {
+                var proto = targetWindow && targetWindow.nekoChatSurfaceProtocol;
+                if (
+                    proto
+                    && typeof proto.dispatchCommand === 'function'
+                    && typeof proto.getDesktopChatSurface === 'function'
+                    && proto.getDesktopChatSurface()
+                ) {
+                    upstreamSendCount += 1;
+                    return Promise.resolve(proto.dispatchCommand(command));
+                }
+            } catch (_) {}
+
+            var surface = getDesktopChatSurface();
+            if (!surface || typeof surface.dispatchCommand !== 'function') {
+                return Promise.resolve({ accepted: false, skipped: true, reason: 'no-desktop-surface' });
+            }
+
+            localClientSeq += 1;
+            command.clientSeq = localClientSeq;
+            command.rendererSession = localRendererSession;
+            upstreamSendCount += 1;
+            try {
+                return Promise.resolve(surface.dispatchCommand(command)).catch(function (error) {
+                    return { accepted: false, error: error };
+                });
+            } catch (error) {
+                return Promise.resolve({ accepted: false, error: error });
+            }
+        }
+
+        function handleGameWindowStateChange(event) {
+            if (destroyed) return;
+            var detail = event && event.detail && typeof event.detail === 'object' ? event.detail : null;
+            if (!detail) return;
+            if (detail.__fromGameRouteSyncBootstrap === true) return;
+            if (!isAuthoritativeUploader()) return;
+
+            if (detail.action === 'opened') {
+                dispatchReconcileGameState({
+                    active: true,
+                    gameType: detail.gameType || '',
+                    routeInstanceId: detail.routeInstanceId || '',
+                    sessionId: detail.sessionId || ''
+                });
+            } else if (detail.action === 'closed') {
+                dispatchReconcileGameState({ active: false });
+            }
+        }
+
+        function cleanupLanlanWaiters() {
+            if (!waitingForLanlan) return;
+            waitingForLanlan = false;
+            if (waitTimeoutId) {
+                try { targetWindow.clearTimeout(waitTimeoutId); } catch (_) {}
+                waitTimeoutId = 0;
+            }
+            if (targetWindow && typeof targetWindow.removeEventListener === 'function') {
+                for (var i = 0; i < READY_EVENT_NAMES.length; i += 1) {
+                    targetWindow.removeEventListener(READY_EVENT_NAMES[i], onLanlanMaybeReady);
+                }
+            }
+            if (targetDocument && typeof targetDocument.removeEventListener === 'function') {
+                targetDocument.removeEventListener('DOMContentLoaded', onLanlanMaybeReady);
+            }
+        }
+
+        function reconcileNow(reason) {
+            if (destroyed) return Promise.resolve(null);
+            if (!shouldRunBootstrapFetch()) {
+                return Promise.resolve({ skipped: true, reason: 'authoritative-snapshot-follower' });
+            }
+            var lan = readLanlanName();
+            if (!lan) {
+                return Promise.resolve(null);
+            }
+            if (typeof fetchFn !== 'function') {
+                return Promise.resolve(null);
+            }
+
+            activeReconcileGeneration = (activeReconcileGeneration + 1) >>> 0;
+            var generationAtRequest = activeReconcileGeneration;
+            var routeRevisionAtBootstrap = readGameRouteStateRevision();
+
+            return Promise.resolve(
+                fetchFn('/api/game/route/active?lanlan_name=' + encodeURIComponent(lan))
+            )
+                .then(function (resp) {
+                    return resp && resp.ok ? resp.json() : null;
+                })
+                .then(function (data) {
+                    if (destroyed || generationAtRequest !== activeReconcileGeneration) {
+                        return null;
+                    }
+                    if (
+                        routeRevisionAtBootstrap >= 0
+                        && readGameRouteStateRevision() !== routeRevisionAtBootstrap
+                    ) {
+                        if (typeof console !== 'undefined' && typeof console.log === 'function') {
+                            console.log('[GameWindow] 忽略晚到的启动路由快照');
+                        }
+                        return null;
+                    }
+
+                    if (data && data.active) {
+                        var detail = {
+                            action: 'opened',
+                            lanlanName: data.lanlan_name || lan,
+                            gameType: data.game_type || '',
+                            sessionId: data.session_id || '',
+                            routeInstanceId: data.sdk_route_instance_id || '',
+                            __fromGameRouteSyncBootstrap: true
+                        };
+                        try {
+                            if (targetWindow && typeof targetWindow.dispatchEvent === 'function' && typeof targetWindow.CustomEvent === 'function') {
+                                targetWindow.dispatchEvent(new targetWindow.CustomEvent('neko-game-window-state-change', {
+                                    detail: detail
+                                }));
+                            }
+                        } catch (_) {}
+                        if (isAuthoritativeUploader()) {
+                            return dispatchReconcileGameState({
+                                active: true,
+                                gameType: detail.gameType,
+                                routeInstanceId: detail.routeInstanceId,
+                                sessionId: detail.sessionId
+                            }).then(function (reply) {
+                                return { active: true, detail: detail, reply: reply, reason: reason || 'reconcile' };
+                            });
+                        }
+                        return { active: true, detail: detail, reason: reason || 'reconcile' };
+                    }
+
+                    // A3.2 forced reconciliation: when backend reports inactive/empty on init
+                    // or reconnect, Pet MUST still send `reconcile-game-state({ active: false })`
+                    // so any stale `drawing-guess` suppression or `game` lease in main process
+                    // is deterministically cleared.
+                    if (isAuthoritativeUploader()) {
+                        return dispatchReconcileGameState({ active: false }).then(function (reply) {
+                            return { active: false, reply: reply, reason: reason || 'reconcile' };
+                        });
+                    }
+                    return { active: false, reason: reason || 'reconcile' };
+                })
+                .catch(function () {
+                    // Silent failure: bootstrap network errors must never break ordinary UI.
+                    return null;
+                });
+        }
+
+        function onLanlanMaybeReady() {
+            if (destroyed || bootstrapCompleted) return;
+            if (!readLanlanName()) return;
+            bootstrapCompleted = true;
+            cleanupLanlanWaiters();
+            reconcileNow('init');
+        }
+
+        function handleExplicitReconcileRequest(event) {
+            if (destroyed) return;
+            var reason = event && event.detail && event.detail.reason ? String(event.detail.reason) : 'request';
+            reconcileNow(reason);
+        }
+
+        function start() {
+            if (started || destroyed) return false;
+            started = true;
+
+            if (targetWindow && typeof targetWindow.addEventListener === 'function') {
+                targetWindow.addEventListener('neko-game-window-state-change', handleGameWindowStateChange);
+                targetWindow.addEventListener('neko:game-route-reconcile-request', handleExplicitReconcileRequest);
+            }
+
+            if (!shouldRunBootstrapFetch()) {
+                bootstrapCompleted = true;
+                return true;
+            }
+
+            if (readLanlanName()) {
+                bootstrapCompleted = true;
+                reconcileNow('init');
+                return true;
+            }
+
+            // Event-driven wait with hard 15s upper bound (eliminates unbounded 100ms recursion).
+            waitingForLanlan = true;
+            if (targetWindow && typeof targetWindow.addEventListener === 'function') {
+                for (var i = 0; i < READY_EVENT_NAMES.length; i += 1) {
+                    targetWindow.addEventListener(READY_EVENT_NAMES[i], onLanlanMaybeReady);
+                }
+            }
+            if (
+                targetDocument
+                && targetDocument.readyState === 'loading'
+                && typeof targetDocument.addEventListener === 'function'
+            ) {
+                targetDocument.addEventListener('DOMContentLoaded', onLanlanMaybeReady);
+            }
+            if (targetWindow && typeof targetWindow.setTimeout === 'function') {
+                waitTimeoutId = targetWindow.setTimeout(function () {
+                    waitTimeoutId = 0;
+                    if (destroyed || bootstrapCompleted) {
+                        cleanupLanlanWaiters();
+                        return;
+                    }
+                    var lanAtDeadline = readLanlanName();
+                    bootstrapCompleted = true;
+                    cleanupLanlanWaiters();
+                    if (lanAtDeadline) {
+                        reconcileNow('init-timeout-fallback');
+                    }
+                }, initWaitTimeoutMs);
+            }
+            return true;
+        }
+
+        function destroy() {
+            if (destroyed) return;
+            destroyed = true;
+            cleanupLanlanWaiters();
+            if (targetWindow && typeof targetWindow.removeEventListener === 'function') {
+                targetWindow.removeEventListener('neko-game-window-state-change', handleGameWindowStateChange);
+                targetWindow.removeEventListener('neko:game-route-reconcile-request', handleExplicitReconcileRequest);
+            }
+        }
+
+        return {
+            INIT_WAIT_TIMEOUT_MS: INIT_WAIT_TIMEOUT_MS,
+            start: start,
+            destroy: destroy,
+            reconcileNow: reconcileNow,
+            dispatchReconcileGameState: dispatchReconcileGameState,
+            getRole: getRole,
+            isAuthoritativeUploader: isAuthoritativeUploader,
+            shouldRunBootstrapFetch: shouldRunBootstrapFetch,
+            getState: function () {
+                return {
+                    role: getRole(),
+                    authoritativeUploader: isAuthoritativeUploader(),
+                    started: started,
+                    destroyed: destroyed,
+                    waitingForLanlan: waitingForLanlan,
+                    bootstrapCompleted: bootstrapCompleted,
+                    upstreamSendCount: upstreamSendCount,
+                    lastReconciled: lastReconciled ? Object.assign({}, lastReconciled) : null
+                };
+            }
+        };
+    }
+
+    window.createNekoGameRouteSync = createGameRouteSync;
+    window.nekoGameRouteSync = createGameRouteSync();
+    window.nekoGameRouteSync.start();
+})();

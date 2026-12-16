@@ -12,10 +12,7 @@ const { JSDOM } = createRequire(path.join(ROOT, 'frontend/react-neko-chat/packag
 const read = (file) => fs.readFileSync(path.join(ROOT, file), 'utf8').replace(/\r\n/g, '\n');
 const CHAT = read('templates/chat.html');
 const SURFACE_SCRIPTS = [...CHAT.matchAll(/<script src="\/(static\/app\/app-react-chat-window\/[^"?]+)/g)].map((match) => match[1]);
-// {{ }} 只出现在这几段之外。
-const STANDALONE_SCRIPT = [...CHAT.matchAll(/<script>([\s\S]*?)<\/script>/g)]
-  .map((match) => match[1])
-  .find((script) => script.includes('neko-game-window-state-change'));
+const GAME_ROUTE_SYNC_SCRIPT = 'static/app/game-route-sync.js';
 const PAGE_STYLE = CHAT.match(/<style>([\s\S]*?)<\/style>/)[1];
 
 const BALL = 58;
@@ -207,8 +204,8 @@ async function createPage(t, { flag = { enabled: true }, web = false, host = tru
   page.parts = w.__appReactChatWindowParts = {};
   page.start = async () => {
     if (adapter) w.eval(read('static/app/app-chat-adapter.js'));
+    if (!web) w.eval(read(GAME_ROUTE_SYNC_SCRIPT));
     if (host) for (const file of SURFACE_SCRIPTS) w.eval(read(file));
-    if (!web) w.eval(STANDALONE_SCRIPT);
     await flush();
   };
   page.open = async (options) => { w.reactChatWindowHost.openWindow(options); await page.clock.advance(0); };

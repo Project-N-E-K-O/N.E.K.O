@@ -16,6 +16,7 @@ APP_SETTINGS_PATH = Path(__file__).resolve().parents[2] / "static" / "app" / "ap
 APP_AUDIO_CAPTURE_PATH = Path(__file__).resolve().parents[2] / "static" / "app" / "app-audio-capture.js"
 APP_BUTTONS_PATH = Path(__file__).resolve().parents[2] / "static" / "app" / "app-buttons.js"
 TEMPLATES_DIR = Path(__file__).resolve().parents[2] / "templates"
+GAME_ROUTE_SYNC_PATH = Path(__file__).resolve().parents[2] / "static" / "app" / "game-route-sync.js"
 APP_GAME_VOICE_CONTROL_PATH = (
     Path(__file__).resolve().parents[2] / "static" / "app" / "app-game-voice-control.js"
 )
@@ -653,34 +654,32 @@ def test_reconnect_reconciliation_tombstones_the_route_the_server_finalized():
 def test_bootstrap_route_snapshot_is_rejected_when_it_lands_late(template_name):
     """The init-time /route/active read must not re-open a route that just closed.
 
-    The request can start while route A is active and resolve after A's `closed`
-    websocket event has already been handled; dispatching the snapshot then
-    re-opens a dead route on this page, which locks the chat window into its
-    collapsed game layout and suppresses proactive chat for the rest of the
-    round. Every close path advances the route state revision, so the bootstrap
-    compares it across the request the way the reconnect reconciliation in
-    app-websocket.js already does.
-
-    Both templates carry their own copy of this IIFE, so both are checked --
-    a guard in one of them is a guard in neither for the other window.
+    Both templates load the unified ``static/app/game-route-sync.js`` module
+    (instead of carrying duplicated inline bootstrap IIFEs), and that module
+    captures and re-checks ``gameRouteStateRevision`` across the request so a
+    snapshot landing after a close event is ignored.
     """
-    source = (TEMPLATES_DIR / template_name).read_text(encoding="utf-8")
+    template_source = (TEMPLATES_DIR / template_name).read_text(encoding="utf-8")
     marker = "fetch('/api/game/route/active?lanlan_name="
-    assert source.count(marker) == 1, template_name
-    fetch_at = source.index(marker)
-    prologue = source[max(0, fetch_at - 1200):fetch_at]
-    assert "gameRouteStateRevision" in prologue, (
-        f"{template_name} bootstrap does not capture the route state revision "
-        "before its /route/active request"
+    assert marker not in template_source, (
+        f"{template_name} should delegate /api/game/route/active bootstrap to static/app/game-route-sync.js"
     )
-    handler = source[fetch_at:source.index("dispatchEvent", fetch_at)]
-    assert "gameRouteStateRevision" in handler, (
-        f"{template_name} bootstrap dispatches its snapshot without re-checking "
-        "the route state revision, so a snapshot that lands after the route "
-        "closed re-opens a dead route"
+    assert '<script src="/static/app/game-route-sync.js?v={{ static_asset_version }}"></script>' in template_source
+
+    sync_source = GAME_ROUTE_SYNC_PATH.read_text(encoding="utf-8")
+    fetch_marker = "fetchFn('/api/game/route/active?lanlan_name="
+    assert sync_source.count(fetch_marker) == 1
+    fetch_at = sync_source.index(fetch_marker)
+    prologue = sync_source[max(0, fetch_at - 1200):fetch_at]
+    assert "readGameRouteStateRevision()" in prologue, (
+        "game-route-sync.js does not capture gameRouteStateRevision before /route/active fetch"
     )
-    assert "return" in handler, (
-        f"{template_name} bootstrap compares the revision but never bails out"
+    handler = sync_source[fetch_at:sync_source.index("dispatchEvent", fetch_at)]
+    assert "readGameRouteStateRevision()" in handler, (
+        "game-route-sync.js dispatches its snapshot without re-checking gameRouteStateRevision"
+    )
+    assert "return null;" in handler, (
+        "game-route-sync.js compares gameRouteStateRevision but never bails out"
     )
 
 def _block_after(js: str, opener: str) -> str:

@@ -138,6 +138,7 @@ _YUI_GUIDE_ASSET_VERSION_PATHS = (
     _PROJECT_ROOT / "static/social-embed.js",
     _PROJECT_ROOT / "static/i18n-i18next.js",
     _PROJECT_ROOT / "static/app/session-control-store.js",
+    _PROJECT_ROOT / "static/app/game-route-sync.js",
     _PROJECT_ROOT / "static/app/app-auto-goodbye.js",
     _PROJECT_ROOT / "static/app/app-widget-mode.js",
     _PROJECT_ROOT / "static/app/app-widget-interaction.js",

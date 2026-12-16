@@ -32,6 +32,7 @@
         queueToken: 0, pendingTurn: null, pendingEnd: null, channel: null, hostReadyTimer: 0,
         draftRestore: null, ordinaryDraftRestore: null, composerVisibilityRestore: null,
         chatSurfaceModeRestore: null, windowClaimed: false,
+        theaterLeaseId: '', theaterLeaseCompactState: '',
         errorMessage: '', tokenUsage: null, endInFlight: null
     };
     var launchRequests = Object.create(null);
@@ -67,6 +68,8 @@
     var PEER_SPEECH_ALLOWLIST_MAX_TTL_MS = 120000;
     var speechAllowlistRefreshTimer = 0;
     var speechEventRelays = [];
+    var THEATER_LEASE_RENEW_INTERVAL_MS = 15000;
+    var theaterLeaseRenewTimer = 0;
 
     function t(key, fallback) {
         if (typeof window.t === 'function') {
@@ -147,6 +150,63 @@
     function captureChatSurfaceMode(chatHost) {
         if (state.chatSurfaceModeRestore !== null || !chatHost || typeof chatHost.getChatSurfaceMode !== 'function') return;
         state.chatSurfaceModeRestore = String(chatHost.getChatSurfaceMode() || 'compact');
+    }
+    function stopTheaterLeaseRenewal() {
+        if (theaterLeaseRenewTimer) {
+            window.clearInterval(theaterLeaseRenewTimer);
+            theaterLeaseRenewTimer = 0;
+        }
+    }
+    function ensureTheaterLeaseRenewal() {
+        if (theaterLeaseRenewTimer || !state.theaterLeaseId) return;
+        var proto = window.nekoChatSurfaceProtocol;
+        if (!proto || typeof proto.isSupported !== 'function' || !proto.isSupported() || typeof proto.dispatchCommand !== 'function') {
+            return;
+        }
+        theaterLeaseRenewTimer = window.setInterval(function () {
+            if (!state.active || !state.theaterLeaseId) {
+                stopTheaterLeaseRenewal();
+                return;
+            }
+            try {
+                proto.dispatchCommand({
+                    kind: 'renew-lease',
+                    owner: 'theater',
+                    leaseId: state.theaterLeaseId
+                });
+            } catch (_) {}
+        }, THEATER_LEASE_RENEW_INTERVAL_MS);
+    }
+    function claimTheaterLease(chatHost, compactState) {
+        if (!state.active || !chatHost || typeof chatHost.acquireLease !== 'function') return;
+        var desiredCompact = compactState === 'input' ? 'input' : 'default';
+        var expectedLeaseId = 'theater:' + String(state.sessionId || runtimeInstanceId);
+        if (state.theaterLeaseId === expectedLeaseId && state.theaterLeaseCompactState === desiredCompact) {
+            return;
+        }
+        state.theaterLeaseId = expectedLeaseId;
+        state.theaterLeaseCompactState = desiredCompact;
+        try {
+            chatHost.acquireLease({
+                owner: 'theater',
+                leaseId: expectedLeaseId,
+                desiredPresentation: 'expanded',
+                desiredCompactState: desiredCompact
+            });
+        } catch (_) {}
+        ensureTheaterLeaseRenewal();
+    }
+    function releaseTheaterLease(chatHost) {
+        stopTheaterLeaseRenewal();
+        var leaseId = state.theaterLeaseId;
+        state.theaterLeaseId = '';
+        state.theaterLeaseCompactState = '';
+        if (!leaseId) return;
+        var targetHost = chatHost || host();
+        if (!targetHost || typeof targetHost.releaseLease !== 'function') return;
+        try {
+            targetHost.releaseLease('theater', { leaseId: leaseId });
+        } catch (_) {}
     }
     function restoreChatSurfaceMode(chatHost) {
         var mode = state.chatSurfaceModeRestore;
@@ -753,10 +813,16 @@
         chatHost.setViewProps(viewProps);
         mirrorProps(viewProps);
         claimComposerVisibility(chatHost);
+        if (state.active) {
+            claimTheaterLease(chatHost, compactState);
+        }
         // 打字机每个字都会渲染；openWindow 会重挂窗口并重新请求普通 Galgame 选项，每个 Session 只需打开一次。
         if (state.active && !state.windowClaimed && typeof chatHost.openWindow === 'function') {
             state.windowClaimed = true;
-            chatHost.openWindow();
+            chatHost.openWindow({
+                source: 'theater',
+                desiredCompactState: 'input'
+            });
         }
         return true;
     }
@@ -1560,6 +1626,7 @@
         committedSnapshot = null;
         rememberPointer();
         var chatHost = host();
+        releaseTheaterLease(chatHost);
         restoreComposerVisibility(chatHost);
         restoreChatSurfaceMode(chatHost);
         if (chatHost && typeof chatHost.setViewProps === 'function') {
@@ -1984,8 +2051,12 @@
         try { state.channel = new BroadcastChannel('neko_page_channel'); state.channel.addEventListener('message', handleCrossWindowMessage); } catch (_) { state.channel = null; }
     }
     window.addEventListener('message', handleCrossWindowMessage);
-    window.addEventListener('pagehide', withdrawSpeechAllowlistOnUnload);
-    window.addEventListener('beforeunload', withdrawSpeechAllowlistOnUnload);
+    function cleanupRuntimeOnUnload() {
+        withdrawSpeechAllowlistOnUnload();
+        releaseTheaterLease();
+    }
+    window.addEventListener('pagehide', cleanupRuntimeOnUnload);
+    window.addEventListener('beforeunload', cleanupRuntimeOnUnload);
     if (window.document && typeof window.document.addEventListener === 'function') {
         window.document.addEventListener('visibilitychange', republishSpeechAllowlistOnVisibilityChange);
     }

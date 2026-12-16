@@ -2,6 +2,7 @@
   "version": 1,
   "parts": [
     "yarn-ball.js",
+    "bootstrap-01-surface-protocol.js",
     "bootstrap-02-shell-state-machine.js",
     "bootstrap-03-launch-coordinator.js",
     "bootstrap-state-and-geometry.js",
@@ -12,6 +13,9 @@
     "minimized-message-view.js",
     "minimized-message-preview.js",
     "same-window-host.js",
+    "standalone-window-adapter.js",
+    "legacy-desktop-shim.js",
+    "game-lease-bridge.js",
     "cat-local-chat-lexicon.js",
     "cat-local-chat.js",
     "visit-chat.js",
