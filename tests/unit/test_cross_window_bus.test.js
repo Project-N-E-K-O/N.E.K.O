@@ -1752,13 +1752,29 @@ test('Electron IPC async ack failure retries compact-surface unavailable state a
     assert.equal(deliveredToPet[0].payload.available, false);
 
     // --- Part B: theater mirrorProps async IPC ack failure restores local compact chat window ---
+    // --- Part C: stale empty theater:speech-allowlist async ack failure never overwrites newer non-empty allowlist ---
     const tRelay = createPcPr3HostRelay();
     const tPetReg = tRelay.registerPeer(1, 'pet');
     const tChatReg = tRelay.registerPeer(2, 'compact-chat');
+    const allowlistPublishes = [];
+    let resolveStaleEmptyAllowlistAck = null;
+    let failLatestEmptyAllowlistOnce = false;
     const wrappedChatHostBus = Object.assign({}, tChatReg.hostBus, {
         publish(topic, payload, options) {
             if (topic === 'theater-mirror' && payload && payload.t === 'props') {
                 return Promise.resolve({ ok: false, reason: 'ipc-router-error' });
+            }
+            if (topic === 'theater-runtime' && payload && payload.action === 'theater:speech-allowlist') {
+                allowlistPublishes.push(payload.request_ids.slice());
+                if (payload.request_ids.length === 0 && !resolveStaleEmptyAllowlistAck) {
+                    return new Promise((resolve) => {
+                        resolveStaleEmptyAllowlistAck = resolve;
+                    });
+                }
+                if (payload.request_ids.length === 0 && failLatestEmptyAllowlistOnce) {
+                    failLatestEmptyAllowlistOnce = false;
+                    return Promise.resolve({ ok: false, reason: 'ipc-transient-fail' });
+                }
             }
             return tChatReg.hostBus.publish(topic, payload, options);
         },
@@ -1788,23 +1804,48 @@ test('Electron IPC async ack failure retries compact-surface unavailable state a
     tPet.run(BUS_SRC, 'cross-window-bus.js');
     tChat.run(BUS_SRC, 'cross-window-bus.js');
     tChat.run(THEATER_TRANSPORT_SRC, 'theater_transport.js');
+    let speakRelease = null;
+    let launchPhase = 1;
     tChat.win.nekoTheaterTransport = Object.assign({}, tChat.win.nekoTheaterTransport, {
-        requestJson: async () => ({
-            ok: true,
-            story_title: 'Async Ack Theater',
-            participants: { catgirl_name: 'Neko', player_name: 'Player' },
-            session: {
-                session_id: 'sess-ack-1',
-                story_id: 'story-ack',
-                status: 'active',
-                revision: 1,
-                performance_history: [{ revision: 1, input_text: 'hello' }],
-            },
-        }),
+        requestJson: async (url) => {
+            if (String(url || '').includes('speak')) {
+                await new Promise((resolve) => { speakRelease = resolve; });
+                return { ok: true };
+            }
+            if (launchPhase === 2) {
+                return {
+                    ok: true,
+                    story_title: 'Async Ack Theater 2',
+                    participants: { catgirl_name: 'Neko', player_name: 'Player' },
+                    session: {
+                        session_id: 'sess-ack-2',
+                        story_id: 'story-ack',
+                        status: 'active',
+                        revision: 2,
+                        opening_performance: {
+                            content: [{ type: 'dialogue', speaker_id: 'active_catgirl', text: 'Meow' }],
+                        },
+                        performance_history: [],
+                    },
+                };
+            }
+            return {
+                ok: true,
+                story_title: 'Async Ack Theater',
+                participants: { catgirl_name: 'Neko', player_name: 'Player' },
+                session: {
+                    session_id: 'sess-ack-1',
+                    story_id: 'story-ack',
+                    status: 'active',
+                    revision: 1,
+                    performance_history: [{ revision: 1, input_text: 'hello' }],
+                },
+            };
+        },
     });
     tChat.run(THEATER_RUNTIME_SRC, 'app-theater-runtime.js');
 
-    // Deliver launch request via Pet CrossWindowBus to compact theater runtime.
+    // Deliver launch request 1 -> publishes initial empty theater:speech-allowlist (ack held pending).
     tPet.win.nekoCrossWindowBus.publish(
         'theater-runtime',
         tChat.win.nekoTheaterTransport.createMessage('theater-selector', {
@@ -1830,4 +1871,48 @@ test('Electron IPC async ack failure retries compact-surface unavailable state a
     assert.equal(tHideCalls, 1);
     assert.equal(tShowCalls >= 1, true, 'async IPC ack failure on theater mirror props must restore local compact chat window');
     assert.equal(tChat.win.__nekoGalChatHidden, false);
+
+    // Deliver launch request 2 with launch_action='start' and an opening dialogue block -> publishes a NEWER non-empty theater:speech-allowlist.
+    launchPhase = 2;
+    tPet.win.nekoCrossWindowBus.publish(
+        'theater-runtime',
+        tChat.win.nekoTheaterTransport.createMessage('theater-selector', {
+            action: 'theater:launch-request',
+            launch_id: 'launch-ack-2',
+            launch_action: 'start',
+            story_id: 'story-ack',
+            session_id: 'sess-ack-2',
+            revision: 2,
+        }),
+        { targetScope: 'chat' },
+    );
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    assert.ok(
+        allowlistPublishes.some((ids) => ids.length > 0),
+        'newer scene dialogue must publish a non-empty speech allowlist',
+    );
+    assert.equal(typeof resolveStaleEmptyAllowlistAck, 'function', 'first empty allowlist ack must be captured');
+
+    // Now fail the STALE empty allowlist ack from scene 1 -> must NOT retry and overwrite scene 2's non-empty allowlist!
+    const countBeforeStaleFail = allowlistPublishes.length;
+    resolveStaleEmptyAllowlistAck({ ok: false, reason: 'stale-ipc-error' });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    assert.equal(
+        allowlistPublishes.length,
+        countBeforeStaleFail,
+        'stale empty speech-allowlist ack failure must not retry over a newer non-empty allowlist',
+    );
+
+    // Meanwhile, when the LATEST empty allowlist (unload withdrawal) fails async ack, it MUST retry once.
+    failLatestEmptyAllowlistOnce = true;
+    const countBeforeUnload = allowlistPublishes.length;
+    tChat.win.dispatchEvent({ type: 'beforeunload' });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    assert.equal(
+        allowlistPublishes.length,
+        countBeforeUnload + 2,
+        'latest empty speech-allowlist withdrawal must retry once on async IPC ack failure',
+    );
+    assert.equal(allowlistPublishes[allowlistPublishes.length - 1].length, 0);
+    if (speakRelease) speakRelease();
 });

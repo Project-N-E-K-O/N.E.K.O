@@ -66,6 +66,7 @@
     var PEER_SPEECH_ALLOWLIST_MIN_TTL_MS = 1000;
     var PEER_SPEECH_ALLOWLIST_MAX_TTL_MS = 120000;
     var speechAllowlistRefreshTimer = 0;
+    var speechAllowlistPublishSeq = 0;
     var speechEventRelays = [];
 
     function t(key, fallback) {
@@ -91,6 +92,11 @@
     }
     function postMessage(message) {
         var payload = transport.createMessage('theater-runtime', message);
+        var allowlistSeq = 0;
+        if (payload.action === 'theater:speech-allowlist') {
+            speechAllowlistPublishSeq += 1;
+            allowlistSeq = speechAllowlistPublishSeq;
+        }
         var bus = getCrossWindowBus();
         if (bus) {
             var publishResult = bus.publish(THEATER_RUNTIME_BUS_TOPIC, payload, { targetScope: 'others' });
@@ -107,6 +113,7 @@
                 ) {
                     publishResult.ack.then(function (ackResult) {
                         if (ackResult && ackResult.ok === true) return;
+                        if (allowlistSeq !== speechAllowlistPublishSeq) return;
                         var retryBus = getCrossWindowBus();
                         var retryRes = retryBus
                             ? retryBus.publish(THEATER_RUNTIME_BUS_TOPIC, payload, { targetScope: 'others' })
@@ -115,6 +122,7 @@
                             try { state.channel.postMessage(payload); } catch (_) {}
                         }
                     }, function () {
+                        if (allowlistSeq !== speechAllowlistPublishSeq) return;
                         if (state.channel) {
                             try { state.channel.postMessage(payload); } catch (_) {}
                         }
