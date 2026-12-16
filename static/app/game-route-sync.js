@@ -87,6 +87,7 @@
         var lastActiveRouteDetail = null;
         var upstreamSendCount = 0;
         var pendingDomBootstrapEvent = null;
+        var pendingDomBootstrapLan = '';
         var pendingDomEventListenerAttached = false;
 
         function getDesktopChatSurface() {
@@ -219,15 +220,6 @@
             return -1;
         }
 
-        function advanceGameRouteStateRevision() {
-            try {
-                if (targetWindow && targetWindow.appState) {
-                    var current = Number(targetWindow.appState.gameRouteStateRevision) || 0;
-                    targetWindow.appState.gameRouteStateRevision = (current + 1) >>> 0;
-                }
-            } catch (_) {}
-        }
-
         function fireLocalGameWindowStateEvent(detail) {
             try {
                 if (
@@ -244,6 +236,7 @@
 
         function clearPendingDomBootstrapEvent() {
             pendingDomBootstrapEvent = null;
+            pendingDomBootstrapLan = '';
             if (
                 pendingDomEventListenerAttached
                 && targetDocument
@@ -256,9 +249,12 @@
 
         function flushPendingDomBootstrapEvent() {
             var queued = pendingDomBootstrapEvent;
+            var queuedLan = pendingDomBootstrapLan;
             clearPendingDomBootstrapEvent();
             if (destroyed || !queued) return;
-            if (queued.lanlanName && readLanlanName() && readLanlanName() !== queued.lanlanName) {
+            var currentLan = readLanlanName();
+            if (queuedLan && currentLan && currentLan !== queuedLan) {
+                lastActiveRouteDetail = null;
                 return;
             }
             fireLocalGameWindowStateEvent(queued);
@@ -273,7 +269,7 @@
          * registered their listeners. Pet upstream `reconcile-game-state` is
          * never delayed by this helper.
          */
-        function dispatchLocalRouteEvent(detail) {
+        function dispatchLocalRouteEvent(detail, requestLan) {
             if (destroyed || !detail) return;
             if (
                 targetDocument
@@ -281,6 +277,7 @@
                 && typeof targetDocument.addEventListener === 'function'
             ) {
                 pendingDomBootstrapEvent = detail;
+                pendingDomBootstrapLan = String(requestLan || '');
                 if (!pendingDomEventListenerAttached) {
                     pendingDomEventListenerAttached = true;
                     targetDocument.addEventListener('DOMContentLoaded', flushPendingDomBootstrapEvent);
@@ -429,7 +426,11 @@
                     if (destroyed || generationAtRequest !== activeReconcileGeneration) {
                         return null;
                     }
-                    if (readLanlanName() !== lan) {
+                    var currentLan = readLanlanName();
+                    if (currentLan !== lan) {
+                        if (currentLan) {
+                            reconcileNow('character-switch');
+                        }
                         return null;
                     }
                     if (!data || typeof data !== 'object') {
@@ -455,8 +456,7 @@
                             __fromGameRouteSyncBootstrap: true
                         };
                         lastActiveRouteDetail = Object.assign({}, detail);
-                        advanceGameRouteStateRevision();
-                        dispatchLocalRouteEvent(detail);
+                        dispatchLocalRouteEvent(detail, lan);
                         if (isAuthoritativeUploader()) {
                             return dispatchReconcileGameState({
                                 active: true,
@@ -473,12 +473,11 @@
                     var hadActiveRoute = !!(lastActiveRouteDetail && lastActiveRouteDetail.action === 'opened');
                     lastActiveRouteDetail = null;
                     if (hadActiveRoute) {
-                        advanceGameRouteStateRevision();
                         dispatchLocalRouteEvent({
                             action: 'closed',
                             lanlanName: lan,
                             __fromGameRouteSyncBootstrap: true
-                        });
+                        }, lan);
                     }
                     // A3.2 forced reconciliation: when backend reports inactive/empty on init
                     // or reconnect, Pet MUST still send `reconcile-game-state({ active: false })`
@@ -611,6 +610,7 @@
             isAuthoritativeUploader: isAuthoritativeUploader,
             shouldRunBootstrapFetch: shouldRunBootstrapFetch,
             getActiveRouteDetail: function () {
+                if (pendingDomBootstrapEvent) return null;
                 return lastActiveRouteDetail ? Object.assign({}, lastActiveRouteDetail) : null;
             },
             getState: function () {

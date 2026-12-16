@@ -1697,18 +1697,56 @@ test('GameRouteSync defers local opened dispatch until DOMContentLoaded while do
   assert.equal(dispatched[0].roundKey, 'r-dom-defer');
 
   // 2. Later scripts (e.g. app-game-voice-control.js, app-context-prompt.js) register after fetch resolved.
+  // While the bootstrap event is still queued for DOMContentLoaded, getActiveRouteDetail() returns null
+  // so inline replay hooks do not double-process the same opened event before DOMContentLoaded fires.
+  assert.equal(w.nekoGameRouteSync.getActiveRouteDetail(), null, 'getActiveRouteDetail must return null while DOMContentLoaded event is still queued');
   const lateEvents = [];
   w.addEventListener('neko-game-window-state-change', (ev) => lateEvents.push(ev.detail));
   assert.equal(lateEvents.length, 0);
 
-  // 3. Parsing finishes and DOMContentLoaded fires -> all late consumers receive the bootstrap opened event.
+  // 3. Parsing finishes and DOMContentLoaded fires -> all late consumers receive the bootstrap opened event once.
   readyStateValue = 'interactive';
   w.document.dispatchEvent(new w.Event('DOMContentLoaded'));
   assert.equal(lateEvents.length, 1, 'late listeners must receive deferred bootstrap opened event on DOMContentLoaded');
   assert.equal(lateEvents[0].action, 'opened');
   assert.equal(lateEvents[0].routeInstanceId, 'r-dom-defer');
   assert.equal(lateEvents[0].__fromGameRouteSyncBootstrap, true);
+  assert.equal(w.nekoGameRouteSync.getActiveRouteDetail().routeInstanceId, 'r-dom-defer', 'getActiveRouteDetail becomes available once DOMContentLoaded flushes');
   assert.equal(dispatched.length, 1, 'deferred local dispatch must not duplicate Pet upstream reconcile-game-state');
+});
+
+test('GameRouteSync clears cached route when character switches before queued DOMContentLoaded event flushes', async (t) => {
+  const dom = new JSDOM('<!doctype html><html class="lanlan-pet-mode"><body class="lanlan-pet-mode"></body></html>', {
+    url: 'http://127.0.0.1:48911/',
+    runScripts: 'outside-only',
+  });
+  t.after(() => dom.window.close());
+
+  const w = dom.window;
+  let readyStateValue = 'loading';
+  Object.defineProperty(w.document, 'readyState', {
+    configurable: true,
+    get: () => readyStateValue,
+  });
+  w.__LANLAN_IS_ELECTRON_PET__ = true;
+  w.appState = { lanlan_name: 'charA', gameRouteStateRevision: 0 };
+  w.fetch = async () => ({
+    ok: true,
+    // Even if server returns a different display name, request lan ('charA') governs character identity.
+    json: async () => ({ active: true, lanlan_name: 'charA-alias', game_type: 'soccer', sdk_route_instance_id: 'r-stale-dom', session_id: 's-stale-dom' }),
+  });
+
+  const lateEvents = [];
+  w.addEventListener('neko-game-window-state-change', (ev) => lateEvents.push(ev.detail));
+  w.eval(read('static/app/game-route-sync.js'));
+  await flush();
+
+  // Character switches to charB before DOMContentLoaded fires.
+  w.appState.lanlan_name = 'charB';
+  readyStateValue = 'interactive';
+  w.document.dispatchEvent(new w.Event('DOMContentLoaded'));
+  assert.equal(lateEvents.length, 0, 'queued DOMContentLoaded event for charA must be dropped after switch to charB');
+  assert.equal(w.nekoGameRouteSync.getActiveRouteDetail(), null, 'dropped queued route must also clear lastActiveRouteDetail');
 });
 
 test('surfaceProtocol ignores delayed in-flight command reply snapshots and capability acks after destroy() without resubscribing to machine', async (t) => {
@@ -1761,9 +1799,40 @@ test('surfaceProtocol ignores delayed in-flight command reply snapshots and capa
   // Subsequent machine seq=3 must NOT propagate to the destroyed protocol instance.
   machine.applyAuthoritativeSnapshot(makeSnapshot({ seq: 3, hostKind: 'screen', surfaceMode: 'compact', effectiveSurfaceMode: 'compact' }));
   assert.equal(proto.getStatus().lastSeenSeq, 1, 'destroyed protocol must remain unsubscribed from machine');
+
+  // Direct ingestSnapshot(), subscribe(), and getLatestSnapshot() after destroy() (even when cache was empty)
+  // must NOT resubscribe to machine or ingest snapshots until connect() restores the instance.
+  const directRes = proto.ingestSnapshot(makeSnapshot({ seq: 4, hostKind: 'pet', surfaceMode: 'compact', effectiveSurfaceMode: 'compact' }));
+  assert.equal(directRes.applied, false);
+  assert.equal(directRes.reason, 'destroyed');
+  const postDestroyNotified = [];
+  proto.subscribe((snap) => postDestroyNotified.push(snap.seq));
+  machine.applyAuthoritativeSnapshot(makeSnapshot({ seq: 5, hostKind: 'pet', surfaceMode: 'compact', effectiveSurfaceMode: 'compact' }));
+  assert.deepEqual(postDestroyNotified, [], 'subscribe() after destroy() must remain a no-op until connect()');
+  assert.equal(proto.getStatus().lastSeenSeq, 1);
+
+  // Also test empty-cache destroy -> preload later supplies snapshot -> getLatestSnapshot() must NOT ingest/resubscribe.
+  let preloadSnap = null;
+  const freshProto = w.__appReactChatWindowParts.createChatSurfaceProtocol({
+    window: w,
+    getDesktopChatSurface: () => ({
+      capabilities: { protocolVersion: 1, supportsSurfaceSnapshot: true },
+      getLatestSnapshot: () => preloadSnap,
+      dispatchCommand: async () => ({ accepted: true }),
+    }),
+  });
+  freshProto.destroy();
+  preloadSnap = makeSnapshot({ seq: 6, hostKind: 'pet', surfaceMode: 'compact', effectiveSurfaceMode: 'compact' });
+  assert.equal(freshProto.getLatestSnapshot(), null, 'getLatestSnapshot() on destroyed empty-cache instance must not hydrate or resubscribe');
+  assert.equal(freshProto.getStatus().lastSeenSeq, -1);
+
+  // Reconnecting restores normal snapshot ingestion and subscription.
+  await freshProto.connect();
+  assert.equal(freshProto.getStatus().connected, true);
+  assert.equal(freshProto.getStatus().lastSeenSeq, 6);
 });
 
-test('GameRouteSync discards stale startup fetch when character switches mid-fetch and advances gameRouteStateRevision on active commit', async (t) => {
+test('GameRouteSync discards stale startup fetch on mid-fetch character switch (re-reconciling new character) and keeps shared gameRouteStateRevision read-only so concurrent WS reconnect completes appState repair', async (t) => {
   const dom = new JSDOM('<!doctype html><html class="lanlan-pet-mode"><body class="lanlan-pet-mode"></body></html>', {
     url: 'http://127.0.0.1:48911/',
     runScripts: 'outside-only',
@@ -1772,13 +1841,13 @@ test('GameRouteSync discards stale startup fetch when character switches mid-fet
 
   const w = dom.window;
   w.__LANLAN_IS_ELECTRON_PET__ = true;
-  w.appState = { lanlan_name: 'charA', gameRouteStateRevision: 0 };
+  w.appState = { lanlan_name: 'charA', gameRouteStateRevision: 0, proactiveChatEnabled: true, gameRouteActive: false };
 
   let resolveFetchA = null;
   let resolveFetchB = null;
   w.fetch = (url) => new Promise((resolve) => {
     if (String(url).includes('charA')) resolveFetchA = resolve;
-    else resolveFetchB = resolve;
+    else if (String(url).includes('charB')) resolveFetchB = resolve;
   });
 
   const dispatched = [];
@@ -1797,7 +1866,8 @@ test('GameRouteSync discards stale startup fetch when character switches mid-fet
   w.eval(read('static/app/game-route-sync.js'));
   assert.ok(resolveFetchA, 'startup fetch for charA should be in flight');
 
-  // User switches to charB BEFORE charA response returns (without bumping generation or revision).
+  // User switches to charB BEFORE charA response returns -> late charA response is dropped
+  // AND GameRouteSync automatically triggers reconciliation for charB.
   w.appState.lanlan_name = 'charB';
   resolveFetchA({
     ok: true,
@@ -1807,18 +1877,26 @@ test('GameRouteSync discards stale startup fetch when character switches mid-fet
   assert.equal(dispatched.length, 0, 'late response for previous character must be dropped');
   assert.equal(localEvents.length, 0, 'late response for previous character must not dispatch opened');
   assert.equal(w.nekoGameRouteSync.getActiveRouteDetail(), null);
+  assert.ok(resolveFetchB, 'discarding stale charA fetch must automatically kick off reconcileNow for current charB');
 
-  // Now reconcile for current character charB -> commits active route and advances gameRouteStateRevision.
-  const revBefore = w.appState.gameRouteStateRevision;
-  const pB = w.nekoGameRouteSync.reconcileNow('switch-charB');
+  // Simulate concurrent WS onopen syncGameWindowStateOnWsConnect capturing routeRevisionAtRequest before startup resolves.
+  const wsRouteRevisionAtRequest = w.appState.gameRouteStateRevision;
+  let proactiveStopped = false;
   resolveFetchB({
     ok: true,
     json: async () => ({ active: true, lanlan_name: 'charB', game_type: 'soccer', sdk_route_instance_id: 'r-charB', session_id: 's-charB' }),
   });
-  await pB;
+  await flush();
   assert.equal(dispatched.length, 1);
   assert.equal(dispatched[0].roundKey, 'r-charB');
-  assert.equal(w.appState.gameRouteStateRevision, revBefore + 1, 'active commit must advance gameRouteStateRevision so older WS reconnect reads are ignored');
+  // Shared gameRouteStateRevision MUST stay unchanged so concurrent WS reconnect still passes its check and repairs appState.
+  assert.equal(w.appState.gameRouteStateRevision, wsRouteRevisionAtRequest, 'GameRouteSync must not mutate shared appState.gameRouteStateRevision');
+  if (w.appState.gameRouteStateRevision === wsRouteRevisionAtRequest) {
+    w.appState.gameRouteActive = true;
+    proactiveStopped = true;
+  }
+  assert.equal(w.appState.gameRouteActive, true);
+  assert.equal(proactiveStopped, true);
 });
 
 test('GameRouteSync dispatches local closed event when reconcileNow confirms active -> inactive transition while sending one upstream clear', async (t) => {

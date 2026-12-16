@@ -356,7 +356,7 @@
         }
 
         function ensureMachineSubscription() {
-            if (isElectronPetHost() || machineUnsubscribe) return false;
+            if (destroyed || isElectronPetHost() || machineUnsubscribe) return false;
             var machine = getMachine();
             if (!machine || typeof machine.subscribe !== 'function') return false;
             machineUnsubscribe = machine.subscribe(handleMachineEvent);
@@ -364,6 +364,9 @@
         }
 
         function ingestSnapshot(snapshot) {
+            if (destroyed) {
+                return { applied: false, reason: 'destroyed' };
+            }
             if (isElectronPetHost()) {
                 return { applied: false, reason: 'pet-host-ignored' };
             }
@@ -458,6 +461,7 @@
         }
 
         function hydrateLatestSnapshotSync() {
+            if (destroyed) return null;
             var surface = getDesktopChatSurface();
             if (!surface || typeof surface.getLatestSnapshot !== 'function') {
                 return null;
@@ -745,7 +749,7 @@
         }
 
         function subscribe(listener) {
-            if (typeof listener !== 'function') return function () {};
+            if (destroyed || typeof listener !== 'function') return function () {};
             ensureMachineSubscription();
             listeners.push(listener);
             return function unsubscribe() {
