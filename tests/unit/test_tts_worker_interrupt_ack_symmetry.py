@@ -27,12 +27,14 @@ import ast
 import asyncio
 import base64
 import builtins
+import io
 import json
 import queue
 import sys
 import threading
 import time
 import types
+import wave
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -40,9 +42,11 @@ import pytest
 from websockets.protocol import State
 
 from main_logic.core.tts_records import TtsRuntimeRecord
+from main_logic.tts_client import _preconnect
 from main_logic.tts_client._infra import (
     TTS_AUDIO_DONE_SENTINEL,
     TTS_INTERRUPT_ACK_SENTINEL,
+    TTS_PRECONNECT_SENTINEL,
     TTS_SHUTDOWN_SENTINEL,
     _AudioQueueProxy,
     _non_bistream_tts_main_loop,
@@ -824,6 +828,22 @@ def _assert_no_post_ack_audio_or_done(items: list) -> None:
             )
 
 
+def _make_pcm_wav_bytes(*, sample_rate: int = 24000, num_samples: int = 2400) -> bytes:
+    """Build a valid mono 16-bit PCM WAV payload that Step/Free receivers accept.
+
+    Uses >=2400 samples (100 ms at 24 kHz) so ``soxr.ResampleStream`` emits
+    non-empty output on the very first chunk instead of buffering inside its
+    filter startup delay.
+    """
+    buf = io.BytesIO()
+    with wave.open(buf, "wb") as wav_file:
+        wav_file.setnchannels(1)
+        wav_file.setsampwidth(2)
+        wav_file.setframerate(sample_rate)
+        wav_file.writeframes(b"\x01\x02" * num_samples)
+    return buf.getvalue()
+
+
 def test_elevenlabs_active_interrupt_acks_before_blocking_close_without_stale_audio(
     monkeypatch,
 ):
@@ -845,6 +865,8 @@ def test_elevenlabs_active_interrupt_acks_before_blocking_close_without_stale_au
     async def fake_connect(*_args, **_kwargs):
         return active_ws
 
+    monkeypatch.setenv("NEKO_TTS_JITTER_INITIAL_MS", "0")
+    monkeypatch.setenv("NEKO_TTS_JITTER_STEADY_MS", "0")
     monkeypatch.setattr(elevenlabs_mod.websockets, "connect", fake_connect)
     monkeypatch.setattr(elevenlabs_mod, "_record_tts_telemetry", lambda *_a, **_k: None)
 
@@ -874,9 +896,10 @@ def test_elevenlabs_active_interrupt_acks_before_blocking_close_without_stale_au
 
         # Late frames arriving while close() is still blocked must not leak post-ack audio/done.
         active_ws.push_event({
-            "audio": base64.b64encode(b"\x01\x02" * 240).decode("ascii"),
+            "audio": base64.b64encode(b"\x01\x02" * 2400).decode("ascii"),
             "isFinal": True,
         })
+        time.sleep(0.05)
         allow_close.set()
         request_queue.put((TTS_SHUTDOWN_SENTINEL, None))
         thread.join(timeout=_HANG_TIMEOUT)
@@ -902,6 +925,8 @@ def test_step_protocol_active_interrupt_acks_before_blocking_close(
     close_entered = threading.Event()
     allow_close = threading.Event()
     text_sent = threading.Event()
+    text_done_sent = threading.Event()
+    connect_kwargs: list[dict] = []
 
     warmup_ws = _MinimalWebSocket(
         greeting=[
@@ -917,6 +942,8 @@ def test_step_protocol_active_interrupt_acks_before_blocking_close(
             return [{"type": "tts.response.created"}]
         if msg_type == "tts.text.delta":
             text_sent.set()
+        elif msg_type == "tts.text.done":
+            text_done_sent.set()
         return ()
 
     active_ws = _SlowCloseWebSocket(
@@ -927,8 +954,150 @@ def test_step_protocol_active_interrupt_acks_before_blocking_close(
     )
     sockets = iter([warmup_ws, active_ws])
 
-    async def fake_connect(*_args, **_kwargs):
+    async def fake_connect(*_args, **kwargs):
+        connect_kwargs.append(dict(kwargs))
         return next(sockets)
+
+    monkeypatch.setenv("NEKO_TTS_JITTER_INITIAL_MS", "0")
+    monkeypatch.setenv("NEKO_TTS_JITTER_STEADY_MS", "0")
+    monkeypatch.setattr(_step_protocol.websockets, "connect", fake_connect)
+    monkeypatch.setattr(_step_protocol, "_record_tts_telemetry", lambda *_a, **_k: None)
+    monkeypatch.setattr(
+        _step_protocol,
+        "get_config_manager",
+        lambda: SimpleNamespace(
+            get_core_config=lambda: {"FREE_TTS_URL": "wss://free.test/tts"},
+            get_character_data=lambda: ({}, {}, "zh-CN", None),
+        ),
+    )
+
+    request_queue: queue.Queue = queue.Queue()
+    response_queue: queue.Queue = queue.Queue()
+    target = (
+        step_mod.step_realtime_tts_worker
+        if provider_key == "step"
+        else free_mod.free_realtime_tts_worker
+    )
+    thread = threading.Thread(
+        target=target,
+        args=(request_queue, response_queue, "key-step", "voice-step"),
+        daemon=True,
+    )
+    thread.start()
+    try:
+        _wait_for_item(response_queue, lambda item: item == ("__ready__", True))
+        # Exceed language-detection buffer threshold and send tts.text.done so a
+        # leaked receiver task would emit both decoded WAV audio and __audio_done__.
+        request_queue.put(("speech-1", "Hello from active step protocol stream!" * 2))
+        assert text_sent.wait(timeout=_HANG_TIMEOUT)
+        request_queue.put((None, None))
+        assert text_done_sent.wait(timeout=_HANG_TIMEOUT)
+
+        request_queue.put(("__interrupt__", 12))
+        ack, seen = _wait_for_item(
+            response_queue,
+            lambda item: item == (TTS_INTERRUPT_ACK_SENTINEL, 12),
+            timeout=0.5,
+        )
+        assert ack == (TTS_INTERRUPT_ACK_SENTINEL, 12)
+        assert close_entered.wait(timeout=1.0)
+        assert not allow_close.is_set()
+        assert not active_ws.closed.is_set()
+
+        # Push valid 24kHz WAV + completion while close() is blocked and yield
+        # briefly so an uncancelled receiver task would deterministically leak.
+        active_ws.push_event({
+            "type": "tts.response.audio.delta",
+            "data": {"audio": base64.b64encode(_make_pcm_wav_bytes()).decode("ascii")},
+        })
+        active_ws.push_event({"type": "tts.response.audio.done"})
+        time.sleep(0.05)
+        allow_close.set()
+        request_queue.put((TTS_SHUTDOWN_SENTINEL, None))
+        thread.join(timeout=_HANG_TIMEOUT)
+    finally:
+        allow_close.set()
+        if thread.is_alive():
+            request_queue.put((TTS_SHUTDOWN_SENTINEL, None))
+            thread.join(timeout=_HANG_TIMEOUT)
+
+    assert not thread.is_alive()
+    assert active_ws.closed.is_set()
+    assert active_ws.close_calls == 1
+    assert len(connect_kwargs) == 2
+    assert (
+        0
+        < connect_kwargs[1].get("close_timeout", 10.0)
+        <= _preconnect.SPARE_CLOSE_TIMEOUT_SECONDS
+    )
+    post_ack = _drain_nowait(response_queue)
+    assert _ack_items(seen + post_ack) == [(TTS_INTERRUPT_ACK_SENTINEL, 12)]
+    _assert_no_post_ack_audio_or_done(post_ack)
+
+
+@pytest.mark.parametrize("provider_key", ["step", "free"])
+def test_step_protocol_preconnect_during_interrupt_slow_close_is_retained(
+    monkeypatch,
+    provider_key: str,
+):
+    """A preconnect arriving while an interrupted socket closes must start once cleanup finishes."""
+    close_entered = threading.Event()
+    allow_close = threading.Event()
+    text_sent = threading.Event()
+    spare_connected = threading.Event()
+    second_done_sent = threading.Event()
+    connect_kwargs: list[dict] = []
+    connects: list = []
+    active_closed_before_spare = False
+
+    warmup_ws = _MinimalWebSocket(
+        greeting=[
+            {"type": "tts.connection.done", "data": {"session_id": "warmup-sid"}},
+            {"type": "tts.response.created"},
+        ]
+    )
+
+    def on_send_active(payload):
+        data = json.loads(payload)
+        msg_type = data.get("type")
+        if msg_type == "tts.create":
+            return [{"type": "tts.response.created"}]
+        if msg_type == "tts.text.delta":
+            text_sent.set()
+        return ()
+
+    active_ws = _SlowCloseWebSocket(
+        greeting=[{"type": "tts.connection.done", "data": {"session_id": "active-sid"}}],
+        on_send=on_send_active,
+        close_entered=close_entered,
+        allow_close=allow_close,
+    )
+
+    def on_send_spare(payload):
+        data = json.loads(payload)
+        msg_type = data.get("type")
+        if msg_type == "tts.create":
+            return [{"type": "tts.response.created"}]
+        if msg_type == "tts.text.done":
+            second_done_sent.set()
+            return [{"type": "tts.response.audio.done"}]
+        return ()
+
+    spare_ws = _MinimalWebSocket(
+        greeting=[{"type": "tts.connection.done", "data": {"session_id": "spare-sid"}}],
+        on_send=on_send_spare,
+    )
+    remaining = [warmup_ws, active_ws, spare_ws]
+
+    async def fake_connect(*_args, **kwargs):
+        nonlocal active_closed_before_spare
+        connect_kwargs.append(dict(kwargs))
+        sock = remaining.pop(0)
+        if sock is spare_ws:
+            active_closed_before_spare = active_ws.closed.is_set()
+            spare_connected.set()
+        connects.append(sock)
+        return sock
 
     monkeypatch.setattr(_step_protocol.websockets, "connect", fake_connect)
     monkeypatch.setattr(_step_protocol, "_record_tts_telemetry", lambda *_a, **_k: None)
@@ -956,27 +1125,40 @@ def test_step_protocol_active_interrupt_acks_before_blocking_close(
     thread.start()
     try:
         _wait_for_item(response_queue, lambda item: item == ("__ready__", True))
-        # Exceed language-detection buffer threshold so tts.create + tts.text.delta fire immediately.
-        request_queue.put(("speech-1", "Hello from active step protocol stream!" * 2))
+        request_queue.put(("speech-1", "Hello before preconnect interrupt!" * 2))
         assert text_sent.wait(timeout=_HANG_TIMEOUT)
 
-        request_queue.put(("__interrupt__", 12))
-        ack, seen = _wait_for_item(
+        request_queue.put(("__interrupt__", 18))
+        ack, _ = _wait_for_item(
             response_queue,
-            lambda item: item == (TTS_INTERRUPT_ACK_SENTINEL, 12),
+            lambda item: item == (TTS_INTERRUPT_ACK_SENTINEL, 18),
             timeout=0.5,
         )
-        assert ack == (TTS_INTERRUPT_ACK_SENTINEL, 12)
+        assert ack == (TTS_INTERRUPT_ACK_SENTINEL, 18)
         assert close_entered.wait(timeout=1.0)
-        assert not allow_close.is_set()
         assert not active_ws.closed.is_set()
 
-        active_ws.push_event({
-            "type": "tts.response.audio.delta",
-            "data": {"audio": base64.b64encode(b"\x01\x02" * 240).decode("ascii")},
-        })
-        active_ws.push_event({"type": "tts.response.audio.done"})
+        # Core starts the next reply while the interrupted socket is still closing.
+        request_queue.put((TTS_PRECONNECT_SENTINEL, None))
+        time.sleep(0.05)
+        assert not spare_connected.is_set(), "spare must not overlap the closing socket"
+        assert len(connects) == 2
+
+        # Once cleanup finishes, the retained preconnect opens automatically before any speech text.
         allow_close.set()
+        assert spare_connected.wait(timeout=2.0), "deferred preconnect was dropped during interrupt close"
+        assert active_closed_before_spare is True
+
+        # Follow-up speech adopts the preconnected spare without a 4th connect.
+        request_queue.put(("speech-2", "Follow-up adopting deferred spare!" * 2))
+        request_queue.put((None, None))
+        assert second_done_sent.wait(timeout=_HANG_TIMEOUT)
+        done, _ = _wait_for_item(
+            response_queue,
+            lambda item: item == (TTS_AUDIO_DONE_SENTINEL, "speech-2"),
+        )
+        assert done == (TTS_AUDIO_DONE_SENTINEL, "speech-2")
+
         request_queue.put((TTS_SHUTDOWN_SENTINEL, None))
         thread.join(timeout=_HANG_TIMEOUT)
     finally:
@@ -986,11 +1168,90 @@ def test_step_protocol_active_interrupt_acks_before_blocking_close(
             thread.join(timeout=_HANG_TIMEOUT)
 
     assert not thread.is_alive()
-    assert active_ws.closed.is_set()
-    assert active_ws.close_calls == 1
-    post_ack = _drain_nowait(response_queue)
-    assert _ack_items(seen + post_ack) == [(TTS_INTERRUPT_ACK_SENTINEL, 12)]
-    _assert_no_post_ack_audio_or_done(post_ack)
+    assert connects == [warmup_ws, active_ws, spare_ws]
+    for idx, kw in enumerate(connect_kwargs):
+        assert 0 < kw.get("close_timeout", 10.0) <= _preconnect.SPARE_CLOSE_TIMEOUT_SECONDS, idx
+
+
+def test_step_protocol_buffered_delta_reconnect_uses_bounded_close_timeout(monkeypatch):
+    """Sockets opened by buffered-delta reconnect must also bound close_timeout under drain(2.5)."""
+    connect_kwargs: list[dict] = []
+    replayed_done = threading.Event()
+
+    warmup_ws = _MinimalWebSocket(
+        greeting=[
+            {"type": "tts.connection.done", "data": {"session_id": "warmup-sid"}},
+            {"type": "tts.response.created"},
+        ]
+    )
+
+    class _FailOnDeltaSocket(_MinimalWebSocket):
+        async def send(self, payload):
+            data = json.loads(payload)
+            if data.get("type") == "tts.text.delta":
+                raise RuntimeError("simulated delta disconnect")
+            await super().send(payload)
+
+    failing_ws = _FailOnDeltaSocket(
+        greeting=[{"type": "tts.connection.done", "data": {"session_id": "first-sid"}}],
+        on_send=lambda payload: (
+            [{"type": "tts.response.created"}]
+            if json.loads(payload).get("type") == "tts.create"
+            else ()
+        ),
+    )
+
+    def on_send_recovered(payload):
+        msg_type = json.loads(payload).get("type")
+        if msg_type == "tts.create":
+            return [{"type": "tts.response.created"}]
+        if msg_type == "tts.text.done":
+            replayed_done.set()
+            return [{"type": "tts.response.audio.done"}]
+        return ()
+
+    recovered_ws = _MinimalWebSocket(
+        greeting=[{"type": "tts.connection.done", "data": {"session_id": "recovered-sid"}}],
+        on_send=on_send_recovered,
+    )
+    remaining = [warmup_ws, failing_ws, recovered_ws]
+
+    async def fake_connect(*_args, **kwargs):
+        connect_kwargs.append(dict(kwargs))
+        return remaining.pop(0)
+
+    monkeypatch.setattr(_step_protocol.websockets, "connect", fake_connect)
+    monkeypatch.setattr(_step_protocol, "_record_tts_telemetry", lambda *_a, **_k: None)
+
+    request_queue: queue.Queue = queue.Queue()
+    response_queue: queue.Queue = queue.Queue()
+    thread = threading.Thread(
+        target=step_mod.step_realtime_tts_worker,
+        args=(request_queue, response_queue, "key-step", "voice-step"),
+        daemon=True,
+    )
+    thread.start()
+    try:
+        _wait_for_item(response_queue, lambda item: item == ("__ready__", True))
+        request_queue.put(("speech-1", "Hello buffered delta reconnect!" * 2))
+        request_queue.put((None, None))
+        assert replayed_done.wait(timeout=_HANG_TIMEOUT)
+        done, _ = _wait_for_item(
+            response_queue,
+            lambda item: item == (TTS_AUDIO_DONE_SENTINEL, "speech-1"),
+        )
+        assert done == (TTS_AUDIO_DONE_SENTINEL, "speech-1")
+        request_queue.put((TTS_SHUTDOWN_SENTINEL, None))
+        thread.join(timeout=_HANG_TIMEOUT)
+    finally:
+        if thread.is_alive():
+            request_queue.put((TTS_SHUTDOWN_SENTINEL, None))
+            thread.join(timeout=_HANG_TIMEOUT)
+
+    assert not thread.is_alive()
+    assert len(connect_kwargs) == 3
+    for idx, kw in enumerate(connect_kwargs):
+        assert 0 < kw.get("close_timeout", 10.0) <= _preconnect.SPARE_CLOSE_TIMEOUT_SECONDS, idx
 
 
 def test_local_cosyvoice_active_interrupt_acks_before_blocking_close(monkeypatch):

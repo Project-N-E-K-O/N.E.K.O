@@ -423,7 +423,14 @@ def run_step_protocol_tts_worker(
                 session_created = False
                 return False
             try:
-                ws = await websockets.connect(tts_url, additional_headers=headers)
+                # Match SPARE_CLOSE_TIMEOUT_SECONDS (< spare.drain(2.5)) so a
+                # socket later retired via spare.close_tracked() cannot outlive
+                # worker shutdown drain or stall subsequent connects for 10s.
+                ws = await websockets.connect(
+                    tts_url,
+                    additional_headers=headers,
+                    close_timeout=SPARE_CLOSE_TIMEOUT_SECONDS,
+                )
                 session_id = None
                 session_ready.clear()
 
@@ -857,8 +864,11 @@ def run_step_protocol_tts_worker(
 
                 if sid == TTS_PRECONNECT_SENTINEL:
                     # A reply's LLM request just started; have its socket ready
-                    # before the first text. Touches no speech state.
-                    spare.start(_spare_blocked)
+                    # before the first text. Touches no speech state. Retain
+                    # the request across a background close (after_cleanup=True)
+                    # so an interrupt followed immediately by the next reply
+                    # still preconnects once the retired socket finishes closing.
+                    spare.start(_spare_blocked, after_cleanup=True)
                     continue
 
                 if sid == _FINISH_RETRY_SENTINEL:
@@ -1012,9 +1022,14 @@ def run_step_protocol_tts_worker(
                             if not await spare.await_cleanup():
                                 # A queued interrupt/shutdown owns this boundary.
                                 continue
+                            # Match SPARE_CLOSE_TIMEOUT_SECONDS (< spare.drain(2.5))
+                            # so sockets retired by spare.close_tracked() on
+                            # interrupt finish closing within the shutdown drain
+                            # budget instead of falling back to websockets' 10s default.
                             candidate_ws = await websockets.connect(
                                 tts_url,
                                 additional_headers=headers,
+                                close_timeout=SPARE_CLOSE_TIMEOUT_SECONDS,
                             )
 
                             async def wait_conn():
