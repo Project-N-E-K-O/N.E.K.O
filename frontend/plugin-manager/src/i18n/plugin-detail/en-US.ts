@@ -11,7 +11,7 @@ const messages = {
   use: {
     row: 'Use this plugin',
     busy: 'Switching',
-    thenOn: 'Start once by default. You can also choose to start with N.E.K.O.',
+    thenOn: 'Switched on, it starts now, and with N.E.K.O from then on.',
     thenOff: 'Switched off, it stops and no longer starts with N.E.K.O.',
     thenOffIdle: 'Switched off, it no longer starts with N.E.K.O.',
     thenOnOnce: 'Switched on, it starts.',

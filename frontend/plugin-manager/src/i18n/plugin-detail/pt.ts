@@ -11,7 +11,7 @@ const messages: PluginDetailMessages = {
   use: {
     row: 'Usar este plugin',
     busy: 'Alternando',
-    thenOn: 'Inicia apenas desta vez. Você pode optar por iniciar junto com o N.E.K.O.',
+    thenOn: 'Ao ativar, ele inicia e passa a iniciar com o N.E.K.O.',
     thenOff: 'Ao desativar, ele para e deixa de iniciar com o N.E.K.O.',
     thenOffIdle: 'Ao desativar, ele deixa de iniciar com o N.E.K.O.',
     thenOnOnce: 'Ao ativar, ele inicia.',

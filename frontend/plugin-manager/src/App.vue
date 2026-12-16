@@ -44,6 +44,7 @@
 <script setup lang="ts">
 import { onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { installedHandoff, MarketHandoffDialog, useMarketHandoff } from './composables/useMarketHandoff'
+import { isValidMarketPluginId, isValidMarketVersion } from './utils/marketHandoff'
 import { storedHandoff } from './utils/marketInstallRecovery'
 import { usePausedMarketTasks } from './stores/pausedMarketTasks'
 import { elementLocale, localeLoadState } from './i18n'
@@ -104,8 +105,11 @@ function handleMarketHandoffEvent(event: Event) {
   const pluginId = typeof detail?.pluginId === 'string' || typeof detail?.pluginId === 'number'
     ? String(detail.pluginId).trim()
     : ''
-  const version = typeof detail?.version === 'string' ? detail.version.trim() : ''
-  if (!pluginId) return
+  const version = detail?.version
+  if (!isValidMarketPluginId(pluginId) || (version !== undefined && !isValidMarketVersion(version))) {
+    handoff.navigationAccepted = Promise.resolve(false)
+    return
+  }
   const query: Record<string, string> = { marketPluginId: pluginId }
   if (version) query.marketVersion = version
   handoff.navigationAccepted = navigateToHandoff(query)

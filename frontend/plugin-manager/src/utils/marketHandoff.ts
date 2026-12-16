@@ -36,17 +36,21 @@ export function isValidMarketPluginId(value: string): boolean {
   return MARKET_PLUGIN_ID_RE.test(value)
 }
 
-export function isValidMarketVersion(value: string): boolean {
-  return Boolean(value) && !value.includes('..') && MARKET_VERSION_RE.test(value)
+export function isValidMarketVersion(value: unknown): value is string {
+  return typeof value === 'string' && !value.includes('..') && MARKET_VERSION_RE.test(value)
 }
 
 export function parseMarketHandoffQuery(query: LocationQuery): ParsedMarketHandoffQuery {
   const openMarketRaw = firstQueryValue(query.openMarket)
   const pluginIdRaw = firstQueryValue(query.marketPluginId)
-  const versionRaw = firstQueryValue(query.marketVersion)
+  const versionRaw = query.marketVersion
+  // Only an omitted version may select the latest release.
+  if (versionRaw !== undefined && !isValidMarketVersion(versionRaw)) {
+    return { openMarket: false, pluginId: '', version: '', hasHandoffParams: true }
+  }
 
   const pluginId = isValidMarketPluginId(pluginIdRaw) ? pluginIdRaw : ''
-  const version = isValidMarketVersion(versionRaw) ? versionRaw : ''
+  const version = versionRaw ?? ''
   const openMarket = openMarketRaw === '1'
   const hasHandoffParams =
     query.openMarket !== undefined ||

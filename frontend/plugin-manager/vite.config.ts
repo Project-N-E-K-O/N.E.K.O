@@ -263,6 +263,9 @@ export default defineConfig({
             // Keep the router's dependency closure stable as optional dialogs
             // change shared chunks, so it stays outside the bootstrap budget.
             { name: 'vue-router', test: /[\\/]node_modules[\\/]vue-router[\\/]/ },
+            // The shell and lazy install dialogs share the queue, recovery state and notifications.
+            { name: 'el-message', test: /[\\/]element-plus[\\/]es[\\/]components[\\/]message[\\/]/ },
+            { name: 'market-handoff', test: /[\\/](useMarketHandoff|marketHandoff|pausedMarketTasks|marketInstallRecovery)\.ts$/ },
           ],
         },
       },
@@ -353,7 +356,7 @@ export default defineConfig({
         target: BACKEND_TARGET,
         changeOrigin: true,
         secure: false,
-        bypass(req, res, options) {
+        bypass(req) {
           // 检查是否是 API 请求（通过 Accept 头判断）
           const acceptHeader = req.headers.accept || ''
           const method = req.method || 'GET'
@@ -403,10 +406,10 @@ export default defineConfig({
         changeOrigin: true,
         secure: false,
         ws: true, // 启用 WebSocket 代理
-        configure: (proxy, _options) => {
+        configure: (proxy) => {
           let suppressedErrorCount = 0
           // 处理 WebSocket 代理错误，避免在连接关闭后继续写入
-          proxy.on('error', (err, _req, _res) => {
+          proxy.on('error', (err) => {
             // 忽略常见的 WebSocket 关闭错误
             if (err.message && (
               err.message.includes('socket has been ended') ||

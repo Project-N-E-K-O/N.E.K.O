@@ -83,6 +83,7 @@ function loadStorageLocation(cleanupResponse, startupResponses = {}) {
   };
   async function fetch(url, options) {
     requests.push(String(url));
+    if (typeof startupResponses[url] === 'function') return startupResponses[url](options);
     if (startupResponses[url]) return { ok: true, status: 200, json: async () => startupResponses[url] };
     if (String(url).endsWith('/retained-source/cleanup')) {
       return { ok: cleanupResponse.status === 200, status: cleanupResponse.status, json: async () => cleanupResponse.body };
@@ -92,7 +93,7 @@ function loadStorageLocation(cleanupResponse, startupResponses = {}) {
     }
     throw new Error(`unexpected request ${url} ${options && options.method}`);
   }
-  const context = vm.createContext({ window, document, console, fetch, setTimeout: () => 0, clearTimeout() {} });
+  const context = vm.createContext({ window, document, console, fetch, AbortController, setTimeout: () => 0, clearTimeout() {} });
   vm.runInContext(script, context);
   return { window, windowListeners, created, toasts, requests };
 }
@@ -174,6 +175,34 @@ for (const failure of ['request', 'probe']) {
     const retry = env.created.find(element => element.tagName === 'BUTTON' && element.textContent === messages.common.retry);
     retry.listeners.click[0]();
     assert.strictEqual((await initialized).canContinue, true);
+  });
+}
+
+for (const stalled of [false, true]) {
+  test(`startup deadline covers ${stalled ? 'a stalled request' : 'starting responses'} and resets on retry`, async () => {
+    const endpoint = '/api/system/status';
+    const responses = {
+      [endpoint]: stalled
+        ? ({ signal }) => new Promise((_, reject) => signal.addEventListener('abort', () => reject(signal.reason)))
+        : { ok: true, ready: false, status: 'starting' },
+    };
+    const env = loadStorageLocation(null, responses);
+    const timers = new Map();
+    env.window.setTimeout = (fn, delay) => { timers.set(delay, fn); return delay; };
+    env.window.clearTimeout = id => timers.delete(id);
+    const initialized = env.window.appStorageLocation.init();
+    await new Promise(setImmediate);
+    timers.get(180000)();
+    if (!stalled) timers.get(250)();
+    await new Promise(setImmediate);
+    assert.ok(!timers.has(180000));
+    assert.ok(env.created.some(element => element.textContent === messages.storage.systemStatusUnavailable));
+    assert.strictEqual(env.requests.filter(url => url === endpoint).length, 1);
+    responses[endpoint] = { ok: true, ready: true, status: 'ready' };
+    const retry = env.created.find(element => element.tagName === 'BUTTON' && element.textContent === messages.common.retry);
+    retry.listeners.click[0]();
+    assert.strictEqual((await initialized).canContinue, true);
+    assert.ok(!timers.has(180000));
   });
 }
 

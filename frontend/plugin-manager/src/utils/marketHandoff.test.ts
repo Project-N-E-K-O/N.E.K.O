@@ -73,6 +73,16 @@ describe('parseMarketHandoffQuery', () => {
   })
 })
 
+it('distinguishes a missing version from malformed or repeated versions', () => {
+  const query = { marketPluginId: '58' }
+  expect(parseMarketHandoffQuery(query)).toMatchObject({ pluginId: '58', version: '' })
+  for (const marketVersion of ['', null, '../1', ' 1.0', '1.0 ', '1'.repeat(65), ['1', '2']]) {
+    expect(parseMarketHandoffQuery({ ...query, openMarket: '1', marketVersion })).toEqual({
+      openMarket: false, pluginId: '', version: '', hasHandoffParams: true,
+    })
+  }
+})
+
 describe('extractInstalledPluginId', () => {
   it('prefers install.plugin_id, then unpack.plugin_id, then top-level plugin_id', () => {
     expect(extractInstalledPluginId({

@@ -18,8 +18,7 @@ const message = vi.hoisted(() => ({ success: vi.fn(), error: vi.fn() }))
 
 vi.mock('@/stores/plugin', () => ({ usePluginStore: () => store }))
 vi.mock('@/composables/usePluginStartGate', () => ({ usePluginStartGate: () => gate }))
-const confirm = vi.hoisted(() => vi.fn())
-vi.mock('element-plus', () => ({ ElMessage: message, ElMessageBox: { confirm } }))
+vi.mock('element-plus', () => ({ ElMessage: message }))
 vi.mock('./words', () => ({ usePluginConsoleWords: () => ({ w: (key: string) => key }) }))
 
 function useSwitch() {
@@ -33,9 +32,6 @@ const plugin = (over: Record<string, unknown> = {}) => ({ id: 'mail', name: 'Mai
 
 beforeEach(() => {
   vi.clearAllMocks()
-  confirm.mockImplementation(async (label) => {
-    label.children[0].props.onChange({ target: { checked: true } })
-  })
   gate.startWithReview.mockResolvedValue(true)
   store.setAutoStart.mockResolvedValue(undefined)
   store.stop.mockResolvedValue(undefined)
@@ -44,23 +40,6 @@ beforeEach(() => {
 })
 
 describe('the "use this plugin" switch', () => {
-  it('does not revive a legacy disabled auto-start on a one-time start', async () => {
-    const { flip } = useSwitch()
-    confirm.mockResolvedValueOnce(undefined)
-    await expect(flip(plugin({ autoStart: true, runtime_enabled: false }), true)).resolves.toBe(true)
-    expect(store.setAutoStart).toHaveBeenCalledWith('mail', false)
-  })
-
-  it('defaults to starting once and does nothing on cancel', async () => {
-    const { flip } = useSwitch()
-    confirm.mockRejectedValueOnce('cancel').mockResolvedValueOnce('confirm')
-    await expect(flip(plugin(), true)).resolves.toBe(false)
-    expect(gate.startWithReview).not.toHaveBeenCalled()
-    await expect(flip(plugin(), true)).resolves.toBe(true)
-    expect(gate.startWithReview).toHaveBeenCalledTimes(1)
-    expect(store.setAutoStart).not.toHaveBeenCalled()
-  })
-
   it('on: starts it through the start review, then lets it start with N.E.K.O', async () => {
     const { flip } = useSwitch()
     await expect(flip(plugin(), true)).resolves.toBe(true)

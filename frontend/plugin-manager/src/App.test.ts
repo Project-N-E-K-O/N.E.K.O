@@ -63,6 +63,18 @@ it.each(['accepted', 'cancelled', 'failed'])('acknowledges the router result for
   await expect(event.navigationAccepted).resolves.toBe(outcome === 'accepted')
 })
 
+it('rejects malformed desktop versions before navigation', async () => {
+  mountConsentApp()
+  for (const version of ['', null, 1, ' 1.0', '1..0', ['1.0']]) {
+    const event = new CustomEvent('neko:market-handoff', {
+      detail: { pluginId: 13, version },
+    }) as CustomEvent & { navigationAccepted?: Promise<boolean> }
+    window.dispatchEvent(event)
+    await expect(event.navigationAccepted).resolves.toBe(false)
+  }
+  expect(push).not.toHaveBeenCalled()
+})
+
 it('gates initial locale loading but preserves route state on later language changes', async () => {
   const counts = reactive({ mounts: 0 })
   const app = createApp(App)

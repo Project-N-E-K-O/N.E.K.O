@@ -1,15 +1,15 @@
 /**
- * The card starts a plugin for this session. Users can explicitly opt in to future starts.
- * Turning the switch off also cancels any existing opt-in. The server
+ * The switch on an installed plugin's card means "use this plugin": on = start it now and let it
+ * start with N.E.K.O from now on; off = stop it now and no longer start it by itself. The server
  * keeps these as two settings, so the switch calls both; when the second call fails the first is
  * undone, and the user is told what state the plugin is left in.
  *
  * Starting goes through the same review as the plugin's own start button (permissions, missing
- * dependencies). A workbench project never
+ * dependencies): turning the switch on is the user's consent to both. A workbench project never
  * starts by itself, so for it the switch only starts and stops.
  */
-import { h, reactive } from 'vue'
-import { ElMessage, ElMessageBox } from 'element-plus'
+import { reactive } from 'vue'
+import { ElMessage } from 'element-plus'
 import { usePluginStore } from '@/stores/plugin'
 import { usePluginStartGate } from '@/composables/usePluginStartGate'
 import { usePluginConsoleWords } from './words'
@@ -62,25 +62,6 @@ export function usePluginUseSwitch() {
     const name = nameOf(plugin)
     // Already running (started from its page): only the "start with N.E.K.O" half is left to do.
     const starts = plugin.status !== 'running'
-    let remember = startsWithNeko(plugin)
-    if (keepsAutoStart(plugin) && !remember) {
-      try {
-        await ElMessageBox.confirm(
-          h('label', [
-            h('input', {
-              type: 'checkbox',
-              'data-testid': 'plugin-start-remember',
-              onChange: (event: Event) => { remember = (event.target as HTMLInputElement).checked },
-            }),
-            ' ' + w('installed.rememberStart'),
-          ]),
-          w('installed.confirmStart', { name }),
-          { confirmButtonText: w('installed.startNow'), closeOnClickModal: false },
-        )
-      } catch {
-        return false
-      }
-    }
     if (starts) {
       let started: boolean
       try {
@@ -93,15 +74,17 @@ export function usePluginUseSwitch() {
       // Turned down in the review (permissions, dependencies): nothing was changed.
       if (!started) return false
     }
-    // Starting lifts legacy runtime_enabled=false. Do not revive a dormant
-    // auto-start preference when the user selected a one-time start.
+    if (!keepsAutoStart(plugin)) {
+      ElMessage.success(w('installed.switchedOnOnce', { name }))
+      return true
+    }
     // Set to start with N.E.K.O can still be held back (a new install's approval awaited, the plugin
     // turned off): turning the switch on lifts that, so auto-start is sent then too.
-    if (keepsAutoStart(plugin) && (remember ? !startsWithNeko(plugin) : plugin.autoStart === true)) {
+    if (!startsWithNeko(plugin)) {
       try {
-        await pluginStore.setAutoStart(plugin.id, remember)
+        await pluginStore.setAutoStart(plugin.id, true)
       } catch (error) {
-        console.warn('[plugin-switch] auto-start update failed', plugin.id, error)
+        console.warn('[plugin-switch] auto-start on failed', plugin.id, error)
         if (!starts) {
           ElMessage.error(w('installed.switchOnFailed', { name }))
           return false
@@ -116,7 +99,7 @@ export function usePluginUseSwitch() {
         return false
       }
     }
-    ElMessage.success(w(remember ? 'installed.switchedOn' : 'installed.switchedOnOnce', { name }))
+    ElMessage.success(w('installed.switchedOn', { name }))
     return true
   }
 

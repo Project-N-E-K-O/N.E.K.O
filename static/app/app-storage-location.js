@@ -674,8 +674,9 @@
             || (!!bootstrapPayload.migration_pending && !bootstrapPayload.recovery_required);
     }
 
-    async function fetchSystemStatus() {
+    async function fetchSystemStatus(signal) {
         var response = await fetch('/api/system/status', {
+            signal: signal,
             cache: 'no-store',
             headers: {
                 'Accept': 'application/json'
@@ -729,21 +730,28 @@
     }
 
     async function waitForSystemStatus() {
+        // One deadline covers startup replies, transport retries and stalled requests.
+        var controller = new AbortController();
+        var timer = window.setTimeout(function () { controller.abort(); }, 180000);
+        try {
+            return await pollSystemStatus(controller.signal);
+        } finally {
+            window.clearTimeout(timer);
+        }
+    }
+
+    async function pollSystemStatus(signal) {
         var failures = 0;
-        while (true) {
+        while (!signal.aborted) {
             try {
-                var payload = await fetchSystemStatus();
+                var payload = await fetchSystemStatus(signal);
                 if (payload.status !== 'starting') {
                     return payload;
                 }
                 // A valid startup response is progress, not a transport failure.
                 failures = 0;
             } catch {
-                if (++failures >= 20) {
-                    throw new Error(
-                        translate('storage.systemStatusUnavailable', '暂时无法确认本地服务状态，请重试。')
-                    );
-                }
+                if (signal.aborted || ++failures >= 20) break;
             }
 
             setLoadingCopy(
@@ -752,6 +760,9 @@
             );
             await sleep(250);
         }
+        throw new Error(
+            translate('storage.systemStatusUnavailable', '暂时无法确认本地服务状态，请重试。')
+        );
     }
 
     function resetPreviewState() {
