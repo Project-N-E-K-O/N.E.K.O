@@ -11,7 +11,7 @@ from typing import Any
 from utils.chatgpt_auth import ChatGPTAuthError, get_store
 from utils.chatgpt_auth.store import RESOURCE
 from utils.http.url import same_endpoint
-from .messages import LLMResponse, LLMStreamChunk
+from .messages import LLMResponse, LLMStreamChunk, _usage_with_openai_aliases
 from .openai_client import ChatOpenAI
 
 _orphan_close_tasks: set[asyncio.Future[Any]] = set()
@@ -149,18 +149,7 @@ class ResponseState:
                 "ChatGPT returned an unsuccessful terminal response."
             )
         self.id = response.get("id", "")
-        usage = response.get("usage") or {}
-        self.usage = {
-            **usage,
-            "prompt_tokens": usage.get("input_tokens", 0),
-            "completion_tokens": usage.get("output_tokens", 0),
-            "prompt_tokens_details": usage.get("input_tokens_details"),
-            "completion_tokens_details": usage.get("output_tokens_details"),
-            "total_tokens": usage.get(
-                "total_tokens",
-                usage.get("input_tokens", 0) + usage.get("output_tokens", 0),
-            ),
-        }
+        self.usage = _usage_with_openai_aliases(response.get("usage") or {})
         output = response.get("output") or []
         # Terminal snapshots can contain text without preceding deltas. Never
         # execute function calls from an incomplete response, even valid JSON.
@@ -215,13 +204,19 @@ class ResponseState:
     def raw(self, model):
         from openai.types.chat import ChatCompletion
 
-        return ChatCompletion.model_validate(
+        # ChatCompletion requires three counts, even when none were reported.
+        # Treat compatibility zeros as defaults when serializing the normalized reply.
+        defaults = {
+            key: 0 for key in ("prompt_tokens", "completion_tokens", "total_tokens")
+            if key not in self.usage
+        }
+        raw = ChatCompletion.model_validate(
             {
                 "id": self.id,
                 "object": "chat.completion",
                 "created": 0,
                 "model": model,
-                "usage": self.usage,
+                "usage": {**defaults, **self.usage},
                 "choices": [
                     {
                         "index": 0,
@@ -239,6 +234,8 @@ class ResponseState:
                 ],
             }
         )
+        raw.usage.model_fields_set.difference_update(defaults)
+        return raw
 
 
 class ChatChatGPT(ChatOpenAI):
@@ -426,7 +423,7 @@ class ChatChatGPT(ChatOpenAI):
             response_metadata={
                 "model_name": raw.model,
                 "finish_reason": raw.choices[0].finish_reason,
-                "token_usage": raw.usage.model_dump() if raw.usage else {},
+                "token_usage": raw.usage.model_dump(exclude_unset=True) if raw.usage else {},
             },
         )
 

@@ -1,0 +1,98 @@
+"""Local response conversion must never manufacture a complete usage receipt."""
+
+from contextlib import asynccontextmanager
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
+
+import pytest
+
+from main_logic.proactive_chat.attention import ProactiveDispatch
+from tests.unit.test_proactive_attention import pool as pool
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("path", ["chatgpt", "chatgpt-stream", "anthropic"])
+@pytest.mark.parametrize(
+    ("usage", "expected"),
+    [
+        (None, (0, 0, 0)),
+        ({"total_tokens": 9}, (0, 0, 0)),
+        ({"input_tokens": 6}, (0, 0, 0)),
+        ({"output_tokens": 3}, (0, 0, 0)),
+        ({"input_tokens": None, "output_tokens": 3}, (0, 0, 0)),
+        ({"input_tokens": 6, "output_tokens": None}, (0, 0, 0)),
+        ({"cache_read_input_tokens": 5, "output_tokens": 3}, (0, 0, 0)),
+        ({"input_tokens": True, "output_tokens": 3}, (0, 0, 0)),
+        ({"input_tokens": 6, "output_tokens": -1}, (0, 0, 0)),
+        ({"input_tokens": 0, "output_tokens": 0}, (1, 0, 0)),
+        ({"input_tokens": 6, "output_tokens": 3}, (1, 6, 3)),
+    ],
+    ids=[
+        "missing", "total-only", "input-only", "output-only", "null-input", "null-output",
+        "cache-without-input", "boolean", "negative", "zero", "complete",
+    ],
+)
+async def test_proactive_receipt_requires_both_reported_counts(pool, path, usage, expected):
+    from utils.llm_client.anthropic_client import _anthropic_usage_with_openai_aliases
+    from utils.llm_client.chatgpt_client import ChatChatGPT, ResponseState
+
+    def terminal(state):
+        response = {
+            "status": "completed",
+            "output": [{"type": "message", "content": [{"type": "output_text", "text": "Hello"}]}],
+        }
+        if usage is not None:
+            response["usage"] = usage
+        return state.feed({"type": "response.completed", "response": response})
+
+    async def stream(messages):
+        for chunk in terminal(ResponseState()):
+            yield chunk
+
+    async def ask(messages):
+        if path == "anthropic":
+            counts = _anthropic_usage_with_openai_aliases(usage or {})
+            return SimpleNamespace(content="Hello", response_metadata={"token_usage": counts})
+        state = ResponseState()
+        terminal(state)
+        raw = state.raw("test")
+        reply = ChatChatGPT._response(raw)
+        assert reply.response_metadata["token_usage"] == state.usage
+        return reply
+
+    @asynccontextmanager
+    async def client():
+        yield SimpleNamespace(astream=stream, ainvoke=ask)
+
+    make_llm = ProactiveDispatch("A", lambda: True).wrap(AsyncMock(return_value=client()))
+    async with await make_llm() as llm:
+        if path == "chatgpt-stream":
+            assert [chunk.content async for chunk in llm.astream([])] == ["Hello"]
+        else:
+            assert (await llm.ainvoke([])).content == "Hello"
+    row = pool.snapshot()["proactive"]
+    assert row["attempts"] == 1 and row["active"] == 0
+    assert (row["usage_reports"], row["input_tokens"], row["output_tokens"]) == expected
+
+
+def test_raw_compatibility_defaults_do_not_replace_missing_fields():
+    from utils.llm_client.chatgpt_client import ChatChatGPT, ResponseState
+
+    state = ResponseState()
+    usage = {"input_tokens": 6, "input_tokens_details": {"cached_tokens": 2}}
+    state.feed({"type": "response.completed", "response": {"status": "completed", "usage": usage}})
+    raw = state.raw("test")
+    assert raw.usage.total_tokens == raw.usage.completion_tokens == 0
+    assert ChatChatGPT._response(raw).response_metadata["token_usage"] == {
+        **usage, "prompt_tokens": 6, "prompt_tokens_details": {"cached_tokens": 2},
+    }
+
+
+def test_anthropic_merged_usage_counts_cache_exactly_once():
+    from utils.llm_client.anthropic_client import _anthropic_usage_with_openai_aliases
+    from utils.token_tracker.receipts import reported_token_counts
+
+    usage = {"input_tokens": 4, "cache_read_input_tokens": 7, "cache_creation_input_tokens": 1, "output_tokens": 2}
+    counts = _anthropic_usage_with_openai_aliases(usage)
+    assert counts == {**usage, "prompt_tokens": 12, "completion_tokens": 2, "total_tokens": 14}
+    assert reported_token_counts(counts) == (12, 2, 7, 1)
