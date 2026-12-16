@@ -7272,3 +7272,71 @@ async def test_persona_preset_v2_custom_prompt_guard_and_joint_version_rollback(
     assert res_clear["success"] is False and res_clear["error"] == "persona_preset_apply_failed"
     assert get_reserved(cm.characters["\u732b\u5a18"]["Lanlan"], "persona_prompt_version") == "v2"
     assert get_reserved(cm.characters["\u732b\u5a18"]["Lanlan"], "persona_override", default=None) is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("replacement_generation", [None, 19, 2], ids=["same", "newer", "older"])
+async def test_persona_reload_expires_old_opening_if_end_session_fails(isolated_env, monkeypatch, replacement_generation):
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    from main_logic.proactive_chat.attention import Opportunity
+    from main_logic.role_runtime import composition, runtime
+    from utils.persona_presets import list_persona_presets
+
+    monkeypatch.setenv("NEKO_ROLE_RUNTIME", "1")
+    monkeypatch.setattr(composition, "install", lambda owner: None)
+    sm = isolated_env["sm"]
+    mgr = sm["Lanlan"]
+    peer = sm["B"] = _FakeManager("B")
+    for role, key in ((mgr, "a"), (peer, "b")):
+        role.lanlan_basic_config = {role.lanlan_name: {"_reserved": {"character_uid": key * 32}}}
+        role._reload_generation = 4
+    mgr.is_active = True
+    session = mgr.session = object()
+    mgr.end_session = AsyncMock(side_effect=RuntimeError("synthetic session end failure"))
+
+    async def init_one(name, **kwargs):
+        assert kwargs["reload_pending"]
+        if replacement_generation is not None:
+            sm[name] = SimpleNamespace(
+                lanlan_name=name, lanlan_basic_config=mgr.lanlan_basic_config,
+                _reload_pending=kwargs["reload_pending"], _reload_generation=replacement_generation,
+            )
+
+    configure_host(
+        send_reload_page_notice=AsyncMock(return_value=True),
+        get_init_one_catgirl=lambda: init_one,
+        clear_character_recent_history=AsyncMock(),
+    )
+    before, other = Opportunity.capture(mgr), Opportunity.capture(peer)
+    try:
+        assert before.allowed() and other.allowed()
+        result = await service._apply_setting_mutation(
+            SETTING_SPECS["character.persona_preset"], list_persona_presets()[0]["preset_id"],
+            lanlan_name="Lanlan", lang="en", via="tool", session_manager=sm, ledger=isolated_env["ledger"],
+        )
+        assert result["success"]
+        mgr.end_session.assert_awaited_once()
+        assert mgr.is_active and mgr.session is session
+        active = sm["Lanlan"]
+        if replacement_generation is None:
+            assert active is mgr
+        else:
+            assert active is not mgr and active._reload_pending
+            assert active._reload_generation == max(5, replacement_generation)
+        assert mgr._reload_pending
+        # No poll of this manager while pending. The generation must survive the flag.
+        mgr._reload_pending = False
+        assert not before.current() and not before.allowed()
+        assert mgr._reload_generation == 5
+        active._reload_pending = False
+        fresh = Opportunity.capture(active)
+        assert fresh.allowed()
+        if active is mgr:
+            assert fresh.owner is before.owner
+        assert sm["B"] is peer and runtime.get_runtime(peer) is other.owner
+        assert other.current() and other.allowed()
+        assert peer._reload_generation == 4 and not peer._reload_pending
+    finally:
+        await runtime.close_all([mgr, peer] if sm["Lanlan"] is mgr else [mgr, sm["Lanlan"], peer])
