@@ -37,6 +37,7 @@
     const PNGTUBER_ANIMATION_IDLE_FPS = 30;
     const PNGTUBER_FULL_RATE_HOLD_MS = 900;
     let pngtuberLoadSequence = 0;
+    let pendingHotSwitchVrm = null;
 
     function clampNumber(value, min, max, fallback) {
         const parsed = Number(value);
@@ -7847,16 +7848,82 @@
         const isCurrentLoad = () => loadToken === pngtuberLoadSequence
             && isSwitchScopeStillActive()
             && (typeof options.isCurrent !== 'function' || options.isCurrent());
+        if (!isCurrentLoad()) {
+            if (resultTarget) {
+                resultTarget.stale = true;
+                resultTarget.mounted = false;
+            }
+            return window.pngtuberManager || null;
+        }
         const isModelManagerPage = Boolean(document.body?.classList?.contains('model-manager-page'));
         const shouldPreserveVrmDuringLoad = !startedDuringCatgirlSwitch
             && !window.appState?.isSwitchingCatgirl
             && !isModelManagerPage
             && options.skipHostUnmount !== true;
-        const vrmToPreserveDuringLoad = (shouldPreserveVrmDuringLoad
+        const host = window.AvatarRuntimeHost || null;
+        const hostActiveKind = (host && typeof host.getActiveKind === 'function') ? host.getActiveKind() : null;
+        const hostLatestRequestedKind = (host && typeof host.getLatestRequestedKind === 'function') ? host.getLatestRequestedKind() : null;
+        const hostHasVrmAdapter = Boolean(
+            host
+            && typeof host.unmountOthers === 'function'
+            && typeof host.hasAdapter === 'function'
+            && host.hasAdapter('vrm')
+        );
+        const expectedHostToken = (host && typeof host.getSwitchToken === 'function') ? host.getSwitchToken() : null;
+        const cfgModelType = String(window.lanlan_config?.model_type || '').trim().toLowerCase();
+        const cfgLive3dSub = String(window.lanlan_config?.live3d_sub_type || '').trim().toLowerCase();
+        const isConfigExplicitlyOtherNonVrm = Boolean(
+            cfgModelType === 'live2d'
+            || (cfgModelType === 'live3d' && cfgLive3dSub === 'mmd')
+            || cfgModelType === 'mmd'
+        );
+        const isOtherKindOnHost = Boolean(
+            (hostActiveKind && hostActiveKind !== 'vrm')
+            || (hostLatestRequestedKind && hostLatestRequestedKind !== 'vrm')
+        );
+        const getElById = (id) => (typeof document !== 'undefined' && document && typeof document.getElementById === 'function'
+            ? document.getElementById(id)
+            : null);
+        const vrmCanvasEl = getElById('vrm-canvas');
+        const isVrmCanvasHidden = Boolean(vrmCanvasEl && vrmCanvasEl.style?.visibility === 'hidden');
+        const vrmContainerEl = getElById('vrm-container');
+        const isVrmContainerVisible = Boolean(
+            vrmContainerEl
+            && vrmContainerEl.style?.display !== 'none'
+            && !vrmContainerEl.classList?.contains('hidden')
+        );
+        const candidateVrmManager = (shouldPreserveVrmDuringLoad
+            && !isOtherKindOnHost
+            && !isVrmCanvasHidden
             && window.vrmManager
             && !window.vrmManager._isDisposed
             && window.vrmManager.currentModel?.vrm)
             ? window.vrmManager
+            : null;
+        const validPendingHotSwitchRelay = (candidateVrmManager
+            && pendingHotSwitchVrm
+            && pendingHotSwitchVrm.manager === candidateVrmManager
+            && pendingHotSwitchVrm.model === candidateVrmManager.currentModel
+            && (candidateVrmManager._activeLoadToken ?? null) === pendingHotSwitchVrm.expectedVrmToken
+            && (pendingHotSwitchVrm.expectedHostToken === null
+                || expectedHostToken === null
+                || pendingHotSwitchVrm.expectedHostToken === expectedHostToken))
+            ? pendingHotSwitchVrm
+            : null;
+        if (!validPendingHotSwitchRelay) {
+            pendingHotSwitchVrm = null;
+        }
+        const isVrmActiveWithoutContainer = Boolean(
+            !vrmContainerEl
+            && hostActiveKind === 'vrm'
+        );
+        const vrmToPreserveDuringLoad = (candidateVrmManager && (
+            isVrmContainerVisible
+            || isVrmActiveWithoutContainer
+            || validPendingHotSwitchRelay
+            || (window._modelReloadInFlight === true && !isConfigExplicitlyOtherNonVrm)
+        ))
+            ? candidateVrmManager
             : null;
         const preservedVrmModel = vrmToPreserveDuringLoad ? vrmToPreserveDuringLoad.currentModel : null;
         const canRestorePreservedVrmUi = Boolean(
@@ -7864,28 +7931,49 @@
             && !vrmToPreserveDuringLoad._goodbyeClicked
             && !vrmToPreserveDuringLoad._isInReturnState
         );
-        let expectedVrmToken = vrmToPreserveDuringLoad ? (vrmToPreserveDuringLoad._activeLoadToken ?? null) : null;
-        const expectedHostToken = window.AvatarRuntimeHost?.getSwitchToken?.() ?? null;
+        const rawPreUnmountVrmToken = vrmToPreserveDuringLoad ? vrmToPreserveDuringLoad._activeLoadToken : undefined;
+        let expectedVrmToken = vrmToPreserveDuringLoad
+            ? (hostHasVrmAdapter ? ((rawPreUnmountVrmToken || 0) + 1) : (rawPreUnmountVrmToken ?? null))
+            : null;
+        let preHideFinished = false;
         let preservedVrmRetired = false;
         let didShowPngtuber = false;
-        const isPreservedVrmStillUntouched = () => Boolean(
-            vrmToPreserveDuringLoad
-            && !preservedVrmRetired
-            && window.vrmManager === vrmToPreserveDuringLoad
-            && !vrmToPreserveDuringLoad._isDisposed
-            && vrmToPreserveDuringLoad.currentModel === preservedVrmModel
-            && (expectedVrmToken === null || vrmToPreserveDuringLoad._activeLoadToken === expectedVrmToken)
-        );
+        const myPendingRelay = vrmToPreserveDuringLoad ? {
+            manager: vrmToPreserveDuringLoad,
+            model: preservedVrmModel,
+            expectedVrmToken,
+            expectedHostToken
+        } : null;
+        if (myPendingRelay) {
+            pendingHotSwitchVrm = myPendingRelay;
+        } else {
+            pendingHotSwitchVrm = null;
+        }
+        const isPreservedVrmStillUntouched = () => {
+            if (!vrmToPreserveDuringLoad
+                || preservedVrmRetired
+                || window.vrmManager !== vrmToPreserveDuringLoad
+                || vrmToPreserveDuringLoad._isDisposed
+                || vrmToPreserveDuringLoad.currentModel !== preservedVrmModel) {
+                return false;
+            }
+            if (expectedHostToken !== null
+                && host
+                && typeof host.getSwitchToken === 'function'
+                && host.getSwitchToken() !== expectedHostToken) {
+                return false;
+            }
+            const currentVrmToken = vrmToPreserveDuringLoad._activeLoadToken ?? null;
+            const targetVrmToken = preHideFinished ? expectedVrmToken : (rawPreUnmountVrmToken ?? null);
+            return currentVrmToken === targetVrmToken;
+        };
         const restorePreservedVrmOnFailure = () => {
             if (!canRestorePreservedVrmUi || !isCurrentLoad() || !isPreservedVrmStillUntouched()) return;
-            if (expectedHostToken !== null
-                && window.AvatarRuntimeHost
-                && typeof window.AvatarRuntimeHost.getSwitchToken === 'function'
-                && window.AvatarRuntimeHost.getSwitchToken() !== expectedHostToken) {
-                return;
-            }
             if (vrmToPreserveDuringLoad._goodbyeClicked || vrmToPreserveDuringLoad._isInReturnState) return;
-            const vrmContainer = document.getElementById('vrm-container');
+            if (pendingHotSwitchVrm === myPendingRelay) {
+                pendingHotSwitchVrm = null;
+            }
+            const vrmContainer = getElById('vrm-container');
             if (vrmContainer) {
                 vrmContainer.classList.remove('hidden');
                 vrmContainer.style.display = 'block';
@@ -7897,45 +7985,53 @@
             if (typeof vrmToPreserveDuringLoad.resumeRendering === 'function') {
                 try { vrmToPreserveDuringLoad.resumeRendering(); } catch (_) { /* ignore */ }
             }
-            if (!document.getElementById('vrm-floating-buttons')
+            if (!getElById('vrm-floating-buttons')
                 && !window.nekoYuiGuideSuppressFloatingToolbar
                 && typeof vrmToPreserveDuringLoad.setupFloatingButtons === 'function') {
                 try { vrmToPreserveDuringLoad.setupFloatingButtons(); } catch (_) { /* ignore */ }
             }
             if (options.skipMarkActive !== true) {
-                window.AvatarRuntimeHost?.markActive?.('vrm', { source: 'pngtuber-load-rollback' });
+                host?.markActive?.('vrm', { source: 'pngtuber-load-rollback' });
             }
         };
         const unmountConcurrentOthers = async () => {
             if (options.skipHostUnmount !== true) {
+                const preserveDuringConcurrent = Boolean(vrmToPreserveDuringLoad && isPreservedVrmStillUntouched());
+                const vrmAdapterMounted = Boolean(
+                    preserveDuringConcurrent
+                    && hostHasVrmAdapter
+                    && host
+                    && typeof host.getAdapter === 'function'
+                    && host.getAdapter('vrm')?.isMounted?.()
+                );
                 await hideOtherAvatarRuntimesForPNGTuber({
                     loadToken,
                     isCurrent: isCurrentLoad,
                     startedDuringCatgirlSwitch,
                     capturedSwitchAttemptId,
+                    pendingCommit: preserveDuringConcurrent,
                     forceAllOthers: false
                 });
+                if (vrmAdapterMounted && isCurrentLoad()) {
+                    expectedVrmToken = (expectedVrmToken || 0) + 1;
+                    if (myPendingRelay) {
+                        myPendingRelay.expectedVrmToken = expectedVrmToken;
+                    }
+                }
                 return;
             }
-            const host = window.AvatarRuntimeHost;
-            if (host && typeof host.unmountOthers === 'function') {
+            const activeHost = window.AvatarRuntimeHost;
+            if (activeHost && typeof activeHost.unmountOthers === 'function') {
                 const unmountReason = (startedDuringCatgirlSwitch || window.appState?.isSwitchingCatgirl)
                     ? 'switch-pending-commit'
                     : 'switch';
-                await host.unmountOthers('pngtuber', unmountReason, {
+                await activeHost.unmountOthers('pngtuber', unmountReason, {
                     guard: options.hostGuard || null,
                     isStale: () => !isCurrentLoad(),
                     forceAllOthers: false
                 });
             }
         };
-        if (!isCurrentLoad()) {
-            if (resultTarget) {
-                resultTarget.stale = true;
-                resultTarget.mounted = false;
-            }
-            return window.pngtuberManager || null;
-        }
         window.dispatchEvent(new CustomEvent('pngtuber-model-loading', {
             detail: { loadToken }
         }));
@@ -7948,9 +8044,7 @@
                     capturedSwitchAttemptId,
                     pendingCommit: Boolean(vrmToPreserveDuringLoad)
                 });
-                if (vrmToPreserveDuringLoad && window.vrmManager === vrmToPreserveDuringLoad) {
-                    expectedVrmToken = vrmToPreserveDuringLoad._activeLoadToken ?? null;
-                }
+                preHideFinished = true;
                 if (!isCurrentLoad()) {
                     if (resultTarget) {
                         resultTarget.stale = true;
@@ -8010,11 +8104,16 @@
                 && !window.appState?.isSwitchingCatgirl
                 && isPreservedVrmStillUntouched()) {
                 preservedVrmRetired = true;
+                if (pendingHotSwitchVrm === myPendingRelay) {
+                    pendingHotSwitchVrm = null;
+                }
                 if (typeof vrmToPreserveDuringLoad.retireAfterNonVrmCommit === 'function') {
                     try { vrmToPreserveDuringLoad.retireAfterNonVrmCommit(); } catch (err) {
                         console.warn('[PNGTuber] 退役旧 VRM 模型失败:', err);
                     }
                 }
+            } else if (pendingHotSwitchVrm === myPendingRelay) {
+                pendingHotSwitchVrm = null;
             }
             if (options.skipMarkActive !== true) {
                 window.AvatarRuntimeHost?.markActive?.('pngtuber', { source: 'pngtuber-load' });
@@ -8035,6 +8134,9 @@
             restorePreservedVrmOnFailure();
             throw err;
         } finally {
+            if (pendingHotSwitchVrm === myPendingRelay) {
+                pendingHotSwitchVrm = null;
+            }
             window.dispatchEvent(new CustomEvent('pngtuber-model-load-finished', {
                 detail: { loadToken }
             }));
@@ -8057,6 +8159,7 @@
     // 配合页面层的预览世代号一起丢弃在途预览，之后才能安全释放删除防护。
     function cancelPNGTuberAvatarLoads() {
         pngtuberLoadSequence += 1;
+        pendingHotSwitchVrm = null;
         const manager = window.pngtuberManager;
         if (manager && typeof manager.cancelInFlightLoad === 'function') {
             try { manager.cancelInFlightLoad(); } catch (_) { /* ignore */ }

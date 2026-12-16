@@ -3972,4 +3972,465 @@ test('22. Round 3 regressions: host destroy/stale/deactivate guards, live2d prep
     } finally {
         pngHotHarness.cleanup();
     }
+
+    // 22H-1 (adv-desktop #843 P1-1 & verifier #847 P1-1): Dormant VRM after Live2D prepareOnly or
+    // reloadModel VRM->Live2D must NOT be resurrected when PNGTuber load fails, whereas real
+    // reloadModel VRM->PNGTuber (_modelReloadInFlight=true) AND consecutive L1->L2 PNGTuber hot-switches
+    // still preserve and restore the originally active VRM (and cancelPNGTuberAvatarLoads clears relay).
+    const p11Harness = createProductionVmHarness({
+        scripts: [
+            'static/avatar/avatar-runtime-host.js',
+            'static/vrm/vrm-init.js',
+            'static/pngtuber-core.js',
+        ],
+        winExtra: {
+            appState: { isSwitchingCatgirl: false },
+            nekoYuiGuideSuppressFloatingToolbar: false,
+            _modelReloadInFlight: false,
+            lanlan_config: { model_type: 'vrm', live3d_sub_type: '' },
+        },
+    });
+    try {
+        const { win, doc } = p11Harness;
+        const host = win.AvatarRuntimeHost;
+        const origVrmModel = { url: '/user_vrm/p11.vrm', vrm: { scene: {} } };
+        let retireCalls = 0;
+        let resumeCalls = 0;
+        let setupButtonsCalls = 0;
+        const vrmContainer = doc.getElementById('vrm-container');
+        const vrmCanvas = doc.getElementById('vrm-canvas');
+        const pngContainer = doc.getElementById('pngtuber-container');
+        const l2dStub = makeValidAdapter('live2d', {
+            mount(spec) {
+                if (spec && spec.prepareOnly) return { prepared: true };
+                l2dStub.state.mounted = true;
+                return { mounted: true };
+            },
+            unmount() {
+                l2dStub.state.mounted = false;
+            },
+        });
+        host.registerAdapter(l2dStub);
+        win.vrmManager = {
+            _isDisposed: false,
+            _activeLoadToken: 1,
+            _goodbyeClicked: false,
+            _isInReturnState: false,
+            currentModel: origVrmModel,
+            renderer: { domElement: { style: { display: 'block' } } },
+            pauseRendering() {},
+            resumeRendering() { resumeCalls += 1; },
+            cleanupUI() { doc._elements.delete('vrm-floating-buttons'); },
+            setupFloatingButtons() {
+                setupButtonsCalls += 1;
+                doc._elements.set('vrm-floating-buttons', makeFakeElement('vrm-floating-buttons'));
+            },
+            retireAfterNonVrmCommit() {
+                retireCalls += 1;
+                this.currentModel = null;
+            },
+        };
+        const pngMgr = new win.PNGTuberManager();
+        win.pngtuberManager = pngMgr;
+        pngMgr.show = () => {
+            pngMgr._reviewedHidden = false;
+            pngMgr.image = { src: '/ok.png' };
+            pngContainer.style.display = 'block';
+            pngContainer.classList.remove('hidden');
+        };
+        pngMgr.hide = () => {
+            pngContainer.style.display = 'none';
+            pngContainer.classList.add('hidden');
+        };
+
+        // 1A: VRM -> prepareOnly Live2D -> loadPNGTuberAvatar fails (both idle AND during _modelReloadInFlight=true) -> dormant VRM must NOT resurrect.
+        vrmContainer.style.display = 'block';
+        vrmContainer.classList.remove('hidden');
+        vrmCanvas.style.visibility = 'visible';
+        host.markActive('vrm');
+        await host.activate({ kind: 'live2d', modelPath: '/live2d/a.model3.json', prepareOnly: true, source: 'page-config' });
+        assert.equal(host.getActiveKind(), 'live2d');
+        assert.equal(vrmContainer.style.display, 'none');
+        assert.equal(win.vrmManager.currentModel, origVrmModel);
+        pngMgr.load = async () => false;
+        await win.loadPNGTuberAvatar({ idle_image: '/broken.png' });
+        assert.equal(vrmContainer.style.display, 'none', '1A: dormant VRM after Live2D prepareOnly must NOT be resurrected');
+        assert.equal(vrmContainer.classList.contains('hidden'), true);
+        assert.equal(resumeCalls, 0, '1A: dormant VRM must NOT call resumeRendering');
+        assert.equal(setupButtonsCalls, 0, '1A: dormant VRM must NOT rebuild floating buttons');
+        assert.notEqual(host.getActiveKind(), 'vrm', '1A: activeKind must NOT be hijacked back to vrm');
+        // 1A-reload: fresh VRM -> prepareOnly Live2D -> _modelReloadInFlight=true (with #vrm-canvas still visible) -> isOtherKindOnHost blocks resurrection.
+        win.vrmManager.currentModel = origVrmModel;
+        vrmContainer.style.display = 'block';
+        vrmContainer.classList.remove('hidden');
+        vrmCanvas.style.visibility = 'visible';
+        host.markActive('vrm');
+        await host.activate({ kind: 'live2d', modelPath: '/live2d/a.model3.json', prepareOnly: true, source: 'page-config' });
+        assert.equal(win.vrmManager.currentModel, origVrmModel);
+        win._modelReloadInFlight = true;
+        win.lanlan_config.model_type = 'pngtuber';
+        await win.loadPNGTuberAvatar({ idle_image: '/broken-reload.png' });
+        win._modelReloadInFlight = false;
+        assert.equal(vrmContainer.style.display, 'none', '1A-reload: host active/latest=live2d must block _modelReloadInFlight from resurrecting dormant VRM');
+        assert.equal(resumeCalls, 0);
+        assert.notEqual(host.getActiveKind(), 'vrm');
+
+        // 1B: Legacy reloadModel VRM->Live2D hid #vrm-canvas (visibility:hidden) without updating host off vrm -> reloadModel Live2D->PNGTuber throws -> isVrmCanvasHidden blocks resurrection.
+        win.vrmManager.currentModel = origVrmModel;
+        vrmContainer.style.display = 'block';
+        vrmContainer.classList.remove('hidden');
+        host.markActive('vrm');
+        vrmContainer.style.display = 'none';
+        vrmContainer.classList.add('hidden');
+        vrmCanvas.style.visibility = 'hidden';
+        win._modelReloadInFlight = true;
+        win.lanlan_config.model_type = 'pngtuber';
+        pngMgr.load = async () => { throw new Error('1B boom'); };
+        await assert.rejects(win.loadPNGTuberAvatar({ idle_image: '/broken.png' }), /1B boom/);
+        assert.equal(vrmContainer.style.display, 'none', '1B: #vrm-canvas visibility:hidden must prevent resurrecting dormant VRM during _modelReloadInFlight throw');
+        assert.equal(resumeCalls, 0);
+        assert.equal(setupButtonsCalls, 0);
+        assert.notEqual(host.getActiveKind(), 'vrm');
+
+        // 1C: Real reloadModel VRM->PNGTuber (_modelReloadInFlight=true, #vrm-container pre-hidden, #vrm-canvas NOT hidden):
+        // throw preserves & restores VRM; subsequent success retires VRM once on commit.
+        win.vrmManager.currentModel = origVrmModel;
+        retireCalls = 0;
+        vrmContainer.style.display = 'block';
+        vrmContainer.classList.remove('hidden');
+        vrmCanvas.style.visibility = 'visible';
+        host.markActive('vrm');
+        // Simulate bootstrap-resources-and-model-reload.js:1035,1372 pre-hiding #vrm-container before L1406.
+        win._modelReloadInFlight = true;
+        win.lanlan_config.model_type = 'pngtuber';
+        vrmContainer.style.display = 'none';
+        vrmContainer.classList.add('hidden');
+        pngMgr.load = async () => { throw new Error('1C boom'); };
+        await assert.rejects(win.loadPNGTuberAvatar({ idle_image: '/broken.png' }), /1C boom/);
+        assert.equal(retireCalls, 0, '1C: reloadModel VRM->PNGTuber throw must NOT retire VRM');
+        assert.equal(win.vrmManager.currentModel, origVrmModel);
+        assert.equal(vrmContainer.style.display, 'block', '1C: reloadModel VRM->PNGTuber throw must restore #vrm-container');
+        assert.equal(resumeCalls, 1);
+        assert.equal(setupButtonsCalls, 1);
+        assert.equal(host.getActiveKind(), 'vrm');
+
+        // 1C commit: pre-hidden reloadModel VRM->PNGTuber success retires VRM once at commit.
+        vrmContainer.style.display = 'none';
+        vrmContainer.classList.add('hidden');
+        const ok1CDef = createDeferred();
+        pngMgr.load = () => ok1CDef.promise;
+        const p1COk = win.loadPNGTuberAvatar({ idle_image: '/ok1c.png' });
+        await new Promise((r) => setImmediate(r));
+        assert.equal(retireCalls, 0, '1C: VRM stays unretired during reloadModel PNGTuber load');
+        ok1CDef.resolve(true);
+        await p1COk;
+        assert.equal(retireCalls, 1, '1C: reloadModel PNGTuber commit must retire VRM once');
+        assert.equal(win.vrmManager.currentModel, null);
+        win._modelReloadInFlight = false;
+
+        // 1D: Consecutive L1->L2 VRM->PNGTuber hot-switch relay: L1 hides VRM, L2 preempts L1 and fails -> restores original VRM;
+        // then cancelPNGTuberAvatarLoads() clears relay so hidden VRM is NOT resurrected.
+        pngMgr.hide();
+        win.vrmManager.currentModel = origVrmModel;
+        retireCalls = 0;
+        vrmContainer.style.display = 'block';
+        vrmContainer.classList.remove('hidden');
+        vrmCanvas.style.visibility = 'visible';
+        win.lanlan_config.model_type = 'vrm';
+        host.markActive('vrm');
+        const l1Def = createDeferred();
+        const l2Def = createDeferred();
+        let loadCallIdx = 0;
+        pngMgr.load = () => {
+            loadCallIdx += 1;
+            return loadCallIdx === 1 ? l1Def.promise : l2Def.promise;
+        };
+        const pL1 = win.loadPNGTuberAvatar({ idle_image: '/l1.png' });
+        await new Promise((r) => setImmediate(r));
+        assert.equal(vrmContainer.style.display, 'none', '1D: L1 hid #vrm-container via switch-pending-commit');
+        assert.equal(retireCalls, 0);
+        const pL2 = win.loadPNGTuberAvatar({ idle_image: '/l2.png' });
+        await new Promise((r) => setImmediate(r));
+        assert.equal(retireCalls, 0, '1D: L2 inheriting relay must NOT retire VRM while loading');
+        l1Def.resolve(true);
+        await pL1;
+        l2Def.resolve(false);
+        await pL2;
+        assert.equal(retireCalls, 0, '1D: L2 failure must NOT retire original VRM');
+        assert.equal(win.vrmManager.currentModel, origVrmModel);
+        assert.equal(vrmContainer.style.display, 'block', '1D: L2 failure must restore original VRM via relay');
+        assert.equal(resumeCalls, 2);
+        assert.equal(host.getActiveKind(), 'vrm');
+
+        // 1D cancel clears relay: start L3 (hides VRM and stays in-flight), cancelPNGTuberAvatarLoads(), then L4 fails BEFORE L3 settles -> VRM stays hidden.
+        const l3Def = createDeferred();
+        pngMgr.load = () => l3Def.promise;
+        const pL3 = win.loadPNGTuberAvatar({ idle_image: '/l3.png' });
+        await new Promise((r) => setImmediate(r));
+        win.cancelPNGTuberAvatarLoads();
+        pngMgr.load = async () => false;
+        await win.loadPNGTuberAvatar({ idle_image: '/l4.png' });
+        assert.equal(resumeCalls, 2, '1D: cancelPNGTuberAvatarLoads must clear hot-switch relay even while L3 is still in flight');
+        assert.equal(vrmContainer.style.display, 'none');
+        l3Def.resolve(false);
+        await pL3;
+    } finally {
+        p11Harness.cleanup();
+    }
+
+    // 22H-2 (adv-desktop #843 P1-2 & verifier #847 P1-2 + #3): Concurrent direct VRM _activeLoadToken
+    // advances during async unmountOthers (both before and after vrm.unmount, and in no-Host fallback)
+    // must NOT be swallowed by expectedVrmToken (neither killing concurrent VRM on commit nor clobbering
+    // on failure); and missing #vrm-container + show() throw still preserves & restores VRM.
+    {
+        // 2A: Async adapter AFTER vrm.unmount -> concurrent direct VRM bumps token 2->3 -> neither commit retires nor failure restores.
+        const h2a = createProductionVmHarness({
+            scripts: [
+                'static/avatar/avatar-runtime-host.js',
+                'static/vrm/vrm-init.js',
+                'static/pngtuber-core.js',
+            ],
+            winExtra: {
+                appState: { isSwitchingCatgirl: false },
+                nekoYuiGuideSuppressFloatingToolbar: false,
+            },
+        });
+        try {
+            const { win, doc } = h2a;
+            const host = win.AvatarRuntimeHost;
+            const origModel = { url: '/user_vrm/2a.vrm', vrm: { scene: {} } };
+            let retireCalls = 0;
+            let resumeCalls = 0;
+            let mmdUnmountDef = createDeferred();
+            const mmdAsyncStub = makeValidAdapter('mmd', {
+                unmount() { return mmdUnmountDef.promise; },
+            });
+            host.registerAdapter(mmdAsyncStub);
+            const vrmContainer = doc.getElementById('vrm-container');
+            const pngContainer = doc.getElementById('pngtuber-container');
+            win.vrmManager = {
+                _isDisposed: false,
+                _activeLoadToken: 1,
+                _goodbyeClicked: false,
+                _isInReturnState: false,
+                currentModel: origModel,
+                renderer: { domElement: { style: { display: 'block' } } },
+                pauseRendering() {},
+                resumeRendering() { resumeCalls += 1; },
+                cleanupUI() {},
+                setupFloatingButtons() {},
+                retireAfterNonVrmCommit() {
+                    retireCalls += 1;
+                    this.currentModel = null;
+                },
+            };
+            const pngMgr = new win.PNGTuberManager();
+            win.pngtuberManager = pngMgr;
+            pngMgr.show = () => {
+                pngMgr._reviewedHidden = false;
+                pngMgr.image = { src: '/ok.png' };
+                pngContainer.style.display = 'block';
+                pngContainer.classList.remove('hidden');
+            };
+            pngMgr.hide = () => {
+                pngContainer.style.display = 'none';
+                pngContainer.classList.add('hidden');
+            };
+
+            // 2A-commit: concurrent direct VRM load bumps token 2->3 while mmd async unmount is pending; PNGTuber succeeds -> MUST NOT retire!
+            vrmContainer.style.display = 'block';
+            vrmContainer.classList.remove('hidden');
+            host.markActive('vrm');
+            pngMgr.load = async () => true;
+            const pCommit = win.loadPNGTuberAvatar({ idle_image: '/ok.png' });
+            await new Promise((r) => setImmediate(r));
+            assert.equal(win.vrmManager._activeLoadToken, 2, '2A: vrm.unmount advanced token 1->2');
+            win.vrmManager._activeLoadToken = 3; // Concurrent direct vrmManager.loadModel()
+            mmdUnmountDef.resolve();
+            await pCommit;
+            assert.equal(retireCalls, 0, '2A-commit: concurrent direct VRM token 2->3 during async unmountOthers must NOT be retired on commit');
+            assert.equal(win.vrmManager.currentModel, origModel);
+            assert.equal(win.vrmManager._activeLoadToken, 3);
+
+            // 2A-fail: same window, PNGTuber fails -> MUST NOT restore over concurrent direct VRM load!
+            mmdUnmountDef = createDeferred();
+            vrmContainer.style.display = 'block';
+            vrmContainer.classList.remove('hidden');
+            win.vrmManager._activeLoadToken = 10;
+            host.markActive('vrm');
+            pngMgr.load = async () => false;
+            const pFail = win.loadPNGTuberAvatar({ idle_image: '/fail.png' });
+            await new Promise((r) => setImmediate(r));
+            assert.equal(win.vrmManager._activeLoadToken, 11);
+            win.vrmManager._activeLoadToken = 12;
+            mmdUnmountDef.resolve();
+            await pFail;
+            assert.equal(resumeCalls, 0, '2A-fail: concurrent direct VRM token 11->12 during async unmountOthers must NOT trigger rollback restore');
+            assert.equal(vrmContainer.style.display, 'none');
+        } finally {
+            h2a.cleanup();
+        }
+
+        // 2B (verifier PROBE_1A): Async live2d.unmount BEFORE vrm.unmount -> concurrent direct VRM bumps 1->2 -> vrm.unmount bumps 2->3 -> failure MUST NOT restore.
+        const h2b = createProductionVmHarness({
+            scripts: [
+                'static/avatar/avatar-runtime-host.js',
+                'static/vrm/vrm-init.js',
+                'static/pngtuber-core.js',
+            ],
+            winExtra: {
+                appState: { isSwitchingCatgirl: false },
+                nekoYuiGuideSuppressFloatingToolbar: false,
+            },
+        });
+        try {
+            const { win, doc } = h2b;
+            const host = win.AvatarRuntimeHost;
+            const origModel = { url: '/user_vrm/2b.vrm', vrm: { scene: {} } };
+            let resumeCalls = 0;
+            const l2dUnmountDef = createDeferred();
+            host.registerAdapter(makeValidAdapter('live2d', {
+                unmount() { return l2dUnmountDef.promise; },
+            }));
+            const vrmContainer = doc.getElementById('vrm-container');
+            vrmContainer.style.display = 'block';
+            vrmContainer.classList.remove('hidden');
+            win.vrmManager = {
+                _isDisposed: false,
+                _activeLoadToken: 1,
+                _goodbyeClicked: false,
+                _isInReturnState: false,
+                currentModel: origModel,
+                renderer: { domElement: { style: { display: 'block' } } },
+                pauseRendering() {},
+                resumeRendering() { resumeCalls += 1; },
+                cleanupUI() {},
+                setupFloatingButtons() {},
+                retireAfterNonVrmCommit() { this.currentModel = null; },
+            };
+            host.markActive('vrm');
+            const pngMgr = new win.PNGTuberManager();
+            win.pngtuberManager = pngMgr;
+            pngMgr.load = async () => false;
+
+            const p2b = win.loadPNGTuberAvatar({ idle_image: '/fail.png' });
+            await new Promise((r) => setImmediate(r));
+            assert.equal(win.vrmManager._activeLoadToken, 1, '2B: live2d async unmount paused before vrm.unmount');
+            win.vrmManager._activeLoadToken = 2; // Concurrent direct VRM load before vrm.unmount
+            l2dUnmountDef.resolve();
+            await p2b;
+            assert.equal(win.vrmManager._activeLoadToken, 3, '2B: vrm.unmount ran after concurrent direct VRM bump');
+            assert.equal(resumeCalls, 0, '2B (PROBE_1A): pre-vrm concurrent direct VRM bump must NOT be swallowed by expectedVrmToken');
+            assert.equal(vrmContainer.style.display, 'none');
+        } finally {
+            h2b.cleanup();
+        }
+
+        // 2C (verifier PROBE_1C_FALLBACK): No AvatarRuntimeHost fallback path -> async live2dManager.removeModel() -> concurrent VRM bump 1->2 -> failure MUST NOT restore.
+        const h2c = createProductionVmHarness({
+            scripts: ['static/pngtuber-core.js'],
+            winExtra: {
+                appState: { isSwitchingCatgirl: false },
+                nekoYuiGuideSuppressFloatingToolbar: false,
+            },
+        });
+        try {
+            const { win, doc } = h2c;
+            win.AvatarRuntimeHost = null;
+            const origModel = { url: '/user_vrm/2c.vrm', vrm: { scene: {} } };
+            let resumeCalls = 0;
+            const l2dRemoveDef = createDeferred();
+            win.live2dManager = {
+                _activeLoadToken: 1,
+                removeModel() { return l2dRemoveDef.promise; },
+            };
+            const vrmContainer = doc.getElementById('vrm-container');
+            vrmContainer.style.display = 'block';
+            vrmContainer.classList.remove('hidden');
+            win.vrmManager = {
+                _isDisposed: false,
+                _activeLoadToken: 1,
+                _goodbyeClicked: false,
+                _isInReturnState: false,
+                currentModel: origModel,
+                renderer: { domElement: { style: { display: 'block' } } },
+                pauseRendering() {},
+                resumeRendering() { resumeCalls += 1; },
+                cleanupUI() {},
+                setupFloatingButtons() {},
+                retireAfterNonVrmCommit() { this.currentModel = null; },
+            };
+            const pngMgr = new win.PNGTuberManager();
+            win.pngtuberManager = pngMgr;
+            pngMgr.load = async () => false;
+
+            const p2c = win.loadPNGTuberAvatar({ idle_image: '/fail.png' });
+            await new Promise((r) => setImmediate(r));
+            win.vrmManager._activeLoadToken = 2; // Concurrent direct VRM load during fallback live2d removeModel
+            l2dRemoveDef.resolve();
+            await p2c;
+            assert.equal(resumeCalls, 0, '2C (PROBE_1C_FALLBACK): fallback path must NOT swallow concurrent VRM token bump');
+            assert.equal(vrmContainer.style.display, 'none');
+        } finally {
+            h2c.cleanup();
+        }
+
+        // 2D (verifier #3 PROBE_3_SHOW_THROW): DOM missing #vrm-container + _modelReloadInFlight=false + show() throws -> VRM preserved & restored (0 retire, 1 resume);
+        // then subsequent show() success still retires VRM once on commit.
+        const h2d = createProductionVmHarness({
+            scripts: [
+                'static/avatar/avatar-runtime-host.js',
+                'static/vrm/vrm-init.js',
+                'static/pngtuber-core.js',
+            ],
+            winExtra: {
+                appState: { isSwitchingCatgirl: false },
+                nekoYuiGuideSuppressFloatingToolbar: false,
+                _modelReloadInFlight: false,
+            },
+        });
+        try {
+            const { win, doc } = h2d;
+            const host = win.AvatarRuntimeHost;
+            doc._elements.delete('vrm-container');
+            const origModel = { url: '/user_vrm/2d.vrm', vrm: { scene: {} } };
+            let retireCalls = 0;
+            let resumeCalls = 0;
+            win.vrmManager = {
+                _isDisposed: false,
+                _activeLoadToken: 1,
+                _goodbyeClicked: false,
+                _isInReturnState: false,
+                currentModel: origModel,
+                renderer: { domElement: { style: { display: 'none' } } },
+                pauseRendering() {},
+                resumeRendering() { resumeCalls += 1; },
+                cleanupUI() {},
+                setupFloatingButtons() {},
+                retireAfterNonVrmCommit() {
+                    retireCalls += 1;
+                    this.currentModel = null;
+                },
+            };
+            host.markActive('vrm');
+            const pngMgr = new win.PNGTuberManager();
+            win.pngtuberManager = pngMgr;
+            pngMgr.load = async () => true;
+            pngMgr.show = () => { throw new Error('2D show boom'); };
+
+            await assert.rejects(win.loadPNGTuberAvatar({ idle_image: '/ok.png' }), /2D show boom/);
+            assert.equal(retireCalls, 0, '2D: missing #vrm-container + show() throw must NOT prematurely retire VRM');
+            assert.equal(win.vrmManager.currentModel, origModel);
+            assert.equal(resumeCalls, 1, '2D: missing #vrm-container + show() throw must restore VRM rendering');
+            assert.equal(host.getActiveKind(), 'vrm');
+
+            // Follow-up success commits and retires VRM exactly once despite repeated unmountConcurrentOthers passes.
+            pngMgr.show = () => { pngMgr.image = { src: '/ok.png' }; };
+            await win.loadPNGTuberAvatar({ idle_image: '/ok2.png' });
+            assert.equal(retireCalls, 1, '2D-commit: missing #vrm-container success must still retire VRM once on commit');
+            assert.equal(win.vrmManager.currentModel, null);
+        } finally {
+            h2d.cleanup();
+        }
+    }
 });
