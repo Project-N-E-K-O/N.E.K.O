@@ -29,7 +29,14 @@ from websockets import exceptions as web_exceptions
 from fastapi import WebSocket, WebSocketDisconnect
 from main_logic.omni_realtime_client import OmniRealtimeClient
 from main_logic.omni_offline_client import OmniOfflineClient
-from main_logic.session_state import session_reply_in_progress
+from main_logic.session_state import (
+    rotate_manager_speech_id,
+    session_reply_in_progress,
+    set_manager_hot_swap_imminent,
+    set_manager_session_active,
+    set_manager_session_ready,
+    set_manager_voice_turn_wrap_up_hold,
+)
 from main_logic.provider_failure_signals import (
     CODES_REQUIRING_MSG_DETAIL,
     classify_provider_failure_text,
@@ -520,8 +527,8 @@ class LifecycleMixin:
                     ):
                         self.session = None
                         self.message_handler_task = None
-                        self.is_active = False
-                        self.session_ready = False
+                        set_manager_session_active(self, False)
+                        set_manager_session_ready(self, False)
                     else:
                         orphan_session = None
 
@@ -712,9 +719,9 @@ class LifecycleMixin:
         await self._reset_preparation_state(True)
         self.session_start_time = None
         await self._cleanup_pending_session_resources()  # The manager owns closure, so cancellation cannot lose it.
-        self.is_hot_swap_imminent = False
+        set_manager_hot_swap_imminent(self, False)
         self._turn_wrap_up_owed = False
-        self._voice_turn_wrap_up_hold = None
+        set_manager_voice_turn_wrap_up_hold(self, None)
         # The state machine is per-manager, reusing one instance across start_session/end_session.
         # If the prior proactive turn's WebSocket disconnects during PHASE1/PHASE2 before PROACTIVE_DONE
         # fires, phase/_preempted leaks into the new session and blocks can_start_proactive.
@@ -859,7 +866,7 @@ class LifecycleMixin:
         # but require buffered-input replay.
         async with self.input_cache_lock:
             self._check_start_operation()
-            self.session_ready = False
+            set_manager_session_ready(self, False)
             self.pending_input_data.clear()
             self._clear_pending_context_appends()
 
@@ -1637,7 +1644,7 @@ class LifecycleMixin:
         # Reset input-buffer state.
         async with self.input_cache_lock:
             self._check_start_operation()
-            self.session_ready = False
+            set_manager_session_ready(self, False)
             # Do not clear pending_input_data, which may already contain buffered data.
 
         self.use_tts = self._resolve_session_use_tts(
@@ -2237,8 +2244,8 @@ class LifecycleMixin:
                                 if listener_timeout_fail_closed:
                                     self.session = None
                                     self.message_handler_task = None
-                                    self.is_active = False
-                                    self.session_ready = False
+                                    set_manager_session_active(self, False)
+                                    set_manager_session_ready(self, False)
 
                             stuck_listener = old_listener
                             orphan_session = expected_session
@@ -2317,8 +2324,8 @@ class LifecycleMixin:
                                 # the stale candidate may remain active.
                                 self.session = None
                                 self.message_handler_task = None
-                                self.is_active = False
-                                self.session_ready = False
+                                set_manager_session_active(self, False)
+                                set_manager_session_ready(self, False)
                                 ownership_lost_after_close = True
                             else:
                                 self.session = candidate
@@ -2647,7 +2654,7 @@ class LifecycleMixin:
             if self.session is None or self.session is new_session:
                 self.session = new_session
                 if not self.current_speech_id:
-                    self.current_speech_id = str(uuid4())
+                    rotate_manager_speech_id(self, str(uuid4()), reset_tts_done=False)
                 next_context_count = len(next_session_context_messages)
             else:
                 concurrent_winner = True
@@ -2742,7 +2749,7 @@ class LifecycleMixin:
         readiness before replaying queued input as owned background work."""
         async with self.lock:
             self._check_start_operation()
-            self.is_active = True
+            set_manager_session_active(self, True)
         self.response_backend = (
             'offline_vlm'
             if isinstance(self.session, OmniOfflineClient)
@@ -2787,7 +2794,7 @@ class LifecycleMixin:
             self._check_start_operation()
             await self._drain_pending_context_appends_before_ready()
             self._check_start_operation()
-            self.session_ready = True
+            set_manager_session_ready(self, True)
             flush_reservation = object()
             self._pending_input_flush_scheduled = flush_reservation
 
@@ -3228,7 +3235,7 @@ class LifecycleMixin:
             swapping = self.final_swap_task is not None and not self.final_swap_task.done()
             if not swapping and not self.is_hot_swap_imminent and self._can_release_proactive():
                 # As the end of a turn does (turn.py), without waiting for one.
-                self.is_hot_swap_imminent = True
+                set_manager_hot_swap_imminent(self, True)
                 self.pending_session_final_prime_complete_event = asyncio.Event()
                 self.final_swap_task = asyncio.create_task(self._perform_final_swap_sequence())
             await asyncio.sleep(0.5)
@@ -3652,7 +3659,7 @@ class LifecycleMixin:
         if not self.pending_session:
             logger.error("💥 Final Swap Sequence: Pending session not found. Aborting swap.")
             await self._reset_preparation_state(clear_main_cache=True)  # Reset all flags and cache for clean restart
-            self.is_hot_swap_imminent = False
+            set_manager_hot_swap_imminent(self, False)
             return
         
         # Check pending_session WebSocket validity.
@@ -3661,7 +3668,7 @@ class LifecycleMixin:
                 logger.error("💥 Final Swap Sequence: Pending session的WebSocket已关闭，放弃swap操作")
                 await self._cleanup_pending_session_resources()
                 await self._reset_preparation_state(clear_main_cache=True)
-                self.is_hot_swap_imminent = False
+                set_manager_hot_swap_imminent(self, False)
                 return
             
             # Check for fatal errors.
@@ -3669,7 +3676,7 @@ class LifecycleMixin:
                 logger.error("💥 Final Swap Sequence: Pending session已发生致命错误，放弃swap操作")
                 await self._cleanup_pending_session_resources()
                 await self._reset_preparation_state(clear_main_cache=True)
-                self.is_hot_swap_imminent = False
+                set_manager_hot_swap_imminent(self, False)
                 return
 
         # A normal native swap may only start priming while the current input
@@ -3703,7 +3710,7 @@ class LifecycleMixin:
                     "Final Swap Sequence: native voice input is not at a safe "
                     "handoff boundary; deferring to a later turn completion"
                 )
-                self.is_hot_swap_imminent = False
+                set_manager_hot_swap_imminent(self, False)
                 return
 
         try:
@@ -3763,7 +3770,7 @@ class LifecycleMixin:
                 )
                 await self._cleanup_pending_session_resources()
                 await self._reset_preparation_state(clear_main_cache=True)
-                self.is_hot_swap_imminent = False
+                set_manager_hot_swap_imminent(self, False)
                 return True
 
             # Ban-topic directives are confirmed in the background after a turn
@@ -3908,7 +3915,7 @@ class LifecycleMixin:
                     logger.error(f"💥 Final Swap Sequence: pending_session不可用，放弃swap操作: {e}")
                     await self._cleanup_pending_session_resources()
                     await self._reset_preparation_state(clear_main_cache=True)
-                    self.is_hot_swap_imminent = False
+                    set_manager_hot_swap_imminent(self, False)
                     return
                 # After successful injection, leave the queue **unchanged**, retaining selected object references;
                 # defer actual removal until promotion succeeds and the injected session becomes active.
@@ -3960,7 +3967,7 @@ class LifecycleMixin:
                         )
                         await self._cleanup_pending_session_resources()
                         await self._reset_preparation_state(clear_main_cache=True)
-                        self.is_hot_swap_imminent = False
+                        set_manager_hot_swap_imminent(self, False)
                         return
                     _passive_sel, _passive_swap_text = (
                         self._render_claimed_passive_callbacks_for_swap_prime(
@@ -3990,7 +3997,7 @@ class LifecycleMixin:
                     logger.error(f"💥 Final Swap Sequence: pending_session不可用，放弃swap操作: {e}")
                     await self._cleanup_pending_session_resources()
                     await self._reset_preparation_state(clear_main_cache=True)
-                    self.is_hot_swap_imminent = False
+                    set_manager_hot_swap_imminent(self, False)
                     return
                 # Merged piggyback succeeded: prime already contains the passive block; account for it now.
                 # The unified injection point runs only for sessions supporting separate instructions priming.
@@ -4036,7 +4043,7 @@ class LifecycleMixin:
                     )
                     await self._cleanup_pending_session_resources()
                     await self._reset_preparation_state(clear_main_cache=True)
-                    self.is_hot_swap_imminent = False
+                    set_manager_hot_swap_imminent(self, False)
                     return
                 _passive_sel, _passive_swap_text = (
                     self._render_claimed_passive_callbacks_for_swap_prime(
@@ -4059,7 +4066,7 @@ class LifecycleMixin:
                         )
                         await self._cleanup_pending_session_resources()
                         await self._reset_preparation_state(clear_main_cache=True)
-                        self.is_hot_swap_imminent = False
+                        set_manager_hot_swap_imminent(self, False)
                         return
 
             _abort_if_passive_claim_retracted("during prime")
@@ -4100,7 +4107,7 @@ class LifecycleMixin:
                     )
                     await self._cleanup_pending_session_resources()
                     await self._reset_preparation_state(clear_main_cache=True)
-                    self.is_hot_swap_imminent = False
+                    set_manager_hot_swap_imminent(self, False)
                     return
 
             def _voice_handoff_is_current(*, allow_promoted: bool = False) -> bool:
@@ -4311,7 +4318,7 @@ class LifecycleMixin:
                     )
                     await self._cleanup_pending_session_resources()
                     await self._reset_preparation_state(clear_main_cache=True)
-                    self.is_hot_swap_imminent = False
+                    set_manager_hot_swap_imminent(self, False)
                     return
             # Immediately hold the new session locally and clear self.pending_session.
             # Do so before any await: CancelledError during later cancellation/closure
@@ -4450,8 +4457,8 @@ class LifecycleMixin:
                         if self.session is old_main_session:
                             self.session = None
                             self.message_handler_task = None
-                            self.is_active = False
-                            self.session_ready = False
+                            set_manager_session_active(self, False)
+                            set_manager_session_ready(self, False)
                             if isinstance(exc, TimeoutError):
                                 if self.input_mode == "audio":
                                     timed_out_audio_generation = self._session_generation
@@ -4627,7 +4634,7 @@ class LifecycleMixin:
                         if still_owns_replacement:
                             self.session = None
                             self.message_handler_task = None
-                            self.is_active = False
+                            set_manager_session_active(self, False)
                     if not still_owns_replacement:
                         logger.info(
                             "Final Swap Sequence: rejected passive media replacement lost ownership during retirement; preserving concurrent session"
@@ -4706,12 +4713,10 @@ class LifecycleMixin:
                 allow_promoted=True,
             )
             replaced_speech_id = self.current_speech_id
-            self.current_speech_id = str(uuid4())
+            rotate_manager_speech_id(self, str(uuid4()), reset_tts_done=True)
             # Session replacement does not begin a new turn: unfinished replies interrupted by old-session close()
             # still belong to this turn, and late completion callbacks must recognize them (see _carry_reply_turn).
             self._carry_reply_turn(replaced_speech_id)
-            self._tts_done_queued_for_turn = False
-            self._tts_done_pending_until_ready = False
             self.session_start_time = datetime.now()
             self._session_turn_count = 0
 
@@ -4813,7 +4818,7 @@ class LifecycleMixin:
         except asyncio.CancelledError:
             _swap_cancelled = True
             logger.info("Final Swap Sequence: Task cancelled.")
-            self.is_hot_swap_imminent = False
+            set_manager_hot_swap_imminent(self, False)
             if voice_handoff_ticket is not None:
                 abort_handoff = getattr(
                     self,
@@ -4842,7 +4847,7 @@ class LifecycleMixin:
             # while the old session remains alive.
             if self._swap_session_is_dead(self.session):
                 self.session = None
-                self.is_active = False
+                set_manager_session_active(self, False)
             # Pre-promotion cancellation: queue unchanged and _removed_extras empty; this call no-ops.
             # Post-promotion cancellation comes only from external reset/end_session/new start_session
             # prelude, which subsequently closes the promoted session, preventing injected delivery. Restore
@@ -4859,7 +4864,7 @@ class LifecycleMixin:
 
         except Exception as e:
             logger.error(f"💥 Final Swap Sequence: Error: {e}")
-            self.is_hot_swap_imminent = False
+            set_manager_hot_swap_imminent(self, False)
             if voice_handoff_ticket is not None:
                 abort_handoff = getattr(
                     self,
@@ -4927,7 +4932,7 @@ class LifecycleMixin:
                 _reaper.add_done_callback(_ORPHAN_SESSION_REAPER_TASKS.discard)
                 self.session = None
                 self.message_handler_task = None
-                self.is_active = False
+                set_manager_session_active(self, False)
                 return
             # If self.session is dead (post-promotion realtime ws invalid / offline llm
             # cleared, or cancellation after old-session close), clear session state,
@@ -4938,7 +4943,7 @@ class LifecycleMixin:
             # arrives with its next reply; restoration would duplicate it.
             if self._swap_session_is_dead(self.session):
                 self.session = None
-                self.is_active = False
+                set_manager_session_active(self, False)
                 self._restore_undelivered_swap_extras(_removed_extras, _removed_cb_backed_ids)
                 self._restore_undelivered_swap_passive_cbs(_removed_passive_cbs)
             if self.is_active and self.session and hasattr(self.session, 'handle_messages') and (not self.message_handler_task or self.message_handler_task.done()):
@@ -4984,7 +4989,7 @@ class LifecycleMixin:
             self._release_swap_prime_passive_claims(_prime_extra_claimed)
             self._release_swap_prime_passive_claims(_passive_sel)
             self._purge_undeliverable_callbacks()
-            self.is_hot_swap_imminent = False  # Always reset this flag
+            set_manager_hot_swap_imminent(self, False)  # Always reset this flag
             if self.final_swap_task and self.final_swap_task.done():
                 self.final_swap_task = None
 

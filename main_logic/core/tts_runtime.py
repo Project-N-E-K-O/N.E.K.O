@@ -46,6 +46,12 @@ from utils.frontend_utils import (
     tts_compact_symbol_run,
 )
 from main_logic.omni_offline_client import _extract_safety_violation_error_code, _is_safety_violation_signal
+from main_logic.session_state import (
+    mark_manager_tts_done_pending,
+    mark_manager_tts_done_queued,
+    reset_manager_tts_done,
+    set_manager_tts_done_flags,
+)
 from main_logic.tts_client import (
     dummy_tts_worker,
     TTS_SHUTDOWN_SENTINEL,
@@ -198,7 +204,7 @@ class TtsRuntimeMixin:
             if current_sid and speech_id == current_sid:
                 dropped_current = True
         if getattr(self, "_tts_done_pending_until_ready", False):
-            self._tts_done_pending_until_ready = False
+            set_manager_tts_done_flags(self, pending=False)
             if current_sid:
                 dropped_current = True
         if dropped_current:
@@ -630,7 +636,7 @@ class TtsRuntimeMixin:
 
         if not self.tts_ready or self.tts_pending_chunks:
             self._tts_replay_done = True
-            self._tts_done_pending_until_ready = True
+            mark_manager_tts_done_pending(self)
             return "deferred"
 
         # Emit pending markdown/bracket stripper content via fallback: chain markdown.flush()
@@ -665,8 +671,7 @@ class TtsRuntimeMixin:
         if end_queued is not None:
             end_queued()
         self._tts_replay_done = True
-        self._tts_done_queued_for_turn = True
-        self._tts_done_pending_until_ready = False
+        mark_manager_tts_done_queued(self)
         return "queued"
 
     async def _request_tts_done_for_turn(
@@ -1308,7 +1313,7 @@ class TtsRuntimeMixin:
         if not self._tts_output_is_current():
             return None
 
-        self._tts_done_queued_for_turn = False
+        set_manager_tts_done_flags(self, queued=False)
         # Interruption invalidates everything this turn, including not-yet-due idle soft flush; cancel synchronously before
         # first await too, atomically with __interrupt__ enqueue.
         self._cancel_tts_soft_flush()
@@ -1382,8 +1387,7 @@ class TtsRuntimeMixin:
             # preventing this retry turn's final sentinel. handle_new_message and related paths use callers
             # post-return resets to guard this, unlike discard/takeover paths; centralize the fallback
             # here so all five callers get the same guarantee.
-            self._tts_done_queued_for_turn = False
-            self._tts_done_pending_until_ready = False
+            reset_manager_tts_done(self)
             self._reset_tts_replay_state()
             # Drop only queued-but-unconfirmed TTS text. Already-confirmed
             # audio may still be echoed by STT shortly after an interrupt.
@@ -1754,8 +1758,7 @@ class TtsRuntimeMixin:
         # voice ID/credentials. Character config stays unchanged; next session may retry the provider.
         self.tts_pending_chunks = replay_chunks + pending_chunks
         self._reset_tts_replay_state()
-        self._tts_done_queued_for_turn = False
-        self._tts_done_pending_until_ready = replay_done
+        set_manager_tts_done_flags(self, queued=False, pending=bool(replay_done))
         self._reset_tts_stream_normalizer()
         self._start_tts_thread(preserve_provider_exclusions=True)
         logger.warning(
@@ -1883,11 +1886,10 @@ class TtsRuntimeMixin:
         notified_error_keys = getattr(self, "_tts_notified_error_keys", None)
         if notified_error_keys is not None:
             notified_error_keys.clear()
-        self._tts_done_queued_for_turn = False
+        reset_manager_tts_done(self)
         self._cancel_tts_soft_flush()
         self._tts_fallback_uses_default_voice = False
         self._reset_tts_replay_state()
-        self._tts_done_pending_until_ready = False
         self._tts_active_provider_key = None
         self._tts_excluded_provider_keys = frozenset()
 

@@ -29,16 +29,18 @@ single-point state machine. Goals:
 3. Independent per-catgirl instances (extensible to per-catgirl+user later),
    with no state interference between them.
 
-Introduced in Stage 1 as a facade: event emission points sit at the existing
-sid rotation / proactive lifecycle spots, the old fields
-(``current_speech_id`` / ``_is_responding``) remain, and consumers migrate
-incrementally (see Stage 2).
+Stage 2 extends the state machine with ``TurnPlaybackState`` (per-turn speech
+IDs, TTS done ledger, and voice wrap-up hold) and ``ConnectionLifecycleState``
+(active/ready/hot-swap/startup flags plus loop-safe latch and generation
+signals), accessed synchronously so callers holding ``LLMSessionManager.lock``
+preserve ``CORE_LOCK_NO_AWAIT`` atomicity.
 """
 
 from __future__ import annotations
 
 import asyncio
 import time
+import weakref
 from collections import defaultdict
 from dataclasses import dataclass, field, replace
 from enum import Enum
@@ -91,9 +93,283 @@ class SessionEvent(Enum):
     PROACTIVE_DONE = "proactive_done"          # Proactive conversation exits (success / pass / abort)
     FOCUS_ENTER = "focus_enter"                # REGULAR → FOCUS (enter Focus)
     FOCUS_EXIT = "focus_exit"                  # FOCUS → REGULAR (exit Focus, with episode slice location)
+    TURN_ROTATED = "turn_rotated"              # Stage 2: speech_id rotated
+    TTS_DONE_QUEUED = "tts_done_queued"        # Stage 2: TTS completion sentinel queued
+    HOT_SWAP_BEGIN = "hot_swap_begin"          # Stage 2: hot swap imminent / initiated
+    HOT_SWAP_END = "hot_swap_end"              # Stage 2: hot swap completed or aborted
+    SESSION_ACTIVATED = "session_activated"    # Stage 2: session activated
+    SESSION_DEACTIVATED = "session_deactivated"  # Stage 2: session deactivated
 
 
 Subscriber = Callable[[SessionEvent, dict], Union[None, Awaitable[None]]]
+
+
+class _LoopSafeLatch:
+    """Level-triggered boolean latch safe across pytest event-loop switches.
+
+    Supports ``initial_set=True`` (required by ``start_settled_event`` when
+    ``starting_session_count == 0``). Keys per-loop ``asyncio.Event`` entries
+    via ``weakref.WeakKeyDictionary`` (never ``id(loop)``, which CPython can
+    reuse after a closed loop is collected) and skips closed loops.
+    """
+
+    def __init__(self, *, initial_set: bool = False) -> None:
+        self._is_set: bool = bool(initial_set)
+        self._events: weakref.WeakKeyDictionary[
+            asyncio.AbstractEventLoop, asyncio.Event
+        ] = weakref.WeakKeyDictionary()
+
+    def _live_events(self) -> list[tuple[asyncio.AbstractEventLoop, asyncio.Event]]:
+        live: list[tuple[asyncio.AbstractEventLoop, asyncio.Event]] = []
+        closed: list[asyncio.AbstractEventLoop] = []
+        for loop, ev in list(self._events.items()):
+            if loop.is_closed():
+                closed.append(loop)
+            else:
+                live.append((loop, ev))
+        for loop in closed:
+            self._events.pop(loop, None)
+        return live
+
+    def set(self) -> None:
+        self._is_set = True
+        for _loop, ev in self._live_events():
+            ev.set()
+
+    def clear(self) -> None:
+        self._is_set = False
+        for _loop, ev in self._live_events():
+            ev.clear()
+
+    def is_set(self) -> bool:
+        return self._is_set
+
+    async def wait(self) -> None:
+        if self._is_set:
+            return
+        loop = asyncio.get_running_loop()
+        self._live_events()
+        ev = self._events.get(loop)
+        if ev is None:
+            ev = asyncio.Event()
+            self._events[loop] = ev
+        if self._is_set:
+            ev.set()
+            return
+        await ev.wait()
+
+
+class _GenerationSignal:
+    """Generation-based notification signal with zero lost-wakeup race.
+
+    Replaces ``set(); clear()`` pulse patterns for ``lifecycle_changed`` and
+    ``turn_idle``: callers snapshot ``gen = signal.generation``, re-check their
+    predicate, and ``await signal.wait_change(gen)`` (returns immediately if
+    ``signal.generation != gen``). Keys waiters by weak loop reference rather
+    than ``id(loop)`` and ignores closed loops.
+    """
+
+    def __init__(self) -> None:
+        self._generation: int = 0
+        self._waiters: weakref.WeakKeyDictionary[
+            asyncio.AbstractEventLoop, asyncio.Event
+        ] = weakref.WeakKeyDictionary()
+
+    @property
+    def generation(self) -> int:
+        return self._generation
+
+    def notify(self) -> int:
+        self._generation += 1
+        old = list(self._waiters.items())
+        self._waiters.clear()
+        for loop, ev in old:
+            if not loop.is_closed():
+                ev.set()
+        return self._generation
+
+    async def wait_change(self, seen_generation: int) -> int:
+        if self._generation != seen_generation:
+            return self._generation
+        loop = asyncio.get_running_loop()
+        for existing_loop in list(self._waiters.keys()):
+            if existing_loop.is_closed():
+                self._waiters.pop(existing_loop, None)
+        ev = self._waiters.get(loop)
+        if ev is None:
+            ev = asyncio.Event()
+            self._waiters[loop] = ev
+        if self._generation != seen_generation:
+            return self._generation
+        await ev.wait()
+        return self._generation
+
+
+@dataclass
+class TurnPlaybackState:
+    """Single source of truth for per-turn speech and TTS completion flags.
+
+    Mutated ONLY synchronously (never holds an await) so callers holding
+    ``LLMSessionManager.lock`` preserve ``CORE_LOCK_NO_AWAIT`` atomicity.
+    """
+
+    current_speech_id: Optional[str] = None
+    assistant_turn_speech_id: Optional[str] = None
+    tts_done_queued_for_turn: bool = False
+    tts_done_pending_until_ready: bool = False
+    voice_turn_wrap_up_hold: Optional[str] = None
+    speech_generation: int = 0
+
+    def rotate_speech(
+        self,
+        new_speech_id: Optional[str],
+        *,
+        assistant_initiated: bool = False,
+        reset_tts_done: bool = True,
+    ) -> int:
+        self.current_speech_id = new_speech_id
+        self.speech_generation += 1
+        if assistant_initiated:
+            self.assistant_turn_speech_id = new_speech_id
+        if reset_tts_done:
+            self.tts_done_queued_for_turn = False
+            self.tts_done_pending_until_ready = False
+        return self.speech_generation
+
+    def reset_tts_done(self) -> None:
+        self.tts_done_queued_for_turn = False
+        self.tts_done_pending_until_ready = False
+
+    def mark_tts_done_queued(self) -> None:
+        self.tts_done_queued_for_turn = True
+        self.tts_done_pending_until_ready = False
+
+    def mark_tts_done_pending(self) -> None:
+        self.tts_done_pending_until_ready = True
+
+    def set_tts_done_flags(
+        self,
+        *,
+        queued: Optional[bool] = None,
+        pending: Optional[bool] = None,
+    ) -> None:
+        if queued is not None:
+            self.tts_done_queued_for_turn = bool(queued)
+        if pending is not None:
+            self.tts_done_pending_until_ready = bool(pending)
+
+    def set_voice_turn_wrap_up_hold(self, turn_id: Optional[str]) -> None:
+        self.voice_turn_wrap_up_hold = turn_id
+
+
+@dataclass
+class ConnectionLifecycleState:
+    """Single source of truth for session readiness, hot-swap, and start-settle waits."""
+
+    is_active: bool = False
+    session_ready: bool = False
+    is_hot_swap_imminent: bool = False
+    starting_session_count: int = 0
+    starting_input_mode: Optional[str] = None
+    user_session_abandon_epoch: int = 0
+    lifecycle_generation: int = 0
+
+    # Level latch: MUST initialize set=True because starting_session_count starts at 0.
+    start_settled_event: _LoopSafeLatch = field(
+        default_factory=lambda: _LoopSafeLatch(initial_set=True)
+    )
+    # Generation signals: zero lost-wakeup race (no set()+clear() pulse).
+    lifecycle_changed: _GenerationSignal = field(default_factory=_GenerationSignal)
+    turn_idle: _GenerationSignal = field(default_factory=_GenerationSignal)
+
+    def _bump_lifecycle(self) -> None:
+        self.lifecycle_generation += 1
+        self.lifecycle_changed.notify()
+
+    def set_active(self, active: bool) -> None:
+        next_val = bool(active)
+        if self.is_active != next_val:
+            self.is_active = next_val
+            self._bump_lifecycle()
+            if not next_val:
+                self.turn_idle.notify()
+
+    def set_session_ready(self, ready: bool) -> None:
+        next_val = bool(ready)
+        if self.session_ready != next_val:
+            self.session_ready = next_val
+            self._bump_lifecycle()
+
+    def set_hot_swap_imminent(self, imminent: bool) -> None:
+        next_val = bool(imminent)
+        if self.is_hot_swap_imminent != next_val:
+            self.is_hot_swap_imminent = next_val
+            self._bump_lifecycle()
+
+    def set_starting_session_count(self, count: int) -> None:
+        next_val = int(count)
+        changed = self.starting_session_count != next_val
+        self.starting_session_count = next_val
+        if next_val > 0:
+            self.start_settled_event.clear()
+        else:
+            self.start_settled_event.set()
+        if changed:
+            self._bump_lifecycle()
+
+    def set_starting_input_mode(self, mode: Optional[str]) -> None:
+        if self.starting_input_mode != mode:
+            self.starting_input_mode = mode
+            self._bump_lifecycle()
+
+    def begin_start(
+        self,
+        input_mode: Optional[str],
+        *,
+        count: Optional[int] = None,
+    ) -> None:
+        next_count = (
+            int(count) if count is not None else self.starting_session_count + 1
+        )
+        changed = (
+            self.starting_session_count != next_count
+            or self.starting_input_mode != input_mode
+        )
+        self.starting_session_count = next_count
+        self.starting_input_mode = input_mode
+        if next_count > 0:
+            self.start_settled_event.clear()
+        else:
+            self.start_settled_event.set()
+        if changed:
+            self._bump_lifecycle()
+
+    def end_start(self, *, reset_count: bool = False) -> None:
+        next_count = 0 if reset_count else max(0, self.starting_session_count - 1)
+        next_mode = None if next_count == 0 else self.starting_input_mode
+        changed = (
+            self.starting_session_count != next_count
+            or self.starting_input_mode != next_mode
+        )
+        self.starting_session_count = next_count
+        self.starting_input_mode = next_mode
+        if next_count > 0:
+            self.start_settled_event.clear()
+        else:
+            self.start_settled_event.set()
+        if changed:
+            self._bump_lifecycle()
+
+    def set_user_session_abandon_epoch(self, epoch: int) -> None:
+        next_val = int(epoch)
+        if self.user_session_abandon_epoch != next_val:
+            self.user_session_abandon_epoch = next_val
+            self._bump_lifecycle()
+
+    def bump_user_session_abandon_epoch(self) -> int:
+        self.user_session_abandon_epoch += 1
+        self._bump_lifecycle()
+        return self.user_session_abandon_epoch
 
 
 def session_reply_in_progress(session: Any) -> bool:
@@ -170,10 +446,86 @@ class SessionStateMachine:
     _focus_turn_count: int = 0
     _focus_charge: float = 0.0  # leaky accumulator: charge*retention + score each scored turn
     _focus_charge_at: float = 0.0  # wall-clock (time.time()) of last charge change, for time decay
+    # ── Stage 2: turn playback & connection lifecycle state ───────────────
+    turn: TurnPlaybackState = field(default_factory=TurnPlaybackState)
+    lifecycle: ConnectionLifecycleState = field(default_factory=ConnectionLifecycleState)
     _subscribers: "dict[Union[SessionEvent, str], list[Subscriber]]" = field(
         default_factory=lambda: defaultdict(list)
     )
     _write_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
+
+    # ── Synchronous Stage 2 helpers (safe inside LLMSessionManager.lock) ──
+    def rotate_speech_sync(
+        self,
+        new_speech_id: Optional[str],
+        *,
+        assistant_initiated: bool = False,
+        reset_tts_done: bool = True,
+    ) -> int:
+        """Synchronously rotate ``current_speech_id`` and associated TTS flags."""
+        return self.turn.rotate_speech(
+            new_speech_id,
+            assistant_initiated=assistant_initiated,
+            reset_tts_done=reset_tts_done,
+        )
+
+    def reset_tts_done_sync(self) -> None:
+        """Synchronously clear both per-turn TTS completion flags."""
+        self.turn.reset_tts_done()
+
+    def mark_tts_done_queued_sync(self) -> None:
+        """Synchronously mark the TTS completion sentinel as queued."""
+        self.turn.mark_tts_done_queued()
+
+    def mark_tts_done_pending_sync(self) -> None:
+        """Synchronously mark the TTS completion sentinel as pending readiness."""
+        self.turn.mark_tts_done_pending()
+
+    def set_tts_done_flags_sync(
+        self,
+        *,
+        queued: Optional[bool] = None,
+        pending: Optional[bool] = None,
+    ) -> None:
+        """Synchronously update individual TTS completion flags."""
+        self.turn.set_tts_done_flags(queued=queued, pending=pending)
+
+    def set_voice_turn_wrap_up_hold_sync(self, turn_id: Optional[str]) -> None:
+        """Synchronously set or clear the voice-turn wrap-up hold."""
+        self.turn.set_voice_turn_wrap_up_hold(turn_id)
+
+    def set_session_active_sync(self, active: bool) -> None:
+        """Synchronously update ``lifecycle.is_active`` and lifecycle signals."""
+        self.lifecycle.set_active(active)
+
+    def set_session_ready_sync(self, ready: bool) -> None:
+        """Synchronously update ``lifecycle.session_ready`` and lifecycle signals."""
+        self.lifecycle.set_session_ready(ready)
+
+    def set_hot_swap_imminent_sync(self, imminent: bool) -> None:
+        """Synchronously update ``lifecycle.is_hot_swap_imminent`` and signals."""
+        self.lifecycle.set_hot_swap_imminent(imminent)
+
+    def begin_session_start_sync(
+        self,
+        input_mode: Optional[str],
+        *,
+        count: Optional[int] = None,
+    ) -> None:
+        """Synchronously enter or increment the starting-session window."""
+        self.lifecycle.begin_start(input_mode, count=count)
+
+    def end_session_start_sync(self, *, reset_count: bool = False) -> None:
+        """Synchronously decrement or clear the starting-session window."""
+        self.lifecycle.end_start(reset_count=reset_count)
+
+    def bump_user_session_abandon_epoch_sync(self) -> int:
+        """Synchronously increment the user session abandonment epoch."""
+        return self.lifecycle.bump_user_session_abandon_epoch()
+
+    def notify_turn_idle_sync(self) -> int:
+        """Synchronously notify waiters that a turn became idle."""
+        return self.lifecycle.turn_idle.notify()
 
     # ── Read path (O(1), hot path) ────────────────────────────────────────
     def is_proactive_preempted(self, claim_token: Optional[str] = None) -> bool:
@@ -267,6 +619,7 @@ class SessionStateMachine:
             # Focus is session-scoped: a new session always starts REGULAR
             # (restart / teardown never restores an elevated mode).
             self._clear_focus_state()
+            self.lifecycle.turn_idle.notify()
 
     def can_start_proactive(self, session: Any = None) -> bool:
         """Whether a new proactive-chat round can start (used as the entry-point 409 pre-check).
@@ -466,6 +819,19 @@ class SessionStateMachine:
             "focus_charge": round(self._focus_charge, 3),
             "focus_charge_at": self._focus_charge_at,
             "focus_episode_id": self._focus_episode_id,
+            "current_speech_id": self.turn.current_speech_id,
+            "assistant_turn_speech_id": self.turn.assistant_turn_speech_id,
+            "tts_done_queued_for_turn": self.turn.tts_done_queued_for_turn,
+            "tts_done_pending_until_ready": self.turn.tts_done_pending_until_ready,
+            "voice_turn_wrap_up_hold": self.turn.voice_turn_wrap_up_hold,
+            "speech_generation": self.turn.speech_generation,
+            "is_active": self.lifecycle.is_active,
+            "session_ready": self.lifecycle.session_ready,
+            "is_hot_swap_imminent": self.lifecycle.is_hot_swap_imminent,
+            "starting_session_count": self.lifecycle.starting_session_count,
+            "starting_input_mode": self.lifecycle.starting_input_mode,
+            "user_session_abandon_epoch": self.lifecycle.user_session_abandon_epoch,
+            "lifecycle_generation": self.lifecycle.lifecycle_generation,
         }
 
     # ── Write path ─────────────────────────────────────────────────────────
@@ -539,6 +905,30 @@ class SessionStateMachine:
             self._preempted = False
             if self.owner is TurnOwner.PROACTIVE:
                 self.owner = TurnOwner.NONE
+            self.lifecycle.turn_idle.notify()
+
+        elif event is SessionEvent.TURN_ROTATED:
+            if "sid" in payload and payload["sid"] != self.turn.current_speech_id:
+                self.turn.rotate_speech(
+                    payload["sid"],
+                    assistant_initiated=bool(payload.get("assistant_initiated", False)),
+                    reset_tts_done=bool(payload.get("reset_tts_done", True)),
+                )
+
+        elif event is SessionEvent.TTS_DONE_QUEUED:
+            self.turn.mark_tts_done_queued()
+
+        elif event is SessionEvent.HOT_SWAP_BEGIN:
+            self.lifecycle.set_hot_swap_imminent(True)
+
+        elif event is SessionEvent.HOT_SWAP_END:
+            self.lifecycle.set_hot_swap_imminent(False)
+
+        elif event is SessionEvent.SESSION_ACTIVATED:
+            self.lifecycle.set_active(True)
+
+        elif event is SessionEvent.SESSION_DEACTIVATED:
+            self.lifecycle.set_active(False)
 
     # ── Subscription ───────────────────────────────────────────────────────
     def subscribe(self, event: Optional[SessionEvent], cb: Subscriber) -> None:
@@ -752,12 +1142,272 @@ _PROACTIVE_ACTIVE_PHASES = frozenset(
 )
 
 
+# ── Stage 2 manager-bridge helpers (sync, safe under LLMSessionManager.lock) ──
+# Mixins in ``main_logic/core`` call these helpers instead of bare attribute
+# writes. On ``LLMSessionManager`` (which inherits ``SessionOwnershipMixin``),
+# mutations go straight into ``SessionStateMachine.turn`` / ``.lifecycle``
+# with pre-state tracking for ``__new__`` test doubles. On isolated single-mixin
+# test harnesses that do not inherit ``SessionOwnershipMixin``, the helpers
+# still mirror the state onto the harness so unit tests stay compatible.
+
+def _resolve_manager_stage2_sm(manager: Any) -> tuple[SessionStateMachine | None, bool]:
+    ensure = getattr(manager, "_ensure_stage2_state", None)
+    if callable(ensure):
+        return ensure(), True
+    state = getattr(manager, "state", None)
+    return (state if isinstance(state, SessionStateMachine) else None), False
+
+
+def _record_pre_state_fields(manager: Any, *field_names: str) -> None:
+    record = getattr(manager, "_record_pre_state_write", None)
+    if callable(record):
+        for name in field_names:
+            record(name)
+
+
+def rotate_manager_speech_id(
+    manager: Any,
+    new_speech_id: Optional[str],
+    *,
+    assistant_initiated: bool = False,
+    reset_tts_done: bool = True,
+) -> Optional[str]:
+    """Synchronously rotate ``manager``'s speech ID and TTS done ledger."""
+    sm, has_shims = _resolve_manager_stage2_sm(manager)
+    if sm is not None:
+        sm.rotate_speech_sync(
+            new_speech_id,
+            assistant_initiated=assistant_initiated,
+            reset_tts_done=reset_tts_done,
+        )
+    if has_shims:
+        written = ["current_speech_id"]
+        if assistant_initiated:
+            written.append("_assistant_turn_speech_id")
+        if reset_tts_done:
+            written.extend(("_tts_done_queued_for_turn", "_tts_done_pending_until_ready"))
+        _record_pre_state_fields(manager, *written)
+    else:
+        manager.current_speech_id = new_speech_id
+        if assistant_initiated:
+            manager._assistant_turn_speech_id = new_speech_id
+        if reset_tts_done:
+            manager._tts_done_queued_for_turn = False
+            manager._tts_done_pending_until_ready = False
+    return new_speech_id
+
+
+def reset_manager_tts_done(manager: Any) -> None:
+    """Synchronously clear both per-turn TTS completion flags on ``manager``."""
+    sm, has_shims = _resolve_manager_stage2_sm(manager)
+    if sm is not None:
+        sm.reset_tts_done_sync()
+    if has_shims:
+        _record_pre_state_fields(
+            manager, "_tts_done_queued_for_turn", "_tts_done_pending_until_ready"
+        )
+    else:
+        manager._tts_done_queued_for_turn = False
+        manager._tts_done_pending_until_ready = False
+
+
+def mark_manager_tts_done_queued(manager: Any) -> None:
+    """Synchronously mark TTS completion sentinel as queued on ``manager``."""
+    sm, has_shims = _resolve_manager_stage2_sm(manager)
+    if sm is not None:
+        sm.mark_tts_done_queued_sync()
+    if has_shims:
+        _record_pre_state_fields(
+            manager, "_tts_done_queued_for_turn", "_tts_done_pending_until_ready"
+        )
+    else:
+        manager._tts_done_queued_for_turn = True
+        manager._tts_done_pending_until_ready = False
+
+
+def mark_manager_tts_done_pending(manager: Any) -> None:
+    """Synchronously mark TTS completion sentinel as pending readiness on ``manager``."""
+    sm, has_shims = _resolve_manager_stage2_sm(manager)
+    if sm is not None:
+        sm.mark_tts_done_pending_sync()
+    if has_shims:
+        _record_pre_state_fields(manager, "_tts_done_pending_until_ready")
+    else:
+        manager._tts_done_pending_until_ready = True
+
+
+def set_manager_tts_done_flags(
+    manager: Any,
+    *,
+    queued: Optional[bool] = None,
+    pending: Optional[bool] = None,
+) -> None:
+    """Synchronously set individual TTS completion flags on ``manager``."""
+    sm, has_shims = _resolve_manager_stage2_sm(manager)
+    if sm is not None:
+        sm.set_tts_done_flags_sync(queued=queued, pending=pending)
+    if has_shims:
+        written = []
+        if queued is not None:
+            written.append("_tts_done_queued_for_turn")
+        if pending is not None:
+            written.append("_tts_done_pending_until_ready")
+        if written:
+            _record_pre_state_fields(manager, *written)
+    else:
+        if queued is not None:
+            manager._tts_done_queued_for_turn = bool(queued)
+        if pending is not None:
+            manager._tts_done_pending_until_ready = bool(pending)
+
+
+def set_manager_assistant_turn_speech_id(
+    manager: Any,
+    speech_id: Optional[str],
+) -> None:
+    """Synchronously update ``assistant_turn_speech_id`` on ``manager``."""
+    sm, has_shims = _resolve_manager_stage2_sm(manager)
+    if sm is not None:
+        sm.turn.assistant_turn_speech_id = speech_id
+    if has_shims:
+        _record_pre_state_fields(manager, "_assistant_turn_speech_id")
+    else:
+        manager._assistant_turn_speech_id = speech_id
+
+
+def set_manager_voice_turn_wrap_up_hold(
+    manager: Any,
+    turn_id: Optional[str],
+) -> None:
+    """Synchronously set or clear ``voice_turn_wrap_up_hold`` on ``manager``."""
+    sm, has_shims = _resolve_manager_stage2_sm(manager)
+    if sm is not None:
+        sm.set_voice_turn_wrap_up_hold_sync(turn_id)
+    if has_shims:
+        _record_pre_state_fields(manager, "_voice_turn_wrap_up_hold")
+    else:
+        manager._voice_turn_wrap_up_hold = turn_id
+
+
+def set_manager_session_active(manager: Any, active: bool) -> None:
+    """Synchronously set ``is_active`` on ``manager``."""
+    sm, has_shims = _resolve_manager_stage2_sm(manager)
+    if sm is not None:
+        sm.set_session_active_sync(active)
+    if has_shims:
+        _record_pre_state_fields(manager, "is_active")
+    else:
+        manager.is_active = bool(active)
+
+
+def set_manager_session_ready(manager: Any, ready: bool) -> None:
+    """Synchronously set ``session_ready`` on ``manager``."""
+    sm, has_shims = _resolve_manager_stage2_sm(manager)
+    if sm is not None:
+        sm.set_session_ready_sync(ready)
+    if has_shims:
+        _record_pre_state_fields(manager, "session_ready")
+    else:
+        manager.session_ready = bool(ready)
+
+
+def set_manager_hot_swap_imminent(manager: Any, imminent: bool) -> None:
+    """Synchronously set ``is_hot_swap_imminent`` on ``manager``."""
+    sm, has_shims = _resolve_manager_stage2_sm(manager)
+    if sm is not None:
+        sm.set_hot_swap_imminent_sync(imminent)
+    if has_shims:
+        _record_pre_state_fields(manager, "is_hot_swap_imminent")
+    else:
+        manager.is_hot_swap_imminent = bool(imminent)
+
+
+def begin_manager_session_start(
+    manager: Any,
+    input_mode: Optional[str],
+    *,
+    count: Optional[int] = None,
+) -> None:
+    """Synchronously begin or increment a session start window on ``manager``."""
+    sm, has_shims = _resolve_manager_stage2_sm(manager)
+    if sm is not None:
+        sm.begin_session_start_sync(input_mode, count=count)
+    if has_shims:
+        _record_pre_state_fields(
+            manager, "_starting_session_count", "_starting_input_mode"
+        )
+    else:
+        next_count = (
+            int(count)
+            if count is not None
+            else getattr(manager, "_starting_session_count", 0) + 1
+        )
+        manager._starting_session_count = next_count
+        manager._starting_input_mode = input_mode
+
+
+def end_manager_session_start(
+    manager: Any,
+    *,
+    reset_count: bool = False,
+) -> None:
+    """Synchronously decrement or reset the session start window on ``manager``."""
+    sm, has_shims = _resolve_manager_stage2_sm(manager)
+    if sm is not None:
+        sm.end_session_start_sync(reset_count=reset_count)
+    if has_shims:
+        _record_pre_state_fields(
+            manager, "_starting_session_count", "_starting_input_mode"
+        )
+    else:
+        next_count = (
+            0
+            if reset_count
+            else max(0, getattr(manager, "_starting_session_count", 0) - 1)
+        )
+        manager._starting_session_count = next_count
+        if next_count == 0:
+            manager._starting_input_mode = None
+
+
+def bump_manager_user_session_abandon_epoch(manager: Any) -> int:
+    """Synchronously increment ``_user_session_abandon_epoch`` on ``manager``."""
+    sm, has_shims = _resolve_manager_stage2_sm(manager)
+    if sm is not None:
+        new_epoch = sm.bump_user_session_abandon_epoch_sync()
+        if has_shims:
+            _record_pre_state_fields(manager, "_user_session_abandon_epoch")
+        else:
+            manager._user_session_abandon_epoch = new_epoch
+        return new_epoch
+    new_epoch = getattr(manager, "_user_session_abandon_epoch", 0) + 1
+    manager._user_session_abandon_epoch = new_epoch
+    return new_epoch
+
+
 __all__ = [
     "CognitionMode",
+    "ConnectionLifecycleState",
     "FocusThresholds",
     "ProactivePhase",
     "SessionEvent",
     "SessionStateMachine",
     "TurnOwner",
+    "TurnPlaybackState",
+    "_GenerationSignal",
+    "_LoopSafeLatch",
+    "begin_manager_session_start",
+    "bump_manager_user_session_abandon_epoch",
     "conversation_busy",
+    "end_manager_session_start",
+    "mark_manager_tts_done_pending",
+    "mark_manager_tts_done_queued",
+    "reset_manager_tts_done",
+    "rotate_manager_speech_id",
+    "set_manager_assistant_turn_speech_id",
+    "set_manager_hot_swap_imminent",
+    "set_manager_session_active",
+    "set_manager_session_ready",
+    "set_manager_tts_done_flags",
+    "set_manager_voice_turn_wrap_up_hold",
 ]
