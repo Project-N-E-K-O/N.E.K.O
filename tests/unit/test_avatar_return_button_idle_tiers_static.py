@@ -3692,7 +3692,7 @@ def test_sleeping_cat_tiers_schedule_soft_random_sound_once_per_interval():
     prepare_sound_block = _source_slice_between(
         source,
         "function _prepareNekoIdleSound(state, src, volume)",
-        "function _startNekoIdleSound(state, audio)",
+        "function _startNekoIdleSound(state, audio, options = {})",
         "prepare idle sound block",
     )
     assert "const sfxGain = _readNekoIdleSfxGain();" in prepare_sound_block
@@ -3702,7 +3702,7 @@ def test_sleeping_cat_tiers_schedule_soft_random_sound_once_per_interval():
     assert "audio.volume = audio.__nekoIdleBaseVolume * sfxGain;" in prepare_sound_block
     start_sound_block = _source_slice_between(
         source,
-        "function _startNekoIdleSound(state, audio)",
+        "function _startNekoIdleSound(state, audio, options = {})",
         "function _playNekoIdleSound(state, src, volume)",
         "start idle sound block",
     )

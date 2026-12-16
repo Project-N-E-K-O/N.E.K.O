@@ -338,20 +338,31 @@ function _getNekoIdleGifPlaybackSource(src, rate) {
 }
 
 function _getNekoIdleGifDurationMs(src) {
-    if (!src) return Promise.resolve(_NEKO_IDLE_RETURN_GIF_DURATION_FALLBACK_MS);
+    if (!src || typeof fetch !== 'function') return Promise.resolve(_NEKO_IDLE_RETURN_GIF_DURATION_FALLBACK_MS);
     if (_NEKO_IDLE_RETURN_GIF_DURATION_CACHE.has(src)) {
         return _NEKO_IDLE_RETURN_GIF_DURATION_CACHE.get(src);
     }
 
-    const durationPromise = (async () => {
+    let durationPromise = null;
+    const clearFailedCache = () => {
+        if (_NEKO_IDLE_RETURN_GIF_DURATION_CACHE.get(src) === durationPromise) {
+            _NEKO_IDLE_RETURN_GIF_DURATION_CACHE.delete(src);
+        }
+    };
+    durationPromise = (async () => {
         try {
-            if (typeof fetch !== 'function') return _NEKO_IDLE_RETURN_GIF_DURATION_FALLBACK_MS;
             const response = await fetch(src, { cache: 'force-cache' });
-            if (!response || !response.ok) return _NEKO_IDLE_RETURN_GIF_DURATION_FALLBACK_MS;
+            if (!response || !response.ok) {
+                clearFailedCache();
+                return _NEKO_IDLE_RETURN_GIF_DURATION_FALLBACK_MS;
+            }
             const buffer = await response.arrayBuffer();
             const durationMs = _parseGifDurationMs(new Uint8Array(buffer));
-            return durationMs > 0 ? durationMs : _NEKO_IDLE_RETURN_GIF_DURATION_FALLBACK_MS;
+            if (durationMs > 0) return durationMs;
+            clearFailedCache();
+            return _NEKO_IDLE_RETURN_GIF_DURATION_FALLBACK_MS;
         } catch (_) {
+            clearFailedCache();
             return _NEKO_IDLE_RETURN_GIF_DURATION_FALLBACK_MS;
         }
     })();

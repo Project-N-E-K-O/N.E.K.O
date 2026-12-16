@@ -791,7 +791,20 @@ function _cancelNekoIdleCat1VisualAction(button, options = {}) {
         clearTimeout(state.audioStartTimer);
         state.audioStartTimer = 0;
     }
-    if (state.audio) _stopNekoIdleSoundAudio(state);
+    const requestedReason = options.reason || profile.cancelledReason;
+    if (state.audio) {
+        const shouldFadeOutHissOnDrag = profile.key === 'hiss' &&
+            requestedReason === 'return-ball-drag-active' &&
+            !state.audioRetryCleanup &&
+            !state.audio.paused &&
+            !state.audio.ended &&
+            typeof _fadeOutNekoIdleSoundAudio === 'function';
+        if (shouldFadeOutHissOnDrag) {
+            _fadeOutNekoIdleSoundAudio(state, 200);
+        } else {
+            _stopNekoIdleSoundAudio(state);
+        }
+    }
     if (state.sourceLoadCleanup) {
         state.sourceLoadCleanup();
         state.sourceLoadCleanup = null;
@@ -805,7 +818,6 @@ function _cancelNekoIdleCat1VisualAction(button, options = {}) {
         state.entryTimer = 0;
     }
     _setNekoIdleCat1VisualActionClass(button, null);
-    const requestedReason = options.reason || profile.cancelledReason;
     const isFinished = requestedReason === profile.finishedReason;
     const tierTransitionRequired = isFinished &&
         _getNekoIdleVisualActionTerminalTier(profile) !== _getNekoIdleVisualActionTier(profile);
@@ -834,18 +846,39 @@ function _finishNekoIdleCat1VisualAction(button, actionKey, token) {
     });
 }
 
-function _scheduleNekoIdleCat1VisualActionSound(state, sound, token, startedAt, cycleMs, repeatCount, canContinue) {
+function _startNekoIdleCat1VisualActionSoundCycle(state, sound) {
+    const src = _getNekoCatVoiceUrl(sound.slot);
+    if (!src) return false;
+    const audio = _prepareNekoIdleSound(state, src, sound.volume);
+    if (!audio || state.audio !== audio) return false;
+    if (isNekoIdleCatAudioEnabled()) {
+        _startNekoIdleSound(state, audio, { retryOnNotAllowed: true });
+    } else {
+        _stopNekoIdleSoundAudio(state);
+    }
+    return true;
+}
+
+function _scheduleNekoIdleCat1VisualActionSound(state, sound, token, startedAt, cycleMs, repeatCount, canContinue, initialCycle = 0) {
+    if (initialCycle >= repeatCount) return;
     const { slot, volume, startDelayMs } = sound;
     const src = _getNekoCatVoiceUrl(slot);
     if (!src) return;
 
     const scheduleAt = (time, callback) => {
+        const delayMs = Math.max(0, time - Date.now());
+        if (delayMs <= 0) {
+            if (!state.active || state.token !== token) return;
+            if (canContinue && !canContinue()) return;
+            callback();
+            return;
+        }
         state.audioStartTimer = setTimeout(() => {
             if (!state.active || state.token !== token) return;
             if (canContinue && !canContinue()) return;
             state.audioStartTimer = 0;
             callback();
-        }, Math.max(0, time - Date.now()));
+        }, delayMs);
     };
     const prepareCycle = (cycle) => {
         // The image loops on its own, so keep every cue anchored to its first load.
@@ -864,7 +897,11 @@ function _scheduleNekoIdleCat1VisualActionSound(state, sound, token, startedAt, 
             }
         });
     };
-    prepareCycle(0);
+    if (initialCycle > 0) {
+        scheduleAt(startedAt + initialCycle * cycleMs, () => prepareCycle(initialCycle));
+    } else {
+        prepareCycle(0);
+    }
 }
 
 function _playNekoIdleCat1VisualAction(button, actionKey, options = {}) {
@@ -978,22 +1015,39 @@ function _playNekoIdleCat1VisualAction(button, actionKey, options = {}) {
             options.onPlaybackStarted();
             if (!canContinuePlayback()) return;
         }
+        const repeatCount = profile.repeatCount || 1;
+        // Start zero-delay sounds immediately on the first frame so they stay
+        // close to the triggering gesture and cannot lose a 0ms timer race.
+        const startImmediateSound = !!(profile.sound && !(Number(profile.sound.startDelayMs) > 0));
+        if (startImmediateSound) {
+            _startNekoIdleCat1VisualActionSoundCycle(currentState, profile.sound);
+        }
         _getNekoIdleAnimationDurationMs(actionSrc).then((durationMs) => {
             if (!canContinuePlayback()) return;
             const latestState = button.__nekoIdleCat1VisualActionState;
             const cycleMs = Number(durationMs) || 0;
-            const repeatCount = profile.repeatCount || 1;
             const elapsedMs = Math.max(0, Date.now() - startedAt);
             const delayMs = Math.max(0, cycleMs * repeatCount - elapsedMs);
+            if (profile.sound && cycleMs > 0) {
+                if (startImmediateSound) {
+                    if (repeatCount > 1) {
+                        _scheduleNekoIdleCat1VisualActionSound(
+                            latestState, profile.sound, token, startedAt, cycleMs, repeatCount,
+                            playground ? canContinuePlayback : null, 1
+                        );
+                    }
+                } else {
+                    _scheduleNekoIdleCat1VisualActionSound(
+                        latestState, profile.sound, token, startedAt, cycleMs, repeatCount,
+                        playground ? canContinuePlayback : null, 0
+                    );
+                }
+            }
             latestState.timer = setTimeout(() => {
                 if (!canContinuePlayback()) return;
                 latestState.timer = 0;
                 _finishNekoIdleCat1VisualAction(button, actionKey, token);
             }, delayMs);
-            if (profile.sound && cycleMs > 0) {
-                _scheduleNekoIdleCat1VisualActionSound(latestState, profile.sound, token, startedAt, cycleMs, repeatCount,
-                    playground ? canContinuePlayback : null);
-            }
         });
     };
     const animateEntry = options.animateEntry === true ||
