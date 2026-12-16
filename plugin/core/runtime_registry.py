@@ -1061,7 +1061,6 @@ class PluginRuntimeRegistry:
             meta.get("runtime_enabled") is False
             or meta.get("runtime_auto_start") is False
             or meta.get("runtime_source_missing") is True
-            or meta.get("runtime_activation") == "always"
         ):
             rec.state = PluginLifecycleState.REGISTERED
         elif rec.state is PluginLifecycleState.UNLOADED:

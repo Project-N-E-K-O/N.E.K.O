@@ -1874,6 +1874,13 @@ async def test_discovery_and_startup_deferral_marks_standby_and_promotes_depende
     assert clean_global_registry.get_lifecycle_state("lazy_standby_p") is PluginLifecycleState.STANDBY
     assert lazy_service.is_standby_sync("lazy_standby_p") is True
 
+    # User-overridden on_demand plugin whose manifest has runtime_activation='always' must STAY STANDBY.
+    clean_global_registry.update_plugin_meta(
+        "lazy_standby_p",
+        lambda meta: {**(meta or {}), "runtime_activation": "always"},
+    )
+    assert clean_global_registry.get_lifecycle_state("lazy_standby_p") is PluginLifecycleState.STANDBY
+
     # Explicitly disabling runtime_auto_start on a standby plugin demotes STANDBY -> REGISTERED.
     clean_global_registry.update_plugin_meta(
         "lazy_standby_p",
@@ -2475,8 +2482,15 @@ async def test_idle_freeze_returns_false_without_event_when_commit_freeze_skips_
 
     async def _noop_clear_llm_tools(_pid: str, timeout: float = 2.0) -> dict[str, Any]:
         _ = timeout
+        cleanup_calls.append("llm_tools")
         return {"ok": True}
 
+    cleanup_calls: list[str] = []
+    monkeypatch.setattr(
+        lifecycle_service_module,
+        "_remove_event_handlers_sync",
+        lambda _pid: cleanup_calls.append("handlers"),
+    )
     monkeypatch.setattr(lifecycle_service_module, "clear_plugin_llm_tools", _noop_clear_llm_tools)
     monkeypatch.setattr(lazy_mod, "is_lazy_standby_eligible", lambda *_a, **_kw: True)
     monkeypatch.setattr(lazy_mod, "resolve_activation_config", lambda *_a, **_kw: ("on_demand", 60))
@@ -2493,7 +2507,71 @@ async def test_idle_freeze_returns_false_without_event_when_commit_freeze_skips_
     )
     assert did_freeze is False
     assert "plugin_idle_frozen" not in emitted
+    assert cleanup_calls == []
     assert clean_global_registry.get_lifecycle_state(pid) is PluginLifecycleState.FAILED
+
+
+@pytest.mark.asyncio
+async def test_idle_freeze_rolls_back_when_commit_freeze_times_out(
+    clean_global_registry: PluginRuntimeRegistry,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """TimeoutError inside commit_freeze must roll back FREEZING via abort_freeze and return False."""
+    from plugin.server.application.runtime import lazy_activation_service as lazy_mod
+
+    pid = "commit_freeze_timeout_p"
+    clean_global_registry.register_plugin_meta(
+        pid,
+        {
+            "id": pid,
+            "runtime_enabled": True,
+            "runtime_auto_start": True,
+            "runtime_activation": "on_demand",
+            "runtime_idle_freeze_seconds": 60,
+            "entries_preview": [{"id": "ping", "name": "Ping", "input_schema": {"type": "object", "properties": {}}}],
+        },
+    )
+
+    class _OkFreezeHost(_WeakHost):
+        in_flight_count = 0
+
+        def idle_seconds(self, _now: float | None = None) -> float:
+            return 999.0
+
+        def try_begin_freeze(self) -> bool:
+            return True
+
+        def abort_freeze(self) -> None:
+            return None
+
+        async def freeze(self, timeout: float = 5.0) -> dict[str, Any]:
+            _ = timeout
+            return {"success": True}
+
+    host = _OkFreezeHost(pid)
+    clean_global_registry.attach_host(pid, host)
+    monkeypatch.setattr(
+        clean_global_registry,
+        "commit_freeze",
+        lambda *_a, **_kw: (_ for _ in ()).throw(TimeoutError("hosts write lock busy")),
+    )
+    monkeypatch.setattr(lazy_mod, "is_lazy_standby_eligible", lambda *_a, **_kw: True)
+    monkeypatch.setattr(lazy_mod, "resolve_activation_config", lambda *_a, **_kw: ("on_demand", 60))
+    monkeypatch.setattr(lazy_mod, "_has_registered_llm_tools_sync", lambda _pid: False)
+    monkeypatch.setattr(lazy_mod, "_has_active_runs_for_plugin", lambda _pid: False)
+
+    svc = LazyActivationService(runtime_registry=clean_global_registry)
+    did_freeze = await svc._freeze_idle_plugin(
+        pid,
+        expected_host=host,
+        idle_threshold=60.0,
+        now_monotonic=2000.0,
+        decision=lazy_mod.CanFreezeDecision(allow=True),
+    )
+    assert did_freeze is False
+    # Host is still alive & attached, so abort_freeze reverts FREEZING -> RUNNING (not stuck in FREEZING).
+    assert clean_global_registry.get_lifecycle_state(pid) is PluginLifecycleState.RUNNING
+    assert clean_global_registry.check_state_consistency() == []
 
 
 def test_migrate_plugin_id_full_rename_preserves_manual_stop_and_scheduled_wake() -> None:

@@ -1845,26 +1845,42 @@ class LazyActivationService:
             if final_decision.wake_at_epoch is not None and final_decision.wake_at_iso is not None
             else None
         )
-        await asyncio.to_thread(
-            self._registry.commit_freeze,
-            plugin_id,
-            expected_host=cur_host,
-            scheduled_wake=scheduled_wake,
-            clear_manual_stop=True,
-            increment_idle_freeze_count=True,
-        )
-        committed_freeze = (
-            self._registry.get_lifecycle_state(plugin_id) is PluginLifecycleState.FROZEN
-        )
+        try:
+            await asyncio.to_thread(
+                self._registry.commit_freeze,
+                plugin_id,
+                expected_host=cur_host,
+                scheduled_wake=scheduled_wake,
+                clear_manual_stop=True,
+                increment_idle_freeze_count=True,
+            )
+        except TimeoutError as commit_exc:
+            logger.warning(
+                "Idle freeze commit timed out for plugin '{}': {}",
+                plugin_id,
+                commit_exc,
+            )
+            try:
+                await to_thread_through_cancellation(
+                    self._registry.abort_freeze,
+                    plugin_id,
+                    error=f"commit_freeze timed out: {commit_exc}",
+                )
+            except TimeoutError as rollback_exc:
+                logger.warning(
+                    "Idle freeze post-commit rollback timed out for plugin '{}': {}",
+                    plugin_id,
+                    rollback_exc,
+                )
+            return False
+        if self._registry.get_lifecycle_state(plugin_id) is not PluginLifecycleState.FROZEN:
+            return False
         await asyncio.to_thread(_remove_event_handlers_sync, plugin_id)
         await asyncio.to_thread(_clear_static_ui_config_sync, plugin_id)
         try:
             await clear_plugin_llm_tools(plugin_id, timeout=2.0)
         except Exception as exc:
             logger.debug("Best-effort LLM tool cleanup after idle freeze failed for '{}': {}", plugin_id, exc)
-
-        if not committed_freeze:
-            return False
 
         _emit_lifecycle_event(
             event_type="plugin_idle_frozen",
