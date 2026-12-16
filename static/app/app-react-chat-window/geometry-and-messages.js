@@ -1152,6 +1152,7 @@
     function getConfiguredAssistantName() {
         return sanitizeDisplayName(
             window.__NEKO_TUTORIAL_ASSISTANT_NAME_OVERRIDE__
+            || window.nekoWindowRole?.pinnedName
             || (window.appState && window.appState.lanlan_name)
             || (window.lanlan_config && window.lanlan_config.lanlan_name)
             || window._currentCatgirl

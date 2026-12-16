@@ -12,7 +12,7 @@ const ROOT = fs.existsSync(path.join(process.cwd(), 'static/app/cross-window-cha
 const MIRROR_SRC = fs.readFileSync(path.join(ROOT, 'static/app/cross-window-chat-mirror.js'), 'utf8');
 const APP_SRC = fs.readFileSync(path.join(ROOT, 'static/app/app.js'), 'utf8');
 
-function createMirrorPeer({ mode = 'bc', hub = null, relay = null } = {}) {
+function createMirrorPeer({ mode = 'bc', hub = null, relay = null, binding = null } = {}) {
     const listeners = new Map();
     const sent = [];
     const openedChannels = [];
@@ -62,6 +62,13 @@ function createMirrorPeer({ mode = 'bc', hub = null, relay = null } = {}) {
         console: { log() {}, warn() {}, error() {} },
     };
 
+    if (binding) {
+        win.document = { documentElement: { getAttribute: key => key === 'data-neko-role-runtime' ? '1' : null } };
+        win.appState = {};
+        win.lanlan_config = { lanlan_name: binding.name };
+        win.nekoWindowRole = { pinnedName: binding.pin };
+        win.appChatAvatarState = { getIdentity: () => binding.identity };
+    }
     if (mode === 'ipc') {
         win.nekoElectronMusicBridge = {
             send(evt) {
@@ -227,6 +234,137 @@ test('cross-window-chat-mirror (Electron IPC): skips BroadcastChannel, relays ch
     owner.win.__nekoMirrorChatUpdate(null, 'ipc-1', { blocks: [{ type: 'text', text: 'after-hide' }] });
     assert.equal(follower.messages.get('ipc-1').blocks[0].text, 'hi', 'no updates processed after pagehide');
 });
+
+function boundRole(name, uid, epoch = 1, pin = name) {
+    return { name, pin, identity: { name, uid, identityEpoch: epoch } };
+}
+
+for (const mode of ['bc', 'ipc']) {
+    test('cross-window-chat-mirror ' + mode + ': same role only, including cards, images and targeted snapshots', () => {
+        const hub = new Set();
+        const same = createMirrorPeer({ mode, hub, binding: boundRole('A', 'a', 7, null) });
+        const other = createMirrorPeer({ mode, hub, binding: boundRole('B', 'b') });
+        const reused = createMirrorPeer({ mode, hub, binding: boundRole('A', 'new-a') });
+        const old = createMirrorPeer({ mode, hub, binding: boundRole('old-A', 'a') });
+        const peers = [same, other, reused, old];
+        const owner = createMirrorPeer({ mode, hub, binding: boundRole('A', 'a'),
+            relay: event => peers.forEach(peer => peer.receiveIpc(event)) });
+        const host = owner.win.reactChatWindowHost;
+        for (const type of ['link', 'image']) {
+            owner.win.__nekoMirrorChatAppend(host, { id: type, author: 'A', role: 'assistant', blocks: [{ type }] });
+            owner.win.__nekoMirrorChatUpdate(host, type, { status: 'ready' });
+            assert.equal(same.messages.get(type).status, 'ready');
+            assert.deepEqual(same.messages.get(type).blocks, [{ type }]);
+            assert.equal(owner.messages.get(type).status, 'ready');
+        }
+        same.win.__nekoBroadcastChatMirror({ type: 'recommendation_request', character: 'A' });
+        const target = same.sent[0].sender;
+        owner.win.__nekoBroadcastChatMirror({ type: 'recommendation_snapshot', character: 'A',
+            target: 'another-window', messages: [] });
+        assert.equal(same.events.at(-1).type, 'update', 'matching the role cannot override target');
+        owner.win.__nekoBroadcastChatMirror({ type: 'recommendation_snapshot', character: 'A', target, messages: [] });
+        assert.equal(same.events.at(-1).type, 'recommendation_snapshot');
+        assert.equal(same.events.at(-1).target, target);
+        for (const peer of [other, reused, old]) {
+            assert.equal(peer.messages.size, 0);
+            assert.deepEqual(peer.events, []);
+        }
+    });
+
+    test('cross-window-chat-mirror ' + mode + ': rollback keeps peer updates for retained cards, not old callbacks', () => {
+        const binding = boundRole('A', 'a', 1, null);
+        const recipient = createMirrorPeer({ mode, binding });
+        const sender = createMirrorPeer({ mode, binding: boundRole('A', 'a', 8) });
+        const send = patch => sender.win.__nekoMirrorChatUpdate(sender.win.reactChatWindowHost, 'card', patch);
+        const deliver = event => mode === 'bc'
+            ? recipient.openedChannels[0].onmessage({ data: structuredClone(event) })
+            : recipient.receiveIpc(event);
+        const win = recipient.win;
+        const settle = (name, uid, epoch, reason) => {
+            win.lanlan_config.lanlan_name = name;
+            binding.identity = boundRole(name, uid, epoch).identity;
+            win.dispatchEvent({ type: 'chat-avatar-display-updated',
+                detail: { character_uid: uid, identityEpoch: epoch, reason } });
+            win.appState.isSwitchingCatgirl = false;
+            win.dispatchEvent({ type: 'neko-character-switch-settled' });
+        };
+        sender.win.__nekoMirrorChatAppend(sender.win.reactChatWindowHost,
+            { id: 'card', author: 'A', status: 'pending' });
+        deliver(sender.sent[0]);
+        send({ status: 'queued' });
+        const queued = structuredClone(sender.sent.at(-1));
+        (mode === 'bc' ? queued : queued.payload).mirrorRole.at = 1;
+        win.appState.isSwitchingCatgirl = true;
+        binding.identity = null;
+        deliver(sender.sent.at(-1));
+        assert.equal(recipient.messages.get('card').status, 'pending');
+        settle('A', 'a', 3, 'switch-rollback');
+        deliver(queued);
+        assert.equal(recipient.messages.get('card').status, 'pending');
+        send({ status: 'ready' });
+        deliver(sender.sent.at(-1));
+        assert.equal(recipient.messages.get('card').status, 'ready');
+        win.__nekoMirrorChatUpdate(win.reactChatWindowHost, 'card', { status: 'old callback' });
+        assert.equal(recipient.messages.get('card').status, 'ready');
+        assert.equal(recipient.sent.length, 0);
+
+        settle('B', 'b', 5, 'identity');
+        settle('A', 'a', 7, 'identity');
+        send({ status: 'obsolete card' });
+        deliver(sender.sent.at(-1));
+        assert.equal(recipient.messages.get('card').status, 'ready', 'a committed switch retires the old card');
+    });
+
+    test('cross-window-chat-mirror ' + mode + ': unbound, mismatched or changing pages cannot deliver stale UI', () => {
+        const binding = boundRole('A', 'a');
+        const sender = createMirrorPeer({ mode, binding });
+        const recipient = createMirrorPeer({ mode, binding: boundRole('A', 'a') });
+        const host = sender.win.reactChatWindowHost;
+        const send = () => sender.win.__nekoMirrorChatAppend(host, { id: 'first', author: 'A' });
+        const receive = event => mode === 'bc'
+            ? recipient.openedChannels[0].onmessage({ data: structuredClone(event) })
+            : recipient.receiveIpc(event);
+        binding.identity = null;
+        send();
+        sender.win.__nekoMirrorChatUpdate(host, 'first', { status: 'local' });
+        assert.equal(sender.messages.get('first').status, 'local');
+        assert.equal(sender.sent.length, 0, 'local rendering does not need a mirror identity');
+        binding.identity = boundRole('A', 'a').identity;
+        sender.win.__nekoMirrorChatUpdate(host, 'first', { status: 'ready' });
+        assert.equal(sender.messages.get('first').status, 'ready');
+        assert.equal(sender.sent.length, 0, 'do not send a patch for a local-only card');
+        sender.win.appState.isSwitchingCatgirl = true;
+        send();
+        sender.win.appState.isSwitchingCatgirl = false;
+        sender.win.nekoWindowRole.pinnedName = 'B';
+        send();
+        sender.win.nekoWindowRole.pinnedName = 'A';
+        sender.win.__nekoMirrorChatAppend(host, { id: 'wrong', author: 'B', role: 'assistant' });
+        assert.equal(sender.sent.length, 0);
+        send();
+        assert.equal(sender.sent.length, 1);
+        const queued = structuredClone(sender.sent[0]);
+        const body = mode === 'bc' ? queued : queued.payload;
+        body.mirrorRole.at = 1;
+        recipient.win.dispatchEvent({ type: 'neko-character-switch-settled' });
+        receive(queued);
+        assert.equal(recipient.messages.size, 0, 'returning to A cannot revive an old queued card');
+        recipient.win.appState.isSwitchingCatgirl = true;
+        receive(sender.sent[0]);
+        recipient.win.appState.isSwitchingCatgirl = false;
+        recipient.win.lanlan_config.lanlan_name = 'B';
+        receive(sender.sent[0]);
+        assert.equal(recipient.messages.size, 0);
+        binding.identity = null;
+        sender.win.nekoWindowRole.pinnedName = sender.win.lanlan_config.lanlan_name = 'B';
+        sender.win.__nekoMirrorChatUpdate(host, 'first', { status: 'late' });
+        assert.notEqual(sender.messages.get('first').status, 'late', 'B is known before its UID is ready');
+        binding.identity = boundRole('B', 'b', 2).identity;
+        sender.win.__nekoMirrorChatUpdate(host, 'first', { status: 'late' });
+        assert.equal(sender.sent.length, 1, 'do not re-label an old patch under B');
+        assert.notEqual(sender.messages.get('first').status, 'late');
+    });
+}
 
 function createAppTutorialSandbox({ readyState = 'loading', barrier = null, initFn = null } = {}) {
     const docListeners = new Map();

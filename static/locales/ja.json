@@ -3793,6 +3793,7 @@
         "useRecommended": "おすすめのパスを使う"
     },
     "character": {
+        "openInNewWindow": "新しいウィンドウで開く",
         "moliliMasterTitle":  "あなたの情報",
         "moliliMasterDetected": "Molili でのあなた：{{fields}}",
         "moliliMasterCurrentLoading":  "プロフィールを読み込み中...",

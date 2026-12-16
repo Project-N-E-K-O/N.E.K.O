@@ -3793,6 +3793,7 @@
         "useRecommended": "Use recommended path"
     },
     "character": {
+        "openInNewWindow": "Open in a new window",
         "moliliMasterTitle":  "Your identity",
         "moliliMasterDetected": "You in Molili: {{fields}}",
         "moliliMasterCurrentLoading":  "Loading your profile...",

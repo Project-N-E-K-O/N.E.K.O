@@ -566,6 +566,10 @@
     // handleCatgirlSwitch — main character switching logic
     // ======================================================================
 
+    // The avatar temporarily clears its identity while loading. Keep only the
+    // verified target of this attempt; successors use the existing switch queue.
+    let activeRename = null;
+
     /**
      * Handle character (猫娘) switching triggered via WebSocket push.
      * Supports VRM and Live2D dual-model hot-switching.
@@ -575,6 +579,12 @@
      * @returns {Promise<boolean>} Whether this target was applied (not merely queued).
      */
     async function handleCatgirlSwitch(newCatgirl, oldCatgirl, options = {}) {
+        // Filter another window's target before recording its revision or replacing the chat.
+        const role = window.nekoWindowRole;
+        const predecessor = S._pendingCatgirlSwitch?.rename || activeRename;
+        const rename = options.rename ? { name: newCatgirl, uid: options.rename.character_uid } : null;
+        const applyRename = rename && role?.prepareRename?.(oldCatgirl, newCatgirl, rename.uid, predecessor);
+        if (rename ? !applyRename : predecessor || (role && !role.accepts(newCatgirl))) return false;
         const forceReload = !!options.forceReload;
         const recoveryRetry = !!options.recoveryRetry;
         const retryId = typeof options.retryId === 'string' ? options.retryId.trim() : '';
@@ -676,8 +686,19 @@
         }
 
         if (S.isSwitchingCatgirl) {
+            const queuedSwitch = S._pendingCatgirlSwitch;
+            if (rename) {
+                // A verified rename follows its predecessor even after the role
+                // stops being the default and no longer has a global revision.
+                S._pendingCatgirlSwitch = {
+                    newCatgirl,
+                    oldCatgirl: queuedSwitch?.rename ? queuedSwitch.oldCatgirl : oldCatgirl,
+                    switchRevision,
+                    rename,
+                };
+                return false;
+            }
             if (newCatgirl) {
-                const queuedSwitch = S._pendingCatgirlSwitch;
                 if (!switchRevision && queuedSwitch?.switchRevision > 0) {
                     console.log('[猫娘切换] 保留已排队的带版本目标，忽略无版本回执:', newCatgirl);
                     return false;
@@ -759,6 +780,7 @@
         // The backend's old and new names can match even if our last attempt rolled back.
         // 确认切换到不同角色后，清空上一任的搜歌任务
         window.invalidatePendingMusicSearch();
+        activeRename = rename;
         S.isSwitchingCatgirl = true;
         _switchOldSocket = S.socket;
         _switchOldHeartbeat = S.heartbeatInterval;
@@ -830,6 +852,7 @@
         console.log('[猫娘切换] 设置 isSwitchingCatgirl = true');
 
         const drainPendingCatgirlSwitch = (pending, didCommit, queuedReason) => {
+            activeRename = null;
             if (!pending?.newCatgirl) return;
             const sameCommittedTarget = didCommit && pending.newCatgirl === newCatgirl
                 && (!isChatFollower || (window.lanlan_config?.lanlan_name === newCatgirl && !pending.forceReload));
@@ -850,6 +873,7 @@
                     forceReload: !isChatFollower || !sameCommittedTarget,
                     queuedReason,
                     switchRevision: pending.switchRevision || 0,
+                    ...(pending.rename ? { rename: { character_uid: pending.rename.uid } } : {}),
                     recoveryRetry: !!pending.recoveryRetry,
                     retryId: pending.retryId || '',
                     // The first lookup may already have resolved a different model path.
@@ -1120,10 +1144,12 @@
             throwIfStale();
             const catgirlConfig = charactersData['猫娘']?.[newCatgirl];
 
-            if (!catgirlConfig) {
+            // A later replacement can already own the renamed slot. Keep the old
+            // binding unless the fetched target is still the role that was renamed.
+            targetCharacterUid = catgirlConfig?._reserved?.character_uid || '';
+            if (!catgirlConfig || (rename && targetCharacterUid !== rename.uid)) {
                 throw new Error(`未找到角色 ${newCatgirl} 的配置`);
             }
-            targetCharacterUid = catgirlConfig._reserved?.character_uid || '';
 
             const modelType = catgirlConfig.model_type || (catgirlConfig.vrm ? 'vrm' : 'live2d');
 
@@ -2487,6 +2513,8 @@
             // newCatgirl，剩下的只是 unlockAchievement 等无关副作用 await。从这里开始 watchdog
             // 触发应识别为"已完成"跳过回滚（避免破坏成功状态）。
             switchHasCommitted = true;
+            // A rollback before this point must keep the old pin and reopen URL.
+            if (applyRename) applyRename();
             // IPC can publish the receipt high-water before this handler starts.
             // Reflect the actual committed revision without lowering a newer receipt.
             if (window.lanlan_config && switchRevision > (window.lanlan_config.switch_revision || 0)) {
@@ -2796,6 +2824,8 @@
                     window.lanlan_config.switch_revision = switchRevision;
                 }
             }
+            // The new role is retained even if the avatar still needs recovery.
+            if (applyRename) applyRename();
             try {
                 document.title = `${newCatgirl} Terminal - Project N.E.K.O.`;
             } catch (_e) { /* ignore */ }
