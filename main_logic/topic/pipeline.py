@@ -341,6 +341,7 @@ class TopicHookPool:
         self._materials: dict[str, list[dict[str, Any]]] = {}
         self._tasks: dict[str, asyncio.Task] = {}
         self._trigger_tasks: dict[str, asyncio.Task] = {}
+        self._triggering: dict[str, dict[str, Any]] = {}
         # Strong references to fire-and-forget background tasks so they are
         # not garbage-collected before completion.
         self._bg_tasks: set[asyncio.Task] = set()
@@ -625,11 +626,15 @@ class TopicHookPool:
                 item
                 for item in self._materials.get(name, [])
                 if item.get("status") == "pending"
+                and self._research.owns_report(name, item.get("_research_role_id"))
             ],
             key=lambda item: int(item.get("relevance", 0)),
             reverse=True,
         )
-        return deepcopy(materials[:max_items])
+        ready = deepcopy(materials[:max_items])
+        for item in ready:
+            item.pop("_research_role_id", None)
+        return ready
 
     async def process_now(
         self,
@@ -818,6 +823,10 @@ class TopicHookPool:
     ) -> None:
         if self._topic_trigger is None:
             return
+        # Re-notifying the same pending item must not retract its queued callback.
+        current = self._materials.get(name)
+        if current and self._triggering.get(name) is current[0]:
+            return
         self._cancel_trigger(name)
         try:
             loop = asyncio.get_running_loop()
@@ -937,11 +946,14 @@ class TopicHookPool:
             if not current:
                 return
             hook_id = material.get("hook_id")
+            if self._triggering.get(name) is current[0]:
+                return
             current_material = current[0]
             if hook_id and current_material.get("hook_id") != hook_id:
                 return
             if current_material.get("status") != "pending":
                 return
+            self._triggering[name] = current_material
             if not await self._check_trigger_usage_gates(name, current_material, lang):
                 return
             # "Search first, then chat": once the delivery bridge looks open,
@@ -963,12 +975,16 @@ class TopicHookPool:
                 logger.debug("[%s] topic material trigger waiting: delivery gate closed after prepare", name)
                 self._reschedule_trigger_retry(name, current_material, lang)
                 return
+            report_owner = current_material.get("_research_role_id")
+            if not self._research.owns_report(name, report_owner):
+                current_material["status"] = "skipped"
+                return
             delivery_material = deepcopy(current_material)
+            if delivery_material.pop("_research_role_id", None) is not None:
+                delivery_material["_research_summary"] = delivery_material["material_hint"]["summary"]
             delivery_material["_topic_release_available"] = (
-                lambda _name=name: self._delivery_available_now(
-                    _name,
-                    include_manager_release=False,
-                )
+                lambda: self._research.owns_report(name, report_owner)
+                and self._delivery_available_now(name, include_manager_release=False)
             )
             triggered = await self._topic_trigger(
                 lanlan_name=name,
@@ -1006,6 +1022,8 @@ class TopicHookPool:
                     lang,
                 )
         finally:
+            if current_material is not None and self._triggering.get(name) is current_material:
+                self._triggering.pop(name, None)
             task = self._trigger_tasks.get(name)
             if task is asyncio.current_task():
                 self._trigger_tasks.pop(name, None)
