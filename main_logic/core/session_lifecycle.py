@@ -39,7 +39,10 @@ class SessionOwnershipMixin:
         return fallback
 
     def _record_pre_state_write(self, field_name: str) -> None:
-        if self.__dict__.get("_state") is None:
+        if (
+            not self.__dict__.get("_stage2_state_bound", False)
+            and self.__dict__.get("_state") is None
+        ):
             written = self.__dict__.get("_pre_state_written_fields")
             if written is None:
                 written = set()
@@ -106,34 +109,43 @@ class SessionOwnershipMixin:
     @state.setter
     def state(self, value) -> None:
         prev_state = self.__dict__.get("_state")
+        was_bound = self.__dict__.get("_stage2_state_bound", False)
         self.__dict__["_state"] = value
         if isinstance(value, SessionStateMachine):
             written = self.__dict__.get("_pre_state_written_fields")
             fallback = self.__dict__.get("_fallback_stage2_sm")
-            if prev_state is None and written and fallback is not None:
+            if not was_bound and prev_state is None and written and fallback is not None:
                 self._migrate_stage2_fields(fallback, value, written)
+            self.__dict__["_stage2_state_bound"] = True
             if written is not None:
                 written.clear()
             self.__dict__.pop("_pre_state_written_fields", None)
             self.__dict__.pop("_fallback_stage2_sm", None)
-        elif value is not None:
+        else:
             # Replacing a real SM with a Stage-1-only test double (MagicMock,
-            # SimpleNamespace, _ReleaseState) preserves existing Stage-2 field
-            # values in _fallback_stage2_sm without recording them for future
-            # SM migration.
+            # SimpleNamespace, _ReleaseState) or clearing to None preserves live
+            # Stage-2 values in _fallback_stage2_sm without ever re-opening
+            # pre-state migration onto a future SessionStateMachine.
             if isinstance(prev_state, SessionStateMachine):
                 lanlan_name = self.__dict__.get("lanlan_name") or prev_state.lanlan_name
                 fallback = SessionStateMachine(lanlan_name=str(lanlan_name))
                 self._copy_stage2_state(prev_state, fallback)
                 self.__dict__["_fallback_stage2_sm"] = fallback
-            written = self.__dict__.get("_pre_state_written_fields")
-            if written is not None:
-                written.clear()
-            self.__dict__.pop("_pre_state_written_fields", None)
+            if value is not None or was_bound:
+                self.__dict__["_stage2_state_bound"] = True
+                written = self.__dict__.get("_pre_state_written_fields")
+                if written is not None:
+                    written.clear()
+                self.__dict__.pop("_pre_state_written_fields", None)
 
     @state.deleter
     def state(self) -> None:
-        self.__dict__.pop("_state", None)
+        prev_state = self.__dict__.pop("_state", None)
+        if isinstance(prev_state, SessionStateMachine):
+            lanlan_name = self.__dict__.get("lanlan_name") or prev_state.lanlan_name
+            fallback = SessionStateMachine(lanlan_name=str(lanlan_name))
+            self._copy_stage2_state(prev_state, fallback)
+            self.__dict__["_fallback_stage2_sm"] = fallback
 
     @property
     def current_speech_id(self):

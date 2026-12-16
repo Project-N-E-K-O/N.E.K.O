@@ -1088,7 +1088,7 @@ def test_every_turn_she_starts_records_its_speech_id():
                 and call.func.id == "rotate_manager_speech_id"
             ]
             assert rotate_calls, (module, function)
-            assert any(
+            assert all(
                 any(
                     kw.arg == "assistant_initiated"
                     and isinstance(kw.value, ast.Constant)

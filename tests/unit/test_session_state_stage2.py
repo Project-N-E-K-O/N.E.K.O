@@ -385,12 +385,32 @@ def test_pre_state_writes_migrate_once_and_never_overwrite_second_sm():
     assert sm2.lifecycle.user_session_abandon_epoch == 0
     assert mgr.current_speech_id == "sm2-preset"
 
-    # Even clearing state to None and rebinding sm3 must not replay stale writes.
+    # Clearing state to None preserves live Stage-2 values on the manager, AND
+    # subsequent writes while state is None MUST NOT re-open pre-state migration
+    # or overwrite sm3.
+    mgr.current_speech_id = "from-sm2"
     mgr.state = None
+    assert mgr.current_speech_id == "from-sm2"
+    mgr.current_speech_id = "after-none"
+    mgr.is_active = True
+    assert not mgr.__dict__.get("_pre_state_written_fields")
     sm3 = SessionStateMachine(lanlan_name="Lan")
     mgr.state = sm3
     assert sm3.turn.current_speech_id is None
     assert sm3.lifecycle.is_active is False
+
+    # Deleting mgr.state and mutating Stage-2 properties MUST likewise preserve
+    # values locally without replaying onto a subsequent sm4.
+    mgr.current_speech_id = "from-sm3"
+    del mgr.state
+    assert getattr(mgr, "state", None) is None
+    assert mgr.current_speech_id == "from-sm3"
+    mgr.is_active = True
+    assert not mgr.__dict__.get("_pre_state_written_fields")
+    sm4 = SessionStateMachine(lanlan_name="Lan")
+    mgr.state = sm4
+    assert sm4.turn.current_speech_id is None
+    assert sm4.lifecycle.is_active is False
 
 
 def test_non_sm_state_stub_keeps_stage2_properties_working():
@@ -573,11 +593,59 @@ def test_isolated_single_mixin_harnesses_remain_compatible():
     assert ns._voice_turn_wrap_up_hold == "t-1"
 
 
+@pytest.mark.asyncio
+async def test_mirror_speech_stream_drain_rotates_speech_generation_and_clears_tts_done():
+    """MirrorSpeechStream._drain must rotate via rotate_speech so speech_generation advances."""
+    mgr = core_module.LLMSessionManager.__new__(core_module.LLMSessionManager)
+    mgr.lanlan_name = "Lan"
+    mgr.lock = asyncio.Lock()
+    mgr.tts_cache_lock = asyncio.Lock()
+    mgr.state = SessionStateMachine(lanlan_name="Lan")
+    mgr.current_speech_id = "base-sid"
+    mgr._tts_done_queued_for_turn = True
+    mgr._tts_done_pending_until_ready = True
+    mgr._mirror_stream_callbacks = {}
+    mgr._mirror_stream_ends = {}
+    mgr._mirror_stream_tail = None
+    mgr._mirror_last_claimed_sid = None
+    mgr._speech_playback_gains = {}
+    mgr._bg_tasks = set()
+    mgr.tts_thread = SimpleNamespace(is_alive=lambda: True)
+    mgr.tts_ready = True
+    mgr.tts_pending_chunks = []
+    mgr.tts_request_queue = MagicMock()
+    mgr.remember_speech_playback_gain = MagicMock(return_value=1.0)
+    mgr.ensure_tts_pipeline_alive = AsyncMock(return_value=None)
+    mgr._enqueue_tts_text_chunk = AsyncMock(return_value=None)
+    mgr._request_tts_done_locked = MagicMock(return_value="queued")
+
+    gen_before = mgr.state.turn.speech_generation
+    stream = mgr.open_mirror_speech_stream(metadata={}, request_id="req-stage2-stream")
+    # Wait until _drain claims the turn (rotates speech_id and enters wait loop).
+    for _ in range(50):
+        if mgr.current_speech_id == stream.speech_id:
+            break
+        await asyncio.sleep(0)
+
+    assert mgr.current_speech_id == stream.speech_id
+    assert mgr.state.turn.current_speech_id == stream.speech_id
+    assert mgr.state.turn.speech_generation == gen_before + 1
+    assert mgr._tts_done_queued_for_turn is False
+    assert mgr.state.turn.tts_done_queued_for_turn is False
+    assert mgr._tts_done_pending_until_ready is False
+    assert mgr.state.turn.tts_done_pending_until_ready is False
+
+    # Clean up the open stream so no background task leaks.
+    stream.abort()
+    if mgr._bg_tasks:
+        await asyncio.gather(*tuple(mgr._bg_tasks), return_exceptions=True)
+
+
 # ── Structural guards ────────────────────────────────────────────────────────
 
 
 def test_no_bare_stage2_writes_in_core_mixins():
-    """All Stage 2 mutations in main_logic/core mixins must route through session_state."""
+    """All Stage 2 mutations in main_logic/core mixins (any receiver) must route through session_state."""
     core_dir = _REPO_ROOT / "main_logic" / "core"
     violations: list[str] = []
     for path in sorted(core_dir.glob("*.py")):
@@ -587,12 +655,18 @@ def test_no_bare_stage2_writes_in_core_mixins():
         for node in ast.walk(tree):
             if (
                 isinstance(node, ast.Attribute)
-                and isinstance(node.value, ast.Name)
-                and node.value.id == "self"
                 and node.attr in _STAGE2_ATTRS
                 and isinstance(node.ctx, (ast.Store, ast.Del))
             ):
-                violations.append(f"{path.name}:{node.lineno} self.{node.attr}")
+                # Exempt SessionOwnershipMixin's own compatibility shim writes to
+                # ``*.turn.<field>`` / ``*.lifecycle.<field>``.
+                if (
+                    path.name == "session_lifecycle.py"
+                    and isinstance(node.value, ast.Attribute)
+                    and node.value.attr in {"turn", "lifecycle"}
+                ):
+                    continue
+                violations.append(f"{path.name}:{node.lineno} {ast.unparse(node)}")
     assert not violations, f"Bare Stage 2 attribute writes in core mixins: {violations}"
 
 

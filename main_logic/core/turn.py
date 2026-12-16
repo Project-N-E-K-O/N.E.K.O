@@ -345,10 +345,8 @@ class MirrorSpeechStream:
                 # Ordinary chat started after opening (relative spoke first): abandon instead of stealing its turn.
                 self._fail()
                 return
-            mgr.current_speech_id = self._speech_id
+            rotate_manager_speech_id(mgr, self._speech_id)
             mgr._mirror_last_claimed_sid = self._speech_id
-            mgr._tts_done_queued_for_turn = False
-            mgr._tts_done_pending_until_ready = False
             mgr._mirror_stream_ends[self._speech_id] = self._end_queued
             # Like mirror_assistant_speech, proactive work yields: current ending emits no marker; later streams never claim.
             mgr.state.mark_user_input_preempt()
