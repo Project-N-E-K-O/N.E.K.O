@@ -2425,10 +2425,348 @@ test('PR #4945 verifier #808 P1: aborted showPreview during in-flight 90ms close
 
   await pageD.hoverBall();
   assert.equal(pageD.bubble().hidden, false, 'stale close callback leaves reopening preview panel visible while awaiting viewport');
+  // CodeRabbit R3 Nitpick #1: advance past the 90ms close animation (t=100ms, before 150ms fallback)
+  // while STILL awaiting viewport resize — closingGeneration !== previewOpenGeneration must block
+  // the stale close callback from hiding the panel or emitting preview-closed.
+  await pageD.clock.advance(70);
+  assert.equal(
+    pageD.syncBoundsCalls.some((c) => c.reason === 'preview-closed'),
+    false,
+    'Scenario D: stale 90ms close animation completing during viewport wait must not emit preview-closed',
+  );
+  assert.equal(pageD.bubble().hidden, false, 'Scenario D: panel remains unhidden after stale 90ms animation elapses during wait');
   await pageD.deliverViewportResizeObserver();
   assert.equal(pageD.isOpen(), true);
   assert.equal(pageD.bubble().hidden, false);
-  await pageD.clock.advance(100);
-  assert.equal(pageD.isOpen(), true, 'reopened preview stays open after old close animation time elapses');
-  assert.equal(pageD.bubble().hidden, false);
+});
+
+test('PR #4945 Greptile P1 pc=4953029128: pendingDragShrinkCleanup never re-enters preview-closed inside syncBounds(preview-room) snapshot ingestion', async (t) => {
+  // Subtest A: after preview-closed is rejected with host-drag-active, user hovers again and
+  // syncBounds('preview-room') SUCCEEDS returning a fresh visible snapshot (higher seq).
+  // surfaceProtocol.syncBounds() synchronously ingests reply.snapshot before returning —
+  // resumeDeferredMinimizedPreviewShrink() MUST NOT re-enter fitSameWindowView('preview-closed')
+  // and squeeze the reopened preview into ball-sized bounds!
+  let rejectCloseOnceA = true;
+  const pageA = await createWeb5Harness(t, {
+    text: { width: 200, height: 120 },
+    onSyncBounds: ({ reason, state }) => {
+      if (reason === 'preview-closed' && rejectCloseOnceA) {
+        rejectCloseOnceA = false;
+        state.bounds = { x: 600, y: 400, width: 402, height: 411 };
+        return { accepted: false, reason: 'host-drag-active' };
+      }
+      return null;
+    },
+  });
+  const initA = { ...pageA.state.bounds };
+  pageA.w._chatAdapterActive = true;
+  pageA.setMessage({ key: 'greptile-a', text: 'reopen with pendingDragShrinkCleanup must not squeeze' });
+  await pageA.hoverBall();
+  // Dismiss while pending viewport wait -> sends preview-closed, which rejects with host-drag-active.
+  pageA.w.dispatchEvent(new pageA.w.KeyboardEvent('keydown', { key: 'Escape' }));
+  await flush();
+  assert.deepEqual(pageA.syncBoundsCalls.map((c) => c.reason), ['preview-room', 'preview-closed']);
+  assert.equal(pageA.bubble().hidden, true);
+  assert.equal(pageA.state.bounds.height, 411);
+  // Sync CSS viewport to ball size so reopen waits cleanly for expanded room viewport.
+  pageA.setCssViewport(initA.width, initA.height);
+
+  // User hovers again: default syncBounds accepts preview-room and returns a fresh visible snapshot
+  // with incremented seq -> must NOT emit nested preview-closed during preview-room!
+  await pageA.hoverBall();
+  assert.deepEqual(
+    pageA.syncBoundsCalls.map((c) => c.reason),
+    ['preview-room', 'preview-closed', 'preview-room'],
+    'Subtest A: fresh visible snapshot inside preview-room reply must NOT trigger nested preview-closed',
+  );
+  assert.ok(pageA.state.bounds.width > initA.width, 'bounds remain expanded for preview-room');
+  assert.ok(pageA.state.bounds.height > initA.height, 'bounds height remains expanded for preview-room');
+
+  await pageA.deliverViewportResizeObserver();
+  assert.equal(pageA.isOpen(), true, 'reopened preview opens cleanly');
+  assert.deepEqual(
+    pageA.syncBoundsCalls.map((c) => c.reason),
+    ['preview-room', 'preview-closed', 'preview-room', 'preview-open'],
+    'Subtest A: sequence is preview-room -> preview-open without squeezed preview-closed',
+  );
+  assert.ok(pageA.state.bounds.height > initA.height, 'opened preview bounds are unsqueezed');
+  assert.ok(parseFloat(pageA.bubble().style.height) >= 120, 'bubble is not squeezed to ball height');
+
+  // Subtest B: preview-room rejected with { accepted: false, reason: 'busy', snapshot: <fresh visible> }
+  // must NOT send nested preview-closed inside syncBounds AND must preserve pendingDragShrinkCleanup
+  // for the next standalone visible snapshot.
+  let rejectCloseOnceB = true;
+  let rejectRoomWithSnapB = false;
+  const pageB = await createWeb5Harness(t, {
+    text: { width: 200, height: 120 },
+    onSyncBounds: ({ reason, state, buildCurrentSnapshot }) => {
+      if (reason === 'preview-closed' && rejectCloseOnceB) {
+        rejectCloseOnceB = false;
+        state.bounds = { x: 600, y: 400, width: 402, height: 411 };
+        return { accepted: false, reason: 'host-drag-active' };
+      }
+      if (reason === 'preview-room' && rejectRoomWithSnapB) {
+        rejectRoomWithSnapB = false;
+        state.bounds = { x: 600, y: 400, width: 402, height: 411 };
+        state.seq += 1;
+        return {
+          accepted: false,
+          reason: 'busy',
+          snapshot: buildCurrentSnapshot('busy-visible'),
+        };
+      }
+      return null;
+    },
+  });
+  const initB = { ...pageB.state.bounds };
+  pageB.w._chatAdapterActive = true;
+  pageB.setMessage({ key: 'greptile-b', text: 'busy preview-room with fresh visible snapshot' });
+  await pageB.hoverBall();
+  pageB.w.dispatchEvent(new pageB.w.KeyboardEvent('keydown', { key: 'Escape' }));
+  await flush();
+  assert.equal(pageB.state.bounds.height, 411);
+
+  rejectRoomWithSnapB = true;
+  await pageB.hoverBall();
+  assert.equal(pageB.isOpen(), false);
+  assert.deepEqual(
+    pageB.syncBoundsCalls.map((c) => c.reason),
+    ['preview-room', 'preview-closed', 'preview-room'],
+    'Subtest B: no nested preview-closed during busy preview-room reply',
+  );
+  assert.equal(pageB.state.bounds.height, 411);
+
+  pageB.pushSnapshot({ visible: true, hostDragActive: false });
+  assert.deepEqual(
+    pageB.syncBoundsCalls.map((c) => c.reason),
+    ['preview-room', 'preview-closed', 'preview-room', 'preview-closed'],
+    'Subtest B: pendingDragShrinkCleanup survives busy preview-room with snapshot and shrinks on next snapshot',
+  );
+  assert.equal(pageB.state.bounds.width, initB.width);
+  assert.equal(pageB.state.bounds.height, initB.height);
+
+  // Subtest C: if rejected preview-room carries a new hostSession snapshot, pendingDragShrinkCleanup
+  // is legitimately cleared by hostSession switch (not blindly restored by showPreview).
+  let rejectCloseOnceC = true;
+  let sessionSwitchOnRoomC = false;
+  const pageC = await createWeb5Harness(t, {
+    text: { width: 200, height: 120 },
+    onSyncBounds: ({ reason, state, buildCurrentSnapshot }) => {
+      if (reason === 'preview-closed' && rejectCloseOnceC) {
+        rejectCloseOnceC = false;
+        state.bounds = { x: 600, y: 400, width: 402, height: 411 };
+        return { accepted: false, reason: 'host-drag-active' };
+      }
+      if (reason === 'preview-room' && sessionSwitchOnRoomC) {
+        sessionSwitchOnRoomC = false;
+        state.hostSession = 'host-session-web5-next';
+        state.seq = 1;
+        return {
+          accepted: false,
+          reason: 'session-reset',
+          snapshot: buildCurrentSnapshot('session-reset'),
+        };
+      }
+      return null;
+    },
+  });
+  pageC.w._chatAdapterActive = true;
+  pageC.setMessage({ key: 'greptile-c', text: 'hostSession switch clears stale pending shrink' });
+  await pageC.hoverBall();
+  pageC.w.dispatchEvent(new pageC.w.KeyboardEvent('keydown', { key: 'Escape' }));
+  await flush();
+  assert.deepEqual(pageC.syncBoundsCalls.map((c) => c.reason), ['preview-room', 'preview-closed']);
+
+  sessionSwitchOnRoomC = true;
+  await pageC.hoverBall();
+  assert.deepEqual(pageC.syncBoundsCalls.map((c) => c.reason), ['preview-room', 'preview-closed', 'preview-room']);
+  // Next snapshot in the new hostSession must NOT send a stale preview-closed from the old session.
+  pageC.pushSnapshot({ visible: true, hostDragActive: false });
+  assert.deepEqual(
+    pageC.syncBoundsCalls.map((c) => c.reason),
+    ['preview-room', 'preview-closed', 'preview-room'],
+    'Subtest C: hostSession switch clears pendingDragShrinkCleanup cleanly',
+  );
+
+  // Subtest D: hostSession switch + visible:false in rejected preview-room must NOT re-arm
+  // pendingDragShrinkCleanup or emit a stale preview-closed in the new hostSession.
+  let rejectCloseOnceD = true;
+  let sessionHiddenOnRoomD = false;
+  const pageD = await createWeb5Harness(t, {
+    text: { width: 200, height: 120 },
+    onSyncBounds: ({ reason, state, buildCurrentSnapshot }) => {
+      if (reason === 'preview-closed' && rejectCloseOnceD) {
+        rejectCloseOnceD = false;
+        state.bounds = { x: 600, y: 400, width: 402, height: 411 };
+        return { accepted: false, reason: 'host-drag-active' };
+      }
+      if (reason === 'preview-room' && sessionHiddenOnRoomD) {
+        sessionHiddenOnRoomD = false;
+        state.hostSession = 'host-session-web5-next-hidden';
+        state.seq = 1;
+        state.visible = false;
+        return {
+          accepted: false,
+          reason: 'session-reset',
+          snapshot: buildCurrentSnapshot('session-reset-hidden'),
+        };
+      }
+      return null;
+    },
+  });
+  pageD.w._chatAdapterActive = true;
+  pageD.setMessage({ key: 'greptile-d', text: 'hostSession switch + hidden clears stale shrink' });
+  await pageD.hoverBall();
+  pageD.w.dispatchEvent(new pageD.w.KeyboardEvent('keydown', { key: 'Escape' }));
+  await flush();
+  assert.deepEqual(pageD.syncBoundsCalls.map((c) => c.reason), ['preview-room', 'preview-closed']);
+
+  sessionHiddenOnRoomD = true;
+  await pageD.hoverBall();
+  assert.deepEqual(
+    pageD.syncBoundsCalls.map((c) => c.reason),
+    ['preview-room', 'preview-closed', 'preview-room'],
+    'Subtest D: hostSession switch + visible:false does not emit stale preview-closed into new session',
+  );
+  pageD.pushSnapshot({ visible: true, hostDragActive: false });
+  assert.deepEqual(
+    pageD.syncBoundsCalls.map((c) => c.reason),
+    ['preview-room', 'preview-closed', 'preview-room'],
+    'Subtest D: new hostSession becoming visible does not replay stale shrink from previous session',
+  );
+});
+
+test('PR #4945 CodeRabbit R3: sync preview-open close preserves unread/tasks in both open paths, and global hostDragActive does not forward unhanded touch moveHostDrag', async (t) => {
+  // Part 1a (Outside diff #1 — slow path settlePendingViewportWait):
+  // preview-room succeeds, viewport settles, then fitSameWindowView('preview-open') receives a
+  // synchronous visible:false snapshot -> handleAuthoritativeSnapshot closes preview synchronously ->
+  // message MUST stay unread and terminal tasks MUST NOT be marked seen.
+  let hideOnOpenSlow = false;
+  const slowPage = await createWeb5Harness(t, {
+    text: { width: 200, height: 120 },
+    onSyncBounds: ({ reason, state, buildCurrentSnapshot }) => {
+      if (reason === 'preview-open' && hideOnOpenSlow) {
+        hideOnOpenSlow = false;
+        state.seq += 1;
+        state.visible = false;
+        return {
+          accepted: false,
+          reason: 'surface-hidden',
+          snapshot: buildCurrentSnapshot('hidden-on-preview-open'),
+        };
+      }
+      return null;
+    },
+  });
+  const slowSeenBadges = [];
+  slowPage.parts.markBallBadgeSeen = (keys) => slowSeenBadges.push(...keys);
+  slowPage.parts.syncAgentTaskBadge([
+    { id: 'task-r8-slow', type: 'task_agent', status: 'succeeded', outcome_brief: 'done', familiar: { title: 'Scout' } },
+  ]);
+  slowPage.setMessage({ key: 'r8-slow-unread', text: 'slow path preview-open hidden must stay unread' });
+  await slowPage.hoverBall();
+  hideOnOpenSlow = true;
+  await slowPage.deliverViewportResizeObserver();
+  assert.equal(slowPage.isOpen(), false, 'slow path: preview closed by sync preview-open visible:false snapshot');
+  assert.equal(
+    slowPage.shell.hasAttribute('data-minimized-message-unread'),
+    true,
+    'slow path: message remains unread when preview-open synchronously closes preview',
+  );
+  assert.deepEqual(slowSeenBadges, [], 'slow path: unshown terminal tasks must not be flushed as seen');
+
+  // Part 1b (Outside diff #1 — fast path showPreview):
+  // First commit viewportRevision so second open takes A5.1 sync fast-path, then return
+  // hostDragActive:true snapshot on fitSameWindowView('preview-open') -> message MUST stay unread.
+  let dragOnOpenFast = false;
+  const fastPage = await createWeb5Harness(t, {
+    initialBounds: { x: 400, y: 300, width: 400, height: 430 },
+    initialViewport: { width: 400, height: 430 },
+    viewportRevision: 3,
+    forceSyncBoundsNoChange: true,
+    onSyncBounds: ({ reason, state, buildCurrentSnapshot }) => {
+      if (reason === 'preview-open' && dragOnOpenFast) {
+        dragOnOpenFast = false;
+        state.seq += 1;
+        state.hostDragActive = true;
+        return {
+          accepted: false,
+          reason: 'host-drag-active',
+          snapshot: buildCurrentSnapshot('drag-on-fast-open'),
+        };
+      }
+      return null;
+    },
+  });
+  const fastSeenBadges = [];
+  fastPage.parts.markBallBadgeSeen = (keys) => fastSeenBadges.push(...keys);
+  fastPage.setMessage({ key: 'r8-fast-warmup', text: 'warmup to commit viewportRevision=3' });
+  await fastPage.hoverBall();
+  assert.equal(fastPage.isOpen(), true);
+  fastPage.w.dispatchEvent(new fastPage.w.KeyboardEvent('keydown', { key: 'Escape' }));
+  await fastPage.clock.advance(400);
+  assert.equal(fastPage.isOpen(), false);
+
+  fastPage.parts.syncAgentTaskBadge([
+    { id: 'task-r8-fast', type: 'task_agent', status: 'succeeded', outcome_brief: 'done', familiar: { title: 'Scout' } },
+  ]);
+  fastPage.setMessage({ key: 'r8-fast-unread', text: 'fast path preview-open hostDragActive must stay unread' });
+  dragOnOpenFast = true;
+  await fastPage.hoverBall();
+  assert.equal(fastPage.isOpen(), false, 'fast path: preview closed by sync preview-open hostDragActive snapshot');
+  assert.equal(
+    fastPage.shell.hasAttribute('data-minimized-message-unread'),
+    true,
+    'fast path: message remains unread when preview-open synchronously closes preview',
+  );
+  assert.deepEqual(fastSeenBadges, [], 'fast path: unshown terminal tasks must not be flushed as seen');
+
+  // Part 2 (Architecture Finding — resize-drag-and-api.js:219):
+  // Local touch drag starts WITHOUT calling beginHostDrag (dragState.hostDrag falsy);
+  // an unrelated global hostDragActive=true snapshot arrives -> touchmove MUST pause page bounds writes
+  // (V3-9) AND MUST NOT call api.moveHostDrag() for the unhanded local touch gesture.
+  const dragPage = await createWeb5Harness(t, {
+    initialBounds: { x: 800, y: 700, width: 92, height: 92 },
+  });
+  const moveHostDragCalls = [];
+  let allowBeginHostDrag = false;
+  dragPage.w.__nekoSameWindowChat.beginHostDrag = () => allowBeginHostDrag;
+  dragPage.w.__nekoSameWindowChat.moveHostDrag = (pt) => moveHostDragCalls.push(pt);
+  const syncCountBeforeTouch = dragPage.syncBoundsCalls.length;
+  const header = dragPage.w.document.getElementById('react-chat-window-drag-handle');
+  const makeTouchEvent = (type, clientX, clientY, screenX, screenY) => {
+    const ev = new dragPage.w.Event(type, { bubbles: true, cancelable: true });
+    Object.defineProperty(ev, 'touches', {
+      value: [{ clientX, clientY, screenX, screenY }],
+    });
+    return ev;
+  };
+  header.dispatchEvent(makeTouchEvent('touchstart', 30, 30, 830, 730));
+  assert.ok(dragPage.parts.dragState && dragPage.parts.dragState.touch === true, 'local touch drag started');
+  assert.notEqual(dragPage.parts.dragState.hostDrag, true, 'gesture has not handed off to host drag');
+
+  // Unrelated global host drag activates via authoritative snapshot.
+  dragPage.pushSnapshot({ hostDragActive: true });
+  dragPage.w.document.dispatchEvent(makeTouchEvent('touchmove', 55, 60, 855, 760));
+  assert.equal(moveHostDragCalls.length, 0, 'unhanded local touch drag must NOT forward coordinates to moveHostDrag');
+  assert.equal(
+    dragPage.syncBoundsCalls.length,
+    syncCountBeforeTouch,
+    'V3-9: global hostDragActive still blocks local page syncBounds writes',
+  );
+  dragPage.parts.stopDrag({ suppressClick: true });
+
+  // Control: when local touch drag actually hands off off-screen via beginHostDrag() -> dragState.hostDrag=true,
+  // subsequent touchmove DOES forward coordinates to api.moveHostDrag().
+  dragPage.pushSnapshot({ hostDragActive: false });
+  allowBeginHostDrag = true;
+  header.dispatchEvent(makeTouchEvent('touchstart', 30, 30, 830, 730));
+  // Move off workArea (clientX = -900 -> x = 800 - 900 = -100 < workArea.x=0) to trigger beginHostDrag.
+  dragPage.w.document.dispatchEvent(makeTouchEvent('touchmove', -900, 30, -100, 730));
+  assert.equal(dragPage.parts.dragState.hostDrag, true, 'control: off-screen touch drag handed off via beginHostDrag');
+  dragPage.w.document.dispatchEvent(makeTouchEvent('touchmove', -920, 45, -120, 745));
+  assert.equal(moveHostDragCalls.length, 1, 'control: handed-off touch drag forwards coordinates to moveHostDrag');
+  assert.equal(moveHostDragCalls[0].clientX, -920);
+  assert.equal(moveHostDragCalls[0].clientY, 45);
+  dragPage.parts.stopDrag({ suppressClick: true });
 });

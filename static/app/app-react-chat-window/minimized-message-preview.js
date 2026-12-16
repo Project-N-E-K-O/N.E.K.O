@@ -385,7 +385,7 @@
     }
 
     I.resumeDeferredMinimizedPreviewShrink = function resumeDeferredMinimizedPreviewShrink() {
-        if (!pendingDragShrinkCleanup) return false;
+        if (!pendingDragShrinkCleanup || syncingSameWindowBounds) return false;
         if (!isSameWindowHost() || !I.minimized || isPreviewShowing()) {
             pendingDragShrinkCleanup = false;
             return false;
@@ -584,7 +584,9 @@
             const explicitlyRejected = reply === false
                 || (isObjectReply && (reply.ok === false || reply.accepted === false));
             if (isObjectReply && !explicitlyRejected) {
-                pendingDragShrinkCleanup = false;
+                if (reason !== 'preview-room') {
+                    pendingDragShrinkCleanup = false;
+                }
                 if (api && typeof api.refreshMinimizedInputRects === 'function') {
                     try { api.refreshMinimizedInputRects(reason); } catch (_) {}
                 }
@@ -624,13 +626,18 @@
         }
 
         if (!api || typeof api.fitMinimized !== 'function') return emptyResult;
+        syncingSameWindowBounds = true;
         try {
             const legacyReply = api.fitMinimized({ reason, extraRects });
             if (legacyReply === false) return emptyResult;
         } catch (_) {
             return emptyResult;
+        } finally {
+            syncingSameWindowBounds = false;
         }
-        pendingDragShrinkCleanup = false;
+        if (reason !== 'preview-room') {
+            pendingDragShrinkCleanup = false;
+        }
         const geoAfter = getSurfaceGeometry();
         const afterBounds = geoAfter?.bounds || null;
         const sizeChanged = Boolean(
@@ -812,7 +819,7 @@
         if (wait.open) void view.setOpen(true);
         fitSameWindowView(wait.reason);
         // 推迟打开的气泡到这时才真的显示出来：当时的任务和回复到这时才算看过。
-        if (wait.open) {
+        if (wait.open && view.isOpen()) {
             recordPreviewShownTasks(getTasksPreview());
             if (message?.key) markRead(message.key);
         }
@@ -1137,15 +1144,23 @@
                 startLegacyHiddenWatchIfNeeded();
                 return true;
             }
-            const hadPendingDragShrinkCleanup = pendingDragShrinkCleanup;
             const wasClosingPanel = Boolean(panel && !panel.hidden && !view.isOpen());
+            const sessionBeforeRoom = readCurrentHostSessionKey();
             const syncResult = reserveSameWindowPreviewRoom();
+            const sessionAfterRoom = readCurrentHostSessionKey();
+            const sessionChangedDuringRoom = Boolean(
+                sessionBeforeRoom && sessionAfterRoom && sessionAfterRoom !== sessionBeforeRoom
+            );
             // syncBounds 同步回包可能已携带 visible:false / hostDragActive:true 等状态，必须立即复核。
             if (!canPreview() || !hasPreviewContent()) {
                 hovering = false;
                 stopLegacyHiddenWatch();
                 if (panel) panel.hidden = true;
-                if (I.minimized && (hadPendingDragShrinkCleanup || wasClosingPanel || (syncResult.applied && syncResult.viewportChanged))) {
+                if (I.minimized && (
+                    pendingDragShrinkCleanup
+                    || (wasClosingPanel && !sessionChangedDuringRoom)
+                    || (syncResult.applied && syncResult.viewportChanged)
+                )) {
                     requestPreviewClosedShrink();
                 }
                 return false;
@@ -1153,7 +1168,7 @@
             if (!syncResult.applied) {
                 stopLegacyHiddenWatch();
                 if (panel) panel.hidden = true;
-                if (I.minimized && wasClosingPanel) {
+                if (I.minimized && wasClosingPanel && !sessionChangedDuringRoom) {
                     requestPreviewClosedShrink();
                 }
                 return false;
@@ -1167,6 +1182,9 @@
                 placePreview();
                 void view.setOpen(true);
                 fitSameWindowView('preview-open');
+                if (!view.isOpen()) {
+                    return false;
+                }
                 recordPreviewShownTasks(webPayload.tasks_preview);
                 if (message?.key) markRead(message.key);
             }

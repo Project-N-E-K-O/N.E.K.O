@@ -214,9 +214,10 @@
             var hostDragOwned = I.dragState.hostDrag === true
                 || (latestSnap && latestSnap.hostDragActive === true)
                 || (typeof I.isHostDragActive === 'function' && I.isHostDragActive());
-            // 桌面端在挪视图：这里只甩线头（触屏时把触点报过去，桌面端读不到触点）。
+            // 桌面端在挪视图：暂停本页写入；仅在本次手势已成功交接宿主拖拽（dragState.hostDrag === true）
+            // 时转发触点，避免未交接的本地触屏手势把坐标误发给无关的宿主拖拽。
             if (hostDragOwned) {
-                if (I.dragState.touch && api && typeof api.moveHostDrag === 'function') {
+                if (I.dragState.hostDrag === true && I.dragState.touch && api && typeof api.moveHostDrag === 'function') {
                     api.moveHostDrag({ clientX: clientX, clientY: clientY });
                 }
                 dispatchMinimizedYarnDragPhase('move', I.dragState, I.getShell());
