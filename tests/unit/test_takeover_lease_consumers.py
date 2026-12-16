@@ -619,10 +619,33 @@ def test_numeric_theater_generational_release_fencing_and_expired_fallback(tmp_p
         assert gen2.phase is LeasePhase.ACTIVE
         assert registry.get_theater_lease("Lan", owner_id="win-gen") is gen2
         assert "win-gen" not in registry._theater_released_claims
-        assert ("Lan", "win-gen") not in numeric_theater_router._theater_activity_leases
+        assert numeric_theater_router._theater_activity_leases.get(("Lan", "win-gen")) is gen1
 
-        # 2. When the tracked handle already expired (no newer live lease), fallback still tombstones the claim.
+        # Repeated identical release, claim-only release, and intervening prune all stay idempotently fenced.
+        stale_rel_repeat = client.post(
+            "/api/theater-numeric/session/release",
+            json={"activity_claim_id": "win-gen", "catgirl_name": "Lan"},
+        )
+        assert stale_rel_repeat.status_code == 200
+        assert gen2.phase is LeasePhase.ACTIVE
+        assert "win-gen" not in registry._theater_released_claims
+
+        stale_rel_claim_only = client.post(
+            "/api/theater-numeric/session/release",
+            json={"activity_claim_id": "win-gen"},
+        )
+        assert stale_rel_claim_only.status_code == 200
+        assert gen2.phase is LeasePhase.ACTIVE
+        assert registry.get_theater_lease("Lan", owner_id="win-gen") is gen2
+        assert "win-gen" not in registry._theater_released_claims
+
+        numeric_theater_router._prune_dead_theater_leases()
+        assert numeric_theater_router._theater_activity_leases.get(("Lan", "win-gen")) is gen1
+
+        # 2. Once gen2 ends, the REVOKED fence auto-prunes (zero leak); an EXPIRED handle still tombstones its claim.
         gen2.release(scope="claim")
+        numeric_theater_router._prune_dead_theater_leases()
+        assert ("Lan", "win-gen") not in numeric_theater_router._theater_activity_leases
         expired_handle = registry.acquire(
             "Lan", TakeoverKind.THEATER, owner_id="win-exp", ttl_seconds=1.0, now=1.0, isolated=True
         )
@@ -1496,10 +1519,39 @@ def test_numeric_theater_revoked_handle_fencing_after_rename_and_multi_key_claim
         assert gen2_yui.phase is LeasePhase.ACTIVE
         assert registry.is_theater_active("Yui") is True
         assert "win-gen-ren" not in registry._theater_released_claims
+        assert numeric_theater_router._theater_activity_leases.get(("Lan", "win-gen-ren")) is gen1
+
+        # Intervening delayed response on retired Lan, repeat identical release, and claim-only release
+        # must all preserve gen2_yui while keeping the REVOKED fence alive until gen2_yui ends.
+        delayed_lan = numeric_theater_router._record_theater_session_activity(
+            _payload("Lan", "s-b1-late"), activity_claim_id="win-gen-ren"
+        )
+        assert delayed_lan is False
+        assert numeric_theater_router._theater_activity_leases.get(("Lan", "win-gen-ren")) is gen1
+
+        stale_after_ren_repeat = client.post(
+            "/api/theater-numeric/session/release",
+            json={"activity_claim_id": "win-gen-ren", "catgirl_name": "Lan"},
+        )
+        assert stale_after_ren_repeat.status_code == 200
+        assert gen2_yui.phase is LeasePhase.ACTIVE
+        assert "win-gen-ren" not in registry._theater_released_claims
+
+        stale_after_ren_claim_only = client.post(
+            "/api/theater-numeric/session/release",
+            json={"activity_claim_id": "win-gen-ren"},
+        )
+        assert stale_after_ren_claim_only.status_code == 200
+        assert gen2_yui.phase is LeasePhase.ACTIVE
+        assert registry.is_theater_active("Yui") is True
+        assert "win-gen-ren" not in registry._theater_released_claims
+
+        gen2_yui.release(scope="claim")
+        numeric_theater_router._prune_dead_theater_leases()
         assert ("Lan", "win-gen-ren") not in numeric_theater_router._theater_activity_leases
 
         # 2. Probe B2: Same claim has >1 tracked keys (Mika active + Lan REVOKED with live lan_gen2);
-        # releasing stale Lan must still apply generational fencing and preserve both lan_gen2 and mika_lease.
+        # releasing stale Lan (repeatedly or claim-only) must still apply generational fencing.
         rec_mika = numeric_theater_router._record_theater_session_activity(
             _payload("Mika", "s-b2-mika"), activity_claim_id="win-multi"
         )
@@ -1530,5 +1582,138 @@ def test_numeric_theater_revoked_handle_fencing_after_rename_and_multi_key_claim
         assert lan_gen2.phase is LeasePhase.ACTIVE
         assert mika_lease.phase is LeasePhase.ACTIVE
         assert "win-multi" not in registry._theater_released_claims
-        assert ("Lan", "win-multi") not in numeric_theater_router._theater_activity_leases
+        assert numeric_theater_router._theater_activity_leases.get(("Lan", "win-multi")) is lan_gen1
         assert numeric_theater_router._theater_activity_leases.get(("Mika", "win-multi")) is mika_lease
+
+        stale_multi_repeat = client.post(
+            "/api/theater-numeric/session/release",
+            json={"activity_claim_id": "win-multi", "catgirl_name": "Lan"},
+        )
+        assert stale_multi_repeat.status_code == 200
+        assert lan_gen2.phase is LeasePhase.ACTIVE
+        assert mika_lease.phase is LeasePhase.ACTIVE
+
+        stale_multi_claim_only = client.post(
+            "/api/theater-numeric/session/release",
+            json={"activity_claim_id": "win-multi"},
+        )
+        assert stale_multi_claim_only.status_code == 200
+        assert lan_gen2.phase is LeasePhase.ACTIVE
+        assert mika_lease.phase is LeasePhase.ACTIVE
+        assert "win-multi" not in registry._theater_released_claims
+
+        # Even if secondary alias Mika expires, releasing Mika does not bypass Lan's active REVOKED fence.
+        mika_lease.phase = LeasePhase.EXPIRED
+        stale_expired_alias = client.post(
+            "/api/theater-numeric/session/release",
+            json={"activity_claim_id": "win-multi", "catgirl_name": "Mika"},
+        )
+        assert stale_expired_alias.status_code == 200
+        assert lan_gen2.phase is LeasePhase.ACTIVE
+        assert "win-multi" not in registry._theater_released_claims
+        assert ("Mika", "win-multi") not in numeric_theater_router._theater_activity_leases
+        assert numeric_theater_router._theater_activity_leases.get(("Lan", "win-multi")) is lan_gen1
+
+        lan_gen2.release(scope="claim")
+        numeric_theater_router._prune_dead_theater_leases()
+        assert ("Lan", "win-multi") not in numeric_theater_router._theater_activity_leases
+
+
+def test_numeric_theater_legacy_release_after_rename_and_revoked_fencing(
+    tmp_path: Path, monkeypatch
+):
+    """Unnamed legacy callers release untouched rename-migrated leases by old name while respecting refreshes and REVOKED fences."""
+    registry = get_takeover_lease_registry()
+    client = numeric_client(tmp_path, monkeypatch)
+
+    def _payload(catgirl: str, session_id: str) -> dict:
+        return {
+            "ok": True,
+            "session": {
+                "status": "active",
+                "story_package_id": "story-legacy-ren",
+                "session_id": session_id,
+                "lifecycle_revision": 0,
+            },
+            "participants": {"catgirl_name": catgirl},
+        }
+
+    with client:
+        # 1. Un-notified unnamed legacy client closing with old name immediately clears migrated target.
+        rec_leg = numeric_theater_router._record_theater_session_activity(
+            _payload("Lan", "s-leg-1"), activity_claim_id=""
+        )
+        assert rec_leg is True
+        assert registry.is_theater_active("Lan") is True
+
+        ren_leg = registry.release_character_theater_leases("Lan", renamed_to="Yui")
+        assert ren_leg == 1
+        assert registry.is_theater_active("Lan") is False
+        assert registry.is_theater_active("Yui") is True
+
+        rel_old_name = client.post(
+            "/api/theater-numeric/session/release",
+            json={"catgirl_name": "Lan"},
+        )
+        assert rel_old_name.status_code == 200
+        assert rel_old_name.json() == {"ok": True}
+        assert registry.is_theater_active("Yui") is False
+        assert ("Lan", "") not in numeric_theater_router._theater_activity_leases
+
+        # 2. If target Yui already received a fresh turn under the new name, closing old Lan does NOT kill Yui.
+        rec_leg2 = numeric_theater_router._record_theater_session_activity(
+            _payload("Lan", "s-leg-2"), activity_claim_id=""
+        )
+        assert rec_leg2 is True
+        ren_leg2 = registry.release_character_theater_leases("Lan", renamed_to="Yui")
+        assert ren_leg2 == 1
+        rec_yui_new = numeric_theater_router._record_theater_session_activity(
+            _payload("Yui", "s-leg-2"), activity_claim_id=""
+        )
+        assert rec_yui_new is True
+
+        stale_old_close = client.post(
+            "/api/theater-numeric/session/release",
+            json={"catgirl_name": "Lan"},
+        )
+        assert stale_old_close.status_code == 200
+        assert registry.is_theater_active("Yui") is True
+
+        # Clean up Yui before scenario 3.
+        rel_yui = client.post("/api/theater-numeric/session/release", json={"catgirl_name": "Yui"})
+        assert rel_yui.status_code == 200
+        assert registry.is_theater_active("Yui") is False
+
+        # 3. Superseded (REVOKED) unnamed legacy handle stays idempotently fenced across repeat releases after rename.
+        rec_leg3 = numeric_theater_router._record_theater_session_activity(
+            _payload("Lan", "s-leg-3"), activity_claim_id=""
+        )
+        assert rec_leg3 is True
+        leg_gen1 = numeric_theater_router._theater_activity_leases[("Lan", "")]
+        leg_gen2 = registry.acquire(
+            "Lan",
+            TakeoverKind.THEATER,
+            owner_id="",
+            allow_same_kind_supersede=True,
+        )
+        assert leg_gen1.phase is LeasePhase.REVOKED
+        assert leg_gen2.phase is LeasePhase.ACTIVE
+
+        ren_leg3 = registry.release_character_theater_leases("Lan", renamed_to="Yui")
+        assert ren_leg3 == 1
+        leg_gen2_yui = registry.get_theater_lease("Yui", owner_id="")
+        assert leg_gen2_yui is not None and leg_gen2_yui.phase is LeasePhase.ACTIVE
+
+        for _ in range(2):
+            stale_leg_rel = client.post(
+                "/api/theater-numeric/session/release",
+                json={"catgirl_name": "Lan"},
+            )
+            assert stale_leg_rel.status_code == 200
+            assert leg_gen2_yui.phase is LeasePhase.ACTIVE
+            assert registry.is_theater_active("Yui") is True
+            assert numeric_theater_router._theater_activity_leases.get(("Lan", "")) is leg_gen1
+
+        leg_gen2_yui.release()
+        numeric_theater_router._prune_dead_theater_leases()
+        assert ("Lan", "") not in numeric_theater_router._theater_activity_leases

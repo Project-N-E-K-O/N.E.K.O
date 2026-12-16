@@ -3529,3 +3529,394 @@ def test_release_character_theater_leases_honors_compat_view_refresh_without_tim
     assert aoi_lease is not None
     assert aoi_lease.last_refreshed_at == 140.0
     assert isolated_registry._theater_activity_claims["Aoi"]["win-drift"] == 140.0
+
+
+def test_legacy_theater_rename_pointer_release_forwarding_and_invalidation(
+    isolated_registry: TakeoverLeaseRegistry,
+):
+    """Unnamed legacy rename pointers release untouched migrated leases, forward multi-hop, and invalidate safely."""
+    # 1. Tracked legacy lease migrated Lan -> Yui releases via old name Lan.
+    isolated_registry.acquire(
+        "Lan", TakeoverKind.THEATER, owner_id="", ttl_seconds=60.0, now=100.0
+    )
+    migrated = isolated_registry.release_character_theater_leases(
+        "Lan", renamed_to="Yui", now=110.0, ttl_seconds=60.0
+    )
+    assert migrated == 1
+    yui_leg = isolated_registry.get_theater_lease("Yui", owner_id="", now=110.0, ttl_seconds=60.0)
+    assert yui_leg is not None
+    released = isolated_registry.release_theater_claim(
+        "Lan", activity_claim_id="", now=115.0, ttl_seconds=60.0
+    )
+    assert released is True
+    assert yui_leg.phase is LeasePhase.RELEASED
+    assert isolated_registry.is_theater_active("Yui", now=115.0, ttl_seconds=60.0) is False
+    released_again = isolated_registry.release_theater_claim(
+        "Lan", activity_claim_id="", now=116.0, ttl_seconds=60.0
+    )
+    assert released_again is False
+
+    # 2. Dict-only legacy entry migrated DictA -> DictB releases via old name DictA.
+    isolated_registry._theater_last_activity["DictA"] = 200.0
+    migrated_dict = isolated_registry.release_character_theater_leases(
+        "DictA", renamed_to="DictB", now=205.0, ttl_seconds=60.0
+    )
+    assert migrated_dict == 1
+    assert isolated_registry.is_theater_active("DictB", now=205.0, ttl_seconds=60.0) is True
+    released_dict = isolated_registry.release_theater_claim(
+        "DictA", activity_claim_id="", now=210.0, ttl_seconds=60.0
+    )
+    assert released_dict is True
+    assert isolated_registry.is_theater_active("DictB", now=210.0, ttl_seconds=60.0) is False
+
+    # 3. Multi-hop forwarding Hop1 -> Hop2 -> Hop3 releases Hop3 via Hop1, and rename-back creates no self-loop.
+    isolated_registry.acquire(
+        "Hop1", TakeoverKind.THEATER, owner_id="", ttl_seconds=60.0, now=300.0
+    )
+    hop1_count = isolated_registry.release_character_theater_leases(
+        "Hop1", renamed_to="Hop2", now=305.0, ttl_seconds=60.0
+    )
+    assert hop1_count == 1
+    hop2_count = isolated_registry.release_character_theater_leases(
+        "Hop2", renamed_to="Hop3", now=310.0, ttl_seconds=60.0
+    )
+    assert hop2_count == 1
+    hop3_leg = isolated_registry.get_theater_lease("Hop3", owner_id="", now=310.0, ttl_seconds=60.0)
+    assert hop3_leg is not None
+    hop1_released = isolated_registry.release_theater_claim(
+        "Hop1", activity_claim_id="", now=315.0, ttl_seconds=60.0
+    )
+    assert hop1_released is True
+    assert hop3_leg.phase is LeasePhase.RELEASED
+    assert "Hop1" not in isolated_registry._theater_legacy_rename_targets
+    assert "Hop2" not in isolated_registry._theater_legacy_rename_targets
+
+    # Rename-back cycle BackA -> BackB -> BackA leaves no self-loop pointer on BackA.
+    isolated_registry.acquire(
+        "BackA", TakeoverKind.THEATER, owner_id="", ttl_seconds=60.0, now=320.0
+    )
+    back1_count = isolated_registry.release_character_theater_leases(
+        "BackA", renamed_to="BackB", now=325.0, ttl_seconds=60.0
+    )
+    assert back1_count == 1
+    back2_count = isolated_registry.release_character_theater_leases(
+        "BackB", renamed_to="BackA", now=330.0, ttl_seconds=60.0
+    )
+    assert back2_count == 1
+    assert "BackA" not in isolated_registry._theater_legacy_rename_targets
+    back_released = isolated_registry.release_theater_claim(
+        "BackA", activity_claim_id="", now=335.0, ttl_seconds=60.0
+    )
+    assert back_released is True
+    assert isolated_registry.is_theater_active("BackA", now=335.0, ttl_seconds=60.0) is False
+
+    # 4. include_isolated=False is respected without prematurely deleting the pointer.
+    isolated_registry.acquire(
+        "IsoA", TakeoverKind.THEATER, owner_id="", ttl_seconds=60.0, now=400.0, isolated=True
+    )
+    iso_count = isolated_registry.release_character_theater_leases(
+        "IsoA", renamed_to="IsoB", now=405.0, ttl_seconds=60.0
+    )
+    assert iso_count == 1
+    iso_blocked = isolated_registry.release_theater_claim(
+        "IsoA", activity_claim_id="", include_isolated=False, now=410.0, ttl_seconds=60.0
+    )
+    assert iso_blocked is False
+    assert isolated_registry.is_theater_active("IsoB", now=410.0, ttl_seconds=60.0) is True
+    iso_released = isolated_registry.release_theater_claim(
+        "IsoA", activity_claim_id="", include_isolated=True, now=411.0, ttl_seconds=60.0
+    )
+    assert iso_released is True
+    assert isolated_registry.is_theater_active("IsoB", now=411.0, ttl_seconds=60.0) is False
+
+    # 5. Refresh (API or compat-view), unrelated rename onto old name, pre-existing target entry, and delete invalidate pointers.
+    isolated_registry.acquire(
+        "RefA", TakeoverKind.THEATER, owner_id="", ttl_seconds=60.0, now=500.0
+    )
+    ref_count = isolated_registry.release_character_theater_leases(
+        "RefA", renamed_to="RefB", now=505.0, ttl_seconds=60.0
+    )
+    assert ref_count == 1
+    ref_b = isolated_registry.get_theater_lease("RefB", owner_id="", now=505.0, ttl_seconds=60.0)
+    assert ref_b is not None
+    refreshed_b = isolated_registry.refresh(ref_b, now=510.0)
+    assert refreshed_b is True
+    ref_stale_rel = isolated_registry.release_theater_claim(
+        "RefA", activity_claim_id="", now=512.0, ttl_seconds=60.0
+    )
+    assert ref_stale_rel is False
+    assert isolated_registry.is_theater_active("RefB", now=512.0, ttl_seconds=60.0) is True
+
+    # Compat-view timestamp bump also invalidates the pointer.
+    isolated_registry.acquire(
+        "CmpA", TakeoverKind.THEATER, owner_id="", ttl_seconds=60.0, now=520.0
+    )
+    cmp_count = isolated_registry.release_character_theater_leases(
+        "CmpA", renamed_to="CmpB", now=525.0, ttl_seconds=60.0
+    )
+    assert cmp_count == 1
+    isolated_registry._theater_last_activity["CmpB"] = 530.0
+    cmp_stale_rel = isolated_registry.release_theater_claim(
+        "CmpA", activity_claim_id="", now=532.0, ttl_seconds=60.0
+    )
+    assert cmp_stale_rel is False
+    assert isolated_registry.is_theater_active("CmpB", now=532.0, ttl_seconds=60.0) is True
+
+    # Unrelated rename Mika -> OldName clears OldName's pointer to TargetName.
+    isolated_registry.acquire(
+        "OldName", TakeoverKind.THEATER, owner_id="", ttl_seconds=60.0, now=540.0
+    )
+    old_count = isolated_registry.release_character_theater_leases(
+        "OldName", renamed_to="TargetName", now=545.0, ttl_seconds=60.0
+    )
+    assert old_count == 1
+    mika_count = isolated_registry.release_character_theater_leases(
+        "Mika", renamed_to="OldName", now=546.0, ttl_seconds=60.0
+    )
+    assert mika_count == 0
+    old_stale_rel = isolated_registry.release_theater_claim(
+        "OldName", activity_claim_id="", now=547.0, ttl_seconds=60.0
+    )
+    assert old_stale_rel is False
+    assert isolated_registry.is_theater_active("TargetName", now=547.0, ttl_seconds=60.0) is True
+
+    # Pre-existing live dict-only entry on target must NOT be releasable via source name.
+    isolated_registry._theater_last_activity["PreSrc"] = 560.0
+    isolated_registry._theater_last_activity["PreDst"] = 565.0
+    pre_count = isolated_registry.release_character_theater_leases(
+        "PreSrc", renamed_to="PreDst", now=570.0, ttl_seconds=60.0
+    )
+    assert pre_count == 1
+    pre_stale_rel = isolated_registry.release_theater_claim(
+        "PreSrc", activity_claim_id="", now=572.0, ttl_seconds=60.0
+    )
+    assert pre_stale_rel is False
+    assert isolated_registry.is_theater_active("PreDst", now=572.0, ttl_seconds=60.0) is True
+
+    # Delete clears pointers pointing to or from the deleted character.
+    isolated_registry.acquire(
+        "DelSrc", TakeoverKind.THEATER, owner_id="", ttl_seconds=60.0, now=600.0
+    )
+    del_src_count = isolated_registry.release_character_theater_leases(
+        "DelSrc", renamed_to="DelDst", now=605.0, ttl_seconds=60.0
+    )
+    assert del_src_count == 1
+    assert "DelSrc" in isolated_registry._theater_legacy_rename_targets
+    del_dst_count = isolated_registry.release_character_theater_leases(
+        "DelDst", renamed_to=None, now=610.0, ttl_seconds=60.0
+    )
+    assert del_dst_count == 1
+    assert "DelSrc" not in isolated_registry._theater_legacy_rename_targets
+
+
+def test_release_character_theater_leases_tombstones_expired_indexed_claims(
+    isolated_registry: TakeoverLeaseRegistry,
+):
+    """Expired-but-indexed source claims still receive per-character tombstones on rename and delete."""
+    # 1. Rename with an expired indexed claim records a lineage-tracked per-character tombstone without migrating.
+    exp_hooks: list[str] = []
+    exp_lease = isolated_registry.acquire(
+        "Lan",
+        TakeoverKind.THEATER,
+        owner_id="win-exp-ren",
+        ttl_seconds=60.0,
+        now=100.0,
+        on_release=lambda: exp_hooks.append("exp-ren"),
+    )
+    released = isolated_registry.release_character_theater_leases(
+        "Lan", renamed_to="Yui", now=170.0, ttl_seconds=60.0
+    )
+    assert released == 0
+    assert exp_lease.phase is LeasePhase.EXPIRED
+    assert exp_hooks == ["exp-ren"]
+    assert isolated_registry.is_theater_active("Yui", now=170.0, ttl_seconds=60.0) is False
+    assert (
+        isolated_registry.get_theater_lease(
+            "Yui", owner_id="win-exp-ren", now=170.0, ttl_seconds=60.0
+        )
+        is None
+    )
+    assert ("Lan", "win-exp-ren") in isolated_registry._theater_released_char_claims
+    assert "win-exp-ren" not in isolated_registry._theater_released_claims
+
+    with pytest.raises(TakeoverConflictError):
+        isolated_registry.acquire(
+            "Lan", TakeoverKind.THEATER, owner_id="win-exp-ren", ttl_seconds=60.0, now=175.0
+        )
+
+    # Unrelated rename Mika -> Lan must NOT lift the tombstone; rename-back Yui -> Lan DOES lift it.
+    isolated_registry.release_character_theater_leases(
+        "Mika", renamed_to="Lan", now=176.0, ttl_seconds=60.0
+    )
+    with pytest.raises(TakeoverConflictError):
+        isolated_registry.acquire(
+            "Lan", TakeoverKind.THEATER, owner_id="win-exp-ren", ttl_seconds=60.0, now=177.0
+        )
+
+    isolated_registry.release_character_theater_leases(
+        "Yui", renamed_to="Lan", now=178.0, ttl_seconds=60.0
+    )
+    reacq = isolated_registry.acquire(
+        "Lan", TakeoverKind.THEATER, owner_id="win-exp-ren", ttl_seconds=60.0, now=179.0
+    )
+    assert reacq.phase is LeasePhase.ACTIVE
+
+    # 2. Delete with expired indexed claim AND expired dict-missing tracked lease both record non-migratable tombstones.
+    del_hooks: list[str] = []
+    del_exp = isolated_registry.acquire(
+        "DelChar",
+        TakeoverKind.THEATER,
+        owner_id="win-exp-del",
+        ttl_seconds=60.0,
+        now=200.0,
+        on_release=lambda: del_hooks.append("exp-del"),
+    )
+    ghost_exp = isolated_registry.acquire(
+        "DelChar",
+        TakeoverKind.THEATER,
+        owner_id="win-exp-ghost",
+        ttl_seconds=60.0,
+        now=200.0,
+        on_release=lambda: del_hooks.append("exp-ghost"),
+    )
+    isolated_registry._theater_activity_claims["DelChar"].pop("win-exp-ghost", None)
+
+    del_count = isolated_registry.release_character_theater_leases(
+        "DelChar", renamed_to=None, now=270.0, ttl_seconds=60.0
+    )
+    assert del_count == 0
+    assert del_exp.phase is LeasePhase.EXPIRED
+    assert ghost_exp.phase is LeasePhase.EXPIRED
+    assert sorted(del_hooks) == ["exp-del", "exp-ghost"]
+    assert ("DelChar", "win-exp-del") in isolated_registry._theater_released_char_claims
+    assert ("DelChar", "win-exp-ghost") in isolated_registry._theater_released_char_claims
+    assert ("DelChar", "win-exp-del") not in isolated_registry._theater_rename_retired_char_claims
+    assert ("DelChar", "win-exp-ghost") not in isolated_registry._theater_rename_retired_char_claims
+
+    for cid in ("win-exp-del", "win-exp-ghost"):
+        with pytest.raises(TakeoverConflictError):
+            isolated_registry.acquire(
+                "DelChar", TakeoverKind.THEATER, owner_id=cid, ttl_seconds=60.0, now=275.0
+            )
+
+
+def test_release_character_theater_leases_preflushes_target_expiry_hooks_before_migration(
+    isolated_registry: TakeoverLeaseRegistry,
+):
+    """Expired target-slot release hooks run outside the lock BEFORE migration publishes onto target_key."""
+    # 1. Target expired legacy hook runs before migrated legacy lease is published onto Yui,
+    # so calling release_theater_claim('Yui') inside the hook cannot kill the migrated lease.
+    observed_during_hook: list[TakeoverLease | None] = []
+
+    def _target_legacy_hook() -> None:
+        observed_during_hook.append(
+            isolated_registry.get_theater_lease("Yui", owner_id="", now=120.0, ttl_seconds=60.0)
+        )
+        isolated_registry.release_theater_claim(
+            "Yui", activity_claim_id="", now=120.0, ttl_seconds=60.0
+        )
+
+    old_yui_legacy = isolated_registry.acquire(
+        "Yui",
+        TakeoverKind.THEATER,
+        owner_id="",
+        ttl_seconds=10.0,
+        now=100.0,
+        on_release=_target_legacy_hook,
+    )
+    isolated_registry.acquire(
+        "Lan", TakeoverKind.THEATER, owner_id="", ttl_seconds=60.0, now=110.0
+    )
+    migrated = isolated_registry.release_character_theater_leases(
+        "Lan", renamed_to="Yui", now=120.0, ttl_seconds=60.0
+    )
+    assert migrated == 1
+    assert old_yui_legacy.phase is LeasePhase.EXPIRED
+    assert observed_during_hook == [None]
+    yui_migrated = isolated_registry.get_theater_lease(
+        "Yui", owner_id="", now=120.0, ttl_seconds=60.0
+    )
+    assert yui_migrated is not None
+    assert yui_migrated.phase is LeasePhase.ACTIVE
+
+    # 2. Target expired claimed hook installing a live replacement on target is honored on re-check.
+    live_from_hook: list[TakeoverLease] = []
+
+    def _reacquire_hook() -> None:
+        live_from_hook.append(
+            isolated_registry.acquire(
+                "Dst2",
+                TakeoverKind.THEATER,
+                owner_id="win-race",
+                ttl_seconds=60.0,
+                now=220.0,
+            )
+        )
+
+    isolated_registry.acquire(
+        "Dst2",
+        TakeoverKind.THEATER,
+        owner_id="win-race",
+        ttl_seconds=10.0,
+        now=200.0,
+        on_release=_reacquire_hook,
+    )
+    isolated_registry.acquire(
+        "Src2",
+        TakeoverKind.THEATER,
+        owner_id="win-race",
+        ttl_seconds=60.0,
+        now=210.0,
+    )
+    migrated_2 = isolated_registry.release_character_theater_leases(
+        "Src2", renamed_to="Dst2", now=220.0, ttl_seconds=60.0
+    )
+    assert migrated_2 == 1
+    assert len(live_from_hook) == 1
+    assert (
+        isolated_registry.get_theater_lease("Dst2", owner_id="win-race", now=220.0, ttl_seconds=60.0)
+        is live_from_hook[0]
+    )
+
+    # 3. Adversarial self-reinstalling expired target hook hits the bounded pre-flush cap and fails closed on migration.
+    reinstall_calls: list[int] = []
+
+    def _adversarial_hook() -> None:
+        reinstall_calls.append(len(reinstall_calls) + 1)
+        if len(reinstall_calls) <= 12:
+            isolated_registry.acquire(
+                "CapDst",
+                TakeoverKind.THEATER,
+                owner_id="",
+                ttl_seconds=1.0,
+                now=300.0,
+                on_release=_adversarial_hook,
+            )
+
+    isolated_registry.acquire(
+        "CapDst",
+        TakeoverKind.THEATER,
+        owner_id="",
+        ttl_seconds=1.0,
+        now=300.0,
+        on_release=_adversarial_hook,
+    )
+    isolated_registry.acquire(
+        "CapSrc",
+        TakeoverKind.THEATER,
+        owner_id="win-cap",
+        ttl_seconds=60.0,
+        now=350.0,
+    )
+    cap_released = isolated_registry.release_character_theater_leases(
+        "CapSrc", renamed_to="CapDst", now=360.0, ttl_seconds=60.0
+    )
+    assert cap_released == 1
+    assert len(reinstall_calls) == 9
+    assert isolated_registry.is_theater_active("CapSrc", now=360.0, ttl_seconds=60.0) is False
+    assert (
+        isolated_registry.get_theater_lease("CapDst", owner_id="win-cap", now=360.0, ttl_seconds=60.0)
+        is None
+    )
+    assert ("CapSrc", "win-cap") in isolated_registry._theater_released_char_claims
+    assert ("CapSrc", "win-cap") not in isolated_registry._theater_rename_retired_char_claims
