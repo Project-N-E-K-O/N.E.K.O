@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+from contextlib import suppress
 
 from . import settings
 from .deliberation import MessageReasoner
@@ -60,11 +61,33 @@ def configured_reasoner(owner):
     return _session_reasoner(owner)
 
 
+def _record_receipt(pool, role_id, response):
+    """Use the first complete snapshot. The client already owns the daily ledger."""
+    from utils.token_tracker.receipts import reported_token_counts
+
+    for field in ("response_metadata", "usage_metadata"):
+        usage = getattr(response, field, None)
+        if field == "response_metadata" and isinstance(usage, dict):
+            usage = usage.get("token_usage")
+        if not isinstance(usage, dict):
+            continue
+        counts = reported_token_counts(usage)
+        if counts is not None:
+            inputs, outputs, cached, written = counts
+            pool.record_usage(role_id, "deliberation", input_tokens=inputs, output_tokens=outputs,
+                              cached_tokens=cached, cache_write_tokens=written)
+            return
+
+
 def _session_reasoner(owner):
     """Default role factory, available only with a separately selected text model."""
     model = os.environ.get("NEKO_DELIBERATION_SESSION_MODEL", "").strip()
     if not model or os.environ.get("NEKO_DELIBERATION_MODEL") or os.environ.get("NEKO_OFFLINE_REVIEW") == "1":
         return None
+
+    from .resources import inference_budget
+
+    role_id = owner.kernel.role_id
 
     async def review(instruction, data):
         # No chat history, tools or shared response stream. The caller owns
@@ -76,6 +99,9 @@ def _session_reasoner(owner):
             raise RuntimeError("No selected judgment instance")
         llm = session.llm
         response = await llm.ainvoke([("system", instruction), ("human", data)])
+        # Still inside the original admission. Accounting cannot veto a valid answer.
+        with suppress(Exception):
+            _record_receipt(inference_budget, role_id, response)
         if (session is not getattr(owner.manager, "session", None) or llm is not getattr(session, "llm", None)
                 or getattr(session, "model", None) != model or getattr(response, "tool_calls", None)):
             raise RuntimeError("Unavailable judgment")

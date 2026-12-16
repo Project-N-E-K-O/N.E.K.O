@@ -4,7 +4,7 @@ import asyncio
 import json
 import time
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 
@@ -246,10 +246,34 @@ async def test_model_reuse_opt_in_is_stateless_and_does_not_replace_dedicated_se
     assert invoke.await_count == 1
 
 
-@pytest.mark.parametrize("mode", ["off", "offline", "no_model", "legacy", "host", "declined", "session"])
-async def test_role_creation_selects_one_explicit_reasoner(monkeypatch, mode):
+class _BrokenReceipt(dict):
+    def get(self, *args):
+        raise ValueError("unavailable usage")
+
+
+@pytest.mark.parametrize(("mode", "metadata", "expected"), [
+    *(pytest.param(mode, {}, None, id=mode)
+      for mode in ("off", "offline", "no_model", "legacy", "host", "declined", "session")),
+    pytest.param("session", {
+        "response_metadata": {"token_usage": {
+            "prompt_tokens": 6, "completion_tokens": 3,
+            "prompt_tokens_details": {"cached_tokens": 2, "cache_creation_input_tokens": 1},
+        }},
+        "usage_metadata": {"input_tokens": 8, "output_tokens": 4},
+    }, (6, 3, 2, 1), id="complete"),
+    pytest.param("session", {
+        "response_metadata": {"token_usage": {"total_tokens": 8}},
+        "usage_metadata": {"input_tokens": 4, "output_tokens": 3, "cache_read_input_tokens": 1},
+    }, (5, 3, 1, 0), id="fallback"),
+    pytest.param("session", {"usage_metadata": {"input_tokens": 0, "output_tokens": 0}},
+                 (0, 0, 0, 0), id="reported-zero"),
+    pytest.param("session", {"usage_metadata": {"input_tokens": 6}}, None, id="partial"),
+    pytest.param("session", {"usage_metadata": _BrokenReceipt(input_tokens=6)}, None, id="broken"),
+])
+async def test_role_creation_selects_one_explicit_reasoner(monkeypatch, mode, metadata, expected):
     from main_logic.role_runtime import review_input
     from main_logic.role_runtime.deliberation import MessageReasoner
+    from utils.token_tracker import hooks
 
     # Only a local settings view and an in-memory session object participate.
     env = {"NEKO_ROLE_RUNTIME": "1", "NEKO_DELIBERATION_SESSION_MODEL": "synthetic"}
@@ -266,6 +290,8 @@ async def test_role_creation_selects_one_explicit_reasoner(monkeypatch, mode):
     monkeypatch.setattr(settings, "_reasoner_factory", None)
     monkeypatch.setattr(resources, "inference_budget", resources.InferenceBudget(deliberations=12))
     monkeypatch.setattr(resources, "deliberation_limit", lambda: 12)
+    ledger = Mock()
+    monkeypatch.setattr(hooks.TokenTracker, "get_instance", lambda: ledger)
     chosen = []
 
     async def answer(instruction, data):
@@ -274,7 +300,7 @@ async def test_role_creation_selects_one_explicit_reasoner(monkeypatch, mode):
 
     async def invoke(messages):
         assert [role for role, _ in messages] == ["system", "human"]
-        return SimpleNamespace(content=await answer(messages[0][1], messages[1][1]))
+        return SimpleNamespace(content=await answer(messages[0][1], messages[1][1]), **metadata)
 
     if mode in {"off", "offline", "declined", "host"}:
         def factory():
@@ -289,6 +315,10 @@ async def test_role_creation_selects_one_explicit_reasoner(monkeypatch, mode):
     owner = runtime.get_runtime(manager)
     try:
         host = owner.component("reviews")
+        pool = resources.inference_budget
+        if expected is not None:
+            # A later global replacement cannot take the original admission's receipt.
+            monkeypatch.setattr(resources, "inference_budget", resources.InferenceBudget(deliberations=12))
         read = say(owner, "我还有5分钟就得走，一局要12分钟，还来得及吗？")
         if mode in {"session", "host"}:
             assert host and read and "advice" not in json.loads(read())
@@ -298,5 +328,13 @@ async def test_role_creation_selects_one_explicit_reasoner(monkeypatch, mode):
         else:
             assert host is None and not chosen
         assert session.llm.ainvoke.await_count == int(mode == "session")
+        ledger.record.assert_not_called()
+        assert pool.snapshot("other")["deliberation"]["usage_reports"] == 0
+        for role in (owner.kernel.role_id, None):
+            row = pool.snapshot(role)["deliberation"]
+            assert row["attempts"] == len(chosen) and row["active"] == 0
+            assert row["usage_reports"] == int(expected is not None)
+            keys = ("input_tokens", "output_tokens", "cached_tokens", "cache_write_tokens")
+            assert tuple(row[key] for key in keys) == (expected or (0, 0, 0, 0))
     finally:
         await owner.aclose()
