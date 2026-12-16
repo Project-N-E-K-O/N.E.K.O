@@ -50,6 +50,7 @@ from __future__ import annotations
 import asyncio
 import functools
 import itertools
+import math
 import re
 import time
 import weakref
@@ -82,6 +83,7 @@ from config.turn_context_settings import (
     TURN_CONTEXT_RARE_TERM_MIN_LATIN_CHARS,
     TURN_CONTEXT_SEMANTIC_STEPS,
 )
+from main_logic.role_runtime import settings as runtime_settings
 from memory._embeddings.schema import EmbeddingPurpose
 from utils.logger_config import get_module_logger
 from utils.prompt_fence import fence_safe
@@ -530,6 +532,31 @@ def _score(matrix: np.ndarray, query_vector: np.ndarray, probes: np.ndarray | No
     return sims, background
 
 
+def _same_active_fact(first: dict, second: dict) -> bool:
+    """Only exact copies within this private fact snapshot. Never compare rendered text."""
+    fid = first.get("id")
+    if (
+        first.get("_tier") != "fact" or second.get("_tier") != "fact"
+        or type(fid) is not str or not fid.strip()
+        or type(second.get("id")) is not str or second["id"] != fid
+        or "prior" in first or "_prior" in first or first.keys() != second.keys()
+    ):
+        return False
+    # Active facts normally contain scalars (including a base64 embedding)
+    # and empty tags. Leave richer provenance alone instead of serializing it.
+    for key, left in first.items():
+        right = second[key]
+        if type(left) is not type(right):
+            return False
+        if key == "tags" and type(left) is list and not left and not right:
+            continue
+        if type(left) not in (str, int, bool, float, type(None)) or left != right:
+            return False
+        if type(left) is float and (not math.isfinite(left) or left.hex() != right.hex()):
+            return False
+    return True
+
+
 def _render(picked: list[dict], lang: str) -> tuple[str, int, list[dict]]:
     from memory.recall_render import render_recall_block
     from utils.tokenize import count_tokens
@@ -537,6 +564,9 @@ def _render(picked: list[dict], lang: str) -> tuple[str, int, list[dict]]:
     # Mirror ``render_recall_block``'s non-empty filtering so ``kept`` maps
     # 1:1 to the entries that actually survived the token budget.
     non_empty = [doc for doc in picked if str(doc.get('text') or '').strip()]
+    # Deduplicate only the two final slots. Leave ranking and stored rows intact.
+    if len(non_empty) == 2 and runtime_settings.enabled() and _same_active_fact(*non_empty):
+        non_empty = non_empty[:1]
     block = render_recall_block(
         [
             {
