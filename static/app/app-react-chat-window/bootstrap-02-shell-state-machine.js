@@ -209,6 +209,7 @@
             authoritativeSnapshotActive: false,
             lastSnapshotSeq: -1,
             lastSnapshotEpoch: null,
+            retiredSnapshotEpochs: Object.create(null),
             lastSnapshot: null,
             initialMinimized: false,
             hostKind: 'standalone',
@@ -387,16 +388,31 @@
                 return { applied: false, reason: 'invalid-snapshot', state: getState() };
             }
             var seq = Number(snapshot.seq);
-            var incomingEpoch = snapshot.hostSession !== undefined && snapshot.hostSession !== null
-                ? String(snapshot.hostSession)
-                : (snapshot.epoch !== undefined && snapshot.epoch !== null ? String(snapshot.epoch) : null);
+            var rawEpoch = snapshot.hostSession !== undefined && snapshot.hostSession !== null
+                ? String(snapshot.hostSession).trim()
+                : (snapshot.epoch !== undefined && snapshot.epoch !== null ? String(snapshot.epoch).trim() : '');
+            var incomingEpoch = rawEpoch || null;
+            if (incomingEpoch && state.retiredSnapshotEpochs[incomingEpoch] === true) {
+                return { applied: false, reason: 'stale-epoch', state: getState() };
+            }
             var epochChanged = !!(incomingEpoch && state.lastSnapshotEpoch && incomingEpoch !== state.lastSnapshotEpoch);
+            if (
+                epochChanged
+                && Number.isFinite(Number(incomingEpoch))
+                && Number.isFinite(Number(state.lastSnapshotEpoch))
+                && Number(incomingEpoch) < Number(state.lastSnapshotEpoch)
+            ) {
+                return { applied: false, reason: 'stale-epoch', state: getState() };
+            }
             if (!Number.isFinite(seq) || (!epochChanged && seq <= state.lastSnapshotSeq)) {
                 return { applied: false, reason: 'stale-seq', state: getState() };
             }
 
             var previousMode = getSurfaceMode();
             var previousVisible = state.visible;
+            if (epochChanged && state.lastSnapshotEpoch) {
+                state.retiredSnapshotEpochs[state.lastSnapshotEpoch] = true;
+            }
             state.lastSnapshotSeq = seq;
             if (incomingEpoch) {
                 state.lastSnapshotEpoch = incomingEpoch;

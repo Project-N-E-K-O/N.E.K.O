@@ -1241,6 +1241,25 @@ test('authoritative snapshot hostSession/epoch change resets seq monotonicity an
   assert.equal(host.getShellState().lastSnapshotEpoch, 'host-epoch-2');
   assert.equal(host.getShellState().lastSnapshotSeq, 1);
   assert.equal(host.getChatSurfaceMode(), 'compact');
+
+  // Delayed in-flight response from retired host-epoch-1 (even with higher seq=51) must be rejected as stale-epoch!
+  const retiredBounce = host.applyAuthoritativeSurfaceSnapshot({
+    protocolVersion: 1,
+    hostSession: 'host-epoch-1',
+    seq: 51,
+    visible: false,
+    renderActive: false,
+    surfaceMode: 'full',
+    effectiveSurfaceMode: 'full',
+    suppressions: ['hide-all'],
+    hostKind: 'standalone',
+  });
+  assert.equal(retiredBounce.applied, false);
+  assert.equal(retiredBounce.reason, 'stale-epoch');
+  assert.equal(host.getShellState().lastSnapshotEpoch, 'host-epoch-2');
+  assert.equal(host.getShellState().lastSnapshotSeq, 1);
+  assert.equal(host.getChatSurfaceMode(), 'compact');
+  assert.equal(host.getShellState().visible, true);
 });
 
 test('deferred explicit open under model-manager hidden is not dropped by a subsequent late auto open', async (t) => {
