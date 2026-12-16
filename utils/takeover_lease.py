@@ -566,12 +566,14 @@ class TakeoverLeaseRegistry:
 
         if lease.kind is TakeoverKind.ICEBREAKER:
             ice_key = self._icebreaker_key(key)
-            matching_ice = [
-                st for slot_key, st in self._icebreaker_states.items()
-                if self._icebreaker_key(slot_key) == ice_key
-            ]
             if isinstance(bound_state, dict):
-                still_present = any(st is bound_state for st in matching_ice)
+                still_present = (
+                    self._icebreaker_states.get(ice_key) is bound_state
+                    or any(
+                        self._icebreaker_key(slot_key) == ice_key and st is bound_state
+                        for slot_key, st in self._icebreaker_states.items()
+                    )
+                )
                 if not still_present:
                     self._exclusive_leases.pop(key, None)
                     lease.phase = LeasePhase.RELEASED
@@ -587,7 +589,11 @@ class TakeoverLeaseRegistry:
                 lease.phase = LeasePhase.RELEASED
                 hooks.extend(self._pop_hooks_locked(lease))
                 return
-            if lease._explicit_draining and matching_ice:
+            has_matching_ice = ice_key in self._icebreaker_states or any(
+                self._icebreaker_key(slot_key) == ice_key
+                for slot_key in self._icebreaker_states
+            )
+            if lease._explicit_draining and has_matching_ice:
                 lease.phase = LeasePhase.DRAINING
                 return
             self._exclusive_leases.pop(key, None)
@@ -1098,8 +1104,7 @@ class TakeoverLeaseRegistry:
                     preserve_same_holder=False,
                 )
             _run_release_hooks(hooks)
-            if hooks:
-                self._verify_acquired_holder_after_hooks(lease, now=now)
+            self._verify_acquired_holder_after_hooks(lease, now=now)
             return lease
 
         # EXCLUSIVE kinds: GAME, VISIT, ICEBREAKER.
@@ -1175,7 +1180,7 @@ class TakeoverLeaseRegistry:
         if conflict is not None:
             raise conflict
         assert lease is not None
-        if hooks:
+        if hooks or lease.ttl_seconds is not None:
             self._verify_acquired_holder_after_hooks(lease, now=now)
         return lease
 
@@ -1320,6 +1325,11 @@ class TakeoverLeaseRegistry:
         and returns ``False``. Once ``_takeover_token`` is popped, either a
         later ``release()`` call or the next registry query transitions the
         lease to ``RELEASED`` and invokes its hooks outside the lock.
+        For a ``THEATER`` lease with a non-empty ``owner_id`` (an
+        ``activity_claim_id`` representing one frontend theater window/owner),
+        releasing the handle terminates that shared owner claim across every
+        character and records a claim tombstone matching
+        ``theater_activity.clear_theater_activity()``.
         """
         current = time.monotonic() if now is None else now
         hooks: list[Callable[[], None]] = []
@@ -2208,7 +2218,14 @@ class TakeoverLeaseRegistry:
                 and lease.is_live
                 and (state is None or lease.payload.get("state") is state)
             ):
-                refreshed = self._refresh_exclusive_lease_locked(lease, current, hooks)
+                if lease._legacy_managed:
+                    self._reconcile_legacy_exclusive_locked(ice_key, hooks)
+                    if not self._is_current_holder_locked(lease) or not lease.is_live:
+                        self._promote_remaining_legacy_exclusive_locked(ice_key)
+                    elif lease.is_active:
+                        refreshed = self._refresh_exclusive_lease_locked(lease, current, hooks)
+                elif lease.is_active:
+                    refreshed = self._refresh_exclusive_lease_locked(lease, current, hooks)
         _run_release_hooks(hooks)
         return refreshed
 

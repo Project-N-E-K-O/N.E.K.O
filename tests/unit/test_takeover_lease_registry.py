@@ -1711,6 +1711,48 @@ def test_touch_icebreaker_lease_expires_overdue_ttl_lease_and_preserves_identity
     assert hooks == ["ice-expired"]
     assert isolated_registry.get_exclusive_lease("Lan", kind=TakeoverKind.ICEBREAKER, now=119.0) is None
 
+    # Explicit DRAINING ICEBREAKER lease must NOT be extended by touch_icebreaker_lease().
+    draining_hooks: list[str] = []
+    draining_lease = isolated_registry.acquire(
+        "Lan",
+        TakeoverKind.ICEBREAKER,
+        owner_id="s-drain-no-touch",
+        ttl_seconds=10.0,
+        now=100.0,
+        on_release=lambda: draining_hooks.append("draining-expired"),
+    )
+    assert draining_lease.enter_draining() is True
+    assert isolated_registry.touch_icebreaker_lease("Lan", now=109.0) is False
+    assert draining_lease.last_refreshed_at == 100.0
+    # Because touch did not extend it, lease expires on schedule at t=110.0.
+    assert isolated_registry.get_exclusive_lease("Lan", kind=TakeoverKind.ICEBREAKER, now=110.0) is None
+    assert draining_lease.phase is LeasePhase.EXPIRED
+    assert draining_hooks == ["draining-expired"]
+
+
+@pytest.mark.parametrize("kind", [TakeoverKind.GAME, TakeoverKind.THEATER])
+def test_acquire_rejects_already_expired_ttl_lease_even_without_predecessor_hooks(
+    isolated_registry: TakeoverLeaseRegistry,
+    kind: TakeoverKind,
+):
+    """acquire() with non-positive TTL expires immediately even when no predecessor hooks ran."""
+    hooks: list[str] = []
+    with pytest.raises(TakeoverConflictError):
+        isolated_registry.acquire(
+            "Lan",
+            kind,
+            owner_id="zero-ttl",
+            ttl_seconds=0.0,
+            now=100.0,
+            on_release=lambda: hooks.append("zero-ttl-expired"),
+        )
+    assert hooks == ["zero-ttl-expired"]
+    if kind is TakeoverKind.THEATER:
+        assert isolated_registry.is_theater_active("Lan", now=100.0) is False
+    else:
+        assert isolated_registry.get_exclusive_lease("Lan", kind=kind, now=100.0) is None
+
+
 
 
 
