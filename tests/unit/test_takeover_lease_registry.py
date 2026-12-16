@@ -1397,5 +1397,188 @@ def test_can_retire_cancelled_theater_start_honors_per_lease_ttl(
     ) is True
 
 
+def test_mutating_characters_view_excludes_explicit_barriers_so_pop_terminates(
+    clean_global_registry: TakeoverLeaseRegistry,
+):
+    """_mutating_characters only reflects legacy name-scoped barriers so pop()/clear() never stall or clobber explicit barriers."""
+    explicit_barrier = clean_global_registry.acquire(
+        "Lan",
+        TakeoverKind.CHARACTER_MUTATION,
+        owner_id="explicit-owner",
+    )
+    external_route_registry.begin_character_mutation("Yui")
+    view = external_route_registry._mutating_characters
+
+    # Registry and route guards see both barriers; legacy set view only exposes legacy-managed "Yui".
+    assert clean_global_registry.has_barrier("Lan") is True
+    assert external_route_registry.is_external_route_locked("Lan") is True
+    assert "Lan" not in view
+    assert "Yui" in view
+    assert list(view) == ["Yui"]
+
+    # Draining the view via pop() terminates immediately and leaves explicit_barrier intact.
+    popped: list[str] = []
+    while view:
+        popped.append(view.pop())
+    assert popped == ["Yui"]
+    assert len(view) == 0
+    assert explicit_barrier.phase is LeasePhase.ACTIVE
+    assert clean_global_registry.has_barrier("Lan") is True
+
+    # view.clear() also leaves explicit barriers intact; registry.clear_barriers() clears all.
+    external_route_registry.begin_character_mutation("Mio")
+    view.clear()
+    assert len(view) == 0
+    assert explicit_barrier.phase is LeasePhase.ACTIVE
+    assert clean_global_registry.clear_barriers() == 1
+    assert explicit_barrier.phase is LeasePhase.RELEASED
+
+
+def test_expiring_theater_claim_on_one_character_preserves_session_scope_for_other_character(
+    isolated_registry: TakeoverLeaseRegistry,
+):
+    """Expiring a claim on Lan (via refresh or eviction) keeps _theater_claim_sessions intact while Yui holds it."""
+    scope = ("story-multi", "sess-multi", 1)
+    lan_lease = isolated_registry.acquire(
+        "Lan",
+        TakeoverKind.THEATER,
+        owner_id="shared-claim",
+        ttl_seconds=60.0,
+        now=100.0,
+        session_scope=scope,
+    )
+    yui_lease = isolated_registry.acquire(
+        "Yui",
+        TakeoverKind.THEATER,
+        owner_id="shared-claim",
+        ttl_seconds=60.0,
+        now=150.0,
+        session_scope=scope,
+    )
+
+    # At t=165s, Lan's lease expires on refresh() while Yui's lease is still live.
+    assert lan_lease.refresh(now=165.0) is False
+    assert lan_lease.phase is LeasePhase.EXPIRED
+    assert yui_lease.phase is LeasePhase.ACTIVE
+    assert isolated_registry._theater_claim_sessions.get("shared-claim") == scope
+    assert isolated_registry.can_retire_cancelled_theater_start(
+        "story-multi", "sess-multi", 1, "other-claim", now=165.0
+    ) is False
+
+    # Same guarantee via lazy eviction path (_evict_expired_theater_for_key_locked).
+    scope2 = ("story-multi-2", "sess-multi-2", 1)
+    isolated_registry.acquire(
+        "Lan",
+        TakeoverKind.THEATER,
+        owner_id="shared-claim-2",
+        ttl_seconds=60.0,
+        now=100.0,
+        session_scope=scope2,
+    )
+    isolated_registry.acquire(
+        "Yui",
+        TakeoverKind.THEATER,
+        owner_id="shared-claim-2",
+        ttl_seconds=60.0,
+        now=150.0,
+        session_scope=scope2,
+    )
+    assert isolated_registry.is_theater_active("Lan", now=165.0) is False
+    assert isolated_registry.is_theater_active("Yui", now=165.0) is True
+    assert isolated_registry._theater_claim_sessions.get("shared-claim-2") == scope2
+    assert isolated_registry.can_retire_cancelled_theater_start(
+        "story-multi-2", "sess-multi-2", 1, "other-claim", now=165.0
+    ) is False
+
+
+def test_clear_and_ended_theater_tombstones_honor_longer_custom_lease_ttl(
+    isolated_registry: TakeoverLeaseRegistry,
+):
+    """clear_theater_activity() and ended session responses preserve longer custom-TTL tombstone retention."""
+    isolated_registry.acquire(
+        "Lan",
+        TakeoverKind.THEATER,
+        owner_id="long-claim",
+        ttl_seconds=240.0,
+        now=100.0,
+    )
+    isolated_registry.clear_theater_activity("Lan", activity_claim_id="long-claim", now=100.0)
+    # Survives beyond default 5 * 120 = 600s retention, expires after 5 * 240 = 1200s.
+    assert isolated_registry.mark_theater_activity("Lan", now=710.0, activity_claim_id="long-claim") is False
+    assert isolated_registry.mark_theater_activity("Lan", now=1301.0, activity_claim_id="long-claim") is True
+
+    # Ended session response honors the longer TTL of terminated session leases.
+    isolated_registry.acquire(
+        "Yui",
+        TakeoverKind.THEATER,
+        owner_id="long-sess-claim",
+        ttl_seconds=240.0,
+        now=100.0,
+        session_scope=("story-long", "sess-long", 1),
+    )
+    assert isolated_registry.note_theater_session_response(
+        {
+            "ok": True,
+            "session": {
+                "story_package_id": "story-long",
+                "session_id": "sess-long",
+                "lifecycle_revision": 1,
+                "status": "ended",
+            },
+            "participants": {"catgirl_name": "Yui"},
+        },
+        now=100.0,
+    ) is True
+    assert isolated_registry.mark_theater_activity("Yui", now=710.0, activity_claim_id="long-sess-claim") is False
+    assert isolated_registry.note_theater_session_response(
+        {
+            "ok": True,
+            "session": {
+                "story_package_id": "story-long",
+                "session_id": "sess-long",
+                "lifecycle_revision": 1,
+                "status": "running",
+            },
+            "participants": {"catgirl_name": "Yui"},
+        },
+        now=710.0,
+    ) is False
+
+
+def test_has_blocking_activity_detects_coexisting_active_route_while_exclusive_lease_draining(
+    clean_global_registry: TakeoverLeaseRegistry,
+):
+    """A DRAINING exclusive lease must not mask a coexisting active legacy GAME/VISIT/ICEBREAKER slot."""
+    icebreaker_route_state.activate_icebreaker_route("Lan", "ice-drain-mask")
+    ice_lease = clean_global_registry.get_exclusive_lease("Lan", kind=TakeoverKind.ICEBREAKER)
+    assert ice_lease is not None
+
+    soccer_key = game_route_state._route_state_key("Lan", "soccer")
+    game_route_state._game_route_states[soccer_key] = {
+        "lanlan_name": "Lan",
+        "game_type": "soccer",
+        "session_id": "s-coexist-drain",
+        "game_route_active": True,
+    }
+    assert ice_lease.enter_draining() is True
+    assert ice_lease.phase is LeasePhase.DRAINING
+
+    # Even while ICEBREAKER is draining, the coexisting active GAME is reported as blocking.
+    assert clean_global_registry.has_blocking_activity(
+        "Lan", include_icebreaker=False, include_theater=False
+    ) is True
+    assert clean_global_registry.has_blocking_activity(
+        "Lan", include_icebreaker=True, include_theater=False
+    ) is True
+    assert clean_global_registry.get_exclusive_lease("Lan") is ice_lease
+
+    # Once GAME deactivates too, draining ICEBREAKER alone is not active blocking activity.
+    game_route_state._game_route_states[soccer_key]["game_route_active"] = False
+    assert clean_global_registry.has_blocking_activity(
+        "Lan", include_icebreaker=True, include_theater=False
+    ) is False
+
+
+
 
 

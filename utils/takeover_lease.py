@@ -675,6 +675,17 @@ class TakeoverLeaseRegistry:
             if ended_identity not in self._theater_ended_sessions:
                 self._theater_ended_session_expiries.pop(ended_identity, None)
 
+    def _drop_claim_session_if_unreferenced_locked(self, claim_id: str) -> None:
+        if not any(claim_id in claims for claims in self._theater_activity_claims.values()):
+            self._theater_claim_sessions.pop(claim_id, None)
+
+    def _claim_tombstone_ttl_locked(self, claim_id: str, fallback_ttl: float) -> float:
+        best = fallback_ttl
+        for (_char_key, cid), lease in self._theater_claim_leases.items():
+            if cid == claim_id and lease.ttl_seconds is not None and lease.ttl_seconds > best:
+                best = lease.ttl_seconds
+        return best
+
     def _evict_expired_theater_for_key_locked(
         self,
         key: str,
@@ -694,7 +705,7 @@ class TakeoverLeaseRegistry:
                 )
                 if current - stamp >= eff_ttl:
                     claims.pop(claim_id, None)
-                    self._theater_claim_sessions.pop(claim_id, None)
+                    self._drop_claim_session_if_unreferenced_locked(claim_id)
                     evicted += 1
                     if lease is not None and lease.is_live:
                         self._theater_claim_leases.pop((key, claim_id), None)
@@ -1178,11 +1189,11 @@ class TakeoverLeaseRegistry:
                         self._theater_claim_leases.pop(
                             (lease.lanlan_name, lease.owner_id), None
                         )
-                        self._theater_claim_sessions.pop(lease.owner_id, None)
                         if claims is not None:
                             claims.pop(lease.owner_id, None)
                             if not claims:
                                 self._theater_activity_claims.pop(lease.lanlan_name, None)
+                        self._drop_claim_session_if_unreferenced_locked(lease.owner_id)
                         lease.phase = LeasePhase.EXPIRED
                         hooks.extend(self._pop_hooks_locked(lease))
                         refreshed = False
@@ -1359,32 +1370,38 @@ class TakeoverLeaseRegistry:
         _run_release_hooks(hooks)
         return released
 
-    def clear_barriers(self) -> int:
-        """Release every active BARRIER lease."""
+    def clear_barriers(self, *, legacy_only: bool = False) -> int:
+        """Release active BARRIER leases (all by default, or only legacy name-scoped ones)."""
         hooks: list[Callable[[], None]] = []
         released = 0
         with self._lock:
-            for lease in list(self._barriers.values()):
+            for name, lease in list(self._barriers.items()):
+                if legacy_only and not lease._legacy_managed:
+                    continue
+                self._barriers.pop(name, None)
                 if lease.is_live:
                     lease.phase = LeasePhase.RELEASED
                     hooks.extend(self._pop_hooks_locked(lease))
                     released += 1
-            self._barriers.clear()
         _run_release_hooks(hooks)
         return released
 
-    def has_barrier(self, lanlan_name: str) -> bool:
+    def has_barrier(self, lanlan_name: str, *, legacy_only: bool = False) -> bool:
         """True iff a CHARACTER_MUTATION barrier currently holds ``lanlan_name``."""
         key = self._exact_key(lanlan_name)
         with self._lock:
             lease = self._barriers.get(key)
-            return lease is not None and lease.is_live
+            if lease is None or not lease.is_live:
+                return False
+            return lease._legacy_managed if legacy_only else True
 
-    def barrier_names(self) -> tuple[str, ...]:
+    def barrier_names(self, *, legacy_only: bool = False) -> tuple[str, ...]:
         """Snapshot of character names currently held by BARRIER leases."""
         with self._lock:
             return tuple(
-                name for name, lease in self._barriers.items() if lease.is_live
+                name
+                for name, lease in self._barriers.items()
+                if lease.is_live and (not legacy_only or lease._legacy_managed)
             )
 
     # ------------------------------------------------------------------
@@ -1487,16 +1504,34 @@ class TakeoverLeaseRegistry:
         if lease is not None and lease.is_active:
             if lease.kind is not TakeoverKind.ICEBREAKER or include_icebreaker:
                 return True
+        if lease is not None and (
+            not lease.is_active
+            or (lease.kind is TakeoverKind.ICEBREAKER and not include_icebreaker)
+        ):
             exact_key = self._exact_key(lanlan_name)
+            ice_key = self._icebreaker_key(lanlan_name)
             with self._lock:
-                has_other_active_legacy = any(
-                    slot_lanlan == exact_key
-                    and isinstance(st, dict)
-                    and bool(st.get("game_route_active"))
-                    for (slot_lanlan, _game), st in self._game_states.items()
-                ) or (
-                    isinstance(self._visit_states.get(exact_key), dict)
-                    and bool(self._visit_states[exact_key].get("visit_route_active"))
+                has_other_active_legacy = (
+                    any(
+                        slot_lanlan == exact_key
+                        and isinstance(st, dict)
+                        and bool(st.get("game_route_active"))
+                        for (slot_lanlan, _game), st in self._game_states.items()
+                    )
+                    or (
+                        isinstance(self._visit_states.get(exact_key), dict)
+                        and bool(self._visit_states[exact_key].get("visit_route_active"))
+                    )
+                    or (
+                        include_icebreaker
+                        and bool(ice_key)
+                        and any(
+                            self._icebreaker_key(slot_key) == ice_key
+                            and isinstance(st, dict)
+                            and bool(st.get("icebreaker_active"))
+                            for slot_key, st in self._icebreaker_states.items()
+                        )
+                    )
                 )
             if has_other_active_legacy:
                 return True
@@ -1576,7 +1611,8 @@ class TakeoverLeaseRegistry:
         with self._lock:
             if activity_claim_id:
                 self._prune_theater_tombstones_locked(current, ttl_seconds)
-                self._record_released_claim_locked(activity_claim_id, current, ttl_seconds)
+                claim_ttl = self._claim_tombstone_ttl_locked(activity_claim_id, ttl_seconds)
+                self._record_released_claim_locked(activity_claim_id, current, claim_ttl)
                 self._theater_claim_sessions.pop(activity_claim_id, None)
                 self._terminate_theater_claim_locked(
                     activity_claim_id, LeasePhase.RELEASED, hooks
@@ -1715,10 +1751,13 @@ class TakeoverLeaseRegistry:
             with self._lock:
                 self._prune_theater_tombstones_locked(current, ttl_seconds)
                 if session_id:
-                    self._record_ended_session_locked(identity, lifecycle, current, ttl_seconds)
+                    ended_ttl = ttl_seconds
                     for claim, owned in list(self._theater_claim_sessions.items()):
                         if owned[:2] == identity and owned[2] <= lifecycle:
-                            self._record_released_claim_locked(claim, current, ttl_seconds)
+                            claim_ttl = self._claim_tombstone_ttl_locked(claim, ttl_seconds)
+                            if claim_ttl > ended_ttl:
+                                ended_ttl = claim_ttl
+                            self._record_released_claim_locked(claim, current, claim_ttl)
                             self._theater_claim_sessions.pop(claim, None)
                             self._terminate_theater_claim_locked(
                                 claim, LeasePhase.RELEASED, hooks
@@ -1729,6 +1768,13 @@ class TakeoverLeaseRegistry:
                                     self._theater_activity_claims.pop(char_key, None)
                     for legacy_name, owned in list(self._theater_legacy_sessions.items()):
                         if owned[:2] == identity and owned[2] <= lifecycle:
+                            legacy_lease = self._theater_legacy_leases.get(legacy_name)
+                            if (
+                                legacy_lease is not None
+                                and legacy_lease.ttl_seconds is not None
+                                and legacy_lease.ttl_seconds > ended_ttl
+                            ):
+                                ended_ttl = legacy_lease.ttl_seconds
                             self._theater_last_activity.pop(legacy_name, None)
                             self._theater_legacy_sessions.pop(legacy_name, None)
                             self._terminate_theater_legacy_locked(
@@ -1738,8 +1784,13 @@ class TakeoverLeaseRegistry:
                     if activity_claim_id and (
                         owned is None or (owned[:2] == identity and owned[2] <= lifecycle)
                     ):
+                        claim_ttl = self._claim_tombstone_ttl_locked(
+                            activity_claim_id, ttl_seconds
+                        )
+                        if claim_ttl > ended_ttl:
+                            ended_ttl = claim_ttl
                         self._record_released_claim_locked(
-                            activity_claim_id, current, ttl_seconds
+                            activity_claim_id, current, claim_ttl
                         )
                         self._theater_claim_sessions.pop(activity_claim_id, None)
                         self._terminate_theater_claim_locked(
@@ -1749,10 +1800,14 @@ class TakeoverLeaseRegistry:
                             claims.pop(activity_claim_id, None)
                             if not claims:
                                 self._theater_activity_claims.pop(char_key, None)
+                    self._record_ended_session_locked(identity, lifecycle, current, ended_ttl)
                 else:
                     if activity_claim_id:
+                        claim_ttl = self._claim_tombstone_ttl_locked(
+                            activity_claim_id, ttl_seconds
+                        )
                         self._record_released_claim_locked(
-                            activity_claim_id, current, ttl_seconds
+                            activity_claim_id, current, claim_ttl
                         )
                         self._theater_claim_sessions.pop(activity_claim_id, None)
                         self._terminate_theater_claim_locked(
@@ -2304,7 +2359,7 @@ class _IcebreakerRouteStatesView(MutableMapping[str, dict]):
 
 
 class _CharacterMutationSetView(MutableSet[str]):
-    """Live MutableSet backed by ``TakeoverLeaseRegistry`` CHARACTER_MUTATION barriers."""
+    """Live MutableSet backed by legacy name-scoped CHARACTER_MUTATION barriers."""
 
     def __init__(self, registry: TakeoverLeaseRegistry) -> None:
         self._registry = registry
@@ -2316,13 +2371,13 @@ class _CharacterMutationSetView(MutableSet[str]):
     def __contains__(self, value: object) -> bool:
         if not isinstance(value, str):
             return False
-        return self._registry.has_barrier(value)
+        return self._registry.has_barrier(value, legacy_only=True)
 
     def __iter__(self) -> Iterator[str]:
-        return iter(self._registry.barrier_names())
+        return iter(self._registry.barrier_names(legacy_only=True))
 
     def __len__(self) -> int:
-        return len(self._registry.barrier_names())
+        return len(self._registry.barrier_names(legacy_only=True))
 
     def add(self, value: str) -> None:
         self._registry.begin_character_mutation(value)
@@ -2349,10 +2404,10 @@ class _CharacterMutationSetView(MutableSet[str]):
             self._registry.end_character_mutation(*names)
 
     def clear(self) -> None:
-        self._registry.clear_barriers()
+        self._registry.clear_barriers(legacy_only=True)
 
     def copy(self) -> set[str]:
-        return set(self._registry.barrier_names())
+        return set(self._registry.barrier_names(legacy_only=True))
 
     def __repr__(self) -> str:
         return repr(self.copy())
