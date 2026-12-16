@@ -4037,3 +4037,27 @@ test('unload releases observers, frames and subscriptions; Web creates no gravit
   assert.equal(web.window.NekoDesktopWindowGravity, undefined);
   assert.deepEqual(web.resources(), { frames: 0, observers: 0, subscribers: 0 });
 });
+
+test('owned play action transition falls back to default play asset before assetUrl is written', () => {
+  const r = runtime({ web: true });
+  const { actions } = installSharedCatPresentation(r);
+  attachPlaygroundBody(r, { width: 122, height: 122, grounded: true });
+  actions.play = true;
+  r.button.__nekoIdleCat1PlayActionState = { active: true };
+  r.art.__nekoIdleTransitionTo = r.context._buildNekoIdleAnimationRestartUrl('play.gif', 1);
+  assert.equal(
+    r.context._isNekoIdleCat1PlaygroundCatPresentationStable(r.button, { allowOwnedActionTransition: true }),
+    true
+  );
+
+  r.button.__nekoIdleCat1PlayActionState.assetUrl = 'play_sad.gif';
+  assert.equal(
+    r.context._isNekoIdleCat1PlaygroundCatPresentationStable(r.button, { allowOwnedActionTransition: true }),
+    false
+  );
+  r.art.__nekoIdleTransitionTo = r.context._buildNekoIdleAnimationRestartUrl('play_sad.gif', 2);
+  assert.equal(
+    r.context._isNekoIdleCat1PlaygroundCatPresentationStable(r.button, { allowOwnedActionTransition: true }),
+    true
+  );
+});

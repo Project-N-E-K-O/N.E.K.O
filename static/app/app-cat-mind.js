@@ -2732,7 +2732,7 @@
                 clock.needsAt = Math.max(clock.needsAt, observation.timestamp);
                 syncRest(observation.timestamp, true);
                 var fields = runtimeState.fields;
-                if (nextTier !== TIERS.CAT1) {
+                if (nextTier === TIERS.CAT2 || nextTier === TIERS.CAT3) {
                     var cap = nextTier === TIERS.CAT2 ? 57.65 : 40.6;
                     var gesture = runtimeState.interactionGesture;
                     if (nextTier === TIERS.CAT2 && runtimeState.tier === TIERS.CAT3 && gesture?.tier === TIERS.CAT3) {

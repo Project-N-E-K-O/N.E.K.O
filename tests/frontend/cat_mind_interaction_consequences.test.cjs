@@ -1113,3 +1113,24 @@ test('chat caps happiness at 40, a new real impact renews the interval, and chat
   assert.deepEqual({...r.getState().emotions}, {happy: 24, angry: 0, sad: 22});
   assert.equal(r.mind.getAppearanceState().name, 'happy');
 });
+
+test('tier_changed only applies energy caps for CAT2 and CAT3, not none', () => {
+  const fromCat1 = createProbe();
+  assertClose(fromCat1.getState().fields.energy, 79.33333);
+  fromCat1.tier('none');
+  assert.equal(fromCat1.getState().tier, 'none');
+  assertClose(fromCat1.getState().fields.energy, 79.33333);
+
+  const fromCat2 = createProbe();
+  fromCat2.tier('cat2');
+  assert.equal(fromCat2.getState().tier, 'cat2');
+  assertClose(fromCat2.getState().fields.energy, 57.65);
+
+  fromCat2.tier('none');
+  assert.equal(fromCat2.getState().tier, 'none');
+  assertClose(fromCat2.getState().fields.energy, 57.65);
+
+  fromCat2.tier('cat3');
+  assert.equal(fromCat2.getState().tier, 'cat3');
+  assertClose(fromCat2.getState().fields.energy, 40.6);
+});
