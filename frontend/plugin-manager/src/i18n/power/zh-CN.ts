@@ -146,7 +146,7 @@ const messages: PowerMessages = {
   home: {
     power: '喵能力',
     on: '开着：她可以用插件、派使魔替你办事。',
-    off: '喵能力已关闭。开启后才能使用聊天工具栏中的插件操作。仍可聊天和手动启动插件。',
+    off: '喵能力关着，点星星叫醒大家：插件和使魔都停着，聊天照常',
     notReady: '还没准备好：{reason}',
     working: '{count} 只在干活',
     waiting: '{count} 只等你回话',

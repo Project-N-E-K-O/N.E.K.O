@@ -425,7 +425,7 @@ describe('PrivacyOverview: switch', () => {
     expect((q(root, `switch-weather-${MEMORY}`) as HTMLInputElement).disabled).toBe(false)
   })
 
-  it('saves an explicit push refusal when the switch is turned off', async () => {
+  it('returns what cannot be refused to undecided', async () => {
     serve(overview({ groups: [{ group: 'messages', tier: 'medium', plugins: 1, latest: null, partial_block: false }] }), {
       messages: detail({ group: 'messages', plugins: [plugin({ items: [item({ permission: PUSH })] })] }),
     })
@@ -433,8 +433,8 @@ describe('PrivacyOverview: switch', () => {
     const root = await mountOpen()
     ;(q(root, `switch-weather-${PUSH}`) as HTMLInputElement).dispatchEvent(new Event('change'))
     await flush()
-    expect(api.clearPermission).not.toHaveBeenCalled()
-    expect(api.decidePermission).toHaveBeenCalledWith('weather', PUSH, 'denied', 'in_use')
+    expect(api.clearPermission).toHaveBeenCalledWith('weather', PUSH)
+    expect(api.decidePermission).not.toHaveBeenCalled()
   })
 
   it('keeps what is shown when the reload after a change fails', async () => {

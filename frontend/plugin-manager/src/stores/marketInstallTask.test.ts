@@ -1,7 +1,6 @@
 // @vitest-environment happy-dom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createPinia, setActivePinia } from 'pinia'
-import { usePausedMarketTasks } from './pausedMarketTasks'
 
 import { fetchBridge } from '@/api/marketBridge'
 import * as i18nModule from '@/i18n'
@@ -254,7 +253,7 @@ describe('market install task store — tracking', () => {
     const store = useMarketInstallTaskStore()
     const p = store.track('t', context(), 'panel')
     for (let i = 0; i < 15; i += 1) await tick()
-    await expect(p).resolves.toEqual({ ok: false, errorKey: 'market.installTaskLost', trackingLost: true })
+    await expect(p).resolves.toEqual({ ok: false, errorKey: 'market.installTaskLost' })
 
     // Regression guard: a non-terminal placeholder used to leave `running` true
     // forever, which disabled every later install and could never be dismissed.
@@ -276,7 +275,7 @@ describe('market install task store — tracking', () => {
     const store = useMarketInstallTaskStore()
     const p = store.track('t', context(), 'panel')
     for (let i = 0; i < 15; i += 1) await tick()
-    await expect(p).resolves.toEqual({ ok: false, errorKey: 'market.pairRequired', trackingLost: true })
+    await expect(p).resolves.toEqual({ ok: false, errorKey: 'market.pairRequired' })
 
     expect(store.running).toBe(false)
     expect(store.done).toBe(true)
@@ -291,7 +290,7 @@ describe('market install task store — tracking', () => {
     const p = store.track('t', context(), 'panel')
     for (let i = 0; i < 15; i += 1) await tick()
 
-    await expect(p).resolves.toEqual({ ok: false, errorKey: 'market.installTaskLost', trackingLost: true })
+    await expect(p).resolves.toEqual({ ok: false, errorKey: 'market.installTaskLost' })
   })
 
   it('gives up after a run of rejected tokens, not on the first one', async () => {
@@ -304,7 +303,7 @@ describe('market install task store — tracking', () => {
     expect(store.running).toBe(true)
 
     await tick()
-    await expect(p).resolves.toEqual({ ok: false, errorKey: 'market.pairRequired', trackingLost: true })
+    await expect(p).resolves.toEqual({ ok: false, errorKey: 'market.pairRequired' })
   })
 
   it('stops holding the slot when no bridge token can be obtained', async () => {
@@ -316,7 +315,7 @@ describe('market install task store — tracking', () => {
 
     // Regression guard: a missing token used to be polled forever, keeping the
     // task running and refusing every later install until a reload.
-    await expect(p).resolves.toEqual({ ok: false, errorKey: 'market.pairRequired', trackingLost: true })
+    await expect(p).resolves.toEqual({ ok: false, errorKey: 'market.pairRequired' })
     expect(store.running).toBe(false)
   })
 
@@ -333,125 +332,13 @@ describe('market install task store — tracking', () => {
     await expect(p).resolves.toEqual({ ok: true })
   })
 
-  it.each(['network', 'server', 'invalid', 'unknown', 'mismatched', 'mixed'])('pauses tracking after repeated %s failures without claiming the host failed', async kind => {
-    let reads = 0
-    vi.mocked(fetchBridge).mockImplementation(async () => {
-      const failure = kind === 'mixed' ? ['network', 'server', 'invalid', 'missing', 'auth'][reads++ % 5] : kind
-      if (failure === 'network') throw new TypeError('offline')
-      if (failure === 'invalid') return Response.json({})
-      if (failure === 'unknown') return Response.json({ task_id: 't', status: 'unknown' })
-      if (failure === 'mismatched') return Response.json({ task_id: 'other', status: 'completed' })
-      return new Response(null, { status: failure === 'auth' ? 403 : failure === 'missing' ? 404 : 503 })
-    })
-    const store = useMarketInstallTaskStore()
-    const p = store.track('t', context(), 'panel')
-    for (let i = 0; i < 14; i++) await tick()
-    expect(store.running).toBe(true)
-    await tick()
-    expect(store.running).toBe(false)
-    await expect(p).resolves.toMatchObject({ ok: false, trackingLost: true, paused: true, errorKey: 'market.trackingPaused' })
-    expect(store.task).toBeNull()
-    expect(storedMarketTask()).toBeNull()
-    expect(store.reserve('handoff')).toBe(true)
-    store.release('handoff')
-  })
-
-  it('preserves independent interrupted tasks across reloads and clears only the recovered task', async () => {
-    vi.mocked(fetchBridge).mockRejectedValue(new TypeError('offline'))
-    const store = useMarketInstallTaskStore()
-    for (const id of ['a', 'b', 'a']) {
-      const attempt = store.track(id, context({ pluginId: 'market-' + id }), 'handoff')
-      for (let i = 0; i < 15; i++) await tick()
-      await expect(attempt).resolves.toMatchObject({ paused: true })
-    }
-    setActivePinia(createPinia())
-    const saved = usePausedMarketTasks()
-    expect(saved.tasks.map(item => item.taskId)).toEqual(['a', 'b'])
-    expect(saved.findTarget('a', '0.1.9')?.taskId).toBe('a')
-    expect(saved.findTarget('a', '1.0.0')).toBeUndefined()
-    expect(saved.findTarget('a', '')).toBeUndefined()
-    expect(saved.findTarget('a', '0.1.9', 'beta')).toBeUndefined()
-    vi.mocked(fetchBridge).mockResolvedValueOnce(Response.json({ task_id: 'a', status: 'completed' }))
-    vi.mocked(fetchBridge).mockResolvedValueOnce(Response.json({ installed: [{
-      plugin_id: 'alpha', effective_source: 'market', effective_version: '0.1.9',
-      latest_install_source: { plugin_market_id: 'a', channel: 'stable' },
-    }] }))
-    const resumed = useMarketInstallTaskStore().track('a', context({ pluginId: 'market-a' }), 'handoff')
-    await tick()
-    await expect(resumed).resolves.toEqual({ ok: true })
-    expect(saved.tasks.map(item => item.taskId)).toEqual(['b'])
-  })
-
-  it.each(['absent', 'manual', 'different release', 'different channel', 'different plugin', 'unavailable'])(
-    'does not present a recovered completion as current when the installation is %s', async state => {
-      const paused = usePausedMarketTasks()
-      const ctx = context({ pluginId: 'market-42' })
-      paused.remember({ taskId: 'prior', owner: 'panel', context: ctx })
-      const entry = {
-        plugin_id: 'alpha', effective_source: state === 'manual' ? 'manual' : 'market',
-        effective_version: state === 'different release' ? '0.1.5' : '0.1.9',
-        latest_install_source: {
-          plugin_market_id: state === 'different plugin' ? '25' : '42',
-          channel: state === 'different channel' ? 'beta' : 'stable',
-        },
-      }
-      vi.mocked(fetchBridge)
-        .mockResolvedValueOnce(Response.json({ task_id: 'prior', status: 'completed' }))
-        .mockResolvedValueOnce(state === 'unavailable' ? new Response(null, { status: 503 })
-          : Response.json({ installed: state === 'absent' ? [] : [entry] }))
-      const store = useMarketInstallTaskStore()
-      const result = store.track('prior', ctx, 'panel')
-      await tick()
-      await expect(result).resolves.toMatchObject(state === 'unavailable'
-        ? { ok: false, paused: true } : { ok: false, superseded: true })
-      expect(store.task).toBeNull()
-      expect(paused.tasks).toHaveLength(state === 'unavailable' ? 1 : 0)
-    },
-  )
-
-  it('retains the original panel record when the paused list cannot be saved', async () => {
-    const store = useMarketInstallTaskStore()
-    vi.mocked(fetchBridge).mockRejectedValue(new TypeError('offline'))
-    const poll = store.track('saved', context(), 'panel')
-    expect(storedMarketTask()?.taskId).toBe('saved')
-    const storage = sessionStorage
-    vi.stubGlobal('sessionStorage', {
-      getItem: storage.getItem.bind(storage),
-      removeItem: storage.removeItem.bind(storage),
-      setItem: () => { throw new DOMException('full', 'QuotaExceededError') },
-    })
-    try {
-      for (let i = 0; i < 15; i++) await tick()
-      await expect(poll).resolves.toMatchObject({ paused: true, preserveRecovery: true })
-      expect(storedMarketTask()?.taskId).toBe('saved')
-      expect(store.running).toBe(false)
-    } finally {
-      vi.unstubAllGlobals()
-    }
-    const paused = usePausedMarketTasks()
-    expect(paused.remember(paused.tasks[0]!)).toBe(true)
-    paused.forget('saved')
-    expect(storedMarketTask()).toBeNull()
-  })
-
-  it('only restores known task fields, never a submission or invalid task path', () => {
-    const saved = { owner: 'handoff', taskId: 'ok', context: context() }
-    sessionStorage.setItem('neko_market_paused_tasks', JSON.stringify([
-      null, { ...saved, taskId: '../bad' }, { ...saved, context: { ...context(), channel: 1 } },
-      { ...saved, requestId: 'unrelated', context: { ...context(), other: 'not needed' } },
-    ]))
-    expect(usePausedMarketTasks().tasks).toEqual([saved])
-  })
-
-  it('resets the outage budget on a valid status even if the progress has not changed', async () => {
+  it('keeps polling through transport failures without giving up', async () => {
     vi.mocked(fetchBridge).mockRejectedValue(new TypeError('Failed to fetch'))
 
     const store = useMarketInstallTaskStore()
     const p = store.track('t', context(), 'panel')
-    for (let i = 0; i < 14; i++) await tick()
-    vi.mocked(fetchBridge).mockResolvedValueOnce(task({ task_id: 't', status: 'running', stage: 'download' }) as never)
-    await tick()
-    for (let i = 0; i < 14; i++) await tick()
+    for (let i = 0; i < 30; i += 1) await tick()
+    // An unreachable bridge is not a pairing problem: the task may be running.
     expect(store.running).toBe(true)
 
     vi.mocked(fetchBridge).mockResolvedValue(
@@ -1056,23 +943,6 @@ describe('market install task store — cancel', () => {
     await p
   })
 
-  it('keeps an offline cancellation retryable while the same task is polling', async () => {
-    vi.mocked(fetchBridge)
-      .mockResolvedValueOnce(task({ task_id: 't', status: 'downloading', stage: 'download' }) as never)
-      .mockRejectedValueOnce(new TypeError('offline'))
-      .mockResolvedValueOnce(task({ task_id: 't', status: 'downloading', stage: 'download', cancel_requested: true }) as never)
-    const store = useMarketInstallTaskStore()
-    const p = store.track('t', context(), 'handoff')
-    await tick()
-    await expect(store.cancel('handoff')).resolves.toBe('failed')
-    expect(store.cancelling).toBe(false)
-    expect(store.running).toBe(true)
-    await expect(store.cancel('handoff')).resolves.toBe('ok')
-    store.dismiss()
-    await tick()
-    await p
-  })
-
   it('reports an unavailable cancel as such', async () => {
     vi.mocked(fetchBridge)
       .mockResolvedValueOnce(task({ task_id: 't', status: 'installing', stage: 'replace', progress: 0.8 }) as never)
@@ -1159,9 +1029,6 @@ describe('market install task store — kept across a reload of the window', () 
 
     vi.mocked(fetchBridge).mockResolvedValueOnce(task({ task_id: 't', status: 'completed', stage: 'completed' }) as never)
     await expect(storedTaskStillKnown('t')).resolves.toBe(true)
-    expect(fetchBridge).toHaveBeenLastCalledWith(
-      '/market/tasks/t', { signal: expect.any(AbortSignal) }, { throwOnTransportError: true },
-    )
     expect(storedMarketTask()?.taskId).toBe('t')
     vi.mocked(fetchBridge).mockRejectedValueOnce(new TypeError('offline'))
     await expect(storedTaskStillKnown('t')).resolves.toBe(true)

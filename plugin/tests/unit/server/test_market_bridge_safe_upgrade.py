@@ -40,8 +40,19 @@ pytestmark = pytest.mark.plugin_unit
 DEMO_MANIFEST_V2 = '[plugin]\nid = "demo"\nversion = "2.0.0"\n'
 
 
+@pytest.mark.parametrize("version", ["", " 1.0", "1.0 ", "1..0", "/1.0", "a" * 65])
+async def test_invalid_versions_do_not_queue_a_market_install(version):
+    payload = market_bridge.MarketInstallRequest(
+        plugin_id="41", version=version, package_sha256="a" * 64,
+        package_url="https://example.invalid/demo.neko-plugin",
+    )
+    with pytest.raises(HTTPException) as rejected:
+        await market_bridge._queue_market_install(payload)
+    assert rejected.value.status_code == 400
+
+
 @pytest.mark.asyncio
-async def test_install_request_recovers_one_worker_and_rejects_conflicting_intents(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_concurrent_install_shares_one_worker_and_rejects_conflicting_intents(monkeypatch: pytest.MonkeyPatch) -> None:
     workers = {}
     tasks = {}
     execute = AsyncMock()
@@ -49,27 +60,20 @@ async def test_install_request_recovers_one_worker_and_rejects_conflicting_inten
     monkeypatch.setattr(market_bridge, "_task_workers", workers)
     monkeypatch.setattr(market_bridge, "_execute_install", execute)
     payload = market_bridge.MarketInstallRequest(
-        client_request_id="1" * 32, plugin_id="41", version="1.0", package_sha256="a" * 64,
+        plugin_id="41", version="1.0", package_sha256="a" * 64,
         package_url="https://example.invalid/demo.neko-plugin",
     )
     first, retry = await asyncio.gather(*(market_bridge._queue_market_install(payload) for _ in range(2)))
     await asyncio.gather(*workers.values())
     assert retry.task_id == first.task_id
     execute.assert_awaited_once()
-    with pytest.raises(HTTPException) as denied:
-        await market_bridge.market_task_by_request(payload.client_request_id, token="invalid")
-    assert denied.value.status_code == 403
-    monkeypatch.setattr(market_bridge, "_verify_request_token", lambda *args: None)
-    recovered = await market_bridge.market_task_by_request(payload.client_request_id)
-    assert recovered.task_id == first.task_id
-    for changes in ({"version": "2.0"}, {"client_request_id": "2" * 32}, {"package_sha256": "b" * 64}):
+    for changes in ({"version": "2.0"}, {"package_sha256": "b" * 64}):
         with pytest.raises(HTTPException) as conflict:
             await market_bridge._queue_market_install(payload.model_copy(update=changes))
         assert conflict.value.status_code == 409
     assert len(tasks) == 1
     tasks[first.task_id].update(status="completed")
-    assert (await market_bridge._queue_market_install(payload)).task_id == first.task_id
-    new = await market_bridge._queue_market_install(payload.model_copy(update={"client_request_id": "2" * 32}))
+    new = await market_bridge._queue_market_install(payload)
     await asyncio.gather(*workers.values())
     assert new.task_id != first.task_id
 
@@ -282,7 +286,7 @@ async def test_market_builtin_override_requires_current_preflight_confirmation(
     monkeypatch.setattr(market_bridge, "_execute_install", finish_task)
     accepted = await market_bridge.market_install(
         payload.model_copy(
-            update={"confirmation_token": fresh_confirmation.confirmation_token, "client_request_id": "a" * 32},
+            update={"confirmation_token": fresh_confirmation.confirmation_token},
         ),
         token=bridge_token,
     )
@@ -412,7 +416,7 @@ async def test_market_manual_takeover_requires_current_bound_confirmation(
 
     monkeypatch.setattr(market_bridge, "_execute_install", finish_task)
     accepted = await market_bridge.market_install(
-        payload.model_copy(update={"confirmation_token": fresh.confirmation_token, "client_request_id": "b" * 32}),
+        payload.model_copy(update={"confirmation_token": fresh.confirmation_token}),
         token=bridge_token,
     )
     await market_bridge._task_workers[accepted.task_id]
@@ -953,40 +957,6 @@ async def test_market_bundle_upgrade_stops_before_replacement(
 
 
 @pytest.mark.parametrize("mode", ["upgrade", "reinstall"])
-async def test_retry_of_completed_replacement_recovers_only_the_accepted_intent(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mode: str,
-) -> None:
-    entry = _entry(version="1.0.0")
-    _configure_paths(monkeypatch, plugins_root=tmp_path / "plugins", profiles_root=tmp_path / "profiles", entry=entry)
-    monkeypatch.setattr(market_bridge, "_tasks", {})
-    monkeypatch.setattr(market_bridge, "_task_workers", {})
-    execute = AsyncMock()
-    monkeypatch.setattr(market_bridge, "_execute_install", execute)
-    payload = market_bridge.MarketInstallRequest(
-        client_request_id="a" * 32, expected_current_version="1.0.0", expected_plugin_toml_id="demo",
-        plugin_id="41", mode=mode, version="2.0.0", package_url="https://market.test/demo.neko-plugin",
-        package_sha256="b" * 64,
-    )
-    token = market_bridge.get_bridge_token()
-    first = await market_bridge.market_install(payload, token=token)
-    await market_bridge._task_workers[first.task_id]
-    market_bridge._tasks[first.task_id]["status"] = "completed"
-    entry.source_detail.version = "2.0.0"
-
-    retry = await market_bridge.market_install(payload, token=token)
-    assert (retry.task_id, retry.status) == (first.task_id, "completed")
-    for changes in ({"expected_current_version": "2.0.0"}, {"version": "3.0.0"}, {"package_sha256": "c" * 64}):
-        with pytest.raises(HTTPException) as conflict:
-            await market_bridge.market_install(payload.model_copy(update=changes), token=token)
-        assert conflict.value.status_code == 409
-        assert conflict.value.detail["code"] == "market_install_conflict"
-    with pytest.raises(HTTPException) as stale:
-        await market_bridge.market_install(payload.model_copy(update={"client_request_id": "d" * 32}), token=token)
-    assert stale.value.detail["code"] == "plugin_upgrade_plan_changed"
-    execute.assert_awaited_once()
-
-
-@pytest.mark.parametrize("mode", ["upgrade", "reinstall"])
 async def test_direct_install_binds_the_confirmed_version_without_starting_a_preview(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mode: str,
 ) -> None:
@@ -999,7 +969,7 @@ async def test_direct_install_binds_the_confirmed_version_without_starting_a_pre
     payload = market_bridge.MarketInstallRequest(
         expected_current_version="1.0.0", expected_plugin_toml_id="demo", plugin_id="41",
         mode=mode, version="2.0.0", package_url="https://market.test/demo.neko-plugin",
-        package_sha256="a" * 64, client_request_id="1" * 32,
+        package_sha256="a" * 64,
     )
     token = market_bridge.get_bridge_token()
     with pytest.raises(HTTPException) as rejected:

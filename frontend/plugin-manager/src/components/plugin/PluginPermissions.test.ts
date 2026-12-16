@@ -575,7 +575,8 @@ describe('PluginPermissions tab', () => {
     serve(panel({ rows: [row({ permission: PUSH, tier: 'medium', enforced: false, state: 'granted' })] }))
     const second = await mount()
     expect(q(second, `row-${PUSH}`)!.textContent).toContain('pluginConsent.tab.recordOnly')
-    expect(answers(second, PUSH)).toEqual(['granted', 'denied', 'undecided'])
+    // It is only told about: there is no "not allowed" to choose.
+    expect(answers(second, PUSH)).toEqual(['granted', 'undecided'])
     choose(second, PUSH, 'undecided')
     await flush()
     expect(api.clearPermission).toHaveBeenCalledWith('demo', PUSH)
@@ -612,17 +613,6 @@ describe('PluginPermissions tab', () => {
     const root = await mount()
     expect(q(root, `usage-${NET}`)!.querySelector('[data-test="unused30d"]')).not.toBeNull()
     expect(q(root, 'legacy')).not.toBeNull()
-  })
-
-  it.each([PUSH, 'system.env:read'])('shows an actual refusal for %s separately from an observation', async (permission) => {
-    serve(panel({ rows: [row({
-      permission, enforced: true, usage_tracked: true, state: 'denied',
-      last_used: { at: '2026-11-01T10:00:00Z', origin_kind: null, outcome: 'blocked' },
-    })] }))
-    const root = await mount()
-    const line = q(root, `usage-${permission}`)!
-    expect(line.textContent).toContain('pluginConsent.tab.blocked')
-    expect(line.textContent).not.toContain('pluginConsent.tab.wouldBlock')
   })
 
   it('marks a last use that would have been blocked as recorded only', async () => {
@@ -807,13 +797,13 @@ describe('PluginPermissions tab', () => {
     expect(q(root, 'not-analyzed')!.textContent).toContain('pluginConsent.tab.blindSpots.notAnalyzed {"n":3}')
   })
 
-  it('can clear the approval of a scanned push permission', async () => {
+  it('takes back an approval of the disclosure-only item found by the scan', async () => {
     const pushRow = (state: 'granted' | 'undecided') =>
-      row({ permission: PUSH, tier: 'medium', enforced: true, declared: null, reconcile: 'undeclared', state })
+      row({ permission: PUSH, tier: 'medium', enforced: false, declared: null, reconcile: 'undeclared', state })
     serve(panel({ rows: [pushRow('granted')] }))
     api.clearPermission.mockResolvedValue(panel({ rows: [pushRow('undecided')] }))
     const root = await mount()
-    expect(answers(root, PUSH)).toEqual(['granted', 'denied', 'undecided'])
+    expect(answers(root, PUSH)).toEqual(['granted', 'undecided'])
     choose(root, PUSH, 'undecided')
     await flush()
     expect(api.clearPermission).toHaveBeenCalledWith('demo', PUSH)

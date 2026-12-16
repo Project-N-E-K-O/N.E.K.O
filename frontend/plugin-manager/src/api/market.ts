@@ -409,7 +409,7 @@ export interface MarketPluginFetchResult {
   notFound: boolean
 }
 
-/** 获取单个插件详情（区分 404 不存在与网络/服务故障）。 */
+/** Distinguish missing listings from transient lookup failures. */
 export async function fetchMarketPluginDetailed(
   pluginId: string | number,
 ): Promise<MarketPluginFetchResult> {
@@ -426,7 +426,7 @@ export async function fetchMarketPluginDetailed(
   }
 }
 
-/** 获取单个插件详情。 */
+/** Fetch a single listing. */
 export async function fetchMarketPlugin(
   pluginId: string | number,
 ): Promise<MarketPlugin | null> {

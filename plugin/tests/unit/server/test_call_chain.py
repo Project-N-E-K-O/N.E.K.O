@@ -346,8 +346,7 @@ def test_failed_consent_reads_are_not_retried_on_every_use(gate, monkeypatch):
 
 
 @pytest.mark.parametrize("disabled", [False, True])
-@pytest.mark.parametrize("allowed", [True, False, None])
-async def test_push_requires_approval_and_never_leaks_internal_fields(monkeypatch, disabled, allowed):
+async def test_internal_push_field_is_never_forwarded(monkeypatch, disabled):
     monkeypatch.setattr(settings, "PLUGIN_PERMISSION_CHECKS_DISABLED", disabled)
     forwarded, checked = [], []
 
@@ -355,16 +354,10 @@ async def test_push_requires_approval_and_never_leaks_internal_fields(monkeypatc
         forwarded.append(msg)
 
     monkeypatch.setattr(PluginCommunicationResourceManager, "_forward_message", forward)
-    def check(*args):
-        checked.append(args)
-        if allowed is not None:
-            return capability_gate.Decision(PUSH, ("a",), True, () if allowed else ("a",))
-
-    monkeypatch.setattr(capability_gate, "check", check)
+    monkeypatch.setattr(capability_gate, "check", lambda *args: checked.append(args))
     manager = PluginCommunicationResourceManager(plugin_id="a", transport=object())  # type: ignore[arg-type]
     await manager._route_message({"type": "MESSAGE_PUSH", "_rpc_parent_request_id": "r1", "parts": []})
-    assert len(forwarded) == int(disabled or allowed is True)
-    assert all("_rpc_parent_request_id" not in msg for msg in forwarded)
+    assert "_rpc_parent_request_id" not in forwarded[0]
     # Judged whatever the switch says, under the permission id.
     assert checked == [("a", "r1", PUSH, "MESSAGE_PUSH")]
 

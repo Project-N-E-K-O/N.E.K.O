@@ -55,16 +55,15 @@ export const useMarketInstalledStore = defineStore('marketInstalled', () => {
     return undefined
   }
 
-  function ensureFresh(options: { force?: boolean } = {}): Promise<InstalledMarketEntry[] | null> {
+  function ensureFresh(options: { force?: boolean; signal?: AbortSignal } = {}): Promise<InstalledMarketEntry[] | null> {
     if (pending?.epoch === epoch) return pending.promise
     if (loaded.value && !stale.value && !options.force) return Promise.resolve(entries.value)
 
     const requestEpoch = epoch
     loading.value = true
     stale.value = true
-    const promise = fetchInstalledProjection(() => fetchBridge('/market/installed', {
-      signal: AbortSignal.timeout(8000),
-    }))
+    const promise = fetchInstalledProjection(() => fetchBridge('/market/installed',
+      options.signal ? { signal: options.signal } : undefined))
       .then((installed) => {
         if (requestEpoch !== epoch || installed === null) return null
         const next = installed.map((item): InstalledMarketEntry => ({

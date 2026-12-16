@@ -7,6 +7,7 @@ import hashlib
 import hmac
 import ipaddress
 import json
+import re
 import secrets
 import tomllib
 from collections.abc import Mapping
@@ -846,6 +847,8 @@ def _market_release_request_error(payload: MarketInstallRequest) -> str | None:
 
     if not str(payload.plugin_id or "").strip() or not str(payload.version or "").strip():
         return "Market 安装需要市场插件 ID 和版本"
+    if ".." in payload.version or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._+-]{0,63}", payload.version):
+        return "Invalid Market version"
     channel = str(payload.channel or "").strip()
     if channel and channel not in ("stable", "beta"):
         return "Market 安装的发布通道只能是 stable 或 beta"
@@ -1097,8 +1100,7 @@ async def _build_market_override_confirmation(
     authoritative_release = await _mb._fetch_authoritative_market_override_release(payload)
     request_evidence = payload.model_dump(
         mode="json",
-        # The tracking ID is allocated after consent and does not change the package.
-        exclude={"confirmation_token", "client_request_id"},
+        exclude={"confirmation_token"},
     )
     evidence = {
         "request": request_evidence,
@@ -1222,7 +1224,6 @@ async def _build_market_manual_takeover_confirmation(
         mode="json",
         exclude={
             "confirmation_token",
-            "client_request_id",
             "verified_builtin_manifest_sha256",
             "verified_manual_snapshot_sha256",
         },

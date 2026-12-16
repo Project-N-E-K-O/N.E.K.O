@@ -84,7 +84,6 @@ const messages: PluginConsentMessages = {
     undecide: "Volver a sin decidir",
     lastUse: "Último uso: {time}",
     wouldBlock: "Se habría bloqueado (por ahora solo se registra)",
-    blocked: "Bloqueado",
     unused30d: "Sin uso en 30 días",
     unusedSince: "Sin uso desde {date}",
     firstUse: "Usado {n} vez/veces sin decidir",
@@ -186,7 +185,6 @@ const messages: PluginConsentMessages = {
     checksDisabled: "Las comprobaciones de permisos están desactivadas: los permisos no limitan a los plugins. Los usos de los permisos que se pueden registrar se siguen registrando.",
     incomplete: "No se pueden leer ahora las declaraciones de {n} plugin(s); los números de abajo pueden estar incompletos.",
     pending: {
-      plugins: 'Complementos con permisos por revisar ({n})',
       label: "Pendiente: ",
       to_confirm: "{n} plugin(s) esperan tu confirmación",
       upgraded: "{n} plugin(s) aún con permisos sin decidir",
@@ -221,11 +219,11 @@ const messages: PluginConsentMessages = {
     },
     recent: {
       title: "Registros recientes",
-      onlyWouldBlock: "Mostrar usos bloqueados y los que se habrían bloqueado",
+      onlyWouldBlock: "Solo los que se habrían bloqueado",
       use: "{plugin} usó «{permission}»",
       empty: "Aún no hay registros",
       emptySince: "No hay registros desde {date}",
-      emptyFiltered: "No hay registros coincidentes",
+      emptyFiltered: "No hay registros que se habrían bloqueado",
       times: "al menos {n} veces",
       footer: "Los registros nunca guardan contenido",
       origin: {

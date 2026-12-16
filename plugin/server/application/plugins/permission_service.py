@@ -47,6 +47,7 @@ from plugin.server.infrastructure.plugin_permissions import (
 
 logger = get_logger("server.plugins.permissions")
 
+MESSAGES_PUSH = "plugin_sdk.main_agent.messages:push"
 
 # A damaged or newer-version store: every read and write fails, so it holds
 # no grant that could apply and there is nothing to bind or drop. The records
@@ -1071,6 +1072,9 @@ def _resolve_state(permission: str, record: dict | None, *, checks_off: bool) ->
         status, background = "undecided", False
     if status not in ("granted", "denied", "undecided"):
         status, background = "undecided", False
+    if permission == MESSAGES_PUSH and status != "granted":
+        # Disclosure only: either the user approved it or it is undecided.
+        status = "undecided"
     return PermissionState(status, background=background, enforced=enforced)
 
 

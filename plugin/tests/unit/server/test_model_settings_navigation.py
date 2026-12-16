@@ -9,7 +9,7 @@ from urllib.parse import urlencode
 
 import pytest
 from starlette.requests import Request
-from starlette.responses import RedirectResponse
+from starlette.responses import JSONResponse, RedirectResponse
 
 from tests.docker_nginx import VARIANTS, official_server_block
 
@@ -31,7 +31,7 @@ def redirect():
 
     namespace = {
         "os": os, "re": re, "Request": Request, "RedirectResponse": RedirectResponse,
-        "urlencode": urlencode, "_resolve_user_plugin_base": resolve_base,
+        "JSONResponse": JSONResponse, "urlencode": urlencode, "_resolve_user_plugin_base": resolve_base,
         "_is_loopback_origin": lambda value: value == "http://localhost:50111",
     }
     exec(compile(ast.Module(body=[node], type_ignores=[]), "agent_router.py", "exec"), namespace)
@@ -41,7 +41,7 @@ def redirect():
 @pytest.mark.parametrize("behind_proxy", [False, True])
 @pytest.mark.parametrize("page,suffix", [
     ("model-api", "/model-api"), ("knowledge", "/knowledge"),
-    ("plugins", "/plugins"), ("market", "/market"), ("", ""),
+    ("plugins", "/plugins"), ("", ""),
     ("https://example.test", ""), ("../api/config/core_api", ""),
 ])
 async def test_plugin_settings_redirect_uses_resolved_origin_and_fixed_page(
@@ -70,29 +70,39 @@ async def test_plugin_dashboard_redirect_forwards_valid_market_handoff_params_on
         "type": "http", "method": "GET", "path": "/api/agent/user_plugin/dashboard",
         "headers": [], "query_string": urlencode({
             "page": "plugins",
-            "openMarket": "1",
             "marketPluginId": "58",
             "marketVersion": "0.0.1",
         }).encode(),
     })
     valid_res = await redirect(valid_req)
     assert valid_res.headers["location"] == "http://127.0.0.1:50123/ui/plugins?" + urlencode({
-        "openMarket": "1",
         "marketPluginId": "58",
         "marketVersion": "0.0.1",
     })
 
-    invalid_req = Request({
+    omitted = Request({
         "type": "http", "method": "GET", "path": "/api/agent/user_plugin/dashboard",
-        "headers": [], "query_string": urlencode({
-            "page": "plugins",
-            "openMarket": "true",
-            "marketPluginId": "abc",
-            "marketVersion": "../1.0",
-        }).encode(),
+        "headers": [], "query_string": b"page=plugins&marketPluginId=58",
     })
-    invalid_res = await redirect(invalid_req)
-    assert invalid_res.headers["location"] == "http://127.0.0.1:50123/ui/plugins"
+    assert (await redirect(omitted)).headers["location"].endswith("/plugins?marketPluginId=58")
+
+
+@pytest.mark.parametrize("behind_proxy", [False, True])
+@pytest.mark.parametrize("query", [
+    "marketPluginId=abc", "marketPluginId=58&marketPluginId=59", "marketVersion=1.0",
+    "marketPluginId=58&marketVersion=", "marketPluginId=58&marketVersion=../1",
+    "marketPluginId=58&marketVersion=1..0", "marketPluginId=58&marketVersion=%201.0",
+    "marketPluginId=58&marketVersion=1&marketVersion=2", "marketPluginId=58&marketVersion=" + "a" * 65,
+])
+async def test_invalid_market_request_never_redirects_to_latest(redirect, monkeypatch, behind_proxy, query):
+    monkeypatch.setenv("NEKO_BEHIND_PROXY", str(behind_proxy).lower())
+    request = Request({
+        "type": "http", "method": "GET", "path": "/api/agent/user_plugin/dashboard",
+        "headers": [], "query_string": ("page=plugins&" + query).encode(),
+    })
+    response = await redirect(request)
+    assert response.status_code == 400
+    assert "location" not in response.headers
 
 
 def test_docker_http_and_https_route_only_model_management_namespace_to_plugins():

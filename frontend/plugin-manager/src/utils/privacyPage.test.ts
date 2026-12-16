@@ -46,16 +46,15 @@ describe('pendingParts', () => {
 })
 
 describe('pendingPlugins', () => {
-  it('counts each waiting plugin once including inferred permissions', () => {
+  it('names each plugin that waits once, and leaves out what the scan only inferred', () => {
     const use = (plugin_id: string) => ({ plugin_id, permission: NET, at: '', count: 1, count_is_lower_bound: false })
     expect(pendingPlugins({
       to_confirm: [{ plugin_id: 'a', items: [NET] }],
       upgraded: [{ plugin_id: 'b', items: [NET] }],
       inferred_high: [{ plugin_id: 'c', items: [NET] }],
-      inferred: [{ plugin_id: 'c', permission: NET }],
       first_use: [use('b'), use('d')],
       incomplete: ['e'],
-    })).toEqual(['a', 'b', 'c', 'd'])
+    })).toEqual(['a', 'b', 'd'])
   })
   it('reads an older server, which leaves some lists out', () => {
     expect(pendingPlugins({ first_use: [], incomplete: [] })).toEqual([])
@@ -86,7 +85,7 @@ describe('itemUsage', () => {
   it('shows the last use and whether it would have been blocked', () => {
     const last = { at: '2026-11-28T06:00:00Z', origin_kind: 'chat_tool', outcome: 'would_block' as const }
     expect(itemUsage(item({ last_used: last }), covered)).toEqual({
-      kind: 'last', at: last.at, outcome: last.outcome, unused30d: false,
+      kind: 'last', at: last.at, blocked: true, unused30d: false,
     })
   })
   it('claims "unused for 30 days" only with 30 days of history', () => {
@@ -157,14 +156,14 @@ describe('pluginLines', () => {
 })
 
 describe('switchRequest', () => {
-  it('grants with the kept condition and refuses when switched off', () => {
+  it('grants with the kept condition, refuses otherwise, clears what cannot be refused', () => {
     // Granting saves what the permission tab saves for the same row.
     const required = row({ permission: MEMORY, state: 'undecided', condition: null, anytime_allowed: true, declared: { level: 'require', reason: null, background: true, background_reason: null, hosts: [] } })
     expect(switchRequest({ permission: MEMORY }, true, required)).toEqual({ kind: 'decide', state: 'granted', condition: 'anytime' })
     const optional = row({ permission: MEMORY, state: 'denied', condition: null, anytime_allowed: true, declared: { level: 'ask', reason: null, background: true, background_reason: null, hosts: [] } })
     expect(switchRequest({ permission: MEMORY }, true, optional)).toEqual({ kind: 'decide', state: 'granted', condition: 'in_use' })
     expect(switchRequest({ permission: MEMORY }, false)).toEqual({ kind: 'decide', state: 'denied', condition: 'in_use' })
-    expect(switchRequest({ permission: PUSH }, false)).toEqual({ kind: 'decide', state: 'denied', condition: 'in_use' })
+    expect(switchRequest({ permission: PUSH }, false)).toEqual({ kind: 'clear' })
   })
 
   it('keeps a stored "any time" while the declaration cannot be read', () => {
@@ -210,7 +209,7 @@ describe('mergeUses', () => {
       count: 3,
       latest: '2026-11-28T22:59:00Z',
       earliest: '2026-11-28T22:34:00Z',
-      outcome: 'allowed',
+      wouldBlock: false,
       originKind: 'plugin_self',
     })
   })
@@ -222,8 +221,8 @@ describe('mergeUses', () => {
     expect(counts([a, use('2026-11-28T10:02:00Z', { plugin_id: 'diary' }), b])).toEqual([1, 1, 1])
     expect(counts([a, use('2026-11-28T10:02:00Z', { permission: ENV }), b])).toEqual([1, 1, 1])
     expect(counts([a, use('2026-11-28T10:02:00Z', { outcome: 'would_block' }), b])).toEqual([1, 1, 1])
-    // An observed denial and an enforced denial need separate labels.
-    expect(counts([use('1', { outcome: 'would_block' }), use('0', { outcome: 'blocked' })])).toEqual([1, 1])
+    // "blocked" and "would be blocked" read the same.
+    expect(counts([use('1', { outcome: 'would_block' }), use('0', { outcome: 'blocked' })])).toEqual([2])
     expect(counts([use('2', { permission: NET, target: 'a.example' }), use('1', { permission: NET, target: 'b.example' })])).toEqual([1, 1])
     expect(counts([use('2', { permission: NET, target: 'a.example' }), use('1', { permission: NET, target: 'a.example' })])).toEqual([2])
   })

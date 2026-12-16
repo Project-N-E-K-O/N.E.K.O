@@ -127,10 +127,7 @@ export function usePluginUseSwitch() {
           return false
         }
         try {
-          if (!(await startGate.startWithReview(plugin.id))) {
-            ElMessage.error(w('installed.switchUndoOffFailed', { name }))
-            return false
-          }
+          await pluginStore.start(plugin.id)
           ElMessage.error(w('installed.switchOffFailed', { name }))
         } catch (undoError) {
           console.warn('[plugin-switch] undoing the stop failed', plugin.id, undoError)

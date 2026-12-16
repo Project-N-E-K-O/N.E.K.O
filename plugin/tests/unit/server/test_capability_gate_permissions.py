@@ -360,11 +360,11 @@ def test_unknown_record_keys_survive_writes(env):
 # ---------------------------------------------------------------------------
 
 
-def test_audit_marks_only_denied_push_as_enforced(env):
+def test_every_audit_record_says_nothing_was_refused(env):
     env.store.decide("a", MEMORY, "granted")
     record = capability_gate.begin_call("a", "r1", "plugin_entry", "x", CallLink(Origin("run")))
     capability_gate.check("a", "r1", MEMORY, "MEMORY_SEARCH")  # allowed, counted
-    capability_gate.check("a", "r1", PUSH, "MESSAGE_PUSH")
+    capability_gate.check("a", "r1", PUSH, "MESSAGE_PUSH")  # would deny, disclosure only
     capability_gate.check("b", None, MEMORY, "MEMORY_SEARCH")  # would deny, enforced
     capability_gate.end_call(record, "ok", 0)
     entries = call_audit.entries()
@@ -372,13 +372,13 @@ def test_audit_marks_only_denied_push_as_enforced(env):
     assert ("b", MEMORY, "would_deny") in {
         (entry.get("plugin"), entry.get("capability"), entry.get("verdict")) for entry in entries
     }
-    assert [entry["capability"] for entry in entries if entry["enforcing"]] == [PUSH]
+    assert all(entry["enforcing"] is False for entry in entries)
     assert all(entry["mode"] == "enforce" for entry in entries)
 
 
 @pytest.mark.parametrize(
     ("capability", "checks_disabled", "expected"),
-    [(MEMORY, False, True), (PUSH, False, True), (PUSH, True, False), (MEMORY, True, False)],
+    [(MEMORY, False, True), (PUSH, False, False), (MEMORY, True, False)],
 )
 def test_enforcing_follows_a_refusal_once_refusals_are_carried_out(
     env, monkeypatch, capability, checks_disabled, expected,

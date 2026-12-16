@@ -46,11 +46,10 @@
     <ConsoleEmpty v-else-if="shown.length === 0" :text="w('installed.noMatch')" data-testid="installed-no-match">
       <el-button @click="clearFilters">{{ w('installed.clear') }}</el-button>
     </ConsoleEmpty>
-    <div v-else ref="grid" class="installed__grid" data-yui-guide-id="plugin-list-main">
+    <div v-else class="installed__grid" data-yui-guide-id="plugin-list-main">
       <PluginTile
         v-for="(plugin, index) in shown"
         :key="plugin.id"
-        :class="{ 'installed__located': plugin.id === highlightedPluginId }"
         :ref="index === 0 ? setFirstTile : undefined"
         :plugin="plugin"
         :guide-anchor="index === 0"
@@ -94,7 +93,7 @@
  * a right click opens the same menu). The head's "more" has checking for updates, importing,
  * refreshing and reloading everything, and one entry kept here for now (packaging).
  */
-import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { ElMessage, ElMessageBox } from 'element-plus'
@@ -108,10 +107,8 @@ import { findDuplicatePluginDisplayNameIds } from '@/utils/pluginDisplay'
 import PluginDangerConfirmDialog from '@/components/plugin/PluginDangerConfirmDialog.vue'
 import PluginImportDialog from '@/components/plugin/PluginImportDialog.vue'
 import PluginTile from '@/components/plugin/console/PluginTile.vue'
-import { installedHandoff } from '@/composables/useMarketHandoff'
 import { claimInstalledView, ERROR_STATUSES, installedView, refreshInstalled, releaseInstalledView, type RefreshMode } from '@/components/plugin/console/installedView'
 import { usePluginUseSwitch } from '@/components/plugin/console/usePluginUseSwitch'
-import { usePluginRuntimeChanges } from '@/composables/usePluginRuntimeChanges'
 import { usePluginConsoleWords } from '@/components/plugin/console/words'
 import { isRequestTimeout } from '@/utils/request'
 import { getPendingPermissions } from '@/api/pluginPermissions'
@@ -122,9 +119,6 @@ import { openExternalUrl } from '@/utils/openExternal'
 import { isOpenUiNavigationAction } from '@/utils/pluginListActions'
 
 const router = useRouter()
-const grid = ref<HTMLElement | null>(null)
-const highlightedPluginId = ref<string | null>(null)
-let highlightTimer: ReturnType<typeof setTimeout> | undefined
 const { t, locale } = useI18n()
 const { w } = usePluginConsoleWords()
 const pluginStore = usePluginStore()
@@ -199,27 +193,6 @@ function openUpdates() {
 function clearFilters() {
   installedView.query = ''
   installedView.filter = 'all'
-}
-
-async function locateInstalledPlugin(result: NonNullable<typeof installedHandoff.value>) {
-  const { pluginId } = result
-  if (!pluginId || !rawPlugins.value.some(plugin => plugin.id === pluginId)) return
-  if (!shown.value.some(plugin => plugin.id === pluginId)) {
-    clearFilters()
-    ElMessage.info(t('market.handoff.filtersClearedToLocate'))
-  }
-  clearTimeout(highlightTimer)
-  highlightedPluginId.value = pluginId
-  await nextTick()
-  if (!grid.value || highlightedPluginId.value !== pluginId || installedHandoff.value !== result) return
-  const card = grid.value.querySelector<HTMLElement>('.installed__located')
-  if (!card) return
-  const reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches
-  card.scrollIntoView({
-    behavior: reduceMotion ? 'instant' : 'smooth', block: 'center',
-  })
-  installedHandoff.value = null
-  highlightTimer = setTimeout(() => { highlightedPluginId.value = null }, 3000)
 }
 
 // Read each time the plugins were (here, or from the page's head): the server knows a new plugin only then.
@@ -337,35 +310,12 @@ claimInstalledView()
 // This page's import dialog is a new one: a busy mark left by a page that went away is not its own.
 installedView.importing = false
 void refresh('initial-open')
-watch([installedHandoff, rawPlugins, () => installedView.pending], ([result, , pending]) => {
-  if (result && !pending) void locateInstalledPlugin(result)
-}, { immediate: true, flush: 'post' })
-
-const runtimeDirty = ref(false)
-const readingRuntime = ref(false)
-usePluginRuntimeChanges(() => { runtimeDirty.value = true })
-watch([runtimeDirty, readingRuntime, () => installedView.pending], async ([dirty, reading, pending]) => {
-  if (!dirty || reading || pending) return
-  runtimeDirty.value = false
-  readingRuntime.value = true
-  try {
-    // A withdrawn standby state is only visible in fresh metadata.
-    await Promise.allSettled([
-      pluginStore.fetchPluginSummaries(true),
-      pluginStore.fetchPluginStatus(undefined, true),
-      readPending(),
-    ])
-  } finally {
-    readingRuntime.value = false
-  }
-}, { flush: 'post' })
 
 onMounted(() => {
   window.addEventListener(TUTORIAL_ACTION_EVENT, handleTutorialAction)
 })
 
 onBeforeUnmount(() => {
-  clearTimeout(highlightTimer)
   window.removeEventListener(TUTORIAL_ACTION_EVENT, handleTutorialAction)
   closeDanger()
   releaseInstalledView()
@@ -374,13 +324,6 @@ onBeforeUnmount(() => {
 
 <style scoped>
 .installed { display: flex; flex-direction: column; min-width: 0; }
-.installed__located { outline: 2px solid var(--nk-primary-ink-base); outline-offset: -3px; }
-@media (prefers-reduced-motion: no-preference) {
-  .installed__located { animation: installed-locate 1s ease-in-out 3; }
-}
-@keyframes installed-locate {
-  50% { outline-color: var(--el-color-primary); outline-offset: -1px; }
-}
 .installed__grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: var(--nk-s-5); }
 @media (min-width: 1180px) { .installed__grid { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
 

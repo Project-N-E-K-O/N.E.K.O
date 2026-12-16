@@ -84,7 +84,6 @@ const messages: PluginConsentMessages = {
     undecide: "改回未決定",
     lastUse: "最近一次：{time}",
     wouldBlock: "本會攔下（目前只記錄）",
-    blocked: "已攔截",
     unused30d: "30 天未使用",
     unusedSince: "自 {date} 起未使用",
     firstUse: "還沒決定時用到過 {n} 次",
@@ -186,7 +185,6 @@ const messages: PluginConsentMessages = {
     checksDisabled: "權限檢查已關閉：外掛拿到的權限不受限制，能記錄使用情況的權限仍會照常記錄。",
     incomplete: "有 {n} 個外掛的聲明暫時讀不到，下面的數字可能不完整。",
     pending: {
-      plugins: '共 {n} 個外掛有待決定的權限',
       label: "待你處理：",
       to_confirm: "{n} 個外掛等你確認",
       upgraded: "{n} 個外掛還有權限沒決定",
@@ -221,11 +219,11 @@ const messages: PluginConsentMessages = {
     },
     recent: {
       title: "最近紀錄",
-      onlyWouldBlock: "只看已攔截和原本會攔截的紀錄",
+      onlyWouldBlock: "只看本會攔下的",
       use: "{plugin}用了「{permission}」",
       empty: "還沒有紀錄",
       emptySince: "自 {date} 起沒有紀錄",
-      emptyFiltered: "沒有符合的攔截紀錄",
+      emptyFiltered: "沒有本會攔下的紀錄",
       times: "至少 {n} 次",
       footer: "紀錄不保存任何內容原文",
       origin: {

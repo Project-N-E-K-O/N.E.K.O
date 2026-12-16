@@ -1,8 +1,6 @@
 // @vitest-environment happy-dom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createApp, defineComponent, h, nextTick, reactive } from 'vue'
-import { createPinia } from 'pinia'
-import { usePausedMarketTasks } from '@/stores/pausedMarketTasks'
 
 import PluginUpdateDrawer from './PluginUpdateDrawer.vue'
 import type { MarketUpdateCandidate, usePluginUpdatesStore } from '@/stores/pluginUpdates'
@@ -117,7 +115,6 @@ function mount() {
   const root = document.createElement('div')
   document.body.append(root)
   const app = createApp(PluginUpdateDrawer)
-  app.use(createPinia())
   app.component('ElIcon', defineComponent({ setup: (_, { slots }) => () => h('span', slots.default?.()) }))
   // The drawer's layer: its content is there while it is open, gone while closed.
   app.component('ElDrawer', defineComponent({
@@ -220,25 +217,6 @@ describe('the list of updates (a drawer)', () => {
   it('shows the progress hint while the first check runs', () => {
     makeStore({ checking: true, candidates: [] })
     expect(text(mount())).toContain('pluginUpdates.checking')
-  })
-
-  it('keeps an independent check for a preview that no longer matches a candidate', async () => {
-    const entry = candidate()
-    makeStore({ candidates: [entry] })
-    const root = mount()
-    const paused = usePausedMarketTasks()
-    const context = { pluginId: entry.pluginId, name: entry.name, mode: 'upgrade' as const, toVersion: entry.latestVersion }
-    paused.remember({ taskId: 'other', owner: 'float', context: { ...context, channel: 'beta' } })
-    await nextTick()
-    expect(text(root.querySelector('.update-item__button')!)).toContain('pluginUpdates.update')
-    expect(text(root.querySelector('[data-testid="market-paused-install"]')!)).toContain('market.checkSubmission')
-    paused.remember({ taskId: 'mine', owner: 'float', context: { ...context, channel: entry.channel } })
-    await nextTick()
-    expect(text(root)).toContain('market.trackingPaused')
-    expect(text(root.querySelector('.update-item__button')!)).toContain('market.checkSubmission')
-    expect(root.querySelectorAll('[data-testid="market-paused-install"]')).toHaveLength(1)
-    paused.forget('mine')
-    paused.forget('other')
   })
 
   it('requests a preview for a single upgrade and reports completion', async () => {

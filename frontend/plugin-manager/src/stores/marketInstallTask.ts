@@ -23,14 +23,11 @@ import { fetchBridge } from '@/api/marketBridge'
 import { resolvePluginInstallErrorKey } from '@/utils/pluginInstallError'
 import { messageKeyReady } from '@/i18n'
 import { collectPluginInstallWarnings } from '@/utils/pluginInstallResult'
-import { forgetStoredTask, isStoredTaskOld, STORED_TASK_KEY } from '@/utils/marketInstallRecovery'
-import { fetchInstalledProjection, normalizeEffectiveSource } from '@/utils/marketPluginInstallState'
-import { usePausedMarketTasks } from './pausedMarketTasks'
 
 const LOG_PREFIX = '[market-install]'
 const POLL_INTERVAL_MS = 800
-/** Count consecutive unusable replies, even when failure modes alternate. */
-const TASK_POLL_TOLERANCE = 15
+/** Consecutive 404s before we accept that the backend task is gone. */
+const TASK_MISSING_TOLERANCE = 15
 /** Past this only the copy changes — the task is still running server-side. */
 const OVERTIME_MS = 3 * 60 * 1000
 /** Sliding window for the speed estimate. */
@@ -48,8 +45,6 @@ export type MarketInstallOwner = 'panel' | 'float' | 'handoff'
 
 export interface MarketInstallContext {
   pluginId: string
-  /** Upgrade previews use the local plugin id, so retain the catalog identity as well. */
-  marketId?: string
   name: string
   mode: MarketInstallMode
   channel?: 'stable' | 'beta' | null
@@ -87,12 +82,7 @@ export interface MarketInstallTask {
   cancel_requested?: boolean
   upgrade_preview?: MarketUpgradePreview | null
   install_source_warning?: string | null
-  result?: {
-    rollback_status?: string | null
-    plugin_id?: string | null
-    install?: { plugin_id?: string | null } | null
-    unpack?: { plugin_id?: string | null } | null
-  } | null
+  result?: { rollback_status?: string | null } | null
   rollback?: {
     prepared?: boolean
     restored?: boolean
@@ -119,21 +109,11 @@ export interface TrackOutcome {
   canceled?: boolean
   /** Tracking was dropped (``dismiss`` / a newer task). Not a failure. */
   aborted?: boolean
-  /** Polling stopped locally. The host has not reported a terminal result. */
-  trackingLost?: boolean
-  /** Kept for manual status checks without blocking later submissions. */
-  paused?: boolean
-  preserveRecovery?: boolean
-  /** The historical task finished, but its result is no longer installed. */
-  superseded?: boolean
   /** Another surface already owns a task; the poll never started. */
   refused?: boolean
 }
 
 const TERMINAL_STATUSES = new Set(['completed', 'failed', 'canceled'])
-const TASK_STATUSES = new Set([
-  ...TERMINAL_STATUSES, 'pending', 'running', 'downloading', 'verifying', 'installing', 'awaiting_confirmation',
-])
 
 /** Canonical pipeline order — lets install and replace modes be compared. */
 const CANONICAL_ORDER: InstallStepId[] = [
@@ -193,8 +173,18 @@ interface ByteSample {
 /**
  * The Market page's task outlives a reload of the window: its id and what it is for are kept in
  * sessionStorage while it runs, so the page can pick the progress up again (the task itself keeps
- * running on the server). Upgrade previews are recovered explicitly from the updates drawer.
+ * running on the server). Only the Market page's own tasks: the update list asks for a confirmation
+ * mid-way that a resumed poll could not give.
  */
+const STORED_TASK_KEY = 'neko_market_install_task'
+/**
+ * The server forgets a finished task an hour after it ended (plugin/server/routes/market_bridge.py
+ * `_TASK_TTL_SECONDS`). A task kept longer ago than that may be gone, or may have ended only lately
+ * and still be there: it is asked about first (`storedTaskStillKnown`), so a task the server let go
+ * is not told of as a lost install (it most likely finished; the list says how it went).
+ */
+const STORED_TASK_MAX_AGE_MS = 60 * 60 * 1000
+
 export interface StoredMarketTask {
   taskId: string
   context: MarketInstallContext
@@ -210,6 +200,18 @@ function rememberTask(taskId: string, context: MarketInstallContext): void {
   }
 }
 
+function forgetTask(taskId?: string | null): void {
+  try {
+    if (taskId) {
+      const stored = storedMarketTask()
+      if (stored && stored.taskId !== taskId) return
+    }
+    sessionStorage.removeItem(STORED_TASK_KEY)
+  } catch {
+    // Nothing kept, nothing to forget.
+  }
+}
+
 /** The Market page's task that was running when the window was last reloaded, if any. */
 export function storedMarketTask(): StoredMarketTask | null {
   try {
@@ -220,7 +222,7 @@ export function storedMarketTask(): StoredMarketTask | null {
     if (!value || typeof value.taskId !== 'string' || !value.taskId || !context
       || typeof context.pluginId !== 'string' || typeof context.name !== 'string'
       || !['install', 'upgrade', 'reinstall', 'override_builtin'].includes(String(context.mode))) return null
-    if (isStoredTaskOld(value.savedAt)) {
+    if (typeof value.savedAt !== 'number' || !(Date.now() - value.savedAt < STORED_TASK_MAX_AGE_MS)) {
       return { taskId: value.taskId, context, old: true }
     }
     return { taskId: value.taskId, context }
@@ -229,37 +231,15 @@ export function storedMarketTask(): StoredMarketTask | null {
   }
 }
 
-function fetchTaskStatus(taskId: string) {
-  return fetchBridge(`/market/tasks/${taskId}`, { signal: AbortSignal.timeout(8000) }, { throwOnTransportError: true })
-}
-
-// A host receipt describes the past. Read the current projection after receiving
-// it, without reusing a request that could predate an uninstall or downgrade.
-async function stillInstalled(ctx: MarketInstallContext, owner: MarketInstallOwner): Promise<boolean | null> {
-  const rows = await fetchInstalledProjection(() => fetchBridge('/market/installed', {
-    signal: AbortSignal.timeout(8000),
-  }))
-  if (!rows) return null
-  const marketId = owner === 'float' ? ctx.marketId : ctx.pluginId.replace(/^market-/, '')
-  return rows.some(row => {
-    const source = row.latest_install_source
-    return normalizeEffectiveSource(row) === 'market'
-      && (owner !== 'float' || row.plugin_id === ctx.pluginId)
-      && (!marketId || String(source?.plugin_market_id) === marketId)
-      && !!ctx.toVersion && (row.effective_version || source?.version) === ctx.toVersion
-      && (!ctx.channel || (source?.channel || 'stable') === ctx.channel)
-  })
-}
-
 /**
  * Whether the server still has a kept task (asked before an old one is picked up). Gone, the record
  * goes without a word; anything else (still there, the bridge not answering) is left to the poll.
  */
 export async function storedTaskStillKnown(taskId: string): Promise<boolean> {
   try {
-    const res = await fetchTaskStatus(taskId)
+    const res = await fetchBridge(`/market/tasks/${taskId}`, undefined, { throwOnTransportError: true })
     if (res?.status === 404) {
-      forgetStoredTask(taskId)
+      forgetTask(taskId)
       return false
     }
   } catch {
@@ -273,7 +253,6 @@ function sleep(ms: number): Promise<void> {
 }
 
 export const useMarketInstallTaskStore = defineStore('marketInstallTask', () => {
-  const paused = usePausedMarketTasks()
   const task = ref<MarketInstallTask | null>(null)
   const context = ref<MarketInstallContext | null>(null)
   const taskId = ref<string | null>(null)
@@ -312,6 +291,8 @@ export const useMarketInstallTaskStore = defineStore('marketInstallTask', () => 
   /** Last step seen while running — cancel overwrites ``stage``. */
   let lastRunningStep: InstallStepId | null = null
   let failedStep: InstallStepId | null = null
+  let missingPolls = 0
+  let authFailures = 0
   let overtimeTimer: ReturnType<typeof setTimeout> | null = null
   /** Bumped per tracking run so an abandoned poll loop cannot touch fresh state. */
   let generation = 0
@@ -494,6 +475,8 @@ export const useMarketInstallTaskStore = defineStore('marketInstallTask', () => 
     furthestStep = null
     lastRunningStep = null
     failedStep = null
+    missingPolls = 0
+    authFailures = 0
     speed.value = null
     eta.value = null
     overtime.value = false
@@ -509,8 +492,11 @@ export const useMarketInstallTaskStore = defineStore('marketInstallTask', () => 
   }
 
   /**
-   * Show a terminal diagnostic for a missing task or missing authorization.
-   * A transient outage clears the active slot without synthesizing a failure.
+   * Force the tracked task terminal. Every path that stops polling without a
+   * backend verdict must call this, otherwise ``running`` stays true forever:
+   * the resume bar sticks, the dialog can never be dismissed, and every later
+   * ``track`` is refused — the whole update/install surface deadlocks until the
+   * window is reloaded.
    */
   function failTracking(errorKey: string): void {
     const current = task.value
@@ -523,7 +509,7 @@ export const useMarketInstallTaskStore = defineStore('marketInstallTask', () => 
       stage: current?.stage ?? 'failed',
     }
     clearOvertimeTimer()
-    forgetStoredTask(taskId.value)
+    forgetTask(taskId.value)
     log.warn('tracking abandoned', {
       taskId: taskId.value,
       errorKey,
@@ -599,7 +585,6 @@ export const useMarketInstallTaskStore = defineStore('marketInstallTask', () => 
     id: string,
     ctx: MarketInstallContext,
     requester: MarketInstallOwner,
-    recovering = false,
   ): Promise<TrackOutcome> {
     if (running.value) {
       log.warn('refused: a task is already being tracked', {
@@ -610,17 +595,6 @@ export const useMarketInstallTaskStore = defineStore('marketInstallTask', () => 
     }
 
     const myGeneration = beginTracking(id, ctx, requester)
-    const verifyResult = recovering || paused.tasks.some(item => item.taskId === id)
-    function pauseTracking(): TrackOutcome {
-      const persisted = paused.remember({ taskId: id, context: ctx, owner: requester })
-      clearTracking(!persisted)
-      return {
-        ok: false, errorKey: 'market.trackingPaused', trackingLost: true, paused: true,
-        preserveRecovery: !persisted,
-      }
-    }
-    let failures = 0
-    let failureKey = ''
 
     for (;;) {
       await sleep(POLL_INTERVAL_MS)
@@ -628,38 +602,56 @@ export const useMarketInstallTaskStore = defineStore('marketInstallTask', () => 
         return { ok: false, aborted: true }
       }
 
-      let current: MarketInstallTask | null = null
-      let reason = 'market.trackingPaused'
+      let res: Response | null = null
+      let unreachable = false
       try {
-        const res = await fetchTaskStatus(id)
-        if (!res || res.status === 401 || res.status === 403) reason = 'market.pairRequired'
-        else if (res.status === 404) reason = 'market.installTaskLost'
-        else if (res.ok) current = await res.json()
-      } catch {
-        // Timeouts, transport errors and incomplete JSON all leave the outcome unknown.
+        res = await fetchBridge(`/market/tasks/${id}`, undefined, { throwOnTransportError: true })
+      } catch (err) {
+        unreachable = true
+        log.warn('task poll threw', { taskId: id, err })
       }
-      // An old response must never replace or pause a newer task.
+      // Re-check after every await: a dismiss during the request must not let
+      // this loop write state back into a closed task.
       if (myGeneration !== generation) return { ok: false, aborted: true }
-      if (!current || !TASK_STATUSES.has(current.status) || (current.task_id != null && current.task_id !== id)) {
-        if (!failures) failureKey = reason
-        else if (failureKey !== reason) failureKey = 'market.trackingPaused'
-        if (++failures < TASK_POLL_TOLERANCE) continue
-        if (failureKey === 'market.trackingPaused') return pauseTracking()
-        if (failureKey === 'market.installTaskLost') paused.forget(id)
-        failTracking(failureKey)
-        return { ok: false, errorKey: failureKey, trackingLost: true }
+      if (unreachable) {
+        // Bridge temporarily unreachable: keep polling, it usually comes back.
+        // Giving up here would abandon a task that is still running.
+        continue
       }
-      failures = 0
-
-      if (verifyResult && current.status === 'completed') {
-        const matches = await stillInstalled(ctx, requester)
-        if (myGeneration !== generation) return { ok: false, aborted: true }
-        if (matches === null) return pauseTracking()
-        if (!matches) {
-          paused.forget(id)
-          clearTracking()
-          return { ok: false, superseded: true, errorKey: 'market.previousInstallChanged' }
+      if (!res || res.status === 401 || res.status === 403) {
+        // No bridge token, or one the bridge rejects even after a refresh.
+        // The pre-refactor dialog failed at once on a missing token and polled
+        // a 403 forever; tolerate a short burst (a token refetch can race a
+        // restart), then stop instead of holding the install slot for good.
+        authFailures += 1
+        log.warn('task poll unauthorized', { taskId: id, status: res?.status ?? 'no-token', authFailures })
+        if (authFailures >= TASK_MISSING_TOLERANCE) {
+          failTracking('market.pairRequired')
+          return { ok: false, errorKey: 'market.pairRequired' }
         }
+        continue
+      }
+      authFailures = 0
+      if (res.status === 404) {
+        missingPolls += 1
+        if (missingPolls >= TASK_MISSING_TOLERANCE) {
+          log.warn('task disappeared before reaching a terminal state', { taskId: id })
+          failTracking('market.installTaskLost')
+          return { ok: false, errorKey: 'market.installTaskLost' }
+        }
+        continue
+      }
+      if (!res.ok) {
+        log.warn('task poll error', { taskId: id, status: res.status })
+        continue
+      }
+
+      missingPolls = 0
+      const current = (await res.json().catch(() => null)) as MarketInstallTask | null
+      if (myGeneration !== generation) return { ok: false, aborted: true }
+      if (!current?.status) {
+        log.warn('task poll returned no status', { taskId: id })
+        continue
       }
 
       const wasAwaitingConfirmation = task.value?.status === 'awaiting_confirmation'
@@ -672,10 +664,7 @@ export const useMarketInstallTaskStore = defineStore('marketInstallTask', () => 
       }
       observe(performance.now(), current)
 
-      if (TERMINAL_STATUSES.has(current.status)) {
-        forgetStoredTask(id)
-        paused.forget(id)
-      }
+      if (TERMINAL_STATUSES.has(current.status)) forgetTask(id)
       if (current.status === 'completed') {
         log.info('task completed', { taskId: id, pluginId: ctx.pluginId })
         return { ok: true }
@@ -763,7 +752,7 @@ export const useMarketInstallTaskStore = defineStore('marketInstallTask', () => 
         { throwOnTransportError: true },
       )
       if (myGeneration !== generation) return 'unavailable'
-      if (!res || res.status === 401 || res.status === 403) return 'unpaired'
+      if (!res) return 'unpaired'
       if (res.ok) {
         const body = (await res.json().catch(() => null)) as MarketInstallTask | null
         if (myGeneration !== generation) return 'unavailable'
@@ -815,17 +804,13 @@ export const useMarketInstallTaskStore = defineStore('marketInstallTask', () => 
       })
       return
     }
+    generation += 1
+    clearOvertimeTimer()
+    forgetTask(taskId.value)
     // Release only what the requester actually holds: the *other* surface may
     // have claimed the slot for its own in-flight preflight, and clearing that
     // would let a third request slip in and create a concurrent backend task.
     if (!requester || reservation.value === requester) reservation.value = null
-    clearTracking()
-  }
-
-  function clearTracking(preserveRecovery = false): void {
-    generation += 1
-    clearOvertimeTimer()
-    if (taskId.value && !preserveRecovery) forgetStoredTask(taskId.value)
     owner.value = null
     syntheticErrorKey.value = null
     taskId.value = null
@@ -836,6 +821,8 @@ export const useMarketInstallTaskStore = defineStore('marketInstallTask', () => 
     furthestStep = null
     lastRunningStep = null
     failedStep = null
+    missingPolls = 0
+    authFailures = 0
     speed.value = null
     eta.value = null
     overtime.value = false

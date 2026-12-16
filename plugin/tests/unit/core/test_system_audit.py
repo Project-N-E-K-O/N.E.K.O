@@ -1076,19 +1076,7 @@ if mode == "refuse":
     system_audit.REFUSES_SYSTEM_USES = True
 system_audit.install(auditor)
 result = {{}}
-if mode == "environment":
-    key = "NEKO_TEST_ENV_VISIBILITY"
-    result["hidden"] = (os.getenv(key) is None and key not in os.environ and not dict(os.environ)
-                        and len(os.environ) == 0 and key not in repr(os.environ))
-    permissions.apply({{"revision": 2, "states": {{
-        "system.env:read": {{"status": "granted", "background": False, "enforced": True}}
-    }}}})
-    result["visible"] = os.environ[key] == "test marker" and key in list(os.environ)
-    permissions.apply({{"revision": 3, "states": {{
-        "system.env:read": {{"status": "denied", "background": False, "enforced": True}}
-    }}}})
-    result["revoked"] = os.getenv(key, "missing") == "missing"
-elif mode == "observe":
+if mode == "observe":
     open(os.path.join(outside, "w.txt"), "w").close()
     open(os.path.join(outside, "w.txt")).close()
     open(os.path.join(data_dir, "own.txt"), "w").close()
@@ -1222,7 +1210,6 @@ def _run_driver(tmp_path: Path, mode: str) -> dict:
         encoding="utf-8",
     )
     env = {**os.environ, "HOME": str(tmp_path / "home"), "NEKO_STORAGE_SELECTED_ROOT": str(tmp_path / "storage")}
-    env["NEKO_TEST_ENV_VISIBILITY"] = "test marker"
     completed = subprocess.run(
         [sys.executable, str(driver), mode], capture_output=True, text=True, timeout=120, env=env, cwd=tmp_path,
     )
@@ -1276,11 +1263,8 @@ def test_real_hook_does_not_count_the_model_client_s_platform_detection(tmp_path
     # Windows it also raises _winapi.CreateProcess, whose command line may be
     # recorded as "<shell>". The SDK's detection would run on a pool thread
     # the plugin's request started (flagged plugin_thread).
-    # The driver itself uses os.environ via the event loop and standard libraries.
-    # Check platform work for file and process operations independently.
     stray = [r for r in result["records"]
-             if r["permission"] != system_audit.ENV_READ
-             and not ("/outside/" in r["target"] and r["target"].rsplit("/", 1)[-1] in ("*.txt", "*.tothread"))
+             if not ("/outside/" in r["target"] and r["target"].rsplit("/", 1)[-1] in ("*.txt", "*.tothread"))
              and not (r["permission"] == PROCESS_SPAWN and r["flags"] == []
                       and r["event"] in ("subprocess.Popen", "_winapi.CreateProcess"))]
     assert stray == []
@@ -1307,14 +1291,10 @@ def test_real_hook_refuses_when_switched_on(tmp_path):
     assert [r["enforcing"] for r in refused] == [True]
 
 
-def test_environment_reads_follow_live_grants_without_recording_names_or_values(tmp_path):
-    result = _run_driver(tmp_path, "environment")
-    assert result["hidden"] and result["visible"] and result["revoked"]
-    assert result["errors"] == 0
-    events = [r for r in result["records"] if r["permission"] == system_audit.ENV_READ]
-    assert {r["enforcing"] for r in events} == {False, True}
-    assert all(not r["target"] for r in events)
-    assert "NEKO_TEST_ENV_VISIBILITY" not in str(events) and "test marker" not in str(events)
+def test_source_explains_env_reads_are_not_covered():
+    # system.env:read has no audit event; the module must say so, not pretend.
+    assert "system.env:read" not in system_audit.AUDITED_PERMISSIONS
+    assert "Not covered: ``system.env:read``" in system_audit.__doc__
 
 
 def test_launch_wiring_exempts_plugin_storage_and_uses_the_message_uplink(tmp_path, monkeypatch):

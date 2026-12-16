@@ -937,16 +937,12 @@ class PluginCommunicationResourceManager:
         se = self._shutdown_event
         if se and se.is_set():
             return
-        # All records left after control dispatch enter the same delivery plane.
-        # Gate the operation, independently of the sender's optional type label.
-        parent = msg.pop("_rpc_parent_request_id", None)
-        from plugin.server.application.plugins import capability_gate
+        if msg.get("type") == "MESSAGE_PUSH":
+            # Internal field: never forwarded, whatever either side's setting.
+            parent = msg.pop("_rpc_parent_request_id", None)
+            from plugin.server.application.plugins import capability_gate
 
-        verdict = capability_gate.check(self.plugin_id, parent, capability_gate.MESSAGES_PUSH, "MESSAGE_PUSH")
-        if capability_gate.is_enforced(capability_gate.MESSAGES_PUSH) and (
-            verdict is None or not verdict.judged or not verdict.allowed
-        ):
-            return
+            capability_gate.check(self.plugin_id, parent, capability_gate.MESSAGES_PUSH, "MESSAGE_PUSH")
         await self._forward_message(msg)
 
     def _publish_message_to_plane(self, msg: Dict[str, Any]) -> bool:

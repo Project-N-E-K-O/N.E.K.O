@@ -6,7 +6,6 @@ import { deferredPanel } from '@/components/common/deferredPanel'
 import { parseMarketHandoffQuery, type MarketHandoffRequest } from '@/utils/marketHandoff'
 
 export const MarketHandoffDialog = deferredPanel(() => import('@/components/plugin/MarketHandoffDialog.vue'))
-export const installedHandoff = shallowRef<{ pluginId: string | null } | null>(null)
 
 /** Keep the head until its dialog has finished, including while the module loads. */
 export function useMarketHandoff() {
@@ -57,18 +56,15 @@ export function useMarketHandoff() {
   }
 
   watch(() => [route.path, route.query] as const, ([page, query]) => {
-    if (page !== '/plugins' && page !== '/market') return
+    if (page !== '/plugins') return
     const parsed = parseMarketHandoffQuery(query)
     if (!parsed.hasHandoffParams) return
     const nextQuery = { ...query }
-    delete nextQuery.openMarket
     delete nextQuery.marketPluginId
     delete nextQuery.marketVersion
     if (parsed.pluginId) enqueue(parsed.pluginId, parsed.version)
-    // The new console has a dedicated Market page instead of the old drawer.
-    const path = parsed.openMarket && !parsed.pluginId ? '/market' : page
     // Cleanup is best effort. A rejected replace must not block future links.
-    clearingQuery = Promise.resolve(router.replace({ path, query: nextQuery, hash: route.hash })).catch(() => undefined)
+    clearingQuery = Promise.resolve(router.replace({ path: page, query: nextQuery, hash: route.hash })).catch(() => undefined)
   }, { immediate: true })
   return { handoff, finishHandoff, navigateToHandoff }
 }

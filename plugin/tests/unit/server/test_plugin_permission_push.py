@@ -196,7 +196,7 @@ def test_legacy_approval_is_granted_in_the_background(store):
     perms = _states("demo")
     assert (perms.get(MEMORY_READ).status, perms.get(MEMORY_READ).background) == ("granted", True)
     push = perms.get(MESSAGES_PUSH)
-    assert (push.status, push.background, push.enforced) == ("granted", True, True)
+    assert (push.status, push.background, push.enforced) == ("granted", True, False)
 
 
 def test_legacy_whole_plugin_denial(store):
@@ -207,21 +207,22 @@ def test_legacy_whole_plugin_denial(store):
     # Permissions the earlier flow did not know are undecided.
     assert perms.get(NETWORK).status == "undecided"
     assert perms.get(LISTEN).status == "undecided"
-    assert perms.get(MESSAGES_PUSH).status == "denied"
+    # Disclosure only: granted or undecided, never denied.
+    assert perms.get(MESSAGES_PUSH).status == "undecided"
     # An explicit later decision wins over the denial.
     store.clear("demo", MEMORY_READ)
     assert _states("demo").get(MEMORY_READ).status == "undecided"
 
 
-def test_environment_and_push_can_be_denied_but_listen_remains_advisory(store):
+def test_disclosure_only_permissions_are_never_enforced(store):
     store.decide("demo", ENV, "denied")
     store.decide("demo", MESSAGES_PUSH, "denied")
     perms = _states("demo")
-    assert (perms.get(ENV).status, perms.get(ENV).enforced) == ("denied", True)
+    assert (perms.get(ENV).status, perms.get(ENV).enforced) == ("denied", False)
     assert perms.get(LISTEN) == PermissionState("undecided", enforced=False)
     store.decide("demo", LISTEN, "granted", condition="anytime")
     assert _states("demo").get(LISTEN) == PermissionState("granted", background=True, enforced=False)
-    assert (perms.get(MESSAGES_PUSH).status, perms.get(MESSAGES_PUSH).enforced) == ("denied", True)
+    assert (perms.get(MESSAGES_PUSH).status, perms.get(MESSAGES_PUSH).enforced) == ("undecided", False)
 
 
 @pytest.mark.parametrize(
@@ -266,7 +267,7 @@ def test_read_failure_without_any_earlier_read_denies_enforced_permissions(monke
     monkeypatch.setattr(permission_service, "permission_record", unreadable)
     perms = _states("demo")
     assert perms.get(MEMORY_READ).status == "denied"
-    assert perms.get(MESSAGES_PUSH).status == "denied"
+    assert perms.get(MESSAGES_PUSH).status == "undecided"
     assert perms.get(LISTEN).status == "undecided"  # disclosure only
     assert "PLUGIN_PERMISSIONS_CORRUPT" in log.lines[0][1]
 

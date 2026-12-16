@@ -45,7 +45,7 @@ describe('shared installed market projection', () => {
         init!.signal!.addEventListener('abort', () => reject(new Error('deadline')))
       }))
       const store = useMarketInstalledStore()
-      const waiting = store.ensureFresh()
+      const waiting = store.ensureFresh({ signal: AbortSignal.timeout(8000) })
       deadline.abort()
       await expect(waiting).resolves.toBeNull()
       expect(store.loading).toBe(false)

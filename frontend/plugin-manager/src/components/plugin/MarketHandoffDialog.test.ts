@@ -5,7 +5,6 @@ import { createPinia, setActivePinia } from 'pinia'
 import MarketHandoffDialog from './MarketHandoffDialog.vue'
 import { fetchMarketPluginDetailed, fetchMarketPluginVersions, isMarketAvailable } from '@/api/market'
 import { fetchBridge } from '@/api/marketBridge'
-import { saveHandoff, storedHandoff } from '@/utils/marketInstallRecovery'
 import { useMarketInstalledStore } from '@/stores/marketInstalled'
 import type { MarketHandoffRequest } from '@/utils/marketHandoff'
 
@@ -19,11 +18,9 @@ const pluginState = reactive({
   fetchPluginStatus: vi.fn(async () => 'ok'),
 })
 vi.mock('@/stores/plugin', () => ({ usePluginStore: () => pluginState }))
-vi.mock('@/stores/pluginUpdates', () => ({
-  usePluginUpdatesStore: () => ({ check: vi.fn(async () => undefined) }),
-}))
+const preference = reactive({ channel: 'stable' })
 vi.mock('@/stores/userPreference', () => ({
-  useUserPreferenceStore: () => reactive({ channel: 'stable' as const }),
+  useUserPreferenceStore: () => preference,
 }))
 vi.mock('@/composables/useGithubMirrorSource', () => ({
   useGithubMirrorSource: () => ({ ensureDownloadPreferences: vi.fn(async () => undefined) }),
@@ -97,14 +94,12 @@ async function flush() {
 
 function mountDialog(handoffRequest: MarketHandoffRequest | null) {
   const handoff = ref<MarketHandoffRequest | null>(handoffRequest)
-  const installedEvents: Array<{ pluginId: string | null }> = []
   const root = document.createElement('div')
   document.body.append(root)
 
   const app = createApp(defineComponent({
     setup: () => () => h(MarketHandoffDialog, {
       handoff: handoff.value,
-      onInstalled: (payload: { pluginId: string | null }) => installedEvents.push(payload),
     }),
   }))
   const pinia = createPinia()
@@ -155,7 +150,7 @@ function mountDialog(handoffRequest: MarketHandoffRequest | null) {
     app.unmount()
     root.remove()
   }
-  return { root, installedEvents, handoff }
+  return { root, handoff }
 }
 
 const samplePlugin = {
@@ -182,6 +177,7 @@ const samplePlugin = {
 describe('MarketHandoffDialog', () => {
   beforeEach(() => {
     vi.clearAllMocks()
+    preference.channel = 'stable'
     localStorage.clear()
     sessionStorage.clear()
     vi.useFakeTimers()
@@ -249,6 +245,28 @@ describe('MarketHandoffDialog', () => {
   const request = { pluginId: '58', version: '0.0.1', nonce: 1 }
   const primary = (root: HTMLElement) => root.querySelector<HTMLButtonElement>('button[data-btn-type="primary"]')!
 
+  it('uses the selected beta channel for an unversioned link and posts only after consent', async () => {
+    preference.channel = 'beta'
+    vi.mocked(fetchMarketPluginVersions).mockResolvedValueOnce([{
+      id: 2, plugin_id: 58, version: '0.1.0-beta', channel: 'beta',
+      package_url: 'https://github.com/owner/repo/releases/download/beta/pkg.neko-plugin',
+      package_sha256: 'b'.repeat(64), payload_hash: null, is_latest: true,
+      yanked_at: null, yanked_reason: null, created_at: '2026-01-02T00:00:00Z',
+    }])
+    const { root } = mountDialog({ ...request, version: '' })
+    await flush()
+    expect(fetchMarketPluginVersions).toHaveBeenCalledWith('58', { channel: 'beta', version: '' })
+    expect(root.textContent).toContain('0.1.0-beta')
+    const submissions = () => vi.mocked(fetchBridge).mock.calls.filter(([url]) => url === '/market/install')
+    expect(submissions()).toHaveLength(0)
+    primary(root).click()
+    await flush()
+    expect(submissions()).toHaveLength(1)
+    expect(JSON.parse(String(submissions()[0]?.[1]?.body))).toMatchObject({
+      channel: 'beta', version: '0.1.0-beta', package_sha256: 'b'.repeat(64),
+    })
+  })
+
   it('requests the exact handoff release even when the current page contains newer versions', async () => {
     vi.mocked(fetchMarketPluginDetailed).mockResolvedValue({
       plugin: { ...samplePlugin, version: '0.0.51' },
@@ -314,6 +332,24 @@ describe('MarketHandoffDialog', () => {
     expect(trackMock).not.toHaveBeenCalled()
   })
 
+  it('compares and submits the recorded Market version even if the manifest disagrees', async () => {
+    vi.mocked(fetchBridge).mockImplementation(async path => path === '/market/installed'
+      ? Response.json({ installed: [{
+        plugin_id: 'neko_pawpilot', effective_source: 'market', effective_version: '3.0.0',
+        latest_install_source: { plugin_market_id: '58', version: '0.0.0', channel: 'stable' },
+      }] })
+      : Response.json({ task_id: 'task-58' }))
+    const { root } = mountDialog(request)
+    await flush()
+    expect(primary(root).textContent).toBe('market.handoff.confirmUpgrade')
+    primary(root).click()
+    await flush()
+    const post = vi.mocked(fetchBridge).mock.calls.find(([url]) => url === '/market/install')
+    expect(JSON.parse(String(post?.[1]?.body))).toMatchObject({
+      expected_current_version: '0.0.0', mode: 'upgrade', version: '0.0.1',
+    })
+  })
+
   it('requires renewed consent after another install changes the visible plan', async () => {
     const { root } = mountDialog(request)
     await flush()
@@ -329,102 +365,8 @@ describe('MarketHandoffDialog', () => {
     expect(vi.mocked(fetchBridge).mock.calls.some(([url]) => url === '/market/install')).toBe(false)
   })
 
-  it('keeps a task after local auth loss and resumes without a second POST', async () => {
-    trackMock.mockResolvedValueOnce({ ok: false, trackingLost: true, errorKey: 'market.pairRequired' })
-    const { root } = mountDialog(request)
-    await flush()
-    primary(root).click()
-    await flush()
-    expect(storedHandoff()?.taskId).toBe('task-58')
-    expect(primary(root).textContent).toBe('market.checkSubmission')
-    primary(root).click()
-    await flush()
-    expect(trackMock).toHaveBeenCalledTimes(2)
-    expect(vi.mocked(fetchBridge).mock.calls.filter(([url]) => url === '/market/install')).toHaveLength(1)
-    expect(storedHandoff()).toBeNull()
-  })
-
-  it('correlates a lost POST, keeps an unknown result visible and checks again without resubmitting', async () => {
-    const { root } = mountDialog(request)
-    await flush()
-    vi.mocked(fetchBridge).mockRejectedValueOnce(new TypeError('offline'))
-      .mockResolvedValueOnce(new Response('', { status: 404 }))
-    primary(root).click()
-    await flush()
-    const pending = storedHandoff()!
-    expect(pending.requestId).toMatch(/^[a-f0-9]{32}$/)
-    expect(JSON.stringify(pending)).not.toContain('github.com')
-    expect(fetchBridge).toHaveBeenCalledWith('/market/tasks/by-request/' + pending.requestId, expect.anything())
-    await vi.advanceTimersByTimeAsync(5000)
-    expect(root.textContent).toContain('market.submissionUnknown')
-    expect(root.querySelector('[data-dialog]')?.getAttribute('data-dialog')).toBe('猫爪副驾 v0.0.1')
-    expect(primary(root).textContent).toBe('market.checkSubmission')
-    vi.mocked(fetchBridge).mockResolvedValueOnce(Response.json({ task_id: 'restored' }))
-    primary(root).click()
-    await flush()
-    expect(vi.mocked(fetchBridge).mock.calls.filter(([url]) => url === '/market/install')).toHaveLength(1)
-    expect(trackMock).toHaveBeenCalledWith('restored', expect.objectContaining({ name: '猫爪副驾' }), 'handoff', true)
-    expect(storedHandoff()).toBeNull()
-  })
-
-  it('recovers a handoff after the Market page releases the slot, ahead of a new link', async () => {
-    const context = { pluginId: '58', name: 'Demo', mode: 'install' as const, toVersion: '0.0.1' }
-    const requestId = 'b'.repeat(32)
-    saveHandoff({ requestId, context })
-    Object.assign(taskStoreState, { owner: 'panel', reservation: 'panel', running: true })
-    const { root } = mountDialog({ ...request, pluginId: '99' })
-    await flush()
-    expect(trackMock).not.toHaveBeenCalled()
-    expect(fetchMarketPluginDetailed).not.toHaveBeenCalled()
-    saveHandoff({ requestId, taskId: 'resolved-while-busy', context })
-    taskStoreState.running = false
-    await flush()
-    expect(trackMock).not.toHaveBeenCalled()
-    taskStoreState.reservation = null
-    await flush()
-    expect(trackMock).toHaveBeenCalledExactlyOnceWith('resolved-while-busy', context, 'handoff', true)
-    expect(fetchMarketPluginDetailed).not.toHaveBeenCalled()
-    primary(root).click()
-    await flush()
-    expect(fetchMarketPluginDetailed).toHaveBeenCalledExactlyOnceWith('99')
-    expect(vi.mocked(fetchBridge).mock.calls.some(([url]) => url === '/market/install')).toBe(false)
-  })
-
-  it('adopts a saved task on reload, coalesces the same link and defers other requests until failure is acknowledged', async () => {
-    const context = { pluginId: '58', name: '猫爪副驾', mode: 'install' as const, toVersion: '0.0.1' }
-    saveHandoff({ requestId: 'a'.repeat(32), taskId: 'old-task', context })
-    let fail!: () => void
-    trackMock.mockImplementationOnce(() => new Promise((resolve) => {
-      Object.assign(taskStoreState, { context, running: true, owner: 'handoff', taskId: 'old-task' })
-      fail = () => {
-        Object.assign(taskStoreState, { task: { status: 'failed' }, running: false, done: true })
-        resolve({ ok: false, errorKey: 'market.installFailed' })
-      }
-    }))
-    const { root, handoff } = mountDialog(request)
-    await flush()
-    expect(trackMock).toHaveBeenCalledWith('old-task', context, 'handoff', true)
-    expect(fetchMarketPluginDetailed).not.toHaveBeenCalled()
-    const silent = [...root.querySelectorAll('button')].find((btn) => btn.textContent === 'market.silentInstall')
-    silent!.click()
-    await flush()
-    handoff.value = { ...request, pluginId: '99', nonce: 2 }
-    await flush()
-    fail()
-    await flush()
-    await vi.advanceTimersByTimeAsync(5000)
-    expect(fetchMarketPluginDetailed).not.toHaveBeenCalled()
-    expect(root.querySelectorAll('[data-dialog]')).toHaveLength(1)
-    expect(root.querySelector('[data-dialog]')?.getAttribute('data-dialog')).toBe('market.installFailedTitle')
-    expect(storedHandoff()?.taskId).toBe('old-task')
-    primary(root).click()
-    await flush()
-    expect(fetchMarketPluginDetailed).toHaveBeenCalledExactlyOnceWith('99')
-    expect(storedHandoff()).toBeNull()
-  })
-
-  it('installs via handoff owner and emits installed with resolved local pluginId after closing progress dialog', async () => {
-    const { root, installedEvents } = mountDialog({ pluginId: '58', version: '0.0.1', nonce: 1 })
+  it('refreshes the installed list and closes progress after a successful handoff', async () => {
+    const { root } = mountDialog({ pluginId: '58', version: '0.0.1', nonce: 1 })
     await flush()
 
     const confirmBtn = root.querySelector('button[data-btn-type="primary"]') as HTMLButtonElement | null
@@ -435,17 +377,18 @@ describe('MarketHandoffDialog', () => {
     expect(trackMock).toHaveBeenCalledWith('task-58', expect.objectContaining({
       pluginId: '58',
       mode: 'install',
-    }), 'handoff', false)
+    }), 'handoff')
 
-    expect(installedEvents).toEqual([])
+    expect(root.querySelector('[data-testid="progress-body"]')).not.toBeNull()
     await vi.advanceTimersByTimeAsync(700)
     await flush()
 
-    expect(installedEvents).toEqual([expect.objectContaining({ pluginId: 'neko_pawpilot' })])
+    expect(pluginState.syncRegistryAndFetchSummaries).toHaveBeenCalled()
+    expect(root.querySelector('[data-testid="progress-body"]')).toBeNull()
   })
 
   it('cancels auto-close when user expands install step details', async () => {
-    const { root, installedEvents } = mountDialog({ pluginId: '58', version: '0.0.1', nonce: 1 })
+    const { root } = mountDialog({ pluginId: '58', version: '0.0.1', nonce: 1 })
     await flush()
 
     taskStoreState.detailsExpanded = true
@@ -457,29 +400,6 @@ describe('MarketHandoffDialog', () => {
     await flush()
 
     expect(root.querySelector('[data-testid="progress-body"]')).not.toBeNull()
-    expect(installedEvents).toEqual([])
-  })
-
-  it('asks again after a queued upgrade loses its baseline, without replaying the install', async () => {
-    const context = { pluginId: 'market-58', name: '猫爪副驾', mode: 'upgrade' as const, fromVersion: '0.0.0', toVersion: '0.0.1' }
-    saveHandoff({ requestId: 'b'.repeat(32), taskId: 'queued', context })
-    trackMock.mockImplementationOnce(async () => {
-      Object.assign(taskStoreState, { context, task: { status: 'failed' }, owner: 'handoff', done: true })
-      return { ok: false, errorCode: 'plugin_upgrade_plan_changed' }
-    })
-    vi.mocked(fetchBridge).mockImplementation(async () => Response.json({ installed: [{
-      plugin_id: 'neko_pawpilot', effective_source: 'market', effective_version: '0.1.3',
-      latest_install_source: { plugin_market_id: '58', version: '0.1.3', channel: 'stable' },
-    }] }))
-
-    const { root } = mountDialog(request)
-    await flush()
-    expect(root.querySelector('[data-dialog]')?.getAttribute('data-dialog')).toBe('market.installFailedTitleUpgrade')
-    primary(root).click()
-    await flush()
-    expect(primary(root).textContent).toBe('market.handoff.confirmDowngrade')
-    expect(storedHandoff()).toBeNull()
-    expect(vi.mocked(fetchBridge).mock.calls.some(([url]) => url === '/market/install')).toBe(false)
   })
 
   it('warns on manual downgrade and uses downgrade label', async () => {
@@ -515,7 +435,7 @@ describe('MarketHandoffDialog', () => {
     expect(confirmBtn?.textContent?.trim()).toBe('market.handoff.confirmDowngrade')
   })
 
-  it('shows 404 not-found state with unavailable title and close button, and offers latest version fallback', async () => {
+  it('shows 404 not-found state with unavailable title and close button, and never substitutes the latest version', async () => {
     vi.mocked(fetchMarketPluginDetailed).mockResolvedValueOnce({ plugin: null, notFound: true })
     const ui1 = mountDialog({ pluginId: '999999', version: '0.0.1', nonce: 1 })
     await flush()
@@ -528,11 +448,6 @@ describe('MarketHandoffDialog', () => {
     const ui2 = mountDialog({ pluginId: '58', version: '9.9.9', nonce: 2 })
     await flush()
     expect(ui2.root.querySelector('[data-alert-type="error"]')?.textContent).toBe('market.handoff.versionUnavailable')
-    const fallbackBtn = ui2.root.querySelector('button[data-btn-type="primary"]') as HTMLButtonElement | null
-    expect(fallbackBtn?.textContent?.trim()).toBe('market.handoff.useLatestVersion')
-    fallbackBtn?.click()
-    await flush()
-    expect(ui2.root.querySelector('[data-alert-type="error"]')).toBeNull()
-    expect(ui2.root.querySelector('button[data-btn-type="primary"]')?.textContent?.trim()).toBe('market.handoff.confirmInstall')
+    expect(primary(ui2.root)).toBeNull()
   })
 })

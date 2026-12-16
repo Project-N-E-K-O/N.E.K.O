@@ -1,7 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { MarketPlugin, MarketPluginVersion } from '@/api/market'
 import {
-  extractInstalledPluginId,
   parseMarketHandoffQuery,
   resolveHandoffRelease,
   withHandoffRelease,
@@ -29,47 +28,13 @@ const basePlugin: MarketPlugin = {
 }
 
 describe('parseMarketHandoffQuery', () => {
-  it('parses valid handoff parameters and keeps openMarket false unless openMarket=1', () => {
-    expect(parseMarketHandoffQuery({
-      marketPluginId: '58',
-      marketVersion: '0.0.1',
-    })).toEqual({
-      openMarket: false,
-      pluginId: '58',
-      version: '0.0.1',
-      hasHandoffParams: true,
+  it('parses one market ID and one exact version', () => {
+    expect(parseMarketHandoffQuery({ marketPluginId: '58', marketVersion: '0.0.1' })).toEqual({
+      pluginId: '58', version: '0.0.1', hasHandoffParams: true,
     })
-
-    expect(parseMarketHandoffQuery({
-      openMarket: '1',
-    })).toEqual({
-      openMarket: true,
-      pluginId: '',
-      version: '',
-      hasHandoffParams: true,
-    })
-
-    expect(parseMarketHandoffQuery({
-      openMarket: '1',
-      marketPluginId: '58',
-      marketVersion: '0.0.1',
-    })).toEqual({
-      openMarket: true,
-      pluginId: '58',
-      version: '0.0.1',
-      hasHandoffParams: true,
-    })
-
-    expect(parseMarketHandoffQuery({
-      openMarket: 'false',
-      marketPluginId: '../bad',
-      marketVersion: '../1.0',
-    })).toEqual({
-      openMarket: false,
-      pluginId: '',
-      version: '',
-      hasHandoffParams: true,
-    })
+    for (const marketPluginId of ['../bad', ['58', '59'], ' 58']) {
+      expect(parseMarketHandoffQuery({ marketPluginId })).toMatchObject({ pluginId: '' })
+    }
   })
 })
 
@@ -77,28 +42,10 @@ it('distinguishes a missing version from malformed or repeated versions', () => 
   const query = { marketPluginId: '58' }
   expect(parseMarketHandoffQuery(query)).toMatchObject({ pluginId: '58', version: '' })
   for (const marketVersion of ['', null, '../1', ' 1.0', '1.0 ', '1'.repeat(65), ['1', '2']]) {
-    expect(parseMarketHandoffQuery({ ...query, openMarket: '1', marketVersion })).toEqual({
-      openMarket: false, pluginId: '', version: '', hasHandoffParams: true,
+    expect(parseMarketHandoffQuery({ ...query, marketVersion })).toEqual({
+      pluginId: '', version: '', hasHandoffParams: true,
     })
   }
-})
-
-describe('extractInstalledPluginId', () => {
-  it('prefers install.plugin_id, then unpack.plugin_id, then top-level plugin_id', () => {
-    expect(extractInstalledPluginId({
-      install: { plugin_id: ' pawpilot ' },
-      unpack: { plugin_id: 'fallback-unpack' },
-      plugin_id: 'fallback-top',
-    })).toBe('pawpilot')
-    expect(extractInstalledPluginId({
-      unpack: { plugin_id: 'from-unpack' },
-      plugin_id: 'fallback-top',
-    })).toBe('from-unpack')
-    expect(extractInstalledPluginId({ plugin_id: 'top-only' })).toBe('top-only')
-    expect(extractInstalledPluginId({ install: { plugin_id: '   ' }, plugin_id: '' })).toBeNull()
-    expect(extractInstalledPluginId(null)).toBeNull()
-    expect(extractInstalledPluginId('bad')).toBeNull()
-  })
 })
 
 describe('resolveHandoffRelease', () => {
@@ -132,6 +79,9 @@ describe('resolveHandoffRelease', () => {
       },
     ]
 
+    const beta = { ...versions[0]!, channel: 'beta' as const, version: '0.0.3-beta' }
+    expect(resolveHandoffRelease(basePlugin, [beta], '')).toMatchObject({ version: '0.0.3-beta', channel: 'beta' })
+    expect(resolveHandoffRelease(basePlugin, [{ ...beta, yanked_at: '2026-01-02' }], '')).toBeNull()
     const resolved = resolveHandoffRelease(basePlugin, versions, '0.0.1')
     expect(resolved).toEqual({
       package_url: 'https://github.com/owner/repo/releases/download/v0.0.1/pkg.neko-plugin',

@@ -75,46 +75,6 @@ appearanceTest('keeps the head filter and its more menu in view in a narrow wind
   await expect(input).toHaveValue('still typing')
 })
 
-appearanceTest('the language menu waits for intent and respects cancellation while loading', async ({ page }) => {
-  let release!: () => void
-  const gate = new Promise<void>(resolve => { release = resolve })
-  let loads = 0
-  await page.route(/\/LanguageMenu-[\w-]+\.js$/, async route => {
-    loads++
-    await gate
-    await route.continue()
-  })
-  await page.goto(PREVIEW_ORIGIN + '/ui/')
-  const trigger = page.getByTestId('language-switcher')
-  await expect(trigger).toBeVisible()
-  expect(loads).toBe(0)
-  await trigger.press('ArrowDown')
-  await expect.poll(() => loads).toBe(1)
-  await trigger.press('Escape')
-  release()
-  await expect(trigger).toHaveAttribute('aria-busy', 'false')
-  await expect(page.getByRole('menuitem')).toHaveCount(0)
-  await trigger.press('Enter')
-  const chinese = page.getByRole('menuitem', { name: /简体中文/ })
-  await expect(chinese).toBeVisible()
-  await chinese.click()
-  await expect(trigger).toHaveAccessibleName('选择语言')
-  expect(loads).toBe(1)
-})
-
-appearanceTest('a failed language menu request can be retried without changing the current language', async ({ page }) => {
-  let offline = true
-  await page.route(/\/LanguageMenu-[\w-]+\.js$/, route => offline ? route.abort() : route.continue())
-  await page.goto(PREVIEW_ORIGIN + '/ui/')
-  const trigger = page.getByTestId('language-switcher')
-  await trigger.click()
-  await expect(page.locator('.el-message--error')).toBeVisible()
-  await expect(trigger).toHaveText('EN')
-  offline = false
-  await trigger.click()
-  await expect(page.getByRole('menuitem', { name: /简体中文/ })).toBeVisible()
-})
-
 appearanceTest('honors reduced motion in package import without changing its action', async ({ page }) => {
   await page.emulateMedia({ reducedMotion: 'reduce' })
   await page.goto(`${PREVIEW_ORIGIN}/ui/plugins`)

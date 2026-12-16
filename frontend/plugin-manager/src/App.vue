@@ -8,11 +8,10 @@
       {{ $t('common.languageLoading') }}
     </div>
     <router-view v-else />
-    <div v-if="!localeBootstrapping && (handoff || recoveringHandoff)" class="consent-loader-host">
+    <div v-if="!localeBootstrapping && handoff" class="consent-loader-host">
       <MarketHandoffDialog
         :handoff="handoff"
         :auto-close-on-success="$route.path === '/plugins'"
-        @installed="installedHandoff = $event"
         @finished="finishHandoff"
         @close="closeHandoffLoader"
       />
@@ -43,10 +42,8 @@
 
 <script setup lang="ts">
 import { onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { installedHandoff, MarketHandoffDialog, useMarketHandoff } from './composables/useMarketHandoff'
+import { MarketHandoffDialog, useMarketHandoff } from './composables/useMarketHandoff'
 import { isValidMarketPluginId, isValidMarketVersion } from './utils/marketHandoff'
-import { storedHandoff } from './utils/marketInstallRecovery'
-import { usePausedMarketTasks } from './stores/pausedMarketTasks'
 import { elementLocale, localeLoadState } from './i18n'
 import LocaleLoadNotice from './components/common/LocaleLoadNotice.vue'
 import { PermissionStartDialog } from './components/plugin/permissionStartDialog'
@@ -75,15 +72,7 @@ interface MarketHandoffWindow extends Window {
 }
 
 const { handoff, finishHandoff, navigateToHandoff } = useMarketHandoff()
-const recoveringHandoff = ref(!!storedHandoff())
-const paused = usePausedMarketTasks()
-// Keep the dialog mounted through the result of a manual status check.
-watch(() => paused.tasks.some(item => item.owner === 'handoff'), hasPaused => {
-  if (hasPaused) recoveringHandoff.value = true
-}, { immediate: true })
 function closeHandoffLoader() {
-  // Closing an unresolved module must not discard a host-side task.
-  recoveringHandoff.value = false
   if (handoff.value) finishHandoff(handoff.value.nonce)
 }
 const ELEMENT_Z_INDEX = 12000
@@ -103,7 +92,7 @@ function handleMarketHandoffEvent(event: Event) {
   }
   const { detail } = handoff
   const pluginId = typeof detail?.pluginId === 'string' || typeof detail?.pluginId === 'number'
-    ? String(detail.pluginId).trim()
+    ? String(detail.pluginId)
     : ''
   const version = detail?.version
   if (!isValidMarketPluginId(pluginId) || (version !== undefined && !isValidMarketVersion(version))) {

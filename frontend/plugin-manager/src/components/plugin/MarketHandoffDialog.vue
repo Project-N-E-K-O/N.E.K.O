@@ -1,11 +1,4 @@
 <template>
-  <MarketSubmissionIssue
-    v-if="submissionIssue && !handoffClosing"
-    :issue="submissionIssue"
-    :busy="marketInstallBusy"
-    @dismiss="dismissSubmissionIssue"
-    @check="resumeSubmission()"
-  />
   <el-dialog
     v-model="handoffDialogVisible"
     @closed="handleHandoffClosed"
@@ -17,7 +10,7 @@
   >
     <div v-if="handoffLoading" class="market-handoff-dialog__loading">
       <el-icon class="is-loading"><Loading /></el-icon>
-      <span>{{ t('market.handoff.loading') }}</span>
+      <span>{{ w('market.handoff.loading') }}</span>
     </div>
     <div v-else class="market-handoff-dialog__body">
       <template v-if="handoffTargetPlugin">
@@ -47,10 +40,10 @@
         </p>
         <div v-if="handoffRelease" class="market-handoff-dialog__versions">
           <el-tag size="small" type="primary">
-            {{ t('market.handoff.versionLabel') }}: v{{ handoffRelease.version }}
+            {{ w('market.handoff.versionLabel') }}: v{{ handoffRelease.version }}
           </el-tag>
           <el-tag v-if="handoffAction?.currentVersion" size="small" type="info">
-            {{ t('market.handoff.installedVersionLabel') }}: v{{ handoffAction.currentVersion }}
+            {{ w('market.handoff.installedVersionLabel') }}: v{{ handoffAction.currentVersion }}
           </el-tag>
         </div>
         <el-alert
@@ -58,7 +51,7 @@
           type="warning"
           :closable="false"
           show-icon
-          :title="t('market.handoff.installBusyHint')"
+          :title="w('market.handoff.installBusyHint')"
         />
         <el-alert
           v-else-if="handoffNotice"
@@ -88,22 +81,6 @@
         {{ t('market.retry') }}
       </el-button>
       <el-button
-        v-else-if="anotherInstallRunning && installTask.owner === 'handoff'"
-        type="primary"
-        @click="openRunningProgressDialog"
-      >
-        {{ t('market.viewInstallProgress') }}
-      </el-button>
-      <el-button
-        v-else-if="handoffFallbackRelease && handoffTargetPlugin"
-        type="primary"
-        plain
-        :disabled="handoffLoading"
-        @click="applyFallbackRelease"
-      >
-        {{ t('market.handoff.useLatestVersion', { version: handoffFallbackRelease.version }) }}
-      </el-button>
-      <el-button
         v-else-if="handoffConfirmLabel && handoffInstallMode"
         type="primary"
         :disabled="handoffLoading || !!handoffError || marketInstallBusy || anotherInstallRunning"
@@ -124,7 +101,7 @@
     :lock-scroll="true"
     :close-on-click-modal="false"
     :show-close="installTask.done"
-    @closed="handleInstallDialogClosed"
+    @closed="onInstallTaskDialogClosed"
   >
     <MarketInstallProgress />
     <template #footer>
@@ -153,7 +130,7 @@
   </el-dialog>
 
   <Teleport to="body">
-    <div v-if="submitting && !submissionIssue" class="market-handoff-resume" role="status" aria-live="polite">
+    <div v-if="submitting" class="market-handoff-resume" role="status" aria-live="polite">
       <el-icon class="is-loading" aria-hidden="true"><Loading /></el-icon>
       <span class="market-handoff-resume__text">
         {{ submitting.name }} v{{ submitting.toVersion }} · {{ t('market.installStage.pending') }}
@@ -179,24 +156,14 @@
         {{ t('market.viewInstallProgress') }}
       </el-button>
     </div>
-    <MarketPausedTasks
-      v-else-if="!occupied"
-      owner="handoff"
-      :busy="anotherInstallRunning"
-      @check="resumeSubmission($event)"
-    />
   </Teleport>
 </template>
 
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
+import { usePluginConsoleWords } from './console/words'
 import { Loading } from '@element-plus/icons-vue'
-import { ElMessage } from 'element-plus'
-import MarketSubmissionIssue from './MarketSubmissionIssue.vue'
-import MarketPausedTasks from './MarketPausedTasks.vue'
-import { usePausedMarketTasks } from '@/stores/pausedMarketTasks'
-import { storedHandoff } from '@/utils/marketInstallRecovery'
 import MarketInstallProgress from '@/components/plugin/MarketInstallProgress.vue'
 import {
   fetchMarketPluginDetailed,
@@ -204,7 +171,6 @@ import {
   isMarketAvailable,
   type MarketPlugin,
 } from '@/api/market'
-import { ensureBridgeToken } from '@/api/marketBridge'
 import { useMarketInstallFlow } from '@/composables/useMarketInstallFlow'
 import type { MarketInstallMode } from '@/stores/marketInstallTask'
 import { useMarketInstalledStore } from '@/stores/marketInstalled'
@@ -220,6 +186,7 @@ import { localPluginIdentityKeys, marketLocalIdentityKeys } from '@/utils/market
 import {
   deriveMarketPluginAction,
   inferUnresolvedLocalConflict,
+  normalizeEffectiveSource,
   type MarketPluginAction,
 } from '@/utils/marketPluginInstallState'
 import { compareVersion } from '@/utils/version'
@@ -235,20 +202,16 @@ const props = withDefaults(defineProps<Props>(), {
 })
 
 const emit = defineEmits<{
-  installed: [payload: { pluginId: string | null; marketPlugin?: MarketPlugin }]
   finished: [nonce: number]
 }>()
 
 const { t } = useI18n()
+const { w } = usePluginConsoleWords()
 const pluginStore = usePluginStore()
 const marketInstalled = useMarketInstalledStore()
 const userPref = useUserPreferenceStore()
 
 const localPluginKeys = computed(() => localPluginIdentityKeys(pluginStore.pluginSummariesWithStatus))
-
-function getLocalInstalledVersion(plugin: MarketPlugin): string | undefined {
-  return marketInstalled.getInstalledState(plugin)?.installed_version || undefined
-}
 
 function getMarketAction(plugin: MarketPlugin): MarketPluginAction {
   const state = marketInstalled.getInstalledState(plugin)
@@ -257,15 +220,17 @@ function getMarketAction(plugin: MarketPlugin): MarketPluginAction {
     state,
     marketLocalIdentityKeys(plugin).some((key) => localPluginKeys.value.has(key)),
   )
+  // Bind both the displayed comparison and the install request to the recorded release.
+  const recorded = state?.latest_install_source?.version
+  const market = normalizeEffectiveSource(state) === 'market'
   return deriveMarketPluginAction(
-    state,
+    market && recorded ? { ...state, effective_version: recorded } : state,
     plugin.version,
     plugin.has_release,
     unresolvedLocalConflict,
   )
 }
 
-let pendingInstalledPayload: { pluginId: string | null; marketPlugin?: MarketPlugin } | null = null
 let autoCloseTimer: ReturnType<typeof setTimeout> | null = null
 let changedPlan: { pluginId: string; version: string } | null = null
 
@@ -274,14 +239,6 @@ function clearAutoCloseTimer(): void {
     clearTimeout(autoCloseTimer)
     autoCloseTimer = null
   }
-}
-
-function flushInstalledEmit(): void {
-  clearAutoCloseTimer()
-  const pending = pendingInstalledPayload
-  if (!pending) return
-  pendingInstalledPayload = null
-  emit('installed', pending)
 }
 
 const {
@@ -293,30 +250,15 @@ const {
   marketInstallBusy,
   submitting,
   installTaskDialogShown,
-  submissionIssue,
-  dismissSubmissionIssue,
-  resumeSubmission,
   submitMarketInstall,
   handleCancelInstall,
   closeInstallTaskDialog,
   onInstallTaskDialogClosed,
 } = useMarketInstallFlow({
-  owner: 'handoff',
-  getLocalInstalledVersion,
-  onPlanChanged: (context, historical) => {
-    // A status check alone is never a fresh request to install.
-    if (historical && (!props.handoff || props.handoff.nonce !== activeNonce)) return
+  onPlanChanged: (context) => {
     changedPlan = { pluginId: context.pluginId.replace(/^market-/, ''), version: context.toVersion || '' }
   },
-  onInstalled: ({ plugin, installedPluginId, hadWarnings }) => {
-    pendingInstalledPayload = {
-      pluginId: installedPluginId,
-      marketPlugin: plugin as MarketPlugin | undefined,
-    }
-    if (!installTaskDialogVisible.value) {
-      flushInstalledEmit()
-      return
-    }
+  onInstalled: (hadWarnings) => {
     if (props.autoCloseOnSuccess && !hadWarnings && !installTask.detailsExpanded) {
       clearAutoCloseTimer()
       autoCloseTimer = setTimeout(() => {
@@ -334,11 +276,6 @@ watch(
   },
 )
 
-function handleInstallDialogClosed(): void {
-  onInstallTaskDialogClosed()
-  flushInstalledEmit()
-}
-
 const handoffDialogVisible = ref(false)
 // Keep polling during the leave animation, but expose just one modal to the user.
 const handoffClosing = ref(false)
@@ -353,9 +290,7 @@ const handoffError = ref('')
 const retryRequest = ref<{ pluginId: string; version: string } | null>(null)
 const handoffTargetPlugin = ref<MarketPlugin | null>(null)
 const handoffIconFailed = ref(false)
-const handoffRawPlugin = ref<MarketPlugin | null>(null)
 const handoffRelease = ref<ResolvedInstallPayload | null>(null)
-const handoffFallbackRelease = ref<ResolvedInstallPayload | null>(null)
 const handoffAction = ref<MarketPluginAction | null>(null)
 let handoffRequestSeq = 0
 
@@ -390,12 +325,12 @@ const handoffConfirmLabel = computed(() => {
   const action = handoffAction.value
   const mode = handoffInstallMode.value
   if (!action || !mode) return ''
-  if (mode === 'install') return t('market.handoff.confirmInstall')
-  if (mode === 'override_builtin') return t('market.handoff.confirmUpgrade')
-  if (isDowngrade.value) return t('market.handoff.confirmDowngrade')
-  if (action.effectiveSource === 'manual') return t('market.handoff.confirmReplace')
-  if (mode === 'upgrade') return t('market.handoff.confirmUpgrade')
-  return t('market.handoff.confirmReinstall')
+  if (mode === 'install') return w('market.handoff.confirmInstall')
+  if (mode === 'override_builtin') return w('market.handoff.confirmUpgrade')
+  if (isDowngrade.value) return w('market.handoff.confirmDowngrade')
+  if (action.effectiveSource === 'manual') return w('market.handoff.confirmReplace')
+  if (mode === 'upgrade') return w('market.handoff.confirmUpgrade')
+  return w('market.handoff.confirmReinstall')
 })
 
 const handoffNotice = computed<{ type: 'info' | 'warning'; message: string } | null>(() => {
@@ -406,7 +341,7 @@ const handoffNotice = computed<{ type: 'info' | 'warning'; message: string } | n
   }
   if (action.kind === 'blocked') {
     const message = action.effectiveSource === 'imported'
-      ? t('market.handoff.importedBlockedHint')
+      ? w('market.handoff.importedBlockedHint')
       : t('market.autoUpgradeBlocked')
     return { type: 'warning', message }
   }
@@ -416,7 +351,7 @@ const handoffNotice = computed<{ type: 'info' | 'warning'; message: string } | n
   if (action.effectiveSource === 'manual' && current) {
     return {
       type: 'warning',
-      message: t(isDowngrade.value ? 'market.handoff.manualDowngradeHint' : 'market.handoff.manualReplaceHint', {
+      message: w(isDowngrade.value ? 'market.handoff.manualDowngradeHint' : 'market.handoff.manualReplaceHint', {
         current,
         version: target,
       }),
@@ -425,19 +360,19 @@ const handoffNotice = computed<{ type: 'info' | 'warning'; message: string } | n
   if (isDowngrade.value && current) {
     return {
       type: 'warning',
-      message: t('market.handoff.downgradeHint', { current, version: target }),
+      message: w('market.handoff.downgradeHint', { current, version: target }),
     }
   }
   if ((action.kind === 'upgrade' || action.kind === 'override_builtin') && current) {
     return {
       type: 'info',
-      message: t('market.handoff.upgradeHint', { current, version: target }),
+      message: w('market.handoff.upgradeHint', { current, version: target }),
     }
   }
   if (action.kind === 'installed') {
     return {
       type: 'info',
-      message: t('market.handoff.alreadyInstalledSameVersion', { version: target }),
+      message: w('market.handoff.alreadyInstalledSameVersion', { version: target }),
     }
   }
   return null
@@ -445,32 +380,15 @@ const handoffNotice = computed<{ type: 'info' | 'warning'; message: string } | n
 
 const handoffDialogTitle = computed(() => (
   !handoffLoading.value && !handoffInstallMode.value
-    ? t('market.handoff.unavailableTitle')
-    : t('market.handoff.title')
+    ? w('market.handoff.unavailableTitle')
+    : w('market.handoff.title')
 ))
 
 const handoffDismissLabel = computed(() => (
   !handoffLoading.value && !handoffInstallMode.value
     ? t('common.close')
-    : t('market.handoff.cancel')
+    : w('market.handoff.cancel')
 ))
-
-function openRunningProgressDialog(): void {
-  handoffDialogVisible.value = false
-  installTaskDialogVisible.value = true
-}
-
-function applyFallbackRelease(): void {
-  const plugin = handoffRawPlugin.value
-  const fallback = handoffFallbackRelease.value
-  if (!plugin || !fallback) return
-  const resolvedPlugin = withHandoffRelease(plugin, fallback)
-  handoffError.value = ''
-  handoffFallbackRelease.value = null
-  handoffTargetPlugin.value = resolvedPlugin
-  handoffRelease.value = fallback
-  handoffAction.value = getMarketAction(resolvedPlugin)
-}
 
 async function openHandoffConfirm(request: { pluginId: string; version: string }): Promise<void> {
   const seq = ++handoffRequestSeq
@@ -480,13 +398,10 @@ async function openHandoffConfirm(request: { pluginId: string; version: string }
   handoffError.value = ''
   handoffTargetPlugin.value = null
   handoffIconFailed.value = false
-  handoffRawPlugin.value = null
   handoffRelease.value = null
-  handoffFallbackRelease.value = null
   handoffAction.value = null
 
   try {
-    await ensureBridgeToken().catch(() => undefined)
     const available = await isMarketAvailable()
     if (!available) {
       if (seq === handoffRequestSeq) handoffError.value = t('market.notConfigured')
@@ -498,7 +413,7 @@ async function openHandoffConfirm(request: { pluginId: string; version: string }
     const [pluginResult, preferredVersions, initialSnapshot] = await Promise.all([
       fetchMarketPluginDetailed(request.pluginId),
       fetchMarketPluginVersions(request.pluginId, { channel: preferredChannel, version: request.version }),
-      marketInstalled.ensureFresh({ force: true }),
+      marketInstalled.ensureFresh({ force: true, signal: AbortSignal.timeout(8000) }),
       pluginStore.pluginSummariesWithStatus.length === 0
         ? pluginStore.fetchPluginSummaries().catch(() => undefined)
         : Promise.resolve(),
@@ -506,23 +421,22 @@ async function openHandoffConfirm(request: { pluginId: string; version: string }
     if (seq !== handoffRequestSeq || !handoffDialogVisible.value) return
     if (!pluginResult.plugin) {
       if (!pluginResult.notFound) retryRequest.value = request
-      handoffError.value = t(
+      handoffError.value = w(
         pluginResult.notFound ? 'market.handoff.pluginNotFound' : 'market.handoff.loadFailed',
       )
       return
     }
     const plugin = pluginResult.plugin
-    handoffRawPlugin.value = plugin
     handoffTargetPlugin.value = plugin
     // Opening Installed can finish its initial registry sync during the first
     // lookup. Rejoin the current revision once, without retrying genuine outages.
     const installed = revision === pluginStore.registryRevision
       ? initialSnapshot
-      : await marketInstalled.ensureFresh()
+      : await marketInstalled.ensureFresh({ signal: AbortSignal.timeout(8000) })
     if (seq !== handoffRequestSeq || !handoffDialogVisible.value) return
     if (!installed || !Array.isArray(preferredVersions)) {
       retryRequest.value = request
-      handoffError.value = t(!installed ? 'market.handoff.installedLookupFailed' : 'market.handoff.versionLookupFailed',
+      handoffError.value = w(!installed ? 'market.handoff.installedLookupFailed' : 'market.handoff.versionLookupFailed',
         { version: request.version || plugin.version })
       return
     }
@@ -534,30 +448,33 @@ async function openHandoffConfirm(request: { pluginId: string; version: string }
       if (seq !== handoffRequestSeq || !handoffDialogVisible.value) return
       if (!Array.isArray(versionsForLookup)) {
         retryRequest.value = request
-        handoffError.value = t('market.handoff.versionLookupFailed', { version: request.version || plugin.version })
+        handoffError.value = w('market.handoff.versionLookupFailed', { version: request.version || plugin.version })
         return
       }
       matched = resolveHandoffRelease(plugin, versionsForLookup, request.version)
     }
     if (!matched) {
       handoffTargetPlugin.value = plugin
-      handoffError.value = t('market.handoff.versionUnavailable', {
+      handoffError.value = w('market.handoff.versionUnavailable', {
         version: request.version || plugin.version || 'latest',
       })
-      if (request.version) {
-        handoffFallbackRelease.value = resolveHandoffRelease(plugin, versionsForLookup, '')
-      }
       return
     }
 
     const resolvedPlugin = withHandoffRelease(plugin, matched)
     handoffTargetPlugin.value = resolvedPlugin
     handoffRelease.value = matched
-    handoffAction.value = getMarketAction(resolvedPlugin)
+    const action = getMarketAction(resolvedPlugin)
+    if (action.effectiveSource === 'market' && !marketInstalled.getInstalledState(plugin)?.latest_install_source?.version) {
+      handoffError.value = w('market.handoff.installedLookupFailed')
+      retryRequest.value = request
+      return
+    }
+    handoffAction.value = action
   } catch {
     if (seq === handoffRequestSeq) {
       retryRequest.value = request
-      handoffError.value = t('market.handoff.loadFailed')
+      handoffError.value = w('market.handoff.loadFailed')
     }
   } finally {
     if (seq === handoffRequestSeq) handoffLoading.value = false
@@ -577,52 +494,25 @@ async function confirmHandoffInstall(): Promise<void> {
     await openHandoffConfirm({ pluginId: String(plugin.rawId), version: release.version })
     return
   }
-  pendingInstalledPayload = null
   clearAutoCloseTimer()
   handoffDialogVisible.value = false
   await submitMarketInstall(plugin, mode, release, effectiveSource)
 }
 
-// The panel may be resuming its own task when this lazy module loads.
-// Re-read the record on release, before allowing any fresh links to proceed.
-const waitingForRecovery = ref(!!storedHandoff())
-const paused = usePausedMarketTasks()
-watch(() => !!(installTask.reservation || installTask.running), busy => {
-  if (busy || !waitingForRecovery.value) return
-  waitingForRecovery.value = false
-  const stored = storedHandoff()
-  if (stored) void resumeSubmission(stored)
-}, { immediate: true })
-
-// The route owns the queue. Keep its head through lookup, confirmation, progress,
-// any recovery prompt and the dialog leave transitions.
+// Keep the queue head until the user closes the confirmation or its progress dialog.
 const occupied = computed(() => Boolean(
-  waitingForRecovery.value || handoffDialogVisible.value || handoffClosing.value || marketInstallBusy.value ||
-  installTaskDialogShown.value || installTaskDialogVisible.value || submissionIssue.value,
+  handoffDialogVisible.value || handoffClosing.value || marketInstallBusy.value ||
+  installTaskDialogShown.value || installTaskDialogVisible.value,
 ))
 let activeNonce: number | undefined
 
 function receiveHandoff(request: MarketHandoffRequest | null) {
   if (!request?.pluginId) return
   if (occupied.value) {
-    // A restored task may predate the first link in this window.
-    const current = waitingForRecovery.value ? storedHandoff()?.context
-      : submissionIssue.value?.context ?? submitting.value ?? installTask.context
-    if (activeNonce === request.nonce || (current?.pluginId.replace(/^market-/, '') === request.pluginId
-      && (!request.version || current.toVersion === request.version))) {
-      activeNonce = request.nonce
-      if (showInstallResumeBar.value) installTaskDialogVisible.value = true
-    } else {
-      ElMessage.info(t('market.handoff.queued'))
-    }
+    if (activeNonce === request.nonce && showInstallResumeBar.value) installTaskDialogVisible.value = true
     return
   }
   activeNonce = request.nonce
-  const existing = paused.findTarget(request.pluginId, request.version)
-  if (existing && !anotherInstallRunning.value) {
-    void resumeSubmission(existing)
-    return
-  }
   void openHandoffConfirm(request)
 }
 
@@ -645,7 +535,6 @@ watch(occupied, (busy) => {
 onBeforeUnmount(() => {
   handoffRequestSeq++
   clearAutoCloseTimer()
-  pendingInstalledPayload = null
 })
 </script>
 

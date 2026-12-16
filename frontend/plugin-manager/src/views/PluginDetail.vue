@@ -248,7 +248,6 @@ import PluginModelBindings from '@/components/plugin/PluginModelBindings.vue'
 import PluginPermissions from '@/components/plugin/PluginPermissions.vue'
 import { isStarting, pluginState } from '@/components/plugin/console/pluginState'
 import { inUse, usePluginUseSwitch } from '@/components/plugin/console/usePluginUseSwitch'
-import { usePluginRuntimeChanges } from '@/composables/usePluginRuntimeChanges'
 import { usePluginConsoleWords } from '@/components/plugin/console/words'
 import PluginDetailBar from '@/components/plugin/detail/PluginDetailBar.vue'
 import PluginDetailMenu from '@/components/plugin/detail/PluginDetailMenu.vue'
@@ -671,14 +670,13 @@ async function fetchSurfaces(): Promise<boolean> {
     if (!isCurrent()) return false
     surfaces.value = info.surfaces
     surfaceWarnings.value = info.warnings
-  } catch (caught) {
+  } catch (caught: any) {
     if (!isCurrent()) return false
     surfaces.value = []
-    const error = caught as { response?: { data?: { detail?: unknown } }, message?: unknown } | null
-    const detail = error?.response?.data?.detail
+    const detail = caught?.response?.data?.detail
     surfaceLoadError.value = typeof detail === 'string' && detail
       ? detail
-      : (typeof error?.message === 'string' && error.message ? error.message : String(caught))
+      : (caught?.message || String(caught))
     surfaceWarnings.value = [{ path: 'plugin.ui', code: 'surface_query_failed', message: surfaceLoadError.value }]
   } finally {
     if (surfaceController === controller) surfaceController = null
@@ -752,42 +750,6 @@ async function loadDetail() {
     if (isCurrent()) loading.value = false
   }
 }
-
-// A second window may have started or stopped this plugin. Only refresh runtime
-// state here: reloading the full detail would discard unsaved panel input.
-const checkingRuntime = ref(false)
-// Each visibility event must wake a check deferred while the page was hidden.
-const pendingRuntimeChecks = ref(0)
-let pendingPanelStart: string | undefined
-usePluginRuntimeChanges((id) => {
-  if (!id || id === pluginId.value) pendingRuntimeChecks.value++
-})
-watch([pendingRuntimeChecks, checkingRuntime, loading, switching, refreshing, removing], async ([pending, ...busy]) => {
-  if (!pending || busy.some(Boolean) || !detailMounted || !isHere() || document.hidden) return
-  const id = pluginId.value
-  pendingRuntimeChecks.value = 0
-  checkingRuntime.value = true
-  const previous = plugin.value?.status
-  try {
-    await Promise.allSettled([pluginStore.fetchPluginSummaries(true), pluginStore.fetchPluginStatus(id, true)])
-    if (!detailMounted || !isHere() || id !== pluginId.value) return
-    // The store may already say "running" when the deferred check starts.
-    const started = plugin.value?.status === 'running' && (previous !== 'running' || pendingPanelStart === id)
-    if (switching.value || refreshing.value || removing.value || loading.value || document.hidden) {
-      pendingPanelStart = started && !tab.value ? id : undefined
-      pendingRuntimeChecks.value++
-      return
-    }
-    pendingPanelStart = undefined
-    if (started && !tab.value && hasPanel.value) {
-      landing.value = 'panel'
-    }
-    // A restart can rotate the hosted context while the status remains running.
-    void refreshHostedSurfaceContexts()
-  } finally {
-    checkingRuntime.value = false
-  }
-}, { flush: 'post' })
 
 onMounted(() => {
   detailMounted = true

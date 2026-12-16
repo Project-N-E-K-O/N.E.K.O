@@ -108,11 +108,11 @@ def test_catalog_payload_is_what_the_ui_reads():
     assert tiers["medium"]["collapse_over"] == 3
     assert tiers["safe"]["listed"] is False
     assert payload["permissions"][ENV] == {
-        "tier": "high", "enforced": True, "lock": False, "privacy_group": "process_env",
+        "tier": "high", "enforced": False, "lock": False, "privacy_group": "process_env",
     }
     groups = {row["group"]: row for row in payload["privacy_groups"]}
     assert groups["memory"]["partial_block"] and groups["conversations"]["partial_block"] and groups["listen"]["partial_block"]
-    assert not any(row["partial_block"] for key, row in groups.items() if key not in ("memory", "conversations", "listen", "process_env"))
+    assert not any(row["partial_block"] for key, row in groups.items() if key not in ("memory", "conversations", "listen"))
     assert groups["process_env"]["permissions"] == [SPAWN, ENV]
     assert groups["fs_read"]["tier"] == "medium" and groups["models"]["tier"] == "low"
 
@@ -467,7 +467,7 @@ def test_panel_reconciles_declaration_and_scan(env):
     assert rows[CONNECT]["declared"]["hosts"] == ["api.example.com"]
     assert rows[FS_READ]["declared"]["reason"] == "import"
     assert rows[MEMORY]["condition"] == "anytime" and rows[MEMORY]["condition_basis"] == "plugin_reported"
-    assert rows[PUSH]["enforced"] is True
+    assert rows[PUSH]["enforced"] is False
     # Ordered by tier, then by catalogue order.
     assert [row["tier"] for row in panel["rows"]] == sorted(
         (row["tier"] for row in panel["rows"]), key=catalog.tier_rank
@@ -646,9 +646,9 @@ def test_privacy_overview_groups_and_combinations(env):
     assert groups["memory"]["plugins"] == 2
     assert groups["memory"]["latest"]["plugin_id"] == "diary"
     assert groups["memory"]["partial_block"] is True
-    # A scan or a declaration is not an effective grant.
-    assert groups["messages"]["plugins"] == 0
-    assert groups["process_env"]["plugins"] == 0
+    # Disclosure-only: declaring it is enough to be able to use it.
+    assert groups["messages"]["plugins"] == 2
+    assert groups["process_env"]["plugins"] == 1  # weather reads env (found), not enforced
     assert groups["network"]["plugins"] == 1
     assert overview["combos"] == [{"plugin_id": "weather", "reads": [MEMORY], "sends": [CONNECT]}]
     assert overview["pending"]["upgraded"] == 2
@@ -1120,11 +1120,12 @@ def test_panel_verifies_the_scan_and_queues_a_stale_one(env, monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_push_refusal_is_saved_and_reversible(env):
+async def test_disclosure_only_permission_cannot_be_refused(env):
     _weather(env)
     refused = await _call("PUT", f"/plugin-permissions/plugins/weather/permissions/{PUSH}", {"state": "denied"})
-    assert refused.status_code == 200
-    assert env.store.read("weather")["permissions"][PUSH]["state"] == "denied"
+    assert refused.status_code == 422
+    assert refused.headers["X-Error-Code"] == "PERMISSION_NOT_REFUSABLE"
+    assert env.store.read("weather") == {}
     granted = await _call("PUT", f"/plugin-permissions/plugins/weather/permissions/{PUSH}", {"state": "granted"})
     assert granted.status_code == 200
 
@@ -1312,7 +1313,7 @@ def test_a_clear_that_changes_nothing_still_writes_nothing_under_the_same_source
 def test_unused_is_unknown_for_permissions_whose_uses_are_not_audited(env):
     from plugin.server.application.plugins import capability_gate
 
-    assert capability_gate.USAGE_AUDITED_PERMISSIONS == {MEMORY, CONVERSATIONS, PUSH, CONNECT, SPAWN, ENV, FS_READ, FS_WRITE}
+    assert capability_gate.USAGE_AUDITED_PERMISSIONS == {MEMORY, CONVERSATIONS, PUSH, CONNECT, SPAWN, FS_READ, FS_WRITE}
     _weather(env)
     env.store.decide("weather", MODELS, "granted", source=MARKET)
     env.store.decide("weather", FS_READ, "granted", source=MARKET)
@@ -1328,14 +1329,14 @@ def test_unused_is_unknown_for_permissions_whose_uses_are_not_audited(env):
     assert rows[FS_READ]["unused_30d"] is True and rows[FS_READ]["usage_tracked"] is True
 
 
-def test_a_push_attempt_does_not_count_as_permission_in_the_privacy_page(env):
+def test_a_plugin_seen_using_a_disclosure_only_permission_counts_in_the_privacy_page(env):
     env.plugin("quiet", manifest="[plugin]\nid='quiet'\n", report={"status": "unavailable"})
     env.index.observe(_decision("quiet", PUSH))
 
     groups = {row["group"]: row for row in permission_panel.privacy_overview(index=env.index)["groups"]}
-    assert groups["messages"]["plugins"] == 0
+    assert groups["messages"]["plugins"] == 1
     plugins = {row["plugin_id"]: row for row in permission_panel.privacy_group("messages", index=env.index)["plugins"]}
-    assert plugins["quiet"]["has_permission"] is False
+    assert plugins["quiet"]["has_permission"] is True
 
 
 @contextmanager
@@ -1387,7 +1388,7 @@ async def test_all_plugin_views_answer_while_another_operation_holds_the_lock(en
     assert result["incomplete"] == ["fresh"] and result["inferred"] == []
     assert overview.status_code == 200 and overview.json()["incomplete"] == ["fresh"]
     groups = {row["group"]: row for row in counted["groups"]}
-    assert groups["messages"]["plugins"] == 0  # attempted use is not a grant
+    assert groups["messages"]["plugins"] == 2  # what was seen in use still counts
     assert detail.status_code == 200 and detail.json()["incomplete"] == ["fresh"]
 
 

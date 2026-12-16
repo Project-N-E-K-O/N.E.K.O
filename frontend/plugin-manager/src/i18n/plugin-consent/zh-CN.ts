@@ -84,7 +84,6 @@ const messages: PluginConsentMessages = {
     undecide: "改回未决定",
     lastUse: "最近一次：{time}",
     wouldBlock: "本会拦下（目前只记录）",
-    blocked: "已拦截",
     unused30d: "30 天未使用",
     unusedSince: "自 {date} 起未使用",
     firstUse: "还没决定时用到过 {n} 次",
@@ -186,7 +185,6 @@ const messages: PluginConsentMessages = {
     checksDisabled: "权限检查已关闭：插件拿到的权限不受限制，能记录使用情况的权限仍会照常记录。",
     incomplete: "有 {n} 个插件的声明暂时读不到，下面的数字可能不完整。",
     pending: {
-      plugins: '共 {n} 个插件有待决定的权限',
       label: "待你处理：",
       to_confirm: "{n} 个插件等你确认",
       upgraded: "{n} 个插件还有权限没决定",
@@ -221,11 +219,11 @@ const messages: PluginConsentMessages = {
     },
     recent: {
       title: "最近记录",
-      onlyWouldBlock: "只看已拦截和本会拦截的记录",
+      onlyWouldBlock: "只看本会拦下的",
       use: "{plugin}用了「{permission}」",
       empty: "还没有记录",
       emptySince: "自 {date} 起没有记录",
-      emptyFiltered: "没有匹配的拦截记录",
+      emptyFiltered: "没有本会拦下的记录",
       times: "至少 {n} 次",
       footer: "记录不保存任何内容原文",
       origin: {

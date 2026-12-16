@@ -49,7 +49,7 @@ export async function ensureBridgeToken(forceRefresh = false, signal?: AbortSign
 
   inflightToken = (async () => {
     try {
-      const res = await fetch('/market/bridge-token', { signal: AbortSignal.timeout(8000) })
+      const res = await fetch('/market/bridge-token', signal ? { signal: AbortSignal.timeout(8000) } : undefined)
       if (res.ok) {
         const data = await res.json().catch(() => null)
         const token = String(data?.bridge_token || '')

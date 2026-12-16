@@ -60,6 +60,7 @@ from plugin.server.application.plugins.operation_lock import (
     hold_plugin_operation_file_lock,
 )
 from plugin.server.application.plugins.permission_service import (
+    MESSAGES_PUSH,
     permission_record,
     record_states,
 )
@@ -989,6 +990,18 @@ def plugin_audit(
         "lost_at": lost.isoformat() if lost is not None else None,
         "items": [use.audit_dict() for use in uses],
     }
+
+
+def check_refusable(permission: str, state_value: str) -> None:
+    """Sending content to N.E.K.O is disclosure only: it is approved or left
+    undecided, never refused (a stored refusal would still read undecided)."""
+    if state_value == "denied" and permission == MESSAGES_PUSH:
+        raise ServerDomainError(
+            "PERMISSION_NOT_REFUSABLE",
+            "This permission is disclosure only and cannot be refused",
+            422,
+            details={"permission": permission},
+        )
 
 
 def check_condition_allowed(plugin_id: str, permission: str, state_value: str, condition: str) -> None:

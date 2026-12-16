@@ -2,18 +2,6 @@
   <!-- Plugins · Market: the market's plugins, a page of cards at a time. The head above (search,
        channel, account, the market in a browser) is MarketHeadActions; both read marketView. -->
   <div class="market-panel" data-yui-guide-id="market-panel-root">
-    <MarketSubmissionIssue
-      v-if="submissionIssue"
-      :issue="submissionIssue"
-      :busy="marketInstallBusy"
-      @dismiss="dismissSubmissionIssue"
-      @check="resumeSubmission()"
-    />
-    <MarketPausedTasks
-      owner="panel"
-      :busy="marketInstallBusy || !!installTask.reservation || installTask.running || !!submissionIssue"
-      @check="resumeSubmission($event)"
-    />
     <ConsoleEmpty
       v-if="!marketAvailable && !loading"
       :text="w('market.empty.notConfigured')"
@@ -34,11 +22,6 @@
           <el-option v-for="opt in sortOptions" :key="opt.value" :value="opt.value" :label="opt.label" />
         </el-select>
       </div>
-
-      <p v-if="marketInstalled.stale && !marketInstalled.loading" class="market-panel__install-resume" role="alert">
-        <span class="market-panel__install-resume-text">{{ t('market.handoff.installedLookupFailed') }}</span>
-        <button type="button" class="market-panel__link" @click="yankSweep()">{{ t('market.retry') }}</button>
-      </p>
 
       <!-- An install whose card is not on this page: where it stands, and the way to its details. -->
       <p v-if="showInstallResumeBar" class="market-panel__install-resume" role="status" aria-live="polite">
@@ -141,8 +124,6 @@ import { ref, computed, onMounted, onBeforeUnmount, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { ElMessage } from 'element-plus'
 import MarketInstallProgress from '@/components/plugin/MarketInstallProgress.vue'
-import MarketSubmissionIssue from '@/components/plugin/MarketSubmissionIssue.vue'
-import MarketPausedTasks from '@/components/plugin/MarketPausedTasks.vue'
 import MarketPluginDrawer from '@/components/plugin/MarketPluginDrawer.vue'
 import LoadingSpinner from '@/components/common/LoadingSpinner.vue'
 import ConsoleEmpty from '@/components/console/ConsoleEmpty.vue'
@@ -157,27 +138,38 @@ import {
   type MarketPlugin,
 } from '@/api/market'
 import { useMarketWorkbench, type MarketWorkbenchItem } from '@/composables/useMarketWorkbench'
-import { ensureBridgeToken, MARKET_AUTH_CHANGED_EVENT } from '@/api/marketBridge'
+import { fetchBridge, ensureBridgeToken, MARKET_AUTH_CHANGED_EVENT, readErrorCode } from '@/api/marketBridge'
 import { fetchMarketFeedback } from '@/api/marketFeedback'
-import { forgetHandoff, isStoredTaskOld, storedHandoff } from '@/utils/marketInstallRecovery'
 import {
   storedMarketTask,
   storedTaskStillKnown,
+  useMarketInstallTaskStore,
+  type MarketInstallContext,
+  type MarketInstallMode,
 } from '@/stores/marketInstallTask'
 import { usePluginStore } from '@/stores/plugin'
 import { useMarketInstalledStore } from '@/stores/marketInstalled'
-import { useMarketInstallFlow } from '@/composables/useMarketInstallFlow'
-import type { ResolvedInstallPayload } from '@/utils/marketHandoff'
+import { usePluginUpdatesStore } from '@/stores/pluginUpdates'
 import { useUserPreferenceStore } from '@/stores/userPreference'
+import { useGithubMirrorSource } from '@/composables/useGithubMirrorSource'
 import { narrowMarketChannel } from '@/utils/narrowChannel'
+import { openExternalUrl } from '@/utils/openExternal'
 import { normalizeSearchPart } from '@/composables/useGridWorkbench'
 import {
   deriveMarketPluginAction,
   inferUnresolvedLocalConflict,
   type MarketPluginAction,
 } from '@/utils/marketPluginInstallState'
+import { resolvePluginInstallErrorKey } from '@/utils/pluginInstallError'
+import { messageKeyReady } from '@/i18n'
+import { notifyPluginInstallOutcome } from '@/utils/pluginInstallResult'
 import { createStaleResponseGuard } from '@/utils/staleResponseGuard'
 import {
+  confirmBuiltinOverride,
+  confirmManualTakeover,
+} from '@/utils/confirmBuiltinOverride'
+import {
+  extractRepoPluginId,
   localPluginIdentityKeys,
   marketIdentityKeys,
   marketLocalIdentityKeys,
@@ -209,6 +201,13 @@ const plugins = ref<MarketPlugin[]>([])
 const currentPage = ref(1)
 // Four rows of three on the stage.
 const pageSize = 12
+const installingId = ref<string | null>(null)
+const upgradingId = ref<string | number | null>(null)
+const { ensureDownloadPreferences } = useGithubMirrorSource()
+// Install requests keep a rejected fetch as an exception: `handleInstall`
+// opens the package URL as the manual fallback from its catch, and a `null`
+// here would be misreported as "pairing required".
+const TRANSPORT_THROWS = { throwOnTransportError: true } as const
 const detailDialogVisible = ref(false)
 const selectedPlugin = ref<MarketWorkbenchItem | null>(null)
 const awaitingReplyByPlugin = ref(new Map<number, number>())
@@ -230,28 +229,9 @@ async function refreshFeedbackBadges() {
   }
 }
 
-const {
-  installTask,
-  installTaskDialogVisible,
-  installTaskTitle,
-  showInstallResumeBar: canResumeInstall,
-  submissionIssue,
-  dismissSubmissionIssue,
-  resumeSubmission,
-  installResumeText,
-  marketInstallBusy,
-  installingId,
-  upgradingId,
-  submitMarketInstall,
-  handleCancelInstall,
-  closeInstallTaskDialog,
-  onInstallTaskDialogClosed,
-} = useMarketInstallFlow({
-  owner: 'panel',
-  getLocalInstalledVersion,
-  canInstallAfterRecovery: plugin => !disposed && getMarketAction(plugin).kind === 'install',
-  onSyncAfterInstall: () => yankSweep(),
-})
+const installTask = useMarketInstallTaskStore()
+const installTaskDialogVisible = ref(false)
+const pluginUpdates = usePluginUpdatesStore()
 
 // Registry reconciliation invalidates the shared installed projection, regardless
 // of whether the market drawer is currently visible. Hidden drawers revalidate
@@ -260,8 +240,18 @@ watch(() => pluginStore.registryRevision, () => {
   if (props.active) void yankSweep().catch(() => undefined)
 })
 
+// 静默安装后把任务面板拉回来的入口：对话框是唯一的取消入口，关掉它不该让
+// 取消能力随之消失。文案必须是本地化的，后端 message 不进入可见文本。
+//
+// Ownership-gated: a task the update popup started must not be reachable from
+// here, otherwise this entry point would open the dialog on someone else's task
+// (and its cancel button would then act on that task).
 const showInstallResumeBar = computed(() => (
-  canResumeInstall.value && !pagedItems.value.some(item => item.id === installTask.context?.pluginId)
+  installTask.running
+  && installTask.owner === 'panel'
+  && !installTaskDialogVisible.value
+  && !!installTask.taskId
+  && !pagedItems.value.some((item) => item.id === installTask.context?.pluginId)
 ))
 
 /** The install under way, shown on the card it is for (the Market page's own task only). */
@@ -272,6 +262,134 @@ function progressFor(item: MarketWorkbenchItem): TileProgress | null {
     stage: installTask.overtime ? t('market.installTakingLonger') : t(installTask.stageLabelKey),
     cancellable: !installTask.task?.cancel_requested && !installTask.cancelling,
   }
+}
+
+// A task the update popup started must never render inside this dialog.
+watch(() => installTask.owner, (ownerNow) => {
+  if (ownerNow && ownerNow !== 'panel') installTaskDialogVisible.value = false
+})
+
+const installTaskTitle = computed(() => {
+  const name = installTask.context?.name || ''
+  // Every replacement mode (upgrade / reinstall / override_builtin) reads as an
+  // upgrade, failed or not — same rule as the pre-refactor dialog.
+  const mode = installTask.context?.mode
+  const replacing = !!mode && mode !== 'install'
+  if (installTask.task?.status === 'failed') {
+    return t(replacing ? 'market.installFailedTitleUpgrade' : 'market.installFailedTitle', { name })
+  }
+  if (replacing) return t('market.installDialogTitleUpgrade', { name })
+  return t('market.installDialogTitle', { name })
+})
+
+const installResumeText = computed(() => {
+  if (installTask.overtime) return t('market.installTakingLonger')
+  const name = installTask.context?.name || ''
+  const stage = t(installTask.stageLabelKey)
+  return name ? `${name} · ${stage}` : stage
+})
+
+/** Guards the window between the click and the task id coming back; the store
+ *  guards everything after that. */
+const marketInstallBusy = ref(false)
+
+function marketInstallContext(
+  plugin: MarketWorkbenchItem,
+  mode: MarketInstallMode,
+): MarketInstallContext {
+  return {
+    pluginId: plugin.id,
+    name: plugin.name,
+    mode,
+    channel: narrowMarketChannel(plugin.latest_channel) === 'beta' ? 'beta' : 'stable',
+    fromVersion: getLocalInstalledVersion(plugin) || null,
+    toVersion: plugin.version || null,
+  }
+}
+
+/** Outcomes where tracking stopped without a backend failure verdict; the
+ *  pre-refactor dialog reported these as warnings, not errors. */
+const NOTICE_ONLY_OUTCOMES = new Set(['market.installTaskLost', 'market.pairRequired'])
+
+/** One toast per explicit user action; the card shows the progress, its "details" the rest. */
+async function runInstallTask(taskIdValue: string, context: MarketInstallContext): Promise<boolean> {
+  const { name, mode } = context
+  const outcome = await installTask.track(taskIdValue, context, 'panel')
+  if (outcome.refused) {
+    // Another surface won the race after the pre-check; the dialog would be
+    // showing *their* task, so close it instead.
+    installTaskDialogVisible.value = false
+    ElMessage.warning(t('market.installAlreadyRunning'))
+    return false
+  }
+  if (outcome.ok) {
+    notifyPluginInstallOutcome(
+      {
+        install_source_warning: installTask.task?.install_source_warning,
+        rollback_status: installTask.task?.result?.rollback_status,
+      },
+      t,
+      ElMessage,
+      {
+        plugin: name,
+        successMessage: mode === 'install'
+          ? t('market.installSuccess', { name })
+          : t('market.upgradeSuccess', { name }),
+      },
+    )
+    await pluginStore.syncRegistryAndFetchSummaries().catch(() => undefined)
+    await yankSweep().catch(() => undefined)
+    void pluginUpdates.check({ force: true })
+  } else if (outcome.canceled) {
+    ElMessage.info(t('market.installCancelled'))
+  } else if (outcome.aborted) {
+    // Dialog closed mid-install: the task keeps running server-side and the
+    // resume bar still reaches it, so say nothing.
+  } else if (outcome.errorKey && NOTICE_ONLY_OUTCOMES.has(outcome.errorKey)) {
+    // Tracking ended without a backend verdict: the task may still be fine.
+    ElMessage.warning(t(outcome.errorKey))
+  } else {
+    ElMessage.error(t(outcome.errorKey || 'market.installFailed'))
+  }
+  return outcome.ok
+}
+
+async function handleCancelInstall(): Promise<void> {
+  const result = await installTask.cancel('panel')
+  if (result === 'unpaired') ElMessage.warning(t('market.pairRequired'))
+  else if (result !== 'ok') ElMessage.warning(t('market.cancelInstallUnavailable'))
+}
+
+function closeInstallTaskDialog(): void {
+  installTaskDialogVisible.value = false
+}
+
+// True from opening until el-dialog's leave transition has finished: dismissing
+// on `visible` alone empties the body and flips title/footer mid-fade.
+const installTaskDialogShown = ref(false)
+watch(installTaskDialogVisible, (visible) => {
+  if (visible) installTaskDialogShown.value = true
+})
+function onInstallTaskDialogClosed(): void {
+  installTaskDialogShown.value = false
+}
+
+// Same rule as the update popup: once the dialog is gone a finished task has
+// nowhere to be shown, but while this panel still holds the slot the operation
+// is reconciling (registry sync, installed snapshot, popup re-check). Dismissing
+// then would free the slot early and let the popup upgrade against its stale
+// candidates. Re-evaluated when the slot or the task settles.
+watch(
+  () => [installTaskDialogShown.value, installTask.reservation, installTask.done] as const,
+  ([shown, reservation, done]) => {
+    if (!shown && done && reservation !== 'panel') installTask.dismiss('panel')
+  },
+)
+
+// Async: a permission-store failure names consent words, which load on demand.
+async function resolveApiErrorMessage(payload: unknown, fallbackKey = 'market.installFailed'): Promise<string> {
+  const code = readErrorCode(payload)
+  return code ? t(await messageKeyReady(resolvePluginInstallErrorKey(code))) : t(fallbackKey)
 }
 
 const sortBy = ref<'created_at' | 'download_count' | 'rating_average' | 'name'>('created_at')
@@ -286,6 +404,10 @@ const yankCache = new Map<
   { fetchedAt: number; yankedVersions: Set<string> }
 >()
 const YANK_TTL_MS = 5 * 60 * 1000
+
+function resolveExpectedTomlId(plugin: Pick<MarketPlugin, 'slug' | 'github_repo'>): string | null {
+  return extractRepoPluginId(plugin.github_repo) || plugin.slug || null
+}
 
 // ─── 本地插件对比：slug / repo plugin_id / lock 三路配对 ───────────
 const localPluginKeys = computed(() => localPluginIdentityKeys(pluginStore.pluginSummariesWithStatus))
@@ -306,14 +428,12 @@ function getMarketAction(plugin: MarketPlugin): MarketPluginAction {
     state,
     marketLocalIdentityKeys(plugin).some((key) => localPluginKeys.value.has(key)),
   )
-  const action = deriveMarketPluginAction(
+  return deriveMarketPluginAction(
     state,
     plugin.version,
     plugin.has_release,
     unresolvedLocalConflict,
   )
-  // Preserve known conflicts on a stale snapshot, but don't offer a new install on missing data.
-  return marketInstalled.stale && action.kind === 'install' ? { ...action, kind: 'unavailable' } : action
 }
 
 // ─── 工作台：过滤 + 分组 + 布局 ───────────────────────────────────
@@ -551,6 +671,17 @@ function handlePluginClick(plugin: MarketWorkbenchItem): void {
   detailDialogVisible.value = true
 }
 
+// ─── 安装流程（与之前一致，换成新的 MarketPlugin id 类型） ───────
+
+interface ResolvedInstallPayload {
+  package_url: string
+  package_sha256: string | null
+  payload_hash: string | null
+  version: string
+  channel: string | null
+  published_at: string | null
+}
+
 async function resolveInstallPayload(
   plugin: MarketWorkbenchItem,
 ): Promise<ResolvedInstallPayload | null> {
@@ -607,35 +738,252 @@ async function resolveInstallPayload(
 }
 
 async function handleInstall(plugin: MarketWorkbenchItem) {
+  if (marketInstallBusy.value) {
+    ElMessage.warning(t('market.installAlreadyRunning'))
+    return
+  }
   if (!plugin.has_release) {
     ElMessage.warning(t('market.noVersionAvailable'))
     return
   }
-  if (!await marketInstalled.ensureFresh() || getMarketAction(plugin).kind !== 'install') {
-    ElMessage.warning(t('market.handoff.installedLookupFailed'))
-    return
+  marketInstallBusy.value = true
+  let packageUrl = ''
+  try {
+    // Claimed inside the try on purpose: any early return above must not be
+    // able to leak the slot, since a leaked slot refuses every later install
+    // until the window is reloaded.
+    if (!installTask.reserve('panel')) {
+      ElMessage.warning(t('market.installAlreadyRunning'))
+      return
+    }
+    const payload = await resolveInstallPayload(plugin)
+    if (!payload) {
+      ElMessage.warning(t('market.noDownloadUrl'))
+      return
+    }
+    if (!payload.package_sha256) {
+      ElMessage.error(t('market.installFailed'))
+      return
+    }
+
+    installingId.value = plugin.id
+    try {
+      await ensureDownloadPreferences()
+    } catch {
+      ElMessage.error(t('mirrorSource.saveFailed'))
+      return
+    }
+    packageUrl = payload.package_url
+    const res = await fetchBridge('/market/install', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        package_url: packageUrl,
+        canonical_package_url: payload.package_url,
+        package_sha256: payload.package_sha256,
+        payload_hash: payload.payload_hash,
+        plugin_id: String(plugin.rawId),
+        version: payload.version,
+        channel: payload.channel,
+        published_at: payload.published_at,
+        // v2 (Option C): 把 Market slug 作为期望的 plugin.toml id，让 bridge
+        // 在 unpack 后做身份一致性校验；不一致不阻塞，只 warn。
+        expected_plugin_toml_id: resolveExpectedTomlId(plugin),
+        mode: 'install',
+        on_conflict: 'fail',
+      }),
+    }, TRANSPORT_THROWS)
+    if (!res) {
+      ElMessage.warning(t('market.pairRequired'))
+      return
+    }
+
+    if (res.ok) {
+      const data = await res.json()
+      if (data.task_id) {
+        await runInstallTask(data.task_id, marketInstallContext(plugin, 'install'))
+      } else {
+        ElMessage.success(t('market.installSuccess', { name: plugin.name }))
+        await pluginStore.syncRegistryAndFetchSummaries().catch(() => undefined)
+        await yankSweep().catch(() => undefined)
+      }
+    } else if (res.status === 403) {
+      ElMessage.warning(t('market.pairRequired'))
+    } else {
+      const err = await res.json().catch(() => ({}))
+      ElMessage.error(await resolveApiErrorMessage(err))
+    }
+  } catch {
+    if (packageUrl) openExternalUrl(packageUrl)
+    else ElMessage.error(t('market.installFailed'))
+  } finally {
+    installingId.value = null
+    marketInstallBusy.value = false
+    installTask.release('panel')
   }
-  await submitMarketInstall(plugin, 'install', () => resolveInstallPayload(plugin))
 }
 
+/**
+ * v2 (R9): 升级已装插件到 Market 的最新版本。
+ *
+ * 与 install 路径区别：
+ *   - mode = 'upgrade' 让 bridge 走 _do_upgrade 分支（暂存旧目录 →
+ *     unpack 新包 → record_market_upgrade）；
+ *   - on_conflict = 'fail'：旧目录已暂存，新目录不应撞名；
+ *   - 错误码识别在 runInstallTask 内统一处理。
+ */
 async function handleUpgrade(plugin: MarketWorkbenchItem) {
+  if (marketInstallBusy.value) {
+    ElMessage.warning(t('market.installAlreadyRunning'))
+    return
+  }
   if (!plugin.has_release) {
     ElMessage.warning(t('market.noVersionAvailable'))
     return
   }
-  if (!await marketInstalled.ensureFresh()) {
-    ElMessage.warning(t('market.handoff.installedLookupFailed'))
-    return
+  marketInstallBusy.value = true
+  try {
+    // See handleInstall: claimed inside the try so `finally` always releases it.
+    if (!installTask.reserve('panel')) {
+      ElMessage.warning(t('market.installAlreadyRunning'))
+      return
+    }
+    const action = getMarketAction(plugin)
+    if (action.kind !== 'upgrade' && action.kind !== 'override_builtin') {
+      if (action.kind === 'blocked') ElMessage.error(t('market.autoUpgradeBlocked'))
+      return
+    }
+    const payload = await resolveInstallPayload(plugin)
+    if (!payload) {
+      ElMessage.warning(t('market.noDownloadUrl'))
+      return
+    }
+    if (!payload.package_sha256) {
+      ElMessage.error(t('market.installFailed'))
+      return
+    }
+
+    upgradingId.value = plugin.id
+    try {
+      await ensureDownloadPreferences()
+    } catch {
+      ElMessage.error(t('mirrorSource.saveFailed'))
+      return
+    }
+    const packageUrl = payload.package_url
+    const installRequest: Record<string, unknown> = {
+      package_url: packageUrl,
+      canonical_package_url: payload.package_url,
+      package_sha256: payload.package_sha256,
+      payload_hash: payload.payload_hash,
+      plugin_id: String(plugin.rawId),
+      version: payload.version,
+      channel: payload.channel,
+      published_at: payload.published_at,
+      // v2 (Option C): 升级路径同样透传 slug 做身份对账
+      expected_plugin_toml_id: resolveExpectedTomlId(plugin),
+      mode: action.kind,
+      on_conflict: 'fail',
+    }
+    if (action.kind === 'override_builtin') {
+      const confirmationResponse = await fetchBridge('/market/override-confirmation', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(installRequest),
+      }, TRANSPORT_THROWS)
+      if (!confirmationResponse) {
+        ElMessage.warning(t('market.pairRequired'))
+        return
+      }
+      if (!confirmationResponse.ok) {
+        const error = await confirmationResponse.json().catch(() => ({}))
+        ElMessage.error(await resolveApiErrorMessage(error))
+        return
+      }
+      const confirmation = await confirmationResponse.json() as {
+        confirmation_token: string
+        current_version: string
+        target_version: string
+      }
+      if (!(await confirmBuiltinOverride(t, {
+        pluginName: plugin.name,
+        currentVersion: confirmation.current_version,
+        targetVersion: confirmation.target_version,
+      }))) {
+        return
+      }
+      installRequest.confirmation_token = confirmation.confirmation_token
+    } else if (action.effectiveSource === 'manual') {
+      const confirmationResponse = await fetchBridge('/market/takeover-confirmation', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(installRequest),
+      }, TRANSPORT_THROWS)
+      if (!confirmationResponse) {
+        ElMessage.warning(t('market.pairRequired'))
+        return
+      }
+      if (!confirmationResponse.ok) {
+        const error = await confirmationResponse.json().catch(() => ({}))
+        ElMessage.error(await resolveApiErrorMessage(error))
+        return
+      }
+      const confirmation = await confirmationResponse.json() as {
+        confirmation_token: string
+        current_version: string
+        target_version: string
+      }
+      if (!(await confirmManualTakeover(t, {
+        pluginName: plugin.name,
+        currentVersion: confirmation.current_version,
+        targetVersion: confirmation.target_version,
+      }))) {
+        return
+      }
+      installRequest.confirmation_token = confirmation.confirmation_token
+    }
+    const res = await fetchBridge('/market/install', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(installRequest),
+    }, TRANSPORT_THROWS)
+    if (!res) {
+      ElMessage.warning(t('market.pairRequired'))
+      return
+    }
+
+    if (res.ok) {
+      const data = await res.json()
+      if (data.task_id) {
+        await runInstallTask(data.task_id, marketInstallContext(plugin, action.kind))
+      } else {
+        ElMessage.success(t('market.upgradeSuccess', { name: plugin.name }))
+        await pluginStore.syncRegistryAndFetchSummaries().catch(() => undefined)
+        await yankSweep().catch(() => undefined)
+      }
+    } else if (res.status === 400) {
+      const err = await res.json().catch(() => ({}))
+      ElMessage.error(await resolveApiErrorMessage(err))
+    } else if (res.status === 403) {
+      ElMessage.warning(t('market.pairRequired'))
+    } else {
+      const err = await res.json().catch(() => ({}))
+      ElMessage.error(await resolveApiErrorMessage(err))
+    }
+  } catch {
+    ElMessage.error(t('market.installFailed'))
+  } finally {
+    upgradingId.value = null
+    marketInstallBusy.value = false
+    installTask.release('panel')
   }
-  const action = getMarketAction(plugin)
-  if (action.kind !== 'upgrade' && action.kind !== 'override_builtin') {
-    if (action.kind === 'blocked') ElMessage.error(t('market.autoUpgradeBlocked'))
-    return
-  }
-  await submitMarketInstall(plugin, action.kind, () => resolveInstallPayload(plugin), action.effectiveSource)
 }
 
-function getLocalInstalledVersion(plugin: MarketPlugin): string | undefined {
+/**
+ * 当前 plugin 已装 + 本地版本 < Market latest 时返回本地版本。
+ * 用作 MarketPluginCard 的 :local-version prop，让 card 内部走 semver 比较。
+ */
+function getLocalInstalledVersion(plugin: MarketWorkbenchItem): string | undefined {
   return getInstalledState(plugin)?.installed_version || undefined
 }
 
@@ -648,13 +996,6 @@ function isYanked(plugin: MarketWorkbenchItem): boolean {
 
 /** Set when this page goes: what it was still reading no longer touches what the next one shows. */
 let disposed = false
-const waitingForSlot = ref(false)
-
-// A previous instance may still be waiting for the POST response when we remount.
-// Re-read storage on release: the previous instance may have finished the task.
-watch(() => !!(installTask.reservation || installTask.running), (busy) => {
-  if (!busy && waitingForSlot.value) void resumeStoredTask()
-})
 
 /**
  * An install that was running when the window was reloaded: its progress is picked up again on its
@@ -663,27 +1004,23 @@ watch(() => !!(installTask.reservation || installTask.running), (busy) => {
 async function resumeStoredTask(): Promise<void> {
   // A page that already left does not take the slot: the one shown next picks the task up.
   if (disposed) return
-  waitingForSlot.value = false
-  const saved = storedHandoff('panel') ?? storedMarketTask()
-  if (!saved) return
-  if (installTask.reservation || installTask.running) {
-    waitingForSlot.value = true
-    return
+  const stored = storedMarketTask()
+  if (!stored || marketInstallBusy.value) return
+  // Kept over an hour ago: the server may have let it go since, and then there is nothing to tell.
+  if (stored.old) {
+    if (!(await storedTaskStillKnown(stored.taskId))) return
+    if (disposed || marketInstallBusy.value || storedMarketTask()?.taskId !== stored.taskId) return
   }
-  // Probe under the same reservation as tracking. A new card install must not
-  // overwrite either recovery record while the host is answering.
-  const old = 'requestId' in saved ? isStoredTaskOld(saved.savedAt) : saved.old
-  const taskId = saved.taskId
-  await resumeSubmission(saved, old && taskId ? async () => {
-    const known = await storedTaskStillKnown(taskId)
-    if (disposed) return false
-    if ('requestId' in saved) {
-      if (storedHandoff('panel')?.requestId !== saved.requestId) return false
-      if (!known) forgetHandoff(saved.requestId, 'panel')
-      return known
-    }
-    return known && storedMarketTask()?.taskId === taskId
-  } : undefined)
+  // Held like an install from a card: the finished task is kept until its outcome was told and the
+  // list caught up (with the slot free, the page would let the finished task go at once).
+  if (!installTask.reserve('panel')) return
+  marketInstallBusy.value = true
+  try {
+    await runInstallTask(stored.taskId, stored.context)
+  } finally {
+    marketInstallBusy.value = false
+    installTask.release('panel')
+  }
 }
 
 async function initialize() {

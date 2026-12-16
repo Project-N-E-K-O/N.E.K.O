@@ -5,7 +5,6 @@ import { createPinia, setActivePinia } from 'pinia'
 import { fetchMarketLatestVersions, fetchMarketPluginVersions } from '@/api/market'
 import { useGithubMirrorSource } from '@/composables/useGithubMirrorSource'
 import { useMarketInstallTaskStore } from './marketInstallTask'
-import { usePausedMarketTasks } from './pausedMarketTasks'
 import { collectMarketUpdateTargets, usePluginUpdatesStore } from './pluginUpdates'
 import type { MarketPluginVersion } from '@/api/market'
 import type { PluginMeta } from '@/types/api'
@@ -102,7 +101,7 @@ function installBodies(
   endpoint = '/market/install',
 ): Array<Record<string, unknown>> {
   return fetchMock.mock.calls
-    .filter(([url]) => String(url).split('?')[0] === endpoint)
+    .filter(([url]) => String(url).startsWith(endpoint))
     .map(([, init]) => JSON.parse(String((init as RequestInit).body)))
 }
 
@@ -688,39 +687,6 @@ describe('plugin updates store — upgrade', () => {
     expect(store.busy).toBe(false)
   })
 
-  it.each(['1.1.0', '1.0.0'])('verifies a paused preview against the actual installed version %s', async version => {
-    const fetchMock = mockFetch(url => {
-      if (url.startsWith('/market/bridge-token')) return { status: 200, body: { bridge_token: 'tok' } }
-      if (url === '/market/tasks/previous') return { status: 200, body: { task_id: 'previous', status: 'completed' } }
-      if (url === '/market/installed') return { status: 200, body: { installed: [{
-        plugin_id: 'alpha', effective_source: 'market', effective_version: version,
-        latest_install_source: { plugin_market_id: '15', channel: 'stable', version },
-      }] } }
-      return undefined
-    })
-    const store = await seedOneCandidate()
-    const paused = usePausedMarketTasks()
-    paused.remember({
-      owner: 'float', taskId: 'previous',
-      context: { pluginId: 'alpha', name: 'Alpha', mode: 'upgrade', toVersion: '1.1.0', channel: 'stable' },
-    })
-    mocks.pluginStore.syncRegistryAndFetchSummaries.mockImplementationOnce(async () => {
-      setPlugins([plugin('alpha', marketSource('15', version))])
-      return { registryRefreshed: true, warningMessage: null }
-    })
-    const installed = version === '1.1.0'
-    await expect(store.updateOne('alpha', { preview: true })).resolves.toBe(installed)
-    expect(installBodies(fetchMock)).toEqual([])
-    expect(store.completedUpgrades).toBe(installed ? 1 : 0)
-    expect(paused.tasks).toEqual([])
-    await store.check({ force: true })
-    expect(store.candidates).toHaveLength(installed ? 0 : 1)
-    // A subsequent downgrade must be visible, even after successful recovery.
-    setPlugins([plugin('alpha', marketSource('15', '1.0.0'))])
-    await store.check({ force: true })
-    expect(store.candidates[0]?.latestVersion).toBe('1.1.0')
-  })
-
   it('upgrades through the bridge, then drops the candidate', async () => {
     vi.mocked(fetchMarketPluginVersions).mockResolvedValue([release('1.1.0')])
     const fetchMock = mockFetch((url) => {
@@ -1013,66 +979,6 @@ describe('plugin updates store — upgrade', () => {
     await expect(store.updateOne('alpha')).resolves.toBe(false)
     expect(installBodies(fetchMock)).toEqual([])
     expect(store.candidates[0]!.status).toBe('idle')
-  })
-
-  it.each([
-    ['market_bundle_upgrade_unsupported', 'pluginUpdates.bundleUpgradeUnavailable', true],
-    ['upgrade_rollback_completed', 'market.upgradeRollback', false],
-  ] as const)('keeps the recovered %s verdict only on the matching release', async (code, errorKey, manual) => {
-    const fetchMock = mockFetch(url => {
-      if (url.startsWith('/market/bridge-token')) return { status: 200, body: { bridge_token: 'tok' } }
-      if (url === '/market/tasks/past') return {
-        status: 200, body: { task_id: 'past', status: 'failed', stage: 'verify', error_code: code },
-      }
-      return undefined
-    })
-    const store = await seedOneCandidate()
-    const paused = usePausedMarketTasks()
-    paused.remember({
-      taskId: 'past', owner: 'float',
-      context: { pluginId: 'alpha', marketId: '15', name: 'Alpha', mode: 'upgrade', channel: 'stable', toVersion: '1.1.0' },
-    })
-    await expect(store.updateOne('alpha', { preview: true })).resolves.toBe(false)
-    expect(paused.tasks).toHaveLength(0)
-    const verdict = { status: manual ? 'idle' : 'failed', errorKey, needsManualUpgrade: manual }
-    expect(store.candidates[0]).toMatchObject(verdict)
-    await store.check({ force: true })
-    expect(store.candidates[0]).toMatchObject(verdict)
-    if (manual) {
-      await store.updateOne('alpha', { preview: true })
-      await store.updateAll()
-      expect(fetchMarketPluginVersions).not.toHaveBeenCalled()
-    }
-    expect(installBodies(fetchMock, '/market/upgrade-preview')).toEqual([])
-    expect(installBodies(fetchMock)).toEqual([])
-    vi.mocked(fetchMarketLatestVersions).mockResolvedValue(latestRows([[15, '1.2.0']]))
-    await store.check({ force: true })
-    expect(store.candidates[0]).toMatchObject({
-      latestVersion: '1.2.0', status: 'idle', errorKey: null, needsManualUpgrade: false,
-    })
-  })
-
-  it('ignores an old preview failure if a newer version replaces the row during recovery', async () => {
-    mockFetch(url => {
-      if (url.startsWith('/market/bridge-token')) return { status: 200, body: { bridge_token: 'tok' } }
-      if (url === '/market/tasks/past') return {
-        status: 200, body: { task_id: 'past', status: 'failed', error_code: 'market_bundle_upgrade_unsupported' },
-      }
-      return undefined
-    })
-    const store = await seedOneCandidate()
-    const paused = usePausedMarketTasks()
-    paused.remember({
-      taskId: 'past', owner: 'float',
-      context: { pluginId: 'alpha', name: 'Alpha', mode: 'upgrade', channel: 'stable', toVersion: '1.1.0' },
-    })
-    const recovery = store.resumeUpgrade(paused.tasks[0]!)
-    vi.mocked(fetchMarketLatestVersions).mockResolvedValue(latestRows([[15, '1.2.0']]))
-    await store.check({ force: true })
-    await expect(recovery).resolves.toMatchObject({ ok: false, errorCode: 'market_bundle_upgrade_unsupported' })
-    expect(store.candidates[0]).toMatchObject({
-      latestVersion: '1.2.0', status: 'idle', errorKey: null, needsManualUpgrade: false,
-    })
   })
 
   it('sets aside a multi-plugin release until a different release is offered', async () => {

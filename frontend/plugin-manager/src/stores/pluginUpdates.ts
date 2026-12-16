@@ -20,8 +20,7 @@ import { computed, ref } from 'vue'
 import { fetchMarketPluginVersions, type MarketPluginVersion } from '@/api/market'
 import { fetchBridge, readErrorCode } from '@/api/marketBridge'
 import { useGithubMirrorSource } from '@/composables/useGithubMirrorSource'
-import { useMarketInstallTaskStore, type TrackOutcome } from '@/stores/marketInstallTask'
-import { matchesUpgrade, usePausedMarketTasks, type PausedMarketTask } from '@/stores/pausedMarketTasks'
+import { useMarketInstallTaskStore } from '@/stores/marketInstallTask'
 import { useMarketVersionsStore } from '@/stores/marketVersions'
 import { usePluginStore } from '@/stores/plugin'
 import { narrowMarketChannel } from '@/utils/narrowChannel'
@@ -123,7 +122,6 @@ function newestUsableRelease(versions: readonly MarketPluginVersion[]): MarketPl
 }
 
 export const usePluginUpdatesStore = defineStore('pluginUpdates', () => {
-  const paused = usePausedMarketTasks()
   const mirror = useGithubMirrorSource()
   const candidates = ref<MarketUpdateCandidate[]>([])
   const checking = ref(false)
@@ -131,7 +129,6 @@ export const usePluginUpdatesStore = defineStore('pluginUpdates', () => {
   const unresolved = ref(0)
   const popupOpen = ref(false)
   const batchRunning = ref(false)
-  const recovering = ref(false)
   const batchDone = ref(0)
   const batchTotal = ref(0)
   /** Bumped per successful popup upgrade, so the Market page can drop its own
@@ -166,7 +163,7 @@ export const usePluginUpdatesStore = defineStore('pluginUpdates', () => {
     () => candidates.value.some((candidate) => candidate.status === 'updating'),
   )
   /** True while anything is in flight: a check, a single upgrade, or a batch. */
-  const busy = computed(() => checking.value || batchRunning.value || updating.value || recovering.value)
+  const busy = computed(() => checking.value || batchRunning.value || updating.value)
 
   // ─── check ───────────────────────────────────────────────────────────────
 
@@ -283,10 +280,9 @@ export const usePluginUpdatesStore = defineStore('pluginUpdates', () => {
         const prior = priorEntry
           && priorEntry.marketId === target.marketId
           && priorEntry.channel === target.channel
-          && priorEntry.latestVersion === latest
           ? priorEntry
           : undefined
-        const needsManualUpgrade = prior?.needsManualUpgrade === true
+        const needsManualUpgrade = prior?.needsManualUpgrade === true && prior.latestVersion === latest
         next.push({
           ...target,
           latestVersion: latest,
@@ -385,63 +381,10 @@ export const usePluginUpdatesStore = defineStore('pluginUpdates', () => {
     completedUpgrades.value += 1
   }
 
-  function handleUnsuccessfulUpgrade(
-    candidate: MarketUpdateCandidate,
-    outcome: TrackOutcome,
-    installTask: ReturnType<typeof useMarketInstallTaskStore>,
-  ): false {
-    if (outcome.errorCode === BUNDLE_UPGRADE_UNSUPPORTED) {
-      installTask.dismiss('float')
-      return requireManualUpgrade(candidate, outcome.errorCode)
-    }
-    if (outcome.refused || outcome.paused || outcome.aborted || outcome.canceled) {
-      candidate.status = 'idle'
-      candidate.errorKey = null
-      return false
-    }
-    return failCandidate(candidate, outcome.errorKey || 'market.installFailed', 'task not ok')
-  }
-
-  // A preview may outlive its row, e.g. when a newer release supersedes it.
-  // Rejoin only the original task and never infer a version floor from history.
-  async function resumeUpgrade(saved: PausedMarketTask): Promise<TrackOutcome> {
-    const installTask = useMarketInstallTaskStore()
-    if (checking.value || recovering.value || saved.owner !== 'float'
-      || !paused.tasks.some(item => item.taskId === saved.taskId)
-      || !installTask.reserve('float')) {
-      return { ok: false, refused: true, errorKey: 'market.installAlreadyRunning' }
-    }
-    recovering.value = true
-    try {
-      // Older paused records predate marketId. If there is still a matching
-      // candidate, verify its catalog identity as well as its local plugin id.
-      const row = candidates.value.find(entry => paused.findUpgrade(entry)?.taskId === saved.taskId)
-      const context = { ...saved.context, marketId: saved.context.marketId ?? row?.marketId }
-      const outcome = await installTask.track(saved.taskId, context, 'float', true)
-      if (outcome.ok || outcome.superseded) {
-        installedThisSession.delete(saved.context.pluginId)
-        await usePluginStore().syncRegistryAndFetchSummaries({ invalidateInstalled: true }).catch(() => undefined)
-        if (outcome.ok) completedUpgrades.value += 1
-        await check({ force: true })
-      } else {
-        // A check may have rebuilt the list while we waited. The task has
-        // already left the paused list, so match its original target directly.
-        const current = candidates.value.find(entry => matchesUpgrade(context, entry))
-        if (current && !current.needsManualUpgrade) handleUnsuccessfulUpgrade(current, outcome, installTask)
-      }
-      return outcome
-    } finally {
-      recovering.value = false
-      installTask.release('float')
-    }
-  }
-
   async function updateOne(pluginId: string, { preview = false } = {}): Promise<boolean> {
     const candidate = candidates.value.find((entry) => entry.pluginId === pluginId)
     if (!candidate || candidate.needsManualUpgrade) return false
     if (candidate.status === 'updating') return false
-    const saved = paused.findUpgrade(candidate)
-    if (saved) return (await resumeUpgrade(saved)).ok
 
     // Symmetric with `check`'s own `updating` guard: a check in flight will
     // rebuild `candidates` after its await, which would orphan the very object
@@ -483,22 +426,6 @@ export const usePluginUpdatesStore = defineStore('pluginUpdates', () => {
       from: candidate.currentVersion,
       to: candidate.latestVersion,
     })
-
-    const followUpdate = async (id: string) => {
-      const outcome = await installTask.track(id, {
-        pluginId: candidate.pluginId,
-        marketId: candidate.marketId,
-        name: candidate.name,
-        mode: 'upgrade',
-        channel: candidate.channel,
-        fromVersion: candidate.currentVersion,
-        toVersion: candidate.latestVersion,
-      }, 'float')
-      if (!outcome.ok) return handleUnsuccessfulUpgrade(candidate, outcome, installTask)
-
-      await finishCandidate(candidate)
-      return true
-    }
 
     try {
       // Fetch the version table for the candidate's *own* channel. The
@@ -568,7 +495,7 @@ export const usePluginUpdatesStore = defineStore('pluginUpdates', () => {
           // Matches the active lock entry: the backend looks up by plugin.toml
           // id first and only falls back to the Market id.
           expected_plugin_toml_id: candidate.pluginId,
-          expected_current_version: installedNow,
+          ...(preview ? { expected_current_version: installedNow } : {}),
           mode: 'upgrade',
           on_conflict: 'fail',
         }),
@@ -606,7 +533,38 @@ export const usePluginUpdatesStore = defineStore('pluginUpdates', () => {
         return true
       }
 
-      return await followUpdate(String(body.task_id))
+      const outcome = await installTask.track(String(body.task_id), {
+        pluginId: candidate.pluginId,
+        name: candidate.name,
+        mode: 'upgrade',
+        channel: candidate.channel,
+        fromVersion: candidate.currentVersion,
+        toVersion: candidate.latestVersion,
+      }, 'float')
+      if (!outcome.ok) {
+        if (outcome.errorCode === BUNDLE_UPGRADE_UNSUPPORTED) {
+          installTask.dismiss('float')
+          return requireManualUpgrade(candidate, outcome.errorCode)
+        }
+        if (outcome.refused) {
+          updateLog.warn('upgrade refused after POST; leaving the candidate untouched', { pluginId })
+          candidate.status = 'idle'
+          return false
+        }
+        if (outcome.aborted || outcome.canceled) {
+          // Tracking was dropped (the popup closed mid-upgrade) or the user
+          // cancelled from the shared dialog. Neither is a failure — and a
+          // `failed` row would otherwise be carried forward by every later
+          // check, showing red until the plugin is finally upgraded.
+          candidate.status = 'idle'
+          candidate.errorKey = null
+          return false
+        }
+        return failCandidate(candidate, outcome.errorKey || 'market.installFailed', 'task not ok')
+      }
+
+      await finishCandidate(candidate)
+      return true
     } catch (err) {
       return failCandidate(candidate, 'market.installFailed', err)
     } finally {
@@ -693,7 +651,6 @@ export const usePluginUpdatesStore = defineStore('pluginUpdates', () => {
     completedUpgrades,
     busy,
     check,
-    resumeUpgrade,
     updateOne,
     updateAll,
     closePopup,

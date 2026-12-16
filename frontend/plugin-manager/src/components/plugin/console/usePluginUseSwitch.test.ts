@@ -94,7 +94,7 @@ describe('the "use this plugin" switch', () => {
     store.setAutoStart.mockRejectedValue(new Error('refused'))
     const { flip } = useSwitch()
     await expect(flip(plugin({ autoStart: true, status: 'running' }), false)).resolves.toBe(false)
-    expect(gate.startWithReview).toHaveBeenCalledWith('mail')
+    expect(store.start).toHaveBeenCalledWith('mail')
     expect(message.error).toHaveBeenCalledWith('installed.switchOffFailed')
   })
 

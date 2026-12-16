@@ -4,7 +4,6 @@ import { createApp, defineComponent, h, inject, nextTick, provide, reactive, ref
 import { createPinia, setActivePinia } from 'pinia'
 import MarketPanel from './MarketPanel.vue'
 import { fetchBridge } from '@/api/marketBridge'
-import { forgetHandoff, saveHandoff, storedHandoff } from '@/utils/marketInstallRecovery'
 import { fetchMarketCatalog, isMarketAvailable } from '@/api/market'
 import { marketView } from '@/components/plugin/console/marketView'
 
@@ -21,17 +20,17 @@ vi.mock('@/stores/pluginUpdates', () => ({
 const userPref = reactive({ channel: 'stable' as 'stable' | 'beta' })
 vi.mock('@/stores/userPreference', () => ({ useUserPreferenceStore: () => userPref }))
 const installTask = vi.hoisted(() => ({
-  running: false, owner: null, done: false, reservation: null as string | null, task: null, context: null,
+  running: false, owner: null, done: false, reservation: null, task: null, context: null,
   percent: 0, cancelling: false, overtime: false, stageLabelKey: 'market.installStage.pending',
   track: vi.fn(async () => ({ ok: false, aborted: true })),
   stored: vi.fn(() => null as unknown),
   reserve: vi.fn(() => true),
   release: vi.fn(),
-  stillKnown: vi.fn<(taskId: string) => Promise<boolean>>(async () => true),
+  stillKnown: vi.fn(async (_taskId: string) => true),
   events: [] as string[],
 }))
 vi.mock('@/stores/marketInstallTask', () => ({
-  useMarketInstallTaskStore: () => reactive(installTask),
+  useMarketInstallTaskStore: () => installTask,
   storedMarketTask: () => installTask.stored(),
   storedTaskStillKnown: (taskId: string) => installTask.stillKnown(taskId),
 }))
@@ -187,19 +186,6 @@ afterEach(() => {
 })
 
 describe('market installed state across a page that is kept', () => {
-  it('withholds the install action until the initial local projection can be read', async () => {
-    vi.mocked(fetchBridge).mockResolvedValueOnce(null)
-    const ui = mount()
-    await flush()
-    expect(ui.action()).toBe('false:unavailable')
-    const retry = ui.root.querySelector<HTMLButtonElement>('[role="alert"] button')
-    expect(retry).not.toBeNull()
-    retry!.click()
-    await flush()
-    expect(ui.action()).toBe('true:upgrade')
-    expect(ui.root.querySelector('[role="alert"] button')).toBeNull()
-  })
-
   it('revalidates an invalidated installed projection when the populated drawer reopens', async () => {
     const ui = mount()
     await flush()
@@ -305,7 +291,7 @@ describe('market pagination', () => {
 
 describe('the market head', () => {
   it('is not changed by a page that left before it heard whether the market is set up', async () => {
-    let answerFirst!: (available: boolean) => void
+    let answerFirst = (_available: boolean) => {}
     vi.mocked(isMarketAvailable).mockImplementationOnce(() => new Promise((resolve) => { answerFirst = resolve }))
     mount()
     await flush()
@@ -321,98 +307,6 @@ describe('the market head', () => {
 })
 
 describe('an install that was running when the window was reloaded', () => {
-  it.each(['resume', 'leave', 'superseded'])('reserves before probing an old submission and releases once (%s)', async action => {
-    const requestId = 'd'.repeat(32)
-    const replacement = 'e'.repeat(32)
-    const context = { pluginId: '1', name: 'Demo', mode: 'install' as const, toVersion: '2.0.0' }
-    saveHandoff({ requestId, taskId: 'old', context, savedAt: 0 }, 'panel')
-    let answer!: (known: boolean) => void
-    installTask.stillKnown.mockReturnValueOnce(new Promise(resolve => { answer = resolve }))
-    try {
-      mount()
-      await flush()
-      expect(installTask.stillKnown).toHaveBeenCalledWith('old')
-      expect(installTask.reserve).toHaveBeenCalledExactlyOnceWith('panel')
-      expect(installTask.release).not.toHaveBeenCalled()
-      expect(installTask.track).not.toHaveBeenCalled()
-      if (action === 'leave') cleanup()
-      if (action === 'superseded') saveHandoff({ requestId: replacement, context }, 'panel')
-      answer(true)
-      await flush()
-      if (action === 'resume') expect(installTask.track).toHaveBeenCalledExactlyOnceWith('old', context, 'panel', true)
-      else expect(installTask.track).not.toHaveBeenCalled()
-      expect(installTask.reserve).toHaveBeenCalledTimes(1)
-      expect(installTask.release).toHaveBeenCalledExactlyOnceWith('panel')
-      expect(storedHandoff('panel')?.requestId).toBe(action === 'superseded' ? replacement : requestId)
-    } finally {
-      forgetHandoff(requestId, 'panel')
-      forgetHandoff(replacement, 'panel')
-    }
-  })
-
-  it.each([true, false])('checks an expired request before polling its task (known=%s)', async known => {
-    const requestId = 'c'.repeat(32)
-    const context = { pluginId: '1', name: 'Demo', mode: 'install' as const, toVersion: '2.0.0' }
-    const savedAt = Date.now() - 61 * 60 * 1000
-    saveHandoff({ requestId, taskId: 'old', context, savedAt }, 'panel')
-    installTask.stillKnown.mockResolvedValueOnce(known)
-    try {
-      mount()
-      await flush()
-      expect(installTask.stillKnown).toHaveBeenCalledExactlyOnceWith('old')
-      expect(installTask.release).toHaveBeenCalledExactlyOnceWith('panel')
-      if (known) {
-        expect(installTask.track).toHaveBeenCalledExactlyOnceWith('old', context, 'panel', true)
-        expect(storedHandoff('panel')?.taskId).toBe('old')
-      } else {
-        expect(installTask.track).not.toHaveBeenCalled()
-        expect(storedHandoff('panel')).toBeNull()
-      }
-    } finally {
-      forgetHandoff(requestId, 'panel')
-    }
-  })
-
-  it('rechecks a pending request after the previous page releases its slot', async () => {
-    const requestId = 'b'.repeat(32)
-    const context = { pluginId: '1', name: 'Demo', mode: 'install' as const, toVersion: '2.0.0' }
-    const shared = reactive(installTask)
-    saveHandoff({ requestId, context }, 'panel')
-    try {
-      shared.reservation = 'panel'
-      mount()
-      await flush()
-      expect(installTask.track).not.toHaveBeenCalled()
-      saveHandoff({ requestId, context, taskId: 'accepted' }, 'panel')
-      installTask.track.mockResolvedValueOnce({ ok: true, aborted: false })
-      shared.reservation = null
-      await flush()
-      expect(installTask.track).toHaveBeenCalledExactlyOnceWith('accepted', context, 'panel', true)
-      expect(storedHandoff('panel')).toBeNull()
-    } finally {
-      shared.reservation = null
-      forgetHandoff(requestId, 'panel')
-    }
-  })
-
-  it('finds the pre-navigation request by ID without posting a second install', async () => {
-    const requestId = 'a'.repeat(32)
-    const context = { pluginId: '1', name: 'Demo', mode: 'install' as const, toVersion: '2.0.0' }
-    saveHandoff({ requestId, context }, 'panel')
-    try {
-      vi.mocked(fetchBridge).mockImplementation(async path => path.includes('/by-request/')
-        ? Response.json({ task_id: 'resumed' }) : response([installed]))
-      installTask.track.mockResolvedValueOnce({ ok: true, aborted: false })
-      mount()
-      await flush()
-      expect(installTask.track).toHaveBeenCalledWith('resumed', context, 'panel', true)
-      expect(vi.mocked(fetchBridge).mock.calls.some(([path]) => path === '/market/install')).toBe(false)
-      expect(storedHandoff('panel')).toBeNull()
-    } finally {
-      forgetHandoff(requestId, 'panel')
-    }
-  })
-
   it('is picked up again on its card once the market is read, holding the install slot until its outcome is told', async () => {
     const context = { pluginId: '1', name: 'Demo', mode: 'install', channel: 'stable', fromVersion: null, toVersion: '2.0.0' }
     installTask.stored.mockReturnValueOnce({ taskId: 'kept', context })
@@ -422,7 +316,7 @@ describe('an install that was running when the window was reloaded', () => {
     installTask.release.mockImplementationOnce(() => { order.push('release') })
     mount()
     await flush()
-    expect(installTask.track).toHaveBeenCalledWith('kept', context, 'panel', true)
+    expect(installTask.track).toHaveBeenCalledWith('kept', context, 'panel')
     expect(order).toEqual(['reserve', 'track', 'release'])
   })
 
@@ -452,8 +346,7 @@ describe('an install that was running when the window was reloaded', () => {
       mount()
       await flush()
       expect(installTask.stillKnown).toHaveBeenCalledWith('old')
-      expect(installTask.reserve).toHaveBeenCalledExactlyOnceWith('panel')
-      expect(installTask.release).toHaveBeenCalledExactlyOnceWith('panel')
+      expect(installTask.reserve).not.toHaveBeenCalled()
       expect(installTask.track).not.toHaveBeenCalled()
       cleanup()
 
@@ -465,13 +358,12 @@ describe('an install that was running when the window was reloaded', () => {
       cleanup()
       answer(true)
       await flush()
-      expect(installTask.release).toHaveBeenCalledTimes(2)
-      expect(installTask.track).not.toHaveBeenCalled()
+      expect(installTask.reserve).not.toHaveBeenCalled()
 
       installTask.stillKnown.mockResolvedValueOnce(true)
       mount()
       await flush()
-      expect(installTask.track).toHaveBeenCalledWith('old', context, 'panel', true)
+      expect(installTask.track).toHaveBeenCalledWith('old', context, 'panel')
     } finally {
       installTask.stored.mockReturnValue(null)
     }
@@ -483,7 +375,7 @@ describe('an install that was running when the window was reloaded', () => {
     mount()
     await flush()
     expect(installTask.stillKnown).not.toHaveBeenCalled()
-    expect(installTask.track).toHaveBeenCalledWith('kept', context, 'panel', true)
+    expect(installTask.track).toHaveBeenCalledWith('kept', context, 'panel')
   })
 
   it('is left for later when another install holds the slot', async () => {

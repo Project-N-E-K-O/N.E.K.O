@@ -34,8 +34,8 @@ _SPECS = (
     PermissionSpec("system.fs:read"),
     PermissionSpec("system.fs:write"),
     PermissionSpec("system.process:spawn"),
-    PermissionSpec("system.env:read"),
-    PermissionSpec("plugin_sdk.main_agent.messages:push", legacy_name="messages.push"),
+    PermissionSpec("system.env:read", enforced=False),
+    PermissionSpec("plugin_sdk.main_agent.messages:push", enforced=False, legacy_name="messages.push"),
     PermissionSpec("plugin_sdk.messenger.channel:bridge"),
 )
 
@@ -112,7 +112,7 @@ PRIVACY_GROUPS: tuple[PrivacyGroup, ...] = (
     PrivacyGroup("conversations", ("plugin_sdk.main_agent.conversations:read",), partial_block=True),
     PrivacyGroup("network", ("system.network:connect",)),
     PrivacyGroup("fs_write", ("system.fs:write",)),
-    PrivacyGroup("process_env", ("system.process:spawn", "system.env:read"), partial_block=True),
+    PrivacyGroup("process_env", ("system.process:spawn", "system.env:read")),
     PrivacyGroup("fs_read", ("system.fs:read",)),
     PrivacyGroup("messages", ("plugin_sdk.main_agent.messages:push",)),
     PrivacyGroup("listen", ("system.network:listen",), partial_block=True),

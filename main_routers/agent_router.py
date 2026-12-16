@@ -631,7 +631,7 @@ async def redirect_plugin_dashboard(request: Request):
     # same runtime endpoint for desktop knowledge and commission/familiar deep links
     # without a fixed port.
     raw_page = (request.query_params.get("page") or "").strip()
-    if raw_page in ("model-api", "knowledge", "plugins", "market"):
+    if raw_page in ("model-api", "knowledge", "plugins"):
         target_url += f"/{raw_page}"
     elif raw_page == "commission":
         commission_id = (request.query_params.get("commission") or "").strip()
@@ -663,14 +663,20 @@ async def redirect_plugin_dashboard(request: Request):
         opener_origin = request.query_params["yui_opener_origin"].strip()
         if opener_origin and _is_loopback_origin(opener_origin):
             query_params["yui_opener_origin"] = opener_origin
-    if request.query_params.get("openMarket", "").strip() == "1":
-        query_params["openMarket"] = "1"
-    market_plugin_id = request.query_params.get("marketPluginId", "").strip()
-    if re.fullmatch(r"[1-9][0-9]{0,14}", market_plugin_id):
-        query_params["marketPluginId"] = market_plugin_id
-    market_version = request.query_params.get("marketVersion", "").strip()
-    if ".." not in market_version and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._+-]{0,63}", market_version):
-        query_params["marketVersion"] = market_version
+    ids = request.query_params.getlist("marketPluginId")
+    versions = request.query_params.getlist("marketVersion")
+    if ids or versions:
+        # Never turn a malformed version into an unversioned install.
+        if len(ids) != 1 or not re.fullmatch(r"[1-9][0-9]{0,14}", ids[0]) or (
+            versions and (
+                len(versions) != 1 or ".." in versions[0]
+                or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._+-]{0,63}", versions[0])
+            )
+        ):
+            return JSONResponse({"code": "invalid_market_handoff"}, status_code=400)
+        query_params["marketPluginId"] = ids[0]
+        if versions:
+            query_params["marketVersion"] = versions[0]
     if query_params:
         target_url = f"{target_url}?{urlencode(query_params)}"
     return RedirectResponse(target_url)

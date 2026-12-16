@@ -83,7 +83,6 @@ const messages = {
     undecide: "Back to undecided",
     lastUse: "Last use: {time}",
     wouldBlock: "Would be blocked (only recorded for now)",
-    blocked: "Blocked",
     unused30d: "Unused for 30 days",
     unusedSince: "Unused since {date}",
     firstUse: "Used {n} time(s) while not decided",
@@ -185,7 +184,6 @@ const messages = {
     checksDisabled: "Permission checks are off: plugins are not limited by their permissions. Uses of permissions that can be recorded are still recorded.",
     incomplete: "{n} plugin(s)' declarations cannot be read right now; the numbers below may be incomplete.",
     pending: {
-      plugins: 'Plugins with permissions to review ({n})',
       label: "Needs you: ",
       to_confirm: "{n} plugin(s) waiting for you to confirm",
       upgraded: "{n} plugin(s) still have permissions not decided",
@@ -220,11 +218,11 @@ const messages = {
     },
     recent: {
       title: "Recent records",
-      onlyWouldBlock: "Show blocked and would-be blocked uses",
+      onlyWouldBlock: "Only those that would be blocked",
       use: "{plugin} used “{permission}”",
       empty: "No records yet",
       emptySince: "No records since {date}",
-      emptyFiltered: "No matching records",
+      emptyFiltered: "No records that would be blocked",
       times: "at least {n} times",
       footer: "Records never keep any content",
       origin: {

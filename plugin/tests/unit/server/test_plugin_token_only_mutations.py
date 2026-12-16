@@ -84,6 +84,7 @@ def effects(monkeypatch: pytest.MonkeyPatch) -> dict[str, AsyncMock]:
     monkeypatch.setattr(plugin_routes.lifecycle_service, "reload_all_plugins", mocks["reload_all_plugins"])
     monkeypatch.setattr(permission_routes, "_decide", mocks["decide_permission"])
     monkeypatch.setattr(permission_routes, "_clear", mocks["clear_permission"])
+    monkeypatch.setattr(permission_routes.permission_panel, "check_refusable", lambda *_: None)
     monkeypatch.setattr(permission_routes.permission_panel, "plugin_panel", lambda plugin_id, **_: {"plugin_id": plugin_id})
     monkeypatch.setattr(consent_routes, "deny_plugin", mocks["deny_plugin"])
     monkeypatch.setattr(consent_routes, "revoke_plugin", mocks["revoke_plugin"])

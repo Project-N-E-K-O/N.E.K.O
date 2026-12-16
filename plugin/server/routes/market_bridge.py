@@ -352,7 +352,6 @@ class MarketInstallRequest(BaseModel):
     evidence into lock entries.
     """
     package_url: str = Field(..., description="插件包下载 URL")
-    client_request_id: str | None = Field(default=None, pattern=r"^[a-f0-9]{32}$")
     # Optional for older clients. A direct replacement can bind the version
     # shown to the user without entering the separate upgrade preview flow.
     expected_current_version: str | None = None
@@ -1096,23 +1095,6 @@ async def market_upgrade_preview(
     return await _queue_market_install(payload, preview=True)
 
 
-def _existing_market_install(
-    request_id: str | None, intent: tuple[object, ...], *, check_active: bool,
-) -> MarketInstallResponse | None:
-    for existing in _tasks.values():
-        previous = existing.get("_install_intent")
-        same_request = bool(request_id and existing.get("_client_request_id") == request_id)
-        active = check_active and existing["status"] not in {"completed", "failed", "canceled"}
-        if same_request or (active and previous and previous[0] == intent[0]):
-            if previous == intent and (same_request or not request_id):
-                return MarketInstallResponse(task_id=existing["task_id"], status=existing["status"])
-            raise HTTPException(
-                status_code=409,
-                detail={"code": "market_install_conflict", "message": "Conflicting Market install request"},
-            )
-    return None
-
-
 async def _queue_market_install(
     payload: MarketInstallRequest, *, preview: bool = False,
 ) -> MarketInstallResponse:
@@ -1122,20 +1104,7 @@ async def _queue_market_install(
             status_code=400,
             detail={"code": "market_release_mismatch", "message": request_error},
         )
-    # A completed replacement has already changed its own baseline. Recover
-    # the accepted request before checking mutable state for a new install.
     expected_current_version = payload.expected_current_version
-    intent = (
-        str(payload.plugin_id).strip(), payload.version, payload.channel or "stable", payload.mode,
-        payload.package_sha256, payload.payload_hash, payload.expected_plugin_toml_id,
-        expected_current_version, preview,
-    )
-    _cleanup_tasks()
-    if payload.client_request_id:
-        accepted = _existing_market_install(payload.client_request_id, intent, check_active=False)
-        if accepted is not None:
-            return accepted
-
     # ``exclude=True`` affects serialization only; Pydantic still accepts these
     # fields from request bodies. Strip all caller-provided server evidence and
     # add back only values verified during this request.
@@ -1243,12 +1212,24 @@ async def _queue_market_install(
 
     # Another submission can win the slot during an awaited confirmation.
     # Recheck immediately before insertion, with no intervening await.
-    existing = _existing_market_install(payload.client_request_id, intent, check_active=True)
-    if existing is not None:
-        return existing
+    _cleanup_tasks()
+    intent = (
+        str(payload.plugin_id).strip(), payload.version, payload.channel or "stable", payload.mode,
+        payload.package_sha256, payload.payload_hash, payload.expected_plugin_toml_id,
+        expected_current_version, preview,
+    )
+    for existing in _tasks.values():
+        previous = existing.get("_install_intent")
+        if not previous or previous[0] != intent[0] or existing["status"] in {"completed", "failed", "canceled"}:
+            continue
+        if previous == intent:
+            return MarketInstallResponse(task_id=existing["task_id"], status=existing["status"])
+        raise HTTPException(
+            status_code=409,
+            detail={"code": "market_install_conflict", "message": "Conflicting Market install request"},
+        )
     task_id = secrets.token_urlsafe(16)
     _tasks[task_id] = {
-        "_client_request_id": payload.client_request_id,
         "_install_intent": intent,
         "task_id": task_id,
         "status": "pending",
@@ -1280,21 +1261,6 @@ async def _queue_market_install(
         status="pending",
         message="安装任务已创建，正在下载包...",
     )
-
-
-@router.get("/tasks/by-request/{request_id}", response_model=MarketInstallResponse)
-async def market_task_by_request(
-    request_id: Annotated[str, PathParam(pattern=r"^[a-f0-9]{32}$")],
-    token: Annotated[str | None, Query(description="Bridge token")] = None,
-    authorization: Annotated[str | None, Header()] = None,
-) -> MarketInstallResponse:
-    """Recover an accepted submission without replaying the install or its confirmation."""
-    _verify_request_token(token, authorization)
-    _cleanup_tasks()
-    for task in _tasks.values():
-        if task.get("_client_request_id") == request_id:
-            return MarketInstallResponse(task_id=task["task_id"], status=task["status"])
-    raise HTTPException(status_code=404, detail="任务不存在")
 
 
 @router.get("/tasks/{task_id}", response_model=MarketTaskStatus)
