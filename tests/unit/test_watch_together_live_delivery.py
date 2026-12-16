@@ -16,6 +16,48 @@ model = helpers.model
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("lookup_fails", [False, True])
+async def test_input_during_live_context_read_prevents_generation(scene, model, monkeypatch, lookup_fails):
+    from main_logic.role_runtime import runtime
+
+    manager = scene.manager
+    manager.lanlan_name = "Lan"
+    manager.lanlan_basic_config = {"Lan": {"_reserved": {"character_uid": "a" * 32}}}
+    monkeypatch.setenv("NEKO_ROLE_RUNTIME", "1")
+    owner = runtime.get_runtime(manager)
+    monkeypatch.setattr(live, "compose", compose)
+    monkeypatch.setattr("utils.config_manager.get_config_manager", lambda: object())
+    monkeypatch.setattr(router, "count", Mock())
+    model.reply["value"] = {"line": "hi"}
+    cue = helpers._cue("gift")
+    scene.inbox.accept(cue)
+    loop = asyncio.get_running_loop()
+
+    def lookup(*_):
+        # Queue input on the owning loop before this worker returns the context.
+        loop.call_soon_threadsafe(runtime.interrupt, manager)
+        if lookup_fails:
+            raise OSError
+        return {"events": []}
+
+    monkeypatch.setattr(live, "video_context", lookup)
+    request = helpers._request(action="interject", position=10, gap=5)
+    if lookup_fails:
+        with pytest.raises(router.HTTPException) as error:
+            await router.live(request)
+        assert error.value.status_code == 404
+        assert scene.inbox.pending == 1 and helpers._ack(cue) is None
+    else:
+        result = await router.live(request)
+        assert (bool(model.captured), result["lines"], helpers._ack(cue)) == (False, [], False)
+        assert scene.inbox.pending == 0
+    owner.revoke()
+    scene.speak.assert_not_awaited()
+    router.count.assert_not_called()
+    assert not scene.state[router._LIVE_BUSY_KEY]
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("change, delivered", [
     ("none", True), ("input", False), ("retract", False), ("other_live_cue", True),
     ("disabled", True), ("intermission", True), ("at_return", False),

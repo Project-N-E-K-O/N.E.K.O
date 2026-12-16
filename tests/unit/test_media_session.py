@@ -184,11 +184,55 @@ def test_late_end_of_unchanged_caption_preserves_claim_and_history():
     p.at(9.75)
     assert s.heard(owner, ticket, "没") and s.claim(owner, ticket)
     p.at(10.5)
-    assert not s.cue(owner, result.key, result.text, start_s=9, end_s=10)
+    for _ in range(2):
+        assert not s.cue(owner, result.key, result.text, start_s=9, end_s=10)
     assert s.read(owner) == (setup, result)
     assert s.receipt(owner, ticket) and not s.receipt(owner, ticket)
     p.replay()
     assert not s.prepare(p.owner, *p.pair(end=False), until_s=13)
+
+
+@pytest.mark.parametrize("next_start, allowed", [(9.75, False), (10, True)])
+def test_late_end_bounds_the_next_exchange(next_start, allowed):
+    p = Player()
+    s, owner = p.session, p.owner
+    _, result = p.pair(end=False)
+    p.at(10.5)
+    assert not s.cue(owner, result.key, result.text, start_s=9, end_s=10)
+    following = s.cue(owner, "c", "下一句", start_s=next_start, end_s=12)
+    assert bool(following) is allowed
+    if allowed:
+        assert s.prepare(owner, result, following, until_s=14)
+    else:
+        assert not s.read(owner)
+
+
+def test_correcting_a_late_end_retires_the_previous_claim():
+    p = Player()
+    s, owner = p.session, p.owner
+    setup, result = p.pair(end=False)
+    ticket = s.prepare(owner, setup, result, keyword="没", until_s=13)
+    p.at(9.75)
+    assert s.heard(owner, ticket, "没") and s.claim(owner, ticket)
+    p.at(10.5)
+    assert not s.cue(owner, result.key, result.text, start_s=9, end_s=10)
+    assert s.pending(owner, ticket)
+    assert not s.cue(owner, result.key, result.text, start_s=9, end_s=10.25)
+    assert not s.receipt(owner, ticket) and not s.read(owner)
+
+
+def test_late_end_does_not_restart_the_reaction_window():
+    p = Player()
+    s, owner = p.session, p.owner
+    setup, result = p.pair(end=False)
+    ticket = s.prepare(owner, setup, result, until_s=14, max_age_s=1)
+    p.at(10)
+    assert s.end(owner, result) and s.claim(owner, ticket)
+    p.at(10.5)
+    assert not s.cue(owner, result.key, result.text, start_s=9, end_s=10)
+    assert s.ready(owner, ticket)
+    p.at(11)
+    assert not s.receipt(owner, ticket)
 
 
 def test_ended_history_does_not_break_a_later_exchange():
@@ -212,6 +256,7 @@ def test_late_end_metadata_alone_does_not_reveal_a_line():
     ticket = s.prepare(owner, setup, result, until_s=13)
     p.at(10.5)
     assert not s.cue(owner, result.key, result.text, start_s=9, end_s=10)
+    p.at(10.75)
     assert s.pending(owner, ticket) and not s.ready(owner, ticket)
     assert s.end(owner, result) and s.ready(owner, ticket)
 

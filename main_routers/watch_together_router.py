@@ -152,17 +152,20 @@ async def live(request: Request):
     state[_LIVE_BUSY_KEY] = True
     callbacks = []
     try:
+        # An input during the read can close this gap. Populate the same list
+        # only after a successful read so the guard also sees later withdrawals.
+        window = live_lines.capture_window(manager, action, callbacks)
+        _, current = window
         try:
             video = await asyncio.to_thread(lambda: live_lines.video_context(application_library(), job, version))
         except (KeyError, ValueError, OSError):
             raise HTTPException(404, "Timeline unavailable")
         if inbox is not None:
-            callbacks = inbox.take(live_lines.INTERJECT_TAKE if action == "interject" else live_lines.INTERMISSION_TAKE)
+            limit = live_lines.INTERJECT_TAKE if action == "interject" else live_lines.INTERMISSION_TAKE
+            callbacks.extend(inbox.take(limit))
         language = session_language(manager, _extract_request_render_language_full(data))
         # Leave a second of margin so the line ends before the next reaction.
         speakable = max(2.0, min(10.0, seconds - 1.0))
-        window = live_lines.capture_window(manager, action, callbacks)
-        _, current = window
 
         async def produce():
             lines = await live_lines.compose(manager, mode=action, callbacks=callbacks, video=video,

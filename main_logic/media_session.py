@@ -108,6 +108,9 @@ class MediaSession:
         self._recent_keys: deque[str] = deque(maxlen=self._history.maxlen)
         self._continuation: Cue | None = None
         self._visible = ""
+        # The current row's interval can be completed after display. Only
+        # cue ordering and revisions use it, never playback or reveal timing.
+        self._interval_end_s: float | None = None
         self._blocked = False
         self._gap: float | None = None
         self._ended: float | None = None
@@ -244,13 +247,13 @@ class MediaSession:
         # A folded continuation still counts as seen, even if no longer a row.
         seen = key in self._recent_keys or any(c.key == key for c in self._history)
         if end_s is not None and end_s <= self._position:
-            # A first end timestamp for unchanged words is metadata, not an edit
-            # or proof of disappearance. A missed new line breaks adjacency.
-            edited = same_key and current.start_s == start_s and (
-                text != self._visible or (current.end_s is not None and current.end_s != end_s)
-            )
-            missed = current is not None and not seen and current.start_s < start_s < end_s
-            if edited or missed:
+            if same_key and current.start_s == start_s:
+                if text != self._visible or self._interval_end_s not in (None, end_s):
+                    self._reset()
+                elif start_s < end_s:
+                    self._interval_end_s = end_s
+            elif current is not None and not seen and current.start_s < start_s < end_s:
+                # Missing a new line breaks adjacency.
                 self._reset()
             return None
         if (
@@ -279,7 +282,7 @@ class MediaSession:
         else:
             if current and (
                 seen or start_s < current.start_s
-                or (current.end_s is not None and start_s < current.end_s)
+                or (self._interval_end_s is not None and start_s < self._interval_end_s)
             ):
                 # A reopened or overlapping line cannot be silently skipped:
                 # the next line must not be paired across it.
@@ -300,6 +303,7 @@ class MediaSession:
         self._gap = self._candidate = self._revealed = self._ended = self._last_visible_s = None
         self._claimed = False
         self._voice_s = None
+        self._interval_end_s = end_s
         cue = Cue(key, text, start_s, end_s)
         self._history.append(cue)
         return cue
