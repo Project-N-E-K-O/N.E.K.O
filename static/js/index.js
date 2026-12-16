@@ -44,10 +44,13 @@ function pageRoleBinding() {
     return Object.freeze({
         get pinnedName() { return pinnedName; },
         accepts(name) { return !pinnedName || name === pinnedName; },
-        prepareRename(oldName, newName, uid) {
-            if (!pinnedName || oldName !== pinnedName || !newName || oldName === newName || !uid) return null;
-            const identity = window.appChatAvatarState?.getIdentity?.();
-            if (identity?.name !== pinnedName || identity.uid !== uid) return null;
+        prepareRename(oldName, newName, uid, predecessor) {
+            if (!pinnedName || !newName || oldName === newName || !uid) return null;
+            // A successor may only extend the exact in-flight role. On replay
+            // there is no predecessor, so re-check the committed pin and UID.
+            if (!predecessor && oldName !== pinnedName) return null;
+            const identity = predecessor || window.appChatAvatarState?.getIdentity?.();
+            if (identity?.name !== oldName || identity.uid !== uid) return null;
             // Wait for both the switch revision and the loaded target UID to match.
             return () => {
                 const { pathname, search, hash } = window.location;

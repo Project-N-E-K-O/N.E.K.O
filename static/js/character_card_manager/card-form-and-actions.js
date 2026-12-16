@@ -3320,9 +3320,31 @@ function isCatgirlSwitchRetryable(name) {
 
 _ensureCharaSwitchChannel();
 
+// A card refresh can confirm a rename without going through this page's edit form.
+// Compare only the installed roles. Imported templates are not role identities.
+let _listedRoleNames = new Map();
+
+function _observeListedRoleNames(roles) {
+    if (window.document?.documentElement?.dataset?.nekoRoleRuntime !== '1') return;
+    const next = new Map();
+    for (const [name, role] of Object.entries(roles)) {
+        const uid = role?._reserved?.character_uid;
+        if (typeof uid === 'string' && uid) next.set(uid, next.has(uid) ? null : name);
+    }
+    for (const [uid, name] of next) {
+        const before = _listedRoleNames.get(uid);
+        if (before && name && before !== name) _broadcastCatgirlSwitched(name, before, 0, uid);
+    }
+    _listedRoleNames = next;
+}
+
 function _broadcastCommittedRename(result) {
     const renamed = result?.success && result.renamed_role;
     if (renamed?.character_uid) {
+        // The edit form refreshes the list immediately after this receipt.
+        if (_listedRoleNames.get(renamed.character_uid) === renamed.old_catgirl) {
+            _listedRoleNames.set(renamed.character_uid, renamed.new_catgirl);
+        }
         _broadcastCatgirlSwitched(renamed.new_catgirl, renamed.old_catgirl,
             renamed.switch_revision, renamed.character_uid);
     }

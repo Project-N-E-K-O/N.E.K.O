@@ -452,6 +452,111 @@ test('window role reopens a named chat without borrowing the new default', async
 });
 
 
+function pinnedRenameWindow(pathname, revision, scenario) {
+    const uid = 'a'.repeat(32);
+    const profiles = { CatB: { model_type: 'live2d', _reserved: { character_uid: scenario === 'replacement' ? 'c'.repeat(32) : uid } } };
+    const BroadcastChannel = createFakeBroadcastBus();
+    const h = createSwitchHarness({
+        pathname, initialName: 'CatA', BroadcastChannel, lanlanConfig: { switch_revision: revision ? 1 : 0 },
+        fetchImpl: async () => ({
+            ok: true, json: async () => ({
+                '猫娘': profiles,
+                success: true, model_info: { path: '/static/live2d/CatB/CatB.model3.json' },
+            }),
+        }),
+    });
+    const role = bindLocalWindow(h, pathname === '/CatA' ? '?pin_role=1&layout=custom' : '?pin_role=1&lanlan_name=CatA&layout=custom');
+    h.win.appChatAvatarState.getIdentity = () => h.appState.isSwitchingCatgirl
+        ? null : { name: h.win.lanlan_config.lanlan_name, uid };
+    h.win.location.hash = '#keep';
+    const urls = [];
+    h.win.history = { state: 41, replaceState(state, _, url) { assert.equal(state, 41); urls.push(url); } };
+    h.win.live2dManager = {
+        clearEmotion() {}, setModelVisible() {}, initPIXI: async () => {}, loadUserPreferences: async () => [],
+        getCurrentModel() { return this.currentModel; }, removeModel: async () => {},
+        loadModel: async function () {
+            if (scenario === 'rollforward') throw new Error('avatar not available');
+            return this.currentModel = { name: 'CatB' };
+        },
+        pixi_app: { renderer: {}, ticker: { started: true, stop() {}, start() {}, update() {} } },
+    };
+    const seen = new Set();
+    const parts = h.win.__appInterpageParts = {
+        isIcebreakerBridgeAction: () => false, shouldBypassYuiGuideMessageDedup: () => false,
+        isDuplicateMessage(action, timestamp) {
+            const key = action + '_' + timestamp;
+            if (seen.has(key)) return true;
+            seen.add(key);
+            return false;
+        },
+        isYuiGuideLifecycleStartAction: () => false,
+        isYuiGuideLifecycleScopedAction: () => false, isYuiGuideMessageForCurrentLifecycle: () => true,
+        isHighVolumeBroadcastChannelAction: () => false, drainPendingYuiGuideChatBridgeQueue() {},
+    };
+    vm.runInContext(GUIDE_RELAY_SOURCE, h.ctx);
+    parts.nekoBroadcastChannel.onmessage = parts.handleNekoBroadcastMessage;
+    const card = vm.createContext({ window: {}, BroadcastChannel, console });
+    const start = CARD_FORM_SOURCE.indexOf('let _nekoPageChannelForCharaSwitch = null;');
+    vm.runInContext(CARD_FORM_SOURCE.slice(start, CARD_FORM_SOURCE.indexOf('function _broadcastCatgirlRecoveryRetry', start)), card);
+    const renamed_role = { old_catgirl: 'CatA', new_catgirl: 'CatB', character_uid: uid, switch_revision: revision };
+    return { h, uid, role, card, profiles, urls, renamed_role };
+}
+
+for (const [revision, finish] of [[12, 'CatC'], [0, 'CatD'], [0, 'replacement']]) {
+    test('window role accepts only same-ID rename chains during display and rechecks ' + finish, async () => {
+        const { h, uid, role, card, profiles, urls, renamed_role } = pinnedRenameWindow('/', revision);
+        // Two edits can share the timestamp used by generic UI deduplication.
+        card.Date = { now: () => 12345 };
+        let resumeDisplay;
+        const wait = new Promise(resolve => { resumeDisplay = resolve; });
+        let draws = 0;
+        h.win.live2dManager.loadModel = async function () {
+            if (++draws === 1) await wait;
+            return this.currentModel = { name: h.win.lanlan_config.lanlan_name };
+        };
+        const rename = (from, to, id = uid) => card._broadcastCommittedRename({
+            success: true,
+            renamed_role: { old_catgirl: from, new_catgirl: to, character_uid: id, switch_revision: revision && revision + 1 },
+        });
+        card._broadcastCommittedRename({ success: true, renamed_role });
+        await new Promise(resolve => setImmediate(resolve));
+        assert.equal(draws, 1);
+        assert.equal(h.win.appChatAvatarState.getIdentity(), null);
+        const target = finish === 'CatD' ? 'CatD' : 'CatC';
+        profiles[target] = { model_type: 'live2d', _reserved: { character_uid: finish === 'replacement' ? 'd'.repeat(32) : uid } };
+        rename('CatB', 'CatC');
+        if (finish === 'CatD') rename('CatC', 'CatD');
+        rename(target, 'Stranger', 'e'.repeat(32));
+        rename('Unrelated', 'Stranger');
+        card._broadcastCatgirlSwitched('CatA', 'Unrelated', 99);
+        assert.equal(role.pinnedName, 'CatA');
+        assert.deepEqual(urls, []);
+        resumeDisplay();
+        await new Promise(resolve => setImmediate(resolve));
+        const expected = finish === 'replacement' ? 'CatB' : target;
+        assert.equal(role.pinnedName, expected);
+        assert.equal(h.win.lanlan_config.lanlan_name, expected);
+        assert.equal(h.appState._switchAttemptCounter, 2);
+        assert.deepEqual(h.agentResets, finish === 'replacement' ? ['CatB'] : ['CatB', target]);
+        assert.equal(new URL(urls.at(-1), 'https://example.invalid').searchParams.get('lanlan_name'), expected);
+    });
+}
+
+test('window role drops the rename chain if its initial display rolls back', async () => {
+    const {h, role, card, profiles, urls, renamed_role} = pinnedRenameWindow('/chat_full', 0);
+    profiles.CatC = profiles.CatB;
+    h.win.reactChatWindowHost.clearMessages = () => {
+        card._broadcastCommittedRename({ success: true, renamed_role: { ...renamed_role, old_catgirl: 'CatB', new_catgirl: 'CatC' } });
+        throw new Error('local UI reset failed');
+    };
+    card._broadcastCommittedRename({ success: true, renamed_role });
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(h.appState._switchAttemptCounter, 1);
+    assert.equal(h.win.lanlan_config.lanlan_name, 'CatA');
+    assert.equal(role.pinnedName, 'CatA');
+    assert.deepEqual(urls, []);
+});
+
 for (const [pathname, revision, scenario] of [
     ['/', 12], ['/CatA', 0], ['/chat', 0], ['/chat_full', 0],
     ['/chat', 0, 'replacement'], ['/chat_full', 12, 'rollback'], ['/', 12, 'rollforward'],
@@ -463,43 +568,7 @@ for (const [pathname, revision, scenario] of [
         rollforward: 'keeps the renamed pin when only the avatar needs recovery',
     })[scenario] || 'follows a confirmed rename once and reopens the same role';
     test('window role ' + action + ' on ' + pathname, async () => {
-        const uid = 'a'.repeat(32);
-        const BroadcastChannel = createFakeBroadcastBus();
-        const h = createSwitchHarness({
-            pathname, initialName: 'CatA', BroadcastChannel, lanlanConfig: { switch_revision: revision ? 1 : 0 },
-            fetchImpl: async () => ({
-                ok: true, json: async () => ({
-                    '猫娘': { CatB: { model_type: 'live2d', _reserved: { character_uid: replaced ? 'c'.repeat(32) : uid } } },
-                    success: true, model_info: { path: '/static/live2d/CatB/CatB.model3.json' },
-                }),
-            }),
-        });
-        const role = bindLocalWindow(h, pathname === '/CatA' ? '?pin_role=1&layout=custom' : '?pin_role=1&lanlan_name=CatA&layout=custom');
-        h.win.appChatAvatarState.getIdentity = () => ({ name: 'CatA', uid });
-        h.win.location.hash = '#keep';
-        const urls = [];
-        h.win.history = { state: 41, replaceState(state, _, url) { assert.equal(state, 41); urls.push(url); } };
-        h.win.live2dManager = {
-            clearEmotion() {}, setModelVisible() {}, initPIXI: async () => {}, loadUserPreferences: async () => [],
-            getCurrentModel() { return this.currentModel; }, removeModel: async () => {},
-            loadModel: async function () {
-                if (scenario === 'rollforward') throw new Error('avatar not available');
-                return this.currentModel = { name: 'CatB' };
-            },
-            pixi_app: { renderer: {}, ticker: { started: true, stop() {}, start() {}, update() {} } },
-        };
-        const parts = h.win.__appInterpageParts = {
-            isIcebreakerBridgeAction: () => false, shouldBypassYuiGuideMessageDedup: () => false,
-            isDuplicateMessage: () => false, isYuiGuideLifecycleStartAction: () => false,
-            isYuiGuideLifecycleScopedAction: () => false, isYuiGuideMessageForCurrentLifecycle: () => true,
-            isHighVolumeBroadcastChannelAction: () => false, drainPendingYuiGuideChatBridgeQueue() {},
-        };
-        vm.runInContext(GUIDE_RELAY_SOURCE, h.ctx);
-        parts.nekoBroadcastChannel.onmessage = parts.handleNekoBroadcastMessage;
-        const card = vm.createContext({ window: {}, BroadcastChannel, console });
-        const start = CARD_FORM_SOURCE.indexOf('let _nekoPageChannelForCharaSwitch = null;');
-        vm.runInContext(CARD_FORM_SOURCE.slice(start, CARD_FORM_SOURCE.indexOf('function _broadcastCatgirlRecoveryRetry', start)), card);
-        const renamed_role = { old_catgirl: 'CatA', new_catgirl: 'CatB', character_uid: uid, switch_revision: revision };
+        const { h, role, card, urls, renamed_role } = pinnedRenameWindow(pathname, revision, scenario);
         card._broadcastCommittedRename({ success: false, renamed_role });
         card._broadcastCommittedRename({ success: true, renamed_role: { ...renamed_role, character_uid: 'b'.repeat(32) } });
         card._broadcastCatgirlSwitched('CatB', 'CatA', 21);
@@ -551,6 +620,52 @@ for (const [pathname, revision, scenario] of [
         assert.equal(again.accepts('CatA'), false);
     });
 }
+
+test('window role detects a rename on a committed card refresh without replaying direct edits', async () => {
+    const changes = [];
+    const document = { documentElement: { dataset: { nekoRoleRuntime: '1' } }, getElementById: () => null };
+    const noop = () => {};
+    const card = vm.createContext({
+        window: { document }, document, console,
+        BroadcastChannel: class {
+            postMessage(m) {
+                if (m.action === 'catgirl_renamed') changes.push([m.old_catgirl, m.new_catgirl, m.character_uid]);
+            }
+        },
+        scanModels: noop, buildCharacterCardEntry: noop, fetch: async () => ({ ok: false }),
+        refreshCharacterCardSelectOptions: noop, loadCardFaceNames: noop, loadCardMetas: noop,
+        renderCharaCardsView: noop, loadMasterProfile: noop, renderHiddenCatgirls: noop,
+        waitForCharacterCardModelScanBudget: async () => ({ inTime: false, eventual: Promise.resolve(false) }),
+    });
+    const start = CARD_FORM_SOURCE.indexOf('let _nekoPageChannelForCharaSwitch = null;');
+    vm.runInContext(CARD_FORM_SOURCE.slice(start, CARD_FORM_SOURCE.indexOf('function _broadcastCatgirlRecoveryRetry', start)), card);
+    vm.runInContext('let characterCardLoadSequence = 0;\n' + CARD_DATA_SOURCE.match(/async function loadCharacterCards\(\) \{[\s\S]*?\n\}/)[0], card);
+    const uid = 'a'.repeat(32);
+    const role = { _reserved: { character_uid: uid } };
+    const refresh = roles => {
+        card.loadCharacterData = async () => ({ 猫娘: roles });
+        return card.loadCharacterCards();
+    };
+    await refresh({ A: role });
+    let release;
+    card.loadCharacterData = () => new Promise(resolve => { release = resolve; });
+    const stale = card.loadCharacterCards();
+    await refresh({ B: role });
+    release({ 猫娘: { A: role } });
+    await stale;
+    await refresh({ B: role });
+    assert.deepEqual(changes, [['A', 'B', uid]]);
+    card._broadcastCommittedRename({
+        success: true, renamed_role: { old_catgirl: 'B', new_catgirl: 'C', character_uid: uid },
+    });
+    await refresh({ C: role });
+    await refresh({ D: role, E: role });
+    await refresh({ F: role });
+    await refresh({ G: { _reserved: { character_uid: 'b'.repeat(32) } } });
+    document.documentElement.dataset.nekoRoleRuntime = '0';
+    await refresh({ H: { _reserved: { character_uid: 'b'.repeat(32) } } });
+    assert.deepEqual(changes, [['A', 'B', uid], ['B', 'C', uid]]);
+});
 
 test('window role rejects a rename with no verified identity, stale revision, or no pin', async () => {
     for (const [enabled, query, identity, switchRevision] of [

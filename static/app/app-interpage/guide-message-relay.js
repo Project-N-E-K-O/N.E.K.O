@@ -77,11 +77,12 @@
                     return;
                 }
 
-                // Only the switch handler knows whether a stamped receipt is already satisfied
-                // or must retry a failed load. Keep legacy and other message dedupe unchanged.
-                var stampedSwitch = message.action === 'catgirl_switched'
-                    && Number.isSafeInteger(message.switch_revision)
-                    && message.switch_revision > 0;
+                // Distinct renames can share one millisecond. Let the switch handler
+                // deduplicate by role, predecessor and revision, including retries.
+                var stampedSwitch = message.action === 'catgirl_renamed'
+                    || (message.action === 'catgirl_switched'
+                        && Number.isSafeInteger(message.switch_revision)
+                        && message.switch_revision > 0);
                 var switchRecoverySync = message.action === 'request_catgirl_switch_recovery_state'
                     || message.action === 'catgirl_switch_recovery_state'
                     || message.action === 'catgirl_switch_recovery_retry'
