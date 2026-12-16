@@ -1651,6 +1651,16 @@
         }
     }
 
+    function _isHomeTutorialSuppressionActive() {
+        try {
+            const controller = window.NekoHomeTutorialFeatureController;
+            return !!(controller && typeof controller.isActive === 'function' && controller.isActive());
+        } catch (_) {
+            // keep settings sync best-effort if the tutorial controller is unavailable
+            return false;
+        }
+    }
+
     /**
      * 将对话设置同步到服务器（异步，不阻塞）
      * 仅由变更驱动触发，不设周期定时器盲推；POST 失败时仅对未确认的待同步键执行有界退避重试或联网补发。
@@ -1708,6 +1718,8 @@
         // field-level merge guard keep their pre-await semantics.
         const runSync = async () => {
             let syncFailed = false;
+            let syncSucceeded = false;
+            let skippedByTutorial = false;
             try {
                 // Wait (bounded, never rejecting) for the boot settings GET to
                 // settle before building the send-time snapshot: after the merge,
@@ -1720,14 +1732,10 @@
                 if (isRetry && (!_hasFailedServerSync || !_hasPendingServerSync())) {
                     return;
                 }
-                try {
-                    const controller = window.NekoHomeTutorialFeatureController;
-                    if (controller && typeof controller.isActive === 'function' && controller.isActive()) {
-                        console.log('[app-settings] home tutorial suppression active, skip conversation settings sync');
-                        return;
-                    }
-                } catch (_) {
-                    // keep settings sync best-effort if the tutorial controller is unavailable
+                if (_isHomeTutorialSuppressionActive()) {
+                    skippedByTutorial = true;
+                    console.log('[app-settings] home tutorial suppression active, skip conversation settings sync');
+                    return;
                 }
                 for (let attempt = 0; attempt < _CONVERSATION_SETTINGS_MAX_ATTEMPTS; attempt += 1) {
                     const settings = getConversationSettings();
@@ -1918,6 +1926,7 @@
                                 serverAuthoritativeKeys: ['independentAsrEnabled']
                             });
                         }
+                        syncSucceeded = true;
                         return;
                     } catch (err) {
                         console.error('[app-settings] 同步设置到服务器失败:', err);
@@ -1927,20 +1936,20 @@
                 }
             } finally {
                 _queuedSyncCount = Math.max(0, _queuedSyncCount - 1);
-                if (!_hasPendingServerSync()) {
+                if (!_hasPendingServerSync() || syncSucceeded) {
                     _hasFailedServerSync = false;
                     _cancelFailedSyncRetry(true);
-                } else {
-                    if (syncFailed) {
-                        _hasFailedServerSync = true;
-                    }
-                    // Reschedule whenever a failed sync still has pending keys
-                    // and the queue drained — including an early return (e.g.
-                    // home tutorial suppression during a retry) where
-                    // syncFailed stayed false.
-                    if (_hasFailedServerSync && _queuedSyncCount === 0) {
+                } else if (syncFailed) {
+                    _hasFailedServerSync = true;
+                    if (_queuedSyncCount === 0) {
                         _scheduleFailedSyncRetry();
                     }
+                } else if (skippedByTutorial && _hasFailedServerSync && _queuedSyncCount === 0) {
+                    // Reschedule within the bounded backoff budget when home
+                    // tutorial suppression skips a retry while failed pending
+                    // edits remain; if the tutorial outlasts all backoff slots,
+                    // the suppression-ended event flushes on tutorial exit.
+                    _scheduleFailedSyncRetry();
                 }
             }
         };
@@ -3596,7 +3605,7 @@
         }
     });
 
-    // 网络恢复或页面重新可见时仅补发已水合且此前 POST 失败的待同步设置；
+    // 网络恢复、页面重新可见或首页教程抑制结束时仅补发已水合且此前 POST 失败的待同步设置；
     // 页面隐藏前主动 flush 尚未落盘的防抖队列，避免关页丢写入。
     if (typeof window.addEventListener === 'function') {
         const retryFailedSyncOnResume = function () {
@@ -3605,6 +3614,12 @@
             syncSettingsToServer({ isRetry: true });
         };
         window.addEventListener('online', retryFailedSyncOnResume);
+        window.addEventListener('neko:home-tutorial-features-suppressed', function (event) {
+            const detail = event && event.detail ? event.detail : null;
+            if (!detail || detail.active !== false) return;
+            if (_isHomeTutorialSuppressionActive()) return;
+            retryFailedSyncOnResume();
+        });
         window.addEventListener('pagehide', function () {
             flushDebouncedSave();
         });

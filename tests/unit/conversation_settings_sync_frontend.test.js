@@ -2039,6 +2039,7 @@ function createTutorialRetryEnv({ initialSettings, postHandler } = {}) {
   const retryTimers = [];
   const onlineListeners = [];
   const storageListeners = [];
+  const tutorialSuppressedListeners = [];
   const postCalls = [];
   const store = new Map([
     ['project_neko_settings', JSON.stringify(settingsInit)],
@@ -2098,6 +2099,7 @@ function createTutorialRetryEnv({ initialSettings, postHandler } = {}) {
     addEventListener(type, fn) {
       if (type === 'online') onlineListeners.push(fn);
       if (type === 'storage') storageListeners.push(fn);
+      if (type === 'neko:home-tutorial-features-suppressed') tutorialSuppressedListeners.push(fn);
     },
     removeEventListener() {},
     dispatchEvent() { return true; },
@@ -2118,10 +2120,14 @@ function createTutorialRetryEnv({ initialSettings, postHandler } = {}) {
     retryTimers,
     onlineListeners,
     storageListeners,
+    tutorialSuppressedListeners,
     postCalls,
     flush,
     getPendingKeys: () => (persistenceBridge ? Array.from(persistenceBridge.getPendingPersistenceKeys()) : []),
     activeRetryTimers: () => retryTimers.filter((t) => !t.cleared && !t.fired),
+    fireTutorialSuppressed(detail) {
+      tutorialSuppressedListeners.forEach((fn) => fn({ detail }));
+    },
     fireRetryTimer(entry) {
       assert.equal(entry.cleared, false, 'retry timer must not be cleared before firing');
       assert.equal(entry.fired, false, 'retry timer must not be fired twice');
@@ -2280,6 +2286,13 @@ test('app-settings does not reschedule retry when tutorial suppression hits with
   await env.flush();
   assert.deepEqual(env.getPendingKeys(), ['focusModeEnabled']);
   assert.equal(env.retryTimers.length, 1, 'cleared failed state must not leak into subsequent tutorial-suppressed edits');
+
+  // Tutorial-ended event when no prior sync failed must NOT trigger a failed-sync retry POST.
+  env.setTutorialActive(false);
+  env.fireTutorialSuppressed({ active: false, reason: 'tutorial-ended' });
+  await env.flush();
+  assert.equal(env.postCalls.length, 2, 'tutorial end without prior failed sync must not issue retry POST');
+  assert.equal(env.retryTimers.length, 1);
 });
 
 test('app-settings keeps tutorial-skipped retries strictly bounded and re-arms via online resume after tutorial ends', async () => {
@@ -2336,4 +2349,131 @@ test('app-settings keeps tutorial-skipped retries strictly bounded and re-arms v
   assert.equal(env.postCalls[1].focusModeEnabled, true);
   assert.equal(env.retryTimers.length, 4);
   assert.equal(env.activeRetryTimers().length, 0);
+});
+
+test('app-settings flushes failed pending sync on neko:home-tutorial-features-suppressed active:false after all 3 backoff retries are exhausted', async () => {
+  const env = createTutorialRetryEnv();
+  await env.flush();
+
+  assert.equal(env.tutorialSuppressedListeners.length, 1);
+
+  // Initial failed edit arms retry #1 (4000ms).
+  env.S.focusModeEnabled = true;
+  env.mod.saveSettings();
+  await env.flush();
+  assert.equal(env.postCalls.length, 1);
+  assert.equal(env.retryTimers.length, 1);
+  assert.deepEqual(env.getPendingKeys(), ['focusModeEnabled']);
+
+  // Tutorial runs longer than 46s and exhausts all 3 bounded backoff slots (4s -> 12s -> 30s).
+  env.setTutorialActive(true);
+  env.fireRetryTimer(env.retryTimers[0]);
+  await env.flush();
+  env.fireRetryTimer(env.retryTimers[1]);
+  await env.flush();
+  env.fireRetryTimer(env.retryTimers[2]);
+  await env.flush();
+  assert.equal(env.postCalls.length, 1);
+  assert.equal(env.retryTimers.length, 3);
+  assert.equal(env.activeRetryTimers().length, 0);
+
+  // Backend is healthy again while tutorial is still active.
+  env.setPostHandler((body) => Promise.resolve(makeResponse(true, 200, '"conversation-settings-2"', {
+    success: true,
+    revision: 2,
+    settings: body,
+    decisions: {},
+  })));
+
+  // active:true event and active:false from another layer while controller is still active are ignored.
+  env.fireTutorialSuppressed({ active: true, reason: 'tutorial-enforced' });
+  env.fireTutorialSuppressed({ active: false, source: 'avatar-reload' });
+  await env.flush();
+  assert.equal(env.postCalls.length, 1);
+  assert.equal(env.retryTimers.length, 3);
+
+  // Tutorial finishes and dispatches active:false WITHOUT online/visibilitychange/new edit -> immediately flushes!
+  env.setTutorialActive(false);
+  env.fireTutorialSuppressed({ active: false, reason: 'tutorial-ended' });
+  await env.flush();
+  assert.equal(env.postCalls.length, 2, 'tutorial suppression release must flush pending failed edit even after backoff exhaustion');
+  assert.equal(env.postCalls[1].focusModeEnabled, true);
+  assert.deepEqual(env.getPendingKeys(), []);
+  assert.equal(env.retryTimers.length, 3);
+  assert.equal(env.activeRetryTimers().length, 0);
+
+  // Repeat active:false after confirmation sends nothing.
+  env.fireTutorialSuppressed({ active: false, reason: 'tutorial-ended' });
+  await env.flush();
+  assert.equal(env.postCalls.length, 2);
+});
+
+test('app-settings clears failed sync state on successful POST even when _optimizationDecisionPendingSync stays pending', async () => {
+  const env = createTutorialRetryEnv({
+    initialSettings: {
+      voiceInputResourceOptimizationEnabled: true,
+      focusModeEnabled: false,
+    },
+  });
+  await env.flush();
+
+  // Initial optimization toggle fails POST -> marks _hasFailedServerSync and _optimizationDecisionPendingSync, arms retry #1 (4000ms).
+  env.S.voiceInputResourceOptimizationEnabled = false;
+  env.mod.saveSettings();
+  await env.flush();
+  assert.equal(env.postCalls.length, 1);
+  assert.equal(env.retryTimers.length, 1);
+  assert.equal(env.retryTimers[0].ms, 4000);
+
+  // Retry #1 POST starts; while in flight, sibling window emits a newer unconfirmed optimizationDecision so
+  // _lastOptimizationDecision no longer matches optimizationDecisionAtSend and _optimizationDecisionPendingSync stays true.
+  let resolveRetryPost = null;
+  env.setPostHandler((body) => new Promise((resolve) => {
+    resolveRetryPost = () => resolve(makeResponse(true, 200, '"conversation-settings-2"', {
+      success: true,
+      revision: 2,
+      settings: body,
+      decisions: {},
+    }));
+  }));
+  env.fireRetryTimer(env.retryTimers[0]);
+  await env.flush();
+  assert.equal(env.postCalls.length, 2);
+  assert.equal(typeof resolveRetryPost, 'function');
+
+  const sibWriteId = Date.now() + 5000;
+  const sibPayload = JSON.stringify({
+    voiceInputResourceOptimizationEnabled: true,
+    focusModeEnabled: false,
+    _sharedWriteMeta: {
+      writerId: 'sibling-opt-win',
+      writeId: sibWriteId,
+      changedKeys: ['voiceInputResourceOptimizationEnabled'],
+      hydrated: true,
+      serverMerged: true,
+      optimizationDecision: {
+        writeId: sibWriteId,
+        writerId: 'sibling-opt-win',
+        value: true,
+      },
+      optimizationDecisionPendingSync: true,
+      knownKeyWrites: {
+        voiceInputResourceOptimizationEnabled: { writeId: sibWriteId, writerId: 'sibling-opt-win' },
+      },
+    },
+  });
+  env.storageListeners.forEach((fn) => fn({ key: 'project_neko_settings', newValue: sibPayload }));
+  assert.equal(env.S.voiceInputResourceOptimizationEnabled, true);
+
+  // In-flight retry POST succeeds (HTTP 200 success:true) -> must clear failed-sync retry state instead of arming redundant retries!
+  resolveRetryPost();
+  await env.flush();
+  assert.equal(env.retryTimers.length, 1, 'successful POST must not arm redundant failed-sync retries');
+  assert.equal(env.activeRetryTimers().length, 0);
+
+  // Subsequent online / tutorial-ended events must not re-fire redundant POSTs either.
+  env.onlineListeners[0]();
+  env.fireTutorialSuppressed({ active: false, reason: 'tutorial-ended' });
+  await env.flush();
+  assert.equal(env.postCalls.length, 2);
 });
