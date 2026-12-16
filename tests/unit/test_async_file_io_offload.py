@@ -11,6 +11,7 @@ import asyncio
 import builtins
 import io
 import json
+import shutil
 import sys
 import threading
 import tomllib
@@ -143,6 +144,7 @@ async def test_mmd_streaming_upload_oversize_and_cancel_cleanup(tmp_path, monkey
     write_started = threading.Event()
     write_release = threading.Event()
     write_finished = threading.Event()
+    handle_events: list[str] = []
     real_open = builtins.open
 
     class _SlowWriteFile:
@@ -155,9 +157,11 @@ async def test_mmd_streaming_upload_oversize_and_cancel_cleanup(tmp_path, monkey
             try:
                 return self._fh.write(data)
             finally:
+                handle_events.append("write_done")
                 write_finished.set()
 
         def close(self):
+            handle_events.append("close")
             return self._fh.close()
 
     def slow_open(path, mode="r", *args, **kwargs):
@@ -182,6 +186,7 @@ async def test_mmd_streaming_upload_oversize_and_cancel_cleanup(tmp_path, monkey
             await task
 
     assert write_finished.is_set()
+    assert handle_events == ["write_done", "close"]
     assert upload.closed is True
     assert not (target_dir / "cancel.pmx").exists()
 
@@ -232,6 +237,7 @@ async def test_vrm_streaming_upload_offloads_disk_io_and_cleans_up_on_oversize(t
     write_started = threading.Event()
     write_release = threading.Event()
     write_finished = threading.Event()
+    handle_events: list[str] = []
     real_open = builtins.open
 
     class _SlowVrmFile:
@@ -244,9 +250,11 @@ async def test_vrm_streaming_upload_offloads_disk_io_and_cleans_up_on_oversize(t
             try:
                 return self._fh.write(data)
             finally:
+                handle_events.append("write_done")
                 write_finished.set()
 
         def close(self):
+            handle_events.append("close")
             return self._fh.close()
 
     def slow_open(path, mode="r", *args, **kwargs):
@@ -271,6 +279,7 @@ async def test_vrm_streaming_upload_offloads_disk_io_and_cleans_up_on_oversize(t
             await task
 
     assert write_finished.is_set()
+    assert handle_events == ["write_done", "close"]
     assert cancelled_upload.closed is True
     assert not (anim_dir / "cancel.vrma").exists()
 
@@ -373,6 +382,7 @@ async def test_pngtuber_upload_offloads_streaming_write_import_and_finalize(tmp_
     write_started = threading.Event()
     write_release = threading.Event()
     write_finished = threading.Event()
+    handle_events: list[str] = []
     real_open = builtins.open
 
     class _SlowPngtuberFile:
@@ -385,9 +395,11 @@ async def test_pngtuber_upload_offloads_streaming_write_import_and_finalize(tmp_
             try:
                 return self._fh.write(data)
             finally:
+                handle_events.append("write_done")
                 write_finished.set()
 
         def close(self):
+            handle_events.append("close")
             return self._fh.close()
 
     def slow_open(path, mode="r", *args, **kwargs):
@@ -408,6 +420,7 @@ async def test_pngtuber_upload_offloads_streaming_write_import_and_finalize(tmp_
             await task
 
     assert write_finished.is_set()
+    assert handle_events == ["write_done", "close"]
     assert cancel_upload.closed is True
     assert list(tmp_path.glob(".*.uploading")) == []
 
@@ -589,6 +602,13 @@ async def test_pngtuber_stale_staging_sweep_and_cancel_during_file_close(tmp_pat
     abandoned.mkdir()
     (abandoned / "orphan.bin").write_bytes(b"orphan")
     os.utime(abandoned, (old_ts, old_ts))
+    legacy_abandoned = clean_root / ".too_big.uploading"
+    legacy_abandoned.mkdir()
+    (legacy_abandoned / "legacy.bin").write_bytes(b"legacy")
+    unrelated_legacy = clean_root / ".other_model.uploading"
+    unrelated_legacy.mkdir()
+    (unrelated_legacy / "keep.bin").write_bytes(b"keep")
+    os.utime(unrelated_legacy, (old_ts, old_ts))
     cm = SimpleNamespace(
         pngtuber_dir=clean_root,
         ensure_pngtuber_directory=lambda: True,
@@ -596,8 +616,18 @@ async def test_pngtuber_stale_staging_sweep_and_cancel_during_file_close(tmp_pat
     monkeypatch.setattr(pngtuber_router, "get_config_manager", lambda: cm)
     monkeypatch.setattr(pngtuber_router, "MAX_FILE_SIZE", 4)
 
+    close_entered = False
+
     class _CancelOnCloseUpload(_ChunkedUploadFile):
         async def close(self) -> None:
+            nonlocal close_entered
+            close_entered = True
+            # Staging dir and active reservation must already be cleared before file.close() runs.
+            assert [p.name for p in clean_root.glob(".*.uploading")] == [".other_model.uploading"]
+            assert not any(
+                p.parent == clean_root.resolve()
+                for p in pngtuber_router._ACTIVE_UPLOAD_STAGING_DIRS
+            )
             raise asyncio.CancelledError()
 
     with pytest.raises(asyncio.CancelledError):
@@ -605,9 +635,89 @@ async def test_pngtuber_stale_staging_sweep_and_cancel_during_file_close(tmp_pat
             [_CancelOnCloseUpload("too_big.pngRemix", [b"123", b"456"])]
         )
 
+    assert close_entered is True
     assert not abandoned.exists()
-    assert list(clean_root.glob(".*.uploading")) == []
+    assert not legacy_abandoned.exists()
+    assert unrelated_legacy.exists()
+    assert [p.name for p in clean_root.glob(".*.uploading")] == [".other_model.uploading"]
     assert not any(p.parent == clean_root.resolve() for p in pngtuber_router._ACTIVE_UPLOAD_STAGING_DIRS)
+
+
+@pytest.mark.asyncio
+async def test_pngtuber_cancel_during_model_json_write_skips_publish_and_preserves_collision_reservation(
+    tmp_path, monkeypatch
+):
+    """Cancellation during staging model.json write must not rename/publish, and token collision keeps active set."""
+    from main_routers import pngtuber_router
+
+    # 1. Token collision in _create_upload_staging_dir must not discard another request's active reservation.
+    colliding = tmp_path / ".aaaaaaaaaaaaaaaa.uploading"
+    colliding.mkdir()
+    with pngtuber_router._PNGTUBER_PUBLISH_LOCK:
+        pngtuber_router._ACTIVE_UPLOAD_STAGING_DIRS.add(colliding.resolve())
+    tokens = iter(["aaaaaaaaaaaaaaaa", "bbbbbbbbbbbbbbbb"])
+    monkeypatch.setattr(pngtuber_router.secrets, "token_hex", lambda _n: next(tokens))
+    try:
+        allocated = pngtuber_router._create_upload_staging_dir(tmp_path)
+        assert allocated.name == ".bbbbbbbbbbbbbbbb.uploading"
+        assert colliding.resolve() in pngtuber_router._ACTIVE_UPLOAD_STAGING_DIRS
+        pngtuber_router._discard_upload_staging_dir(allocated)
+        assert colliding.resolve() in pngtuber_router._ACTIVE_UPLOAD_STAGING_DIRS
+    finally:
+        with pngtuber_router._PNGTUBER_PUBLISH_LOCK:
+            pngtuber_router._ACTIVE_UPLOAD_STAGING_DIRS.discard(colliding.resolve())
+        shutil.rmtree(colliding, ignore_errors=True)
+
+    # 2. Cancelling during model.json write must skip rename so target_dir stays unpublished and retryable.
+    monkeypatch.undo()
+    pub_root = tmp_path / "cancel_before_publish"
+    pub_root.mkdir()
+    cm = SimpleNamespace(
+        pngtuber_dir=pub_root,
+        ensure_pngtuber_directory=lambda: True,
+    )
+    monkeypatch.setattr(pngtuber_router, "get_config_manager", lambda: cm)
+
+    def fake_import(package_dir: Path, fallback_model_name: str):
+        (package_dir / "idle.png").write_bytes(b"img")
+        return SimpleNamespace(
+            source_format="pngtube_remix_pngremix",
+            model_name=fallback_model_name,
+            model_json={
+                "name": fallback_model_name,
+                "model_type": "pngtuber",
+                "pngtuber": {"idle_image": "idle.png", "talking_image": "idle.png"},
+            },
+            warnings=[],
+            message="ok",
+        )
+
+    monkeypatch.setattr(pngtuber_router, "import_pngtuber_package", fake_import)
+
+    dump_started = threading.Event()
+    dump_release = threading.Event()
+    real_dump = json.dump
+
+    def slow_dump(obj, fp, *args, **kwargs):
+        dump_started.set()
+        assert dump_release.wait(5)
+        return real_dump(obj, fp, *args, **kwargs)
+
+    monkeypatch.setattr(pngtuber_router.json, "dump", slow_dump)
+
+    task = asyncio.create_task(
+        pngtuber_router.upload_pngtuber_model([_ChunkedUploadFile("retryable.pngRemix", [b"ok"])])
+    )
+    assert await asyncio.to_thread(dump_started.wait, 5)
+    task.cancel()
+    await asyncio.sleep(0.02)
+    assert not task.done()
+    dump_release.set()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+
+    assert not (pub_root / "retryable").exists()
+    assert list(pub_root.glob(".*.uploading")) == []
 
 
 @pytest.mark.asyncio

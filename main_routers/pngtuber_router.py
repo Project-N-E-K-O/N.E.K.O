@@ -41,10 +41,12 @@ _STALE_UPLOAD_STAGING_AGE_SECONDS = 3600.0
 def _cleanup_stale_upload_staging_dirs(
     base_dir: Path,
     *,
+    legacy_model_dir_name: str | None = None,
     max_age_seconds: float = _STALE_UPLOAD_STAGING_AGE_SECONDS,
 ) -> None:
     """Best-effort sweep of abandoned PNGTuber staging directories from crashed uploads."""
     cutoff = time.time() - max_age_seconds
+    legacy_dir_name = f".{legacy_model_dir_name}.uploading" if legacy_model_dir_name else None
     try:
         resolved_root = base_dir.resolve()
         entries = list(base_dir.iterdir())
@@ -52,7 +54,13 @@ def _cleanup_stale_upload_staging_dirs(
         return
     for entry in entries:
         try:
-            if not _UPLOAD_STAGING_DIR_RE.fullmatch(entry.name) or entry.is_symlink():
+            is_new_staging = bool(_UPLOAD_STAGING_DIR_RE.fullmatch(entry.name))
+            is_legacy_staging = (
+                legacy_dir_name is not None
+                and entry.name == legacy_dir_name
+                and not is_new_staging
+            )
+            if (not is_new_staging and not is_legacy_staging) or entry.is_symlink():
                 continue
             resolved = entry.resolve()
             if not entry.is_dir() or resolved.parent != resolved_root:
@@ -60,7 +68,7 @@ def _cleanup_stale_upload_staging_dirs(
             with _PNGTUBER_PUBLISH_LOCK:
                 if resolved in _ACTIVE_UPLOAD_STAGING_DIRS:
                     continue
-            if entry.stat().st_mtime <= cutoff:
+            if is_legacy_staging or entry.stat().st_mtime <= cutoff:
                 shutil.rmtree(entry, ignore_errors=True)
         except OSError:
             continue
@@ -77,13 +85,15 @@ def _discard_upload_staging_dir(staging_dir: Path) -> None:
             _ACTIVE_UPLOAD_STAGING_DIRS.discard(resolved)
 
 
-def _create_upload_staging_dir(base_dir: Path) -> Path:
+def _create_upload_staging_dir(base_dir: Path, *, legacy_model_dir_name: str | None = None) -> Path:
     """Create an exclusive, short per-request staging directory for a PNGTuber upload."""
-    _cleanup_stale_upload_staging_dirs(base_dir)
+    _cleanup_stale_upload_staging_dirs(base_dir, legacy_model_dir_name=legacy_model_dir_name)
     for _ in range(32):
         candidate = base_dir / f".{secrets.token_hex(8)}.uploading"
         resolved = candidate.resolve()
         with _PNGTUBER_PUBLISH_LOCK:
+            if resolved in _ACTIVE_UPLOAD_STAGING_DIRS:
+                continue
             _ACTIVE_UPLOAD_STAGING_DIRS.add(resolved)
         try:
             candidate.mkdir(parents=True, exist_ok=False)
@@ -311,7 +321,7 @@ async def upload_pngtuber_model(files: list[UploadFile] = File(...)):
     temp_dir_holder: list[Path] = []
 
     def _alloc_staging_dir() -> Path:
-        created = _create_upload_staging_dir(config_mgr.pngtuber_dir)
+        created = _create_upload_staging_dir(config_mgr.pngtuber_dir, legacy_model_dir_name=model_dir_name)
         temp_dir_holder.append(created)
         return created
 
@@ -370,9 +380,11 @@ async def upload_pngtuber_model(files: list[UploadFile] = File(...)):
         model_json["pngtuber"] = normalized_config
         model_json["source_format"] = import_result.source_format
 
-        def _finalize_pngtuber_model() -> None:
+        def _write_staging_model_json() -> None:
             with open(temp_dir / "model.json", "w", encoding="utf-8") as f:
                 json.dump(model_json, f, ensure_ascii=False, indent=2)
+
+        def _publish_pngtuber_model() -> None:
             with _PNGTUBER_PUBLISH_LOCK:
                 if target_dir.exists():
                     raise FileExistsError(str(target_dir))
@@ -383,8 +395,9 @@ async def upload_pngtuber_model(files: list[UploadFile] = File(...)):
                         raise FileExistsError(str(target_dir)) from exc
                     raise
 
+        await to_thread_through_cancellation(_write_staging_model_json)
         try:
-            await to_thread_through_cancellation(_finalize_pngtuber_model)
+            await to_thread_through_cancellation(_publish_pngtuber_model)
         except FileExistsError:
             return JSONResponse(
                 status_code=400,
