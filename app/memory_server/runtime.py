@@ -37,6 +37,7 @@ from contextvars import ContextVar, Token
 from datetime import datetime, timezone
 import inspect
 import sys
+import threading
 
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse
@@ -46,6 +47,7 @@ from memory import (
     CompressedRecentHistoryManager, ImportantSettingsManager, TimeIndexedMemory,
     FactStore, PersonaManager, ReflectionEngine,
 )
+from memory.timeindex import TimeIndexedMemory as _TimeIndexedMemoryType
 from memory._store_state import (
     FactStoreSharedState,
     MemoryStoreStateContainer,
@@ -341,6 +343,11 @@ _reload_lock = asyncio.Lock()
 _RELOAD_SUMMARY_RECONCILE_TIMEOUT_SECONDS = 1.0
 _pending_reload_reconcile_tasks: set[asyncio.Task] = set()
 _deferred_time_managers: list[TimeIndexedMemory] = []
+# Pure-memory lock synchronizing cross-thread reads/writes of _deferred_time_managers
+# between event-loop prune/reload/shutdown paths and worker-thread engine opens.
+# Never held across await or SQLite disposal I/O.
+# Lock order DAG: TimeIndexedMemory._get_engine_lock -> _deferred_time_managers_lock -> TimeIndexedMemory._state_guard.
+_deferred_time_managers_lock = threading.Lock()
 _store_state_container = MemoryStoreStateContainer()
 _memory_runtime_init_lock = asyncio.Lock()
 _memory_runtime_init_completed = False
@@ -368,8 +375,8 @@ def _resolve_shared_state(
     return fallback
 
 
-def _factory_accepts_shared_state(factory) -> bool:
-    """Return whether ``factory`` accepts a ``shared_state`` keyword argument."""
+def _factory_accepts_kwarg(factory, kwarg_name: str) -> bool:
+    """Return whether ``factory`` accepts ``kwarg_name`` as a keyword argument."""
     try:
         sig = inspect.signature(factory)
     except (TypeError, ValueError):
@@ -377,7 +384,7 @@ def _factory_accepts_shared_state(factory) -> bool:
     for name, param in sig.parameters.items():
         if param.kind == inspect.Parameter.VAR_KEYWORD:
             return True
-        if name == "shared_state" and param.kind in (
+        if name == kwarg_name and param.kind in (
             inspect.Parameter.POSITIONAL_OR_KEYWORD,
             inspect.Parameter.KEYWORD_ONLY,
         ):
@@ -392,9 +399,38 @@ def _construct_with_shared_state(factory, *args, shared_state, **kwargs):
     ``PersonaManager``, or ``ReflectionEngine`` with custom stubs whose
     signature does not accept ``shared_state``.
     """
-    if _factory_accepts_shared_state(factory):
+    if _factory_accepts_kwarg(factory, "shared_state"):
         return factory(*args, shared_state=shared_state, **kwargs)
     return factory(*args, **kwargs)
+
+
+def _retrack_deferred_time_manager(manager: TimeIndexedMemory) -> None:
+    """Re-register an evicted non-current TimeIndexedMemory when an in-flight holder opens an engine."""
+    with _deferred_time_managers_lock:
+        if manager is time_manager:
+            return
+        deferred = _deferred_time_managers
+        if any(existing is manager for existing in deferred):
+            return
+        deferred.append(manager)
+
+
+def _ensure_time_manager_retrack_hook(manager: object) -> None:
+    """Attach the late-open retracking callback onto a real TimeIndexedMemory if unset."""
+    if isinstance(manager, _TimeIndexedMemoryType) and getattr(
+        manager, "_on_engine_opened", None
+    ) is None:
+        manager.set_on_engine_opened(_retrack_deferred_time_manager)
+
+
+def _construct_time_indexed_memory(recent_mgr):
+    """Construct ``TimeIndexedMemory`` with admission and late-open tracking hooks."""
+    kwargs: dict[str, object] = {
+        "engine_admission_check": _is_character_engine_admitted,
+    }
+    if _factory_accepts_kwarg(TimeIndexedMemory, "on_engine_opened"):
+        kwargs["on_engine_opened"] = _retrack_deferred_time_manager
+    return TimeIndexedMemory(recent_mgr, **kwargs)
 
 
 def _is_deferred_time_manager_empty(manager: object) -> bool:
@@ -409,22 +445,23 @@ def _is_deferred_time_manager_empty(manager: object) -> bool:
     return checker() is False
 
 
-def _prune_empty_deferred_time_managers() -> int:
+def _prune_empty_deferred_time_managers_unlocked() -> int:
     """Evict empty deferred ``TimeIndexedMemory`` generations in place.
 
-    Reads ``_deferred_time_managers`` at call time (late-bound for
-    ``patch.object`` / ``monkeypatch.setattr``) and mutates the list in place
-    so package-facade aliases and test list references stay synchronized.
+    Caller must hold ``_deferred_time_managers_lock``.  Reads
+    ``_deferred_time_managers`` at call time (late-bound for ``patch.object`` /
+    ``monkeypatch.setattr``) and mutates the list in place so package-facade
+    aliases and test list references stay synchronized.
     """
     deferred = _deferred_time_managers
     if not deferred:
         return 0
     current = time_manager
-    kept = [
-        manager
-        for manager in deferred
-        if manager is current or not _is_deferred_time_manager_empty(manager)
-    ]
+    kept: list[TimeIndexedMemory] = []
+    for manager in deferred:
+        _ensure_time_manager_retrack_hook(manager)
+        if manager is current or not _is_deferred_time_manager_empty(manager):
+            kept.append(manager)
     evicted = len(deferred) - len(kept)
     if evicted:
         deferred[:] = kept
@@ -436,9 +473,19 @@ def _prune_empty_deferred_time_managers() -> int:
     return evicted
 
 
+def _prune_empty_deferred_time_managers() -> int:
+    """Thread-safe entry point to evict empty deferred ``TimeIndexedMemory`` generations."""
+    with _deferred_time_managers_lock:
+        return _prune_empty_deferred_time_managers_unlocked()
+
+
 def _defer_time_manager_cleanup(manager: TimeIndexedMemory | None) -> None:
     """Defer cleanup of the old TimeIndexedMemory until process shutdown, so concurrent requests in the switchover window don't hit a released handle."""
-    lifecycle_gate.defer_time_manager_cleanup(manager)
+    if manager is None:
+        return
+    with _deferred_time_managers_lock:
+        _ensure_time_manager_retrack_hook(manager)
+        lifecycle_gate.defer_time_manager_cleanup(manager)
 
 
 def _is_character_publication_admitted(lanlan_name: str) -> bool:
@@ -459,13 +506,47 @@ def _dispose_character_engines_across_generations(
     Hot reload deliberately keeps old managers alive for requests that already
     captured them.  A character rename/delete must nevertheless close that
     character's idle SQLite pools in every retained generation before touching
-    its files.  Deferred generations that hold no remaining active engines
-    after the scan are evicted from ``_deferred_time_managers``.
+    its files.  The generation snapshot is captured under
+    ``_deferred_time_managers_lock`` before any synchronous disposal I/O, and
+    deferred generations holding no remaining active engines or in-flight opens
+    after the scan are evicted in place (re-tracking automatically if an
+    in-flight holder later opens an engine on an evicted generation).
     """
+    managers: list[TimeIndexedMemory] = []
+    seen: set[int] = set()
+    with _deferred_time_managers_lock:
+        current = time_manager
+        deferred_snapshot = tuple(_deferred_time_managers)
+        for manager in deferred_snapshot:
+            _ensure_time_manager_retrack_hook(manager)
+    for manager in (current, *deferred_snapshot):
+        if manager is None or id(manager) in seen:
+            continue
+        seen.add(id(manager))
+        managers.append(manager)
+
+    released_count = 0
+    errors: list[tuple[int, Exception]] = []
     try:
-        return lifecycle_gate.dispose_character_engines_across_generations(lanlan_name)
+        for index, manager in enumerate(managers):
+            try:
+                if manager.dispose_engine(lanlan_name, retain_on_failure=True):
+                    released_count += 1
+            except Exception as exc:
+                errors.append((index, exc))
     finally:
         _prune_empty_deferred_time_managers()
+
+    if errors:
+        summary = ", ".join(
+            f"manager[{index}]={type(exc).__name__}: {exc}"
+            for index, exc in errors
+        )
+        raise RuntimeError(
+            f"failed to dispose character engines: {summary}"
+        ) from errors[0][1]
+
+    return len(managers), released_count
 
 
 async def reload_memory_components(
@@ -517,10 +598,7 @@ async def reload_memory_components(
                 experience_store = ExperienceStore(_config_manager)
             new_recent.experience_store = experience_store
             new_settings = ImportantSettingsManager()
-            new_time = TimeIndexedMemory(
-                new_recent,
-                engine_admission_check=_is_character_engine_admitted,
-            )
+            new_time = _construct_time_indexed_memory(new_recent)
             # Requests may have captured the old managers before entering a
             # long out-of-lock LLM call.  Injecting the typed shared state
             # container at construction keeps per-character write locks,
@@ -630,6 +708,7 @@ async def reload_memory_components(
 
             if old_time_manager is not None and old_time_manager is not new_time:
                 _defer_time_manager_cleanup(old_time_manager)
+            _prune_empty_deferred_time_managers()
 
             # /release_character retires old-name derived-task entry points before rename/delete publication.
             # Reopen only when reload actually sees a name in characters.json (rollback or later reuse);
@@ -1166,10 +1245,7 @@ async def ensure_memory_server_runtime_initialized(*, reason: str = "") -> bool:
         experience_store = ExperienceStore(_config_manager)
         recent_history_manager.experience_store = experience_store
         settings_manager = ImportantSettingsManager()
-        time_manager = TimeIndexedMemory(
-            recent_history_manager,
-            engine_admission_check=_is_character_engine_admitted,
-        )
+        time_manager = _construct_time_indexed_memory(recent_history_manager)
         fact_store = _construct_with_shared_state(
             FactStore,
             time_indexed_memory=time_manager,
@@ -1628,12 +1704,13 @@ async def shutdown_event_handler():
 
     managers_to_cleanup: list[TimeIndexedMemory] = []
     async with _reload_lock:
-        _prune_empty_deferred_time_managers()
-        managers_to_cleanup.extend(_deferred_time_managers)
-        _deferred_time_managers.clear()
-        # time_manager is instantiated in startup; shutdown during startup may still see None.
-        if time_manager is not None and all(existing is not time_manager for existing in managers_to_cleanup):
-            managers_to_cleanup.append(time_manager)
+        with _deferred_time_managers_lock:
+            _prune_empty_deferred_time_managers_unlocked()
+            managers_to_cleanup.extend(_deferred_time_managers)
+            _deferred_time_managers.clear()
+            # time_manager is instantiated in startup; shutdown during startup may still see None.
+            if time_manager is not None and all(existing is not time_manager for existing in managers_to_cleanup):
+                managers_to_cleanup.append(time_manager)
 
     async def _cleanup_one(m: TimeIndexedMemory) -> None:
         try:

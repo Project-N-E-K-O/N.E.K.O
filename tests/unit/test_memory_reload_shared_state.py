@@ -530,3 +530,221 @@ async def test_shutdown_skips_cleanup_for_empty_deferred_generations(monkeypatch
     active_cleanup.assert_called_once_with()
     current_cleanup.assert_called_once_with()
     assert runtime._deferred_time_managers == []
+
+
+@pytest.mark.unit
+def test_evicted_generation_retracks_when_inflight_holder_opens_engine_later(
+    tmp_path, monkeypatch,
+):
+    """An evicted generation must auto-retrack if an in-flight holder later opens a SQLite engine."""
+    from sqlalchemy import create_engine, text
+
+    monkeypatch.setattr(
+        "memory.timeindex.assert_cloudsave_writable", lambda *_a, **_kw: None,
+    )
+    db_alpha = tmp_path / "alpha.db"
+    db_beta = tmp_path / "beta.db"
+    engine_alpha = create_engine(f"sqlite:///{db_alpha.as_posix()}")
+    with engine_alpha.begin() as conn:
+        conn.execute(text("CREATE TABLE probe (id INTEGER PRIMARY KEY)"))
+
+    gen2 = TimeIndexedMemory(recent_history_manager=None)
+    gen1 = TimeIndexedMemory(recent_history_manager=None)
+    gen1.engines["Alpha"] = engine_alpha
+    gen1.db_paths["Alpha"] = str(db_alpha)
+    deferred = [gen1]
+
+    with patch.object(runtime, "time_manager", gen2), patch.object(
+        runtime, "_deferred_time_managers", deferred,
+    ):
+        scanned_a, released_a = runtime._dispose_character_engines_across_generations("Alpha")
+        assert (scanned_a, released_a) == (2, 1)
+        assert deferred == []
+        assert gen1.has_active_engines() is False
+
+        # An in-flight holder that captured gen1 before reload now opens Beta's SQLite DB.
+        assert gen1._ensure_engine_exists("Beta", db_path=str(db_beta)) is True
+        assert gen1.has_active_engines() is True
+        assert deferred == [gen1]
+
+        # Releasing Beta must scan gen1, dispose its SQLite pool, and re-evict gen1.
+        scanned_b, released_b = runtime._dispose_character_engines_across_generations("Beta")
+        assert (scanned_b, released_b) == (2, 1)
+        assert "Beta" not in gen1.engines
+        assert deferred == []
+
+    db_alpha.unlink()
+    db_beta.unlink()
+    assert not db_beta.exists()
+
+
+@pytest.mark.unit
+def test_inflight_create_engine_blocks_mid_open_eviction(tmp_path, monkeypatch):
+    """Concurrent prune must never evict a deferred generation mid-create_engine."""
+    import threading
+    import memory.timeindex as timeindex_mod
+
+    monkeypatch.setattr(
+        "memory.timeindex.assert_cloudsave_writable", lambda *_a, **_kw: None,
+    )
+    real_create_engine = timeindex_mod.create_engine
+    entered_create = threading.Event()
+    release_create = threading.Event()
+
+    def _paused_create_engine(*args, **kwargs):
+        entered_create.set()
+        assert release_create.wait(timeout=5.0)
+        return real_create_engine(*args, **kwargs)
+
+    monkeypatch.setattr(timeindex_mod, "create_engine", _paused_create_engine)
+
+    db_beta = tmp_path / "inflight_beta.db"
+    gen2 = TimeIndexedMemory(recent_history_manager=None)
+    gen1 = TimeIndexedMemory(
+        recent_history_manager=None,
+        on_engine_opened=runtime._retrack_deferred_time_manager,
+    )
+    deferred = [gen1]
+    worker_result: dict[str, object] = {}
+
+    def _open_beta():
+        worker_result["ok"] = gen1._ensure_engine_exists("Beta", db_path=str(db_beta))
+
+    with patch.object(runtime, "time_manager", gen2), patch.object(
+        runtime, "_deferred_time_managers", deferred,
+    ):
+        worker = threading.Thread(target=_open_beta, daemon=True)
+        worker.start()
+        assert entered_create.wait(timeout=5.0)
+
+        # Mid-create_engine: engines/db_paths are still empty, but in-flight counter protects gen1.
+        assert "Beta" not in gen1.engines
+        assert gen1.has_active_engines() is True
+        assert runtime._prune_empty_deferred_time_managers() == 0
+        assert deferred == [gen1]
+
+        release_create.set()
+        worker.join(timeout=5.0)
+        assert not worker.is_alive()
+        assert worker_result["ok"] is True
+        assert "Beta" in gen1.engines
+        assert deferred == [gen1]
+
+        scanned, released = runtime._dispose_character_engines_across_generations("Beta")
+        assert (scanned, released) == (2, 1)
+        assert deferred == []
+
+    db_beta.unlink()
+    assert not db_beta.exists()
+
+
+@pytest.mark.unit
+def test_cleanup_retries_undisposed_pools_and_continues_after_sibling_error(tmp_path):
+    """cleanup() retries _undisposed_pools after retain_on_failure=False and isolates errors."""
+    from memory.timeindex import SQLChatMessageHistory
+
+    db_alpha = tmp_path / "undisposed_alpha.db"
+    norm_alpha, _ = TimeIndexedMemory(None)._build_sqlite_connection_string(
+        str(db_alpha), readonly=False,
+    )
+    conn_str = f"sqlite:///{norm_alpha.replace(chr(92), '/')}"
+
+    cached_attempts = {"count": 0}
+
+    class _FlakyCachedEngine:
+        def dispose(self):
+            cached_attempts["count"] += 1
+            if cached_attempts["count"] == 1:
+                raise OSError("transient busy pool")
+
+    mgr = TimeIndexedMemory(recent_history_manager=None)
+    alpha_primary = MagicMock()
+    beta_primary = MagicMock()
+    mgr.engines["Alpha"] = alpha_primary
+    mgr.db_paths["Alpha"] = str(db_alpha)
+    mgr.engines["Beta"] = beta_primary
+    mgr.db_paths["Beta"] = str(tmp_path / "beta.db")
+
+    SQLChatMessageHistory._engine_cache[conn_str] = _FlakyCachedEngine()
+    try:
+        with pytest.raises(OSError, match="transient busy pool"):
+            mgr.dispose_engine("Alpha", retain_on_failure=False)
+
+        assert "Alpha" not in mgr.engines
+        assert "Alpha" not in mgr.db_paths
+        assert "Alpha" in mgr._undisposed_pools
+        assert mgr.has_active_engines() is True
+
+        # cleanup() must retry Alpha's undisposed pool and also dispose Beta.
+        mgr.cleanup()
+        assert cached_attempts["count"] == 2
+        assert conn_str not in SQLChatMessageHistory._engine_cache
+        assert not mgr._undisposed_pools
+        assert "Beta" not in mgr.engines
+        beta_primary.dispose.assert_called_once_with()
+        assert mgr.has_active_engines() is False
+
+        # If one character fails persistently during cleanup(), siblings still get disposed.
+        failing_mgr = TimeIndexedMemory(recent_history_manager=None)
+        broken_engine = MagicMock()
+        broken_engine.dispose.side_effect = OSError("stuck handle")
+        healthy_engine = MagicMock()
+        failing_mgr.engines["A_broken"] = broken_engine
+        failing_mgr.db_paths["A_broken"] = str(tmp_path / "broken.db")
+        failing_mgr.engines["B_healthy"] = healthy_engine
+        failing_mgr.db_paths["B_healthy"] = str(tmp_path / "healthy.db")
+
+        with pytest.raises(OSError, match="stuck handle"):
+            failing_mgr.cleanup()
+
+        healthy_engine.dispose.assert_called_once_with()
+        assert "B_healthy" not in failing_mgr.engines
+    finally:
+        SQLChatMessageHistory._engine_cache.pop(conn_str, None)
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+async def test_consecutive_idle_reloads_evict_empty_generations_and_retrack_late_open(
+    tmp_path, monkeypatch,
+):
+    """Repeated idle reloads do not accumulate empty generations, yet late opens still retrack."""
+    _patch_reload_surroundings(monkeypatch)
+    monkeypatch.setattr(
+        "memory.timeindex.assert_cloudsave_writable", lambda *_a, **_kw: None,
+    )
+    monkeypatch.setattr(runtime, "_store_state_container", MemoryStoreStateContainer())
+
+    captured_generations: list[TimeIndexedMemory] = []
+    for _ in range(5):
+        assert await runtime.reload_memory_components() is True
+        captured_generations.append(runtime.time_manager)
+
+    # All 4 superseded idle generations were pruned immediately on reload.
+    assert runtime._deferred_time_managers == []
+
+    # Late in-flight holder on the earliest evicted generation opens a real DB.
+    db_late = tmp_path / "late_after_reloads.db"
+    gen0 = captured_generations[0]
+    assert gen0 is not runtime.time_manager
+    assert gen0._ensure_engine_exists("LateChar", db_path=str(db_late)) is True
+    assert runtime._deferred_time_managers == [gen0]
+
+    # Shutdown cleans up the retracked generation so the SQLite file can be unlinked.
+    monkeypatch.setattr(runtime, "_recent_sync_wake_task", None)
+    monkeypatch.setattr(runtime, "embedding_warmup_worker", None)
+    monkeypatch.setattr("app.memory_server.long_term_sync.close", AsyncMock(return_value=None))
+    monkeypatch.setattr(
+        "app.memory_server.knowledge_routes.stop_knowledge_runtime",
+        AsyncMock(return_value=None),
+    )
+    monkeypatch.setattr(
+        "utils.token_tracker.TokenTracker.get_instance",
+        lambda: SimpleNamespace(submit_save=lambda **_kw: None),
+    )
+    await runtime.shutdown_event_handler()
+
+    assert runtime._deferred_time_managers == []
+    assert "LateChar" not in gen0.engines
+    db_late.unlink()
+    assert not db_late.exists()
