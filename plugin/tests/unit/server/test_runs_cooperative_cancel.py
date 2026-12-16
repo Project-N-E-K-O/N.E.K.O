@@ -1,11 +1,22 @@
 from __future__ import annotations
 
 import asyncio
+import gc
+import importlib
+import threading
+import time
 from types import SimpleNamespace
+from typing import Any
 
 import pytest
 
+from plugin._types.exceptions import HostFreezingError
+from plugin.core.responses import fail
+from plugin.core.state import GlobalState
 from plugin.runs import manager as runs_manager
+from plugin.runs import trigger_service
+
+state_module = importlib.import_module("plugin.core.state")
 
 pytestmark = pytest.mark.plugin_unit
 
@@ -17,8 +28,12 @@ def _isolated_run_store(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(runs_manager, "_run_store", store)
     monkeypatch.setattr(runs_manager, "_export_store", exports)
     monkeypatch.setattr(runs_manager, "_active_run_tasks", {})
+    monkeypatch.setattr(runs_manager, "_pending_cancel_tasks", set())
+    runs_manager.clear_run_execution_hosts()
     monkeypatch.setattr(runs_manager, "_emit_runs", lambda *_a, **_kw: None)
     monkeypatch.setattr(runs_manager, "_emit_export", lambda *_a, **_kw: None)
+    yield
+    runs_manager.clear_run_execution_hosts()
 
 
 @pytest.mark.asyncio
@@ -186,3 +201,466 @@ async def test_cancel_requested_but_plugin_succeeds_commits_succeeded(
     assert final is not None
     assert final.status == "succeeded"
     assert final.error is None
+
+
+class _ExecutableCancelHost:
+    """Minimal TriggerHostContract test double with async cancel_run tracking."""
+
+    def __init__(
+        self,
+        *,
+        entered: asyncio.Event | None = None,
+        release: asyncio.Event | None = None,
+        raise_exc: BaseException | None = None,
+        response: dict[str, Any] | None = None,
+        is_freezing: bool = False,
+    ) -> None:
+        self._entered = entered
+        self._release = release
+        self._raise_exc = raise_exc
+        self._response = response or fail("CANCELLED", "Execution cancelled")
+        self.is_freezing = is_freezing
+        self.cancelled_runs: list[str] = []
+
+    def is_alive(self) -> bool:
+        return True
+
+    def health_check(self) -> SimpleNamespace:
+        return SimpleNamespace(alive=True, status="running", pid=1234, exitcode=None)
+
+    async def trigger(
+        self, entry_id: str, args: dict[str, object], timeout: float | None
+    ) -> object:
+        del entry_id, args, timeout
+        if self._entered is not None:
+            self._entered.set()
+        if self._raise_exc is not None:
+            raise self._raise_exc
+        if self._release is not None:
+            await self._release.wait()
+        return self._response
+
+    async def cancel_run(self, run_id: str) -> None:
+        self.cancelled_runs.append(run_id)
+
+
+def _hold_hosts_write_lock(gs: GlobalState) -> tuple[threading.Thread, threading.Event]:
+    acquired = threading.Event()
+    release = threading.Event()
+
+    def _worker() -> None:
+        assert gs._plugin_hosts_rwlock.acquire_write(timeout=2.0)
+        try:
+            acquired.set()
+            release.wait(timeout=5.0)
+        finally:
+            gs._plugin_hosts_rwlock.release_write()
+
+    thread = threading.Thread(target=_worker, daemon=True)
+    thread.start()
+    assert acquired.wait(timeout=2.0), "writer thread failed to acquire plugin_hosts write lock"
+    return thread, release
+
+
+@pytest.mark.asyncio
+async def test_cancel_run_delivers_to_bound_execution_host_even_when_global_hosts_replaced_or_locked(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Bound execution host receives cancel directly even after host swap or write-lock invalidation."""
+    gs = GlobalState()
+    entered_a = asyncio.Event()
+    release_a = asyncio.Event()
+    host_a = _ExecutableCancelHost(entered=entered_a, release=release_a)
+    host_b = _ExecutableCancelHost()
+
+    with gs.acquire_plugins_write_lock():
+        gs.plugins["demo_plugin"] = {"id": "demo_plugin", "name": "demo_plugin"}
+    with gs.acquire_plugin_hosts_write_lock():
+        gs.plugin_hosts["demo_plugin"] = host_a
+
+    monkeypatch.setattr(state_module, "state", gs)
+    monkeypatch.setattr(runs_manager, "state", gs)
+    monkeypatch.setattr(trigger_service, "state", gs)
+
+    run_id = "run-bound-direct-cancel"
+    runs_manager._run_store.create(
+        runs_manager.RunRecord(
+            run_id=run_id,
+            plugin_id="demo_plugin",
+            entry_id="work",
+            status="queued",
+            created_at=1.0,
+            updated_at=1.0,
+        )
+    )
+
+    exec_task = asyncio.create_task(
+        runs_manager._execute_run(
+            run_id,
+            plugin_id="demo_plugin",
+            entry_id="work",
+            args={},
+            task_id=None,
+            client_host=None,
+        )
+    )
+    await entered_a.wait()
+    assert runs_manager._get_bound_run_execution_host(run_id) is host_a
+
+    # Swap global plugin_hosts to a replacement generation.
+    with gs.acquire_plugin_hosts_write_lock():
+        gs.plugin_hosts["demo_plugin"] = host_b
+
+    # Case A: Even with a FRESH global snapshot pointing at host_b, cancel_run
+    # must take the direct bound-host fast path to host_a and never touch host_b.
+    warmed_snap, is_fresh = gs.get_plugin_hosts_snapshot_cached_with_freshness()
+    assert is_fresh is True
+    assert warmed_snap.get("demo_plugin") is host_b
+    mid_fresh = runs_manager.cancel_run(run_id, reason="stop generation A (fresh snap)")
+    assert mid_fresh is not None
+    assert mid_fresh.status == "cancel_requested"
+    pending_fresh = list(runs_manager._pending_cancel_tasks)
+    assert len(pending_fresh) == 1
+    assert pending_fresh[0].get_name() == f"cancel_run:{run_id}"
+    await asyncio.gather(*pending_fresh)
+    assert host_a.cancelled_runs == [run_id]
+    assert host_b.cancelled_runs == []
+
+    # Case B: Even with an invalidated snapshot AND an active hosts write lock,
+    # cancel_run must still take the direct bound-host fast path immediately
+    # without spawning deferred_cancel_run or blocking on the write lock.
+    gs.invalidate_snapshot_cache("hosts")
+    holder, release_lock = _hold_hosts_write_lock(gs)
+    try:
+        t0 = time.monotonic()
+        mid = runs_manager.cancel_run(run_id, reason="stop generation A (write locked)")
+        elapsed = time.monotonic() - t0
+        assert elapsed < 0.2
+        assert mid is not None
+        assert mid.status == "cancel_requested"
+
+        pending = list(runs_manager._pending_cancel_tasks)
+        assert len(pending) == 1
+        assert pending[0].get_name() == f"cancel_run:{run_id}"
+        await asyncio.gather(*pending)
+    finally:
+        release_lock.set()
+        await asyncio.to_thread(holder.join, 2.0)
+
+    assert host_a.cancelled_runs == [run_id, run_id]
+    assert host_b.cancelled_runs == []
+
+    release_a.set()
+    await exec_task
+
+    final = runs_manager._run_store.get(run_id)
+    assert final is not None
+    assert final.status == "canceled"
+    assert runs_manager._get_bound_run_execution_host(run_id) is None
+    assert run_id not in runs_manager._RUN_EXECUTION_HOSTS
+
+
+@pytest.mark.asyncio
+async def test_cancel_run_rebinds_execution_host_after_host_freezing_retry(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """When HostFreezingError triggers a wake retry, cancel targets woken_host rather than old or newer hosts."""
+    gs = GlobalState()
+    entered_b = asyncio.Event()
+    release_b = asyncio.Event()
+    host_a = _ExecutableCancelHost(raise_exc=HostFreezingError("freezing"))
+    host_b = _ExecutableCancelHost(entered=entered_b, release=release_b)
+    host_c = _ExecutableCancelHost()
+
+    with gs.acquire_plugins_write_lock():
+        gs.plugins["demo_plugin"] = {"id": "demo_plugin", "name": "demo_plugin"}
+    with gs.acquire_plugin_hosts_write_lock():
+        gs.plugin_hosts["demo_plugin"] = host_a
+
+    monkeypatch.setattr(state_module, "state", gs)
+    monkeypatch.setattr(runs_manager, "state", gs)
+    monkeypatch.setattr(trigger_service, "state", gs)
+
+    class _FakeLazyActivation:
+        def is_standby_sync(self, plugin_id: str, *, allow_freezing_host: bool = False) -> bool:
+            del plugin_id, allow_freezing_host
+            return True
+
+        async def ensure_awake(self, plugin_id: str, *, reason: str = "trigger") -> None:
+            del reason
+            with gs.acquire_plugin_hosts_write_lock():
+                gs.plugin_hosts[plugin_id] = host_b
+
+    from plugin.server.application.runtime import lazy_activation_service
+
+    monkeypatch.setattr(
+        lazy_activation_service,
+        "get_lazy_activation_service",
+        lambda: _FakeLazyActivation(),
+    )
+
+    run_id = "run-rebind-after-freeze"
+    runs_manager._run_store.create(
+        runs_manager.RunRecord(
+            run_id=run_id,
+            plugin_id="demo_plugin",
+            entry_id="work",
+            status="queued",
+            created_at=1.0,
+            updated_at=1.0,
+        )
+    )
+
+    exec_task = asyncio.create_task(
+        runs_manager._execute_run(
+            run_id,
+            plugin_id="demo_plugin",
+            entry_id="work",
+            args={},
+            task_id=None,
+            client_host=None,
+        )
+    )
+    await entered_b.wait()
+    assert runs_manager._get_bound_run_execution_host(run_id) is host_b
+
+    # Replace global plugin_hosts again with host_c while host_b is executing.
+    with gs.acquire_plugin_hosts_write_lock():
+        gs.plugin_hosts["demo_plugin"] = host_c
+
+    runs_manager.cancel_run(run_id, reason="cancel woken host")
+    pending = list(runs_manager._pending_cancel_tasks)
+    if pending:
+        await asyncio.gather(*pending)
+
+    assert host_a.cancelled_runs == []
+    assert host_b.cancelled_runs == [run_id]
+    assert host_c.cancelled_runs == []
+
+    release_b.set()
+    await exec_task
+    assert run_id not in runs_manager._RUN_EXECUTION_HOSTS
+
+
+@pytest.mark.asyncio
+async def test_cancel_run_bound_host_gc_cleanup_and_unbound_fallback(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Verify weakref GC safety, non-weakref cleanup, guard timeout cancel, and unbound fallback."""
+    gs = GlobalState()
+    host_replacement = _ExecutableCancelHost()
+    with gs.acquire_plugin_hosts_write_lock():
+        gs.plugin_hosts["demo_plugin"] = host_replacement
+    monkeypatch.setattr(state_module, "state", gs)
+    monkeypatch.setattr(runs_manager, "state", gs)
+    monkeypatch.setattr(trigger_service, "state", gs)
+
+    # 1. Bound weakrefable host that gets garbage-collected must NOT fall back and mis-cancel host_replacement.
+    run_gc = "run-bound-gc"
+    runs_manager._run_store.create(
+        runs_manager.RunRecord(
+            run_id=run_gc,
+            plugin_id="demo_plugin",
+            entry_id="work",
+            status="running",
+            created_at=1.0,
+            updated_at=1.0,
+        )
+    )
+    ephemeral_host: Any = _ExecutableCancelHost()
+    runs_manager.bind_run_execution_host(run_gc, ephemeral_host)
+    assert runs_manager._get_bound_run_execution_host(run_gc) is ephemeral_host
+    del ephemeral_host
+    gc.collect()
+
+    runs_manager.cancel_run(run_gc, reason="host already gone")
+    pending = list(runs_manager._pending_cancel_tasks)
+    if pending:
+        await asyncio.gather(*pending)
+    assert host_replacement.cancelled_runs == []
+    # Repeated idempotent cancel_run calls while still cancel_requested must also
+    # observe the expired tombstone and never fall back to host_replacement.
+    runs_manager.cancel_run(run_gc, reason="host already gone retry")
+    pending_retry = list(runs_manager._pending_cancel_tasks)
+    if pending_retry:
+        await asyncio.gather(*pending_retry)
+    assert host_replacement.cancelled_runs == []
+    runs_manager._run_store.commit_terminal(
+        run_gc, status="canceled", error=None, result_refs=[]
+    )
+    assert run_gc not in runs_manager._RUN_EXECUTION_HOSTS
+
+    # 2. Non-weakrefable test stub is cleaned on commit_terminal, shutdown_runs, and set_run_store.
+    class _SlottedStubHost:
+        __slots__ = ("cancelled_runs",)
+
+        def __init__(self) -> None:
+            self.cancelled_runs: list[str] = []
+
+        async def cancel_run(self, run_id: str) -> None:
+            self.cancelled_runs.append(run_id)
+
+    slotted_host = _SlottedStubHost()
+    run_slotted = "run-slotted-stub"
+    runs_manager._run_store.create(
+        runs_manager.RunRecord(
+            run_id=run_slotted,
+            plugin_id="demo_plugin",
+            entry_id="work",
+            status="running",
+            created_at=1.0,
+            updated_at=1.0,
+        )
+    )
+    runs_manager.bind_run_execution_host(run_slotted, slotted_host)
+    runs_manager.cancel_run(run_slotted, reason="cancel slotted")
+    pending_s = list(runs_manager._pending_cancel_tasks)
+    if pending_s:
+        await asyncio.gather(*pending_s)
+    assert slotted_host.cancelled_runs == [run_slotted]
+    assert host_replacement.cancelled_runs == []
+
+    runs_manager._run_store.commit_terminal(
+        run_slotted, status="canceled", error=None, result_refs=[]
+    )
+    assert run_slotted not in runs_manager._RUN_EXECUTION_HOSTS
+
+    runs_manager.bind_run_execution_host("run-shutdown-cleanup", slotted_host)
+    await runs_manager.shutdown_runs()
+    assert "run-shutdown-cleanup" not in runs_manager._RUN_EXECUTION_HOSTS
+
+    runs_manager.bind_run_execution_host("run-set-store-cleanup", slotted_host)
+    runs_manager.set_run_store(runs_manager.InMemoryRunStore())
+    assert "run-set-store-cleanup" not in runs_manager._RUN_EXECUTION_HOSTS
+
+    # 3. Unbound run retains existing snapshot-freshness + _deferred_cancel fallback.
+    run_unbound = "run-unbound-fallback"
+    runs_manager._run_store.create(
+        runs_manager.RunRecord(
+            run_id=run_unbound,
+            plugin_id="demo_plugin",
+            entry_id="work",
+            status="running",
+            created_at=1.0,
+            updated_at=1.0,
+        )
+    )
+    assert runs_manager._get_bound_run_execution_host(run_unbound) is None
+    gs.invalidate_snapshot_cache("hosts")
+    holder, release_lock = _hold_hosts_write_lock(gs)
+    try:
+        runs_manager.cancel_run(run_unbound, reason="unbound deferred cancel")
+        assert len(runs_manager._pending_cancel_tasks) == 1
+    finally:
+        release_lock.set()
+        await asyncio.to_thread(holder.join, 2.0)
+    pending_u = list(runs_manager._pending_cancel_tasks)
+    if pending_u:
+        await asyncio.gather(*pending_u)
+    assert host_replacement.cancelled_runs == [run_unbound]
+
+    # 4. Guard timeout in _execute_run_guarded cancels the bound execution host BEFORE unbinding.
+    entered_guard = asyncio.Event()
+    never_release = asyncio.Event()
+    host_guard_old = _ExecutableCancelHost(entered=entered_guard, release=never_release)
+    host_guard_new = _ExecutableCancelHost()
+    with gs.acquire_plugins_write_lock():
+        gs.plugins["guard_plugin"] = {"id": "guard_plugin", "name": "guard_plugin"}
+    with gs.acquire_plugin_hosts_write_lock():
+        gs.plugin_hosts["guard_plugin"] = host_guard_old
+
+    monkeypatch.setattr(runs_manager, "_RUN_GUARD_TIMEOUT_GRACE_SECONDS", 0.01)
+    monkeypatch.setattr(runs_manager, "_resolve_run_guard_budget", lambda *_a, **_kw: (0.04, 0.0))
+
+    run_guard = "run-guard-timeout-bound"
+    runs_manager._run_store.create(
+        runs_manager.RunRecord(
+            run_id=run_guard,
+            plugin_id="guard_plugin",
+            entry_id="slow",
+            status="queued",
+            created_at=1.0,
+            updated_at=1.0,
+        )
+    )
+    guard_task = asyncio.create_task(
+        runs_manager._execute_run_guarded(
+            run_guard,
+            plugin_id="guard_plugin",
+            entry_id="slow",
+            args={},
+            task_id=None,
+            client_host=None,
+        )
+    )
+    await entered_guard.wait()
+    with gs.acquire_plugin_hosts_write_lock():
+        gs.plugin_hosts["guard_plugin"] = host_guard_new
+
+    await guard_task
+    pending_g = list(runs_manager._pending_cancel_tasks)
+    if pending_g:
+        await asyncio.gather(*pending_g)
+
+    done_guard = runs_manager._run_store.get(run_guard)
+    assert done_guard is not None
+    assert done_guard.status == "timeout"
+    assert host_guard_old.cancelled_runs == [run_guard]
+    assert host_guard_new.cancelled_runs == []
+    assert run_guard not in runs_manager._RUN_EXECUTION_HOSTS
+
+    # 5. Late binding during _deferred_cancel retry delivers to the newly bound host
+    #    without waiting for the plugin_hosts write lock or hitting host_replacement.
+    run_late_bind = "run-deferred-late-bind"
+    late_host = _ExecutableCancelHost()
+    runs_manager._run_store.create(
+        runs_manager.RunRecord(
+            run_id=run_late_bind,
+            plugin_id="demo_plugin",
+            entry_id="work",
+            status="running",
+            created_at=1.0,
+            updated_at=1.0,
+        )
+    )
+    gs.invalidate_snapshot_cache("hosts")
+    holder_late, release_late = _hold_hosts_write_lock(gs)
+    try:
+        runs_manager.cancel_run(run_late_bind, reason="cancel before bind")
+        assert len(runs_manager._pending_cancel_tasks) == 1
+        runs_manager.bind_run_execution_host(run_late_bind, late_host)
+        pending_late = list(runs_manager._pending_cancel_tasks)
+        if pending_late:
+            await asyncio.wait_for(asyncio.gather(*pending_late), timeout=2.0)
+    finally:
+        release_late.set()
+        await asyncio.to_thread(holder_late.join, 2.0)
+    assert late_host.cancelled_runs == [run_late_bind]
+    assert run_late_bind not in host_replacement.cancelled_runs
+    runs_manager._run_store.commit_terminal(
+        run_late_bind, status="canceled", error=None, result_refs=[]
+    )
+    assert run_late_bind not in runs_manager._RUN_EXECUTION_HOSTS
+
+    # 6. Eviction (max_completed=1) and fork-reset hook clear side-table entries.
+    tiny_store = runs_manager.InMemoryRunStore(max_completed=1)
+    runs_manager.set_run_store(tiny_store)
+    for rid in ("run-evict-1", "run-evict-2"):
+        tiny_store.create(
+            runs_manager.RunRecord(
+                run_id=rid,
+                plugin_id="demo_plugin",
+                entry_id="work",
+                status="running",
+                created_at=1.0,
+                updated_at=1.0,
+            )
+        )
+    tiny_store.commit_terminal("run-evict-1", status="succeeded", error=None, result_refs=[])
+    runs_manager.bind_run_execution_host("run-evict-1", slotted_host)
+    tiny_store.commit_terminal("run-evict-2", status="succeeded", error=None, result_refs=[])
+    assert "run-evict-1" not in runs_manager._RUN_EXECUTION_HOSTS
+
+    runs_manager.bind_run_execution_host("run-fork-scrub", slotted_host)
+    runs_manager._reset_run_execution_hosts_after_fork()
+    assert "run-fork-scrub" not in runs_manager._RUN_EXECUTION_HOSTS

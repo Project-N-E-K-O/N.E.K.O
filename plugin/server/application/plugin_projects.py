@@ -738,6 +738,16 @@ def _project_plugin_id_sync(project_id: str) -> str | None:
 
 
 def _remove_project_entry_sync(project_id: str) -> str | None:
+    """Remove an authoring project record and its loaded runtime metadata atomically.
+
+    Follows global lock order ``1 (plugins_write) -> 2 (plugin_hosts_read)`` and
+    acquires the ``plugin_hosts`` read lock (when the project currently has a
+    loaded plugin) *before* calling ``store.remove_record()`` so a lock timeout
+    aborts cleanly without leaving a non-retryable half-committed deletion on disk.
+    ``store.remove_record()`` runs inside the read-lock window and MUST remain a
+    tiny (<1ms) local JSON atomic write; never introduce heavy I/O, network calls,
+    or nested lock acquisitions on this path.
+    """
     failure: ServerDomainError | None = None
     plugin_id: str | None = None
     with state.acquire_plugins_write_lock():

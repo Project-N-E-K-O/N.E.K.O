@@ -325,8 +325,14 @@ class RWLock:
         self._writer_active = False
 
     def acquire_read(self, timeout: Optional[float] = None) -> bool:
-        """Acquire a read lock."""
+        """Acquire a read lock; ``timeout <= 0`` performs a non-blocking try-acquire."""
         resolved_timeout = _resolve_lock_timeout(timeout)
+        if resolved_timeout <= 0:
+            with self._read_ready:
+                if self._writer_active or self._writers_waiting > 0:
+                    return False
+                self._readers += 1
+            return True
         clock = _facade_time()
         deadline = clock.time() + resolved_timeout
         with self._read_ready:
@@ -347,8 +353,14 @@ class RWLock:
                 self._read_ready.notify_all()
 
     def acquire_write(self, timeout: Optional[float] = None) -> bool:
-        """Acquire a write lock."""
+        """Acquire a write lock; ``timeout <= 0`` performs a non-blocking try-acquire."""
         resolved_timeout = _resolve_lock_timeout(timeout)
+        if resolved_timeout <= 0:
+            with self._read_ready:
+                if self._readers > 0 or self._writer_active:
+                    return False
+                self._writer_active = True
+            return True
         clock = _facade_time()
         deadline = clock.time() + resolved_timeout
         with self._read_ready:
@@ -373,12 +385,13 @@ class RWLock:
 
     @contextmanager
     def read_lock(self, timeout: Optional[float] = None, name: str = "unknown"):
-        """Read-lock context manager."""
+        """Read-lock context manager; ``timeout <= 0`` probes without blocking or error logging."""
         resolved_timeout = _resolve_lock_timeout(timeout)
         if not self.acquire_read(resolved_timeout):
-            _facade_logger().error(
-                f"Failed to acquire read lock '{name}' within {resolved_timeout}s"
-            )
+            if resolved_timeout > 0:
+                _facade_logger().error(
+                    f"Failed to acquire read lock '{name}' within {resolved_timeout}s"
+                )
             raise TimeoutError(
                 f"Failed to acquire read lock '{name}' within {resolved_timeout}s"
             )
@@ -389,12 +402,13 @@ class RWLock:
 
     @contextmanager
     def write_lock(self, timeout: Optional[float] = None, name: str = "unknown"):
-        """Write-lock context manager."""
+        """Write-lock context manager; ``timeout <= 0`` probes without blocking or error logging."""
         resolved_timeout = _resolve_lock_timeout(timeout)
         if not self.acquire_write(resolved_timeout):
-            _facade_logger().error(
-                f"Failed to acquire write lock '{name}' within {resolved_timeout}s"
-            )
+            if resolved_timeout > 0:
+                _facade_logger().error(
+                    f"Failed to acquire write lock '{name}' within {resolved_timeout}s"
+                )
             raise TimeoutError(
                 f"Failed to acquire write lock '{name}' within {resolved_timeout}s"
             )
@@ -556,7 +570,11 @@ class PluginRuntimeRegistry:
 
     @contextmanager
     def acquire_plugin_hosts_read_lock(self, timeout: Optional[float] = None):
-        """Acquire plugin_hosts read lock for concurrent reads."""
+        """Acquire ``plugin_hosts`` read lock for concurrent reads.
+
+        Passing ``timeout=0`` performs a strict non-blocking try-acquire that
+        immediately raises ``TimeoutError`` if a writer is active or waiting.
+        """
         with self._plugin_hosts_rwlock.read_lock(timeout, "plugin_hosts_read"):
             yield
 
@@ -2354,6 +2372,14 @@ class PluginRuntimeRegistry:
     ) -> Tuple[bool, Optional[PluginRuntimeRecord]]:
         """Atomically read-modify-write ``plugins[plugin_id]`` and sync lifecycle state.
 
+        Acquires locks strictly in global order ``1 (_plugins_rwlock write) ->
+        2 (_plugin_hosts_rwlock read, when ``remove_if_none``, prior load failure,
+        or ``pending_load_recovery`` requires host inspection) -> 5 (_lifecycle_lock)``.
+        When the hosts read lock is held, ``updater`` runs inside that read-lock
+        section and MUST perform only lightweight in-memory metadata transforms
+        (or tiny <1ms local JSON atomic writes); never introduce heavy I/O,
+        network calls, or nested lock acquisitions inside ``updater``.
+
         Uses explicit ``acquire_write``/``release_write`` rather than a generator
         context manager so frozen-dataclass exceptions (e.g. ``ServerDomainError``)
         propagate cleanly without Python generator ``throw()`` issues.
@@ -2454,6 +2480,14 @@ class PluginRuntimeRegistry:
 
         ``mutator(plugins_dict)`` mutates ``plugins_dict`` in place and returns
         ``(updated_ids, removed_ids)``.
+
+        Acquires locks strictly in global order ``1 (_plugins_rwlock write) ->
+        2 (_plugin_hosts_rwlock read) -> 5 (_lifecycle_lock)`` before invoking
+        ``mutator`` so a hosts read-lock timeout aborts cleanly without half-applied
+        metadata changes. Because ``mutator`` executes while holding the
+        ``plugin_hosts`` read lock, it MUST perform only lightweight in-memory
+        metadata updates (or tiny <1ms local JSON atomic writes) and MUST NOT
+        introduce heavy I/O, network calls, or nested lock acquisitions.
         """
         if not self._plugins_rwlock.acquire_write(timeout=_resolve_lock_timeout(None)):
             raise TimeoutError("Failed to acquire plugins_write lock during update_plugins_batch")
@@ -2707,6 +2741,13 @@ class PluginRuntimeRegistry:
 
         Updates ``PluginRuntimeRecord`` under ``_lifecycle_lock`` (lock level 5) without
         mutating ``plugin_hosts`` directly, preserving crash-recovery host-instance checks.
+
+        When unbinding (``handle=None``) triggers deferred load-failure recovery, this
+        method follows lock order ``2 (_plugin_hosts_rwlock read) -> 5 (_lifecycle_lock)``
+        using a non-blocking ``acquire_plugin_hosts_read_lock(timeout=0)`` probe so async
+        cleanup callers never stall the event loop under write-lock contention. If the
+        probe hits contention (``TimeoutError``), ``pending_load_recovery=True`` remains
+        armed for self-healing on a subsequent ``detach_host`` or metadata refresh.
         """
         pid = self._normalize_plugin_id(plugin_id)
         now = _facade_time().time()
@@ -2763,7 +2804,7 @@ class PluginRuntimeRegistry:
                 snap = rec.snapshot()
         if should_complete_recovery:
             try:
-                with self.acquire_plugin_hosts_read_lock():
+                with self.acquire_plugin_hosts_read_lock(timeout=0):
                     with self._lifecycle_lock:
                         rec = self._records.get(pid)
                         if rec is not None and not self._has_attached_host_locked(pid):

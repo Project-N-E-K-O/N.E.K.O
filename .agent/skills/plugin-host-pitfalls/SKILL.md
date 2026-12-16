@@ -37,6 +37,8 @@ description: 改插件宿主和插件框架（`plugin/core`、`plugin/server`、
 
 10. **插件不直接操作私聊记忆。** SDK 给插件的记忆接口是只读的；聊天平台类插件要写记忆，走按主体划分的群组记忆。详见 `references/host-boundaries.md`。
 
+11. **严守 `PluginRuntimeRegistry` 六级全局锁序、宿主读锁禁重 I/O 与运行取消句柄直投不变量。** 全局锁序固定为 `_plugins_rwlock (1) -> _plugin_hosts_rwlock (2) -> _event_handlers_rwlock (3) -> plugin_status_lock (4) -> _lifecycle_lock (5) -> _snapshot_cache_lock (6)`；`update_plugins_batch` / `update_plugin_meta` / `_remove_project_entry_sync` 在持有 `_plugin_hosts_rwlock` 读锁期间仅允许轻量内存元数据变换或极小本地 JSON 原子写（<1ms），严禁引入重 I/O、网络调用或嵌套取锁；`bind_execution_handle(None)` 延迟恢复用 `timeout=0` 非阻塞探查，争用时保留 `pending_load_recovery=True` 自愈；`RunRecord` 取消投递优先经 `plugin/runs/manager.py` 的执行期宿主句柄弱引用侧表直投原执行宿主（`HostFreezingError` 唤醒后重绑 `woken_host`，终态/驱逐/关停/fork 必清理），仅未绑定/派发前阶段回退到 `PluginRuntimeRegistry` 快照缓存显式写失效（`timestamp == 0.0`）vs TTL 过期边界与 `_deferred_cancel`（已闭环 `#4951`）。详见 `references/host-boundaries.md`。
+
 ## 测试和 CI 覆盖到哪
 
 - `plugin/**` 有改动且 PR 的目标分支是 `main` 时，`.github/workflows/plugin-tests.yml` 在 Windows（`uv run pytest plugin/tests -n 4 --dist loadfile`，临时目录在 runner 工作盘）和 Linux（`uv run pytest plugin/tests -n auto --dist loadfile`）上各跑一遍整个 `plugin/tests`。目标分支不是 `main` 的 PR 不会自动跑，要手动触发：`gh workflow run plugin-tests.yml --ref <分支>`。
@@ -52,8 +54,8 @@ description: 改插件宿主和插件框架（`plugin/core`、`plugin/server`、
 源码（改之前先读）：
 
 - manifest 结构和语义规则：`plugin/config/schema.py`、`plugin/config/plugin_toml_semantics.py`
-- 运行时注册、子进程、入口导入：`plugin/core/registry.py`、`plugin/core/host.py`、`plugin/core/entry_points.py`、`plugin/core/entry_executor.py`
-- 触发执行：`plugin/runs/trigger_service.py`
+- 运行时注册、子进程、入口导入：`plugin/core/registry.py`、`plugin/core/runtime_registry.py`（锁序、生命周期状态机、快照缓存）、`plugin/core/read_facade.py`（跨线程非阻塞只读门面）、`plugin/core/bus_store.py`（总线队列与变更广播）、`plugin/core/user_context_cache.py`（用户上下文环形缓冲）、`plugin/core/host.py`、`plugin/core/entry_points.py`、`plugin/core/entry_executor.py`
+- 触发执行与运行取消：`plugin/runs/trigger_service.py`、`plugin/runs/manager.py`（`RunRecord` 生命周期与执行期宿主句柄取消直投侧表）
 - 启停和注册表刷新：`plugin/server/application/plugins/lifecycle_service.py`、`registry_service.py`
 - UI 查询和 action：`plugin/server/application/plugins/ui_query_service.py`、`plugin/server/routes/plugin_ui.py`、`plugin/core/ui_manifest.py`
 - 配置 profile 和热更新：`plugin/server/infrastructure/config_profiles*.py`、`plugin/server/application/config/`
@@ -68,8 +70,8 @@ description: 改插件宿主和插件框架（`plugin/core`、`plugin/server`、
 | CLI 打包流程、仓库内插件打包 | `plugin/tests/integration/test_neko_plugin_cli_workflow.py`、`test_neko_plugin_cli_repo_plugins.py` |
 | CLI 命令契约 | `plugin/tests/unit/test_neko_plugin_cli_cli.py`、`test_neko_plugin_cli_deps.py`、`test_neko_plugin_cli_public.py` |
 | 加载、启动失败 | `plugin/tests/unit/server/test_plugins_lifecycle_service.py` |
-| 注册表 | `plugin/tests/unit/server/test_plugin_registry_service.py` |
-| 触发执行 | `plugin/tests/unit/server/test_trigger_service.py` |
+| 注册表与运行时状态机 / 快照缓存 | `plugin/tests/unit/core/test_plugin_runtime_state_machine.py`、`test_snapshot_cache_timeout.py`、`test_plugin_read_facade.py`、`plugin/tests/unit/server/test_plugin_registry_service.py` |
+| 触发执行与运行取消 | `plugin/tests/unit/server/test_trigger_service.py`、`test_runs_cooperative_cancel.py`、`test_run_manager_timeout.py` |
 | 入口参数、超时、SDK、装饰器、router | `plugin/tests/unit/core/`、`plugin/tests/unit/sdk/` |
 | manifest 和配置修改 | `plugin/tests/unit/server/test_config_updates.py`、`test_config_validation.py` |
 | UI manifest 和查询 | `plugin/tests/unit/server/test_plugin_ui_manifest.py`、`test_plugin_ui_query_service.py` |

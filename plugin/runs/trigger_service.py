@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import uuid
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from types import SimpleNamespace
 from typing import Protocol, runtime_checkable
 
@@ -595,6 +595,15 @@ def _normalize_plugin_response(
     return normalized_response
 
 
+def _notify_host_resolved(
+    callback: Callable[[TriggerHostContract | None], None] | None,
+    host: TriggerHostContract | None,
+) -> None:
+    """Invoke optional host-binding hook for run-scoped cancellation tracking."""
+    if callback is not None:
+        callback(host)
+
+
 async def trigger_plugin(
     *,
     plugin_id: str,
@@ -602,7 +611,15 @@ async def trigger_plugin(
     args: dict[str, object],
     task_id: str | None = None,
     client_host: str | None = None,
+    on_host_resolved: Callable[[TriggerHostContract | None], None] | None = None,
 ) -> TriggerResult:
+    """Resolve the target plugin host (waking standby if needed) and invoke ``entry_id``.
+
+    When ``on_host_resolved`` is supplied (e.g. by ``plugin.runs.manager``), it
+    is called with the concrete execution host immediately before dispatch,
+    cleared with ``None`` if ``HostFreezingError`` rejects admission, and called
+    again with ``woken_host`` before retrying after wake/abort recovery.
+    """
     trace_id = str(uuid.uuid4())
     received_at = now_iso()
 
@@ -702,6 +719,7 @@ async def trigger_plugin(
             received_at=received_at,
         )
 
+    _notify_host_resolved(on_host_resolved, host)
     try:
         response = await _execute_trigger(
             host=host,
@@ -711,9 +729,11 @@ async def trigger_plugin(
             trace_id=trace_id,
         )
     except HostFreezingError:
-        # Host closed trigger admission for an in-flight idle freeze: wait for
-        # freeze completion and wake cleanly behind the serialized lock, or
-        # reuse the live host if the freeze was aborted.
+        # Host closed trigger admission for an in-flight idle freeze: clear the
+        # rejected host binding before waiting for freeze completion and wake
+        # cleanly behind the serialized lock, or reuse the live host if the
+        # freeze was aborted.
+        _notify_host_resolved(on_host_resolved, None)
         woken_host, woken_err = await _wake_standby_and_resolve()
         if woken_host is None and woken_err is None:
             live_host, _live_err = _resolve_host(plugin_id, trace_id, force_refresh=True)
@@ -734,6 +754,7 @@ async def trigger_plugin(
                 ),
                 received_at=received_at,
             )
+        _notify_host_resolved(on_host_resolved, woken_host)
         try:
             response = await _execute_trigger(
                 host=woken_host,
@@ -743,6 +764,7 @@ async def trigger_plugin(
                 trace_id=trace_id,
             )
         except HostFreezingError:
+            _notify_host_resolved(on_host_resolved, None)
             return TriggerResult(
                 success=False,
                 plugin_id=plugin_id,
