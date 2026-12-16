@@ -137,6 +137,7 @@
 
     function closePreview() {
         window.clearTimeout(dismissTimer);
+        window.clearTimeout(hiddenCheckTimer);
         placedTooEarly = false;
         if (sameWindowViewportWait) {
             // 还在等视口跟上就关了：不再打开，视图缩回只包着球。
@@ -252,11 +253,14 @@
     }
 
     // 视口跟上了（或等够了帧）：按新视口摆气泡，需要的话打开，再把视图收紧到球加气泡。
-    function settleSameWindowViewport() {
+    // tooEarly：等够了时间、视口还没跟上就摆的，真跟上时要补摆一次。
+    function settleSameWindowViewport(tooEarly = false) {
         const wait = sameWindowViewportWait;
         if (!wait) return;
         sameWindowViewportWait = null;
+        placedTooEarly = false;
         if (!panel || !I.minimized || (panel.hidden && !wait.open)) return;
+        placedTooEarly = tooEarly;
         panel.hidden = false;
         placePreview();
         if (wait.open) void view.setOpen(true);
@@ -285,8 +289,7 @@
                 && now - wait.startedAt >= SAME_WINDOW_VIEWPORT_WAIT_MS;
             const caughtUp = Boolean(api && isSameWindowViewportSettled(api));
             if (waitedLongEnough || caughtUp) {
-                placedTooEarly = !caughtUp && !retry;
-                settleSameWindowViewport();
+                settleSameWindowViewport(!caughtUp && !retry);
                 return;
             }
             requestAnimationFrame(tick);
@@ -505,7 +508,7 @@
                 if (isSameWindowViewportSettled(api)) settleSameWindowViewport();
             } else if (placedTooEarly) {
                 placedTooEarly = false;
-                replaceOpenPreview('preview-layout', true);
+                if (view?.isOpen() && I.minimized) replaceOpenPreview('preview-layout', true);
             }
             return;
         }

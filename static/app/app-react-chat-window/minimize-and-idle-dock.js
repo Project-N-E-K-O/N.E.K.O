@@ -2930,10 +2930,7 @@
                     if (I.getCurrentChatSurfaceMode() === 'compact') {
                         I.syncCompactSurfaceAnchor();
                         I.scheduleCompactMinimizeBallTracking();
-                        openSameWindowInitialMinimizedIfNeeded();
-                        // 明说要打开的（教程、使魔提问、小剧场）赶在自动打开前面：画完球马上放出条，
-                        // 桌面端记着的「收起着」也跟着清掉。
-                        if (!auto && I.minimized && isSameWindowHost()) I.setChatSurfaceMode('compact');
+                        openSameWindowInitialMinimizedIfNeeded(auto);
                     } else if (I.getCurrentChatSurfaceMode() === 'full') {
                         // 刷新/打开时还原 full 记住的位置（无记忆则保持居中）。
                         I.restoreFullPosition();
@@ -2972,13 +2969,29 @@
 
     // 同窗：页面重载（或崩溃后重开）时桌面端的状态机说「收起着」，第一次打开就直接画球，
     // 不先画一帧条。球放在视图正中（视图还是重载前球那么大）。
+    // 明说要打开的（教程、使魔提问、小剧场）赶在自动打开前面时不画球：页面本来就是条，只让桌面端撑开视图、
+    // 清掉「收起着」。绕道画一次球会清掉小剧场要的输入态，正在放语音消息时还收不成，桌面端就一直当它收着。
     var sameWindowInitialMinimizedConsumed = false;
-    function openSameWindowInitialMinimizedIfNeeded() {
+    function openSameWindowInitialMinimizedIfNeeded(auto) {
         if (sameWindowInitialMinimizedConsumed) return;
         sameWindowInitialMinimizedConsumed = true;
         if (!isSameWindowHost() || I.minimized) return;
         var flag = window.__NEKO_SAME_WINDOW_CHAT__;
         if (!flag || flag.initialMinimized !== true) return;
+        if (!auto) {
+            var sameWindowApi = I.getSameWindowChatApi();
+            if (sameWindowApi) {
+                try { sameWindowApi.cancelInitialMinimized?.(); } catch (_) {}
+                try { sameWindowApi.prepareExpand?.(); } catch (_) {}
+            }
+            I.syncCompactSurfaceAnchor();
+            I.dispatchHostEvent('chat-surface-mode-change', {
+                mode: 'compact',
+                previousMode: 'minimized',
+                desktopBallAlreadyTakenOver: false
+            });
+            return;
+        }
         var size = I.MINIMIZED_SIZE;
         I.sameWindowMinimizedTargetOverride = {
             width: size,

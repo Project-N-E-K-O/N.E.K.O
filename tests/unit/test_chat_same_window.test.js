@@ -85,6 +85,10 @@ function installViewApi(w, page) {
     enabled: true,
     getBounds: () => ({ ...page.view }),
     getWorkArea: () => ({ ...page.workArea }),
+    cancelInitialMinimized() {
+      page.log.push('cancelInitialMinimized');
+      w.__NEKO_SAME_WINDOW_CHAT__ = { ...w.__NEKO_SAME_WINDOW_CHAT__, initialMinimized: false };
+    },
     prepareExpand() {
       page.log.push('prepareExpand');
       setView({ x: page.view.x, y: page.view.y + page.view.height - 74, width: 446, height: 74 });
@@ -313,18 +317,69 @@ test('a chat folded before it was ever shown appears as a ball on its own, and a
   }
 });
 
-test('an explicit open that beats the automatic one is not folded back into the reloaded ball', async (t) => {
+// 重载前收着：桌面端的视图还是球那么大，也还当它收着。
+async function reloadedFoldedPage(t) {
   const page = await createPage(t, { flag: { enabled: true, initialMinimized: true } });
+  page.setView({ x: 800, y: 700, width: BALL + 2 * VIEW_PAD, height: BALL + 2 * VIEW_PAD });
   await page.start();
+  return page;
+}
+
+// 桌面端先撤掉「第一次打开画成球」、撑开视图，再收到换回条的通知；中间不画球，也不再按球缩视图。
+function assertOpenedStraightAsBar(page) {
+  assert.ok(isBar(page));
+  assert.deepEqual(page.modes, ['compact']);
+  assert.deepEqual(page.log.filter((entry) => entry !== 'mount'), ['cancelInitialMinimized', 'prepareExpand']);
+  assert.deepEqual(page.fits, []);
+  assert.equal(page.view.width, 446);
+}
+
+test('an explicit open that beats the automatic one is not folded back into the reloaded ball', async (t) => {
+  const page = await reloadedFoldedPage(t);
+  // 桌面端撑开视图时把条该放哪也交给页面（条按锚点摆，只在 chat.html 的 body 有这个类时生效）。
+  page.w.document.body.classList.add('subtitle-web-host');
+  const api = page.w.__nekoSameWindowChat;
+  const { prepareExpand } = api;
+  api.prepareExpand = () => {
+    prepareExpand();
+    page.w.__nekoDesktopCompactLayout = { surface: { left: 23, top: 8, width: 430, height: 58 } };
+  };
+  const changes = [];
+  page.w.addEventListener('react-chat-window:chat-surface-mode-change', (event) => changes.push({
+    previousMode: event.detail.previousMode,
+    view: page.view.width,
+    barLeft: page.shell.style.getPropertyValue('--compact-surface-left'),
+  }));
   await page.open();
   await page.settle();
-  assert.ok(isBar(page));
-  // 桌面端还记着「收起着」：要先撑开视图、再收到换回条的通知。
-  assert.deepEqual(page.modes, ['minimized', 'compact']);
-  assert.ok(page.log.includes('prepareExpand'));
+  assertOpenedStraightAsBar(page);
+  assert.deepEqual(changes, [{ previousMode: 'minimized', view: 446, barLeft: '23px' }], 'the view and the bar are in place when the desktop hears about it');
   await page.open({ auto: true });
   await page.settle();
-  assert.ok(isBar(page));
+  assertOpenedStraightAsBar(page);
+});
+
+test('a theater that opens a reloaded ball before the automatic open keeps its input box', async (t) => {
+  const page = await reloadedFoldedPage(t);
+  page.w.reactChatWindowHost.setViewProps({
+    theaterPresentation: { active: true, phase: 'awaiting_player', history: [], suggestedInputs: [] },
+    chatSurfaceMode: 'compact',
+    compactChatState: 'input',
+  });
+  await page.open();
+  assert.equal(page.props.compactChatState, 'input');
+  await page.settle();
+  assertOpenedStraightAsBar(page);
+  assert.equal(page.props.compactChatState, 'input');
+});
+
+test('a voice message does not keep an explicitly opened chat at the size of the reloaded ball', async (t) => {
+  const page = await reloadedFoldedPage(t);
+  page.parts.state.audioMessageActive = true;
+  assert.equal(page.parts.isAudioMessageActive(), true);
+  await page.open();
+  await page.settle();
+  assertOpenedStraightAsBar(page);
 });
 
 test('a theater that starts while the chat is a ball unfolds it, and one click is enough afterwards', async (t) => {
@@ -815,6 +870,32 @@ test('a bubble placed before a late viewport arrived is laid out again, once', a
     await stuck.deliverViewport({ width: 92, height: 92 });
   }
   assert.equal(stuck.fits.filter((reason) => reason === 'preview-room').length, 2);
+});
+
+test('a bubble that was never placed does not open the view up when the viewport arrives late', async (t) => {
+  const page = await openBubble(t, { text: { width: 200, height: 200 } });
+  assert.deepEqual(page.fits, ['preview-room']);
+  // 等视口期间球没了：到时间不摆，也不欠一次补摆。
+  page.parts.minimized = false;
+  await page.clock.advance(120);
+  page.parts.minimized = true;
+  assert.equal(page.isOpen(), false);
+  page.fits.length = 0;
+  const view = { ...page.view };
+  await page.deliverViewport({ width: 400, height: 400 });
+  assert.deepEqual(page.fits, []);
+  assert.deepEqual(page.view, view);
+
+  // 按旧视口摆好、打开以后又关掉的也一样。
+  const closed = await openBubble(t, { text: { width: 200, height: 200 } });
+  await closed.clock.advance(120);
+  assert.equal(closed.isOpen(), true);
+  closed.w.dispatchEvent(new closed.w.KeyboardEvent('keydown', { key: 'Escape' }));
+  await closed.clock.advance(1000);
+  assert.equal(closed.isOpen(), false);
+  closed.fits.length = 0;
+  await closed.deliverViewport({ width: 400, height: 400 });
+  assert.deepEqual(closed.fits, []);
 });
 
 test('a viewport that caught up without an event opens the bubble on the next frame', async (t) => {
