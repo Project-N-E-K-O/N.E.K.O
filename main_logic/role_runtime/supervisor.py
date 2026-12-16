@@ -1,0 +1,321 @@
+"""Optional per-role review branches. Only expression can deliver their advice."""
+
+from __future__ import annotations
+
+import asyncio
+from collections import deque
+from collections.abc import Callable
+from contextlib import suppress
+from dataclasses import asdict, dataclass, field
+from itertools import count
+
+from . import expression, resources, settings
+from .deliberation import DeliberationRequest, DeliberationService, Evidence
+from .issues import Issue
+from .sessions import Leaf, SessionError, SessionHandle
+
+_SHARE = frozenset({"publish", "share"})
+_SOURCES = ("expression", "specialist", "brainstem")
+
+
+@dataclass(slots=True, eq=False, repr=False)
+class Review:
+    issue: Issue
+    serial: int
+    domain: SessionHandle
+    reasoning: SessionHandle
+    sources: set[str]
+    proposed: bool = False
+    status: str = "pending"
+    request_id: str = ""
+    answer: int | None = None
+    timer: asyncio.TimerHandle | None = None
+    watchers: list = field(default_factory=list)
+
+
+def _current(issue: Issue) -> bool:
+    try:
+        return issue.remaining() > 0 and issue.current() is True
+    except Exception:
+        return False
+
+
+class Reviews:
+    """The host owns deadlines and branches. The model sees no handles or role ID."""
+
+    def __init__(self, owner, reasoner, limit):
+        self.owner = owner
+        self.kernel = owner.kernel
+        self._reviews: dict[str, Review] = {}
+        self._withdrawn = deque(maxlen=64)
+        self._serial = count(1)
+        self._tasks: set[asyncio.Task] = set()
+        self._service = DeliberationService(
+            reasoner, is_current=self._valid_request, max_calls=limit,
+            budget=resources.inference_budget,
+        )
+        self.resolvers: dict[str, Callable[[expression.Turn], Issue | None]] = {}
+        self.last: Review | None = None
+        self._closed = False
+        self._interrupt_marker = None
+
+    def _valid_request(self, request: DeliberationRequest) -> bool:
+        if self._interrupt_marker is not None:
+            return False
+        item = self._reviews.get(request.purpose)
+        return item is not None and item.serial == request.intent_revision and self.valid(item)
+
+    def valid(self, item: Review) -> bool:
+        return (
+            not self._closed and self.owner.current() and settings.deliberation_enabled()
+            and (not item.proposed or settings.proposals_enabled())
+            and self._reviews.get(item.issue.purpose) is item and _current(item.issue)
+            and self.kernel.can_read(self.owner.root, item.domain, revision=1)
+            and all(not signal.done() for signal, _ in item.watchers)
+        )
+
+    def _watch(self, item, handle, revision):
+        signal = self.kernel.watch_revision(handle, revision)
+
+        def changed(_):
+            if any(f is signal for f, _ in item.watchers):
+                self._drop(item)
+
+        signal.add_done_callback(changed)
+        item.watchers.append((signal, changed))
+
+    def _drop(self, item):
+        if self._reviews.get(item.issue.purpose) is not item:
+            return
+        del self._reviews[item.issue.purpose]
+        if item is self.last:
+            self.last = None
+        self._withdrawn.append((item.issue.purpose, item.issue.key))
+        if item.timer is not None:
+            item.timer.cancel()
+        for signal, callback in item.watchers:
+            signal.remove_done_callback(callback)
+        item.watchers.clear()
+        self._service.cancel(item.request_id)
+        item.status = "stale"
+        for handle in (item.domain, item.reasoning):
+            with suppress(SessionError):
+                self.kernel.destroy(handle)
+
+    def _expire(self, item):
+        if self._reviews.get(item.issue.purpose) is not item:
+            return
+        delay = item.issue.remaining()
+        if delay <= 0:
+            self._drop(item)
+        else:
+            item.timer = asyncio.get_running_loop().call_later(delay, self._expire, item)
+
+    def offer(self, issue: Issue, *, source: str, proposed: bool = False) -> Review | None:
+        if (self._closed or not self.owner.current() or not settings.deliberation_enabled()
+                or source not in _SOURCES or not isinstance(issue, Issue) or not issue.well_formed()
+                or not _current(issue) or (proposed and (
+                    source != "expression" or not settings.proposals_enabled()))):
+            return None
+        explicit = source == "expression" and not proposed
+        existing = self._reviews.get(issue.purpose)
+        if existing is not None and not self.valid(existing):
+            self._drop(existing)
+            existing = None
+        if existing is not None and issue.key == existing.issue.key:
+            if not existing.issue.matches(issue):
+                return None
+            existing.sources.add(source)
+            if explicit:
+                existing.proposed = False
+                self._service.prioritize_pending(existing.request_id)
+                self.last = existing
+            return existing
+        if not explicit and (issue.purpose, issue.key) in self._withdrawn:
+            return None
+        if existing is not None:
+            if proposed:
+                return None
+            self._drop(existing)
+        try:
+            domain, reasoning = self.kernel.fork_group(
+                self.owner.root, (
+                    Leaf(issue.kind, 0 if proposed else 60, 4096,
+                         {"facts": [list(fact) for fact in issue.facts]}),
+                    Leaf("deliberation", 0 if proposed else 40, 8192),
+                ),
+                permissions=_SHARE, ttl=issue.remaining(), preemptible=proposed,
+            )
+        except SessionError:
+            return None
+        item = Review(issue, next(self._serial), domain, reasoning, {source}, proposed)
+        self._reviews[issue.purpose] = item
+        try:
+            self._watch(item, domain, 1)
+            self._watch(item, reasoning, 0)
+            data = self.kernel.read(self.owner.root, domain, revision=1)
+            if data is None or not self.valid(item):
+                self._drop(item)
+                return None
+            request = DeliberationRequest(
+                self.kernel.role_id, self.owner.root.session_id, issue.purpose,
+                item.serial, item.serial, source, issue.question,
+                tuple(Evidence(*fact) for fact in data["facts"]), ttl=issue.remaining(), explicit=explicit,
+            )
+            ticket = self._service.submit(request)
+            item.request_id = ticket.request_id
+            self._expire(item)
+            task = asyncio.create_task(self._collect(item, ticket), name="role-review")
+            self._tasks.add(task)
+            task.add_done_callback(self._tasks.discard)
+            if explicit:
+                self.last = item
+            return item
+        except (SessionError, RuntimeError, ValueError):
+            self._drop(item)
+            return None
+
+    async def _collect(self, item, ticket):
+        result = await ticket.wait()
+        if not self.valid(item):
+            self._drop(item)
+            return
+        item.status = result.status
+        if result.advice is None:
+            return
+        data = asdict(result.advice)
+        data["depends_on"] = list(result.advice.depends_on)
+        signal, callback = item.watchers.pop()
+        signal.remove_done_callback(callback)
+        try:
+            item.answer = self.kernel.publish(
+                item.reasoning, data, expected_revision=0, ttl=item.issue.remaining(),
+            )
+            self._watch(item, item.reasoning, item.answer)
+        except SessionError:
+            self._drop(item)
+
+    def read(self, item) -> dict | None:
+        if not self.valid(item):
+            self._drop(item)
+            return None
+        if item.answer is None:
+            return None
+        return self.kernel.read(self.owner.root, item.reasoning, revision=item.answer)
+
+    def prepare(self, turn: expression.Turn):
+        """Resolve the new input synchronously. Never await a ticket here."""
+        from .review_input import follow_up, question, render
+
+        if not turn.current() or not settings.deliberation_enabled():
+            return None
+        previous = self.last
+        issue = None
+        if follow_up(turn.text) and previous is not None and self.valid(previous):
+            issue = previous.issue
+        else:
+            issue = question(turn, self._reviews.get("game_time"))
+            if issue is None:
+                for resolve in tuple(self.resolvers.values()):
+                    with suppress(Exception):
+                        issue = resolve(turn)
+                    if isinstance(issue, Issue):
+                        break
+        if not turn.current():
+            return None
+        if not isinstance(issue, Issue):
+            self._clear()
+            return None
+        self._interrupt_marker = None
+        item = self.offer(issue, source="expression")
+        self._clear(keep=item)
+        if item is None:
+            return None
+
+        def read():
+            if not turn.current() or not self.valid(item):
+                return None
+            return render(item.issue, self.read(item))
+
+        return read
+
+    def _clear(self, keep=None):
+        self._interrupt_marker = None
+        for item in tuple(self._reviews.values()):
+            if item is not keep:
+                self._drop(item)
+
+    def interrupt(self):
+        # The expression adapter can claim the same subject synchronously, on
+        # this input stack. A bare interruption or different input retires it.
+        if not self._reviews:
+            return
+        token = self._interrupt_marker = object()
+
+        def retire_unclaimed():
+            if self._interrupt_marker is token:
+                self._clear()
+
+        asyncio.get_running_loop().call_soon(retire_unclaimed)
+
+    def revoke(self):
+        self._closed = True
+        self.resolvers.clear()
+        self._clear()
+
+    async def aclose(self):
+        self.revoke()
+        await self._service.aclose()
+        if self._tasks:
+            await asyncio.gather(*tuple(self._tasks), return_exceptions=True)
+
+
+def install(owner) -> Reviews | None:
+    """Called by composition.install. No model startup or background work at import."""
+    existing = owner.component("reviews")
+    if existing is not None:
+        return existing
+    limit = resources.deliberation_limit()
+    if not settings.deliberation_enabled() or not limit:
+        return None
+    from .review_input import configured_reasoner
+
+    callback = configured_reasoner(owner)
+    if callback is None:
+        return None
+    host = owner.attach("reviews", Reviews(owner, callback, limit))
+    expression.register(owner, "reviews", host.prepare, priority=100)
+    return host
+
+
+def register(owner, name: str, resolver: Callable[[expression.Turn], Issue | None]):
+    """Bind a domain's own explicit question recognizer to this role only."""
+    host = owner.component("reviews")
+    if host is None:
+        return lambda: None
+    if not name or not callable(resolver) or name in host.resolvers:
+        raise ValueError("expected unique domain and synchronous resolver")
+    host.resolvers[name] = resolver
+
+    def unregister():
+        if host.resolvers.get(name) is resolver:
+            del host.resolvers[name]
+
+    return unregister
+
+
+def offer(owner, issue, *, source) -> Review | None:
+    host = owner.component("reviews") if owner is not None else None
+    return host.offer(issue, source=source) if host is not None else None
+
+
+def propose(owner, issue) -> Review | None:
+    host = owner.component("reviews") if owner is not None else None
+    return host.offer(issue, source="expression", proposed=True) if host is not None else None
+
+
+def withdraw_game_time(owner, scene_id: str) -> None:
+    host = owner.component("reviews") if owner is not None else None
+    if host is not None and (item := host._reviews.get("game_time")):
+        if item.issue.key[0] == scene_id:
+            host._drop(item)
