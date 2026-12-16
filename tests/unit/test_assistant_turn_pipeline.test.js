@@ -964,10 +964,15 @@ test('structured conversion emits neko-realistic-queue-idle only when busy and r
     assert.equal(h.messages.length, 1);
     assert.equal(h.idleEvents.length, 0);
 
-    // Structured chunk arrives while realistic queue is busy -> clears queue and dispatches idle ONCE
+    // Structured chunk arrives while realistic queue is busy -> clears queue, updates existing host message, and dispatches idle ONCE
+    const upgradedMsgId = h.messages[0].id;
     const upgraded = pipeline.ingestTextChunk('```js\nconst a = 1;\n```\n', { isNewMessage: false });
     assert.equal(upgraded, false, 'upgrading existing bubble must report createdVisibleBubble=false');
     assert.equal(h.idleEvents.length, 1, 'busy-to-idle structured conversion must emit neko-realistic-queue-idle');
+    assert.equal(h.messages.length, 1, 'structured upgrade must update the existing bubble in place');
+    assert.equal(h.messages[0].id, upgradedMsgId, 'structured upgrade must preserve the existing message ID');
+    const upgradedText = JSON.stringify(h.messages[0].blocks);
+    assert.ok(upgradedText.includes('const a = 1;'), 'structured upgrade must actually write updated markdown to the host');
 
     // Subsequent structured chunk while queue is already idle must NOT emit duplicate idle event
     pipeline.ingestTextChunk('const b = 2;\n', { isNewMessage: false });
@@ -1063,4 +1068,165 @@ test('legacy global shims are non-configurable so sloppy delete cannot detach cu
         h.window.currentGeminiMessage && h.window.currentGeminiMessage.dataset.reactChatMessageId,
         h.messages[0].id,
     );
+});
+
+test('whenDrained during synchronous flushNow waits until batch completes or cancels on mid-batch reset', async () => {
+    // 1) Subscriber calls whenDrained('turn-flush-drain') on item 1, then calls reset() -> MUST resolve cancelled
+    const h1 = createPipelineHarness({ mergeMessages: false });
+    const p1 = h1.window.AssistantTurnPipeline;
+    p1.beginTurn({ turnId: 'turn-flush-drain' });
+    h1.window._realisticGeminiQueue.push(
+        { text: 'First sync item.', turnId: 'turn-flush-drain' },
+        { text: 'Second sync item.', turnId: 'turn-flush-drain' },
+    );
+    let midBatchWaiter = null;
+    let fired1 = false;
+    p1.subscribe((snap, evt) => {
+        if (!fired1 && evt.type === 'bubble-created') {
+            fired1 = true;
+            assert.equal(snap.phase, 'streaming', 'sync flush batch must remain in-flight during item 1');
+            midBatchWaiter = p1.whenDrained('turn-flush-drain');
+            p1.reset('character-switch');
+        }
+    });
+    assert.equal(p1.flushNow(), false);
+    assert.ok(midBatchWaiter);
+    const resCancelled = await midBatchWaiter;
+    assert.equal(resCancelled.drained, false, 'waiter registered mid-batch must cancel when reset() aborts flush');
+    assert.equal(resCancelled.cancelled, true);
+
+    // 2) Without reset(), waiter registered on item 1 resolves drained ONLY AFTER item 2 is also created
+    const h2 = createPipelineHarness({ mergeMessages: false });
+    const p2 = h2.window.AssistantTurnPipeline;
+    p2.beginTurn({ turnId: 'turn-flush-ok' });
+    h2.window._realisticGeminiQueue.push(
+        { text: 'Item one.', turnId: 'turn-flush-ok' },
+        { text: 'Item two.', turnId: 'turn-flush-ok' },
+    );
+    let waiter2 = null;
+    let waiter2SettledBeforeItem2 = false;
+    let countSeen = 0;
+    p2.subscribe((_snap, evt) => {
+        if (evt.type === 'bubble-created') {
+            countSeen += 1;
+            if (countSeen === 1) {
+                waiter2 = p2.whenDrained('turn-flush-ok');
+                waiter2.then(() => {
+                    if (countSeen < 2) waiter2SettledBeforeItem2 = true;
+                });
+            }
+        }
+    });
+    assert.equal(p2.flushNow(), true);
+    const resOk = await waiter2;
+    assert.equal(waiter2SettledBeforeItem2, false);
+    assert.equal(resOk.drained, true);
+    assert.equal(resOk.cancelled, false);
+    assert.equal(h2.messages.length, 2);
+});
+
+test('outer segment/turn transitions abort if flush subscriber starts a new turn, and sealTurnEnd honors optional version', () => {
+    // 1) Normal text startNewSegment aborts if flush subscriber calls beginTurn('turn-B')
+    const h1 = createPipelineHarness({ mergeMessages: false });
+    const p1 = h1.window.AssistantTurnPipeline;
+    p1.beginTurn({ turnId: 'turn-A' });
+    h1.window._realisticGeminiQueue.push(
+        { text: 'A queued 1.', turnId: 'turn-A' },
+        { text: 'A queued 2.', turnId: 'turn-A' },
+    );
+    let switched1 = false;
+    p1.subscribe((_snap, evt) => {
+        if (!switched1 && evt.type === 'bubble-created') {
+            switched1 = true;
+            p1.beginTurn({ turnId: 'turn-B', discardPending: true });
+        }
+    });
+    assert.equal(h1.window.appendMessage('Stale A new segment', 'gemini', true), false);
+    assert.equal(p1.getSnapshot().turnId, 'turn-B', 'outer text transition must not overwrite subscriber-started turn-B');
+    assert.equal(h1.window._geminiTurnFullText, '', 'stale A text must not leak into turn-B');
+
+    // 2) Spoken startNewSpokenSegment aborts if flush subscriber calls beginTurn('turn-B')
+    const h2 = createPipelineHarness({ mergeMessages: false });
+    const p2 = h2.window.AssistantTurnPipeline;
+    p2.beginTurn({ turnId: 'turn-A' });
+    h2.window._realisticGeminiQueue.push({ text: 'A spoken flush.', turnId: 'turn-A' });
+    let switched2 = false;
+    p2.subscribe((_snap, evt) => {
+        if (!switched2 && evt.type === 'bubble-created') {
+            switched2 = true;
+            p2.beginTurn({ turnId: 'turn-B', discardPending: true });
+        }
+    });
+    assert.equal(p2.ingestSpokenStreamText('Stale A spoken', 'turn-A', { isNewMessage: true }), false);
+    assert.equal(p2.getSnapshot().turnId, 'turn-B');
+    assert.equal(h2.window._geminiTurnSpokenText, '');
+
+    // 3) Outer beginTurn() returns null without clobbering subscriber-started turn-B
+    const h3 = createPipelineHarness({ mergeMessages: false });
+    const p3 = h3.window.AssistantTurnPipeline;
+    p3.beginTurn({ turnId: 'turn-A' });
+    h3.window._realisticGeminiQueue.push({ text: 'A begin flush.', turnId: 'turn-A' });
+    let switched3 = false;
+    p3.subscribe((_snap, evt) => {
+        if (!switched3 && evt.type === 'bubble-created') {
+            switched3 = true;
+            p3.beginTurn({ turnId: 'turn-B', discardPending: true });
+        }
+    });
+    assert.equal(p3.beginTurn({ turnId: 'turn-C' }), null, 'superseded beginTurn must return null');
+    assert.equal(p3.getSnapshot().turnId, 'turn-B', 'subscriber-established turn-B must remain active');
+
+    // 4) sealTurnEnd accepts optional version to reject stale instance of a reused turnId
+    const h4 = createPipelineHarness({ mergeMessages: true });
+    const p4 = h4.window.AssistantTurnPipeline;
+    p4.beginTurn({ turnId: 'reused-id' });
+    const v1 = p4.getSnapshot().version;
+    p4.beginTurn({ turnId: 'reused-id', discardPending: true });
+    const v2 = p4.getSnapshot().version;
+    assert.notEqual(v1, v2);
+    p4.ingestTextChunk('Instance 2 text.', { version: v2, isNewMessage: false });
+    assert.equal(p4.sealTurnEnd('reused-id', { version: v1 }), false, 'stale version must not seal restarted turn with same ID');
+    assert.equal(h4.window._geminiTurnEndSealed, false);
+    assert.equal(p4.sealTurnEnd('reused-id', { version: v2 }), true, 'matching version seals restarted turn cleanly');
+    assert.equal(h4.window._geminiTurnEndSealed, true);
+});
+
+test('host.appendMessage failures report false for createdVisibleBubble and flushNow without duplicating succeeded bubbles', () => {
+    // 1) Realistic first sentence failing host.appendMessage must report createdVisibleBubble=false (preserving rollback draft)
+    const h1 = createPipelineHarness({ mergeMessages: false, startNow: 500000 });
+    const p1 = h1.window.AssistantTurnPipeline;
+    p1.beginTurn({ turnId: 'turn-host-fail' });
+    const origAppend1 = h1.host.appendMessage;
+    h1.host.appendMessage = () => {
+        throw new Error('simulated host write failure');
+    };
+    const created = h1.window.appendMessage('Will fail to mount. ', 'gemini', true);
+    assert.equal(created, false, 'failed host.appendMessage must not report createdVisibleBubble=true');
+    assert.equal(h1.messages.length, 0);
+    h1.host.appendMessage = origAppend1;
+
+    // 2) flushNow returns false and skips flush event when any queued sentence fails host.appendMessage (without duplicating succeeded items)
+    const h2 = createPipelineHarness({ mergeMessages: false });
+    const p2 = h2.window.AssistantTurnPipeline;
+    p2.beginTurn({ turnId: 'turn-flush-fail' });
+    h2.window._realisticGeminiQueue.push(
+        { text: 'Good first.', turnId: 'turn-flush-fail' },
+        { text: 'Bad second.', turnId: 'turn-flush-fail' },
+    );
+    const origAppend2 = h2.host.appendMessage;
+    let appendCalls = 0;
+    h2.host.appendMessage = (msg) => {
+        appendCalls += 1;
+        if (appendCalls === 2) {
+            throw new Error('simulated second bubble failure');
+        }
+        return origAppend2(msg);
+    };
+    const flushEvents = [];
+    p2.subscribe((_snap, evt) => {
+        if (evt.type === 'flush') flushEvents.push(evt);
+    });
+    assert.equal(p2.flushNow(), false, 'flushNow must return false when a queued sentence is dropped by host failure');
+    assert.equal(flushEvents.length, 0, 'flushNow must not emit success flush event on dropped sentence');
+    assert.equal(h2.messages.length, 1, 'first succeeded bubble stays once and is not duplicated');
 });

@@ -60,7 +60,8 @@
             ? window._nekoCompactCaptionSegmentId
             : '',
         requestId: null,
-        turnVersionFresh: false
+        turnVersionFresh: false,
+        syncFlushInFlight: false
     };
 
     var _subscribers = [];
@@ -100,11 +101,11 @@
     }
 
     function _isQueueDrained() {
-        return !_state.isProcessingQueue && _state.queue.length === 0;
+        return !_state.isProcessingQueue && _state.queue.length === 0 && _state.syncFlushInFlight !== true;
     }
 
     function _derivePhase() {
-        if (_state.isProcessingQueue || _state.queue.length > 0) {
+        if (_state.isProcessingQueue || _state.queue.length > 0 || _state.syncFlushInFlight === true) {
             return _state.endSealed ? 'draining' : 'streaming';
         }
         if (_state.endSealed) {
@@ -123,7 +124,7 @@
     }
 
     function isInFlight() {
-        if (_state.isProcessingQueue || _state.queue.length > 0) return true;
+        if (_state.isProcessingQueue || _state.queue.length > 0 || _state.syncFlushInFlight === true) return true;
         if (_state.buffer && _state.buffer.trim().length > 0) return true;
         if (!_state.endSealed && (
             Boolean(_state.activeBubble)
@@ -1299,6 +1300,7 @@
         _suspendedSwitchSnapshot = null;
         _state.version += 1;
         _state.turnVersionFresh = false;
+        _state.syncFlushInFlight = false;
         _state.queue = [];
         _state.processingOwner = null;
         _state.isProcessingQueue = false;
@@ -1388,6 +1390,7 @@
         }
 
         var appendedToHost = false;
+        var queuedToPending = false;
         if (msg && host && typeof host.appendMessage === 'function') {
             // host 就绪，先重放待发队列再准备待附加结果卡：若前序失败气泡 A 在本次刷新中被丢弃并恢复了
             // 结果卡 D，紧随其后的同轮气泡 B 可立即接收 D；若队列仍有积压则顺排其后并延迟静音同段旧气泡
@@ -1399,6 +1402,7 @@
                 _recordPendingMessageOutcomes(msg, preparedPendingOutcomes && preparedPendingOutcomes.entries);
                 _queuePendingHostMessage(msg);
                 _commitPreparedTaskOutcomes(preparedPendingOutcomes);
+                queuedToPending = true;
             } else {
                 appendedToHost = appendHostMessageSafely(host, msg, 'create_gemini_bubble');
                 if (appendedToHost) {
@@ -1414,11 +1418,15 @@
             _recordPendingMessageOutcomes(msg, preparedPendingOutcomes && preparedPendingOutcomes.entries);
             _queuePendingHostMessage(msg);
             _commitPreparedTaskOutcomes(preparedPendingOutcomes);
+            queuedToPending = true;
         }
 
         var ref = createVirtualBubbleRef(msgId);
         ref.textContent = '[' + timeStr + '] \u{1F380} ' + cleanSentence;
         ref._stableTime = timeStr;
+        ref._deliveryOutcome = !msg
+            ? 'skipped'
+            : (appendedToHost ? 'appended' : (queuedToPending ? 'queued' : 'failed'));
 
         _state.spokenAwaitingBubble = false;
         _state.turnVersionFresh = false;
@@ -1609,6 +1617,18 @@
     // 同步渲染 realistic 队列中所有待处理句子，并使正在运行的
     // async processRealisticQueue 循环失效。
     // 用于 isNewMessage 开始新一轮或模式切换时，确保旧轮句子不被丢弃。
+    function _countVisibleTurnBubbles() {
+        var list = Array.isArray(_state.turnBubbles) ? _state.turnBubbles : [];
+        var count = 0;
+        for (var i = 0; i < list.length; i++) {
+            var item = list[i];
+            if (item && item._deliveryOutcome !== 'failed' && item._deliveryOutcome !== 'skipped') {
+                count += 1;
+            }
+        }
+        return count;
+    }
+
     function _flushPendingRealisticQueue() {
         var flushVersion = _state.version || 0;
         // 无论队列是否为空，都要先释放处理锁，避免 stale owner 阻塞下一轮。
@@ -1617,30 +1637,43 @@
         var queue = _state.queue;
         if (!Array.isArray(queue) || queue.length === 0) {
             _maybeResolveDrainedWaiters();
-            return true;
+            return { completed: true, invalidated: false, allRetained: true };
         }
         var items = queue.slice();
         _state.queue = [];
-        // 同步创建所有待排队的 bubble；每条提交前复查 version，若订阅者同步 reset()/beginTurn()
-        // 使批次失效，立刻停止并跳过失效批次的排空通知。
-        for (var i = 0; i < items.length; i++) {
-            if ((_state.version || 0) !== flushVersion) {
-                return false;
+        _state.syncFlushInFlight = true;
+        var allRetained = true;
+        try {
+            // 同步创建所有待排队的 bubble；每条提交前复查 version，若订阅者同步 reset()/beginTurn()
+            // 使批次失效，立刻停止并跳过失效批次的排空通知。
+            for (var i = 0; i < items.length; i++) {
+                if ((_state.version || 0) !== flushVersion) {
+                    return { completed: false, invalidated: true, allRetained: allRetained };
+                }
+                try {
+                    var flushedRef = createGeminiBubble(getRealisticQueueItemText(items[i]), {
+                        turnId: getRealisticQueueItemTurnId(items[i]),
+                        status: _state.endSealed ? 'sent' : 'streaming'
+                    });
+                    if (!flushedRef || flushedRef._deliveryOutcome === 'failed') {
+                        allRetained = false;
+                    }
+                } catch (_) {
+                    allRetained = false;
+                }
             }
-            try {
-                createGeminiBubble(getRealisticQueueItemText(items[i]), {
-                    turnId: getRealisticQueueItemTurnId(items[i]),
-                    status: _state.endSealed ? 'sent' : 'streaming'
-                });
-            } catch (_) {}
-        }
-        if ((_state.version || 0) !== flushVersion) {
-            return false;
+            if ((_state.version || 0) !== flushVersion) {
+                return { completed: false, invalidated: true, allRetained: allRetained };
+            }
+        } finally {
+            if ((_state.version || 0) === flushVersion) {
+                _state.syncFlushInFlight = false;
+            }
         }
         _maybeResolveDrainedWaiters();
         window.dispatchEvent(new Event('neko-realistic-queue-idle'));
         if (window.nekoReplyTail) window.nekoReplyTail.changed();
-        return true;
+        return { completed: true, invalidated: false, allRetained: allRetained };
     }
 
     // ======================== appendMessage（覆盖核心） ========================
@@ -1662,7 +1695,7 @@
 
         var host = getHost();
         if (host) _bindPowerDetailBridgeToHost(host);
-        var bubbleCountBefore = _state.turnBubbles ? _state.turnBubbles.length : 0;
+        var visibleBubblesBefore = _countVisibleTurnBubbles();
         var createdVisibleBubble = false;
 
         // 维护"本段 AI 回复"的完整文本（emotion analysis / subtitle 需要）
@@ -1676,12 +1709,18 @@
             // 只累积到 spokenStreamText 并推进字幕/胶囊口播流，绝不重复拼入主气泡正文。
             if (uiEnabled === false && ttsEnabled === true) {
                 var startNewSpokenSegment = isNewMessage || _state.endSealed;
-                var reuseFreshSpokenTurnVersion = _state.turnVersionFresh === true && isNewMessage && !_state.endSealed;
+                var reuseFreshSpokenTurnVersion = _state.turnVersionFresh === true
+                    && isNewMessage
+                    && !_state.endSealed
+                    && (!_state.queue || _state.queue.length === 0);
                 _state.turnVersionFresh = false;
                 if (startNewSpokenSegment) {
                     _suspendedSwitchSnapshot = null;
                     if (!reuseFreshSpokenTurnVersion) {
-                        _flushPendingRealisticQueue();
+                        var spokenFlushRes = _flushPendingRealisticQueue();
+                        if (spokenFlushRes.invalidated) {
+                            return false;
+                        }
                         _state.version = (_state.version || 0) + 1;
                         _cancelDrainWaiters(function (w) { return w.version !== _state.version; });
                     }
@@ -1718,6 +1757,9 @@
                     _syncSpokenStreamTextToActiveBubble(spokenClean, resolvedTurnId);
                 }
                 _notifySubscribers({ type: 'spoken-chunk', turnId: resolvedTurnId || _state.turnId });
+                if (typeof options._onSpokenApplied === 'function') {
+                    options._onSpokenApplied();
+                }
                 return false;
             }
             if (uiEnabled === false) {
@@ -1747,14 +1789,20 @@
             // sealed && !isNewMessage 即为 Path B 的虚拟"段起点"，与
             // Path A 的 isNewMessage=true 统一走同一套 per-segment reset。
             var startNewSegment = isNewMessage || !!_state.endSealed;
-            var reuseFreshTurnVersion = _state.turnVersionFresh === true && isNewMessage && !_state.endSealed;
+            var reuseFreshTurnVersion = _state.turnVersionFresh === true
+                && isNewMessage
+                && !_state.endSealed
+                && (!_state.queue || _state.queue.length === 0);
             _state.turnVersionFresh = false;
             if (startNewSegment) {
                 _suspendedSwitchSnapshot = null;
                 // 同步渲染旧队列中所有待处理句子，防止 processRealisticQueue
                 // 的 async 循环因 version 变更而静默丢弃队列中剩余的句子。
                 if (!reuseFreshTurnVersion) {
-                    _flushPendingRealisticQueue();
+                    var textFlushRes = _flushPendingRealisticQueue();
+                    if (textFlushRes.invalidated) {
+                        return false;
+                    }
                     _state.version = (_state.version || 0) + 1;
                     _cancelDrainWaiters(function (w) { return w.version !== _state.version; });
                 }
@@ -1778,7 +1826,7 @@
                 _state.turnBubbles = [];
                 _state.turnAttachments = [];
                 _state.activeBubble = null;
-                bubbleCountBefore = 0;
+                visibleBubblesBefore = 0;
                 // 字幕闸门 reset：上一段 turn_end 触发的 translateAndShowSubtitle
                 // 会把 isCurrentTurnFinalized 置 true；不重置就会把本段首个
                 // chunk 的 updateSubtitleStreamingText 静默丢弃。
@@ -1919,7 +1967,7 @@
                 }));
                 rebalanceRealisticQueueIfNeeded();
                 processRealisticQueue(_state.version || 0);
-                createdVisibleBubble = _state.turnBubbles.length > bubbleCountBefore;
+                createdVisibleBubble = _countVisibleTurnBubbles() > visibleBubblesBefore;
             }
 
         // ---------- gemini + merge 模式 + 新段（含 isNewMessage 与 post-seal） ----------
@@ -2038,13 +2086,19 @@
             _state.processingOwner = null;
             _state.queue = [];
         } else {
-            _flushPendingRealisticQueue();
+            // 若同步刷出期间订阅者重入调用了 reset()/beginTurn()，保留订阅者建立的新状态，
+            // 显式返回 null 告知外层调用方本次 beginTurn 已被抢占，绝不静默覆盖。
+            var beginFlushRes = _flushPendingRealisticQueue();
+            if (beginFlushRes.invalidated) {
+                return null;
+            }
         }
         var nextTurnId = opts.turnId ? String(opts.turnId).trim() : ('turn-' + Date.now() + '-' + (++_turnSeq));
         var nextRequestId = opts.requestId ? String(opts.requestId).trim() : null;
         _suspendedSwitchSnapshot = null;
         _state.version += 1;
         _state.turnVersionFresh = true;
+        _state.syncFlushInFlight = false;
         _cancelDrainWaiters();
         _state.turnId = nextTurnId;
         _state.requestId = nextRequestId;
@@ -2136,18 +2190,30 @@
         }
         var explicitTurnId = turnCheck.turnId;
         var isNewMessage = opts.isNewMessage === true;
+        var applied = false;
         appendMessage(text, 'gemini', isNewMessage, {
             ui_enabled: false,
             tts_enabled: true,
             tts_cutover: opts.ttsCutover === true,
-            turn_id: explicitTurnId || undefined
+            turn_id: explicitTurnId || undefined,
+            _onSpokenApplied: function () { applied = true; }
         });
-        return true;
+        return applied;
     }
 
-    function sealTurnEnd(turnId) {
-        var explicitTurnId = (turnId !== undefined && turnId !== null && String(turnId).trim())
-            ? String(turnId).trim()
+    function sealTurnEnd(turnId, opts) {
+        var explicitTurnIdRaw = turnId;
+        var options = opts;
+        if (turnId && typeof turnId === 'object') {
+            options = turnId;
+            explicitTurnIdRaw = options.turnId !== undefined ? options.turnId : options.turn_id;
+        }
+        options = options || {};
+        if (options.version !== undefined && options.version !== _state.version) {
+            return false;
+        }
+        var explicitTurnId = (explicitTurnIdRaw !== undefined && explicitTurnIdRaw !== null && String(explicitTurnIdRaw).trim())
+            ? String(explicitTurnIdRaw).trim()
             : '';
         if (explicitTurnId && _state.turnId !== explicitTurnId) {
             return false;
@@ -2187,11 +2253,12 @@
     }
 
     function flushNow() {
-        var completed = _flushPendingRealisticQueue();
-        if (completed) {
+        var res = _flushPendingRealisticQueue();
+        if (res.completed && res.allRetained) {
             _notifySubscribers({ type: 'flush', reason: 'manual' });
+            return true;
         }
-        return completed;
+        return false;
     }
 
     // ======================== setReactMessageStatus（覆盖） ========================
