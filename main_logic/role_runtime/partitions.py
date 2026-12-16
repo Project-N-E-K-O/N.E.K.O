@@ -99,15 +99,22 @@ class Partition:
         if host is not None:
             reader = host.root
             info = host.kernel.query(branch)
-            if not info or info.parent_id != reader.session_id or info.kind != self.kind:
+            if (
+                not info or info.parent_id != reader.session_id or info.kind != self.kind
+                or info.status != "active" or info.revision != revision
+            ):
                 return None
-            if revision:
-                if not host.kernel.can_read(reader, branch, revision=revision):
-                    return None
-                changed, remaining = host.kernel.watch_projection(branch, revision)
-                deadline = min(deadline, loop.time() + remaining)
-            else:
-                changed = host.kernel.watch_revision(branch, 0)
+            if revision and not host.kernel.can_read(reader, branch, revision=revision):
+                return None
+            try:
+                if revision:
+                    changed, remaining = host.kernel.watch_projection(branch, revision)
+                    deadline = min(deadline, loop.time() + remaining)
+                else:
+                    changed = host.kernel.watch_revision(branch, 0)
+            except SessionError:
+                # Subscribing advances the kernel clock and can cross the deadline.
+                return None
 
         def live():
             # Kernel expiry is lazy and its clock may advance independently.

@@ -205,10 +205,16 @@ class PreparedGroup:
     _consumed: bool = False
 
     def discard(self) -> None:
+        if self._consumed:
+            return
         self._consumed = True
+        for row in self._rows:
+            row.notify_change()
 
     def watch(self, index: int) -> asyncio.Future[None]:
         """Attach before commitment. Does not grant a readable branch."""
+        if self._consumed:
+            raise SessionError("preparation already consumed")
         return self._rows[index].signal()
 
 
@@ -423,8 +429,13 @@ class SessionKernel:
         """Recompute the exact victims now. No scheduling, I/O or policy callback."""
         if not self.can_read_prepared(group.parent, group):
             raise SessionError("preparation expired or used")
-        group.discard()
-        self._register(group._rows)
+        try:
+            self._register(group._rows)
+        except SessionError:
+            group.discard()
+            raise
+        # The registered rows now own the existing signals until their next change.
+        group._consumed = True
         return tuple(row.handle for row in group._rows)
 
     def create(

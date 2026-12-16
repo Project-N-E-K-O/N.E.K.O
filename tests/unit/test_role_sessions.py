@@ -6,7 +6,7 @@ import pytest
 
 from main_logic.role_runtime.partitions import Partition
 from main_logic.role_runtime.session_store import CheckpointError
-from main_logic.role_runtime.sessions import SessionError, SessionKernel
+from main_logic.role_runtime.sessions import Leaf, SessionBusy, SessionError, SessionKernel
 
 pytestmark = pytest.mark.unit
 ROOT = frozenset({"fork", "publish", "share", "read"})
@@ -116,3 +116,104 @@ async def test_checkpoint_recovers_progress_but_not_a_live_answer(tmp_path):
     assert await restored.save(path) == 2
     with pytest.raises(CheckpointError):
         await kernel.save(path)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("published", [False, True])
+async def test_matching_partition_revision_can_complete_a_read(published):
+    kernel = SessionKernel("lan")
+    root = kernel.create("expression", permissions=ROOT, priority=100)
+    host = SimpleNamespace(kernel=kernel, root=root, current=lambda: True)
+    partition = Partition("game", priority=30, ttl=30, max_bytes=256)
+
+    async def request(live):
+        assert live()
+        return "ready"
+
+    with partition.work(host) as branch:
+        revision = kernel.publish(branch, {"round": 1}) if published else 0
+        assert await partition.wait_read(
+            host, branch, request, current=host.current, revision=revision
+        ) == "ready"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("state", ["expired", "cancelled", "replaced", "preempted"])
+async def test_unavailable_partition_does_not_start_a_stale_read(state):
+    now = 0
+    kernel = SessionKernel("lan", max_active=2, clock=lambda: now)
+    root = kernel.create("expression", permissions=ROOT, priority=100)
+    host = SimpleNamespace(kernel=kernel, root=root, current=lambda: True)
+    partition = Partition("game", priority=30, ttl=3, max_bytes=256)
+
+    async def unexpected_request(_live):
+        pytest.fail("unavailable reads must not start the request")
+
+    with partition.work(host, preemptible=True) as branch:
+        if state == "expired":
+            now = 3
+        elif state == "cancelled":
+            kernel.cancel(branch)
+        elif state == "replaced":
+            kernel.publish(branch, {"round": 2})
+        else:
+            kernel.fork(root, "urgent", priority=60, max_bytes=256)
+        assert await partition.wait_read(host, branch, unexpected_request, current=host.current) is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("revision", [0, 1])
+async def test_deadline_between_query_and_subscription_is_an_unavailable_read(monkeypatch, revision):
+    now = 0
+    kernel = SessionKernel("lan", clock=lambda: now)
+    root = kernel.create("expression", permissions=ROOT, priority=100)
+    host = SimpleNamespace(kernel=kernel, root=root, current=lambda: True)
+    partition = Partition("game", priority=30, ttl=3, max_bytes=256)
+
+    async def unexpected_request(_live):
+        pytest.fail("expired reads must not start the request")
+
+    with partition.work(host) as branch:
+        if revision:
+            kernel.publish(branch, {"round": 1})
+        method = "watch_projection" if revision else "watch_revision"
+        subscribe = getattr(kernel, method)
+
+        def expire_then_subscribe(*args):
+            nonlocal now
+            now = 3
+            return subscribe(*args)
+
+        monkeypatch.setattr(kernel, method, expire_then_subscribe)
+        assert await partition.wait_read(
+            host, branch, unexpected_request, current=host.current, revision=revision
+        ) is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("outcome", ["discard", "commit", "full"])
+async def test_prepared_watchers_follow_the_registration_outcome(outcome):
+    kernel = SessionKernel("lan", max_sessions=3)
+    root = kernel.create("expression", permissions=ROOT, priority=100)
+    group = kernel.fork_group(
+        root, (Leaf("facts", 30, 256, {"round": 1}), Leaf("thought", 30, 256)),
+        permissions=OUTPUT, ttl=30, prepare_only=True,
+    )
+    first, second = group.watch(0), group.watch(1)
+    if outcome == "commit":
+        facts, thought = kernel.commit_group(group)
+        group.discard()
+        assert not first.done() and not second.done()
+        kernel.cancel(facts)
+        assert first.done() and not second.done()
+        kernel.destroy(thought)
+    elif outcome == "full":
+        kernel.fork(root, "other", priority=30)
+        with pytest.raises(SessionBusy):
+            kernel.commit_group(group)
+    else:
+        group.discard()
+        group.discard()
+    assert first.done() and second.done()
+    with pytest.raises(SessionError):
+        group.watch(0)
