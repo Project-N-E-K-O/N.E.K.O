@@ -273,6 +273,7 @@ export interface InterpageRuntime {
 
     // Part 3: cross-window-broadcast-and-bridge
     nextIdleChatLifecycleSequence: () => number;
+    isTransientYuiGuidePublishFailure: (result: unknown) => boolean;
     postInterpageMessage: (
         message: Record<string, any> | null | undefined,
         options?: InterpagePostOptions,
@@ -293,6 +294,7 @@ export interface InterpageRuntime {
     resetAppliedYuiGuideChatMessageIds: () => void;
     clearYuiGuideChatMessages: () => void;
     drainPendingYuiGuideChatBridgeQueue: () => void;
+    hasPendingYuiGuideChatReplayMessage: (message: Record<string, any> | null | undefined) => boolean;
     recordPendingYuiGuideChatReplay: (message: Record<string, any> | null | undefined) => void;
     replayPendingYuiGuideChatMessages: () => number;
     clearIcebreakerBridgeFlushTimer: () => void;

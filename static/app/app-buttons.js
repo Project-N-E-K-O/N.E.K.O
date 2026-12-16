@@ -802,6 +802,14 @@
 
     if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
         window.addEventListener('neko-screenshot-local-save-changed', mod.resetScreenshotSaveAvailability);
+        var settingsChangeEventName = (window.NekoSettingsStore && window.NekoSettingsStore.CHANGE_EVENT)
+            || 'neko:settings-changed';
+        window.addEventListener(settingsChangeEventName, function (event) {
+            var detail = event && event.detail;
+            if (detail && detail.key === 'screenshotLocalSave' && (detail.ok !== false || detail.value === false)) {
+                mod.resetScreenshotSaveAvailability();
+            }
+        });
         window.addEventListener('storage', function (event) {
             if (event && event.key === 'nekoScreenshotLocalSaveSync') {
                 mod.resetScreenshotSaveAvailability();

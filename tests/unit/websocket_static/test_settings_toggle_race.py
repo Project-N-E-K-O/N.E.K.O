@@ -345,9 +345,12 @@ def test_shared_settings_writes_carry_explicit_change_metadata():
     assert "Number.isInteger(meta.serverRevision)" in optimization_reader
     assert "isFinite(meta.optimizationDecision.writeId)" not in optimization_reader
 
+    assert "window.addEventListener('storage', _handleIncomingSharedSettingsEvent);" in settings_source
     listener_block = settings_source.split(
-        "window.addEventListener('storage', function (event) {", 1
-    )[1].split("});", 1)[0]
+        "function _handleIncomingSharedSettingsEvent(event) {", 1
+    )[1].split(
+        "\n    window.addEventListener('storage', _handleIncomingSharedSettingsEvent);", 1
+    )[0]
     # Authority requires explicit intent + freshness + outranking this window's
     # own explicit choice; absent metadata falls back to today's
     # value-difference behaviour. The fourth term is load-bearing:

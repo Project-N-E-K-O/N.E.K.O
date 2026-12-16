@@ -1893,3 +1893,1712 @@ test('Electron IPC async ack failure retries compact-surface unavailable state a
     assert.equal(allowlistPublishes[allowlistPublishes.length - 1].length, 0);
     if (speakRelease) speakRelease();
 });
+
+test('1B-B1c chat.html loads app-settings-store.js after cross-window-bus.js and pages_router.py tracks its asset version', () => {
+    const chatHtml = fs.readFileSync(path.join(REPO_ROOT, 'templates/chat.html'), 'utf8');
+    const pagesRouter = fs.readFileSync(path.join(REPO_ROOT, 'main_routers/pages_router.py'), 'utf8');
+
+    const busIdx = chatHtml.indexOf('/static/app/cross-window-bus.js');
+    const storeIdx = chatHtml.indexOf('/static/app/app-settings-store.js?v={{ static_asset_version }}');
+    const subtitleIdx = chatHtml.indexOf('/static/subtitle/subtitle-shared.js');
+    const stateIdx = chatHtml.indexOf('/static/app/app-state.js');
+    const settingsIdx = chatHtml.indexOf('/static/app/app-settings.js');
+
+    assert.ok(busIdx >= 0, 'chat.html must include cross-window-bus.js');
+    assert.ok(storeIdx > busIdx, 'chat.html must load app-settings-store.js after cross-window-bus.js');
+    assert.ok(subtitleIdx > storeIdx, 'chat.html must load app-settings-store.js before subtitle-shared.js');
+    assert.ok(stateIdx > storeIdx, 'chat.html must load app-settings-store.js before app-state.js');
+    assert.ok(settingsIdx > storeIdx, 'chat.html must load app-settings-store.js before app-settings.js');
+    assert.ok(
+        pagesRouter.includes('"static/app/app-settings-store.js"'),
+        'pages_router.py must register static/app/app-settings-store.js in _YUI_GUIDE_ASSET_VERSION_PATHS',
+    );
+});
+
+test('1B-B1c C6 bridge-command-bus & foundation stop writing deprecated localStorage queue and reject { ok: false } publish results', () => {
+    const BRIDGE_CMD_BUS_SRC = fs.readFileSync(path.join(REPO_ROOT, 'static/tutorial/core/bridge-command-bus.js'), 'utf8');
+    const FOUNDATION_SRC = fs.readFileSync(path.join(REPO_ROOT, 'static/tutorial/yui-guide/director/foundation.js'), 'utf8');
+    const QUEUE_KEY = 'neko_yui_guide_chat_bridge_queue_v1';
+
+    const relay = createPcPr3HostRelay();
+    const petPeer = relay.registerPeer(301, 'pet');
+    const chatPeer = relay.registerPeer(302, 'full-chat');
+
+    const pet = createWindowSandbox({ pathname: '/', hostBus: petPeer.hostBus, isElectronPet: true });
+    const chat = createWindowSandbox({ pathname: '/chat_full', hostBus: chatPeer.hostBus });
+    pet.run(BUS_SRC, 'cross-window-bus.js');
+    chat.run(BUS_SRC, 'cross-window-bus.js');
+    pet.run(BRIDGE_CMD_BUS_SRC, 'bridge-command-bus.js');
+    pet.win.__YuiGuideDirector = {};
+    pet.run(FOUNDATION_SRC, 'foundation.js');
+
+    const received = [];
+    chat.win.nekoCrossWindowBus.subscribe('yui-guide-bridge', (env) => {
+        received.push(env.payload);
+    });
+
+    const foundation = pet.win.__YuiGuideDirector;
+    // Pre-seed legacy key to verify readQueue returns [] and clearQueue still cleans legacy residue.
+    pet.win.localStorage.setItem(QUEUE_KEY, JSON.stringify([{ action: 'legacy' }]));
+    pet.localStorageWrites.length = 0;
+
+    assert.deepEqual(JSON.parse(JSON.stringify(foundation.readYuiGuideChatBridgeQueue())), []);
+    foundation.enqueueYuiGuideChatBridgeMessage({ action: 'yui_guide_append_chat_message', text: 'noop' });
+    assert.equal(
+        pet.localStorageWrites.filter((w) => w.key === QUEUE_KEY).length,
+        0,
+        'foundation enqueue must never write deprecated localStorage queue',
+    );
+
+    // Normal send goes through CrossWindowBus channel adapter with zero localStorage queue writes.
+    const busChannel = {
+        postMessage: (msg) => pet.win.nekoCrossWindowBus.publish('yui-guide-bridge', msg, { targetScope: 'chat' }),
+    };
+    const okSent = foundation.postYuiGuideChatBridgeMessage(busChannel, {
+        action: 'yui_guide_append_chat_message',
+        text: 'hello-bus',
+    });
+    assert.equal(okSent, true);
+    assert.equal(received.length, 1);
+    assert.equal(received[0].text, 'hello-bus');
+    assert.equal(
+        pet.localStorageWrites.filter((w) => w.key === QUEUE_KEY).length,
+        0,
+        'postYuiGuideChatBridgeMessage must not write deprecated localStorage queue',
+    );
+
+    // clearQueue via TutorialBridgeCommandBus still removes legacy residue.
+    const cleanupBus = pet.win.TutorialBridgeCommandBus.createTutorialBridgeCommandBus({
+        window: pet.win,
+        channelProvider: () => busChannel,
+    });
+    cleanupBus.clearQueue();
+    assert.equal(pet.win.localStorage.getItem(QUEUE_KEY), null);
+
+    // Sync { ok: false } or false returned by channel.postMessage must cause post()/postToPet() to return false.
+    const failingBus = pet.win.TutorialBridgeCommandBus.createTutorialBridgeCommandBus({
+        window: pet.win,
+        channelProvider: () => ({
+            postMessage: () => ({ ok: false, reason: 'payload-too-large' }),
+        }),
+    });
+    assert.equal(
+        failingBus.post({ action: 'yui_guide_append_chat_message', text: 'oversized' }),
+        false,
+        'bridge-command-bus post() must return false when channel.postMessage returns { ok: false }',
+    );
+    assert.equal(
+        failingBus.postToPet('yui_guide_user_ready', { ok: 1 }),
+        false,
+        'bridge-command-bus postToPet() must return false when channel.postMessage returns { ok: false }',
+    );
+
+    // Also verify foundation.postYuiGuideChatBridgeMessage and fallback command bus reject synchronous { ok: false }.
+    const rejectingChannel = {
+        postMessage: () => ({ ok: false, reason: 'rejected' }),
+    };
+    const failedFoundationSend = foundation.postYuiGuideChatBridgeMessage(rejectingChannel, {
+        action: 'yui_guide_append_chat_message',
+        text: 'should-fail',
+    });
+    assert.equal(
+        failedFoundationSend,
+        false,
+        'foundation.postYuiGuideChatBridgeMessage must return false when publish returns { ok: false }',
+    );
+    const fallbackBus = foundation.createYuiGuideChatBridgeCommandBus({
+        channelProvider: () => rejectingChannel,
+    });
+    assert.equal(
+        fallbackBus.post({ action: 'yui_guide_append_chat_message', text: 'should-fail-fallback' }),
+        false,
+        'foundation fallback bus post() must return false when publish returns { ok: false }',
+    );
+});
+
+test('1B-B1c subtitle-shared.js syncs across isolated /chat_full partition via CrossWindowBus with zero echo loop and notifies NekoSettingsStore', () => {
+    const STORE_SRC = fs.readFileSync(path.join(REPO_ROOT, 'static/app/app-settings-store.js'), 'utf8');
+    const SUBTITLE_SHARED_SRC = fs.readFileSync(path.join(REPO_ROOT, 'static/subtitle/subtitle-shared.js'), 'utf8');
+
+    const relay = createPcPr3HostRelay();
+    const petPeer = relay.registerPeer(401, 'pet');
+    const chatFullPeer = relay.registerPeer(402, 'full-chat');
+
+    const pet = createWindowSandbox({ pathname: '/', hostBus: petPeer.hostBus, isElectronPet: true });
+    const chatFull = createWindowSandbox({ pathname: '/chat_full', hostBus: chatFullPeer.hostBus });
+    pet.sandbox.navigator = { language: 'zh-CN' };
+    chatFull.sandbox.navigator = { language: 'zh-CN' };
+
+    pet.run(BUS_SRC, 'cross-window-bus.js');
+    pet.run(STORE_SRC, 'app-settings-store.js');
+    pet.run(SUBTITLE_SHARED_SRC, 'subtitle-shared.js');
+
+    chatFull.run(BUS_SRC, 'cross-window-bus.js');
+    chatFull.run(STORE_SRC, 'app-settings-store.js');
+    chatFull.run(SUBTITLE_SHARED_SRC, 'subtitle-shared.js');
+
+    const storeChanges = [];
+    chatFull.win.NekoSettingsStore.subscribe((d) => storeChanges.push(JSON.parse(JSON.stringify(d))));
+
+    const publishesBefore = relay.publishCalls.length;
+    pet.win.nekoSubtitleShared.updateSettings({ subtitleEnabled: true, subtitleFontSize: 34 });
+
+    assert.equal(chatFull.win.nekoSubtitleShared.getSettings().subtitleEnabled, true, 'isolated /chat_full must receive subtitleEnabled=true via CrossWindowBus');
+    assert.equal(chatFull.win.nekoSubtitleShared.getSettings().subtitleFontSize, 34);
+    assert.ok(
+        storeChanges.some((d) => d.key === 'subtitleEnabled' && d.value === true && d.external === true),
+        'subtitle-shared bus sync must notify NekoSettingsStore subscribers for subtitleEnabled',
+    );
+    assert.ok(
+        storeChanges.some((d) => d.key === 'subtitleFontSize' && d.value === 34 && d.external === true),
+        'subtitle-shared bus sync must notify NekoSettingsStore subscribers for subtitleFontSize',
+    );
+    assert.equal(
+        chatFull.win.localStorage.getItem('subtitleEnabled'),
+        'true',
+        'isolated /chat_full must persist received subtitleEnabled patch into its localStorage',
+    );
+    assert.equal(
+        relay.publishCalls.length,
+        publishesBefore + 1,
+        'subtitle-shared receiver must NOT echo subtitle-settings back over CrossWindowBus',
+    );
+});
+
+test('1B-B1c app-proactive reads NekoSettingsStore + sharedSwitchRevokedElsewhere instead of stale isolated localStorage', () => {
+    const PROACTIVE_SRC = fs.readFileSync(path.join(REPO_ROOT, 'static/app/app-proactive.js'), 'utf8');
+
+    const box = createWindowSandbox({ pathname: '/chat_full' });
+    box.win.localStorage.setItem('project_neko_settings', JSON.stringify({
+        proactiveChatEnabled: false,
+        proactiveVisionEnabled: false,
+        proactiveVisionChatEnabled: false,
+        proactivePersonalChatEnabled: false,
+    }));
+    let storeValues = {
+        proactiveChatEnabled: true,
+        proactiveVisionEnabled: true,
+        proactiveVisionChatEnabled: true,
+        proactivePersonalChatEnabled: true,
+    };
+    let revokedKeys = new Set();
+    box.win.appState = Object.assign({ settingsHydrated: true }, storeValues);
+    box.win.NekoSettingsStore = {
+        get(key) { return storeValues[key]; },
+    };
+    box.win.appSettings = {
+        sharedSwitchRevokedElsewhere(key) { return revokedKeys.has(key); },
+    };
+    box.run(PROACTIVE_SRC, 'app-proactive.js');
+
+    assert.equal(
+        box.win.appProactive.isProactiveVisionEnabledNow(),
+        true,
+        'app-proactive must trust NekoSettingsStore=true over stale isolated localStorage=false when not revoked',
+    );
+    assert.equal(box.win.appProactive.canProactiveVisionRunDuringSpeech(), true);
+
+    // Flipping NekoSettingsStore (e.g. via CrossWindowBus) turns the switch off immediately.
+    storeValues.proactiveVisionEnabled = false;
+    assert.equal(box.win.appProactive.isProactiveVisionEnabledNow(), false);
+
+    // Revocation flag also blocks immediately.
+    storeValues.proactiveVisionEnabled = true;
+    revokedKeys.add('proactiveVisionEnabled');
+    assert.equal(box.win.appProactive.isProactiveVisionEnabledNow(), false);
+});
+
+test('1B-B1c tutorial settings-tour-flow & director-core prefer [data-neko-setting] selectors with legacy ID fallback', () => {
+    const TOUR_FLOW_SRC = fs.readFileSync(path.join(REPO_ROOT, 'static/tutorial/core/settings-tour-flow.js'), 'utf8');
+    const DIRECTOR_CORE_SRC = fs.readFileSync(path.join(REPO_ROOT, 'static/tutorial/yui-guide/director/director-core.js'), 'utf8');
+
+    // 1) settings-tour-flow readToggleChecked discovers nested [data-neko-setting] checkbox.
+    const tourBox = createWindowSandbox({ pathname: '/' });
+    tourBox.run(TOUR_FLOW_SRC, 'settings-tour-flow.js');
+    const flow = new tourBox.win.TutorialSettingsTourFlow.SettingsTourFlow({});
+    const container = {
+        tagName: 'DIV',
+        querySelector(sel) {
+            if (sel === 'input[type="checkbox"]') {
+                return { tagName: 'INPUT', type: 'checkbox', checked: true };
+            }
+            return null;
+        },
+    };
+    assert.equal(flow.readToggleChecked(container), true);
+
+    // 2) director-core Day4 mouse-tracking & privacy-mode target resolution prefers [data-neko-setting] inside panel and falls back to legacy IDs.
+    const declGazeEl = { id: 'decl-gaze' };
+    const legacyGazeEl = { id: 'live2d-mouse-tracking-toggle' };
+    const declPrivacyEl = { id: 'decl-privacy' };
+    const legacyPrivacyEl = { id: 'live2d-privacy-mode-button' };
+    let enableDeclarative = true;
+
+    const fakeAnimPanel = {
+        querySelectorAll(sel) {
+            if (enableDeclarative && sel === '[data-neko-setting="mouseTrackingEnabled"]') return [declGazeEl];
+            return [];
+        },
+    };
+    const fakePrivacyPanel = {
+        querySelectorAll(sel) {
+            if (enableDeclarative && sel === '[data-neko-setting="privacyMode"]') return [declPrivacyEl];
+            return [];
+        },
+    };
+    const dirBox = createWindowSandbox({ pathname: '/' });
+    dirBox.win.document.querySelector = (sel) => {
+        if (sel === '#live2d-mouse-tracking-toggle') return legacyGazeEl;
+        if (sel === '#live2d-toggle-proactive-vision') return legacyPrivacyEl;
+        return null;
+    };
+    dirBox.win.document.querySelectorAll = (sel) => {
+        if (enableDeclarative && sel === '[data-neko-setting="mouseTrackingEnabled"]') return [declGazeEl];
+        if (enableDeclarative && sel === '[data-neko-setting="privacyMode"]') return [declPrivacyEl];
+        return [];
+    };
+    dirBox.win.YuiGuideOverlay = class {};
+    const directorFactory = new Function('window', 'document', 'namespace', `${DIRECTOR_CORE_SRC.replace(/^\(function\s*\(namespace\)\s*\{/, '').replace(/\}\)\([^)]*\);?\s*$/, '')}`);
+    const ns = {
+        YuiGuideVoiceQueue: class {},
+        YuiGuideEmotionBridge: class {},
+        CursorAnchorStore: class {},
+    };
+    directorFactory(dirBox.win, dirBox.win.document, ns);
+    const proto = ns.YuiGuideDirector.prototype;
+    const fakeDirector = Object.assign(Object.create(proto), {
+        isElementVisible: () => true,
+        resolveElement: (sel) => {
+            if (sel === '#${p}-mouse-tracking-toggle') return legacyGazeEl;
+            if (sel === '#${p}-toggle-proactive-vision') return legacyPrivacyEl;
+            return null;
+        },
+        getAvatarFloatingSidePanel: (panelId) => {
+            if (panelId === 'animation-settings') return fakeAnimPanel;
+            if (panelId === 'interval-proactive-vision') return fakePrivacyPanel;
+            return null;
+        },
+    });
+
+    assert.equal(proto.getDay4MouseTrackingTarget.call(fakeDirector), declGazeEl, 'must prefer [data-neko-setting="mouseTrackingEnabled"]');
+    assert.equal(proto.getDay4PrivacyModeButtonTarget.call(fakeDirector), declPrivacyEl, 'must prefer [data-neko-setting="privacyMode"]');
+
+    enableDeclarative = false;
+    assert.equal(proto.getDay4MouseTrackingTarget.call(fakeDirector), legacyGazeEl, 'must fall back to #live2d-mouse-tracking-toggle');
+    assert.equal(proto.getDay4PrivacyModeButtonTarget.call(fakeDirector), legacyPrivacyEl, 'must fall back to #live2d-toggle-proactive-vision');
+});
+
+test('1B-B1c #709 #1 & #706 #5b: subtitle-shared persist:false skips Bus broadcast, monotonic writeId blocks same-partition rollback, and incoming normalization avoids redundant storage writes', () => {
+    const SUBTITLE_SHARED_SRC = fs.readFileSync(path.join(REPO_ROOT, 'static/subtitle/subtitle-shared.js'), 'utf8');
+    const STORE_SRC = fs.readFileSync(path.join(REPO_ROOT, 'static/app/app-settings-store.js'), 'utf8');
+
+    // (1) persist: false must NOT broadcast over Bus or dirty peer localStorage; inbound persist: false is also ignored.
+    {
+        const relay = createPcPr3HostRelay();
+        const petPeer = relay.registerPeer(501, 'pet');
+        const chatPeer = relay.registerPeer(502, 'full-chat');
+        const pet = createWindowSandbox({ pathname: '/', hostBus: petPeer.hostBus, isElectronPet: true });
+        const chat = createWindowSandbox({ pathname: '/chat_full', hostBus: chatPeer.hostBus });
+        pet.sandbox.navigator = { language: 'zh-CN' };
+        chat.sandbox.navigator = { language: 'zh-CN' };
+        pet.run(BUS_SRC, 'cross-window-bus.js');
+        pet.run(STORE_SRC, 'app-settings-store.js');
+        pet.run(SUBTITLE_SHARED_SRC, 'subtitle-shared.js');
+        chat.run(BUS_SRC, 'cross-window-bus.js');
+        chat.run(STORE_SRC, 'app-settings-store.js');
+        chat.run(SUBTITLE_SHARED_SRC, 'subtitle-shared.js');
+
+        const pubsBefore = relay.publishCalls.length;
+        pet.win.nekoSubtitleShared.updateSettings(
+            { subtitleOpacity: 0, subtitlePanelLocked: true },
+            { persist: false, source: 'danmaku-runtime' },
+        );
+        assert.equal(relay.publishCalls.length, pubsBefore, 'persist:false must NOT publish subtitle-settings over CrossWindowBus');
+        assert.equal(chat.win.localStorage.getItem('subtitleOpacity'), null, 'peer localStorage must not be dirtied by persist:false');
+        assert.equal(chat.win.localStorage.getItem('subtitlePanelLocked'), null);
+        assert.equal(chat.win.nekoSubtitleShared.getSettings().subtitlePanelLocked, false);
+
+        // Defense-in-depth: direct Bus payload with persist:false is ignored by receiver.
+        pet.win.nekoCrossWindowBus.publish('settings-sync', {
+            kind: 'subtitle-settings',
+            persist: false,
+            meta: {
+                writerId: 'rogue-peer',
+                writeId: Date.now() + 5000,
+            },
+            patch: { subtitleOpacity: 0, subtitlePanelLocked: true },
+        }, { targetScope: 'others' });
+        assert.equal(chat.win.localStorage.getItem('subtitleOpacity'), null, 'receiver must ignore persist:false Bus payload');
+        assert.equal(chat.win.nekoSubtitleShared.getSettings().subtitlePanelLocked, false);
+    }
+
+    // (2) Same-partition fast writes (50 -> 60): delayed Bus #1 (50) must NOT roll back shared localStorage (60) or trigger setItem.
+    // (3) Unnormalized incoming Bus values (subtitleOpacity: 150 -> 100, subtitleFontSize: '34' -> 34) matching storage trigger 0 redundant setItem writes.
+    {
+        const sharedStorage = new Map();
+        const writtenKeys = [];
+        const sharedLocalStorage = {
+            getItem(k) { return sharedStorage.has(k) ? sharedStorage.get(k) : null; },
+            setItem(k, v) { writtenKeys.push(String(k)); sharedStorage.set(k, String(v)); },
+            removeItem(k) { sharedStorage.delete(k); },
+        };
+        const relay = createPcPr3HostRelay();
+        const winAPeer = relay.registerPeer(503, 'pet');
+        const winBPeer = relay.registerPeer(504, 'chat');
+        const winA = createWindowSandbox({ pathname: '/', hostBus: winAPeer.hostBus });
+        const winB = createWindowSandbox({ pathname: '/chat', hostBus: winBPeer.hostBus });
+        winA.sandbox.navigator = { language: 'zh-CN' };
+        winB.sandbox.navigator = { language: 'zh-CN' };
+        winA.win.localStorage = sharedLocalStorage;
+        winA.sandbox.localStorage = sharedLocalStorage;
+        winB.win.localStorage = sharedLocalStorage;
+        winB.sandbox.localStorage = sharedLocalStorage;
+
+        winA.run(BUS_SRC, 'cross-window-bus.js');
+        winA.run(SUBTITLE_SHARED_SRC, 'subtitle-shared.js');
+        winB.run(BUS_SRC, 'cross-window-bus.js');
+        winB.run(SUBTITLE_SHARED_SRC, 'subtitle-shared.js');
+
+        // WinA writes 50 then immediately 60. Capture Bus #1 envelope to replay late against WinB.
+        winA.win.nekoSubtitleShared.updateSettings({ subtitleOpacity: 50 });
+        const firstBusCall = relay.publishCalls.at(-1);
+        winA.win.nekoSubtitleShared.updateSettings({ subtitleOpacity: 60 });
+        assert.equal(sharedStorage.get('subtitleOpacity'), '60');
+        assert.equal(winB.win.nekoSubtitleShared.getSettings().subtitleOpacity, 60);
+
+        // Replay delayed Bus #1 (opacity 50, older writeId) from WinA to WinB.
+        const writesBeforeReplay = writtenKeys.length;
+        winA.win.nekoCrossWindowBus.publish(firstBusCall.topic, firstBusCall.payload, { targetScope: 'others' });
+        assert.equal(sharedStorage.get('subtitleOpacity'), '60', 'delayed Bus #1 (50) must NOT roll back shared localStorage (60)');
+        assert.equal(winB.win.nekoSubtitleShared.getSettings().subtitleOpacity, 60, 'delayed Bus #1 must NOT roll back runtime state');
+        assert.equal(writtenKeys.length, writesBeforeReplay, 'stale Bus #1 must emit 0 redundant localStorage.setItem calls');
+
+        // Incoming Bus payload with unnormalized values matching normalized storage ('100', '34') and a newer writeId
+        // must emit 0 value-key writes while advancing neko_subtitle_sync_meta_v1 monotonically (pc=4952635882).
+        sharedStorage.set('subtitleOpacity', '100');
+        sharedStorage.set('subtitleFontSize', '34');
+        const writesBeforeNorm = writtenKeys.length;
+        const normWriteId = Date.now() + 9000;
+        winA.win.nekoCrossWindowBus.publish('settings-sync', {
+            kind: 'subtitle-settings',
+            meta: {
+                writerId: 'peer-norm',
+                writeId: normWriteId,
+            },
+            patch: { subtitleOpacity: 150, subtitleFontSize: '34' },
+        }, { targetScope: 'others' });
+        const normWrites = writtenKeys.slice(writesBeforeNorm);
+        const normValueWrites = normWrites.filter((k) => k !== 'neko_subtitle_sync_meta_v1');
+        assert.deepEqual(normValueWrites, [], 'unnormalized incoming patch equal to normalized storage must not rewrite value keys');
+        assert.deepEqual(normWrites, ['neko_subtitle_sync_meta_v1'], 'matching-value newer token must advance disk meta monotonically once');
+        const normMeta = JSON.parse(sharedStorage.get('neko_subtitle_sync_meta_v1') || '{}');
+        assert.deepEqual(normMeta.keyWrites.subtitleOpacity, { writeId: normWriteId, writerId: 'peer-norm' });
+        assert.deepEqual(normMeta.keyWrites.subtitleFontSize, { writeId: normWriteId, writerId: 'peer-norm' });
+        assert.equal(winB.win.nekoSubtitleShared.getSettings().subtitleOpacity, 100);
+        assert.equal(winB.win.nekoSubtitleShared.getSettings().subtitleFontSize, 34);
+    }
+
+    // (4) #731 #2b: after persist:false sets memory to true while localStorage stays null,
+    // an incoming persistent Bus write with the SAME value true (changedKeys === []) must still persist to localStorage and sync meta.
+    {
+        const relay = createPcPr3HostRelay();
+        const petPeer = relay.registerPeer(505, 'pet');
+        const chatPeer = relay.registerPeer(506, 'full-chat');
+        const pet = createWindowSandbox({ pathname: '/', hostBus: petPeer.hostBus, isElectronPet: true });
+        const chat = createWindowSandbox({ pathname: '/chat_full', hostBus: chatPeer.hostBus });
+        pet.sandbox.navigator = { language: 'zh-CN' };
+        chat.sandbox.navigator = { language: 'zh-CN' };
+        pet.run(BUS_SRC, 'cross-window-bus.js');
+        pet.run(SUBTITLE_SHARED_SRC, 'subtitle-shared.js');
+        chat.run(BUS_SRC, 'cross-window-bus.js');
+        chat.run(SUBTITLE_SHARED_SRC, 'subtitle-shared.js');
+
+        chat.win.nekoSubtitleShared.updateSettings(
+            { subtitleDanmakuMode: true },
+            { persist: false, source: 'danmaku-runtime' },
+        );
+        assert.equal(chat.win.nekoSubtitleShared.getSettings().subtitleDanmakuMode, true);
+        assert.equal(chat.win.localStorage.getItem('subtitleDanmakuMode'), null, 'persist:false must leave localStorage untouched');
+
+        pet.win.nekoSubtitleShared.updateSettings({ subtitleDanmakuMode: true });
+        assert.equal(
+            chat.win.localStorage.getItem('subtitleDanmakuMode'),
+            'true',
+            'incoming persistent subtitle-bus-sync matching memory value must still write localStorage when disk differs',
+        );
+        const chatMeta = JSON.parse(chat.win.localStorage.getItem('neko_subtitle_sync_meta_v1') || '{}');
+        assert.ok(
+            chatMeta.keyWrites && chatMeta.keyWrites.subtitleDanmakuMode && typeof chatMeta.keyWrites.subtitleDanmakuMode.writeId === 'number',
+            'persisted same-value subtitle-bus-sync must also write neko_subtitle_sync_meta_v1',
+        );
+    }
+});
+
+test('1B-B1c #706 #6: transition selectors skip hidden legacy fallback, read checkbox nested in [data-neko-setting] wrapper, and isolate avatar prefixes in document scope', () => {
+    const TOUR_FLOW_SRC = fs.readFileSync(path.join(REPO_ROOT, 'static/tutorial/core/settings-tour-flow.js'), 'utf8');
+    const DIRECTOR_CORE_SRC = fs.readFileSync(path.join(REPO_ROOT, 'static/tutorial/yui-guide/director/director-core.js'), 'utf8');
+    const POPUP_CONFIG_SRC = fs.readFileSync(path.join(REPO_ROOT, 'static/avatar/avatar-ui-popup-config.js'), 'utf8');
+
+    // (a) settings-tour-flow: outer non-checkbox [data-neko-setting] wrapper contains inner <input type="checkbox" checked>.
+    {
+        const tourBox = createWindowSandbox({ pathname: '/' });
+        tourBox.run(TOUR_FLOW_SRC, 'settings-tour-flow.js');
+        const flow = new tourBox.win.TutorialSettingsTourFlow.SettingsTourFlow({});
+        const innerCheckbox = { tagName: 'INPUT', type: 'checkbox', checked: true };
+        const outerWrapper = {
+            tagName: 'DIV',
+            querySelector(sel) {
+                if (sel === 'input[type="checkbox"]') return innerCheckbox;
+                if (sel === '[data-neko-setting]') return { tagName: 'SPAN', getAttribute: () => null };
+                return null;
+            },
+        };
+        assert.equal(flow.readToggleChecked(outerWrapper), true, 'readToggleChecked must inspect inner checkbox instead of stopping at non-checkbox [data-neko-setting] wrapper');
+    }
+
+    // (b) director-core: hidden legacy fallback ID must NOT outrank visible [data-neko-setting] control in document.
+    {
+        const hiddenLegacyEl = { id: 'live2d-mouse-tracking-toggle', visible: false };
+        const visibleDeclEl = { id: 'decl-gaze-visible', visible: true };
+        const dirBox = createWindowSandbox({ pathname: '/' });
+        dirBox.win.document.querySelectorAll = (sel) => {
+            if (sel === '[data-neko-setting="mouseTrackingEnabled"]') return [visibleDeclEl];
+            return [];
+        };
+        dirBox.win.YuiGuideOverlay = class {};
+        const directorFactory = new Function('window', 'document', 'namespace', `${DIRECTOR_CORE_SRC.replace(/^\(function\s*\(namespace\)\s*\{/, '').replace(/\}\)\([^)]*\);?\s*$/, '')}`);
+        const ns = {
+            YuiGuideVoiceQueue: class {},
+            YuiGuideEmotionBridge: class {},
+            CursorAnchorStore: class {},
+        };
+        directorFactory(dirBox.win, dirBox.win.document, ns);
+        const proto = ns.YuiGuideDirector.prototype;
+        const fakeDirector = Object.assign(Object.create(proto), {
+            isElementVisible: (el) => Boolean(el && el.visible),
+            resolveElement: (sel) => (sel === '#${p}-mouse-tracking-toggle' ? hiddenLegacyEl : null),
+            getAvatarFloatingSidePanel: () => null,
+        });
+        assert.equal(
+            proto.getDay4MouseTrackingTarget.call(fakeDirector),
+            visibleDeclEl,
+            'director-core must prefer visible [data-neko-setting] in document over hidden legacy fallback ID',
+        );
+    }
+
+    // (c) avatar-ui-popup-config: document-scoped [data-neko-setting] sync for mmd must NOT hit live2d-prefixed control.
+    {
+        const live2dMergeCb = { id: 'live2d-merge-messages-toggle', checked: true, parentElement: null };
+        const mmdMergeCb = { id: 'mmd-merge-messages-toggle', checked: true, parentElement: null };
+        let includeMmdToggle = false;
+        const cfgBox = createWindowSandbox({ pathname: '/' });
+        cfgBox.win.NekoSettingsStore = {
+            has: (k) => k === 'mergeMessagesEnabled',
+            getDisplayState: () => ({ value: false }),
+            get: () => false,
+            subscribe: () => () => {},
+        };
+        cfgBox.win.document.querySelectorAll = (sel) => {
+            if (sel === '[data-neko-setting="mergeMessagesEnabled"]') {
+                return includeMmdToggle ? [live2dMergeCb, mmdMergeCb] : [live2dMergeCb];
+            }
+            return [];
+        };
+        cfgBox.win.document.querySelector = (sel) => {
+            if (sel === '#mmd-merge-messages-toggle' && includeMmdToggle) return mmdMergeCb;
+            if (sel === '#live2d-merge-messages-toggle') return live2dMergeCb;
+            return null;
+        };
+        const fnStart = POPUP_CONFIG_SRC.indexOf('function createSettingsPopupShowSync(prefix)');
+        const fnEnd = POPUP_CONFIG_SRC.indexOf('if (typeof Live2DManager', fnStart);
+        assert.ok(fnStart >= 0 && fnEnd > fnStart);
+        const factory = new Function('window', 'document', `${POPUP_CONFIG_SRC.slice(fnStart, fnEnd)}; return createSettingsPopupShowSync;`);
+        const createSync = factory(cfgBox.win, cfgBox.win.document);
+        const mmdSync = createSync('mmd');
+        const dummyPopup = {
+            querySelector: () => null,
+            querySelectorAll: () => [],
+            isConnected: true,
+        };
+
+        mmdSync(dummyPopup, 'settings');
+        assert.equal(live2dMergeCb.checked, true, 'mmd document-scope sync must NOT mutate live2d-prefixed [data-neko-setting] control');
+
+        includeMmdToggle = true;
+        mmdSync(dummyPopup, 'settings');
+        assert.equal(live2dMergeCb.checked, true, 'live2d control must stay untouched when mmd control exists');
+        assert.equal(mmdMergeCb.checked, false, 'mmd document-scope sync must update mmd-prefixed [data-neko-setting] control');
+    }
+});
+
+test('1B-B1c subtitle-shared rejects stale queued storage events after newer CrossWindowBus updates', () => {
+    const BUS_SRC = fs.readFileSync(path.join(REPO_ROOT, 'static/app/cross-window-bus.js'), 'utf8');
+    const SUBTITLE_SHARED_SRC = fs.readFileSync(path.join(REPO_ROOT, 'static/subtitle/subtitle-shared.js'), 'utf8');
+
+    // (1) Shared partition: WinA writes opacity 50 then 60; WinB receives Bus #2 (60),
+    // then delayed storage event #1 ('50') arrives -> WinB must stay at 60 and emit 0 change events.
+    {
+        const relay = createPcPr3HostRelay();
+        const winAPeer = relay.registerPeer(601, 'pet');
+        const winBPeer = relay.registerPeer(602, 'chat');
+        const sharedStorage = new Map();
+        const sharedLocalStorage = {
+            getItem: (k) => (sharedStorage.has(k) ? sharedStorage.get(k) : null),
+            setItem: (k, v) => { sharedStorage.set(String(k), String(v)); },
+            removeItem: (k) => { sharedStorage.delete(String(k)); },
+        };
+        const winA = createWindowSandbox({ pathname: '/', hostBus: winAPeer.hostBus });
+        const winB = createWindowSandbox({ pathname: '/chat', hostBus: winBPeer.hostBus });
+        winA.sandbox.navigator = { language: 'zh-CN' };
+        winB.sandbox.navigator = { language: 'zh-CN' };
+        winA.win.localStorage = sharedLocalStorage;
+        winA.sandbox.localStorage = sharedLocalStorage;
+        winB.win.localStorage = sharedLocalStorage;
+        winB.sandbox.localStorage = sharedLocalStorage;
+
+        winA.run(BUS_SRC, 'cross-window-bus.js');
+        winA.run(SUBTITLE_SHARED_SRC, 'subtitle-shared.js');
+        winB.run(BUS_SRC, 'cross-window-bus.js');
+        winB.run(SUBTITLE_SHARED_SRC, 'subtitle-shared.js');
+
+        winA.win.nekoSubtitleShared.updateSettings({ subtitleOpacity: 50 });
+        winA.win.nekoSubtitleShared.updateSettings({ subtitleOpacity: 60 });
+        assert.equal(sharedStorage.get('subtitleOpacity'), '60');
+        assert.equal(winB.win.nekoSubtitleShared.getSettings().subtitleOpacity, 60);
+
+        let changeEvents = 0;
+        winB.win.addEventListener('neko-subtitle-settings-change', () => { changeEvents += 1; });
+
+        // Delayed storage event carrying older '50' arrives on WinB.
+        winB.win.dispatchEvent({
+            type: 'storage',
+            key: 'subtitleOpacity',
+            newValue: '50',
+            storageArea: sharedLocalStorage,
+        });
+        assert.equal(winB.win.nekoSubtitleShared.getSettings().subtitleOpacity, 60, 'stale storage event must NOT roll back newer Bus opacity');
+        assert.equal(sharedStorage.get('subtitleOpacity'), '60');
+        assert.equal(changeEvents, 0, 'stale storage event must emit 0 subtitle-settings-change events');
+    }
+
+    // (2) Isolated /chat_full sender delivers Bus (60) after shared WinA wrote 50 -> WinB persists 60,
+    // then delayed storage event #1 ('50') from WinA arrives -> WinB must remain 60 (never stuck at 50).
+    {
+        const relay = createPcPr3HostRelay();
+        const petPeer = relay.registerPeer(603, 'pet');
+        const chatFullPeer = relay.registerPeer(604, 'full-chat');
+        const petStorage = new Map();
+        const petLocalStorage = {
+            getItem: (k) => (petStorage.has(k) ? petStorage.get(k) : null),
+            setItem: (k, v) => { petStorage.set(String(k), String(v)); },
+            removeItem: (k) => { petStorage.delete(String(k)); },
+        };
+        const pet = createWindowSandbox({ pathname: '/', hostBus: petPeer.hostBus });
+        const chatFull = createWindowSandbox({ pathname: '/chat_full', hostBus: chatFullPeer.hostBus });
+        pet.sandbox.navigator = { language: 'zh-CN' };
+        chatFull.sandbox.navigator = { language: 'zh-CN' };
+        pet.win.localStorage = petLocalStorage;
+        pet.sandbox.localStorage = petLocalStorage;
+
+        pet.run(BUS_SRC, 'cross-window-bus.js');
+        pet.run(SUBTITLE_SHARED_SRC, 'subtitle-shared.js');
+        chatFull.run(BUS_SRC, 'cross-window-bus.js');
+        chatFull.run(SUBTITLE_SHARED_SRC, 'subtitle-shared.js');
+
+        // Simulate older peer write on shared partition leaving '50', then isolated /chat_full sends newer Bus (60).
+        petStorage.set('subtitleOpacity', '50');
+        chatFull.win.nekoSubtitleShared.updateSettings({ subtitleOpacity: 60 });
+        assert.equal(pet.win.nekoSubtitleShared.getSettings().subtitleOpacity, 60);
+        assert.equal(petStorage.get('subtitleOpacity'), '60');
+
+        // Delayed storage event carrying older '50' arrives on pet.
+        pet.win.dispatchEvent({
+            type: 'storage',
+            key: 'subtitleOpacity',
+            newValue: '50',
+            storageArea: petLocalStorage,
+        });
+        assert.equal(pet.win.nekoSubtitleShared.getSettings().subtitleOpacity, 60, 'delayed storage event must NOT overwrite isolated /chat_full Bus update');
+        assert.equal(petStorage.get('subtitleOpacity'), '60');
+    }
+
+    // (3) Delayed storage event ('50') arrives BEFORE Bus #2 while disk ALREADY moved to '60' + newer disk token ->
+    // syncSettingsFromStorage must adopt live disk value ('60'), never pairing stale '50' with the newer disk token.
+    {
+        const winB = createWindowSandbox({ pathname: '/chat' });
+        winB.sandbox.navigator = { language: 'zh-CN' };
+        const sharedStorage = new Map();
+        const sharedLocalStorage = {
+            getItem: (k) => (sharedStorage.has(k) ? sharedStorage.get(k) : null),
+            setItem: (k, v) => { sharedStorage.set(String(k), String(v)); },
+            removeItem: (k) => { sharedStorage.delete(String(k)); },
+        };
+        winB.win.localStorage = sharedLocalStorage;
+        winB.sandbox.localStorage = sharedLocalStorage;
+        winB.run(SUBTITLE_SHARED_SRC, 'subtitle-shared.js');
+
+        // Peer wrote '50' then '60' with newer token T2; disk already has '60' + T2 when storage event #1 ('50') fires.
+        sharedStorage.set('subtitleOpacity', '60');
+        sharedStorage.set('neko_subtitle_sync_meta_v1', JSON.stringify({
+            keyWrites: {
+                subtitleOpacity: { writeId: Date.now() + 8000, writerId: 'remote-peer-w1' },
+            },
+        }));
+        winB.win.dispatchEvent({
+            type: 'storage',
+            key: 'subtitleOpacity',
+            newValue: '50',
+            storageArea: sharedLocalStorage,
+        });
+        assert.equal(winB.win.nekoSubtitleShared.getSettings().subtitleOpacity, 60, 'stale storage event with newer disk state must read live disk value 60');
+    }
+});
+
+test('1B-B1c pc=4952635882, pc=4952635861 & CR Architecture #1: matching-value meta reload guard, per-key storage failure isolation, and rejected guide append never enters replay buffer', async () => {
+    const SUBTITLE_SHARED_SRC = fs.readFileSync(path.join(REPO_ROOT, 'static/subtitle/subtitle-shared.js'), 'utf8');
+
+    // (1) pc=4952635882: disk holds 50 at v1 -> Bus delivers 50 at v3 (matching value, newer token) ->
+    // disk meta advances to v3 without rewriting value key; after reload, delayed intermediate 60 at v2 is rejected!
+    {
+        const storage = new Map([
+            ['subtitleOpacity', '50'],
+            ['neko_subtitle_sync_meta_v1', JSON.stringify({
+                keyWrites: { subtitleOpacity: { writeId: 1000, writerId: 'peer-a' } },
+            })],
+        ]);
+        const writtenKeys = [];
+        const localStorageObj = {
+            getItem: (k) => (storage.has(k) ? storage.get(k) : null),
+            setItem: (k, v) => { writtenKeys.push(String(k)); storage.set(String(k), String(v)); },
+            removeItem: (k) => { storage.delete(String(k)); },
+        };
+        const relay = createPcPr3HostRelay();
+        const senderPeer = relay.registerPeer(701, 'pet');
+        const recvPeer = relay.registerPeer(702, 'full-chat');
+        const sender = createWindowSandbox({ pathname: '/', hostBus: senderPeer.hostBus });
+        const recv1 = createWindowSandbox({ pathname: '/chat_full', hostBus: recvPeer.hostBus });
+        sender.sandbox.navigator = { language: 'zh-CN' };
+        recv1.sandbox.navigator = { language: 'zh-CN' };
+        recv1.win.localStorage = localStorageObj;
+        recv1.sandbox.localStorage = localStorageObj;
+        sender.run(BUS_SRC, 'cross-window-bus.js');
+        recv1.run(BUS_SRC, 'cross-window-bus.js');
+        recv1.run(SUBTITLE_SHARED_SRC, 'subtitle-shared.js');
+
+        const writesBefore = writtenKeys.length;
+        sender.win.nekoCrossWindowBus.publish('settings-sync', {
+            kind: 'subtitle-settings',
+            persist: true,
+            meta: { writeId: 3000, writerId: 'peer-a' },
+            patch: { subtitleOpacity: 50 },
+        }, { targetScope: 'others' });
+        assert.deepEqual(
+            writtenKeys.slice(writesBefore),
+            ['neko_subtitle_sync_meta_v1'],
+            '50/v3 matching disk 50/v1 must write ONLY meta key, zero value-key writes',
+        );
+
+        // Simulate reload of recv window on the same localStorage partition -> delayed 60/v2 must be rejected!
+        const recvReloadedPeer = relay.registerPeer(703, 'full-chat');
+        const recvReloaded = createWindowSandbox({ pathname: '/chat_full', hostBus: recvReloadedPeer.hostBus });
+        recvReloaded.sandbox.navigator = { language: 'zh-CN' };
+        recvReloaded.win.localStorage = localStorageObj;
+        recvReloaded.sandbox.localStorage = localStorageObj;
+        recvReloaded.run(BUS_SRC, 'cross-window-bus.js');
+        recvReloaded.run(SUBTITLE_SHARED_SRC, 'subtitle-shared.js');
+        assert.equal(recvReloaded.win.nekoSubtitleShared.getSettings().subtitleOpacity, 50);
+
+        sender.win.nekoCrossWindowBus.publish('settings-sync', {
+            kind: 'subtitle-settings',
+            persist: true,
+            meta: { writeId: 2000, writerId: 'peer-a' },
+            patch: { subtitleOpacity: 60 },
+        }, { targetScope: 'others' });
+        assert.equal(recvReloaded.win.nekoSubtitleShared.getSettings().subtitleOpacity, 50, 'reloaded window must reject delayed 60/v2 using persisted v3 meta');
+        assert.equal(storage.get('subtitleOpacity'), '50');
+    }
+
+    // (2) pc=4952635861: per-key storage failure isolation across subtitle-bus-sync, app-settings-sync, app-settings-save, and local updateSettings.
+    // When setItem throws on subtitleOpacity while subtitleFontSize succeeds, disk meta commits ONLY subtitleFontSize (never subtitleOpacity).
+    for (const mode of ['subtitle-bus-sync', 'app-settings-sync', 'app-settings-save', 'local']) {
+        const storage = new Map([
+            ['subtitleOpacity', '25'],
+            ['subtitleFontSize', '26'],
+            ['neko_subtitle_sync_meta_v1', JSON.stringify({
+                keyWrites: {
+                    subtitleOpacity: { writeId: 100, writerId: 'init' },
+                    subtitleFontSize: { writeId: 100, writerId: 'init' },
+                },
+            })],
+        ]);
+        const flakyStorage = {
+            getItem: (k) => (storage.has(k) ? storage.get(k) : null),
+            setItem: (k, v) => {
+                if (k === 'subtitleOpacity') {
+                    throw new Error('QuotaExceededError');
+                }
+                storage.set(String(k), String(v));
+            },
+            removeItem: (k) => { storage.delete(String(k)); },
+        };
+        const box = createWindowSandbox({ pathname: '/chat_full' });
+        box.sandbox.navigator = { language: 'zh-CN' };
+        box.win.localStorage = flakyStorage;
+        box.sandbox.localStorage = flakyStorage;
+        box.run(SUBTITLE_SHARED_SRC, 'subtitle-shared.js');
+
+        if (mode === 'subtitle-bus-sync') {
+            box.win.nekoSubtitleShared.updateSettings(
+                { subtitleOpacity: 80, subtitleFontSize: 34 },
+                {
+                    source: 'subtitle-bus-sync',
+                    persist: true,
+                    persistKeys: ['subtitleOpacity', 'subtitleFontSize'],
+                    syncWriteToken: { writeId: 500, writerId: 'peer-bus' },
+                },
+            );
+        } else if (mode === 'app-settings-sync') {
+            box.win.nekoSubtitleShared.updateSettings(
+                { subtitleOpacity: 80, subtitleFontSize: 34 },
+                {
+                    source: 'app-settings-sync',
+                    persist: true,
+                    syncWriteTokens: {
+                        subtitleOpacity: { writeId: 500, writerId: 'peer-app' },
+                        subtitleFontSize: { writeId: 500, writerId: 'peer-app' },
+                    },
+                },
+            );
+        } else if (mode === 'app-settings-save') {
+            box.win.nekoSubtitleShared.updateSettings(
+                { subtitleOpacity: 80, subtitleFontSize: 34 },
+                {
+                    source: 'app-settings-save',
+                    persist: true,
+                    syncWriteToken: { writeId: 500, writerId: 'peer-save' },
+                },
+            );
+        } else {
+            box.win.nekoSubtitleShared.updateSettings({ subtitleOpacity: 80, subtitleFontSize: 34 });
+        }
+
+        assert.equal(storage.get('subtitleOpacity'), '25', `${mode}: failed subtitleOpacity write must leave old disk value`);
+        assert.equal(storage.get('subtitleFontSize'), '34', `${mode}: sibling subtitleFontSize write must still succeed`);
+        const metaAfter = JSON.parse(storage.get('neko_subtitle_sync_meta_v1') || '{}');
+        assert.equal(
+            metaAfter.keyWrites.subtitleOpacity.writeId,
+            100,
+            `${mode}: failed subtitleOpacity write must NOT advance disk meta past 100`,
+        );
+        assert.ok(
+            metaAfter.keyWrites.subtitleFontSize.writeId > 100,
+            `${mode}: succeeded subtitleFontSize write must advance disk meta`,
+        );
+    }
+
+    // (3) CR Architecture Finding #1: when bus.publish rejects a streaming first frame ({ ok: false }),
+    // Pet must NOT record it in _pendingYuiGuideChatReplay so late /chat ready replays 0 orphaned frames;
+    // while yui_guide_clear_chat_messages still clears previously accepted frames even if transport returns false.
+    {
+        const relay = createPcPr3HostRelay();
+        const petPeer = relay.registerPeer(710, 'pet');
+        const chatPeer = relay.registerPeer(711, 'compact-chat');
+        const pet = createWindowSandbox({ pathname: '/', hostBus: petPeer.hostBus, isElectronPet: true });
+        const chat = createWindowSandbox({ pathname: '/chat', hostBus: chatPeer.hostBus });
+        for (const peer of [pet, chat]) {
+            peer.run(BUS_SRC, 'cross-window-bus.js');
+            peer.rt = mountInterpageCore(peer, { runRelay: false });
+        }
+        mountInterpageRelay(pet, pet.rt);
+
+        const flushAsync = async () => {
+            for (let i = 0; i < 3; i += 1) {
+                await new Promise((r) => setImmediate(r));
+                await new Promise((r) => setTimeout(r, 15));
+            }
+        };
+        const readyTsBase = Date.now() + 1000;
+
+        // Force Pet's bus.publish to reject the first append frame with { ok: false }.
+        const origPublish = pet.win.nekoCrossWindowBus.publish;
+        let rejectNext = true;
+        pet.win.nekoCrossWindowBus.publish = function (...args) {
+            if (rejectNext) {
+                rejectNext = false;
+                return { ok: false, reason: 'payload-too-large' };
+            }
+            return origPublish.apply(this, args);
+        };
+
+        const appendRejected = pet.rt.nekoBroadcastChannel.postMessage({
+            action: 'yui_guide_append_chat_message',
+            message: { id: 'orphan-frame-1', role: 'assistant', text: 'oversized-first-frame', status: 'streaming' },
+        });
+        assert.equal(appendRejected && appendRejected.ok, false, 'rejected publish must return { ok: false }');
+
+        // Also test postYuiGuideMessageToChat direct path when transport rejects.
+        rejectNext = true;
+        const postRejected = pet.rt.postYuiGuideMessageToChat('yui_guide_append_chat_message', {
+            message: { id: 'orphan-frame-2', role: 'assistant', text: 'oversized-direct', status: 'streaming' },
+        });
+        assert.equal(postRejected, false, 'postYuiGuideMessageToChat must return false when transport rejects');
+
+        // Now late /chat mounts and sends yui_guide_chat_ready -> wait for async hostBus delivery & assert 0 orphaned frames!
+        const chatAppends = [];
+        chat.win.reactChatWindowHost = {
+            appendMessage(msg) { chatAppends.push(msg); return msg; },
+            updateMessage() { return true; },
+            openWindow() {},
+        };
+        mountInterpageRelay(chat, chat.rt);
+        chat.rt.postYuiGuideMessageToPet('yui_guide_chat_ready', { timestamp: readyTsBase + 10 });
+        await flushAsync();
+        assert.equal(chatAppends.length, 0, 'rejected append frames must NOT be replayed to late-joining /chat');
+
+        // Positive control: accept one valid frame and verify a fresh late /chat DOES receive it on yui_guide_chat_ready.
+        const accepted = pet.rt.postYuiGuideMessageToChat('yui_guide_append_chat_message', {
+            message: { id: 'valid-frame-1', role: 'assistant', text: 'hello', status: 'done' },
+        });
+        assert.equal(accepted, true);
+        await flushAsync();
+
+        const chatPositiveAppends = [];
+        const chatPosPeer = relay.registerPeer(712, 'full-chat');
+        const chatPos = createWindowSandbox({ pathname: '/chat', hostBus: chatPosPeer.hostBus });
+        chatPos.run(BUS_SRC, 'cross-window-bus.js');
+        chatPos.rt = mountInterpageCore(chatPos, { runRelay: false });
+        chatPos.win.reactChatWindowHost = {
+            appendMessage(msg) { chatPositiveAppends.push(msg); return msg; },
+            updateMessage() { return true; },
+            openWindow() {},
+        };
+        mountInterpageRelay(chatPos, chatPos.rt);
+        chatPos.rt.postYuiGuideMessageToPet('yui_guide_chat_ready', { timestamp: readyTsBase + 20 });
+        await flushAsync();
+        assert.equal(chatPositiveAppends.length, 1, 'accepted frame must replay to late /chat');
+        assert.equal(chatPositiveAppends[0].id, 'valid-frame-1');
+
+        // Clear buffer EVEN when transport rejects clear -> next late /chat must receive 0 frames!
+        rejectNext = true;
+        pet.rt.nekoBroadcastChannel.postMessage({
+            action: 'yui_guide_clear_chat_messages',
+        });
+        const chatAppendsAfterClear = [];
+        const chat2Peer = relay.registerPeer(713, 'full-chat');
+        const chat2 = createWindowSandbox({ pathname: '/chat', hostBus: chat2Peer.hostBus });
+        chat2.run(BUS_SRC, 'cross-window-bus.js');
+        chat2.rt = mountInterpageCore(chat2, { runRelay: false });
+        chat2.win.reactChatWindowHost = {
+            appendMessage(msg) { chatAppendsAfterClear.push(msg); return msg; },
+            updateMessage() { return true; },
+            openWindow() {},
+        };
+        mountInterpageRelay(chat2, chat2.rt);
+        chat2.rt.postYuiGuideMessageToPet('yui_guide_chat_ready', { timestamp: readyTsBase + 30 });
+        await flushAsync();
+        assert.equal(chatAppendsAfterClear.length, 0, 'yui_guide_clear_chat_messages must clear replay buffer even when transport rejects');
+    }
+});
+
+test('1B-B1c Round 7 regressions (#828 P1-1 & #829 P1-3/P1-4): subtitle two-step storage meta sync, mixed app-settings-save unchanged meta commit, and tokenless bus rejection', () => {
+    const subtitleSrc = fs.readFileSync(path.join(REPO_ROOT, 'static/subtitle/subtitle-shared.js'), 'utf8');
+
+    // (1) #828 P1-1: Two-step localStorage write (value key fires BEFORE neko_subtitle_sync_meta_v1 commits)
+    // must converge standalone /subtitle window (no cross-window-bus.js) in BOTH Scenario A (shared boot meta)
+    // and Scenario B (subtitle wrote 50, then index wrote 80), while normal async order emits only 1 event.
+    {
+        const sharedStorage = new Map();
+        const peers = [];
+        const createSharedStoragePeer = (pathname) => {
+            const listeners = new Map();
+            const peer = { win: null, events: [] };
+            const storageApi = {
+                getItem(k) { return sharedStorage.has(k) ? sharedStorage.get(k) : null; },
+                setItem(k, v) {
+                    const oldVal = sharedStorage.has(k) ? sharedStorage.get(k) : null;
+                    const nextVal = String(v);
+                    sharedStorage.set(k, nextVal);
+                    // Synchronous cross-window storage dispatch simulates value-key event firing BEFORE meta commits.
+                    for (const other of peers) {
+                        if (other === peer) continue;
+                        other.win.dispatchEvent({
+                            type: 'storage',
+                            key: k,
+                            oldValue: oldVal,
+                            newValue: nextVal,
+                            storageArea: other.win.localStorage,
+                        });
+                    }
+                },
+                removeItem(k) {
+                    const oldVal = sharedStorage.has(k) ? sharedStorage.get(k) : null;
+                    sharedStorage.delete(k);
+                    for (const other of peers) {
+                        if (other === peer) continue;
+                        other.win.dispatchEvent({
+                            type: 'storage',
+                            key: k,
+                            oldValue: oldVal,
+                            newValue: null,
+                            storageArea: other.win.localStorage,
+                        });
+                    }
+                },
+            };
+            const win = {
+                location: { pathname, origin: 'http://127.0.0.1:48911' },
+                localStorage: storageApi,
+                CustomEvent: createCustomEventClass(),
+                addEventListener(t, fn) { if (!listeners.has(t)) listeners.set(t, []); listeners.get(t).push(fn); },
+                removeEventListener(t, fn) {
+                    const list = listeners.get(t);
+                    if (!list) return;
+                    const idx = list.indexOf(fn);
+                    if (idx !== -1) list.splice(idx, 1);
+                },
+                dispatchEvent(ev) {
+                    for (const fn of [...(listeners.get(ev.type) || [])]) fn(ev);
+                    return true;
+                },
+                console: { log() {}, warn() {}, error() {} },
+                document: { documentElement: { lang: 'zh-CN' } },
+                navigator: { language: 'zh-CN' },
+            };
+            peer.win = win;
+            const ctx = {
+                window: win,
+                localStorage: storageApi,
+                document: win.document,
+                navigator: win.navigator,
+                CustomEvent: win.CustomEvent,
+                console: win.console,
+                Date,
+                Math,
+            };
+            vm.createContext(ctx);
+            vm.runInContext(subtitleSrc, ctx, { filename: 'subtitle-shared.js' });
+            win.addEventListener('neko-subtitle-settings-change', (ev) => peer.events.push(ev.detail));
+            peers.push(peer);
+            return peer;
+        };
+
+        // Scenario A: both index and /subtitle boot with opacity=50 + initial meta, then index writes 80.
+        sharedStorage.set('subtitleOpacity', '50');
+        sharedStorage.set('neko_subtitle_sync_meta_v1', JSON.stringify({
+            keyWrites: { subtitleOpacity: { writeId: 100, writerId: 'seed-writer' } },
+        }));
+        const indexWin = createSharedStoragePeer('/');
+        const subtitleWin = createSharedStoragePeer('/subtitle');
+        assert.equal(indexWin.win.nekoSubtitleShared.getSettings().subtitleOpacity, 50);
+        assert.equal(subtitleWin.win.nekoSubtitleShared.getSettings().subtitleOpacity, 50);
+
+        indexWin.win.nekoSubtitleShared.updateSettings({ subtitleOpacity: 80 });
+        assert.equal(subtitleWin.win.nekoSubtitleShared.getSettings().subtitleOpacity, 80, 'Scenario A: /subtitle must sync opacity=80 via meta storage event');
+        assert.equal(subtitleWin.events.length, 1, 'Scenario A: exactly 1 change event on /subtitle');
+        assert.ok(subtitleWin.events[0].keyWriteTokens && subtitleWin.events[0].keyWriteTokens.subtitleOpacity, 'Scenario A: meta storage sync must forward keyWriteTokens');
+
+        // Scenario B: /subtitle writes 50 (now disk meta has /subtitle's own writerId), then index writes 80.
+        subtitleWin.events.length = 0;
+        subtitleWin.win.nekoSubtitleShared.updateSettings({ subtitleOpacity: 50 });
+        assert.equal(indexWin.win.nekoSubtitleShared.getSettings().subtitleOpacity, 50);
+        subtitleWin.events.length = 0;
+
+        indexWin.win.nekoSubtitleShared.updateSettings({ subtitleOpacity: 80 });
+        assert.equal(subtitleWin.win.nekoSubtitleShared.getSettings().subtitleOpacity, 80, 'Scenario B: /subtitle must sync opacity=80 even after its own prior write');
+        assert.equal(subtitleWin.events.length, 1, 'Scenario B: exactly 1 change event on /subtitle');
+
+        // Normal async order (meta already committed before value-key event, followed by meta event): 0 duplicate events!
+        subtitleWin.events.length = 0;
+        const metaNow = JSON.parse(sharedStorage.get('neko_subtitle_sync_meta_v1'));
+        const nextWriteId = metaNow.keyWrites.subtitleOpacity.writeId + 50;
+        sharedStorage.set('subtitleOpacity', '65');
+        sharedStorage.set('neko_subtitle_sync_meta_v1', JSON.stringify({
+            keyWrites: { subtitleOpacity: { writeId: nextWriteId, writerId: 'async-peer' } },
+        }));
+        subtitleWin.win.dispatchEvent({
+            type: 'storage',
+            key: 'subtitleOpacity',
+            newValue: '65',
+            storageArea: subtitleWin.win.localStorage,
+        });
+        subtitleWin.win.dispatchEvent({
+            type: 'storage',
+            key: 'neko_subtitle_sync_meta_v1',
+            newValue: sharedStorage.get('neko_subtitle_sync_meta_v1'),
+            storageArea: subtitleWin.win.localStorage,
+        });
+        assert.equal(subtitleWin.win.nekoSubtitleShared.getSettings().subtitleOpacity, 65);
+        assert.equal(subtitleWin.events.length, 1, 'normal async order (value then meta) must emit only 1 change event (0 duplicates)');
+    }
+
+    // (2) #829 P1-3: Mixed source='app-settings-save' (changed userLanguage + unchanged subtitleEnabled)
+    // must commit disk meta for BOTH changed and matching unchanged keys, while still skipping quota-failed changed keys.
+    {
+        const storage = new Map([
+            ['subtitleEnabled', 'true'],
+            ['userLanguage', 'en'],
+            ['neko_subtitle_sync_meta_v1', JSON.stringify({
+                keyWrites: {
+                    subtitleEnabled: { writeId: 100, writerId: 'app-A' },
+                    userLanguage: { writeId: 100, writerId: 'app-A' },
+                },
+            })],
+        ]);
+        let failKey = null;
+        const loadPeer = () => {
+            const storageApi = {
+                getItem(k) { return storage.has(k) ? storage.get(k) : null; },
+                setItem(k, v) {
+                    if (failKey && k === failKey) throw new Error('QuotaExceededError');
+                    storage.set(k, String(v));
+                },
+                removeItem(k) { storage.delete(k); },
+            };
+            const relay = createPcPr3HostRelay();
+            const p = relay.registerPeer(750, 'full-chat');
+            const win = {
+                location: { pathname: '/chat_full', origin: 'http://127.0.0.1:48911' },
+                nekoDesktopHost: { bus: p.hostBus },
+                localStorage: storageApi,
+                CustomEvent: createCustomEventClass(),
+                addEventListener() {},
+                removeEventListener() {},
+                dispatchEvent() { return true; },
+                console: { log() {}, warn() {}, error() {} },
+                document: { documentElement: { lang: 'zh-CN' } },
+                navigator: { language: 'zh-CN' },
+            };
+            const ctx = {
+                window: win,
+                localStorage: storageApi,
+                document: win.document,
+                navigator: win.navigator,
+                CustomEvent: win.CustomEvent,
+                console: win.console,
+                Date,
+                Math,
+            };
+            vm.createContext(ctx);
+            vm.runInContext(BUS_SRC, ctx, { filename: 'cross-window-bus.js' });
+            vm.runInContext(subtitleSrc, ctx, { filename: 'subtitle-shared.js' });
+            return { win, p, relay };
+        };
+
+        const peer1 = loadPeer();
+        assert.equal(peer1.win.nekoSubtitleShared.getSettings().subtitleEnabled, true);
+        assert.equal(peer1.win.nekoSubtitleShared.getSettings().userLanguage, 'en');
+
+        // Mixed save: subtitleEnabled unchanged (true), userLanguage changed ('en' -> 'ja'), both @ writeId 300.
+        peer1.win.nekoSubtitleShared.updateSettings(
+            { subtitleEnabled: true, userLanguage: 'ja' },
+            {
+                source: 'app-settings-save',
+                persist: true,
+                syncWriteTokens: {
+                    subtitleEnabled: { writeId: 300, writerId: 'app-A' },
+                    userLanguage: { writeId: 300, writerId: 'app-A' },
+                },
+            },
+        );
+        const metaAfterMixed = JSON.parse(storage.get('neko_subtitle_sync_meta_v1'));
+        assert.equal(metaAfterMixed.keyWrites.userLanguage.writeId, 300);
+        assert.equal(metaAfterMixed.keyWrites.subtitleEnabled.writeId, 300, 'mixed app-settings-save must also advance disk meta for unchanged matching key subtitleEnabled');
+
+        // Reloaded window must reject delayed intermediate subtitleEnabled=false @ writeId 200.
+        // Include unversioned subtitleOpacity=77 as positive control proving handleCrossWindowSubtitleSync actually ran!
+        const reloaded = loadPeer();
+        assert.equal(reloaded.win.nekoSubtitleShared.getSettings().subtitleEnabled, true);
+        const sender = reloaded.relay.registerPeer(751, 'pet');
+        sender.hostBus.publish('settings-sync', {
+            kind: 'subtitle-settings',
+            persist: true,
+            patch: { subtitleEnabled: false, subtitleOpacity: 77 },
+            meta: { writeId: 200, writerId: 'sub-delayed' },
+        }, { targetScope: 'others' });
+        assert.equal(reloaded.win.nekoSubtitleShared.getSettings().subtitleOpacity, 77, 'positive control: unversioned key in same Bus message must apply');
+        assert.equal(reloaded.win.nekoSubtitleShared.getSettings().subtitleEnabled, true, 'reloaded window must reject delayed writeId=200 after mixed app-settings-save @ 300');
+        assert.equal(storage.get('subtitleEnabled'), 'true');
+
+        // Quota-failed changed key must STILL NOT advance disk meta, while unchanged matching sibling DOES advance!
+        failKey = 'userLanguage';
+        reloaded.win.nekoSubtitleShared.updateSettings(
+            { subtitleEnabled: true, userLanguage: 'ko' },
+            {
+                source: 'app-settings-save',
+                persist: true,
+                syncWriteTokens: {
+                    subtitleEnabled: { writeId: 400, writerId: 'app-A' },
+                    userLanguage: { writeId: 400, writerId: 'app-A' },
+                },
+            },
+        );
+        failKey = null;
+        const metaAfterQuota = JSON.parse(storage.get('neko_subtitle_sync_meta_v1'));
+        assert.equal(metaAfterQuota.keyWrites.userLanguage.writeId, 300, 'quota-failed changed key must NOT advance disk meta past 300');
+        assert.equal(metaAfterQuota.keyWrites.subtitleEnabled.writeId, 400, 'unchanged matching sibling must still advance disk meta to 400');
+    }
+
+    // (3) #829 P1-4 (subtitle-shared side): tokenless subtitle-bus-sync must be rejected once memToken or diskToken exists,
+    // and buildEventKeyWriteTokens must NEVER forge an older knownSubtitleKeyWrites token onto a tokenless event.
+    {
+        const relay = createPcPr3HostRelay();
+        const recvPeer = relay.registerPeer(760, 'full-chat');
+        const senderPeer = relay.registerPeer(761, 'pet');
+        const recv = createWindowSandbox({ pathname: '/chat_full', hostBus: recvPeer.hostBus });
+        recv.win.navigator = { language: 'zh-CN' };
+        recv.sandbox.navigator = recv.win.navigator;
+        recv.run(BUS_SRC, 'cross-window-bus.js');
+        recv.run(subtitleSrc, 'subtitle-shared.js');
+
+        recv.win.nekoSubtitleShared.updateSettings(
+            { userLanguage: 'ja' },
+            { source: 'app-settings-save', persist: true, syncWriteToken: { writeId: 500, writerId: 'app-A' } },
+        );
+        assert.equal(recv.win.nekoSubtitleShared.getSettings().userLanguage, 'ja');
+
+        const emittedEvents = [];
+        recv.win.addEventListener('neko-subtitle-settings-change', (ev) => emittedEvents.push(ev.detail));
+
+        // Send tokenless (no meta) subtitle-bus-sync trying to revert versioned userLanguage to 'en',
+        // alongside an unversioned subtitleOpacity change as positive control proving the Bus handler ran!
+        senderPeer.hostBus.publish('settings-sync', {
+            kind: 'subtitle-settings',
+            persist: true,
+            patch: { userLanguage: 'en', subtitleOpacity: 60 },
+        }, { targetScope: 'others' });
+
+        assert.equal(recv.win.nekoSubtitleShared.getSettings().userLanguage, 'ja', 'tokenless subtitle-bus-sync must NOT overwrite versioned userLanguage');
+        assert.equal(recv.localStorageStore.get('userLanguage'), 'ja', 'tokenless subtitle-bus-sync must NOT overwrite disk userLanguage');
+        assert.equal(recv.win.nekoSubtitleShared.getSettings().subtitleOpacity, 60, 'positive control: unversioned key in same tokenless Bus sync must apply');
+        assert.equal(emittedEvents.length, 1, 'only the unversioned key should emit a change event');
+        assert.deepEqual(Array.from(emittedEvents[0].changedKeys), ['subtitleOpacity'], 'rejected versioned key must not appear in changedKeys');
+
+        // Also verify direct tokenless updateSettings(source='subtitle-bus-sync') does NOT forge writeId:500 in detail.keyWriteTokens!
+        emittedEvents.length = 0;
+        recv.win.nekoSubtitleShared.updateSettings(
+            { userLanguage: 'ko' },
+            { persist: false, source: 'subtitle-bus-sync' },
+        );
+        assert.equal(emittedEvents.length, 1);
+        assert.equal(emittedEvents[0].keyWriteTokens, undefined, 'tokenless subtitle-bus-sync event must NOT forge prior knownSubtitleKeyWrites token');
+    }
+});
+
+test('1B-B1c Round 10 (#4950 CodeRabbit R2 #7/#8/Arch #2/Arch #3): partial-persist Bus filtering, bounded value-checked meta retry, torn same-partition disk healing, and adopted-stream update replay preservation', async () => {
+    const subtitleSrc = fs.readFileSync(path.join(__dirname, '../../static/subtitle/subtitle-shared.js'), 'utf8');
+
+    // (1) CR R2 #7 (4954019531): sender partial localStorage failure publishes ONLY succeededLocalKeys over Bus with persist:true.
+    {
+        const relay = createPcPr3HostRelay();
+        const senderPeer = relay.registerPeer(801, 'pet');
+        const recvPeer = relay.registerPeer(802, 'full-chat');
+        const storage = new Map([
+            ['subtitleOpacity', '25'],
+            ['subtitleFontSize', '26'],
+            ['neko_subtitle_sync_meta_v1', JSON.stringify({
+                keyWrites: {
+                    subtitleOpacity: { writeId: 100, writerId: 'init' },
+                    subtitleFontSize: { writeId: 100, writerId: 'init' },
+                },
+            })],
+        ]);
+        let failAll = false;
+        const flakyStorage = {
+            getItem: (k) => (storage.has(k) ? storage.get(k) : null),
+            setItem: (k, v) => {
+                if (failAll || k === 'subtitleOpacity') {
+                    throw new Error('QuotaExceededError');
+                }
+                storage.set(String(k), String(v));
+            },
+            removeItem: (k) => { storage.delete(String(k)); },
+        };
+        const sender = createWindowSandbox({ pathname: '/', hostBus: senderPeer.hostBus });
+        const recv = createWindowSandbox({ pathname: '/chat_full', hostBus: recvPeer.hostBus });
+        sender.win.navigator = { language: 'zh-CN' };
+        sender.sandbox.navigator = sender.win.navigator;
+        sender.win.localStorage = flakyStorage;
+        sender.sandbox.localStorage = flakyStorage;
+        recv.win.navigator = { language: 'zh-CN' };
+        recv.sandbox.navigator = recv.win.navigator;
+        sender.run(BUS_SRC, 'cross-window-bus.js');
+        sender.run(subtitleSrc, 'subtitle-shared.js');
+        recv.run(BUS_SRC, 'cross-window-bus.js');
+        recv.run(subtitleSrc, 'subtitle-shared.js');
+
+        const pubsBefore = relay.publishCalls.length;
+        sender.win.nekoSubtitleShared.updateSettings({ subtitleOpacity: 80, subtitleFontSize: 34 });
+        assert.equal(relay.publishCalls.length, pubsBefore + 1, 'succeeded key must still publish over Bus');
+        const publishedPatch = relay.publishCalls[relay.publishCalls.length - 1].payload.patch;
+        assert.equal(Object.prototype.hasOwnProperty.call(publishedPatch, 'subtitleOpacity'), false, 'failed-persist subtitleOpacity must NOT be broadcast with persist:true');
+        assert.equal(publishedPatch.subtitleFontSize, 34, 'succeeded subtitleFontSize must be broadcast');
+        assert.equal(recv.win.nekoSubtitleShared.getSettings().subtitleOpacity, 25, 'peer must not receive failed-persist subtitleOpacity');
+        assert.equal(recv.win.nekoSubtitleShared.getSettings().subtitleFontSize, 34, 'peer must adopt succeeded subtitleFontSize');
+
+        // When ALL keys fail localStorage.setItem, Bus must emit 0 messages!
+        failAll = true;
+        const pubsBeforeAllFail = relay.publishCalls.length;
+        sender.win.nekoSubtitleShared.updateSettings({ subtitleOpacity: 90, subtitleFontSize: 44 });
+        assert.equal(relay.publishCalls.length, pubsBeforeAllFail, 'when every key fails localStorage.setItem, Bus must publish 0 messages');
+    }
+
+    // (2) CR R2 #8 (4954019542): meta write failure logs warning + schedules bounded value-checked retry;
+    // retry commits when value still matches, skips if superseded by newer value, and stops cleanly on exhaustion.
+    {
+        // (2a) Recovery on retry + (2b) value-change guard skips stale meta retry.
+        const storage = new Map([
+            ['subtitleOpacity', '25'],
+            ['subtitleFontSize', '26'],
+            ['neko_subtitle_sync_meta_v1', JSON.stringify({
+                keyWrites: {
+                    subtitleOpacity: { writeId: 100, writerId: 'init' },
+                    subtitleFontSize: { writeId: 100, writerId: 'init' },
+                },
+            })],
+        ]);
+        let failMeta = true;
+        const flakyStorage = {
+            getItem: (k) => (storage.has(k) ? storage.get(k) : null),
+            setItem: (k, v) => {
+                if (failMeta && k === 'neko_subtitle_sync_meta_v1') {
+                    throw new Error('QuotaExceededError');
+                }
+                storage.set(String(k), String(v));
+            },
+            removeItem: (k) => { storage.delete(String(k)); },
+        };
+        const timers = new Map();
+        let nextTimerId = 1;
+        const warns = [];
+        const box = createWindowSandbox({ pathname: '/chat_full' });
+        box.win.navigator = { language: 'zh-CN' };
+        box.sandbox.navigator = box.win.navigator;
+        box.win.localStorage = flakyStorage;
+        box.sandbox.localStorage = flakyStorage;
+        box.sandbox.console = { log() {}, warn: (...a) => warns.push(a), error() {} };
+        box.sandbox.setTimeout = (fn, ms) => { const id = nextTimerId++; timers.set(id, { fn, ms }); return id; };
+        box.sandbox.clearTimeout = (id) => { timers.delete(id); };
+        box.run(subtitleSrc, 'subtitle-shared.js');
+
+        // Meta setItem fails on initial write of subtitleOpacity=70 & subtitleFontSize=34.
+        box.win.nekoSubtitleShared.updateSettings({ subtitleOpacity: 70, subtitleFontSize: 34 });
+        assert.equal(storage.get('subtitleOpacity'), '70');
+        assert.equal(storage.get('subtitleFontSize'), '34');
+        assert.equal(JSON.parse(storage.get('neko_subtitle_sync_meta_v1')).keyWrites.subtitleOpacity.writeId, 100, 'initial meta write failed');
+        assert.ok(warns.length >= 1, 'meta write failure must log warning');
+        assert.equal(timers.size, 1, 'meta write failure must arm bounded retry timer');
+        assert.equal(Array.from(timers.values())[0].ms, 100);
+
+        // Before retry runs, subtitleFontSize is changed in memory (persist:false) so pending meta for 34 MUST NOT commit!
+        // Meanwhile subtitleOpacity still matches 70 (both runtime & disk), so its meta MUST commit on retry!
+        box.win.nekoSubtitleShared.updateSettings({ subtitleFontSize: 44 }, { persist: false });
+        failMeta = false;
+        const [[tId, tObj]] = Array.from(timers.entries());
+        timers.delete(tId);
+        tObj.fn();
+
+        const recoveredMeta = JSON.parse(storage.get('neko_subtitle_sync_meta_v1'));
+        assert.ok(recoveredMeta.keyWrites.subtitleOpacity.writeId > 100, 'retry must commit meta for unchanged value subtitleOpacity=70');
+        assert.equal(recoveredMeta.keyWrites.subtitleFontSize.writeId, 100, 'retry must SKIP committing stale meta when runtime value changed to 44');
+        assert.equal(timers.size, 0, 'all retries resolved cleanly with 0 remaining timers');
+
+        // (2c) Exhaustion: persistent meta failure exhausts 3 bounded retry slots [100, 500, 1500], warns, and stops!
+        failMeta = true;
+        warns.length = 0;
+        box.win.nekoSubtitleShared.updateSettings({ subtitleOpacity: 85 });
+        const observedDelays = [];
+        for (let step = 0; step < 5 && timers.size > 0; step += 1) {
+            const [[id, entry]] = Array.from(timers.entries());
+            observedDelays.push(entry.ms);
+            timers.delete(id);
+            entry.fn();
+        }
+        assert.deepEqual(observedDelays, [100, 500, 1500], 'meta retry must follow bounded backoff [100, 500, 1500]');
+        assert.equal(timers.size, 0, 'retry loop must terminate cleanly after exhaustion');
+        assert.ok(warns.length >= 2, 'must warn on initial failure AND on retry exhaustion');
+    }
+
+    // (3) Greptile P1 (pc=4954700983) + CR R2 Arch #2: atomic { keyWrites, keyValues } in
+    // neko_subtitle_sync_meta_v1 prevents equal-token Bus overwrite of an in-progress standalone /subtitle
+    // write (Case A), recovers cleanly from a strictly-newer Bus race mid-write (Case B), and boots new
+    // windows directly to the winning value on torn legacy disk with zero Bus messages.
+    {
+        const relay = createPcPr3HostRelay();
+        const peerA = relay.registerPeer(811, 'pet');
+        const peerB = relay.registerPeer(812, 'full-chat');
+        const sharedDisk = new Map([
+            ['subtitleOpacity', '80'],
+            ['neko_subtitle_sync_meta_v1', JSON.stringify({
+                keyWrites: { subtitleOpacity: { writeId: 2000, writerId: 'WIN-B' } },
+                keyValues: { subtitleOpacity: '80' },
+            })],
+        ]);
+        const diskWrites = [];
+        const sharedStorage = {
+            getItem: (k) => (sharedDisk.has(k) ? sharedDisk.get(k) : null),
+            setItem: (k, v) => { diskWrites.push({ k: String(k), v: String(v) }); sharedDisk.set(String(k), String(v)); },
+            removeItem: (k) => { sharedDisk.delete(String(k)); },
+        };
+        const makeSharedWin = (pathname, hostBus, customStorage = sharedStorage) => {
+            const box = createWindowSandbox({ pathname, hostBus });
+            box.win.navigator = { language: 'zh-CN' };
+            box.sandbox.navigator = box.win.navigator;
+            box.win.localStorage = customStorage;
+            box.sandbox.localStorage = customStorage;
+            if (hostBus) {
+                box.run(BUS_SRC, 'cross-window-bus.js');
+            }
+            box.run(subtitleSrc, 'subtitle-shared.js');
+            return box;
+        };
+
+        // --- Case A (Greptile P1 pc=4954700983 equal-token race): ---
+        // Boot winA with older memToken=1000 before WIN-B committed (2000, '80') to sharedDisk.
+        const initialMeta = new Map([
+            ['subtitleOpacity', '50'],
+            ['neko_subtitle_sync_meta_v1', JSON.stringify({
+                keyWrites: { subtitleOpacity: { writeId: 1000, writerId: 'WIN-A' } },
+                keyValues: { subtitleOpacity: '50' },
+            })],
+        ]);
+        let useShared = false;
+        const switchingStorage = {
+            getItem: (k) => (useShared ? sharedStorage.getItem(k) : (initialMeta.has(k) ? initialMeta.get(k) : null)),
+            setItem: (k, v) => sharedStorage.setItem(k, v),
+            removeItem: (k) => sharedStorage.removeItem(k),
+        };
+        const winA = makeSharedWin('/', peerA.hostBus, switchingStorage);
+        assert.equal(winA.win.nekoSubtitleShared.getSettings().subtitleOpacity, 50);
+
+        // Standalone /subtitle (NO CrossWindowBus!) starts writing 90 @ writeId=2001:
+        // Step-1 writes legacy subtitleOpacity='90' while meta on disk is still (2000, '80').
+        useShared = true;
+        sharedDisk.set('subtitleOpacity', '90');
+        diskWrites.length = 0;
+
+        // Before /subtitle runs Step-2, earlier Bus 80 @ 2000 arrives at winA (memToken=1000 < 2000 === diskToken):
+        // winA adopts 80 in memory, MUST perform 0 disk writes, and MUST NOT overwrite /subtitle's in-progress '90'!
+        peerB.hostBus.publish('settings-sync', {
+            kind: 'subtitle-settings',
+            persist: true,
+            patch: { subtitleOpacity: 80 },
+            meta: { writeId: 2000, writerId: 'WIN-B' },
+        }, { targetScope: 'others' });
+
+        assert.equal(winA.win.nekoSubtitleShared.getSettings().subtitleOpacity, 80, 'runtime adopts Bus 80 @ 2000');
+        assert.equal(sharedDisk.get('subtitleOpacity'), '90', 'Greptile P1 Case A: equal-token Bus must NOT clobber standalone /subtitle Step-1 value 90');
+        assert.equal(diskWrites.length, 0, 'equal-token Bus must perform 0 localStorage writes');
+
+        // Standalone /subtitle completes Step-2 committing atomic (2001, '90') -> storage event converges winA to 90!
+        const meta2001 = JSON.stringify({
+            keyWrites: { subtitleOpacity: { writeId: 2001, writerId: 'STANDALONE-SUB' } },
+            keyValues: { subtitleOpacity: '90' },
+        });
+        sharedDisk.set('neko_subtitle_sync_meta_v1', meta2001);
+        winA.win.dispatchEvent({
+            type: 'storage',
+            key: 'neko_subtitle_sync_meta_v1',
+            newValue: meta2001,
+            storageArea: winA.win.localStorage,
+        });
+        assert.equal(winA.win.nekoSubtitleShared.getSettings().subtitleOpacity, 90, 'winA converges to standalone /subtitle 90 after Step-2');
+        assert.equal(sharedDisk.get('subtitleOpacity'), '90');
+
+        // --- Case B (Greptile P1 strictly-newer Bus race mid-write) + CR R2 Arch #2 (torn legacy disk cold start): ---
+        // Simulate standalone /subtitle (no Bus) interleaved with a strictly-newer Bus (writeId=2500 > 2001) that
+        // overwrote legacy subtitleOpacity='70' while /subtitle was between Step-1 ('95') and Step-2 (writeId=3000, '95').
+        // When /subtitle's Step-2 commits atomic { keyWrites: 3000, keyValues: '95' }, legacy key remains torn at '70'.
+        const subOnly = makeSharedWin('/subtitle', null);
+        // Pause subOnly between Step-1 and Step-2 by intercepting the meta setItem once and injecting Bus 70 @ 2500!
+        let injectedMidWrite = false;
+        const interleaveStorage = {
+            getItem: (k) => sharedStorage.getItem(k),
+            setItem: (k, v) => {
+                if (!injectedMidWrite && k === 'neko_subtitle_sync_meta_v1') {
+                    injectedMidWrite = true;
+                    // Strictly-newer Bus (writeId=2500 > 2001) arrives while /subtitle is between Step-1 and Step-2!
+                    peerB.hostBus.publish('settings-sync', {
+                        kind: 'subtitle-settings',
+                        persist: true,
+                        patch: { subtitleOpacity: 70 },
+                        meta: { writeId: 2500, writerId: 'WIN-B' },
+                    }, { targetScope: 'others' });
+                    assert.equal(sharedDisk.get('subtitleOpacity'), '70', 'strictly-newer Bus overwrote legacy key mid-write');
+                }
+                sharedStorage.setItem(k, v);
+            },
+            removeItem: (k) => sharedStorage.removeItem(k),
+        };
+        subOnly.win.localStorage = interleaveStorage;
+        subOnly.sandbox.localStorage = interleaveStorage;
+        // Advance subOnly's clock/floor above 2500 so its write gets writeId > 2500 (out-ranking Bus 2500).
+        const origNow = subOnly.sandbox.Date.now;
+        subOnly.sandbox.Date = class extends Date { static now() { return 3000; } };
+        subOnly.win.Date = subOnly.sandbox.Date;
+        subOnly.win.nekoSubtitleShared.updateSettings({ subtitleOpacity: 95 });
+        subOnly.sandbox.Date.now = origNow;
+
+        const tornMeta = JSON.parse(sharedDisk.get('neko_subtitle_sync_meta_v1'));
+        assert.equal(sharedDisk.get('subtitleOpacity'), '70', 'legacy key is torn at 70');
+        assert.equal(tornMeta.keyWrites.subtitleOpacity.writeId, 3000, 'Step-2 won token ordering (3000 > 2500)');
+        assert.equal(tornMeta.keyValues.subtitleOpacity, '95', 'Step-2 atomically paired keyValues=95 with writeId=3000');
+
+        // Deliver the Step-2 meta storage event to winA -> winA MUST read atomic keyValues='95' (NOT torn legacy '70')!
+        winA.win.dispatchEvent({
+            type: 'storage',
+            key: 'neko_subtitle_sync_meta_v1',
+            newValue: sharedDisk.get('neko_subtitle_sync_meta_v1'),
+            storageArea: winA.win.localStorage,
+        });
+        assert.equal(winA.win.nekoSubtitleShared.getSettings().subtitleOpacity, 95, 'Case B: meta storage event delivers atomic keyValues=95 despite torn legacy 70');
+
+        // Value-key storage event arriving on a peer (memToken=1000) while atomic meta holds (3000, '95') and legacy is torn '70'
+        // must ALSO adopt canonical 95 (not torn evt.newValue='70')!
+        let winValEvtSwitched = false;
+        const winValEvtStorage = {
+            getItem: (k) => (winValEvtSwitched ? sharedStorage.getItem(k) : (initialMeta.has(k) ? initialMeta.get(k) : null)),
+            setItem: (k, v) => sharedStorage.setItem(k, v),
+            removeItem: (k) => sharedStorage.removeItem(k),
+        };
+        const winValEvt = makeSharedWin('/chat', null, winValEvtStorage);
+        assert.equal(winValEvt.win.nekoSubtitleShared.getSettings().subtitleOpacity, 50);
+        winValEvtSwitched = true;
+        winValEvt.win.dispatchEvent({
+            type: 'storage',
+            key: 'subtitleOpacity',
+            newValue: '70',
+            storageArea: winValEvt.win.localStorage,
+        });
+        assert.equal(winValEvt.win.nekoSubtitleShared.getSettings().subtitleOpacity, 95, 'value-key storage event must read canonical atomic keyValues=95 instead of torn legacy 70');
+        // Brand-new cold-start window booting from torn disk (legacy='70', meta=(3000, '95')) with ZERO Bus messages
+        // MUST boot directly to 95!
+        const coldBootWin = makeSharedWin('/subtitle', null);
+        assert.equal(coldBootWin.win.nekoSubtitleShared.getSettings().subtitleOpacity, 95, 'CR R2 Arch #2: cold-start window boots canonical 95 from atomic keyValues despite torn legacy 70');
+
+        // Normal non-torn case: fresh winC receiving Bus 95 @ 3000 while disk already has meta 3000 -> 0 writes!
+        sharedDisk.set('subtitleOpacity', '95');
+        diskWrites.length = 0;
+        const peerC = relay.registerPeer(813, 'chat');
+        const winC = makeSharedWin('/chat', peerC.hostBus);
+        peerB.hostBus.publish('settings-sync', {
+            kind: 'subtitle-settings',
+            persist: true,
+            patch: { subtitleOpacity: 95 },
+            meta: { writeId: 3000, writerId: tornMeta.keyWrites.subtitleOpacity.writerId },
+        }, { targetScope: 'others' });
+        assert.equal(diskWrites.length, 0, 'normal non-torn disk matching Bus 95 @ 3000 must trigger 0 setItem writes');
+    }
+
+    // (4) CR R2 Arch #3: accepted first frame + transiently rejected final update still updates Pet's replay entry
+    // so recovering /chat replays the finalized message; unadopted rejected first frame & its update still record nothing!
+    {
+        const relay = createPcPr3HostRelay();
+        const petPeer = relay.registerPeer(820, 'pet');
+        const chatPeer = relay.registerPeer(821, 'full-chat');
+        const pet = createWindowSandbox({ pathname: '/', hostBus: petPeer.hostBus });
+        const chat = createWindowSandbox({ pathname: '/chat', hostBus: chatPeer.hostBus });
+        for (const peer of [pet, chat]) {
+            peer.run(BUS_SRC, 'cross-window-bus.js');
+            peer.rt = mountInterpageCore(peer, { runRelay: false });
+        }
+        mountInterpageRelay(pet, pet.rt);
+
+        const flushAsync = async () => {
+            for (let i = 0; i < 3; i += 1) {
+                await new Promise((r) => setImmediate(r));
+                await new Promise((r) => setTimeout(r, 15));
+            }
+        };
+
+        // Step 1: First frame of stream-adopted is ACCEPTED.
+        const appendOk = pet.rt.postYuiGuideMessageToChat('yui_guide_append_chat_message', {
+            message: { id: 'stream-adopted', role: 'assistant', text: '你', status: 'streaming' },
+        });
+        assert.equal(appendOk, true);
+
+        // Step 2: Transient transport failure rejects both the final update of stream-adopted AND a new unadopted stream!
+        const origPublish = pet.win.nekoCrossWindowBus.publish;
+        let forceReject = true;
+        pet.win.nekoCrossWindowBus.publish = function (...args) {
+            if (forceReject) {
+                return { ok: false, reason: 'transport-unavailable' };
+            }
+            return origPublish.apply(this, args);
+        };
+
+        const finalRejected = pet.rt.postYuiGuideMessageToChat('yui_guide_update_chat_message', {
+            messageId: 'stream-adopted',
+            patch: { text: '你好喵，欢迎回来！', status: 'done' },
+        });
+        assert.equal(finalRejected, false, 'transient failure returns false');
+
+        const unadoptedAppend = pet.rt.postYuiGuideMessageToChat('yui_guide_append_chat_message', {
+            message: { id: 'stream-unadopted', role: 'assistant', text: '未接管', status: 'streaming' },
+        });
+        assert.equal(unadoptedAppend, false);
+        const unadoptedUpdate = pet.rt.postYuiGuideMessageToChat('yui_guide_update_chat_message', {
+            messageId: 'stream-unadopted',
+            patch: { text: '未接管终帧', status: 'done' },
+        });
+        assert.equal(unadoptedUpdate, false);
+
+        // Step 3: Transport recovers and /chat sends yui_guide_chat_ready -> replays stream-adopted WITH finalized update,
+        // and replays NOTHING for stream-unadopted!
+        forceReject = false;
+        const chatAppends = [];
+        const chatUpdates = [];
+        chat.win.reactChatWindowHost = {
+            appendMessage(msg) { chatAppends.push(msg); return msg; },
+            updateMessage(id, patch) { chatUpdates.push({ id, patch }); return true; },
+            openWindow() {},
+        };
+        mountInterpageRelay(chat, chat.rt);
+        chat.rt.postYuiGuideMessageToPet('yui_guide_chat_ready', { timestamp: Date.now() + 2000 });
+        await flushAsync();
+
+        assert.deepEqual(chatAppends.map((m) => m.id), ['stream-adopted'], 'only adopted stream should be replayed');
+        assert.equal(chatUpdates.length, 1, 'CR R2 Arch #3: rejected final update of adopted stream must be preserved for replay');
+        assert.equal(chatUpdates[0].id, 'stream-adopted');
+        assert.equal(chatUpdates[0].patch.text, '你好喵，欢迎回来！');
+        assert.equal(chatUpdates[0].patch.status, 'done');
+
+        // Sub-path A (guide-message-relay adapter.postMessage directly): rejected final update via direct adapter call
+        // must still record into replay buffer so direct adapter callers don't lose finalized state.
+        const appendDirect = pet.rt.postYuiGuideMessageToChat('yui_guide_append_chat_message', {
+            message: { id: 'stream-direct-adapter', role: 'assistant', text: '直', status: 'streaming' },
+        });
+        assert.equal(appendDirect, true);
+        forceReject = true;
+        const directRes = pet.rt.nekoBroadcastChannel.postMessage({
+            action: 'yui_guide_update_chat_message',
+            messageId: 'stream-direct-adapter',
+            patch: { text: '直连适配器终帧', status: 'done' },
+        });
+        assert.equal(directRes && directRes.ok, false);
+        forceReject = false;
+
+        // Sub-path B (cross-window-broadcast-and-bridge postYuiGuideMessageToChat without adapter):
+        // when nekoBroadcastChannel is unavailable (e.g. non-adapter/null transport), rejected update still records replay.
+        const appendNoAdapter = pet.rt.postYuiGuideMessageToChat('yui_guide_append_chat_message', {
+            message: { id: 'stream-bridge-only', role: 'assistant', text: '桥', status: 'streaming' },
+        });
+        assert.equal(appendNoAdapter, true);
+        const savedChannel = pet.rt.nekoBroadcastChannel;
+        pet.rt.nekoBroadcastChannel = {
+            postMessage() {
+                return { ok: false, reason: 'ipc-publish-failed' };
+            },
+        };
+        const bridgeOnlyRes = pet.rt.postYuiGuideMessageToChat('yui_guide_update_chat_message', {
+            messageId: 'stream-bridge-only',
+            patch: { text: '仅桥接层终帧', status: 'done' },
+        }, { skipNativeRelay: true });
+        pet.rt.nekoBroadcastChannel = savedChannel;
+        assert.equal(bridgeOnlyRes, false);
+
+        // Fresh chat window requests replay -> verifies both direct-adapter and bridge-only finalized updates replayed!
+        const chatAppends2 = [];
+        const chatUpdates2 = [];
+        chat.win.reactChatWindowHost = {
+            appendMessage(msg) { chatAppends2.push(msg); return msg; },
+            updateMessage(id, patch) { chatUpdates2.push({ id, patch }); return true; },
+            openWindow() {},
+        };
+        chat.rt.postYuiGuideMessageToPet('yui_guide_chat_ready', { timestamp: Date.now() + 4000 });
+        await flushAsync();
+        const updDirect = chatUpdates2.find((u) => u.id === 'stream-direct-adapter');
+        const updBridge = chatUpdates2.find((u) => u.id === 'stream-bridge-only');
+        assert.ok(updDirect && updDirect.patch.text === '直连适配器终帧' && updDirect.patch.status === 'done', 'direct adapter rejected update must replay');
+        assert.ok(updBridge && updBridge.patch.text === '仅桥接层终帧' && updBridge.patch.status === 'done', 'bridge-only rejected update must replay');
+
+        // Sub-path C (#920 permanent CrossWindowBus validation rejection must NEVER poison replay buffer):
+        // Verify BOTH postYuiGuideMessageToChat (adapter + non-adapter channel) AND direct adapter.postMessage
+        // reject payload-too-large and unserializable-payload WITHOUT polluting existing valid updatePayload!
+        const appendPerm = pet.rt.postYuiGuideMessageToChat('yui_guide_append_chat_message', {
+            message: { id: 'stream-perm-guard', role: 'assistant', text: '起', status: 'streaming' },
+        });
+        assert.equal(appendPerm, true);
+        const validPartial = pet.rt.postYuiGuideMessageToChat('yui_guide_update_chat_message', {
+            messageId: 'stream-perm-guard',
+            patch: { text: '合法正文', status: 'streaming' },
+        });
+        assert.equal(validPartial, true);
+
+        const oversizedText = 'X'.repeat(600 * 1024);
+        const oversizedPost = pet.rt.postYuiGuideMessageToChat('yui_guide_update_chat_message', {
+            messageId: 'stream-perm-guard',
+            patch: { oversizedField: oversizedText, status: 'streaming' },
+        }, { skipNativeRelay: true });
+        assert.equal(oversizedPost, false, 'oversized update must be rejected by real CrossWindowBus');
+
+        const circularObj = {};
+        circularObj.self = circularObj;
+        const unserializablePost = pet.rt.postYuiGuideMessageToChat('yui_guide_update_chat_message', {
+            messageId: 'stream-perm-guard',
+            patch: { badCircular: circularObj },
+        }, { skipNativeRelay: true });
+        assert.equal(unserializablePost, false, 'unserializable update must be rejected by real CrossWindowBus');
+
+        // Direct adapter.postMessage permanent rejection (tests guide-message-relay.js directly):
+        const directOversizedRes = pet.rt.nekoBroadcastChannel.postMessage({
+            action: 'yui_guide_update_chat_message',
+            messageId: 'stream-perm-guard',
+            patch: { directOversizedField: oversizedText },
+        });
+        assert.equal(directOversizedRes && directOversizedRes.ok, false);
+        assert.equal(directOversizedRes && directOversizedRes.reason, 'payload-too-large');
+
+        // Bridge-only non-adapter permanent rejection + unknown validation reason fail-closed
+        // (tests cross-window-broadcast-and-bridge.js directly):
+        const savedChanForPerm = pet.rt.nekoBroadcastChannel;
+        pet.rt.nekoBroadcastChannel = {
+            postMessage() {
+                return { ok: false, reason: 'payload-too-large' };
+            },
+        };
+        const bridgeOversizedRes = pet.rt.postYuiGuideMessageToChat('yui_guide_update_chat_message', {
+            messageId: 'stream-perm-guard',
+            patch: { bridgeOversizedField: oversizedText },
+        }, { skipNativeRelay: true });
+        pet.rt.nekoBroadcastChannel = {
+            postMessage() {
+                return { ok: false, reason: 'unknown-future-validation-error' };
+            },
+        };
+        const bridgeUnknownRes = pet.rt.postYuiGuideMessageToChat('yui_guide_update_chat_message', {
+            messageId: 'stream-perm-guard',
+            patch: { unknownValidationField: 'must-not-poison' },
+        }, { skipNativeRelay: true });
+        pet.rt.nekoBroadcastChannel = savedChanForPerm;
+        assert.equal(bridgeOversizedRes, false);
+        assert.equal(bridgeUnknownRes, false);
+
+        // Subsequent valid final update succeeds and merges cleanly with validPartial -> /chat replays BOTH append & update!
+        const validFinal = pet.rt.postYuiGuideMessageToChat('yui_guide_update_chat_message', {
+            messageId: 'stream-perm-guard',
+            patch: { status: 'done' },
+        });
+        assert.equal(validFinal, true);
+
+        const chatAppends3 = [];
+        const chatUpdates3 = [];
+        chat.win.reactChatWindowHost = {
+            appendMessage(msg) { chatAppends3.push(msg); return msg; },
+            updateMessage(id, patch) { chatUpdates3.push({ id, patch }); return true; },
+            openWindow() {},
+        };
+        chat.rt.postYuiGuideMessageToPet('yui_guide_chat_ready', { timestamp: Date.now() + 6000 });
+        await flushAsync();
+
+        assert.ok(chatAppends3.some((m) => m.id === 'stream-perm-guard'), 'stream-perm-guard append must replay');
+        const updPerm = chatUpdates3.find((u) => u.id === 'stream-perm-guard');
+        assert.ok(updPerm, 'valid prior + final updates must replay without being poisoned by permanent Bus rejections');
+        assert.equal(updPerm.patch.text, '合法正文');
+        assert.equal(updPerm.patch.status, 'done');
+        assert.equal(updPerm.patch.oversizedField, undefined);
+        assert.equal(updPerm.patch.badCircular, undefined);
+        assert.equal(updPerm.patch.directOversizedField, undefined);
+        assert.equal(updPerm.patch.bridgeOversizedField, undefined);
+        assert.equal(updPerm.patch.unknownValidationField, undefined);
+    }
+});

@@ -1350,3 +1350,2154 @@ test('memoryAutoReview, memoryStrong, and disableTts reconcile committed backend
     assert.deepEqual(plain(await t2), { ok: false });
     assert.equal(p.store.get('disableTts'), true);
 });
+
+test('screenshotLocalSave POST uses 15000ms abort timeout while other backend POSTs keep 5000ms (#4928 CodeRabbit Minor #2)', async () => {
+    const recordedTimers = [];
+    let hangNextScreenshotPost = false;
+    let lastScreenshotSignal = null;
+    let hangNextTtsPost = false;
+    let lastTtsSignal = null;
+    const window = {
+        appState: {},
+        addEventListener: () => {},
+        dispatchEvent: () => true,
+        saveNEKOSettings: () => {},
+        fetch: (url, opts = {}) => {
+            if (url === '/api/screenshot/available') {
+                return Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve({ available: true, enabled: false }) });
+            }
+            if (url === '/api/screenshot/settings') {
+                if (hangNextScreenshotPost) {
+                    hangNextScreenshotPost = false;
+                    lastScreenshotSignal = opts.signal || null;
+                    return new Promise((_, reject) => {
+                        if (opts.signal) {
+                            opts.signal.addEventListener('abort', () => reject(new Error('AbortError')), { once: true });
+                        }
+                    });
+                }
+                return Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve({ success: true, enabled: true }) });
+            }
+            if (url === '/api/config/tts_mute') {
+                if (hangNextTtsPost) {
+                    hangNextTtsPost = false;
+                    lastTtsSignal = opts.signal || null;
+                    return new Promise((_, reject) => {
+                        if (opts.signal) {
+                            opts.signal.addEventListener('abort', () => reject(new Error('AbortError')), { once: true });
+                        }
+                    });
+                }
+                return Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve({ success: true }) });
+            }
+            if (url === '/api/config/core_api') {
+                return Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve({ disableTts: false }) });
+            }
+            return Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve({}) });
+        },
+    };
+    const sandbox = {
+        window,
+        CustomEvent: class { constructor(type, init) { this.type = type; this.detail = init && init.detail; } },
+        setTimeout: (fn, ms) => { recordedTimers.push({ fn, ms }); return recordedTimers.length; },
+        clearTimeout: () => {},
+        AbortController,
+        fetch: (...args) => window.fetch(...args),
+    };
+    vm.runInNewContext(source, sandbox);
+    const store = window.NekoSettingsStore;
+    await store.read();
+
+    recordedTimers.length = 0;
+    const rShot = await store.set('screenshotLocalSave', true);
+    assert.deepEqual(plain(rShot), { ok: true });
+    assert.deepEqual(recordedTimers.map((t) => t.ms), [15000], 'screenshotLocalSave POST must arm a 15000ms abort timeout');
+
+    // Verify firing the 15000ms abort timer actually aborts the pending screenshot POST signal and settles { ok: false }.
+    recordedTimers.length = 0;
+    hangNextScreenshotPost = true;
+    const hangingShot = store.set('screenshotLocalSave', false);
+    await new Promise((r) => setImmediate(r));
+    assert.equal(recordedTimers.length, 1);
+    assert.equal(recordedTimers[0].ms, 15000);
+    assert.ok(lastScreenshotSignal && lastScreenshotSignal.aborted === false, 'screenshot POST signal must not be aborted before 15000ms timer fires');
+    recordedTimers[0].fn();
+    assert.equal(lastScreenshotSignal.aborted, true, 'invoking 15000ms abort timeout callback must abort screenshot POST fetch signal');
+    assert.deepEqual(plain(await hangingShot), { ok: false });
+
+    recordedTimers.length = 0;
+    const rTts = await store.set('disableTts', true);
+    assert.deepEqual(plain(rTts), { ok: true });
+    assert.deepEqual(recordedTimers.map((t) => t.ms), [5000], 'other backend POSTs must keep the default 5000ms abort timeout');
+
+    // Keep TTS 5000ms abort verification as the default timeout control.
+    recordedTimers.length = 0;
+    hangNextTtsPost = true;
+    const hanging = store.set('disableTts', false);
+    await new Promise((r) => setImmediate(r));
+    assert.equal(recordedTimers.length, 1);
+    assert.equal(recordedTimers[0].ms, 5000);
+    assert.ok(lastTtsSignal && lastTtsSignal.aborted === false);
+    recordedTimers[0].fn();
+    assert.equal(lastTtsSignal.aborted, true, 'invoking abort timeout callback must abort fetch signal');
+    assert.deepEqual(plain(await hanging), { ok: false });
+});
+
+test('C8 debounced save routing: proactiveChatInterval, proactiveVisionInterval, and textGuardMaxLength route through scheduleDebouncedSave, plus flushSave and cancelDebouncedSave', async () => {
+    const bridgeCalls = [];
+    const p = page((window) => {
+        window.proactiveChatInterval = 30;
+        window.proactiveVisionInterval = 60;
+        window.textGuardMaxLength = 300;
+    });
+
+    // Without persistenceBridge, falls back to window.saveNEKOSettings.
+    await p.store.set('proactiveChatInterval', 45);
+    assert.equal(p.calls.includes('save'), true);
+    p.calls.length = 0;
+
+    // Bind persistenceBridge and verify all three numeric/text-guard inputs debounce with explicitSharedKeys.
+    p.store.bindPersistenceBridge({
+        saveSettings: (opts) => bridgeCalls.push(['saveSettings', plain(opts || {})]),
+        scheduleDebouncedSave: (opts) => bridgeCalls.push(['scheduleDebouncedSave', plain(opts || {})]),
+        flushDebouncedSave: () => bridgeCalls.push(['flushDebouncedSave']),
+        cancelDebouncedSave: () => bridgeCalls.push(['cancelDebouncedSave']),
+    });
+
+    await p.store.set('proactiveChatInterval', 50);
+    await p.store.set('proactiveVisionInterval', 90);
+    await p.store.set('textGuardMaxLength', 600);
+    assert.equal(p.calls.includes('save'), false, 'debounced keys must not bypass persistenceBridge to immediate saveNEKOSettings');
+    assert.deepEqual(bridgeCalls, [
+        ['scheduleDebouncedSave', { explicitSharedKeys: ['proactiveChatInterval'] }],
+        ['scheduleDebouncedSave', { explicitSharedKeys: ['proactiveVisionInterval'] }],
+        ['scheduleDebouncedSave', { explicitSharedKeys: ['textGuardMaxLength'] }],
+    ]);
+
+    p.store.flushSave();
+    p.store.cancelDebouncedSave();
+    assert.deepEqual(bridgeCalls.slice(-2), [
+        ['flushDebouncedSave'],
+        ['cancelDebouncedSave'],
+    ]);
+});
+
+test('CrossWindowBus settings-sync propagates backend toggles, deduplicates screenshot-local-save notices, and reconciles C9 deferred updates after pending settles', async () => {
+    const busSrc = fs.readFileSync(path.resolve(__dirname, '../../static/app/cross-window-bus.js'), 'utf8');
+    const peers = new Map();
+    const published = [];
+    let msgSeq = 0;
+
+    function createBusWindow(id, role, fetchImpl) {
+        const listeners = new Map();
+        const subscribers = new Set();
+        const storage = new Map();
+        const hostBus = {
+            publish(topic, payload, opts) {
+                msgSeq += 1;
+                const envelope = {
+                    protocolVersion: 1,
+                    msgId: msgSeq,
+                    topic,
+                    targetScope: (opts && opts.targetScope) || 'others',
+                    senderRole: role,
+                    senderId: id,
+                    origin: 'http://127.0.0.1:48911',
+                    timestamp: Date.now(),
+                    payload: plain(payload),
+                };
+                published.push(envelope);
+                for (const [peerId, peer] of peers.entries()) {
+                    if (peerId === id) continue;
+                    for (const sub of [...peer.subscribers]) {
+                        if (sub.topic && sub.topic !== topic) continue;
+                        sub.fn(plain(envelope));
+                    }
+                }
+                return Promise.resolve({ ok: true, msgId: msgSeq });
+            },
+            subscribe(topicOrFn, maybeFn) {
+                const entry = typeof topicOrFn === 'function'
+                    ? { topic: null, fn: topicOrFn }
+                    : { topic: topicOrFn, fn: maybeFn };
+                subscribers.add(entry);
+                return () => subscribers.delete(entry);
+            },
+        };
+        const win = {
+            location: { pathname: role === 'pet' ? '/' : '/chat_full', origin: 'http://127.0.0.1:48911' },
+            nekoDesktopHost: { bus: hostBus },
+            appState: {},
+            addEventListener: (type, fn) => { if (!listeners.has(type)) listeners.set(type, []); listeners.get(type).push(fn); },
+            removeEventListener: () => {},
+            dispatchEvent: (ev) => { (listeners.get(ev.type) || []).forEach((fn) => fn(ev)); return true; },
+            saveNEKOSettings: () => {},
+            localStorage: {
+                getItem: (k) => (storage.has(k) ? storage.get(k) : null),
+                setItem: (k, v) => { storage.set(k, String(v)); },
+                removeItem: (k) => { storage.delete(k); },
+            },
+            fetch: fetchImpl,
+        };
+        const sandbox = {
+            window: win,
+            document: { readyState: 'complete', addEventListener: () => {} },
+            CustomEvent: class { constructor(type, init) { this.type = type; this.detail = init && init.detail; } },
+            AbortController,
+            setTimeout,
+            clearTimeout,
+            console: { log() {}, warn() {}, error() {} },
+            localStorage: win.localStorage,
+            fetch: (...args) => win.fetch(...args),
+        };
+        vm.createContext(sandbox);
+        vm.runInContext(busSrc, sandbox, { filename: 'cross-window-bus.js' });
+        vm.runInContext(source, sandbox, { filename: 'app-settings-store.js' });
+        const entry = { win, store: win.NekoSettingsStore, subscribers, storage };
+        peers.set(id, entry);
+        return entry;
+    }
+
+    let serverScreenshotEnabled = false;
+    let serverDisableTts = false;
+    let probeCallsB = 0;
+    let pendingTtsPostB = null;
+    let pendingShotPostB = null;
+
+    const winA = createBusWindow(1, 'pet', (url, opts = {}) => {
+        if (url === '/api/screenshot/available') {
+            return Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve({ available: true, enabled: serverScreenshotEnabled }) });
+        }
+        if (url === '/api/config/core_api') {
+            return Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve({ disableTts: serverDisableTts }) });
+        }
+        if (url === '/api/config/tts_mute' && opts.method === 'POST') {
+            serverDisableTts = JSON.parse(opts.body).muted === true;
+            return Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve({ success: true }) });
+        }
+        return Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve({ success: true, enabled: serverScreenshotEnabled }) });
+    });
+
+    const winB = createBusWindow(2, 'full-chat', (url, opts = {}) => {
+        if (url === '/api/screenshot/available') {
+            probeCallsB += 1;
+            return Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve({ available: true, enabled: serverScreenshotEnabled }) });
+        }
+        if (url === '/api/config/core_api') {
+            return Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve({ disableTts: serverDisableTts }) });
+        }
+        if (url === '/api/config/tts_mute' && opts.method === 'POST') {
+            return new Promise((resolve) => { pendingTtsPostB = resolve; });
+        }
+        if (url === '/api/screenshot/settings' && opts.method === 'POST') {
+            return new Promise((resolve) => { pendingShotPostB = resolve; });
+        }
+        return Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve({ success: true }) });
+    });
+
+    await winA.store.read();
+    await winB.store.read();
+    const notesB = [];
+    winB.store.subscribe((d) => notesB.push(plain(d)));
+
+    // 1) Backend toggle disableTts propagates across isolated partitions via CrossWindowBus via authoritative GET with zero echo.
+    const pubBefore = published.length;
+    await winA.store.set('disableTts', true);
+    await new Promise((r) => setImmediate(r));
+    await new Promise((r) => setImmediate(r));
+    assert.equal(winB.store.get('disableTts'), true);
+    assert.equal(notesB.at(-1).key, 'disableTts');
+    assert.equal(notesB.at(-1).external, true);
+    assert.equal(published.length, pubBefore + 1, 'receiver must not echo store-sync back over CrossWindowBus');
+
+    // Out-of-order stale Bus boolean (false) while server truth is true must NOT overwrite winB.
+    winB.store.applyExternalSync({
+        hydrated: true,
+        explicitDirtyKeys: ['disableTts'],
+        values: { disableTts: false },
+    });
+    await new Promise((r) => setImmediate(r));
+    await new Promise((r) => setImmediate(r));
+    assert.equal(winB.store.get('disableTts'), true, 'stale out-of-order Bus boolean must reconcile against authoritative GET and keep true');
+
+    // 2) C9 deferred reconciliation for disableTts: winB settles at false, starts pending set(true),
+    // while winA commits disableTts=true; winB POST fails 500 -> reconciles server truth true.
+    await winA.store.set('disableTts', false);
+    await new Promise((r) => setImmediate(r));
+    await new Promise((r) => setImmediate(r));
+    assert.equal(winB.store.get('disableTts'), false);
+    const pendingSetB = winB.store.set('disableTts', true);
+    await new Promise((r) => setImmediate(r));
+    assert.equal(winB.store.isPending('disableTts'), true);
+    await winA.store.set('disableTts', true);
+    assert.equal(winB.store.isPending('disableTts'), true);
+    pendingTtsPostB({ ok: false, status: 500, json: () => Promise.resolve({ success: false }) });
+    const resB = plain(await pendingSetB);
+    await new Promise((r) => setImmediate(r));
+    await new Promise((r) => setImmediate(r));
+    assert.deepEqual(resB, { ok: false });
+    assert.equal(winB.store.isPending('disableTts'), false);
+    assert.equal(winB.store.get('disableTts'), true, 'C9: failed local POST must reconcile deferred remote disableTts=true via server GET instead of stale pre-edit false');
+
+    // 3) Same-partition noticeId dedup: storage event carrying same noticeId as bus notice must NOT double-probe!
+    const probesBeforeDedup = probeCallsB;
+    serverScreenshotEnabled = true;
+    await winA.store.set('screenshotLocalSave', true);
+    await new Promise((r) => setImmediate(r));
+    await new Promise((r) => setImmediate(r));
+    assert.equal(probeCallsB, probesBeforeDedup + 1, 'bus notice triggers exactly 1 availability probe');
+    const rawNotice = winA.storage.get('nekoScreenshotLocalSaveSync');
+    assert.ok(rawNotice && JSON.parse(rawNotice).noticeId, 'notice must carry a shared noticeId');
+    winB.win.dispatchEvent({ type: 'storage', key: 'nekoScreenshotLocalSaveSync', newValue: rawNotice });
+    await new Promise((r) => setImmediate(r));
+    assert.equal(probeCallsB, probesBeforeDedup + 1, 'duplicate storage event with same noticeId must be deduplicated');
+
+    // 4) C9 screenshotLocalSave deferred refresh when remote bus notice arrives during a succeeding local POST.
+    const probesBeforeC9Shot = probeCallsB;
+    const shotSetB = winB.store.set('screenshotLocalSave', false);
+    await new Promise((r) => setImmediate(r));
+    assert.equal(winB.store.isPending('screenshotLocalSave'), true);
+    // While winB's POST(false) is in flight, winA commits true and broadcasts bus notice -> winB defers refresh!
+    serverScreenshotEnabled = true;
+    await winA.store.set('screenshotLocalSave', true);
+    await new Promise((r) => setImmediate(r));
+    assert.equal(probeCallsB, probesBeforeC9Shot, 'must not probe mid-flight while local screenshotLocalSave POST is pending');
+    // Now winB's POST returns 200 OK -> settles -> fires deferred refresh probe and converges to server truth (true)!
+    pendingShotPostB({ ok: true, status: 200, json: () => Promise.resolve({ success: true, enabled: false }) });
+    await shotSetB;
+    await new Promise((r) => setImmediate(r));
+    await new Promise((r) => setImmediate(r));
+    assert.equal(probeCallsB, probesBeforeC9Shot + 1, 'C9: deferred screenshotLocalSave bus notice must trigger 1 refresh probe after succeeding POST settles');
+    assert.equal(winB.store.get('screenshotLocalSave'), true);
+});
+
+test('1B-B1c #706 #4 & #709 #3: screenshotLocalSave HTTP 500 reconciles once (standalone & single-flight), timeout GET is not overwritten by older deferred Bus sync, slow 200 reconciles server truth, stale seq=1 deferred clears on seq=2, and privacyMode alias notifies symmetrically', async () => {
+    const busSrc = fs.readFileSync(path.join(__dirname, '..', '..', 'static', 'app', 'cross-window-bus.js'), 'utf8');
+    const published = [];
+    const peers = new Map();
+    let msgSeq = 0;
+
+    function createBusWindow(id, role, fetchImpl) {
+        const subscribers = new Set();
+        const storage = new Map();
+        const listeners = new Map();
+        const hostBus = {
+            publish(topic, payload, opts) {
+                msgSeq += 1;
+                const envelope = {
+                    protocolVersion: 1,
+                    msgId: msgSeq,
+                    topic,
+                    targetScope: (opts && opts.targetScope) || 'others',
+                    senderRole: role,
+                    senderId: id,
+                    origin: 'http://127.0.0.1:48911',
+                    timestamp: Date.now(),
+                    payload: plain(payload),
+                };
+                published.push({ from: id, envelope });
+                for (const [peerId, peer] of peers.entries()) {
+                    if (peerId === id) continue;
+                    for (const sub of [...peer.subscribers]) {
+                        if (sub.topic && sub.topic !== topic) continue;
+                        sub.fn(plain(envelope));
+                    }
+                }
+                return Promise.resolve({ ok: true, msgId: msgSeq });
+            },
+            subscribe(topicOrFn, maybeFn) {
+                const entry = typeof topicOrFn === 'function'
+                    ? { topic: null, fn: topicOrFn }
+                    : { topic: topicOrFn, fn: maybeFn };
+                subscribers.add(entry);
+                return () => subscribers.delete(entry);
+            },
+        };
+        const win = {
+            location: { pathname: role === 'pet' ? '/' : '/chat_full', origin: 'http://127.0.0.1:48911' },
+            nekoDesktopHost: { bus: hostBus },
+            appState: {},
+            addEventListener: (type, fn) => { if (!listeners.has(type)) listeners.set(type, []); listeners.get(type).push(fn); },
+            removeEventListener: () => {},
+            dispatchEvent: (ev) => { (listeners.get(ev.type) || []).forEach((fn) => fn(ev)); return true; },
+            saveNEKOSettings: () => {},
+            localStorage: {
+                getItem: (k) => (storage.has(k) ? storage.get(k) : null),
+                setItem: (k, v) => { storage.set(k, String(v)); },
+                removeItem: (k) => { storage.delete(k); },
+            },
+            fetch: fetchImpl,
+        };
+        const sandbox = {
+            window: win,
+            document: { readyState: 'complete', addEventListener: () => {} },
+            CustomEvent: class { constructor(type, init) { this.type = type; this.detail = init && init.detail; } },
+            AbortController,
+            setTimeout,
+            clearTimeout,
+            console: { log() {}, warn() {}, error() {} },
+            localStorage: win.localStorage,
+            fetch: (...args) => win.fetch(...args),
+        };
+        vm.createContext(sandbox);
+        vm.runInContext(busSrc, sandbox, { filename: 'cross-window-bus.js' });
+        vm.runInContext(source, sandbox, { filename: 'app-settings-store.js' });
+        const entry = { win, store: win.NekoSettingsStore, subscribers, storage };
+        peers.set(id, entry);
+        return entry;
+    }
+
+    let serverShotEnabled = false;
+    let serverDisableTts = false;
+    let shotGetCountB = 0;
+    let coreApiGetCountB = 0;
+    const pendingTtsPostsB = [];
+    const pendingShotPostsB = [];
+
+    const winA = createBusWindow(1, 'pet', (url, opts = {}) => {
+        if (url === '/api/screenshot/available') {
+            return Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve({ available: true, enabled: serverShotEnabled }) });
+        }
+        if (url === '/api/screenshot/settings' && opts.method === 'POST') {
+            serverShotEnabled = JSON.parse(opts.body).enabled === true;
+            return Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve({ success: true, enabled: serverShotEnabled }) });
+        }
+        if (url === '/api/config/core_api') {
+            return Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve({ disableTts: serverDisableTts }) });
+        }
+        if (url === '/api/config/tts_mute' && opts.method === 'POST') {
+            serverDisableTts = JSON.parse(opts.body).muted === true;
+            return Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve({ success: true }) });
+        }
+        return Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve({ success: true }) });
+    });
+
+    const winB = createBusWindow(2, 'full-chat', (url, opts = {}) => {
+        if (url === '/api/screenshot/available') {
+            shotGetCountB += 1;
+            return Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve({ available: true, enabled: serverShotEnabled }) });
+        }
+        if (url === '/api/screenshot/settings' && opts.method === 'POST') {
+            return new Promise((resolve, reject) => pendingShotPostsB.push({ resolve, reject }));
+        }
+        if (url === '/api/config/core_api') {
+            coreApiGetCountB += 1;
+            return Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve({ disableTts: serverDisableTts }) });
+        }
+        if (url === '/api/config/tts_mute' && opts.method === 'POST') {
+            return new Promise((resolve, reject) => pendingTtsPostsB.push({ resolve, reject }));
+        }
+        return Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve({ success: true }) });
+    });
+
+    await winA.store.read();
+    await winB.store.read();
+
+    // (1a) #706 #4a standalone (no popup/menu subscriber): screenshotLocalSave HTTP 500 during pending cross-window notice triggers exactly 1 GET and reconciles.
+    const getsBeforeStandalone500 = shotGetCountB;
+    const shot500Standalone = winB.store.set('screenshotLocalSave', true);
+    await new Promise((r) => setImmediate(r));
+    await winA.store.set('screenshotLocalSave', true);
+    await new Promise((r) => setImmediate(r));
+    assert.equal(shotGetCountB, getsBeforeStandalone500);
+    pendingShotPostsB.shift().resolve({ ok: false, status: 500, json: () => Promise.resolve({ success: false }) });
+    assert.deepEqual(plain(await shot500Standalone), { ok: false });
+    await new Promise((r) => setImmediate(r));
+    await new Promise((r) => setImmediate(r));
+    assert.equal(shotGetCountB, getsBeforeStandalone500 + 1, 'standalone HTTP 500 with pending cross-window notice must reconcile with 1 GET');
+    assert.equal(winB.store.get('screenshotLocalSave'), true);
+
+    // (1b) Single-flight coalescing: when popup/menu subscriber ALSO calls refreshScreenshotLocalSave synchronously on settle(false), total GETs remain 1.
+    let triggerSubscriberRefresh = true;
+    const unsubShot = winB.store.subscribe((d) => {
+        if (triggerSubscriberRefresh && d.key === 'screenshotLocalSave' && !d.external && d.ok === false) {
+            triggerSubscriberRefresh = false;
+            winB.store.refreshScreenshotLocalSave();
+        }
+    });
+    const getsBeforeCoalesced500 = shotGetCountB;
+    const shot500Coalesced = winB.store.set('screenshotLocalSave', false);
+    await new Promise((r) => setImmediate(r));
+    await winA.store.set('screenshotLocalSave', false);
+    await new Promise((r) => setImmediate(r));
+    assert.equal(shotGetCountB, getsBeforeCoalesced500);
+    pendingShotPostsB.shift().resolve({ ok: false, status: 500, json: () => Promise.resolve({ success: false }) });
+    assert.deepEqual(plain(await shot500Coalesced), { ok: false });
+    await new Promise((r) => setImmediate(r));
+    await new Promise((r) => setImmediate(r));
+    assert.equal(shotGetCountB, getsBeforeCoalesced500 + 1, 'HTTP 500 with subscriber refresh must coalesce into exactly 1 GET');
+    assert.equal(winB.store.get('screenshotLocalSave'), false);
+    unsubShot();
+
+    // (2) #706 #4b: disableTts timeout reconcile GET returning server truth (true) must NOT be overwritten by older deferred Bus sync (false).
+    serverDisableTts = false;
+    await winA.store.set('disableTts', false);
+    assert.equal(winB.store.get('disableTts'), false);
+    const ttsTimeout = winB.store.set('disableTts', true);
+    await new Promise((r) => setImmediate(r));
+    // Older peer broadcast arrives while winB POST is in flight -> queued in deferredExternalSync.
+    await winA.store.set('disableTts', false);
+    // Server actually committed true before winB's POST timed out (status 0).
+    serverDisableTts = true;
+    pendingTtsPostsB.shift().reject(new Error('network timeout'));
+    assert.deepEqual(plain(await ttsTimeout), { ok: false });
+    assert.equal(winB.store.get('disableTts'), true, 'freshly reconciled timeout GET truth must NOT be overwritten by older deferred Bus sync');
+
+    // (3) #709 #3a: slow POST returning 200 OK after concurrent peer Bus update must GET-reconcile server truth and broadcast server truth (false), NOT stale local (true).
+    const coreGetsBeforeSlow200 = coreApiGetCountB;
+    const slow200 = winB.store.set('disableTts', true);
+    await new Promise((r) => setImmediate(r));
+    // Concurrent peer writes false and broadcasts to winB while winB POST(true) is still in flight.
+    await winA.store.set('disableTts', false);
+    assert.equal(serverDisableTts, false);
+    const pubIdxBeforeSlow200 = published.length;
+    pendingTtsPostsB.shift().resolve({ ok: true, status: 200, json: () => Promise.resolve({ success: true }) });
+    assert.deepEqual(plain(await slow200), { ok: true });
+    await new Promise((r) => setImmediate(r));
+    await new Promise((r) => setImmediate(r));
+    assert.equal(coreApiGetCountB, coreGetsBeforeSlow200 + 1, 'slow 200 with concurrent peer sync must trigger authoritative GET reconcile');
+    assert.equal(winB.store.get('disableTts'), false, 'winB must converge to server truth false');
+    assert.equal(winA.store.get('disableTts'), false, 'winB must NOT pollute winA with stale local true');
+    const broadcastsAfter = published.slice(pubIdxBeforeSlow200).filter((p) => p.from === 2 && p.envelope.payload.values && 'disableTts' in p.envelope.payload.values);
+    assert.equal(broadcastsAfter.length, 1);
+    assert.equal(broadcastsAfter[0].envelope.payload.values.disableTts, false, 'broadcast after slow 200 reconcile must carry server truth false');
+
+    // (4) #709 #3b & pc=4952635800: when peer writes during seq=1 and user starts seq=2,
+    // if BOTH seq=1 and seq=2 fail (500), winB reconciles from server via authoritative GET
+    // (never sticking at stale pre-edit snapshot AND never blindly replaying seq=1's stale boolean).
+    {
+        // (4a) Server actually holds true (committed by winA during seq=1) -> seq=2 failure reconciles to true.
+        assert.equal(winB.store.get('disableTts'), false);
+        const coreGetsBefore4a = coreApiGetCountB;
+        const seq1 = winB.store.set('disableTts', true);
+        await new Promise((r) => setImmediate(r));
+        await winA.store.set('disableTts', true);
+        assert.equal(serverDisableTts, true);
+        const seq2 = winB.store.set('disableTts', false);
+        await new Promise((r) => setImmediate(r));
+        pendingTtsPostsB.shift().resolve({ ok: false, status: 500, json: () => Promise.resolve({ success: false }) });
+        assert.deepEqual(plain(await seq1), { ok: false, stale: true });
+        await new Promise((r) => setImmediate(r));
+        pendingTtsPostsB.shift().resolve({ ok: false, status: 500, json: () => Promise.resolve({ success: false }) });
+        assert.deepEqual(plain(await seq2), { ok: false });
+        await new Promise((r) => setImmediate(r));
+        await new Promise((r) => setImmediate(r));
+        assert.equal(coreApiGetCountB, coreGetsBefore4a + 1, 'seq1->peer->seq2 dual failure must trigger 1 authoritative GET');
+        assert.equal(winB.store.get('disableTts'), true, 'winB must converge to server truth true instead of stale pre-edit false');
+
+        // (4b) Mirror: server changed back to false after winA's seq=1 notice -> seq=2 failure reconciles to server truth false
+        // (proving seq=1's stale deferred boolean is NOT blindly replayed).
+        await winA.store.set('disableTts', false);
+        await new Promise((r) => setImmediate(r));
+        await new Promise((r) => setImmediate(r));
+        assert.equal(winB.store.get('disableTts'), false);
+        const seq1b = winB.store.set('disableTts', true);
+        await new Promise((r) => setImmediate(r));
+        await winA.store.set('disableTts', true);
+        const seq2b = winB.store.set('disableTts', false);
+        await new Promise((r) => setImmediate(r));
+        serverDisableTts = false;
+        pendingTtsPostsB.shift().resolve({ ok: false, status: 500, json: () => Promise.resolve({ success: false }) });
+        assert.deepEqual(plain(await seq1b), { ok: false, stale: true });
+        await new Promise((r) => setImmediate(r));
+        pendingTtsPostsB.shift().resolve({ ok: false, status: 500, json: () => Promise.resolve({ success: false }) });
+        assert.deepEqual(plain(await seq2b), { ok: false });
+        await new Promise((r) => setImmediate(r));
+        await new Promise((r) => setImmediate(r));
+        assert.equal(winB.store.get('disableTts'), false, 'seq1->peer->seq2 dual failure must reconcile to live server truth false, not replay seq1 boolean');
+
+        // (4c) Symmetric check for screenshotLocalSave: seq=1 -> peer notice (true) -> seq=2 -> both 500 -> GET reconciles to true.
+        assert.equal(winB.store.get('screenshotLocalSave'), false);
+        const shotGetsBefore4c = shotGetCountB;
+        const shotSeq1 = winB.store.set('screenshotLocalSave', true);
+        await new Promise((r) => setImmediate(r));
+        await winA.store.set('screenshotLocalSave', true);
+        await new Promise((r) => setImmediate(r));
+        const shotSeq2 = winB.store.set('screenshotLocalSave', false);
+        await new Promise((r) => setImmediate(r));
+        pendingShotPostsB.shift().resolve({ ok: false, status: 500, json: () => Promise.resolve({ success: false }) });
+        assert.deepEqual(plain(await shotSeq1), { ok: false, stale: true });
+        await new Promise((r) => setImmediate(r));
+        pendingShotPostsB.shift().resolve({ ok: false, status: 500, json: () => Promise.resolve({ success: false }) });
+        assert.deepEqual(plain(await shotSeq2), { ok: false });
+        await new Promise((r) => setImmediate(r));
+        await new Promise((r) => setImmediate(r));
+        assert.equal(shotGetCountB, shotGetsBefore4c + 1, 'screenshotLocalSave seq1->peer->seq2 dual failure must trigger 1 reconcile GET');
+        assert.equal(winB.store.get('screenshotLocalSave'), true, 'screenshotLocalSave must converge to server truth true');
+    }
+
+    // (5) #709 #3c: applyExternalSync notifies privacyMode <-> proactiveVisionEnabled symmetrically and deduplicates.
+    const aliasNotifs = [];
+    const unsubAlias = winB.store.subscribe((d) => aliasNotifs.push(plain(d)));
+    winB.store.applyExternalSync({
+        hydrated: true,
+        explicitDirtyKeys: ['privacyMode'],
+        values: { privacyMode: true },
+    });
+    assert.deepEqual(
+        aliasNotifs.map((n) => [n.key, n.value]),
+        [['privacyMode', true], ['proactiveVisionEnabled', false]],
+        'applyExternalSync({ privacyMode: true }) must notify both privacyMode and proactiveVisionEnabled',
+    );
+    aliasNotifs.length = 0;
+    winB.store.applyExternalSync({
+        hydrated: true,
+        explicitDirtyKeys: ['proactiveVisionEnabled', 'privacyMode'],
+        values: { proactiveVisionEnabled: true, privacyMode: false },
+    });
+    assert.deepEqual(
+        aliasNotifs.map((n) => n.key),
+        ['proactiveVisionEnabled', 'privacyMode'],
+        'applyExternalSync with both alias keys must deduplicate notifications',
+    );
+    unsubAlias();
+});
+
+test('1B-B1c #731 #1a & #1b: screenshotLocalSave post-settle GET 500 or superseded GET must NOT broadcast un-reconciled cache or drop pending broadcast', async () => {
+    const busSrc = fs.readFileSync(path.resolve(__dirname, '../../static/app/cross-window-bus.js'), 'utf8');
+
+    function createIsolatedShotEnv() {
+        const storage = new Map();
+        const listeners = new Map();
+        const subscribers = new Set();
+        const busPublishes = [];
+        const shotEvents = [];
+        const pendingPosts = [];
+        const pendingGets = [];
+        let msgSeq = 0;
+
+        const hostBus = {
+            publish(topic, payload, opts) {
+                msgSeq += 1;
+                const envelope = {
+                    msgId: msgSeq,
+                    topic,
+                    targetScope: (opts && opts.targetScope) || 'others',
+                    senderRole: 'pet',
+                    senderId: 1,
+                    origin: 'http://127.0.0.1:48911',
+                    timestamp: Date.now(),
+                    payload: plain(payload),
+                };
+                busPublishes.push(envelope);
+                return Promise.resolve({ ok: true, msgId: msgSeq });
+            },
+            subscribe(topicOrFn, maybeFn) {
+                const entry = typeof topicOrFn === 'function'
+                    ? { topic: null, fn: topicOrFn }
+                    : { topic: topicOrFn, fn: maybeFn };
+                subscribers.add(entry);
+                return () => subscribers.delete(entry);
+            },
+        };
+        const deliverFromPeer = (payload) => {
+            msgSeq += 1;
+            const envelope = {
+                msgId: msgSeq,
+                topic: 'settings-sync',
+                targetScope: 'others',
+                senderRole: 'full-chat',
+                senderId: 2,
+                origin: 'http://127.0.0.1:48911',
+                timestamp: Date.now(),
+                payload: plain(payload),
+            };
+            for (const sub of [...subscribers]) {
+                if (sub.topic && sub.topic !== 'settings-sync') continue;
+                sub.fn(plain(envelope));
+            }
+        };
+        const win = {
+            location: { pathname: '/', origin: 'http://127.0.0.1:48911' },
+            nekoDesktopHost: { bus: hostBus },
+            appState: {},
+            addEventListener: (type, fn) => {
+                if (!listeners.has(type)) listeners.set(type, []);
+                listeners.get(type).push(fn);
+            },
+            removeEventListener: () => {},
+            dispatchEvent: (ev) => {
+                if (ev && ev.type === 'neko-screenshot-local-save-changed') {
+                    shotEvents.push(plain(ev.detail));
+                }
+                (listeners.get(ev.type) || []).forEach((fn) => fn(ev));
+                return true;
+            },
+            saveNEKOSettings: () => {},
+            localStorage: {
+                getItem: (k) => (storage.has(k) ? storage.get(k) : null),
+                setItem: (k, v) => { storage.set(k, String(v)); },
+                removeItem: (k) => { storage.delete(k); },
+            },
+            fetch(url, opts = {}) {
+                if (url === '/api/screenshot/available') {
+                    return new Promise((resolve, reject) => pendingGets.push({ resolve, reject }));
+                }
+                if (url === '/api/screenshot/settings' && opts.method === 'POST') {
+                    return new Promise((resolve, reject) => pendingPosts.push({ resolve, reject }));
+                }
+                return Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve({ success: true }) });
+            },
+        };
+        const sandbox = {
+            window: win,
+            document: { readyState: 'complete', addEventListener: () => {} },
+            CustomEvent: class { constructor(type, init) { this.type = type; this.detail = init && init.detail; } },
+            AbortController,
+            setTimeout,
+            clearTimeout,
+            console: { log() {}, warn() {}, error() {} },
+            localStorage: win.localStorage,
+            fetch: (...args) => win.fetch(...args),
+        };
+        vm.createContext(sandbox);
+        vm.runInContext(busSrc, sandbox, { filename: 'cross-window-bus.js' });
+        vm.runInContext(source, sandbox, { filename: 'app-settings-store.js' });
+        return { store: win.NekoSettingsStore, deliverFromPeer, busPublishes, shotEvents, pendingPosts, pendingGets };
+    }
+
+    // (1a) Post-settle reconcile GET returns HTTP 500 -> must NOT broadcast un-reconciled true or drop pending broadcast flag.
+    {
+        const env = createIsolatedShotEnv();
+        const bootRead = env.store.read();
+        await new Promise((r) => setImmediate(r));
+        assert.equal(env.pendingGets.length, 1);
+        env.pendingGets.shift().resolve({
+            ok: true,
+            status: 200,
+            json: () => Promise.resolve({ available: true, enabled: false }),
+        });
+        await bootRead;
+
+        const postPromise = env.store.set('screenshotLocalSave', true);
+        await new Promise((r) => setImmediate(r));
+        assert.equal(env.pendingPosts.length, 1);
+
+        // Concurrent peer B notice arrives while slow POST is in flight.
+        env.deliverFromPeer({ kind: 'screenshot-local-save', enabled: false, noticeId: 'B1-500' });
+
+        // Slow POST resolves 200 OK -> onCurrentCommit holds broadcastPending, settle triggers post-settle GET.
+        env.pendingPosts.shift().resolve({
+            ok: true,
+            status: 200,
+            json: () => Promise.resolve({ success: true, enabled: true }),
+        });
+        assert.deepEqual(plain(await postPromise), { ok: true });
+        await new Promise((r) => setImmediate(r));
+        assert.equal(env.pendingGets.length, 1, 'settle must launch authoritative reconcile GET');
+        assert.equal(env.shotEvents.length, 0, 'must not broadcast before reconcile GET settles');
+        assert.equal(env.busPublishes.length, 0);
+
+        // Post-settle GET fails with HTTP 500 -> must NOT emit un-reconciled true!
+        env.pendingGets.shift().resolve({
+            ok: false,
+            status: 500,
+            json: () => Promise.resolve({ success: false }),
+        });
+        await new Promise((r) => setImmediate(r));
+        await new Promise((r) => setImmediate(r));
+        assert.equal(env.shotEvents.length, 0, 'failed post-settle GET 500 must NOT emit neko-screenshot-local-save-changed');
+        assert.equal(env.busPublishes.length, 0, 'failed post-settle GET 500 must NOT publish un-reconciled true over Bus');
+
+        // Next successful authoritative notice GET flushes the retained pending broadcast with server truth (false).
+        env.deliverFromPeer({ kind: 'screenshot-local-save', enabled: false, noticeId: 'B2-ok' });
+        await new Promise((r) => setImmediate(r));
+        assert.equal(env.pendingGets.length, 1);
+        env.pendingGets.shift().resolve({
+            ok: true,
+            status: 200,
+            json: () => Promise.resolve({ available: true, enabled: false }),
+        });
+        await new Promise((r) => setImmediate(r));
+        await new Promise((r) => setImmediate(r));
+        assert.deepEqual(env.shotEvents, [{ enabled: false }], 'subsequent authoritative GET must flush pending broadcast with server truth false');
+        assert.equal(env.busPublishes.length, 1);
+        assert.equal(env.busPublishes[0].payload.enabled, false);
+        assert.equal(env.store.get('screenshotLocalSave'), false);
+    }
+
+    // (1b) Post-settle GET #2 superseded by peer C notice C1's GET #3 -> old GET #2 must NOT broadcast true, new GET #3 broadcasts server truth false once.
+    {
+        const env = createIsolatedShotEnv();
+        const bootRead = env.store.read();
+        await new Promise((r) => setImmediate(r));
+        env.pendingGets.shift().resolve({
+            ok: true,
+            status: 200,
+            json: () => Promise.resolve({ available: true, enabled: false }),
+        });
+        await bootRead;
+
+        const postPromise = env.store.set('screenshotLocalSave', true);
+        await new Promise((r) => setImmediate(r));
+        env.deliverFromPeer({ kind: 'screenshot-local-save', enabled: false, noticeId: 'B1-sup' });
+        env.pendingPosts.shift().resolve({
+            ok: true,
+            status: 200,
+            json: () => Promise.resolve({ success: true, enabled: true }),
+        });
+        assert.deepEqual(plain(await postPromise), { ok: true });
+        await new Promise((r) => setImmediate(r));
+        assert.equal(env.pendingGets.length, 1);
+        const get2 = env.pendingGets.shift();
+
+        // While GET #2 is in flight, peer C notice C1 arrives and starts GET #3.
+        env.deliverFromPeer({ kind: 'screenshot-local-save', enabled: false, noticeId: 'C1-sup' });
+        await new Promise((r) => setImmediate(r));
+        assert.equal(env.pendingGets.length, 1, 'C1 must launch a fresh GET #3 instead of coalescing with stale GET #2');
+        const get3 = env.pendingGets.shift();
+
+        // Old GET #2 finishes FIRST (returning stale true) -> must NOT clear pending broadcast or emit true!
+        get2.resolve({
+            ok: true,
+            status: 200,
+            json: () => Promise.resolve({ available: true, enabled: true }),
+        });
+        await new Promise((r) => setImmediate(r));
+        await new Promise((r) => setImmediate(r));
+        assert.equal(env.shotEvents.length, 0, 'superseded GET #2 must NOT emit stale true');
+        assert.equal(env.busPublishes.length, 0, 'superseded GET #2 must NOT publish stale true');
+
+        // New GET #3 finishes with authoritative server truth false -> emits false ONCE!
+        get3.resolve({
+            ok: true,
+            status: 200,
+            json: () => Promise.resolve({ available: true, enabled: false }),
+        });
+        await new Promise((r) => setImmediate(r));
+        await new Promise((r) => setImmediate(r));
+        assert.deepEqual(env.shotEvents, [{ enabled: false }], 'latest authoritative GET #3 must emit authoritative false once');
+        assert.equal(env.busPublishes.length, 1);
+        assert.equal(env.busPublishes[0].payload.enabled, false);
+        assert.equal(env.store.get('screenshotLocalSave'), false);
+    }
+
+    // (2) #759 P1 #2: post-settle GET #2 fails 500 -> subsequent Op #2 POST fails 500 -> MUST trigger reconcile GET #3:
+    // (2a) reconcile GET #3 ALSO returns 500 -> onCurrentFail must emit 0 events & 0 Bus publishes (never blind-broadcast un-reconciled true).
+    // (2b) reconcile GET #3 returns 200 { available: true, enabled: false } -> onCurrentFail broadcasts authoritative false once.
+    {
+        const envFail = createIsolatedShotEnv();
+        const bootRead1 = envFail.store.read();
+        await new Promise((r) => setImmediate(r));
+        envFail.pendingGets.shift().resolve({
+            ok: true,
+            status: 200,
+            json: () => Promise.resolve({ available: true, enabled: false }),
+        });
+        await bootRead1;
+
+        const op1 = envFail.store.set('screenshotLocalSave', true);
+        await new Promise((r) => setImmediate(r));
+        envFail.deliverFromPeer({ kind: 'screenshot-local-save', enabled: false, noticeId: 'P2A-B1' });
+        envFail.pendingPosts.shift().resolve({
+            ok: true,
+            status: 200,
+            json: () => Promise.resolve({ success: true, enabled: true }),
+        });
+        assert.deepEqual(plain(await op1), { ok: true });
+        await new Promise((r) => setImmediate(r));
+        assert.equal(envFail.pendingGets.length, 1, 'settle must trigger post-settle GET #2');
+        envFail.pendingGets.shift().resolve({
+            ok: false,
+            status: 500,
+            json: () => Promise.resolve({ success: false }),
+        });
+        await new Promise((r) => setImmediate(r));
+        await new Promise((r) => setImmediate(r));
+        assert.equal(envFail.shotEvents.length, 0);
+        assert.equal(envFail.busPublishes.length, 0);
+
+        // Op #2 POST returns 500 -> must trigger reconcile GET #3 because post-settle GET #2 failed!
+        const op2 = envFail.store.set('screenshotLocalSave', false);
+        await new Promise((r) => setImmediate(r));
+        assert.equal(envFail.pendingPosts.length, 1);
+        envFail.pendingPosts.shift().resolve({
+            ok: false,
+            status: 500,
+            json: () => Promise.resolve({ success: false }),
+        });
+        await new Promise((r) => setImmediate(r));
+        await new Promise((r) => setImmediate(r));
+        assert.equal(envFail.pendingGets.length, 1, 'Op #2 HTTP 500 after failed post-settle GET must trigger reconcile GET #3');
+        // Reconcile GET #3 ALSO fails 500 -> must NOT blind-broadcast un-reconciled true!
+        envFail.pendingGets.shift().resolve({
+            ok: false,
+            status: 500,
+            json: () => Promise.resolve({ success: false }),
+        });
+        assert.deepEqual(plain(await op2), { ok: false });
+        await new Promise((r) => setImmediate(r));
+        assert.equal(envFail.shotEvents.length, 0, 'failed reconcile GET #3 must NOT blind-broadcast un-reconciled true');
+        assert.equal(envFail.busPublishes.length, 0, 'failed reconcile GET #3 must NOT publish un-reconciled true over Bus');
+    }
+
+    {
+        const envOk = createIsolatedShotEnv();
+        const bootRead2 = envOk.store.read();
+        await new Promise((r) => setImmediate(r));
+        envOk.pendingGets.shift().resolve({
+            ok: true,
+            status: 200,
+            json: () => Promise.resolve({ available: true, enabled: false }),
+        });
+        await bootRead2;
+
+        const op1 = envOk.store.set('screenshotLocalSave', true);
+        await new Promise((r) => setImmediate(r));
+        envOk.deliverFromPeer({ kind: 'screenshot-local-save', enabled: false, noticeId: 'P2B-B1' });
+        envOk.pendingPosts.shift().resolve({
+            ok: true,
+            status: 200,
+            json: () => Promise.resolve({ success: true, enabled: true }),
+        });
+        assert.deepEqual(plain(await op1), { ok: true });
+        await new Promise((r) => setImmediate(r));
+        envOk.pendingGets.shift().resolve({
+            ok: false,
+            status: 500,
+            json: () => Promise.resolve({ success: false }),
+        });
+        await new Promise((r) => setImmediate(r));
+        await new Promise((r) => setImmediate(r));
+
+        const op2 = envOk.store.set('screenshotLocalSave', false);
+        await new Promise((r) => setImmediate(r));
+        envOk.pendingPosts.shift().resolve({
+            ok: false,
+            status: 500,
+            json: () => Promise.resolve({ success: false }),
+        });
+        await new Promise((r) => setImmediate(r));
+        await new Promise((r) => setImmediate(r));
+        assert.equal(envOk.pendingGets.length, 1, 'Op #2 HTTP 500 after failed post-settle GET must trigger reconcile GET #3');
+        envOk.pendingGets.shift().resolve({
+            ok: true,
+            status: 200,
+            json: () => Promise.resolve({ available: true, enabled: false }),
+        });
+        assert.deepEqual(plain(await op2), { ok: false });
+        await new Promise((r) => setImmediate(r));
+        assert.deepEqual(envOk.shotEvents, [{ enabled: false }], 'reconcile GET #3 succeeding with false must broadcast authoritative false once');
+        assert.equal(envOk.busPublishes.length, 1);
+        assert.equal(envOk.busPublishes[0].payload.enabled, false);
+        assert.equal(envOk.store.get('screenshotLocalSave'), false);
+    }
+});
+
+test('1B-B1c pageProvider.read guards backend GETs and in-memory switches against overwriting in-flight CrossWindowBus sync updates', async () => {
+    const busSrc = fs.readFileSync(path.resolve(__dirname, '../../static/app/cross-window-bus.js'), 'utf8');
+    const busSubscribers = new Set();
+    const hostBus = {
+        publish: () => ({ ok: true }),
+        subscribe(topicOrFn, maybeFn) {
+            const entry = typeof topicOrFn === 'function'
+                ? { topic: null, fn: topicOrFn }
+                : { topic: topicOrFn, fn: maybeFn };
+            busSubscribers.add(entry);
+            return () => { busSubscribers.delete(entry); };
+        },
+    };
+    const deliverFromPeer = (payload) => {
+        for (const sub of [...busSubscribers]) {
+            if (sub.topic && sub.topic !== 'settings-sync') continue;
+            sub.fn({
+                protocolVersion: 1,
+                msgId: 1,
+                topic: 'settings-sync',
+                senderId: 99,
+                senderRole: 'full-chat',
+                targetScope: 'others',
+                origin: 'http://127.0.0.1:48911',
+                payload,
+            });
+        }
+    };
+
+    const pendingByUrl = new Map();
+    const enqueuePending = (url) => new Promise((resolve, reject) => {
+        if (!pendingByUrl.has(url)) pendingByUrl.set(url, []);
+        pendingByUrl.get(url).push({ resolve, reject });
+    });
+    const listeners = new Map();
+    const storage = new Map();
+    const win = {
+        location: { pathname: '/', origin: 'http://127.0.0.1:48911' },
+        nekoDesktopHost: { bus: hostBus },
+        appState: { proactiveChatEnabled: false, focusModeEnabled: false },
+        addEventListener(type, fn) {
+            if (!listeners.has(type)) listeners.set(type, new Set());
+            listeners.get(type).add(fn);
+        },
+        removeEventListener(type, fn) {
+            const set = listeners.get(type);
+            if (set) set.delete(fn);
+        },
+        dispatchEvent(evt) {
+            const set = listeners.get(evt && evt.type);
+            if (set) for (const fn of set) fn(evt);
+            return true;
+        },
+        localStorage: {
+            getItem: (k) => (storage.has(k) ? storage.get(k) : null),
+            setItem: (k, v) => { storage.set(k, String(v)); },
+            removeItem: (k) => { storage.delete(k); },
+        },
+        fetch(url) {
+            if (url === '/api/memory/review_config'
+                || url === '/api/memory/powerful_memory_config'
+                || url === '/api/config/core_api') {
+                return enqueuePending(url);
+            }
+            if (url === '/api/screenshot/available') {
+                return Promise.resolve({
+                    ok: true,
+                    status: 200,
+                    json: () => Promise.resolve({ available: true, enabled: false }),
+                });
+            }
+            return Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve({ success: true }) });
+        },
+    };
+    const sandbox = {
+        window: win,
+        document: { readyState: 'complete', addEventListener: () => {} },
+        CustomEvent: class { constructor(type, init) { this.type = type; this.detail = init && init.detail; } },
+        AbortController,
+        setTimeout,
+        clearTimeout,
+        console: { log() {}, warn() {}, error() {} },
+        localStorage: win.localStorage,
+        fetch: (...args) => win.fetch(...args),
+    };
+    vm.createContext(sandbox);
+    vm.runInContext(busSrc, sandbox, { filename: 'cross-window-bus.js' });
+    vm.runInContext(source, sandbox, { filename: 'app-settings-store.js' });
+    const store = win.NekoSettingsStore;
+
+    // Start pageProvider.read() so all three backend GETs (#0) are in flight.
+    const readPromise = store.read();
+    await new Promise((r) => setImmediate(r));
+    assert.equal(pendingByUrl.get('/api/memory/review_config').length, 1);
+    assert.equal(pendingByUrl.get('/api/memory/powerful_memory_config').length, 1);
+    assert.equal(pendingByUrl.get('/api/config/core_api').length, 1);
+
+    // While all three GETs are in flight, peer publishes backend + in-memory settings over CrossWindowBus.
+    // For backend keys, applyExternalSync triggers authoritative reconcile GETs (#1);
+    // for in-memory keys (proactiveChatEnabled, allowInterrupt), state updates immediately.
+    deliverFromPeer({
+        kind: 'store-sync',
+        hydrated: true,
+        explicitDirtyKeys: ['memoryAutoReview', 'memoryStrong', 'disableTts', 'proactiveChatEnabled', 'allowInterrupt'],
+        values: {
+            memoryAutoReview: true,
+            memoryStrong: true,
+            disableTts: true,
+            proactiveChatEnabled: true,
+            allowInterrupt: false,
+        },
+    });
+    await new Promise((r) => setImmediate(r));
+    assert.equal(pendingByUrl.get('/api/memory/review_config').length, 2, 'Bus sync must trigger reconcile GET for memoryAutoReview');
+    assert.equal(pendingByUrl.get('/api/memory/powerful_memory_config').length, 2, 'Bus sync must trigger reconcile GET for memoryStrong');
+    assert.equal(pendingByUrl.get('/api/config/core_api').length, 2, 'Bus sync must trigger reconcile GET for disableTts');
+    assert.equal(store.get('proactiveChatEnabled'), true);
+    assert.equal(store.get('allowInterrupt'), false);
+
+    // Older in-flight read() GET #0 resolves FIRST with stale false values -> must NOT overwrite and read() waits for reconcile GET #1!
+    pendingByUrl.get('/api/memory/review_config').shift().resolve({
+        ok: true,
+        status: 200,
+        json: () => Promise.resolve({ enabled: false }),
+    });
+    pendingByUrl.get('/api/memory/powerful_memory_config').shift().resolve({
+        ok: true,
+        status: 200,
+        json: () => Promise.resolve({ enabled: false }),
+    });
+    pendingByUrl.get('/api/config/core_api').shift().resolve({
+        ok: true,
+        status: 200,
+        json: () => Promise.resolve({ disableTts: false }),
+    });
+    await new Promise((r) => setImmediate(r));
+
+    // Reconcile GET #1 resolves with authoritative true values.
+    pendingByUrl.get('/api/memory/review_config').shift().resolve({
+        ok: true,
+        status: 200,
+        json: () => Promise.resolve({ enabled: true }),
+    });
+    pendingByUrl.get('/api/memory/powerful_memory_config').shift().resolve({
+        ok: true,
+        status: 200,
+        json: () => Promise.resolve({ enabled: true }),
+    });
+    pendingByUrl.get('/api/config/core_api').shift().resolve({
+        ok: true,
+        status: 200,
+        json: () => Promise.resolve({ disableTts: true }),
+    });
+
+    const snapshot = await readPromise;
+    assert.equal(store.get('memoryAutoReview'), true, 'stale review_config GET must NOT overwrite newer Bus reconcile memoryAutoReview');
+    assert.equal(store.get('memoryStrong'), true, 'stale powerful_memory_config GET must NOT overwrite newer Bus reconcile memoryStrong');
+    assert.equal(store.get('disableTts'), true, 'stale core_api GET must NOT overwrite newer Bus reconcile disableTts');
+    assert.equal(snapshot.memoryAutoReview, true, 'read() snapshot must reflect authoritative memoryAutoReview');
+    assert.equal(snapshot.memoryStrong, true, 'read() snapshot must reflect authoritative memoryStrong');
+    assert.equal(snapshot.disableTts, true, 'read() snapshot must reflect authoritative disableTts');
+    assert.equal(snapshot.proactiveChatEnabled, true, 'read() snapshot must preserve in-flight Bus proactiveChatEnabled');
+    assert.equal(snapshot.allowInterrupt, false, 'read() snapshot must preserve in-flight Bus allowInterrupt');
+
+    // Reverse resolution order: Reconcile GET #1 resolves FIRST with authoritative false,
+    // THEN stale read() GET #0 resolves LAST with stale true -> epoch guard MUST block GET #0!
+    const readPromise2 = store.read();
+    await new Promise((r) => setImmediate(r));
+    assert.equal(pendingByUrl.get('/api/memory/review_config').length, 1);
+    assert.equal(pendingByUrl.get('/api/memory/powerful_memory_config').length, 1);
+    assert.equal(pendingByUrl.get('/api/config/core_api').length, 1);
+
+    deliverFromPeer({
+        kind: 'store-sync',
+        hydrated: true,
+        explicitDirtyKeys: ['memoryAutoReview', 'memoryStrong', 'disableTts'],
+        values: {
+            memoryAutoReview: false,
+            memoryStrong: false,
+            disableTts: false,
+        },
+    });
+    await new Promise((r) => setImmediate(r));
+    assert.equal(pendingByUrl.get('/api/memory/review_config').length, 2);
+    assert.equal(pendingByUrl.get('/api/memory/powerful_memory_config').length, 2);
+    assert.equal(pendingByUrl.get('/api/config/core_api').length, 2);
+
+    // Pop reconcile GET #1 FIRST (authoritative false) while read() GET #0 is still pending.
+    pendingByUrl.get('/api/memory/review_config').pop().resolve({
+        ok: true,
+        status: 200,
+        json: () => Promise.resolve({ enabled: false }),
+    });
+    pendingByUrl.get('/api/memory/powerful_memory_config').pop().resolve({
+        ok: true,
+        status: 200,
+        json: () => Promise.resolve({ enabled: false }),
+    });
+    pendingByUrl.get('/api/config/core_api').pop().resolve({
+        ok: true,
+        status: 200,
+        json: () => Promise.resolve({ disableTts: false }),
+    });
+    await new Promise((r) => setImmediate(r));
+    await new Promise((r) => setImmediate(r));
+    assert.equal(store.get('memoryAutoReview'), false);
+    assert.equal(store.get('memoryStrong'), false);
+    assert.equal(store.get('disableTts'), false);
+
+    // Now stale read() GET #0 resolves LAST with stale true -> epoch guard MUST reject it!
+    pendingByUrl.get('/api/memory/review_config').shift().resolve({
+        ok: true,
+        status: 200,
+        json: () => Promise.resolve({ enabled: true }),
+    });
+    pendingByUrl.get('/api/memory/powerful_memory_config').shift().resolve({
+        ok: true,
+        status: 200,
+        json: () => Promise.resolve({ enabled: true }),
+    });
+    pendingByUrl.get('/api/config/core_api').shift().resolve({
+        ok: true,
+        status: 200,
+        json: () => Promise.resolve({ disableTts: true }),
+    });
+
+    const snapshot2 = await readPromise2;
+    assert.equal(store.get('memoryAutoReview'), false, 'late stale read() GET #0 must NOT overwrite settled Bus reconcile memoryAutoReview');
+    assert.equal(store.get('memoryStrong'), false, 'late stale read() GET #0 must NOT overwrite settled Bus reconcile memoryStrong');
+    assert.equal(store.get('disableTts'), false, 'late stale read() GET #0 must NOT overwrite settled Bus reconcile disableTts');
+    assert.equal(snapshot2.memoryAutoReview, false);
+    assert.equal(snapshot2.memoryStrong, false);
+    assert.equal(snapshot2.disableTts, false);
+});
+
+test('1B-B1c pc=4952635785 & pc=4952635815: public refreshScreenshotLocalSave flushes pending broadcast once on authoritative success; backend reconcile GET 500 retries bounded without unconfirmed broadcast and cancels retry on new set', async () => {
+    const busSrc = fs.readFileSync(path.resolve(__dirname, '../../static/app/cross-window-bus.js'), 'utf8');
+
+    // (A) pc=4952635785: public refreshScreenshotLocalSave() flushes pending broadcast after failed post-settle GET.
+    {
+        const busPublishes = [];
+        const shotEvents = [];
+        const pendingShotGets = [];
+        const pendingShotPosts = [];
+        const subscribers = new Set();
+        const storage = new Map();
+        const listeners = new Map();
+        const hostBus = {
+            publish(topic, payload) {
+                busPublishes.push({ topic, payload: plain(payload) });
+                return Promise.resolve({ ok: true });
+            },
+            subscribe(topicOrFn, maybeFn) {
+                const entry = typeof topicOrFn === 'function'
+                    ? { topic: null, fn: topicOrFn }
+                    : { topic: topicOrFn, fn: maybeFn };
+                subscribers.add(entry);
+                return () => subscribers.delete(entry);
+            },
+        };
+        const win = {
+            location: { pathname: '/', origin: 'http://127.0.0.1:48911' },
+            nekoDesktopHost: { bus: hostBus },
+            appState: {},
+            addEventListener: (t, fn) => { if (!listeners.has(t)) listeners.set(t, []); listeners.get(t).push(fn); },
+            removeEventListener: () => {},
+            dispatchEvent: (ev) => {
+                if (ev.type === 'neko-screenshot-local-save-changed') shotEvents.push(plain(ev.detail));
+                (listeners.get(ev.type) || []).forEach((fn) => fn(ev));
+                return true;
+            },
+            localStorage: {
+                getItem: (k) => (storage.has(k) ? storage.get(k) : null),
+                setItem: (k, v) => { storage.set(k, String(v)); },
+                removeItem: (k) => { storage.delete(k); },
+            },
+            fetch(url, opts = {}) {
+                if (url === '/api/screenshot/available') {
+                    return new Promise((resolve, reject) => pendingShotGets.push({ resolve, reject }));
+                }
+                if (url === '/api/screenshot/settings' && opts.method === 'POST') {
+                    return new Promise((resolve, reject) => pendingShotPosts.push({ resolve, reject }));
+                }
+                return Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve({ success: true }) });
+            },
+        };
+        const sandbox = {
+            window: win,
+            document: { readyState: 'complete', addEventListener: () => {} },
+            CustomEvent: class { constructor(type, init) { this.type = type; this.detail = init && init.detail; } },
+            AbortController,
+            setTimeout,
+            clearTimeout,
+            console: { log() {}, warn() {}, error() {} },
+            localStorage: win.localStorage,
+            fetch: (...args) => win.fetch(...args),
+        };
+        vm.createContext(sandbox);
+        vm.runInContext(busSrc, sandbox, { filename: 'cross-window-bus.js' });
+        vm.runInContext(source, sandbox, { filename: 'app-settings-store.js' });
+        const store = win.NekoSettingsStore;
+
+        // Initial read
+        const r0 = store.read();
+        await new Promise((r) => setImmediate(r));
+        pendingShotGets.shift().resolve({ ok: true, status: 200, json: () => Promise.resolve({ available: true, enabled: false }) });
+        await r0;
+
+        // Local POST(true) is in flight while a remote peer notice arrives -> POST returns 200 -> post-settle GET fails 500 -> pending broadcast held.
+        const op = store.set('screenshotLocalSave', true);
+        await new Promise((r) => setImmediate(r));
+        for (const sub of subscribers) {
+            if (sub.topic && sub.topic !== 'settings-sync') continue;
+            sub.fn({
+                protocolVersion: 1,
+                msgId: 10,
+                topic: 'settings-sync',
+                senderId: 88,
+                senderRole: 'full-chat',
+                targetScope: 'others',
+                origin: 'http://127.0.0.1:48911',
+                payload: { kind: 'screenshot-local-save', noticeId: 'peer-n1', enabled: false },
+            });
+        }
+        pendingShotPosts.shift().resolve({ ok: true, status: 200, json: () => Promise.resolve({ success: true, enabled: true }) });
+        assert.deepEqual(plain(await op), { ok: true });
+        await new Promise((r) => setImmediate(r));
+        assert.equal(pendingShotGets.length, 1);
+        pendingShotGets.shift().resolve({ ok: false, status: 500, json: () => Promise.resolve({ success: false }) });
+        await new Promise((r) => setImmediate(r));
+        await new Promise((r) => setImmediate(r));
+        assert.equal(busPublishes.length, 0, 'failed post-settle GET must NOT broadcast unconfirmed cache');
+        assert.equal(shotEvents.length, 0);
+
+        // Public refreshScreenshotLocalSave() failing 500 must STILL NOT flush broadcast.
+        const refFail = store.refreshScreenshotLocalSave();
+        await new Promise((r) => setImmediate(r));
+        pendingShotGets.shift().resolve({ ok: false, status: 500, json: () => Promise.resolve({ success: false }) });
+        await refFail;
+        assert.equal(busPublishes.length, 0, 'failed public refresh must NOT flush pending broadcast');
+
+        // Public refreshScreenshotLocalSave() succeeding 200 MUST flush pending broadcast exactly once with authoritative server value!
+        const refOk = store.refreshScreenshotLocalSave();
+        await new Promise((r) => setImmediate(r));
+        pendingShotGets.shift().resolve({ ok: true, status: 200, json: () => Promise.resolve({ available: true, enabled: false }) });
+        await refOk;
+        assert.equal(store.get('screenshotLocalSave'), false);
+        assert.equal(busPublishes.length, 1, 'authoritative public refresh must flush pending broadcast once');
+        assert.equal(busPublishes[0].payload.enabled, false);
+        assert.deepEqual(shotEvents, [{ enabled: false }]);
+
+        // A second public refresh must NOT re-broadcast.
+        const ref2 = store.refreshScreenshotLocalSave();
+        await new Promise((r) => setImmediate(r));
+        pendingShotGets.shift().resolve({ ok: true, status: 200, json: () => Promise.resolve({ available: true, enabled: false }) });
+        await ref2;
+        assert.equal(busPublishes.length, 1, 'subsequent refresh must not duplicate already-flushed broadcast');
+    }
+
+    // (B) pc=4952635815: reconcileBackendSyncKeyAfterSettle GET 500 schedules bounded retry (1500ms),
+    // holds broadcast until retry succeeds, and cancels retry if a new local set() starts.
+    {
+        const busPublishes = [];
+        const pendingCoreGets = [];
+        const pendingTtsPosts = [];
+        const activeTimers = new Map();
+        const clearedTimers = new Set();
+        let nextTimerId = 1;
+        const subscribers = new Set();
+        const storage = new Map();
+        const listeners = new Map();
+        const hostBus = {
+            publish(topic, payload) {
+                busPublishes.push({ topic, payload: plain(payload) });
+                return Promise.resolve({ ok: true });
+            },
+            subscribe(topicOrFn, maybeFn) {
+                const entry = typeof topicOrFn === 'function'
+                    ? { topic: null, fn: topicOrFn }
+                    : { topic: topicOrFn, fn: maybeFn };
+                subscribers.add(entry);
+                return () => subscribers.delete(entry);
+            },
+        };
+        const win = {
+            location: { pathname: '/', origin: 'http://127.0.0.1:48911' },
+            nekoDesktopHost: { bus: hostBus },
+            appState: {},
+            addEventListener: (t, fn) => { if (!listeners.has(t)) listeners.set(t, []); listeners.get(t).push(fn); },
+            removeEventListener: () => {},
+            dispatchEvent: (ev) => { (listeners.get(ev.type) || []).forEach((fn) => fn(ev)); return true; },
+            localStorage: {
+                getItem: (k) => (storage.has(k) ? storage.get(k) : null),
+                setItem: (k, v) => { storage.set(k, String(v)); },
+                removeItem: (k) => { storage.delete(k); },
+            },
+            fetch(url, opts = {}) {
+                if (url === '/api/config/core_api') {
+                    return new Promise((resolve, reject) => pendingCoreGets.push({ resolve, reject }));
+                }
+                if (url === '/api/config/tts_mute' && opts.method === 'POST') {
+                    return new Promise((resolve, reject) => pendingTtsPosts.push({ resolve, reject }));
+                }
+                if (url === '/api/screenshot/available') {
+                    return Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve({ available: true, enabled: false }) });
+                }
+                return Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve({ success: true }) });
+            },
+        };
+        const sandbox = {
+            window: win,
+            document: { readyState: 'complete', addEventListener: () => {} },
+            CustomEvent: class { constructor(type, init) { this.type = type; this.detail = init && init.detail; } },
+            AbortController,
+            setTimeout: (fn, ms) => {
+                const id = nextTimerId++;
+                activeTimers.set(id, { fn, ms });
+                return id;
+            },
+            clearTimeout: (id) => {
+                if (activeTimers.has(id)) {
+                    activeTimers.delete(id);
+                    clearedTimers.add(id);
+                }
+            },
+            console: { log() {}, warn() {}, error() {} },
+            localStorage: win.localStorage,
+            fetch: (...args) => win.fetch(...args),
+        };
+        vm.createContext(sandbox);
+        vm.runInContext(busSrc, sandbox, { filename: 'cross-window-bus.js' });
+        vm.runInContext(source, sandbox, { filename: 'app-settings-store.js' });
+        const store = win.NekoSettingsStore;
+
+        // Initial read
+        const r0 = store.read();
+        await new Promise((r) => setImmediate(r));
+        pendingCoreGets.shift().resolve({ ok: true, status: 200, json: () => Promise.resolve({ disableTts: false }) });
+        await r0;
+
+        // Local POST(true) + concurrent peer Bus update -> POST 200 -> post-settle GET returns 500 ->
+        // ZERO unconfirmed broadcasts + schedules 1500ms retry timer!
+        const op1 = store.set('disableTts', true);
+        await new Promise((r) => setImmediate(r));
+        for (const sub of subscribers) {
+            if (sub.topic && sub.topic !== 'settings-sync') continue;
+            sub.fn({
+                protocolVersion: 1,
+                msgId: 20,
+                topic: 'settings-sync',
+                senderId: 88,
+                senderRole: 'full-chat',
+                targetScope: 'others',
+                origin: 'http://127.0.0.1:48911',
+                payload: { kind: 'store-sync', hydrated: true, explicitDirtyKeys: ['disableTts'], values: { disableTts: false } },
+            });
+        }
+        pendingTtsPosts.shift().resolve({ ok: true, status: 200, json: () => Promise.resolve({ success: true }) });
+        assert.deepEqual(plain(await op1), { ok: true });
+        await new Promise((r) => setImmediate(r));
+        assert.equal(pendingCoreGets.length, 1);
+        pendingCoreGets.shift().resolve({ ok: false, status: 500, json: () => Promise.resolve({ success: false }) });
+        await new Promise((r) => setImmediate(r));
+        await new Promise((r) => setImmediate(r));
+        assert.equal(busPublishes.length, 0, 'failed backend reconcile GET 500 must NOT broadcast unconfirmed value');
+        const retryEntries = Array.from(activeTimers.entries()).filter(([, t]) => t.ms === 1500);
+        assert.equal(retryEntries.length, 1, 'failed backend reconcile GET 500 must schedule 1500ms retry timer');
+
+        // Trigger retry -> GET 200 OK returns authoritative server false -> converges and broadcasts once!
+        const [retryId, retryObj] = retryEntries[0];
+        activeTimers.delete(retryId);
+        retryObj.fn();
+        await new Promise((r) => setImmediate(r));
+        assert.equal(pendingCoreGets.length, 1, 'retry timer must fire authoritative GET');
+        pendingCoreGets.shift().resolve({ ok: true, status: 200, json: () => Promise.resolve({ disableTts: false }) });
+        await new Promise((r) => setImmediate(r));
+        await new Promise((r) => setImmediate(r));
+        assert.equal(store.get('disableTts'), false, 'retry GET 200 must converge disableTts to server truth false');
+        assert.equal(busPublishes.length, 1, 'retry GET 200 must flush pending authoritative broadcast once');
+        assert.equal(busPublishes[0].payload.values.disableTts, false);
+
+        // Verify a new local set() cancels an active retry timer.
+        for (const sub of subscribers) {
+            if (sub.topic && sub.topic !== 'settings-sync') continue;
+            sub.fn({
+                protocolVersion: 1,
+                msgId: 21,
+                topic: 'settings-sync',
+                senderId: 88,
+                senderRole: 'full-chat',
+                targetScope: 'others',
+                origin: 'http://127.0.0.1:48911',
+                payload: { kind: 'store-sync', hydrated: true, explicitDirtyKeys: ['disableTts'], values: { disableTts: true } },
+            });
+        }
+        await new Promise((r) => setImmediate(r));
+        pendingCoreGets.shift().resolve({ ok: false, status: 500, json: () => Promise.resolve({ success: false }) });
+        await new Promise((r) => setImmediate(r));
+        await new Promise((r) => setImmediate(r));
+        const retryAfterBusFail = Array.from(activeTimers.entries()).filter(([, t]) => t.ms === 1500);
+        assert.equal(retryAfterBusFail.length, 1);
+        const cancelTargetId = retryAfterBusFail[0][0];
+
+        const op2 = store.set('disableTts', true);
+        assert.equal(clearedTimers.has(cancelTargetId), true, 'new local set() must cancel pending backend reconcile retry timer');
+        await new Promise((r) => setImmediate(r));
+        pendingTtsPosts.shift().resolve({ ok: true, status: 200, json: () => Promise.resolve({ success: true }) });
+        assert.deepEqual(plain(await op2), { ok: true });
+    }
+});
+
+test('1B-B1c Round 7 (#828 P1-2 & #829): backendRefreshSeq blocks stale reconcile overwrite/retry after newer read(), preserves R1 when read() 503s, and resyncSnapshot awaits newer retry R2', async () => {
+    const busSrc = fs.readFileSync(path.resolve(__dirname, '../../static/app/cross-window-bus.js'), 'utf8');
+
+    function createStoreHarness() {
+        const listeners = new Map();
+        const subscribers = new Set();
+        const busPublishes = [];
+        const pendingCoreGets = [];
+        const pendingReviewGets = [];
+        const pendingReviewPosts = [];
+        const activeTimers = new Map();
+        let nextTimerId = 1;
+        const notifications = [];
+
+        const hostBus = {
+            publish(topic, payload, opts) {
+                busPublishes.push({ topic, payload, opts });
+                return Promise.resolve({ ok: true, deliveredCount: 1 });
+            },
+            subscribe(topicOrFn, maybeFn) {
+                const entry = typeof topicOrFn === 'function' ? { topic: null, fn: topicOrFn } : { topic: topicOrFn, fn: maybeFn };
+                subscribers.add(entry);
+                return () => subscribers.delete(entry);
+            },
+        };
+        const storage = new Map();
+        const win = {
+            location: { pathname: '/', origin: 'http://127.0.0.1:48911' },
+            nekoDesktopHost: { bus: hostBus },
+            appState: {},
+            addEventListener: (t, fn) => { if (!listeners.has(t)) listeners.set(t, []); listeners.get(t).push(fn); },
+            removeEventListener: () => {},
+            dispatchEvent: (ev) => { (listeners.get(ev.type) || []).forEach((fn) => fn(ev)); return true; },
+            localStorage: {
+                getItem: (k) => (storage.has(k) ? storage.get(k) : null),
+                setItem: (k, v) => { storage.set(k, String(v)); },
+                removeItem: (k) => { storage.delete(k); },
+            },
+            fetch(url, opts = {}) {
+                if (url === '/api/config/core_api') {
+                    return new Promise((resolve, reject) => pendingCoreGets.push({ resolve, reject }));
+                }
+                if (url === '/api/memory/review_config' && opts.method === 'POST') {
+                    return new Promise((resolve, reject) => pendingReviewPosts.push({ resolve, reject }));
+                }
+                if (url === '/api/memory/review_config') {
+                    return new Promise((resolve, reject) => pendingReviewGets.push({ resolve, reject }));
+                }
+                if (url === '/api/memory/powerful_memory_config') {
+                    return Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve({ enabled: false }) });
+                }
+                if (url === '/api/screenshot/available') {
+                    return Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve({ available: true, enabled: false }) });
+                }
+                return Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve({ success: true }) });
+            },
+        };
+        const sandbox = {
+            window: win,
+            document: { readyState: 'complete', addEventListener: () => {} },
+            CustomEvent: class { constructor(type, init) { this.type = type; this.detail = init && init.detail; } },
+            AbortController,
+            setTimeout: (fn, ms) => {
+                const id = nextTimerId++;
+                activeTimers.set(id, { fn, ms });
+                return id;
+            },
+            clearTimeout: (id) => { activeTimers.delete(id); },
+            console: { log() {}, warn() {}, error() {} },
+            localStorage: win.localStorage,
+            fetch: (...args) => win.fetch(...args),
+        };
+        vm.createContext(sandbox);
+        vm.runInContext(busSrc, sandbox, { filename: 'cross-window-bus.js' });
+        vm.runInContext(source, sandbox, { filename: 'app-settings-store.js' });
+        const store = win.NekoSettingsStore;
+        store.subscribe((detail) => notifications.push(detail));
+
+        const deliverBus = (key, val, msgId) => {
+            for (const sub of subscribers) {
+                if (sub.topic && sub.topic !== 'settings-sync') continue;
+                sub.fn({
+                    protocolVersion: 1,
+                    msgId,
+                    topic: 'settings-sync',
+                    senderId: 91,
+                    senderRole: 'full-chat',
+                    targetScope: 'others',
+                    origin: 'http://127.0.0.1:48911',
+                    payload: { kind: 'store-sync', hydrated: true, explicitDirtyKeys: [key], values: { [key]: val } },
+                });
+            }
+        };
+        return { store, pendingCoreGets, pendingReviewGets, pendingReviewPosts, activeTimers, notifications, busPublishes, deliverBus };
+    }
+
+    // Case 3A: Bus starts R1 (disableTts), concurrent store.read() starts GET #2 and resolves FIRST with false
+    // (must NOT deadlock awaiting stale R1), then late R1 resolves stale true -> MUST NOT overwrite or notify!
+    {
+        const h = createStoreHarness();
+        h.deliverBus('disableTts', true, 101);
+        await new Promise((r) => setImmediate(r));
+        assert.equal(h.pendingCoreGets.length, 1);
+        const r1Get = h.pendingCoreGets.shift();
+
+        const readPromise = h.store.read();
+        await new Promise((r) => setImmediate(r));
+        assert.equal(h.pendingCoreGets.length, 1);
+        const readGet = h.pendingCoreGets.shift();
+        h.pendingReviewGets.shift().resolve({ ok: true, status: 200, json: () => Promise.resolve({ enabled: false }) });
+
+        // Newer read() GET #2 resolves FIRST with disableTts=false.
+        readGet.resolve({ ok: true, status: 200, json: () => Promise.resolve({ disableTts: false }) });
+        const snap = await readPromise;
+        assert.equal(snap.disableTts, false, 'Case 3A: read() must resolve immediately without blocking on superseded R1');
+        assert.equal(h.store.get('disableTts'), false);
+        h.notifications.length = 0;
+
+        // Stale R1 resolves LATE with true -> MUST be dropped!
+        r1Get.resolve({ ok: true, status: 200, json: () => Promise.resolve({ disableTts: true }) });
+        await new Promise((r) => setImmediate(r));
+        await new Promise((r) => setImmediate(r));
+        assert.equal(h.store.get('disableTts'), false, 'Case 3A: stale R1 must NOT overwrite newer read() value');
+        assert.equal(h.notifications.length, 0, 'Case 3A: stale R1 must NOT emit external notification');
+    }
+
+    // Case 3B: Bus starts R1 (memoryAutoReview), newer read() resolves FIRST with false,
+    // then late R1 resolves 503 -> MUST NOT schedule spurious 1500ms retry timer!
+    {
+        const h = createStoreHarness();
+        h.deliverBus('memoryAutoReview', true, 102);
+        await new Promise((r) => setImmediate(r));
+        assert.equal(h.pendingReviewGets.length, 1);
+        const r1Get = h.pendingReviewGets.shift();
+
+        const readPromise = h.store.read();
+        await new Promise((r) => setImmediate(r));
+        assert.equal(h.pendingReviewGets.length, 1);
+        const readGet = h.pendingReviewGets.shift();
+        h.pendingCoreGets.shift().resolve({ ok: true, status: 200, json: () => Promise.resolve({ disableTts: false }) });
+
+        readGet.resolve({ ok: true, status: 200, json: () => Promise.resolve({ enabled: false }) });
+        const snap = await readPromise;
+        assert.equal(snap.memoryAutoReview, false);
+
+        const retriesBefore = Array.from(h.activeTimers.values()).filter((t) => t.ms === 1500);
+        assert.equal(retriesBefore.length, 0);
+
+        r1Get.resolve({ ok: false, status: 503, json: () => Promise.resolve({ success: false }) });
+        await new Promise((r) => setImmediate(r));
+        await new Promise((r) => setImmediate(r));
+        const retriesAfter = Array.from(h.activeTimers.values()).filter((t) => t.ms === 1500);
+        assert.equal(retriesAfter.length, 0, 'Case 3B: late 503 from superseded R1 must NOT schedule spurious retry timer');
+    }
+
+    // Case 3C: If concurrent read() itself fails with 503, it must NOT invalidate in-flight R1 or kill its pending broadcast!
+    {
+        const h = createStoreHarness();
+        const op = h.store.set('memoryAutoReview', true);
+        await new Promise((r) => setImmediate(r));
+        h.deliverBus('memoryAutoReview', false, 103);
+        h.pendingReviewPosts.shift().resolve({ ok: true, status: 200, json: () => Promise.resolve({ success: true }) });
+        assert.deepEqual(plain(await op), { ok: true });
+        await new Promise((r) => setImmediate(r));
+        assert.equal(h.pendingReviewGets.length, 1, 'post-settle R1 with broadcast:true must be in flight');
+        const r1Get = h.pendingReviewGets.shift();
+
+        const readPromise = h.store.read();
+        await new Promise((r) => setImmediate(r));
+        const readGet = h.pendingReviewGets.shift();
+        h.pendingCoreGets.shift().resolve({ ok: true, status: 200, json: () => Promise.resolve({ disableTts: false }) });
+
+        // read() fails 503 first -> must NOT bump backendRefreshSeq!
+        readGet.resolve({ ok: false, status: 503, json: () => Promise.resolve({ success: false }) });
+        await readPromise;
+        assert.equal(h.busPublishes.length, 0);
+
+        // Now R1 resolves 200 OK with true -> MUST still commit AND flush the pending authoritative broadcast!
+        r1Get.resolve({ ok: true, status: 200, json: () => Promise.resolve({ enabled: true }) });
+        await new Promise((r) => setImmediate(r));
+        await new Promise((r) => setImmediate(r));
+        assert.equal(h.store.get('memoryAutoReview'), true, 'Case 3C: failed read() 503 must NOT kill in-flight R1');
+        assert.equal(h.busPublishes.length, 1, 'Case 3C: R1 must still flush pending broadcast after failed read() 503');
+        assert.equal(h.busPublishes[0].payload.values.memoryAutoReview, true);
+    }
+
+    // Case 3D: Same-epoch retry R2 starts DURING read() -> read() resolves stale true before R2 resolves false ->
+    // resyncSnapshot must await R2 and return snapshot.memoryAutoReview === false!
+    {
+        const h = createStoreHarness();
+        h.deliverBus('memoryAutoReview', false, 104);
+        await new Promise((r) => setImmediate(r));
+        // R1 fails 503 -> schedules 1500ms retry T1.
+        h.pendingReviewGets.shift().resolve({ ok: false, status: 503, json: () => Promise.resolve({ success: false }) });
+        await new Promise((r) => setImmediate(r));
+        await new Promise((r) => setImmediate(r));
+        const retryEntry = Array.from(h.activeTimers.entries()).find(([, t]) => t.ms === 1500);
+        assert.ok(retryEntry, 'R1 503 must schedule retry T1');
+
+        // Start read() before T1 fires -> captures readRefreshSeqAtStart = 1.
+        const readPromise = h.store.read();
+        await new Promise((r) => setImmediate(r));
+        const readGet = h.pendingReviewGets.shift();
+        h.pendingCoreGets.shift().resolve({ ok: true, status: 200, json: () => Promise.resolve({ disableTts: false }) });
+
+        // T1 fires DURING read() at same epoch -> launches newer R2 (reqSeq = 2).
+        const [t1Id, t1Obj] = retryEntry;
+        h.activeTimers.delete(t1Id);
+        t1Obj.fn();
+        await new Promise((r) => setImmediate(r));
+        assert.equal(h.pendingReviewGets.length, 1, 'T1 must launch retry R2');
+        const r2Get = h.pendingReviewGets.shift();
+
+        // Older read() GET returns stale true FIRST -> must NOT overwrite and must await R2!
+        let readSettled = false;
+        readPromise.then(() => { readSettled = true; });
+        readGet.resolve({ ok: true, status: 200, json: () => Promise.resolve({ enabled: true }) });
+        await new Promise((r) => setImmediate(r));
+        await new Promise((r) => setImmediate(r));
+        assert.equal(readSettled, false, 'Case 3D: read() must await newer same-epoch retry R2 before resolving');
+
+        r2Get.resolve({ ok: true, status: 200, json: () => Promise.resolve({ enabled: false }) });
+        const snap = await readPromise;
+        assert.equal(snap.memoryAutoReview, false, 'Case 3D: read() snapshot must reflect authoritative retry R2 value false');
+        assert.equal(h.store.get('memoryAutoReview'), false);
+    }
+
+    // Case 3E: memory() finishes 503 BEFORE T1 fires (so memory() does NOT call awaitReconcileIfAny),
+    // then T1 launches newer same-epoch retry R2 while core GET is still in flight ->
+    // resyncSnapshot's newerReconcileStarted MUST await R2 before settling read()!
+    {
+        const h = createStoreHarness();
+        h.deliverBus('memoryAutoReview', false, 105);
+        await new Promise((r) => setImmediate(r));
+        h.pendingReviewGets.shift().resolve({ ok: false, status: 503, json: () => Promise.resolve({ success: false }) });
+        await new Promise((r) => setImmediate(r));
+        await new Promise((r) => setImmediate(r));
+        const retryEntry = Array.from(h.activeTimers.entries()).find(([, t]) => t.ms === 1500);
+        assert.ok(retryEntry, 'Case 3E: R1 503 must schedule retry T1');
+
+        const readPromise = h.store.read();
+        await new Promise((r) => setImmediate(r));
+        const readReviewGet = h.pendingReviewGets.shift();
+        const readCoreGet = h.pendingCoreGets.shift();
+
+        // memory() GET fails 503 FIRST while core GET is still pending (no awaitReconcileIfAny called!).
+        readReviewGet.resolve({ ok: false, status: 503, json: () => Promise.resolve({ success: false }) });
+        await new Promise((r) => setImmediate(r));
+        await new Promise((r) => setImmediate(r));
+
+        // Now T1 fires -> launches R2 (reqSeq = 2 > readRefreshSeqsAtStart = 1) at SAME epoch!
+        const [t1Id, t1Obj] = retryEntry;
+        h.activeTimers.delete(t1Id);
+        t1Obj.fn();
+        await new Promise((r) => setImmediate(r));
+        assert.equal(h.pendingReviewGets.length, 1, 'Case 3E: T1 must launch retry R2');
+        const r2Get = h.pendingReviewGets.shift();
+
+        // Now core GET resolves -> Promise.all finishes and enters resyncSnapshot().
+        // ONLY resyncSnapshot's newerReconcileStarted can await R2 here!
+        let readSettled = false;
+        readPromise.then(() => { readSettled = true; });
+        readCoreGet.resolve({ ok: true, status: 200, json: () => Promise.resolve({ disableTts: false }) });
+        await new Promise((r) => setImmediate(r));
+        await new Promise((r) => setImmediate(r));
+        assert.equal(readSettled, false, 'Case 3E: resyncSnapshot must await newer same-epoch retry R2 even after memory() finished 503');
+
+        r2Get.resolve({ ok: true, status: 200, json: () => Promise.resolve({ enabled: false }) });
+        const snap = await readPromise;
+        assert.equal(snap.memoryAutoReview, false, 'Case 3E: read() snapshot must reflect R2 value false instead of null');
+    }
+});
+
+test('1B-B1c Round 10 (#4950 CodeRabbit R2 #1/#2/#3 & Arch #1): concurrent read ordering, bounded resyncSnapshot re-check loop, failed-set reconcile retry restoration, and screenshot reconcile auto-retry', async () => {
+    const busSrc = fs.readFileSync(path.resolve(__dirname, '../../static/app/cross-window-bus.js'), 'utf8');
+
+    function createHarness() {
+        const listeners = new Map();
+        const subscribers = new Set();
+        const busPublishes = [];
+        const pendingByEndpoint = {
+            coreGet: [],
+            ttsPost: [],
+            reviewGet: [],
+            reviewPost: [],
+            strongGet: [],
+            strongPost: [],
+            shotGet: [],
+            shotPost: [],
+        };
+        const activeTimers = new Map();
+        let nextTimerId = 1;
+        const notifications = [];
+        const shotChangedEvents = [];
+
+        const hostBus = {
+            publish(topic, payload, opts) {
+                busPublishes.push({ topic, payload, opts });
+                return Promise.resolve({ ok: true, deliveredCount: 1 });
+            },
+            subscribe(topicOrFn, maybeFn) {
+                const entry = typeof topicOrFn === 'function' ? { topic: null, fn: topicOrFn } : { topic: topicOrFn, fn: maybeFn };
+                subscribers.add(entry);
+                return () => subscribers.delete(entry);
+            },
+        };
+        const storage = new Map();
+        const win = {
+            location: { pathname: '/', origin: 'http://127.0.0.1:48911' },
+            nekoDesktopHost: { bus: hostBus },
+            appState: {},
+            addEventListener: (t, fn) => { if (!listeners.has(t)) listeners.set(t, []); listeners.get(t).push(fn); },
+            removeEventListener: () => {},
+            dispatchEvent: (ev) => {
+                if (ev.type === 'neko-screenshot-local-save-changed') {
+                    shotChangedEvents.push(ev.detail);
+                }
+                (listeners.get(ev.type) || []).forEach((fn) => fn(ev));
+                return true;
+            },
+            localStorage: {
+                getItem: (k) => (storage.has(k) ? storage.get(k) : null),
+                setItem: (k, v) => { storage.set(k, String(v)); },
+                removeItem: (k) => { storage.delete(k); },
+            },
+            fetch(url, opts = {}) {
+                if (url === '/api/config/core_api' && opts.method !== 'POST') {
+                    return new Promise((resolve, reject) => pendingByEndpoint.coreGet.push({ resolve, reject }));
+                }
+                if (url === '/api/config/tts_mute' && opts.method === 'POST') {
+                    return new Promise((resolve, reject) => pendingByEndpoint.ttsPost.push({ resolve, reject }));
+                }
+                if (url === '/api/memory/review_config' && opts.method === 'POST') {
+                    return new Promise((resolve, reject) => pendingByEndpoint.reviewPost.push({ resolve, reject }));
+                }
+                if (url === '/api/memory/review_config') {
+                    return new Promise((resolve, reject) => pendingByEndpoint.reviewGet.push({ resolve, reject }));
+                }
+                if (url === '/api/memory/powerful_memory_config' && opts.method === 'POST') {
+                    return new Promise((resolve, reject) => pendingByEndpoint.strongPost.push({ resolve, reject }));
+                }
+                if (url === '/api/memory/powerful_memory_config') {
+                    return new Promise((resolve, reject) => pendingByEndpoint.strongGet.push({ resolve, reject }));
+                }
+                if (url === '/api/screenshot/settings' && opts.method === 'POST') {
+                    return new Promise((resolve, reject) => pendingByEndpoint.shotPost.push({ resolve, reject }));
+                }
+                if (url === '/api/screenshot/available') {
+                    return new Promise((resolve, reject) => pendingByEndpoint.shotGet.push({ resolve, reject }));
+                }
+                return Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve({ success: true }) });
+            },
+        };
+        const sandbox = {
+            window: win,
+            document: { readyState: 'complete', addEventListener: () => {} },
+            CustomEvent: class { constructor(type, init) { this.type = type; this.detail = init && init.detail; } },
+            AbortController,
+            setTimeout: (fn, ms) => {
+                const id = nextTimerId++;
+                activeTimers.set(id, { fn, ms });
+                return id;
+            },
+            clearTimeout: (id) => { activeTimers.delete(id); },
+            console: { log() {}, warn() {}, error() {} },
+            localStorage: win.localStorage,
+            fetch: (...args) => win.fetch(...args),
+        };
+        vm.createContext(sandbox);
+        vm.runInContext(busSrc, sandbox, { filename: 'cross-window-bus.js' });
+        vm.runInContext(source, sandbox, { filename: 'app-settings-store.js' });
+        const store = win.NekoSettingsStore;
+        store.subscribe((detail) => notifications.push(detail));
+
+        const deliverBus = (payload, msgId) => {
+            for (const sub of subscribers) {
+                if (sub.topic && sub.topic !== 'settings-sync') continue;
+                sub.fn({
+                    protocolVersion: 1,
+                    msgId,
+                    topic: 'settings-sync',
+                    senderId: 99,
+                    senderRole: 'full-chat',
+                    targetScope: 'others',
+                    origin: 'http://127.0.0.1:48911',
+                    payload,
+                });
+            }
+        };
+        const deliverStoreSync = (key, val, msgId) => deliverBus(
+            { kind: 'store-sync', hydrated: true, explicitDirtyKeys: [key], values: { [key]: val } },
+            msgId,
+        );
+        const deliverShotNotice = (enabled, noticeId, msgId) => deliverBus(
+            { kind: 'screenshot-local-save', enabled, ts: Date.now(), noticeId },
+            msgId,
+        );
+        const resolveDefaultOtherGets = () => {
+            while (pendingByEndpoint.shotGet.length) {
+                pendingByEndpoint.shotGet.shift().resolve({ ok: true, status: 200, json: () => Promise.resolve({ available: true, enabled: false }) });
+            }
+        };
+        const flush = async () => {
+            await new Promise((r) => setImmediate(r));
+            await new Promise((r) => setImmediate(r));
+        };
+        return {
+            store,
+            pendingByEndpoint,
+            activeTimers,
+            notifications,
+            busPublishes,
+            shotChangedEvents,
+            deliverStoreSync,
+            deliverShotNotice,
+            resolveDefaultOtherGets,
+            flush,
+        };
+    }
+
+    // (1) CR R2 #1 (4954019474): concurrent read1 & read2 where older GET #1 resolves FIRST with false
+    // and newer GET #2 resolves SECOND with true -> newer GET #2 MUST win across disableTts, memoryAutoReview, memoryStrong!
+    {
+        const h = createHarness();
+        const r1 = h.store.read();
+        const r2 = h.store.read();
+        await h.flush();
+
+        assert.equal(h.pendingByEndpoint.coreGet.length, 2);
+        assert.equal(h.pendingByEndpoint.reviewGet.length, 2);
+        assert.equal(h.pendingByEndpoint.strongGet.length, 2);
+        h.resolveDefaultOtherGets();
+
+        // Older GET #1 returns false FIRST across all three backend keys.
+        h.pendingByEndpoint.coreGet.shift().resolve({ ok: true, status: 200, json: () => Promise.resolve({ disableTts: false }) });
+        h.pendingByEndpoint.reviewGet.shift().resolve({ ok: true, status: 200, json: () => Promise.resolve({ enabled: false }) });
+        h.pendingByEndpoint.strongGet.shift().resolve({ ok: true, status: 200, json: () => Promise.resolve({ enabled: false }) });
+        const snap1 = await r1;
+        assert.equal(snap1.disableTts, false);
+        assert.equal(snap1.memoryAutoReview, false);
+        assert.equal(snap1.memoryStrong, false);
+
+        // Newer GET #2 returns true SECOND -> MUST overwrite older GET #1 rather than being discarded!
+        h.pendingByEndpoint.coreGet.shift().resolve({ ok: true, status: 200, json: () => Promise.resolve({ disableTts: true }) });
+        h.pendingByEndpoint.reviewGet.shift().resolve({ ok: true, status: 200, json: () => Promise.resolve({ enabled: true }) });
+        h.pendingByEndpoint.strongGet.shift().resolve({ ok: true, status: 200, json: () => Promise.resolve({ enabled: true }) });
+        const snap2 = await r2;
+        assert.equal(snap2.disableTts, true, 'newer read2 disableTts=true must NOT be dropped after older read1=false');
+        assert.equal(snap2.memoryAutoReview, true, 'newer read2 memoryAutoReview=true must NOT be dropped after older read1=false');
+        assert.equal(snap2.memoryStrong, true, 'newer read2 memoryStrong=true must NOT be dropped after older read1=false');
+        assert.equal(h.store.get('disableTts'), true);
+        assert.equal(h.store.get('memoryAutoReview'), true);
+        assert.equal(h.store.get('memoryStrong'), true);
+
+        // Reverse arrival order: newer GET #4 returns false FIRST, then older GET #3 returns true LATE -> older MUST NOT overwrite!
+        const r3 = h.store.read();
+        const r4 = h.store.read();
+        await h.flush();
+        h.resolveDefaultOtherGets();
+        const core3 = h.pendingByEndpoint.coreGet.shift();
+        const core4 = h.pendingByEndpoint.coreGet.shift();
+        const rev3 = h.pendingByEndpoint.reviewGet.shift();
+        const rev4 = h.pendingByEndpoint.reviewGet.shift();
+        const str3 = h.pendingByEndpoint.strongGet.shift();
+        const str4 = h.pendingByEndpoint.strongGet.shift();
+
+        core4.resolve({ ok: true, status: 200, json: () => Promise.resolve({ disableTts: false }) });
+        rev4.resolve({ ok: true, status: 200, json: () => Promise.resolve({ enabled: false }) });
+        str4.resolve({ ok: true, status: 200, json: () => Promise.resolve({ enabled: false }) });
+        const snap4 = await r4;
+        assert.equal(snap4.disableTts, false);
+        assert.equal(snap4.memoryAutoReview, false);
+        assert.equal(snap4.memoryStrong, false);
+
+        core3.resolve({ ok: true, status: 200, json: () => Promise.resolve({ disableTts: true }) });
+        rev3.resolve({ ok: true, status: 200, json: () => Promise.resolve({ enabled: true }) });
+        str3.resolve({ ok: true, status: 200, json: () => Promise.resolve({ enabled: true }) });
+        const snap3 = await r3;
+        assert.equal(snap3.disableTts, false, 'late older read3 must adopt newer committed disableTts=false');
+        assert.equal(snap3.memoryAutoReview, false, 'late older read3 must adopt newer committed memoryAutoReview=false');
+        assert.equal(snap3.memoryStrong, false, 'late older read3 must adopt newer committed memoryStrong=false');
+        assert.equal(h.store.get('disableTts'), false);
+        assert.equal(h.store.get('memoryAutoReview'), false);
+        assert.equal(h.store.get('memoryStrong'), false);
+    }
+
+    // (2) CR R2 #2 (4954019491): resyncSnapshot() re-checks replaced in-flight R2 while awaiting R1,
+    // AND stops after RESYNC_SNAPSHOT_MAX_ROUNDS (4) under continuous replacement notices so read() never hangs!
+    {
+        const h = createHarness();
+        // Initial read primes cache to false.
+        const initRead = h.store.read();
+        await h.flush();
+        h.resolveDefaultOtherGets();
+        h.pendingByEndpoint.coreGet.shift().resolve({ ok: true, status: 200, json: () => Promise.resolve({ disableTts: false }) });
+        h.pendingByEndpoint.reviewGet.shift().resolve({ ok: true, status: 200, json: () => Promise.resolve({ enabled: false }) });
+        h.pendingByEndpoint.strongGet.shift().resolve({ ok: true, status: 200, json: () => Promise.resolve({ enabled: false }) });
+        await initRead;
+
+        // Start read(); its own review GET resolves false, while core GET is pending.
+        const readPromise = h.store.read();
+        await h.flush();
+        h.resolveDefaultOtherGets();
+        h.pendingByEndpoint.strongGet.shift().resolve({ ok: true, status: 200, json: () => Promise.resolve({ enabled: false }) });
+        h.pendingByEndpoint.reviewGet.shift().resolve({ ok: true, status: 200, json: () => Promise.resolve({ enabled: false }) });
+        const coreReadGet = h.pendingByEndpoint.coreGet.shift();
+
+        // Notice #1 launches R1 before resyncSnapshot runs.
+        h.deliverStoreSync('memoryAutoReview', true, 201);
+        await h.flush();
+        assert.equal(h.pendingByEndpoint.reviewGet.length, 1);
+        const r1Get = h.pendingByEndpoint.reviewGet.shift();
+
+        // Core GET resolves -> read() enters resyncSnapshot() and awaits R1.
+        let readSettled = false;
+        readPromise.then(() => { readSettled = true; });
+        coreReadGet.resolve({ ok: true, status: 200, json: () => Promise.resolve({ disableTts: false }) });
+        await h.flush();
+        assert.equal(readSettled, false, 'resyncSnapshot must wait on in-flight R1');
+
+        // While awaiting R1, Notice #2 launches R2 replacing R1; R1 returns stale false (dropped).
+        h.deliverStoreSync('memoryAutoReview', true, 202);
+        await h.flush();
+        assert.equal(h.pendingByEndpoint.reviewGet.length, 1);
+        const r2Get = h.pendingByEndpoint.reviewGet.shift();
+        r1Get.resolve({ ok: true, status: 200, json: () => Promise.resolve({ enabled: false }) });
+        await h.flush();
+        assert.equal(readSettled, false, 'resyncSnapshot must re-check and await replacement R2 after R1 resolves');
+
+        // R2 resolves true -> read() resolves with R2's true!
+        r2Get.resolve({ ok: true, status: 200, json: () => Promise.resolve({ enabled: true }) });
+        const snap = await readPromise;
+        assert.equal(snap.memoryAutoReview, true, 'read() snapshot must adopt replacement R2 value true');
+
+        // Bounded-rounds guard: continuous replacements R1 -> R2 -> R3 -> R4 -> R5 stop at 4 rounds!
+        const boundedRead = h.store.read();
+        await h.flush();
+        h.resolveDefaultOtherGets();
+        h.pendingByEndpoint.strongGet.shift().resolve({ ok: true, status: 200, json: () => Promise.resolve({ enabled: false }) });
+        h.pendingByEndpoint.reviewGet.shift().resolve({ ok: true, status: 200, json: () => Promise.resolve({ enabled: true }) });
+        await h.flush();
+        const boundedCore = h.pendingByEndpoint.coreGet.shift();
+        h.deliverStoreSync('memoryAutoReview', false, 210);
+        await h.flush();
+        let currentReconcile = h.pendingByEndpoint.reviewGet.shift();
+        let boundedSettled = false;
+        boundedRead.then(() => { boundedSettled = true; });
+        boundedCore.resolve({ ok: true, status: 200, json: () => Promise.resolve({ disableTts: false }) });
+        await h.flush();
+
+        // Replace 4 times consecutively; after round 4 finishes, R5 is still pending yet read() MUST settle!
+        for (let i = 1; i <= 4; i += 1) {
+            assert.equal(boundedSettled, false, `round ${i}: read() should still be waiting within budget`);
+            h.deliverStoreSync('memoryAutoReview', false, 210 + i);
+            await h.flush();
+            const nextReconcile = h.pendingByEndpoint.reviewGet.shift();
+            currentReconcile.resolve({ ok: true, status: 200, json: () => Promise.resolve({ enabled: true }) });
+            await h.flush();
+            currentReconcile = nextReconcile;
+        }
+        assert.equal(boundedSettled, true, 'resyncSnapshot must stop at RESYNC_SNAPSHOT_MAX_ROUNDS even while R5 is still pending');
+        await boundedRead;
+        // Resolve R5 cleanly.
+        currentReconcile.resolve({ ok: true, status: 200, json: () => Promise.resolve({ enabled: false }) });
+        await h.flush();
+    }
+
+    // (3) CR R2 #3 (4954019494): local set() cancels an active peer reconcile retry; if local POST + fallback GET
+    // BOTH return 500, bounded retry MUST be restored (without replaying peer's bool); if POST or fallback GET
+    // succeeds, retry stays cleared! Verify across disableTts, memoryAutoReview, and memoryStrong.
+    for (const spec of [
+        { key: 'disableTts', getQ: 'coreGet', postQ: 'ttsPost', body: (v) => ({ disableTts: v }) },
+        { key: 'memoryAutoReview', getQ: 'reviewGet', postQ: 'reviewPost', body: (v) => ({ enabled: v }) },
+        { key: 'memoryStrong', getQ: 'strongGet', postQ: 'strongPost', body: (v) => ({ enabled: v }) },
+    ]) {
+        const h = createHarness();
+        // Prime cache to false.
+        const initRead = h.store.read();
+        await h.flush();
+        h.resolveDefaultOtherGets();
+        h.pendingByEndpoint.coreGet.shift().resolve({ ok: true, status: 200, json: () => Promise.resolve({ disableTts: false }) });
+        h.pendingByEndpoint.reviewGet.shift().resolve({ ok: true, status: 200, json: () => Promise.resolve({ enabled: false }) });
+        h.pendingByEndpoint.strongGet.shift().resolve({ ok: true, status: 200, json: () => Promise.resolve({ enabled: false }) });
+        await initRead;
+
+        // Peer notifies true -> reconcile GET returns 500 -> arms 1500ms retry timer!
+        h.deliverStoreSync(spec.key, true, 301);
+        await h.flush();
+        assert.equal(h.pendingByEndpoint[spec.getQ].length, 1);
+        h.pendingByEndpoint[spec.getQ].shift().resolve({ ok: false, status: 500, json: () => Promise.resolve({ success: false }) });
+        await h.flush();
+        assert.equal(
+            Array.from(h.activeTimers.values()).filter((t) => t.ms === 1500).length,
+            1,
+            `${spec.key}: initial reconcile 500 must schedule 1500ms retry timer`,
+        );
+
+        // Local set(false) cancels the 1500ms retry timer, POST fails 500, immediate fallback GET fails 500.
+        const failedOp = h.store.set(spec.key, false);
+        await h.flush();
+        assert.equal(
+            Array.from(h.activeTimers.values()).filter((t) => t.ms === 1500).length,
+            0,
+            `${spec.key}: starting local set() cancels prior retry timer`,
+        );
+        h.pendingByEndpoint[spec.postQ].shift().resolve({ ok: false, status: 500, json: () => Promise.resolve({ success: false }) });
+        await h.flush();
+        // Immediate fallback GET inside enqueueSerializedBackendWrite also returns 500.
+        assert.equal(h.pendingByEndpoint[spec.getQ].length, 1);
+        h.pendingByEndpoint[spec.getQ].shift().resolve({ ok: false, status: 500, json: () => Promise.resolve({ success: false }) });
+        assert.deepEqual(plain(await failedOp), { ok: false });
+        // Peer bool must NOT have been replayed locally during failure.
+        assert.equal(h.store.get(spec.key), false, `${spec.key}: must NOT replay peer bool while server reconcile failed`);
+
+        // settle(false) triggers post-settle reconcile GET -> failing 500 restores 1500ms retry timer!
+        await h.flush();
+        assert.equal(h.pendingByEndpoint[spec.getQ].length, 1, `${spec.key}: settle(false) must trigger post-settle reconcile`);
+        h.pendingByEndpoint[spec.getQ].shift().resolve({ ok: false, status: 500, json: () => Promise.resolve({ success: false }) });
+        await h.flush();
+        const restoredTimer = Array.from(h.activeTimers.entries()).find(([, t]) => t.ms === 1500);
+        assert.ok(restoredTimer, `${spec.key}: restored 1500ms retry timer must be armed after POST+GET both failed 500`);
+
+        // Server recovers when restored retry fires -> store converges to true!
+        h.notifications.length = 0;
+        const [rtId, rtObj] = restoredTimer;
+        h.activeTimers.delete(rtId);
+        rtObj.fn();
+        await h.flush();
+        assert.equal(h.pendingByEndpoint[spec.getQ].length, 1);
+        h.pendingByEndpoint[spec.getQ].shift().resolve({ ok: true, status: 200, json: () => Promise.resolve(spec.body(true)) });
+        await h.flush();
+        assert.equal(h.store.get(spec.key), true, `${spec.key}: restored retry must converge cache to server truth true`);
+        assert.ok(
+            h.notifications.some((n) => n.key === spec.key && n.value === true && n.external === true),
+            `${spec.key}: restored retry must notify subscribers`,
+        );
+
+        // Positive control: if local set() cancels an active retry AND immediate fallback GET succeeds 200, NO extra retry is scheduled.
+        h.deliverStoreSync(spec.key, false, 302);
+        await h.flush();
+        h.pendingByEndpoint[spec.getQ].shift().resolve({ ok: false, status: 500, json: () => Promise.resolve({ success: false }) });
+        await h.flush();
+        assert.equal(Array.from(h.activeTimers.values()).filter((t) => t.ms === 1500).length, 1);
+
+        const opFallbackOk = h.store.set(spec.key, true);
+        await h.flush();
+        h.pendingByEndpoint[spec.postQ].shift().resolve({ ok: false, status: 500, json: () => Promise.resolve({ success: false }) });
+        await h.flush();
+        h.pendingByEndpoint[spec.getQ].shift().resolve({ ok: true, status: 200, json: () => Promise.resolve(spec.body(false)) });
+        assert.deepEqual(plain(await opFallbackOk), { ok: false });
+        await h.flush();
+        assert.equal(h.store.get(spec.key), false);
+        assert.equal(h.pendingByEndpoint[spec.getQ].length, 0, `${spec.key}: successful fallback GET clears reconcile task`);
+        assert.equal(Array.from(h.activeTimers.values()).filter((t) => t.ms === 1500).length, 0);
+    }
+
+    // (4) CR R2 Arch #1: screenshotLocalSave post-write reconcile GET fails 500 -> schedules bounded auto-retry,
+    // which upon server recovery flushes pending broadcast + notifies subscribers!
+    {
+        const h = createHarness();
+        const initRead = h.store.read();
+        await h.flush();
+        h.pendingByEndpoint.coreGet.shift().resolve({ ok: true, status: 200, json: () => Promise.resolve({ disableTts: false }) });
+        h.pendingByEndpoint.reviewGet.shift().resolve({ ok: true, status: 200, json: () => Promise.resolve({ enabled: false }) });
+        h.pendingByEndpoint.strongGet.shift().resolve({ ok: true, status: 200, json: () => Promise.resolve({ enabled: false }) });
+        h.pendingByEndpoint.shotGet.shift().resolve({ ok: true, status: 200, json: () => Promise.resolve({ available: true, enabled: false }) });
+        await initRead;
+
+        // Local set(true) starts -> peer notice arrives mid-flight -> POST succeeds 200 -> defers broadcast to post-settle GET.
+        const op = h.store.set('screenshotLocalSave', true);
+        await h.flush();
+        h.deliverShotNotice(false, 'shot-concurrent-1', 401);
+        h.pendingByEndpoint.shotPost.shift().resolve({ ok: true, status: 200, json: () => Promise.resolve({ success: true, enabled: true }) });
+        assert.deepEqual(plain(await op), { ok: true });
+        await h.flush();
+        assert.equal(h.busPublishes.length, 0, 'broadcast must be deferred until post-settle GET succeeds');
+        assert.equal(h.pendingByEndpoint.shotGet.length, 1, 'post-settle GET must be issued');
+
+        // Post-settle GET fails 500 -> MUST arm bounded 1500ms auto-retry!
+        h.pendingByEndpoint.shotGet.shift().resolve({ ok: false, status: 500, json: () => Promise.resolve({}) });
+        await h.flush();
+        assert.equal(h.busPublishes.length, 0, 'failed post-settle GET must not broadcast');
+        const shotRetry = Array.from(h.activeTimers.entries()).find(([, t]) => t.ms === 1500);
+        assert.ok(shotRetry, 'CR R2 Arch #1: failed screenshot post-settle GET must arm bounded 1500ms retry timer');
+
+        // Retry fires -> GET returns server truth enabled=true -> flushes pending broadcast + notifies subscribers!
+        h.notifications.length = 0;
+        h.shotChangedEvents.length = 0;
+        const [srId, srObj] = shotRetry;
+        h.activeTimers.delete(srId);
+        srObj.fn();
+        await h.flush();
+        assert.equal(h.pendingByEndpoint.shotGet.length, 1);
+        h.pendingByEndpoint.shotGet.shift().resolve({ ok: true, status: 200, json: () => Promise.resolve({ available: true, enabled: true }) });
+        await h.flush();
+        assert.equal(h.store.get('screenshotLocalSave'), true);
+        assert.equal(h.busPublishes.length, 1, 'screenshot retry success must flush pending CrossWindowBus broadcast');
+        assert.equal(h.busPublishes[0].payload.kind, 'screenshot-local-save');
+        assert.equal(h.busPublishes[0].payload.enabled, true);
+        assert.equal(h.shotChangedEvents.length, 1, 'screenshot retry success must emit neko-screenshot-local-save-changed');
+        assert.ok(
+            h.notifications.some((n) => n.key === 'screenshotLocalSave' && n.value === true && n.external === true),
+            'screenshot retry success must notify subscribers',
+        );
+    }
+});

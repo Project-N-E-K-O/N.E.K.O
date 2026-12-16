@@ -635,9 +635,13 @@
             }
             const candidates = [];
             if (typeof target.querySelector === 'function') {
-                const nestedToggle = target.querySelector('input[type="checkbox"]');
-                if (nestedToggle && !candidates.includes(nestedToggle)) {
-                    candidates.push(nestedToggle);
+                const nestedCheckbox = target.querySelector('input[type="checkbox"]');
+                if (nestedCheckbox && !candidates.includes(nestedCheckbox)) {
+                    candidates.push(nestedCheckbox);
+                }
+                const nestedSetting = target.querySelector('[data-neko-setting]');
+                if (nestedSetting && !candidates.includes(nestedSetting)) {
+                    candidates.push(nestedSetting);
                 }
             }
             if (!candidates.includes(target)) {
