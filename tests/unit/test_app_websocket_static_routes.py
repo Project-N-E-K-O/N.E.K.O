@@ -570,15 +570,20 @@ def test_reconnect_reconciliation_repairs_appstate_not_only_the_dom_event():
         source,
         "function syncGameWindowStateOnWsConnect() {",
     )
+    repair_block = _block_after(
+        source,
+        "function repairGameRouteAppStateFromSnapshot(data, lan) {",
+    )
 
     assert "neko-game-window-state-change" in reconnect_block
+    assert "repairGameRouteAppStateFromSnapshot(data, lan);" in reconnect_block
     for field in (
         "S.gameRouteActive",
         "S.gameRouteGameType",
         "S.gameRouteSessionId",
         "S.gameRouteInstanceId",
     ):
-        assert field in reconnect_block, (
+        assert field in repair_block, (
             f"reconnect reconciliation does not repair {field}; chat.html has no "
             "other writer for it"
         )
@@ -589,6 +594,10 @@ def test_reconnect_reconciliation_repairs_appstate_not_only_the_dom_event():
     # empty-session_id broadcast this ordering exists to prevent, and an
     # assertion on the flag alone would not notice.
     dispatch_at = reconnect_block.index("neko-game-window-state-change")
+    repair_call_at = reconnect_block.index("repairGameRouteAppStateFromSnapshot(data, lan);")
+    assert dispatch_at < repair_call_at, (
+        "appState repair call must follow the dispatch so the voice bridge keeps its ordering"
+    )
     for assignment in (
         "S.gameRouteActive = true",
         "S.gameRouteGameType = data.game_type",
@@ -599,11 +608,10 @@ def test_reconnect_reconciliation_repairs_appstate_not_only_the_dom_event():
         "S.gameRouteSessionId = ''",
         "S.gameRouteInstanceId = ''",
     ):
-        assert assignment in reconnect_block, assignment
-        assert dispatch_at < reconnect_block.index(assignment), (
-            f"appState repair ({assignment}) must follow the dispatch so the "
-            "voice bridge keeps its ordering"
-        )
+        assert assignment in repair_block, assignment
+    assert "window.nekoRepairGameRouteAppStateFromSnapshot = repairGameRouteAppStateFromSnapshot;" in source
+    assert "advanceSharedGameRouteQueryGeneration()" in reconnect_block
+    assert "readSharedGameRouteQueryGeneration() !== sharedQueryGeneration" in reconnect_block
 
 def test_reconnect_reconciliation_tombstones_the_route_the_server_finalized():
     """The reconnect snapshot is the compensation path for a missed ``closed``.
@@ -620,11 +628,11 @@ def test_reconnect_reconciliation_tombstones_the_route_the_server_finalized():
     receives a transcript.
     """
     source = APP_WEBSOCKET_PATH.read_text(encoding="utf-8")
-    reconnect_block = _block_after(
+    repair_block = _block_after(
         source,
-        "function syncGameWindowStateOnWsConnect() {",
+        "function repairGameRouteAppStateFromSnapshot(data, lan) {",
     )
-    closed_branch = reconnect_block[reconnect_block.index("var reconciledWasActive"):]
+    closed_branch = repair_block[repair_block.index("var reconciledWasActive"):]
     assert "advanceGameRouteStateRevision();" in closed_branch, (
         "the reconnect snapshot cleared route state without advancing the "
         "revision, so a snapshot already in flight cannot be recognised as stale"
@@ -674,9 +682,15 @@ def test_bootstrap_route_snapshot_is_rejected_when_it_lands_late(template_name):
     assert "readGameRouteStateRevision()" in prologue, (
         "game-route-sync.js does not capture gameRouteStateRevision before /route/active fetch"
     )
+    assert "advanceSharedQueryGeneration()" in prologue, (
+        "game-route-sync.js does not advance shared gameRouteQueryGeneration before /route/active fetch"
+    )
     handler = sync_source[fetch_at:sync_source.index("dispatchLocalRouteEvent", fetch_at)]
     assert "readGameRouteStateRevision()" in handler, (
         "game-route-sync.js dispatches its snapshot without re-checking gameRouteStateRevision"
+    )
+    assert "isSharedQueryGenerationStale(" in handler, (
+        "game-route-sync.js dispatches its snapshot without re-checking shared gameRouteQueryGeneration"
     )
     assert "return null;" in handler, (
         "game-route-sync.js compares gameRouteStateRevision but never bails out"

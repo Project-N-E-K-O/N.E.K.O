@@ -88,6 +88,9 @@
         var upstreamSendCount = 0;
         var pendingDomBootstrapEvent = null;
         var pendingDomBootstrapLan = '';
+        var pendingDomBootstrapAfterDispatch = null;
+        var pendingDomBootstrapSharedQueryGen = -1;
+        var pendingDomBootstrapRouteRev = -1;
         var pendingDomEventListenerAttached = false;
 
         function getDesktopChatSurface() {
@@ -220,6 +223,46 @@
             return -1;
         }
 
+        function readSharedQueryGeneration() {
+            try {
+                if (targetWindow && targetWindow.appState) {
+                    var gen = Number(targetWindow.appState.gameRouteQueryGeneration);
+                    return Number.isFinite(gen) ? (gen >>> 0) : 0;
+                }
+            } catch (_) {}
+            return -1;
+        }
+
+        function advanceSharedQueryGeneration() {
+            try {
+                if (targetWindow && targetWindow.appState) {
+                    var next = ((readSharedQueryGeneration() >>> 0) + 1) >>> 0;
+                    targetWindow.appState.gameRouteQueryGeneration = next;
+                    return next;
+                }
+            } catch (_) {}
+            return -1;
+        }
+
+        function isSharedQueryGenerationStale(generationAtRequest) {
+            var currentSharedGen = readSharedQueryGeneration();
+            if (generationAtRequest >= 0) {
+                return currentSharedGen !== generationAtRequest;
+            }
+            return currentSharedGen > 0;
+        }
+
+        function repairAppStateFromSnapshot(data, lan) {
+            try {
+                if (
+                    targetWindow
+                    && typeof targetWindow.nekoRepairGameRouteAppStateFromSnapshot === 'function'
+                ) {
+                    targetWindow.nekoRepairGameRouteAppStateFromSnapshot(data, lan);
+                }
+            } catch (_) {}
+        }
+
         function fireLocalGameWindowStateEvent(detail) {
             try {
                 if (
@@ -237,6 +280,9 @@
         function clearPendingDomBootstrapEvent() {
             pendingDomBootstrapEvent = null;
             pendingDomBootstrapLan = '';
+            pendingDomBootstrapAfterDispatch = null;
+            pendingDomBootstrapSharedQueryGen = -1;
+            pendingDomBootstrapRouteRev = -1;
             if (
                 pendingDomEventListenerAttached
                 && targetDocument
@@ -250,6 +296,9 @@
         function flushPendingDomBootstrapEvent() {
             var queued = pendingDomBootstrapEvent;
             var queuedLan = pendingDomBootstrapLan;
+            var afterDispatch = pendingDomBootstrapAfterDispatch;
+            var queuedSharedGen = pendingDomBootstrapSharedQueryGen;
+            var queuedRouteRev = pendingDomBootstrapRouteRev;
             clearPendingDomBootstrapEvent();
             if (destroyed || !queued) return;
             var currentLan = readLanlanName();
@@ -257,7 +306,17 @@
                 lastActiveRouteDetail = null;
                 return;
             }
+            if (
+                isSharedQueryGenerationStale(queuedSharedGen)
+                || (queuedRouteRev >= 0 && readGameRouteStateRevision() !== queuedRouteRev)
+            ) {
+                lastActiveRouteDetail = null;
+                return;
+            }
             fireLocalGameWindowStateEvent(queued);
+            if (typeof afterDispatch === 'function') {
+                afterDispatch();
+            }
         }
 
         /**
@@ -269,7 +328,13 @@
          * registered their listeners. Pet upstream `reconcile-game-state` is
          * never delayed by this helper.
          */
-        function dispatchLocalRouteEvent(detail, requestLan) {
+        function dispatchLocalRouteEvent(
+            detail,
+            requestLan,
+            afterDispatch,
+            sharedQueryGenAtRequest,
+            routeRevisionAtRequest
+        ) {
             if (destroyed || !detail) return;
             if (
                 targetDocument
@@ -278,6 +343,13 @@
             ) {
                 pendingDomBootstrapEvent = detail;
                 pendingDomBootstrapLan = String(requestLan || '');
+                pendingDomBootstrapAfterDispatch = typeof afterDispatch === 'function' ? afterDispatch : null;
+                pendingDomBootstrapSharedQueryGen = typeof sharedQueryGenAtRequest === 'number'
+                    ? sharedQueryGenAtRequest
+                    : -1;
+                pendingDomBootstrapRouteRev = typeof routeRevisionAtRequest === 'number'
+                    ? routeRevisionAtRequest
+                    : -1;
                 if (!pendingDomEventListenerAttached) {
                     pendingDomEventListenerAttached = true;
                     targetDocument.addEventListener('DOMContentLoaded', flushPendingDomBootstrapEvent);
@@ -286,6 +358,9 @@
             }
             clearPendingDomBootstrapEvent();
             fireLocalGameWindowStateEvent(detail);
+            if (typeof afterDispatch === 'function') {
+                afterDispatch();
+            }
         }
 
         function dispatchReconcileGameState(routePayload) {
@@ -414,6 +489,7 @@
 
             activeReconcileGeneration = (activeReconcileGeneration + 1) >>> 0;
             var generationAtRequest = activeReconcileGeneration;
+            var sharedQueryGenerationAtRequest = advanceSharedQueryGeneration();
             var routeRevisionAtBootstrap = readGameRouteStateRevision();
 
             return Promise.resolve(
@@ -423,7 +499,11 @@
                     return resp && resp.ok ? resp.json() : null;
                 })
                 .then(function (data) {
-                    if (destroyed || generationAtRequest !== activeReconcileGeneration) {
+                    if (
+                        destroyed
+                        || generationAtRequest !== activeReconcileGeneration
+                        || isSharedQueryGenerationStale(sharedQueryGenerationAtRequest)
+                    ) {
                         return null;
                     }
                     var currentLan = readLanlanName();
@@ -456,7 +536,13 @@
                             __fromGameRouteSyncBootstrap: true
                         };
                         lastActiveRouteDetail = Object.assign({}, detail);
-                        dispatchLocalRouteEvent(detail, lan);
+                        dispatchLocalRouteEvent(
+                            detail,
+                            lan,
+                            function () { repairAppStateFromSnapshot(data, lan); },
+                            sharedQueryGenerationAtRequest,
+                            routeRevisionAtBootstrap
+                        );
                         if (isAuthoritativeUploader()) {
                             return dispatchReconcileGameState({
                                 active: true,
@@ -470,14 +556,35 @@
                         return { active: true, detail: detail, reason: reason || 'reconcile' };
                     }
 
-                    var hadActiveRoute = !!(lastActiveRouteDetail && lastActiveRouteDetail.action === 'opened');
+                    var prevDetail = lastActiveRouteDetail;
+                    var hadActiveRoute = !!(
+                        (prevDetail && prevDetail.action === 'opened')
+                        || (targetWindow && targetWindow.appState && targetWindow.appState.gameRouteActive)
+                    );
                     lastActiveRouteDetail = null;
                     if (hadActiveRoute) {
-                        dispatchLocalRouteEvent({
-                            action: 'closed',
-                            lanlanName: lan,
-                            __fromGameRouteSyncBootstrap: true
-                        }, lan);
+                        dispatchLocalRouteEvent(
+                            {
+                                action: 'closed',
+                                lanlanName: lan,
+                                gameType: (prevDetail && prevDetail.gameType)
+                                    || (targetWindow && targetWindow.appState && targetWindow.appState.gameRouteGameType)
+                                    || '',
+                                sessionId: (prevDetail && prevDetail.sessionId)
+                                    || (targetWindow && targetWindow.appState && targetWindow.appState.gameRouteSessionId)
+                                    || '',
+                                routeInstanceId: (prevDetail && prevDetail.routeInstanceId)
+                                    || (targetWindow && targetWindow.appState && targetWindow.appState.gameRouteInstanceId)
+                                    || '',
+                                __fromGameRouteSyncBootstrap: true
+                            },
+                            lan,
+                            function () { repairAppStateFromSnapshot(data, lan); },
+                            sharedQueryGenerationAtRequest,
+                            routeRevisionAtBootstrap
+                        );
+                    } else {
+                        repairAppStateFromSnapshot(data, lan);
                     }
                     // A3.2 forced reconciliation: when backend reports inactive/empty on init
                     // or reconnect, Pet MUST still send `reconcile-game-state({ active: false })`

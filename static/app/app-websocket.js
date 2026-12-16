@@ -497,6 +497,16 @@
         return S.gameRouteStateRevision;
     }
 
+    function readSharedGameRouteQueryGeneration() {
+        var gen = Number(S.gameRouteQueryGeneration);
+        return Number.isFinite(gen) ? (gen >>> 0) : 0;
+    }
+
+    function advanceSharedGameRouteQueryGeneration() {
+        S.gameRouteQueryGeneration = (readSharedGameRouteQueryGeneration() + 1) >>> 0;
+        return S.gameRouteQueryGeneration;
+    }
+
     function pruneRecentlyEndedGameRouteIdentities() {
         var cutoff = Date.now() - GAME_ROUTE_ENDED_IDENTITY_TTL_MS;
         var identities = Array.isArray(S.gameRouteRecentlyEndedIdentities)
@@ -7627,6 +7637,60 @@
 
     // game-window-state reconciliation (see onopen): also run when a read-only
     // page gains control, since game_window_state_change only reaches the
+    // Single-source-of-truth appState repair for /api/game/route/active
+    // snapshots. Shared between syncGameWindowStateOnWsConnect() and
+    // GameRouteSync (static/app/game-route-sync.js) so whichever HTTP reader
+    // started latest always preserves appState / proactive-chat / ended_route
+    // tombstone consistency when an older concurrent read is dropped.
+    function repairGameRouteAppStateFromSnapshot(data, lan) {
+        if (!data || typeof data !== 'object') return;
+        var action = data.active ? 'opened' : 'closed';
+        try {
+            if (action === 'opened') {
+                S.gameRouteActive = true;
+                S.gameRouteGameType = data.game_type || '';
+                S.gameRouteLanlanName = data.lanlan_name || lan;
+                S.gameRouteSessionId = data.session_id || '';
+                S.gameRouteInstanceId = data.sdk_route_instance_id || '';
+                if (typeof window.stopProactiveChatSchedule === 'function') {
+                    S.proactiveChatWasStoppedByGameRoute = !!S.proactiveChatEnabled;
+                    window.stopProactiveChatSchedule();
+                }
+            } else {
+                var reconciledWasActive = !!S.gameRouteActive;
+                // This branch exists to compensate for a MISSED
+                // `closed` event, so there is usually no tombstone
+                // for the route being cleared and a late
+                // GAME_VOICE_STT_GATE_ACTIVE would re-activate it.
+                // Record the identity the SERVER says it finalized,
+                // never the page's own: this read can disagree with
+                // the socket, and tombstoning a live route rejects
+                // its real gate for the rest of the round.
+                advanceGameRouteStateRevision();
+                var reconciledEnded = data.ended_route || null;
+                if (reconciledEnded && reconciledEnded.session_id) {
+                    rememberEndedGameRouteIdentity(
+                        reconciledEnded.game_type || '',
+                        reconciledEnded.session_id,
+                        reconciledEnded.sdk_route_instance_id || ''
+                    );
+                }
+                S.gameRouteActive = false;
+                S.gameRouteGameType = '';
+                S.gameRouteLanlanName = '';
+                S.gameRouteSessionId = '';
+                S.gameRouteInstanceId = '';
+                if ((reconciledWasActive || S.proactiveChatWasStoppedByGameRoute)
+                        && S.proactiveChatEnabled
+                        && typeof window.scheduleProactiveChat === 'function') {
+                    window.scheduleProactiveChat();
+                }
+                S.proactiveChatWasStoppedByGameRoute = false;
+            }
+        } catch (_) {}
+    }
+    window.nekoRepairGameRouteAppStateFromSnapshot = repairGameRouteAppStateFromSnapshot;
+
     // controller and is not copied to read-only pages.
     function syncGameWindowStateOnWsConnect() {
         var lan = '';
@@ -7643,6 +7707,7 @@
             _gameRouteReconciliationGeneration + 1
         ) >>> 0;
         var reconciliationGeneration = _gameRouteReconciliationGeneration;
+        var sharedQueryGeneration = advanceSharedGameRouteQueryGeneration();
         var routeRevisionAtRequest = gameRouteStateRevision();
         fetch('/api/game/route/active?lanlan_name=' + encodeURIComponent(lan))
             .then(function (resp) { return resp && resp.ok ? resp.json() : null; })
@@ -7650,6 +7715,7 @@
                 if (!data) return;
                 if (
                     reconciliationGeneration !== _gameRouteReconciliationGeneration
+                    || readSharedGameRouteQueryGeneration() !== sharedQueryGeneration
                     || gameRouteStateRevision() !== routeRevisionAtRequest
                 ) {
                     console.log('[GameWindow] 忽略晚到的重连路由快照');
@@ -7675,49 +7741,7 @@
                 // directions after a reconnect or reload. Runs after the
                 // dispatch so index.html keeps today's ordering and this
                 // is an idempotent rewrite there.
-                try {
-                    if (action === 'opened') {
-                        S.gameRouteActive = true;
-                        S.gameRouteGameType = data.game_type || '';
-                        S.gameRouteLanlanName = data.lanlan_name || lan;
-                        S.gameRouteSessionId = data.session_id || '';
-                        S.gameRouteInstanceId = data.sdk_route_instance_id || '';
-                        if (typeof window.stopProactiveChatSchedule === 'function') {
-                            S.proactiveChatWasStoppedByGameRoute = !!S.proactiveChatEnabled;
-                            window.stopProactiveChatSchedule();
-                        }
-                    } else {
-                        var reconciledWasActive = !!S.gameRouteActive;
-                        // This branch exists to compensate for a MISSED
-                        // `closed` event, so there is usually no tombstone
-                        // for the route being cleared and a late
-                        // GAME_VOICE_STT_GATE_ACTIVE would re-activate it.
-                        // Record the identity the SERVER says it finalized,
-                        // never the page's own: this read can disagree with
-                        // the socket, and tombstoning a live route rejects
-                        // its real gate for the rest of the round.
-                        advanceGameRouteStateRevision();
-                        var reconciledEnded = data.ended_route || null;
-                        if (reconciledEnded && reconciledEnded.session_id) {
-                            rememberEndedGameRouteIdentity(
-                                reconciledEnded.game_type || '',
-                                reconciledEnded.session_id,
-                                reconciledEnded.sdk_route_instance_id || ''
-                            );
-                        }
-                        S.gameRouteActive = false;
-                        S.gameRouteGameType = '';
-                        S.gameRouteLanlanName = '';
-                        S.gameRouteSessionId = '';
-                        S.gameRouteInstanceId = '';
-                        if ((reconciledWasActive || S.proactiveChatWasStoppedByGameRoute)
-                                && S.proactiveChatEnabled
-                                && typeof window.scheduleProactiveChat === 'function') {
-                            window.scheduleProactiveChat();
-                        }
-                        S.proactiveChatWasStoppedByGameRoute = false;
-                    }
-                } catch (_) {}
+                repairGameRouteAppStateFromSnapshot(data, lan);
             })
             .catch(function () {});
     }

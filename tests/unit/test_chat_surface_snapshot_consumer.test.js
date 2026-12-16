@@ -1955,3 +1955,247 @@ test('GameRouteSync dispatches local closed event when reconcileNow confirms act
   assert.equal(dispatched.length, 3, 'Pet must send exactly one upstream reconcile-game-state({ active: false })');
   assert.equal(dispatched[2].active, false);
 });
+
+function extractBracedFunctionFromSource(source, signature) {
+  const start = source.indexOf(signature);
+  assert.ok(start >= 0, `expected ${signature} in app-websocket.js`);
+  const braceOpen = source.indexOf('{', start);
+  let depth = 0;
+  for (let i = braceOpen; i < source.length; i += 1) {
+    const ch = source[i];
+    if (ch === '{') depth += 1;
+    else if (ch === '}') {
+      depth -= 1;
+      if (depth === 0) return source.slice(start, i + 1);
+    }
+  }
+  throw new Error(`unbalanced braces for ${signature}`);
+}
+
+function mountRealWsGameRouteReconcileHelpers(w) {
+  const wsSource = read('static/app/app-websocket.js');
+  const snippets = [
+    'var S = window.appState;',
+    'var _gameRouteReconciliationGeneration = 0;',
+    'var GAME_ROUTE_ENDED_IDENTITY_TTL_MS = 120000;',
+    'var GAME_ROUTE_ENDED_IDENTITY_LIMIT = 16;',
+    extractBracedFunctionFromSource(wsSource, 'function gameRouteStateRevision() {'),
+    extractBracedFunctionFromSource(wsSource, 'function advanceGameRouteStateRevision() {'),
+    extractBracedFunctionFromSource(wsSource, 'function readSharedGameRouteQueryGeneration() {'),
+    extractBracedFunctionFromSource(wsSource, 'function advanceSharedGameRouteQueryGeneration() {'),
+    extractBracedFunctionFromSource(wsSource, 'function pruneRecentlyEndedGameRouteIdentities() {'),
+    extractBracedFunctionFromSource(wsSource, 'function rememberEndedGameRouteIdentity(gameType, sessionId, routeInstanceId) {'),
+    extractBracedFunctionFromSource(wsSource, 'function repairGameRouteAppStateFromSnapshot(data, lan) {'),
+    'window.nekoRepairGameRouteAppStateFromSnapshot = repairGameRouteAppStateFromSnapshot;',
+    extractBracedFunctionFromSource(wsSource, 'function syncGameWindowStateOnWsConnect() {'),
+    'window.__testSyncGameWindowStateOnWsConnect = syncGameWindowStateOnWsConnect;',
+  ].join('\n');
+  w.eval(`(function () {\n${snippets}\n})();`);
+}
+
+test('Shared gameRouteQueryGeneration orders concurrent WS reconnect and GameRouteSync reads in BOTH directions while preserving appState repair and ended_route tombstone', async (t) => {
+  const dom = new JSDOM('<!doctype html><html class="lanlan-pet-mode"><body class="lanlan-pet-mode"></body></html>', {
+    url: 'http://127.0.0.1:48911/',
+    runScripts: 'outside-only',
+  });
+  t.after(() => dom.window.close());
+
+  const w = dom.window;
+  w.__LANLAN_IS_ELECTRON_PET__ = true;
+  w.appState = {
+    lanlan_name: 'xiao8',
+    gameRouteStateRevision: 0,
+    gameRouteActive: true,
+    gameRouteGameType: 'drawing-guess',
+    gameRouteLanlanName: 'xiao8',
+    gameRouteSessionId: 's-ended',
+    gameRouteInstanceId: 'r-ended',
+    gameRouteRecentlyEndedIdentities: [],
+    proactiveChatEnabled: true,
+    proactiveChatWasStoppedByGameRoute: true,
+  };
+
+  let stopProactiveCount = 0;
+  let scheduleProactiveCount = 0;
+  w.stopProactiveChatSchedule = () => { stopProactiveCount += 1; };
+  w.scheduleProactiveChat = () => { scheduleProactiveCount += 1; };
+
+  const pendingFetches = [];
+  w.fetch = () => new Promise((resolve) => pendingFetches.push(resolve));
+
+  const dispatched = [];
+  const localEvents = [];
+  let sessionIdObservedDuringClose = null;
+  w.addEventListener('neko-game-window-state-change', (ev) => {
+    localEvents.push(ev.detail);
+    if (ev.detail && ev.detail.action === 'closed') {
+      sessionIdObservedDuringClose = w.appState.gameRouteSessionId;
+    }
+  });
+  w.nekoDesktopHost = {
+    chatSurface: {
+      capabilities: { protocolVersion: 1, supportsSurfaceSnapshot: true },
+      dispatchCommand: async (cmd) => {
+        dispatched.push(cmd);
+        return { accepted: true };
+      },
+    },
+  };
+
+  mountRealWsGameRouteReconcileHelpers(w);
+  // 1) Direction A (Greptile P1): WS reconnect starts FIRST (seq=1), then GameRouteSync startup starts SECOND (seq=2).
+  w.__testSyncGameWindowStateOnWsConnect();
+  assert.equal(pendingFetches.length, 1);
+  w.eval(read('static/app/game-route-sync.js'));
+  assert.equal(pendingFetches.length, 2, 'startup fetch should start after WS reconnect fetch');
+
+  // Newer startup fetch (seq=2) resolves FIRST with active: false + ended_route.
+  pendingFetches[1]({
+    ok: true,
+    json: async () => ({
+      active: false,
+      ended_route: { game_type: 'drawing-guess', session_id: 's-ended', sdk_route_instance_id: 'r-ended' },
+    }),
+  });
+  await flush();
+  assert.equal(dispatched.length, 1);
+  assert.equal(dispatched[0].active, false);
+  assert.equal(sessionIdObservedDuringClose, 's-ended', 'appState repair must run AFTER closed dispatch');
+  assert.equal(w.appState.gameRouteActive, false, 'winning GameRouteSync must repair appState.gameRouteActive');
+  assert.equal(scheduleProactiveCount, 1, 'winning GameRouteSync must restore proactive chat');
+  assert.equal(w.appState.gameRouteRecentlyEndedIdentities.length, 1, 'winning GameRouteSync must record ended_route tombstone');
+  assert.equal(w.appState.gameRouteRecentlyEndedIdentities[0].sessionId, 's-ended');
+
+  // Older WS reconnect fetch (seq=1) arrives LATE with stale active: true -> MUST BE DROPPED.
+  pendingFetches[0]({
+    ok: true,
+    json: async () => ({
+      active: true,
+      lanlan_name: 'xiao8',
+      game_type: 'drawing-guess',
+      session_id: 's-ended',
+      sdk_route_instance_id: 'r-ended',
+    }),
+  });
+  await flush();
+  assert.equal(dispatched.length, 1, 'older WS reconnect reply must NOT overwrite newer startup active:false on desktop host');
+  assert.equal(w.appState.gameRouteActive, false, 'older WS reconnect reply must NOT re-enable stale gameRouteActive');
+  assert.equal(stopProactiveCount, 0);
+
+  // 2) Direction A reverse polarity: WS reconnect starts FIRST (stale active: false), GameRouteSync starts SECOND (newer active: true).
+  w.__testSyncGameWindowStateOnWsConnect();
+  const newerOpenPromise = w.nekoGameRouteSync.reconcileNow('manual-open');
+  assert.equal(pendingFetches.length, 4);
+
+  pendingFetches[3]({
+    ok: true,
+    json: async () => ({
+      active: true,
+      lanlan_name: 'xiao8',
+      game_type: 'drawing-guess',
+      session_id: 's-new',
+      sdk_route_instance_id: 'r-new',
+    }),
+  });
+  await newerOpenPromise;
+  await flush();
+  assert.equal(dispatched.length, 2);
+  assert.equal(dispatched[1].active, true);
+  assert.equal(dispatched[1].roundKey, 'r-new');
+  assert.equal(w.appState.gameRouteActive, true);
+  assert.equal(stopProactiveCount, 1);
+
+  // Older WS reconnect reply arrives LATE with stale active: false -> MUST BE DROPPED even though revision did not change on opened.
+  pendingFetches[2]({
+    ok: true,
+    json: async () => ({ active: false }),
+  });
+  await flush();
+  assert.equal(dispatched.length, 2, 'older WS reconnect active:false must NOT undo newer active:true on desktop host');
+  assert.equal(w.appState.gameRouteActive, true, 'older WS reconnect active:false must NOT clear newer gameRouteActive');
+  assert.equal(scheduleProactiveCount, 1);
+
+  // 3) Direction B (cloud-pr-review R5): GameRouteSync starts FIRST (seq=5), WS reconnect starts SECOND (seq=6).
+  // Older GameRouteSync resolves FIRST with stale active: true -> MUST BE DROPPED so newer WS reconnect finishes cleanly.
+  const staleSyncPromise = w.nekoGameRouteSync.reconcileNow('stale-first');
+  w.__testSyncGameWindowStateOnWsConnect();
+  assert.equal(pendingFetches.length, 6);
+
+  pendingFetches[4]({
+    ok: true,
+    json: async () => ({
+      active: true,
+      lanlan_name: 'xiao8',
+      game_type: 'soccer',
+      session_id: 's-stale',
+      sdk_route_instance_id: 'r-stale',
+    }),
+  });
+  const staleResult = await staleSyncPromise;
+  await flush();
+  assert.equal(staleResult, null, 'older GameRouteSync read superseded by newer WS reconnect must return null');
+  assert.equal(dispatched.length, 2, 'superseded GameRouteSync must NOT upload stale state');
+
+  pendingFetches[5]({
+    ok: true,
+    json: async () => ({
+      active: false,
+      ended_route: { game_type: 'drawing-guess', session_id: 's-new', sdk_route_instance_id: 'r-new' },
+    }),
+  });
+  await flush();
+  assert.equal(dispatched.length, 3, 'newer WS reconnect must succeed and forward active:false to desktop host');
+  assert.equal(dispatched[2].active, false);
+  assert.equal(w.appState.gameRouteActive, false);
+  assert.equal(scheduleProactiveCount, 2, 'newer WS reconnect must complete proactive chat restoration');
+});
+
+test('GameRouteSync discards queued DOMContentLoaded bootstrap replay when a newer WS reconnect query starts before DOMContentLoaded', async (t) => {
+  const dom = new JSDOM('<!doctype html><html class="lanlan-pet-mode"><body class="lanlan-pet-mode"></body></html>', {
+    url: 'http://127.0.0.1:48911/',
+    runScripts: 'outside-only',
+  });
+  t.after(() => dom.window.close());
+
+  const w = dom.window;
+  let fakeReadyState = 'loading';
+  Object.defineProperty(w.document, 'readyState', {
+    configurable: true,
+    get: () => fakeReadyState,
+  });
+  w.__LANLAN_IS_ELECTRON_PET__ = true;
+  w.appState = { lanlan_name: 'xiao8', gameRouteStateRevision: 0, gameRouteActive: false };
+
+  let repairCalls = 0;
+  w.nekoRepairGameRouteAppStateFromSnapshot = () => { repairCalls += 1; };
+  const localEvents = [];
+  w.addEventListener('neko-game-window-state-change', (ev) => localEvents.push(ev.detail));
+
+  let resolveBootstrap = null;
+  w.fetch = () => new Promise((resolve) => { resolveBootstrap = resolve; });
+  w.nekoDesktopHost = {
+    chatSurface: {
+      capabilities: { protocolVersion: 1, supportsSurfaceSnapshot: true },
+      dispatchCommand: async () => ({ accepted: true }),
+    },
+  };
+
+  w.eval(read('static/app/game-route-sync.js'));
+  resolveBootstrap({
+    ok: true,
+    json: async () => ({ active: true, lanlan_name: 'xiao8', game_type: 'soccer', session_id: 's-q', sdk_route_instance_id: 'r-q' }),
+  });
+  await flush();
+  assert.equal(localEvents.length, 0, 'loading-phase local dispatch should wait for DOMContentLoaded');
+  assert.equal(repairCalls, 0);
+
+  // Newer WS reconnect query starts BEFORE DOMContentLoaded (bumps shared gameRouteQueryGeneration).
+  w.appState.gameRouteQueryGeneration = (Number(w.appState.gameRouteQueryGeneration) || 0) + 1;
+  fakeReadyState = 'interactive';
+  w.document.dispatchEvent(new w.Event('DOMContentLoaded'));
+  await flush();
+
+  assert.equal(localEvents.length, 0, 'queued bootstrap event superseded by newer shared query must not flush on DOMContentLoaded');
+  assert.equal(repairCalls, 0, 'superseded queued bootstrap must not run appState repair on DOMContentLoaded');
+  assert.equal(w.nekoGameRouteSync.getActiveRouteDetail(), null);
+});
