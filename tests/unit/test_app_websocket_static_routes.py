@@ -497,7 +497,8 @@ def test_blocked_route_refuses_to_open_the_microphone():
     capture_source = APP_AUDIO_CAPTURE_PATH.read_text(encoding="utf-8")
 
     start_fn = capture_source.split("async function startMicCapture() {", 1)[1]
-    head = start_fn.split("const _mic = micButton();", 1)[0]
+    assert "yieldSettingsMicVolumeProbeToLive();" in start_fn
+    head = start_fn.split("yieldSettingsMicVolumeProbeToLive();", 1)[0]
     assert "S.voiceInputRouteBlocked === true" in head
     assert "return false;" in head
 
@@ -550,7 +551,8 @@ def test_auto_restart_does_not_claim_success_on_a_blocked_route():
     assert restart.index("S.voiceInputRouteBlocked === true") < restart.index(
         "startMicCapture"
     )
-    assert "resetSessionButton(); if (_rsB) _rsB.disabled = false;" in restart
+    assert "reset: { disabled: false }" in restart
+    assert "returnSession: { disabled: false }" in restart
 
 def test_reconnect_reconciliation_repairs_appstate_not_only_the_dom_event():
     """chat.html has no listener that writes S.gameRoute*, so the shared

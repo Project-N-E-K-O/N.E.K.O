@@ -224,6 +224,37 @@
         return false;
     }
 
+    // Programmatic gate for SessionControlStore actions: mirrors onInputCapture
+    // so JS-triggered actions (`startVoice`, `resetSession`, `returnSession`, ...)
+    // cannot bypass readonly lock or handover-pending protection. Programmatic
+    // callers are refused silently while read-only (never auto-calling
+    // requestControl(false) to avoid hijacking focus from the active terminal),
+    // while explicit user-initiated voice triggers (e.g. Electron global hotkey
+    // toggleVoiceSession -> live2d-mic-toggle) opt in via
+    // `requestControlOnReadonly: true` to preserve baseline control-request UX.
+    function canExecuteSessionAction(actionName, options) {
+        var silent = !!(options && options.silent === true);
+        if (role === 'readonly') {
+            if (actionName === 'startVoice' && options && options.requestControlOnReadonly === true) {
+                requestControl(false);
+            }
+            return false;
+        }
+        if (!handoverPending) return true;
+        if (actionName === 'startVoice') {
+            if (!voiceActive()) {
+                if (!silent) toast('handoverBlocked', '即将交给其他终端');
+                return false;
+            }
+            return true;
+        }
+        if (actionName === 'returnSession') {
+            if (!silent) toast('handoverBlocked', '即将交给其他终端');
+            return false;
+        }
+        return true;
+    }
+
     function onInputCapture(event) {
         if (role !== 'readonly' && !handoverPending) return;
         if (role === 'readonly') {
@@ -931,21 +962,42 @@
         try {
             goodbye = typeof window.isNekoGoodbyeModeActive === 'function' && !!window.isNekoGoodbyeModeActive();
         } catch (_) { /* treat as not in goodbye mode */ }
-        var mic = document.getElementById('micButton');
-        if (mic) {
-            mic.classList.remove('active');
-            mic.classList.remove('recording');
-            if (!goodbye) mic.disabled = false;
-        }
-        var screen = document.getElementById('screenButton');
-        if (screen) screen.classList.remove('active');
-        if (!goodbye) {
-            // Disabled as session_ended_by_server leaves them, the session
-            // buttons (goodbye / return) included: there is no session now.
-            ['muteButton', 'screenButton', 'stopButton', 'resetSessionButton', 'returnSessionButton'].forEach(function (id) {
-                var button = document.getElementById(id);
-                if (button) button.disabled = true;
-            });
+        var sessionControl = window.nekoSessionControl;
+        if (sessionControl && typeof sessionControl.patch === 'function') {
+            var demotePatch = {
+                mic: goodbye
+                    ? { active: false, recording: false }
+                    : { active: false, recording: false, disabled: false },
+                screen: goodbye
+                    ? { active: false }
+                    : { active: false, disabled: true }
+            };
+            if (!goodbye) {
+                // Disabled as session_ended_by_server leaves them, the session
+                // buttons (goodbye / return) included: there is no session now.
+                demotePatch.mute = { disabled: true };
+                demotePatch.stop = { disabled: true };
+                demotePatch.reset = { disabled: true };
+                demotePatch.returnSession = { disabled: true };
+            }
+            sessionControl.patch(demotePatch, 'terminal-control-demote');
+        } else {
+            var mic = document.getElementById('micButton');
+            if (mic) {
+                mic.classList.remove('active');
+                mic.classList.remove('recording');
+                if (!goodbye) mic.disabled = false;
+            }
+            var screen = document.getElementById('screenButton');
+            if (screen) screen.classList.remove('active');
+            if (!goodbye) {
+                // Disabled as session_ended_by_server leaves them, the session
+                // buttons (goodbye / return) included: there is no session now.
+                ['muteButton', 'screenButton', 'stopButton', 'resetSessionButton', 'returnSessionButton'].forEach(function (id) {
+                    var button = document.getElementById(id);
+                    if (button) button.disabled = true;
+                });
+            }
         }
         var inputArea = document.getElementById('text-input-area');
         if (inputArea) inputArea.classList.remove('hidden');
@@ -1214,6 +1266,8 @@
         fromOtherTerminal: fromOtherTerminal,
         receive: receive,
         isReadonly: function () { return role === 'readonly'; },
+        isHandoverPending: function () { return handoverPending; },
+        canExecuteSessionAction: canExecuteSessionAction,
         confirmRole: confirmRole,
         // Proactive chat: neither a read-only terminal nor a controller about
         // to hand over may lead.
