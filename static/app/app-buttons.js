@@ -1226,8 +1226,12 @@
         var addedItems = [];
         function restoreExistingItems() {
             addedItems.forEach(function (item) {
-                if (item && item.isConnected) {
-                    item.remove();
+                if (item && (item.parentNode === screenshotsList || item.isConnected)) {
+                    if (typeof item.remove === 'function') {
+                        item.remove();
+                    } else if (item.parentNode && typeof item.parentNode.removeChild === 'function') {
+                        item.parentNode.removeChild(item);
+                    }
                 }
             });
             detachedExistingItems.forEach(function (item) {
@@ -5145,12 +5149,16 @@
             if (typeof window.isNekoGoodbyeModeActive === 'function' && window.isNekoGoodbyeModeActive()) {
                 return false;
             }
-            if ((typeof S !== 'undefined' && S && S.isRecording) || window.isRecording === true) {
+            // Keep parity with syncVoiceChatComposerHidden: desktop hides composer during voice
+            // sessions, while mobile intentionally keeps the composer/camera button active.
+            var isMobile = typeof U !== 'undefined' && U && typeof U.isMobile === 'function' && U.isMobile();
+            if (!isMobile && ((typeof S !== 'undefined' && S && S.isRecording) || window.isRecording === true)) {
                 return false;
             }
-            if (mod._textSessionStartPromise) {
+            if (mod._textSessionStartPromise || mod._captureScreenshotToPendingListBusy) {
                 return false;
             }
+            mod._captureScreenshotToPendingListBusy = true;
             try {
                 if (screenshotButton) screenshotButton.disabled = true;
                 window.showStatusToast(window.t ? window.t('app.capturing') : '\u6B63\u5728\u622A\u56FE...', 2000);
@@ -5204,6 +5212,7 @@
 
                 window.showStatusToast(errorMsg, 5000);
             } finally {
+                mod._captureScreenshotToPendingListBusy = false;
                 if (isHomeTutorialInteractionLocked()) {
                     refreshHomeTutorialLockedElement(screenshotButton, false);
                 } else if (screenshotButton) {

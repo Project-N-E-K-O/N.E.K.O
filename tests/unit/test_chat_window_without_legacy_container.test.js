@@ -313,16 +313,28 @@ test('full appButtons.init() binds React host, compresses screenshots to 720p, a
       children: [],
       scrollLeft: 0,
       scrollWidth: 0,
+      isConnected: false,
       classList: makeClassList(),
       listeners: new Map(),
       get innerHTML() { return innerHtmlVal; },
       set innerHTML(v) {
         innerHtmlVal = String(v || '');
-        if (innerHtmlVal === '') this.children.length = 0;
+        if (innerHtmlVal === '') {
+          this.children.forEach((c) => { c.parentNode = null; });
+          this.children.length = 0;
+        }
       },
       appendChild(child) {
         child.parentNode = this;
         this.children.push(child);
+        return child;
+      },
+      removeChild(child) {
+        const idx = this.children.indexOf(child);
+        if (idx >= 0) {
+          this.children.splice(idx, 1);
+          child.parentNode = null;
+        }
         return child;
       },
       remove() {
@@ -330,6 +342,7 @@ test('full appButtons.init() binds React host, compresses screenshots to 720p, a
           const idx = this.parentNode.children.indexOf(this);
           if (idx >= 0) this.parentNode.children.splice(idx, 1);
         }
+        this.parentNode = null;
       },
       addEventListener(type, fn) {
         if (!this.listeners.has(type)) this.listeners.set(type, []);
@@ -412,10 +425,11 @@ test('full appButtons.init() binds React host, compresses screenshots to 720p, a
     },
   };
 
+  let isMobileMode = false;
   const winObj = {
     appState: S,
     appConst: {},
-    appUtils: { isMobile: () => false },
+    appUtils: { isMobile: () => isMobileMode },
     nekoSessionControl: sessionControl,
     reactChatWindowHost,
     lanlan_config: { lanlan_name: 'Lan' },
@@ -587,6 +601,58 @@ test('full appButtons.init() binds React host, compresses screenshots to 720p, a
   winObj.appButtons._textSessionStartPromise = null;
   await winObj.appButtons.captureScreenshotToPendingList();
   assert.equal(rawCaptureCalls, 1, 'captureScreenshotToPendingList must proceed once session-state gates are clear');
+
+  // 5b) Mobile keeps composer/camera active during voice sessions (mirrors !U.isMobile() in syncVoiceChatComposerHidden).
+  isMobileMode = true;
+  S.isRecording = true;
+  await winObj.appButtons.captureScreenshotToPendingList();
+  assert.equal(rawCaptureCalls, 2, 'mobile captureScreenshotToPendingList must remain usable during voice recording');
+  isMobileMode = false;
+  S.isRecording = false;
+
+  // 5c) Re-entrancy lock spans the entire capture + compression/enqueue lifecycle (not just captureScreenshotDataUrl).
+  let releaseEnqueue = null;
+  const origEnqueue = winObj.appButtons.enqueueCapturedScreenshotResult;
+  winObj.appButtons.captureScreenshotDataUrl = async () => {
+    rawCaptureCalls += 1;
+    return { dataUrl: 'data:image/png;base64,OVERLAP_1', originalDataUrl: 'data:image/png;base64,OVERLAP_1' };
+  };
+  winObj.appButtons.enqueueCapturedScreenshotResult = () => new Promise((resolve) => {
+    releaseEnqueue = resolve;
+  });
+  const firstCapturePromise = winObj.appButtons.captureScreenshotToPendingList();
+  await flushMicrotasks();
+  await flushMicrotasks();
+  assert.equal(rawCaptureCalls, 3);
+  const overlappingResult = await winObj.appButtons.captureScreenshotToPendingList();
+  assert.equal(overlappingResult, false, 'overlapping captureScreenshotToPendingList during async compression/enqueue must be rejected');
+  assert.equal(rawCaptureCalls, 3, 'overlapping call must not start a second captureScreenshotDataUrl');
+  releaseEnqueue();
+  await firstCapturePromise;
+  winObj.appButtons.enqueueCapturedScreenshotResult = origEnqueue;
+
+  // 6) Compact-history drop rollback removes temporary attachments from detached screenshotsList (isConnected === false)
+  //    and restores only the pre-existing draft attachment when sendTextPayload refuses/fails.
+  const draftItem = winObj.appButtons.addScreenshotToList('data:image/jpeg;base64,DRAFT_KEEP', null, { alt: 'draft' });
+  assert.equal(draftItem.isConnected, false, 'detached screenshotsList children must have isConnected === false');
+  assert.equal(S.dom.screenshotsList.children.length, 1);
+
+  const origNormalize = winObj.appButtons.normalizeHistoryImageForPendingList;
+  const origSendTextPayload = winObj.appButtons.sendTextPayload;
+  winObj.appButtons.normalizeHistoryImageForPendingList = async (img) => img.url;
+  winObj.appButtons.sendTextPayload = async () => false;
+
+  const dropSent = await winObj.appButtons.sendCompactHistoryDropPayload({
+    text: 'retry-me',
+    images: [{ url: 'data:image/jpeg;base64,TEMP_HISTORY_DROP', alt: 'temp-drop' }],
+  });
+  assert.equal(dropSent, false);
+  assert.equal(S.dom.screenshotsList.children.length, 1, 'failed history-drop temporary item must be removed from detached screenshotsList');
+  assert.equal(S.dom.screenshotsList.children[0], draftItem, 'only the original draft attachment should remain after rollback');
+
+  winObj.appButtons.normalizeHistoryImageForPendingList = origNormalize;
+  winObj.appButtons.sendTextPayload = origSendTextPayload;
+  S.dom.screenshotsList.innerHTML = '';
 });
 
 test('templates/index.html hoists hidden <div id="status"> outside deleted #sidebar and removes #chat-container', () => {
@@ -1156,4 +1222,111 @@ test('common_ui.js executes cleanly without #sidebar/#chat-container DOM, expose
   win.triggerScreenshot();
   assert.equal(screenshotCaptureCalls, 1, 'disabled legacy #screenshotButton must not bypass disabled guard into appButtons fallback');
   legacyScreenshotButton = null;
+});
+
+test('scripts/session_handoff_acceptance.js drives voice bootstrap/stop/restart via nekoSessionControl without #sidebar DOM', async () => {
+  const harnessSrc = fs.readFileSync(path.join(ROOT, 'scripts/session_handoff_acceptance.js'), 'utf8');
+  assert.doesNotMatch(harnessSrc, /\b(?:micButton|muteButton)\b/, 'session_handoff_acceptance.js must not reference deleted #micButton/#muteButton');
+
+  const doc = { getElementById: () => null };
+  const sessionControl = createSessionControlStore({ document: doc });
+  const actionLog = [];
+  const socketListeners = new Map();
+  let reqSeq = 0;
+
+  const S = {
+    isRecording: false,
+    voiceStartPending: false,
+    isPlaying: false,
+    voiceChatActive: false,
+    socket: {
+      readyState: 1,
+      send(raw) {
+        const msg = JSON.parse(raw);
+        if (msg.action === 'start_session') {
+          setImmediate(() => {
+            S.isRecording = true;
+            const list = socketListeners.get('message') || [];
+            for (const fn of list) {
+              fn({ data: JSON.stringify({ type: 'session_started', request_id: msg.request_id }) });
+            }
+          });
+        }
+      },
+      addEventListener(type, fn) {
+        if (!socketListeners.has(type)) socketListeners.set(type, []);
+        socketListeners.get(type).push(fn);
+      },
+      removeEventListener(type, fn) {
+        const list = socketListeners.get(type) || [];
+        const idx = list.indexOf(fn);
+        if (idx >= 0) list.splice(idx, 1);
+      },
+    },
+  };
+
+  sessionControl.registerAction('startVoice', () => {
+    actionLog.push('startVoice');
+    reqSeq += 1;
+    sessionControl.patch({ mic: { disabled: true, active: true }, mute: { disabled: false } }, 'test-start');
+    S.socket.send(JSON.stringify({ action: 'start_session', request_id: `req-${reqSeq}` }));
+  });
+  sessionControl.registerAction('stopVoice', () => {
+    actionLog.push('stopVoice');
+    S.isRecording = false;
+    sessionControl.patch({ mic: { disabled: false, active: false }, mute: { disabled: true } }, 'test-stop');
+    S.socket.send(JSON.stringify({ action: 'pause_session' }));
+  });
+  sessionControl.patch({ mic: { disabled: false }, mute: { disabled: true } }, 'init');
+
+  const win = {
+    appState: S,
+    nekoSessionControl: sessionControl,
+  };
+  win.window = win;
+
+  const ctx = {
+    window: win,
+    document: doc,
+    location: { pathname: '/' },
+    WebSocket: { OPEN: 1 },
+    performance: { now: () => Date.now() },
+    console: { info() {}, warn() {}, log() {}, error() {} },
+    setTimeout,
+    clearTimeout,
+    Promise,
+    Date,
+    Object,
+    Array,
+    JSON,
+    Error,
+  };
+  ctx.globalThis = ctx;
+  vm.runInNewContext(harnessSrc, ctx, { filename: 'scripts/session_handoff_acceptance.js', timeout: 5000 });
+
+  const run = await win.sessionHandoffAcceptance.run({
+    environment: 'browser',
+    phase: 'idle',
+    repetitions: 1,
+    gaps: [0],
+    audioTimeoutMs: 30,
+  });
+  assert.deepEqual(actionLog, ['startVoice', 'stopVoice', 'startVoice'], 'harness must drive bootstrap, stop, and restart through nekoSessionControl');
+  assert.equal(run.rows.length, 2);
+  assert.equal(run.rows[0].outcome, 'ready');
+  assert.equal(run.rows[1].outcome, 'incomplete_audio');
+  assert.notEqual(run.outcome, 'failed', 'harness must not fail with UI unavailable without #sidebar DOM');
+
+  // When startVoice is disabled in SessionControlStore, fail fast with a clear error.
+  S.isRecording = false;
+  sessionControl.patch({ mic: { disabled: true } }, 'disable-mic');
+  const blockedRun = await win.sessionHandoffAcceptance.run({
+    environment: 'browser',
+    phase: 'idle',
+    repetitions: 1,
+    gaps: [0],
+    audioTimeoutMs: 30,
+  });
+  assert.equal(blockedRun.outcome, 'failed');
+  assert.match(blockedRun.reason, /Session control unavailable: startVoice/);
 });

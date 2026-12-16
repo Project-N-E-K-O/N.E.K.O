@@ -11,10 +11,12 @@
     const state = () => ({ recording: !!S.isRecording, starting: !!window.isMicStarting,
         pending: !!S.voiceStartPending, playing: !!S.isPlaying,
         voiceChatActive: !!S.voiceChatActive, socketState: S.socket?.readyState });
-    function click(id) {
-        const button = document.getElementById(id);
-        if (!button || button.disabled) throw new Error(`UI unavailable: ${id}`);
-        button.click();
+    function triggerSessionAction(actionName) {
+        const control = window.nekoSessionControl;
+        if (!control || typeof control[actionName] !== 'function'
+            || !control[actionName]({ source: 'session-handoff-acceptance' })) {
+            throw new Error(`Session control unavailable: ${actionName}`);
+        }
     }
     async function until(check, timeout) {
         const deadline = now() + timeout;
@@ -94,7 +96,7 @@
                 if (!S.isRecording) {
                     row = { kind: 'bootstrap', notifications: [], startedAt: now() };
                     run.rows.push(row);
-                    click('micButton');
+                    triggerSessionAction('startVoice');
                     if (!await until(() => row.failure || (row.ackAt && S.isRecording), 16000) || row.failure)
                         throw new Error(row.failure || 'bootstrap_timeout');
                     row.outcome = 'ready';
@@ -109,15 +111,15 @@
                         continue;
                     }
                     row.before = state(); row.stopClickedAt = now();
-                    // app-buttons.js binds muteButton -> stopMicCapture -> stopRecording.
-                    // stopButton is screen sharing and is intentionally not used.
-                    click('muteButton');
+                    // app-buttons.js registers stopVoice on nekoSessionControl -> stopMicCapture -> stopRecording.
+                    // stopScreenShare is intentionally not used.
+                    triggerSessionAction('stopVoice');
                     await sleep(gapMs);
                     if (stopped) throw new Error('operator_stop');
                     row.startClickedAt = now();
                     row.actualGapMs = row.startClickedAt - row.stopClickedAt;
                     audioHeader = null;
-                    click('micButton');
+                    triggerSessionAction('startVoice');
                     if (!await until(() => row.failure || (row.ackAt && S.isRecording), 16000) || row.failure)
                         throw new Error(row.failure || 'start_timeout');
                     row.ackMs = row.ackAt - row.startClickedAt;
