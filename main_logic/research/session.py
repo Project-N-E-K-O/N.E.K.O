@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
@@ -51,6 +52,28 @@ class Finding:
                 "music_keyword": brief.interest if "music" in self.media_intent else "",
             },
         }
+
+
+def fit_material(material: dict, max_bytes: int) -> None:
+    """Fit the final topic projection without editing the stored report or cutting URLs."""
+    hint = material["material_hint"]
+    links = hint["links"]
+
+    def fits() -> bool:
+        # Count the same UTF-8 bytes as SessionKernel, including JSON escapes.
+        return len(json.dumps(material, ensure_ascii=False, separators=(",", ":")).encode()) <= max_bytes
+
+    if fits():
+        return
+    # Prefer all citations with shorter labels. Drop trailing sources only in
+    # whole pairs, and restore as much of their original titles as possible.
+    for count in range(len(links), 0, -1):
+        kept = links[:count]
+        for width in (160, 80, 40, 20, 10):
+            hint["links"] = [dict(link, title=link["title"][:width]) for link in kept]
+            if fits():
+                return
+    raise ValueError("research material cannot fit one citation")
 
 
 @dataclass(frozen=True, slots=True)

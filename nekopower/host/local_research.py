@@ -49,7 +49,11 @@ def local_research(*, provider, model: str, system: str, documents: tuple[Docume
                 for doc in catalog:
                     if query not in doc.title.casefold() and query not in doc.body.casefold():
                         continue
-                    key = session.observe({"title": doc.title, "url": doc.url, "type": doc.kind})
+                    try:
+                        key = session.observe({"title": doc.title, "url": doc.url, "type": doc.kind})
+                    except ValueError:
+                        # At capacity, later matches can still reuse registered sources.
+                        continue
                     found.setdefault(key, doc)
                     rows.append({"id": key, "title": doc.title[:160]})
                     if len(rows) == 6:

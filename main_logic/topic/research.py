@@ -11,7 +11,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
 
-from main_logic.research.session import Brief, Budget, Executor, ResearchSession
+from main_logic.research.session import Brief, Budget, Executor, ResearchSession, fit_material
 from main_logic.research.store import ResearchStore
 from main_logic.role_runtime.partitions import Partition
 from main_logic.role_runtime.runtime import RoleRuntime
@@ -48,8 +48,11 @@ class TopicResearch:
         )
         self._reset = 0
         self._purged: dict[str, int] = defaultdict(int)
+        self._uncleared: set[str | None] = set()
 
     def _invalidate(self, name: str | None) -> None:
+        if self._store is not None:
+            self._uncleared.add(name)
         if name is None:
             self._reset += 1
         else:
@@ -61,9 +64,13 @@ class TopicResearch:
             try:
                 store.purge(name)
             except (OSError, sqlite3.Error) as exc:
-                # Cache failure must not interrupt the pool's own character cleanup.
-                self._store = None
+                # Keep the handle for an explicit retry, but do not reuse stale rows.
                 _LOG.warning("Research cache cleanup incomplete (%s)", type(exc).__name__)
+            else:
+                if name is None:
+                    self._uncleared.clear()
+                else:
+                    self._uncleared.discard(name)
 
     def purge(self, name: str | None = None) -> None:
         self._invalidate(name)
@@ -93,6 +100,7 @@ class TopicResearch:
             return "missing_executor"
         owner = binding.owner
         revision = owner.input_revision
+        reload_generation = owner.reload_generation
         reset, generation = self._reset, self._purged.get(name, 0)
         brief = Brief(
             str(material.get("interest") or "").strip(), lang,
@@ -105,7 +113,8 @@ class TopicResearch:
         def unchanged():
             return (
                 reset == self._reset and generation == self._purged.get(name, 0)
-                and not owner.closed and owner.input_revision == revision and current()
+                and not owner.closed and owner.input_revision == revision
+                and owner.reload_generation == reload_generation and current()
             )
 
         def live():
@@ -136,11 +145,15 @@ class TopicResearch:
     async def _run(self, binding, name, brief, live, unchanged):
         owner = binding.owner
         role_id = owner.kernel.role_id
-        store = self._store
+        store = None if None in self._uncleared or name in self._uncleared else self._store
 
         async def collect(active):
             if store is not None:
-                saved = await asyncio.to_thread(store.read, name, role_id, brief)
+                try:
+                    saved = await asyncio.to_thread(store.read, name, role_id, brief)
+                except (OSError, sqlite3.Error) as exc:
+                    _LOG.warning("Research cache read failed (%s)", type(exc).__name__)
+                    saved = None
                 if saved is not None or not active():
                     return saved, True
             if binding.execute is None:
@@ -170,6 +183,7 @@ class TopicResearch:
                         links.append(row)
             if not live():
                 return "interrupted", None
+            fit_material(material, _PARTITION.max_bytes)
             version = owner.kernel.publish(
                 branch, material, ttl=_PARTITION.ttl, expected_revision=0
             )
@@ -179,7 +193,11 @@ class TopicResearch:
             if not payload:
                 return "interrupted", None
             if not cached and store is not None:
-                await asyncio.to_thread(
-                    store.save, name, role_id, brief, finding, current=unchanged,
-                )
+                try:
+                    await asyncio.to_thread(
+                        store.save, name, role_id, brief, finding, current=unchanged,
+                    )
+                except (OSError, sqlite3.Error) as exc:
+                    # The report was already published and read. Avoid a second query.
+                    _LOG.warning("Research cache write failed (%s)", type(exc).__name__)
             return ("cached" if cached else "researched"), payload

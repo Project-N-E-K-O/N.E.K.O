@@ -1035,7 +1035,11 @@ class TopicHookPool:
             )
         if status is not None:
             logger.debug("Topic research outcome: %s", status)
-        if status in (None, "missing_executor"):
+        if status == "interrupted":
+            # A later delivery retry can start fresh. Do not revive this attempt
+            # or reset the budget after a timeout.
+            material.pop("deep_search_done", None)
+        elif status in (None, "missing_executor"):
             await self._deepen_single(name, material, lang)
         return status
 
