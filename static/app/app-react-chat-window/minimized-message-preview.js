@@ -1226,11 +1226,13 @@
                 return true;
             }
             const wasClosingPanel = Boolean(panel && !panel.hidden && !view.isOpen());
-            const sessionBeforeRoom = readCurrentHostSessionKey();
+            const snapBeforeRoom = getSurfaceProtocol()?.getLatestSnapshot?.() || null;
+            const sessionBeforeRoom = extractHostSessionKey(snapBeforeRoom);
+            const hadPriorSessionContext = Boolean(snapBeforeRoom || wasClosingPanel);
             const syncResult = reserveSameWindowPreviewRoom();
             const sessionAfterRoom = readCurrentHostSessionKey();
             const sessionChangedDuringRoom = Boolean(
-                sessionAfterRoom && sessionAfterRoom !== sessionBeforeRoom
+                hadPriorSessionContext && sessionAfterRoom && sessionAfterRoom !== sessionBeforeRoom
             );
             if (sessionChangedDuringRoom) {
                 syncCommittedHostSession(sessionAfterRoom);

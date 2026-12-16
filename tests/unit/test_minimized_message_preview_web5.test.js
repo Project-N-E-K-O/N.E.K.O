@@ -185,6 +185,8 @@ async function createWeb5Harness(t, options = {}) {
     hostKind = 'pet',
     hostSession = 'host-session-web5',
     epoch = 1,
+    initialSnapshot = true,
+    supportsSurfaceSnapshot = protocolV1,
     minimizedImplementation = 'same-window-page-ball',
     zoomFactor = 1,
     workArea = { x: 0, y: 0, width: 1920, height: 1040 },
@@ -387,7 +389,7 @@ async function createWeb5Harness(t, options = {}) {
   }
 
   if (protocolV1) {
-    let currentSnap = buildCurrentSnapshot('init');
+    let currentSnap = initialSnapshot ? buildCurrentSnapshot('init') : null;
     const emitSnapshot = (nextSnap) => {
       currentSnap = nextSnap;
       w.dispatchEvent(new w.CustomEvent('neko:chat-surface-state-snapshot', { detail: { ...currentSnap } }));
@@ -417,7 +419,7 @@ async function createWeb5Harness(t, options = {}) {
       protocolVersion: 1,
       capabilities: {
         protocolVersion: 1,
-        supportsSurfaceSnapshot: true,
+        supportsSurfaceSnapshot,
         supportsWorkAreaClamp: true,
         supportsCrossWindowBus: true,
         supportsRelativeCrop: true,
@@ -425,20 +427,22 @@ async function createWeb5Harness(t, options = {}) {
       },
       getCapabilities: () => ({
         protocolVersion: 1,
-        supportsSurfaceSnapshot: true,
+        supportsSurfaceSnapshot,
         supportsWorkAreaClamp: true,
         supportsCrossWindowBus: true,
         supportsRelativeCrop: true,
         supportsHostDrag: true,
       }),
-      getLatestSnapshot: () => ({ ...currentSnap }),
+      getLatestSnapshot: () => (currentSnap ? { ...currentSnap } : null),
       dispatchCommand: (cmd) => {
         page.commands.push(cmd);
         if (typeof onDispatchCommand === 'function') {
           const override = onDispatchCommand({ cmd, state, currentSnap });
           if (override !== undefined) return override;
         }
-        return Promise.resolve({ accepted: true, snapshot: { ...currentSnap } });
+        return Promise.resolve(
+          currentSnap ? { accepted: true, snapshot: { ...currentSnap } } : { accepted: true },
+        );
       },
       getGeometry: () => ({
         bounds: { ...state.bounds },
@@ -470,8 +474,19 @@ async function createWeb5Harness(t, options = {}) {
         if (typeof onSyncBounds === 'function') {
           const override = onSyncBounds({ reason, reqBounds, state, buildCurrentSnapshot });
           if (override && typeof override === 'object') {
-            if (override.snapshot) {
+            if (Object.prototype.hasOwnProperty.call(override, 'snapshot')) {
               currentSnap = override.snapshot;
+            }
+            if (override.useDefaultShift) {
+              const { dx, dy } = applyViewShift(before, after);
+              return {
+                ...override,
+                bounds: override.bounds || { ...after },
+                dx,
+                dy,
+                viewportChanged: override.viewportChanged !== undefined ? override.viewportChanged : viewportChanged,
+                viewportRevision: state.viewportRevision,
+              };
             }
             return override;
           }
@@ -3353,4 +3368,176 @@ test('PR #4945 Greptile P1 pc=4954086384: hostSession change during preview-room
     ['preview-room', 'preview-open', 'preview-room', 'preview-closed'],
     'Part C control: same-session close during expanded preview-room still shrinks back cleanly',
   );
+
+  // Part D (verifier #903 B3 cold-start hydration): getLatestSnapshot() === null before hover
+  // while getGeometry() + syncBounds are ready. syncBounds('preview-room') expands 92x92 -> expanded
+  // and returns the first hydrated snapshot with hostSession='host-cold-start-1'. showPreview MUST
+  // NOT misclassify first hydration as a session switch (leaving the expanded view stuck at 402x414):
+  // it must enter viewport wait, open cleanly on ResizeObserver, and shrink back to 92x92 on Escape.
+  const pageD = await createWeb5Harness(t, {
+    supportsSurfaceSnapshot: false,
+    initialSnapshot: false,
+    hostSession: 'host-cold-start-1',
+    text: { width: 200, height: 120 },
+  });
+  const initBoundsD = { ...pageD.state.bounds };
+  assert.equal(
+    pageD.w.nekoChatSurfaceProtocol.getLatestSnapshot(),
+    null,
+    'Part D: B3 cold start has null latestSnapshot before first preview-room',
+  );
+  pageD.setMessage({ key: 'r12-cold-start', text: 'cold start first hydration opens cleanly' });
+  await pageD.hoverBall();
+  assert.equal(
+    pageD.w.nekoChatSurfaceProtocol.getLatestSnapshot()?.hostSession,
+    'host-cold-start-1',
+    'Part D: preview-room hydrated first hostSession snapshot',
+  );
+  assert.ok(pageD.state.bounds.height > initBoundsD.height, 'Part D: host expanded view for preview-room');
+  const activeObsD = pageD.observers.filter(
+    (obs) => !obs.disconnected && obs.targets.includes(pageD.w.document.documentElement),
+  );
+  assert.equal(activeObsD.length, 1, 'Part D: viewport wait armed (not stuck expanded without wait)');
+  await pageD.deliverViewportResizeObserver();
+  assert.equal(pageD.isOpen(), true, 'Part D: cold-start preview opens cleanly');
+  assert.equal(pageD.bubble().hidden, false, 'Part D: panel visible after cold-start open');
+  assert.deepEqual(
+    pageD.syncBoundsCalls.map((c) => c.reason),
+    ['preview-room', 'preview-open'],
+    'Part D: clean preview-room -> preview-open sequence',
+  );
+  pageD.w.dispatchEvent(new pageD.w.KeyboardEvent('keydown', { key: 'Escape' }));
+  await pageD.clock.advance(200);
+  await flush();
+  assert.equal(pageD.isOpen(), false, 'Part D: Escape closes cold-start preview');
+  assert.deepEqual(
+    pageD.syncBoundsCalls.map((c) => c.reason),
+    ['preview-room', 'preview-open', 'preview-closed'],
+    'Part D: Escape shrinks view back cleanly',
+  );
+  assert.equal(pageD.state.bounds.width, initBoundsD.width, 'Part D: shrunk width restored to ball size');
+  assert.equal(pageD.state.bounds.height, initBoundsD.height, 'Part D: shrunk height restored to ball size');
+
+  // Part E (prior session-less snapshot -> first hostSession during showPreview):
+  // Unlike cold start (snapBeforeRoom === null), when an earlier session-less snapshot already
+  // existed (snapBeforeRoom = { hostSession: null, epoch: null }), transitioning to 'host-first-E'
+  // during preview-room IS a session switch (hadPriorSessionContext === true) and must close locally
+  // without sending preview-closed into the replacement session.
+  let switchNullSnapToFirstE = false;
+  const replacementBoundsE = { x: 240, y: 190, width: 110, height: 110 };
+  const pageE = await createWeb5Harness(t, {
+    hostSession: null,
+    epoch: null,
+    text: { width: 200, height: 120 },
+    onSyncBounds: ({ reason, state, buildCurrentSnapshot }) => {
+      if (reason === 'preview-room' && switchNullSnapToFirstE) {
+        switchNullSnapToFirstE = false;
+        state.hostSession = 'host-first-E';
+        state.seq = 1;
+        state.visible = false;
+        state.bounds = { ...replacementBoundsE };
+        state.viewportRevision = 1;
+        return {
+          accepted: true,
+          ok: true,
+          viewportChanged: true,
+          bounds: { ...replacementBoundsE },
+          snapshot: buildCurrentSnapshot('null-snap-to-first-session'),
+        };
+      }
+      return null;
+    },
+  });
+  assert.ok(pageE.w.nekoChatSurfaceProtocol.getLatestSnapshot(), 'Part E: prior session-less snapshot exists');
+  assert.equal(pageE.w.nekoChatSurfaceProtocol.getLatestSnapshot().hostSession, null);
+  pageE.setMessage({ key: 'r12-prior-null-snap', text: 'prior null-session snapshot -> first session' });
+  switchNullSnapToFirstE = true;
+  await pageE.hoverBall();
+  await flush();
+  assert.equal(pageE.isOpen(), false, 'Part E: closed locally on prior-null -> first hostSession');
+  assert.deepEqual(
+    pageE.syncBoundsCalls.map((c) => c.reason),
+    ['preview-room'],
+    'Part E: ZERO preview-closed sent into host-first-E',
+  );
+  assert.deepEqual(pageE.state.bounds, replacementBoundsE, 'Part E: replacement bounds untouched');
+
+  // Part F (in-flight 90ms close animation with null snapBeforeRoom -> first hostSession):
+  // When a prior session-less preview is mid-close-animation (wasClosingPanel === true while
+  // snapBeforeRoom === null) and a re-hover's preview-room returns a newly attached hostSession
+  // with visible: false, hadPriorSessionContext must still be true so showPreview closes locally
+  // and never queues a stale preview-closed shrink into the replacement session.
+  let emitSnapshotOnRoomF = false;
+  const replacementBoundsF = { x: 260, y: 210, width: 112, height: 112 };
+  const pageF = await createWeb5Harness(t, {
+    supportsSurfaceSnapshot: false,
+    initialSnapshot: false,
+    reducedMotion: false,
+    hostSession: null,
+    epoch: null,
+    text: { width: 180, height: 110 },
+    onSyncBounds: ({ reason, reqBounds, state, buildCurrentSnapshot }) => {
+      if (reason === 'preview-room' && emitSnapshotOnRoomF) {
+        emitSnapshotOnRoomF = false;
+        state.hostSession = 'host-upgraded-F';
+        state.seq = 1;
+        state.visible = false;
+        state.bounds = { ...replacementBoundsF };
+        state.viewportRevision += 1;
+        return {
+          accepted: true,
+          ok: true,
+          viewportChanged: true,
+          bounds: { ...replacementBoundsF },
+          viewportRevision: state.viewportRevision,
+          snapshot: buildCurrentSnapshot('closing-panel-session-upgrade'),
+        };
+      }
+      // Initial session-less open/close replies omit snapshot so getLatestSnapshot() stays null.
+      return {
+        accepted: true,
+        ok: true,
+        snapshot: null,
+        useDefaultShift: true,
+      };
+    },
+  });
+  pageF.w._chatAdapterActive = true;
+  pageF.setMessage({ key: 'r12-closing-panel-f', text: 'in-flight close panel -> new hostSession' });
+  await pageF.hoverBall();
+  await pageF.deliverViewportResizeObserver();
+  assert.equal(pageF.isOpen(), true, 'Part F: initial session-less preview opened');
+  assert.equal(pageF.w.nekoChatSurfaceProtocol.getLatestSnapshot(), null, 'Part F: snapshot still null before close');
+  // Start 90ms close animation without advancing clock (panel.hidden === false && !view.isOpen()).
+  pageF.w.dispatchEvent(new pageF.w.KeyboardEvent('keydown', { key: 'Escape' }));
+  await flush();
+  assert.equal(pageF.isOpen(), false, 'Part F: preview is closing (view.isOpen() === false)');
+  assert.equal(pageF.bubble().hidden, false, 'Part F: panel still visible mid-close-animation (wasClosingPanel === true)');
+  assert.equal(pageF.w.nekoChatSurfaceProtocol.getLatestSnapshot(), null, 'Part F: snapBeforeRoom === null');
+  pageF.syncBoundsCalls.length = 0;
+  emitSnapshotOnRoomF = true;
+  await pageF.hoverBall();
+  await flush();
+  assert.equal(pageF.isOpen(), false, 'Part F: closed locally on closing-panel -> first hostSession');
+  assert.equal(pageF.bubble().hidden, true, 'Part F: panel hidden immediately');
+  assert.deepEqual(
+    pageF.syncBoundsCalls.map((c) => c.reason),
+    ['preview-room'],
+    'Part F: ZERO preview-closed sent during session switch',
+  );
+  // Replacement session becoming visible must NOT replay a deferred preview-closed shrink.
+  pageF.pushSnapshot({
+    hostSession: 'host-upgraded-F',
+    visible: true,
+    hostDragActive: false,
+    bounds: { ...replacementBoundsF },
+  });
+  await pageF.clock.advance(200);
+  await flush();
+  assert.deepEqual(
+    pageF.syncBoundsCalls.map((c) => c.reason),
+    ['preview-room'],
+    'Part F: replacement session becoming visible does not replay stale preview-closed shrink',
+  );
+  assert.deepEqual(pageF.state.bounds, replacementBoundsF, 'Part F: replacement host bounds untouched');
 });
