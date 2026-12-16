@@ -398,7 +398,7 @@ class ExtractionMixin:
     # to inspect _apersist_new_facts_locked; forgetting to update this list after new fields
     # fails that test instead of looping in production.
     _PERSISTED_FACT_FIELDS = frozenset({
-        'text', 'importance', 'entity', 'source', 'event_when',
+        'text', 'importance', 'entity', 'source', 'event_when', 'pin',
         '_external_import',
     })
 

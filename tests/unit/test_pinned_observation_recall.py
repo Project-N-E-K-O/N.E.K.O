@@ -139,6 +139,39 @@ async def test_confirming_new_name_keeps_old_name_out_after_reopen(tmp_path, mon
     assert "IndigoMoth" in await ask_after_reopen()
 
 
+@pytest.mark.asyncio
+async def test_confirmation_after_unlinked_replacement_preserves_the_gap(tmp_path, monkeypatch):
+    name = "Neko"
+    facts, _ = _fact_store(tmp_path)
+    pins = _store(tmp_path)
+    facts.attach_pinned_fact_store(pins)
+    model = _install_model(monkeypatch, _Model())
+    when = datetime.now().replace(microsecond=0) - timedelta(hours=2)
+    # A predates version links. B is confirmed in a later turn, then replaced by C.
+    for index, label in enumerate(("IndigoMoth", "JadeCrane", "JadeCrane", "AmberFox"), 1):
+        monkeypatch.setenv("NEKO_ROLE_RUNTIME", "0" if index == 1 else "1")
+        text = f"The project is now called {label}."
+        timestamp = when + timedelta(minutes=index)
+        msg = HumanMessage(text, additional_kwargs={
+            "memory_source_id": f"sync:{index:032x}",
+            "memory_source_created_at": int(timestamp.timestamp() * 1000),
+        })
+        if index in (2, 4):
+            model.answer = [{"candidate": 1, "action": "replace", "target": pins.get_active(name)[0]["id"]}]
+        candidate = dict(_pin(text, source_indices=[1]), pin=index != 3)
+        facts._allm_extract_facts = AsyncMock(return_value=[candidate])
+        await facts.aextract_facts_and_detect_signals(name, [msg], judge=False, conversation_at=timestamp)
+        if index == 2:
+            gap = _read_file(tmp_path, name)["history"][0]
+            assert not {"fact_ref", "replaced_by_ref"}.intersection(gap)
+            assert pins.get_active(name)[0]["fact_ref"]
+
+    reloaded, _ = _fact_store(tmp_path)
+    a, b, c = await reloaded.aload_facts(name)
+    assert _read_file(tmp_path, name)["history"][0] == gap
+    assert _store(tmp_path).current_observations(name, [a, b, c]) == [a, c]
+
+
 def _project_fact(index, name):
     at = f"2026-01-0{index}T12:00:00"
     return dict(

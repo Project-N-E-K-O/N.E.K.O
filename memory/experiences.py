@@ -83,6 +83,7 @@ from config.experience_settings import (
     EXPERIENCE_TITLE_MAX_TOKENS,
 )
 from memory.archive_shards import _list_shard_files, append_to_shard_sync
+from memory.message_sources import has_keyed_visit_diary as has_keyed_visit_diary
 from memory.message_sources import is_theater_memory_message
 from utils.cloudsave_runtime import assert_cloudsave_writable
 from utils.file_utils import atomic_write_json, read_json_tolerating_replace
@@ -172,24 +173,6 @@ def has_user_participation(messages: Iterable[Any]) -> bool:
         if is_theater_memory_message(message):
             continue
         if _message_type(message) in ("human", "user") and _message_text(message).strip():
-            return True
-    return False
-
-
-def has_keyed_visit_diary(messages: Iterable[Any]) -> bool:
-    """Whether ``messages`` hold a keyed diary/memo (``visit-debrief:*`` or ``owner-dm-memo:*``).
-
-    Each carries its own structured experience card tagged with ``forget_keys`` so
-    forgetting that person or channel erases it. A card the summary model wrote
-    from its text would carry no such tag, so a span holding one is not asked
-    for cards at all (periodic fact extraction skips keyed bodies for the same
-    reason).
-    """
-    from utils.recent_file import KEYED_CACHE_KEY_RE, RECENT_IDEMPOTENCY_META_KEY
-
-    for message in messages or ():
-        key = message_metadata(message).get(RECENT_IDEMPOTENCY_META_KEY)
-        if isinstance(key, str) and KEYED_CACHE_KEY_RE.fullmatch(key) is not None:
             return True
     return False
 

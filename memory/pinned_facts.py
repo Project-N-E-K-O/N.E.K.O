@@ -1757,9 +1757,14 @@ class PinnedFactStore:
                     continue
                 last = next((h for h in reversed(history) if h.get("id") == pin["id"]), None)
                 if last is not None:
-                    if last.get("action") != ACTION_REPLACE or last.get("replaced_by_ref") != old:
+                    if last.get("action") != ACTION_REPLACE:
                         continue
-                    last["replaced_by_ref"] = new
+                    if last.get("replaced_by_ref") == old:
+                        last["replaced_by_ref"] = new
+                    elif "fact_ref" in last or "replaced_by_ref" in last:
+                        continue
+                    # A legacy replacement with neither link stays a gap. The
+                    # current pin still has its own verified citation to advance.
                 pin["fact_ref"] = new
                 changed = True
             if changed:

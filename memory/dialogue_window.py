@@ -3,9 +3,8 @@
 import re
 
 from config.session_settings import role_runtime_enabled
-from memory.experiences import has_keyed_visit_diary
 from memory.message_sources import (
-    _message_additional_kwargs, _message_role, is_game_archive_tail_message,
+    _message_additional_kwargs, _message_role, has_keyed_visit_diary, is_game_archive_tail_message,
     is_theater_memory_message, message_line_context,
 )
 from utils.llm_client.messages import message_metadata
