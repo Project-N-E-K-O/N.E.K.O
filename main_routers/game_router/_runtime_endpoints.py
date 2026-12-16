@@ -159,7 +159,7 @@ async def _game_route_start_impl(game_type: str, request: Request):
                 old_session_id = str(old_state.get("session_id") or "default")
                 old_route_lock = _rt._get_route_lock(lanlan_name, old_game_type)
                 if old_route_lock is route_lock:
-                    await _rt._finalize_superseded_route_if_current(
+                    finalized = await _rt._finalize_superseded_route_if_current(
                         old_state,
                         lanlan_name=lanlan_name,
                         old_game_type=old_game_type,
@@ -169,7 +169,7 @@ async def _game_route_start_impl(game_type: str, request: Request):
                     )
                 else:
                     async with old_route_lock:
-                        await _rt._finalize_superseded_route_if_current(
+                        finalized = await _rt._finalize_superseded_route_if_current(
                             old_state,
                             lanlan_name=lanlan_name,
                             old_game_type=old_game_type,
@@ -177,6 +177,8 @@ async def _game_route_start_impl(game_type: str, request: Request):
                             new_game_type=game_type,
                             new_session_id=session_id,
                         )
+                if finalized is False:
+                    return {"ok": False, "reason": "previous_takeover_release_failed"}
 
             # Re-check after the supersede awaits above; from here to the takeover
             # acquire below nothing awaits, so the check cannot go stale.

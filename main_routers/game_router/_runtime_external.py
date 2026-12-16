@@ -6,7 +6,7 @@ from collections import OrderedDict
 from typing import Any, Dict
 from fastapi import HTTPException
 
-from .route_lifecycle import _release_game_route_lease
+from .route_lifecycle import _TAKEOVER_LEASE_KEY, _release_game_route_lease
 from utils.takeover_lease import TakeoverKind, get_takeover_lease_registry
 
 async def _finalize_superseded_route_if_current(
@@ -17,22 +17,102 @@ async def _finalize_superseded_route_if_current(
     old_session_id: str,
     new_game_type: str,
     new_session_id: str,
-) -> None:
+) -> bool:
+    """Finish or recover a superseded game route; returns False if takeover release still fails."""
     from . import runtime as _rt
     current_old_state = _rt._game_route_states.get(
         _rt._route_state_key(lanlan_name, old_game_type)
     )
     if current_old_state is not old_state:
-        return
-    if old_state.get("_exit_task"):
-        await _rt.asyncio.shield(old_state["_exit_task"])
-        return
+        return True
+    exit_task = old_state.get("_exit_task")
+    if exit_task is not None:
+        done_fn = getattr(exit_task, "done", None)
+        is_done = bool(done_fn()) if callable(done_fn) else False
+        if not is_done:
+            try:
+                await _rt.asyncio.shield(exit_task)
+            except _rt.asyncio.CancelledError:
+                current_task = _rt.asyncio.current_task()
+                task_cancelled = getattr(exit_task, "cancelled", None)
+                if (
+                    (current_task is not None and current_task.cancelling())
+                    or not (callable(task_cancelled) and task_cancelled())
+                ):
+                    raise
+                _rt.logger.warning(
+                    "🎮 旧游戏路由退出任务已取消，继续尝试回收接管令牌: old_game=%s old_session=%s lanlan=%s",
+                    old_game_type,
+                    old_session_id,
+                    lanlan_name,
+                )
+            except Exception as exc:
+                _rt.logger.warning(
+                    "🎮 旧游戏路由退出任务异常结束，继续尝试回收接管令牌: old_game=%s old_session=%s lanlan=%s err=%s",
+                    old_game_type,
+                    old_session_id,
+                    lanlan_name,
+                    exc,
+                )
+        else:
+            task_cancelled = getattr(exit_task, "cancelled", None)
+            task_exception = getattr(exit_task, "exception", None)
+            if callable(task_cancelled) and task_cancelled():
+                _rt.logger.warning(
+                    "🎮 旧游戏路由退出任务此前已取消，继续尝试回收接管令牌: old_game=%s old_session=%s lanlan=%s",
+                    old_game_type,
+                    old_session_id,
+                    lanlan_name,
+                )
+            elif callable(task_exception):
+                exc = task_exception()
+                if exc is not None:
+                    _rt.logger.warning(
+                        "🎮 旧游戏路由退出任务此前异常结束，继续尝试回收接管令牌: old_game=%s old_session=%s lanlan=%s err=%s",
+                        old_game_type,
+                        old_session_id,
+                        lanlan_name,
+                        exc,
+                    )
+        if old_state.get("game_route_active"):
+            _rt._clear_route_activity_flags(old_state)
+        if (
+            old_state.get(_rt._TAKEOVER_TOKEN_KEY) is not None
+            or old_state.get(_TAKEOVER_LEASE_KEY) is not None
+        ):
+            try:
+                _rt._release_route_takeover(
+                    old_state, _rt.get_session_manager().get(lanlan_name)
+                )
+            except Exception as exc:
+                _rt.logger.warning(
+                    "🎮 supersede 重试回收旧游戏路由接管令牌失败: old_game=%s old_session=%s lanlan=%s err=%s",
+                    old_game_type,
+                    old_session_id,
+                    lanlan_name,
+                    exc,
+                )
+                return False
+        return True
     if not old_state.get("game_route_active"):
-        if old_state.get(_rt._TAKEOVER_TOKEN_KEY) is not None:
-            _rt._release_route_takeover(
-                old_state, _rt.get_session_manager().get(lanlan_name)
-            )
-        return
+        if (
+            old_state.get(_rt._TAKEOVER_TOKEN_KEY) is not None
+            or old_state.get(_TAKEOVER_LEASE_KEY) is not None
+        ):
+            try:
+                _rt._release_route_takeover(
+                    old_state, _rt.get_session_manager().get(lanlan_name)
+                )
+            except Exception as exc:
+                _rt.logger.warning(
+                    "🎮 supersede 回收残留接管令牌失败: old_game=%s old_session=%s lanlan=%s err=%s",
+                    old_game_type,
+                    old_session_id,
+                    lanlan_name,
+                    exc,
+                )
+                return False
+        return True
     _rt.logger.warning(
         "🎮 新游戏路由启动前发现旧 active route，先结束旧局: old_game=%s old_session=%s new_game=%s new_session=%s lanlan=%s",
         old_game_type,
@@ -41,11 +121,22 @@ async def _finalize_superseded_route_if_current(
         new_session_id,
         lanlan_name,
     )
-    await _rt._finalize_game_route_state(
-        old_state,
-        reason="superseded_by_route_start",
-        close_game_session=True,
-    )
+    try:
+        await _rt._finalize_game_route_state(
+            old_state,
+            reason="superseded_by_route_start",
+            close_game_session=True,
+        )
+    except Exception as exc:
+        _rt.logger.warning(
+            "🎮 supersede 结束旧 active route 失败: old_game=%s old_session=%s lanlan=%s err=%s",
+            old_game_type,
+            old_session_id,
+            lanlan_name,
+            exc,
+        )
+        return False
+    return True
 
 
 def _deactivate_unstarted_route(state: dict, exit_reason: str) -> None:

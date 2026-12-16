@@ -1981,6 +1981,10 @@ async def _rename_catgirl_transaction(
                 catgirl_name=new_name,
             )
             await _await_thread_mutation(journal.advance, "theater_rebound")
+            # Clear theater activity keyed under the retired name without
+            # claim-wide tombstoning so an open theater window keeps its claim
+            # alive for the renamed character and cannot strand old_name until TTL.
+            get_takeover_lease_registry().release_character_theater_leases(old_name)
 
             # Fast path: remove the old name and start one neko slot with the new name.
             # Equivalent to delete old + add new, without traversing the other N-1 characters.

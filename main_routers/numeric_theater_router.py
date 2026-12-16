@@ -171,6 +171,41 @@ def _parse_theater_activity_payload(response: Any) -> tuple[str, str, str, int, 
     return catgirl_name, story_id, session_id, lifecycle, session.get("status")
 
 
+def _release_renamed_session_aliases(
+    registry,
+    *,
+    catgirl_name: str,
+    activity_claim_id: str,
+    story_id: str,
+    session_id: str,
+) -> None:
+    """Release stale old-name handles for the same claim and session after a rename."""
+    if not activity_claim_id or not session_id:
+        return
+    target_identity = (story_id, session_id)
+    for other_key in [
+        k for k in list(_theater_activity_leases)
+        if k[1] == activity_claim_id and k[0] != catgirl_name
+    ]:
+        other_name, _ = other_key
+        other_scope = registry.get_theater_lease_session_scope(
+            other_name, owner_id=activity_claim_id
+        )
+        if other_scope is None or other_scope[:2] != target_identity:
+            continue
+        other_lease = _theater_activity_leases.get(other_key)
+        if other_lease is not None:
+            registry.release_theater_claim(
+                other_name,
+                activity_claim_id=activity_claim_id,
+                expected_lease=other_lease,
+                scope="character",
+                include_isolated=True,
+            )
+            if _theater_activity_leases.get(other_key) is other_lease:
+                _theater_activity_leases.pop(other_key, None)
+
+
 def _record_theater_session_activity(response: Any, *, activity_claim_id: str = "") -> bool:
     """Acquire, refresh, or end an explicit TakeoverKind.THEATER lease from a session payload."""
     parsed = _parse_theater_activity_payload(response)
@@ -196,6 +231,13 @@ def _record_theater_session_activity(response: Any, *, activity_claim_id: str = 
     tracked = _theater_activity_leases.get(lease_key)
     if tracked is not None:
         if registry.refresh_theater_lease(tracked, session_scope=scope):
+            _release_renamed_session_aliases(
+                registry,
+                catgirl_name=catgirl_name,
+                activity_claim_id=activity_claim_id,
+                story_id=story_id,
+                session_id=session_id,
+            )
             return True
         if (
             tracked.is_live
@@ -217,6 +259,13 @@ def _record_theater_session_activity(response: Any, *, activity_claim_id: str = 
         _prune_dead_theater_leases()
         return False
     _theater_activity_leases[lease_key] = lease
+    _release_renamed_session_aliases(
+        registry,
+        catgirl_name=catgirl_name,
+        activity_claim_id=activity_claim_id,
+        story_id=story_id,
+        session_id=session_id,
+    )
     _prune_dead_theater_leases()
     return True
 

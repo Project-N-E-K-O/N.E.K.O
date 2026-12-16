@@ -139,7 +139,8 @@ def test_character_mutation_barriers_acquire_explicit_leases_and_rollback_on_con
                 "OldLan", "NewLan", owner_id="rename_catgirl"
             )
         # First barrier must have been rolled back cleanly.
-        assert registry.get_exclusive_lease("OldLan") is None
+        assert registry.has_barrier("OldLan") is False
+        assert registry.has_barrier("NewLan") is False
         assert registry.get_exclusive_lease("NewLan") is blocker
     finally:
         blocker.release()
@@ -184,8 +185,8 @@ async def test_rename_catgirl_serialized_holds_explicit_barriers_immune_to_legac
     assert response.status_code == 409
     assert observed == [(True, True, True)]
     # Both barriers must be released in finally even on early refusal return.
-    assert registry.get_exclusive_lease("Lan") is None
-    assert registry.get_exclusive_lease("LanNew") is None
+    assert registry.has_barrier("Lan") is False
+    assert registry.has_barrier("LanNew") is False
 
 
 @pytest.mark.asyncio
@@ -974,11 +975,11 @@ async def test_proactive_and_websocket_consult_explicit_leases_exclude_icebreake
     finally:
         ice.release()
 
-    # Explicit GAME lease blocks proactive chat and counts as active external route; DRAINING does not.
+    # Explicit GAME lease blocks proactive chat; websocket theater exemption requires a registered input route.
     game_lease = registry.acquire("Yui", TakeoverKind.GAME, owner_id="g-pro")
     try:
         assert proactive_chat_flow._external_route_active_for("Yui") is True
-        assert websocket_router._has_active_external_route("Yui") is True
+        assert websocket_router._has_active_external_route("Yui") is False
         assert game_lease.enter_draining() is True
         assert proactive_chat_flow._external_route_active_for("Yui") is False
         assert websocket_router._has_active_external_route("Yui") is False
@@ -1015,3 +1016,165 @@ async def test_proactive_and_websocket_consult_explicit_leases_exclude_icebreake
     assert proactive_chat_flow._is_theater_blocking("Yui") is True
     monkeypatch.setattr(websocket_router, "is_theater_active", lambda _name: True)
     assert websocket_router._is_theater_blocking("Yui") is True
+
+
+@pytest.mark.asyncio
+async def test_game_route_start_recovers_after_failed_exit_task_and_returns_business_refusal_if_still_failing(
+    monkeypatch,
+):
+    """A failed previous _exit_task must not break subsequent /route/start with a stale exception."""
+    registry = get_takeover_lease_registry()
+
+    class _FlakyTakeoverManager:
+        def __init__(self) -> None:
+            self._token: object | None = None
+            self.fail_release = True
+            self.release_attempts = 0
+
+        def acquire_takeover(self, owner: str, _dispatcher=None):
+            assert self._token is None, "previous takeover still active"
+            tok = (owner, object())
+            self._token = tok
+            return tok
+
+        def release_takeover(self, token, *, force: bool = False) -> bool:
+            self.release_attempts += 1
+            if self.fail_release:
+                raise RuntimeError("transient_release_boom")
+            if self._token is token:
+                self._token = None
+                return True
+            return False
+
+        def takeover_owner(self):
+            return self._token[0] if self._token is not None else None
+
+        def set_takeover_callback_sink(self, _token, _sink) -> None:
+            return None
+
+    mgr = _FlakyTakeoverManager()
+    gr_patch_all(monkeypatch, "get_session_manager", lambda: {"Lan": mgr})
+    gr_patch_all(monkeypatch, "_push_game_window_state_change", AsyncMock())
+    gr_patch_all(monkeypatch, "_submit_game_archive_to_memory", AsyncMock(return_value={"ok": True}))
+    gr_patch_all(monkeypatch, "_close_and_remove_session", AsyncMock(return_value=True))
+    gr_patch_all(monkeypatch, "_cancel_route_game_speech_preloads", AsyncMock(return_value=None))
+    gr_patch_all(monkeypatch, "_cancel_route_game_speech", AsyncMock(return_value=None))
+
+    with reset_game_route_state():
+        # Start game 1 cleanly.
+        r1 = await gr_runtime.game_route_start(
+            "drawing_guess", _FakeRequest({"lanlan_name": "Lan", "session_id": "g1"})
+        )
+        assert r1["ok"] is True
+        old_state = gr_runtime._game_route_states[gr_runtime._route_state_key("Lan", "drawing_guess")]
+        assert old_state.get(gr_runtime._TAKEOVER_TOKEN_KEY) is not None
+
+        # Simulate exit task failing inside release_takeover(), leaving token + failed _exit_task.
+        async def _failing_exit():
+            gr_runtime._clear_route_activity_flags(old_state)
+            gr_runtime._release_route_takeover(old_state, mgr)
+
+        failed_task = asyncio.create_task(_failing_exit())
+        old_state["_exit_task"] = failed_task
+        with pytest.raises(RuntimeError, match="transient_release_boom"):
+            await failed_task
+        assert old_state.get(gr_runtime._TAKEOVER_TOKEN_KEY) is not None
+
+        # 1. While release_takeover still fails, /route/start returns a clean business refusal instead of raising.
+        r_refused = await gr_runtime.game_route_start(
+            "drawing_guess", _FakeRequest({"lanlan_name": "Lan", "session_id": "g2"})
+        )
+        assert r_refused == {"ok": False, "reason": "previous_takeover_release_failed"}
+        assert old_state.get(gr_runtime._TAKEOVER_TOKEN_KEY) is not None
+
+        # 2. Once release_takeover recovers, /route/start retries release and starts the new game cleanly.
+        mgr.fail_release = False
+        r2 = await gr_runtime.game_route_start(
+            "drawing_guess", _FakeRequest({"lanlan_name": "Lan", "session_id": "g3"})
+        )
+        assert r2["ok"] is True
+        new_lease = registry.get_exclusive_lease("Lan", kind=TakeoverKind.GAME)
+        assert new_lease is not None and new_lease.is_active
+        new_state = gr_runtime._game_route_states[gr_runtime._route_state_key("Lan", "drawing_guess")]
+        assert new_state["session_id"] == "g3"
+        gr_runtime._release_route_takeover(new_state, mgr)
+
+
+def test_numeric_theater_rename_clears_old_character_activity_before_window_release(tmp_path, monkeypatch):
+    """Renaming a character while a theater window stays open leaves no lingering old-name signal after release."""
+    registry = get_takeover_lease_registry()
+    client = numeric_client(tmp_path, monkeypatch)
+
+    def _turn_payload(catgirl: str, session_id: str) -> dict:
+        return {
+            "ok": True,
+            "session": {
+                "status": "active",
+                "story_package_id": "story-rename",
+                "session_id": session_id,
+                "lifecycle_revision": 0,
+            },
+            "participants": {"catgirl_name": catgirl},
+        }
+
+    # Unrelated window claim must never be affected.
+    claimed_mika = numeric_theater_router._record_theater_session_activity(
+        _turn_payload("Mika", "sess-mika"), activity_claim_id="other-win"
+    )
+    assert claimed_mika is True
+
+    # Window opens theater for Lan under claim C, then character is renamed Lan -> Yui and submits a turn.
+    claimed_lan = numeric_theater_router._record_theater_session_activity(
+        _turn_payload("Lan", "sess-ren"), activity_claim_id="win-ren"
+    )
+    assert claimed_lan is True
+    assert registry.is_theater_active("Lan") is True
+
+    # Even if rename happened without crud.py (direct store rebind), recording Yui for the same session clears Lan.
+    claimed_yui = numeric_theater_router._record_theater_session_activity(
+        _turn_payload("Yui", "sess-ren"), activity_claim_id="win-ren"
+    )
+    assert claimed_yui is True
+    assert registry.is_theater_active("Lan") is False
+    assert registry.is_theater_active("Yui") is True
+
+    with client:
+        rel = client.post(
+            "/api/theater-numeric/session/release",
+            json={"activity_claim_id": "win-ren", "catgirl_name": "Yui"},
+        )
+        assert rel.status_code == 200
+        assert registry.is_theater_active("Lan") is False
+        assert registry.is_theater_active("Yui") is False
+        assert registry.is_theater_active("Mika") is True
+
+
+@pytest.mark.asyncio
+async def test_websocket_theater_guard_blocks_text_and_pcm_during_reserved_visit_lease(monkeypatch):
+    """A RESERVED visit lease that has not registered an external route must not bypass theater guards."""
+    registry = get_takeover_lease_registry()
+    theater_lease = registry.acquire("Lan", TakeoverKind.THEATER, owner_id="t-res", isolated=True)
+    reserved_visit = registry.acquire(
+        "Lan", TakeoverKind.VISIT, owner_id="v-res", phase=LeasePhase.RESERVED
+    )
+    try:
+        assert websocket_router._has_active_external_route("Lan") is False
+
+        manager = _ProtocolManager()
+        ws = _EventWebSocket(
+            [
+                {"action": "stream_data", "input_type": "text", "data": "hello during theater"},
+                {"action": "stream_data", "input_type": "audio", "data": [0, 1, 2]},
+            ]
+        )
+        _install_protocol_endpoint(monkeypatch, manager=manager, websocket=ws)
+        await websocket_router.websocket_endpoint(ws, "Lan")
+
+        stream_calls = [args for name, args in manager.calls if name == "stream_data"]
+        assert stream_calls == []
+        sent = [json.loads(payload) for payload in ws.sent_text]
+        statuses = [json.loads(item["message"]) for item in sent if item.get("type") == "status"]
+        assert any(s.get("code") == "THEATER_SESSION_ACTIVE" for s in statuses)
+    finally:
+        reserved_visit.release()
+        theater_lease.release()

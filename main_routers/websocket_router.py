@@ -108,21 +108,13 @@ def _is_theater_blocking(lanlan_name: str) -> bool:
 
 
 def _has_active_external_route(lanlan_name: str) -> bool:
-    """Query non-theater, non-icebreaker external routes via TakeoverLeaseRegistry."""
-    if not _is_unpatched_helper(
-        is_external_route_active,
-        "utils.external_route_registry",
-        "is_external_route_active",
-    ):
-        return bool(is_external_route_active(lanlan_name))
-    return bool(
-        get_takeover_lease_registry().has_blocking_activity(
-            lanlan_name,
-            include_theater=False,
-            include_icebreaker=False,
-        )
-        or is_external_route_active(lanlan_name)
-    )
+    """Return True only when a registered external route actually accepts input.
+
+    Theater input guards must not be bypassed by a RESERVED lease (such as a
+    visit awaiting local-account resolution) or a CHARACTER_MUTATION barrier
+    where no external route dispatcher will consume text or PCM frames.
+    """
+    return bool(is_external_route_active(lanlan_name))
 
 
 async def _flush_reviewed_input_activity(websocket, manager, lanlan_name, previous):
