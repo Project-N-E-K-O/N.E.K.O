@@ -5,7 +5,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from main_logic.core.manager import backfill_startup_character_uids
+from main_logic.role_runtime.composition import backfill_startup_character_uids
 from main_logic.role_runtime.runtime import get_runtime
 
 

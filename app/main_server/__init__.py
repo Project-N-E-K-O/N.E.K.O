@@ -1120,7 +1120,7 @@ async def _ensure_main_server_runtime_initialized(*, reason: str) -> bool:
             # initialize_character_data creates fresh-install characters.json.
             # Failures log without blocking startup.
             try:
-                from main_logic.core.manager import backfill_startup_character_uids
+                from main_logic.role_runtime.composition import backfill_startup_character_uids
                 from utils.character_memory import character_config_mutation_lock
 
                 async with character_config_mutation_lock:
