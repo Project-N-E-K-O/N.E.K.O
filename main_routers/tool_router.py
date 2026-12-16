@@ -79,9 +79,10 @@ enforced by ``scripts/check_api_trailing_slash.py``.
 """
 from __future__ import annotations
 
+import re
 import uuid
 from dataclasses import dataclass, field
-from typing import Any, Callable, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Literal, Optional, Tuple
 
 import asyncio
 import ipaddress
@@ -215,6 +216,10 @@ def _get_http_client() -> httpx.AsyncClient:
 # ---------------------------------------------------------------------------
 
 
+_PERMISSION_ID_RE = re.compile(r"^[A-Za-z0-9_.:-]{1,128}$")
+_MAX_REGISTER_PERMISSIONS = 64
+
+
 class ToolRegisterRequest(BaseModel):
     name: str = Field(..., min_length=1, max_length=64)
     description: str = ""
@@ -235,11 +240,27 @@ class ToolRegisterRequest(BaseModel):
     # A caller that sends its own can target it in /unregister even when it
     # never got this request's answer (e.g. it timed out).
     registration_id: Optional[str] = Field(default=None, min_length=1, max_length=64)
+    permissions: Optional[List[str]] = None
+    risk_tier: Optional[Literal["high", "medium", "low", "safe"]] = None
 
     @field_validator("callback_url")
     @classmethod
     def _check_callback_url_is_local(cls, v: str) -> str:
         return _validate_local_callback_url(v)
+
+    @field_validator("permissions")
+    @classmethod
+    def _check_permissions(cls, v: Optional[List[str]]) -> Optional[List[str]]:
+        if v is None:
+            return None
+        if len(v) > _MAX_REGISTER_PERMISSIONS:
+            raise ValueError(f"permissions may list at most {_MAX_REGISTER_PERMISSIONS} items")
+        cleaned: List[str] = []
+        for item in v:
+            if not isinstance(item, str) or not _PERMISSION_ID_RE.fullmatch(item):
+                raise ValueError(f"invalid permission identifier: {item!r}")
+            cleaned.append(item)
+        return list(dict.fromkeys(cleaned))
 
 
 class ToolUnregisterRequest(BaseModel):
@@ -816,6 +837,8 @@ async def register_tool(req: ToolRegisterRequest) -> Dict[str, Any]:
             "registration_id": registration_id,
             **host_metadata,
             **({"reply_tail": True} if req.reply_tail else {}),
+            **({"permissions": list(req.permissions)} if req.permissions is not None else {}),
+            **({"risk_tier": req.risk_tier} if req.risk_tier is not None else {}),
         },
     )
 
@@ -1048,6 +1071,16 @@ async def list_tools(role: Optional[str] = Query(None)) -> Dict[str, Any]:
                 "source": t.metadata.get("source", ""),
                 "callback_url": t.metadata.get("callback_url"),
                 "is_remote": t.handler is None,
+                "permissions": (
+                    list(t.metadata.get("permissions"))
+                    if isinstance(t.metadata.get("permissions"), (list, tuple))
+                    else None
+                ),
+                "risk_tier": (
+                    t.metadata.get("risk_tier")
+                    if isinstance(t.metadata.get("risk_tier"), str)
+                    else None
+                ),
             }
             for t in registry.all()
         ]

@@ -11,7 +11,7 @@ import time
 import uuid
 from collections.abc import AsyncIterator, Mapping
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 try:
     import tomllib
 except ImportError:  # pragma: no cover
@@ -41,7 +41,7 @@ from plugin.sdk.shared.core.events import EventHandler, EventMeta
 from plugin.sdk.shared.core.types import PushMessageResult
 from plugin.sdk.shared.i18n import PluginI18n, load_plugin_i18n_from_meta
 from plugin.sdk.shared.models.exceptions import EntryConflictError, PermissionDeniedError, ValidationError
-from plugin.sdk.shared.permissions.narrowing import normalize_narrowing
+from plugin.sdk.shared.permissions.narrowing import normalize_narrowing, with_permissions
 from plugin.utils.cross_loop_lock import CrossLoopLock
 
 from .llm_tool import (
@@ -701,9 +701,9 @@ class NekoPluginBase(_SharedNekoPluginBase):
             "role": role,
         })
 
-    def _claim_llm_tool_locally(self, meta: "LlmToolMeta", handler: Any) -> None:
+    def _claim_llm_tool_locally(self, meta: "LlmToolMeta", handler: Any) -> "LlmToolMeta":
         """Store the handler as a dynamic plugin entry under the reserved
-        id and record ``meta`` in ``_llm_tools``. No host notification."""
+        id and record the resolved ``meta`` in ``_llm_tools``. No host notification."""
         if not callable(handler):
             raise TypeError("LLM tool handler must be callable")
         if meta.name in self._llm_tools:
@@ -723,8 +723,16 @@ class NekoPluginBase(_SharedNekoPluginBase):
             timeout=meta.timeout_seconds,
             permissions=meta.permissions,
         )
+        with self._dynamic_entries_lock:
+            entry_item = self._dynamic_entries.get(entry_id)
+        entry_meta = entry_item.get("meta") if isinstance(entry_item, dict) else None
+        resolved_permissions = (
+            entry_meta.permissions if entry_meta is not None else meta.permissions
+        )
+        claimed = cast(LlmToolMeta, with_permissions(meta, resolved_permissions))
         with self._llm_tools_lock:
-            self._llm_tools[meta.name] = meta
+            self._llm_tools[claimed.name] = claimed
+        return claimed
 
     def _holds_llm_tool_locally(self, name: str) -> bool:
         """Whether a handler for ``name`` is registered locally right now."""
@@ -758,8 +766,8 @@ class NekoPluginBase(_SharedNekoPluginBase):
         id, then notifies the host so main_server gets the
         registration.
         """
-        self._claim_llm_tool_locally(meta, handler)
-        self._notify_llm_tool_registered(meta)
+        claimed = self._claim_llm_tool_locally(meta, handler)
+        self._notify_llm_tool_registered(claimed)
 
     @staticmethod
     def _build_llm_tool_meta(
@@ -1088,7 +1096,7 @@ class NekoPluginBase(_SharedNekoPluginBase):
         meta.registration_id = uuid.uuid4().hex
         try:
             async with self._llm_tool_name_lock(meta.name, request_timeout) as remaining:
-                self._claim_llm_tool_locally(meta, handler)
+                meta = self._claim_llm_tool_locally(meta, handler)
                 try:
                     result = await self._request_llm_tool_change(
                         request_type="LLM_TOOL_REGISTER_REQUEST",

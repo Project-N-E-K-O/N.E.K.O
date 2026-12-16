@@ -38,6 +38,7 @@ import asyncio
 import base64
 import binascii
 import json
+import re
 import threading
 import time
 from dataclasses import dataclass, field
@@ -572,6 +573,56 @@ class ToolOwnershipError(ToolRegistryError):
         super().__init__(f"tool '{name}' is owned by another source")
 
 
+_LOG_TOKEN_WHITESPACE_RE = re.compile(r"[\s\x00-\x1f\x7f-\x9f\u2028\u2029]+")
+
+
+def _safe_log_token(value: Any, *, default: str = "-") -> str:
+    """Sanitize a metadata identifier for single-line structured logging."""
+    if value is None:
+        return default
+    text = _LOG_TOKEN_WHITESPACE_RE.sub("_", str(value)).strip("_")
+    if not text:
+        return default
+    return text[:128]
+
+
+def _log_tool_exec(
+    *,
+    tool_name: str,
+    source: str,
+    kind: str,
+    risk_tier: str,
+    outcome: str,
+    duration_ms: float,
+    call_id: str,
+    error_type: str = "",
+) -> None:
+    """Emit a privacy-safe observation log line for one ``ToolRegistry.execute`` call."""
+    if error_type:
+        logger.info(
+            "[tool_exec] tool=%s source=%s kind=%s risk_tier=%s outcome=%s duration_ms=%.1f call_id=%s error_type=%s",
+            tool_name,
+            source,
+            kind,
+            risk_tier,
+            outcome,
+            duration_ms,
+            call_id,
+            error_type,
+        )
+        return
+    logger.info(
+        "[tool_exec] tool=%s source=%s kind=%s risk_tier=%s outcome=%s duration_ms=%.1f call_id=%s",
+        tool_name,
+        source,
+        kind,
+        risk_tier,
+        outcome,
+        duration_ms,
+        call_id,
+    )
+
+
 class ToolRegistry:
     """Process-local tool registry.
 
@@ -683,10 +734,22 @@ class ToolRegistry:
         ``ToolResult(is_error=True)`` so the calling client can still feed
         a structured response back to the model (model sees the error as
         a normal tool result string, often recoverable)."""
+        start = time.monotonic()
+        tool_token = _safe_log_token(call.name)
+        call_id_token = _safe_log_token(call.call_id)
         tool = self._tools.get(call.name)
         if tool is None:
             msg = f"tool '{call.name}' is not registered"
             logger.warning("ToolRegistry.execute: %s", msg)
+            _log_tool_exec(
+                tool_name=tool_token,
+                source="-",
+                kind="unknown",
+                risk_tier="-",
+                outcome="not_registered",
+                duration_ms=(time.monotonic() - start) * 1000.0,
+                call_id=call_id_token,
+            )
             return ToolResult(
                 call_id=call.call_id,
                 name=call.name,
@@ -695,7 +758,12 @@ class ToolRegistry:
                 error_message=msg,
             )
 
-        start = time.time()
+        meta = tool.metadata if isinstance(tool.metadata, dict) else {}
+        source_token = _safe_log_token(meta.get("source"), default="unknown")
+        kind_token = "local" if tool.handler is not None else "remote"
+        risk_tier_token = _safe_log_token(meta.get("risk_tier"))
+        outcome = "error"
+        error_type = ""
         try:
             if tool.handler is not None:
                 result_value = tool.handler(call.arguments or {})
@@ -709,22 +777,26 @@ class ToolRegistry:
                     "is_error" in result_value
                     or ("output" in result_value and "images" in result_value)
                 ):
-                    return await asyncio.to_thread(
+                    result = await asyncio.to_thread(
                         tool_result_from_envelope,
                         call,
                         result_value,
                     )
-                return ToolResult(
-                    call_id=call.call_id,
-                    name=call.name,
-                    output=result_value,
-                    is_error=False,
-                )
+                else:
+                    result = ToolResult(
+                        call_id=call.call_id,
+                        name=call.name,
+                        output=result_value,
+                        is_error=False,
+                    )
+                outcome = "error" if result.is_error else "ok"
+                return result
 
             # Remote tool — delegate to the dispatcher (plugin/agent_server).
             if self._remote_dispatcher is None:
                 msg = f"tool '{call.name}' is remote but no dispatcher is bound"
                 logger.error("ToolRegistry.execute: %s", msg)
+                outcome = "no_dispatcher"
                 return ToolResult(
                     call_id=call.call_id,
                     name=call.name,
@@ -732,9 +804,16 @@ class ToolRegistry:
                     is_error=True,
                     error_message=msg,
                 )
-            return await self._remote_dispatcher(call, tool.metadata)
+            result = await self._remote_dispatcher(call, tool.metadata)
+            outcome = "error" if result.is_error else "ok"
+            return result
+        except asyncio.CancelledError:
+            outcome = "cancelled"
+            raise
         except Exception as e:
-            err_text = f"{type(e).__name__}: {e}"
+            outcome = "exception"
+            error_type = type(e).__name__
+            err_text = f"{error_type}: {e}"
             logger.exception("ToolRegistry.execute: '%s' raised: %s", call.name, err_text)
             return ToolResult(
                 call_id=call.call_id,
@@ -744,7 +823,18 @@ class ToolRegistry:
                 error_message=err_text,
             )
         finally:
-            self._last_invocation_ms[call.name] = (time.time() - start) * 1000.0
+            duration_ms = (time.monotonic() - start) * 1000.0
+            self._last_invocation_ms[call.name] = duration_ms
+            _log_tool_exec(
+                tool_name=tool_token,
+                source=source_token,
+                kind=kind_token,
+                risk_tier=risk_tier_token,
+                outcome=outcome,
+                duration_ms=duration_ms,
+                call_id=call_id_token,
+                error_type=error_type,
+            )
 
     # ---- export ---------------------------------------------------------
 
