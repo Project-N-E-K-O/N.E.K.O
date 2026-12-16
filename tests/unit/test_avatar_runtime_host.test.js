@@ -3484,4 +3484,213 @@ test('22. Round 3 regressions: host destroy/stale/deactivate guards, live2d prep
     assert.equal(vrmContainer.style.display, 'none', 'VRM rollback must respect _isInReturnState');
     assert.equal(rbSetupButtonsCalls, 1, 'VRM rollback must NOT rebuild buttons while _isInReturnState');
     assert.equal(rbResumeCalls, 1);
+
+    // 22F-1 (adv-desktop P1-1): Adapter-reported stale preserves direct load (both in-flight and mounted) across overlapping T1->T2->direct C and cold-start T1->direct C, while later cross-kind switch T3 still cleans up stale T1.
+    const r4VrmHarness = createProductionVmHarness({
+        scripts: [
+            'static/avatar/avatar-runtime-host.js',
+            'static/vrm/vrm-init.js',
+        ],
+        winExtra: {
+            vrmModuleLoaded: true,
+            VRMCore: function FakeVRMCore() {},
+        },
+    });
+    try {
+        const { win, doc } = r4VrmHarness;
+        const host = win.AvatarRuntimeHost;
+        const vrmEl = doc.getElementById('vrm-container');
+        vrmEl.style.display = 'block';
+        let retireCalls = 0;
+        const pendingByUrl = new Map();
+        win.vrmManager = {
+            _isDisposed: false,
+            _isInitialized: true,
+            _activeLoadToken: 0,
+            scene: {},
+            camera: {},
+            renderer: {},
+            currentModel: null,
+            loadModel(url) {
+                const tok = ++this._activeLoadToken;
+                const d = createDeferred();
+                pendingByUrl.set(url, { deferred: d, tok });
+                return d.promise.then(() => {
+                    if (this._activeLoadToken !== tok) return null;
+                    this.currentModel = { url, vrm: { scene: {} } };
+                    return this.currentModel;
+                });
+            },
+            retireAfterNonVrmCommit() {
+                retireCalls += 1;
+                this._activeLoadToken += 1;
+                this.currentModel = null;
+            },
+            pauseRendering() {},
+            resumeRendering() {},
+            cleanupUI() {},
+        };
+
+        // Case 1A (direct C in-flight): T1 -> T2 -> direct C (pending) -> T2 settles first -> T1 settles second -> C must survive and mount!
+        const p1 = host.activate({ kind: 'vrm', modelPath: '/user_vrm/A.vrm', forceUnmountOthers: false });
+        await new Promise((r) => setImmediate(r));
+        const p2 = host.activate({ kind: 'vrm', modelPath: '/user_vrm/B.vrm', forceUnmountOthers: false });
+        await new Promise((r) => setImmediate(r));
+        const pDirectC = win.vrmManager.loadModel('/user_vrm/C.vrm');
+        const directCTok = pendingByUrl.get('/user_vrm/C.vrm').tok;
+
+        pendingByUrl.get('/user_vrm/B.vrm').deferred.resolve();
+        const r2 = await p2;
+        assert.equal(r2.stale, true);
+        assert.equal(retireCalls, 0);
+
+        pendingByUrl.get('/user_vrm/A.vrm').deferred.resolve();
+        const r1 = await p1;
+        assert.equal(r1.stale, true);
+        assert.equal(retireCalls, 0, 'earlier stale T1 must NOT retire in-flight direct load C after T2 reported adapter stale');
+        assert.equal(win.vrmManager._activeLoadToken, directCTok, 'direct load C token must remain current');
+        assert.notEqual(vrmEl.style.display, 'none', 'vrm container must remain visible for in-flight direct load C');
+
+        pendingByUrl.get('/user_vrm/C.vrm').deferred.resolve();
+        const cModel = await pDirectC;
+        assert.ok(cModel && cModel.url === '/user_vrm/C.vrm', 'in-flight direct load C must resolve and mount cleanly');
+        assert.equal(win.vrmManager.currentModel.url, '/user_vrm/C.vrm');
+
+        // Case 1A (direct C already mounted): T1 -> T2 -> direct C completes -> T2 settles first -> T1 settles second -> latestRequestedKind stays 'vrm' & C survives!
+        const p1m = host.activate({ kind: 'vrm', modelPath: '/user_vrm/A2.vrm', forceUnmountOthers: false });
+        await new Promise((r) => setImmediate(r));
+        const p2m = host.activate({ kind: 'vrm', modelPath: '/user_vrm/B2.vrm', forceUnmountOthers: false });
+        await new Promise((r) => setImmediate(r));
+        const pDirectC2 = win.vrmManager.loadModel('/user_vrm/C2.vrm');
+        pendingByUrl.get('/user_vrm/C2.vrm').deferred.resolve();
+        await pDirectC2;
+        assert.equal(win.vrmManager.currentModel.url, '/user_vrm/C2.vrm');
+
+        pendingByUrl.get('/user_vrm/B2.vrm').deferred.resolve();
+        const r2m = await p2m;
+        assert.equal(r2m.stale, true);
+        assert.equal(host.getLatestRequestedKind(), 'vrm', 'T2 adapter-reported stale must preserve latestRequestedKind when direct load C2 is already mounted');
+
+        pendingByUrl.get('/user_vrm/A2.vrm').deferred.resolve();
+        const r1m = await p1m;
+        assert.equal(r1m.stale, true);
+        assert.equal(retireCalls, 0, 'earlier stale T1 must NOT retire already-mounted direct load C2');
+        assert.equal(win.vrmManager.currentModel.url, '/user_vrm/C2.vrm');
+        assert.notEqual(vrmEl.style.display, 'none');
+
+        // Case 1B (cold-start single activate + direct C already mounted without host.markActive): latestRequestedKind stays 'vrm'.
+        win.vrmManager.currentModel = null;
+        const coldHost = createAvatarRuntimeHost({ window: makeEventBusWindow(), document: doc });
+        const vrmAdapterRef = host.getAdapter('vrm');
+        coldHost.registerAdapter(vrmAdapterRef);
+        assert.equal(coldHost.getActiveKind(), null);
+        const pCold = coldHost.activate({ kind: 'vrm', modelPath: '/user_vrm/A3.vrm', forceUnmountOthers: false });
+        await new Promise((r) => setImmediate(r));
+        const pDirectC3 = win.vrmManager.loadModel('/user_vrm/C3.vrm');
+        pendingByUrl.get('/user_vrm/C3.vrm').deferred.resolve();
+        await pDirectC3;
+        pendingByUrl.get('/user_vrm/A3.vrm').deferred.resolve();
+        const rCold = await pCold;
+        assert.equal(rCold.stale, true);
+        assert.equal(coldHost.getActiveKind(), 'vrm');
+        assert.equal(coldHost.getLatestRequestedKind(), 'vrm', 'cold-start adapter-reported stale must keep latestRequestedKind="vrm" when direct load is mounted');
+        assert.equal(retireCalls, 0);
+
+        // Case 1C (subsequent cross-kind switch T3 advances switchToken and invalidates adapterSupersededTokenByKind):
+        // earlier stale T1 settling after T3 MUST still trigger stale cleanup.
+        const win1C = makeEventBusWindow();
+        const doc1C = makeFakeDocument();
+        const host1C = createAvatarRuntimeHost({ window: win1C, document: doc1C });
+        const t1Def = createDeferred();
+        const t2Def = createDeferred();
+        let vrmStaleCleanups = 0;
+        let mountCount1C = 0;
+        const vrmAd1C = makeValidAdapter('vrm', {
+            mount() {
+                mountCount1C += 1;
+                if (mountCount1C === 1) return t1Def.promise.then(() => ({ mounted: true }));
+                return t2Def.promise.then(() => ({ stale: true }));
+            },
+            unmount(reason) {
+                if (reason === 'stale-switch') vrmStaleCleanups += 1;
+            },
+        });
+        const l2dAd1C = makeValidAdapter('live2d', {
+            mount() { l2dAd1C.state.mounted = true; return { mounted: true }; },
+        });
+        host1C.registerAdapter(vrmAd1C);
+        host1C.registerAdapter(l2dAd1C);
+        const p1C = host1C.activate({ kind: 'vrm', forceUnmountOthers: false });
+        const p2C = host1C.activate({ kind: 'vrm', forceUnmountOthers: false });
+        t2Def.resolve();
+        await p2C;
+        await host1C.activate({ kind: 'live2d', forceUnmountOthers: false });
+        t1Def.resolve();
+        await p1C;
+        assert.equal(vrmStaleCleanups, 1, 'cross-kind switch T3 must invalidate adapterSupersededTokenByKind so stale T1 still cleans up');
+    } finally {
+        r4VrmHarness.cleanup();
+    }
+
+    // 22F-2 (verifier #810 & adv-desktop P1-2): unmountOthers() must NOT emit 'unmounted' if adapter was replaced mid-await (both activate and direct unmountOthers paths).
+    {
+        const winU1 = makeEventBusWindow();
+        const docU1 = makeFakeDocument();
+        const hostU1 = createAvatarRuntimeHost({ window: winU1, document: docU1 });
+        const eventsU1 = [];
+        hostU1.subscribe((evt) => eventsU1.push(evt));
+        const unmountDef1 = createDeferred();
+        const oldL2d1 = makeValidAdapter('live2d', {
+            mount() { oldL2d1.state.mounted = true; return { mounted: true }; },
+            unmount() { return unmountDef1.promise; },
+        });
+        const newL2d1 = makeValidAdapter('live2d', {
+            mount() { newL2d1.state.mounted = true; return { mounted: true }; },
+        });
+        const vrm1 = makeValidAdapter('vrm', {
+            mount() { vrm1.state.mounted = true; return { mounted: true }; },
+        });
+        hostU1.registerAdapter(oldL2d1);
+        hostU1.registerAdapter(vrm1);
+        await hostU1.activate({ kind: 'live2d', forceUnmountOthers: false });
+        const actVrmPromise = hostU1.activate({ kind: 'vrm', modelPath: 'a.vrm' });
+        hostU1.registerAdapter(newL2d1);
+        unmountDef1.resolve();
+        const actVrmRes = await actVrmPromise;
+        assert.equal(actVrmRes.ok, true);
+        assert.equal(
+            eventsU1.filter((e) => e.type === 'unmounted' && e.kind === 'live2d').length,
+            0,
+            'activate path: replaced live2d adapter finishing async unmount must NOT emit bogus unmounted event'
+        );
+
+        // Path 2: direct unmountOthers('pngtuber', 'switch') + registerAdapter(newL2d2) + markActive('live2d').
+        const winU2 = makeEventBusWindow();
+        const docU2 = makeFakeDocument();
+        const hostU2 = createAvatarRuntimeHost({ window: winU2, document: docU2 });
+        const eventsU2 = [];
+        hostU2.subscribe((evt) => eventsU2.push(evt));
+        const unmountDef2 = createDeferred();
+        const oldL2d2 = makeValidAdapter('live2d', {
+            mount() { oldL2d2.state.mounted = true; return { mounted: true }; },
+            unmount() { return unmountDef2.promise; },
+        });
+        const newL2d2 = makeValidAdapter('live2d', {
+            mount() { newL2d2.state.mounted = true; return { mounted: true }; },
+        });
+        oldL2d2.state.mounted = true;
+        newL2d2.state.mounted = true;
+        hostU2.registerAdapter(oldL2d2);
+        const directUmPromise = hostU2.unmountOthers('pngtuber', 'switch');
+        hostU2.registerAdapter(newL2d2);
+        hostU2.markActive('live2d');
+        unmountDef2.resolve();
+        await directUmPromise;
+        assert.equal(hostU2.getActiveKind(), 'live2d', 'direct unmountOthers path: replaced & re-activated live2d must remain active');
+        assert.equal(
+            eventsU2.filter((e) => e.type === 'unmounted' && e.kind === 'live2d').length,
+            0,
+            'direct unmountOthers path: replaced live2d adapter finishing async unmount must NOT emit bogus unmounted event'
+        );
+    }
 });

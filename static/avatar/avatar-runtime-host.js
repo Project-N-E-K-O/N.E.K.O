@@ -126,6 +126,7 @@
         const adapters = new Map();
         const listeners = new Set();
         const inFlightByKind = new Map();
+        const adapterSupersededTokenByKind = new Map();
 
         let switchToken = 0;
         let activeKind = null;
@@ -213,6 +214,7 @@
             const previousAdapter = adapters.get(adapter.kind);
             adapters.set(adapter.kind, adapter);
             if (previousAdapter && previousAdapter !== adapter) {
+                adapterSupersededTokenByKind.delete(adapter.kind);
                 if (activeKind === adapter.kind) {
                     activeKind = null;
                     activeMeta = null;
@@ -229,6 +231,7 @@
             return function unregisterAdapter() {
                 if (adapters.get(adapter.kind) === adapter) {
                     adapters.delete(adapter.kind);
+                    adapterSupersededTokenByKind.delete(adapter.kind);
                     if (activeKind === adapter.kind) {
                         activeKind = null;
                         activeMeta = null;
@@ -317,6 +320,7 @@
                     if (!forceAllOthers && !wasActive && !wasMounted && !wasInFlight) {
                         continue;
                     }
+                    adapterSupersededTokenByKind.delete(adapter.kind);
                     let res;
                     try {
                         res = adapter.unmount(reason, {
@@ -336,8 +340,9 @@
                             activeMeta = null;
                         }
                         if (!isDestroyed
+                            && adapterCurrent
                             && (wasActive || wasMounted || wasInFlight)
-                            && (!staleNow || (adapterCurrent && activeKind !== adapter.kind && latestRequestedKind !== adapter.kind))) {
+                            && (!staleNow || (activeKind !== adapter.kind && latestRequestedKind !== adapter.kind))) {
                             emit({
                                 type: 'unmounted',
                                 kind: adapter.kind,
@@ -392,6 +397,9 @@
             if (currentAdapter === adapter && latestRequestedKind === targetKind) {
                 return;
             }
+            if (currentAdapter === adapter && adapterSupersededTokenByKind.get(targetKind) === switchToken) {
+                return;
+            }
             if (currentAdapter && currentAdapter !== adapter) {
                 return;
             }
@@ -402,8 +410,10 @@
                     nextKind: latestRequestedKind,
                     isStale: () => {
                         const activeNow = adapters.get(targetKind) || null;
-                        return (activeNow === adapter && latestRequestedKind === targetKind)
-                            || Boolean(activeNow && activeNow !== adapter);
+                        return (activeNow === adapter && (
+                            latestRequestedKind === targetKind
+                            || adapterSupersededTokenByKind.get(targetKind) === switchToken
+                        )) || Boolean(activeNow && activeNow !== adapter);
                     }
                 });
                 if (isThenable(res)) {
@@ -439,6 +449,7 @@
 
             const token = ++switchToken;
             latestRequestedKind = targetKind;
+            adapterSupersededTokenByKind.delete(targetKind);
             const adapter = adapters.get(targetKind) || null;
             const guard = createGuard(token, targetKind, adapter);
             const previousKind = getActiveKind();
@@ -522,12 +533,15 @@
                 removeInFlight(targetKind, token);
                 if (adapterReportedStale) {
                     // 适配器自行报告过期（例如直接 loadPNGTuberAvatar / VRMManager.loadModel 推进了各自
-                    // 加载令牌但尚未推进宿主 switchToken）：不调用 cleanupStaleWinner（避免误杀在途直接加载），
-                    // 并在宿主仍指向本令牌时回滚 latestRequestedKind，防止挂在过期的目标类型上。
-                    if (!isDestroyed && switchToken === token && latestRequestedKind === targetKind) {
-                        latestRequestedKind = (activeKind && adapters.has(activeKind))
-                            ? activeKind
-                            : resolveMountedKind(targetKind);
+                    // 加载令牌但尚未推进宿主 switchToken）：记录当前 switchToken 下的适配器接管标记以阻止
+                    // 更早同类型过期切换误杀在途/已挂载的直接加载，并在宿主仍指向本令牌时重算 latestRequestedKind。
+                    if (!isDestroyed && switchToken === token) {
+                        adapterSupersededTokenByKind.set(targetKind, switchToken);
+                        if (latestRequestedKind === targetKind) {
+                            latestRequestedKind = (activeKind && adapters.has(activeKind))
+                                ? activeKind
+                                : resolveMountedKind();
+                        }
                     }
                 } else {
                     cleanupStaleWinner(adapter, token, targetKind);
@@ -727,6 +741,7 @@
             const adapter = adapters.get(targetKind);
             if (!adapter) return false;
             const token = ++switchToken;
+            adapterSupersededTokenByKind.delete(targetKind);
             const isAdapterCurrent = () => adapters.get(targetKind) === adapter;
             if (latestRequestedKind === targetKind) {
                 latestRequestedKind = null;
@@ -767,6 +782,7 @@
             if (isDestroyed || !normalized || !adapters.has(normalized)) return false;
             const previousKind = activeKind;
             const token = ++switchToken;
+            adapterSupersededTokenByKind.delete(normalized);
             activeKind = normalized;
             activeMeta = Object.assign({
                 token,
@@ -935,6 +951,7 @@
             adapters.clear();
             listeners.clear();
             inFlightByKind.clear();
+            adapterSupersededTokenByKind.clear();
             pendingExternalLegacySuppressTokens.length = 0;
             activeKind = null;
             activeMeta = null;
