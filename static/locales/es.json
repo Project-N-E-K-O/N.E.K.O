@@ -22,6 +22,17 @@
         "unavailable": "Marcador no disponible. Activa el temporizador de concentración en el modo de trabajo del dispositivo de control local."
     },
     "companionSession": {
+        "gameHandbook": {
+            "source_badminton": "Bádminton · Tutorial del juego",
+            "source_soccer": "Fútbol · Tutorial del juego",
+            "saveHelp": "Para conservarlo para la próxima partida, di «Guarda este consejo del juego».",
+            "saved": "Guardado. En la siguiente partida di «Muéstrame tus notas del juego» para leer el texto o «Una pista de tus notas del juego» para ver solo el tema.",
+            "hint": "Cargar potencia",
+            "missing": "No hay ningún consejo guardado que coincida con este juego.",
+            "needPage": "Di «Abre el manual del juego» y lee el consejo antes de guardarlo.",
+            "forgotten": "Ya no hay un consejo guardado para este juego.",
+            "unavailable": "El manual del juego no está disponible ahora mismo."
+        },
         "album": {
             "title": "Su cuaderno",
             "localCopy": "Copia local",

@@ -55,6 +55,7 @@ def install(owner: RoleRuntime) -> None:
     """Called once after publishing the manager's owner, before its first use."""
     from . import (
         expression,
+        install_game,
         install_life,
         install_stage,
         install_viewing,
@@ -66,4 +67,5 @@ def install(owner: RoleRuntime) -> None:
     install_work.install(owner)
     install_life.install(owner)
     install_stage.install(owner)
+    install_game.install(owner)
     install_viewing.install(owner)

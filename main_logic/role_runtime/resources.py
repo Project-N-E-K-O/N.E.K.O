@@ -24,6 +24,7 @@ RECENT_ROLE_LIMIT = 256  # Idle counters per external kind, separate from latenc
 # These producers keep their own cadence. Their calls only occupy a slot.
 _EXTERNAL_QUOTAS = {
     "proactive": "proactive_round",
+    "game": "game_round",
     "watch_live": "watch_scene",
     "research": "research_session",
 }
