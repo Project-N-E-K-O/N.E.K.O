@@ -9,6 +9,7 @@ from dataclasses import dataclass, field, replace
 from functools import partial
 from inspect import iscoroutine, iscoroutinefunction
 from typing import TYPE_CHECKING, Literal
+from weakref import ref
 
 if TYPE_CHECKING:
     from .runtime import RoleRuntime
@@ -20,9 +21,27 @@ class Turn:
     text: str = field(repr=False)
     source: Literal["text", "voice"]
     revision: int
+    _session: object = field(init=False, repr=False, compare=False)
+
+    def __post_init__(self) -> None:
+        # A role outlives a chat session. Pending work must not keep a retired
+        # client alive or deliver its facts to the next client.
+        session = getattr(self.owner.manager, "session", None)
+        if session is not None:
+            try:
+                session = ref(session)
+            except TypeError:
+                # A minimal local stand-in may not support weak references.
+                pass
+        object.__setattr__(self, "_session", session)
 
     def current(self) -> bool:
-        return self.owner.current() and self.owner.input_revision == self.revision
+        if not self.owner.current() or self.owner.input_revision != self.revision:
+            return False
+        active = getattr(self.owner.manager, "session", None)
+        if isinstance(self._session, ref):
+            return active is not None and self._session() is active
+        return self._session is active
 
 
 Reader = Callable[[], str | None]

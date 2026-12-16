@@ -112,6 +112,10 @@ async def test_real_typed_entry_projects_after_recall_and_drops_on_replacement(m
     assert context.resident_ids == ("pack/芙宁娜",)
     assert context.request_ephemeral().content.startswith("only-this-turn\n")
     assert "海底捞" in context.request_ephemeral().content
+    # A later request of the same reply can race a session replacement.
+    turns[0].owner.manager.session = object()
+    assert context.request_ephemeral() is context.ephemeral
+    assert context.resident_ids == ("pack/芙宁娜",)
     seen = await _drive_text_turn(monkeypatch, before_send=lambda mgr: setattr(mgr, "current_speech_id", "new"))
     assert "turn_context" not in seen
 
@@ -177,6 +181,55 @@ async def test_accepted_voice_expires_text_without_waiting_or_sending_an_extra_t
     await asyncio.sleep(0)
     assert owner.input_revision == 1 and len(turns) == 2
     read.assert_not_called()
+
+
+async def test_native_session_replaced_before_observation_keeps_only_original_transcript(monkeypatch):
+    from main_logic import core
+    from tests.unit.test_core_game_route_memory_contract import (
+        _FakeGeminiVoiceBridgeSession, _make_transcript_manager,
+    )
+
+    monkeypatch.setattr("utils.token_tracker.TokenTracker.get_instance", lambda: None)
+    monkeypatch.setattr(core, "dispatch_text_user_message", lambda *_: None)
+    manager = _make_transcript_manager()
+    manager.session = original = _FakeGeminiVoiceBridgeSession()
+    replacement = _FakeGeminiVoiceBridgeSession()
+
+    async def replace_session(text):
+        manager.session = replacement
+
+    manager._broadcast_voice_transcript_observed = replace_session
+    owner = _owner(monkeypatch, manager)
+    prepare = Mock(return_value=None)
+    expression.register(owner, "observation", prepare)
+    await manager.handle_input_transcript("  下一句话  ")
+    await asyncio.sleep(0)
+    assert manager.session is replacement
+    assert owner.input_revision == 1 and manager._session_turn_count == 1
+    assert manager.sync_message_queue.messages == [{
+        "type": "user",
+        "data": {"input_type": "transcript", "data": "下一句话"},
+    }]
+    assert original.primed == replacement.primed == []
+    prepare.assert_not_called()
+
+
+@pytest.mark.parametrize("text", ["   ", "刚才这句话是你说的吧"])
+async def test_empty_or_suppressed_voice_does_not_replace_a_prepared_answer(monkeypatch, text):
+    from main_logic import core
+    from tests.unit.test_core_game_route_memory_contract import _make_transcript_manager
+
+    monkeypatch.setattr(core, "dispatch_text_user_message", lambda *_: None)
+    manager = _make_transcript_manager()
+    manager._should_suppress_dirty_voice_transcript = lambda value: bool(value)
+    owner = _owner(monkeypatch, manager)
+    prepare = Mock(return_value=lambda: "ready")
+    expression.register(owner, "observation", prepare)
+    read = expression.begin(owner, "earlier", "text")
+    await manager.handle_input_transcript(text)
+    await asyncio.sleep(0)
+    assert owner.input_revision == 0 and read() == "ready"
+    prepare.assert_called_once()
 
 
 async def test_voice_observation_waits_for_no_reader_and_expires_before_next_tick(monkeypatch):
