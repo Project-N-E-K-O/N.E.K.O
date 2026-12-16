@@ -6,6 +6,7 @@ from unittest.mock import Mock
 
 import pytest
 
+from main_logic.proactive_chat.attention import Opportunity
 from main_logic.role_runtime import expression, runtime
 from utils.config_manager.reserved_schema import assign_new_character_uid
 
@@ -93,7 +94,8 @@ async def test_real_typed_entry_projects_after_recall_and_drops_on_replacement(m
     from tests.unit.test_turn_context_providers import _drive_text_turn
 
     factory = fixtures._make_callback_media_manager
-    turns = []
+    turns, openings = [], []
+    pending = asyncio.get_running_loop().create_future()
 
     def prepare(turn):
         turns.append(turn)
@@ -101,18 +103,29 @@ async def test_real_typed_entry_projects_after_recall_and_drops_on_replacement(m
 
     def manager_with_role(session):
         manager = factory(session)
-        expression.register(_owner(monkeypatch, manager), "plan", prepare)
+        owner = _owner(monkeypatch, manager)
+        openings.append(Opportunity.capture(manager))
+        expression.register(owner, "plan", prepare)
+        expression.register(
+            owner, "feedback", lambda _: lambda: pending.result() if pending.done() else None,
+            priority=100,
+        )
         return manager
 
     monkeypatch.setattr(fixtures, "_make_callback_media_manager", manager_with_role)
     seen = await _drive_text_turn(monkeypatch)
     assert len(turns) == 1 and turns[0].source == "text"
     assert turns[0].text == "芙宁娜是谁"
+    assert turns[0].revision == openings[0].turn + 1 and not openings[0].current()
     context = seen["turn_context"]
     assert context.resident_ids == ("pack/芙宁娜",)
     assert context.request_ephemeral().content.startswith("only-this-turn\n")
     assert "海底捞" in context.request_ephemeral().content
-    # A later request of the same reply can race a session replacement.
+    # The first request did not wait for feedback. A later round of this
+    # same reply can see it, until the originating session is replaced.
+    assert not pending.done()
+    pending.set_result("ready-feedback")
+    assert context.request_ephemeral().content.startswith("ready-feedback\n")
     turns[0].owner.manager.session = object()
     assert context.request_ephemeral() is context.ephemeral
     assert context.resident_ids == ("pack/芙宁娜",)
@@ -165,8 +178,9 @@ async def test_accepted_voice_expires_text_without_waiting_or_sending_an_extra_t
 
     expression.register(owner, "observation", prepare)
     original = expression.begin(owner, "earlier", "text")
+    opening = Opportunity.capture(manager)
     await core.LLMSessionManager.handle_input_transcript(manager, "  声音里的下一句  ")
-    assert original() is None
+    assert original() is None and not opening.current()
     await asyncio.sleep(0)
     assert [(t.source, t.text, t.revision) for t in turns] == [
         ("text", "earlier", 0), ("voice", "声音里的下一句", 1),
@@ -226,9 +240,10 @@ async def test_empty_or_suppressed_voice_does_not_replace_a_prepared_answer(monk
     prepare = Mock(return_value=lambda: "ready")
     expression.register(owner, "observation", prepare)
     read = expression.begin(owner, "earlier", "text")
+    opening = Opportunity.capture(manager)
     await manager.handle_input_transcript(text)
     await asyncio.sleep(0)
-    assert owner.input_revision == 0 and read() == "ready"
+    assert owner.input_revision == 0 and read() == "ready" and opening.current()
     prepare.assert_called_once()
 
 
