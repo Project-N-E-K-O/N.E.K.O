@@ -1771,6 +1771,7 @@ class LazyActivationService:
                         },
                     )
                 except Exception:
+                    # Best-effort veto telemetry; never mask the skipped idle freeze.
                     pass
                 return False
             # Re-confirm can_freeze after closing trigger admission under the
@@ -1852,12 +1853,18 @@ class LazyActivationService:
             clear_manual_stop=True,
             increment_idle_freeze_count=True,
         )
+        committed_freeze = (
+            self._registry.get_lifecycle_state(plugin_id) is PluginLifecycleState.FROZEN
+        )
         await asyncio.to_thread(_remove_event_handlers_sync, plugin_id)
         await asyncio.to_thread(_clear_static_ui_config_sync, plugin_id)
         try:
             await clear_plugin_llm_tools(plugin_id, timeout=2.0)
         except Exception as exc:
             logger.debug("Best-effort LLM tool cleanup after idle freeze failed for '{}': {}", plugin_id, exc)
+
+        if not committed_freeze:
+            return False
 
         _emit_lifecycle_event(
             event_type="plugin_idle_frozen",

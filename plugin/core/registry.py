@@ -2173,6 +2173,8 @@ def _load_adapter_plugin(
         
     except (OSError, RuntimeError) as e:
         logger.error("Failed to start adapter process for {}: {}", pid, e, exc_info=True)
+        if host is not None:
+            _shutdown_host_safely(host, logger, pid)
         _rollback_scanned_metadata()
         _register_failed_plugin(
             ctx,
@@ -2186,6 +2188,8 @@ def _load_adapter_plugin(
         return None
     except Exception:
         logger.exception("Unexpected error starting adapter process for {}", pid)
+        if host is not None:
+            _shutdown_host_safely(host, logger, pid)
         _rollback_scanned_metadata()
         _register_failed_plugin(
             ctx,
@@ -2608,6 +2612,7 @@ def load_plugins_from_roots(
                                 )
                                 return False
                         except (OSError, RuntimeError):
+                            # Ignore unresolvable paths and proceed with host registration check.
                             pass
                     return True
 
@@ -2631,6 +2636,8 @@ def load_plugins_from_roots(
                     continue
             except (OSError, RuntimeError) as e:
                 logger.error("Failed to start process for plugin {}: {}", pid, e, exc_info=True)
+                if host is not None:
+                    _shutdown_host_safely(host, logger, pid)
                 _register_failed_plugin(
                     ctx,
                     logger,
@@ -2642,6 +2649,8 @@ def load_plugins_from_roots(
                 continue
             except Exception:
                 logger.exception("Unexpected error starting process for plugin {}", pid)
+                if host is not None:
+                    _shutdown_host_safely(host, logger, pid)
                 _register_failed_plugin(
                     ctx,
                     logger,

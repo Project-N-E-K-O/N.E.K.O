@@ -824,11 +824,13 @@ def _pop_plugin_host_sync(
     *,
     target_state: PluginLifecycleState | None = None,
     manual: bool = False,
+    error: str | None = None,
 ) -> object | None:
     return state.runtime_registry.detach_host(
         plugin_id,
         target_state=target_state,
         manual=manual,
+        error=error,
     )
 
 
@@ -1103,8 +1105,21 @@ def _registered_load_failure_error(plugin_id: str, plugin_meta: dict[str, object
     )
 
 
-async def _cleanup_started_host(plugin_id: str, host: PluginHostContract) -> None:
-    removed = await asyncio.to_thread(_pop_plugin_host_sync, plugin_id)
+async def _cleanup_started_host(
+    plugin_id: str,
+    host: PluginHostContract,
+    *,
+    target_state: PluginLifecycleState | None = None,
+    error: str | None = None,
+) -> None:
+    removed = await asyncio.to_thread(
+        partial(
+            _pop_plugin_host_sync,
+            plugin_id,
+            target_state=target_state,
+            error=error,
+        )
+    )
     target_host = host
     if isinstance(removed, PluginHostContract):
         target_host = removed
@@ -1516,6 +1531,7 @@ class PluginLifecycleService:
         registered_plugin_id: str | None = None
         entered_starting_id: str | None = None
         last_start_error: str | None = None
+        start_succeeded = False
 
         try:
             conf = await asyncio.to_thread(_read_plugin_config_sync, config_path)
@@ -2224,18 +2240,29 @@ class PluginLifecycleService:
                     True,
                     previous_plugin_ids=stale_plugin_ids,
                 )
+            start_succeeded = True
             return response
         except ServerDomainError as exc:
             last_start_error = exc.message
             if host_obj is not None:
                 cleanup_plugin_id = registered_plugin_id if registered_plugin_id is not None else current_plugin_id
-                await _cleanup_started_host(cleanup_plugin_id, host_obj)
+                await _cleanup_started_host(
+                    cleanup_plugin_id,
+                    host_obj,
+                    target_state=PluginLifecycleState.FAILED,
+                    error=last_start_error,
+                )
             raise
         except HTTPException as exc:
             last_start_error = _detail_to_message(exc.detail, default_message="start_plugin failed")
             if host_obj is not None:
                 cleanup_plugin_id = registered_plugin_id if registered_plugin_id is not None else current_plugin_id
-                await _cleanup_started_host(cleanup_plugin_id, host_obj)
+                await _cleanup_started_host(
+                    cleanup_plugin_id,
+                    host_obj,
+                    target_state=PluginLifecycleState.FAILED,
+                    error=last_start_error,
+                )
             raise _to_domain_error(
                 code="PLUGIN_START_FAILED",
                 message=_detail_to_message(exc.detail, default_message="start_plugin failed"),
@@ -2244,10 +2271,15 @@ class PluginLifecycleService:
                 error_type="HTTPException",
             ) from exc
         except PluginError as exc:
-            last_start_error = str(exc)
+            last_start_error = str(exc) or type(exc).__name__
             if host_obj is not None:
                 cleanup_plugin_id = registered_plugin_id if registered_plugin_id is not None else current_plugin_id
-                await _cleanup_started_host(cleanup_plugin_id, host_obj)
+                await _cleanup_started_host(
+                    cleanup_plugin_id,
+                    host_obj,
+                    target_state=PluginLifecycleState.FAILED,
+                    error=last_start_error,
+                )
             raise _to_domain_error(
                 code="PLUGIN_START_FAILED",
                 message=str(exc),
@@ -2256,10 +2288,15 @@ class PluginLifecycleService:
                 error_type=type(exc).__name__,
             ) from exc
         except (ImportError, ModuleNotFoundError) as exc:
-            last_start_error = str(exc)
+            last_start_error = str(exc) or type(exc).__name__
             if host_obj is not None:
                 cleanup_plugin_id = registered_plugin_id if registered_plugin_id is not None else current_plugin_id
-                await _cleanup_started_host(cleanup_plugin_id, host_obj)
+                await _cleanup_started_host(
+                    cleanup_plugin_id,
+                    host_obj,
+                    target_state=PluginLifecycleState.FAILED,
+                    error=last_start_error,
+                )
             raise _to_domain_error(
                 code="PLUGIN_IMPORT_FAILED",
                 message=f"Failed to import plugin '{current_plugin_id}' module",
@@ -2268,10 +2305,15 @@ class PluginLifecycleService:
                 error_type=type(exc).__name__,
             ) from exc
         except RUNTIME_ERRORS as exc:
-            last_start_error = str(exc)
+            last_start_error = str(exc) or type(exc).__name__
             if host_obj is not None:
                 cleanup_plugin_id = registered_plugin_id if registered_plugin_id is not None else current_plugin_id
-                await _cleanup_started_host(cleanup_plugin_id, host_obj)
+                await _cleanup_started_host(
+                    cleanup_plugin_id,
+                    host_obj,
+                    target_state=PluginLifecycleState.FAILED,
+                    error=last_start_error,
+                )
             raise _to_domain_error(
                 code="PLUGIN_START_FAILED",
                 message="start_plugin failed",
@@ -2280,16 +2322,22 @@ class PluginLifecycleService:
                 error_type=type(exc).__name__,
             ) from exc
         finally:
-            if (
-                entered_starting_id is not None
-                and registered_plugin_id is None
-                and state.runtime_registry.get_lifecycle_state(entered_starting_id)
-                is PluginLifecycleState.STARTING
-            ):
-                state.runtime_registry.mark_failed(
-                    entered_starting_id,
-                    error=last_start_error,
-                )
+            if not start_succeeded:
+                failed_pid = registered_plugin_id or entered_starting_id
+                if failed_pid is not None:
+                    cur_rec = state.runtime_registry.get_record(failed_pid)
+                    if (
+                        cur_rec is not None
+                        and cur_rec.execution_handle is None
+                        and (
+                            cur_rec.state is not PluginLifecycleState.FAILED
+                            or (last_start_error and not cur_rec.last_error)
+                        )
+                    ):
+                        state.runtime_registry.mark_failed(
+                            failed_pid,
+                            error=last_start_error,
+                        )
             _active_startup_timeouts.pop(original_plugin_id, None)
 
     async def start_plugins_batch(

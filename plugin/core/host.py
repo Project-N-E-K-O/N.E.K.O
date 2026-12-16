@@ -299,6 +299,7 @@ def _track_host_weakref(host: Any) -> None:
         try:
             _PLUGIN_HOSTS.add(host)
         except TypeError:
+            # Non-weakrefable test sentinels cannot be tracked in WeakSet.
             pass
 
 
@@ -308,6 +309,7 @@ def _untrack_host_weakref(host: Any) -> None:
         try:
             _PLUGIN_HOSTS.discard(host)
         except TypeError:
+            # Non-weakrefable test sentinels cannot reside in WeakSet.
             pass
 
 
@@ -1305,6 +1307,7 @@ class PluginHost(PluginHostBase):
                     exitcode=exitcode,
                 )
             except Exception:
+                # Best-effort exit state notification; never disrupt process exit cleanup.
                 pass
 
     def _prepare_startup_config_snapshot(self) -> tuple[dict[str, Any], int, str | None] | None:

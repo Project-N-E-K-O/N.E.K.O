@@ -1109,6 +1109,7 @@ class SharedWorkerPool:
                 preserve_freezing_state=preserve_freezing_state,
             )
         except Exception:
+            # Best-effort lifecycle record sync; never break shared pool tenant management.
             pass
 
     def _detach_dead_tenants_locked(
@@ -2209,8 +2210,8 @@ class SharedWorkerPool:
                     self._tenants.pop(host.plugin_id, None)
             self._bind_tenant_execution_handle(
                 host.plugin_id,
-                None,
-                pool_id=None,
+                host,
+                pool_id=self.pool_id,
                 expected_handle=host,
                 target_state=PluginLifecycleState.STOPPING,
                 preserve_freezing_state=preserve_freezing_state,
@@ -2228,6 +2229,23 @@ class SharedWorkerPool:
                 if not self._tenants and self._active_unloads == 0 and self._is_process_exited(self._process):
                     await self._cleanup_worker_resources_locked(join_timeout=0.5)
                 exited = self._is_process_exited(target_proc)
+                self._bind_tenant_execution_handle(
+                    host.plugin_id,
+                    None,
+                    pool_id=None,
+                    expected_handle=host,
+                    target_state=(
+                        PluginLifecycleState.STOPPED
+                        if exited
+                        else PluginLifecycleState.FAILED
+                    ),
+                    error=(
+                        None
+                        if exited
+                        else "Original worker process is still alive after generation change"
+                    ),
+                    preserve_freezing_state=preserve_freezing_state,
+                )
                 return {
                     "success": exited,
                     "error": None if exited else "Original worker process is still alive after generation change",
@@ -2341,6 +2359,19 @@ class SharedWorkerPool:
                     await self._stop_worker_locked(timeout=min(float(timeout), 3.0))
                 elif no_tenants and self._active_unloads == 0:
                     await self._stop_worker_locked(timeout=min(float(timeout), PROCESS_SHUTDOWN_TIMEOUT))
+            self._bind_tenant_execution_handle(
+                host.plugin_id,
+                None,
+                pool_id=None,
+                expected_handle=host,
+                target_state=(
+                    PluginLifecycleState.FAILED
+                    if unclean_unload
+                    else PluginLifecycleState.STOPPED
+                ),
+                error=(unload_error or None) if unclean_unload else None,
+                preserve_freezing_state=preserve_freezing_state,
+            )
 
         if unclean_unload:
             reason_code: DemotionReasonCode = (

@@ -283,6 +283,7 @@ def _untrack_host_for_fork_scrub(host: Any) -> None:
         else:
             hosts_ws.discard(host)
     except TypeError:
+        # Ignore non-weakrefable test sentinels that cannot reside in WeakSet.
         pass
 
 
@@ -1037,6 +1038,7 @@ class PluginRuntimeRegistry:
         *,
         target_state: Optional[PluginLifecycleState] = None,
         error: Optional[str] = None,
+        prev_load_failed: bool = False,
     ) -> PluginRuntimeRecord:
         rec = self._ensure_record_locked(plugin_id)
         now = _facade_time().time()
@@ -1057,11 +1059,18 @@ class PluginRuntimeRegistry:
             rec.state = PluginLifecycleState.FAILED
         elif rec.state is PluginLifecycleState.STANDBY and (
             meta.get("runtime_enabled") is False
-            or meta.get("runtime_auto_start") is not True
+            or meta.get("runtime_auto_start") is False
             or meta.get("runtime_source_missing") is True
+            or meta.get("runtime_activation") == "always"
         ):
             rec.state = PluginLifecycleState.REGISTERED
-        elif rec.state in (PluginLifecycleState.UNLOADED, PluginLifecycleState.FAILED):
+        elif rec.state is PluginLifecycleState.UNLOADED:
+            rec.state = PluginLifecycleState.REGISTERED
+        elif (
+            rec.state is PluginLifecycleState.FAILED
+            and prev_load_failed
+            and rec.execution_handle is None
+        ):
             rec.state = PluginLifecycleState.REGISTERED
         if error is not None:
             rec.last_error = error
@@ -1152,6 +1161,25 @@ class PluginRuntimeRegistry:
             rec = self._records.get(pid)
             return bool(rec.manually_stopped) if rec is not None else False
 
+    @staticmethod
+    def _is_host_alive(host: Any) -> bool:
+        """Return False when ``host.is_alive()`` reports an exited process or raises."""
+        is_alive_fn = getattr(host, "is_alive", None)
+        if callable(is_alive_fn):
+            try:
+                return bool(is_alive_fn())
+            except Exception:
+                return False
+        return True
+
+    @staticmethod
+    def _extract_host_exitcode(host: Any) -> Optional[int]:
+        proc = getattr(host, "process", None)
+        raw = getattr(proc, "exitcode", None) if proc is not None else None
+        if isinstance(raw, int) and not isinstance(raw, bool):
+            return raw
+        return None
+
     def sync_record_with_tables(self, plugin_id: str) -> Optional[PluginRuntimeRecord]:
         """Reconcile a plugin's lifecycle record if test harnesses mutated tables in-place.
 
@@ -1172,13 +1200,7 @@ class PluginRuntimeRegistry:
                     rec = self._records.get(pid)
                     if live_host is not None:
                         rec = self._ensure_record_locked(pid)
-                        host_alive = True
-                        is_alive_fn = getattr(live_host, "is_alive", None)
-                        if callable(is_alive_fn):
-                            try:
-                                host_alive = bool(is_alive_fn())
-                            except Exception:
-                                host_alive = False
+                        host_alive = self._is_host_alive(live_host)
                         if not host_alive:
                             if (
                                 rec.state is PluginLifecycleState.RUNNING
@@ -1466,9 +1488,22 @@ class PluginRuntimeRegistry:
                         if isinstance(self._plugin_hosts, dict)
                         else None
                     )
-                    if live_host is not None:
+                    if live_host is not None and self._is_host_alive(live_host):
                         rec.state = PluginLifecycleState.RUNNING
                         rec.execution_handle = live_host
+                        if restore_manual_stop is not None:
+                            rec.manually_stopped = bool(restore_manual_stop)
+                    elif live_host is not None:
+                        exitcode = self._extract_host_exitcode(live_host)
+                        rec.execution_handle = None
+                        rec.execution_mode = None
+                        rec.pool_id = None
+                        rec.state = PluginLifecycleState.FAILED
+                        rec.last_error = (
+                            f"plugin process exited during stop (exitcode={exitcode})"
+                            if exitcode is not None
+                            else "plugin process exited during stop"
+                        )
                         if restore_manual_stop is not None:
                             rec.manually_stopped = bool(restore_manual_stop)
                     else:
@@ -1512,10 +1547,21 @@ class PluginRuntimeRegistry:
                         if isinstance(self._plugin_hosts, dict)
                         else None
                     )
-                    if live_host is not None:
+                    if live_host is not None and self._is_host_alive(live_host):
                         rec.state = PluginLifecycleState.RUNNING
                         rec.execution_handle = live_host
                         rec.last_error = None
+                    elif live_host is not None:
+                        exitcode = self._extract_host_exitcode(live_host)
+                        rec.execution_handle = None
+                        rec.execution_mode = None
+                        rec.pool_id = None
+                        rec.state = PluginLifecycleState.FAILED
+                        rec.last_error = error or (
+                            f"plugin process exited during freeze (exitcode={exitcode})"
+                            if exitcode is not None
+                            else "plugin process exited during freeze"
+                        )
                     else:
                         rec.execution_handle = None
                         rec.execution_mode = None
@@ -2042,6 +2088,11 @@ class PluginRuntimeRegistry:
         if not self._plugins_rwlock.acquire_write(timeout=_resolve_lock_timeout(None)):
             raise TimeoutError("Failed to acquire plugins_write lock during register_plugin_meta")
         try:
+            prev_meta = self._plugins.get(pid)
+            prev_load_failed = (
+                isinstance(prev_meta, dict)
+                and prev_meta.get("runtime_load_state") == "failed"
+            )
             self._plugins[pid] = meta
             with self._lifecycle_lock:
                 rec = self._apply_meta_state_locked(
@@ -2049,6 +2100,7 @@ class PluginRuntimeRegistry:
                     meta,
                     target_state=target_state,
                     error=error,
+                    prev_load_failed=prev_load_failed,
                 )
                 snapshot = rec.snapshot()
             self._mark_snapshot_cache_invalidated("plugins")
@@ -2103,6 +2155,10 @@ class PluginRuntimeRegistry:
         try:
             current = self._plugins.get(pid)
             current_dict = current if isinstance(current, dict) else None
+            prev_load_failed = (
+                current_dict is not None
+                and current_dict.get("runtime_load_state") == "failed"
+            )
             updated = updater(current_dict)
             if updated is None:
                 if remove_if_none and pid in self._plugins:
@@ -2121,6 +2177,7 @@ class PluginRuntimeRegistry:
                         updated,
                         target_state=target_state,
                         error=error,
+                        prev_load_failed=prev_load_failed,
                     )
                     snapshot = rec.snapshot()
             if changed or always_invalidate:
@@ -2161,6 +2218,11 @@ class PluginRuntimeRegistry:
         updated_ids: List[str] = []
         removed_ids: List[str] = []
         try:
+            prev_load_failed_ids = {
+                pid
+                for pid, m in self._plugins.items()
+                if isinstance(m, dict) and m.get("runtime_load_state") == "failed"
+            }
             raw_updated, raw_removed = mutator(self._plugins)
             updated_ids = list(raw_updated)
             removed_ids = list(raw_removed)
@@ -2170,7 +2232,11 @@ class PluginRuntimeRegistry:
                     for pid in updated_ids:
                         meta = self._plugins.get(pid)
                         if isinstance(meta, dict):
-                            self._apply_meta_state_locked(pid, meta)
+                            self._apply_meta_state_locked(
+                                pid,
+                                meta,
+                                prev_load_failed=pid in prev_load_failed_ids,
+                            )
                     for pid in removed_ids:
                         if pid in self._plugins:
                             continue
@@ -2305,7 +2371,16 @@ class PluginRuntimeRegistry:
                         rec.execution_mode = None
                         rec.pool_id = None
                         if target_state is not None:
-                            next_state = target_state
+                            if target_state is PluginLifecycleState.FAILED:
+                                with self._frozen_plugins_lock:
+                                    manually_frozen = pid in self._frozen_plugins
+                                next_state = (
+                                    PluginLifecycleState.FROZEN
+                                    if manually_frozen
+                                    else PluginLifecycleState.FAILED
+                                )
+                            else:
+                                next_state = target_state
                         elif manual:
                             next_state = PluginLifecycleState.STOPPED
                         elif preserve_freezing_state and rec.state is PluginLifecycleState.FREEZING:
@@ -2357,21 +2432,25 @@ class PluginRuntimeRegistry:
         with self._lifecycle_lock:
             rec = self._ensure_record_locked(pid)
             if handle is not None:
-                rec.execution_handle = handle
-                rec.execution_mode = str(mode)
-                rec.pool_id = str(pool_id) if pool_id else None
-                if target_state is not None:
-                    rec.state = target_state
-                    rec.lifecycle_generation += 1
-                elif rec.state not in (
-                    PluginLifecycleState.STARTING,
-                    PluginLifecycleState.RUNNING,
-                ):
-                    rec.state = PluginLifecycleState.STARTING
-                    rec.lifecycle_generation += 1
-                if error is not None:
-                    rec.last_error = error
-                rec.updated_at = now
+                if expected_handle is None or rec.execution_handle is expected_handle:
+                    rec.execution_handle = handle
+                    rec.execution_mode = str(mode)
+                    rec.pool_id = str(pool_id) if pool_id else None
+                    if preserve_freezing_state and rec.state is PluginLifecycleState.FREEZING:
+                        pass
+                    elif target_state is not None:
+                        if rec.state is not target_state:
+                            rec.state = target_state
+                            rec.lifecycle_generation += 1
+                    elif rec.state not in (
+                        PluginLifecycleState.STARTING,
+                        PluginLifecycleState.RUNNING,
+                    ):
+                        rec.state = PluginLifecycleState.STARTING
+                        rec.lifecycle_generation += 1
+                    if error is not None:
+                        rec.last_error = error
+                    rec.updated_at = now
                 snap = rec.snapshot()
             else:
                 if expected_handle is None or rec.execution_handle is expected_handle:
@@ -2529,6 +2608,12 @@ class PluginRuntimeRegistry:
                                 new_rec.state = PluginLifecycleState.RUNNING
                                 new_rec.last_error = None
                                 new_rec.lifecycle_generation += 1
+                                new_rec.updated_at = now
+                            else:
+                                if old_rec.manually_stopped:
+                                    new_rec.manually_stopped = True
+                                if new_rec.scheduled_wake is None and old_rec.scheduled_wake is not None:
+                                    new_rec.scheduled_wake = replace(old_rec.scheduled_wake)
                                 new_rec.updated_at = now
                         else:
                             if migrated_host is not None:

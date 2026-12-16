@@ -727,7 +727,7 @@ def test_concurrent_readers_and_transactional_writers_respect_lock_order() -> No
                 reg.get_plugins_snapshot_cached(timeout=1.0)
                 reg.get_plugin_hosts_snapshot_cached(timeout=1.0)
                 reg.check_state_consistency()
-        except BaseException as exc:
+        except Exception as exc:
             errors.append(exc)
 
     reader = threading.Thread(target=_reader, daemon=True)
@@ -1867,7 +1867,14 @@ async def test_discovery_and_startup_deferral_marks_standby_and_promotes_depende
     assert clean_global_registry.get_lifecycle_state("z_eager_consumer_p") is PluginLifecycleState.REGISTERED
     assert clean_global_registry.check_state_consistency() == []
 
-    # Disabling runtime_auto_start on a standby plugin demotes STANDBY -> REGISTERED automatically.
+    # Refreshing metadata via register_plugin (fresh PluginMeta without runtime_* keys) must NOT
+    # demote STANDBY -> REGISTERED, preserving agreement with lazy_service.is_standby_sync.
+    refresh_3 = await reg_service.refresh_registry()
+    assert refresh_3["failed"] == []
+    assert clean_global_registry.get_lifecycle_state("lazy_standby_p") is PluginLifecycleState.STANDBY
+    assert lazy_service.is_standby_sync("lazy_standby_p") is True
+
+    # Explicitly disabling runtime_auto_start on a standby plugin demotes STANDBY -> REGISTERED.
     clean_global_registry.update_plugin_meta(
         "lazy_standby_p",
         lambda meta: {**(meta or {}), "runtime_auto_start": False},
@@ -2087,3 +2094,425 @@ def test_unregister_plugin_preserves_manual_stop_for_restored_builtin_unless_res
     clean_global_registry.unregister_plugin(pid, reset_manual_stop=True)
     assert clean_global_registry.is_manually_stopped(pid) is False
     assert clean_global_registry.check_state_consistency() == []
+
+
+@pytest.mark.asyncio
+async def test_start_plugin_failure_records_failed_state_and_last_error(
+    clean_global_registry: PluginRuntimeRegistry,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """Startup timeout or post-registration failure must leave FAILED with non-empty last_error (not STOPPED)."""
+    PluginHostContract = lifecycle_service_module.PluginHostContract
+
+    class _FailStartHost:
+        def __init__(self, plugin_id: str, *, fail_on_start: bool) -> None:
+            self.plugin_id = plugin_id
+            self.isolation_mode = "isolated"
+            self.pool_id = None
+            self.config_path = tmp_path / plugin_id / "plugin.toml"
+            self.process = SimpleNamespace(pid=7777, is_alive=lambda: True, exitcode=None)
+            self._fail_on_start = fail_on_start
+            self.shutdown_calls = 0
+
+        def is_alive(self) -> bool:
+            return True
+
+        async def start(self, **_kw: Any) -> dict[str, Any]:
+            if self._fail_on_start:
+                raise TimeoutError("handshake timed out")
+            return {"success": True}
+
+        async def shutdown(self, timeout: float = 1.0) -> None:
+            _ = timeout
+            self.shutdown_calls += 1
+
+        async def trigger(self, entry_id: str, args: dict[str, Any], timeout: float | None = None) -> Any:
+            _ = (entry_id, args, timeout)
+            return None
+
+        async def trigger_custom_event(
+            self, event_type: str, event_id: str, args: dict[str, Any], timeout: float = 5.0
+        ) -> Any:
+            _ = (event_type, event_id, args, timeout)
+            return None
+
+    for pid in ("timeout_start_p", "post_reg_fail_p"):
+        pdir = tmp_path / pid
+        pdir.mkdir(parents=True, exist_ok=True)
+        (pdir / "plugin.toml").write_text(
+            f'[plugin]\nid = "{pid}"\nname = "{pid}"\nversion = "1.0.0"\n'
+            f'entry = "plugins.{pid}:DemoPlugin"\n\n'
+            '[plugin_runtime]\nenabled = true\nauto_start = true\n',
+            encoding="utf-8",
+        )
+        clean_global_registry.register_plugin_meta(
+            pid,
+            {"id": pid, "name": pid, "config_path": str(pdir / "plugin.toml")},
+        )
+
+    assert isinstance(_FailStartHost("timeout_start_p", fail_on_start=True), PluginHostContract)
+
+    created_hosts: dict[str, _FailStartHost] = {}
+
+    def _fake_create_host(plugin_id: str, **_kw: Any) -> _FailStartHost:
+        h = _FailStartHost(plugin_id, fail_on_start=(plugin_id == "timeout_start_p"))
+        created_hosts[plugin_id] = h
+        return h
+
+    fake_isolated = SimpleNamespace(entries_preview=[], entries=[], handlers={})
+    monkeypatch.setattr(lifecycle_service_module, "create_plugin_host", _fake_create_host)
+    monkeypatch.setattr(lifecycle_service_module, "_read_packaged_isolated_metadata", lambda *_a, **_kw: fake_isolated)
+    monkeypatch.setattr(lifecycle_service_module, "install_isolated_plugin_metadata", lambda *_a, **_kw: None)
+    monkeypatch.setattr(lifecycle_service_module, "_configure_plugin_host_before_start", lambda *_a, **_kw: asyncio.sleep(0))
+    monkeypatch.setattr(lifecycle_service_module, "reconcile_permission_source", lambda _pid: None)
+    monkeypatch.setattr(
+        lifecycle_service_module,
+        "resolve_plugin_config_from_path",
+        lambda *_a, base_config=None, **_kw: {"warnings": [], "effective_config": base_config or {}},
+    )
+    monkeypatch.setattr(lifecycle_service_module, "get_runtime_override", lambda _k: None)
+    monkeypatch.setattr(lifecycle_service_module, "get_runtime_auto_start_override", lambda _k: None)
+    monkeypatch.setattr(lifecycle_service_module, "_project_source_dir_sync", lambda _pid: None)
+    monkeypatch.setattr(lifecycle_service_module, "permission_push_service", SimpleNamespace(push_soon=lambda _pid: False))
+
+    async def _failing_push_permissions(_pid: str, _host: Any) -> None:
+        raise RuntimeError("permission push boom")
+
+    monkeypatch.setattr(lifecycle_service_module, "push_permissions", _failing_push_permissions)
+
+    svc = lifecycle_service_module.PluginLifecycleService()
+
+    # Subcase 1: handshake TimeoutError during start() -> FAILED with error message.
+    with pytest.raises(ServerDomainError) as exc1:
+        await svc.start_plugin("timeout_start_p")
+    assert exc1.value.code == "PLUGIN_START_FAILED"
+    rec1 = clean_global_registry.get_record("timeout_start_p")
+    assert rec1 is not None
+    assert rec1.state is PluginLifecycleState.FAILED
+    assert "handshake timed out" in str(rec1.last_error or "")
+    assert created_hosts["timeout_start_p"].shutdown_calls == 1
+
+    # Subcase 2: post-registration failure (push_permissions raises after attach_host) -> FAILED with error message.
+    with pytest.raises(ServerDomainError) as exc2:
+        await svc.start_plugin("post_reg_fail_p")
+    assert exc2.value.code == "PLUGIN_START_FAILED"
+    rec2 = clean_global_registry.get_record("post_reg_fail_p")
+    assert rec2 is not None
+    assert rec2.state is PluginLifecycleState.FAILED
+    assert "permission push boom" in str(rec2.last_error or "")
+    assert created_hosts["post_reg_fail_p"].shutdown_calls == 1
+    assert clean_global_registry.check_state_consistency() == []
+
+
+@pytest.mark.asyncio
+async def test_shared_host_unload_tenant_finalizes_stopping_to_stopped_or_failed(
+    clean_global_registry: PluginRuntimeRegistry,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """SharedWorkerPool._unload_tenant_impl must never leave a hostless tenant stuck in STOPPING."""
+    from plugin.core import shared_host as shared_host_mod
+
+    pid = "shared_unload_finalize_p"
+    clean_global_registry.register_plugin_meta(pid, {"id": pid})
+    pool = shared_host_mod.SharedWorkerPool("pool_finalize", manager=shared_host_mod.get_shared_host_manager())
+
+    host = SimpleNamespace(
+        plugin_id=pid,
+        plugin_version="1.0.0",
+        install_channel="user",
+        _worker_gen=1,
+        _loaded_worker_gen=1,
+        _remote_unload_proc=SimpleNamespace(is_alive=lambda: False),
+    )
+    pool._worker_gen = 1
+    pool._process = host._remote_unload_proc
+    pool._tenants[pid] = host  # type: ignore[assignment]
+    pool._bind_tenant_execution_handle(pid, host, pool_id=pool.pool_id, target_state=PluginLifecycleState.STARTING)
+    assert clean_global_registry.get_lifecycle_state(pid) is PluginLifecycleState.STARTING
+
+    # Simulate LOAD_PLUGIN failure where host was never attached to plugin_hosts, then unload_tenant runs.
+    res = await pool._unload_tenant_impl(host)  # type: ignore[arg-type]
+    assert res is not None and res["success"] is True
+    assert clean_global_registry.get_lifecycle_state(pid) is PluginLifecycleState.STOPPED
+    rec = clean_global_registry.get_record(pid)
+    assert rec is not None and rec.execution_handle is None
+
+    # Subsequent detach_host(expected_host=host) is a safe no-op and state stays STOPPED (not STOPPING).
+    clean_global_registry.detach_host(pid, expected_host=host)
+    assert clean_global_registry.get_lifecycle_state(pid) is PluginLifecycleState.STOPPED
+
+    # Also test active-worker UNLOAD_PLUGIN path (non-mismatch) finalizing cleanly to STOPPED.
+    live_proc = SimpleNamespace(is_alive=lambda: True)
+    host2 = SimpleNamespace(
+        plugin_id=pid,
+        plugin_version="1.0.0",
+        install_channel="user",
+        _worker_gen=2,
+        _loaded_worker_gen=2,
+        _remote_unload_proc=live_proc,
+    )
+    pool._worker_gen = 2
+    pool._process = live_proc
+    pool._control_transport = object()  # type: ignore[assignment]
+    pool._tenants[pid] = host2  # type: ignore[assignment]
+    pool._bind_tenant_execution_handle(pid, host2, pool_id=pool.pool_id, target_state=PluginLifecycleState.STARTING)
+
+    async def _fake_send_ctrl(cmd: str, payload: dict[str, Any], timeout: float = 5.0) -> dict[str, Any]:
+        _ = (cmd, payload, timeout)
+        return {"success": True, "data": {"unloaded": True, "clean": True, "lingering_threads": [], "unclean_tasks_count": 0}}
+
+    async def _noop_stop_worker(*_a: Any, **_kw: Any) -> None:
+        return None
+
+    monkeypatch.setattr(pool, "_send_control_request", _fake_send_ctrl)
+    monkeypatch.setattr(pool, "_stop_worker_locked", _noop_stop_worker)
+
+    res2 = await pool._unload_tenant_impl(host2)  # type: ignore[arg-type]
+    assert res2 is not None and res2["success"] is True
+    assert clean_global_registry.get_lifecycle_state(pid) is PluginLifecycleState.STOPPED
+    assert clean_global_registry.check_state_consistency() == []
+
+
+def test_crashed_or_failed_plugin_survives_unrelated_metadata_updates(
+    clean_global_registry: PluginRuntimeRegistry,
+) -> None:
+    """Unrelated metadata updates must not erase crash/start FAILED state; fixing a load failure still promotes."""
+    # Subcase 1: crashed dedicated host (mark_host_exited) survives unrelated update_plugin_meta & register_plugin_meta.
+    crash_pid = "crashed_meta_update_p"
+    clean_global_registry.register_plugin_meta(crash_pid, {"id": crash_pid, "runtime_auto_start": True})
+    crashed_host = _WeakHost(crash_pid)
+    clean_global_registry.attach_host(crash_pid, crashed_host)
+    crashed_host.alive = False
+    clean_global_registry.mark_host_exited(crash_pid, expected_host=crashed_host, exitcode=-9)
+    assert clean_global_registry.get_lifecycle_state(crash_pid) is PluginLifecycleState.FAILED
+
+    clean_global_registry.update_plugin_meta(
+        crash_pid,
+        lambda m: {**(m or {}), "runtime_auto_start": False},
+    )
+    rec = clean_global_registry.get_record(crash_pid)
+    assert rec is not None
+    assert rec.state is PluginLifecycleState.FAILED
+    assert "-9" in str(rec.last_error or "")
+    assert clean_global_registry.check_state_consistency() == []
+
+    # Batch metadata refresh also preserves crash FAILED state & consistency.
+    clean_global_registry.update_plugins_batch(
+        lambda plugins: (
+            plugins.__setitem__(crash_pid, {**plugins[crash_pid], "version": "1.0.1"}) or [crash_pid],
+            [],
+        )
+    )
+    assert clean_global_registry.get_lifecycle_state(crash_pid) is PluginLifecycleState.FAILED
+    assert clean_global_registry.check_state_consistency() == []
+
+    # Subcase 2: startup failure (hostless FAILED without runtime_load_state='failed') also survives unrelated metadata update.
+    start_fail_pid = "start_fail_meta_update_p"
+    clean_global_registry.register_plugin_meta(start_fail_pid, {"id": start_fail_pid})
+    clean_global_registry.begin_start(start_fail_pid)
+    clean_global_registry.mark_failed(start_fail_pid, error="startup boom")
+    clean_global_registry.update_plugin_meta(
+        start_fail_pid,
+        lambda m: {**(m or {}), "runtime_auto_start": False},
+    )
+    rec_sf = clean_global_registry.get_record(start_fail_pid)
+    assert rec_sf is not None
+    assert rec_sf.state is PluginLifecycleState.FAILED
+    assert rec_sf.last_error == "startup boom"
+
+    # Subcase 3: clearing an actual metadata load failure (prev runtime_load_state='failed' -> ok, no host) promotes FAILED -> REGISTERED.
+    load_fail_pid = "load_fail_recovered_p"
+    clean_global_registry.register_plugin_meta(
+        load_fail_pid,
+        {"id": load_fail_pid, "runtime_load_state": "failed", "runtime_load_error_message": "bad toml"},
+    )
+    assert clean_global_registry.get_lifecycle_state(load_fail_pid) is PluginLifecycleState.FAILED
+    clean_global_registry.register_plugin_meta(
+        load_fail_pid,
+        {"id": load_fail_pid, "runtime_load_state": "ok"},
+    )
+    rec_lf = clean_global_registry.get_record(load_fail_pid)
+    assert rec_lf is not None
+    assert rec_lf.state is PluginLifecycleState.REGISTERED
+    assert rec_lf.last_error is None
+    assert clean_global_registry.check_state_consistency() == []
+
+
+def test_registry_attach_host_transition_error_shuts_down_spawned_host(
+    clean_global_registry: PluginRuntimeRegistry,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """If attach_host raises InvalidLifecycleTransitionError in registry loader, spawned host must be shut down."""
+    pid = "stuck_adapter_p"
+    pdir = tmp_path / pid
+    pdir.mkdir(parents=True, exist_ok=True)
+    toml_path = pdir / "plugin.toml"
+    toml_path.write_text(
+        f'[plugin]\nid = "{pid}"\nname = "{pid}"\nversion = "1.0.0"\n'
+        'type = "adapter"\nentry = "plugins.demo:Adapter"\n',
+        encoding="utf-8",
+    )
+
+    # Pre-seed record stuck in STOPPING so attach_host raises InvalidLifecycleTransitionError.
+    clean_global_registry.register_plugin_meta(pid, {"id": pid})
+    clean_global_registry.begin_stop(pid, manual=False, has_active_host=True)
+    assert clean_global_registry.get_lifecycle_state(pid) is PluginLifecycleState.STOPPING
+
+    spawned_host = _WeakHost(pid)
+    shutdown_calls: list[tuple[Any, str]] = []
+    monkeypatch.setattr(
+        registry_module,
+        "_shutdown_host_safely",
+        lambda host, _logger, plugin_id: shutdown_calls.append((host, plugin_id)),
+    )
+    monkeypatch.setattr(registry_module, "_register_failed_plugin", lambda *_a, **_kw: None)
+
+    ctx = SimpleNamespace(
+        toml_path=toml_path,
+        conf={"plugin": {"id": pid, "name": pid, "version": "1.0.0", "entry": "plugins.demo:Adapter"}},
+        pdata={"id": pid, "name": pid, "version": "1.0.0", "entry": "plugins.demo:Adapter"},
+        pid=pid,
+        original_pid=pid,
+        entry="plugins.demo:Adapter",
+        sdk_supported_str="",
+        sdk_recommended_str="",
+        sdk_untested_str="",
+        sdk_conflicts_list=[],
+        dependencies=[],
+    )
+    res = registry_module._load_adapter_plugin(
+        ctx=ctx,
+        logger=lifecycle_service_module.logger,
+        process_host_factory=lambda _pid, _entry, _toml: spawned_host,
+    )
+    assert res is None
+    assert shutdown_calls == [(spawned_host, pid)]
+
+
+def test_abort_freeze_and_abort_stop_mark_failed_when_host_died_mid_operation() -> None:
+    """Rolling back FREEZING/STOPPING after the host process exited must record FAILED, not RUNNING."""
+    reg = PluginRuntimeRegistry()
+
+    # Subcase 1: host dies during FREEZING -> abort_freeze marks FAILED (not RUNNING).
+    reg.register_plugin_meta("dead_freeze_p", {"id": "dead_freeze_p"})
+    h_freeze = _WeakHost("dead_freeze_p")
+    reg.attach_host("dead_freeze_p", h_freeze)
+    reg.begin_freeze("dead_freeze_p")
+    h_freeze.alive = False
+    h_freeze.process.exitcode = -9
+    reverted_f = reg.abort_freeze("dead_freeze_p")
+    assert reverted_f.state is PluginLifecycleState.FAILED
+    assert reverted_f.execution_handle is None
+    assert "-9" in str(reverted_f.last_error or "")
+    assert reg.get_lifecycle_state_nowait("dead_freeze_p") is PluginLifecycleState.FAILED
+    assert reg.check_state_consistency() == []
+
+    # Subcase 2: host dies during STOPPING -> abort_stop marks FAILED (not RUNNING).
+    reg.register_plugin_meta("dead_stop_p", {"id": "dead_stop_p"})
+    h_stop = _WeakHost("dead_stop_p")
+    reg.attach_host("dead_stop_p", h_stop)
+    reg.begin_stop("dead_stop_p", manual=True, has_active_host=True)
+    h_stop.alive = False
+    h_stop.process.exitcode = 137
+    reverted_s = reg.abort_stop("dead_stop_p", restore_manual_stop=False)
+    assert reverted_s.state is PluginLifecycleState.FAILED
+    assert reverted_s.execution_handle is None
+    assert "137" in str(reverted_s.last_error or "")
+    assert reverted_s.manually_stopped is False
+    assert reg.check_state_consistency() == []
+
+
+@pytest.mark.asyncio
+async def test_idle_freeze_returns_false_without_event_when_commit_freeze_skips_state_change(
+    clean_global_registry: PluginRuntimeRegistry,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """If the record changed away from FREEZING mid-freeze, _freeze_idle_plugin must not emit plugin_idle_frozen."""
+    from plugin.server.application.runtime import lazy_activation_service as lazy_mod
+
+    pid = "mid_freeze_crash_p"
+    clean_global_registry.register_plugin_meta(
+        pid,
+        {
+            "id": pid,
+            "runtime_enabled": True,
+            "runtime_auto_start": True,
+            "runtime_activation": "on_demand",
+            "runtime_idle_freeze_seconds": 60,
+            "entries_preview": [{"id": "ping", "name": "Ping", "input_schema": {"type": "object", "properties": {}}}],
+        },
+    )
+
+    class _CrashingFreezeHost(_WeakHost):
+        in_flight_count = 0
+
+        def idle_seconds(self, _now: float | None = None) -> float:
+            return 999.0
+
+        def try_begin_freeze(self) -> bool:
+            return True
+
+        def abort_freeze(self) -> None:
+            return None
+
+        async def freeze(self, timeout: float = 5.0) -> dict[str, Any]:
+            _ = timeout
+            # Simulate shared tenant crashing mid-freeze: host detached and record flipped to FAILED.
+            clean_global_registry.detach_host(pid, target_state=PluginLifecycleState.FAILED, error="tenant crashed")
+            return {"success": True}
+
+    host = _CrashingFreezeHost(pid)
+    clean_global_registry.attach_host(pid, host)
+
+    emitted: list[str] = []
+    monkeypatch.setattr(
+        lifecycle_service_module,
+        "_emit_lifecycle_event",
+        lambda *, event_type, **_kw: emitted.append(event_type),
+    )
+
+    async def _noop_clear_llm_tools(_pid: str, timeout: float = 2.0) -> dict[str, Any]:
+        _ = timeout
+        return {"ok": True}
+
+    monkeypatch.setattr(lifecycle_service_module, "clear_plugin_llm_tools", _noop_clear_llm_tools)
+    monkeypatch.setattr(lazy_mod, "is_lazy_standby_eligible", lambda *_a, **_kw: True)
+    monkeypatch.setattr(lazy_mod, "resolve_activation_config", lambda *_a, **_kw: ("on_demand", 60))
+    monkeypatch.setattr(lazy_mod, "_has_registered_llm_tools_sync", lambda _pid: False)
+    monkeypatch.setattr(lazy_mod, "_has_active_runs_for_plugin", lambda _pid: False)
+
+    svc = LazyActivationService(runtime_registry=clean_global_registry)
+    did_freeze = await svc._freeze_idle_plugin(
+        pid,
+        expected_host=host,
+        idle_threshold=60.0,
+        now_monotonic=2000.0,
+        decision=lazy_mod.CanFreezeDecision(allow=True),
+    )
+    assert did_freeze is False
+    assert "plugin_idle_frozen" not in emitted
+    assert clean_global_registry.get_lifecycle_state(pid) is PluginLifecycleState.FAILED
+
+
+def test_migrate_plugin_id_full_rename_preserves_manual_stop_and_scheduled_wake() -> None:
+    """Full rename into a pre-existing target record preserves manually_stopped and scheduled_wake."""
+    reg = PluginRuntimeRegistry()
+    reg.register_plugin_meta("old_p", {"id": "old_p"})
+    reg.register_plugin_meta("new_p", {"id": "new_p"})
+    wake = ScheduledWakeRecord(wake_at_epoch=1234.0, wake_at_iso="2026-12-16T00:00:00+00:00", reason="alarm")
+    reg.mark_manually_stopped("old_p")
+    # Seed scheduled_wake on old_p to verify both fields transfer cleanly when hostless.
+    with reg._lifecycle_lock:
+        reg._records["old_p"].scheduled_wake = wake
+    # Remove old_p metadata to exercise the full-rename branch (old_has_meta=False) with pre-existing new_p record.
+    with reg.acquire_plugins_write_lock():
+        reg._plugins.pop("old_p", None)
+
+    reg.migrate_plugin_id("old_p", "new_p")
+    rec_new = reg.get_record("new_p")
+    assert rec_new is not None
+    assert rec_new.manually_stopped is True
+    assert rec_new.scheduled_wake == wake
+    assert reg.check_state_consistency() == []
