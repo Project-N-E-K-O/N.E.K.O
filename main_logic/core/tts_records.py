@@ -1,6 +1,7 @@
 """Provider-neutral ownership records for a main TTS worker and its queues."""
 
 import asyncio
+from contextlib import suppress
 import threading
 import weakref
 from contextvars import ContextVar
@@ -109,10 +110,8 @@ def notify_generation_signal_threadsafe(signal: _GenerationSignal) -> None:
         if running_loop is loop:
             _wake_signal_entry(signal, loop, ev)
         else:
-            try:
+            with suppress(RuntimeError):
                 loop.call_soon_threadsafe(_wake_signal_entry, signal, loop, ev)
-            except RuntimeError:
-                pass
 
     for loop in known_loops:
         if loop in seen_loops or loop.is_closed():
@@ -120,10 +119,8 @@ def notify_generation_signal_threadsafe(signal: _GenerationSignal) -> None:
         if running_loop is loop:
             _wake_signal_for_loop(signal, loop)
         else:
-            try:
+            with suppress(RuntimeError):
                 loop.call_soon_threadsafe(_wake_signal_for_loop, signal, loop)
-            except RuntimeError:
-                pass
 
 
 def _wake_latch_entry(
@@ -173,10 +170,8 @@ def set_latch_threadsafe(
         if running_loop is loop:
             ev.set()
         else:
-            try:
+            with suppress(RuntimeError):
                 loop.call_soon_threadsafe(_wake_latch_entry, latch, loop, ev)
-            except RuntimeError:
-                pass
 
     for loop in known_loops:
         if loop in seen_loops or loop.is_closed():
@@ -184,10 +179,8 @@ def set_latch_threadsafe(
         if running_loop is loop:
             _wake_latch_for_loop(latch, loop)
         else:
-            try:
+            with suppress(RuntimeError):
                 loop.call_soon_threadsafe(_wake_latch_for_loop, latch, loop)
-            except RuntimeError:
-                pass
 
 
 class AsyncNotifyingQueue(Queue):
@@ -214,10 +207,8 @@ class AsyncNotifyingQueue(Queue):
         if running is self._loop:
             self._signal.notify()
             return
-        try:
+        with suppress(RuntimeError):
             self._loop.call_soon_threadsafe(self._signal.notify)
-        except RuntimeError:
-            pass
 
     def put(self, item: Any, block: bool = True, timeout: float | None = None) -> None:
         super().put(item, block=block, timeout=timeout)
@@ -281,10 +272,8 @@ class TtsRuntimeRecord:
             ):
                 return _LoopSafeLatch(initial_set=True)
             waiter = _LoopSafeLatch(initial_set=False)
-            try:
+            with suppress(RuntimeError):
                 self._interrupt_ack_waiter_loops.add(asyncio.get_running_loop())
-            except RuntimeError:
-                pass
             self._interrupt_ack_waiters.setdefault(generation, set()).add(waiter)
             return waiter
 

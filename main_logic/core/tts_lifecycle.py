@@ -1,6 +1,7 @@
 """Main TTS runtime admission and owned retirement methods."""
 
 import asyncio
+from contextlib import suppress
 
 from main_logic.omni_offline_client import OmniOfflineClient
 from main_logic.session_state import _GenerationSignal
@@ -355,11 +356,9 @@ class TtsLifecycleMixin:
                 step_deadline = loop.time() + max(0.0, wait_cap)
                 if watched:
                     try:
-                        try:
+                        with suppress(TimeoutError):
                             async with asyncio.timeout_at(step_deadline):
                                 await asyncio.wait(watched, return_when=asyncio.FIRST_COMPLETED)
-                        except TimeoutError:
-                            pass
                     finally:
                         for task in helper_tasks:
                             if not task.done():
@@ -367,11 +366,9 @@ class TtsLifecycleMixin:
                         if helper_tasks:
                             await asyncio.gather(*helper_tasks, return_exceptions=True)
                 else:
-                    try:
+                    with suppress(TimeoutError):
                         async with asyncio.timeout_at(step_deadline):
                             await asyncio.sleep(max(0.0, wait_cap))
-                    except TimeoutError:
-                        pass
             except asyncio.CancelledError:
                 raise
             except Exception:

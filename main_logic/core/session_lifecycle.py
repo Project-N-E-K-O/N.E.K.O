@@ -658,7 +658,7 @@ class SessionOwnershipMixin:
             async def guarded(*args, _callback=callback, _notify_idle=notify_idle, **kwargs):
                 record = self._connection_record(session)
                 if session is not self.session or (record is not None and record.retired):
-                    return
+                    return None
                 task = asyncio.current_task()
                 registered_here = record is not None and task not in record.callbacks
                 if registered_here:

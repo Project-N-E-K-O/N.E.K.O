@@ -12,6 +12,7 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
+from main_logic.core import tts_runtime as tts_runtime_module
 from main_logic.core.game_speech_audio_cache import GAME_SPEECH_AUDIO_CACHE
 from main_logic.core.lifecycle import LifecycleMixin
 from main_logic.core.session_lifecycle import MAX_LIVE_LLM_CONNECTIONS, SessionOwnershipMixin
@@ -22,8 +23,6 @@ from main_logic.core.tts_records import (
     notify_generation_signal_threadsafe,
     register_signal_loop,
 )
-import main_logic.core.tts_runtime as tts_runtime_module
-from main_logic.core.tts_runtime import TtsRuntimeMixin
 from main_logic.session_state import (
     SessionStateMachine,
     _GenerationSignal,
@@ -31,6 +30,8 @@ from main_logic.session_state import (
     end_manager_session_start,
     set_manager_session_active,
 )
+
+TtsRuntimeMixin = tts_runtime_module.TtsRuntimeMixin
 
 
 class _AliveThread:
