@@ -155,10 +155,16 @@ def _is_active_revoked_fence(
     if lease.phase is not LeasePhase.REVOKED:
         return False
     char_name, claim_id = lease_key
+    router_live_ids = {
+        tracked.lease_id
+        for (_, cid), tracked in _theater_activity_leases.items()
+        if cid == claim_id and tracked.is_live
+    }
     return registry.has_newer_live_theater_lease(
         char_name,
         owner_id=claim_id,
         after_generation=lease.generation,
+        exclude_lease_ids=router_live_ids,
     )
 
 
@@ -228,7 +234,10 @@ def _release_renamed_session_aliases(
                 scope="character",
                 include_isolated=True,
             )
-            if _theater_activity_leases.get(other_key) is other_lease:
+            if (
+                _theater_activity_leases.get(other_key) is other_lease
+                and not _is_active_revoked_fence(registry, other_key, other_lease)
+            ):
                 _theater_activity_leases.pop(other_key, None)
 
 
@@ -1598,46 +1607,62 @@ async def release_numeric_session_activity(request: Request):
         # claim, while keeping a REVOKED tracked handle idempotently fenced for
         # as long as a live higher-generation lease exists for that claim.
         tracked_keys = [k for k in _theater_activity_leases if k[1] == claim]
+        has_revoked_fence = any(
+            _is_active_revoked_fence(registry, lease_key, _theater_activity_leases[lease_key])
+            for lease_key in tracked_keys
+            if lease_key in _theater_activity_leases
+        )
         tracked = _theater_activity_leases.get((catgirl_name, claim)) if catgirl_name else None
         if tracked is not None:
-            released = registry.release_theater_claim(
-                catgirl_name,
+            if has_revoked_fence:
+                if not _is_active_revoked_fence(registry, (catgirl_name, claim), tracked):
+                    released = registry.release_theater_claim(
+                        catgirl_name,
+                        activity_claim_id=claim,
+                        expected_lease=tracked,
+                        scope="character",
+                        include_isolated=True,
+                    )
+                    if (
+                        released
+                        and _theater_activity_leases.get((catgirl_name, claim)) is tracked
+                    ):
+                        _theater_activity_leases.pop((catgirl_name, claim), None)
+            else:
+                released = registry.release_theater_claim(
+                    catgirl_name,
+                    activity_claim_id=claim,
+                    expected_lease=tracked,
+                    scope="claim",
+                    include_isolated=True,
+                )
+                if released:
+                    for lease_key in tracked_keys:
+                        _theater_activity_leases.pop(lease_key, None)
+                elif not any(
+                    _is_active_revoked_fence(
+                        registry, lease_key, _theater_activity_leases[lease_key]
+                    )
+                    for lease_key in tracked_keys
+                    if lease_key in _theater_activity_leases
+                ):
+                    for lease_key in tracked_keys:
+                        _theater_activity_leases.pop(lease_key, None)
+                    registry.release_theater_claim(
+                        "",
+                        activity_claim_id=claim,
+                        scope="claim",
+                        include_isolated=True,
+                    )
+        elif not has_revoked_fence:
+            for lease_key in tracked_keys:
+                _theater_activity_leases.pop(lease_key, None)
+            registry.release_theater_claim(
+                "",
                 activity_claim_id=claim,
-                expected_lease=tracked,
                 scope="claim",
                 include_isolated=True,
             )
-            if released:
-                for lease_key in tracked_keys:
-                    _theater_activity_leases.pop(lease_key, None)
-            elif not any(
-                _is_active_revoked_fence(registry, lease_key, _theater_activity_leases[lease_key])
-                for lease_key in tracked_keys
-                if lease_key in _theater_activity_leases
-            ):
-                for lease_key in tracked_keys:
-                    _theater_activity_leases.pop(lease_key, None)
-                registry.release_theater_claim(
-                    "",
-                    activity_claim_id=claim,
-                    scope="claim",
-                    include_isolated=True,
-                )
-        else:
-            has_revoked_fence = any(
-                _is_active_revoked_fence(registry, lease_key, _theater_activity_leases[lease_key])
-                for lease_key in tracked_keys
-                if lease_key in _theater_activity_leases
-            )
-            if not has_revoked_fence:
-                for lease_key in tracked_keys:
-                    _theater_activity_leases.pop(lease_key, None)
-                registry.release_theater_claim(
-                    "",
-                    activity_claim_id=claim,
-                    scope="claim",
-                    include_isolated=True,
-                )
     else:
         lease_key = (catgirl_name, "")
         tracked = _theater_activity_leases.get(lease_key)

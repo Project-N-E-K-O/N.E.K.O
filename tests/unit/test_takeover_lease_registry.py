@@ -3920,3 +3920,81 @@ def test_release_character_theater_leases_preflushes_target_expiry_hooks_before_
     )
     assert ("CapSrc", "win-cap") in isolated_registry._theater_released_char_claims
     assert ("CapSrc", "win-cap") not in isolated_registry._theater_rename_retired_char_claims
+
+
+def test_end_theater_session_legacy_rename_pointer_and_sweep_expired_orphans(
+    isolated_registry: TakeoverLeaseRegistry,
+):
+    """end_theater_session mirrors legacy rename pointer release/cleanup and sweep_expired evicts dict-missing orphans."""
+    # 1. Session-less legacy end_theater_session with old name releases untouched rename-migrated target.
+    isolated_registry.acquire(
+        "Lan", TakeoverKind.THEATER, owner_id="", ttl_seconds=60.0, now=100.0
+    )
+    mig_count = isolated_registry.release_character_theater_leases(
+        "Lan", renamed_to="Yui", now=110.0, ttl_seconds=60.0
+    )
+    assert mig_count == 1
+    assert isolated_registry.is_theater_active("Yui", now=110.0, ttl_seconds=60.0) is True
+
+    ended_old = isolated_registry.end_theater_session(
+        "",
+        "",
+        0,
+        lanlan_name="Lan",
+        activity_claim_id="",
+        now=115.0,
+        ttl_seconds=60.0,
+    )
+    assert ended_old is True
+    assert isolated_registry.is_theater_active("Yui", now=115.0, ttl_seconds=60.0) is False
+    assert "Lan" not in isolated_registry._theater_legacy_rename_targets
+
+    # 2. Session-scoped legacy termination drops rename pointer so same-timestamp re-entry on target cannot be wiped via old name.
+    isolated_registry._theater_last_activity["DictOld"] = 200.0
+    isolated_registry._theater_legacy_sessions["DictOld"] = ("story-p6", "sess-p6", 1)
+    mig_dict = isolated_registry.release_character_theater_leases(
+        "DictOld", renamed_to="DictNew", now=205.0, ttl_seconds=60.0
+    )
+    assert mig_dict == 1
+    assert "DictOld" in isolated_registry._theater_legacy_rename_targets
+
+    ended_scoped = isolated_registry.end_theater_session(
+        "story-p6", "sess-p6", 1, now=210.0, ttl_seconds=60.0
+    )
+    assert ended_scoped is True
+    assert "DictOld" not in isolated_registry._theater_legacy_rename_targets
+    isolated_registry._theater_last_activity["DictNew"] = 200.0
+    stale_rel_dict = isolated_registry.release_theater_claim(
+        "DictOld", activity_claim_id="", now=212.0, ttl_seconds=60.0
+    )
+    assert stale_rel_dict is False
+    assert isolated_registry.is_theater_active("DictNew", now=212.0, ttl_seconds=60.0) is True
+
+    # 3. sweep_expired evicts expired tracked claim & legacy leases whose compat backing-dict entries were removed.
+    orphan_hooks: list[str] = []
+    orphan_claim = isolated_registry.acquire(
+        "OrphClaim",
+        TakeoverKind.THEATER,
+        owner_id="win-orph",
+        ttl_seconds=30.0,
+        now=300.0,
+        on_release=lambda: orphan_hooks.append("claim"),
+    )
+    orphan_legacy = isolated_registry.acquire(
+        "OrphLeg",
+        TakeoverKind.THEATER,
+        owner_id="",
+        ttl_seconds=30.0,
+        now=300.0,
+        on_release=lambda: orphan_hooks.append("legacy"),
+    )
+    isolated_registry._theater_activity_claims.pop("OrphClaim", None)
+    isolated_registry._theater_last_activity.pop("OrphLeg", None)
+
+    swept = isolated_registry.sweep_expired(now=350.0, theater_ttl_seconds=30.0)
+    assert swept >= 2
+    assert orphan_claim.phase is LeasePhase.EXPIRED
+    assert orphan_legacy.phase is LeasePhase.EXPIRED
+    assert sorted(orphan_hooks) == ["claim", "legacy"]
+    assert ("OrphClaim", "win-orph") not in isolated_registry._theater_claim_leases
+    assert "OrphLeg" not in isolated_registry._theater_legacy_leases

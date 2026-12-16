@@ -40,7 +40,7 @@ Design invariants:
 """
 from __future__ import annotations
 
-from collections.abc import Iterator, Mapping, MutableMapping, MutableSet
+from collections.abc import Collection, Iterator, Mapping, MutableMapping, MutableSet
 from dataclasses import dataclass, field
 from enum import Enum
 import threading
@@ -1067,6 +1067,7 @@ class TakeoverLeaseRegistry:
             if current - last >= eff_ttl:
                 self._theater_last_activity.pop(key, None)
                 self._theater_legacy_sessions.pop(key, None)
+                self._drop_legacy_rename_targets_for_locked(key)
                 evicted += 1
                 if legacy_lease is not None and legacy_lease.is_live:
                     self._theater_legacy_leases.pop(key, None)
@@ -1087,6 +1088,7 @@ class TakeoverLeaseRegistry:
                     if current - legacy_lease.last_refreshed_at >= eff_ttl:
                         self._theater_legacy_leases.pop(key, None)
                         self._theater_legacy_sessions.pop(key, None)
+                        self._drop_legacy_rename_targets_for_locked(key)
                         legacy_lease.phase = LeasePhase.EXPIRED
                         hooks.extend(self._pop_hooks_locked(legacy_lease))
                         evicted += 1
@@ -1207,6 +1209,7 @@ class TakeoverLeaseRegistry:
                 self._theater_legacy_leases.pop(key, None)
                 self._theater_last_activity.pop(key, None)
                 self._theater_legacy_sessions.pop(key, None)
+                self._drop_legacy_rename_targets_for_locked(key)
                 existing_legacy.phase = LeasePhase.EXPIRED
                 hooks.extend(self._pop_hooks_locked(existing_legacy))
                 return True
@@ -1214,6 +1217,7 @@ class TakeoverLeaseRegistry:
         if last is not None and current - last >= default_ttl_seconds:
             self._theater_last_activity.pop(key, None)
             self._theater_legacy_sessions.pop(key, None)
+            self._drop_legacy_rename_targets_for_locked(key)
             return True
         return False
 
@@ -1908,6 +1912,7 @@ class TakeoverLeaseRegistry:
                         self._theater_legacy_leases.pop(lease.lanlan_name, None)
                         self._theater_last_activity.pop(lease.lanlan_name, None)
                         self._theater_legacy_sessions.pop(lease.lanlan_name, None)
+                        self._drop_legacy_rename_targets_for_locked(lease.lanlan_name)
                         lease.phase = LeasePhase.EXPIRED
                         hooks.extend(self._pop_hooks_locked(lease))
                         refreshed = False
@@ -2049,8 +2054,11 @@ class TakeoverLeaseRegistry:
             for key in list(self._exclusive_leases.keys()):
                 evicted += self._evict_expired_exclusive_for_key_locked(key, current, hooks)
             self._prune_theater_tombstones_locked(current, theater_ttl_seconds)
-            theater_keys = set(self._theater_activity_claims.keys()) | set(
-                self._theater_last_activity.keys()
+            theater_keys = (
+                set(self._theater_activity_claims.keys())
+                | set(self._theater_last_activity.keys())
+                | {char_key for char_key, _ in self._theater_claim_leases}
+                | set(self._theater_legacy_leases.keys())
             )
             for key in list(theater_keys):
                 evicted += self._evict_expired_theater_for_key_locked(
@@ -2441,6 +2449,7 @@ class TakeoverLeaseRegistry:
                     self._theater_legacy_leases.pop(lease.lanlan_name, None)
                     self._theater_last_activity.pop(lease.lanlan_name, None)
                     self._theater_legacy_sessions.pop(lease.lanlan_name, None)
+                    self._drop_legacy_rename_targets_for_locked(lease.lanlan_name)
                     lease.phase = LeasePhase.EXPIRED
                     hooks.extend(self._pop_hooks_locked(lease))
                     refreshed = False
@@ -2470,23 +2479,48 @@ class TakeoverLeaseRegistry:
         *,
         owner_id: str = "",
         after_generation: int,
+        exclude_lease_ids: Collection[str] | None = None,
         now: float | None = None,
         ttl_seconds: float = THEATER_ACTIVITY_TTL_SECONDS,
     ) -> bool:
         """Return True if a live non-expired theater lease with generation > ``after_generation`` exists.
 
-        When ``owner_id`` (``activity_claim_id``) is non-empty, inspects all
-        characters holding that claim (including rename-migrated aliases). When
-        ``owner_id`` is empty, inspects the unnamed legacy lease for
-        ``lanlan_name`` and any active rename target migrated from it.
+        When ``owner_id`` (``activity_claim_id``) is non-empty and ``lanlan_name``
+        is provided, restricts inspection to ``lanlan_name`` and any active
+        rename-lineage successor tracked in ``_theater_rename_retired_char_claims``
+        so unrelated companion characters sharing the same claim cannot keep a
+        stale fence alive. When ``owner_id`` is non-empty and ``lanlan_name`` is
+        empty, scans all characters holding ``owner_id``. When ``owner_id`` is
+        empty, inspects ``lanlan_name`` and any matching legacy rename target.
+        Optional ``exclude_lease_ids`` omits caller-owned live handles (such as
+        router-reacquired leases) from keeping a stale ``REVOKED`` handle fenced.
         """
         current = time.monotonic() if now is None else now
         claim = str(owner_id or "")
         key = self._theater_key(lanlan_name)
+        excluded = set(exclude_lease_ids) if exclude_lease_ids else set()
         with self._lock:
             if claim:
-                for (char_key, cid), lease in self._theater_claim_leases.items():
-                    if cid != claim or not lease.is_live or lease.generation <= after_generation:
+                if key:
+                    candidate_chars = [key]
+                    renamed_owner = self._theater_rename_retired_char_claims.get((key, claim))
+                    if renamed_owner and renamed_owner not in candidate_chars:
+                        candidate_chars.append(renamed_owner)
+                    pairs = [(char_key, claim) for char_key in candidate_chars]
+                else:
+                    pairs = [
+                        (char_key, cid)
+                        for (char_key, cid) in self._theater_claim_leases
+                        if cid == claim
+                    ]
+                for char_key, cid in pairs:
+                    lease = self._theater_claim_leases.get((char_key, cid))
+                    if (
+                        lease is None
+                        or not lease.is_live
+                        or lease.generation <= after_generation
+                        or lease.lease_id in excluded
+                    ):
                         continue
                     claims = self._theater_activity_claims.get(char_key)
                     stamp = (
@@ -2513,13 +2547,82 @@ class TakeoverLeaseRegistry:
                 candidate_keys.append(alias[0])
             for candidate in candidate_keys:
                 lease = self._theater_legacy_leases.get(candidate)
-                if lease is None or not lease.is_live or lease.generation <= after_generation:
+                if (
+                    lease is None
+                    or not lease.is_live
+                    or lease.generation <= after_generation
+                    or lease.lease_id in excluded
+                ):
                     continue
                 stamp = self._theater_last_activity.get(candidate, lease.last_refreshed_at)
                 eff_ttl = lease.ttl_seconds if lease.ttl_seconds is not None else ttl_seconds
                 if (current - stamp) < eff_ttl:
                     return True
             return False
+
+    def _release_legacy_theater_locked(
+        self,
+        key: str,
+        current: float,
+        ttl_seconds: float,
+        hooks: list[Callable[[], None]],
+        *,
+        include_isolated: bool,
+    ) -> bool:
+        if not key:
+            return False
+        legacy_lease = self._theater_legacy_leases.get(key)
+        if (
+            legacy_lease is not None
+            and legacy_lease.is_live
+            and not include_isolated
+            and legacy_lease._isolated
+        ):
+            return False
+        released = False
+        if self._terminate_theater_legacy_locked(
+            key,
+            LeasePhase.RELEASED,
+            hooks,
+            include_isolated=include_isolated,
+        ):
+            released = True
+        if self._theater_last_activity.pop(key, None) is not None:
+            released = True
+        self._theater_legacy_sessions.pop(key, None)
+        if released:
+            self._drop_legacy_rename_targets_for_locked(key)
+            return True
+        alias = self._theater_legacy_rename_targets.get(key)
+        if alias is None:
+            return False
+        alias_target, alias_gen, alias_stamp = alias
+        if not self._legacy_rename_target_matches_locked(
+            alias_target, alias_gen, alias_stamp, current, ttl_seconds
+        ):
+            self._theater_legacy_rename_targets.pop(key, None)
+            return False
+        target_lease = self._theater_legacy_leases.get(alias_target)
+        if (
+            target_lease is not None
+            and target_lease.is_live
+            and not include_isolated
+            and target_lease._isolated
+        ):
+            return False
+        if self._terminate_theater_legacy_locked(
+            alias_target,
+            LeasePhase.RELEASED,
+            hooks,
+            include_isolated=include_isolated,
+        ):
+            released = True
+        if self._theater_last_activity.pop(alias_target, None) is not None:
+            released = True
+        self._theater_legacy_sessions.pop(alias_target, None)
+        self._drop_legacy_rename_targets_for_locked(alias_target)
+        self._theater_legacy_rename_targets.pop(key, None)
+        return released
 
     def release_theater_claim(
         self,
@@ -2649,57 +2752,13 @@ class TakeoverLeaseRegistry:
                                 char_key, activity_claim_id, current, char_ttl
                             )
             elif key:
-                legacy_lease = self._theater_legacy_leases.get(key)
-                if (
-                    legacy_lease is not None
-                    and legacy_lease.is_live
-                    and not include_isolated
-                    and legacy_lease._isolated
-                ):
-                    released = False
-                else:
-                    if self._terminate_theater_legacy_locked(
-                        key,
-                        LeasePhase.RELEASED,
-                        hooks,
-                        include_isolated=include_isolated,
-                    ):
-                        released = True
-                    if self._theater_last_activity.pop(key, None) is not None:
-                        released = True
-                    self._theater_legacy_sessions.pop(key, None)
-                    if released:
-                        self._drop_legacy_rename_targets_for_locked(key)
-                    else:
-                        alias = self._theater_legacy_rename_targets.get(key)
-                        if alias is not None:
-                            alias_target, alias_gen, alias_stamp = alias
-                            if self._legacy_rename_target_matches_locked(
-                                alias_target, alias_gen, alias_stamp, current, ttl_seconds
-                            ):
-                                target_lease = self._theater_legacy_leases.get(alias_target)
-                                if (
-                                    target_lease is not None
-                                    and target_lease.is_live
-                                    and not include_isolated
-                                    and target_lease._isolated
-                                ):
-                                    released = False
-                                else:
-                                    if self._terminate_theater_legacy_locked(
-                                        alias_target,
-                                        LeasePhase.RELEASED,
-                                        hooks,
-                                        include_isolated=include_isolated,
-                                    ):
-                                        released = True
-                                    if self._theater_last_activity.pop(alias_target, None) is not None:
-                                        released = True
-                                    self._theater_legacy_sessions.pop(alias_target, None)
-                                    self._drop_legacy_rename_targets_for_locked(alias_target)
-                                    self._theater_legacy_rename_targets.pop(key, None)
-                            else:
-                                self._theater_legacy_rename_targets.pop(key, None)
+                released = self._release_legacy_theater_locked(
+                    key,
+                    current,
+                    ttl_seconds,
+                    hooks,
+                    include_isolated=include_isolated,
+                )
         _run_release_hooks(hooks)
         return released
 
@@ -3219,6 +3278,7 @@ class TakeoverLeaseRegistry:
                         hooks,
                         include_isolated=include_isolated,
                     )
+                    self._drop_legacy_rename_targets_for_locked(legacy_name)
 
             self._record_ended_session_locked(identity, lifecycle, current, ended_ttl)
             return
@@ -3277,21 +3337,13 @@ class TakeoverLeaseRegistry:
                         char_key, activity_claim_id, current, char_ttl
                     )
         elif name:
-            legacy_lease = self._theater_legacy_leases.get(name)
-            if not (
-                legacy_lease is not None
-                and legacy_lease.is_live
-                and not include_isolated
-                and legacy_lease._isolated
-            ):
-                self._theater_last_activity.pop(name, None)
-                self._theater_legacy_sessions.pop(name, None)
-                self._terminate_theater_legacy_locked(
-                    name,
-                    LeasePhase.RELEASED,
-                    hooks,
-                    include_isolated=include_isolated,
-                )
+            self._release_legacy_theater_locked(
+                name,
+                current,
+                ttl_seconds,
+                hooks,
+                include_isolated=include_isolated,
+            )
 
     def end_theater_session(
         self,
