@@ -1,4 +1,4 @@
-import { useCallback, useRef, useSyncExternalStore } from 'react';
+import { useCallback, useLayoutEffect, useRef, useSyncExternalStore } from 'react';
 import type { ChatStore, ChatStoreSlices } from './chat-store';
 
 export function shallowEqualObject<T extends Record<string, unknown>>(a: T, b: T): boolean {
@@ -26,19 +26,45 @@ export function useChatStoreSelector<T>(
   isEqualRef.current = isEqual;
 
   const cacheRef = useRef<{
+    store: ChatStore;
     hasValue: boolean;
     selection: T;
   }>({
+    store,
     hasValue: false,
     selection: undefined as T,
   });
 
+  const committedRef = useRef<{
+    store: ChatStore;
+    hasValue: boolean;
+    value: T;
+  }>({
+    store,
+    hasValue: false,
+    value: undefined as T,
+  });
+
+  if (cacheRef.current.store !== store) {
+    cacheRef.current = {
+      store,
+      hasValue: false,
+      selection: undefined as T,
+    };
+    committedRef.current = {
+      store,
+      hasValue: false,
+      value: undefined as T,
+    };
+  }
+
   const getSelection = useCallback((): T => {
     const nextSelection = selectorRef.current(store.getSnapshot());
     const cache = cacheRef.current;
-    if (cache.hasValue && isEqualRef.current(cache.selection, nextSelection)) {
+    if (cache.store === store && cache.hasValue && isEqualRef.current(cache.selection, nextSelection)) {
       return cache.selection;
     }
+    cache.store = store;
     cache.hasValue = true;
     cache.selection = nextSelection;
     return nextSelection;
@@ -49,12 +75,27 @@ export function useChatStoreSelector<T>(
       store.subscribeSlice(
         (slices) => selectorRef.current(slices),
         onStoreChange,
-        (a, b) => isEqualRef.current(a, b),
+        (_prevEntryValue, next) => {
+          const committed = committedRef.current;
+          return committed.store === store
+            && committed.hasValue
+            && isEqualRef.current(committed.value, next);
+        },
       ),
     [store],
   );
 
-  return useSyncExternalStore(subscribe, getSelection, getSelection);
+  const selection = useSyncExternalStore(subscribe, getSelection, getSelection);
+
+  useLayoutEffect(() => {
+    committedRef.current = {
+      store,
+      hasValue: true,
+      value: selection,
+    };
+  });
+
+  return selection;
 }
 
 export function useChatStoreErrorResetSeq(store: ChatStore): number {

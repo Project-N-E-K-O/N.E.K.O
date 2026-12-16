@@ -135,7 +135,7 @@ type FlatNonMessageSliceKeys =
   | keyof ChatWindowHandlers;
 type MissingSchemaPropKeys = Exclude<keyof ChatWindowNonMessageSchemaProps, FlatNonMessageSliceKeys>;
 type ExtraStorePropKeys = Exclude<FlatNonMessageSliceKeys, keyof ChatWindowNonMessageSchemaProps>;
-const _schemaSliceCoverageGuard: readonly [MissingSchemaPropKeys, ExtraStorePropKeys] | null = null;
+const _schemaSliceCoverageGuard: [MissingSchemaPropKeys, ExtraStorePropKeys] extends [never, never] ? true : never = true;
 void _schemaSliceCoverageGuard;
 
 export type ChatExtensionsPatch = Partial<Omit<ChatExtensionsSlice, 'avatarToolRequests'>> & {
@@ -722,11 +722,10 @@ export function createChatStore(initialProps?: Record<string, unknown>): ChatSto
       // Do not fabricate or inject turnId for direct callers such as yui-guide-* messages.
       const validated = resolveValidatedMessage(raw, snapshot.messages.length);
       if (!validated) {
-        commit({}, { forceErrorReset: true });
         return null;
       }
       const nextMessages = [...snapshot.messages, validated];
-      commit({ messages: nextMessages }, { forceErrorReset: true });
+      commit({ messages: nextMessages });
       return validated;
     },
 
@@ -758,7 +757,7 @@ export function createChatStore(initialProps?: Record<string, unknown>): ChatSto
       });
       const nextMessages = messages.slice();
       nextMessages[targetIndex] = validated;
-      commit({ messages: nextMessages }, { forceErrorReset: true });
+      commit({ messages: nextMessages });
       return validated;
     },
 
@@ -767,13 +766,9 @@ export function createChatStore(initialProps?: Record<string, unknown>): ChatSto
       const idSet = new Set(ids);
       const nextMessages = snapshot.messages.filter(message => !idSet.has(message.id));
       if (nextMessages.length === snapshot.messages.length) {
-        commit({}, { forceErrorReset: true });
         return;
       }
-      commit(
-        { messages: nextMessages.length === 0 ? EMPTY_MESSAGES : nextMessages },
-        { forceErrorReset: true },
-      );
+      commit({ messages: nextMessages.length === 0 ? EMPTY_MESSAGES : nextMessages });
     },
 
     replaceMessages(rawList: readonly unknown[]): void {
@@ -785,14 +780,14 @@ export function createChatStore(initialProps?: Record<string, unknown>): ChatSto
       const nextMessages = areMessageListsEqual(snapshot.messages, validated)
         ? snapshot.messages
         : validated;
-      commit({ messages: nextMessages }, { forceErrorReset: true });
+      commit({ messages: nextMessages });
     },
 
     setCaption(caption: ChatCaptionSlice | null): void {
       const nextCaption = isCaptionEqual(snapshot.caption, caption)
         ? snapshot.caption
         : (caption ? { ...caption } : null);
-      commit({ caption: nextCaption }, { forceErrorReset: true });
+      commit({ caption: nextCaption });
     },
 
     patchSurface(patch: Partial<ChatSurfaceSlice>): void {
@@ -805,7 +800,7 @@ export function createChatStore(initialProps?: Record<string, unknown>): ChatSto
         SURFACE_KEYS,
         SURFACE_DEEP_KEYS,
       );
-      commit({ surface: nextSurface }, { forceErrorReset: true });
+      commit({ surface: nextSurface });
     },
 
     patchComposer(patch: Partial<ChatComposerSlice>): void {
@@ -818,7 +813,7 @@ export function createChatStore(initialProps?: Record<string, unknown>): ChatSto
         COMPOSER_KEYS,
         COMPOSER_DEEP_KEYS,
       );
-      commit({ composer: nextComposer }, { forceErrorReset: true });
+      commit({ composer: nextComposer });
     },
 
     patchExtensions(patch: ChatExtensionsPatch): void {
@@ -833,15 +828,22 @@ export function createChatStore(initialProps?: Record<string, unknown>): ChatSto
 
       let nextRequests = snapshot.extensions.avatarToolRequests;
       if (Object.prototype.hasOwnProperty.call(rawPatch, 'avatarToolRequests')) {
-        const rawReqPatch = (patch.avatarToolRequests ?? {}) as Record<string, unknown>;
-        const parsedReq = avatarToolRequestsSchema.parse(rawReqPatch) as Record<string, unknown>;
-        nextRequests = mergePatchKeys(
-          snapshot.extensions.avatarToolRequests,
-          parsedReq,
-          rawReqPatch,
-          AVATAR_TOOL_REQUEST_KEYS,
-          AVATAR_REQUEST_DEEP_KEYS,
-        );
+        const incomingRequests = rawPatch.avatarToolRequests;
+        if (incomingRequests !== undefined) {
+          if (typeof incomingRequests !== 'object' || incomingRequests === null || Array.isArray(incomingRequests)) {
+            avatarToolRequestsSchema.parse(incomingRequests);
+            return;
+          }
+          const rawReqPatch = incomingRequests as Record<string, unknown>;
+          const parsedReq = avatarToolRequestsSchema.parse(rawReqPatch) as Record<string, unknown>;
+          nextRequests = mergePatchKeys(
+            snapshot.extensions.avatarToolRequests,
+            parsedReq,
+            rawReqPatch,
+            AVATAR_TOOL_REQUEST_KEYS,
+            AVATAR_REQUEST_DEEP_KEYS,
+          );
+        }
       }
 
       const mergedTop: Record<string, unknown> = {
@@ -856,14 +858,14 @@ export function createChatStore(initialProps?: Record<string, unknown>): ChatSto
         mergedTop[key] = (nextRequests as Record<string, unknown>)[key];
       }
       const nextExtensions = reconcileExtensionsFromRecord(snapshot.extensions, mergedTop);
-      commit({ extensions: nextExtensions }, { forceErrorReset: true });
+      commit({ extensions: nextExtensions });
     },
 
     patchChrome(patch: Partial<ChatChromeLabelsSlice>): void {
       const rawPatch = patch as Record<string, unknown>;
       const parsed = chromeSliceSchema.parse(rawPatch) as Record<string, unknown>;
       const nextChrome = mergePatchKeys(snapshot.chrome, parsed, rawPatch, CHROME_KEYS);
-      commit({ chrome: nextChrome }, { forceErrorReset: true });
+      commit({ chrome: nextChrome });
     },
 
     setHandlers(handlers: Partial<ChatWindowHandlers>): void {
@@ -873,7 +875,7 @@ export function createChatStore(initialProps?: Record<string, unknown>): ChatSto
         handlersSliceSchema.parse(rawPatch) as Record<string, unknown>,
       );
       const nextHandlers = mergePatchKeys(snapshot.handlers, parsed, rawPatch, HANDLER_KEYS);
-      commit({ handlers: nextHandlers }, { forceErrorReset: true });
+      commit({ handlers: nextHandlers });
     },
 
     ingestLegacyProps(rawProps: Record<string, unknown> | undefined): void {

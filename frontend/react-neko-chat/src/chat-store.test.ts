@@ -3,6 +3,7 @@ import { act, fireEvent } from '@testing-library/react';
 import ReactDOM from 'react-dom/client';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { ChatWindowProps } from './App';
+import * as chatStoreModule from './chat-store';
 import { createChatStore, type ChatStore } from './chat-store';
 import { chatMessageSchema, validateAndRepairMessage } from './message-schema';
 import { mount, mountWithStore, StoreErrorBoundaryHost, unmount } from './mount';
@@ -195,6 +196,8 @@ describe('ChatStore ingress validation and WeakMap cache', () => {
     expect(() => store.ingestLegacyProps({ messages: 'not-an-array' })).toThrow();
     expect(() => store.patchSurface({ chatSurfaceMode: 'bogus' as never })).toThrow();
     expect(() => store.patchComposer({ composerDisabled: 'nope' as never })).toThrow();
+    expect(() => store.patchExtensions({ avatarToolRequests: null as never })).toThrow();
+    expect(() => store.patchExtensions({ avatarToolRequests: 'bad' as never })).toThrow();
     expect(store.getSnapshot().messages).toHaveLength(1);
     expect(store.getErrorResetSeq()).toBe(prevSeq);
 
@@ -303,10 +306,18 @@ describe('ChatStore ErrorBoundary unconditional recovery, slice isolation, and u
     });
     expect(container.textContent).toBe('recovered:0');
 
+    // No-op direct mutations must not bump errorResetSeq unnecessarily, while
+    // ingestLegacyProps always bumps it unconditionally.
+    const seqAfterRecovery = store.getErrorResetSeq();
+    store.removeMessages(['does-not-exist']);
+    store.setCaption(null);
+    store.replaceMessages([]);
+    expect(store.getErrorResetSeq()).toBe(seqAfterRecovery);
+
     act(() => root.unmount());
   });
 
-  it('does not re-invoke root.render() on repeated mount() calls and cleans up subscribers on unmount()', () => {
+  it('does not re-invoke root.render() on repeated mount() calls and distinguishes owned vs external store unmount cleanup', () => {
     const originalCreateRoot = ReactDOM.createRoot;
     let renderCalls = 0;
     vi.spyOn(ReactDOM, 'createRoot').mockImplementation((...args) => {
@@ -319,12 +330,24 @@ describe('ChatStore ErrorBoundary unconditional recovery, slice isolation, and u
       return realRoot;
     });
 
+    const createdOwnedStores: ChatStore[] = [];
+    const originalCreateChatStore = chatStoreModule.createChatStore;
+    vi.spyOn(chatStoreModule, 'createChatStore').mockImplementation((...args) => {
+      const created = originalCreateChatStore(...args);
+      createdOwnedStores.push(created);
+      return created;
+    });
+
+    // 1. Owned store path via legacy mount(): root.render called once, unmount() disposes internal store.
     const container = makeContainer();
     act(() => {
       mount(container, { chatSurfaceMode: 'full', messages: [makeTextMessage('m1', 'first line')] } as ChatWindowProps);
     });
     expect(renderCalls).toBe(1);
     expect(container.textContent).toContain('first line');
+    expect(createdOwnedStores).toHaveLength(1);
+    const ownedStore = createdOwnedStores[0];
+    expect(ownedStore.getSubscriberCount()).toBeGreaterThan(0);
 
     act(() => {
       mount(container, { chatSurfaceMode: 'full', messages: [makeTextMessage('m1', 'first line'), makeTextMessage('m2', 'second line')] } as ChatWindowProps);
@@ -332,25 +355,123 @@ describe('ChatStore ErrorBoundary unconditional recovery, slice isolation, and u
     expect(renderCalls).toBe(1);
     expect(container.textContent).toContain('second line');
 
-    // Verify mountWithStore + unmount cleans up all subscribers synchronously.
-    const externalStore = createChatStore({ chatSurfaceMode: 'full', messages: [] });
-    const storeContainer = makeContainer();
     act(() => {
-      mountWithStore(storeContainer, externalStore);
+      unmount(container);
     });
-    expect(externalStore.getSubscriberCount()).toBeGreaterThan(0);
+    expect(ownedStore.getSubscriberCount()).toBe(0);
 
+    // 2. External store path via mountWithStore(): unmounting one container clears only that
+    // container's React subscribers and must NOT dispose external listeners or a second container.
+    const externalStore = originalCreateChatStore({ chatSurfaceMode: 'full', messages: [] });
+    const containerA = makeContainer();
+    const containerB = makeContainer();
     const manualListener = vi.fn();
     externalStore.subscribeSlice(s => s.messages, manualListener);
-    expect(externalStore.getSubscriberCount()).toBeGreaterThan(1);
+    expect(externalStore.getSubscriberCount()).toBe(1);
 
     act(() => {
-      unmount(storeContainer);
+      mountWithStore(containerA, externalStore);
     });
-    expect(externalStore.getSubscriberCount()).toBe(0);
+    const subsWithOneContainer = externalStore.getSubscriberCount();
+    expect(subsWithOneContainer).toBeGreaterThan(1);
 
-    externalStore.appendMessage(makeTextMessage('after-unmount', 'ignored'));
-    expect(manualListener).not.toHaveBeenCalled();
+    act(() => {
+      mountWithStore(containerB, externalStore);
+    });
+    const subsWithTwoContainers = externalStore.getSubscriberCount();
+    expect(subsWithTwoContainers).toBeGreaterThan(subsWithOneContainer);
+
+    act(() => {
+      unmount(containerA);
+    });
+    expect(externalStore.getSubscriberCount()).toBe(subsWithOneContainer);
+
+    act(() => {
+      externalStore.appendMessage(makeTextMessage('still-alive', 'shared update'));
+    });
+    expect(manualListener).toHaveBeenCalledTimes(1);
+    expect(containerB.textContent).toContain('shared update');
+
+    act(() => {
+      unmount(containerB);
+    });
+    expect(externalStore.getSubscriberCount()).toBe(1);
+
+    externalStore.appendMessage(makeTextMessage('still-subscribed', 'manual only'));
+    expect(manualListener).toHaveBeenCalledTimes(2);
+
+    // Explicit dispose() clears remaining external subscribers.
+    externalStore.dispose();
+    expect(externalStore.getSubscriberCount()).toBe(0);
+    externalStore.appendMessage(makeTextMessage('after-dispose', 'ignored'));
+    expect(manualListener).toHaveBeenCalledTimes(2);
+  });
+
+  it('keeps useChatStoreSelector synchronized when selector props or store identity change', () => {
+    const storeA = createChatStore({
+      chatSurfaceMode: 'full',
+      messages: [makeTextMessage('m1', 'first')],
+    });
+    const storeB = createChatStore({
+      chatSurfaceMode: 'full',
+      messages: [makeTextMessage('m2', 'from store B')],
+    });
+
+    let renders = 0;
+    function TargetWatcher({ activeStore, targetId }: { activeStore: ChatStore; targetId: string }) {
+      renders += 1;
+      const present = useChatStoreSelector(
+        activeStore,
+        s => s.messages.some(m => m.id === targetId),
+      );
+      return React.createElement('span', null, `${targetId}:${present ? 'yes' : 'no'}`);
+    }
+
+    const container = makeContainer();
+    const root = ReactDOM.createRoot(container);
+
+    // Step 1: initial targetId='m1' exists -> renders true (entry.lastValue starts as true).
+    act(() => {
+      root.render(React.createElement(TargetWatcher, { activeStore: storeA, targetId: 'm1' }));
+    });
+    expect(container.textContent).toBe('m1:yes');
+
+    // Step 2: prop changes to targetId='m2' (not yet in storeA) -> renders false.
+    act(() => {
+      root.render(React.createElement(TargetWatcher, { activeStore: storeA, targetId: 'm2' }));
+    });
+    expect(container.textContent).toBe('m2:no');
+    const rendersBeforeAppend = renders;
+
+    // Step 3: directly appending 'm2' (with no intermediate store event) flips
+    // selector result from false -> true and MUST re-render even though
+    // entry.lastValue from Step 1 was true.
+    act(() => {
+      storeA.appendMessage(makeTextMessage('m2', 'arrived'));
+    });
+    expect(container.textContent).toBe('m2:yes');
+    expect(renders).toBe(rendersBeforeAppend + 1);
+
+    // Unrelated message after settling must not wake TargetWatcher.
+    const rendersAfterArrive = renders;
+    act(() => {
+      storeA.appendMessage(makeTextMessage('m-other', 'unrelated'));
+    });
+    expect(renders).toBe(rendersAfterArrive);
+    expect(container.textContent).toBe('m2:yes');
+
+    // Step 4: switching store prop from storeA -> storeB resets caches and tracks storeB updates.
+    act(() => {
+      root.render(React.createElement(TargetWatcher, { activeStore: storeB, targetId: 'm3' }));
+    });
+    expect(container.textContent).toBe('m3:no');
+
+    act(() => {
+      storeB.appendMessage(makeTextMessage('m3', 'arrived in B'));
+    });
+    expect(container.textContent).toBe('m3:yes');
+
+    act(() => root.unmount());
   });
 
   it('isolates slice subscriptions so message and caption churn do not wake unrelated slice subscribers', () => {

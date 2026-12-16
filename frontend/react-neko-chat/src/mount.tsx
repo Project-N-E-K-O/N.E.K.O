@@ -77,7 +77,9 @@ export function unmount(container: HTMLElement) {
   if (!entry) return;
   mountedContainers.delete(container);
   entry.root.unmount();
-  entry.store?.dispose();
+  if (entry.ownsStore) {
+    entry.store?.dispose();
+  }
 }
 
 export function mountAvatarToolEditor(container: HTMLElement) {
