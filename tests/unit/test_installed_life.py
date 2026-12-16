@@ -11,7 +11,7 @@ import pytest
 
 from main_logic import hobby_preview
 from main_logic.hobby_ledger import HobbyLedger
-from main_logic.role_runtime import expression, install_life, install_work
+from main_logic.role_runtime import expression, install_life, install_work, runtime
 from tests.unit.test_installed_work import _role, _say
 
 
@@ -176,6 +176,39 @@ async def test_feedback_is_per_original_and_next_cover_only(desk):
     assert HobbyLedger(*studio.identity, create=False).read(first.id).content == first.content
     assert hobby_preview.read_book(studio.identity, require_existing=True)["skills"]["cover"]["completed"] == 2
     await owner.aclose()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("boundary", ["session", "reload", "intervening_input"])
+async def test_feedback_cannot_refer_to_a_cover_from_an_earlier_conversation(desk, boundary):
+    open_role, _, now, _ = desk
+    owner, studio = open_role()
+
+    async def act(text):
+        read = _say(owner, text)
+        await studio.settle()
+        return read
+
+    try:
+        owner.manager.session = object()
+        await act("/neko work")
+        await act("/neko cover")
+        await act("/neko prefer palette orange")
+        now[0] += 2700
+        await act("/neko leisure")
+        await act("/neko show cover")
+        owner.manager.render_chat_blocks.assert_awaited_once()
+        if boundary == "session":
+            owner.manager.session = object()
+        elif boundary == "reload":
+            owner.manager._reload_generation = owner.reload_generation + 1
+        else:
+            runtime.interrupt(owner.manager)
+        await act("这次标题很好下次用蓝色")
+        read = await act("/neko preferences")
+        assert json.loads(read())["preferences"] == {"palette": "orange"}
+    finally:
+        await owner.aclose()
 
 
 @pytest.mark.asyncio

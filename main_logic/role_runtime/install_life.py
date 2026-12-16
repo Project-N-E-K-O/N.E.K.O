@@ -9,7 +9,7 @@ import logging
 import sqlite3
 from collections import deque
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import date
 from pathlib import Path
 from uuid import uuid4
@@ -62,7 +62,7 @@ class Studio:
         self._stage_changed = None
         self._closed = False
         self._withdraw = None
-        self._shown = None
+        self._shown: tuple[expression.Turn, CoverSample] | None = None
         self._last = self._read_receipt = self._recent = None
         self.work = self.result = None
         self._prefs = self._skills = None
@@ -143,7 +143,11 @@ class Studio:
         if self._last == turn.revision:
             return None
         typed = turn.source == "text"
-        sample = self._shown if typed else None
+        sample = None
+        if typed and self._shown is not None:
+            shown, cover = self._shown
+            if shown.immediately_precedes(turn):
+                sample = cover
         command, scope = desk_intent.decode(turn.text, shown_cover=sample is not None)
         # A transcript with a reader may only recall verified finished editions.
         if not typed and not (command == "read" and scope):
@@ -326,8 +330,10 @@ class Studio:
             sent = await self.owner.manager.render_chat_blocks(
                 parts, request_id="hobby:" + uuid4().hex, source="system", source_name="N.E.K.O.",
             )
-            if sent and change.card_current():
-                self._shown = sample
+            if sent and sample is not None and change.turn is not None and change.card_current():
+                # Keep only the successfully displayed cover and a text-free
+                # anchor for the next input in this conversation.
+                self._shown = replace(change.turn, text=""), sample
 
     def _clear(self, status):
         self._outcome = status
