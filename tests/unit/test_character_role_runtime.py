@@ -141,6 +141,44 @@ def test_partial_installation_is_rolled_back_and_retry_installs_once(monkeypatch
     asyncio.run(example())
 
 
+@pytest.mark.parametrize("rebuild", [False, True])
+def test_synchronous_install_failure_drains_after_retire_or_rebuild(monkeypatch, rebuild):
+    role, revoked, drained = manager(), [], []
+
+    def install(owner):
+        label = len(revoked)
+
+        async def drain():
+            await asyncio.sleep(0)
+            drained.append(label)
+
+        owner.attach("part", SimpleNamespace(revoke=lambda: revoked.append(label), aclose=drain))
+        if label < 2:
+            raise RuntimeError("partial install")
+
+    monkeypatch.setattr(composition, "install", install)
+    for _ in range(2):
+        with pytest.raises(RuntimeError, match="partial install"):
+            runtime.get_runtime(role)
+        assert not hasattr(role, "_role_runtime")
+    assert revoked == [0, 1] and drained == []
+    if rebuild:
+        assert runtime.get_runtime(role).current()
+    runtime.retire(role)
+    runtime.retire(role)
+    expected = [0, 1, 2] if rebuild else [0, 1]
+    assert revoked == expected and drained == []
+
+    async def shutdown():
+        await asyncio.gather(runtime.close_all([role]), runtime.close_all([role]))
+        await runtime.close_all([role])
+
+    asyncio.run(shutdown())
+    assert sorted(drained) == expected
+    assert revoked == expected
+    assert not getattr(role, "_deferred_role_closes", None)
+
+
 def test_repeated_shutdown_drains_components_once_in_reverse_order():
     async def example():
         a, b = manager(), manager("B")

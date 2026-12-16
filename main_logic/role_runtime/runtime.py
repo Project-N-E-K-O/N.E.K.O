@@ -106,9 +106,18 @@ class RoleRuntime:
             try:
                 loop = asyncio.get_running_loop()
             except RuntimeError:
-                # Synchronous teardown can still be drained by close_all().
+                # Failed installations lose the active slot so a retry can
+                # proceed. Keep them on this manager until a loop can drain them.
+                if not isinstance(getattr(self.manager, "_deferred_role_closes", None), set):
+                    self.manager._deferred_role_closes = set()
+                self.manager._deferred_role_closes.add(self)
                 return None
             self._closing = loop.create_task(self._finalize(), name="neko-role-close")
+            deferred = getattr(self.manager, "_deferred_role_closes", None)
+            if isinstance(deferred, set):
+                deferred.discard(self)
+                if not deferred:
+                    del self.manager._deferred_role_closes
             _retiring.add(self._closing)
             self._closing.add_done_callback(_retiring.discard)
         return self._closing
@@ -119,7 +128,18 @@ class RoleRuntime:
             await asyncio.shield(task)
 
 
+def _resume_closes(manager) -> None:
+    deferred = getattr(manager, "_deferred_role_closes", None)
+    if not isinstance(deferred, set):
+        return
+    for owner in tuple(deferred):
+        if owner._start_close() is None:
+            # Still synchronous. Leave the rest for the next async entry.
+            break
+
+
 def get_runtime(manager) -> RoleRuntime | None:
+    _resume_closes(manager)
     owner = getattr(manager, "_role_runtime", None)
     if isinstance(owner, RoleRuntime):
         if owner.current():
@@ -151,6 +171,7 @@ def interrupt(manager) -> None:
 def retire(manager) -> None:
     """Permanently fence this manager before a replacement is published."""
     manager._role_runtime_retired = True
+    _resume_closes(manager)
     owner = getattr(manager, "_role_runtime", None)
     if isinstance(owner, RoleRuntime):
         owner.revoke()
