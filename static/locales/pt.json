@@ -1,4 +1,32 @@
 {
+    "workNote": {
+        "stuckReserved": "Na próxima vez que você digitar apenas “Travei” aqui, vou mostrar o próximo passo deste marcador uma única vez.",
+        "stuckCooling": "Na próxima vez que você digitar apenas “Travei” aqui, vou mostrar o próximo passo uma vez. Se ainda não tiver passado um minuto desde a última dica, vou pular o aviso e não vou enviá-lo depois.",
+        "stuckCancelled": "Cancelei o lembrete para quando você travar.",
+        "needNext": "Salve uma etapa no marcador no formato “Próximo passo: escrever testes”.",
+        "reserved": "Se você estiver livre no fim desta sessão de foco, vou incluir o marcador no aviso.",
+        "needFocus": "Primeiro, inicie no chat um timer de foco com aviso no fim.",
+        "cancelled": "Desativei o lembrete do marcador. O timer continua igual.",
+        "return": "Na volta, você pode continuar a partir do marcador.",
+        "textOnly": "Os marcadores de trabalho aceitam apenas texto. Remova os anexos primeiro.",
+        "saved": "Marcador salvo por até 8 horas. Ele será apagado ao sair do modo de trabalho ou perder a conexão.",
+        "savedText": "Onde você parou",
+        "next": "Seu próximo passo",
+        "compare": "Compare os dados de entrada e as condições dos dois testes. Altere uma condição e tente de novo.",
+        "noClue": "Anote “Próximo passo: escrever testes” ou compare dois resultados no formato “Teste A passed, teste B failed”.",
+        "dismissed": "As dicas estão desativadas para este marcador. Salve outro para voltar a pedir dicas.",
+        "cooldown": "Você acabou de ver esta dica. Tente de novo em um minuto ou atualize o marcador.",
+        "empty": "Ainda não há um marcador nesta sessão de trabalho.",
+        "cleared": "Marcador apagado. As mensagens já exibidas continuam no chat.",
+        "invalid": "Digite /neko bookmark save seguido de 1 a 400 caracteres.",
+        "unavailable": "Marcador indisponível. No dispositivo de controle local, ative o temporizador de foco no modo de trabalho."
+    },
+    "companionSession": {
+        "workTimer": {
+            "focusDone": "O tempo de foco acabou. Que tal se alongar?",
+            "restDone": "A pausa acabou. Volte no seu ritmo."
+        }
+    },
     "ambientContext": {
         "ballad": "Cerca de {bpm} BPM, com ritmo suave de balada lenta.",
         "dance": "Cerca de {bpm} BPM, com uma batida forte e regular que lembra música dançante.",

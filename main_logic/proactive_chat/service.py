@@ -934,9 +934,9 @@ async def handle_proactive_chat(
                     body=entry_result.body,
                     status_code=entry_result.status_code,
                 )
-            if opening is not None and not opening.allowed():
-                return ProactiveChatResult(body=_proactive_pass_body(PROACTIVE_REASON_PASS_DISABLED))
             voice_language = _resolve_proactive_locale(command, mgr, fmt="full")
+            if opening is not None:
+                opening.admit_candidate()
             delivered = await mgr.trigger_voice_proactive_nudge(
                 language=voice_language,
                 allow_vision=_voice_fast_path_allows_vision(
@@ -2091,6 +2091,8 @@ async def handle_proactive_chat(
             enabled_modes,
             sources,
             has_reminiscence=bool(_surfaced_reflection_ids),
+            opening=opening,
+            followup=bool(_has_unfinished_thread or _surfaced_commitment_ids or _surfaced_clarification_ids),
         )
         if source_weight_selection.weights:
             source_weights = source_weight_selection.weights

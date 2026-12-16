@@ -130,14 +130,14 @@ class RoleRuntime:
     def component(self, key: str):
         return self._components.get(key) if self.current() else None
 
-    def _notify(self, event: str) -> None:
+    def _notify(self, event: str, *args) -> None:
         for item in reversed(tuple(self._components.values())):
             if self.closed and event != "revoke":
                 break
             try:
                 callback = getattr(item, event, None)
                 if callback is not None:
-                    callback()
+                    callback(*args)
             except Exception:
                 _log.warning("Role component %s failed", event)
 
@@ -227,6 +227,13 @@ def interrupt(manager) -> None:
     if isinstance(owner, RoleRuntime) and owner.current():
         owner._input_revision += 1
         owner._notify("interrupt")
+
+
+def session_ended(manager, session) -> None:
+    """Release session-bound state even while a temporary reload pauses access."""
+    owner = getattr(manager, "_role_runtime", None)
+    if isinstance(owner, RoleRuntime):
+        owner._notify("session_ended", session)
 
 
 def retire(manager) -> None:

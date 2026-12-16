@@ -1081,6 +1081,7 @@ class StreamingMixin:
                     no_interrupt = is_sticker_msg
                     memory_text = self._clean_frontend_memory_text(message.get("memory_text"))
                     combined_items: list[dict] = []
+                    had_queued_stickers = False
                     sticker_epoch = int(getattr(self, "_pending_sticker_epoch", 0) or 0)
 
                     def _sticker_turn_invalidated() -> bool:
@@ -1156,6 +1157,7 @@ class StreamingMixin:
                         # so chronological order is preserved inside one turn.
                         pending_stickers = getattr(self, "_pending_sticker_items", None)
                         if isinstance(pending_stickers, list) and pending_stickers:
+                            had_queued_stickers = True
                             absorbed = list(pending_stickers)
                             pending_stickers.clear()
                             self._pending_sticker_meta = None
@@ -1186,22 +1188,48 @@ class StreamingMixin:
 
                     message_source = str(message.get("source") or "").strip()
                     record_data = memory_text or data
-                    if (getattr(self, "_role_runtime", None) is not None
-                            and record_data.strip() and is_chat_input_source(message_source)):
+                    local_read = False
+                    role_session = self.session
+                    owner = getattr(self, "_role_runtime", None)
+                    if (owner is not None and record_data.strip() and is_chat_input_source(message_source)):
                         from main_logic.role_runtime.runtime import interrupt
 
                         interrupt(self)
+                        # A local original is a system card, not a prompt. Keep mixed
+                        # submissions on the normal path so their attachments are consumed.
+                        if (
+                            not is_sticker_msg and not had_queued_stickers
+                            and message.get("input_kind") in (None, "", "text")
+                            and record_data == data and data == message.get("data")
+                            and not message.get("attachments")
+                            and isinstance(self.session, OmniOfflineClient)
+                            and not getattr(self.session, "_pending_images", None)
+                            and not getattr(self.session, "_pending_plugin_images", None)
+                            and owner.component("work") is not None
+                        ):
+                            from main_logic.role_runtime.install_work import try_local_read
+
+                            revision = owner.input_revision
+
+                            def _same_read_turn():
+                                return (self.session is role_session and owner.current()
+                                        and owner.input_revision == revision)
+
+                            local_read = await try_local_read(
+                                owner, record_data, on_dispatch_attempted=on_dispatch_attempted,
+                            )
+                            if not _same_read_turn():
+                                return
                     # Additional turn context (knowledge/corpus/memory): start parallel retrieval as soon as original user text arrives,
                     # alongside interruption, TTS cleanup, and focused-cognition checks below; retrieve results before model submission,
                     # sharing one time budget. Query with visible original user text (record_data),
                     # not data that may contain hidden scaffolding.
-                    _turn_context_job = self._start_turn_context(
+                    _turn_context_job = None if local_read else self._start_turn_context(
                         record_data, ingress_time=self._user_input_ingress_time(message),
                     )
                     role_reader = None
-                    role_session = self.session
                     if (
-                        not is_sticker_msg and is_chat_input_source(message_source)
+                        not local_read and not is_sticker_msg and is_chat_input_source(message_source)
                         and isinstance(role_session, OmniOfflineClient)
                         and getattr(self, "_role_runtime", None) is not None
                     ):
@@ -1249,6 +1277,8 @@ class StreamingMixin:
                         async with self.lock:
                             interrupted_speech_id = self.current_speech_id
 
+                        if local_read and not _same_read_turn():
+                            return
                         # Then stop the **producer**: an offline session may be running an independent-ASR
                         # external turn (_external_voice_submit_task), or an ordinary text response not yet
                         # fully received. speech_id rotates below; without cancellation that stream
@@ -1275,9 +1305,20 @@ class StreamingMixin:
                         # settled by the new response's _finalize_turn_after_emit; if no new response occurs, settle after input processing
                         # when the session becomes idle.
 
+                        if local_read and not _same_read_turn():
+                            return
                         self.audio_resampler.clear()
                         await self._clear_tts_pipeline()
+                        if local_read and not _same_read_turn():
+                            return
                         await self.send_user_activity(interrupted_speech_id)
+
+                    if local_read:
+                        # Seal the command just like a local menu command. No assistant
+                        # turn, text callback, memory analysis or fresh speech id.
+                        if _same_read_turn():
+                            await self._emit_agent_callback_turn_end(message.get("request_id"))
+                        return
 
                     # Then generate a new speech_id for this response (TTS and lipsync).
                     sticker_requeued = False
