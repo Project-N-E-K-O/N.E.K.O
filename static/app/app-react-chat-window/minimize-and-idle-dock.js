@@ -330,6 +330,13 @@
     }
 
     function isElectronChatIdleTargetAvailable(bridge) {
+        var proto = I.surfaceProtocol || window.nekoChatSurfaceProtocol || null;
+        if (proto && typeof proto.hasAuthoritativeSnapshot === 'function' && proto.hasAuthoritativeSnapshot()) {
+            var snap = typeof proto.getLatestSnapshot === 'function' ? proto.getLatestSnapshot() : null;
+            if (snap && typeof snap.visible === 'boolean') {
+                return snap.visible === true;
+            }
+        }
         if (bridge && typeof bridge.isIdleTargetAvailable === 'function') {
             try {
                 return bridge.isIdleTargetAvailable() === true;
@@ -338,6 +345,18 @@
             }
         }
         return !document.hidden;
+    }
+
+    function readAuthoritativeSurfaceGeometry() {
+        var proto = I.surfaceProtocol || window.nekoChatSurfaceProtocol || null;
+        if (!proto || typeof proto.isSnapshotDriven !== 'function' || !proto.isSnapshotDriven()) {
+            return null;
+        }
+        return typeof I.getSurfaceGeometry === 'function' ? I.getSurfaceGeometry() : null;
+    }
+
+    function isHostDragActive() {
+        return typeof I.isHostDragActive === 'function' && I.isHostDragActive();
     }
 
     function noteElectronChatIdleTargetAvailability(available, forceNewEpoch) {
@@ -497,6 +516,37 @@
             return;
         }
 
+        var authGeo = readAuthoritativeSurfaceGeometry();
+        var authWindowRect = authGeo && authGeo.bounds
+            ? normalizeElectronWindowBoundsRect(authGeo.bounds)
+            : null;
+        if (authWindowRect) {
+            var authYarnRect = getElectronChatMinimizedScreenRect(authWindowRect);
+            if (authYarnRect) {
+                var authSig = getElectronChatMinimizedStateSignature(true, authYarnRect);
+                if (authSig === I.electronChatMinimizedStateSignature &&
+                    reason === 'poll' &&
+                    now - I.electronChatMinimizedStatePublishedAt < I.ELECTRON_CHAT_MINIMIZED_STATE_HEARTBEAT_MS) {
+                    return;
+                }
+                I.electronChatMinimizedStateSignature = authSig;
+                I.electronChatMinimizedStatePublishedAt = now;
+                window.dispatchEvent(new CustomEvent('neko:idle-chat-minimized-state', {
+                    detail: {
+                        action: 'idle_chat_minimized_state',
+                        source: 'chat-window',
+                        reason: reason || 'sync',
+                        available: true,
+                        minimized: true,
+                        screenRect: authYarnRect,
+                        timestamp: now,
+                        lifecycleSequence: nextIdleChatLifecycleSequence()
+                    }
+                }));
+                return;
+            }
+        }
+
         var requestAvailabilityEpoch = getElectronChatIdleTargetAvailabilityEpoch(bridge);
         bridge.getBounds().then(function (bounds) {
             // getBounds 是异步 IPC。托盘关闭或展开可能发生在请求与回调之间；
@@ -644,14 +694,18 @@
         var reason = options && typeof options.reason === 'string' && options.reason
             ? options.reason
             : 'cat1-pair-move';
+        if (isHostDragActive()) return;
         if (I.isElectronLinuxRuntime() && !force) return;
         var bridge = getElectronIdleDockBridge();
         if (!bridge || !isElectronChatWindowCollapsed(bridge)) return;
         if (I.hasElectronIdleDockPendingOrActive()) return;
-        var carrierBounds = null;
-        try {
-            carrierBounds = await bridge.getBounds();
-        } catch (_) {}
+        var authGeo = readAuthoritativeSurfaceGeometry();
+        var carrierBounds = authGeo && authGeo.bounds ? authGeo.bounds : null;
+        if (!carrierBounds) {
+            try {
+                carrierBounds = await bridge.getBounds();
+            } catch (_) {}
+        }
         var targetBounds = electronVisibleYarnRectToWindowBounds(bounds, carrierBounds);
         if (!targetBounds) return;
         try {
@@ -757,12 +811,17 @@
     }
 
     async function applyElectronIdleDockPosition() {
+        if (isHostDragActive()) return;
         var bridge = getElectronIdleDockBridge();
         var targetRect = normalizeElectronRect(I.electronIdleDockLastScreenRect);
         var positionSeq = I.electronIdleDockPositionSeq;
         if (!bridge || !targetRect || !isElectronIdleDockPositionCurrent(positionSeq)) return;
 
+        var authGeo = readAuthoritativeSurfaceGeometry();
         var bounds = I.electronIdleDockCurrentBounds;
+        if (!bounds && authGeo && authGeo.bounds) {
+            bounds = rememberElectronIdleDockBounds(authGeo.bounds);
+        }
         if (!bounds) {
             try {
                 bounds = await bridge.getBounds();
@@ -785,6 +844,9 @@
             height: height
         };
 
+        if (!I.electronIdleDockWorkArea && authGeo && authGeo.workArea) {
+            I.electronIdleDockWorkArea = authGeo.workArea;
+        }
         if (!I.electronIdleDockWorkArea && typeof bridge.getWorkArea === 'function') {
             try {
                 var workArea = await bridge.getWorkArea();
@@ -915,11 +977,14 @@
         }
 
         I.electronIdleDockEntering = true;
-        var entrySavedBounds = null;
-        try {
-            entrySavedBounds = await bridge.getBounds();
-        } catch (_) {
-            entrySavedBounds = null;
+        var entryAuthGeo = readAuthoritativeSurfaceGeometry();
+        var entrySavedBounds = entryAuthGeo && entryAuthGeo.bounds ? entryAuthGeo.bounds : null;
+        if (!entrySavedBounds) {
+            try {
+                entrySavedBounds = await bridge.getBounds();
+            } catch (_) {
+                entrySavedBounds = null;
+            }
         }
         if (!isElectronIdleDockCurrent(generation)) return;
         I.electronIdleDockSavedBounds = entrySavedBounds;
@@ -975,6 +1040,10 @@
         }
 
         if (!isElectronIdleDockCurrent(generation)) return;
+        var postCollapseAuthGeo = readAuthoritativeSurfaceGeometry();
+        if (!I.electronIdleDockWorkArea && postCollapseAuthGeo && postCollapseAuthGeo.workArea) {
+            I.electronIdleDockWorkArea = postCollapseAuthGeo.workArea;
+        }
         if (!I.electronIdleDockWorkArea && typeof bridge.getWorkArea === 'function') {
             try {
                 var workArea = await bridge.getWorkArea();
@@ -1034,7 +1103,8 @@
         if (preserveCurrentPosition) {
             var preserveBounds = null;
             if (preserveScreenRect) {
-                var basisBounds = currentBounds || savedBounds;
+                var exitAuthGeo = readAuthoritativeSurfaceGeometry();
+                var basisBounds = currentBounds || savedBounds || (exitAuthGeo && exitAuthGeo.bounds ? exitAuthGeo.bounds : null);
                 if (!basisBounds && typeof bridge.getBounds === 'function') {
                     try {
                         basisBounds = await bridge.getBounds();
@@ -1052,6 +1122,9 @@
                         width: Math.max(1, Math.round(Number(basisBounds.width))),
                         height: Math.max(1, Math.round(Number(basisBounds.height)))
                     };
+                    if (!workArea && exitAuthGeo && exitAuthGeo.workArea) {
+                        workArea = exitAuthGeo.workArea;
+                    }
                     if (!workArea && typeof bridge.getWorkArea === 'function') {
                         try {
                             workArea = await bridge.getWorkArea();
@@ -2956,7 +3029,10 @@
             shell.setAttribute('data-compact-chat-state', I.getCurrentCompactChatState());
         }
         I.syncNekoPowerAskBadge();
-        I.syncMinimizedChatMessage?.();
+        // Surface-mode chrome sync (including authoritative STATE_SNAPSHOT reconcile)
+        // must not re-layout an already-open preview, otherwise syncBounds -> snapshot
+        // reply -> reconcile -> syncMinimizedChatMessage causes a preview-room/update loop.
+        I.syncMinimizedChatMessage?.({ relayout: false });
         I.scheduleCompactMinimizeBallTracking();
     }
 
@@ -3164,6 +3240,8 @@
 
     function reconcileAuthoritativeSnapshotToDom(change) {
         if (!change || change.kind !== 'authoritative-snapshot') return;
+        // Keep minimized ball diameter synced to authoritative hostKind (58 for same-window, 51 otherwise).
+        I.MINIMIZED_SIZE = isSameWindowHost() ? 58 : 51;
         // Defer DOM mount/reveal until initAfterStorageBarrier() finishes restoring
         // font presets, tutorial locks, and initial viewProps.
         if (!I.authoritativeDomReady) return;

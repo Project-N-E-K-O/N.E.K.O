@@ -853,36 +853,37 @@ test('the bubble opens once the viewport has caught up, then the view is tighten
   assert.deepEqual(page.fits, [], 'same size: the view is not opened up for nothing');
 });
 
-test('the bubble still opens when the viewport never reports, whatever the refresh rate', async (t) => {
+test('the bubble still opens at the 150ms safety fallback when the viewport never reports, whatever the refresh rate', async (t) => {
   for (const frameMs of [16, 4]) {
     const page = await openChat(t);
     page.clock.frameMs = frameMs;
     const bubble = await openBubbleOn(page);
-    await bubble.clock.advance(72);
-    assert.equal(bubble.isOpen(), false, `${frameMs} ms per frame`);
-    await bubble.clock.advance(40);
+    await bubble.clock.advance(140);
+    assert.equal(bubble.isOpen(), false, `${frameMs} ms per frame must not open early before 150ms fallback`);
+    await bubble.clock.advance(10);
     assert.equal(bubble.isOpen(), true);
   }
 });
 
-test('a bubble placed before a late viewport arrived is laid out again, once', async (t) => {
+test('a bubble placed at the 150ms fallback uses authoritative bounds without squishing or re-laying out', async (t) => {
   const page = await openBubble(t, { text: { width: 200, height: 200 } });
   const room = { ...page.view };
-  await page.clock.advance(120);
-  assert.ok(page.bubbleSize()[1] < 100, 'placed against the 92x92 viewport when time ran out');
+  await page.clock.advance(150);
+  assert.equal(page.isOpen(), true);
+  assert.deepEqual(page.bubbleSize(), [200, 226], 'placed from authoritative DIP bounds, never squished against stale 92x92 viewport');
+  page.fits.length = 0;
   await page.deliverViewport(room);
   await page.quiet();
   assert.deepEqual(page.bubbleSize(), [200, 226]);
-  await page.deliverViewport();
-  assert.deepEqual(page.fits, []);
+  assert.deepEqual(page.fits, [], 'late viewport triggers zero redundant re-layouts');
 
-  // 视口一直跟不上：补摆一次就算了，不来回摆。
+  // 视口一直跟不上：按权威 bounds 一次摆好，不来回重摆。
   const stuck = await openBubble(t, { text: { width: 200, height: 200 } });
   for (let i = 0; i < 6; i += 1) {
-    await stuck.clock.advance(120);
+    await stuck.clock.advance(150);
     await stuck.deliverViewport({ width: 92, height: 92 });
   }
-  assert.equal(stuck.fits.filter((reason) => reason === 'preview-room').length, 2);
+  assert.equal(stuck.fits.filter((reason) => reason === 'preview-room').length, 1);
 });
 
 test('a bubble that was never placed does not open the view up when the viewport arrives late', async (t) => {
@@ -890,7 +891,7 @@ test('a bubble that was never placed does not open the view up when the viewport
   assert.deepEqual(page.fits, ['preview-room']);
   // 等视口期间球没了：到时间不摆，也不欠一次补摆。
   page.parts.minimized = false;
-  await page.clock.advance(120);
+  await page.clock.advance(150);
   page.parts.minimized = true;
   assert.equal(page.isOpen(), false);
   page.fits.length = 0;
@@ -899,9 +900,9 @@ test('a bubble that was never placed does not open the view up when the viewport
   assert.deepEqual(page.fits, []);
   assert.deepEqual(page.view, view);
 
-  // 按旧视口摆好、打开以后又关掉的也一样。
+  // 兜底打开以后又关掉的也一样。
   const closed = await openBubble(t, { text: { width: 200, height: 200 } });
-  await closed.clock.advance(120);
+  await closed.clock.advance(150);
   assert.equal(closed.isOpen(), true);
   closed.w.dispatchEvent(new closed.w.KeyboardEvent('keydown', { key: 'Escape' }));
   await closed.clock.advance(1000);
@@ -911,11 +912,17 @@ test('a bubble that was never placed does not open the view up when the viewport
   assert.deepEqual(closed.fits, []);
 });
 
-test('a viewport that caught up without an event opens the bubble on the next frame', async (t) => {
+test('a viewport that caught up via documentElement ResizeObserver opens the bubble without window.resize', async (t) => {
   const page = await openBubble(t);
   page.w.innerWidth = page.view.width;
   page.w.innerHeight = page.view.height;
+  // 不再用 rAF 轮询视口，只靠 ResizeObserver / resize 事件驱动。
   await page.clock.advance(16);
+  assert.equal(page.isOpen(), false);
+  const rootObserver = page.observers.find((item) => item.targets.includes(page.w.document.documentElement));
+  assert.ok(rootObserver, 'expected ResizeObserver on document.documentElement');
+  rootObserver.callback();
+  await flush();
   assert.equal(page.isOpen(), true);
   assert.deepEqual(page.bubbleSize(), [200, 86]);
   page.fits.length = 0;

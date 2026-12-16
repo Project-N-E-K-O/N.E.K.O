@@ -34,6 +34,7 @@
     var LEGACY_BALL_SIZE = 83;
     var LEGACY_BOUNDS_POLL_MS = 60;
     var LEGACY_RESTORE_CHECK_MS = 300;
+    var LEGACY_PREVIEW_HIDDEN_CHECK_MS = 500;
     var LEGACY_BOUNCE_DURATION_MS = 220;
 
     function createLegacyDesktopShim(config) {
@@ -61,8 +62,10 @@
         var drawingGuessPendingShow = null;
         var drawingGuessBallHidden = false;
 
-        // Legacy same-window deferred restore wait timer (only when supportsSurfaceSnapshot !== true).
+        // Legacy same-window deferred restore & hidden preview watch timers
+        // (ONLY active when supportsSurfaceSnapshot !== true; ZERO timers in protocol v1).
         var availabilityRestoreTimer = 0;
+        var previewHiddenTimer = 0;
 
         // Legacy work-area snap state (only when supportsWorkAreaClamp !== true && standalone non-full).
         var boundsPollInterval = 0;
@@ -382,14 +385,90 @@
             }
         }
 
+        function cancelLegacyPreviewHiddenWatch() {
+            if (previewHiddenTimer) {
+                try { targetWindow.clearTimeout(previewHiddenTimer); } catch (_) {}
+                previewHiddenTimer = 0;
+            }
+        }
+
+        // Quadrant 3 fallback (New Main Repo + Legacy Desktop Shell pre-PC-PR-3):
+        // Old same-window shells emit no STATE_SNAPSHOT when hiding the chat.
+        // Strictly a no-op with ZERO timers whenever snapshot-driven protocol v1 is active.
+        function watchSameWindowPreviewHidden(onHidden) {
+            cancelLegacyPreviewHiddenWatch();
+            if (destroyed || isAuthoritativeSnapshotMode() || !isSameWindowChat() || typeof onHidden !== 'function') {
+                return function () {};
+            }
+            var active = true;
+            function pollOnce() {
+                previewHiddenTimer = 0;
+                if (!active || destroyed || isAuthoritativeSnapshotMode()) return;
+                var W = getWindowBridge();
+                if (W && typeof W.isIdleTargetAvailable === 'function') {
+                    var available = true;
+                    try { available = W.isIdleTargetAvailable() !== false; } catch (_) { available = true; }
+                    if (!available) {
+                        active = false;
+                        onHidden();
+                        return;
+                    }
+                }
+                previewHiddenTimer = targetWindow.setTimeout(pollOnce, LEGACY_PREVIEW_HIDDEN_CHECK_MS);
+            }
+            pollOnce();
+            return function cancelWatch() {
+                active = false;
+                cancelLegacyPreviewHiddenWatch();
+            };
+        }
+
+        // Single isolated legacy window-bounds reader (Appendix #8).
+        // Never used when protocol v1 `getGeometry()` is available or on same-window hosts.
+        function readLegacyStandaloneWindowBounds() {
+            var x = Number(targetWindow && targetWindow.screenX);
+            var y = Number(targetWindow && targetWindow.screenY);
+            if (!Number.isFinite(x)) x = Number(targetWindow && targetWindow.screenLeft);
+            if (!Number.isFinite(y)) y = Number(targetWindow && targetWindow.screenTop);
+            var width = Number(targetWindow && targetWindow.outerWidth);
+            var height = Number(targetWindow && targetWindow.outerHeight);
+            return {
+                x: Number.isFinite(x) ? x : 0,
+                y: Number.isFinite(y) ? y : 0,
+                width: Number.isFinite(width) && width > 0 ? width : 0,
+                height: Number.isFinite(height) && height > 0 ? height : 0
+            };
+        }
+
+        function getFallbackWindowOrigin(options) {
+            var originOpts = options && typeof options === 'object' ? options : {};
+            var proto = getProtocol();
+            if (proto && typeof proto.getGeometry === 'function') {
+                var geo = null;
+                try { geo = proto.getGeometry(); } catch (_) { geo = null; }
+                if (geo && geo.bounds && Number.isFinite(Number(geo.bounds.x)) && Number.isFinite(Number(geo.bounds.y))) {
+                    return { x: Number(geo.bounds.x), y: Number(geo.bounds.y) };
+                }
+            }
+            if (isSameWindowChat()) {
+                return { x: 0, y: 0 };
+            }
+            if (!originOpts.allowBrowserFallback && !shouldInstallLegacyWorkAreaClamp() && !isLegacyDesktopActive()) {
+                return { x: 0, y: 0 };
+            }
+            var fallback = readLegacyStandaloneWindowBounds();
+            return { x: fallback.x, y: fallback.y };
+        }
+
         function checkBoundsAndSnap() {
             if (destroyed || bouncing || standaloneAnimating) return;
             var W = getWindowBridge();
             if (!W || typeof W.getWorkArea !== 'function' || typeof W.setBounds !== 'function') return;
-            var bx = Number(targetWindow.screenX) || 0;
-            var by = Number(targetWindow.screenY) || 0;
-            var bw = Number(targetWindow.outerWidth) || 0;
-            var bh = Number(targetWindow.outerHeight) || 0;
+            var legacyBounds = readLegacyStandaloneWindowBounds();
+            var bx = legacyBounds.x;
+            var by = legacyBounds.y;
+            var bw = legacyBounds.width;
+            var bh = legacyBounds.height;
 
             Promise.resolve(W.getWorkArea()).then(function (wa) {
                 if (destroyed || !wa || bouncing || standaloneAnimating) return;
@@ -434,21 +513,23 @@
 
         function startLegacyWorkAreaClampWatcher() {
             if (boundsPollInterval || !shouldInstallLegacyWorkAreaClamp()) return false;
-            var lastX = Number(targetWindow.screenX) || 0;
-            var lastY = Number(targetWindow.screenY) || 0;
+            var initialBounds = readLegacyStandaloneWindowBounds();
+            var lastX = initialBounds.x;
+            var lastY = initialBounds.y;
             var wasMoving = false;
             var stableFrames = 0;
 
             boundsPollInterval = targetWindow.setInterval(function () {
+                var currentBounds = readLegacyStandaloneWindowBounds();
                 if (destroyed || bouncing || standaloneAnimating) {
-                    lastX = Number(targetWindow.screenX) || 0;
-                    lastY = Number(targetWindow.screenY) || 0;
+                    lastX = currentBounds.x;
+                    lastY = currentBounds.y;
                     wasMoving = false;
                     stableFrames = 0;
                     return;
                 }
-                var cx = Number(targetWindow.screenX) || 0;
-                var cy = Number(targetWindow.screenY) || 0;
+                var cx = currentBounds.x;
+                var cy = currentBounds.y;
                 if (cx !== lastX || cy !== lastY) {
                     wasMoving = true;
                     stableFrames = 0;
@@ -483,6 +564,7 @@
             if (destroyed) return;
             destroyed = true;
             cancelAvailabilityRestoreTimer();
+            cancelLegacyPreviewHiddenWatch();
             if (standaloneRestoreTimer) {
                 try { targetWindow.clearTimeout(standaloneRestoreTimer); } catch (_) {}
                 standaloneRestoreTimer = 0;
@@ -512,6 +594,9 @@
             isIdleTargetAvailable: isIdleTargetAvailable,
             scheduleRestoreWhenAvailable: scheduleRestoreWhenAvailable,
             cancelAvailabilityRestoreTimer: cancelAvailabilityRestoreTimer,
+            watchSameWindowPreviewHidden: watchSameWindowPreviewHidden,
+            cancelLegacyPreviewHiddenWatch: cancelLegacyPreviewHiddenWatch,
+            getFallbackWindowOrigin: getFallbackWindowOrigin,
             collapseStandaloneForGame: collapseStandaloneForGame,
             restoreStandaloneAfterGame: restoreStandaloneAfterGame,
             hideChatForDrawingGuess: hideChatForDrawingGuess,

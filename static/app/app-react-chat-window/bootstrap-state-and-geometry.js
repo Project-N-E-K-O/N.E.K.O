@@ -677,11 +677,55 @@ I.BUNDLE_SRC = '/static/react/neko-chat/neko-chat-window.iife.js';
         return !!(document.body && document.body.classList.contains('electron-chat-window'));
     }
 
-    // 毛线球和聊天条同窗（桌面版 Windows、macOS）：聊天页叠在形象所在的透明窗上，收起后的球、
-    // 悬停气泡、角标都在本页里画，不再由桌面端另开窗口。标志由桌面端在页面脚本之前注入。
-    I.isSameWindowChatHost = function isSameWindowChatHost() {
+    function normalizeSurfaceGeometryRect(raw) {
+        if (!raw || typeof raw !== 'object') return null;
+        var x = Number(raw.x !== undefined ? raw.x : raw.left);
+        var y = Number(raw.y !== undefined ? raw.y : raw.top);
+        var width = Number(raw.width);
+        var height = Number(raw.height);
+        if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(width) || !Number.isFinite(height)) {
+            return null;
+        }
+        if (width <= 0 || height <= 0) return null;
+        return { x: x, y: y, width: width, height: height };
+    }
+
+    function normalizeSurfaceZoomFactor(raw) {
+        var z = Number(raw);
+        return Number.isFinite(z) && z > 0 ? z : 1;
+    }
+
+    function normalizeSurfaceViewportRevision(raw) {
+        if (raw === undefined || raw === null) return null;
+        var rev = Number(raw);
+        return Number.isFinite(rev) && rev >= 0 ? Math.floor(rev) : null;
+    }
+
+    function isLegacySameWindowChatHost() {
         var flag = window.__NEKO_SAME_WINDOW_CHAT__;
         return !!(flag && flag.enabled === true && I.isElectronChatWindow());
+    }
+
+    // Same-window mode (V3-6): under Track 1A protocol v1 authoritative snapshots,
+    // strictly determine same-window via `hostKind !== 'standalone'` (never hardcode
+    // `hostKind === 'pet'`), falling back to legacy `__NEKO_SAME_WINDOW_CHAT__`
+    // before the first snapshot arrives or on legacy desktop shells.
+    I.isSameWindowChatHost = function isSameWindowChatHost() {
+        if (
+            I.surfaceProtocol
+            && typeof I.surfaceProtocol.hasAuthoritativeSnapshot === 'function'
+            && I.surfaceProtocol.hasAuthoritativeSnapshot()
+        ) {
+            var hostKind = typeof I.surfaceProtocol.getHostKind === 'function'
+                ? I.surfaceProtocol.getHostKind()
+                : null;
+            if (hostKind !== null) {
+                return typeof I.surfaceProtocol.isSameWindowHostKind === 'function'
+                    ? I.surfaceProtocol.isSameWindowHostKind(hostKind)
+                    : hostKind !== 'standalone';
+            }
+        }
+        return isLegacySameWindowChatHost();
     }
 
     // 收起后的球由本页画：网页，以及同窗的桌面聊天页。
@@ -694,6 +738,91 @@ I.BUNDLE_SRC = '/static/react/neko-chat/neko-chat-window.iife.js';
         if (!I.isSameWindowChatHost()) return null;
         var api = window.__nekoSameWindowChat;
         return api && api.enabled === true ? api : null;
+    }
+
+    // Authoritative surface geometry accessor (DIPs + zoomFactor + viewportRevision).
+    // Prefers Track 1A `surfaceProtocol.getGeometry()`, then same-window preload
+    // `getGeometry()`, falling back to legacy same-window `getBounds()`/`getWorkArea()`.
+    I.getSurfaceGeometry = function getSurfaceGeometry() {
+        var proto = I.surfaceProtocol || window.nekoChatSurfaceProtocol || null;
+        var raw = null;
+        if (proto && typeof proto.getGeometry === 'function') {
+            try { raw = proto.getGeometry(); } catch (_) { raw = null; }
+        }
+        var sameWindowApi = I.getSameWindowChatApi();
+        if (!raw && sameWindowApi && typeof sameWindowApi.getGeometry === 'function') {
+            try { raw = sameWindowApi.getGeometry(); } catch (_) { raw = null; }
+        }
+        if (raw && typeof raw === 'object') {
+            var bounds = normalizeSurfaceGeometryRect(raw.bounds);
+            var workArea = normalizeSurfaceGeometryRect(raw.workArea);
+            var hostBounds = normalizeSurfaceGeometryRect(raw.hostBounds);
+            if (!bounds && sameWindowApi && typeof sameWindowApi.getBounds === 'function') {
+                try { bounds = normalizeSurfaceGeometryRect(sameWindowApi.getBounds()); } catch (_) {}
+            }
+            if (!workArea && sameWindowApi && typeof sameWindowApi.getWorkArea === 'function') {
+                try { workArea = normalizeSurfaceGeometryRect(sameWindowApi.getWorkArea()); } catch (_) {}
+            }
+            if (!hostBounds && sameWindowApi && typeof sameWindowApi.getHostBounds === 'function') {
+                try { hostBounds = normalizeSurfaceGeometryRect(sameWindowApi.getHostBounds()); } catch (_) {}
+            }
+            if (bounds || workArea || hostBounds) {
+                return {
+                    bounds: bounds,
+                    workArea: workArea,
+                    hostBounds: hostBounds,
+                    hostKind: typeof raw.hostKind === 'string' && raw.hostKind ? raw.hostKind : null,
+                    displayId: typeof raw.displayId === 'string' && raw.displayId ? raw.displayId : null,
+                    zoomFactor: normalizeSurfaceZoomFactor(raw.zoomFactor),
+                    viewportRevision: normalizeSurfaceViewportRevision(raw.viewportRevision),
+                    seq: raw.seq !== undefined && raw.seq !== null && Number.isFinite(Number(raw.seq)) ? Number(raw.seq) : null
+                };
+            }
+        }
+        if (sameWindowApi) {
+            var legacyBounds = null;
+            var legacyWorkArea = null;
+            var legacyHostBounds = null;
+            if (typeof sameWindowApi.getBounds === 'function') {
+                try { legacyBounds = normalizeSurfaceGeometryRect(sameWindowApi.getBounds()); } catch (_) {}
+            }
+            if (typeof sameWindowApi.getWorkArea === 'function') {
+                try { legacyWorkArea = normalizeSurfaceGeometryRect(sameWindowApi.getWorkArea()); } catch (_) {}
+            }
+            if (typeof sameWindowApi.getHostBounds === 'function') {
+                try { legacyHostBounds = normalizeSurfaceGeometryRect(sameWindowApi.getHostBounds()); } catch (_) {}
+            }
+            if (legacyBounds || legacyWorkArea || legacyHostBounds) {
+                return {
+                    bounds: legacyBounds,
+                    workArea: legacyWorkArea,
+                    hostBounds: legacyHostBounds,
+                    hostKind: null,
+                    displayId: null,
+                    zoomFactor: 1,
+                    viewportRevision: null,
+                    seq: null
+                };
+            }
+        }
+        return null;
+    }
+
+    // V3-9 guardrail: returns true while desktop host owns an active drag
+    // (authoritative `snapshot.hostDragActive` or active local host-drag handoff).
+    I.isHostDragActive = function isHostDragActive() {
+        var proto = I.surfaceProtocol || window.nekoChatSurfaceProtocol || null;
+        if (proto && typeof proto.getLatestSnapshot === 'function') {
+            var snap = null;
+            try { snap = proto.getLatestSnapshot(); } catch (_) { snap = null; }
+            if (snap && snap.hostDragActive === true) return true;
+        }
+        if (I.shellStateMachine && typeof I.shellStateMachine.getState === 'function') {
+            var state = null;
+            try { state = I.shellStateMachine.getState(); } catch (_) { state = null; }
+            if (state && state.hostDragActive === true) return true;
+        }
+        return !!(I.dragState && I.dragState.hostDrag === true);
     }
 
     I.isElectronLinuxRuntime = function isElectronLinuxRuntime() {
@@ -1060,12 +1189,19 @@ I.BUNDLE_SRC = '/static/react/neko-chat/neko-chat-window.iife.js';
     function getIdleCat1CompactMirrorWindowBounds() {
         var windowBounds = I.getCompactSurfaceDesktopWindowBounds();
         if (windowBounds) return windowBounds;
-        var x = Number(window.screenX);
-        var y = Number(window.screenY);
-        return {
-            x: Number.isFinite(x) ? x : 0,
-            y: Number.isFinite(y) ? y : 0
-        };
+        var geo = typeof I.getSurfaceGeometry === 'function' ? I.getSurfaceGeometry() : null;
+        if (geo && geo.bounds && Number.isFinite(Number(geo.bounds.x)) && Number.isFinite(Number(geo.bounds.y))) {
+            return {
+                x: Number(geo.bounds.x),
+                y: Number(geo.bounds.y),
+                width: Number(geo.bounds.width) || 0,
+                height: Number(geo.bounds.height) || 0
+            };
+        }
+        if (I.legacyDesktopShim && typeof I.legacyDesktopShim.getFallbackWindowOrigin === 'function') {
+            return I.legacyDesktopShim.getFallbackWindowOrigin({ allowBrowserFallback: !I.isElectronChatWindow() });
+        }
+        return { x: 0, y: 0 };
     }
 
     function getIdleCat1CompactMirrorPageRect(detail) {
@@ -1220,12 +1356,16 @@ I.BUNDLE_SRC = '/static/react/neko-chat/neko-chat-window.iife.js';
         if (!detail || typeof detail !== 'object') return null;
         var screenTarget = normalizeCompactDesktopRect(detail.targetScreenRect);
         if (screenTarget && !I.isElectronChatWindow()) {
-            var screenX = Number.isFinite(Number(window.screenX)) ? Number(window.screenX) : Number(window.screenLeft);
-            var screenY = Number.isFinite(Number(window.screenY)) ? Number(window.screenY) : Number(window.screenTop);
-            if (Number.isFinite(screenX) && Number.isFinite(screenY)) {
+            var geo = typeof I.getSurfaceGeometry === 'function' ? I.getSurfaceGeometry() : null;
+            var origin = geo && geo.bounds && Number.isFinite(Number(geo.bounds.x)) && Number.isFinite(Number(geo.bounds.y))
+                ? { x: Number(geo.bounds.x), y: Number(geo.bounds.y) }
+                : (I.legacyDesktopShim && typeof I.legacyDesktopShim.getFallbackWindowOrigin === 'function'
+                    ? I.legacyDesktopShim.getFallbackWindowOrigin({ allowBrowserFallback: true })
+                    : null);
+            if (origin && Number.isFinite(origin.x) && Number.isFinite(origin.y)) {
                 return normalizeCompactDesktopRect({
-                    left: screenTarget.left - screenX,
-                    top: screenTarget.top - screenY,
+                    left: screenTarget.left - origin.x,
+                    top: screenTarget.top - origin.y,
                     width: screenTarget.width,
                     height: screenTarget.height
                 });

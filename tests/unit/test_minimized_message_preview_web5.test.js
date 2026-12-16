@@ -1,0 +1,1104 @@
+'use strict';
+
+/**
+ * Behavioral & static contract tests for Track 1A WEB-PR-5:
+ * - Zero 500ms polling under protocol v1 (`STATE_SNAPSHOT` visible/hostDragActive sync close + Quadrant-3 shim isolation)
+ * - Event-driven viewport convergence (`ResizeObserver(document.documentElement)` + `visualViewport.resize` + `window.resize`)
+ *   + single 150ms safety fallback (`SAME_WINDOW_VIEWPORT_FALLBACK_MS`)
+ * - A5.1 strict fast-path gate + B7.2 sync re-check + `report-viewport-committed`
+ * - Authoritative DIP `bounds` + `workArea` + `zoomFactor` layout (zero squish, zero `placedTooEarly` double-flash)
+ * - 240Hz refresh rate & 1366x768 @ 150% DPI (`zoomFactor: 1.5`) & narrow-viewport rapid new replies
+ * - All 6 `MinimizedImplementation` variants + all non-standalone `hostKind` values + Pure Web dual-path
+ * - V3-9 guardrails (`hostDragActive`, `getGeometry()`, drag handoff probes)
+ * - Audit `#4902` item C4 (`openWindow({ source: 'user' })`)
+ * - Appendix #8 zero `window.screenX/screenY/screenLeft/screenTop/outerWidth/outerHeight` static guard
+ */
+
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const { createRequire } = require('node:module');
+
+const ROOT = path.resolve(__dirname, '../..');
+const { JSDOM } = createRequire(path.join(ROOT, 'frontend/react-neko-chat/package.json'))('jsdom');
+
+const PARTS_DIR = path.join(ROOT, 'static/app/app-react-chat-window');
+const read = (relPath) => fs.readFileSync(path.join(ROOT, relPath), 'utf8').replace(/\r\n/g, '\n');
+const CHAT_HTML = read('templates/chat.html');
+const SURFACE_SCRIPTS = [...CHAT_HTML.matchAll(/<script src="\/(static\/app\/app-react-chat-window\/[^"?]+)/g)]
+  .map((match) => match[1]);
+const GAME_ROUTE_SYNC_SCRIPT = 'static/app/game-route-sync.js';
+const OVERLAY_HTML = (() => {
+  const { document } = new JSDOM(CHAT_HTML).window;
+  return document.getElementById('react-chat-window-overlay').outerHTML;
+})();
+
+const BALL = 58;
+const VIEW_PAD = 17;
+
+const STANDALONE_MINIMIZED_IMPLEMENTATIONS = [
+  'external-ball-opacity-carrier',
+  'external-ball-shape-carrier',
+  'external-ball-x11-dom-carrier',
+  'external-ball-niri-shape-carrier',
+  'native-wayland-self-ball',
+];
+
+const flush = async () => {
+  for (let i = 0; i < 30; i += 1) await Promise.resolve();
+};
+
+function installClock(w, { frameMs = 16 } = {}) {
+  let now = 0;
+  let nextId = 1;
+  const timers = new Map();
+  const timerHistory = [];
+  const intervals = [];
+  const add = (fn, delay, kind = 'timeout') => {
+    const id = nextId;
+    nextId += 1;
+    const safeDelay = Math.max(0, Number(delay) || 0);
+    const entry = { id, at: now + safeDelay, delay: safeDelay, kind, fn, cleared: false };
+    timers.set(id, entry);
+    timerHistory.push(entry);
+    return id;
+  };
+  w.setTimeout = (fn, delay) => add(fn, delay, 'timeout');
+  w.clearTimeout = (id) => {
+    const entry = timers.get(id);
+    if (entry) entry.cleared = true;
+    timers.delete(id);
+  };
+  const clock = { frameMs };
+  w.requestAnimationFrame = (fn) => add(() => fn(now), clock.frameMs, 'raf');
+  w.cancelAnimationFrame = (id) => {
+    const entry = timers.get(id);
+    if (entry) entry.cleared = true;
+    timers.delete(id);
+  };
+  w.setInterval = (fn, delay) => {
+    const entry = { id: -intervals.length - 1, fn, delay: Number(delay) || 0, cleared: false };
+    intervals.push(entry);
+    return entry.id;
+  };
+  w.clearInterval = (id) => {
+    const entry = intervals.find((item) => item.id === id);
+    if (entry) entry.cleared = true;
+  };
+  return Object.assign(clock, {
+    timers,
+    timerHistory,
+    intervals,
+    now: () => now,
+    activeTimeouts: () => [...timers.values()].filter((entry) => entry.kind === 'timeout'),
+    activeIntervals: () => intervals.filter((entry) => !entry.cleared),
+    async advance(ms) {
+      const end = now + ms;
+      await flush();
+      for (;;) {
+        const due = [...timers.entries()]
+          .filter(([, entry]) => entry.at <= end)
+          .sort((a, b) => a[1].at - b[1].at || a[0] - b[0])[0];
+        if (!due) break;
+        timers.delete(due[0]);
+        now = Math.max(now, due[1].at);
+        due[1].fn();
+        await flush();
+      }
+      now = end;
+    },
+  });
+}
+
+function makeSnapshot(overrides = {}) {
+  return Object.assign(
+    {
+      protocolVersion: 1,
+      seq: 1,
+      epoch: 1,
+      hostSession: 'host-session-web5',
+      reason: 'init',
+      visible: true,
+      renderActive: true,
+      surfaceMode: 'minimized',
+      basePresentation: 'minimized',
+      compactPresentation: 'minimized',
+      effectiveSurfaceMode: 'minimized',
+      minimizedImplementation: 'same-window-page-ball',
+      suppressions: [],
+      ownerLease: null,
+      activeGameRoute: null,
+      bounds: { x: 800, y: 700, width: 92, height: 92 },
+      workArea: { x: 0, y: 0, width: 1920, height: 1040 },
+      hostBounds: { x: 0, y: 0, width: 1920, height: 1040 },
+      hostKind: 'pet',
+      displayId: 'primary',
+      zoomFactor: 1,
+      viewportRevision: 1,
+      initialMinimized: true,
+      hostDragActive: false,
+      timestamp: 1000,
+    },
+    overrides,
+  );
+}
+
+function createFakeVisualViewport(initialWidth, initialHeight) {
+  const listeners = new Set();
+  const vv = {
+    offsetLeft: 0,
+    offsetTop: 0,
+    width: initialWidth,
+    height: initialHeight,
+    addEventListener(type, fn, opts) {
+      if (type !== 'resize' || typeof fn !== 'function') return;
+      const entry = { fn };
+      listeners.add(entry);
+      if (opts && opts.signal) {
+        if (opts.signal.aborted) {
+          listeners.delete(entry);
+        } else {
+          opts.signal.addEventListener('abort', () => listeners.delete(entry), { once: true });
+        }
+      }
+    },
+    removeEventListener(type, fn) {
+      if (type !== 'resize') return;
+      for (const entry of listeners) {
+        if (entry.fn === fn) listeners.delete(entry);
+      }
+    },
+    dispatchResize() {
+      for (const entry of [...listeners]) entry.fn({ type: 'resize' });
+    },
+    listenerCount: () => listeners.size,
+  };
+  return vv;
+}
+
+async function createWeb5Harness(t, options = {}) {
+  const {
+    web = false,
+    protocolV1 = !web,
+    frameMs = 16,
+    hostKind = 'pet',
+    minimizedImplementation = 'same-window-page-ball',
+    zoomFactor = 1,
+    workArea = { x: 0, y: 0, width: 1920, height: 1040 },
+    initialBounds = { x: 800, y: 700, width: 92, height: 92 },
+    initialViewport = null,
+    viewportRevision = 1,
+    text = { width: 200, height: 200 },
+    forceSyncBoundsNoChange = false,
+  } = options;
+
+  const dom = new JSDOM(
+    `<!doctype html><head><style>
+      .neko-minimized-message-frame { padding: 12px 0; border: 1px solid; --message-max-block-size: 280px; }
+      .neko-minimized-message-frame button { margin: 0; }
+    </style></head><body class="${web ? '' : 'electron-chat-window neko-electron-runtime'}">${OVERLAY_HTML}</body>`,
+    { url: 'http://127.0.0.1:48911/chat', runScripts: 'outside-only', pretendToBeVisual: true },
+  );
+  const w = dom.window;
+  t.after(() => w.close());
+  if (w.document.readyState !== 'complete') {
+    await new Promise((resolve) => w.addEventListener('load', resolve, { once: true }));
+  }
+
+  const state = {
+    seq: 1,
+    viewportRevision,
+    bounds: { ...initialBounds },
+    workArea: { ...workArea },
+    hostBounds: { ...workArea },
+    hostKind,
+    minimizedImplementation,
+    zoomFactor,
+    visible: true,
+    hostDragActive: false,
+    text: { ...text },
+    hideAll: false,
+    hiddenFlag: false,
+  };
+
+  const page = {
+    w,
+    state,
+    errors: [],
+    observers: [],
+    syncBoundsCalls: [],
+    legacyFitCalls: [],
+    commands: [],
+    gestures: [],
+    openWindowCalls: [],
+    setOpenTrueCalls: 0,
+    windowBoundsCalls: [],
+  };
+
+  page.clock = installClock(w, { frameMs });
+  page.shell = w.document.getElementById('react-chat-window-shell');
+  page.overlay = w.document.getElementById('react-chat-window-overlay');
+  page.bubble = () => w.document.querySelector('.neko-minimized-message-frame');
+
+  const cssInitW = initialViewport ? initialViewport.width : Math.round(state.bounds.width / state.zoomFactor);
+  const cssInitH = initialViewport ? initialViewport.height : Math.round(state.bounds.height / state.zoomFactor);
+  w.innerWidth = cssInitW;
+  w.innerHeight = cssInitH;
+  page.visualViewport = createFakeVisualViewport(cssInitW, cssInitH);
+  Object.defineProperty(w, 'visualViewport', { configurable: true, value: page.visualViewport });
+
+  Object.defineProperty(w.document, 'hidden', {
+    configurable: true,
+    get: () => state.hiddenFlag,
+  });
+
+  const px = (value) => parseFloat(value) || 0;
+  const sizeOf = (element) => {
+    if (element.classList.contains('neko-minimized-message-frame')) {
+      const available = px(element.style.getPropertyValue('--message-available-inline-size')) || Infinity;
+      return [Math.min(state.text.width, available), px(element.style.height) || state.text.height + 26];
+    }
+    if (element.classList.contains('message-block-text')) return [state.text.width, state.text.height];
+    if (element.classList.contains('is-minimized') || element.closest('#react-chat-window-drag-handle')) return [BALL, BALL];
+    if (element.id === 'react-chat-window-shell') return [430, 58];
+    return [0, 0];
+  };
+  Object.defineProperty(w.HTMLElement.prototype, 'offsetWidth', { configurable: true, get() { return sizeOf(this)[0]; } });
+  Object.defineProperty(w.HTMLElement.prototype, 'offsetHeight', { configurable: true, get() { return sizeOf(this)[1]; } });
+  w.Element.prototype.getBoundingClientRect = function getBoundingClientRect() {
+    const [width, height] = this instanceof w.HTMLElement ? sizeOf(this) : [0, 0];
+    const anchor = this.closest('#react-chat-window-shell') || this;
+    const left = px(anchor.style && anchor.style.left);
+    const top = px(anchor.style && anchor.style.top);
+    return { x: left, y: top, left, top, width, height, right: left + width, bottom: top + height };
+  };
+  for (const [client, inner] of [['clientWidth', 'innerWidth'], ['clientHeight', 'innerHeight']]) {
+    Object.defineProperty(w.document.documentElement, client, { configurable: true, get: () => w[inner] });
+  }
+  w.document.elementFromPoint = () => null;
+  w.Range.prototype.getClientRects = () => [{ left: 0, right: state.text.width, top: 0, width: state.text.width }];
+
+  w.appState = { lanlan_name: 'Lan', gameRouteStateRevision: 0 };
+  w.fetch = () => Promise.resolve({ ok: true, json: () => Promise.resolve({ active: false }) });
+  w.matchMedia = () => ({ matches: true, addEventListener() {}, removeEventListener() {}, addListener() {}, removeListener() {} });
+  w.ResizeObserver = class {
+    constructor(callback) {
+      this.callback = callback;
+      this.targets = [];
+      this.disconnected = false;
+      page.observers.push(this);
+    }
+    observe(target) { this.targets.push(target); }
+    unobserve(target) { this.targets = this.targets.filter((item) => item !== target); }
+    disconnect() { this.disconnected = true; this.targets = []; }
+  };
+
+  const subscribers = new Set();
+  const buildCurrentSnapshot = (reason = 'snapshot') => makeSnapshot({
+    seq: state.seq,
+    reason,
+    visible: state.visible,
+    bounds: { ...state.bounds },
+    workArea: { ...state.workArea },
+    hostBounds: { ...state.hostBounds },
+    hostKind: state.hostKind,
+    minimizedImplementation: state.minimizedImplementation,
+    zoomFactor: state.zoomFactor,
+    viewportRevision: state.viewportRevision,
+    hostDragActive: state.hostDragActive,
+  });
+
+  const clampDipBounds = (next) => {
+    const wa = state.workArea;
+    const width = Math.max(1, Math.min(Math.round(next.width), wa.width));
+    const height = Math.max(1, Math.min(Math.round(next.height), wa.height));
+    const x = Math.max(wa.x, Math.min(Math.round(next.x), wa.x + wa.width - width));
+    const y = Math.max(wa.y, Math.min(Math.round(next.y), wa.y + wa.height - height));
+    return { x, y, width, height };
+  };
+
+  const applyViewShift = (before, after) => {
+    const dx = before.x - after.x;
+    const dy = before.y - after.y;
+    if (dx || dy) {
+      w.dispatchEvent(new w.CustomEvent('neko:same-window-chat-view-shift', { detail: { dx, dy } }));
+    }
+    return { dx, dy };
+  };
+
+  const sameWindowHost = !web && hostKind !== 'standalone';
+  if (!web) {
+    w.nekoChatWindow = {
+      getBounds: () => {
+        page.windowBoundsCalls.push('getBounds');
+        return Promise.resolve({ ...state.bounds });
+      },
+      setBounds: (x, y, width, height) => {
+        page.windowBoundsCalls.push(['setBounds', x, y, width, height]);
+      },
+      getWorkArea: () => Promise.resolve({ ...state.workArea }),
+      hide: () => {},
+      show: () => {},
+      isIdleTargetAvailable: () => !state.hideAll,
+    };
+  }
+
+  if (protocolV1) {
+    let currentSnap = buildCurrentSnapshot('init');
+    const emitSnapshot = (nextSnap) => {
+      currentSnap = nextSnap;
+      w.dispatchEvent(new w.CustomEvent('neko:chat-surface-state-snapshot', { detail: { ...currentSnap } }));
+    };
+    page.pushSnapshot = (overrides = {}) => {
+      state.seq += 1;
+      if (overrides.visible !== undefined) state.visible = overrides.visible;
+      if (overrides.hostDragActive !== undefined) state.hostDragActive = overrides.hostDragActive;
+      if (overrides.bounds) state.bounds = { ...overrides.bounds };
+      if (overrides.workArea) state.workArea = { ...overrides.workArea };
+      if (overrides.zoomFactor !== undefined) state.zoomFactor = overrides.zoomFactor;
+      if (overrides.viewportRevision !== undefined) state.viewportRevision = overrides.viewportRevision;
+      if (overrides.hostKind !== undefined) state.hostKind = overrides.hostKind;
+      if (overrides.minimizedImplementation !== undefined) state.minimizedImplementation = overrides.minimizedImplementation;
+      const snap = makeSnapshot({ ...currentSnap, ...overrides, seq: state.seq });
+      emitSnapshot(snap);
+      return snap;
+    };
+    const chatSurface = {
+      protocolVersion: 1,
+      capabilities: {
+        protocolVersion: 1,
+        supportsSurfaceSnapshot: true,
+        supportsWorkAreaClamp: true,
+        supportsCrossWindowBus: true,
+        supportsRelativeCrop: true,
+        supportsHostDrag: true,
+      },
+      getCapabilities: () => ({
+        protocolVersion: 1,
+        supportsSurfaceSnapshot: true,
+        supportsWorkAreaClamp: true,
+        supportsCrossWindowBus: true,
+        supportsRelativeCrop: true,
+        supportsHostDrag: true,
+      }),
+      getLatestSnapshot: () => ({ ...currentSnap }),
+      dispatchCommand: (cmd) => {
+        page.commands.push(cmd);
+        return Promise.resolve({ accepted: true, snapshot: { ...currentSnap } });
+      },
+      getGeometry: () => ({
+        bounds: { ...state.bounds },
+        workArea: { ...state.workArea },
+        hostBounds: { ...state.hostBounds },
+        hostKind: state.hostKind,
+        displayId: 'primary',
+        zoomFactor: state.zoomFactor,
+        viewportRevision: state.viewportRevision,
+        seq: state.seq,
+      }),
+      syncBounds: (input, meta) => {
+        const reason = (input && input.reason) || (meta && meta.reason) || 'sync';
+        const reqBounds = (input && input.bounds) || input;
+        page.syncBoundsCalls.push({ reason, targetBounds: { ...reqBounds } });
+        const before = { ...state.bounds };
+        let after = before;
+        let viewportChanged = false;
+        if (!forceSyncBoundsNoChange) {
+          after = clampDipBounds(reqBounds);
+          viewportChanged = after.width !== before.width || after.height !== before.height;
+          state.bounds = after;
+          if (viewportChanged) {
+            state.viewportRevision += 1;
+          }
+          state.seq += 1;
+          currentSnap = buildCurrentSnapshot(reason);
+        }
+        const { dx, dy } = applyViewShift(before, after);
+        return {
+          snapshot: { ...currentSnap },
+          bounds: { ...after },
+          dx,
+          dy,
+          viewportChanged,
+          viewportRevision: state.viewportRevision,
+        };
+      },
+    };
+    w.nekoDesktopHost = { chatSurface };
+    if (sameWindowHost) {
+      w.__NEKO_SAME_WINDOW_CHAT__ = { enabled: true, initialMinimized: true };
+      w.__nekoSameWindowChat = {
+        enabled: true,
+        getBounds: () => ({ ...state.bounds }),
+        getWorkArea: () => ({ ...state.workArea }),
+        getHostBounds: () => ({ ...state.hostBounds }),
+        getGeometry: () => chatSurface.getGeometry(),
+        setBounds: (next) => {
+          state.bounds = clampDipBounds(next);
+          return { ...state.bounds };
+        },
+        beginHostDrag: () => true,
+        moveHostDrag: () => {},
+        endHostDrag: () => {},
+      };
+    }
+  } else if (!web) {
+    // Quadrant-3 legacy desktop (no nekoDesktopChatSurface)
+    if (sameWindowHost) {
+      w.__NEKO_SAME_WINDOW_CHAT__ = { enabled: true, initialMinimized: true };
+      w.__nekoSameWindowChat = {
+        enabled: true,
+        getBounds: () => ({ ...state.bounds }),
+        getWorkArea: () => ({ ...state.workArea }),
+        getHostBounds: () => ({ ...state.hostBounds }),
+        fitMinimized({ reason, extraRects = [] }) {
+          page.legacyFitCalls.push(reason);
+          const rects = [{ left: px(page.shell.style.left), top: px(page.shell.style.top), width: BALL, height: BALL }, ...extraRects];
+          const bubble = page.bubble();
+          if (bubble && !bubble.hidden) rects.push(bubble.getBoundingClientRect());
+          const left = Math.min(...rects.map((r) => r.left)) - VIEW_PAD;
+          const top = Math.min(...rects.map((r) => r.top)) - VIEW_PAD;
+          const right = Math.max(...rects.map((r) => r.left + r.width)) + VIEW_PAD;
+          const bottom = Math.max(...rects.map((r) => r.top + r.height)) + VIEW_PAD;
+          const before = { ...state.bounds };
+          state.bounds = clampDipBounds({
+            x: before.x + left,
+            y: before.y + top,
+            width: right - left,
+            height: bottom - top,
+          });
+          applyViewShift(before, state.bounds);
+          return { ...state.bounds };
+        },
+      };
+    }
+  }
+
+  w.NekoChatWindow = { mount: () => {}, unmount: () => {} };
+  for (const level of ['log', 'info', 'warn', 'debug']) w.console[level] = () => {};
+  w.console.error = (...args) => page.errors.push(args.map(String).join(' '));
+  w.addEventListener('error', (event) => {
+    event.preventDefault();
+    page.errors.push(String((event.error && event.error.stack) || event.message));
+  });
+  t.after(() => assert.deepEqual(page.errors, []));
+
+  w.addEventListener('react-chat-window:minimized-message-preview-gesture', (event) => {
+    page.gestures.push(event.detail);
+  });
+
+  page.parts = w.__appReactChatWindowParts = {};
+  if (!web) w.eval(read(GAME_ROUTE_SYNC_SCRIPT));
+  for (const file of SURFACE_SCRIPTS) w.eval(read(file));
+  await flush();
+
+  // Spy on createNekoMinimizedMessageView's setOpen(true) to count double-flash regressions.
+  const origCreateView = w.createNekoMinimizedMessageView;
+  w.createNekoMinimizedMessageView = function wrappedCreateView(cfg) {
+    const viewInstance = origCreateView(cfg);
+    const origSetOpen = viewInstance.setOpen.bind(viewInstance);
+    viewInstance.setOpen = function wrappedSetOpen(next) {
+      if (next === true) page.setOpenTrueCalls += 1;
+      return origSetOpen(next);
+    };
+    return viewInstance;
+  };
+
+  // Spy on I.openWindow for C4 audit test while keeping real behavior.
+  const origOpenWindow = page.parts.openWindow;
+  page.parts.openWindow = function spyOpenWindow(opts) {
+    page.openWindowCalls.push(opts);
+    return origOpenWindow.call(this, opts);
+  };
+
+  // Put chat into open + minimized state cleanly.
+  w.reactChatWindowHost.openWindow({ auto: true });
+  await page.clock.advance(0);
+  w.reactChatWindowHost.setChatSurfaceMode('minimized');
+  await page.clock.advance(600);
+  page.overlay.hidden = false;
+  page.parts.minimized = true;
+  if (web) {
+    page.shell.style.left = '600px';
+    page.shell.style.top = '600px';
+  } else {
+    page.shell.style.left = `${VIEW_PAD}px`;
+    page.shell.style.top = `${VIEW_PAD}px`;
+  }
+  page.syncBoundsCalls.length = 0;
+  page.legacyFitCalls.length = 0;
+  page.commands.length = 0;
+  page.gestures.length = 0;
+
+  page.setMessage = (msg) => {
+    page.parts.handleMinimizedChatMessageChange(msg);
+  };
+  page.hoverBall = async () => {
+    const handle = w.document.getElementById('react-chat-window-drag-handle');
+    const pointer = (type, init = {}) => Object.assign(
+      new w.Event(type, { bubbles: type === 'pointermove' }),
+      { pointerId: 1, pointerType: 'mouse', buttons: 0, ...init },
+    );
+    handle.dispatchEvent(pointer('pointermove', { movementX: 1 }));
+    handle.dispatchEvent(pointer('pointerenter'));
+    await flush();
+  };
+  page.isOpen = () => Boolean(page.bubble() && page.bubble().hasAttribute('data-preview-open'));
+  page.bubbleSize = () => [page.bubble().offsetWidth, page.bubble().offsetHeight];
+  page.setCssViewport = (width, height) => {
+    w.innerWidth = width;
+    w.innerHeight = height;
+    page.visualViewport.width = width;
+    page.visualViewport.height = height;
+  };
+  page.deliverViewportResizeObserver = async (cssW, cssH) => {
+    const width = cssW !== undefined ? cssW : Math.round(state.bounds.width / state.zoomFactor);
+    const height = cssH !== undefined ? cssH : Math.round(state.bounds.height / state.zoomFactor);
+    page.setCssViewport(width, height);
+    const rootObserver = page.observers.find(
+      (obs) => !obs.disconnected && obs.targets.includes(w.document.documentElement),
+    );
+    assert.ok(rootObserver, 'expected active ResizeObserver on document.documentElement');
+    rootObserver.callback();
+    await flush();
+  };
+  page.deliverVisualViewportResize = async (cssW, cssH) => {
+    const width = cssW !== undefined ? cssW : Math.round(state.bounds.width / state.zoomFactor);
+    const height = cssH !== undefined ? cssH : Math.round(state.bounds.height / state.zoomFactor);
+    page.setCssViewport(width, height);
+    page.visualViewport.dispatchResize();
+    await flush();
+  };
+  page.deliverWindowResize = async (cssW, cssH) => {
+    const width = cssW !== undefined ? cssW : Math.round(state.bounds.width / state.zoomFactor);
+    const height = cssH !== undefined ? cssH : Math.round(state.bounds.height / state.zoomFactor);
+    page.setCssViewport(width, height);
+    w.dispatchEvent(new w.Event('resize'));
+    await flush();
+  };
+
+  return page;
+}
+
+// =========================================================================
+// 1. 240Hz refresh rate: no premature open, event-driven settle, 150ms fallback
+// =========================================================================
+
+test('240Hz: ResizeObserver opens immediately and sends report-viewport-committed; no premature 6-frame/80ms open', async (t) => {
+  const page = await createWeb5Harness(t, { frameMs: 4, text: { width: 200, height: 200 } });
+  page.setMessage({ key: 'reply-240hz', text: 'hello 240hz' });
+  await page.hoverBall();
+
+  assert.equal(page.syncBoundsCalls.length, 1);
+  assert.equal(page.syncBoundsCalls[0].reason, 'preview-room');
+  assert.equal(page.isOpen(), false);
+
+  // 6 frames at 240Hz (24ms) and old 80ms blind wait MUST NOT open prematurely.
+  await page.clock.advance(24);
+  assert.equal(page.isOpen(), false, 'must not open at 6 frames (24ms @ 240Hz)');
+  await page.clock.advance(56);
+  assert.equal(page.isOpen(), false, 'must not open at old 80ms blind wait');
+
+  // ResizeObserver on document.documentElement catches up -> immediate single open + commit report.
+  await page.deliverViewportResizeObserver();
+  assert.equal(page.isOpen(), true);
+  assert.equal(page.setOpenTrueCalls, 1, 'zero double-flash: setOpen(true) called once');
+  assert.deepEqual(page.bubbleSize(), [200, 226]);
+
+  const commits = page.commands.filter((cmd) => cmd.kind === 'report-viewport-committed');
+  assert.equal(commits.length, 1);
+  assert.equal(commits[0].viewportRevision, 2);
+  assert.equal(commits[0].actualCssWidth, page.visualViewport.width);
+  assert.equal(commits[0].actualCssHeight, page.visualViewport.height);
+
+  // Subsequent resize events and benign STATE_SNAPSHOT updates must NOT trigger re-layouts.
+  assert.deepEqual(
+    page.syncBoundsCalls.map((c) => c.reason),
+    ['preview-room', 'preview-open'],
+    'exactly preview-room + preview-open with zero snapshot-reconcile ping-pong',
+  );
+  page.pushSnapshot({ reason: 'host-bounds-refresh' });
+  await page.deliverWindowResize();
+  assert.deepEqual(
+    page.syncBoundsCalls.map((c) => c.reason),
+    ['preview-room', 'preview-open'],
+    'zero redundant re-layouts after commit or benign snapshot reconcile',
+  );
+});
+
+test('240Hz: visualViewport.resize opens immediately without window.resize', async (t) => {
+  const page = await createWeb5Harness(t, { frameMs: 4, text: { width: 200, height: 120 } });
+  page.setMessage({ key: 'reply-vv', text: 'vv resize' });
+  await page.hoverBall();
+  assert.equal(page.isOpen(), false);
+
+  await page.deliverVisualViewportResize();
+  assert.equal(page.isOpen(), true);
+  assert.equal(page.setOpenTrueCalls, 1);
+  assert.deepEqual(page.bubbleSize(), [200, 146]);
+  assert.equal(page.commands.filter((c) => c.kind === 'report-viewport-committed').length, 1);
+});
+
+test('240Hz: 150ms safety fallback lays out once from authoritative DIP bounds without squishing or double-flash', async (t) => {
+  const page = await createWeb5Harness(t, { frameMs: 4, text: { width: 200, height: 200 } });
+  page.setMessage({ key: 'reply-fallback', text: 'fallback test' });
+  await page.hoverBall();
+
+  // Viewport stays stuck at stale 92x92; before 150ms it stays closed.
+  await page.clock.advance(140);
+  assert.equal(page.isOpen(), false);
+
+  // At 150ms fallback: lays out from authoritative DIP bounds+workArea directly -> full 200x226, zero squish.
+  await page.clock.advance(10);
+  assert.equal(page.isOpen(), true);
+  assert.equal(page.setOpenTrueCalls, 1);
+  assert.deepEqual(page.bubbleSize(), [200, 226], 'full size from authoritative DIP bounds even with stale 92x92 viewport');
+  assert.equal(
+    page.commands.filter((c) => c.kind === 'report-viewport-committed').length,
+    0,
+    'do not report viewport committed when visualViewport did not match at fallback',
+  );
+
+  // Late viewport arrival triggers zero re-layout or second open.
+  assert.deepEqual(
+    page.syncBoundsCalls.map((c) => c.reason),
+    ['preview-room', 'preview-open'],
+  );
+  await page.deliverWindowResize(page.state.bounds.width, page.state.bounds.height);
+  assert.deepEqual(
+    page.syncBoundsCalls.map((c) => c.reason),
+    ['preview-room', 'preview-open'],
+  );
+  assert.equal(page.setOpenTrueCalls, 1);
+});
+
+// =========================================================================
+// 2. 1366x768 @ 150% DPI (zoomFactor: 1.5) DIP <-> CSS coordinate conversion
+// =========================================================================
+
+test('1366x768 @ 150% DPI (zoomFactor 1.5): DIP/CSS scaling across syncBounds, isViewportMatched, placePreview, and view-shift', async (t) => {
+  // 1366x720 physical workArea @ 150% DPI -> 911x480 DIP; 92x92 CSS ball view -> 138x138 DIP.
+  const page = await createWeb5Harness(t, {
+    zoomFactor: 1.5,
+    workArea: { x: 0, y: 0, width: 911, height: 480 },
+    initialBounds: { x: 500, y: 340, width: 138, height: 138 },
+    initialViewport: { width: 92, height: 92 },
+    text: { width: 200, height: 100 },
+  });
+
+  // Verify same-window-host.js divides DIP view-shift by zoomFactor (1.5):
+  // DIP shift (-150, -90) -> CSS shift (-100, -60).
+  const leftBefore = parseFloat(page.shell.style.left);
+  const topBefore = parseFloat(page.shell.style.top);
+  page.w.dispatchEvent(new page.w.CustomEvent('neko:same-window-chat-view-shift', {
+    detail: { dx: -150, dy: -90 },
+  }));
+  assert.equal(parseFloat(page.shell.style.left), leftBefore - 100, 'same-window-host dx divided by zoomFactor 1.5');
+  assert.equal(parseFloat(page.shell.style.top), topBefore - 60, 'same-window-host dy divided by zoomFactor 1.5');
+
+  // Restore ball position inside view and open preview.
+  page.shell.style.left = `${VIEW_PAD}px`;
+  page.shell.style.top = `${VIEW_PAD}px`;
+  page.setMessage({ key: 'reply-dpi', text: '150% DPI message' });
+  await page.hoverBall();
+
+  assert.equal(page.syncBoundsCalls.length, 1);
+  const roomBounds = page.state.bounds;
+  const expectedCssW = Math.round(roomBounds.width / 1.5);
+  const expectedCssH = Math.round(roomBounds.height / 1.5);
+  assert.ok(roomBounds.width > expectedCssW * 1.4, 'syncBounds target is in DIP (scaled by zoomFactor 1.5)');
+
+  // Passing raw DIP dimensions as CSS viewport MUST NOT satisfy isViewportMatched!
+  await page.deliverWindowResize(roomBounds.width, roomBounds.height);
+  assert.equal(page.isOpen(), false, 'DIP size must not match CSS viewport at zoomFactor 1.5');
+
+  // Passing true CSS dimensions (DIP / 1.5) satisfies isViewportMatched immediately!
+  await page.deliverViewportResizeObserver(expectedCssW, expectedCssH);
+  assert.equal(page.isOpen(), true);
+  assert.deepEqual(page.bubbleSize(), [200, 126]);
+
+  // Verify --message-available-inline-size uses CSS width (roomBounds.width / 1.5 - 16), NOT raw DIP width.
+  const availInline = parseFloat(page.bubble().style.getPropertyValue('--message-available-inline-size'));
+  assert.ok(
+    Math.abs(availInline - (roomBounds.width / 1.5 - 16)) <= 2,
+    `expected CSS inline size ~${roomBounds.width / 1.5 - 16}, got ${availInline}`,
+  );
+  const commit = page.commands.find((c) => c.kind === 'report-viewport-committed');
+  assert.ok(commit);
+  assert.equal(commit.actualCssWidth, expectedCssW);
+  assert.equal(commit.actualCssHeight, expectedCssH);
+});
+
+// =========================================================================
+// 3. Narrow-viewport rapid new messages (A5.1 gate + coalescing + zero squish)
+// =========================================================================
+
+test('narrow stale viewport with rapid incoming replies blocks fast-path, coalesces into one wait, and opens once unsquished', async (t) => {
+  // Desktop view is already expanded (400x430) so syncBounds returns viewportChanged: false,
+  // while renderer visualViewport is still narrow 88x88.
+  const page = await createWeb5Harness(t, {
+    initialBounds: { x: 700, y: 260, width: 400, height: 430 },
+    initialViewport: { width: 88, height: 88 },
+    viewportRevision: 3,
+    forceSyncBoundsNoChange: true,
+    text: { width: 200, height: 60 },
+  });
+
+  page.setMessage({ key: 'rapid-1', text: 'first' });
+  await page.hoverBall();
+
+  // A5.1 strict fast-path MUST reject because visualViewport (88x88) != target (400x430).
+  assert.equal(page.isOpen(), false, 'narrow stale viewport must never fast-path');
+  assert.equal(page.setOpenTrueCalls, 0);
+
+  // Rapid incoming replies while waiting coalesce on the same pendingViewportWait.
+  page.state.text = { width: 200, height: 120 };
+  page.setMessage({ key: 'rapid-2', text: 'second longer message' });
+  page.state.text = { width: 200, height: 190 };
+  page.setMessage({ key: 'rapid-3', text: 'third tallest message' });
+  assert.equal(page.isOpen(), false, 'still waiting while replies coalesce');
+  assert.equal(page.setOpenTrueCalls, 0);
+
+  // Once viewport catches up to 400x430, opens ONCE with latest unsquished content.
+  await page.deliverViewportResizeObserver(400, 430);
+  assert.equal(page.isOpen(), true);
+  assert.equal(page.setOpenTrueCalls, 1, 'coalesced replies trigger single open');
+  assert.deepEqual(page.bubbleSize(), [200, 216]);
+});
+
+// =========================================================================
+// 4. A5.1 strict fast-path gate + B7.2 sync re-check
+// =========================================================================
+
+test('A5.1 + B7.2: first open at uncommitted revision settles via B7.2 sync re-check and reports commit; second open hits A5.1 fast-path', async (t) => {
+  const page = await createWeb5Harness(t, {
+    initialBounds: { x: 700, y: 260, width: 400, height: 430 },
+    initialViewport: { width: 400, height: 430 },
+    viewportRevision: 5,
+    forceSyncBoundsNoChange: true,
+    text: { width: 200, height: 100 },
+  });
+
+  page.setMessage({ key: 'b72-1', text: 'already matched viewport' });
+  await page.hoverBall();
+
+  // First open: viewportRevision 5 !== lastCommittedViewportRevision (-1) -> A5.1 rejects,
+  // B7.2 sync re-check (!viewportChanged && isViewportMatched) settles synchronously & commits rev 5!
+  assert.equal(page.isOpen(), true);
+  assert.equal(page.clock.activeTimeouts().some((entry) => entry.delay === 150), false, 'no 150ms timer left active');
+  const firstCommits = page.commands.filter((c) => c.kind === 'report-viewport-committed');
+  assert.equal(firstCommits.length, 1);
+  assert.equal(firstCommits[0].viewportRevision, 5);
+
+  // Close and reopen at the SAME committed revision 5 -> hits A5.1 fast-path directly (no duplicate commit).
+  page.w.dispatchEvent(new page.w.KeyboardEvent('keydown', { key: 'Escape' }));
+  await page.clock.advance(500);
+  assert.equal(page.isOpen(), false);
+  page.commands.length = 0;
+
+  await page.hoverBall();
+  assert.equal(page.isOpen(), true);
+  assert.equal(
+    page.commands.filter((c) => c.kind === 'report-viewport-committed').length,
+    0,
+    'second open at committed revision 5 uses A5.1 fast-path directly without redundant commit',
+  );
+
+  // Close again, shrink visualViewport to mismatched 88x88 while revision stays 5 and viewportChanged stays false.
+  // A5.1 MUST still reject fast-path when isViewportMatched() is false!
+  page.w.dispatchEvent(new page.w.KeyboardEvent('keydown', { key: 'Escape' }));
+  await page.clock.advance(500);
+  assert.equal(page.isOpen(), false);
+  page.setCssViewport(88, 88);
+  await page.hoverBall();
+  assert.equal(page.isOpen(), false, 'A5.1 must reject fast-path on mismatched visualViewport even at committed revision');
+  await page.deliverViewportResizeObserver(400, 430);
+  assert.equal(page.isOpen(), true);
+});
+
+test('B7.2 does NOT short-circuit when viewportChanged is true even if stale visualViewport happens to match target bounds', async (t) => {
+  // Start with narrow bounds (92x92) while stale visualViewport ALREADY equals the expanded room size!
+  const page = await createWeb5Harness(t, {
+    initialBounds: { x: 800, y: 700, width: 92, height: 92 },
+    initialViewport: { width: 92, height: 92 },
+    viewportRevision: 1,
+    text: { width: 200, height: 100 },
+  });
+  page.setMessage({ key: 'race-1', text: 'initial' });
+  await page.hoverBall();
+  const roomW = page.state.bounds.width;
+  const roomH = page.state.bounds.height;
+  // Close via Escape while leaving visualViewport stale at roomW x roomH (simulating tighten not yet delivered).
+  page.setCssViewport(roomW, roomH);
+  page.w.dispatchEvent(new page.w.KeyboardEvent('keydown', { key: 'Escape' }));
+  await page.clock.advance(500);
+  // Desktop shrunk view back to 92x92, but visualViewport is STILL stale at roomW x roomH!
+  page.state.bounds = { x: 800, y: 700, width: 92, height: 92 };
+  page.setCssViewport(roomW, roomH);
+
+  // Reopen: syncBounds expands 92x92 -> roomW x roomH (viewportChanged === true).
+  // B7.2 MUST NOT short-circuit on the stale matching visualViewport!
+  await page.hoverBall();
+  assert.equal(page.isOpen(), false, 'viewportChanged === true must wait for fresh resize event');
+  await page.deliverViewportResizeObserver(roomW, roomH);
+  assert.equal(page.isOpen(), true);
+});
+
+// =========================================================================
+// 5. All 6 MinimizedImplementation variants + all non-standalone hostKinds + Pure Web
+// =========================================================================
+
+test('all 5 standalone MinimizedImplementation variants use IPC gesture path and never enter same-window wait', async (t) => {
+  for (const impl of STANDALONE_MINIMIZED_IMPLEMENTATIONS) {
+    const page = await createWeb5Harness(t, {
+      hostKind: 'standalone',
+      minimizedImplementation: impl,
+      text: { width: 200, height: 80 },
+    });
+    assert.equal(page.parts.isSameWindowChatHost(), false, `${impl} must not be same-window`);
+    assert.equal(page.parts.usesPageMinimizedBall(), false, `${impl} uses desktop-side ball/preview`);
+
+    page.setMessage({ key: `standalone-${impl}`, text: `hello ${impl}` });
+    await page.hoverBall();
+
+    assert.equal(page.gestures.length, 1, `${impl} must emit minimized-message-preview-gesture`);
+    assert.equal(page.gestures[0].gesture, 'hover');
+    assert.equal(page.syncBoundsCalls.length, 0, `${impl} must never call syncBounds`);
+    assert.equal(page.bubble(), null, `${impl} must not mount in-page preview frame`);
+    assert.equal(
+      page.clock.activeTimeouts().some((entry) => entry.delay === 150),
+      false,
+      `${impl} must never schedule same-window viewport fallback`,
+    );
+  }
+});
+
+test('all non-standalone hostKind values (pet, screen, game) are treated as same-window without hardcoding pet', async (t) => {
+  for (const kind of ['pet', 'screen', 'game']) {
+    const page = await createWeb5Harness(t, {
+      hostKind: kind,
+      minimizedImplementation: 'same-window-page-ball',
+      text: { width: 200, height: 80 },
+    });
+    assert.equal(page.parts.isSameWindowChatHost(), true, `hostKind=${kind} must be same-window`);
+    assert.equal(page.parts.usesPageMinimizedBall(), true, `hostKind=${kind} uses page ball`);
+
+    page.setMessage({ key: `sw-${kind}`, text: `hello ${kind}` });
+    await page.hoverBall();
+    assert.equal(page.syncBoundsCalls.length, 1, `hostKind=${kind} reserves room via syncBounds`);
+    await page.deliverViewportResizeObserver();
+    assert.equal(page.isOpen(), true, `hostKind=${kind} opens in-page preview`);
+  }
+});
+
+test('Pure Web opens preview synchronously without syncBounds or viewport wait timers', async (t) => {
+  const page = await createWeb5Harness(t, { web: true, text: { width: 200, height: 80 } });
+  assert.equal(page.parts.isSameWindowChatHost(), false);
+  assert.equal(page.parts.usesPageMinimizedBall(), true);
+
+  page.setMessage({ key: 'web-1', text: 'pure web message' });
+  await page.hoverBall();
+
+  assert.equal(page.isOpen(), true, 'Pure Web opens synchronously');
+  assert.equal(page.syncBoundsCalls.length, 0);
+  assert.equal(page.clock.activeTimeouts().some((entry) => entry.delay === 150 || entry.delay === 500), false);
+});
+
+// =========================================================================
+// 6. Zero 500ms polling in protocol v1 + Quadrant-3 shim isolation
+// =========================================================================
+
+test('protocol v1 creates ZERO 500ms polling timers and closes preview synchronously on STATE_SNAPSHOT visible=false and visibilitychange', async (t) => {
+  const page = await createWeb5Harness(t, { text: { width: 200, height: 80 } });
+  const timeoutsBefore = new Set(page.clock.activeTimeouts().map((entry) => entry.id));
+  const intervalsBefore = new Set(page.clock.activeIntervals().map((entry) => entry.id));
+  page.setMessage({ key: 'no-poll-1', text: 'snapshot driven' });
+  await page.hoverBall();
+  await page.deliverViewportResizeObserver();
+  assert.equal(page.isOpen(), true);
+
+  // Zero 500ms setTimeout or setInterval polling timers added by preview!
+  const added500Timeouts = page.clock.activeTimeouts().filter(
+    (entry) => !timeoutsBefore.has(entry.id) && entry.delay === 500,
+  );
+  const added500Intervals = page.clock.activeIntervals().filter(
+    (entry) => !intervalsBefore.has(entry.id) && entry.delay === 500,
+  );
+  assert.equal(added500Timeouts.length, 0, 'protocol v1 must create zero 500ms setTimeout polling timers');
+  assert.equal(added500Intervals.length, 0, 'protocol v1 must create zero 500ms setInterval polling timers');
+
+  // STATE_SNAPSHOT visible: false closes preview synchronously.
+  page.pushSnapshot({ visible: false });
+  assert.equal(page.isOpen(), false, 'STATE_SNAPSHOT visible:false closes preview synchronously');
+
+  // Reopen and verify document visibilitychange (document.hidden = true) also closes preview synchronously.
+  page.pushSnapshot({ visible: true });
+  await page.clock.advance(500);
+  await page.hoverBall();
+  await page.deliverViewportResizeObserver();
+  assert.equal(page.isOpen(), true);
+
+  page.state.hiddenFlag = true;
+  page.w.document.dispatchEvent(new page.w.Event('visibilitychange'));
+  assert.equal(page.isOpen(), false, 'visibilitychange hidden closes preview synchronously');
+});
+
+test('Quadrant-3 legacy desktop uses isolated legacy-desktop-shim watchSameWindowPreviewHidden and cleans up timer on close/destroy', async (t) => {
+  const page = await createWeb5Harness(t, { protocolV1: false, text: { width: 200, height: 80 } });
+  page.setMessage({ key: 'q3-1', text: 'quadrant 3 legacy' });
+  await page.hoverBall();
+  await page.deliverWindowResize();
+  assert.equal(page.isOpen(), true);
+
+  // Legacy mode schedules isolated 500ms watcher via legacy-desktop-shim.js.
+  assert.equal(
+    page.clock.activeTimeouts().some((entry) => entry.delay === 500),
+    true,
+    'Quadrant-3 legacy desktop runs isolated 500ms watcher',
+  );
+
+  // Desktop hiding chat closes preview on next tick.
+  page.state.hideAll = true;
+  await page.clock.advance(500);
+  assert.equal(page.isOpen(), false);
+  assert.equal(
+    page.clock.activeTimeouts().some((entry) => entry.delay === 500),
+    false,
+    '500ms watcher stopped after preview closes',
+  );
+
+  // Reopen then destroy shim -> watcher cancelled cleanly.
+  page.state.hideAll = false;
+  await page.clock.advance(500);
+  await page.hoverBall();
+  await page.deliverWindowResize();
+  assert.equal(page.isOpen(), true);
+  assert.equal(page.clock.activeTimeouts().some((entry) => entry.delay === 500), true);
+  page.parts.legacyDesktopShim.destroy();
+  assert.equal(page.clock.activeTimeouts().some((entry) => entry.delay === 500), false);
+});
+
+// =========================================================================
+// 7. Audit #4902 item C4: focus_chat passes explicit { source: 'user' }
+// =========================================================================
+
+test('C4: clicking focus_chat action on minimized preview calls openWindow({ source: "user" })', async (t) => {
+  const page = await createWeb5Harness(t, { text: { width: 200, height: 80 } });
+  page.parts.syncAgentTaskBadge([
+    {
+      id: 'c_c4',
+      type: 'task_agent',
+      status: 'waiting_user',
+      question: { id: 'q_c4', kind: 'confirmation', question: 'Allow edit?' },
+      familiar: { title: 'Helper' },
+    },
+  ]);
+  await page.hoverBall();
+  await page.deliverViewportResizeObserver();
+  assert.equal(page.isOpen(), true);
+
+  const replyBtn = page.bubble().querySelector('[data-preview-action="focus_chat"]');
+  assert.ok(replyBtn, 'expected focus_chat button in preview');
+  page.openWindowCalls.length = 0;
+  replyBtn.click();
+
+  assert.equal(page.openWindowCalls.length, 1);
+  assert.ok(page.openWindowCalls[0] && typeof page.openWindowCalls[0] === 'object', 'expected explicit options object');
+  assert.deepEqual(JSON.parse(JSON.stringify(page.openWindowCalls[0])), { source: 'user' });
+});
+
+// =========================================================================
+// 8. V3-9 guardrails: hostDragActive closes/blocks preview & guards drag/dock
+// =========================================================================
+
+test('V3-9: STATE_SNAPSHOT hostDragActive=true synchronously closes open preview and blocks reopening until false', async (t) => {
+  const page = await createWeb5Harness(t, { text: { width: 200, height: 80 } });
+  page.setMessage({ key: 'v39-1', text: 'host drag guard' });
+  await page.hoverBall();
+  await page.deliverViewportResizeObserver();
+  assert.equal(page.isOpen(), true);
+
+  // Authoritative hostDragActive: true closes preview immediately.
+  page.pushSnapshot({ hostDragActive: true });
+  assert.equal(page.isOpen(), false, 'hostDragActive=true closes preview');
+  assert.equal(page.parts.isHostDragActive(), true);
+
+  // Hovering while hostDragActive=true must not reopen preview.
+  await page.clock.advance(500);
+  page.syncBoundsCalls.length = 0;
+  await page.hoverBall();
+  assert.equal(page.isOpen(), false, 'hover blocked while hostDragActive=true');
+  assert.equal(page.syncBoundsCalls.length, 0);
+
+  // Once hostDragActive clears back to false, preview works again.
+  page.pushSnapshot({ hostDragActive: false });
+  assert.equal(page.parts.isHostDragActive(), false);
+  await page.hoverBall();
+  await page.deliverViewportResizeObserver();
+  assert.equal(page.isOpen(), true);
+});
+
+// =========================================================================
+// 9. Static guards: Appendix #8, V3-6, WEB-PR-5 symbol removal, C4
+// =========================================================================
+
+function stripJsComments(source) {
+  return source
+    .replace(/\/\*[\s\S]*?\*\//g, '')
+    .replace(/(^|[^:\\])\/\/[^\n]*/g, '$1');
+}
+
+test('static guard (Appendix #8): zero window.screenX/screenY/screenLeft/screenTop/outerWidth/outerHeight reads outside legacy-desktop-shim.js readLegacyStandaloneWindowBounds', () => {
+  const propPattern = /\bwindow\.(screenX|screenY|screenLeft|screenTop|outerWidth|outerHeight)\b/g;
+  const files = fs.readdirSync(PARTS_DIR)
+    .filter((name) => name.endsWith('.js'))
+    .map((name) => `static/app/app-react-chat-window/${name}`);
+  files.push('templates/chat.html');
+
+  const violations = [];
+  for (const relPath of files) {
+    const raw = read(relPath);
+    const cleaned = stripJsComments(raw);
+    if (relPath === 'static/app/app-react-chat-window/legacy-desktop-shim.js') {
+      // Remove only the isolated `readLegacyStandaloneWindowBounds` helper body; nothing else may read window.screenX/outerWidth.
+      const helperPattern = /function readLegacyStandaloneWindowBounds\(\)\s*\{[\s\S]*?\n    \}/;
+      assert.match(cleaned, helperPattern, 'legacy-desktop-shim.js must retain readLegacyStandaloneWindowBounds helper');
+      const outsideHelper = cleaned.replace(helperPattern, '');
+      const matches = [...outsideHelper.matchAll(propPattern)].map((m) => m[0]);
+      if (matches.length) violations.push(`${relPath} (outside readLegacyStandaloneWindowBounds): ${matches.join(', ')}`);
+      continue;
+    }
+    const matches = [...cleaned.matchAll(propPattern)].map((m) => m[0]);
+    if (matches.length) violations.push(`${relPath}: ${matches.join(', ')}`);
+  }
+  assert.deepEqual(violations, [], `forbidden window geometry reads found:\n${violations.join('\n')}`);
+});
+
+test('static guard (V3-6 + WEB-PR-5 + C4): zero hostKind==="pet", zero legacy preview polling/wait symbols, explicit openWindow({ source: "user" })', () => {
+  const files = fs.readdirSync(PARTS_DIR)
+    .filter((name) => name.endsWith('.js'))
+    .map((name) => `static/app/app-react-chat-window/${name}`);
+
+  const petHardcodes = [];
+  for (const relPath of files) {
+    const cleaned = stripJsComments(read(relPath));
+    if (/hostKind\s*===?\s*['"]pet['"]|['"]pet['"]\s*===?\s*hostKind/.test(cleaned)) {
+      petHardcodes.push(relPath);
+    }
+  }
+  assert.deepEqual(petHardcodes, [], `forbidden hostKind === "pet" hardcode in: ${petHardcodes.join(', ')}`);
+
+  const previewSource = stripJsComments(read('static/app/app-react-chat-window/minimized-message-preview.js'));
+  for (const banned of [
+    'watchSameWindowHidden',
+    'SAME_WINDOW_HIDDEN_CHECK_MS',
+    'SAME_WINDOW_VIEWPORT_WAIT_FRAMES',
+    'SAME_WINDOW_VIEWPORT_WAIT_MS',
+    'sameWindowViewportWait',
+    'placedTooEarly',
+  ]) {
+    assert.equal(previewSource.includes(banned), false, `minimized-message-preview.js must not contain ${banned}`);
+  }
+  assert.match(previewSource, /openWindow\(\{\s*source:\s*['"]user['"]\s*\}\)/, 'C4: focus_chat must call openWindow({ source: "user" })');
+});

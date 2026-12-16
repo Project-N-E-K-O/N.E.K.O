@@ -10,15 +10,16 @@
     // --message-max-block-size，再加两边影子）；同窗时打开前先按这么大给它腾地方。
     const SAME_WINDOW_PREVIEW_MAX_WIDTH = 328 + 28;
     const SAME_WINDOW_PREVIEW_MAX_HEIGHT = 280 + 28;
-    // 同窗：视图改大小是同步的，可本页的视口要等渲染进程收到新尺寸才跟上（异步）。腾完地方后
-    // 先等视口跟上（resize 事件）再量；万一等不到（比如没真变），过了这么多帧、这么久照样摆。
-    // 两样都要够：高刷新率的屏上几帧只有二三十毫秒，新尺寸可能还在路上。
-    const SAME_WINDOW_VIEWPORT_WAIT_FRAMES = 6;
-    const SAME_WINDOW_VIEWPORT_WAIT_MS = 80;
-    const SAME_WINDOW_HIDDEN_CHECK_MS = 500;
-    let sameWindowViewportWait = null;
-    // 上次是等够了时间、按还没跟上的视口摆的。真跟上时重摆一次；只补一次，免得一直跟不上时来回摆。
-    let placedTooEarly = false;
+    // 同窗：视图改大小是同步的，本页视口异步跟上。进入等待后由 ResizeObserver +
+    // visualViewport.resize + window.resize 事件驱动就绪，配单一 150ms 安全兜底。
+    const SAME_WINDOW_VIEWPORT_FALLBACK_MS = 150;
+    const SAME_WINDOW_VIEWPORT_TOLERANCE_PX = 2;
+    const SAME_WINDOW_VIEW_PAD_PX = 15;
+    const SAME_WINDOW_INPUT_PAD_PX = 2;
+    let pendingViewportWait = null;
+    let lastCommittedViewportRevision = -1;
+    let legacyHiddenWatchCancel = null;
+    let syncingSameWindowBounds = false;
     // 上次摆气泡时它有多宽，以及内容想要多高（上下放不下时，摆出来的比想要的矮）。
     let placedPanelWidth = 0;
     let placedPreferredHeight = 0;
@@ -58,12 +59,147 @@
         }
     }
 
+    function getSurfaceProtocol() {
+        return I.surfaceProtocol || window.nekoChatSurfaceProtocol || null;
+    }
+
+    function isSameWindowHost() {
+        if (typeof I.isSameWindowChatHost === 'function') {
+            return !!I.isSameWindowChatHost();
+        }
+        const proto = getSurfaceProtocol();
+        if (proto && typeof proto.hasAuthoritativeSnapshot === 'function' && proto.hasAuthoritativeSnapshot()) {
+            return typeof proto.isSameWindowHost === 'function' && proto.isSameWindowHost();
+        }
+        return !!(typeof I.getSameWindowChatApi === 'function' && I.getSameWindowChatApi());
+    }
+
+    function isHostDragActive() {
+        if (typeof I.isHostDragActive === 'function') {
+            return !!I.isHostDragActive();
+        }
+        const proto = getSurfaceProtocol();
+        if (proto && typeof proto.getLatestSnapshot === 'function') {
+            try {
+                const snap = proto.getLatestSnapshot();
+                if (snap && snap.hostDragActive === true) return true;
+            } catch (_) {}
+        }
+        return !!(I.dragState && I.dragState.hostDrag === true);
+    }
+
+    function normalizeZoomFactor(raw) {
+        const z = Number(raw);
+        return Number.isFinite(z) && z > 0 ? Math.max(0.25, Math.min(5, z)) : 1;
+    }
+
+    function normalizeViewportRevision(raw) {
+        if (raw === null || raw === undefined || raw === '') return null;
+        const n = Number(raw);
+        return Number.isFinite(n) && n >= 0 ? Math.floor(n) : null;
+    }
+
+    function normalizeRect(raw) {
+        if (!raw || typeof raw !== 'object') return null;
+        const x = Number(raw.x !== undefined ? raw.x : raw.left);
+        const y = Number(raw.y !== undefined ? raw.y : raw.top);
+        const width = Number(raw.width);
+        const height = Number(raw.height);
+        if (![x, y, width, height].every(Number.isFinite) || width <= 0 || height <= 0) return null;
+        return { x, y, width, height };
+    }
+
+    function normalizePageRect(raw) {
+        if (!raw || typeof raw !== 'object') return null;
+        const left = Number(raw.left !== undefined ? raw.left : raw.x);
+        const top = Number(raw.top !== undefined ? raw.top : raw.y);
+        const width = Number(raw.width !== undefined ? raw.width : (Number(raw.right) - left));
+        const height = Number(raw.height !== undefined ? raw.height : (Number(raw.bottom) - top));
+        if (![left, top, width, height].every(Number.isFinite) || width <= 0 || height <= 0) return null;
+        return { left, top, width, height };
+    }
+
+    function getSurfaceGeometry() {
+        if (typeof I.getSurfaceGeometry === 'function') {
+            const g = I.getSurfaceGeometry();
+            if (g) return g;
+        }
+        const proto = getSurfaceProtocol();
+        if (proto && typeof proto.getGeometry === 'function') {
+            try {
+                const raw = proto.getGeometry();
+                if (raw && typeof raw === 'object') {
+                    const bounds = normalizeRect(raw.bounds);
+                    const workArea = normalizeRect(raw.workArea);
+                    if (bounds || workArea) {
+                        return {
+                            bounds,
+                            workArea,
+                            hostBounds: normalizeRect(raw.hostBounds),
+                            hostKind: typeof raw.hostKind === 'string' ? raw.hostKind : null,
+                            zoomFactor: normalizeZoomFactor(raw.zoomFactor),
+                            viewportRevision: normalizeViewportRevision(raw.viewportRevision),
+                        };
+                    }
+                }
+            } catch (_) {}
+        }
+        const api = typeof I.getSameWindowChatApi === 'function' ? I.getSameWindowChatApi() : null;
+        if (api) {
+            if (typeof api.getGeometry === 'function') {
+                try {
+                    const apiGeo = api.getGeometry();
+                    if (apiGeo && typeof apiGeo === 'object') {
+                        const bounds = normalizeRect(apiGeo.bounds);
+                        const workArea = normalizeRect(apiGeo.workArea);
+                        if (bounds || workArea) {
+                            return {
+                                bounds,
+                                workArea,
+                                hostBounds: normalizeRect(apiGeo.hostBounds),
+                                hostKind: typeof apiGeo.hostKind === 'string' ? apiGeo.hostKind : null,
+                                zoomFactor: normalizeZoomFactor(apiGeo.zoomFactor),
+                                viewportRevision: normalizeViewportRevision(apiGeo.viewportRevision),
+                            };
+                        }
+                    }
+                } catch (_) {}
+            }
+            const bounds = typeof api.getBounds === 'function' ? normalizeRect(api.getBounds()) : null;
+            const workArea = typeof api.getWorkArea === 'function' ? normalizeRect(api.getWorkArea()) : null;
+            if (bounds || workArea) {
+                return {
+                    bounds,
+                    workArea,
+                    hostBounds: typeof api.getHostBounds === 'function' ? normalizeRect(api.getHostBounds()) : null,
+                    hostKind: null,
+                    zoomFactor: 1,
+                    viewportRevision: null,
+                };
+            }
+        }
+        return null;
+    }
+
+    function hasSyncBoundsTransport() {
+        const proto = getSurfaceProtocol();
+        if (proto && typeof proto.getDesktopChatSurface === 'function') {
+            try {
+                const surface = proto.getDesktopChatSurface();
+                if (surface && typeof surface.syncBounds === 'function') return true;
+            } catch (_) {}
+        }
+        const api = typeof I.getSameWindowChatApi === 'function' ? I.getSameWindowChatApi() : null;
+        return !!(api && typeof api.syncBounds === 'function');
+    }
+
     function isYarnBall() {
         return I.minimized && !I.getShell()?.classList.contains('is-legacy-full-ball');
     }
 
     function canPreview() {
         return isYarnBall()
+            && !isHostDragActive()
             && !I.getOverlay()?.hidden
             && I.getShell()?.dataset.nekoCat1PlayHidden !== 'true'
             && !I.isYuiGuideDragLocked();
@@ -116,7 +252,7 @@
         hovering = false;
         closePreview();
         if (action.kind === 'focus_chat') {
-            if (typeof I.openWindow === 'function') I.openWindow();
+            if (typeof I.openWindow === 'function') I.openWindow({ source: 'user' });
             else if (typeof I.toggleMinimized === 'function' && I.minimized) I.toggleMinimized();
         } else if (action.kind === 'open_power_detail' && action.detailRef) {
             if (window.AgentHUD && typeof window.AgentHUD.openPowerWindow === 'function') {
@@ -132,17 +268,58 @@
 
     // 气泡在显示：已经打开，或者同窗时正等视口跟上要打开。
     function isPreviewShowing() {
-        return Boolean(view?.isOpen() || sameWindowViewportWait?.open);
+        return Boolean(view?.isOpen() || pendingViewportWait?.open);
+    }
+
+    function stopLegacyHiddenWatch() {
+        if (typeof legacyHiddenWatchCancel === 'function') {
+            const cancel = legacyHiddenWatchCancel;
+            legacyHiddenWatchCancel = null;
+            try { cancel(); } catch (_) {}
+        }
+    }
+
+    function startLegacyHiddenWatchIfNeeded() {
+        stopLegacyHiddenWatch();
+        if (!isSameWindowHost()) return;
+        const proto = getSurfaceProtocol();
+        if (proto && typeof proto.isSnapshotDriven === 'function' && proto.isSnapshotDriven()) return;
+        const shim = I.legacyDesktopShim || window.nekoLegacyDesktopShim || null;
+        if (shim && typeof shim.watchSameWindowPreviewHidden === 'function') {
+            legacyHiddenWatchCancel = shim.watchSameWindowPreviewHidden(() => {
+                hovering = false;
+                closePreview();
+            });
+        }
+    }
+
+    function cancelPendingViewportWait() {
+        const wait = pendingViewportWait;
+        if (!wait) return null;
+        pendingViewportWait = null;
+        if (wait.fallbackTimer) {
+            window.clearTimeout(wait.fallbackTimer);
+            wait.fallbackTimer = 0;
+        }
+        if (wait.abortController && typeof wait.abortController.abort === 'function') {
+            try { wait.abortController.abort(); } catch (_) {}
+        }
+        if (typeof wait.cleanupListeners === 'function') {
+            try { wait.cleanupListeners(); } catch (_) {}
+        }
+        if (wait.resizeObserver && typeof wait.resizeObserver.disconnect === 'function') {
+            try { wait.resizeObserver.disconnect(); } catch (_) {}
+        }
+        return wait;
     }
 
     function closePreview() {
         window.clearTimeout(dismissTimer);
-        window.clearTimeout(hiddenCheckTimer);
-        placedTooEarly = false;
-        if (sameWindowViewportWait) {
+        stopLegacyHiddenWatch();
+        if (pendingViewportWait) {
             // 还在等视口跟上就关了：不再打开，视图缩回只包着球。
-            const waitedToOpen = sameWindowViewportWait.open && !view?.isOpen();
-            sameWindowViewportWait = null;
+            const waited = cancelPendingViewportWait();
+            const waitedToOpen = Boolean(waited && waited.open && !view?.isOpen());
             if (waitedToOpen && panel) {
                 panel.hidden = true;
                 fitSameWindowView('preview-closed');
@@ -200,29 +377,193 @@
         I.syncMinimizedChatMessage({ relayout: false });
     }
 
-    // 同窗：本页叠在形象窗上，视图只贴着球。气泡打开前先把视图撑到够放（球上方或下方，
-    // 按工作区里哪边放得下），放好、打开以后再收紧到球加气泡；元素在屏幕上的位置不变。
-    function fitSameWindowView(reason, extraRects) {
-        const api = typeof I.getSameWindowChatApi === 'function' ? I.getSameWindowChatApi() : null;
-        if (!api || typeof api.fitMinimized !== 'function' || !I.minimized) return;
-        try { api.fitMinimized({ reason, extraRects }); } catch (_) {}
+    function collectMinimizedCssRects(api, extraRects) {
+        const rects = [];
+        if (api && typeof api.collectMinimizedPageRects === 'function') {
+            try {
+                const collected = api.collectMinimizedPageRects({ hiddenBallToo: true });
+                if (Array.isArray(collected)) {
+                    for (const item of collected) {
+                        const r = normalizePageRect(item);
+                        if (r) rects.push(r);
+                    }
+                }
+            } catch (_) {}
+        }
+        if (!rects.length) {
+            const shell = typeof I.getShell === 'function' ? I.getShell() : null;
+            const ballEl = handle || shell;
+            if (ballEl && typeof ballEl.getBoundingClientRect === 'function') {
+                const ballRect = normalizePageRect(ballEl.getBoundingClientRect());
+                if (ballRect) {
+                    rects.push({
+                        left: ballRect.left - SAME_WINDOW_INPUT_PAD_PX,
+                        top: ballRect.top - SAME_WINDOW_INPUT_PAD_PX,
+                        width: ballRect.width + SAME_WINDOW_INPUT_PAD_PX * 2,
+                        height: ballRect.height + SAME_WINDOW_INPUT_PAD_PX * 2,
+                    });
+                }
+            }
+            if (panel && !panel.hidden) {
+                const left = parseFloat(panel.style.left);
+                const top = parseFloat(panel.style.top);
+                let panelRect = null;
+                if (Number.isFinite(left) && Number.isFinite(top) && panel.offsetWidth > 0 && panel.offsetHeight > 0) {
+                    panelRect = { left, top, width: panel.offsetWidth, height: panel.offsetHeight };
+                } else if (typeof panel.getBoundingClientRect === 'function') {
+                    panelRect = normalizePageRect(panel.getBoundingClientRect());
+                }
+                if (panelRect) {
+                    rects.push({
+                        left: panelRect.left - SAME_WINDOW_INPUT_PAD_PX,
+                        top: panelRect.top - SAME_WINDOW_INPUT_PAD_PX,
+                        width: panelRect.width + SAME_WINDOW_INPUT_PAD_PX * 2,
+                        height: panelRect.height + SAME_WINDOW_INPUT_PAD_PX * 2,
+                    });
+                }
+            }
+        }
+        if (Array.isArray(extraRects)) {
+            for (const extra of extraRects) {
+                const r = normalizePageRect(extra);
+                if (r) rects.push(r);
+            }
+        }
+        return rects;
     }
 
-    // 返回视图大小变没变：变了的话本页视口还没跟上，先别量。
-    function reserveSameWindowPreviewRoom() {
+    // 同窗：本页叠在宿主窗上，视图只贴着球。气泡打开前先把视图撑到够放（球上方或下方，
+    // 按工作区里哪边放得下），放好、打开以后再收紧到球加气泡；元素在屏幕上的位置不变。
+    function fitSameWindowView(reason, extraRects) {
+        const emptyResult = {
+            applied: false,
+            viewportChanged: false,
+            bounds: null,
+            workArea: null,
+            zoomFactor: 1,
+            viewportRevision: null,
+            snapshot: null,
+        };
+        if (!isSameWindowHost() || !I.minimized) return emptyResult;
         const api = typeof I.getSameWindowChatApi === 'function' ? I.getSameWindowChatApi() : null;
-        if (!api || typeof api.fitMinimized !== 'function' || !handle) return false;
+        const proto = getSurfaceProtocol();
+        const geoBefore = getSurfaceGeometry();
+        const viewBefore = geoBefore?.bounds || null;
+        const zoomBefore = normalizeZoomFactor(geoBefore?.zoomFactor ?? 1);
+
+        if (hasSyncBoundsTransport() && viewBefore) {
+            const rects = collectMinimizedCssRects(api, extraRects);
+            if (!rects.length) return emptyResult;
+            let minLeft = Infinity;
+            let minTop = Infinity;
+            let maxRight = -Infinity;
+            let maxBottom = -Infinity;
+            for (const r of rects) {
+                if (r.left < minLeft) minLeft = r.left;
+                if (r.top < minTop) minTop = r.top;
+                if (r.left + r.width > maxRight) maxRight = r.left + r.width;
+                if (r.top + r.height > maxBottom) maxBottom = r.top + r.height;
+            }
+            const targetBounds = {
+                x: Math.floor(viewBefore.x + (minLeft - SAME_WINDOW_VIEW_PAD_PX) * zoomBefore),
+                y: Math.floor(viewBefore.y + (minTop - SAME_WINDOW_VIEW_PAD_PX) * zoomBefore),
+                width: Math.max(1, Math.ceil((maxRight - minLeft + SAME_WINDOW_VIEW_PAD_PX * 2) * zoomBefore)),
+                height: Math.max(1, Math.ceil((maxBottom - minTop + SAME_WINDOW_VIEW_PAD_PX * 2) * zoomBefore)),
+            };
+            let reply = null;
+            syncingSameWindowBounds = true;
+            try {
+                if (proto && typeof proto.syncBounds === 'function') {
+                    reply = proto.syncBounds({ bounds: targetBounds, reason }, { reason });
+                } else if (api && typeof api.syncBounds === 'function') {
+                    reply = api.syncBounds({ bounds: targetBounds, reason }, { reason });
+                }
+            } catch (_) {
+                reply = null;
+            } finally {
+                syncingSameWindowBounds = false;
+            }
+            if (api && typeof api.refreshMinimizedInputRects === 'function') {
+                try { api.refreshMinimizedInputRects(reason); } catch (_) {}
+            }
+            const geoAfter = getSurfaceGeometry();
+            const afterBounds = normalizeRect(reply?.snapshot?.bounds)
+                || normalizeRect(reply?.bounds)
+                || geoAfter?.bounds
+                || null;
+            const afterWorkArea = normalizeRect(reply?.snapshot?.workArea)
+                || geoAfter?.workArea
+                || null;
+            const afterZoom = normalizeZoomFactor(
+                reply?.snapshot?.zoomFactor ?? geoAfter?.zoomFactor ?? zoomBefore
+            );
+            const rawRev = reply?.snapshot?.viewportRevision ?? reply?.viewportRevision ?? geoAfter?.viewportRevision;
+            const viewportRevision = normalizeViewportRevision(rawRev);
+            const sizeChanged = Boolean(
+                viewBefore && afterBounds
+                && (afterBounds.width !== viewBefore.width || afterBounds.height !== viewBefore.height)
+            );
+            const viewportChanged = reply?.viewportChanged === true || sizeChanged;
+            return {
+                applied: true,
+                viewportChanged,
+                bounds: afterBounds,
+                workArea: afterWorkArea,
+                zoomFactor: afterZoom,
+                viewportRevision,
+                snapshot: reply?.snapshot || null,
+            };
+        }
+
+        if (!api || typeof api.fitMinimized !== 'function') return emptyResult;
+        try { api.fitMinimized({ reason, extraRects }); } catch (_) {}
+        const geoAfter = getSurfaceGeometry();
+        const afterBounds = geoAfter?.bounds || null;
+        const sizeChanged = Boolean(
+            viewBefore && afterBounds
+            && (afterBounds.width !== viewBefore.width || afterBounds.height !== viewBefore.height)
+        );
+        return {
+            applied: true,
+            viewportChanged: sizeChanged,
+            bounds: afterBounds,
+            workArea: geoAfter?.workArea || null,
+            zoomFactor: normalizeZoomFactor(geoAfter?.zoomFactor ?? zoomBefore),
+            viewportRevision: geoAfter?.viewportRevision ?? null,
+            snapshot: null,
+        };
+    }
+
+    // 返回同窗腾地方后的几何与视口变化状态（含 DIP bounds / zoomFactor / viewportRevision）。
+    function reserveSameWindowPreviewRoom() {
+        if (!isSameWindowHost() || !handle || !I.minimized) {
+            return {
+                applied: false,
+                viewportChanged: false,
+                bounds: null,
+                workArea: null,
+                zoomFactor: 1,
+                viewportRevision: null,
+                snapshot: null,
+            };
+        }
         const gap = 8;
         const ball = typeof I.getMinimizedBallAnchorRect === 'function'
             ? I.getMinimizedBallAnchorRect(handle)
             : handle.getBoundingClientRect();
         const width = SAME_WINDOW_PREVIEW_MAX_WIDTH + 2 * gap;
         const height = SAME_WINDOW_PREVIEW_MAX_HEIGHT + 2 * gap;
-        const workArea = typeof api.getWorkArea === 'function' ? api.getWorkArea() : null;
-        const view = typeof api.getBounds === 'function' ? api.getBounds() : null;
-        // 工作区在球上方、下方各剩多少。和 placePreview 一样挑：上方够就放上方，不够就放宽敞的那边。
-        const above = workArea && view ? ball.top - (workArea.y - view.y) : Infinity;
-        const below = workArea && view ? workArea.y + workArea.height - view.y - ball.bottom : 0;
+        const geo = getSurfaceGeometry();
+        const workArea = geo?.workArea || null;
+        const viewBounds = geo?.bounds || null;
+        const zoomFactor = normalizeZoomFactor(geo?.zoomFactor ?? 1);
+        // 工作区在球上方、下方各剩多少（DIP -> CSS px）。和 placePreview 一样挑：上方够就放上方，不够就放宽敞的那边。
+        const above = workArea && viewBounds
+            ? ball.top - (workArea.y - viewBounds.y) / zoomFactor
+            : Infinity;
+        const below = workArea && viewBounds
+            ? (workArea.y + workArea.height - viewBounds.y) / zoomFactor - ball.bottom
+            : 0;
         const showAbove = above >= height || above >= below;
         const ballCenter = (ball.left + ball.right) / 2;
         const room = {
@@ -231,9 +572,7 @@
             width,
             height,
         };
-        fitSameWindowView('preview-room', [room]);
-        const after = typeof api.getBounds === 'function' ? api.getBounds() : null;
-        return !!(view && after && (after.width !== view.width || after.height !== view.height));
+        return fitSameWindowView('preview-room', [room]);
     }
 
     function readViewportSize() {
@@ -244,23 +583,61 @@
         };
     }
 
-    // 本页的视口是不是已经和视图现在一样大。视图收紧又撑开时，收紧那次的 resize 可能晚到，
-    // 按那个小视口摆会把气泡压窄压矮。读不到视图大小就当作已经跟上。
-    function isSameWindowViewportSettled(api) {
-        const bounds = typeof api.getBounds === 'function' ? api.getBounds() : null;
+    // 本页 CSS 视口是否已匹配目标 DIP bounds / zoomFactor（容差 2px）。
+    function isViewportMatched(bounds, zoomFactor) {
+        if (!bounds) return true;
+        const z = normalizeZoomFactor(zoomFactor);
+        const expectedW = bounds.width / z;
+        const expectedH = bounds.height / z;
         const { width, height } = readViewportSize();
-        return !bounds || (Math.abs(width - bounds.width) <= 2 && Math.abs(height - bounds.height) <= 2);
+        return Math.abs(width - expectedW) <= SAME_WINDOW_VIEWPORT_TOLERANCE_PX
+            && Math.abs(height - expectedH) <= SAME_WINDOW_VIEWPORT_TOLERANCE_PX;
     }
 
-    // 视口跟上了（或等够了帧）：按新视口摆气泡，需要的话打开，再把视图收紧到球加气泡。
-    // tooEarly：等够了时间、视口还没跟上就摆的，真跟上时要补摆一次。
-    function settleSameWindowViewport(tooEarly = false) {
-        const wait = sameWindowViewportWait;
+    function reportViewportCommitted(viewportRevision) {
+        if (!Number.isFinite(viewportRevision) || viewportRevision < 0) return;
+        const normalizedRevision = Math.floor(viewportRevision);
+        lastCommittedViewportRevision = Math.max(lastCommittedViewportRevision, normalizedRevision);
+        const proto = getSurfaceProtocol();
+        if (!proto || typeof proto.dispatchCommand !== 'function') return;
+        if (typeof proto.isSnapshotDriven === 'function' && !proto.isSnapshotDriven()) return;
+        const { width, height } = readViewportSize();
+        const actualCssWidth = Number.isFinite(width) && width >= 0 ? Math.round(width) : 0;
+        const actualCssHeight = Number.isFinite(height) && height >= 0 ? Math.round(height) : 0;
+        try {
+            void proto.dispatchCommand({
+                kind: 'report-viewport-committed',
+                viewportRevision: normalizedRevision,
+                actualCssWidth,
+                actualCssHeight,
+            });
+        } catch (_) {}
+    }
+
+    // A5.1 严格 fast-path 门控：仅当无挂起等待、本次未改尺寸、viewportRevision 已提交且当前视口已匹配，
+    // 才允许同步排版打开；否则走事件驱动等待 + 150ms 安全兜底。
+    function canUseSyncFastPath(syncResult) {
+        if (pendingViewportWait) return false;
+        if (!syncResult || syncResult.viewportChanged) return false;
+        const geo = getSurfaceGeometry();
+        const targetBounds = syncResult.bounds || geo?.bounds || null;
+        const targetZoom = normalizeZoomFactor(syncResult.zoomFactor ?? geo?.zoomFactor ?? 1);
+        const rawRev = syncResult.viewportRevision ?? geo?.viewportRevision;
+        const targetRevision = normalizeViewportRevision(rawRev);
+        if (targetRevision !== null && targetRevision !== lastCommittedViewportRevision) {
+            return false;
+        }
+        return isViewportMatched(targetBounds, targetZoom);
+    }
+
+    // 视口就绪（或 150ms 安全兜底到期）：按权威几何排版一次、打开一次、收紧视图。
+    function settlePendingViewportWait(matched) {
+        const wait = cancelPendingViewportWait();
         if (!wait) return;
-        sameWindowViewportWait = null;
-        placedTooEarly = false;
-        if (!panel || !I.minimized || (panel.hidden && !wait.open)) return;
-        placedTooEarly = tooEarly;
+        if (matched && wait.targetRevision !== null) {
+            reportViewportCommitted(wait.targetRevision);
+        }
+        if (!panel || !I.minimized || isHostDragActive() || (panel.hidden && !wait.open)) return;
         panel.hidden = false;
         placePreview();
         if (wait.open) void view.setOpen(true);
@@ -272,70 +649,138 @@
         }
     }
 
-    function waitSameWindowViewport(reason, open, retry = false) {
-        if (sameWindowViewportWait) {
-            sameWindowViewportWait.reason = reason;
-            sameWindowViewportWait.open = sameWindowViewportWait.open || open;
+    function waitForSameWindowViewport(reason, open, syncResult) {
+        const geo = getSurfaceGeometry();
+        const targetBounds = syncResult?.bounds || geo?.bounds || null;
+        const targetZoom = normalizeZoomFactor(syncResult?.zoomFactor ?? geo?.zoomFactor ?? 1);
+        const rawRev = syncResult?.viewportRevision ?? geo?.viewportRevision;
+        const targetRevision = normalizeViewportRevision(rawRev);
+
+        if (pendingViewportWait) {
+            pendingViewportWait.reason = reason;
+            pendingViewportWait.open = pendingViewportWait.open || open;
+            if (targetBounds) pendingViewportWait.targetBounds = targetBounds;
+            pendingViewportWait.targetZoom = targetZoom;
+            if (targetRevision !== null) pendingViewportWait.targetRevision = targetRevision;
+            if (syncResult?.viewportChanged) pendingViewportWait.viewportChanged = true;
             return;
         }
-        const wait = { reason, open, frames: 0, startedAt: 0 };
-        sameWindowViewportWait = wait;
-        const tick = (now) => {
-            if (sameWindowViewportWait !== wait) return;
-            if (!wait.frames) wait.startedAt = now;
-            wait.frames += 1;
-            const api = I.getSameWindowChatApi();
-            const waitedLongEnough = wait.frames >= SAME_WINDOW_VIEWPORT_WAIT_FRAMES
-                && now - wait.startedAt >= SAME_WINDOW_VIEWPORT_WAIT_MS;
-            const caughtUp = Boolean(api && isSameWindowViewportSettled(api));
-            if (waitedLongEnough || caughtUp) {
-                settleSameWindowViewport(!caughtUp && !retry);
-                return;
-            }
-            requestAnimationFrame(tick);
+
+        const wait = {
+            reason,
+            open,
+            targetBounds,
+            targetZoom,
+            targetRevision,
+            viewportChanged: Boolean(syncResult?.viewportChanged),
+            fallbackTimer: 0,
+            abortController: null,
+            cleanupListeners: null,
+            resizeObserver: null,
         };
-        requestAnimationFrame(tick);
+        pendingViewportWait = wait;
+
+        // B7.2 同步复检：尺寸未变且当前 CSS 视口已匹配目标尺寸（如首次打开时 revision 未提交，
+        // 不会触发 ResizeObserver/resize）时立刻同步就绪并上报 report-viewport-committed；
+        // 若 viewportChanged === true，不在此短路，避免误把收紧前的旧大视口当作新尺寸。
+        if (!wait.viewportChanged && isViewportMatched(wait.targetBounds, wait.targetZoom)) {
+            settlePendingViewportWait(true);
+            return;
+        }
+
+        const checkMatched = () => {
+            if (pendingViewportWait !== wait) return;
+            const latestGeo = getSurfaceGeometry();
+            const boundsToCheck = latestGeo?.bounds || wait.targetBounds;
+            const zoomToCheck = normalizeZoomFactor(latestGeo?.zoomFactor ?? wait.targetZoom);
+            if (isViewportMatched(boundsToCheck, zoomToCheck)) {
+                const latestRev = normalizeViewportRevision(latestGeo?.viewportRevision);
+                if (latestRev !== null) {
+                    wait.targetRevision = latestRev;
+                }
+                settlePendingViewportWait(true);
+            }
+        };
+
+        const controller = typeof AbortController === 'function' ? new AbortController() : null;
+        wait.abortController = controller;
+        const listenerOpts = controller ? { signal: controller.signal } : undefined;
+        if (typeof window.addEventListener === 'function') {
+            window.addEventListener('resize', checkMatched, listenerOpts);
+        }
+        const vv = window.visualViewport;
+        if (vv && typeof vv.addEventListener === 'function') {
+            vv.addEventListener('resize', checkMatched, listenerOpts);
+        }
+        wait.cleanupListeners = () => {
+            if (typeof window.removeEventListener === 'function') {
+                window.removeEventListener('resize', checkMatched);
+            }
+            if (vv && typeof vv.removeEventListener === 'function') {
+                vv.removeEventListener('resize', checkMatched);
+            }
+        };
+
+        if (typeof ResizeObserver === 'function' && document.documentElement) {
+            try {
+                const observer = new ResizeObserver(checkMatched);
+                observer.observe(document.documentElement);
+                wait.resizeObserver = observer;
+            } catch (_) {}
+        }
+
+        wait.fallbackTimer = window.setTimeout(() => {
+            if (pendingViewportWait !== wait) return;
+            const latestGeo = getSurfaceGeometry();
+            const boundsToCheck = latestGeo?.bounds || wait.targetBounds;
+            const zoomToCheck = normalizeZoomFactor(latestGeo?.zoomFactor ?? wait.targetZoom);
+            const matchedAtFallback = isViewportMatched(boundsToCheck, zoomToCheck);
+            settlePendingViewportWait(matchedAtFallback);
+        }, SAME_WINDOW_VIEWPORT_FALLBACK_MS);
     }
 
     // 开着的气泡内容变了（新回复更长、多了任务）：同窗时先按最大的样子腾地方再摆，摆好再收紧，
     // 免得按已经收紧的视图把气泡压窄压矮。
-    function replaceOpenPreview(reason, retry = false) {
-        // 已经在等视口时一并等：地方已经按最大的腾好了，尺寸没变也不代表视口跟上了上一次的变化。
-        if (sameWindowViewportWait || reserveSameWindowPreviewRoom()) {
-            waitSameWindowViewport(reason, false, retry);
+    function replaceOpenPreview(reason) {
+        if (!isSameWindowHost()) {
+            placePreview();
             return;
         }
-        placePreview();
-        fitSameWindowView(reason);
+        // 已经在等视口时一并等：地方已经按最大的腾好了，尺寸没变也不代表视口跟上了上一次的变化。
+        if (pendingViewportWait) {
+            waitForSameWindowViewport(reason, false, null);
+            return;
+        }
+        const syncResult = reserveSameWindowPreviewRoom();
+        if (canUseSyncFastPath(syncResult)) {
+            placePreview();
+            fitSameWindowView(reason);
+            return;
+        }
+        waitForSameWindowViewport(reason, false, syncResult);
     }
 
-    // 同窗：桌面端把聊天藏起来（全部隐藏、关聊天、你画我猜）时页面收不到 pointerleave，也没有别的事件
-    // （视图藏着页面照常跑，document.hidden 不变），气泡会一直留到聊天再亮出来。开着时隔一会儿问一次桌面端。
-    let hiddenCheckTimer = 0;
-    function watchSameWindowHidden() {
-        window.clearTimeout(hiddenCheckTimer);
-        if (!isPreviewShowing() || typeof I.getSameWindowChatApi !== 'function' || !I.getSameWindowChatApi()) return;
-        const desktop = window.nekoChatWindow;
-        if (typeof desktop?.isIdleTargetAvailable === 'function' && desktop.isIdleTargetAvailable() === false) {
-            hovering = false;
-            closePreview();
-            return;
+    function handleAuthoritativeSnapshot(snapshot) {
+        if (!snapshot || typeof snapshot !== 'object') return;
+        if (snapshot.visible === false || snapshot.hostDragActive === true) {
+            if (isPreviewShowing() || desktopRequested) {
+                hovering = false;
+                closePreview();
+            }
         }
-        hiddenCheckTimer = window.setTimeout(watchSameWindowHidden, SAME_WINDOW_HIDDEN_CHECK_MS);
     }
 
     // 气泡里的内容自己变了大小（字体晚到、换行变了）。
     function onPreviewContentResize() {
         if (!view.isOpen()) return;
-        const api = typeof I.getSameWindowChatApi === 'function' ? I.getSameWindowChatApi() : null;
-        if (!api) {
+        if (!isSameWindowHost()) {
             placePreview();
             return;
         }
         // 同窗：视图已经收紧到气泡那么大，变高了要先腾地方再摆，直接摆会被裁掉。
         // 只变宽（一行字换了字体）也要重摆，气泡和尾巴是按宽度对准毛线球的。
         // 宽高都没变就不动，免得刚打开时白白多撑一次。
-        if (sameWindowViewportWait) return;
+        if (pendingViewportWait) return;
         if (Math.abs(view.preferredHeight() - placedPreferredHeight) > 1
             || Math.abs(panel.offsetWidth - placedPanelWidth) > 1) {
             replaceOpenPreview('preview-layout');
@@ -350,10 +795,49 @@
         const ball = typeof I.getMinimizedBallAnchorRect === 'function'
             ? I.getMinimizedBallAnchorRect(handle)
             : handle.getBoundingClientRect();
-        const viewport = window.visualViewport;
-        const left = viewport?.offsetLeft ?? 0;
-        const topEdge = viewport?.offsetTop ?? 0;
-        const { width, height } = readViewportSize();
+        let left = 0;
+        let topEdge = 0;
+        let width;
+        let height;
+        const sameWindow = isSameWindowHost();
+        const geo = sameWindow ? getSurfaceGeometry() : null;
+        if (sameWindow && geo && geo.bounds) {
+            // 同窗：从权威 DIP bounds + workArea 按 zoomFactor 换算 CSS 可用区域，彻底脱离陈旧 visualViewport。
+            const z = normalizeZoomFactor(geo.zoomFactor);
+            const viewW = geo.bounds.width / z;
+            const viewH = geo.bounds.height / z;
+            let availLeft = 0;
+            let availTop = 0;
+            let availRight = viewW;
+            let availBottom = viewH;
+            if (geo.workArea) {
+                const waLeft = (geo.workArea.x - geo.bounds.x) / z;
+                const waTop = (geo.workArea.y - geo.bounds.y) / z;
+                const waRight = (geo.workArea.x + geo.workArea.width - geo.bounds.x) / z;
+                const waBottom = (geo.workArea.y + geo.workArea.height - geo.bounds.y) / z;
+                const interLeft = Math.max(0, waLeft);
+                const interTop = Math.max(0, waTop);
+                const interRight = Math.min(viewW, waRight);
+                const interBottom = Math.min(viewH, waBottom);
+                if (interRight - interLeft > 1 && interBottom - interTop > 1) {
+                    availLeft = interLeft;
+                    availTop = interTop;
+                    availRight = interRight;
+                    availBottom = interBottom;
+                }
+            }
+            left = availLeft;
+            topEdge = availTop;
+            width = availRight - availLeft;
+            height = availBottom - availTop;
+        } else {
+            const viewport = window.visualViewport;
+            left = viewport?.offsetLeft ?? 0;
+            topEdge = viewport?.offsetTop ?? 0;
+            const size = readViewportSize();
+            width = size.width;
+            height = size.height;
+        }
         const above = ball.top - topEdge - 2 * gap;
         const below = topEdge + height - ball.bottom - 2 * gap;
         panel.style.setProperty('--message-available-inline-size', Math.max(1, width - 2 * gap) + 'px');
@@ -407,24 +891,41 @@
         if (!view.isOpen() || gesture === 'pin') {
             panel.dataset.pinned = String(gesture === 'pin');
         }
+        const sameWindow = isSameWindowHost();
         // 同窗：已经开着就不重摆。视图已经收紧，按它重摆文字会换一种折行；内容变了走 syncMinimizedChatMessage。
-        if (view.isOpen() && typeof I.getSameWindowChatApi === 'function' && I.getSameWindowChatApi()) return true;
+        if (view.isOpen() && sameWindow) return true;
         const webPayload = buildWebPreviewPayload();
         view.update(webPayload);
-        const roomResized = !view.isOpen() && reserveSameWindowPreviewRoom();
         previewOpenGeneration += 1;
-        if (roomResized || sameWindowViewportWait) {
-            // 视口还是腾地方之前的大小：先不量、不打开，等视口跟上再摆、打开、收紧。
-            waitSameWindowViewport('preview-open', true);
-        } else {
-            panel.hidden = false;
-            placePreview();
-            void view.setOpen(true);
-            fitSameWindowView('preview-open');
-            recordPreviewShownTasks(webPayload.tasks_preview);
-            if (message?.key) markRead(message.key);
+        if (sameWindow) {
+            const syncResult = !view.isOpen() ? reserveSameWindowPreviewRoom() : {
+                applied: false,
+                viewportChanged: false,
+                bounds: null,
+                workArea: null,
+                zoomFactor: 1,
+                viewportRevision: null,
+                snapshot: null,
+            };
+            if (!canUseSyncFastPath(syncResult)) {
+                // 视口尚未匹配或 revision 未提交：走事件驱动等待（ResizeObserver + resize + 150ms 安全兜底）。
+                waitForSameWindowViewport('preview-open', true, syncResult);
+            } else {
+                panel.hidden = false;
+                placePreview();
+                void view.setOpen(true);
+                fitSameWindowView('preview-open');
+                recordPreviewShownTasks(webPayload.tasks_preview);
+                if (message?.key) markRead(message.key);
+            }
+            startLegacyHiddenWatchIfNeeded();
+            return true;
         }
-        watchSameWindowHidden();
+        panel.hidden = false;
+        placePreview();
+        void view.setOpen(true);
+        recordPreviewShownTasks(webPayload.tasks_preview);
+        if (message?.key) markRead(message.key);
         return true;
     }
 
@@ -491,7 +992,7 @@
     }, true);
     window.addEventListener('keydown', event => {
         if (event.key !== 'Escape') return;
-        if (sameWindowViewportWait?.open && !view?.isOpen()) {
+        if (pendingViewportWait?.open && !view?.isOpen()) {
             // 同窗时还在等视口跟上、没打开：Esc 直接取消这次打开。
             hovering = false;
             closePreview();
@@ -500,22 +1001,30 @@
         if (view?.isOpen()) view.escape();
     });
     function onViewportResize() {
-        const api = typeof I.getSameWindowChatApi === 'function' ? I.getSameWindowChatApi() : null;
-        if (api) {
-            // 同窗：视口变化都是视图自己收放引起的。在等视口就等到它跟上；没在等时气泡在屏幕上的位置已经
-            // 摆好，按收紧后的视口再摆一遍会把靠边的气泡挪开，和桌面端记着的可点范围对不上。
-            if (sameWindowViewportWait) {
-                if (isSameWindowViewportSettled(api)) settleSameWindowViewport();
-            } else if (placedTooEarly) {
-                placedTooEarly = false;
-                if (view?.isOpen() && I.minimized) replaceOpenPreview('preview-layout', true);
-            }
-            return;
-        }
+        // 同窗：由 pendingViewportWait 专属的 ResizeObserver + AbortController 监听驱动，
+        // 不再在空闲态按收紧后的视口重摆气泡，也无 placedTooEarly 补摆。
+        if (isSameWindowHost()) return;
         if (view?.isOpen()) placePreview();
     }
     window.addEventListener('resize', onViewportResize);
     window.visualViewport?.addEventListener('resize', onViewportResize);
+    const initialProto = getSurfaceProtocol();
+    if (initialProto && typeof initialProto.subscribe === 'function') {
+        initialProto.subscribe(handleAuthoritativeSnapshot);
+    }
+    window.addEventListener('neko:chat-surface-state-snapshot', event => {
+        if (event && event.detail && typeof event.detail === 'object') {
+            handleAuthoritativeSnapshot(event.detail);
+        }
+    });
+    if (typeof document.addEventListener === 'function') {
+        document.addEventListener('visibilitychange', () => {
+            if (document.hidden && (isPreviewShowing() || desktopRequested)) {
+                hovering = false;
+                closePreview();
+            }
+        });
+    }
     window.addEventListener('react-chat-window:closed', closePreview);
     window.addEventListener('react-chat-window:minimized-message-preview-read', event => markRead(event.detail?.key));
     window.addEventListener('react-chat-window:messages-replaced', event => {
@@ -570,7 +1079,7 @@
             }
         }
         if (usesPageBall()) {
-            if (relayout && isPreviewShowing()) {
+            if (relayout && !syncingSameWindowBounds && isPreviewShowing()) {
                 if (hasContent) {
                     const updatedPayload = buildWebPreviewPayload();
                     view.update(updatedPayload);
